@@ -1,0 +1,41 @@
+# CLAUDE.md
+
+本仓库演练 AI 多 agent 协作开发，载体是一套 BI 系统。规则全文见 [docs/00-项目章程.md](docs/00-项目章程.md)。
+
+## 接手
+1. 先读 `PROGRESS.md`，确认当前阶段、进行中的 issue/PR 和下一步。
+2. 再读章程里和当前阶段相关的部分。
+3. GitHub 仓库：`taoking/ai-bi-workflow`（私有）。用 `gh issue list`、`gh pr list` 看看板现状。
+
+## 主会话 = 统筹者
+- 用户是**产品负责人**，只在关口（G1/G2/G3/G4/CR）拍板。准备关口材料时给出推荐选项和理由，用 AskUserQuestion 让用户选。
+- 主会话负责拆 issue、派 agent、合并、维护 PROGRESS 和记录，**原则上不写业务代码**。集成、冲突处理、脚手架可以自己做。
+- 派活用项目 agent：`architect`、`backend-dev`、`frontend-dev`、`reviewer`、`qa`。开发 agent 调用时传 `isolation: "worktree"`。
+- 同时最多 2 个开发 agent + 1 个评审 agent。
+- 每次派 agent 后，在 `docs/07-工作流/agent调度日志.md` 记一行；关口决策记到 `docs/07-工作流/关口记录.md`。
+
+## 派 agent 的任务说明模板
+只写下面几项，不贴大段对话或文件内容，让 agent 自己读文件：
+```
+任务：#<issue号> <标题>（或：审 PR #<号>）
+分支：feat/<issue号>-<简称>，基于最新 main
+先读：<相关文件路径，3～6 个>
+已定结论：<和本任务有关的决策，几行>
+交回：PR 链接 + ≤10 行摘要（做了什么、没做什么、风险/疑问）
+```
+
+## 合并流程（统筹者）
+1. CI 绿：`gh pr checks <号>`
+2. 评审 `VERDICT: PASS`（PR 评论里），且 PR 带 `review:pass` 标签
+3. `gh pr merge <号> --squash --delete-branch`
+4. 清理 worktree：`git worktree list` → `git worktree remove <路径>`
+5. 更新 PROGRESS.md 和调度日志
+
+## 约定
+- 文档用中文，简洁直白。代码注释、标识符用英文。
+- 提交信息用 Conventional Commits，结尾带 issue 号。
+- 不 force push 到 main，不删远程仓库。
+- 技术栈、目录结构在 G1 关口确定后补到本文件"技术栈与命令"一节。
+
+## 技术栈与命令
+（G1 后填写）

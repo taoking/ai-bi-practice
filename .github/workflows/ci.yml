@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 检查文档相对链接
+        run: python3 scripts/check_links.py
+
+  # 后端、前端在 G1 定技术栈后补全；目录不存在时跳过，保证空项目也是绿的
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: detect
+        run: echo "exists=$([ -f backend/pom.xml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - if: steps.detect.outputs.exists == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - if: steps.detect.outputs.exists == 'true'
+        run: mvn -B -f backend/pom.xml verify
+      - if: steps.detect.outputs.exists != 'true'
+        run: echo "backend 尚未创建，跳过"
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: detect
+        run: echo "exists=$([ -f frontend/package.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - if: steps.detect.outputs.exists == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - if: steps.detect.outputs.exists == 'true'
+        working-directory: frontend
+        run: npm ci && npm run build && npm test
+      - if: steps.detect.outputs.exists != 'true'
+        run: echo "frontend 尚未创建，跳过"

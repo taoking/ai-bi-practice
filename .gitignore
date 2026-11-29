@@ -1,0 +1,15 @@
+.DS_Store
+# backend
+target/
+*.log
+# frontend
+node_modules/
+dist/
+# e2e
+test-results/
+playwright-report/
+# local
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
