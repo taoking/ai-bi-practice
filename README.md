@@ -2,7 +2,7 @@
 
 用一个 BI 系统做载体，演练真实项目的开发流程。**重点是工作流**：角色分工、方案取舍、版本规划、并行开发、代码评审、测试验收、需求变更与迭代。
 
-- GitHub：`taoking/ai-bi-workflow`（公开）
+- GitHub：`taoking/ai-bi-practice`（公开）
 - 规则：[项目章程](docs/00-项目章程.md)
 - 进度与交接：[PROGRESS.md](PROGRESS.md)
 - AI 协作约定：[CLAUDE.md](CLAUDE.md)

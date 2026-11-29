@@ -5,7 +5,7 @@
 ## 接手
 1. 先读 `PROGRESS.md`，确认当前阶段、进行中的 issue/PR 和下一步。
 2. 再读章程里和当前阶段相关的部分。
-3. GitHub 仓库：`taoking/ai-bi-workflow`（公开）。用 `gh issue list`、`gh pr list` 看看板现状。
+3. GitHub 仓库：`taoking/ai-bi-practice`（公开）。用 `gh issue list`、`gh pr list` 看看板现状。
 
 ## 主会话 = 统筹者
 - 用户是**产品负责人**，只在关口（G1/G2/G3/G4/CR）拍板。准备关口材料时给出推荐选项和理由，用 AskUserQuestion 让用户选。
