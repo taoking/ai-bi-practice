@@ -34,7 +34,7 @@
 
 ## 约定
 - 文档用中文，简洁直白。代码注释、标识符用英文。
-- 提交信息用 Conventional Commits，结尾带 issue 号。
+- 提交信息用 Conventional Commits，结尾带 issue 号（章程 §5 例外的 PR 写 `(no issue)`）。
 - 不 force push 到 main，不删远程仓库。
 - 技术栈、目录结构在 G1 关口确定后补到本文件"技术栈与命令"一节。
 
