@@ -28,13 +28,13 @@
 `main` 有分支保护，下面 1、2 不满足时 GitHub 会直接拒绝合并。但统筹者仍要逐项确认，**禁止自己给 PR 打 `review:pass`**。
 1. 全部检查绿：`gh pr checks <号>`（`review-gate` 红 = 还没评审通过，或评审后又有新提交）
 2. 评审 `VERDICT: PASS`（PR 评论里），且 PR 带 `review:pass` 标签，由 reviewer 打
-3. `gh pr merge <号> --squash --delete-branch`
+3. `gh pr merge <号> --squash --delete-branch --author-email 12207705+taoking@users.noreply.github.com`（必须带 noreply 邮箱；不在网页上合并，网页合并会用账号默认邮箱）
 4. 清理 worktree：`git worktree list` → `git worktree remove <路径>`
 5. 更新 PROGRESS.md 和调度日志
 
 ## 约定
 - 文档用中文，简洁直白。代码注释、标识符用英文。
-- 提交信息用 Conventional Commits，结尾带 issue 号。
+- 提交信息用 Conventional Commits，结尾带 issue 号（章程 §5 例外的 PR 写 `(no issue)`）。
 - 不 force push 到 main，不删远程仓库。
 - 技术栈、目录结构在 G1 关口确定后补到本文件"技术栈与命令"一节。
 
