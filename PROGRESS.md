@@ -28,5 +28,7 @@
 ## 备注
 - 仓库已改为公开，`main` 开了分支保护（含管理员）：必过检查 docs / backend / frontend / review-gate，禁止 force push。
 - 同一账号不能 approve 自己的 PR，评审结论看 PR 评论里的 `VERDICT:` 行和 `review:pass` 标签；`review-gate` 检查把它变成了硬关卡。
+- 立项阶段已用 PR #1 端到端验证：review-gate 拦截未评审合并 → 评审 PASS 后放行 → 新提交自动撤销 → 复审 → 合并。
+- 待产品负责人：手动删除旧私有仓库 `taoking/ai-bi-workflow`（#2）。
 - 提交作者统一用 GitHub noreply 邮箱（本仓库 git config 已设置）。
 - `/agents` 向导已被 Claude Code 移除；验证项目 agent 是否加载：在本目录新会话里问"列出你可用的 subagent 类型"。
