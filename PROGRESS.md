@@ -9,7 +9,7 @@
 ## 阶段进度
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| A 立项 | 章程、CLAUDE.md、5 个 agent 定义、settings、PR/issue 模板、CI 骨架、GitHub 私有仓库、标签 | ✅ 2026-11-30（CI 绿；三个 issue 模板已被识别；仓库公开 + 分支保护 + review-gate） |
+| A 立项 | 章程、CLAUDE.md、5 个 agent 定义、settings、PR/issue 模板、CI 骨架、GitHub 仓库、标签 | ✅ 2026-11-30（CI 绿；三个 issue 模板已被识别；仓库公开 + 分支保护 + review-gate） |
 | B 方案探索 | 全量功能清单、方案选项对比、取舍与版本方案 + 评审意见 | ⬜ |
 | G1 | 取舍定版本 | ⬜ |
 | C 设计 | PRD、架构、数据模型、openapi.yaml、ADR | ⬜ |
