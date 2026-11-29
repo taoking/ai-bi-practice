@@ -9,7 +9,7 @@
 ## 阶段进度
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| A 立项 | 章程、CLAUDE.md、5 个 agent 定义、settings、PR/issue 模板、CI 骨架、GitHub 私有仓库、标签 | ✅ 2026-11-30（CI 首跑绿；PR #1 修正 issue 模板，三个模板已被识别） |
+| A 立项 | 章程、CLAUDE.md、5 个 agent 定义、settings、PR/issue 模板、CI 骨架、GitHub 私有仓库、标签 | ✅ 2026-11-30（CI 绿；三个 issue 模板已被识别；仓库公开 + 分支保护 + review-gate） |
 | B 方案探索 | 全量功能清单、方案选项对比、取舍与版本方案 + 评审意见 | ⬜ |
 | G1 | 取舍定版本 | ⬜ |
 | C 设计 | PRD、架构、数据模型、openapi.yaml、ADR | ⬜ |
@@ -26,5 +26,7 @@
 5. 每一步记调度日志。
 
 ## 备注
-- 私有仓库在免费账号下不能开分支保护，"main 只走 PR"靠约定和 settings.json 的 deny 规则执行。
-- 同一账号不能 approve 自己的 PR，评审结论看 PR 评论里的 `VERDICT:` 行和 `review:*` 标签。
+- 仓库已改为公开，`main` 开了分支保护（含管理员）：必过检查 docs / backend / frontend / review-gate，禁止 force push。
+- 同一账号不能 approve 自己的 PR，评审结论看 PR 评论里的 `VERDICT:` 行和 `review:pass` 标签；`review-gate` 检查把它变成了硬关卡。
+- 提交作者统一用 GitHub noreply 邮箱（本仓库 git config 已设置）。
+- `/agents` 向导已被 Claude Code 移除；验证项目 agent 是否加载：在本目录新会话里问"列出你可用的 subagent 类型"。

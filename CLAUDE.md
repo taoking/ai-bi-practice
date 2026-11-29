@@ -5,7 +5,7 @@
 ## 接手
 1. 先读 `PROGRESS.md`，确认当前阶段、进行中的 issue/PR 和下一步。
 2. 再读章程里和当前阶段相关的部分。
-3. GitHub 仓库：`taoking/ai-bi-workflow`（私有）。用 `gh issue list`、`gh pr list` 看看板现状。
+3. GitHub 仓库：`taoking/ai-bi-workflow`（公开）。用 `gh issue list`、`gh pr list` 看看板现状。
 
 ## 主会话 = 统筹者
 - 用户是**产品负责人**，只在关口（G1/G2/G3/G4/CR）拍板。准备关口材料时给出推荐选项和理由，用 AskUserQuestion 让用户选。
@@ -25,8 +25,9 @@
 ```
 
 ## 合并流程（统筹者）
-1. CI 绿：`gh pr checks <号>`
-2. 评审 `VERDICT: PASS`（PR 评论里），且 PR 带 `review:pass` 标签
+`main` 有分支保护，下面 1、2 不满足时 GitHub 会直接拒绝合并。但统筹者仍要逐项确认，**禁止自己给 PR 打 `review:pass`**。
+1. 全部检查绿：`gh pr checks <号>`（`review-gate` 红 = 还没评审通过，或评审后又有新提交）
+2. 评审 `VERDICT: PASS`（PR 评论里），且 PR 带 `review:pass` 标签，由 reviewer 打
 3. `gh pr merge <号> --squash --delete-branch`
 4. 清理 worktree：`git worktree list` → `git worktree remove <路径>`
 5. 更新 PROGRESS.md 和调度日志

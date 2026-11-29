@@ -1,0 +1,35 @@
+name: Review Gate
+
+# 把"评审通过才能合并"变成必过检查：PR 带 review:pass 标签才算通过。
+# 有新提交推上来时自动撤销 review:pass，强制重新评审。
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  review-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检查评审结论
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}
+          HAS_PASS: ${{ contains(github.event.pull_request.labels.*.name, 'review:pass') }}
+        run: |
+          if [ "$ACTION" = "synchronize" ] && [ "$HAS_PASS" = "true" ]; then
+            gh api -X DELETE "repos/$REPO/issues/$PR/labels/review%3Apass" >/dev/null
+            echo "::error::有新提交，review:pass 已撤销，需要重新评审"
+            exit 1
+          fi
+          if [ "$HAS_PASS" = "true" ]; then
+            echo "评审已通过"
+          else
+            echo "::error::等待评审：需要 reviewer 给出 VERDICT: PASS 并打 review:pass 标签"
+            exit 1
+          fi
