@@ -1,7 +1,9 @@
 ---
-name: 需求变更
-about: 对已定版本范围或设计的变更
-labels: type:cr
+name: "需求变更"
+about: "对已定版本范围或设计的变更"
+title: ""
+labels: ["type:cr"]
+assignees: ""
 ---
 
 ## 变更内容

@@ -1,7 +1,9 @@
 ---
-name: 缺陷
-about: 发现的 bug
-labels: type:bug
+name: "缺陷报告"
+about: "发现的 bug"
+title: ""
+labels: ["type:bug"]
+assignees: ""
 ---
 
 ## 现象

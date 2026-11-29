@@ -1,7 +1,9 @@
 ---
-name: 功能
-about: 新功能或用户故事
-labels: type:feature
+name: "功能需求"
+about: "新功能或用户故事"
+title: ""
+labels: ["type:feature"]
+assignees: ""
 ---
 
 ## 用户故事
