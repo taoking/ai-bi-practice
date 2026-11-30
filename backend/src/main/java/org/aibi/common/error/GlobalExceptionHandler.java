@@ -15,10 +15,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.MessageSourceResolvable;
 import org.springframework.core.MethodParameter;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.util.StringUtils;
 import org.springframework.validation.Errors;
 import org.springframework.validation.FieldError;
@@ -47,9 +50,9 @@ import tools.jackson.databind.DatabindException;
  *
  * <p>Ownership rule (架构 §5.4): later issues only add branches here, they do not change existing
  * mappings. Not handled yet, added by the issues that introduce them: {@code PayloadTooLargeException}
- * in the cause chain of {@code HttpMessageNotReadableException} (413), {@code AccessDeniedException}
- * (#41), {@code OptimisticLockingFailureException} / {@code VersionConflictException} (#41),
+ * in the cause chain of {@code HttpMessageNotReadableException} (413),
  * {@code DataIntegrityViolationException}, {@code CredentialDecryptException}.
+ * {@code VersionConflictException} is an {@link ApiException} and needs no branch of its own.
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -144,6 +147,37 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
     ResponseEntity<ErrorBody> unsupportedMediaType(HttpMediaTypeNotSupportedException ex, HttpServletRequest request) {
         return ErrorResponses.of(request, ErrorCode.UNSUPPORTED_MEDIA_TYPE);
+    }
+
+    /** Method security (role annotations, 架构 §2.5.3) denied the call: 403 {@code FORBIDDEN}. */
+    @ExceptionHandler(AccessDeniedException.class)
+    ResponseEntity<ErrorBody> accessDenied(AccessDeniedException ex, HttpServletRequest request) {
+        log.debug("access denied by method security", ex);
+        return ErrorResponses.of(request, ErrorCode.FORBIDDEN);
+    }
+
+    /** Method security found no authentication at all, e.g. a role annotation reached without the URL rules. */
+    @ExceptionHandler(AuthenticationException.class)
+    ResponseEntity<ErrorBody> unauthenticated(AuthenticationException ex, HttpServletRequest request) {
+        log.debug("authentication required", ex);
+        return ErrorResponses.of(request, ErrorCode.UNAUTHENTICATED);
+    }
+
+    /** Validation done in code, e.g. the list parameters of PRD §2.6 ({@code PageQuery}). */
+    @ExceptionHandler(ValidationFailedException.class)
+    ResponseEntity<ErrorBody> validationFailedInCode(ValidationFailedException ex, HttpServletRequest request) {
+        return validationFailed(request, ex.fieldErrors());
+    }
+
+    /**
+     * Optimistic lock failure that was not translated by {@code OptimisticLocks}: still 409, but without
+     * {@code details.currentVersion}, which only the thrower can look up (架构 §2.5.4). Logged as a warning
+     * so the missing translation gets fixed.
+     */
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    ResponseEntity<ErrorBody> optimisticLock(OptimisticLockingFailureException ex, HttpServletRequest request) {
+        log.warn("optimistic lock failure without current version; use OptimisticLocks in the service", ex);
+        return ErrorResponses.of(request, ErrorCode.VERSION_CONFLICT);
     }
 
     /**
