@@ -155,4 +155,17 @@ python3 sample-data/verify.py             # 起两个库并核对，约 1 分钟
 4. 两库跑同一组查询（行数、特殊字符串、合计、NULL 数、按维度分组、年/季/月/周/天截断、`paid_at` 两种时区、全部过滤用例、边界行、平均值），两库结果相同且等于 `expected.json`。
 5. 慢视图约 5 秒返回 1 行。
 
-结束时删掉容器和网络。最近一次结果见 PR。
+结束时删掉容器和网络。`--pg-image`、`--mysql-image` 可以换镜像（如以后加 MySQL 9.7 矩阵）。
+
+最近一次（2026-11-30，`postgres:18.7` + `mysql:8.4.13`）：61/61 通过，起库约 7 秒，全程约 25 秒。
+
+## MySQL 时区表（[架构](../docs/03-设计/架构.md) §7 待核实项）
+
+结论：**`mysql:8.4.13` 官方镜像初始化时会自动加载时区表**（入口脚本在执行 `/docker-entrypoint-initdb.d` 之前跑 `mysql_tzinfo_to_sql /usr/share/zoneinfo`，除非设了 `MYSQL_INITDB_SKIP_TZINFO`）。实测 `mysql.time_zone_name` 有 1795 行，`CONVERT_TZ(..., 'Asia/Shanghai')` 正常。
+
+`00-timezone.sh` 仍保留断言和兜底：设了 `MYSQL_INITDB_SKIP_TZINFO=1` 时，脚本检测到表为空，自己加载后再断言，实测通过；加载失败则容器初始化失败。
+
+## 实测过的其他情况
+
+- 缺密码环境变量：PG、MySQL 的初始化都报错退出（容器 exit 1），日志写明缺哪个变量。
+- Testcontainers 的默认配置：PG 用 `POSTGRES_USER=test`、`POSTGRES_DB=test`，MySQL 设了 `MYSQL_DATABASE=sample`，脚本都能正常建库建账号。
