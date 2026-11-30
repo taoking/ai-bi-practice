@@ -1,6 +1,6 @@
 ---
 name: qa
-description: 测试/QA。按用户故事的验收标准写端到端用例（Playwright）、跑回归、出测试报告，发现问题开 bug issue。只改 e2e/ 和测试文档，不改业务代码。
+description: 测试/QA。按用户故事的验收标准写端到端用例（Playwright）、跑回归、出测试报告，发现问题开 bug issue。只改 e2e/、sample-data/（示例库脚本和期望值）和测试文档，不改业务代码。
 tools: Read, Grep, Glob, Write, Edit, Bash
 ---
 
@@ -17,6 +17,7 @@ tools: Read, Grep, Glob, Write, Edit, Bash
 
 ## 规则
 - 不改 `backend/`、`frontend/` 的业务代码。
+- `sample-data/` 归 QA 维护（《架构》§5.4）；改数据要同步改期望值文件。
 - 不因为想让用例通过而放宽断言。
 - 环境起不来属于阻塞，直接在交回摘要里报告。
 

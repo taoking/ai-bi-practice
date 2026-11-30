@@ -3,9 +3,9 @@
 新会话接手：在本目录启动，先读本文件和 [CLAUDE.md](CLAUDE.md)，再 `gh issue list` / `gh pr list` 看看板。
 
 ## 当前状态
-- 阶段：**G2 ✅ 已通过**（2026-11-30）→ 下一步 **D Sprint 1：骨架、账号、数据源连接**
-- 设计以 main 上 `docs/03-设计/`（PRD、架构、数据模型、openapi.yaml）和 `docs/04-决策/`（ADR-001～006）为准；版本范围见 [docs/02-规划/版本规划.md](docs/02-规划/版本规划.md)；Milestone `v1.0`
-- 未关 issue：#19 明细排序跳过 UNKNOWN 列（P1，Sprint 3 前，architect）；#15 Maven Wrapper（P1，Sprint 1 骨架时，统筹者）；#8 CI 邮箱检查、#9 check_links 外链提示（P2）
+- 阶段：**D Sprint 1 进行中**（2026-11-30 开始）：骨架、账号、数据源连接。计划见 [docs/05-迭代/Sprint-1.md](docs/05-迭代/Sprint-1.md)
+- 设计以 main 上 `docs/03-设计/`、`docs/04-决策/` 为准；G2 后的[独立审查](docs/07-工作流/2026-11-30-独立审查.md)由 #22（设计修订）、#24（review-gate）处理
+- Sprint 1 issue：#22～#37、#40～#42（Milestone `v1.0`）；其他未关：#19（Sprint 3 前，architect）、#8、#9（P2）
 
 ## 阶段进度
 | 阶段 | 内容 | 状态 |
@@ -15,22 +15,21 @@
 | G1 | 取舍定版本 | ✅ 2026-11-30（10 题全选推荐：标准版 + 砍线，上限 6 个 Sprint） |
 | C 设计 | PRD、架构、数据模型、openapi.yaml、ADR | ✅ 2026-11-30（PR #13 评审 4 轮；PR #18 评审 2 轮） |
 | G2 | 设计评审 | ✅ 2026-11-30（通过，遗留 #19） |
-| D Sprint | 见 docs/05-迭代/ | ⬜ |
+| D Sprint | 见 docs/05-迭代/ | 🔄 Sprint 1 进行中 |
 | G4 / E | 发布 v1.0 | ⬜ |
 | F | 变更与演进 | ⬜ |
 
-## 下一步：Sprint 1 怎么做（新会话）
-1. 统筹者按《取舍与版本方案》§4.1 Sprint 1 行和 PRD 里标 Sprint 1 的用户故事拆 issue（每个带验收标准、`size`、`area`，挂 `v1.0`；`size:L` 先拆）；写 `docs/05-迭代/Sprint-1.md`（计划当量：后端约 11、前端约 9，容量 10/agent，后端超量要先说明从哪腾出）。
-2. 统筹者先做脚手架：`backend/`、`frontend/` 最小骨架让 CI 跑通，#15 Maven Wrapper，compose（含示例库 PG + MySQL 独立实例）。骨架合入后再派开发 agent。
-3. 共享文件归属按《架构》§5.4：`openapi.yaml` 由 architect 维护（开发阶段改契约先单独提 PR），迁移脚本由 backend-dev 维护，compose 由统筹者维护。
-4. 派 `backend-dev`、`frontend-dev` 并行（各自 worktree，最多 2 个），`reviewer` 审 PR，DoD 第 4 条越权测试按 `x-roles` / `x-owner-check` 对照；`qa` 做示例库和 E2E 基线。
-5. Sprint 末发起 **G3**：演示 + QA 报告 + 完成当量 R（Sprint 1 后按实测校准容量参数）。
-6. 任务说明里写明：已推送分支不 rebase、每完成一块就提交；开工先验证架构 §7 与自己相关的"待核实"项。
+## 下一步
+按 [Sprint-1.md](docs/05-迭代/Sprint-1.md) §4 的顺序推进：
+1. 立即并行：#22 architect 设计修订、#25 qa 示例库、#23 统筹者脚手架、#24 统筹者 review-gate。
+2. #23 合入后派 backend-dev（#27）和 frontend-dev（#28），各自 worktree。
+3. #22、#25 合入后统筹者做 #26 compose。
+4. Sprint 末：#37 CI 补全，#36 E2E，然后发起 **G3**（两端分别报告当量，见 Sprint-1.md §5）。
 
 ## 待办
 - ✅ 越权测试已进 PRD §2.3 和章程 §6 DoD（#14）。
 - ✅ 契约扩展字段确为 `x-roles` / `x-owner-check`，与 reviewer.md 一致。
-- #15 Maven Wrapper：Sprint 1 后端骨架时做。
+- #15 Maven Wrapper：并入 #23。
 
 ## 备注
 - 已改用公开仓库 `taoking/ai-bi-practice`，`main` 开了分支保护（含管理员）：必过检查 docs / backend / frontend / review-gate，禁止 force push。
