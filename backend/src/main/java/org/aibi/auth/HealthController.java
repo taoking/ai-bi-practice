@@ -8,7 +8,9 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
+import org.aibi.common.security.PublicEndpoint;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -21,6 +23,10 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * <p>The whole probe is bounded, not just the statement: borrowing a connection from the pool
  * can otherwise block for the pool's connection timeout (30 s by default) when the database is down.
+ *
+ * <p>At most one probe runs at a time (single flight): requests arriving while a probe is still running
+ * wait for that probe instead of starting another. The endpoint is public, so without this every request
+ * during a database outage would leave one more thread waiting in the pool for up to 30 s.
  */
 @RestController
 public class HealthController {
@@ -30,6 +36,7 @@ public class HealthController {
 
     private final JdbcTemplate jdbc;
     private final Duration timeout;
+    private final AtomicReference<CompletableFuture<Integer>> running = new AtomicReference<>();
 
     @Autowired
     public HealthController(JdbcTemplate jdbc) {
@@ -42,19 +49,39 @@ public class HealthController {
         this.timeout = timeout;
     }
 
+    @PublicEndpoint
     @GetMapping("/api/health")
     public ResponseEntity<Map<String, String>> health() {
-        CompletableFuture<Integer> probe = CompletableFuture.supplyAsync(
-                () -> jdbc.queryForObject("SELECT 1", Integer.class), PROBE_EXECUTOR);
         try {
-            probe.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            probe().get(timeout.toMillis(), TimeUnit.MILLISECONDS);
             return ResponseEntity.ok(Map.of("status", "UP"));
         } catch (TimeoutException | ExecutionException e) {
-            probe.cancel(true);
+            // A timed-out probe keeps running and stays shared until the pool gives up on it.
             return down();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return down();
+        }
+    }
+
+    /** The running probe, or a new one if none is running. */
+    private CompletableFuture<Integer> probe() {
+        while (true) {
+            CompletableFuture<Integer> current = running.get();
+            if (current != null && !current.isDone()) {
+                return current;
+            }
+            CompletableFuture<Integer> fresh = new CompletableFuture<>();
+            if (running.compareAndSet(current, fresh)) {
+                PROBE_EXECUTOR.execute(() -> {
+                    try {
+                        fresh.complete(jdbc.queryForObject("SELECT 1", Integer.class));
+                    } catch (Throwable t) {
+                        fresh.completeExceptionally(t);
+                    }
+                });
+                return fresh;
+            }
         }
     }
 

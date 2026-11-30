@@ -14,8 +14,11 @@ import java.util.Map;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -28,6 +31,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * connects as a superuser by default (e.g. {@code CREATE EXTENSION} of an untrusted extension).
  */
 @SpringBootTest
+@ExtendWith(OutputCaptureExtension.class)
 class MigrationAsNonSuperuserIT {
 
     private static final String APP_USER = "bi_app";
@@ -61,6 +65,14 @@ class MigrationAsNonSuperuserIT {
                 .containsEntry("rolcreatedb", false)
                 .containsEntry("rolreplication", false)
                 .containsEntry("rolbypassrls", false);
+    }
+
+    /** 架构 §2.11: the startup self-check reports the account before Flyway runs, without a warning here. */
+    @Test
+    void startupSelfCheckLogsTheNonSuperuserAccount(CapturedOutput output) {
+        String log = output.getAll();
+        assertThat(log).contains("metadb role=" + APP_USER + " superuser=false")
+                .doesNotContain("metadb connection uses a superuser");
     }
 
     @Test

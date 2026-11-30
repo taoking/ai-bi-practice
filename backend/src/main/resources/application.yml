@@ -4,6 +4,9 @@
 spring:
   application:
     name: bi-backend
+  autoconfigure:
+    # No in-memory default user (it would log a generated password); users live in app_user (#29).
+    exclude: org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration
   datasource:
     url: ${BI_DB_URL:}
     username: ${BI_DB_USERNAME:}
@@ -28,6 +31,14 @@ server:
   servlet:
     session:
       tracking-modes: cookie
+      timeout: ${BI_SESSION_IDLE_MINUTES:30}m
+      cookie:
+        name: BI_SESSION
+        http-only: true
+        same-site: lax
+        path: /
+        # Also used for the XSRF-TOKEN cookie (auth.SecurityConfig). Must be true behind HTTPS.
+        secure: ${BI_COOKIE_SECURE:false}
 
 logging:
   # One JSON object per line; MDC entries such as requestId become top-level fields (架构 §2.10).

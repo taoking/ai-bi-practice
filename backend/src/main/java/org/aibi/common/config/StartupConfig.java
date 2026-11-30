@@ -4,6 +4,7 @@ import javax.sql.DataSource;
 
 import org.springframework.boot.autoconfigure.AbstractDependsOnBeanFactoryPostProcessor;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.flyway.autoconfigure.FlywayMigrationStrategy;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -13,6 +14,8 @@ import org.springframework.context.annotation.Configuration;
  *
  * <p>Pattern for later issues: put settings in a {@code @Validated @ConfigurationProperties} record and
  * register it here (or in the owning module) with {@code @EnableConfigurationProperties}.
+ *
+ * <p>Startup order of §2.11: configuration validation → metadb account self-check → Flyway → the rest.
  */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(MetadbProperties.class)
@@ -25,6 +28,15 @@ public class StartupConfig {
     @Bean
     static AbstractDependsOnBeanFactoryPostProcessor dataSourceDependsOnMetadbProperties() {
         return new AbstractDependsOnBeanFactoryPostProcessor(DataSource.class, MetadbProperties.class) {
+        };
+    }
+
+    /** Runs the account self-check with Flyway's own connection settings, right before migrating. */
+    @Bean
+    FlywayMigrationStrategy metadbRoleCheckBeforeMigration() {
+        return flyway -> {
+            MetadbRoleCheck.run(flyway.getConfiguration().getDataSource());
+            flyway.migrate();
         };
     }
 }
