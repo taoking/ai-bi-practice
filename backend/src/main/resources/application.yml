@@ -1,12 +1,13 @@
 # Every setting can be overridden by environment variables (docs/03-设计/架构.md §4).
-# Required variables have no default here; failing fast with the missing variable's name is #27.
+# Required variables default to "" on purpose: an unresolvable ${VAR} would be kept as literal text,
+# while "" fails validation at startup with the variable's name (org.aibi.common.config).
 spring:
   application:
     name: bi-backend
   datasource:
-    url: ${BI_DB_URL}
-    username: ${BI_DB_USERNAME}
-    password: ${BI_DB_PASSWORD}
+    url: ${BI_DB_URL:}
+    username: ${BI_DB_USERNAME:}
+    password: ${BI_DB_PASSWORD:}
   flyway:
     enabled: true
   sql:
@@ -18,6 +19,9 @@ spring:
   web:
     resources:
       add-mappings: false
+    # Validation messages are user-facing and the UI is Chinese only (PRD §2.4), whatever Accept-Language says.
+    locale: zh_CN
+    locale-resolver: fixed
 
 server:
   port: 8080
@@ -26,5 +30,9 @@ server:
       tracking-modes: cookie
 
 logging:
+  # One JSON object per line; MDC entries such as requestId become top-level fields (架构 §2.10).
+  structured:
+    format:
+      console: ecs
   level:
     org.aibi: ${BI_LOG_LEVEL:INFO}

@@ -1,0 +1,17 @@
+package org.aibi.common.error;
+
+/**
+ * One entry of {@code ErrorBody.fieldErrors} (openapi.yaml {@code FieldError}).
+ *
+ * @param field   JSON path such as {@code filters[0].values}; query parameters use the parameter name
+ * @param code    field-level reason, e.g. {@link #REQUIRED}; the frontend only shows {@code message}
+ * @param message Chinese message for the user
+ */
+public record FieldErrorItem(String field, String code, String message) {
+
+    public static final String REQUIRED = "REQUIRED";
+    public static final String SIZE = "SIZE";
+    public static final String PATTERN = "PATTERN";
+    public static final String RANGE = "RANGE";
+    public static final String INVALID_VALUE = "INVALID_VALUE";
+}
