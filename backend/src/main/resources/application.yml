@@ -1,5 +1,5 @@
 # Every setting can be overridden by environment variables (docs/03-设计/架构.md §4).
-# Required variables have no default: a missing one fails startup with its name in the error.
+# Required variables have no default here; failing fast with the missing variable's name is #27.
 spring:
   application:
     name: bi-backend
