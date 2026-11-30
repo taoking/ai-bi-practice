@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { START_LOCATION, createMemoryHistory, createRouter } from 'vue-router'
 import { LOGIN_PATH, redirectToLogin } from '../loginRedirect'
 
 function makeRouter() {
@@ -41,6 +41,17 @@ describe('redirectToLogin', () => {
     await settle()
 
     expect(router.currentRoute.value.path).toBe('/')
+  })
+
+  it('does nothing before the first navigation has finished (the guard handles that 401)', async () => {
+    const router = makeRouter()
+
+    redirectToLogin(router)
+    await settle()
+
+    expect(router.currentRoute.value).toBe(START_LOCATION)
+    await router.push('/charts/7')
+    expect(router.currentRoute.value.fullPath).toBe('/charts/7')
   })
 
   it('does nothing when already on the login page', async () => {

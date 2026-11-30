@@ -14,7 +14,6 @@ export function safeRedirect(value: unknown): string {
   if (typeof value !== 'string') return DEFAULT_REDIRECT
   if (!value.startsWith('/') || value.startsWith('//')) return DEFAULT_REDIRECT
   if (value.includes('\\')) return DEFAULT_REDIRECT
-  // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(value)) return DEFAULT_REDIRECT
   return value
 }

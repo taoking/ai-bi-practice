@@ -1,0 +1,98 @@
+// Route table (架构 §3.2). Business pages are placeholders until their issues (#32, #35, ...).
+import type { RouteRecordRaw } from 'vue-router'
+import type { Role } from '../api/types'
+
+declare module 'vue-router' {
+  interface RouteMeta {
+    /** Reachable without logging in. */
+    public?: boolean
+    /** Roles allowed in; leave out for "any logged-in user". Others get the 403 page. */
+    roles?: readonly Role[]
+    /** Page title; also the menu label when `menu` is set. */
+    title?: string
+    /** Shown in the side menu (US-06) for the roles in `roles`. */
+    menu?: boolean
+  }
+}
+
+/** Default page per role (US-02); `/` redirects here. */
+export const HOME_PATHS: Record<Role, string> = {
+  ADMIN: '/datasources',
+  EDITOR: '/charts',
+  VIEWER: '/dashboards',
+}
+
+export const LOGIN_ROUTE = 'login'
+export const HOME_ROUTE = 'home'
+export const FORBIDDEN_ROUTE = 'forbidden'
+export const NOT_FOUND_ROUTE = 'not-found'
+
+const ADMIN: readonly Role[] = ['ADMIN']
+const WRITERS: readonly Role[] = ['ADMIN', 'EDITOR']
+
+const AppLayout = () => import('../layouts/AppLayout.vue')
+const LoginView = () => import('../views/LoginView.vue')
+const ForbiddenView = () => import('../views/ForbiddenView.vue')
+const NotFoundView = () => import('../views/NotFoundView.vue')
+const PlaceholderView = () => import('../views/PlaceholderView.vue')
+const Empty = { render: () => null }
+
+const ID = ':id(\\d+)'
+
+export const routes: RouteRecordRaw[] = [
+  { path: '/login', name: LOGIN_ROUTE, component: LoginView, meta: { public: true, title: '登录' } },
+  {
+    path: '/',
+    component: AppLayout,
+    children: [
+      // The guard replaces this with HOME_PATHS[role]; the component is never shown.
+      { path: '', name: HOME_ROUTE, component: Empty },
+
+      // Menu order follows US-06: 数据源、数据集、图表、仪表盘、用户管理.
+      { path: 'datasources', name: 'datasources', component: PlaceholderView, meta: { roles: ADMIN, title: '数据源', menu: true } },
+      { path: 'datasources/new', component: PlaceholderView, meta: { roles: ADMIN, title: '新建数据源' } },
+      { path: `datasources/${ID}`, component: PlaceholderView, meta: { roles: ADMIN, title: '数据源详情' } },
+      { path: `datasources/${ID}/edit`, component: PlaceholderView, meta: { roles: ADMIN, title: '编辑数据源' } },
+
+      { path: 'datasets', name: 'datasets', component: PlaceholderView, meta: { roles: WRITERS, title: '数据集', menu: true } },
+      { path: 'datasets/new', component: PlaceholderView, meta: { roles: WRITERS, title: '新建数据集' } },
+      { path: 'datasets/new-sql', component: PlaceholderView, meta: { roles: ADMIN, title: '新建 SQL 数据集' } },
+      { path: `datasets/${ID}`, component: PlaceholderView, meta: { roles: WRITERS, title: '数据集详情' } },
+
+      { path: 'charts', name: 'charts', component: PlaceholderView, meta: { title: '图表', menu: true } },
+      { path: 'charts/new', component: PlaceholderView, meta: { roles: WRITERS, title: '新建图表' } },
+      { path: `charts/${ID}`, component: PlaceholderView, meta: { title: '查看图表' } },
+      { path: `charts/${ID}/edit`, component: PlaceholderView, meta: { roles: WRITERS, title: '编辑图表' } },
+
+      { path: 'dashboards', name: 'dashboards', component: PlaceholderView, meta: { title: '仪表盘', menu: true } },
+      { path: `dashboards/${ID}`, component: PlaceholderView, meta: { title: '仪表盘' } },
+
+      { path: 'users', name: 'users', component: PlaceholderView, meta: { roles: ADMIN, title: '用户管理', menu: true } },
+
+      { path: '403', component: ForbiddenView, meta: { public: true, title: '无权访问' } },
+      // Unknown paths match this one (first of the two identical patterns).
+      { path: ':pathMatch(.*)*', name: NOT_FOUND_ROUTE, component: NotFoundView, meta: { public: true, title: '页面不存在' } },
+      // Only reached by name from the guard, so the 403 page shows under the original URL (架构 §3.2).
+      { path: ':pathMatch(.*)*', name: FORBIDDEN_ROUTE, component: ForbiddenView, meta: { public: true, title: '无权访问' } },
+    ],
+  },
+]
+
+export interface MenuItem {
+  path: string
+  title: string
+}
+
+/** Side menu for a role (US-06), from the routes marked `menu`. */
+export function menuFor(role: Role): MenuItem[] {
+  const items: MenuItem[] = []
+  for (const record of routes) {
+    for (const child of record.children ?? []) {
+      const meta = child.meta
+      if (!meta?.menu || !meta.title) continue
+      if (meta.roles && !meta.roles.includes(role)) continue
+      items.push({ path: `/${child.path}`, title: meta.title })
+    }
+  }
+  return items
+}
