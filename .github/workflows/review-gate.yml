@@ -11,8 +11,8 @@ on:
 
 permissions:
   contents: read
-  issues: write          # remove the review:pass label (labels live on the issues API)
-  pull-requests: read
+  issues: write
+  pull-requests: write   # removing a label from a PR needs this, issues: write alone gets HTTP 403
 
 # Runs for one PR queue up so an older run can never finish last and overwrite a newer result.
 concurrency:
