@@ -29,7 +29,7 @@
 7. 任务说明里写明：已推送的分支不要 rebase，跟进 main 用 `git merge origin/main`；每写完一篇就提交。
 
 ## 待办（C 阶段带上）
-- PRD / 章程 DoD 加"写接口必须做角色校验并附越权测试"（PR #7 评审提出）。
+- PRD 通用验收标准加"写接口必须做角色校验并附越权测试"（PR #7 评审提出）。是否同时改章程 §6 DoD，需另开 issue 由产品负责人确认。
 
 ## 备注
 - 已改用公开仓库 `taoking/ai-bi-practice`，`main` 开了分支保护（含管理员）：必过检查 docs / backend / frontend / review-gate，禁止 force push。
