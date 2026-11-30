@@ -5,7 +5,7 @@
 ## 当前状态
 - 阶段：**D Sprint 1 进行中**（2026-11-30 开始）：骨架、账号、数据源连接。计划见 [docs/05-迭代/Sprint-1.md](docs/05-迭代/Sprint-1.md)
 - 设计以 main 上 `docs/03-设计/`、`docs/04-决策/` 为准；G2 后的[独立审查](docs/07-工作流/2026-11-30-独立审查.md)由 #22（设计修订）、#24（review-gate）处理
-- Sprint 1 issue：#22～#37（Milestone `v1.0`）；其他未关：#19（Sprint 3 前，architect）、#8、#9（P2）
+- Sprint 1 issue：#22～#37、#40～#42（Milestone `v1.0`）；其他未关：#19（Sprint 3 前，architect）、#8、#9（P2）
 
 ## 阶段进度
 | 阶段 | 内容 | 状态 |
