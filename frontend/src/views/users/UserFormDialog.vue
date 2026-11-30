@@ -11,8 +11,8 @@ import {
   ElFormItem,
   ElInput,
   ElLoading,
-  ElOption,
-  ElSelect,
+  ElRadio,
+  ElRadioGroup,
   type FormInstance,
   type FormRules,
 } from 'element-plus'
@@ -167,19 +167,20 @@ function onVisibleChange(visible: boolean): void {
         prop="role"
         :error="fieldErrors.role"
       >
-        <el-select
+        <el-radio-group
           v-model="form.role"
-          name="role"
           :disabled="isSelf"
           data-test="role-select"
         >
-          <el-option
+          <el-radio
             v-for="r in roles"
             :key="r"
-            :label="ROLE_LABELS[r]"
             :value="r"
-          />
-        </el-select>
+            :data-test="`role-${r}`"
+          >
+            {{ ROLE_LABELS[r] }}
+          </el-radio>
+        </el-radio-group>
         <div
           v-if="isSelf"
           class="user-form__hint"
