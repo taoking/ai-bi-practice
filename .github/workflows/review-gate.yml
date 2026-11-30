@@ -3,11 +3,12 @@ name: Review Gate
 # 把"评审通过才能合并"变成必过检查：最新一条含 VERDICT 的 PR review 必须是 PASS，
 # 且针对当前 head 提交（用 GitHub 记录的 commit_id 比对），同时 PR 带 review:pass 标签。
 # 有新提交推上来时自动撤销 review:pass，强制重新评审。
+# No pull_request_review trigger: each event type gets its own check suite, and a run fired by the
+# review (before the reviewer adds the label) stays red even after the labeled run turns green,
+# which blocks the merge. The reviewer always changes a review:* label, so `labeled` recomputes.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
-  pull_request_review:
-    types: [submitted]
 
 permissions:
   contents: read

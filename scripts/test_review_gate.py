@@ -47,6 +47,13 @@ class DecideTest(unittest.TestCase):
         ok, _ = decide([review(None, HEAD, "2026-11-30T11:00:00Z", body=template)], HEAD, {"review:pass"})
         self.assertFalse(ok)
 
+    def test_bot_reviews_are_ignored(self):
+        bot = review("PASS", HEAD, "2026-11-30T12:00:00Z")
+        bot["user"] = {"login": "github-actions[bot]", "type": "Bot"}
+        reviews = [review("CHANGES_REQUESTED", HEAD, "2026-11-30T11:00:00Z"), bot]
+        ok, _ = decide(reviews, HEAD, {"review:pass"})
+        self.assertFalse(ok)
+
 
 if __name__ == "__main__":
     unittest.main()
