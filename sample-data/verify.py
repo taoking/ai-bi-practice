@@ -18,7 +18,7 @@ database and a network named bi-sample-verify* are created and removed
 (keep them with --keep).
 
 Usage:
-  python3 sample-data/verify.py [--keep]
+  python3 sample-data/verify.py [--keep] [--pg-image IMG] [--mysql-image IMG]
 """
 from __future__ import annotations
 
@@ -32,8 +32,7 @@ from pathlib import Path
 
 import generate as gen
 
-PG_IMAGE = "postgres:18.7"
-MYSQL_IMAGE = "mysql:8.4.13"
+IMAGES = {"pg": "postgres:18.7", "mysql": "mysql:8.4.13"}  # ADR-001
 NET = "bi-sample-verify"
 PG = "bi-sample-verify-pg"
 MY = "bi-sample-verify-mysql"
@@ -84,15 +83,15 @@ def start() -> None:
         "-e", "POSTGRES_USER=postgres", "-e", f"POSTGRES_PASSWORD={PW['pg_super']}", "-e", "POSTGRES_DB=sample",
         "-e", f"SAMPLE_PG_READER_PASSWORD={PW['pg_reader']}",
         "-e", f"SAMPLE_PG_WRITER_PASSWORD={PW['pg_writer']}",
-        "-v", f"{ROOT / 'pg'}:/docker-entrypoint-initdb.d:ro", PG_IMAGE], check=True)
+        "-v", f"{ROOT / 'pg'}:/docker-entrypoint-initdb.d:ro", IMAGES["pg"]], check=True)
     sh(["docker", "run", "-d", "--name", MY, "--network", NET,
         "-e", f"MYSQL_ROOT_PASSWORD={PW['my_root']}",
         "-e", f"SAMPLE_MYSQL_READER_PASSWORD={PW['my_reader']}",
         "-e", f"SAMPLE_MYSQL_WRITER_PASSWORD={PW['my_writer']}",
-        "-v", f"{ROOT / 'mysql'}:/docker-entrypoint-initdb.d:ro", MYSQL_IMAGE], check=True)
-    sh(["docker", "run", "-d", "--name", PG_CLI, "--network", NET, "--entrypoint", "sleep", PG_IMAGE, "infinity"],
+        "-v", f"{ROOT / 'mysql'}:/docker-entrypoint-initdb.d:ro", IMAGES["mysql"]], check=True)
+    sh(["docker", "run", "-d", "--name", PG_CLI, "--network", NET, "--entrypoint", "sleep", IMAGES["pg"], "infinity"],
        check=True)
-    sh(["docker", "run", "-d", "--name", MY_CLI, "--network", NET, "--entrypoint", "sleep", MYSQL_IMAGE, "infinity"],
+    sh(["docker", "run", "-d", "--name", MY_CLI, "--network", NET, "--entrypoint", "sleep", IMAGES["mysql"], "infinity"],
        check=True)
 
 
@@ -211,7 +210,8 @@ SELECT r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolbypass
        (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE n.nspname = 'sample' AND c.relkind IN ('r', 'v') AND has_table_privilege(c.oid, 'SELECT')),
        (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-         WHERE c.relkind = 'S' AND n.nspname NOT LIKE 'pg_%' AND has_sequence_privilege(c.oid, 'UPDATE'))
+         WHERE c.relkind = 'S' AND n.nspname NOT LIKE 'pg_%'
+           AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(c.oid, 'UPDATE') ELSE false END)
   FROM pg_roles r WHERE r.rolname = current_user;
 """
 
@@ -253,9 +253,11 @@ def check_accounts_pg() -> None:
 
 def check_accounts_mysql() -> None:
     r = my_run("root", PW["my_root"], "SHOW GRANTS;")
-    record("mysql: root logs in with ALL PRIVILEGES ON *.*",
-           r.returncode == 0 and "GRANT ALL PRIVILEGES ON *.* TO `root`@`%` WITH GRANT OPTION" in r.stdout,
-           r.stderr.strip() or r.stdout[:200])
+    # MySQL 8 lists the static privileges one by one instead of ALL PRIVILEGES
+    root_ok = any(ln.startswith("GRANT ") and " SUPER," in ln and ln.endswith(" ON *.* TO `root`@`%` WITH GRANT OPTION")
+                  for ln in r.stdout.splitlines())
+    record("mysql: root logs in with SUPER ... ON *.* WITH GRANT OPTION", r.returncode == 0 and root_ok,
+           r.stdout[:300] or r.stderr.strip())
     bad = my_run("bi_reader", "wrong-password", "SELECT 1;")
     record("mysql: wrong password is rejected", bad.returncode != 0 and "1045" in bad.stderr, bad.stderr.strip())
     want = {
@@ -480,7 +482,11 @@ def check_slow_view() -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--keep", action="store_true", help="keep the containers running afterwards")
+    ap.add_argument("--pg-image", default=IMAGES["pg"], help=f"default {IMAGES['pg']}")
+    ap.add_argument("--mysql-image", default=IMAGES["mysql"], help=f"default {IMAGES['mysql']}")
     args = ap.parse_args()
+    IMAGES.update(pg=args.pg_image, mysql=args.mysql_image)
+    print(f"images: {IMAGES['pg']}, {IMAGES['mysql']}")
     t0 = time.monotonic()
     try:
         start()
