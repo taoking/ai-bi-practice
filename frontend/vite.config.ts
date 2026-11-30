@@ -9,5 +9,13 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    server: {
+      deps: {
+        // Let Vite transform Element Plus in tests too. Loaded by Node directly, its
+        // `import AsyncValidator from 'async-validator'` (a CJS package) gets the module
+        // object instead of the class, and el-form validation silently passes.
+        inline: ['element-plus'],
+      },
+    },
   },
 })

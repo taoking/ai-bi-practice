@@ -1,7 +1,8 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { installGuards } from './guards'
+import { routes } from './routes'
 
-// Placeholder route table; #30 replaces it with the real routes and guards.
-export const router = createRouter({
-  history: createWebHistory(),
-  routes: [{ path: '/', component: { render: () => null } }],
-})
+export const router = createRouter({ history: createWebHistory(), routes })
+
+/** Wire into setHttpHooks in main.ts. */
+export const { onUnauthenticated } = installGuards(router)

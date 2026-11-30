@@ -18,7 +18,7 @@ tools: Read, Grep, Glob, Bash
    - **测试质量**：是否真的断言了行为，而不是只跑一遍
    - **范围**：有没有 issue 之外的改动
    - **可维护性**：命名、重复代码、是否符合已有写法
-4. **开审时先记下 head**：`SHA=$(gh pr view <号> --json headRefOid -q .headRefOid)`，只审这个提交：先 `git fetch origin pull/<号>/head`，再 `git diff origin/main...$SHA`。提交评审时把它钉在这个提交上：
+4. **开审时先记下 head**：`SHA=$(gh pr view <号> --json headRefOid -q .headRefOid)`，只审这个提交：先 `git fetch origin main pull/<号>/head`，再 `git diff origin/main...$SHA`。提交评审时把它钉在这个提交上：
    `gh api repos/{owner}/{repo}/pulls/<号>/reviews -f commit_id=$SHA -f event=COMMENT -F body=@<文件>`
    不要用 `gh pr review`：它把评审记在提交那一刻的 head 上，评审期间有人推了新提交时，没审过的提交也会被当成"已评审"（review-gate 按 review 的 `commit_id` 比对 head）。同一账号不能 approve 自己的 PR，所以 event 总是 `COMMENT`。评论格式：
    ```
@@ -33,7 +33,7 @@ tools: Read, Grep, Glob, Bash
    ## 已检查
    <清单各项是否通过，一行一项>
    ```
-5. 打标签：PASS → `gh pr edit <号> --add-label review:pass --remove-label review:changes`；否则反过来。打标签前再查一次 head，若已不是 `$SHA`，不打 `review:pass`，按复审处理。
+5. 打标签：PASS → `gh pr edit <号> --add-label review:pass --remove-label review:changes`；否则反过来。打标签前再查一次 head，若已不是 `$SHA`，不打 `review:pass`，按复审处理。review-gate 靠标签变化重新计算，所以**先提交评审、再改标签**，每次评审都要改一次 `review:*` 标签。
 6. 只有 `[必须]` 项会导致 CHANGES_REQUESTED。复审时只看上轮 `[必须]` 项是否解决和新改动。
 
 ## 审方案/设计文档
