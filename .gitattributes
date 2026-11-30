@@ -1,0 +1,6 @@
+# Shell and SQL scripts run inside Linux containers; CRLF breaks them.
+*.sh  text eol=lf
+*.sql text eol=lf
+
+# Produced by sample-data/generate.py: collapsed in diffs, excluded from language stats.
+sample-data/*/10-schema-and-data.sql linguist-generated
