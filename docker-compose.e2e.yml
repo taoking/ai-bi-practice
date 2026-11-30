@@ -1,0 +1,18 @@
+# E2E override (架构 §1.2 "E2E 环境隔离"). Always used together with docker-compose.yml under an
+# `aibi-e2e-*` project name; the reset script refuses to touch anything without the org.aibi.env=e2e label.
+#   docker compose -p aibi-e2e-local -f docker-compose.yml -f docker-compose.e2e.yml --env-file e2e/.env.e2e up -d --build --wait
+services:
+  frontend:
+    labels: { org.aibi.env: e2e }
+  backend:
+    labels: { org.aibi.env: e2e }
+  metadb:
+    labels: { org.aibi.env: e2e }
+  sample-pg:
+    labels: { org.aibi.env: e2e }
+  sample-mysql:
+    labels: { org.aibi.env: e2e }
+
+volumes:
+  metadb-data:
+    labels: { org.aibi.env: e2e }
