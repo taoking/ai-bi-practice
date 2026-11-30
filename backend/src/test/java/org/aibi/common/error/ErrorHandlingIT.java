@@ -20,9 +20,12 @@ import jakarta.validation.constraints.Size;
 import org.aibi.TestcontainersConfig;
 import org.aibi.common.web.RequestIdFilter;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -49,6 +52,7 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureMockMvc
+@ExtendWith(OutputCaptureExtension.class)
 @Import({TestcontainersConfig.class, ErrorHandlingIT.ProbeConfig.class})
 class ErrorHandlingIT {
 
@@ -236,6 +240,25 @@ class ErrorHandlingIT {
         assertErrorBody(reply, 500, "INTERNAL_ERROR");
         assertThat(reply.json().get("message").asString()).isEqualTo("服务器内部错误");
         assertThat(reply.body()).doesNotContain("jdbc:", "secret", "IllegalStateException", "at org.");
+    }
+
+    /** 架构 §2.10 / §7: Boot 4.1 ECS output puts MDC entries such as requestId at the top level of each line. */
+    @Test
+    void errorLogLineIsStructuredJsonWithTheRequestId(CapturedOutput output) throws Exception {
+        send(get("/api/probe/boom").header("X-Request-Id", "log-req-7"));
+
+        JsonNode line = output.getAll().lines()
+                .filter(l -> l.startsWith("{") && l.contains("\"log-req-7\""))
+                .map(JSON::readTree)
+                .filter(json -> "unexpected error".equals(json.path("message").asString()))
+                .findFirst().orElseThrow();
+        assertThat(line.get("requestId").asString()).isEqualTo("log-req-7");
+        assertThat(line.at("/log/level").asString()).isEqualTo("ERROR");
+        assertThat(line.at("/log/logger").asString()).isEqualTo(GlobalExceptionHandler.class.getName());
+        assertThat(line.has("@timestamp")).isTrue();
+        assertThat(line.at("/service/name").asString()).isEqualTo("bi-backend");
+        // The stack trace belongs in the log, and only there.
+        assertThat(line.at("/error/stack_trace").asString()).contains("IllegalStateException");
     }
 
     @Test
