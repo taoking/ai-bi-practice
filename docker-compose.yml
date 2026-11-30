@@ -1,0 +1,117 @@
+# One-command stack (PRD US-80, docs/03-设计/架构.md §1.2). Secrets come from .env (see .env.example).
+# Rules for E2E isolation (架构 §1.2): no container_name, no `name:` on volumes/networks, no external resources.
+name: aibi
+
+services:
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "${BI_HTTP_PORT:-8080}:80"
+    networks: [edge]
+    depends_on:
+      backend:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  backend:
+    build:
+      context: ./backend
+    networks: [edge, data]
+    depends_on:
+      metadb:
+        condition: service_healthy
+    # BI_TRUSTED_PROXIES is deliberately not passed: an empty value would make Tomcat trust no proxy.
+    # Set it in docker-compose.override.yml only when the default private ranges are wrong.
+    environment:
+      BI_DB_URL: jdbc:postgresql://metadb:5432/${METADB_DB:-bi}
+      BI_DB_USERNAME: ${METADB_APP_USER:-bi_app}
+      BI_DB_PASSWORD: ${METADB_APP_PASSWORD:?METADB_APP_PASSWORD is required}
+      BI_ENCRYPTION_KEY: ${BI_ENCRYPTION_KEY:-}
+      BI_ADMIN_USERNAME: ${BI_ADMIN_USERNAME:-}
+      BI_ADMIN_PASSWORD: ${BI_ADMIN_PASSWORD:-}
+      BI_SESSION_IDLE_MINUTES: ${BI_SESSION_IDLE_MINUTES:-30}
+      BI_COOKIE_SECURE: ${BI_COOKIE_SECURE:-false}
+      BI_MAX_REQUEST_BYTES: ${BI_MAX_REQUEST_BYTES:-1048576}
+      BI_LOGIN_MAX_FAILURES_PER_USER_IP: ${BI_LOGIN_MAX_FAILURES_PER_USER_IP:-5}
+      BI_LOGIN_MAX_FAILURES_PER_IP: ${BI_LOGIN_MAX_FAILURES_PER_IP:-20}
+      BI_LOGIN_WINDOW_MINUTES: ${BI_LOGIN_WINDOW_MINUTES:-15}
+      BI_QUERY_MAX_ROWS: ${BI_QUERY_MAX_ROWS:-10000}
+      BI_QUERY_TIMEOUT_SECONDS: ${BI_QUERY_TIMEOUT_SECONDS:-30}
+      BI_FIELD_VALUES_LIMIT: ${BI_FIELD_VALUES_LIMIT:-1000}
+      BI_POOL_MAX_SIZE: ${BI_POOL_MAX_SIZE:-5}
+      BI_POOL_CONNECTION_TIMEOUT_MS: ${BI_POOL_CONNECTION_TIMEOUT_MS:-5000}
+      BI_POOL_IDLE_TIMEOUT_MS: ${BI_POOL_IDLE_TIMEOUT_MS:-600000}
+      BI_CONNECTION_TEST_TIMEOUT_SECONDS: ${BI_CONNECTION_TEST_TIMEOUT_SECONDS:-10}
+      BI_SYNC_TIMEOUT_SECONDS: ${BI_SYNC_TIMEOUT_SECONDS:-120}
+      BI_SYNC_MAX_TABLES: ${BI_SYNC_MAX_TABLES:-5000}
+      BI_METADB_SERVICE_HOSTS: ${BI_METADB_SERVICE_HOSTS:-metadb}
+      BI_LOG_LEVEL: ${BI_LOG_LEVEL:-INFO}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  metadb:
+    image: postgres:18.7
+    networks: [data]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${METADB_SUPERUSER_PASSWORD:?METADB_SUPERUSER_PASSWORD is required}
+      POSTGRES_DB: ${METADB_DB:-bi}
+      METADB_APP_USER: ${METADB_APP_USER:-bi_app}
+      METADB_APP_PASSWORD: ${METADB_APP_PASSWORD:?METADB_APP_PASSWORD is required}
+    volumes:
+      - metadb-data:/var/lib/postgresql
+      - ./deploy/metadb/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # $$ keeps the variable for the container shell; TCP (-h) only answers after init scripts finish.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  sample-pg:
+    image: postgres:18.7
+    networks: [data]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: sample
+      POSTGRES_PASSWORD: ${SAMPLE_PG_SUPERUSER_PASSWORD:?SAMPLE_PG_SUPERUSER_PASSWORD is required}
+      SAMPLE_PG_READER_PASSWORD: ${SAMPLE_PG_READER_PASSWORD:?SAMPLE_PG_READER_PASSWORD is required}
+      SAMPLE_PG_WRITER_PASSWORD: ${SAMPLE_PG_WRITER_PASSWORD:?SAMPLE_PG_WRITER_PASSWORD is required}
+    volumes:
+      - ./sample-data/pg:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d sample"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  sample-mysql:
+    image: mysql:8.4.13
+    networks: [data]
+    environment:
+      MYSQL_ROOT_PASSWORD: ${SAMPLE_MYSQL_ROOT_PASSWORD:?SAMPLE_MYSQL_ROOT_PASSWORD is required}
+      SAMPLE_MYSQL_READER_PASSWORD: ${SAMPLE_MYSQL_READER_PASSWORD:?SAMPLE_MYSQL_READER_PASSWORD is required}
+      SAMPLE_MYSQL_WRITER_PASSWORD: ${SAMPLE_MYSQL_WRITER_PASSWORD:?SAMPLE_MYSQL_WRITER_PASSWORD is required}
+    volumes:
+      - ./sample-data/mysql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+networks:
+  edge: {}
+  data: {}
+
+volumes:
+  metadb-data: {}

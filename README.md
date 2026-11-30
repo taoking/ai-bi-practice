@@ -29,7 +29,21 @@ A 立项 → B 方案探索 →【G1 取舍定版本】→ C 设计 →【G2 设
 - `docs/05-迭代/`：每个 Sprint 的计划、实际、复盘
 - `docs/06-变更/`：需求变更单
 - `docs/07-工作流/`：[关口记录](docs/07-工作流/关口记录.md)、[agent调度日志](docs/07-工作流/agent调度日志.md)、[工作流手册](docs/07-工作流/工作流手册.md)
-- `backend/`、`frontend/`、`e2e/`、`deploy/`：G1 后创建
+- `backend/`、`frontend/`：后端、前端；`sample-data/`：示例库；`deploy/`：部署用脚本；`e2e/`：E2E（Sprint 1 末）
 
 ## 怎么开始
 在本目录启动 Claude Code（这样项目 agent 和 CLAUDE.md 才会加载），让它读 PROGRESS.md 接着做。
+
+## 本地运行（Docker Compose）
+只需要 Docker。
+```sh
+cp .env.example .env        # 把 change-me 都换掉；BI_ENCRYPTION_KEY 用 openssl rand -base64 32 生成
+docker compose up -d --build --wait
+```
+- 打开 `http://localhost:8080`（端口改 `.env` 里的 `BI_HTTP_PORT`）。只有 Nginx 对宿主机开放端口，后端和数据库只在 compose 内部网络。
+- 首次启动用 `BI_ADMIN_USERNAME` / `BI_ADMIN_PASSWORD` 登录（登录功能随 Sprint 1 的 #29 上线）。
+- 示例数据源：`sample-pg`（端口 5432，库 `sample`）、`sample-mysql`（端口 3306，库 `sample`），只读账号 `bi_reader`，密码见 `.env`。说明见 [sample-data/README.md](sample-data/README.md)。
+- 改了示例库初始化脚本后只重建示例库：`docker compose up -d --force-recreate --renew-anon-volumes sample-pg sample-mysql`。
+- **不要在开发 / 演示环境用 `docker compose down -v`**：会连元数据库卷 `aibi_metadb-data` 一起删掉。E2E 用独立项目（`aibi-e2e-*`）和覆盖文件 `docker-compose.e2e.yml`，见《[架构](docs/03-设计/架构.md)》§1.2。
+- 元数据库的应用账号只在空卷首次启动时创建；之后改 `METADB_APP_PASSWORD` 要先用 `postgres` 账号 `ALTER ROLE`。
+- 从空机器（只有 Docker）到能登录的时间，在 Sprint 1 末实测后写进用户手册（PRD US-80〔人工〕）。
