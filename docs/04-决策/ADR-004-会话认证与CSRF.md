@@ -1,7 +1,7 @@
 # ADR-004 会话认证与 CSRF
 
 - 状态：提议（G2 确认后改为"已接受"）
-- 日期：2026-11-30
+- 日期：2026-11-30（第 2 版：按 PR #13 第 1 轮评审修订登录流程、限流取 IP 的方式和校验顺序）
 - 关联：issue #11；[方案选项对比](../01-方案探索/方案选项对比.md) §7、§8.2；[PRD](../03-设计/PRD.md) §2.1、§2.2、US-02～US-05、US-08；功能 PF-01、AC-10
 
 ## 背景
@@ -42,14 +42,18 @@ v1 要做本地账号登录、三种角色、登出、禁用用户立即生效�
 
 ### 登录与会话
 1. 登录接口是 JSON 接口（`POST /api/auth/login`，路径以 #12 为准），由控制器调用 `AuthenticationManager` 完成认证，不用 Spring Security 的表单登录和重定向。成功返回 200 和当前用户信息。
-2. 认证成功后**更换会话 ID**（防会话固定），并把认证信息存进会话（Spring Security 7 要显式保存 `SecurityContext`，用 `HttpSessionSecurityContextRepository`）。
+2. 控制器自己处理登录时，`AbstractAuthenticationProcessingFilter` 里的会话认证策略**不会自动执行**，要在认证成功后手动调用：
+   - 注入一个 `CompositeSessionAuthenticationStrategy`，包含 `ChangeSessionIdAuthenticationStrategy`（更换会话 ID，防会话固定）和 `CsrfAuthenticationStrategy`（轮换 CSRF Token），调用其 `onAuthentication(...)`；
+   - 再用 `HttpSessionSecurityContextRepository.saveContext(...)` 显式保存（Spring Security 7 不会自动保存）。
+   - 保存进会话的 `Authentication` 只含用户 ID 和认证时间，**不含角色**（见第 7 条）。
+   - 测试：登录前后会话 Cookie 不同；登录前取到的 CSRF Token 在登录后失效。
 3. 会话 Cookie：名称由 #12 定；`HttpOnly`、`SameSite=Lax`、`Path=/`；`Secure` 由 `BI_COOKIE_SECURE` 控制（本地 compose 走 HTTP，默认 false；上 HTTPS 时必须设为 true）。
 4. 空闲超时 `BI_SESSION_IDLE_MINUTES`，默认 30 分钟。
 5. 未登录访问受保护接口返回 401 JSON（自定义 `AuthenticationEntryPoint`），不重定向；无权限返回 403 JSON（自定义 `AccessDeniedHandler`）。错误体按 PRD §2.4。
 6. 登出接口 `POST /api/auth/logout`：使会话失效，清除会话 Cookie，返回 204。
 
 ### 每个请求重新加载用户
-7. 会话里只存用户 ID。每个请求由过滤器按 ID 从元数据库读一次用户（`id`、`role`、`enabled`、`passwordChangedAt`）：
+7. 会话里只存用户 ID 和认证时间。每个请求由一个过滤器（放在 `SecurityContextHolderFilter` 之后、授权过滤器之前）按 ID 从元数据库读一次用户（`id`、`role`、`enabled`、`passwordChangedAt`），用库里的角色**重新构造本次请求的 `Authentication`** 放进 `SecurityContextHolder`，不写回会话：
    - 用户不存在或已禁用 → 使会话失效，返回 401；
    - 管理员重置过密码（`passwordChangedAt` 晚于会话的认证时间）→ 同上；
    - 角色以库里的值为准，所以角色变更从下一个请求起生效。
@@ -57,18 +61,25 @@ v1 要做本地账号登录、三种角色、登出、禁用用户立即生效�
 
 ### CSRF
 8. `http.csrf(csrf -> csrf.spa())`。前端 HTTP 封装从 `XSRF-TOKEN` Cookie 读值，放进 `X-XSRF-TOKEN` 请求头。
-9. 提供一个 `GET /api/auth/csrf`（不需要登录，返回 204），作用是让后端生成 Token 并写 Cookie。前端在应用启动时、登录成功后、登出后各调一次（Spring Security 在认证成功和登出时会清掉 Token Cookie）。
+9. 提供一个 `GET /api/auth/csrf`（不需要登录，返回 204），作用是让后端生成 Token 并写 Cookie（Token 默认延迟生成）。前端在应用启动时、登录成功后、登出后各调一次：登录时第 2 条的 `CsrfAuthenticationStrategy` 会轮换 Token，登出时 Spring Security 的登出处理会清除 Token，两种情况下旧 Token 都不能再用。
 10. 登录、登出也受 CSRF 保护（防"登录 CSRF"）。
 11. CSRF 失败返回 403，错误码 `CSRF_INVALID`；前端按 PRD §2.2 重新取 Token 并自动重试一次。
 
 ### 登录限流
-12. 内存计数（Boot 已管理 Caffeine 3.2.4，可直接用），按"用户名"和"IP"两个维度、15 分钟滑动窗口，阈值见 PRD US-04。IP 取 Nginx 传来的 `X-Forwarded-For` 的第一个值，后端只信任来自 compose 内部网络的代理（Spring Boot `server.forward-headers-strategy=native` 加 Tomcat 可信代理配置，具体由 #12 定）。
+12. 内存计数（Boot 已管理 Caffeine 3.2.4，可直接用），按"（用户名, IP）"和"IP"两个维度、15 分钟窗口，阈值见 PRD US-04。不单独按用户名封锁，避免任何人每 15 分钟输错 5 次就把 admin 锁死。
+13. **客户端 IP 的取法与信任边界**：
+   - 信任边界：只有 compose 里的 Nginx 是可信代理。后端端口**不对宿主机发布**（compose 里不写 `ports`，只在内部网络暴露），所以能连到后端的只有 Nginx 和同一网络里的服务。
+   - Nginx：`proxy_set_header X-Forwarded-For $remote_addr;`（**覆盖**，不用会保留客户端原值的 `$proxy_add_x_forwarded_for`），同时设 `X-Real-IP $remote_addr`。客户端自己带的 `X-Forwarded-For` 因此被丢弃。
+   - 后端：`server.forward-headers-strategy=native`，Tomcat `RemoteIpValve` 的 `internal-proxies` 配成 compose 内部网段（配置项，#12 定默认值）。`RemoteIpValve` 从右往左取第一个不在可信代理列表里的地址，配合 Nginx 的覆盖写法，结果就是 Nginx 看到的 `$remote_addr`。
+   - 以后在 Nginx 前面再加一层负载均衡时，要把那一层加进可信代理，并改成取"可信代理追加的最右一个值"，不能取第一个值。
+   - 测试（PRD US-04）：经 Nginx 发登录请求并自带伪造的 `X-Forwarded-For: 1.2.3.4`，失败计数仍落在真实 IP 上；换不同的伪造值不能绕过 IP 维度的限流。
 
 ### 密码
-13. `PasswordEncoderFactories.createDelegatingPasswordEncoder()`，默认 BCrypt，存储带 `{bcrypt}` 前缀。密码长度规则见 PRD US-05（UTF-8 不超过 72 字节，避免 BCrypt 截断）。
+14. `PasswordEncoderFactories.createDelegatingPasswordEncoder()`，默认 BCrypt，存储带 `{bcrypt}` 前缀。密码长度规则见 PRD US-05（UTF-8 不超过 72 字节，避免 BCrypt 截断）。
 
-### 角色校验的写法
-14. 统一用方法级注解（`@PreAuthorize` 或自定义注解，#12 定一种），所有者校验放在服务层的一个公共方法里（如 `OwnershipGuard.check(resource, currentUser)`），不在控制器里各写各的。PRD §2.3 的越权测试按接口逐个覆盖。
+### 角色校验的写法与校验顺序
+15. 角色用方法级注解（`@PreAuthorize` 或自定义注解，#12 定一种）写在控制器方法上；所有者校验放在服务层的一个公共方法里（如 `OwnershipGuard.check(resource, currentUser)`），不在控制器里各写各的。PRD §2.3 的越权测试按接口逐个覆盖。
+16. 这种写法决定了错误的先后顺序（PRD §2.5 按此书写）：过滤器链里 `CsrfFilter` 在授权之前，所以非 GET 请求先查 CSRF（未登录且没带 Token 的 POST 得到 403 `CSRF_INVALID`，不是 401）；然后是"必须登录"的 URL 规则（401）；然后 Spring MVC 解析参数，`@RequestBody` 反序列化和 `@Valid` 校验失败得到 400；然后才执行方法上的角色注解（403），再进服务层查资源（404）、查所有者（403）、乐观锁（409）。不为了"角色先于请求体"把角色规则挪到 URL 配置里：URL 规则和接口一多就难以对照，评审成本更高；代价是无权角色发送非法请求体时看到的是 400，这不泄露资源信息，可以接受。
 
 ## 后果
 
