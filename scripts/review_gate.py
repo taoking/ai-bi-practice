@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Review gate: pass only when the latest VERDICT review is PASS on the current head commit.
 
-Reads PR reviews from the GitHub API (reviewers submit with `gh pr review --comment`,
-so verdicts live in PR reviews, not issue comments) and compares each review's
-`commit_id`, recorded by GitHub, with the PR head SHA. The `review:pass` label is
+Reads PR reviews from the GitHub API (verdicts live in PR reviews, not issue comments)
+and compares each review's `commit_id` with the PR head SHA. Reviewers pin `commit_id`
+to the commit they actually read (.claude/agents/reviewer.md step 4). The `review:pass` label is
 still required as the reviewer's explicit sign-off.
 
 Usage (in CI): review_gate.py <repo> <pr-number>
@@ -14,7 +14,7 @@ import re
 import subprocess
 import sys
 
-VERDICT_RE = re.compile(r"^\s*VERDICT:\s*(PASS|CHANGES_REQUESTED)\b", re.MULTILINE)
+VERDICT_RE = re.compile(r"^\s*VERDICT:\s*(PASS|CHANGES_REQUESTED)\s*$", re.MULTILINE)
 PASS_LABEL = "review:pass"
 
 

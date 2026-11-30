@@ -42,6 +42,11 @@ class DecideTest(unittest.TestCase):
         ok, _ = decide(reviews, HEAD, {"review:pass"})
         self.assertTrue(ok)
 
+    def test_template_line_is_not_a_verdict(self):
+        template = "## 评审结论\nVERDICT: PASS | CHANGES_REQUESTED\n"
+        ok, _ = decide([review(None, HEAD, "2026-11-30T11:00:00Z", body=template)], HEAD, {"review:pass"})
+        self.assertFalse(ok)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,8 +11,13 @@ on:
 
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
+  issues: write          # remove the review:pass label (labels live on the issues API)
+  pull-requests: read
+
+# Runs for one PR queue up so an older run can never finish last and overwrite a newer result.
+concurrency:
+  group: review-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
 
 jobs:
   review-gate:
