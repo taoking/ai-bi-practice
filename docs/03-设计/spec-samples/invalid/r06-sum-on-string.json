@@ -1,0 +1,23 @@
+{
+  "description": "字符串字段不能 SUM",
+  "expect": {
+    "path": "measures[0].aggregation",
+    "reason": "AGGREGATION_NOT_ALLOWED"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 101,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}

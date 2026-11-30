@@ -1,0 +1,130 @@
+{
+  "description": "过滤条件超过 20 个",
+  "expect": {
+    "path": "filters",
+    "reason": "VALUE_COUNT"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "filters": [
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      }
+    ]
+  }
+}

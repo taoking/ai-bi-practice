@@ -1,0 +1,8 @@
+# Redocly CLI 配置，只用于校验 openapi.yaml：
+#   npx --yes @redocly/cli@2.84.0 lint --config docs/03-设计/redocly.yaml docs/03-设计/openapi.yaml
+extends:
+  - recommended
+rules:
+  # GET /api/health 和 GET /api/auth/csrf 是公开接口，不会返回 4xx；
+  # 其余每个操作都至少有 401，由评审对照 x-error-codes 检查。
+  operation-4xx-response: off

@@ -1,0 +1,24 @@
+{
+  "description": "饼图：limit 50",
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "PIE",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 105,
+        "aggregation": "SUM"
+      }
+    ],
+    "limit": 50,
+    "options": {
+      "donut": true,
+      "showPercent": true
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "description": "明细表：明细模式，UNKNOWN 字段可以作为明细列，隐藏字段可以用",
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "TABLE",
+    "mode": "DETAIL",
+    "columns": [
+      {
+        "fieldId": 101
+      },
+      {
+        "fieldId": 102
+      },
+      {
+        "fieldId": 108
+      },
+      {
+        "fieldId": 107
+      }
+    ],
+    "limit": 100,
+    "options": {
+      "pageSize": 50
+    }
+  }
+}

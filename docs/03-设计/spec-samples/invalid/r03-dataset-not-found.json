@@ -1,0 +1,23 @@
+{
+  "description": "数据集不存在",
+  "expect": {
+    "path": "datasetId",
+    "reason": "DATASET_NOT_FOUND"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 999,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}

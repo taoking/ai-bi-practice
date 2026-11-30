@@ -1,0 +1,70 @@
+{
+  "description": "柱状图：各种过滤运算符",
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 105,
+        "aggregation": "COUNT"
+      }
+    ],
+    "filters": [
+      {
+        "fieldId": 101,
+        "operator": "IN",
+        "values": [
+          "华东",
+          "华北"
+        ]
+      },
+      {
+        "fieldId": 108,
+        "operator": "CONTAINS",
+        "values": [
+          "50%"
+        ]
+      },
+      {
+        "fieldId": 104,
+        "operator": "GT",
+        "values": [
+          100.5
+        ]
+      },
+      {
+        "fieldId": 105,
+        "operator": "NE",
+        "values": [
+          0
+        ]
+      },
+      {
+        "fieldId": 103,
+        "operator": "BETWEEN",
+        "values": [
+          "2026-01-01T00:00:00",
+          "2026-01-31T23:59:59"
+        ]
+      },
+      {
+        "fieldId": 103,
+        "operator": "LTE",
+        "values": [
+          "2026-02-01"
+        ]
+      },
+      {
+        "fieldId": 102,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      }
+    ]
+  }
+}

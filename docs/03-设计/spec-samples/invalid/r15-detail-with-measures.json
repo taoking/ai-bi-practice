@@ -1,0 +1,24 @@
+{
+  "description": "明细模式不能有度量",
+  "expect": {
+    "path": "measures",
+    "reason": "CHANNEL_COUNT"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "TABLE",
+    "mode": "DETAIL",
+    "columns": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "description": "UNKNOWN 字段不能作维度",
+  "expect": {
+    "path": "dimensions[0].fieldId",
+    "reason": "FIELD_TYPE_UNSUPPORTED"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 107
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "description": "排序键不是已选的度量",
+  "expect": {
+    "path": "sorts[0]",
+    "reason": "SORT_KEY_INVALID"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "sorts": [
+      {
+        "fieldId": 105,
+        "aggregation": "SUM",
+        "direction": "DESC"
+      }
+    ]
+  }
+}

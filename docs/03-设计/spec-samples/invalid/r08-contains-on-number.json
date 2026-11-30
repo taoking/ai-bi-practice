@@ -1,0 +1,32 @@
+{
+  "description": "数值字段不能用 CONTAINS",
+  "expect": {
+    "path": "filters[0].operator",
+    "reason": "OPERATOR_NOT_ALLOWED"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "filters": [
+      {
+        "fieldId": 104,
+        "operator": "CONTAINS",
+        "values": [
+          "1"
+        ]
+      }
+    ]
+  }
+}

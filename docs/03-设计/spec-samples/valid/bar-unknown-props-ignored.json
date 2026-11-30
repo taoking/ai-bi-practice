@@ -1,0 +1,25 @@
+{
+  "description": "未知字段忽略：BAR 上的 columns 和顶层的 extra 都不报错",
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "MAX"
+      }
+    ],
+    "columns": [
+      {
+        "fieldId": 102
+      }
+    ],
+    "extra": "x"
+  }
+}

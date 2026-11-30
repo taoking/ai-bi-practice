@@ -1,0 +1,32 @@
+{
+  "description": "BETWEEN 只给了一个值",
+  "expect": {
+    "path": "filters[0].values",
+    "reason": "VALUE_COUNT"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "filters": [
+      {
+        "fieldId": 104,
+        "operator": "BETWEEN",
+        "values": [
+          1
+        ]
+      }
+    ]
+  }
+}

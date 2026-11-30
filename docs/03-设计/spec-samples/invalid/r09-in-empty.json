@@ -1,0 +1,30 @@
+{
+  "description": "IN 没有值",
+  "expect": {
+    "path": "filters[0].values",
+    "reason": "VALUE_COUNT"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "filters": [
+      {
+        "fieldId": 101,
+        "operator": "IN",
+        "values": []
+      }
+    ]
+  }
+}

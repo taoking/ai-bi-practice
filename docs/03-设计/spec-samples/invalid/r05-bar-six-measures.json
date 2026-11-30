@@ -1,0 +1,43 @@
+{
+  "description": "柱状图度量超过 5 个",
+  "expect": {
+    "path": "measures",
+    "reason": "CHANNEL_COUNT"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      },
+      {
+        "fieldId": 104,
+        "aggregation": "AVG"
+      },
+      {
+        "fieldId": 104,
+        "aggregation": "MIN"
+      },
+      {
+        "fieldId": 104,
+        "aggregation": "MAX"
+      },
+      {
+        "fieldId": 104,
+        "aggregation": "COUNT"
+      },
+      {
+        "fieldId": 105,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}

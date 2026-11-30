@@ -1,0 +1,20 @@
+{
+  "description": "柱状图：维度字段作度量（COUNT_DISTINCT），按周",
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 102,
+        "timeGrain": "WEEK"
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 101,
+        "aggregation": "COUNT_DISTINCT"
+      }
+    ]
+  }
+}

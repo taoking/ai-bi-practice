@@ -1,0 +1,32 @@
+{
+  "description": "日期字段不能用 NE",
+  "expect": {
+    "path": "filters[0].operator",
+    "reason": "OPERATOR_NOT_ALLOWED"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "filters": [
+      {
+        "fieldId": 102,
+        "operator": "NE",
+        "values": [
+          "2026-01-01"
+        ]
+      }
+    ]
+  }
+}

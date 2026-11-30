@@ -1,0 +1,23 @@
+{
+  "description": "字段不属于该数据集",
+  "expect": {
+    "path": "measures[0].fieldId",
+    "reason": "FIELD_NOT_FOUND"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 999,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}
