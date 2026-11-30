@@ -22,7 +22,6 @@ import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.junit.AnalyzeClasses;
-import com.tngtech.archunit.junit.ArchIgnore;
 import com.tngtech.archunit.junit.ArchTest;
 import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
@@ -89,7 +88,6 @@ class ArchitectureTest {
 
     // ---- rule 6: one role annotation per endpoint (架构 §2.5.3) ----------------------------------
 
-    @ArchIgnore(reason = "#41 adds the role annotations in common.security and annotates HealthController; enable there")
     @ArchTest
     static final ArchRule everyEndpointHasExactlyOneRoleAnnotation = Rules.oneRoleAnnotation(ROOT);
     @ArchTest

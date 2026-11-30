@@ -3,8 +3,6 @@ package org.aibi.common.error;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
-import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.List;
@@ -19,6 +17,9 @@ import jakarta.validation.constraints.Size;
 
 import org.aibi.TestcontainersConfig;
 import org.aibi.common.web.RequestIdFilter;
+import org.aibi.support.ApiClient;
+import org.aibi.support.TestSessions;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -49,21 +50,29 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * End-to-end error handling over real HTTP (PRD §2.4, 架构 §2.5.4): every error path renders
  * {@link ErrorBody} with the request ID of the {@code X-Request-Id} header.
+ *
+ * <p>Requests are sent as a signed-in ADMIN with a CSRF token ({@link TestSessions}), so they get past the
+ * security chain; the chain's own errors are covered by {@code auth.SecurityChainIT}.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureMockMvc
 @ExtendWith(OutputCaptureExtension.class)
-@Import({TestcontainersConfig.class, ErrorHandlingIT.ProbeConfig.class})
+@Import({TestcontainersConfig.class, TestSessions.Config.class, ErrorHandlingIT.ProbeConfig.class})
 class ErrorHandlingIT {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
-    private static final HttpClient HTTP = HttpClient.newHttpClient();
-
     @LocalServerPort
     int port;
 
     @Autowired
     MockMvc mvc;
+
+    ApiClient client;
+
+    @BeforeEach
+    void signIn() throws Exception {
+        client = new ApiClient(port).loginAs(TestSessions.ADMIN);
+    }
 
     // ---- request ID -------------------------------------------------------------------------
 
@@ -108,15 +117,17 @@ class ErrorHandlingIT {
      */
     @Test
     void unknownPathRaisesNoHandlerFoundException() throws Exception {
-        var result = mvc.perform(MockMvcRequestBuilders.get("/api/does-not-exist")).andReturn();
+        var result = mvc.perform(MockMvcRequestBuilders.get("/api/does-not-exist")
+                .session(TestSessions.session(TestSessions.ADMIN))).andReturn();
 
         assertThat(result.getResolvedException()).isInstanceOf(NoHandlerFoundException.class);
         assertThat(result.getResponse().getStatus()).isEqualTo(404);
     }
 
+    /** The backend only serves /api/** (架构 §2.5.2): other paths are denied, still as JSON. */
     @Test
-    void unknownPathOutsideApiIsAlso404Json() throws Exception {
-        assertErrorBody(send(get("/index.html")), 404, "NOT_FOUND");
+    void pathOutsideApiIsDeniedAsJson() throws Exception {
+        assertErrorBody(send(get("/index.html")), 403, "FORBIDDEN");
     }
 
     @Test
@@ -286,9 +297,10 @@ class ErrorHandlingIT {
         assertErrorBody(send(get("/api/filter-probe/forbidden")), 403, "FORBIDDEN");
     }
 
+    /** Only the ERROR dispatch may reach the error controller; a direct request is outside /api/**. */
     @Test
-    void requestingTheErrorPathDirectlyIs404() throws Exception {
-        assertErrorBody(send(get("/error")), 404, "NOT_FOUND");
+    void requestingTheErrorPathDirectlyIsDenied() throws Exception {
+        assertErrorBody(send(get("/error")), 403, "FORBIDDEN");
     }
 
     // ---- helpers ------------------------------------------------------------------------------
@@ -310,7 +322,7 @@ class ErrorHandlingIT {
     }
 
     private HttpRequest.Builder request(String path) {
-        return HttpRequest.newBuilder(URI.create("http://localhost:" + port + path));
+        return client.request(path);
     }
 
     private HttpRequest.Builder get(String path) {
@@ -322,8 +334,8 @@ class ErrorHandlingIT {
                 .POST(HttpRequest.BodyPublishers.ofString(body));
     }
 
-    private static Reply send(HttpRequest.Builder builder) throws IOException, InterruptedException {
-        return new Reply(HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofString()));
+    private Reply send(HttpRequest.Builder builder) throws IOException, InterruptedException {
+        return new Reply(client.send(builder));
     }
 
     record Reply(HttpResponse<String> response) {
