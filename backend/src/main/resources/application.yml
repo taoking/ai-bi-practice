@@ -1,0 +1,30 @@
+# Every setting can be overridden by environment variables (docs/03-设计/架构.md §4).
+# Required variables have no default here; failing fast with the missing variable's name is #27.
+spring:
+  application:
+    name: bi-backend
+  datasource:
+    url: ${BI_DB_URL}
+    username: ${BI_DB_USERNAME}
+    password: ${BI_DB_PASSWORD}
+  flyway:
+    enabled: true
+  sql:
+    init:
+      mode: never
+  mvc:
+    problemdetails:
+      enabled: false
+  web:
+    resources:
+      add-mappings: false
+
+server:
+  port: 8080
+  servlet:
+    session:
+      tracking-modes: cookie
+
+logging:
+  level:
+    org.aibi: ${BI_LOG_LEVEL:INFO}

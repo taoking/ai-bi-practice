@@ -40,8 +40,8 @@
 
 ## 技术栈与命令
 G1（2026-11-30）定的，详见 [docs/02-规划/版本规划.md](docs/02-规划/版本规划.md)；具体版本号在 C 阶段 ADR 锁定。
-- 后端 `backend/`：Java 21 + Spring Boot，Maven，模块化单体；元数据库 PostgreSQL + Flyway；测试 JUnit + Testcontainers。命令：`mvn -B -f backend/pom.xml verify`
-- 前端 `frontend/`：Vue 3 + TypeScript + Vite + Element Plus + Pinia + Vue Router，图表 ECharts，Node 24，npm。命令：`cd frontend && npm ci && npm run build && npm test`
+- 后端 `backend/`：Java 21 + Spring Boot，Maven，模块化单体；元数据库 PostgreSQL + Flyway；测试 JUnit + Testcontainers。命令：`cd backend && ./mvnw -B verify`（Maven Wrapper 锁 3.10.2；集成测试要本机 Docker）
+- 前端 `frontend/`：Vue 3 + TypeScript + Vite + Element Plus + Pinia + Vue Router，图表 ECharts，Node 24，npm。命令：`cd frontend && npm ci && npm run typecheck && npm run lint && npm run build && npm test`
 - E2E `e2e/`：Playwright。
 - 契约：`docs/03-设计/openapi.yaml`（手写，为准）。
 - 部署：Docker Compose。
