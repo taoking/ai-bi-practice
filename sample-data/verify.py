@@ -13,9 +13,11 @@ Checks (issue #25 / PRD US-18):
     results equal expected/expected.json;
   - the slow view takes about 5 seconds.
 
-Needs only Python 3.10+ and Docker. Containers, a client container per
-database and a network named bi-sample-verify* are created and removed
-(keep them with --keep).
+Needs only Python 3.10+ and Docker. Two database containers, a client
+container per database and a network are created and removed (keep them with
+--keep). Their names carry a random run ID (bi-sample-verify-<run>-*) and a
+label bi-sample-verify=<run>, so concurrent runs and leftovers of an
+interrupted run do not collide.
 
 Usage:
   python3 sample-data/verify.py [--keep] [--pg-image IMG] [--mysql-image IMG]
@@ -24,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import secrets
 import subprocess
 import sys
 import time
@@ -33,11 +36,15 @@ from pathlib import Path
 import generate as gen
 
 IMAGES = {"pg": "postgres:18.7", "mysql": "mysql:8.4.13"}  # ADR-001
-NET = "bi-sample-verify"
-PG = "bi-sample-verify-pg"
-MY = "bi-sample-verify-mysql"
-PG_CLI = "bi-sample-verify-pg-client"
-MY_CLI = "bi-sample-verify-mysql-client"
+# Unique per run: concurrent runs and leftovers of an interrupted run never
+# share a name. The label lets leftovers be found and removed by hand (README).
+RUN_ID = secrets.token_hex(4)
+LABEL = f"bi-sample-verify={RUN_ID}"
+NET = f"bi-sample-verify-{RUN_ID}"
+PG = f"{NET}-pg"
+MY = f"{NET}-mysql"
+PG_CLI = f"{NET}-pg-client"
+MY_CLI = f"{NET}-mysql-client"
 
 # Throwaway passwords with characters that need quoting, to test the scripts.
 PW = {
@@ -77,22 +84,20 @@ def cleanup() -> None:
 
 
 def start() -> None:
-    cleanup()
-    sh(["docker", "network", "create", NET], check=True)
-    sh(["docker", "run", "-d", "--name", PG, "--network", NET,
+    sh(["docker", "network", "create", "--label", LABEL, NET], check=True)
+    sh(["docker", "run", "-d", "--name", PG, "--label", LABEL, "--network", NET,
         "-e", "POSTGRES_USER=postgres", "-e", f"POSTGRES_PASSWORD={PW['pg_super']}", "-e", "POSTGRES_DB=sample",
         "-e", f"SAMPLE_PG_READER_PASSWORD={PW['pg_reader']}",
         "-e", f"SAMPLE_PG_WRITER_PASSWORD={PW['pg_writer']}",
         "-v", f"{ROOT / 'pg'}:/docker-entrypoint-initdb.d:ro", IMAGES["pg"]], check=True)
-    sh(["docker", "run", "-d", "--name", MY, "--network", NET,
+    sh(["docker", "run", "-d", "--name", MY, "--label", LABEL, "--network", NET,
         "-e", f"MYSQL_ROOT_PASSWORD={PW['my_root']}",
         "-e", f"SAMPLE_MYSQL_READER_PASSWORD={PW['my_reader']}",
         "-e", f"SAMPLE_MYSQL_WRITER_PASSWORD={PW['my_writer']}",
         "-v", f"{ROOT / 'mysql'}:/docker-entrypoint-initdb.d:ro", IMAGES["mysql"]], check=True)
-    sh(["docker", "run", "-d", "--name", PG_CLI, "--network", NET, "--entrypoint", "sleep", IMAGES["pg"], "infinity"],
-       check=True)
-    sh(["docker", "run", "-d", "--name", MY_CLI, "--network", NET, "--entrypoint", "sleep", IMAGES["mysql"], "infinity"],
-       check=True)
+    for name, image in ((PG_CLI, IMAGES["pg"]), (MY_CLI, IMAGES["mysql"])):
+        sh(["docker", "run", "-d", "--name", name, "--label", LABEL, "--network", NET,
+            "--entrypoint", "sleep", image, "infinity"], check=True)
 
 
 def running(name: str) -> bool:
@@ -486,7 +491,7 @@ def main() -> int:
     ap.add_argument("--mysql-image", default=IMAGES["mysql"], help=f"default {IMAGES['mysql']}")
     args = ap.parse_args()
     IMAGES.update(pg=args.pg_image, mysql=args.mysql_image)
-    print(f"images: {IMAGES['pg']}, {IMAGES['mysql']}")
+    print(f"images: {IMAGES['pg']}, {IMAGES['mysql']}; run {RUN_ID}")
     t0 = time.monotonic()
     try:
         start()
@@ -506,8 +511,8 @@ def main() -> int:
         record("verification aborted", False, str(e))
     finally:
         if args.keep:
-            print(f"containers kept: {PG}, {MY}, {PG_CLI}, {MY_CLI} on network {NET}; "
-                  f"the next run removes them first")
+            print(f"containers kept: {PG}, {MY}, {PG_CLI}, {MY_CLI} on network {NET}; remove them with\n"
+                  f"  docker rm -f -v $(docker ps -aq --filter label={LABEL}) && docker network rm {NET}")
         else:
             cleanup()
     failed = [r for r in RESULTS if not r[1]]
