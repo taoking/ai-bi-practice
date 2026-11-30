@@ -22,6 +22,8 @@ def latest_verdict(reviews):
     """Return (verdict, commit_id) of the most recent review carrying a VERDICT line, or None."""
     found = None
     for review in sorted(reviews, key=lambda r: r.get("submitted_at") or ""):
+        if (review.get("user") or {}).get("type") == "Bot":
+            continue  # job tokens and review bots cannot sign off
         match = VERDICT_RE.search(review.get("body") or "")
         if match:
             found = (match.group(1), review.get("commit_id"))
