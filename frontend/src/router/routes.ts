@@ -6,7 +6,10 @@ declare module 'vue-router' {
   interface RouteMeta {
     /** Reachable without logging in. */
     public?: boolean
-    /** Roles allowed in; leave out for "any logged-in user". Others get the 403 page. */
+    /**
+     * Roles allowed in; others get the 403 page. Every non-public route sets it explicitly
+     * (PRD §1), so a new route cannot become reachable by everyone by omission.
+     */
     roles?: readonly Role[]
     /** Page title; also the menu label when `menu` is set. */
     title?: string
@@ -27,6 +30,7 @@ export const HOME_ROUTE = 'home'
 export const FORBIDDEN_ROUTE = 'forbidden'
 export const NOT_FOUND_ROUTE = 'not-found'
 
+const ALL: readonly Role[] = ['ADMIN', 'EDITOR', 'VIEWER']
 const ADMIN: readonly Role[] = ['ADMIN']
 const WRITERS: readonly Role[] = ['ADMIN', 'EDITOR']
 
@@ -47,7 +51,7 @@ export const routes: RouteRecordRaw[] = [
     component: AppLayout,
     children: [
       // The guard replaces this with HOME_PATHS[role]; the component is never shown.
-      { path: '', name: HOME_ROUTE, component: Empty },
+      { path: '', name: HOME_ROUTE, component: Empty, meta: { roles: ALL } },
 
       // Menu order follows US-06: 数据源、数据集、图表、仪表盘、用户管理.
       { path: 'datasources', name: 'datasources', component: PlaceholderView, meta: { roles: ADMIN, title: '数据源', menu: true } },
@@ -60,13 +64,13 @@ export const routes: RouteRecordRaw[] = [
       { path: 'datasets/new-sql', component: PlaceholderView, meta: { roles: ADMIN, title: '新建 SQL 数据集' } },
       { path: `datasets/${ID}`, component: PlaceholderView, meta: { roles: WRITERS, title: '数据集详情' } },
 
-      { path: 'charts', name: 'charts', component: PlaceholderView, meta: { title: '图表', menu: true } },
+      { path: 'charts', name: 'charts', component: PlaceholderView, meta: { roles: ALL, title: '图表', menu: true } },
       { path: 'charts/new', component: PlaceholderView, meta: { roles: WRITERS, title: '新建图表' } },
-      { path: `charts/${ID}`, component: PlaceholderView, meta: { title: '查看图表' } },
+      { path: `charts/${ID}`, component: PlaceholderView, meta: { roles: ALL, title: '查看图表' } },
       { path: `charts/${ID}/edit`, component: PlaceholderView, meta: { roles: WRITERS, title: '编辑图表' } },
 
-      { path: 'dashboards', name: 'dashboards', component: PlaceholderView, meta: { title: '仪表盘', menu: true } },
-      { path: `dashboards/${ID}`, component: PlaceholderView, meta: { title: '仪表盘' } },
+      { path: 'dashboards', name: 'dashboards', component: PlaceholderView, meta: { roles: ALL, title: '仪表盘', menu: true } },
+      { path: `dashboards/${ID}`, component: PlaceholderView, meta: { roles: ALL, title: '仪表盘' } },
 
       { path: 'users', name: 'users', component: UserListView, meta: { roles: ADMIN, title: '用户管理', menu: true } },
 
