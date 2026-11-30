@@ -48,6 +48,6 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - if: steps.detect.outputs.exists == 'true'
         working-directory: frontend
-        run: npm ci && npm run typecheck && npm run lint && npm run build && npm test
+        run: npm ci && npm run gen:api && git diff --exit-code -- src/api/generated && npm run typecheck && npm run lint && npm run build && npm test
       - if: steps.detect.outputs.exists != 'true'
         run: echo "frontend 尚未创建，跳过"

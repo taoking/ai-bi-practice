@@ -1,0 +1,47 @@
+// Type-level checks: these run under `npm run typecheck` (vue-tsc covers src/**/*.ts)
+// and as no-op assertions under Vitest.
+import { describe, expectTypeOf, it } from 'vitest'
+import type {
+  ChartSpec,
+  CurrentUser,
+  ErrorCode,
+  PathParams,
+  QueryParams,
+  RequestBody,
+  Role,
+  SuccessResponse,
+  UserCreateRequest,
+  UserPage,
+  components,
+} from '../types'
+
+describe('api/types aliases', () => {
+  it('are the generated schema types, not copies', () => {
+    expectTypeOf<CurrentUser>().toEqualTypeOf<components['schemas']['CurrentUser']>()
+    expectTypeOf<Role>().toEqualTypeOf<'ADMIN' | 'EDITOR' | 'VIEWER'>()
+    expectTypeOf<ChartSpec['chartType']>().toEqualTypeOf<
+      'TABLE' | 'BAR' | 'LINE' | 'KPI' | 'PIE'
+    >()
+    expectTypeOf<'VERSION_CONFLICT'>().toExtend<ErrorCode>()
+    expectTypeOf<'BACKEND_UNAVAILABLE'>().toExtend<ErrorCode>()
+  })
+})
+
+describe('operation helpers', () => {
+  it('extract request bodies', () => {
+    expectTypeOf<RequestBody<'createUser'>>().toEqualTypeOf<UserCreateRequest>()
+    expectTypeOf<RequestBody<'getCurrentUser'>>().toBeNever()
+  })
+
+  it('extract success responses, 204 as undefined', () => {
+    expectTypeOf<SuccessResponse<'getCurrentUser'>>().toEqualTypeOf<CurrentUser>()
+    expectTypeOf<SuccessResponse<'listUsers'>>().toEqualTypeOf<UserPage>()
+    expectTypeOf<SuccessResponse<'logout'>>().toEqualTypeOf<undefined>()
+  })
+
+  it('extract query and path parameters', () => {
+    expectTypeOf<QueryParams<'listUsers'>>().toHaveProperty('page')
+    expectTypeOf<QueryParams<'getCurrentUser'>>().toBeNever()
+    expectTypeOf<PathParams<'getUser'>>().toEqualTypeOf<{ id: number }>()
+  })
+})
