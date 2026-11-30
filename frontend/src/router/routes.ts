@@ -1,4 +1,4 @@
-// Route table (架构 §3.2). Business pages are placeholders until their issues (#32, #35, ...).
+// Route table (架构 §3.2). Business pages are placeholders until their issues (#35, ...).
 import type { RouteRecordRaw } from 'vue-router'
 import type { Role } from '../api/types'
 
@@ -35,6 +35,7 @@ const LoginView = () => import('../views/LoginView.vue')
 const ForbiddenView = () => import('../views/ForbiddenView.vue')
 const NotFoundView = () => import('../views/NotFoundView.vue')
 const PlaceholderView = () => import('../views/PlaceholderView.vue')
+const UserListView = () => import('../views/users/UserListView.vue')
 const Empty = { render: () => null }
 
 const ID = ':id(\\d+)'
@@ -67,7 +68,7 @@ export const routes: RouteRecordRaw[] = [
       { path: 'dashboards', name: 'dashboards', component: PlaceholderView, meta: { title: '仪表盘', menu: true } },
       { path: `dashboards/${ID}`, component: PlaceholderView, meta: { title: '仪表盘' } },
 
-      { path: 'users', name: 'users', component: PlaceholderView, meta: { roles: ADMIN, title: '用户管理', menu: true } },
+      { path: 'users', name: 'users', component: UserListView, meta: { roles: ADMIN, title: '用户管理', menu: true } },
 
       { path: '403', component: ForbiddenView, meta: { public: true, title: '无权访问' } },
       // Unknown paths match this one (first of the two identical patterns).

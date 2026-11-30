@@ -30,6 +30,11 @@ export function getCurrentUser(): Promise<SuccessResponse<'getCurrentUser'>> {
 
 const FIXTURE_SESSION_KEY = 'bi.fixtureSession'
 
+/** Username of the fixture session, or null (used by the users fixtures for "self" checks). */
+export function fixtureSessionUsername(): string | null {
+  return sessionStorage.getItem(FIXTURE_SESSION_KEY)
+}
+
 export const fixtures = {
   async login(body: RequestBody<'login'>): Promise<CurrentUser> {
     const user = Object.values(currentUsers).find(
