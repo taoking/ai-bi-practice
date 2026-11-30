@@ -1,0 +1,124 @@
+package org.aibi;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.Map;
+
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.FlywayException;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/**
+ * 架构 §1.2 "元数据库账号": the backend, and Flyway with it, runs as a non-superuser that owns the
+ * database. The application starts against such an account and applies every migration; a migration
+ * that needs superuser rights fails. Catches migrations that only work because Testcontainers
+ * connects as a superuser by default (e.g. {@code CREATE EXTENSION} of an untrusted extension).
+ */
+@SpringBootTest
+class MigrationAsNonSuperuserIT {
+
+    private static final String APP_USER = "bi_app";
+    /** Quotes on purpose: the role is created with format('%L') like the initdb script. */
+    private static final String APP_PASSWORD = "app-pw'with\"quotes";
+
+    private static final PostgreSQLContainer METADB = startWithAppRole();
+
+    @DynamicPropertySource
+    static void metadbAsAppUser(DynamicPropertyRegistry registry) {
+        registry.add("BI_DB_URL", METADB::getJdbcUrl);
+        registry.add("BI_DB_USERNAME", () -> APP_USER);
+        registry.add("BI_DB_PASSWORD", () -> APP_PASSWORD);
+    }
+
+    @Autowired
+    JdbcTemplate jdbc;
+
+    @Autowired
+    Flyway flyway;
+
+    @Test
+    void applicationConnectsAsTheNonSuperuserAppAccount() {
+        Map<String, Object> role = jdbc.queryForMap(
+                "SELECT current_user AS name, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls "
+                        + "FROM pg_roles WHERE rolname = current_user");
+
+        assertThat(role).containsEntry("name", APP_USER)
+                .containsEntry("rolsuper", false)
+                .containsEntry("rolcreaterole", false)
+                .containsEntry("rolcreatedb", false)
+                .containsEntry("rolreplication", false)
+                .containsEntry("rolbypassrls", false);
+    }
+
+    @Test
+    void everyMigrationWasAppliedByTheAppAccount() {
+        assertThat(jdbc.queryForObject(
+                "SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'flyway_schema_history'",
+                String.class)).isEqualTo(APP_USER);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM flyway_schema_history WHERE NOT success", Integer.class)).isZero();
+        assertThat(flyway.info().pending()).isEmpty();
+        assertThat(flyway.info().applied()).allSatisfy(migration ->
+                assertThat(migration.getState().isFailed()).isFalse());
+    }
+
+    @Test
+    void migrationThatNeedsSuperuserRightsFails() {
+        Flyway probe = Flyway.configure()
+                .dataSource(METADB.getJdbcUrl(), APP_USER, APP_PASSWORD)
+                .locations("classpath:db/migration-needs-superuser")
+                // Own schema, so Flyway does not refuse to run on the already migrated "public".
+                .schemas("superuser_probe")
+                .load();
+
+        assertThatThrownBy(probe::migrate).isInstanceOf(FlywayException.class)
+                .hasMessageContaining("permission denied to create extension \"file_fdw\"");
+    }
+
+    /** Same statements as the metadb initdb script of 架构 §1.2, run as the container's superuser. */
+    private static PostgreSQLContainer startWithAppRole() {
+        PostgreSQLContainer container = new PostgreSQLContainer("postgres:18.7");
+        container.start();
+        try (Connection superuser = DriverManager.getConnection(
+                container.getJdbcUrl(), container.getUsername(), container.getPassword())) {
+            String db = container.getDatabaseName();
+            execFormatted(superuser, "SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                    + "NOREPLICATION NOBYPASSRLS PASSWORD %L', ?, ?)", APP_USER, APP_PASSWORD);
+            execFormatted(superuser, "SELECT format('ALTER DATABASE %I OWNER TO %I', ?, ?)", db, APP_USER);
+            execFormatted(superuser, "SELECT format('REVOKE ALL ON DATABASE %I FROM PUBLIC', ?)", db);
+        } catch (SQLException e) {
+            throw new IllegalStateException("could not create the app role", e);
+        }
+        return container;
+    }
+
+    /** Builds a statement with format() and runs it, like psql's \gexec. */
+    private static void execFormatted(Connection connection, String formatQuery, String... args) throws SQLException {
+        String statement;
+        try (PreparedStatement format = connection.prepareStatement(formatQuery)) {
+            for (int i = 0; i < args.length; i++) {
+                format.setString(i + 1, args[i]);
+            }
+            try (ResultSet rs = format.executeQuery()) {
+                rs.next();
+                statement = rs.getString(1);
+            }
+        }
+        try (Statement exec = connection.createStatement()) {
+            exec.execute(statement);
+        }
+    }
+}
