@@ -1,0 +1,24 @@
+{
+  "description": "字符串字段不能选时间粒度",
+  "expect": {
+    "path": "dimensions[0].timeGrain",
+    "reason": "TIME_GRAIN_NOT_ALLOWED"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101,
+        "timeGrain": "MONTH"
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}

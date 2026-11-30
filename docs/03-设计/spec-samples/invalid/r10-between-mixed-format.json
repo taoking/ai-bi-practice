@@ -1,0 +1,33 @@
+{
+  "description": "DATETIME 的 BETWEEN 一个是日期、一个是日期时间",
+  "expect": {
+    "path": "filters[0].values",
+    "reason": "VALUE_TYPE_MISMATCH"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "filters": [
+      {
+        "fieldId": 103,
+        "operator": "BETWEEN",
+        "values": [
+          "2026-01-01",
+          "2026-01-31T00:00:00"
+        ]
+      }
+    ]
+  }
+}

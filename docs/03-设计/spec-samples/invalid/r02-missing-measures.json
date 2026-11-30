@@ -1,0 +1,17 @@
+{
+  "description": "缺少必需字段 measures",
+  "expect": {
+    "path": "measures",
+    "reason": "INVALID_STRUCTURE"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ]
+  }
+}

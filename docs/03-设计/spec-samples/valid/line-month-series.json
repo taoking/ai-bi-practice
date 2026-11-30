@@ -1,0 +1,41 @@
+{
+  "description": "折线图：按月、按区域分系列，日期区间过滤，按日期升序",
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "LINE",
+    "dimensions": [
+      {
+        "fieldId": 102,
+        "timeGrain": "MONTH"
+      }
+    ],
+    "series": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "filters": [
+      {
+        "fieldId": 102,
+        "operator": "BETWEEN",
+        "values": [
+          "2026-01-01",
+          "2026-03-31"
+        ]
+      }
+    ],
+    "sorts": [
+      {
+        "fieldId": 102,
+        "direction": "ASC"
+      }
+    ]
+  }
+}

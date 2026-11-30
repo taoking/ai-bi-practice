@@ -1,0 +1,26 @@
+{
+  "description": "指标卡：带目标值和布尔过滤",
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "KPI",
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "filters": [
+      {
+        "fieldId": 106,
+        "operator": "EQ",
+        "values": [
+          true
+        ]
+      }
+    ],
+    "options": {
+      "target": 100000
+    }
+  }
+}

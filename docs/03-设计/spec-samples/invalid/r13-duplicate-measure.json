@@ -1,0 +1,27 @@
+{
+  "description": "同一个度量出现两次",
+  "expect": {
+    "path": "measures[1]",
+    "reason": "DUPLICATE_FIELD"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      },
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}

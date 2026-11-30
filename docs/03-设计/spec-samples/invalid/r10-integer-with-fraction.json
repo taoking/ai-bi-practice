@@ -1,0 +1,32 @@
+{
+  "description": "整数字段的值带小数",
+  "expect": {
+    "path": "filters[0].values[0]",
+    "reason": "VALUE_TYPE_MISMATCH"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "filters": [
+      {
+        "fieldId": 105,
+        "operator": "EQ",
+        "values": [
+          1.5
+        ]
+      }
+    ]
+  }
+}

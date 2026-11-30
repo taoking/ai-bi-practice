@@ -1,0 +1,13 @@
+{
+  "description": "汇总模式没有维度也没有度量",
+  "expect": {
+    "path": "dimensions",
+    "reason": "CHANNEL_COUNT"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "TABLE",
+    "mode": "AGGREGATE"
+  }
+}

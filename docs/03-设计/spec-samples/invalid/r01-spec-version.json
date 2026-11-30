@@ -1,0 +1,23 @@
+{
+  "description": "specVersion 不是 1",
+  "expect": {
+    "path": "specVersion",
+    "reason": "SPEC_VERSION_UNSUPPORTED"
+  },
+  "spec": {
+    "specVersion": 2,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}

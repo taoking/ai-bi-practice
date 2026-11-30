@@ -1,0 +1,32 @@
+{
+  "description": "有系列维度时度量只能 1 个",
+  "expect": {
+    "path": "measures",
+    "reason": "CHANNEL_COUNT"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      },
+      {
+        "fieldId": 105,
+        "aggregation": "SUM"
+      }
+    ],
+    "series": [
+      {
+        "fieldId": 106
+      }
+    ]
+  }
+}

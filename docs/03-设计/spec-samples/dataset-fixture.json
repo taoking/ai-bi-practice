@@ -1,0 +1,77 @@
+{
+  "description": "规格样例引用的数据集。后端单测用它模拟 DatasetLookup，前端单测用它当字段列表。maxRows 对应 BI_QUERY_MAX_ROWS 的默认值。",
+  "maxRows": 10000,
+  "datasets": [
+    {
+      "id": 1,
+      "name": "订单",
+      "kind": "TABLE",
+      "fields": [
+        {
+          "id": 101,
+          "columnName": "region",
+          "dataType": "STRING",
+          "role": "DIMENSION",
+          "defaultAggregation": null,
+          "hidden": false
+        },
+        {
+          "id": 102,
+          "columnName": "order_date",
+          "dataType": "DATE",
+          "role": "DIMENSION",
+          "defaultAggregation": null,
+          "hidden": false
+        },
+        {
+          "id": 103,
+          "columnName": "created_at",
+          "dataType": "DATETIME",
+          "role": "DIMENSION",
+          "defaultAggregation": null,
+          "hidden": false
+        },
+        {
+          "id": 104,
+          "columnName": "amount",
+          "dataType": "DECIMAL",
+          "role": "MEASURE",
+          "defaultAggregation": "SUM",
+          "hidden": false
+        },
+        {
+          "id": 105,
+          "columnName": "quantity",
+          "dataType": "INTEGER",
+          "role": "MEASURE",
+          "defaultAggregation": "SUM",
+          "hidden": false
+        },
+        {
+          "id": 106,
+          "columnName": "is_paid",
+          "dataType": "BOOLEAN",
+          "role": "DIMENSION",
+          "defaultAggregation": null,
+          "hidden": false
+        },
+        {
+          "id": 107,
+          "columnName": "payload",
+          "dataType": "UNKNOWN",
+          "role": "DIMENSION",
+          "defaultAggregation": null,
+          "hidden": true
+        },
+        {
+          "id": 108,
+          "columnName": "备注 note",
+          "dataType": "STRING",
+          "role": "DIMENSION",
+          "defaultAggregation": null,
+          "hidden": false
+        }
+      ]
+    }
+  ]
+}

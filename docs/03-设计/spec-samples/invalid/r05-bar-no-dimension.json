@@ -1,0 +1,19 @@
+{
+  "description": "柱状图没有 X 轴维度",
+  "expect": {
+    "path": "dimensions",
+    "reason": "CHANNEL_COUNT"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "description": "limit 超过 BI_QUERY_MAX_ROWS（10000）",
+  "expect": {
+    "path": "limit",
+    "reason": "LIMIT_EXCEEDED"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "limit": 10001
+  }
+}

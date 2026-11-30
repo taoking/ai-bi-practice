@@ -1,0 +1,31 @@
+{
+  "description": "明细表：汇总模式，按度量降序",
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "TABLE",
+    "mode": "AGGREGATE",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      },
+      {
+        "fieldId": 105,
+        "aggregation": "AVG"
+      }
+    ],
+    "sorts": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM",
+        "direction": "DESC"
+      }
+    ]
+  }
+}

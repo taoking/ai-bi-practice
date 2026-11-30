@@ -1,0 +1,23 @@
+{
+  "description": "chartType 不认识",
+  "expect": {
+    "path": "chartType",
+    "reason": "INVALID_STRUCTURE"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "SCATTER",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}
