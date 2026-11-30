@@ -1,35 +1,35 @@
 name: Review Gate
 
-# 把"评审通过才能合并"变成必过检查：PR 带 review:pass 标签才算通过。
+# 把"评审通过才能合并"变成必过检查：最新一条含 VERDICT 的 PR review 必须是 PASS，
+# 且针对当前 head 提交（用 GitHub 记录的 commit_id 比对），同时 PR 带 review:pass 标签。
 # 有新提交推上来时自动撤销 review:pass，强制重新评审。
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
+  pull_request_review:
+    types: [submitted]
 
 permissions:
+  contents: read
   issues: write
-  pull-requests: write
+  pull-requests: write   # removing a label from a PR needs this, issues: write alone gets HTTP 403
+
+# Runs for one PR queue up so an older run can never finish last and overwrite a newer result.
+concurrency:
+  group: review-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
 
 jobs:
   review-gate:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - name: 新提交时撤销 review:pass
+        if: github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'review:pass')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X DELETE "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels/review%3Apass" >/dev/null
       - name: 检查评审结论
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          ACTION: ${{ github.event.action }}
-          HAS_PASS: ${{ contains(github.event.pull_request.labels.*.name, 'review:pass') }}
-        run: |
-          if [ "$ACTION" = "synchronize" ] && [ "$HAS_PASS" = "true" ]; then
-            gh api -X DELETE "repos/$REPO/issues/$PR/labels/review%3Apass" >/dev/null
-            echo "::error::有新提交，review:pass 已撤销，需要重新评审"
-            exit 1
-          fi
-          if [ "$HAS_PASS" = "true" ]; then
-            echo "评审已通过"
-          else
-            echo "::error::等待评审：需要 reviewer 给出 VERDICT: PASS 并打 review:pass 标签"
-            exit 1
-          fi
+        run: python3 scripts/review_gate.py "${{ github.repository }}" "${{ github.event.pull_request.number }}"

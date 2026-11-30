@@ -15,3 +15,6 @@ playwright-report/
 .claude/settings.local.json
 # agent worktrees
 .claude/worktrees/
+# python
+__pycache__/
+*.pyc
