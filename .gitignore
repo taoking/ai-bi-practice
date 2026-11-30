@@ -12,6 +12,8 @@ playwright-report/
 .env
 .env.*
 !.env.example
+# E2E fake secrets are committed on purpose (PRD US-80 exception)
+!e2e/.env.e2e
 .claude/settings.local.json
 # agent worktrees
 .claude/worktrees/
