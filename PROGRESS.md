@@ -3,9 +3,11 @@
 新会话接手：在本目录启动，先读本文件和 [CLAUDE.md](CLAUDE.md)，再 `gh issue list` / `gh pr list` 看看板。
 
 ## 当前状态
-- 阶段：**D Sprint 1 进行中**（2026-11-30 开始）：骨架、账号、数据源连接。计划见 [docs/05-迭代/Sprint-1.md](docs/05-迭代/Sprint-1.md)
-- 设计以 main 上 `docs/03-设计/`、`docs/04-决策/` 为准；G2 后的[独立审查](docs/07-工作流/2026-11-30-独立审查.md)由 #22（设计修订）、#24（review-gate）处理
-- Sprint 1 issue：#22～#37、#40～#42（Milestone `v1.0`）；其他未关：#19（Sprint 3 前，architect）、#8、#9（P2）
+- 阶段：**D Sprint 1 进行中**：骨架、账号、数据源连接。计划见 [docs/05-迭代/Sprint-1.md](docs/05-迭代/Sprint-1.md)
+- 已合入：#22 设计修订、#23 脚手架（含 #15）、#24/#45 部分 review-gate、#25 示例库、#26 compose、#27 后端骨架①、#28 前端骨架、#42 HTTP 封装（含 #51）
+- 进行中：#41 后端骨架②（backend-dev）；PR #56 = #30 布局路由登录（评审中）
+- 待开工：后端 #29 → #31、#33 → #34；前端 #32 → #35；QA #36；统筹者 #37、#45 余项；architect #47（Sprint 2 前）、#48、#19（Sprint 3 前）；qa #49
+- 设计以 main 上 `docs/03-设计/`、`docs/04-决策/` 为准
 
 ## 阶段进度
 | 阶段 | 内容 | 状态 |
@@ -21,10 +23,10 @@
 
 ## 下一步
 按 [Sprint-1.md](docs/05-迭代/Sprint-1.md) §4 的顺序推进：
-1. 立即并行：#22 architect 设计修订、#25 qa 示例库、#23 统筹者脚手架、#24 统筹者 review-gate。
-2. #23 合入后派 backend-dev（#27）和 frontend-dev（#28），各自 worktree。
-3. #22、#25 合入后统筹者做 #26 compose。
-4. Sprint 末：#37 CI 补全，#36 E2E，然后发起 **G3**（两端分别报告当量，见 Sprint-1.md §5）。
+1. #41 合入后派 backend-dev 做 #29（V1 迁移），再 #31；#33 可在 #31 评审期间开工；最后 #34（V2）。
+2. #30 合入后派 frontend-dev 做 #32，再 #35。
+3. architect 做 #48（架构回写，攒了多条）和 #47（AVG 精度，Sprint 2 前）。
+4. Sprint 末：#37 CI 补全，#36 E2E（qa），然后发起 **G3**（两端分别报告当量，见 Sprint-1.md §5）。
 
 ## 待办
 - ✅ 越权测试已进 PRD §2.3 和章程 §6 DoD（#14）。
@@ -32,6 +34,8 @@
 - #15 Maven Wrapper：并入 #23。
 
 ## 备注
+- **review-gate 合并注意**：每个事件类型是独立的检查套件，只要有一个红色运行残留，分支保护就会拒绝合并。#55 合入后不再监听评审事件。在那之前开的 PR 如果还没合并 main，可能残留评审事件触发的红色运行，合并前用 `gh pr checks <号>` 确认，必要时 `gh run rerun <id>`。**合并后要确认 PR 状态是 MERGED，再清理 worktree、派下游任务**。
+- 本机网络慢：Docker Hub、npm 偶尔超时，Testcontainers 首次拉镜像可能超过 2 分钟；镜像都在本地时用 `--pull never`。
 - 已改用公开仓库 `taoking/ai-bi-practice`，`main` 开了分支保护（含管理员）：必过检查 docs / backend / frontend / review-gate，禁止 force push。
 - 同一账号不能 approve 自己的 PR，评审结论看 PR 评论里的 `VERDICT:` 行和 `review:pass` 标签；`review-gate` 检查把它变成了硬关卡。
 - 立项阶段已用 PR #1 端到端验证：review-gate 拦截未评审合并 → 评审 PASS 后放行 → 新提交自动撤销 → 复审 → 合并。
