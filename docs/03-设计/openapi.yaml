@@ -20,6 +20,7 @@ info:
     - **校验顺序**（PRD §2.5）：403 `CSRF_INVALID` → 401 → 400（请求体、参数）→ 403 `FORBIDDEN`（角色）→ 404 → 403 `FORBIDDEN`（所有者）→ 409 `VERSION_CONFLICT` → 其他业务校验（409 / 422 / 需要先读出资源才能判断的 400）。
     - **分页**：列表接口用 `page`、`size`、`sort`、`q`，响应 `{items, page, size, total}`（PRD §2.6）。允许排序的字段见各操作的 `x-sort-fields`。
     - **乐观锁**：用户、数据源、数据集、图表、仪表盘都有 `version`。修改接口必须带读到的 `version`，不一致 → 409 `VERSION_CONFLICT`（`details.currentVersion`）。动作接口（重置密码、启用、禁用）和删除接口不要求 `version`（PRD §2.7）。
+    - **PUT 的语义**：修改接口（`PUT`）是整体替换：可写字段不填或为 null 时，按"清空"（可空字段，如 `description`）处理，必填字段缺失 → 400。例外写在各请求体的说明里：数据源的 `password` 不填 = 保持原密码；数据集的 `fields` 不填 = 字段不变。前端修改时先读详情，把没改的字段原样带回。
     - **时间**：ISO 8601、UTC、带 `Z`。查询结果里的日期值按 US-24。
     - **ID**：JSON 整数（int64，实际值小于 2^53）。
 
@@ -675,7 +676,7 @@ paths:
       summary: 修改数据源
       tags: [datasources]
       description: |-
-        `password` 留空 = 保持原密码。`type` 不能改（不同 → 400）。
+        整体替换，`port`、`timezone` 必填；`password` 留空 = 保持原密码；`description` 不填 = 清空。`type` 不能改（不同 → 400）。
         - 只改名称、描述、时区：不重新做只读检测（改时区时，MySQL 非 UTC 仍要检查时区表）。
         - 改了连接信息（主机、端口、库名、用户名、密码）：重新连接测试和只读检测，规则同新建的第 3～6 步，之前的确认不沿用；成功后旧连接池在事务提交后关闭（US-14）。
         顺序：400 → 403 → 404 → 409 `VERSION_CONFLICT` → 409 `DUPLICATE_NAME` → 422 系列。系统写入的同步状态不影响 `version`（PRD §2.7）。
@@ -1803,7 +1804,7 @@ paths:
       description: |-
         按"仪表盘 + 图表"取数，所有能看仪表盘的角色可用（含 VIEWER）。POST 是因为筛选值放在请求体里；它不产生写操作，但同样要带 CSRF Token。
         - 仪表盘不存在 → 404（`DASHBOARD`）；图表不在这个仪表盘上 → 404（`CHART`）。
-        - 筛选值的校验见 `DashboardChartDataRequest`（违反 → 400）；VIEWER 只能通过已配置的筛选器影响结果，不能传任意过滤条件。
+        - 筛选值的处理见 `DashboardChartDataRequest`：不属于该仪表盘的筛选器 → 400；属于但不作用于这张图表的 → 忽略，ID 放进响应的 `ignoredFilterIds`。VIEWER 只能通过已配置的筛选器影响结果，不能传任意过滤条件。
         - 筛选条件与图表自身的过滤条件 AND 合并后，经同一条查询链路执行。
       x-roles: [ADMIN, EDITOR, VIEWER]
       x-owner-check: false
@@ -2285,7 +2286,7 @@ components:
         code:
           type: string
           description: |-
-            字段级原因码。常用值：`REQUIRED`（缺失）、`SIZE`（长度或个数）、`PATTERN`（格式）、`RANGE`（数值范围）、`INVALID_VALUE`（取值不合法）、`IMMUTABLE`（创建后不能改）、`DUPLICATE`（列表里重复）、`NOT_FOUND`（引用的对象不存在）、`SELF_OPERATION`（不能对自己执行）、`TYPE_MISMATCH`（与字段类型不符）、`NOT_APPLICABLE`（筛选器不作用于该图表）、`COLUMN_NAME_INVALID`（SQL 数据集列名为空或重复）。前端按 `field` 定位，显示 `message`，不依赖 `code` 的具体值。
+            字段级原因码。常用值：`REQUIRED`（缺失）、`SIZE`（长度或个数）、`PATTERN`（格式）、`RANGE`（数值范围）、`INVALID_VALUE`（取值不合法）、`IMMUTABLE`（创建后不能改）、`DUPLICATE`（列表里重复）、`NOT_FOUND`（引用的对象不存在）、`SELF_OPERATION`（不能对自己执行）、`TYPE_MISMATCH`（与字段类型不符）、`COLUMN_NAME_INVALID`（SQL 数据集列名为空或重复）。前端按 `field` 定位，显示 `message`，不依赖 `code` 的具体值。
         message:
           type: string
     NotFoundDetails:
@@ -2670,7 +2671,8 @@ components:
           description: 只读检测为 `WRITABLE` 或 `UNKNOWN` 时必须为 `true` 才能保存（US-12）。
     DatasourceUpdateRequest:
       type: object
-      required: [name, type, host, database, username, version]
+      description: 整体替换（见 info 里"PUT 的语义"）：`port`、`timezone` 必填，避免漏传时被重置成默认值、或被误判为"改了连接信息"；`description` 不填或为 null 时清空；`password` 例外，不填 = 保持原密码。
+      required: [name, type, host, port, database, username, timezone, version]
       properties:
         name:
           $ref: '#/components/schemas/Name'
@@ -2683,7 +2685,7 @@ components:
           type: integer
           minimum: 1
           maximum: 65535
-          description: 不填时按类型取默认值。
+          description: 修改时必填（前端回填详情里的值）。
         database:
           $ref: '#/components/schemas/DbIdentifier'
         username:
@@ -3130,6 +3132,7 @@ components:
           $ref: '#/components/schemas/Description'
     DatasetUpdateRequest:
       type: object
+      description: 整体替换（见 info 里"PUT 的语义"）：`description` 不填或为 null 时清空。例外：`fields` 不填 = 字段不变。
       required: [name, version]
       properties:
         name:
@@ -3218,6 +3221,11 @@ components:
           type: integer
           minimum: 0
           description: 本次实际使用的行数上限。
+        ignoredFilterIds:
+          type: array
+          description: 只在仪表盘图表取数（`POST /api/dashboards/{id}/charts/{chartId}/data`）的响应里出现：请求里传了、属于该仪表盘、但不作用于这张图表而被忽略的筛选器 ID（例如所有者刚改了作用范围，查看者的页面还没刷新）。非空时前端提示"筛选配置已变化"并重新拉取仪表盘。
+          items:
+            $ref: '#/components/schemas/DashboardFilterId'
 
     # ---------- 图表规格 ----------
     ChartType:
@@ -3359,7 +3367,7 @@ components:
 
         "—"表示该类型的 schema 里没有这个字段；请求里出现时按未知字段忽略，不报错，也不保存。`KPI`、`PIE` 同样没有 `sorts`。
 
-        **默认排序**（`sorts` 为空时由后端决定）：`PIE` 按度量降序；`KPI` 无；明细模式无（数据库返回顺序）；其他：有 `DATE` / `DATETIME` 维度时按第一个这样的维度升序，否则按第一个度量降序（US-52）。
+        **默认排序**（`sorts` 为空时由后端决定）：`PIE` 按度量降序；`KPI` 无；明细模式按第一个明细列升序（空值在后，保证结果被截断时取回的行稳定）；其他：有 `DATE` / `DATETIME` 维度时按第一个这样的维度升序，否则按第一个度量降序（US-52）。
 
         **保存**：后端存规范化后的规格（未知字段去掉，可选数组补成 `[]`）。未知字段在请求里出现时忽略，不报错。
       oneOf:
@@ -3672,6 +3680,7 @@ components:
           $ref: '#/components/schemas/ChartSpec'
     ChartUpdateRequest:
       type: object
+      description: 整体替换（见 info 里"PUT 的语义"）：`description` 不填或为 null 时清空。
       required: [name, spec, version]
       properties:
         name:
@@ -3725,6 +3734,8 @@ components:
       type: object
       description: |-
         全局筛选器（US-63，砍线第 2 档）。绑定一个数据集的一个字段：`SELECT` 用于 `STRING`、`INTEGER`、`DECIMAL`、`BOOLEAN` 字段；`DATE_RANGE` 用于 `DATE`、`DATETIME` 字段。作用于仪表盘上所有 `datasetId` 相同、且不在 `excludedChartIds` 里的图表。
+
+        生成的过滤条件受 `ChartSpec` 规则 R8 约束：`SELECT` 单选生成 `EQ`，多选生成 `IN`。`BOOLEAN` 字段不允许 `IN`，所以绑定 `BOOLEAN` 字段的 `SELECT` 筛选器必须 `multiple = false`，否则保存时 400 `VALIDATION_FAILED`（`field = filters[i].multiple`，`code = TYPE_MISMATCH`）。
 
         `defaultValues`：`SELECT` 单选时 0～1 个、多选时 0～1000 个，类型同字段；`DATE_RANGE` 为空数组或恰好 2 个元素 `[开始, 结束]`，每个是 `YYYY-MM-DD` 或 null（null 表示这一端不限）。默认值只用于前端初始化筛选控件，后端取数时**不会**自动套用。
       required: [id, name, type, datasetId, fieldId]
@@ -3849,7 +3860,7 @@ components:
     DashboardWriteFields:
       type: object
       description: |-
-        新建和修改仪表盘共用的字段。业务校验（违反 → 400 `VALIDATION_FAILED`，`fieldErrors[].field` 指向具体位置）：`layout[i].chartId` 必须存在（`NOT_FOUND`）且不重复（`DUPLICATE`）；`x + w <= 12`（`RANGE`）；`filters[i].id` 不重复；`filters[i].datasetId` / `fieldId` 存在且字段属于该数据集（`NOT_FOUND`）；筛选器类型与字段类型兼容（`TYPE_MISMATCH`）；`excludedChartIds` 都在 `layout` 里；`defaultValues` 个数和类型合法。这些校验在角色、404、所有者、版本之后执行（《架构》§2.5.1）。
+        新建和修改仪表盘共用的字段。业务校验（违反 → 400 `VALIDATION_FAILED`，`fieldErrors[].field` 指向具体位置）：`layout[i].chartId` 必须存在（`NOT_FOUND`）且不重复（`DUPLICATE`）；`x + w <= 12`（`RANGE`）；`filters[i].id` 不重复；`filters[i].datasetId` / `fieldId` 存在且字段属于该数据集（`NOT_FOUND`）；筛选器类型与字段类型兼容，`BOOLEAN` 字段不能多选（`TYPE_MISMATCH`）；`excludedChartIds` 都在 `layout` 里；`defaultValues` 个数和类型合法。这些校验在角色、404、所有者、版本之后执行（《架构》§2.5.1）。
       properties:
         name:
           $ref: '#/components/schemas/Name'
@@ -3902,6 +3913,11 @@ components:
           maxItems: 10
           default: []
           description: |-
-            当前的筛选值，只传作用于这张图表的筛选器。每项校验（违反 → 400 `VALIDATION_FAILED`，`field` 为 `filterValues[i].filterId` 或 `filterValues[i].values[j]`）：`filterId` 属于该仪表盘（`NOT_FOUND`）；该筛选器作用于这张图表（`NOT_APPLICABLE`）；同一个 `filterId` 只出现一次（`DUPLICATE`）；值的个数和类型合法（`SIZE`、`TYPE_MISMATCH`）。筛选条件与图表自身的过滤条件是 AND 关系。
+            当前的筛选值。前端可以只传作用于这张图表的筛选器，也可以把当前所有筛选值都传上来。每项按顺序处理：
+            1. `filterId` 不属于该仪表盘 → 400 `VALIDATION_FAILED`（`field = filterValues[i].filterId`，`code = NOT_FOUND`；PRD US-63 的越权测试）。前端收到这个错误时重新拉取仪表盘（筛选器可能已被所有者删除）。
+            2. 同一个 `filterId` 出现两次 → 400（`code = DUPLICATE`）。
+            3. 筛选器属于该仪表盘，但不作用于这张图表（数据集不同或被排除）→ **不报错**，忽略这一项，并把它的 ID 放进响应的 `ignoredFilterIds`。这样所有者改了作用范围后，查看者没刷新的页面不会一直报错；仍然安全，因为只有已配置且适用的筛选器才会进入查询。
+            4. 值的个数和类型不合法 → 400（`field = filterValues[i].values[j]`，`code = SIZE` 或 `TYPE_MISMATCH`）。
+            筛选条件与图表自身的过滤条件是 AND 关系；筛选值生成的条件同样受 R8～R10 约束。
           items:
             $ref: '#/components/schemas/FilterValueInput'
