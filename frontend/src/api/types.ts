@@ -34,6 +34,19 @@ export type QueryParams<Op extends OperationId> = NonNullable<OpParameters<Op>['
 /** Path parameters of an operation; `never` when it takes none. */
 export type PathParams<Op extends OperationId> = NonNullable<OpParameters<Op>['path']>
 
+// ---- List helpers (PRD §2.6; every list operation shares these parameters and page shape) ----
+
+/** `page`, `size`, `sort`, `q` of any list operation. */
+export interface ListParams {
+  page: components['parameters']['Page']
+  size: components['parameters']['Size']
+  sort?: components['parameters']['Sort']
+  q?: components['parameters']['Q']
+}
+
+/** `{ items, page, size, total }` of any list operation, with its item type. */
+export type Page<T> = Omit<Schemas['UserPage'], 'items'> & { items: T[] }
+
 // ---- Schema aliases (same order as components.schemas in openapi.yaml) ----
 
 export type Id = Schemas['Id']

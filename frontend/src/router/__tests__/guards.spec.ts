@@ -7,6 +7,8 @@ import { request, setHttpHooks } from '../../api/http'
 import type { ErrorCode, Role } from '../../api/types'
 import { useAuthStore } from '../../stores/auth'
 import { currentUsers } from '../../test/fixtures/users'
+import { ApiError } from '../../api/errors'
+import { onUnhandledRejection } from '../../utils/globalErrors'
 import { installGuards } from '../guards'
 import { FORBIDDEN_ROUTE, HOME_PATHS, LOGIN_ROUTE, NOT_FOUND_ROUTE, menuFor, routes } from '../routes'
 
@@ -302,5 +304,46 @@ describe('401 handling (架构 §3.3 step 6)', () => {
 
     expect(router.currentRoute.value.fullPath).toBe('/charts')
     expect(handleApiError).toHaveBeenCalledOnce()
+  })
+})
+
+describe('guard errors are shown once (PR #56 review)', () => {
+  function rejection(reason: unknown): PromiseRejectionEvent {
+    const event = new Event('unhandledrejection', { cancelable: true }) as PromiseRejectionEvent
+    Object.defineProperty(event, 'reason', { value: reason })
+    return event
+  }
+
+  it('an un-caught router.push rejection (el-menu) does not show the error again', async () => {
+    const router = setup('EDITOR')
+    const err = new ApiError(500, { code: 'INTERNAL_ERROR', message: 'boom' })
+    router.addRoute({
+      path: '/boom',
+      component: Empty,
+      beforeEnter: () => {
+        throw err
+      },
+    })
+    await router.push('/charts')
+
+    // What el-menu does: router.push(...) without a catch. The rejection reaches the window.
+    const rejected = await router.push('/boom').then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(rejected).toBe(err)
+    expect(handleApiError).toHaveBeenCalledOnce()
+
+    const event = rejection(rejected)
+    onUnhandledRejection(event)
+
+    expect(handleApiError).toHaveBeenCalledOnce()
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('an ApiError the router never saw is still shown by the unhandledrejection handler', () => {
+    const err = new ApiError(500, { code: 'INTERNAL_ERROR', message: 'boom' })
+    onUnhandledRejection(rejection(err))
+    expect(handleApiError).toHaveBeenCalledWith(err)
   })
 })

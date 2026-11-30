@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from 'vue'
 import { ApiError } from '../../api/errors'
 import { installGlobalErrorHandlers, onUnhandledRejection, vueErrorHandler } from '../globalErrors'
+import { isErrorHandled, markErrorHandled } from '../handledErrors'
 
 const { handleApiError } = vi.hoisted(() => ({ handleApiError: vi.fn() }))
 vi.mock('../handleError', () => ({ handleApiError }))
@@ -86,5 +87,22 @@ describe('installGlobalErrorHandlers', () => {
     remove()
     window.dispatchEvent(rejection(apiError()))
     expect(handleApiError).toHaveBeenCalledOnce()
+  })
+})
+
+describe('errors already shown (handledErrors.ts)', () => {
+  it('drops a rejection whose error was marked as handled', () => {
+    const err = apiError()
+    markErrorHandled(err)
+    const event = rejection(err)
+    onUnhandledRejection(event)
+    expect(handleApiError).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('ignores primitives', () => {
+    markErrorHandled('x')
+    expect(isErrorHandled('x')).toBe(false)
+    expect(isErrorHandled(null)).toBe(false)
   })
 })
