@@ -92,6 +92,9 @@ class UserService {
             throw selfOperation("role");
         }
         if (isEnabledAdmin(user) && role != Role.ADMIN) {
+            // The target was read before the lock; a concurrent change of it raises its version and the save
+            // below fails with 409, so only the other admins need reading under the lock.
+            queries.lockAdminChanges();
             requireAnotherEnabledAdmin(id);
         }
         User changed = user.withProfile(request.displayName().strip(), role, now());
@@ -164,13 +167,8 @@ class UserService {
         return user.role() == Role.ADMIN && user.enabled();
     }
 
-    /**
-     * 409 {@code LAST_ADMIN} when no other enabled ADMIN would remain; holds the lock until commit. Taking the
-     * lock again in the same transaction is a no-op for PostgreSQL. {@code update} reads the target before the
-     * lock: a concurrent change of the target raises its version, so the save then fails with 409.
-     */
+    /** 409 {@code LAST_ADMIN} when no other enabled ADMIN would remain; call with the admin lock held. */
     private void requireAnotherEnabledAdmin(long id) {
-        queries.lockAdminChanges();
         if (queries.countEnabledAdminsExcept(id) == 0) {
             throw new ApiException(ErrorCode.LAST_ADMIN);
         }
