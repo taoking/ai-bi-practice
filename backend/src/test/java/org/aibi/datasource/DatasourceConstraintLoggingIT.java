@@ -6,8 +6,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.aibi.TestcontainersConfig;
@@ -25,6 +30,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -32,7 +38,8 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * #82 (架构 §2.10): a constraint violation while saving a datasource ends in the 500 fallback, and PostgreSQL's
  * detail of a CHECK violation, {@code Failing row contains (...)}, holds the whole row, {@code password_ciphertext}
- * included. The fallback must log the error without it.
+ * included. Two defences: the metadata pool's driver leaves the detail out ({@code logServerErrorDetail=false}),
+ * and the fallback logs database errors without their messages ({@code LogSafeExceptions}).
  *
  * <p>The table's own CHECKs match the request validation, so the test adds a CHECK of its own that the request
  * passes but the row breaks, and removes it afterwards (no migration).
@@ -52,6 +59,9 @@ class DatasourceConstraintLoggingIT {
 
     @Autowired
     JdbcClient jdbc;
+
+    @Autowired
+    PostgreSQLContainer metadb;
 
     ApiClient admin;
 
@@ -89,11 +99,6 @@ class DatasourceConstraintLoggingIT {
         assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
         JsonNode datasource = JSON.readTree(created.body());
         long id = datasource.get("id").asLong();
-        // The statement the service runs does carry the ciphertext in PostgreSQL's detail: the test is not vacuous.
-        assertThatThrownBy(() -> jdbc.sql("UPDATE datasource SET description = ? WHERE id = ?")
-                .params(REJECTED, id).update())
-                .isInstanceOf(DataIntegrityViolationException.class)
-                .hasMessageContaining("Failing row contains").hasMessageContaining("v1:");
 
         // Name, description and time zone only: no connection, straight to the save.
         Map<String, Object> update = new LinkedHashMap<>();
@@ -107,6 +112,38 @@ class DatasourceConstraintLoggingIT {
 
         assertInternalError(response);
         assertLoggedWithoutRow(output);
+    }
+
+    /**
+     * First line of defence: {@code logServerErrorDetail=false} in application.yml keeps PostgreSQL's detail out of
+     * the driver's messages on the metadata database's pool. The control connection is opened with the driver
+     * directly and {@code logServerErrorDetail=true}, outside that pool: it proves the same statement does put the
+     * row, ciphertext included, into the message, so the assertions of this class are not vacuous.
+     */
+    @Test
+    void metadataPoolLeavesTheDetailOutOfDriverMessages() throws Exception {
+        HttpResponse<String> created = admin.send(post("/api/datasources", readerBody()));
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+        long id = JSON.readTree(created.body()).get("id").asLong();
+
+        assertThatThrownBy(() -> jdbc.sql("UPDATE datasource SET description = ? WHERE id = ?")
+                .params(REJECTED, id).update())
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining(CONSTRAINT)
+                .hasMessageNotContaining("Failing row").hasMessageNotContaining("v1:");
+
+        Properties control = new Properties();
+        control.setProperty("user", metadb.getUsername());
+        control.setProperty("password", metadb.getPassword());
+        control.setProperty("logServerErrorDetail", "true");
+        try (Connection connection = DriverManager.getConnection(metadb.getJdbcUrl(), control);
+                PreparedStatement update = connection.prepareStatement(
+                        "UPDATE datasource SET description = ? WHERE id = ?")) {
+            update.setString(1, REJECTED);
+            update.setLong(2, id);
+            assertThatThrownBy(update::executeUpdate).isInstanceOf(SQLException.class)
+                    .hasMessageContaining("Failing row contains").hasMessageContaining("v1:");
+        }
     }
 
     private static void assertInternalError(HttpResponse<String> response) {
