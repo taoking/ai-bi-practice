@@ -1,0 +1,18 @@
+{
+  "name": "bi-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bash scripts/run.sh",
+    "test:only": "playwright test",
+    "env:up": "bash scripts/env.sh up",
+    "env:down": "bash scripts/env.sh down",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
+}
