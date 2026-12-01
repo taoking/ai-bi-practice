@@ -1,5 +1,5 @@
 // US-70 列表页：搜索、翻页、排序保留搜索词、空列表引导（#36；前端 #32，后端 #31）。
-// Runs on the user list (the only list with data in Sprint 1; the datasource list needs #34).
+// Runs on the user list; the datasource list columns and search are in datasource.spec.ts.
 import { expect, test, type Page } from '@playwright/test'
 import { Api, PASSWORD } from '../support/api'
 import { ADMIN, uniq } from '../support/env'

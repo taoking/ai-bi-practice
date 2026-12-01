@@ -28,17 +28,21 @@ npm test                                       # 重置环境 → 跑全部用�
 
 - 项目名不匹配上面的正则 → 退出码 2，不执行任何 docker 命令。
 - 项目里任何容器或**命名卷**没有 `org.aibi.env=e2e` 标签 → 退出码 3，什么都不删。标签由 `docker-compose.e2e.yml` 打；匿名卷打不上标签，跟着已校验的容器一起删。
+- docker 列不出容器或卷（daemon 出错、兼容层不支持过滤或格式）→ 退出码 4，不执行任何 compose 命令。"列不出来"不等于"项目不存在"。
+- 用例只访问 `http://localhost:<E2E_HTTP_PORT>`，不提供改地址的变量，避免绕过上面的校验指向开发环境。
+- `env.sh up` 失败（构建失败、`--wait` 超时）时，`run.sh` 先打印 `compose ps` 和各容器最后 200 行日志，再删环境。
 - 只用带 `-p` 的 `docker compose down -v`。不按名字删卷、不 prune、不对数据库执行 `TRUNCATE` / `DROP`。
 - 用例里需要 docker 时（重启后端、查元数据库）一律经 `env.sh compose ...`，同样先过这两道校验。
 
-隔离验收（两个临时项目互不影响、`E2E_PROJECT=aibi` 退出码 2、不带覆盖文件的项目退出码 3）：`bash scripts/verify-isolation.sh`。改了 `env.sh`、compose 文件或覆盖文件后重跑一次，结果贴进 PR。
+隔离验收（两个临时项目互不影响、`E2E_PROJECT=aibi` 退出码 2、不带覆盖文件的项目退出码 3、docker 列表失败时不调 compose）：`bash scripts/verify-isolation.sh`。改了 `env.sh`、compose 文件或覆盖文件后重跑一次，结果贴进 PR。
 
 ## 约定
 
 - 用例名以 issue 号开头，并写对应的验收条目，如 `#36 US-05-6 ...`。
 - 断言值从 `sample-data/expected/expected.json` 读（`support/env.ts` 的 `EXPECTED`、`samplePg()`），不在用例里手写数字。账号和密码从 `.env.e2e` 读。
 - `.env.e2e` 入库，只放假密码（PRD US-80 的例外），不要拿去别处用。
-- 串行执行（`workers: 1`）：所有用例共用一个后端。每个用例自己建用户、自己登录，名字带随机后缀，不依赖别的用例留下的数据。
-- `rate-limit.spec.ts` 前后各重启一次后端：失败计数在内存里，重启清零，跑完不会把宿主机 IP 锁住。
+- 每个用例自己建用户、自己登录，名字带随机后缀，不依赖别的用例留下的数据。默认串行（`workers: 1`）只是为了输出好读，正确性不依赖它。
+- `rate-limit.spec.ts` 在单独的 Playwright project `rate-limit` 里，靠 `dependencies` 排在其余所有用例之后。它跑前重启一次后端，清零内存里的失败计数，同时也清掉所有会话；跑完宿主机 IP 会被锁 `BI_LOGIN_WINDOW_MINUTES`。如果用 `E2E_KEEP=1` 保留了环境，继续用之前先 `bash scripts/env.sh compose restart backend`。
+- 所有用例的失败登录都累计在同一个宿主机 IP 上（成功登录不清零 IP 计数），上限是 `BI_LOGIN_MAX_FAILURES_PER_IP`（20）。现在整套用例在限流 spec 之前只有几次失败登录，以后加失败登录的用例时要算一下总数。
 - 等图表只用 `data-render-state`（US-47，Sprint 3 起）。
 - 依赖还没合入的接口的用例写成 `test.fixme`，标题写明等哪个 issue。

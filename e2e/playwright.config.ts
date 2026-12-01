@@ -5,8 +5,9 @@ import { BASE_URL } from './support/env'
 
 export default defineConfig({
   testDir: './tests',
-  // One shared backend: run serially so session revocation, backend restarts (rate-limit spec)
-  // and list totals never interfere between tests.
+  // One shared backend; serial keeps runs easy to read. Correctness does not rely on it: every
+  // test makes its own users and sessions, and the backend restart of the rate-limit spec happens
+  // in a separate project that only starts after all other tests (see `projects`).
   workers: 1,
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
@@ -25,8 +26,16 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
+      testIgnore: /rate-limit\.spec\.ts/,
       // PRD §2.12: latest Chromium, minimum width 1280px.
       use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 800 } },
+    },
+    {
+      // US-04 restarts the backend (drops every session, clears the counters) and leaves the
+      // host IP locked out for BI_LOGIN_WINDOW_MINUTES, so it runs last, after all other tests.
+      name: 'rate-limit',
+      testMatch: /rate-limit\.spec\.ts/,
+      dependencies: ['chromium'],
     },
   ],
 })

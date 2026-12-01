@@ -32,7 +32,10 @@ function required(key: string): string {
 
 export const E2E_PROJECT = process.env.E2E_PROJECT ?? 'aibi-e2e-local'
 export const HTTP_PORT = process.env.E2E_HTTP_PORT ?? '18080'
-export const BASE_URL = process.env.E2E_BASE_URL ?? `http://localhost:${HTTP_PORT}`
+if (!/^aibi-e2e-[a-z0-9-]{1,40}$/.test(E2E_PROJECT)) throw new Error(`E2E_PROJECT='${E2E_PROJECT}' is not an E2E project`)
+if (!/^[0-9]{1,5}$/.test(HTTP_PORT)) throw new Error(`E2E_HTTP_PORT='${HTTP_PORT}' is not a port number`)
+// Always the stack env.sh started on this port; deliberately no override (e.g. a dev URL).
+export const BASE_URL = `http://localhost:${HTTP_PORT}`
 
 export const ADMIN = { username: required('BI_ADMIN_USERNAME'), password: required('BI_ADMIN_PASSWORD') }
 

@@ -46,13 +46,24 @@ test.describe('US-06 角色与菜单 (#36)', () => {
     })
   }
 
-  test('#36 US-06-3 EDITOR、VIEWER 看不到用户管理的按钮（入口不可达）', async ({ page }) => {
+  test('#36 US-06-3 EDITOR、VIEWER 看不到用户管理和数据源的按钮（入口不可达）', async ({ browser }) => {
     const admin = await Api.admin()
-    const u = await seedUser(admin, 'EDITOR')
+    for (const role of ['EDITOR', 'VIEWER'] as const) {
+      const u = await seedUser(admin, role)
+      const ctx = await browser.newContext()
+      const page = await ctx.newPage()
+      await uiLogin(page, u.username, u.password)
+      for (const [path, button] of [
+        ['/users', 'user-create'],
+        ['/datasources', 'datasource-create'],
+      ] as const) {
+        await page.goto(path)
+        await expect(page.getByText('没有权限访问此页面'), `${role} ${path}`).toBeVisible()
+        await expect(page.locator(`[data-test="${button}"]`), `${role} ${path}`).toHaveCount(0)
+        await expect(page.locator('[data-test="list-table"]'), `${role} ${path}`).toHaveCount(0)
+      }
+      await ctx.close()
+    }
     await admin.dispose()
-    await uiLogin(page, u.username, u.password)
-    await page.goto('/users')
-    await expect(page.locator('[data-test="user-create"]')).toHaveCount(0)
-    await expect(page.locator('[data-test="list-table"]')).toHaveCount(0)
   })
 })

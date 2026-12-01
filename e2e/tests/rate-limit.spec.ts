@@ -1,6 +1,9 @@
 // US-04 登录失败限流：经 Nginx 伪造 X-Forwarded-For 无效，计数落在真实 IP 上（#36；后端 #29，Nginx #26）.
-// Counters are in memory (US-04 last item), so the backend is restarted before and after: the
-// test starts from zero and leaves no blocked IP behind for the other specs.
+// Counters are in memory (US-04 last item): the backend is restarted once before, so the counts
+// start from zero whatever the other specs did. Afterwards the host IP stays locked out for
+// BI_LOGIN_WINDOW_MINUTES; this is fine because the config runs this file in its own project
+// ('rate-limit') that depends on all other tests. With E2E_KEEP=1, restart the backend
+// (`bash scripts/env.sh compose restart backend`) before using the kept stack again.
 import { expect, test } from '@playwright/test'
 import { Api, expectError, seedUser } from '../support/api'
 import { ADMIN, compose, LIMITS, uniq } from '../support/env'
@@ -26,11 +29,6 @@ test.describe('US-04 登录失败限流 (#36)', () => {
   test.describe.configure({ mode: 'serial', timeout: 600_000 })
 
   test.beforeAll(async () => {
-    test.setTimeout(300_000)
-    await restartBackend()
-  })
-
-  test.afterAll(async () => {
     test.setTimeout(300_000)
     await restartBackend()
   })
