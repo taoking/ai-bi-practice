@@ -4,6 +4,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 
 import org.aibi.common.persistence.Paging;
@@ -43,6 +46,20 @@ class UserQueries {
     boolean usernameExists(String username) {
         return jdbc.sql("SELECT EXISTS (SELECT 1 FROM app_user WHERE lower(username) = lower(?))")
                 .param(username).query(Boolean.class).single();
+    }
+
+    /**
+     * Display names by ID for {@code UserDirectory.findDisplayNames}: only the two columns, never
+     * {@code password_hash} (PR #80 review). IDs without a user are missing from the map.
+     */
+    Map<Long, String> displayNames(Collection<Long> ids) {
+        Map<Long, String> names = new HashMap<>();
+        jdbc.sql("SELECT id, display_name FROM app_user WHERE id IN (:ids)")
+                .param("ids", ids.stream().distinct().toList())
+                .query(rs -> {
+                    names.put(rs.getLong("id"), rs.getString("display_name"));
+                });
+        return names;
     }
 
     /** The current version, empty when the user is gone (for {@code OptimisticLocks}). */
