@@ -70,8 +70,17 @@ export function disableUser(id: UserId): Promise<SuccessResponse<'disableUser'>>
 // page reacts to: VERSION_CONFLICT, DUPLICATE_NAME, SELF_OPERATION, LAST_ADMIN and, for
 // `editor`, RESOURCE_IN_USE. Field formats are not re-checked here.
 
-let store: User[] = userPage.items.map((u) => ({ ...u }))
-let nextId = Math.max(...store.map((u) => u.id)) + 1
+// Built on first use, not at module load: a top-level `userPage.items.map(...)` is a call the
+// bundler must keep, which pulled the fixture users into the production bundle (PR #61 review).
+let db: { users: User[]; nextId: number } | null = null
+
+function data(): { users: User[]; nextId: number } {
+  if (!db) {
+    const users = userPage.items.map((u) => ({ ...u }))
+    db = { users, nextId: Math.max(...users.map((u) => u.id)) + 1 }
+  }
+  return db
+}
 
 /** Users that own resources in the fixture world, so deleting them gives RESOURCE_IN_USE. */
 const OWNERS_WITH_RESOURCES = new Set(['editor'])
@@ -81,7 +90,7 @@ function now(): string {
 }
 
 function find(id: Id): User {
-  const user = store.find((u) => u.id === id)
+  const user = data().users.find((u) => u.id === id)
   if (!user) {
     throw new ApiError(404, {
       code: 'NOT_FOUND',
@@ -105,7 +114,7 @@ function lastAdmin(): ApiError {
 }
 
 function enabledAdminsExcept(id: Id): number {
-  return store.filter((u) => u.id !== id && u.role === 'ADMIN' && u.enabled).length
+  return data().users.filter((u) => u.id !== id && u.role === 'ADMIN' && u.enabled).length
 }
 
 function isSelf(user: User): boolean {
@@ -120,8 +129,7 @@ function touch(user: User, change: Partial<User>): User {
 export const fixtures = {
   /** Back to the initial fixture data (tests). */
   reset(): void {
-    store = userPage.items.map((u) => ({ ...u }))
-    nextId = Math.max(...store.map((u) => u.id)) + 1
+    db = null
   },
 
   async list(query: QueryParams<'listUsers'>): Promise<SuccessResponse<'listUsers'>> {
@@ -129,8 +137,8 @@ export const fixtures = {
     const size = query.size ?? 20
     const [field, dir] = (query.sort ?? 'updatedAt,desc').split(',') as [keyof User, string]
     const q = (query.q ?? '').trim().toLowerCase()
-    const matched = store
-      .filter((u) => q === '' || u.username.toLowerCase().includes(q) || u.displayName.toLowerCase().includes(q))
+    const matched = data()
+      .users.filter((u) => q === '' || u.username.toLowerCase().includes(q) || u.displayName.toLowerCase().includes(q))
       .sort((a, b) => {
         const av = String(a[field])
         const bv = String(b[field])
@@ -150,7 +158,8 @@ export const fixtures = {
   },
 
   async create(body: RequestBody<'createUser'>): Promise<User> {
-    if (store.some((u) => u.username.toLowerCase() === body.username.toLowerCase())) {
+    const db = data()
+    if (db.users.some((u) => u.username.toLowerCase() === body.username.toLowerCase())) {
       throw new ApiError(409, {
         code: 'DUPLICATE_NAME',
         message: '用户名已存在',
@@ -159,7 +168,7 @@ export const fixtures = {
     }
     const at = now()
     const user: User = {
-      id: nextId++,
+      id: db.nextId++,
       username: body.username,
       displayName: body.displayName.trim(),
       role: body.role,
@@ -168,7 +177,7 @@ export const fixtures = {
       createdAt: at,
       updatedAt: at,
     }
-    store.push(user)
+    db.users.push(user)
     return { ...user }
   },
 
@@ -205,7 +214,8 @@ export const fixtures = {
       })
     }
     if (user.role === 'ADMIN' && user.enabled && enabledAdminsExcept(id) === 0) throw lastAdmin()
-    store = store.filter((u) => u.id !== id)
+    const db = data()
+    db.users = db.users.filter((u) => u.id !== id)
     return undefined
   },
 

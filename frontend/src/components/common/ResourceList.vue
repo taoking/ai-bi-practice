@@ -3,7 +3,7 @@
 // search box, sortable table, pagination and the empty state. State lives in useList;
 // columns come from the default slot as el-table-column (sortable="custom" + prop = sort field).
 import { computed, ref, watch } from 'vue'
-import { ElButton, ElEmpty, ElInput, ElLoading, ElPagination, ElTable } from 'element-plus'
+import { ElButton, ElEmpty, ElInput, ElLoading, ElPagination, ElTable, type TableInstance } from 'element-plus'
 import { PAGE_SIZES, SEARCH_MAX_LENGTH, type ListSort, type UseList } from '../../composables/useList'
 
 const props = withDefaults(
@@ -52,7 +52,7 @@ interface SortChange {
   order: 'ascending' | 'descending' | null
 }
 
-const tableRef = ref<InstanceType<typeof ElTable>>()
+const tableRef = ref<TableInstance>()
 
 function sameSort(a: ListSort | undefined, b: ListSort | undefined): boolean {
   return a?.field === b?.field && a?.order === b?.order
