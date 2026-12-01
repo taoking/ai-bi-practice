@@ -7,22 +7,26 @@ import type {
   DatasourcePage,
   PrivilegeFinding,
 } from '../../api/types'
+import { markFixture } from './marker'
 
-export const writerFindings = [
+/** Found by `npm run check:dist` if any of this data reaches a production build (marker.ts). */
+export const FIXTURE_MARKER = '__BI_FIXTURE__:datasources'
+
+export const writerFindings = markFixture([
   { code: 'TABLE_WRITE', message: '对 sample.feedback 有 INSERT 权限' },
-] satisfies PrivilegeFinding[]
+] satisfies PrivilegeFinding[], FIXTURE_MARKER)
 
-export const superuserFindings = [
+export const superuserFindings = markFixture([
   { code: 'ROLE_ATTRIBUTE', message: '账号具有 SUPERUSER 属性' },
-] satisfies PrivilegeFinding[]
+] satisfies PrivilegeFinding[], FIXTURE_MARKER)
 
-export const unknownFindings = [
+export const unknownFindings = markFixture([
   { code: 'CHECK_FAILED', message: '无法读取 pg_roles，权限检查未完成' },
-] satisfies PrivilegeFinding[]
+] satisfies PrivilegeFinding[], FIXTURE_MARKER)
 
 const NEVER_SYNCED = { status: 'NEVER', truncated: false } satisfies Datasource['sync']
 
-export const readerDatasource = {
+export const readerDatasource = markFixture({
   id: 1,
   name: '示例库（只读）',
   type: 'POSTGRESQL',
@@ -42,9 +46,9 @@ export const readerDatasource = {
   version: 0,
   createdAt: '2026-11-30T08:10:00Z',
   updatedAt: '2026-11-30T08:10:00Z',
-} satisfies Datasource
+} satisfies Datasource, FIXTURE_MARKER)
 
-export const writerDatasource = {
+export const writerDatasource = markFixture({
   id: 2,
   name: '示例库（写账号）',
   type: 'POSTGRESQL',
@@ -63,40 +67,40 @@ export const writerDatasource = {
   version: 2,
   createdAt: '2026-11-30T09:00:00Z',
   updatedAt: '2026-11-30T09:30:00Z',
-} satisfies Datasource
+} satisfies Datasource, FIXTURE_MARKER)
 
-export const datasourcePage = {
+export const datasourcePage = markFixture({
   items: [writerDatasource, readerDatasource],
   page: 1,
   size: 20,
   total: 2,
-} satisfies DatasourcePage
+} satisfies DatasourcePage, FIXTURE_MARKER)
 
-export const readOnlyResult = {
+export const readOnlyResult = markFixture({
   success: true,
   serverVersion: 'PostgreSQL 17.2',
   privilege: { level: 'READ_ONLY', findings: [] },
-} satisfies ConnectionTestResult
+} satisfies ConnectionTestResult, FIXTURE_MARKER)
 
-export const writableResult = {
+export const writableResult = markFixture({
   success: true,
   serverVersion: 'PostgreSQL 17.2',
   privilege: { level: 'WRITABLE', findings: writerFindings },
-} satisfies ConnectionTestResult
+} satisfies ConnectionTestResult, FIXTURE_MARKER)
 
-export const unknownResult = {
+export const unknownResult = markFixture({
   success: true,
   serverVersion: 'PostgreSQL 17.2',
   privilege: { level: 'UNKNOWN', findings: unknownFindings },
-} satisfies ConnectionTestResult
+} satisfies ConnectionTestResult, FIXTURE_MARKER)
 
-export const superuserResult = {
+export const superuserResult = markFixture({
   success: true,
   serverVersion: 'PostgreSQL 17.2',
   privilege: { level: 'SUPERUSER', findings: superuserFindings },
-} satisfies ConnectionTestResult
+} satisfies ConnectionTestResult, FIXTURE_MARKER)
 
-export const authFailedResult = {
+export const authFailedResult = markFixture({
   success: false,
   failure: { reason: 'AUTH_FAILED', message: '用户名或密码错误' },
-} satisfies ConnectionTestResult
+} satisfies ConnectionTestResult, FIXTURE_MARKER)

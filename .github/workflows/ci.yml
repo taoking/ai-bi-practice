@@ -52,6 +52,6 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - if: steps.detect.outputs.exists == 'true'
         working-directory: frontend
-        run: npm ci && npm run gen:api && { test -z "$(git status --porcelain -- src/api/generated)" || { git status --porcelain -- src/api/generated; echo "::error::生成的类型与 openapi.yaml 不一致，请运行 npm run gen:api 并提交"; exit 1; }; } && npm run typecheck && npm run lint && npm run build && npm test
+        run: npm ci && npm run gen:api && { test -z "$(git status --porcelain -- src/api/generated)" || { git status --porcelain -- src/api/generated; echo "::error::生成的类型与 openapi.yaml 不一致，请运行 npm run gen:api 并提交"; exit 1; }; } && npm run typecheck && npm run lint && npm run build && npm run check:dist && npm test
       - if: steps.detect.outputs.exists != 'true'
         run: echo "frontend 尚未创建，跳过"

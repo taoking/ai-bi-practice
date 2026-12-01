@@ -2,14 +2,18 @@
 // Every fixture is bound to a generated type with `satisfies`, so a contract change
 // that makes it stale fails `npm run typecheck`.
 import type { CurrentUser, Role, UserPage } from '../../api/types'
+import { markFixture } from './marker'
 
-export const currentUsers = {
+/** Found by `npm run check:dist` if any of this data reaches a production build (marker.ts). */
+export const FIXTURE_MARKER = '__BI_FIXTURE__:users'
+
+export const currentUsers = markFixture({
   ADMIN: { id: 1, username: 'admin', displayName: '管理员', role: 'ADMIN' },
   EDITOR: { id: 2, username: 'editor', displayName: '编辑者', role: 'EDITOR' },
   VIEWER: { id: 3, username: 'viewer', displayName: '查看者', role: 'VIEWER' },
-} satisfies Record<Role, CurrentUser>
+} satisfies Record<Role, CurrentUser>, FIXTURE_MARKER)
 
-export const userPage = {
+export const userPage = markFixture({
   items: [
     {
       id: 1,
@@ -45,4 +49,4 @@ export const userPage = {
   page: 1,
   size: 20,
   total: 3,
-} satisfies UserPage
+} satisfies UserPage, FIXTURE_MARKER)
