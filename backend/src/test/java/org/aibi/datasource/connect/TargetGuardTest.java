@@ -51,6 +51,52 @@ class TargetGuardTest {
         assertThat(multi.forbids(spec("b.example", 5433, "bi"))).isTrue();
     }
 
+    /** PR #71 review: a trailing dot (FQDN form) resolves to the same host and must not get through. */
+    @Test
+    void trailingDotsAndCaseDoNotBypassTheServiceNames() {
+        TargetGuard guard = guard("jdbc:postgresql://10.0.0.5:5432/bi");
+
+        assertThat(guard.forbids(spec("metadb.", 5432, "sample"))).isTrue();
+        assertThat(guard.forbids(spec("METADB..", 5432, "sample"))).isTrue();
+        assertThat(guard.forbids(spec("bi-metadb.", 5432, "sample"))).isTrue();
+        assertThat(guard.forbids(spec("metadb2", 5432, "sample"))).isFalse();
+        assertThat(guard.forbids(spec("metadb.example", 5432, "sample"))).isFalse();
+    }
+
+    @Test
+    void otherSpellingsOfTheSameIpv4AddressAreTheSameHost() {
+        TargetGuard guard = guard("jdbc:postgresql://10.0.0.5:5432/bi");
+
+        for (String host : new String[] {"10.0.0.5", "10.0.0.5.", "10.0.5", "10.5", "167772165", "010.0.0.005",
+                "0xa.0.0.5", "0xa000005", "012.0.0.5"}) {
+            assertThat(guard.forbids(spec(host, 5432, "bi"))).as(host).isTrue();
+        }
+        assertThat(guard.forbids(spec("10.0.0.6", 5432, "bi"))).isFalse();
+        assertThat(guard.forbids(spec("10.0.0.5", 5432, "sample"))).isFalse();
+    }
+
+    @Test
+    void loopbackNamesAndAddressesAreTheSameHost() {
+        TargetGuard byName = guard("jdbc:postgresql://localhost:5432/bi");
+        for (String host : new String[] {"localhost", "LOCALHOST.", "127.0.0.1", "127.1", "127.0.0.2", "2130706433",
+                "0x7f.1", "0177.0.0.1", "0.0.0.0", "0", "db.localhost"}) {
+            assertThat(byName.forbids(spec(host, 5432, "bi"))).as(host).isTrue();
+        }
+        assertThat(byName.forbids(spec("128.0.0.1", 5432, "bi"))).isFalse();
+        assertThat(byName.forbids(spec("localhost", 5433, "bi"))).isFalse();
+
+        TargetGuard byAddress = guard("jdbc:postgresql://127.0.0.1:5432/bi");
+        assertThat(byAddress.forbids(spec("localhost", 5432, "bi"))).isTrue();
+    }
+
+    @Test
+    void numbersOutOfRangeAreNotAddresses() {
+        assertThat(TargetGuard.aliases("256.0.0.1")).containsExactly("256.0.0.1");
+        assertThat(TargetGuard.aliases("1.2.3.4.5")).containsExactly("1.2.3.4.5");
+        assertThat(TargetGuard.aliases("0x")).containsExactly("0x");
+        assertThat(TargetGuard.aliases("09.0.0.1")).containsExactly("09.0.0.1", "9.0.0.1");
+    }
+
     @Test
     void anUnparsableUrlLeavesOnlyTheHostList() {
         TargetGuard guard = guard("not a jdbc url");

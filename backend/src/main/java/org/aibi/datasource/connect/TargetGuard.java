@@ -1,9 +1,14 @@
 package org.aibi.datasource.connect;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.OptionalLong;
 import java.util.Properties;
+import java.util.Set;
+import java.util.function.ToLongFunction;
 
 import org.aibi.common.config.MetadbProperties;
 import org.postgresql.Driver;
@@ -14,30 +19,119 @@ import org.springframework.stereotype.Component;
  * Refuses datasources that point at the metadata database (ADR-006 §2 rule 4, US-10): same host, port and
  * database as the backend's own connection, or a host name listed in {@code BI_METADB_SERVICE_HOSTS}.
  *
- * <p>This only catches misconfiguration; an IP address or another alias gets through. Real isolation
- * comes from separate instances and accounts (架构 §1.2).
+ * <p>Host names are compared after normalization (PR #71 review): case, trailing dots ({@code metadb.}),
+ * the other ways to write an IPv4 address ({@code 127.1}, {@code 2130706433}, {@code 0x7f.1},
+ * {@code 0177.0.0.1}; both the decimal reading Java uses and the octal / hex reading of
+ * {@code inet_aton}), and loopback: {@code localhost}, {@code *.localhost}, {@code 127.0.0.0/8} and
+ * {@code 0.0.0.0} all count as the same host.
+ *
+ * <p>This still only catches misconfiguration; another DNS name for the same server gets through. Real
+ * isolation comes from separate instances and accounts (架构 §1.2).
  */
 @Component
 public class TargetGuard {
 
-    private final List<String> forbiddenHosts;
+    static final String LOOPBACK = "<loopback>";
+
+    private final Set<String> forbiddenHosts;
     private final List<Endpoint> metadb;
 
     public TargetGuard(MetadbProperties metadb, DatasourceProperties properties) {
-        this.forbiddenHosts = properties.forbiddenHosts().stream().map(h -> h.toLowerCase(Locale.ROOT)).toList();
+        Set<String> names = new LinkedHashSet<>();
+        properties.forbiddenHosts().forEach(h -> names.add(normalizeName(h)));
+        this.forbiddenHosts = Collections.unmodifiableSet(names);
         this.metadb = endpoints(metadb.url());
     }
 
     public boolean forbids(ConnectionSpec spec) {
-        String host = spec.host().toLowerCase(Locale.ROOT);
-        if (forbiddenHosts.contains(host)) {
+        if (forbiddenHosts.contains(normalizeName(spec.host()))) {
             return true;
         }
-        return metadb.stream().anyMatch(e -> e.host().equals(host) && e.port() == spec.port()
-                && e.database().equals(spec.database()));
+        Set<String> aliases = aliases(spec.host());
+        return metadb.stream().anyMatch(e -> e.port() == spec.port() && e.database().equals(spec.database())
+                && !Collections.disjoint(e.aliases(), aliases));
     }
 
-    /** Host, port and database of each host in the metadb JDBC URL; empty when the URL cannot be parsed. */
+    /** Lower case without trailing dots. */
+    static String normalizeName(String host) {
+        String name = host.trim().toLowerCase(Locale.ROOT);
+        int end = name.length();
+        while (end > 0 && name.charAt(end - 1) == '.') {
+            end--;
+        }
+        return name.substring(0, end);
+    }
+
+    /** Every form the host may take: its normalized name, the IPv4 readings, and {@link #LOOPBACK}. */
+    static Set<String> aliases(String host) {
+        String name = normalizeName(host);
+        Set<String> aliases = new LinkedHashSet<>();
+        aliases.add(name);
+        boolean loopback = name.equals("localhost") || name.endsWith(".localhost");
+        for (ToLongFunction<String> reading : List.<ToLongFunction<String>>of(TargetGuard::decimalPart, TargetGuard::atonPart)) {
+            OptionalLong address = ipv4(name, reading);
+            if (address.isPresent()) {
+                long value = address.getAsLong();
+                aliases.add(dotted(value));
+                loopback |= (value >>> 24) == 127 || value == 0;
+            }
+        }
+        if (loopback) {
+            aliases.add(LOOPBACK);
+        }
+        return aliases;
+    }
+
+    /**
+     * Parses 1-4 dot-separated parts the way {@code inet_aton} does: the last part fills the remaining
+     * bytes ({@code 127.1} = {@code 127.0.0.1}).
+     */
+    private static OptionalLong ipv4(String name, ToLongFunction<String> partReader) {
+        String[] parts = name.split("\\.", -1);
+        if (parts.length < 1 || parts.length > 4) {
+            return OptionalLong.empty();
+        }
+        long result = 0;
+        for (int i = 0; i < parts.length; i++) {
+            long part = partReader.applyAsLong(parts[i]);
+            boolean last = i == parts.length - 1;
+            long max = last ? (1L << (8 * (4 - i))) - 1 : 255;
+            if (part < 0 || part > max) {
+                return OptionalLong.empty();
+            }
+            result = last ? (result << (8 * (4 - i))) | part : (result << 8) | part;
+        }
+        return OptionalLong.of(result);
+    }
+
+    /** Decimal digits only, leading zeros allowed (Java's reading); -1 if not a number. */
+    private static long decimalPart(String part) {
+        if (part.isEmpty() || part.length() > 10 || !part.chars().allMatch(Character::isDigit)) {
+            return -1;
+        }
+        return Long.parseLong(part);
+    }
+
+    /** {@code 0x} hex, leading-zero octal or decimal ({@code inet_aton}'s reading); -1 if not a number. */
+    private static long atonPart(String part) {
+        try {
+            if (part.startsWith("0x")) {
+                return part.length() > 2 && part.length() <= 10 ? Long.parseLong(part.substring(2), 16) : -1;
+            }
+            if (part.length() > 1 && part.startsWith("0")) {
+                return part.length() <= 12 ? Long.parseLong(part.substring(1), 8) : -1;
+            }
+            return decimalPart(part);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    private static String dotted(long address) {
+        return ((address >>> 24) & 255) + "." + ((address >>> 16) & 255) + "." + ((address >>> 8) & 255) + "." + (address & 255);
+    }
+
+    /** Host aliases, port and database of each host in the metadb JDBC URL; empty when it cannot be parsed. */
     static List<Endpoint> endpoints(String jdbcUrl) {
         Properties parsed = jdbcUrl == null ? null : Driver.parseURL(jdbcUrl, null);
         if (parsed == null) {
@@ -50,7 +144,7 @@ public class TargetGuard {
         for (int i = 0; i < hosts.length; i++) {
             String port = i < ports.length ? ports[i] : "5432";
             try {
-                endpoints.add(new Endpoint(hosts[i].toLowerCase(Locale.ROOT), Integer.parseInt(port.trim()), database));
+                endpoints.add(new Endpoint(aliases(hosts[i]), Integer.parseInt(port.trim()), database));
             } catch (NumberFormatException e) {
                 // a host without a usable port cannot be compared; the host-name list still applies
             }
@@ -58,6 +152,6 @@ public class TargetGuard {
         return List.copyOf(endpoints);
     }
 
-    record Endpoint(String host, int port, String database) {
+    record Endpoint(Set<String> aliases, int port, String database) {
     }
 }

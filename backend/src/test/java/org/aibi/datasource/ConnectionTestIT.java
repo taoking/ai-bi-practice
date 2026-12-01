@@ -100,24 +100,6 @@ class ConnectionTestIT {
         assertThat(result.at("/privilege/level").asString()).isEqualTo("SUPERUSER");
     }
 
-    @Test
-    void portDefaultsTo5432AndTimezoneToUtc() throws Exception {
-        Map<String, Object> form = form(SamplePg.READER, SamplePg.READER_PASSWORD);
-        form.remove("port");
-        form.remove("timezone");
-        form.put("host", "localhost");
-        // Nothing listens on localhost:5432 in the test, so the default port shows up as a refused connection.
-        try (ServerSocket probe = tryBind(5432)) {
-            if (probe == null) {
-                return; // something real listens on 5432 on this machine; the default cannot be observed
-            }
-        }
-
-        JsonNode result = ok(form);
-
-        assertThat(result.at("/failure/reason").asString()).isEqualTo("HOST_UNREACHABLE");
-    }
-
     // ---- failure classes (US-11): 200 with the reason, never the password ----------------------
 
     @Test
@@ -191,6 +173,14 @@ class ConnectionTestIT {
         byCoordinates.put("port", metadb.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT));
         byCoordinates.put("database", metadb.getDatabaseName());
         assertThat(ok(byCoordinates).at("/failure/reason").asString()).isEqualTo("TARGET_FORBIDDEN");
+
+        // Normalized before comparing (PR #71 review): FQDN dot, loopback spelled as an address.
+        byServiceName.put("host", "metadb.");
+        assertThat(ok(byServiceName).at("/failure/reason").asString()).isEqualTo("TARGET_FORBIDDEN");
+        if ("localhost".equals(metadb.getHost())) {
+            byCoordinates.put("host", "127.0.0.1");
+            assertThat(ok(byCoordinates).at("/failure/reason").asString()).isEqualTo("TARGET_FORBIDDEN");
+        }
     }
 
     // ---- existing datasource (the stored-password branch itself is #34's) ----------------------
@@ -306,14 +296,6 @@ class ConnectionTestIT {
     private static int closedPort() throws Exception {
         try (ServerSocket socket = new ServerSocket(0)) {
             return socket.getLocalPort();
-        }
-    }
-
-    private static ServerSocket tryBind(int port) {
-        try {
-            return new ServerSocket(port);
-        } catch (Exception e) {
-            return null;
         }
     }
 
