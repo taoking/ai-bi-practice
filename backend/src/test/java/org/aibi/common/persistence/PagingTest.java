@@ -64,4 +64,24 @@ class PagingTest {
     void searchNeedsAColumn() {
         assertThatThrownBy(() -> Paging.from("t", "id").search("x")).isInstanceOf(IllegalArgumentException.class);
     }
+
+    /** PR #59 review: a null value is rejected with a clear message instead of a NullPointerException. */
+    @Test
+    void nullConditionValueIsRejectedClearly() {
+        assertThatThrownBy(() -> Paging.from("t", "id").where("owner_id = ?", (Object) null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("IS NULL");
+        assertThatThrownBy(() -> Paging.from("t", "id").where("a = ? AND b = ?", 1, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("parameter 2");
+        assertThatThrownBy(() -> Paging.from("t", "id").where("a = ?", (Object[]) null))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void conditionWithoutParametersIsFine() {
+        Paging.PagedSql sql = Paging.from("t", "id").where("owner_id IS NULL")
+                .build(query(1, 10, PageQuery.Direction.ASC, null));
+
+        assertThat(sql.countSql()).isEqualTo("SELECT count(*) FROM t WHERE (owner_id IS NULL)");
+        assertThat(sql.countParams()).isEmpty();
+    }
 }

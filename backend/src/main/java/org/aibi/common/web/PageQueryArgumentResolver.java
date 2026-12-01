@@ -36,13 +36,29 @@ public class PageQueryArgumentResolver implements HandlerMethodArgumentResolver 
     @Override
     public PageQuery resolveArgument(MethodParameter parameter, ModelAndViewContainer mavContainer,
             NativeWebRequest request, WebDataBinderFactory binderFactory) {
+        SortWhitelist whitelist = verify(parameter);
+        return parse(whitelist, request.getParameter("page"), request.getParameter("size"),
+                request.getParameter("sort"), request.getParameter("q"));
+    }
+
+    /**
+     * Checks a {@link PageQuery} parameter's declaration: it needs a {@link SortWhitelist} naming a non-empty
+     * enum, and the whitelist's {@code defaultSort} must be one of its fields. Run for every controller method at
+     * startup ({@link SortWhitelistVerifier}), so a typo fails the start instead of the first request.
+     *
+     * @throws IllegalStateException describing the programming error
+     */
+    static SortWhitelist verify(MethodParameter parameter) {
         SortWhitelist whitelist = parameter.getParameterAnnotation(SortWhitelist.class);
         if (whitelist == null) {
             throw new IllegalStateException("PageQuery parameter of " + parameter.getMethod()
                     + " needs @SortWhitelist");
         }
-        return parse(whitelist, request.getParameter("page"), request.getParameter("size"),
-                request.getParameter("sort"), request.getParameter("q"));
+        if (toSort(fields(whitelist), whitelist.defaultSort()) == null) {
+            throw new IllegalStateException("defaultSort " + whitelist.defaultSort() + " of " + parameter.getMethod()
+                    + " is not in " + whitelist.value().getName());
+        }
+        return whitelist;
     }
 
     static PageQuery parse(SortWhitelist whitelist, String pageText, String sizeText, String sortText,

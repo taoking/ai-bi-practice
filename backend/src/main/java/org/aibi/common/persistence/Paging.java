@@ -46,8 +46,25 @@ public final class Paging {
         return new Paging(table, columns);
     }
 
-    /** Adds {@code AND (<condition>)}; {@code params} bind its {@code ?} placeholders in order. */
+    /**
+     * Adds {@code AND (<condition>)}; {@code params} bind its {@code ?} placeholders in order.
+     *
+     * @throws IllegalArgumentException for a {@code null} value (PR #59 review): {@code column = NULL} never
+     *         matches and an untyped null fails on PostgreSQL in other positions; write {@code column IS NULL}
+     *         into the condition instead
+     */
     public Paging where(String condition, Object... params) {
+        Objects.requireNonNull(condition, "condition");
+        if (params == null) {
+            throw new IllegalArgumentException("where(\"" + condition + "\"): parameters must not be null; "
+                    + "write IS NULL into the condition instead");
+        }
+        for (int i = 0; i < params.length; i++) {
+            if (params[i] == null) {
+                throw new IllegalArgumentException("where(\"" + condition + "\"): parameter " + (i + 1)
+                        + " is null; write IS NULL into the condition instead");
+            }
+        }
         conditions.add("(" + condition + ")");
         this.params.addAll(List.of(params));
         return this;

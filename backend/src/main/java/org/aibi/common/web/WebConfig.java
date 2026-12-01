@@ -5,6 +5,7 @@ import java.util.List;
 import jakarta.servlet.DispatcherType;
 
 import org.aibi.common.error.ErrorResponseWriter;
+import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -35,6 +36,12 @@ public class WebConfig implements WebMvcConfigurer {
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 10);
         registration.setDispatcherTypes(DispatcherType.REQUEST);
         return registration;
+    }
+
+    /** Fails the start when a list endpoint's {@code @SortWhitelist} is missing or its default sort is wrong. */
+    @Bean
+    static SortWhitelistVerifier sortWhitelistVerifier(ListableBeanFactory beans) {
+        return new SortWhitelistVerifier(beans);
     }
 
     @Override
