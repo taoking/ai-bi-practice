@@ -1,4 +1,4 @@
-// Route table (架构 §3.2). Business pages are placeholders until their issues (#35, ...).
+// Route table (架构 §3.2). Business pages are placeholders until their issues land.
 import type { RouteRecordRaw } from 'vue-router'
 import type { Role } from '../api/types'
 
@@ -40,6 +40,8 @@ const ForbiddenView = () => import('../views/ForbiddenView.vue')
 const NotFoundView = () => import('../views/NotFoundView.vue')
 const PlaceholderView = () => import('../views/PlaceholderView.vue')
 const UserListView = () => import('../views/users/UserListView.vue')
+const DatasourceListView = () => import('../views/datasources/DatasourceListView.vue')
+const DatasourceFormView = () => import('../views/datasources/DatasourceFormView.vue')
 const Empty = { render: () => null }
 
 const ID = ':id(\\d+)'
@@ -54,10 +56,18 @@ export const routes: RouteRecordRaw[] = [
       { path: '', name: HOME_ROUTE, component: Empty, meta: { roles: ALL } },
 
       // Menu order follows US-06: 数据源、数据集、图表、仪表盘、用户管理.
-      { path: 'datasources', name: 'datasources', component: PlaceholderView, meta: { roles: ADMIN, title: '数据源', menu: true } },
-      { path: 'datasources/new', component: PlaceholderView, meta: { roles: ADMIN, title: '新建数据源' } },
+      // EDITOR may read datasources (PRD §1) but browses them from the dataset pages, not here (US-06).
+      { path: 'datasources', name: 'datasources', component: DatasourceListView, meta: { roles: ADMIN, title: '数据源', menu: true } },
+      { path: 'datasources/new', name: 'datasource-new', component: DatasourceFormView, meta: { roles: ADMIN, title: '新建数据源' } },
+      // Detail (sync, schema tree, preview) is Sprint 3 (US-16, US-17).
       { path: `datasources/${ID}`, component: PlaceholderView, meta: { roles: ADMIN, title: '数据源详情' } },
-      { path: `datasources/${ID}/edit`, component: PlaceholderView, meta: { roles: ADMIN, title: '编辑数据源' } },
+      {
+        path: `datasources/${ID}/edit`,
+        name: 'datasource-edit',
+        component: DatasourceFormView,
+        props: (route) => ({ datasourceId: Number(route.params.id) }),
+        meta: { roles: ADMIN, title: '编辑数据源' },
+      },
 
       { path: 'datasets', name: 'datasets', component: PlaceholderView, meta: { roles: WRITERS, title: '数据集', menu: true } },
       { path: 'datasets/new', component: PlaceholderView, meta: { roles: WRITERS, title: '新建数据集' } },
