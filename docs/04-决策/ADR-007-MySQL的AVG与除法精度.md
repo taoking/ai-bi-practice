@@ -42,7 +42,7 @@ MySQL 对精确数值（整数、`DECIMAL`）做 `/` 和 `AVG` 时，结果的�
 
 **选 1。** 理由：
 1. 它保持 US-24 的口径不变，不需要改产品验收标准；
-2. 改动最小，生成的 SQL 和 golden 文件不变，`AVG` 的结果类型仍是 `DECIMAL`（openapi.yaml `QueryColumn` 的描述不用改）；
+2. 改动最小，生成的 SQL 和 golden 文件不变，`AVG` 的结果类型仍是 `DECIMAL`（openapi.yaml `ResultColumn` 的描述不用改）；
 3. 同时修好了排序、前 N 行、SQL 数据集里的 `AVG` 和 `/`，选项 2、4 只修了构造器生成的那一处；
 4. 已在 `mysql:8.4.13` 上用 `bi_reader` 实测可行。
 
@@ -64,13 +64,13 @@ MySQL 对精确数值（整数、`DECIMAL`）做 `/` 和 `AVG` 时，结果的�
 
 ### 跨库比较的口径（US-24，写给测试）
 
-只对**非整数的数值**用容差，其他类型逐值相等：
-- `INTEGER` 列（含 `COUNT`、`COUNT_DISTINCT`、整数列的 `SUM`、`MIN`、`MAX`）：精确相等。
-- `DECIMAL` 列：两值都用 `BigDecimal` 表示，`a`、`b` 都为 0 时相等；否则要求 `|a − b| ≤ 1e-9 × max(|a|, |b|)`（用 `MathContext.DECIMAL128` 计算）。`DECIMAL` 列的 `SUM`、`MIN`、`MAX` 两库本来就精确相等，用容差比较也不会放过真错误。
-- 日期、字符串、布尔、`null`：逐值相等。
+PRD US-24 的口径是"整数精确相等，小数相对误差 1e-9"。测试按列选比较方式，只在两库确实会有舍入差异的地方用容差，其余比 US-24 更严：
+- **相对误差**：`AVG` 度量列，以及来源是浮点列（PG `float4`/`float8`、MySQL `float`/`double`）的 `SUM`。两值都用 `BigDecimal` 表示，都为 0 时相等；否则要求 `|a − b| ≤ 1e-9 × max(|a|, |b|)`（用 `MathContext.DECIMAL128` 计算）。
+- **数值相等**（`compareTo == 0`，忽略小数位数不同，如 `7.50` 与 `7.5`）：其他 `DECIMAL` 列（精确小数列的 `SUM`、`MIN`、`MAX`、明细列）。这些两库都是精确计算，用容差反而会漏掉错误：总额在千万以上时，1e-9 的相对误差已经大于 1 分钱。
+- **精确相等**：`INTEGER` 列（含 `COUNT`、`COUNT_DISTINCT`、整数列的 `SUM`、`MIN`、`MAX`）、日期、字符串、布尔、`null`。
 - 行按维度键配对（不依赖数据库的返回顺序，除非用例本身断言排序）。
 
-这个比较器作为后端测试工具类（建议 `org.aibi.query` 测试目录下的 `CrossDbAssert`），US-22 的跨库测试和以后的回归都用它。
+这个比较器作为后端测试工具类（建议放在 `query` 模块的测试目录，名为 `CrossDbAssert`，列的比较方式由用例显式给出），US-22 的跨库测试和以后的回归都用它。
 
 ## 验证方法（Sprint 2，随 US-22 做）
 
@@ -83,7 +83,7 @@ US-22 的跨库集成测试（Testcontainers 起 `sample-pg` 和 `sample-mysql`�
 | T3 | 跨库 AVG 一致 | 同一组 IR 分别在两库上经 `QueryService` 执行：度量 `AVG(quantity)`（整数列）、`AVG(amount)`、`AVG(unit_price)`、`AVG(discount)`（可空、均值小），分别按无维度、`region`、`order_date` 的 `MONTH` 粒度分组 | 按上面的口径逐行相等 |
 | T4 | 与期望值文件一致 | T3 里按 `region` 分组的 `AVG(amount)` 与 `expected.json` 的 `sales_orders.by_region[].avg_amount`、无维度的与 `totals.avg_amount` 比较（期望值是 10 位小数，四舍五入的误差 ≤ 5e-11，相对 1e-9 足够） | 两库都满足 |
 | T5 | 按 AVG 排序 | 规格：按 `region` 分组，度量 `AVG(quantity)`，`sorts` 按该度量降序，`limit 3`。示例库 5 个区域的均值互不相等，排序结果是确定的 | 两库的 3 行维度值和顺序完全相同。说明：示例库里没有"只在第 5 位小数才分得开"的两组，T5 只保证排序路径两库一致，不专门构造并列；那种情况由 T1 + T3 间接保证 |
-| T6 | 比较器能抓住这个缺陷 | `CrossDbAssert` 的单测：`3.3204` 对 `3.3203529053848494` 判为不等；`701.3158823529411765` 对 `701.315882352941176470588235294118` 判为相等；`0` 对 `0` 相等；`null` 对 `null` 相等，`null` 对 `0` 不等 | 符合预期 |
+| T6 | 比较器能抓住这个缺陷 | `CrossDbAssert` 的单测。相对误差模式：`3.3204` 对 `3.3203529053848494` 不等；`701.3158823529411765` 对 `701.315882352941176470588235294118` 相等；`0` 对 `0` 相等。数值相等模式：`7.50` 对 `7.5` 相等，`7802233.50` 对 `7802233.51` 不等。各模式下 `null` 对 `null` 相等，`null` 对 `0` 不等 | 符合预期 |
 
 另外：
 - T3 如果去掉初始化里的 `div_precision_increment`，`AVG(quantity)` 必然失败（相对误差 1.4e-5），开发 agent 本地验证一次即可，不需要写成常驻测试。
