@@ -421,6 +421,57 @@ describe('DatasourceFormView: edit', () => {
 
     expect(wrapper.find('[data-test="risk-ack"]').exists()).toBe(true)
     expect(saveDisabled(wrapper)).toBe(true)
+    expect(wrapper.find('[data-test="no-recheck-note"]').exists()).toBe(false)
+  })
+
+  // PR #67 review: "不能接入" next to an enabled save button needs a word of explanation.
+  it('connection unchanged and SUPERUSER found: says saving will not re-check, and save stays allowed', async () => {
+    api.testDatasourceConnection.mockResolvedValue(superuserResult)
+    api.updateDatasource.mockResolvedValue({ ...writerDatasource, name: '改名' })
+    const wrapper = await mountEdit()
+
+    await click(wrapper, 'test-connection')
+
+    expect(wrapper.get('[data-test="check-SUPERUSER"]').text()).toContain('不能接入')
+    expect(wrapper.get('[data-test="no-recheck-note"]').text()).toBe(
+      '未修改连接信息，保存时不会重新检查（只改名称、描述、时区时沿用原检查结果）。要换账号，请修改用户名和密码。',
+    )
+    expect(wrapper.find('[data-test="save-blocked-hint"]').exists()).toBe(false)
+    expect(saveDisabled(wrapper)).toBe(false)
+
+    await fill(wrapper, { name: '改名' })
+    await click(wrapper, 'datasource-submit')
+    expect(api.updateDatasource).toHaveBeenCalledWith(
+      writerDatasource.id,
+      expect.objectContaining({ name: '改名', acknowledgeWriteRisk: false }),
+    )
+  })
+
+  it('connection unchanged and WRITABLE found: same note, no acknowledgement asked, sends acknowledgeWriteRisk false', async () => {
+    api.testDatasourceConnection.mockResolvedValue(writableResult)
+    api.updateDatasource.mockResolvedValue(writerDatasource)
+    const wrapper = await mountEdit()
+
+    await click(wrapper, 'test-connection')
+    await fill(wrapper, { name: '只改名称', timezone: 'UTC' })
+
+    expect(wrapper.find('[data-test="no-recheck-note"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="risk-ack"]').exists()).toBe(false)
+    await click(wrapper, 'datasource-submit')
+    expect(api.updateDatasource).toHaveBeenCalledWith(
+      writerDatasource.id,
+      expect.objectContaining({ name: '只改名称', timezone: 'UTC', acknowledgeWriteRisk: false }),
+    )
+  })
+
+  it('no note when the test finds a read-only account', async () => {
+    api.testDatasourceConnection.mockResolvedValue(readOnlyResult)
+    const wrapper = await mountEdit()
+
+    await click(wrapper, 'test-connection')
+
+    expect(wrapper.find('[data-test="check-READ_ONLY"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="no-recheck-note"]').exists()).toBe(false)
   })
 
   it('409 VERSION_CONFLICT opens the conflict dialog; "重新加载" re-reads the detail', async () => {
