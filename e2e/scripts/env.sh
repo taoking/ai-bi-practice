@@ -14,7 +14,8 @@
 #   E2E_PULL       compose `up --pull` policy: missing (default) | never | always
 #
 # Exit codes: 2 = bad project name (no docker command was run);
-#             3 = the project has a container or named volume without org.aibi.env=e2e (nothing removed).
+#             3 = the project has a container or named volume without org.aibi.env=e2e (nothing removed);
+#             4 = docker could not list the project's containers or volumes (nothing removed, no compose).
 #
 # Never add: `docker compose down -v` without -p, `docker volume rm <name>`, any prune, or
 # TRUNCATE / DROP against a database (架构 §1.2).
@@ -71,21 +72,29 @@ compose() {
 # Step 2: everything compose created for this project must carry the E2E label.
 # Only named volumes are checked (com.docker.compose.volume): anonymous volumes from the images'
 # VOLUME lines cannot be labelled by the override file; they hang off the checked containers.
+# "Could not list" is not "nothing to list": if either listing fails, refuse (exit 4) before any
+# compose command. Outputs are captured in variables so the exit codes are actually seen.
 check_labels() {
-  local bad=0 kind name value
+  local containers volumes bad=0 kind name value
+  if ! containers="$(docker ps -a --filter "label=com.docker.compose.project=$project" \
+    --format "container	{{.Names}}	{{.Label \"$E2E_LABEL\"}}")"; then
+    echo "env.sh: could not list the containers of project '$project'; refusing to continue" >&2
+    exit 4
+  fi
+  if ! volumes="$(docker volume ls --filter "label=com.docker.compose.project=$project" \
+    --filter "label=com.docker.compose.volume" \
+    --format "volume	{{.Name}}	{{.Label \"$E2E_LABEL\"}}")"; then
+    echo "env.sh: could not list the named volumes of project '$project'; refusing to continue" >&2
+    exit 4
+  fi
   while IFS=$'\t' read -r kind name value; do
     [[ -n "$name" ]] || continue
     if [[ "$value" != "$E2E_VALUE" ]]; then
       echo "env.sh: $kind '$name' of project '$project' has no $E2E_LABEL=$E2E_VALUE label; refusing to reset" >&2
       bad=1
     fi
-  done < <(
-    docker ps -a --filter "label=com.docker.compose.project=$project" \
-      --format "container	{{.Names}}	{{.Label \"$E2E_LABEL\"}}"
-    docker volume ls --filter "label=com.docker.compose.project=$project" \
-      --filter "label=com.docker.compose.volume" \
-      --format "volume	{{.Name}}	{{.Label \"$E2E_LABEL\"}}"
-  )
+  done <<<"$containers
+$volumes"
   if ((bad)); then
     exit 3
   fi

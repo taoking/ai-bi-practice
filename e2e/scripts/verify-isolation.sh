@@ -6,6 +6,7 @@
 #   2. E2E_PROJECT=aibi → exit 2, and env.sh runs no docker command at all (fake docker on PATH);
 #      the real container / volume list is identical before and after.
 #   3. A project started with docker-compose.yml only (no E2E labels) → exit 3; its volume survives.
+#   4. docker fails to list containers or volumes → env.sh exits non-zero without any compose call.
 #
 # Uses ports 18081 / 18082. Cleans up after itself: a and b through env.sh, x with an explicit -p
 # (x has no E2E label, so env.sh rightly refuses to remove it).
@@ -48,6 +49,27 @@ result "2. E2E_PROJECT=aibi env.sh compose down -v exits 2" "$([[ $rc == 2 ]] &&
 result "2. no docker command was run" "$([[ ! -s $WORK/docker-calls ]] && echo 1)" "$(cat "$WORK/docker-calls" 2>/dev/null)"
 snapshot >"$WORK/after"
 result "2. containers and volumes unchanged" "$(cmp -s "$WORK/before" "$WORK/after" && echo 1)" "$(diff "$WORK/before" "$WORK/after")"
+
+# ---------- 4. docker cannot list containers / volumes ----------
+# "Could not list" must not be taken for "project does not exist" (PR #81 review): a fake docker
+# fails on `ps` or `volume` and succeeds on everything else; env.sh must stop before compose.
+cat >"$WORK/bin/docker" <<EOF
+#!/bin/sh
+echo "\$*" >> "$WORK/docker-calls-4"
+[ "\$1" = "\$FAKE_DOCKER_FAIL" ] && exit 1
+exit 0
+EOF
+chmod +x "$WORK/bin/docker"
+for failing in ps volume; do
+  for cmd in up down; do
+    rm -f "$WORK/docker-calls-4"
+    FAKE_DOCKER_FAIL=$failing PATH="$WORK/bin:$PATH" E2E_PROJECT=aibi-e2e-ok bash "$ENV_SH" "$cmd" >/dev/null 2>&1
+    rc=$?
+    result "4. docker $failing fails: env.sh $cmd exits non-zero" "$([[ $rc != 0 ]] && echo 1)" "rc=$rc"
+    result "4. docker $failing fails: env.sh $cmd runs no docker compose" \
+      "$(! grep -q '^compose' "$WORK/docker-calls-4" 2>/dev/null && echo 1)" "$(cat "$WORK/docker-calls-4")"
+  done
+done
 
 # ---------- 3. project without the override file ----------
 X=aibi-e2e-x
