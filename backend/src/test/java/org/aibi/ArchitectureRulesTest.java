@@ -44,9 +44,14 @@ class ArchitectureRulesTest {
 
     @Test
     void connectionAccess() {
-        assertViolators(Rules.borrowCallers(ROOT), "dataset.BadBorrower");
-        assertViolators(Rules.evictCallers(ROOT), "datasource.BadEvictor");
-        assertViolators(Rules.poolPackageUsers(ROOT), "dataset.BadBorrower", "datasource.BadEvictor");
+        // Overloads with other signatures and method references count too (PR #53 review).
+        assertViolators(Rules.borrowCallers(ROOT), "dataset.BadBorrower",
+                "datasource.test.SignatureChangedBorrower", "datasource.test.BorrowByReference");
+        assertViolators(Rules.evictCallers(ROOT), "datasource.BadEvictor",
+                "datasource.SignatureChangedEvictor", "datasource.EvictByReference");
+        assertViolators(Rules.poolPackageUsers(ROOT), "dataset.BadBorrower", "datasource.BadEvictor",
+                "datasource.test.SignatureChangedBorrower", "datasource.test.BorrowByReference",
+                "datasource.SignatureChangedEvictor", "datasource.EvictByReference");
         assertViolators(Rules.sessionPackageUsers(ROOT), "dataset.BadBorrower");
         assertViolators(Rules.datasourceNotOnQuery(ROOT), "datasource.QueryCaller");
     }
