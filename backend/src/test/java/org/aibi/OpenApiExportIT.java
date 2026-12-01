@@ -53,6 +53,9 @@ class OpenApiExportIT {
         assertThat(api.get("openapi").asString()).startsWith("3.");
         assertThat(api.at("/paths/~1api~1health/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1auth~1csrf/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1auth~1login/post").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1auth~1logout/post").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1auth~1me/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1error").isMissingNode()).isTrue();
 
         Files.createDirectories(EXPORT.getParent());

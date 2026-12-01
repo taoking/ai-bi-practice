@@ -44,13 +44,12 @@ public class SecurityConfig {
 
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http, ErrorResponseWriter errors,
-            SessionUserResolver sessionUsers,
-            @Value("${server.servlet.session.cookie.secure:false}") boolean secureCookies) throws Exception {
+            SessionUserResolver sessionUsers, CookieCsrfTokenRepository csrfTokens) throws Exception {
         List<HeaderWriter> headerWriters = securityHeaderWriters();
         http
             // spa() first: it sets the SPA request handler and a default cookie repository, which the
             // second call replaces. The other order would silently drop the cookie settings (PR of #41).
-            .csrf(csrf -> csrf.spa().csrfTokenRepository(csrfTokenRepository(secureCookies)))
+            .csrf(csrf -> csrf.spa().csrfTokenRepository(csrfTokens))
             .sessionManagement(s -> s.sessionFixation(f -> f.changeSessionId()))
             .formLogin(AbstractHttpConfigurer::disable)
             .httpBasic(AbstractHttpConfigurer::disable)
@@ -78,6 +77,16 @@ public class SecurityConfig {
                 .accessDeniedHandler(new JsonAccessDeniedHandler(errors)))
             .addFilterAfter(new UserReloadFilter(sessionUsers), CsrfFilter.class);
         return http.build();
+    }
+
+    /**
+     * The one CSRF token repository: used by the filter chain and by login / logout ({@code AuthService}),
+     * which rotate and clear the token (ADR-004 rules 2, 9).
+     */
+    @Bean
+    CookieCsrfTokenRepository xsrfCookieRepository(
+            @Value("${server.servlet.session.cookie.secure:false}") boolean secureCookies) {
+        return csrfTokenRepository(secureCookies);
     }
 
     /**

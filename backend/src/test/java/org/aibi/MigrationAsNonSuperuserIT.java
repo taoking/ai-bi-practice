@@ -45,6 +45,8 @@ class MigrationAsNonSuperuserIT {
         registry.add("BI_DB_URL", METADB::getJdbcUrl);
         registry.add("BI_DB_USERNAME", () -> APP_USER);
         registry.add("BI_DB_PASSWORD", () -> APP_PASSWORD);
+        registry.add("BI_ADMIN_USERNAME", () -> TestcontainersConfig.ADMIN_USERNAME);
+        registry.add("BI_ADMIN_PASSWORD", () -> TestcontainersConfig.ADMIN_PASSWORD);
     }
 
     @Autowired

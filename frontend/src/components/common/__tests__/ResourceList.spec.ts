@@ -104,6 +104,35 @@ describe('ResourceList (US-70)', () => {
     expect(fetch.mock.calls.at(-1)?.[0]).toEqual({ page: 1, size: 20 })
   })
 
+  it('sends one request per sort click (syncing the arrow does not echo)', async () => {
+    serve(ROWS)
+    const { wrapper } = await mountList()
+    fetch.mockClear()
+
+    await wrapper.get('.el-table__header th .cell').trigger('click')
+    await flushPromises()
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(wrapper.get('.el-table__header th').classes()).toContain('ascending')
+  })
+
+  // PR #61 review: after a failed request the arrow must match the rows still shown.
+  it('moves the sort arrow back when the sorted request fails', async () => {
+    serve(ROWS)
+    const { wrapper, list } = await mountList()
+    fetch.mockClear()
+    fetch.mockRejectedValueOnce(new Error('boom'))
+
+    await wrapper.get('.el-table__header th .cell').trigger('click')
+    await flushPromises()
+
+    expect(handleApiError).toHaveBeenCalledOnce()
+    expect(list.sort.value).toBeUndefined()
+    const th = wrapper.get('.el-table__header th')
+    expect(th.classes()).not.toContain('ascending')
+    expect(th.classes()).not.toContain('descending')
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
   it('empty list: guidance with a create button for those allowed to create', async () => {
     serve([])
     const { wrapper } = await mountList({ canCreate: true })

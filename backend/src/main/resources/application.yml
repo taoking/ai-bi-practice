@@ -28,6 +28,13 @@ spring:
 
 server:
   port: 8080
+  # Client IP for the login rate limit (ADR-004 rule 13): Tomcat's RemoteIpValve takes it from X-Forwarded-For,
+  # which Nginx overwrites with $remote_addr, but only when the request comes from a trusted proxy.
+  forward-headers-strategy: native
+  tomcat:
+    remoteip:
+      # The default is Spring Boot's own default (private, loopback, link-local ranges); compose leaves it unset.
+      internal-proxies: ${BI_TRUSTED_PROXIES:10.0.0.0/8, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, fc00::/7, 172.16.0.0/12, ::1/128, 127.0.0.0/8, fe80::/10}
   servlet:
     session:
       tracking-modes: cookie
@@ -41,6 +48,15 @@ server:
         secure: ${BI_COOKIE_SECURE:false}
 
 bi:
+  # First start only (PRD US-01): read when app_user is empty, ignored afterwards.
+  bootstrap:
+    admin-username: ${BI_ADMIN_USERNAME:}
+    admin-password: ${BI_ADMIN_PASSWORD:}
+  # Login rate limit (PRD US-04).
+  login:
+    max-failures-per-user-ip: ${BI_LOGIN_MAX_FAILURES_PER_USER_IP:5}
+    max-failures-per-ip: ${BI_LOGIN_MAX_FAILURES_PER_IP:20}
+    window-minutes: ${BI_LOGIN_WINDOW_MINUTES:15}
   # Datasource connections (US-11, US-14; 架构 §4.1). Ranges are checked at startup (datasource.connect.DatasourceProperties).
   datasource:
     connection-test-timeout-seconds: ${BI_CONNECTION_TEST_TIMEOUT_SECONDS:10}

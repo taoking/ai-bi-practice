@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
 import ElementPlus, { ElForm, ElFormItem, ElInput } from 'element-plus'
@@ -6,10 +6,20 @@ import { ApiError } from '../../api/errors'
 import { handleApiError } from '../../utils/handleError'
 import { useFieldErrors } from '../useFieldErrors'
 
+const { showErrorToast } = vi.hoisted(() => ({ showErrorToast: vi.fn() }))
+vi.mock('../../utils/handleError', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../utils/handleError')>()),
+  showErrorToast,
+}))
+
+beforeEach(() => {
+  showErrorToast.mockReset()
+})
+
 // A minimal form wired the way pages are meant to use it.
 const Form = defineComponent({
   setup(_, { expose }) {
-    const { fieldErrors, onFieldErrors, clearFieldErrors } = useFieldErrors()
+    const { fieldErrors, onFieldErrors, clearFieldErrors } = useFieldErrors(['name', 'username'])
     function fail(err: unknown) {
       handleApiError(err, { onFieldErrors })
     }
@@ -52,5 +62,44 @@ describe('useFieldErrors + handleApiError', () => {
     await vi.waitFor(() => {
       expect(wrapper.find('.el-form-item__error').exists()).toBe(false)
     })
+  })
+
+  // PR #61 review: an error on a field the form does not show must not vanish.
+  it('shows errors on fields the form does not have as one toast', async () => {
+    const wrapper = mount(Form, {
+      global: { plugins: [ElementPlus], stubs: { transition: false, 'transition-group': false } },
+    })
+    const vm = wrapper.vm as unknown as { fail(e: unknown): void }
+
+    vm.fail(
+      new ApiError(400, {
+        code: 'VALIDATION_FAILED',
+        message: '参数校验失败',
+        requestId: 'req-9',
+        fieldErrors: [
+          { field: 'username', code: 'PATTERN', message: '用户名格式不对' },
+          { field: 'version', code: 'REQUIRED', message: '缺少 version' },
+          { field: 'id', code: 'TYPE', message: 'id 不合法' },
+        ],
+      }),
+    )
+    await vi.waitFor(() => {
+      expect(wrapper.findAll('.el-form-item')[1].find('.el-form-item__error').text()).toBe('用户名格式不对')
+    })
+    expect(showErrorToast).toHaveBeenCalledTimes(1)
+    expect(showErrorToast).toHaveBeenCalledWith({ message: '缺少 version；id 不合法', requestId: 'req-9' })
+  })
+
+  it('shows no toast when every error has its field', () => {
+    const wrapper = mount(Form, { global: { plugins: [ElementPlus] } })
+    const vm = wrapper.vm as unknown as { fail(e: unknown): void }
+    vm.fail(
+      new ApiError(400, {
+        code: 'VALIDATION_FAILED',
+        message: '参数校验失败',
+        fieldErrors: [{ field: 'name', code: 'SIZE', message: '太长' }],
+      }),
+    )
+    expect(showErrorToast).not.toHaveBeenCalled()
   })
 })
