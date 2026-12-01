@@ -55,3 +55,37 @@ jobs:
         run: npm ci && npm run gen:api && { test -z "$(git status --porcelain -- src/api/generated)" || { git status --porcelain -- src/api/generated; echo "::error::生成的类型与 openapi.yaml 不一致，请运行 npm run gen:api 并提交"; exit 1; }; } && npm run typecheck && npm run lint && npm run build && npm run check:dist && npm test
       - if: steps.detect.outputs.exists != 'true'
         run: echo "frontend 尚未创建，跳过"
+
+  # E2E（PRD US-84）：Sprint 1、2 不是必过检查（分支保护里没有它），Sprint 3 起设为必过。
+  # 用独立的 compose 项目和一次性卷，见《架构》§1.2"E2E 环境隔离"和 e2e/README.md。
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - id: detect
+        run: echo "exists=$([ -f e2e/package.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - if: steps.detect.outputs.exists == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - if: steps.detect.outputs.exists == 'true'
+        working-directory: e2e
+        run: npm ci && npx playwright install --only-shell chromium
+      - if: steps.detect.outputs.exists == 'true'
+        working-directory: e2e
+        env:
+          E2E_PROJECT: aibi-e2e-ci-${{ github.run_id }}
+        run: npm test
+      - if: failure() && steps.detect.outputs.exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            e2e/playwright-report/
+            e2e/test-results/
+          retention-days: 7
+      - if: steps.detect.outputs.exists != 'true'
+        run: echo "e2e 尚未创建，跳过"
