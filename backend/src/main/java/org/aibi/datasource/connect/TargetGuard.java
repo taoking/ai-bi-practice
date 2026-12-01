@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.function.ToLongFunction;
 
 import org.aibi.common.config.MetadbProperties;
+import org.aibi.datasource.api.ConnectionIdentity;
 import org.postgresql.Driver;
 import org.postgresql.PGProperty;
 import org.springframework.stereotype.Component;
@@ -44,11 +45,16 @@ public class TargetGuard {
     }
 
     public boolean forbids(ConnectionSpec spec) {
-        if (forbiddenHosts.contains(normalizeName(spec.host()))) {
+        return forbids(spec.identity());
+    }
+
+    /** Same check on a target without a password, so it can run before a stored password is decrypted (架构 §2.7.6). */
+    public boolean forbids(ConnectionIdentity target) {
+        if (forbiddenHosts.contains(normalizeName(target.host()))) {
             return true;
         }
-        Set<String> aliases = aliases(spec.host());
-        return metadb.stream().anyMatch(e -> e.port() == spec.port() && e.database().equals(spec.database())
+        Set<String> aliases = aliases(target.host());
+        return metadb.stream().anyMatch(e -> e.port() == target.port() && e.database().equals(target.database())
                 && !Collections.disjoint(e.aliases(), aliases));
     }
 

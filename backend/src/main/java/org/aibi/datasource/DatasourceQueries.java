@@ -1,0 +1,113 @@
+package org.aibi.datasource;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Optional;
+
+import org.aibi.common.persistence.Paging;
+import org.aibi.common.web.PageQuery;
+import org.aibi.common.web.PageResult;
+import org.aibi.datasource.api.ConnectionIdentity;
+import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.connect.StoredTarget;
+import org.aibi.datasource.privilege.PrivilegeLevel;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * {@code datasource} statements that do not fit the aggregate repository (ADR-005 rule 8): the list, the
+ * name check, the stored target of the connection lookup and the owner references. Every value is a bound
+ * parameter (PRD §2.10). None of the list columns is the password ciphertext.
+ */
+@Repository
+class DatasourceQueries {
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    /** Every column but {@code password_ciphertext}. */
+    private static final String COLUMNS = """
+            id, name, type, host, port, database_name, username, timezone, description, server_version, \
+            privilege_level, privilege_findings::text AS privilege_findings, privilege_checked_at, write_risk_ack_by, \
+            write_risk_ack_by_name, write_risk_ack_at, owner_id, version, created_at, updated_at""";
+
+    private final JdbcClient jdbc;
+
+    DatasourceQueries(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    /** PRD §2.6; {@code q} matches the name. Rows carry no ciphertext. */
+    PageResult<Datasource> list(PageQuery query) {
+        return Paging.from("datasource", COLUMNS)
+                .search(query.q(), "name")
+                .build(query)
+                .fetch(jdbc, DatasourceQueries::row);
+    }
+
+    /** Names are unique ignoring case (PRD §2.8, {@code uq_datasource_name_lower}). */
+    boolean nameExists(String name, Long exceptId) {
+        if (exceptId == null) {
+            return jdbc.sql("SELECT EXISTS (SELECT 1 FROM datasource WHERE lower(name) = lower(?))")
+                    .param(name).query(Boolean.class).single();
+        }
+        return jdbc.sql("SELECT EXISTS (SELECT 1 FROM datasource WHERE lower(name) = lower(?) AND id <> ?)")
+                .params(name, exceptId).query(Boolean.class).single();
+    }
+
+    /** The current version, empty when the datasource is gone (for {@code OptimisticLocks}). */
+    Optional<Long> findVersion(long id) {
+        return jdbc.sql("SELECT version FROM datasource WHERE id = ?").param(id).query(Long.class).optional();
+    }
+
+    /** Where the datasource points, password still encrypted (架构 §2.7.6). */
+    Optional<StoredTarget> findTarget(long id) {
+        return jdbc.sql("""
+                SELECT id, type, host, port, database_name, username, password_ciphertext, timezone
+                  FROM datasource WHERE id = ?""")
+                .param(id)
+                .query((rs, n) -> new StoredTarget(rs.getLong("id"), DatabaseKind.valueOf(rs.getString("type")),
+                        new ConnectionIdentity(rs.getString("host"), rs.getInt("port"), rs.getString("database_name"),
+                                rs.getString("username")),
+                        rs.getString("password_ciphertext"), ZoneId.of(rs.getString("timezone"))))
+                .optional();
+    }
+
+    /** IDs and names of the first {@code limit} datasources owned by a user, by ID (数据模型 §6). */
+    List<OwnedRow> findOwnedBy(long ownerId, int limit) {
+        return jdbc.sql("SELECT id, name FROM datasource WHERE owner_id = ? ORDER BY id LIMIT ?")
+                .params(ownerId, limit)
+                .query((rs, n) -> new OwnedRow(rs.getLong("id"), rs.getString("name")))
+                .list();
+    }
+
+    long countOwnedBy(long ownerId) {
+        return jdbc.sql("SELECT count(*) FROM datasource WHERE owner_id = ?").param(ownerId).query(Long.class).single();
+    }
+
+    record OwnedRow(long id, String name) {
+    }
+
+    private static Datasource row(ResultSet rs, int rowNum) throws SQLException {
+        long ackBy = rs.getLong("write_risk_ack_by");
+        Long writeRiskAckBy = rs.wasNull() ? null : ackBy;
+        return new Datasource(rs.getLong("id"), rs.getString("name"), DatabaseKind.valueOf(rs.getString("type")),
+                rs.getString("host"), rs.getInt("port"), rs.getString("database_name"), rs.getString("username"),
+                null, rs.getString("timezone"), rs.getString("description"), rs.getString("server_version"),
+                PrivilegeLevel.valueOf(rs.getString("privilege_level")),
+                JSON.readValue(rs.getString("privilege_findings"), PrivilegeFindings.class),
+                instant(rs, "privilege_checked_at"), writeRiskAckBy, rs.getString("write_risk_ack_by_name"),
+                instant(rs, "write_risk_ack_at"), rs.getLong("owner_id"), rs.getLong("version"),
+                instant(rs, "created_at"), instant(rs, "updated_at"));
+    }
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        OffsetDateTime value = rs.getObject(column, OffsetDateTime.class);
+        return value == null ? null : value.toInstant();
+    }
+}

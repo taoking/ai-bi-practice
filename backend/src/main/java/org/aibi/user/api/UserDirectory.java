@@ -1,5 +1,7 @@
 package org.aibi.user.api;
 
+import java.util.Collection;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -15,6 +17,12 @@ public interface UserDirectory {
 
     /** The public profile of a user ({@code GET /api/auth/me}); empty when the user does not exist. */
     Optional<UserProfile> findProfile(long id);
+
+    /**
+     * Display names by user ID, for {@code ownerName} in lists and details (PRD §2.8, ADR-005 rule 10): one query
+     * per call, so a list page costs two queries. IDs without a user are missing from the map.
+     */
+    Map<Long, String> findDisplayNames(Collection<Long> ids);
 
     /**
      * Checks a username (case-insensitive) and password with a single lookup (架构 §2.5.2 login step 2).

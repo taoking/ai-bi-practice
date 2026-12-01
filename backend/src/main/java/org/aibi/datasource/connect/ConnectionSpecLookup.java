@@ -3,15 +3,14 @@ package org.aibi.datasource.connect;
 import java.util.Optional;
 
 /**
- * Looks up the stored connection settings of a datasource, with the decrypted password.
+ * Looks up where a saved datasource points, without decrypting its password (架构 §2.7.6: compare first, decrypt
+ * later). Callers that need the password go through {@link StoredPasswords}: {@code specOf} for the stored target
+ * itself (pools), {@code resolvePassword} for a target taken from a request (connection test, update).
  *
- * <p>Used by {@code DatasourcePoolRegistry.borrow} and by the connection test when the form leaves the
- * password empty for an existing datasource (US-11). The datasource table arrives with #34, which
- * implements this interface and removes {@link NoStoredDatasources}. A password that cannot be decrypted
- * is the implementation's to report (500 {@code CREDENTIAL_DECRYPT_FAILED}, US-13).
+ * <p>Implemented by {@code datasource.StoredDatasources} on the {@code datasource} table.
  */
 public interface ConnectionSpecLookup {
 
     /** Empty when no datasource has this ID. */
-    Optional<ConnectionSpec> find(long datasourceId);
+    Optional<StoredTarget> find(long datasourceId);
 }

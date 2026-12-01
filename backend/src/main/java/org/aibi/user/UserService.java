@@ -1,5 +1,6 @@
 package org.aibi.user;
 
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -12,12 +13,16 @@ import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.NotFoundDetails;
 import org.aibi.common.error.ValidationFailedException;
 import org.aibi.common.persistence.OptimisticLocks;
+import org.aibi.common.reference.ReferenceRegistry;
+import org.aibi.common.reference.ReferencedType;
+import org.aibi.common.reference.ResourceInUseDetails;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.Role;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -37,6 +42,9 @@ import org.springframework.transaction.annotation.Transactional;
 class UserService {
 
     static final String SELF_OPERATION_MESSAGE = "不能对自己执行此操作";
+    /** PRD US-05: a user who still owns resources cannot be deleted; disabling is the alternative. */
+    static final String IN_USE_MESSAGE = "该用户名下还有资源，不能删除，可以改为禁用该用户";
+    private static final String FOREIGN_KEY_VIOLATION = "23503";
 
     private static final Logger log = LoggerFactory.getLogger(UserService.class);
 
@@ -44,12 +52,15 @@ class UserService {
     private final UserQueries queries;
     private final PasswordEncoder passwords;
     private final Clock clock;
+    private final ReferenceRegistry references;
 
-    UserService(UserRepository users, UserQueries queries, PasswordEncoder passwords, Clock clock) {
+    UserService(UserRepository users, UserQueries queries, PasswordEncoder passwords, Clock clock,
+            ReferenceRegistry references) {
         this.users = users;
         this.queries = queries;
         this.passwords = passwords;
         this.clock = clock;
+        this.references = references;
     }
 
     @Transactional(readOnly = true)
@@ -107,8 +118,8 @@ class UserService {
     }
 
     /**
-     * 404 → deleting oneself 400 → owned resources 409 {@code RESOURCE_IN_USE} (#34, once the resource tables
-     * exist) → 409 {@code LAST_ADMIN} (数据模型 §6).
+     * 404 → deleting oneself 400 → owned resources 409 {@code RESOURCE_IN_USE} with {@code details.references}
+     * → 409 {@code LAST_ADMIN} (数据模型 §6, PRD US-05).
      */
     public void delete(long id, CurrentUser actor) {
         // Lock before reading: delete has no version, so the target must be read under the lock (see disable).
@@ -117,10 +128,21 @@ class UserService {
         if (id == actor.id()) {
             throw selfOperation("id");
         }
+        references.requireUnreferenced(ReferencedType.USER, id, IN_USE_MESSAGE);
         if (isEnabledAdmin(user)) {
             requireAnotherEnabledAdmin(id);
         }
-        users.deleteById(id);
+        try {
+            users.deleteById(id);
+        } catch (DataIntegrityViolationException e) {
+            // A resource was given to this user after the check above: the owner_id foreign key (ON DELETE RESTRICT)
+            // stops the delete. Without the list, as US-72's fallback (架构 §2.5.4, delete direction).
+            if (isForeignKeyViolation(e)) {
+                throw new ApiException(ErrorCode.RESOURCE_IN_USE, IN_USE_MESSAGE, ResourceInUseDetails.UNKNOWN,
+                        java.util.Map.of(), e);
+            }
+            throw e;
+        }
         log.info("user deleted id={}", id);
     }
 
@@ -198,6 +220,18 @@ class UserService {
     private static ValidationFailedException selfOperation(String field) {
         return new ValidationFailedException(List.of(
                 new FieldErrorItem(field, FieldErrorItem.SELF_OPERATION, SELF_OPERATION_MESSAGE)));
+    }
+
+    private static boolean isForeignKeyViolation(Throwable e) {
+        for (Throwable current = e; current != null; current = current.getCause()) {
+            if (current instanceof SQLException sql && FOREIGN_KEY_VIOLATION.equals(sql.getSQLState())) {
+                return true;
+            }
+            if (current.getCause() == current) {
+                break;
+            }
+        }
+        return false;
     }
 
     private static boolean hasCause(Throwable e, Class<? extends Throwable> type) {

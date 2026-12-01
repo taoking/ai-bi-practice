@@ -15,18 +15,24 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.sql.DataSource;
 
 import com.zaxxer.hikari.HikariDataSource;
 
+import org.aibi.common.crypto.CredentialCipher;
+import org.aibi.common.crypto.CredentialDecryptException;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.NotFoundDetails;
+import org.aibi.datasource.api.ConnectionIdentity;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.connect.ConnectionSpec;
 import org.aibi.datasource.connect.ConnectionSpecLookup;
 import org.aibi.datasource.connect.DatasourceProperties;
+import org.aibi.datasource.connect.StoredPasswords;
+import org.aibi.datasource.connect.StoredTarget;
 import org.aibi.datasource.session.ConnectionErrors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -39,10 +45,17 @@ class DatasourcePoolRegistryTest {
 
     private static final DatasourceProperties.Pool SETTINGS = new DatasourceProperties.Pool(2, 300, 600000);
 
-    final Map<Long, ConnectionSpec> stored = new HashMap<>();
+    static final CredentialCipher CIPHER = CredentialCipher.fromBase64Key("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=");
+
+    final Map<Long, StoredTarget> stored = new HashMap<>();
     final ConnectionSpecLookup lookup = id -> Optional.ofNullable(stored.get(id));
     final List<ConnectionSpec> driversBuilt = new ArrayList<>();
-    final DatasourcePoolRegistry registry = new DatasourcePoolRegistry(lookup, SETTINGS, this::fakeDriver);
+    final StoredPasswords passwords = new StoredPasswords(CIPHER);
+    final AtomicInteger decryptions = new AtomicInteger();
+    final DatasourcePoolRegistry registry = new DatasourcePoolRegistry(lookup, target -> {
+        decryptions.incrementAndGet();
+        return passwords.specOf(target);
+    }, SETTINGS, this::fakeDriver);
     SQLException connectFailure;
 
     @AfterEach
@@ -84,6 +97,19 @@ class DatasourcePoolRegistryTest {
 
         assertThat(registry.currentPool(1)).isSameAs(first);
         assertThat(driversBuilt).hasSize(1);
+        // The stored password is decrypted to build the pool only, not on every borrow.
+        assertThat(decryptions).hasValue(1);
+    }
+
+    @Test
+    void aPasswordThatCannotBeDecryptedBuildsNoPool() {
+        StoredTarget good = spec("pw");
+        stored.put(1L, new StoredTarget(1, good.kind(), good.identity(),
+                CredentialCipher.fromBase64Key("ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA=").encrypt("pw"), good.timezone()));
+
+        assertThatThrownBy(() -> registry.borrow(1)).isInstanceOf(CredentialDecryptException.class);
+        assertThat(registry.currentPool(1)).isNull();
+        assertThat(driversBuilt).isEmpty();
     }
 
     @Test
@@ -173,27 +199,42 @@ class DatasourcePoolRegistryTest {
         assertThat(two.isClosed()).isTrue();
     }
 
+    /** 架构 §2.7.1 (PR #71 handover): the fingerprint hashes the ciphertext, never the plain password. */
     @Test
-    void fingerprintCoversEveryConnectionFieldButNotTheTimezone() {
-        ConnectionSpec base = spec("pw");
+    void fingerprintCoversEveryConnectionFieldAndTheCiphertextButNotTheTimezone() {
+        StoredTarget base = spec("pw");
         String fingerprint = DatasourcePoolRegistry.fingerprint(base);
 
-        assertThat(DatasourcePoolRegistry.fingerprint(spec("pw2"))).isNotEqualTo(fingerprint);
-        assertThat(DatasourcePoolRegistry.fingerprint(new ConnectionSpec(DatabaseKind.POSTGRESQL, "other", 5432, "sample",
-                "bi_reader", "pw", ZoneId.of("UTC")))).isNotEqualTo(fingerprint);
-        assertThat(DatasourcePoolRegistry.fingerprint(new ConnectionSpec(DatabaseKind.POSTGRESQL, "db", 5433, "sample",
-                "bi_reader", "pw", ZoneId.of("UTC")))).isNotEqualTo(fingerprint);
-        assertThat(DatasourcePoolRegistry.fingerprint(new ConnectionSpec(DatabaseKind.POSTGRESQL, "db", 5432, "other",
-                "bi_reader", "pw", ZoneId.of("UTC")))).isNotEqualTo(fingerprint);
-        assertThat(DatasourcePoolRegistry.fingerprint(new ConnectionSpec(DatabaseKind.POSTGRESQL, "db", 5432, "sample",
-                "bi_writer", "pw", ZoneId.of("UTC")))).isNotEqualTo(fingerprint);
-        assertThat(DatasourcePoolRegistry.fingerprint(new ConnectionSpec(DatabaseKind.POSTGRESQL, "db", 5432, "sample",
-                "bi_reader", "pw", ZoneId.of("Asia/Shanghai")))).isEqualTo(fingerprint);
-        assertThat(fingerprint).doesNotContain("pw");
+        // Same password, new ciphertext (fresh nonce): a re-entered password rebuilds the pool.
+        assertThat(DatasourcePoolRegistry.fingerprint(spec("pw"))).isNotEqualTo(fingerprint);
+        assertThat(DatasourcePoolRegistry.fingerprint(target("other", 5432, "sample", "bi_reader", base.passwordCiphertext(), "UTC")))
+                .isNotEqualTo(fingerprint);
+        assertThat(DatasourcePoolRegistry.fingerprint(target("db", 5433, "sample", "bi_reader", base.passwordCiphertext(), "UTC")))
+                .isNotEqualTo(fingerprint);
+        assertThat(DatasourcePoolRegistry.fingerprint(target("db", 5432, "other", "bi_reader", base.passwordCiphertext(), "UTC")))
+                .isNotEqualTo(fingerprint);
+        assertThat(DatasourcePoolRegistry.fingerprint(target("db", 5432, "sample", "bi_writer", base.passwordCiphertext(), "UTC")))
+                .isNotEqualTo(fingerprint);
+        assertThat(DatasourcePoolRegistry.fingerprint(target("db", 5432, "sample", "bi_reader", base.passwordCiphertext(),
+                "Asia/Shanghai"))).isEqualTo(fingerprint);
+        assertThat(fingerprint).doesNotContain("pw").doesNotContain(base.passwordCiphertext().substring(3));
     }
 
-    private static ConnectionSpec spec(String password) {
-        return new ConnectionSpec(DatabaseKind.POSTGRESQL, "db", 5432, "sample", "bi_reader", password, ZoneId.of("UTC"));
+    @Test
+    void fingerprintNeedsNoDecryption() {
+        StoredTarget undecryptable = target("db", 5432, "sample", "bi_reader", "v1:garbage", "UTC");
+
+        assertThat(DatasourcePoolRegistry.fingerprint(undecryptable)).hasSize(64);
+    }
+
+    private static StoredTarget spec(String password) {
+        return target("db", 5432, "sample", "bi_reader", CIPHER.encrypt(password), "UTC");
+    }
+
+    private static StoredTarget target(String host, int port, String database, String username, String ciphertext,
+            String timezone) {
+        return new StoredTarget(1, DatabaseKind.POSTGRESQL, new ConnectionIdentity(host, port, database, username),
+                ciphertext, ZoneId.of(timezone));
     }
 
     /** A driver data source whose connections pass Hikari's checks and the session setup. */

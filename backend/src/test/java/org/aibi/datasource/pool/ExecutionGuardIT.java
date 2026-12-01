@@ -17,11 +17,15 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import com.zaxxer.hikari.HikariDataSource;
 
+import org.aibi.TestcontainersConfig;
+import org.aibi.common.crypto.CredentialCipher;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.connect.ConnectionSpec;
 import org.aibi.datasource.connect.DatasourceProperties;
 import org.aibi.datasource.connect.DriverDataSourceFactory;
+import org.aibi.datasource.connect.StoredPasswords;
+import org.aibi.datasource.connect.StoredTarget;
 import org.aibi.datasource.session.ConnectionErrors;
 import org.aibi.datasource.session.ReadOnlySession;
 import org.aibi.support.SamplePg;
@@ -46,14 +50,16 @@ class ExecutionGuardIT {
     private static final String PROBE_ROLE = "t33_path_probe";
     private static final String PROBE_PASSWORD = "probe-pw";
 
-    static final Map<Long, ConnectionSpec> stored = new ConcurrentHashMap<>();
+    /** Stored targets with encrypted passwords, as the datasource table holds them (架构 §2.9). */
+    static final Map<Long, StoredTarget> stored = new ConcurrentHashMap<>();
+    static final CredentialCipher CIPHER = CredentialCipher.fromBase64Key(TestcontainersConfig.ENCRYPTION_KEY);
     DatasourcePoolRegistry registry;
 
     @BeforeAll
     static void setUp() throws SQLException {
-        stored.put(READER, SamplePg.spec(SamplePg.READER, SamplePg.READER_PASSWORD));
-        stored.put(WRITER, SamplePg.spec(SamplePg.WRITER, SamplePg.WRITER_PASSWORD));
-        stored.put(PATH_PROBE, SamplePg.spec(PROBE_ROLE, PROBE_PASSWORD));
+        stored.put(READER, stored(READER, SamplePg.spec(SamplePg.READER, SamplePg.READER_PASSWORD)));
+        stored.put(WRITER, stored(WRITER, SamplePg.spec(SamplePg.WRITER, SamplePg.WRITER_PASSWORD)));
+        stored.put(PATH_PROBE, stored(PATH_PROBE, SamplePg.spec(PROBE_ROLE, PROBE_PASSWORD)));
         // An account whose own default puts public first (ADR-006 §5), and the CVE-2018-1058 trap:
         // public.lower(varchar) is a better match for a varchar argument than pg_catalog.lower(text).
         SamplePg.asSuperuser(
@@ -80,8 +86,13 @@ class ExecutionGuardIT {
     private DatasourcePoolRegistry registry(int maxSize, long connectionTimeoutMs) {
         DatasourceProperties properties = new DatasourceProperties(10, List.of(),
                 new DatasourceProperties.Pool(maxSize, connectionTimeoutMs, 600000));
-        registry = new DatasourcePoolRegistry(id -> Optional.ofNullable(stored.get(id)), properties, new DriverDataSourceFactory());
+        registry = new DatasourcePoolRegistry(id -> Optional.ofNullable(stored.get(id)), new StoredPasswords(CIPHER),
+                properties, new DriverDataSourceFactory());
         return registry;
+    }
+
+    private static StoredTarget stored(long id, ConnectionSpec spec) {
+        return new StoredTarget(id, spec.kind(), spec.identity(), CIPHER.encrypt(spec.password()), spec.timezone());
     }
 
     // ---- US-14: writes are rejected even for an account that may write -------------------------
@@ -222,7 +233,8 @@ class ExecutionGuardIT {
         try (ServerSocket socket = new ServerSocket(0)) {
             closedPort = socket.getLocalPort();
         }
-        stored.put(UNREACHABLE, new ConnectionSpec(PG, "localhost", closedPort, "sample", "bi_reader", "x", ZoneId.of("UTC")));
+        stored.put(UNREACHABLE, stored(UNREACHABLE,
+                new ConnectionSpec(PG, "localhost", closedPort, "sample", "bi_reader", "x", ZoneId.of("UTC"))));
         DatasourcePoolRegistry pools = registry(1, 1000);
 
         SQLException failure = catchSql(() -> pools.borrow(UNREACHABLE));

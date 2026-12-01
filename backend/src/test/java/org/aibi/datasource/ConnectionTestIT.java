@@ -5,15 +5,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.net.ServerSocket;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Optional;
 
 import org.aibi.TestcontainersConfig;
-import org.aibi.datasource.api.DatabaseKind;
-import org.aibi.datasource.connect.ConnectionSpec;
-import org.aibi.datasource.connect.ConnectionSpecLookup;
 import org.aibi.support.ApiClient;
 import org.aibi.support.SamplePg;
 import org.aibi.support.TestSessions;
@@ -23,11 +18,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
-import org.springframework.context.annotation.Primary;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import tools.jackson.databind.JsonNode;
@@ -39,12 +31,11 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "bi.datasource.connection-test-timeout-seconds=2")
-@Import({TestcontainersConfig.class, TestSessions.Config.class, ConnectionTestIT.StoredDatasource.class})
+@Import({TestcontainersConfig.class, TestSessions.Config.class})
 class ConnectionTestIT {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String PATH = "/api/datasources/connection-test";
-    private static final long STORED_ID = 77;
     private static final String LIMITED_ROLE = "t33_no_slots";
     private static final String LIMITED_PASSWORD = "Limited-Secret-42";
 
@@ -183,7 +174,7 @@ class ConnectionTestIT {
         }
     }
 
-    // ---- existing datasource (the stored-password branch itself is #34's) ----------------------
+    // ---- existing datasource (the stored-password rule of #73 is covered by DatasourceIT) -----------
 
     @Test
     void unknownDatasourceIdIsNotFound() throws Exception {
@@ -198,8 +189,14 @@ class ConnectionTestIT {
 
     @Test
     void emptyPasswordWithADatasourceIdUsesTheStoredPassword() throws Exception {
+        Map<String, Object> datasource = form(SamplePg.READER, SamplePg.READER_PASSWORD);
+        datasource.put("name", "t34-stored-" + System.nanoTime());
+        HttpResponse<String> created = client.send(client.request("/api/datasources").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(datasource))));
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+
         Map<String, Object> form = form(SamplePg.READER, "");
-        form.put("datasourceId", STORED_ID);
+        form.put("datasourceId", JSON.readTree(created.body()).get("id").asLong());
 
         assertThat(ok(form).at("/privilege/level").asString()).isEqualTo("READ_ONLY");
     }
@@ -296,20 +293,6 @@ class ConnectionTestIT {
     private static int closedPort() throws Exception {
         try (ServerSocket socket = new ServerSocket(0)) {
             return socket.getLocalPort();
-        }
-    }
-
-    /** Stands in for #34's lookup: datasource {@value #STORED_ID} is the sample PG as bi_reader. */
-    @TestConfiguration(proxyBeanMethods = false)
-    static class StoredDatasource {
-
-        @Bean
-        @Primary
-        ConnectionSpecLookup storedDatasourceLookup() {
-            return id -> id == STORED_ID
-                    ? Optional.of(new ConnectionSpec(DatabaseKind.POSTGRESQL, SamplePg.host(), SamplePg.port(), SamplePg.DATABASE,
-                            SamplePg.READER, SamplePg.READER_PASSWORD, ZoneId.of("UTC")))
-                    : Optional.empty();
         }
     }
 }

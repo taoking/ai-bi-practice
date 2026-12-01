@@ -1,0 +1,14 @@
+package org.aibi.common.reference;
+
+/**
+ * Implemented by a referring module: "which of my resources reference this one?" (架构 §2.3, ADR-005 rule 10).
+ * The referenced module asks through {@link ReferenceRegistry}, so it never depends on the referrer.
+ */
+public interface ReferenceProvider {
+
+    /** What this provider's resources reference, e.g. {@link ReferencedType#USER} through {@code owner_id}. */
+    ReferencedType referencedType();
+
+    /** The first {@code limit} referrers by ID ascending, and the total. */
+    References find(long referencedId, int limit);
+}
