@@ -99,39 +99,50 @@ size 标签按当量打（章程 §4，#40）：S ≤ 1，M 1～3，> 3 为 L，
 
 ## 7. QA 报告
 
-#36 第 1 轮（2026-12-02，main `dd786b5` + 本分支用例）。#34（数据源增删改查、V2 迁移）尚未合入，依赖它的用例先写成 `test.fixme`，#34 合入后补跑并更新本节。
+#36 第 2 轮（2026-12-02，main `1beb76d`，即 #34 合入后 + 本分支用例）。第 1 轮（main `dd786b5`）时 #34 未合入：73 条，通过 61，fixme 12；这 12 条在本轮已全部去掉 fixme 并通过。
 
 ### 7.1 结果
 
-`cd e2e && npm test`（空卷起 `aibi-e2e-local` → 跑全部用例 → 删掉）：**73 条，通过 61，失败 0，fixme 12**，用例耗时约 40 秒（不含构建和起环境）。
+`cd e2e && npm test`（空卷起 `aibi-e2e-local` → 跑全部用例 → 删掉）：**80 条，通过 80，失败 0，无 fixme**。连续两次从空卷跑都全绿；隔离验收里对 `aibi-e2e-b` 的完整运行也是 80 / 80。用例耗时约 45 秒（不含构建和起环境）。
 
-| 文件 | 覆盖 | 条数 | 通过 | fixme |
-|---|---|---|---|---|
-| `auth.spec.ts` | US-02（按角色进首页、错误提示、换会话 ID、Cookie 属性、已登录访问 /login）、US-03（登出后旧 Cookie 401、刷新恢复）、§2.1 redirect | 8 | 8 | 0 |
-| `users.spec.ts` | US-05：界面新建 / 修改（角色下一个请求生效）/ 禁用（原会话 401、再登录 403、启用后能登录）/ 重置密码 / 删除 / 不能操作自己；禁用后直接恢复仍 401；多会话重置密码 | 9 | 9 | 0 |
-| `roles.spec.ts` | US-06：三种角色的菜单、EDITOR / VIEWER 直接输无权 URL 显示 403 页 | 6 | 6 | 0 |
-| `list.spec.ts` | US-70：搜索防抖只发一次、不区分大小写、翻页和每页条数、换页 / 排序保留搜索词、空状态；§2.6 接口 | 4 | 4 | 0 |
-| `access-control.spec.ts` | §2.3 末条：VIEWER、EDITOR 各对 10 个写接口一条（用户 6 个、数据源 4 个），断言 403 `FORBIDDEN` 且数据不变；未登录无 Token 403 `CSRF_INVALID`、有 Token 401；读接口 403 | 24 | 17 | 7 |
-| `datasource.spec.ts` | US-84 基线（连接测试"只读"）、US-11（认证失败、200 语义）、US-12（写账号发现项与风险确认、超级用户不能保存） | 9 | 5 | 4 |
-| `security-headers.spec.ts` | US-08：SPA、`/assets/`、API（成功和错误）上的安全头与 CSP；单个 `X-Request-Id`；未登录无数据、浏览器无 CSP 报错 | 5 | 5 | 0 |
-| `rate-limit.spec.ts` | US-04：经 Nginx 每次伪造不同 `X-Forwarded-For`，同一（用户名, IP）5 次后正确密码也 429；同一 IP 第 21 次 429，带 `Retry-After` | 2 | 2 | 0 |
-| `metadb-account.spec.ts` | 《架构》§1.2 复验：应用账号 `rolsuper=false` 等、库 owner、启动日志 `superuser=false`、后端环境变量无超级用户密码、V1 由应用账号执行、初始管理员能登录并建用户 | 6 | 5 | 1 |
-
-fixme（全部等 #34）：数据源新建 / 修改 / 删除的越权用例（VIEWER、EDITOR 各 3 条）、VIEWER 读数据源列表 403、基线全流程的"保存"、US-84 的"VIEWER 调数据源新建接口 403"、写账号确认风险后保存、保存接口的 422（写账号未确认 / 超级用户）、V2 迁移复验。
+| 文件 | 覆盖 | 条数 | 通过 |
+|---|---|---|---|
+| `auth.spec.ts` | US-02（按角色进首页、错误提示、换会话 ID、Cookie 属性、已登录访问 /login）、US-03（登出后旧 Cookie 401、刷新恢复）、§2.1 redirect | 8 | 8 |
+| `users.spec.ts` | US-05：界面新建 / 修改（角色下一个请求生效）/ 禁用（原会话 401、再登录 403、启用后能登录）/ 重置密码 / 删除 / 不能操作自己；禁用后直接恢复仍 401；多会话重置密码 | 9 | 9 |
+| `roles.spec.ts` | US-06：三种角色的菜单、EDITOR / VIEWER 直接输无权 URL 显示 403 页 | 6 | 6 |
+| `list.spec.ts` | US-70：搜索防抖只发一次、不区分大小写、翻页和每页条数、换页 / 排序保留搜索词、空状态；§2.6 接口 | 4 | 4 |
+| `access-control.spec.ts` | §2.3 末条：VIEWER、EDITOR 各对 10 个写接口一条（用户新建 / 修改 / 删除 / 重置密码 / 启用 / 禁用，数据源新建 / 修改 / 删除 / 连接测试），断言 403 `FORBIDDEN` 且数据不变；未登录无 Token 403 `CSRF_INVALID`、有 Token 401；读接口：VIEWER 读用户 / 数据源 403，EDITOR 读用户 403、读数据源 200 | 24 | 24 |
+| `datasource.spec.ts` | US-84 基线全流程（登录 → 新建 → 连接测试"只读" → 保存 → 列表"只读"，接口不返回密码）、VIEWER 新建 403；US-11（认证失败、200 语义）；US-12（写账号发现项、勾选确认后保存、列表"有写权限，已确认风险"、确认人；超级用户不能保存；保存接口 422 两种）；US-10（列表各列与搜索、改主机留空密码前端拦截且不发请求、接口 `REENTRY_REQUIRED`、目标不变沿用已存密码、改名、删除）；US-05 删除名下有数据源的用户 409 `RESOURCE_IN_USE` | 15 | 15 |
+| `security-headers.spec.ts` | US-08：SPA、`/assets/`、API（成功和错误）上的安全头与 CSP；单个 `X-Request-Id`；未登录无数据、浏览器无 CSP 报错 | 5 | 5 |
+| `rate-limit.spec.ts` | US-04：经 Nginx 每次伪造不同 `X-Forwarded-For`，同一（用户名, IP）5 次后正确密码也 429；同一 IP 第 21 次 429，带 `Retry-After` | 2 | 2 |
+| `metadb-account.spec.ts` | 《架构》§1.2 Sprint 末复验，见 7.2 | 7 | 7 |
 
 断言值：账号的检测等级和发现项条数从 `sample-data/expected/expected.json` 新增的 `accounts` 读（`generate.py` 同步修改，两个 SQL 文件不变，`--check` 通过）。
 
-### 7.2 环境隔离验收（`bash e2e/scripts/verify-isolation.sh`，13 / 13 通过）
+### 7.2 元数据库账号复验（Sprint 末，《架构》§1.2）
 
-1. 起 `aibi-e2e-a`，经接口建标记用户；对 `aibi-e2e-b` 跑完整 `npm test`（含重置，61 通过）；之后 b 已删除，标记用户在 a 里仍能登录。
+E2E 环境从空卷启动后：
+- 应用账号 `bi_app` 的 `rolsuper`、`rolcreaterole`、`rolcreatedb`、`rolreplication`、`rolbypassrls` 都是 `f`，是业务库 `bi` 的 owner。
+- 后端日志有 `metadb role=bi_app superuser=false`，没有超级用户告警；`backend` 容器的环境变量里没有超级用户密码。
+- `flyway_schema_history` 里 V1、V2 都 `success = true`，`installed_by = bi_app`，没有失败记录。
+- `flyway_schema_history`、`app_user`、`datasource` 的 owner 是 `bi_app`；`public` 下没有不属于 `bi_app` 的表、序列或视图。
+- 初始管理员能登录、能新建用户；新建数据源写进 `datasource` 表，密码只以 `v1:` 密文存储（US-13）。
+
+### 7.3 环境隔离验收（`bash e2e/scripts/verify-isolation.sh`，13 / 13 通过）
+
+1. 起 `aibi-e2e-a`，经接口建标记用户；对 `aibi-e2e-b` 跑完整 `npm test`（含重置，80 / 80 通过）；之后 b 已删除，标记用户在 a 里仍能登录。
 2. `E2E_PROJECT=aibi` 跑 `env.sh up / down / check / compose down -v` 都退出码 2；PATH 里放了记录调用的假 `docker`，确认一次 docker 命令都没执行；前后容器和卷列表一致。
 3. 只用 `docker-compose.yml` 起 `aibi-e2e-x`（无标签），`env.sh up`、`down` 都退出码 3，`aibi-e2e-x_metadb-data` 卷还在（脚本最后用显式 `-p` 清掉）。
 
-### 7.3 发现的问题
+### 7.4 发现的问题
 
-本轮没有发现产品 bug，未开 bug issue。失败过的 4 条都是用例本身的问题，已改：Element Plus 把 `data-test` 放在 `<input>` 上而不是外层（3 条）、重置密码按契约返回 200 而不是 204（1 条）。
+两轮都没有发现产品 bug，未开 bug issue。失败过的用例都是用例本身的问题，已改：
+- Element Plus 把 `data-test` 放在 `<input>` 上而不是外层（3 条）。
+- 重置密码按契约返回 200，用例原先写成 204（1 条）。
+- 搜索 `admin` 也会匹配 `e2e-owner-admin-…`，改为按用户名精确匹配（1 条）。
+- 编辑用户对话框先加载数据再覆盖表单，用例在加载完成前就填了值，改为等加载完再填（1 条，偶发）。
 
-### 7.4 未覆盖 / 人工
+### 7.5 未覆盖 / 人工
 
 - US-03 第 2 条空闲 30 分钟超时、第 4 条后端重启后会话失效：前者等待时间太长没写 E2E（后端集成测试覆盖）；后者由 `rate-limit.spec.ts` 重启后端间接触发，未单独断言。
 - US-80 从空机器到能登录的时间〔人工〕：G3 前实测。
