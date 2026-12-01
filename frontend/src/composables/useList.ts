@@ -36,7 +36,10 @@ export interface UseList<T> {
   sort: Ref<ListSort | undefined>
   /** Bound to the search box; applied after SEARCH_DEBOUNCE_MS. */
   search: Ref<string>
-  /** The search term the shown items were filtered by ('' = none). */
+  /**
+   * The search term the shown items were filtered by ('' = none). Like page, size and sort,
+   * it goes back to the last successful request's value when a request fails.
+   */
   appliedSearch: Ref<string>
   loading: Ref<boolean>
   /** True once the first request has answered. */
@@ -57,8 +60,14 @@ export function toSortParam(sort: ListSort | undefined): string | undefined {
   return sort ? `${sort.field},${sort.order}` : undefined
 }
 
-function normalizeSearch(value: string): string {
-  return value.trim().slice(0, SEARCH_MAX_LENGTH)
+/**
+ * Trimmed and cut to SEARCH_MAX_LENGTH code points, so an emoji is never split into half a
+ * surrogate pair (encodeURIComponent would throw on it); the backend counts code points too.
+ */
+export function normalizeSearch(value: string): string {
+  const trimmed = value.trim()
+  const chars = Array.from(trimmed)
+  return chars.length > SEARCH_MAX_LENGTH ? chars.slice(0, SEARCH_MAX_LENGTH).join('') : trimmed
 }
 
 export function useList<T>(options: UseListOptions<T>): UseList<T> {
@@ -73,6 +82,8 @@ export function useList<T>(options: UseListOptions<T>): UseList<T> {
   const loaded = ref(false)
 
   let controller: AbortController | null = null
+  /** What the shown items were loaded with; restored when a request fails (PR #61 review). */
+  let shown = { page: page.value, size: size.value, sort: sort.value, search: appliedSearch.value }
   let timer: ReturnType<typeof setTimeout> | undefined
 
   function cancelPendingSearch(): void {
@@ -108,8 +119,15 @@ export function useList<T>(options: UseListOptions<T>): UseList<T> {
       items.value = result.items
       total.value = result.total
       loaded.value = true
+      shown = { page: page.value, size: size.value, sort: sort.value, search: appliedSearch.value }
     } catch (e) {
-      if (!current.signal.aborted) handleApiError(e)
+      if (current.signal.aborted) return
+      // The old items stay, so the pager, sort arrow and empty-state text must match them.
+      page.value = shown.page
+      size.value = shown.size
+      sort.value = shown.sort
+      appliedSearch.value = shown.search
+      handleApiError(e)
     } finally {
       if (controller === current) {
         controller = null
