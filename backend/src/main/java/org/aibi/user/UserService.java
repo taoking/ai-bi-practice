@@ -108,6 +108,8 @@ class UserService {
      * exist) → 409 {@code LAST_ADMIN} (数据模型 §6).
      */
     public void delete(long id, CurrentUser actor) {
+        // Lock before reading: delete has no version, so the target must be read under the lock (see disable).
+        queries.lockAdminChanges();
         User user = load(id);
         if (id == actor.id()) {
             throw selfOperation("id");
@@ -138,6 +140,10 @@ class UserService {
 
     /** Action: version + 1 and session_epoch + 1, also when already disabled. */
     public UserResponse disable(long id, CurrentUser actor) {
+        // 数据模型 §3.1: lock first, then read the target and count. Disable compares no version, so a target read
+        // before the lock could be enabled or promoted concurrently and then disabled here, leaving no enabled
+        // ADMIN (PR #74 review). Under READ COMMITTED the reads after the lock see every committed change.
+        queries.lockAdminChanges();
         User user = load(id);
         if (id == actor.id()) {
             throw selfOperation("id");
@@ -158,7 +164,11 @@ class UserService {
         return user.role() == Role.ADMIN && user.enabled();
     }
 
-    /** 409 {@code LAST_ADMIN} when no other enabled ADMIN would remain; holds the lock until commit. */
+    /**
+     * 409 {@code LAST_ADMIN} when no other enabled ADMIN would remain; holds the lock until commit. Taking the
+     * lock again in the same transaction is a no-op for PostgreSQL. {@code update} reads the target before the
+     * lock: a concurrent change of the target raises its version, so the save then fails with 409.
+     */
     private void requireAnotherEnabledAdmin(long id) {
         queries.lockAdminChanges();
         if (queries.countEnabledAdminsExcept(id) == 0) {
