@@ -24,7 +24,9 @@ const props = defineProps<{ user: Pick<User, 'id' | 'username' | 'displayName'> 
 const emit = defineEmits<{ done: [user: User]; close: [] }>()
 
 const auth = useAuthStore()
-const { fieldErrors, onFieldErrors, clearFieldErrors } = useFieldErrors()
+/** Fields shown under an el-form-item; backend errors on others become a toast. */
+const FORM_FIELDS = ['newPassword'] as const
+const { fieldErrors, onFieldErrors, clearFieldErrors } = useFieldErrors(FORM_FIELDS)
 const isSelf = computed(() => props.user.id === auth.user?.id)
 
 const formRef = ref<FormInstance>()

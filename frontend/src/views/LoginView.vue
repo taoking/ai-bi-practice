@@ -15,7 +15,9 @@ const PASSWORD_MAX = 64
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
-const { fieldErrors, onFieldErrors, clearFieldErrors } = useFieldErrors()
+/** Fields shown under an el-form-item; backend errors on others become a toast. */
+const FORM_FIELDS = ['username', 'password'] as const
+const { fieldErrors, onFieldErrors, clearFieldErrors } = useFieldErrors(FORM_FIELDS)
 
 const formRef = ref<FormInstance>()
 const form = reactive({ username: '', password: '' })

@@ -7,13 +7,15 @@ import { isErrorHandled } from './handledErrors'
 /**
  * Vue's errorHandler: ApiError → the US-71 toast; anything else → console with Vue's
  * `info` (where it happened, e.g. "setup function" or an error-reference URL in production).
+ * Errors already shown (see handledErrors.ts) are dropped: e.g. `@click="router.push(...)"`
+ * whose guard threw; router.onError has shown it and Vue catches the rejected promise.
  */
 export function vueErrorHandler(
   err: unknown,
   _instance: ComponentPublicInstance | null,
   info: string,
 ): void {
-  if (isAbortError(err)) return
+  if (isAbortError(err) || isErrorHandled(err)) return
   if (isApiError(err)) {
     handleApiError(err)
     return
