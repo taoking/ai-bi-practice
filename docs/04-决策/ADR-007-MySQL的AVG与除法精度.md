@@ -1,7 +1,7 @@
 # ADR-007 MySQL 的 AVG 与除法精度
 
-- 状态：提议（#47，Sprint 2 开工前）。不改 PRD 的验收标准（US-24 仍是相对误差 1e-9），只改 MySQL 连接初始化和测试要求
-- 日期：2026-12-01
+- 状态：已接受（2026-12-01，PR #65 评审通过）。不改 PRD 的验收标准（US-24 仍是相对误差 1e-9），只改 MySQL 连接初始化和测试要求
+- 日期：2026-12-01（2026-12-02 #64 回写：状态改为已接受；按 PR #65 评审的建议改 T1 的验证方法、注明 T3 的 MONTH 一组依赖 US-23、规则 4 补结果数值按 plain 输出；MySQL 8.0 能否设置该变量已由评审在 8.0.46 实测）
 - 关联：issue #47（qa 在 #25 / PR #46 发现）；[PRD](../03-设计/PRD.md) US-22、US-24；[ADR-003](ADR-003-SQL生成用自研小构造器.md)；[ADR-006](ADR-006-只读检测与查询安全护栏.md) 第二节第 3 条；[架构](../03-设计/架构.md) §2.7.1、§2.8.4；功能 QE-03、QE-19
 
 ## 背景
@@ -44,7 +44,7 @@ MySQL 对精确数值（整数、`DECIMAL`）做 `/` 和 `AVG` 时，结果的�
 1. 它保持 US-24 的口径不变，不需要改产品验收标准；
 2. 改动最小，生成的 SQL 和 golden 文件不变，`AVG` 的结果类型仍是 `DECIMAL`（openapi.yaml `ResultColumn` 的描述不用改）；
 3. 同时修好了排序、前 N 行、SQL 数据集里的 `AVG` 和 `/`，选项 2、4 只修了构造器生成的那一处；
-4. 已在 `mysql:8.4.13` 上用 `bi_reader` 实测可行。
+4. 已在 `mysql:8.4.13` 上用 `bi_reader` 实测可行；PR #65 评审又在 `mysql:8.0.46` 上用只有 `SELECT` 权限的账号复核：整条初始化语句执行成功，`ROLLBACK` 后仍是 30（`div_precision_increment` 不在 8.0 需要 `SESSION_VARIABLES_ADMIN` 的受限会话变量之列）。
 
 选项 3 只在选项 1 被证明不可行（如以后要支持不允许设置该变量的 MySQL 托管服务）时再考虑，那时要产品负责人决定。
 
@@ -60,6 +60,7 @@ MySQL 对精确数值（整数、`DECIMAL`）做 `/` 和 `AVG` 时，结果的�
 2. **不在每次查询里重设**：用户 SQL 只能是 SELECT，注释（含 `/*+ SET_VAR(...) */` 优化器提示）被 ADR-006 第四节的词法白名单拒绝，`SET` 语句进不来，所以会话里没有能改它的途径；`ROLLBACK` 不会撤销 `SET SESSION`（实测）。HikariCP 不重置这个变量，Connector/J 不开 `autoReconnect`（默认关闭），不会出现"重连后没执行初始化"的连接。
 3. **PG 不用改**：`avg` 和 `numeric` 除法本来就有至少 16 位有效数字。
 4. **结果输出不改**：`DECIMAL` 仍按 `BigDecimal` 原样输出（[数据模型](../03-设计/数据模型.md) §4.3），不去掉末尾的 0，不改小数位。MySQL 的 AVG 会输出 30 位小数（如 `3.320352905384849406753878916946`），PG 输出约 16～20 位有效数字（如 `3.3203529053848494`），两者按 US-24 的口径相等。不做 `stripTrailingZeros`：它会把 `100` 变成 `1E+2`，Jackson 默认按科学计数法输出。
+   **按 plain 输出**（PR #65 评审）：Jackson 默认用 `BigDecimal.toString()`，调整后的指数小于 -6 时输出科学计数法。MySQL 的 AVG 带 30 位小数后，均值很小的列（如 `0.0000001234…`）会输出成 `1.234…E-7`。所以结果数值一律按 plain 写出（`toPlainString()` 的形式；只对取数结果的序列化生效，用 `JsonGenerator` 的 `WRITE_BIGDECIMAL_AS_PLAIN` 或在 `ResultMapper` 里转，由 US-24 的实现定），US-22 / US-24 的测试加一个很小的值作样例，断言输出里没有 `E`。
 5. **大数不报错**：参数整数位很多时，MySQL 会减少结果的小数位，保证总位数不超过 65，不报错也不给警告（实测：对一个 65 位、一个 64 位整数的 `DECIMAL(65,0)` 求 AVG，结果正确，小数部分为 0）。
 
 ### 跨库比较的口径（US-24，写给测试）
@@ -78,9 +79,9 @@ US-22 的跨库集成测试（Testcontainers 起 `sample-pg` 和 `sample-mysql`�
 
 | # | 测试 | 怎么做 | 通过条件 |
 |---|---|---|---|
-| T1 | 初始化语句生效 | 经 `DatasourcePoolRegistry` 借一个池化连接，先经 `ReadOnlySession` 执行任意查询（结束时会 `ROLLBACK`），再在同一连接上查 `SELECT @@SESSION.div_precision_increment`；测试池 `maximumPoolSize` 设 1，保证是同一个连接。`ConnectionTester` 的临时连接同样查一次 | 都是 30 |
+| T1 | 初始化语句生效 | 经 `DatasourcePoolRegistry` 借一个池化连接，先经 `ReadOnlySession` 执行任意查询（结束时会 `ROLLBACK`），再在同一连接上查 `SELECT @@SESSION.div_precision_increment`；测试池 `maximumPoolSize` 设 1，保证是同一个连接。临时连接另查一次：`ConnectionTester` 用完连接就在内部关闭，测试拿不到，所以按它的建法直接 `new SessionInitializingDataSource(factory.create(spec)).getConnection()` 后查（[架构](../03-设计/架构.md) §2.7.1；PR #65 评审） | 都是 30 |
 | T2 | 只读账号能设置 | T1 用的就是 `bi_reader`，不另写 | 连接建立不报错 |
-| T3 | 跨库 AVG 一致 | 同一组 IR 分别在两库上经 `QueryService` 执行：度量 `AVG(quantity)`（整数列）、`AVG(amount)`、`AVG(unit_price)`、`AVG(discount)`（可空、均值小），分别按无维度、`region`、`order_date` 的 `MONTH` 粒度分组 | 按上面的口径逐行相等 |
+| T3 | 跨库 AVG 一致 | 同一组 IR 分别在两库上经 `QueryService` 执行：度量 `AVG(quantity)`（整数列）、`AVG(amount)`、`AVG(unit_price)`、`AVG(discount)`（可空、均值小），分别按无维度、`region`、`order_date` 的 `MONTH` 粒度分组。`MONTH` 一组依赖 US-23（时间粒度）：US-22 先于 US-23 合入时，这一组挂到 US-23 的 issue 上补（PR #65 评审） | 按上面的口径逐行相等 |
 | T4 | 与期望值文件一致 | T3 里按 `region` 分组的 `AVG(amount)` 与 `expected.json` 的 `sales_orders.by_region[].avg_amount`、无维度的与 `totals.avg_amount` 比较（期望值是 10 位小数，四舍五入的误差 ≤ 5e-11，相对 1e-9 足够） | 两库都满足 |
 | T5 | 按 AVG 排序 | 规格：按 `region` 分组，度量 `AVG(quantity)`，`sorts` 按该度量降序，`limit 3`。示例库 5 个区域的均值互不相等，排序结果是确定的 | 两库的 3 行维度值和顺序完全相同。说明：示例库里没有"只在第 5 位小数才分得开"的两组，T5 只保证排序路径两库一致，不专门构造并列；那种情况由 T1 + T3 间接保证 |
 | T6 | 比较器能抓住这个缺陷 | `CrossDbAssert` 的单测。相对误差模式：`3.3204` 对 `3.3203529053848494` 不等；`701.3158823529411765` 对 `701.315882352941176470588235294118` 相等；`0` 对 `0` 相等。数值相等模式：`7.50` 对 `7.5` 相等，`7802233.50` 对 `7802233.51` 不等。各模式下 `null` 对 `null` 相等，`null` 对 `0` 不等 | 符合预期 |
@@ -104,4 +105,4 @@ US-22 的跨库集成测试（Testcontainers 起 `sample-pg` 和 `sample-mysql`�
 - 本 PR：ADR-006 第二节第 3 条、架构 §2.7.1 的初始化语句加上这一项；架构新增 §2.8.4；PRD US-22、US-24 写明测试范围和本 ADR 的出处（口径不变）。
 - Sprint 2 US-22 的 issue：实现上面的初始化语句和 T1～T6。
 - 建议给 QA 开一个 `size:S` 的跟进 issue（不阻塞 Sprint 2）：`sample-data/generate.py` 给 `by_region` 加 `avg_quantity`、`avg_unit_price`、`avg_discount`；`verify.py` 的 AVG 检查在 MySQL 一侧先执行同样的 `SET SESSION div_precision_increment = 30`，把现在的 `info` 输出改成按 1e-9 判定的检查项。
-- MySQL 8.0 下普通账号能否设置该变量没有实测（v1 只测 8.4.13，ADR-001），列入[架构](../03-设计/架构.md) §7 待核实。
+- ~~MySQL 8.0 下普通账号能否设置该变量没有实测~~：已关闭，PR #65 评审在 `mysql:8.0.46` 上实测可以（见决策理由第 4 条）；8.0 更早的小版本没测，这个变量从来不是受限变量，风险可以忽略。
