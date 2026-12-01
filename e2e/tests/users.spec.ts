@@ -5,7 +5,10 @@ import { ADMIN, uniq } from '../support/env'
 import { SEARCH, uiLogin } from '../support/ui'
 
 function row(page: Page, username: string) {
-  return page.locator('[data-test="list-table"] .el-table__body tr', { hasText: username })
+  // Exact username match: a search for "admin" also finds e.g. "e2e-owner-admin-…".
+  return page.locator('[data-test="list-table"] .el-table__body tr', {
+    has: page.locator('[data-test="username"]', { hasText: new RegExp(`^${username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }),
+  })
 }
 
 async function searchUser(page: Page, username: string): Promise<void> {
@@ -49,6 +52,8 @@ test.describe('US-05 用户管理：界面 (#36)', () => {
     await row(page, u.username).locator('[data-test="edit"]').click()
     const dialog = page.locator('[data-test="user-form-dialog"]')
     await expect(dialog.locator('input[name="username"]')).toBeDisabled()
+    // The dialog loads the user first and then overwrites the form; wait for that (behind a mask).
+    await expect(dialog.locator('input[name="displayName"]')).toHaveValue(u.displayName)
     await dialog.locator('input[name="displayName"]').fill('改过的显示名')
     await dialog.locator('[data-test="role-VIEWER"]').click()
     await dialog.locator('[data-test="user-form-submit"]').click()
