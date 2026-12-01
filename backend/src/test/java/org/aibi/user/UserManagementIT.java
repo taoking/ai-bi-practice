@@ -18,10 +18,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import org.aibi.TestcontainersConfig;
+import org.aopalliance.intercept.MethodInterceptor;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.CurrentUser;
@@ -33,6 +36,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.aop.framework.Advised;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -51,11 +56,11 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>All operations are {@code x-roles: [ADMIN]}, {@code x-owner-check: false}: the role tests cover cases 1, 2
  * and 5 of PRD §2.3 for every write operation and 401 / 403 for both reads.
  *
- * <p>{@link SaveHook} wraps the real Spring Data JDBC {@code UserRepository} so a test can hold two requests
- * right before {@code save} and release them together; the save itself is the real one.
+ * <p>{@link CallHooks} wraps the real Spring Data JDBC {@code UserRepository} and {@code UserQueries} so a test can
+ * hold requests right before a call (e.g. {@code save}) and release them together; the call itself is the real one.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@Import({TestcontainersConfig.class, UserManagementIT.SaveHook.class})
+@Import({TestcontainersConfig.class, UserManagementIT.CallHooks.class})
 class UserManagementIT {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -73,14 +78,14 @@ class UserManagementIT {
     PasswordEncoder passwords;
 
     @Autowired
-    SaveHook saveHook;
+    CallHooks hooks;
 
     @Autowired
     UserService service;
 
     @AfterEach
     void disarm() {
-        saveHook.disarm();
+        hooks.disarm();
     }
 
     // ---- read endpoints: 401 / 403 (PRD §2.3) ------------------------------------------------------
@@ -381,7 +386,7 @@ class UserManagementIT {
         String username = "race" + SEQUENCE.incrementAndGet();
         ApiClient first = admin();
         ApiClient second = admin();
-        saveHook.arm(2);
+        hooks.barrier("save", 2);
 
         List<HttpResponse<String>> responses = parallel(
                 () -> first.send(post("/api/users", createBody(username, "One", "VIEWER", PASSWORD))),
@@ -528,13 +533,13 @@ class UserManagementIT {
         long version = version(id);
         ApiClient first = admin();
         ApiClient second = admin();
-        saveHook.arm(2);
+        AtomicInteger saved = hooks.barrier("save", 2);
 
         List<HttpResponse<String>> responses = parallel(
                 () -> first.send(put("/api/users/" + id, updateBody("One", "VIEWER", version))),
                 () -> second.send(put("/api/users/" + id, updateBody("Two", "EDITOR", version))));
 
-        assertThat(saveHook.passed()).isEqualTo(2);
+        assertThat(saved).hasValue(2);
         assertThat(responses).extracting(HttpResponse::statusCode).containsExactlyInAnyOrder(200, 409);
         HttpResponse<String> winner = responses.stream().filter(r -> r.statusCode() == 200).findFirst().orElseThrow();
         HttpResponse<String> loser = responses.stream().filter(r -> r.statusCode() == 409).findFirst().orElseThrow();
@@ -813,16 +818,92 @@ class UserManagementIT {
             CurrentUser actorB = new CurrentUser(b, Role.ADMIN);
             boolean disable = round % 2 == 1;
             withOnlyEnabledAdmins(List.of(a, b), () -> {
+                // Both calls arrive before either takes the lock (update has read its target by then, disable reads
+                // after it); without the lock both would count the other as an enabled ADMIN and both would succeed.
+                AtomicInteger met = hooks.barrier("lockAdminChanges", 2);
                 List<String> outcomes = parallelOutcomes(
                         () -> disable ? service.disable(b, actorA)
                                 : service.update(b, new UserRequests.Update("B", Role.EDITOR, version(b)), actorA),
                         () -> disable ? service.disable(a, actorB)
                                 : service.update(a, new UserRequests.Update("A", Role.EDITOR, version(a)), actorB));
 
+                assertThat(met).hasValue(2);
                 assertThat(outcomes).containsExactlyInAnyOrder("OK", "LAST_ADMIN");
                 assertThat(jdbc.sql("SELECT count(*) FROM app_user WHERE role = 'ADMIN' AND enabled AND id IN (?, ?)")
                         .params(a, b).query(Long.class).single()).isEqualTo(1);
             });
+        }
+    }
+
+    /**
+     * PR #74 review: A disables X while X is still a disabled ADMIN. Before the write, another admin enables X and
+     * X demotes A. Disable compares no version, so it must read X under the lock: the demotion waits for the
+     * disable and then finds no other enabled ADMIN.
+     */
+    @Test
+    void disableRacingWithEnableAndDemotionKeepsAnAdmin() throws Exception {
+        raceWithEnableAndDemotion("disable", (target, actor) -> service.disable(target, actor));
+    }
+
+    /** Same interleaving for delete ({@code deleteById} compares no version either). */
+    @Test
+    void deleteRacingWithEnableAndDemotionKeepsAnAdmin() throws Exception {
+        raceWithEnableAndDemotion("deleteById", (target, actor) -> service.delete(target, actor));
+    }
+
+    private interface TargetCall {
+        void call(long target, CurrentUser actor);
+    }
+
+    private void raceWithEnableAndDemotion(String writeMethod, TargetCall operation) {
+        long a = createUser("ADMIN", true);
+        long x = createUser("ADMIN", false);
+        CurrentUser actorA = new CurrentUser(a, Role.ADMIN);
+        CurrentUser actorX = new CurrentUser(x, Role.ADMIN);
+        withOnlyEnabledAdmins(List.of(a), () -> {
+            CountDownLatch paused = new CountDownLatch(1);
+            CountDownLatch resume = new CountDownLatch(1);
+            hooks.pause(writeMethod, paused, resume);
+            try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+                // T1: A disables / deletes X, held right before the write.
+                Future<String> first = pool.submit(() -> outcome(() -> operation.call(x, actorA)));
+                assertThat(paused.await(20, TimeUnit.SECONDS)).isTrue();
+                // T2: X is enabled and committed (enable never takes the lock).
+                service.enable(x);
+                // T3: X demotes A. While T1 holds the lock it has to wait.
+                long versionA = version(a);
+                Future<String> third = pool.submit(() -> outcome(
+                        () -> service.update(a, new UserRequests.Update("A", Role.EDITOR, versionA), actorX)));
+                awaitDoneOrWaitingForTheLock(third);
+                resume.countDown();
+
+                assertThat(first.get(20, TimeUnit.SECONDS)).isEqualTo("OK");
+                assertThat(third.get(20, TimeUnit.SECONDS)).isEqualTo("LAST_ADMIN");
+            }
+            assertThat(jdbc.sql("SELECT count(*) FROM app_user WHERE role = 'ADMIN' AND enabled AND id IN (?, ?)")
+                    .params(a, x).query(Long.class).single()).isEqualTo(1);
+            assertThat(row(a)).containsEntry("role", "ADMIN").containsEntry("enabled", true);
+        });
+    }
+
+    private static String outcome(Runnable call) {
+        try {
+            call.run();
+            return "OK";
+        } catch (ApiException e) {
+            return e.code().name();
+        }
+    }
+
+    /** Waits until the call has finished, or some session waits for an advisory lock. */
+    private void awaitDoneOrWaitingForTheLock(Future<?> call) throws InterruptedException {
+        for (int i = 0; i < 200 && !call.isDone(); i++) {
+            long waiting = jdbc.sql("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+                    .query(Long.class).single();
+            if (waiting > 0) {
+                return;
+            }
+            Thread.sleep(50);
         }
     }
 
@@ -1034,45 +1115,82 @@ class UserManagementIT {
     }
 
     /**
-     * Wraps the real {@code UserRepository}: once armed, every {@code save} waits until {@code parties} saves are
-     * waiting, then all proceed to the real Spring Data JDBC save at once.
+     * Wraps the real {@code UserRepository} (JDK proxy) and {@code UserQueries} (AOP advice) so a test can run code
+     * right before a named method, then lets the real method run. Hooks apply to the first calls only, so repeated
+     * calls in the same transaction pass through.
      */
-    static class SaveHook implements BeanPostProcessor {
+    static class CallHooks implements BeanPostProcessor {
 
-        private volatile CyclicBarrier barrier;
-        private final AtomicInteger passed = new AtomicInteger();
+        private final Map<String, Hook> hooks = new ConcurrentHashMap<>();
 
-        void arm(int parties) {
-            passed.set(0);
-            barrier = new CyclicBarrier(parties);
+        private interface Hook {
+            void before() throws Exception;
+        }
+
+        /** The first {@code parties} calls of {@code method} wait for each other, then all proceed at once. */
+        AtomicInteger barrier(String method, int parties) {
+            CyclicBarrier barrier = new CyclicBarrier(parties);
+            AtomicInteger remaining = new AtomicInteger(parties);
+            AtomicInteger passed = new AtomicInteger();
+            hooks.put(method, () -> {
+                if (remaining.getAndDecrement() > 0) {
+                    barrier.await(20, TimeUnit.SECONDS);
+                    passed.incrementAndGet();
+                }
+            });
+            return passed;
+        }
+
+        /** The first call of {@code method} counts down {@code paused} and waits for {@code resume}. */
+        void pause(String method, CountDownLatch paused, CountDownLatch resume) {
+            AtomicBoolean first = new AtomicBoolean(true);
+            hooks.put(method, () -> {
+                if (first.compareAndSet(true, false)) {
+                    paused.countDown();
+                    assertThat(resume.await(20, TimeUnit.SECONDS)).isTrue();
+                }
+            });
         }
 
         void disarm() {
-            barrier = null;
+            hooks.clear();
         }
 
-        int passed() {
-            return passed.get();
+        private void before(String method) throws Exception {
+            Hook hook = hooks.get(method);
+            if (hook != null) {
+                hook.before();
+            }
         }
 
         @Override
         public Object postProcessAfterInitialization(Object bean, String beanName) {
-            if (!(bean instanceof UserRepository repository)) {
-                return bean;
+            if (bean instanceof UserRepository repository) {
+                return Proxy.newProxyInstance(UserRepository.class.getClassLoader(), new Class<?>[] {UserRepository.class},
+                        (proxy, method, args) -> {
+                            before(method.getName());
+                            try {
+                                return method.invoke(repository, args);
+                            } catch (InvocationTargetException e) {
+                                throw e.getCause();
+                            }
+                        });
             }
-            return Proxy.newProxyInstance(UserRepository.class.getClassLoader(), new Class<?>[] {UserRepository.class},
-                    (proxy, method, args) -> {
-                        CyclicBarrier current = barrier;
-                        if (current != null && method.getName().equals("save")) {
-                            current.await(20, TimeUnit.SECONDS);
-                            passed.incrementAndGet();
-                        }
-                        try {
-                            return method.invoke(repository, args);
-                        } catch (InvocationTargetException e) {
-                            throw e.getCause();
-                        }
-                    });
+            if (bean instanceof UserQueries) {
+                MethodInterceptor interceptor = invocation -> {
+                    before(invocation.getMethod().getName());
+                    return invocation.proceed();
+                };
+                if (bean instanceof Advised advised && !advised.isFrozen()) {
+                    advised.addAdvice(0, interceptor);
+                    return bean;
+                }
+                ProxyFactory factory = new ProxyFactory(bean);
+                factory.setProxyTargetClass(true);
+                factory.addAdvice(interceptor);
+                return factory.getProxy();
+            }
+            return bean;
         }
     }
 }
