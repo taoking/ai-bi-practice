@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createDatasource,
   deleteDatasource,
-  fixtures,
   getDatasource,
   listDatasources,
   testDatasourceConnection,
@@ -107,115 +106,5 @@ describe('datasources endpoints (contract paths)', () => {
     const err = await createDatasource(createBody).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ApiError)
     expect((err as ApiError).details).toEqual({ level: 'WRITABLE', findings: [{ code: 'TABLE_WRITE', message: 'x' }] })
-  })
-})
-
-// The fake server used by `npm run dev:fixtures` (no fetch involved).
-describe('datasources fixtures', () => {
-  beforeEach(() => fixtures.reset())
-
-  async function rejection(p: Promise<unknown>): Promise<ApiError> {
-    const e = await p.catch((err: unknown) => err)
-    expect(e).toBeInstanceOf(ApiError)
-    return e as ApiError
-  }
-
-  it('lists, searches by name and sorts', async () => {
-    const all = await fixtures.list({ sort: 'name,asc' })
-    expect(all.total).toBe(2)
-    expect(all.items.map((d) => d.name)).toEqual(['示例库（写账号）', '示例库（只读）'].sort())
-    const found = await fixtures.list({ q: '只读' })
-    expect(found.items.map((d) => d.id)).toEqual([1])
-  })
-
-  it.each([
-    ['bi_reader', 'READ_ONLY'],
-    ['bi_writer', 'WRITABLE'],
-    ['postgres', 'SUPERUSER'],
-    ['someone', 'UNKNOWN'],
-  ])('connection test: %s → %s', async (username, level) => {
-    const result = await fixtures.test({ ...createBody, username })
-    expect(result.success).toBe(true)
-    expect(result.privilege?.level).toBe(level)
-  })
-
-  it.each([
-    [{ host: 'nowhere' }, 'HOST_UNREACHABLE'],
-    [{ host: 'slow-db' }, 'TIMEOUT'],
-    [{ host: 'metadb' }, 'TARGET_FORBIDDEN'],
-    [{ password: 'wrong' }, 'AUTH_FAILED'],
-    [{ database: 'nope' }, 'DATABASE_NOT_FOUND'],
-  ])('connection test %j fails with %s', async (change, reason) => {
-    const result = await fixtures.test({ ...createBody, ...change })
-    expect(result).toMatchObject({ success: false, failure: { reason } })
-  })
-
-  it('connection test of a saved datasource with an empty password uses the stored one', async () => {
-    const result = await fixtures.test({ ...createBody, password: undefined, datasourceId: 1 })
-    expect(result.success).toBe(true)
-    const err = await rejection(fixtures.test({ ...createBody, password: undefined }))
-    expect(err.code).toBe('VALIDATION_FAILED')
-  })
-
-  it.each([
-    [{ host: 'localhost' }],
-    [{ host: 'SAMPLE-PG' }],
-    [{ port: 5433 }],
-    [{ database: 'other' }],
-    [{ username: 'bi_reader' }],
-    [{ type: 'MYSQL' as DatasourceType }],
-  ])('connection test with the stored password and a changed target %j → REENTRY_REQUIRED', async (change) => {
-    const body = { ...createBody, username: 'bi_writer', password: undefined, datasourceId: 2, ...change }
-    const err = await rejection(fixtures.test(body))
-    expect(err.status).toBe(400)
-    expect(err.fieldErrors).toEqual([expect.objectContaining({ field: 'password', code: 'REENTRY_REQUIRED' })])
-    // A typed password is used as is, whatever the target.
-    await expect(fixtures.test({ ...body, password: 'secret', type: 'POSTGRESQL' })).resolves.toHaveProperty('success')
-  })
-
-  it('create follows the US-12 rules', async () => {
-    expect((await rejection(fixtures.create({ ...createBody, username: 'postgres' }))).code).toBe(
-      'DATASOURCE_SUPERUSER_FORBIDDEN',
-    )
-    const risk = await rejection(fixtures.create({ ...createBody, username: 'bi_writer' }))
-    expect(risk.code).toBe('DATASOURCE_WRITE_RISK_UNACKNOWLEDGED')
-    expect(risk.details).toMatchObject({ level: 'WRITABLE' })
-    expect((await rejection(fixtures.create({ ...createBody, host: 'metadb' }))).code).toBe(
-      'DATASOURCE_TARGET_FORBIDDEN',
-    )
-    expect((await rejection(fixtures.create({ ...createBody, password: 'wrong' }))).details).toEqual({
-      reason: 'AUTH_FAILED',
-    })
-    expect((await rejection(fixtures.create({ ...createBody, name: '示例库（只读）' }))).code).toBe('DUPLICATE_NAME')
-
-    const saved = await fixtures.create({ ...createBody, username: 'bi_writer', acknowledgeWriteRisk: true })
-    expect(saved.privilege.level).toBe('WRITABLE')
-    expect(saved.writeRiskAcknowledgement).not.toBeNull()
-    expect(saved).not.toHaveProperty('password')
-  })
-
-  it('update checks version and type, and re-checks only when the connection changed', async () => {
-    const base = { ...createBody, name: writerDatasource.name, username: 'bi_writer', password: undefined }
-    expect((await rejection(fixtures.update(2, { ...base, version: 0 }))).code).toBe('VERSION_CONFLICT')
-    expect((await rejection(fixtures.update(2, { ...base, type: 'MYSQL', version: 2 }))).fieldErrors[0].code).toBe(
-      'IMMUTABLE',
-    )
-    // Name only: no re-check, so no acknowledgement needed.
-    const renamed = await fixtures.update(2, { ...base, name: '改名', timezone: 'Asia/Shanghai', version: 2 })
-    expect(renamed.version).toBe(3)
-    // Changed target without a password: re-entry required, checked before the name.
-    const reentry = await rejection(fixtures.update(2, { ...base, name: '示例库（只读）', host: 'localhost', version: 3 }))
-    expect(reentry.fieldErrors).toEqual([expect.objectContaining({ field: 'password', code: 'REENTRY_REQUIRED' })])
-    // New password: re-check, acknowledgement needed again.
-    expect((await rejection(fixtures.update(2, { ...base, name: '改名', password: 'p2', version: 3 }))).code).toBe(
-      'DATASOURCE_WRITE_RISK_UNACKNOWLEDGED',
-    )
-  })
-
-  it('delete: datasource 1 is in use, others go away', async () => {
-    const err = await rejection(fixtures.remove(1))
-    expect(err.code).toBe('RESOURCE_IN_USE')
-    await fixtures.remove(2)
-    expect((await rejection(fixtures.get(2))).code).toBe('NOT_FOUND')
   })
 })

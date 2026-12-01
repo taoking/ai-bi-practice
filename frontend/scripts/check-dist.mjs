@@ -34,7 +34,7 @@ for (const path of all) {
 if (found.length > 0) {
   console.error('check:dist: fixture data found in the production build (src/test/fixtures/):')
   for (const line of found) console.error(`  ${line}`)
-  console.error('A fixture branch is no longer dropped by `vite build`; see src/api/fixtureMode.ts.')
+  console.error('Production code must not import src/test/fixtures/ (only tests may).')
   process.exit(1)
 }
 console.log(`check:dist: ${all.length} files in dist/, no fixture markers`)

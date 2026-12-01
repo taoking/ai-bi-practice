@@ -1,4 +1,4 @@
-// Fixed data for unit tests and `npm run dev:fixtures` (架构 §3.1 "mock").
+// Fixed data for unit tests (架构 §3.1 "mock").
 // Every fixture is bound to a generated type with `satisfies`, so a contract change
 // that makes it stale fails `npm run typecheck`.
 import type { CurrentUser, Role, UserPage } from '../../api/types'

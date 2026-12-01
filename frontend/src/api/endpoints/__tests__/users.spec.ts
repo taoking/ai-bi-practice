@@ -4,14 +4,11 @@ import {
   deleteUser,
   disableUser,
   enableUser,
-  fixtures,
   getUser,
   listUsers,
   resetUserPassword,
   updateUser,
 } from '../users'
-import { fixtures as authFixtures } from '../auth'
-import { ApiError } from '../../errors'
 import { userPage } from '../../../test/fixtures/users'
 
 const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
@@ -23,7 +20,6 @@ function json(status: number, body: unknown): Response {
   })
 }
 
-const admin = userPage.items[0]
 const editor = userPage.items[1]
 
 beforeEach(() => {
@@ -113,71 +109,5 @@ describe('users endpoints (contract paths)', () => {
       code: 'VERSION_CONFLICT',
       details: { currentVersion: 4 },
     })
-  })
-})
-
-describe('users fixtures (npm run dev:fixtures)', () => {
-  beforeEach(async () => {
-    sessionStorage.clear()
-    fixtures.reset()
-    await authFixtures.login({ username: 'admin', password: 'x' })
-  })
-
-  async function rejection(p: Promise<unknown>): Promise<ApiError> {
-    const e = await p.then(
-      () => undefined,
-      (err: unknown) => err,
-    )
-    if (!(e instanceof ApiError)) throw new Error('expected an ApiError')
-    return e
-  }
-
-  it('list: searches username and display name, sorts, pages', async () => {
-    expect((await fixtures.list({ q: '编辑' })).items.map((u) => u.username)).toEqual(['editor'])
-    expect((await fixtures.list({ q: 'VIEW' })).items.map((u) => u.username)).toEqual(['viewer'])
-    const sorted = await fixtures.list({ sort: 'username,asc', size: 2, page: 2 })
-    expect(sorted).toMatchObject({ page: 2, size: 2, total: 3 })
-    expect(sorted.items.map((u) => u.username)).toEqual(['viewer'])
-  })
-
-  it('create rejects a duplicate username regardless of case', async () => {
-    const e = await rejection(fixtures.create({ username: 'Admin', displayName: 'x', role: 'VIEWER', password: 'Passw0rd' }))
-    expect(e.code).toBe('DUPLICATE_NAME')
-    const created = await fixtures.create({ username: 'bob', displayName: ' Bob ', role: 'VIEWER', password: 'Passw0rd' })
-    expect(created).toMatchObject({ username: 'bob', displayName: 'Bob', version: 0, enabled: true })
-  })
-
-  it('update checks the version and bumps it', async () => {
-    const e = await rejection(fixtures.update(editor.id, { displayName: 'x', role: 'EDITOR', version: 0 }))
-    expect(e.code).toBe('VERSION_CONFLICT')
-    expect(e.details).toEqual({ currentVersion: editor.version })
-
-    const updated = await fixtures.update(editor.id, { displayName: 'x', role: 'EDITOR', version: editor.version })
-    expect(updated.version).toBe(editor.version + 1)
-  })
-
-  it('refuses operations on oneself with SELF_OPERATION', async () => {
-    for (const p of [
-      fixtures.update(admin.id, { displayName: 'a', role: 'EDITOR', version: admin.version }),
-      fixtures.setEnabled(admin.id, false),
-      fixtures.remove(admin.id),
-    ]) {
-      const e = await rejection(p)
-      expect(e.code).toBe('VALIDATION_FAILED')
-      expect(e.fieldErrors[0].code).toBe('SELF_OPERATION')
-    }
-  })
-
-  it('RESOURCE_IN_USE when deleting a user that owns resources; others can be deleted', async () => {
-    const e = await rejection(fixtures.remove(editor.id))
-    expect(e.code).toBe('RESOURCE_IN_USE')
-    await fixtures.remove(3)
-    expect((await fixtures.list({})).total).toBe(2)
-  })
-
-  it('LAST_ADMIN when the last enabled admin would go', async () => {
-    sessionStorage.clear()
-    const e = await rejection(fixtures.setEnabled(admin.id, false))
-    expect(e.code).toBe('LAST_ADMIN')
   })
 })

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fixtures, getCurrentUser, login, logout } from '../auth'
-import { isApiError } from '../../errors'
+import { getCurrentUser, login, logout } from '../auth'
 import { currentUsers } from '../../../test/fixtures/users'
 
 const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
@@ -16,7 +15,6 @@ beforeEach(() => {
   fetchMock.mockReset()
   vi.stubGlobal('fetch', fetchMock)
   document.cookie = 'XSRF-TOKEN=t1; path=/'
-  sessionStorage.clear()
 })
 
 afterEach(() => {
@@ -51,32 +49,5 @@ describe('auth endpoints (contract paths)', () => {
     await expect(getCurrentUser()).resolves.toEqual(currentUsers.VIEWER)
     expect(fetchMock.mock.calls[0][0]).toBe('/api/auth/me')
     expect(fetchMock.mock.calls[0][1]?.method).toBe('GET')
-  })
-})
-
-describe('auth fixtures (dev:fixtures mode)', () => {
-  it('logs in a fixture user case-insensitively and restores it via me()', async () => {
-    await expect(fixtures.login({ username: ' Admin ', password: 'x' })).resolves.toEqual(
-      currentUsers.ADMIN,
-    )
-    await expect(fixtures.me()).resolves.toEqual(currentUsers.ADMIN)
-  })
-
-  it('rejects unknown users with BAD_CREDENTIALS', async () => {
-    const err = await fixtures.login({ username: 'nobody', password: 'x' }).catch((e) => e)
-    expect(isApiError(err) && err.code).toBe('BAD_CREDENTIALS')
-  })
-
-  it('me() and logout() without a session reject with UNAUTHENTICATED', async () => {
-    const me = await fixtures.me().catch((e) => e)
-    expect(isApiError(me) && me.code).toBe('UNAUTHENTICATED')
-    const out = await fixtures.logout().catch((e) => e)
-    expect(isApiError(out) && out.code).toBe('UNAUTHENTICATED')
-  })
-
-  it('logout() ends the session', async () => {
-    await fixtures.login({ username: 'viewer', password: 'x' })
-    await fixtures.logout()
-    await expect(fixtures.me()).rejects.toMatchObject({ code: 'UNAUTHENTICATED' })
   })
 })
