@@ -52,6 +52,10 @@ bi:
   bootstrap:
     admin-username: ${BI_ADMIN_USERNAME:}
     admin-password: ${BI_ADMIN_PASSWORD:}
+  # Datasource password encryption (PRD US-13, 架构 §2.9): Base64 of 32 random bytes (openssl rand -base64 32).
+  # Required: a missing or malformed key stops startup (common.crypto.CryptoConfig).
+  security:
+    encryption-key: ${BI_ENCRYPTION_KEY:}
   # Request body limit (PRD §2.4): larger bodies get 413 PAYLOAD_TOO_LARGE. Nginx allows 2 MB.
   web:
     max-request-bytes: ${BI_MAX_REQUEST_BYTES:1048576}

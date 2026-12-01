@@ -1,5 +1,9 @@
 package org.aibi.user;
 
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -36,6 +40,16 @@ class DefaultUserDirectory implements UserDirectory {
     @Override
     public Optional<UserProfile> findProfile(long id) {
         return users.findById(id).map(DefaultUserDirectory::profile);
+    }
+
+    @Override
+    public Map<Long, String> findDisplayNames(Collection<Long> ids) {
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, String> names = new HashMap<>();
+        users.findAllById(new HashSet<>(ids)).forEach(u -> names.put(u.id(), u.displayName()));
+        return names;
     }
 
     @Override

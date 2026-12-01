@@ -11,6 +11,7 @@ import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.ElementKind;
 import jakarta.validation.Path;
 
+import org.aibi.common.crypto.CredentialDecryptException;
 import org.aibi.common.web.PayloadTooLargeException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,8 +51,8 @@ import tools.jackson.databind.DatabindException;
  * Turns every exception that reaches Spring MVC into an {@link ErrorBody} (架构 §2.5.4).
  *
  * <p>Ownership rule (架构 §5.4): later issues only add branches here, they do not change existing
- * mappings. Not handled yet, added by the issues that introduce them:
- * {@code DataIntegrityViolationException}, {@code CredentialDecryptException}.
+ * mappings. Not handled yet, added by the issues that introduce them: {@code DataIntegrityViolationException}
+ * (services translate the cases they know, e.g. duplicate names and foreign keys on delete).
  * {@code VersionConflictException} is an {@link ApiException} and needs no branch of its own.
  */
 @RestControllerAdvice
@@ -188,6 +189,16 @@ public class GlobalExceptionHandler {
     ResponseEntity<ErrorBody> optimisticLock(OptimisticLockingFailureException ex, HttpServletRequest request) {
         log.warn("optimistic lock failure without current version; use OptimisticLocks in the service", ex);
         return ErrorResponses.of(request, ErrorCode.VERSION_CONFLICT);
+    }
+
+    /**
+     * A stored datasource password could not be decrypted (架构 §2.9, PRD US-13): 500 with the contract's hint to
+     * check the key or enter the password again. The exception carries no secret.
+     */
+    @ExceptionHandler(CredentialDecryptException.class)
+    ResponseEntity<ErrorBody> credentialDecrypt(CredentialDecryptException ex, HttpServletRequest request) {
+        log.error("datasource password could not be decrypted: {}", ex.getMessage());
+        return ErrorResponses.of(request, ErrorCode.CREDENTIAL_DECRYPT_FAILED);
     }
 
     /**
