@@ -235,7 +235,10 @@ public class PostgresPrivilegeInspector implements PrivilegeInspector {
 
     private static void sequences(Connection connection, PrivilegeReport.Builder report) throws SQLException {
         String sql = "SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
-                + " WHERE c.relkind = 'S' AND " + USER_SCHEMA + " AND has_sequence_privilege(c.oid, 'UPDATE')"
+                // WHERE conditions run in any order; CASE keeps has_sequence_privilege off other relations
+                // (it raises 42809 "is not a sequence").
+                + " WHERE c.relkind = 'S' AND " + USER_SCHEMA
+                + " AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(c.oid, 'UPDATE') ELSE false END"
                 + " ORDER BY n.nspname, c.relname LIMIT ?";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setInt(1, report.remaining());
