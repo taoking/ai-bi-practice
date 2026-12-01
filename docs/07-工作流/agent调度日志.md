@@ -101,5 +101,17 @@
 | 2026-12-01 | D Sprint 1 | reviewer（续用） | 复审 PR #74 第 2 轮 | #31 / PR #74 | 完成，PASS（0 / 0 / 0），已合并 | 2 | 无 | 复现去锁三条全红 |
 | 2026-12-01 | D Sprint 1 | frontend-dev（新开） | 密码重填前端 + #68 部分 | #76 / PR #78 | 完成 | 1 | 无 | 466 个用例；check:dist |
 | 2026-12-01 | D Sprint 1 | reviewer（续用） | 审 PR #78 | #76 / PR #78 | 完成，PASS（0 / 1 / 0），已合并 | 1 | 无 | 复现去掉注解时 check:dist 报错 |
-| 2026-12-01 | D Sprint 1 | backend-dev（新开） | 数据源增删改查、加密、V2 | #34 | 进行中 | 1 | 无 | worktree |
-| 2026-12-01 | D Sprint 1 | qa（新开） | E2E 基线与隔离环境 | #36 | 进行中 | 1 | #34 未合入，数据源用例先 fixme | worktree |
+| 2026-12-01 | D Sprint 1 | backend-dev（新开） | 数据源增删改查、加密、V2 | #34 / PR #80 | 完成 | 1 | 用量上限中断后续做 | worktree；单测 294 + 集成 322；上下文约 36 万 |
+| 2026-12-01 | D Sprint 1 | qa（新开） | E2E 基线与隔离环境 | #36 / PR #81 | 完成 | 1 | #34 未合入，数据源用例先 fixme；用量上限中断后续做；#34 合入后通知补齐 | 首版 61 过 + 12 fixme，补齐后 80/80 |
+| 2026-12-02 | D Sprint 1 | reviewer（新开） | 审 PR #80（数据源增删改查） | #34 / PR #80 | 完成，PASS（0 / 5 / 1），已合并 | 1 | 无 | 本地 verify 全过；建议开 #82 |
+| 2026-12-02 | D Sprint 1 | frontend-dev（新开） | 删固定数据分支、接真实接口 | #68 / PR #83 | 完成 | 1 | 无 | 浏览器实际走通登录 → 用户 → 数据源 |
+| 2026-12-02 | D Sprint 1 | backend-dev（新开） | 约束报错不写密文等收尾 | #82 / PR #84 | 完成 | 1 | 统筹者授权改共享配置，加 `logServerErrorDetail=false` | 单测 315 + 集成 327 |
+| 2026-12-02 | D Sprint 1 | reviewer（续用） | 审 PR #83 | #68 / PR #83 | 完成，PASS（0 / 0 / 0），已合并 | 1 | 无 | 变异验证 check:dist |
+| 2026-12-02 | D Sprint 1 | reviewer（新开） | 审 PR #81（E2E） | #36 / PR #81 | 打回，CHANGES（必须 1 / 建议 5 / 疑问 1） | 1 | 无 | 重置脚本在 docker 列表失败时会放行并 down -v |
+| 2026-12-02 | D Sprint 1 | qa（续用） | 按评审修订 PR #81 | #36 / PR #81 | 完成 | 2 | 无 | 退出码 4；rate-limit 独立 project |
+| 2026-12-02 | D Sprint 1 | reviewer（续用） | 审 PR #84 | #82 / PR #84 | 完成，PASS（0 / 3 / 1），已合并 | 1 | 无 | 建议开 #85 |
+| 2026-12-02 | D Sprint 1 | reviewer（续用） | 复审 PR #81 第 2 轮 | #36 / PR #81 | 完成，PASS（0 / 1 / 0），已合并 | 2 | 统筹者在本机开着 aibi 项目时实测 E2E_PROJECT=aibi 退出码 2 | 假 docker 复现列表失败退出码 4 |
+| 2026-12-02 | D Sprint 1 | architect（新开） | Sprint 1 第二批回写 | #64 / PR #87 | 完成 | 1 | 用量上限中断后续做 | ADR-004 第 4 版、ADR-006 第 7 版、ADR-007 已接受 |
+| 2026-12-02 | D Sprint 1 | reviewer（续用） | 审 PR #86（E2E job） | #37 / PR #86 | 完成，PASS（0 / 3 / 0），已合并 | 1 | 无 | CI 上 e2e 实跑 80/80 |
+| 2026-12-02 | D Sprint 1 | reviewer（续用） | 审 PR #87 | #64 / PR #87 | 完成，PASS（0 / 1 / 0），已合并 | 1 | 无 | 建议转 #89 |
+| 2026-12-02 | D Sprint 1 | reviewer（续用） | 审 PR #90（收尾记录） | #88 / PR #90 | 打回，CHANGES（必须 1 / 建议 2 / 疑问 1） | 1 | 无 | 统筹者写的 PR 数、派活次数与实际不符 |
