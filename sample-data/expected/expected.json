@@ -8,6 +8,46 @@
     "pg": "sample",
     "mysql": "sample"
   },
+  "accounts": {
+    "pg": {
+      "reader": {
+        "username": "bi_reader",
+        "level": "READ_ONLY",
+        "findingCount": 0
+      },
+      "writer": {
+        "username": "bi_writer",
+        "level": "WRITABLE",
+        "findingCount": 1,
+        "writableTables": [
+          "sample.feedback"
+        ]
+      },
+      "superuser": {
+        "username": "postgres",
+        "level": "SUPERUSER"
+      }
+    },
+    "mysql": {
+      "reader": {
+        "username": "bi_reader",
+        "level": "READ_ONLY",
+        "findingCount": 0
+      },
+      "writer": {
+        "username": "bi_writer",
+        "level": "WRITABLE",
+        "findingCount": 1,
+        "writableTables": [
+          "sample.feedback"
+        ]
+      },
+      "superuser": {
+        "username": "root",
+        "level": "SUPERUSER"
+      }
+    }
+  },
   "tables": {
     "regions": {
       "rows": 5,

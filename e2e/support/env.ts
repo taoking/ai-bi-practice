@@ -1,0 +1,112 @@
+// Settings of the E2E stack: the committed fake secrets in e2e/.env.e2e, the expected-values
+// file from sample-data/ (PRD US-84: assertions come from there), and docker access through
+// scripts/env.sh (which re-checks the project name and labels before every docker command).
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const E2E_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+export const REPO_ROOT = resolve(E2E_DIR, '..')
+
+function parseDotenv(text: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const raw of text.split('\n')) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const eq = line.indexOf('=')
+    if (eq <= 0) continue
+    out[line.slice(0, eq).trim()] = line.slice(eq + 1).trim()
+  }
+  return out
+}
+
+/** Values of e2e/.env.e2e (fake, committed). */
+export const ENV = parseDotenv(readFileSync(resolve(E2E_DIR, '.env.e2e'), 'utf8'))
+
+function required(key: string): string {
+  const v = ENV[key]
+  if (!v) throw new Error(`e2e/.env.e2e has no ${key}`)
+  return v
+}
+
+export const E2E_PROJECT = process.env.E2E_PROJECT ?? 'aibi-e2e-local'
+export const HTTP_PORT = process.env.E2E_HTTP_PORT ?? '18080'
+if (!/^aibi-e2e-[a-z0-9-]{1,40}$/.test(E2E_PROJECT)) throw new Error(`E2E_PROJECT='${E2E_PROJECT}' is not an E2E project`)
+if (!/^[0-9]{1,5}$/.test(HTTP_PORT)) throw new Error(`E2E_HTTP_PORT='${HTTP_PORT}' is not a port number`)
+// Always the stack env.sh started on this port; deliberately no override (e.g. a dev URL).
+export const BASE_URL = `http://localhost:${HTTP_PORT}`
+
+export const ADMIN = { username: required('BI_ADMIN_USERNAME'), password: required('BI_ADMIN_PASSWORD') }
+
+export const LIMITS = {
+  failuresPerUserIp: Number(required('BI_LOGIN_MAX_FAILURES_PER_USER_IP')),
+  failuresPerIp: Number(required('BI_LOGIN_MAX_FAILURES_PER_IP')),
+}
+
+export const METADB = {
+  db: required('METADB_DB'),
+  appUser: required('METADB_APP_USER'),
+  superuserPassword: required('METADB_SUPERUSER_PASSWORD'),
+}
+
+// ---------- sample-data/expected/expected.json ----------
+
+interface AccountExpectation {
+  username: string
+  level: 'READ_ONLY' | 'WRITABLE' | 'SUPERUSER' | 'UNKNOWN'
+  findingCount?: number
+  writableTables?: string[]
+}
+interface Expected {
+  schema: { pg: string; mysql: string }
+  accounts: Record<'pg' | 'mysql', Record<'reader' | 'writer' | 'superuser', AccountExpectation>>
+}
+
+export const EXPECTED: Expected = JSON.parse(
+  readFileSync(resolve(REPO_ROOT, 'sample-data/expected/expected.json'), 'utf8'),
+) as Expected
+
+const PG_PASSWORDS: Record<'reader' | 'writer' | 'superuser', string> = {
+  reader: required('SAMPLE_PG_READER_PASSWORD'),
+  writer: required('SAMPLE_PG_WRITER_PASSWORD'),
+  superuser: required('SAMPLE_PG_SUPERUSER_PASSWORD'),
+}
+
+/** Connection fields for the sample-pg service (compose service name, POSTGRES_DB = sample). */
+export function samplePg(account: 'reader' | 'writer' | 'superuser') {
+  const a = EXPECTED.accounts.pg[account]
+  return {
+    type: 'POSTGRESQL' as const,
+    host: 'sample-pg',
+    port: 5432,
+    database: 'sample',
+    username: a.username,
+    password: PG_PASSWORDS[account],
+    expected: a,
+  }
+}
+
+// ---------- docker (through env.sh, never directly) ----------
+
+/** `docker compose <args>` on the E2E project; env.sh refuses non-E2E projects first. */
+export function compose(args: string[], input?: string): string {
+  return execFileSync('bash', [resolve(E2E_DIR, 'scripts/env.sh'), 'compose', ...args], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    input,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, E2E_PROJECT, E2E_HTTP_PORT: HTTP_PORT },
+  })
+}
+
+/** Runs SQL in metadb as the init superuser (container-local socket). Returns unaligned rows. */
+export function metadbSql(sql: string): string[] {
+  const out = compose(['exec', '-T', 'metadb', 'psql', '-U', 'postgres', '-d', METADB.db, '-v', 'ON_ERROR_STOP=1', '-Atc', sql])
+  return out.split('\n').filter((l) => l.length > 0)
+}
+
+/** Unique suffix so repeated runs against a kept stack (E2E_KEEP=1) do not collide. */
+export function uniq(prefix: string): string {
+  return `${prefix}${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`
+}

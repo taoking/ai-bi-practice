@@ -1,0 +1,209 @@
+// PRD §2.3 末条：VIEWER 和 EDITOR 会话对本 Sprint 每个写接口各一条越权用例（#36）。
+// Each request carries a valid CSRF token and a valid body, so only the role is wrong (PRD §2.5),
+// and afterwards the data is checked to be unchanged (§2.3 用例 5).
+import { expect, test } from '@playwright/test'
+import { Api, expectError, seedUser, type User } from '../support/api'
+import { samplePg, uniq } from '../support/env'
+
+const ROLES = ['VIEWER', 'EDITOR'] as const
+
+interface Datasource {
+  id: number
+  name: string
+  host: string
+  version: number
+  updatedAt: string
+}
+
+/** Admin's view of a user, for before / after comparison. */
+async function snapshot(admin: Api, id: number): Promise<User> {
+  return admin.getUser(id)
+}
+
+function dsBody(name: string) {
+  const { expected: _e, ...conn } = samplePg('reader')
+  return { name, ...conn, timezone: 'UTC' }
+}
+
+async function createDatasource(admin: Api): Promise<Datasource> {
+  const res = await admin.post('/api/datasources', dsBody(uniq('e2e-acl-ds-')))
+  expect(res.status(), await res.text()).toBe(201)
+  return (await res.json()) as Datasource
+}
+
+async function datasourceSnapshot(admin: Api, id: number): Promise<Datasource> {
+  const res = await admin.get(`/api/datasources/${id}`)
+  expect(res.status()).toBe(200)
+  return (await res.json()) as Datasource
+}
+
+for (const role of ROLES) {
+  test.describe(`PRD §2.3 越权：${role} 会话 (#36)`, () => {
+    let admin: Api
+    let caller: Api
+
+    test.beforeEach(async () => {
+      admin = await Api.admin()
+      const u = await seedUser(admin, role, 'e2e-acl-')
+      caller = await Api.login(u.username, u.password)
+    })
+
+    test.afterEach(async () => {
+      await caller.dispose()
+      await admin.dispose()
+    })
+
+    // ---------- users (#31) ----------
+
+    test(`#36 §2.3 ${role} POST /api/users → 403，用户未创建`, async () => {
+      const username = uniq('e2e-acl-new-')
+      await expectError(
+        await caller.post('/api/users', { username, displayName: 'x', role: 'VIEWER', password: 'e2e-Passw0rd-1' }),
+        403,
+        'FORBIDDEN',
+      )
+      const list = await (await admin.get(`/api/users?q=${encodeURIComponent(username)}`)).json()
+      expect(list.total).toBe(0)
+    })
+
+    test(`#36 §2.3 ${role} PUT /api/users/{id} → 403，用户不变`, async () => {
+      const target = await seedUser(admin, 'VIEWER', 'e2e-acl-t-')
+      const before = await snapshot(admin, target.id)
+      await expectError(
+        await caller.put(`/api/users/${target.id}`, { displayName: '被改了', role: 'ADMIN', version: before.version }),
+        403,
+        'FORBIDDEN',
+      )
+      expect(await snapshot(admin, target.id)).toEqual(before)
+    })
+
+    test(`#36 §2.3 ${role} DELETE /api/users/{id} → 403，用户还在`, async () => {
+      const target = await seedUser(admin, 'VIEWER', 'e2e-acl-t-')
+      const before = await snapshot(admin, target.id)
+      await expectError(await caller.delete(`/api/users/${target.id}`), 403, 'FORBIDDEN')
+      expect(await snapshot(admin, target.id)).toEqual(before)
+    })
+
+    test(`#36 §2.3 ${role} POST /api/users/{id}/reset-password → 403，旧密码仍有效`, async () => {
+      const target = await seedUser(admin, 'VIEWER', 'e2e-acl-t-')
+      const targetSession = await Api.login(target.username, target.password)
+      const before = await snapshot(admin, target.id)
+      await expectError(
+        await caller.post(`/api/users/${target.id}/reset-password`, { newPassword: 'e2e-Hijack-Passw0rd' }),
+        403,
+        'FORBIDDEN',
+      )
+      expect(await snapshot(admin, target.id)).toEqual(before)
+      // Sessions were not revoked and the old password still works.
+      expect((await targetSession.get('/api/auth/me')).status()).toBe(200)
+      const fresh = await Api.anonymous()
+      expect((await fresh.tryLogin(target.username, target.password)).status()).toBe(200)
+      await fresh.dispose()
+      await targetSession.dispose()
+    })
+
+    test(`#36 §2.3 ${role} POST /api/users/{id}/enable → 403，仍是禁用`, async () => {
+      const target = await seedUser(admin, 'VIEWER', 'e2e-acl-t-')
+      expect((await admin.post(`/api/users/${target.id}/disable`)).status()).toBe(200)
+      const before = await snapshot(admin, target.id)
+      expect(before.enabled).toBe(false)
+      await expectError(await caller.post(`/api/users/${target.id}/enable`), 403, 'FORBIDDEN')
+      expect(await snapshot(admin, target.id)).toEqual(before)
+    })
+
+    test(`#36 §2.3 ${role} POST /api/users/{id}/disable → 403，仍是启用`, async () => {
+      const target = await seedUser(admin, 'VIEWER', 'e2e-acl-t-')
+      const before = await snapshot(admin, target.id)
+      expect(before.enabled).toBe(true)
+      await expectError(await caller.post(`/api/users/${target.id}/disable`), 403, 'FORBIDDEN')
+      expect(await snapshot(admin, target.id)).toEqual(before)
+    })
+
+    // ---------- datasources (#33 connection test; #34 CRUD) ----------
+
+    test(`#36 §2.3 ${role} POST /api/datasources/connection-test → 403`, async () => {
+      const { expected: _e, ...conn } = samplePg('reader')
+      await expectError(await caller.post('/api/datasources/connection-test', conn), 403, 'FORBIDDEN')
+    })
+
+    test(`#36 §2.3 / US-84 ${role} POST /api/datasources → 403，数据源未创建`, async () => {
+      const name = uniq('e2e-acl-ds-')
+      await expectError(await caller.post('/api/datasources', dsBody(name)), 403, 'FORBIDDEN')
+      const list = await (await admin.get(`/api/datasources?q=${encodeURIComponent(name)}`)).json()
+      expect(list.total).toBe(0)
+    })
+
+    test(`#36 §2.3 ${role} PUT /api/datasources/{id} → 403，数据源不变`, async () => {
+      const ds = await createDatasource(admin)
+      const before = await datasourceSnapshot(admin, ds.id)
+      const { expected: _e, password: _p, ...conn } = samplePg('reader')
+      await expectError(
+        await caller.put(`/api/datasources/${ds.id}`, { ...conn, name: '被改了', timezone: 'UTC', version: before.version }),
+        403,
+        'FORBIDDEN',
+      )
+      expect(await datasourceSnapshot(admin, ds.id)).toEqual(before)
+    })
+
+    test(`#36 §2.3 ${role} DELETE /api/datasources/{id} → 403，数据源还在`, async () => {
+      const ds = await createDatasource(admin)
+      const before = await datasourceSnapshot(admin, ds.id)
+      await expectError(await caller.delete(`/api/datasources/${ds.id}`), 403, 'FORBIDDEN')
+      expect(await datasourceSnapshot(admin, ds.id)).toEqual(before)
+    })
+  })
+}
+
+test.describe('PRD §2.3 通用 (#36)', () => {
+  test('#36 §2.3 未登录且不带 CSRF Token 的 POST → 403 CSRF_INVALID', async () => {
+    const anon = await Api.anonymous()
+    const res = await anon.ctx.post('/api/users', {
+      data: { username: 'nobody', displayName: 'x', role: 'VIEWER', password: 'e2e-Passw0rd-1' },
+    })
+    await expectError(res, 403, 'CSRF_INVALID')
+    await anon.dispose()
+  })
+
+  test('#36 §2.3 未登录（带有效 CSRF Token）调写接口 → 401 UNAUTHENTICATED', async () => {
+    const anon = await Api.anonymous()
+    await anon.refreshCsrf()
+    await expectError(
+      await anon.post('/api/users', { username: uniq('e2e-anon-'), displayName: 'x', role: 'VIEWER', password: 'e2e-Passw0rd-1' }),
+      401,
+      'UNAUTHENTICATED',
+    )
+    const { expected: _e, ...conn } = samplePg('reader')
+    await expectError(await anon.post('/api/datasources/connection-test', conn), 401, 'UNAUTHENTICATED')
+    await anon.dispose()
+  })
+
+  test('#36 §2.3 角色受限的读接口：VIEWER 读用户列表 403，EDITOR 读用户列表 403', async () => {
+    const admin = await Api.admin()
+    for (const role of ROLES) {
+      const u = await seedUser(admin, role, 'e2e-acl-')
+      const s = await Api.login(u.username, u.password)
+      await expectError(await s.get('/api/users'), 403, 'FORBIDDEN')
+      await s.dispose()
+    }
+    await admin.dispose()
+  })
+
+  test('#36 §2.3 VIEWER 读数据源列表、详情 403；EDITOR 可读（只读）', async () => {
+    const admin = await Api.admin()
+    const ds = await createDatasource(admin)
+    const viewer = await seedUser(admin, 'VIEWER', 'e2e-acl-')
+    const v = await Api.login(viewer.username, viewer.password)
+    await expectError(await v.get('/api/datasources'), 403, 'FORBIDDEN')
+    await expectError(await v.get(`/api/datasources/${ds.id}`), 403, 'FORBIDDEN')
+    await v.dispose()
+
+    const editor = await seedUser(admin, 'EDITOR', 'e2e-acl-')
+    const e = await Api.login(editor.username, editor.password)
+    expect((await e.get('/api/datasources')).status()).toBe(200)
+    const detail = await e.get(`/api/datasources/${ds.id}`)
+    expect(detail.status()).toBe(200)
+    expect(await detail.json()).toMatchObject({ id: ds.id, passwordSet: true })
+    await e.dispose()
+    await admin.dispose()
+  })
+})

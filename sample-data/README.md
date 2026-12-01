@@ -133,6 +133,7 @@ static final MySQLContainer SAMPLE_MYSQL = new MySQLContainer("mysql:8.4.13")
 
 | 键 | 含义 |
 |---|---|
+| `accounts.<pg\|mysql>.<reader\|writer\|superuser>` | 账号名和只读检测（US-12）应得的等级；`findingCount` 是发现项条数，`writableTables` 是写账号能写的表。E2E 连接测试、风险确认用例用（#36） |
 | `tables.<表>.rows` / `.columns[]` | 行数；列名（按列顺序）、系统类型、`tzAware`。元数据同步测试（US-16）用 |
 | `sales_orders.totals` | 总单数、总数量、总金额，以及 4 个平均值（见下面 `avg_*`） |
 | `sales_orders.null_counts` | 各可空列的 NULL 行数 |
