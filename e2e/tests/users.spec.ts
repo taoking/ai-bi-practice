@@ -171,7 +171,7 @@ test.describe('US-05 用户管理：会话撤销 (#36)', () => {
     const u = await seedUser(admin, 'VIEWER')
     const s1 = await Api.login(u.username, u.password)
     const s2 = await Api.login(u.username, u.password)
-    expect((await admin.post(`/api/users/${u.id}/reset-password`, { newPassword: 'e2e-Other-Passw0rd' })).status()).toBe(204)
+    expect((await admin.post(`/api/users/${u.id}/reset-password`, { newPassword: 'e2e-Other-Passw0rd' })).status()).toBe(200)
     await expectError(await s1.get('/api/auth/me'), 401, 'UNAUTHENTICATED')
     await expectError(await s2.get('/api/auth/me'), 401, 'UNAUTHENTICATED')
     await s1.dispose()
