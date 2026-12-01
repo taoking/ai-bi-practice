@@ -1,0 +1,442 @@
+// Datasource form (PRD US-10～12): checks, connection test, risk acknowledgement, save errors.
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { defineComponent, h } from 'vue'
+import { ApiError } from '../../../api/errors'
+import ConflictDialog from '../../../components/common/ConflictDialog.vue'
+import { useAuthStore } from '../../../stores/auth'
+import {
+  authFailedResult,
+  readOnlyResult,
+  superuserResult,
+  unknownResult,
+  writableResult,
+  writerDatasource,
+  writerFindings,
+} from '../../../test/fixtures/datasources'
+import { currentUsers } from '../../../test/fixtures/users'
+import DatasourceFormView from '../DatasourceFormView.vue'
+
+const api = vi.hoisted(() => ({
+  listDatasources: vi.fn(),
+  createDatasource: vi.fn(),
+  getDatasource: vi.fn(),
+  updateDatasource: vi.fn(),
+  deleteDatasource: vi.fn(),
+  testDatasourceConnection: vi.fn(),
+}))
+vi.mock('../../../api/endpoints/datasources', () => api)
+
+const push = vi.hoisted(() => vi.fn())
+vi.mock('vue-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-router')>()),
+  useRouter: () => ({ push }),
+}))
+
+function mountForm(datasourceId?: number) {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const auth = useAuthStore()
+  auth.user = { ...currentUsers.ADMIN }
+  auth.loaded = true
+  const Host = defineComponent({
+    setup() {
+      return () => [h(DatasourceFormView, { datasourceId }), h(ConflictDialog)]
+    },
+  })
+  return mount(Host, { global: { plugins: [pinia], stubs: { teleport: true } }, attachTo: document.body })
+}
+
+const VALID = {
+  name: '示例库',
+  host: 'sample-pg',
+  database: 'sample',
+  username: 'bi_reader',
+  password: 'secret',
+}
+
+async function fill(wrapper: VueWrapper, values: Record<string, string>): Promise<void> {
+  for (const [name, value] of Object.entries(values)) {
+    await wrapper.get(`[name="${name}"]`).setValue(value)
+  }
+}
+
+async function click(wrapper: VueWrapper, test: string): Promise<void> {
+  await wrapper.get(`[data-test="${test}"]`).trigger('click')
+  await flushPromises()
+}
+
+function errorUnder(wrapper: VueWrapper, name: string): string {
+  const item = wrapper.get(`[name="${name}"]`).element.closest('.el-form-item')
+  return item?.querySelector('.el-form-item__error')?.textContent?.trim() ?? ''
+}
+
+function saveDisabled(wrapper: VueWrapper): boolean {
+  return wrapper.get('[data-test="datasource-submit"]').attributes('disabled') !== undefined
+}
+
+async function tickAck(wrapper: VueWrapper): Promise<void> {
+  await wrapper.get('[data-test="risk-ack"] input').setValue(true)
+  await flushPromises()
+}
+
+beforeEach(() => {
+  for (const fn of Object.values(api)) fn.mockReset()
+  push.mockReset()
+  document.body.innerHTML = ''
+})
+
+describe('DatasourceFormView: create', () => {
+  it('saves a read-only datasource with the default port and time zone, then goes to the list', async () => {
+    api.createDatasource.mockResolvedValue({ ...writerDatasource, name: '示例库' })
+    const wrapper = mountForm()
+    await flushPromises()
+
+    await fill(wrapper, { ...VALID, name: '  示例库 ', description: '  ' })
+    await click(wrapper, 'datasource-submit')
+
+    expect(api.createDatasource).toHaveBeenCalledWith({
+      name: '示例库',
+      type: 'POSTGRESQL',
+      host: 'sample-pg',
+      port: 5432,
+      database: 'sample',
+      username: 'bi_reader',
+      password: 'secret',
+      timezone: 'UTC',
+      acknowledgeWriteRisk: false,
+    })
+    expect(push).toHaveBeenCalledWith({ name: 'datasources' })
+  })
+
+  it('offers PostgreSQL only; MySQL is shown but not selectable yet', async () => {
+    const wrapper = mountForm()
+    await flushPromises()
+    expect(wrapper.get('[data-test="type-POSTGRESQL"]').classes()).not.toContain('is-disabled')
+    expect(wrapper.get('[data-test="type-MYSQL"]').classes()).toContain('is-disabled')
+    expect(wrapper.get('[data-test="type-MYSQL"]').text()).toContain('暂未开放')
+    expect(wrapper.get('input[name="password"]').attributes('placeholder')).toBe('')
+  })
+
+  it('checks fields like the backend before sending (US-10)', async () => {
+    const wrapper = mountForm()
+    await flushPromises()
+
+    await fill(wrapper, { ...VALID, host: 'h:5432/db', username: "bi'reader", password: '' })
+    await click(wrapper, 'datasource-submit')
+
+    expect(api.createDatasource).not.toHaveBeenCalled()
+    await vi.waitFor(() => {
+      expect(errorUnder(wrapper, 'host')).toContain('主机名或 IPv4')
+      expect(errorUnder(wrapper, 'username')).toContain('字母、数字')
+      expect(errorUnder(wrapper, 'password')).toBe('请输入密码')
+    })
+  })
+
+  it('shows DUPLICATE_NAME under the name', async () => {
+    api.createDatasource.mockRejectedValue(
+      new ApiError(409, { code: 'DUPLICATE_NAME', message: '数据源名称已存在', details: { field: 'name' } }),
+    )
+    const wrapper = mountForm()
+    await flushPromises()
+    await fill(wrapper, VALID)
+    await click(wrapper, 'datasource-submit')
+
+    await vi.waitFor(() => expect(errorUnder(wrapper, 'name')).toBe('数据源名称已存在'))
+    expect(push).not.toHaveBeenCalled()
+  })
+})
+
+describe('DatasourceFormView: connection test (US-11)', () => {
+  it('tests the unsaved form and shows "连接成功，账号只读" with the version', async () => {
+    api.testDatasourceConnection.mockResolvedValue(readOnlyResult)
+    const wrapper = mountForm()
+    await flushPromises()
+    await fill(wrapper, VALID)
+
+    await click(wrapper, 'test-connection')
+
+    expect(api.testDatasourceConnection).toHaveBeenCalledWith(
+      {
+        type: 'POSTGRESQL',
+        host: 'sample-pg',
+        port: 5432,
+        database: 'sample',
+        username: 'bi_reader',
+        password: 'secret',
+        timezone: 'UTC',
+      },
+      expect.any(AbortSignal),
+    )
+    const result = wrapper.get('[data-test="check-READ_ONLY"]')
+    expect(result.text()).toContain('连接成功，账号只读')
+    expect(result.text()).toContain('数据库版本：PostgreSQL 17.2')
+    expect(wrapper.find('[data-test="risk-ack"]').exists()).toBe(false)
+  })
+
+  it('shows the failure category and explanation (wrong password → 认证失败)', async () => {
+    api.testDatasourceConnection.mockResolvedValue(authFailedResult)
+    const wrapper = mountForm()
+    await flushPromises()
+    await fill(wrapper, { ...VALID, password: 'wrong' })
+
+    await click(wrapper, 'test-connection')
+
+    const result = wrapper.get('[data-test="check-failed"]')
+    expect(result.text()).toContain('连接失败：认证失败')
+    expect(result.text()).toContain('用户名或密码错误')
+    expect(result.text()).not.toContain('wrong')
+  })
+
+  it('checks only the connection fields first, and does not call the backend when they are invalid', async () => {
+    const wrapper = mountForm()
+    await flushPromises()
+    await fill(wrapper, { ...VALID, name: '', host: '' })
+
+    await click(wrapper, 'test-connection')
+
+    expect(api.testDatasourceConnection).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(errorUnder(wrapper, 'host')).toBe('请输入主机'))
+    expect(errorUnder(wrapper, 'name')).toBe('')
+  })
+
+  it('drops a result that arrives after the connection fields changed', async () => {
+    let answer!: (r: unknown) => void
+    api.testDatasourceConnection.mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+    const wrapper = mountForm()
+    await flushPromises()
+    await fill(wrapper, VALID)
+
+    await click(wrapper, 'test-connection')
+    const signal = api.testDatasourceConnection.mock.calls[0][1] as AbortSignal
+    await fill(wrapper, { host: 'other-host' })
+    await flushPromises()
+    answer(writableResult)
+    await flushPromises()
+
+    expect(signal.aborted).toBe(true)
+    expect(wrapper.find('.connection-check').exists()).toBe(false)
+  })
+})
+
+describe('DatasourceFormView: read-only check (US-12)', () => {
+  it('WRITABLE: lists findings; save waits for "我已了解风险，仍然保存", then sends acknowledgeWriteRisk', async () => {
+    api.testDatasourceConnection.mockResolvedValue(writableResult)
+    api.createDatasource.mockResolvedValue(writerDatasource)
+    const wrapper = mountForm()
+    await flushPromises()
+    await fill(wrapper, { ...VALID, username: 'bi_writer' })
+
+    await click(wrapper, 'test-connection')
+
+    const result = wrapper.get('[data-test="check-WRITABLE"]')
+    expect(result.text()).toContain('该账号有写权限')
+    expect(wrapper.findAll('[data-test="check-finding"]').map((f) => f.text())).toEqual(
+      writerFindings.map((f) => f.message),
+    )
+    expect(saveDisabled(wrapper)).toBe(true)
+    expect(wrapper.get('[data-test="save-blocked-hint"]').text()).toContain('我已了解风险')
+
+    await tickAck(wrapper)
+    expect(saveDisabled(wrapper)).toBe(false)
+    await click(wrapper, 'datasource-submit')
+
+    expect(api.createDatasource).toHaveBeenCalledWith(expect.objectContaining({ acknowledgeWriteRisk: true }))
+  })
+
+  it('UNKNOWN is treated like WRITABLE', async () => {
+    api.testDatasourceConnection.mockResolvedValue(unknownResult)
+    const wrapper = mountForm()
+    await flushPromises()
+    await fill(wrapper, { ...VALID, username: 'someone' })
+    await click(wrapper, 'test-connection')
+
+    expect(wrapper.get('[data-test="check-UNKNOWN"]').text()).toContain('无法判定')
+    expect(wrapper.find('[data-test="risk-ack"]').exists()).toBe(true)
+    expect(saveDisabled(wrapper)).toBe(true)
+  })
+
+  it('changing a connection field drops the result and the acknowledgement', async () => {
+    api.testDatasourceConnection.mockResolvedValue(writableResult)
+    api.createDatasource.mockResolvedValue(writerDatasource)
+    const wrapper = mountForm()
+    await flushPromises()
+    await fill(wrapper, { ...VALID, username: 'bi_writer' })
+    await click(wrapper, 'test-connection')
+    await tickAck(wrapper)
+
+    await fill(wrapper, { password: 'another' })
+    await flushPromises()
+
+    expect(wrapper.find('.connection-check').exists()).toBe(false)
+    await click(wrapper, 'datasource-submit')
+    expect(api.createDatasource).toHaveBeenCalledWith(expect.objectContaining({ acknowledgeWriteRisk: false }))
+  })
+
+  it('SUPERUSER: tells to use a read-only account and blocks saving', async () => {
+    api.testDatasourceConnection.mockResolvedValue(superuserResult)
+    const wrapper = mountForm()
+    await flushPromises()
+    await fill(wrapper, { ...VALID, username: 'postgres' })
+    await click(wrapper, 'test-connection')
+
+    const result = wrapper.get('[data-test="check-SUPERUSER"]')
+    expect(result.text()).toContain('请改用只读账号')
+    expect(wrapper.find('[data-test="risk-ack"]').exists()).toBe(false)
+    expect(saveDisabled(wrapper)).toBe(true)
+    expect(wrapper.get('[data-test="save-blocked-hint"]').text()).toBe('请改用只读账号后再保存')
+  })
+
+  it('save without a test: 422 WRITE_RISK shows the findings; ticking and saving again sends the acknowledgement', async () => {
+    api.createDatasource
+      .mockRejectedValueOnce(
+        new ApiError(422, {
+          code: 'DATASOURCE_WRITE_RISK_UNACKNOWLEDGED',
+          message: '需确认风险',
+          details: { level: 'WRITABLE', findings: writerFindings },
+        }),
+      )
+      .mockResolvedValueOnce(writerDatasource)
+    const wrapper = mountForm()
+    await flushPromises()
+    await fill(wrapper, { ...VALID, username: 'bi_writer' })
+
+    await click(wrapper, 'datasource-submit')
+    expect(wrapper.get('[data-test="check-WRITABLE"]').text()).toContain('对 sample.feedback 有 INSERT 权限')
+    expect(push).not.toHaveBeenCalled()
+
+    await tickAck(wrapper)
+    await click(wrapper, 'datasource-submit')
+
+    expect(api.createDatasource).toHaveBeenCalledTimes(2)
+    expect(api.createDatasource.mock.calls[1][0]).toMatchObject({ acknowledgeWriteRisk: true })
+    expect(push).toHaveBeenCalledWith({ name: 'datasources' })
+  })
+
+  it.each([
+    [
+      new ApiError(422, { code: 'DATASOURCE_SUPERUSER_FORBIDDEN', message: 'x', details: { level: 'SUPERUSER', findings: [] } }),
+      'check-SUPERUSER',
+      '请改用只读账号',
+    ],
+    [
+      new ApiError(422, { code: 'DATASOURCE_CONNECTION_FAILED', message: '无法连接到主机', details: { reason: 'HOST_UNREACHABLE' } }),
+      'check-failed',
+      '主机不可达或端口拒绝连接',
+    ],
+    [
+      new ApiError(422, { code: 'DATASOURCE_TARGET_FORBIDDEN', message: '不能把系统元数据库接为数据源' }),
+      'check-failed',
+      '不能接入系统元数据库',
+    ],
+  ])('save rejected with %s shows it in the result area', async (error, test, text) => {
+    api.createDatasource.mockRejectedValue(error)
+    const wrapper = mountForm()
+    await flushPromises()
+    await fill(wrapper, VALID)
+    await click(wrapper, 'datasource-submit')
+
+    expect(wrapper.get(`[data-test="${test}"]`).text()).toContain(text)
+    expect(push).not.toHaveBeenCalled()
+  })
+})
+
+describe('DatasourceFormView: edit', () => {
+  async function mountEdit() {
+    api.getDatasource.mockResolvedValue(writerDatasource)
+    const wrapper = mountForm(writerDatasource.id)
+    await flushPromises()
+    return wrapper
+  }
+
+  it('fills the form; password says "已设置，留空则不修改"; type cannot change', async () => {
+    const wrapper = await mountEdit()
+
+    expect(api.getDatasource).toHaveBeenCalledWith(writerDatasource.id)
+    expect((wrapper.get('input[name="host"]').element as HTMLInputElement).value).toBe('sample-pg')
+    const password = wrapper.get('input[name="password"]')
+    expect((password.element as HTMLInputElement).value).toBe('')
+    expect(password.attributes('placeholder')).toBe('已设置，留空则不修改')
+    expect(wrapper.get('[data-test="type-POSTGRESQL"]').classes()).toContain('is-disabled')
+    expect(wrapper.get('[data-test="type-immutable-hint"]').text()).toBe('类型创建后不能修改')
+    expect(wrapper.get('[data-test="current-privilege"]').text()).toContain('有写权限，已确认风险')
+  })
+
+  it('saves with the version read, without a password when left empty, and clears an empty description', async () => {
+    api.updateDatasource.mockResolvedValue({ ...writerDatasource, name: '改名', version: 3 })
+    const wrapper = await mountEdit()
+
+    await fill(wrapper, { name: '改名' })
+    await click(wrapper, 'datasource-submit')
+
+    expect(api.updateDatasource).toHaveBeenCalledWith(writerDatasource.id, {
+      name: '改名',
+      type: 'POSTGRESQL',
+      host: 'sample-pg',
+      port: 5432,
+      database: 'sample',
+      username: 'bi_writer',
+      timezone: 'Asia/Shanghai',
+      description: null,
+      acknowledgeWriteRisk: false,
+      version: writerDatasource.version,
+    })
+    expect(push).toHaveBeenCalledWith({ name: 'datasources' })
+  })
+
+  it('tests with the stored password (datasourceId, no password)', async () => {
+    api.testDatasourceConnection.mockResolvedValue(writableResult)
+    const wrapper = await mountEdit()
+
+    await click(wrapper, 'test-connection')
+
+    const body = api.testDatasourceConnection.mock.calls[0][0] as Record<string, unknown>
+    expect(body.datasourceId).toBe(writerDatasource.id)
+    expect(body).not.toHaveProperty('password')
+    // The connection did not change: saving will not re-check, so nothing to acknowledge.
+    expect(wrapper.find('[data-test="risk-ack"]').exists()).toBe(false)
+    expect(saveDisabled(wrapper)).toBe(false)
+  })
+
+  it('a new password counts as a connection change: WRITABLE must be acknowledged again', async () => {
+    api.testDatasourceConnection.mockResolvedValue(writableResult)
+    const wrapper = await mountEdit()
+
+    await fill(wrapper, { password: 'new-secret' })
+    await click(wrapper, 'test-connection')
+
+    expect(wrapper.find('[data-test="risk-ack"]').exists()).toBe(true)
+    expect(saveDisabled(wrapper)).toBe(true)
+  })
+
+  it('409 VERSION_CONFLICT opens the conflict dialog; "重新加载" re-reads the detail', async () => {
+    api.updateDatasource
+      .mockRejectedValueOnce(
+        new ApiError(409, { code: 'VERSION_CONFLICT', message: '版本冲突', details: { currentVersion: 5 } }),
+      )
+      .mockResolvedValueOnce({ ...writerDatasource, version: 6 })
+    const wrapper = await mountEdit()
+    api.getDatasource.mockResolvedValueOnce({ ...writerDatasource, name: '别人改的', version: 5 })
+
+    await fill(wrapper, { name: '我改的' })
+    await click(wrapper, 'datasource-submit')
+    expect(wrapper.text()).toContain('该内容已被其他人修改')
+
+    await click(wrapper, 'conflict-reload')
+    expect(api.getDatasource).toHaveBeenCalledTimes(2)
+    expect((wrapper.get('input[name="name"]').element as HTMLInputElement).value).toBe('别人改的')
+
+    await click(wrapper, 'datasource-submit')
+    expect(api.updateDatasource).toHaveBeenLastCalledWith(writerDatasource.id, expect.objectContaining({ version: 5 }))
+  })
+
+  it('goes back to the list when the datasource cannot be read', async () => {
+    api.getDatasource.mockRejectedValue(
+      new ApiError(404, { code: 'NOT_FOUND', message: '数据源不存在', details: { resourceType: 'DATASOURCE' } }),
+    )
+    mountForm(99)
+    await flushPromises()
+    expect(push).toHaveBeenCalledWith({ name: 'datasources' })
+  })
+})

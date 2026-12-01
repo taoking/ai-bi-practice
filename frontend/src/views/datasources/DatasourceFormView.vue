@@ -15,10 +15,8 @@ import {
   ElInputNumber,
   ElLoading,
   ElMessage,
-  ElOption,
   ElRadio,
   ElRadioGroup,
-  ElSelect,
   type FormInstance,
   type FormRules,
 } from 'element-plus'
@@ -50,6 +48,7 @@ import {
   PASSWORD_MAX,
   PORT_MAX,
   PORT_MIN,
+  TIMEZONE_MAX,
   checkDatabase,
   checkDescription,
   checkHost,
@@ -176,7 +175,7 @@ const rules = computed<FormRules<FormState>>(() => ({
   password: [
     { validator: formValidator((v: string) => checkPassword(v, !isEdit.value)), trigger: 'blur' },
   ],
-  timezone: [{ validator: formValidator(checkTimezone), trigger: 'change' }],
+  timezone: [{ validator: formValidator(checkTimezone), trigger: 'blur' }],
   description: [{ validator: formValidator(checkDescription), trigger: 'blur' }],
 }))
 
@@ -375,7 +374,7 @@ function cancel(): void {
             v-for="t in DATASOURCE_TYPES"
             :key="t.value"
             :value="t.value"
-            :disabled="t.unavailable !== undefined"
+            :disabled="isEdit || t.unavailable !== undefined"
             :data-test="`type-${t.value}`"
           >
             {{ t.label }}{{ t.unavailable ? `（${t.unavailable}）` : '' }}
@@ -463,21 +462,22 @@ function cancel(): void {
         prop="timezone"
         :error="fieldErrors.timezone"
       >
-        <el-select
-          v-model="form.timezone"
-          filterable
-          allow-create
-          default-first-option
-          data-test="timezone"
+        <!-- A native datalist: ~600 suggestions, still free text (the backend knows Java's names). -->
+        <el-input
+          v-model.trim="form.timezone"
+          name="timezone"
+          autocomplete="off"
+          list="datasource-timezones"
+          :maxlength="TIMEZONE_MAX"
           class="datasource-form-view__timezone"
-        >
-          <el-option
+        />
+        <datalist id="datasource-timezones">
+          <option
             v-for="tz in timezones"
             :key="tz"
-            :label="tz"
             :value="tz"
           />
-        </el-select>
+        </datalist>
         <div class="datasource-form-view__hint">
           数据库里不带时区的时间按此时区理解
         </div>
