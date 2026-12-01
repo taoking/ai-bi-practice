@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, type EffectScope } from 'vue'
 import { ApiError } from '../../api/errors'
 import type { ListParams, Page } from '../../api/types'
-import { SEARCH_DEBOUNCE_MS, useList, type UseList, type UseListOptions } from '../useList'
+import { SEARCH_DEBOUNCE_MS, SEARCH_MAX_LENGTH, normalizeSearch, useList, type UseList, type UseListOptions } from '../useList'
 
 const { handleApiError } = vi.hoisted(() => ({ handleApiError: vi.fn() }))
 vi.mock('../../utils/handleError', () => ({ handleApiError }))
@@ -218,6 +218,52 @@ describe('useList (US-70, PRD §2.6)', () => {
     expect(handleApiError).toHaveBeenCalledWith(err)
     expect(list.items.value[0]).toEqual({ id: 1 })
     expect(list.loading.value).toBe(false)
+    // PR #61 review: the pager must not say "page 2" over page 1's items.
+    expect(list.page.value).toBe(1)
+  })
+
+  it('puts size, sort and search back to the shown items when a request fails', async () => {
+    const list = setup()
+    await settle()
+    list.setPage(3)
+    await settle()
+    const err = new ApiError(500, { code: 'INTERNAL_ERROR', message: 'boom' })
+
+    fetch.mockRejectedValueOnce(err)
+    list.setSize(50)
+    await settle()
+    expect(list.size.value).toBe(20)
+    expect(list.page.value).toBe(3)
+
+    fetch.mockRejectedValueOnce(err)
+    list.setSort({ field: 'name', order: 'asc' })
+    await settle()
+    expect(list.sort.value).toBeUndefined()
+    expect(list.page.value).toBe(3)
+
+    fetch.mockRejectedValueOnce(err)
+    await type(list, 'abc')
+    await settle()
+    expect(list.appliedSearch.value).toBe('')
+    expect(list.page.value).toBe(3)
+
+    // The box still says "abc", so the next page change applies it from page 1.
+    list.setPage(2)
+    await settle()
+    expect(lastParams()).toEqual({ page: 1, size: 20, q: 'abc' })
+    expect(list.appliedSearch.value).toBe('abc')
+  })
+
+  it('keeps the new state once a request succeeds', async () => {
+    const list = setup()
+    await settle()
+    list.setSort({ field: 'name', order: 'desc' })
+    await settle()
+    fetch.mockRejectedValueOnce(new ApiError(500, { code: 'INTERNAL_ERROR', message: 'boom' }))
+    list.setPage(2)
+    await settle()
+    expect(list.sort.value).toEqual({ field: 'name', order: 'desc' })
+    expect(list.page.value).toBe(1)
   })
 
   it('aborts the request and stops the timer when the component goes away', async () => {
@@ -231,5 +277,25 @@ describe('useList (US-70, PRD §2.6)', () => {
     expect(signal.aborted).toBe(true)
     expect(fetch).toHaveBeenCalledOnce()
     expect(handleApiError).not.toHaveBeenCalled()
+  })
+})
+
+describe('normalizeSearch', () => {
+  it('trims and keeps short terms as they are', () => {
+    expect(normalizeSearch('  订单 ')).toBe('订单')
+  })
+
+  // PR #61 review: cutting by UTF-16 units could leave half an emoji, and encodeURIComponent throws.
+  it('cuts by code points, never inside an emoji', () => {
+    const term = 'a'.repeat(SEARCH_MAX_LENGTH - 1) + '😀😀'
+    const cut = normalizeSearch(term)
+    expect(Array.from(cut)).toHaveLength(SEARCH_MAX_LENGTH)
+    expect(cut.endsWith('😀')).toBe(true)
+    expect(() => encodeURIComponent(cut)).not.toThrow()
+  })
+
+  it('counts an emoji as one character, like the backend', () => {
+    const term = '😀'.repeat(SEARCH_MAX_LENGTH)
+    expect(normalizeSearch(term)).toBe(term)
   })
 })

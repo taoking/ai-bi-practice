@@ -2,9 +2,9 @@
 // The one list layout for users, datasources, datasets, charts and dashboards (US-70):
 // search box, sortable table, pagination and the empty state. State lives in useList;
 // columns come from the default slot as el-table-column (sortable="custom" + prop = sort field).
-import { computed } from 'vue'
-import { ElButton, ElEmpty, ElInput, ElLoading, ElPagination, ElTable } from 'element-plus'
-import { PAGE_SIZES, SEARCH_MAX_LENGTH, type UseList } from '../../composables/useList'
+import { computed, ref, watch } from 'vue'
+import { ElButton, ElEmpty, ElInput, ElLoading, ElPagination, ElTable, type TableInstance } from 'element-plus'
+import { PAGE_SIZES, SEARCH_MAX_LENGTH, type ListSort, type UseList } from '../../composables/useList'
 
 const props = withDefaults(
   defineProps<{
@@ -52,9 +52,27 @@ interface SortChange {
   order: 'ascending' | 'descending' | null
 }
 
-function onSortChange({ prop, order }: SortChange): void {
-  props.list.setSort(prop && order ? { field: prop, order: order === 'ascending' ? 'asc' : 'desc' } : undefined)
+const tableRef = ref<TableInstance>()
+
+function sameSort(a: ListSort | undefined, b: ListSort | undefined): boolean {
+  return a?.field === b?.field && a?.order === b?.order
 }
+
+function onSortChange({ prop, order }: SortChange): void {
+  const next: ListSort | undefined =
+    prop && order ? { field: prop, order: order === 'ascending' ? 'asc' : 'desc' } : undefined
+  // Our own table.sort() below echoes the current sort back; that is not a user click.
+  if (sameSort(next, props.list.sort.value)) return
+  props.list.setSort(next)
+}
+
+// useList puts `sort` back when a request fails; move the header arrow back with it.
+watch(props.list.sort, (s) => {
+  const table = tableRef.value
+  if (!table) return
+  if (s) table.sort(s.field, s.order === 'asc' ? 'ascending' : 'descending')
+  else table.clearSort()
+})
 </script>
 
 <template>
@@ -75,6 +93,7 @@ function onSortChange({ prop, order }: SortChange): void {
     </div>
 
     <el-table
+      ref="tableRef"
       v-loading="loading"
       :data="items"
       :row-key="rowKey"

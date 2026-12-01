@@ -42,7 +42,9 @@ const emit = defineEmits<{
 
 const vLoading = ElLoading.directive
 const auth = useAuthStore()
-const { fieldErrors, onFieldErrors, clearFieldErrors } = useFieldErrors()
+/** Fields shown under an el-form-item; backend errors on others become a toast. */
+const FORM_FIELDS = ['username', 'displayName', 'role', 'password'] as const
+const { fieldErrors, onFieldErrors, clearFieldErrors } = useFieldErrors(FORM_FIELDS)
 
 const isEdit = computed(() => props.userId !== undefined)
 const isSelf = computed(() => isEdit.value && props.userId === auth.user?.id)

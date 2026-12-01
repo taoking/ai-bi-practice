@@ -48,6 +48,18 @@ describe('vueErrorHandler', () => {
     expect(handleApiError).not.toHaveBeenCalled()
     expect(consoleError).not.toHaveBeenCalled()
   })
+
+  // PR #61 review: `@click="router.push(...)"` whose guard threw reaches Vue's handler too.
+  it('drops errors already shown (router.onError)', () => {
+    const err = apiError()
+    markErrorHandled(err)
+    vueErrorHandler(err, null, 'component event handler')
+    const other = new TypeError('shown elsewhere')
+    markErrorHandled(other)
+    vueErrorHandler(other, null, 'component event handler')
+    expect(handleApiError).not.toHaveBeenCalled()
+    expect(consoleError).not.toHaveBeenCalled()
+  })
 })
 
 describe('onUnhandledRejection', () => {
