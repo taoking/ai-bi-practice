@@ -67,6 +67,10 @@ PG 在库（`POSTGRES_DB`，compose 建议 `sample`）里的 schema `sample` 下
 
 缺任何一个，初始化脚本报错退出，容器起不来。密码里可以有引号、反斜杠、`$`、空格（`verify.py` 就用这类密码测），不能有换行。
 
+初始化时密码不进命令行参数（`ps`、`/proc/<pid>/cmdline` 看不到）：PG 脚本里 psql 用 `\getenv` 从环境变量读密码；MySQL 脚本把密码写进经标准输入喂给 `mysql` 的 SQL，root 密码走 `MYSQL_PWD`。
+
+`*.sh`、`*.sql` 由根目录 `.gitattributes` 固定为 LF（Windows 检出也不会变 CRLF，否则容器里脚本跑不起来）；两个 `10-schema-and-data.sql` 标了 `linguist-generated`，GitHub 的 diff 里默认折叠。
+
 ## compose 怎么挂（给 #26）
 
 ```yaml
@@ -148,16 +152,23 @@ python3 sample-data/generate.py --check   # 生成文件没过期
 python3 sample-data/verify.py             # 起两个库并核对，约 1 分钟；--keep 保留容器
 ```
 
-`verify.py` 只需要 Python 和 Docker。它建网络 `bi-sample-verify`，起两个数据库容器和两个客户端容器，客户端**经网络**用密码登录（与后端一样走 TCP 和密码认证；容器内本机连接在官方镜像里是 trust，测不出密码），核对：
+`verify.py` 只需要 Python 和 Docker。它建一个网络，起两个数据库容器和两个客户端容器，客户端**经网络**用密码登录（与后端一样走 TCP 和密码认证；容器内本机连接在官方镜像里是 trust，测不出密码），核对：
 1. 三个账号能登录、错误密码被拒；`bi_reader` 按 ADR-006 第一节的各项检查都为空，`bi_writer` 只有 `sample.feedback` 一项；真实写入：reader 不能 INSERT / 建表，writer 能 INSERT `feedback`（事务里做完回滚），不能 UPDATE、不能写别的表。
 2. MySQL 时区表已加载，`bi_reader` 能 `SET time_zone = 'Asia/Shanghai'`。
 3. 两库的表、列、系统类型与 `expected.json` 一致。
 4. 两库跑同一组查询（行数、特殊字符串、合计、NULL 数、按维度分组、年/季/月/周/天截断、`paid_at` 两种时区、全部过滤用例、边界行、平均值），两库结果相同且等于 `expected.json`。
 5. 慢视图约 5 秒返回 1 行。
 
-结束时删掉容器和网络。`--pg-image`、`--mysql-image` 可以换镜像（如以后加 MySQL 9.7 矩阵）。
+结束时删掉容器和网络。网络和容器名带每次随机的运行 ID（`bi-sample-verify-<运行ID>-pg` 等），并打标签 `bi-sample-verify=<运行ID>`，所以同时跑两份、或上次被强杀留下残留，都不会撞名。残留要手动清：
 
-最近一次（2026-11-30，`postgres:18.7` + `mysql:8.4.13`）：61/61 通过，起库约 7 秒，全程约 25 秒。
+```sh
+docker rm -f -v $(docker ps -aq --filter label=bi-sample-verify)
+docker network rm $(docker network ls -q --filter label=bi-sample-verify)
+```
+
+（这两条会连同正在跑的其他运行一起删，确认没有别的 `verify.py` 在跑再执行。）`--pg-image`、`--mysql-image` 可以换镜像（如以后加 MySQL 9.7 矩阵）。
+
+最近一次（2026-12-01，`postgres:18.7` + `mysql:8.4.13`）：61/61 通过，全程约 25 秒；两份同时跑、以及上一份 `--keep` 的容器还在时再跑，都是 61/61。
 
 ## MySQL 时区表（[架构](../docs/03-设计/架构.md) §7 待核实项）
 

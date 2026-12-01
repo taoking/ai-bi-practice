@@ -36,3 +36,30 @@
 | 2026-11-30 | C 设计 | reviewer（新开） | 审 PR #18 | #12 / PR #18 | 打回，CHANGES（必须 1 / 建议 9 / 疑问 2） | 1 | 无 | 新开，旧 reviewer 上下文已近 30 万 token；脚本对照 x-error-codes 与 responses，重跑 lint 和 ajv |
 | 2026-11-30 | C 设计 | architect（续用） | 按评审修订 PR #18 | #12 / PR #18 | 完成 | 2 | 统筹者把前 3 条建议升为必做 | 9 条建议 + 2 条疑问 + Codex 1 条全采纳 |
 | 2026-11-30 | C 设计 | reviewer（续用） | 复审 PR #18 第 2 轮 | #12 / PR #18 | 完成，PASS（0 / 3 / 0），已合并 | 2 | 无 | 约 2.4 分钟；UNKNOWN 列排序建议转 #19 |
+| 2026-11-30 | D Sprint 1 | reviewer（新开） | 审 PR #38（Sprint 1 计划） | #21 / PR #38 | 打回，CHANGES（必须 6 / 建议 8 / 疑问 1） | 1 | 产品负责人决定章程 size 口径改按当量（#40） | 约 7.6 分钟；主要问题在 issue 正文：依赖顺序做不了的验收、读接口 401/403、E2E 清单、#24 数据来源写错、#27/#28 太大 |
+| 2026-11-30 | D Sprint 1 | architect（新开） | 设计修订（独立审查） | #22 / PR #39 | 完成 | 1 | 无 | worktree；撤销时间点改为计数 `session_epoch`（防登录与禁用并发） |
+| 2026-11-30 | D Sprint 1 | qa（新开） | 示例库 PG + MySQL | #25 / PR #46 | 完成 | 1 | qa 开 bug issue 被权限拦截，按规则未代开；产品负责人同意后由统筹者开 #47 | worktree；约 41 分钟；verify.py 61 项检查通过；发现 MySQL AVG 精度达不到 US-24 |
+| 2026-11-30 | D Sprint 1 | reviewer（续用） | 审 PR #39 | #22 / PR #39 | 打回，CHANGES（必须 1 / 建议 5 / 疑问 1） | 1 | 无 | #26 验收依赖后续 issue |
+| 2026-11-30 | D Sprint 1 | architect（续用） | 按评审修订 PR #39 | #22 / PR #39 | 完成 | 2 | 无 | 建议全采纳；契约差异改四组 |
+| 2026-11-30 | D Sprint 1 | reviewer（续用） | 复审 PR #38 第 2 轮 | #21 / PR #38 | 完成，PASS（0 / 5 / 0），已合并 | 2 | 无 | 约 8 分钟 |
+| 2026-11-30 | D Sprint 1 | reviewer（续用） | 复审 PR #39 第 2 轮 | #22 / PR #39 | 打回，CHANGES（必须 1 / 建议 0 / 疑问 0） | 2 | 无 | 架构里一句 `down -v` 会删开发环境 metadb 卷 |
+| 2026-11-30 | D Sprint 1 | architect（续用） | 只改 `down -v` 一句 | #22 / PR #39 | 完成 | 3 | 统筹者限定只改这一句、定向复审（章程 §7 第 3 轮） | 顺带改了两处同类风险 |
+| 2026-11-30 | D Sprint 1 | reviewer（续用） | 定向复审 PR #39 第 3 轮 | #22 / PR #39 | 完成，PASS（0 / 1 / 0），已合并 | 3 | 无 | 建议转 #26 备注 |
+| 2026-11-30 | D Sprint 1 | reviewer（续用） | 审 PR #43（review-gate） | #24 / PR #43 | 打回，CHANGES（必须 2 / 建议 4 / 疑问 0） | 1 | 无 | 发现 `gh pr review` 记在提交时的 head 上，评审期间有新推送会让未审提交亮绿；另开 #45 |
+| 2026-11-30 | D Sprint 1 | reviewer（续用） | 复审 PR #43 第 2 轮 | #24 / PR #43 | 完成，PASS（0 / 1 / 0） | 2 | 统筹者采纳的"pull-requests 降为 read"实测撤标签 403，已改回 write，需第 3 轮复审 | 首次按新规则用 reviews API 带 commit_id 提交 |
+| 2026-11-30 | D Sprint 1 | reviewer（新开） | 审 PR #44（脚手架） | #23 / PR #44 | 打回，CHANGES（必须 2 / 建议 4 / 疑问 1） | 1 | 无 | 新开：旧 reviewer 约 23 万 token；本地跑 jar 复现健康检查 30 秒才 503、缺变量不报名；另开 #48 架构回写 |
+| 2026-11-30 | D Sprint 1 | reviewer（续用） | 复审 PR #44 第 2 轮 | #23 / PR #44 | 完成，PASS（0 / 2 / 0），已合并 | 2 | 统筹者本地实测停库后 503 在 2 秒内返回 | 建议转 #41 |
+| 2026-11-30 | D Sprint 1 | reviewer（续用） | 复审 PR #43 第 3 轮 | #24 / PR #43 | 完成，PASS（0 / 2 / 0），已合并 | 3 | 无 | 四种情况实跑记录齐；建议（跳过 bot 评审、fetch main）转 #45 |
+| 2026-11-30 | D Sprint 1 | reviewer（续用） | 审 PR #46（示例库） | #25 / PR #46 | 完成，PASS（0 / 4 / 1），已合并 | 1 | 无 | 本地复跑 verify.py 61/61；建议转 #49、#37，疑问转 #33 |
+| 2026-11-30 | D Sprint 1 | backend-dev（新开） | 后端骨架：分包、错误体、请求 ID、ArchUnit | #27 / PR #53 | 完成 | 1 | 无 | worktree；约 32 分钟、24 万 token；单测 55 + 集成 29；核实架构 §7 两项；6 条转交事项分到 #41、#48 |
+| 2026-11-30 | D Sprint 1 | frontend-dev（新开） | 前端骨架与契约类型生成 | #28 / PR #50 | 完成 | 1 | 无 | worktree；与 #27 并行（开发 agent 2 个）；14 个用例；audit 5 个 moderate 仅开发依赖、上游无修复 |
+| 2026-11-30 | D Sprint 1 | reviewer（续用） | 审 PR #50（前端骨架） | #28 / PR #50 | 完成，PASS（0 / 4 / 0），已合并 | 1 | 无 | 本地实跑全过；建议转 #42、#37、#51 |
+| 2026-11-30 | D Sprint 1 | frontend-dev（新开） | HTTP 封装、CSRF、统一错误 | #42（含 #51）/ PR #52 | 完成 | 1 | 无 | worktree；81 个用例 |
+| 2026-11-30 | D Sprint 1 | reviewer（续用） | 审 PR #52（HTTP 封装） | #42 / PR #52 | 完成，PASS（0 / 4 / 0），已合并 | 1 | 无 | 建议转 #30、#48 |
+| 2026-11-30 | D Sprint 1 | reviewer（新开） | 审 PR #53（后端骨架） | #27 / PR #53 | 完成，PASS（0 / 6 / 1），已合并 | 1 | 统筹者首次合并被分支保护拒绝（评审事件触发的 review-gate 红色运行残留），未确认就清了 worktree、派了 #41；手工重跑后合并，根因修复开 PR #55 | 新开：上一个 reviewer 约 20 万 token |
+| 2026-11-30 | D Sprint 1 | reviewer（续用） | 审 PR #54（compose） | #26 / PR #54 | 打回，CHANGES（必须 2 / 建议 8 / 疑问 0） | 1 | 无 | 用 PR 构建的镜像实测出两个 X-Request-Id 头 |
+| 2026-11-30 | D Sprint 1 | frontend-dev（新开） | 布局、路由守卫、角色菜单、登录页 | #30 / PR #56 | 完成 | 1 | 无 | worktree；约 17 分钟；201 个用例；发现 Vitest 下 el-form 校验恒通过，改了 vite.config.ts |
+| 2026-11-30 | D Sprint 1 | backend-dev（新开） | 鉴权链、CSRF、安全头、分页、乐观锁 | #41 | 进行中 | 1 | 统筹者派活时 #27 实际尚未合入，随后发消息更正 | worktree |
+| 2026-11-30 | D Sprint 1 | reviewer（续用） | 复审 PR #54 第 2 轮 | #26 / PR #54 | 完成，PASS（0 / 2 / 0），已合并 | 2 | 合并前手工重跑一次评审事件触发的红色 review-gate | |
+| 2026-11-30 | D Sprint 1 | reviewer（续用） | 审 PR #55（关卡不监听评审事件） | #45 / PR #55 | 完成，PASS（0 / 2 / 1），已合并 | 1 | 无 | 实测：评审后 PR 上只有 1 个 review-gate 且为绿；建议转 #45 |
+| 2026-11-30 | D Sprint 1 | reviewer（新开） | 审 PR #56（布局路由登录） | #30 / PR #56 | 进行中 | 1 | 无 | 新开：上一个 reviewer 约 19 万 token |

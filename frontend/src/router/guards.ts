@@ -10,6 +10,7 @@ import type { RouteLocationNormalized, RouteLocationRaw, Router } from 'vue-rout
 import { isApiError } from '../api/errors'
 import { useAuthStore } from '../stores/auth'
 import { handleApiError } from '../utils/handleError'
+import { markErrorHandled } from '../utils/handledErrors'
 import { safeRedirect } from '../utils/redirect'
 import { redirectToLogin } from './loginRedirect'
 import { FORBIDDEN_ROUTE, HOME_PATHS, HOME_ROUTE, LOGIN_ROUTE } from './routes'
@@ -87,6 +88,9 @@ export function installGuards(router: Router): InstalledGuards {
   // A guard or lazy component threw.
   router.onError((err: unknown, to: RouteLocationNormalized) => {
     if (pending === to) pending = null
+    // router.push rejects with this same error; callers that do not catch it (el-menu)
+    // must not get it shown again by the unhandledrejection handler.
+    markErrorHandled(err)
     if (isApiError(err) && err.code === 'UNAUTHENTICATED') unauthenticatedWhilePending = true
     else handleApiError(err)
     settle(to)

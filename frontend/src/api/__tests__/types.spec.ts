@@ -4,12 +4,16 @@ import { describe, expectTypeOf, it } from 'vitest'
 import type {
   ChartSpec,
   CurrentUser,
+  DatasourcePage,
+  ListParams,
+  Page,
   ErrorCode,
   PathParams,
   QueryParams,
   RequestBody,
   Role,
   SuccessResponse,
+  User,
   UserCreateRequest,
   UserPage,
   components,
@@ -43,5 +47,18 @@ describe('operation helpers', () => {
     expectTypeOf<QueryParams<'listUsers'>>().toHaveProperty('page')
     expectTypeOf<QueryParams<'getCurrentUser'>>().toBeNever()
     expectTypeOf<PathParams<'getUser'>>().toEqualTypeOf<{ id: number }>()
+  })
+})
+
+describe('list helpers (PRD §2.6)', () => {
+  it('Page<T> is the generated page shape of every list', () => {
+    expectTypeOf<Page<User>>().toEqualTypeOf<Omit<UserPage, 'items'> & { items: User[] }>()
+    expectTypeOf<Page<DatasourcePage['items'][number]>>().toExtend<DatasourcePage>()
+    expectTypeOf<UserPage>().toExtend<Page<User>>()
+  })
+
+  it('ListParams fits the query of list operations', () => {
+    expectTypeOf<ListParams>().toExtend<QueryParams<'listUsers'>>()
+    expectTypeOf<ListParams>().toExtend<QueryParams<'listDatasources'>>()
   })
 })

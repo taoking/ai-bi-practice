@@ -2,6 +2,7 @@
 import type { App, ComponentPublicInstance } from 'vue'
 import { isAbortError, isApiError } from '../api/errors'
 import { handleApiError } from './handleError'
+import { isErrorHandled } from './handledErrors'
 
 /**
  * Vue's errorHandler: ApiError → the US-71 toast; anything else → console with Vue's
@@ -23,11 +24,12 @@ export function vueErrorHandler(
 /**
  * Promise rejections outside Vue (setTimeout callbacks, module top level, un-awaited calls).
  * ApiError gets the toast and the browser's own "Uncaught (in promise)" log is suppressed;
- * cancelled requests are dropped; anything else is left to the browser to log.
+ * cancelled requests and errors already shown (see handledErrors.ts) are dropped; anything
+ * else is left to the browser to log.
  */
 export function onUnhandledRejection(event: PromiseRejectionEvent): void {
   const reason: unknown = event.reason
-  if (isAbortError(reason)) {
+  if (isAbortError(reason) || isErrorHandled(reason)) {
     event.preventDefault()
     return
   }

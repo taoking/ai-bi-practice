@@ -1,0 +1,65 @@
+// Every page route states who may enter (架构 #48 rule, PRD §1).
+import { describe, expect, it } from 'vitest'
+import type { RouteRecordRaw } from 'vue-router'
+import { routes } from '../routes'
+
+interface FlatRoute {
+  path: string
+  record: RouteRecordRaw
+}
+
+function flatten(records: readonly RouteRecordRaw[], parent = ''): FlatRoute[] {
+  const out: FlatRoute[] = []
+  for (const record of records) {
+    const path = record.path.startsWith('/') ? record.path : `${parent.replace(/\/$/, '')}/${record.path}`
+    out.push({ path, record })
+    if (record.children) out.push(...flatten(record.children, path))
+  }
+  return out
+}
+
+const CATCH_ALL = '/:pathMatch(.*)*'
+const all = flatten(routes)
+/** Routes that render a page; the layout route `/` only wraps its children. */
+const pages = all.filter(({ record }) => 'component' in record && record.component && !record.children)
+
+describe('route table meta.roles', () => {
+  it('every page route except the two catch-alls is public or lists its roles explicitly', () => {
+    const missing = pages
+      .filter(({ path }) => path !== CATCH_ALL)
+      .filter(({ record }) => !record.meta?.public && !(record.meta?.roles && record.meta.roles.length > 0))
+      .map(({ path }) => path)
+    expect(missing).toEqual([])
+  })
+
+  it('only the login, 403 and catch-all routes are public, and they set no roles', () => {
+    const publicPaths = pages.filter(({ record }) => record.meta?.public).map(({ path }) => path)
+    expect(publicPaths).toEqual(['/login', '/403', CATCH_ALL, CATCH_ALL])
+    for (const { record } of pages.filter(({ record }) => record.meta?.public)) {
+      expect(record.meta?.roles).toBeUndefined()
+    }
+  })
+
+  it.each([
+    ['/', ['ADMIN', 'EDITOR', 'VIEWER']],
+    ['/datasources', ['ADMIN']],
+    ['/datasources/new', ['ADMIN']],
+    ['/datasources/:id(\\d+)', ['ADMIN']],
+    ['/datasources/:id(\\d+)/edit', ['ADMIN']],
+    ['/datasets', ['ADMIN', 'EDITOR']],
+    ['/datasets/new', ['ADMIN', 'EDITOR']],
+    ['/datasets/new-sql', ['ADMIN']],
+    ['/datasets/:id(\\d+)', ['ADMIN', 'EDITOR']],
+    ['/charts', ['ADMIN', 'EDITOR', 'VIEWER']],
+    ['/charts/new', ['ADMIN', 'EDITOR']],
+    ['/charts/:id(\\d+)', ['ADMIN', 'EDITOR', 'VIEWER']],
+    ['/charts/:id(\\d+)/edit', ['ADMIN', 'EDITOR']],
+    ['/dashboards', ['ADMIN', 'EDITOR', 'VIEWER']],
+    ['/dashboards/:id(\\d+)', ['ADMIN', 'EDITOR', 'VIEWER']],
+    ['/users', ['ADMIN']],
+  ])('%s → %j (PRD §1, 架构 §3.2)', (path, roles) => {
+    const route = pages.find((r) => r.path === path)
+    expect(route, path).toBeDefined()
+    expect(route?.record.meta?.roles).toEqual(roles)
+  })
+})

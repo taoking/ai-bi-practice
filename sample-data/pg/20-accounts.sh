@@ -15,12 +15,14 @@ if [ -z "${SAMPLE_PG_READER_PASSWORD:-}" ] || [ -z "${SAMPLE_PG_WRITER_PASSWORD:
   exit 1
 fi
 
-# psql variables (:'name') quote the passwords safely; the heredoc is not
-# expanded by the shell.
+# psql reads the passwords from its own environment with \getenv (psql 15+),
+# so they never appear in a command line (ps, /proc/<pid>/cmdline). psql
+# variables (:'name') quote them safely; the heredoc is not expanded by the
+# shell.
 psql -v ON_ERROR_STOP=1 --no-psqlrc \
-  --username "${POSTGRES_USER:-postgres}" --dbname "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" \
-  -v reader_pw="$SAMPLE_PG_READER_PASSWORD" \
-  -v writer_pw="$SAMPLE_PG_WRITER_PASSWORD" <<'SQL' || exit 1
+  --username "${POSTGRES_USER:-postgres}" --dbname "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" <<'SQL' || exit 1
+\getenv reader_pw SAMPLE_PG_READER_PASSWORD
+\getenv writer_pw SAMPLE_PG_WRITER_PASSWORD
 CREATE ROLE bi_reader LOGIN PASSWORD :'reader_pw';
 CREATE ROLE bi_writer LOGIN PASSWORD :'writer_pw';
 
