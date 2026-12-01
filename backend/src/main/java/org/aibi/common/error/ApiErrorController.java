@@ -33,9 +33,9 @@ public class ApiErrorController implements ErrorController {
         ApiException api = findApiException(exception);
         if (api != null) {
             if (api.code().status().is5xxServerError()) {
-                log.error("request failed outside Spring MVC with {}", api.code(), api);
+                log.error("request failed outside Spring MVC with {}", api.code(), LogSafeExceptions.redact(api));
             } else {
-                log.debug("request rejected outside Spring MVC with {}", api.code(), api);
+                log.debug("request rejected outside Spring MVC with {}", api.code(), LogSafeExceptions.redact(api));
             }
             return ErrorResponses.of(request, api.code(), api.getMessage(), api.details(), null, api.headers());
         }
@@ -43,7 +43,7 @@ public class ApiErrorController implements ErrorController {
         int status = request.getAttribute(RequestDispatcher.ERROR_STATUS_CODE) instanceof Integer code ? code : 404;
         ErrorCode code = ErrorResponses.codeForStatus(status);
         if (code == ErrorCode.INTERNAL_ERROR) {
-            log.error("request failed outside Spring MVC with status {}", status, exception);
+            log.error("request failed outside Spring MVC with status {}", status, LogSafeExceptions.redact(exception));
         }
         return ErrorResponses.of(request, code, null, ErrorResponses.detailsForStatus(code), null, Map.of());
     }
