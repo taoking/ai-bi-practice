@@ -49,7 +49,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * The security filter chain over real HTTP (架构 §2.5.1-2.5.3, PRD §2.1-2.3, §2.5, US-08, ADR-004).
- * Sessions come from {@link TestSessions} until #29 adds login.
+ * Sessions come from {@link TestSessions}, so role tests need no users in the database; login itself is
+ * covered by {@code AuthFlowIT}.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import({TestcontainersConfig.class, TestSessions.Config.class, SecurityChainIT.ProbeConfig.class})
@@ -114,8 +115,8 @@ class SecurityChainIT {
         assertError(client.sendRaw(postJson("/api/auth/login", "{}")), 403, "CSRF_INVALID");
 
         client.withCsrf();
-        // Passes the URL rules (no 401); the endpoint itself arrives with #29, so MVC answers 404 for now.
-        assertError(client.send(postJson("/api/auth/login", "{}")), 404, "NOT_FOUND");
+        // Passes the URL rules (no 401) and reaches body validation.
+        assertError(client.send(postJson("/api/auth/login", "{}")), 400, "VALIDATION_FAILED");
     }
 
     // ---- 401 / CSRF ---------------------------------------------------------------------------

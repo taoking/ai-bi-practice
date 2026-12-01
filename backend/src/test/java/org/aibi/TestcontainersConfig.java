@@ -15,6 +15,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @TestConfiguration(proxyBeanMethods = false)
 public class TestcontainersConfig {
 
+    /** The initial admin every integration test context gets (PRD US-01). */
+    public static final String ADMIN_USERNAME = "admin";
+    public static final String ADMIN_PASSWORD = "Admin-pass-1";
+
     @Bean
     PostgreSQLContainer metadb() {
         return new PostgreSQLContainer("postgres:18.7");
@@ -26,6 +30,9 @@ public class TestcontainersConfig {
             registry.add("BI_DB_URL", metadb::getJdbcUrl);
             registry.add("BI_DB_USERNAME", metadb::getUsername);
             registry.add("BI_DB_PASSWORD", metadb::getPassword);
+            // The database starts empty, so AdminBootstrap needs these (PRD US-01).
+            registry.add("BI_ADMIN_USERNAME", () -> ADMIN_USERNAME);
+            registry.add("BI_ADMIN_PASSWORD", () -> ADMIN_PASSWORD);
         };
     }
 }
