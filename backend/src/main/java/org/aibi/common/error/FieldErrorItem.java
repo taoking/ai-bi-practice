@@ -14,4 +14,6 @@ public record FieldErrorItem(String field, String code, String message) {
     public static final String PATTERN = "PATTERN";
     public static final String RANGE = "RANGE";
     public static final String INVALID_VALUE = "INVALID_VALUE";
+    /** The operation is not allowed on the signed-in user itself (openapi {@code FieldError.code}). */
+    public static final String SELF_OPERATION = "SELF_OPERATION";
 }

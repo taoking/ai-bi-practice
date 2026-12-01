@@ -40,6 +40,12 @@ record User(
         return new User(null, username, displayName, role, true, passwordHash, now, 0, null, now, now);
     }
 
+    /** PUT /api/users/{id}: new display name and role; the version stays, the save raises it (ADR-005 rule 5). */
+    User withProfile(String newDisplayName, Role newRole, Instant now) {
+        return new User(id, username, newDisplayName, newRole, enabled, passwordHash, passwordChangedAt, sessionEpoch,
+                version, createdAt, now);
+    }
+
     @Override
     public String toString() {
         // Keeps the hash out of logs and exception messages.
