@@ -25,6 +25,18 @@ function dsBody(name: string) {
   return { name, ...conn, timezone: 'UTC' }
 }
 
+async function createDatasource(admin: Api): Promise<Datasource> {
+  const res = await admin.post('/api/datasources', dsBody(uniq('e2e-acl-ds-')))
+  expect(res.status(), await res.text()).toBe(201)
+  return (await res.json()) as Datasource
+}
+
+async function datasourceSnapshot(admin: Api, id: number): Promise<Datasource> {
+  const res = await admin.get(`/api/datasources/${id}`)
+  expect(res.status()).toBe(200)
+  return (await res.json()) as Datasource
+}
+
 for (const role of ROLES) {
   test.describe(`PRD §2.3 越权：${role} 会话 (#36)`, () => {
     let admin: Api
@@ -114,33 +126,30 @@ for (const role of ROLES) {
       await expectError(await caller.post('/api/datasources/connection-test', conn), 403, 'FORBIDDEN')
     })
 
-    // FIXME(#34): POST/PUT/DELETE /api/datasources are not on main yet (404 today).
-    test.fixme(`#36 §2.3 / US-84 ${role} POST /api/datasources → 403，数据源未创建（等 #34）`, async () => {
+    test(`#36 §2.3 / US-84 ${role} POST /api/datasources → 403，数据源未创建`, async () => {
       const name = uniq('e2e-acl-ds-')
       await expectError(await caller.post('/api/datasources', dsBody(name)), 403, 'FORBIDDEN')
       const list = await (await admin.get(`/api/datasources?q=${encodeURIComponent(name)}`)).json()
       expect(list.total).toBe(0)
     })
 
-    test.fixme(`#36 §2.3 ${role} PUT /api/datasources/{id} → 403，数据源不变（等 #34）`, async () => {
-      const created = await admin.post('/api/datasources', dsBody(uniq('e2e-acl-ds-')))
-      expect(created.status()).toBe(201)
-      const ds = (await created.json()) as Datasource
+    test(`#36 §2.3 ${role} PUT /api/datasources/{id} → 403，数据源不变`, async () => {
+      const ds = await createDatasource(admin)
+      const before = await datasourceSnapshot(admin, ds.id)
       const { expected: _e, password: _p, ...conn } = samplePg('reader')
       await expectError(
-        await caller.put(`/api/datasources/${ds.id}`, { ...conn, name: '被改了', timezone: 'UTC', version: ds.version }),
+        await caller.put(`/api/datasources/${ds.id}`, { ...conn, name: '被改了', timezone: 'UTC', version: before.version }),
         403,
         'FORBIDDEN',
       )
-      expect(await (await admin.get(`/api/datasources/${ds.id}`)).json()).toEqual(ds)
+      expect(await datasourceSnapshot(admin, ds.id)).toEqual(before)
     })
 
-    test.fixme(`#36 §2.3 ${role} DELETE /api/datasources/{id} → 403，数据源还在（等 #34）`, async () => {
-      const created = await admin.post('/api/datasources', dsBody(uniq('e2e-acl-ds-')))
-      expect(created.status()).toBe(201)
-      const ds = (await created.json()) as Datasource
+    test(`#36 §2.3 ${role} DELETE /api/datasources/{id} → 403，数据源还在`, async () => {
+      const ds = await createDatasource(admin)
+      const before = await datasourceSnapshot(admin, ds.id)
       await expectError(await caller.delete(`/api/datasources/${ds.id}`), 403, 'FORBIDDEN')
-      expect(await (await admin.get(`/api/datasources/${ds.id}`)).json()).toEqual(ds)
+      expect(await datasourceSnapshot(admin, ds.id)).toEqual(before)
     })
   })
 }
@@ -179,12 +188,22 @@ test.describe('PRD §2.3 通用 (#36)', () => {
     await admin.dispose()
   })
 
-  test.fixme('#36 §2.3 VIEWER 读数据源列表 403（等 #34）', async () => {
+  test('#36 §2.3 VIEWER 读数据源列表、详情 403；EDITOR 可读（只读）', async () => {
     const admin = await Api.admin()
-    const u = await seedUser(admin, 'VIEWER', 'e2e-acl-')
-    const s = await Api.login(u.username, u.password)
-    await expectError(await s.get('/api/datasources'), 403, 'FORBIDDEN')
-    await s.dispose()
+    const ds = await createDatasource(admin)
+    const viewer = await seedUser(admin, 'VIEWER', 'e2e-acl-')
+    const v = await Api.login(viewer.username, viewer.password)
+    await expectError(await v.get('/api/datasources'), 403, 'FORBIDDEN')
+    await expectError(await v.get(`/api/datasources/${ds.id}`), 403, 'FORBIDDEN')
+    await v.dispose()
+
+    const editor = await seedUser(admin, 'EDITOR', 'e2e-acl-')
+    const e = await Api.login(editor.username, editor.password)
+    expect((await e.get('/api/datasources')).status()).toBe(200)
+    const detail = await e.get(`/api/datasources/${ds.id}`)
+    expect(detail.status()).toBe(200)
+    expect(await detail.json()).toMatchObject({ id: ds.id, passwordSet: true })
+    await e.dispose()
     await admin.dispose()
   })
 })
