@@ -9,8 +9,7 @@ import java.util.List;
 import org.aibi.common.security.Role;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
@@ -19,11 +18,13 @@ import org.springframework.stereotype.Component;
  * {@code BI_ADMIN_USERNAME} / {@code BI_ADMIN_PASSWORD}. A missing or invalid variable stops startup with a
  * message naming it. Once any user exists the variables are ignored: nothing is overwritten or reset.
  *
- * <p>Runs after Flyway (the repository needs the migrated schema). The display name is the username;
- * the admin can change it later (#31).
+ * <p>Order of 架构 §2.11: runs once every singleton exists, so after Flyway has migrated (the repository
+ * depends on it), and before the web server starts listening, so no request arrives before the admin exists
+ * and a failed start never opens the port. Not an {@code ApplicationRunner}: those run after the server
+ * started. The display name is the username; the admin can change it later (#31).
  */
 @Component
-class AdminBootstrap implements ApplicationRunner {
+class AdminBootstrap implements SmartInitializingSingleton {
 
     static final String USERNAME_VARIABLE = "BI_ADMIN_USERNAME";
     static final String PASSWORD_VARIABLE = "BI_ADMIN_PASSWORD";
@@ -43,7 +44,7 @@ class AdminBootstrap implements ApplicationRunner {
     }
 
     @Override
-    public void run(ApplicationArguments args) {
+    public void afterSingletonsInstantiated() {
         if (users.count() > 0) {
             log.info("users exist, {} and {} are ignored", USERNAME_VARIABLE, PASSWORD_VARIABLE);
             return;

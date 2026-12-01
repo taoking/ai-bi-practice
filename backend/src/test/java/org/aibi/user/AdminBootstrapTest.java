@@ -40,7 +40,7 @@ class AdminBootstrapTest {
         when(users.count()).thenReturn(0L);
         when(users.save(any())).thenAnswer(call -> call.getArgument(0));
 
-        bootstrap("Admin", PASSWORD).run(null);
+        bootstrap("Admin", PASSWORD).afterSingletonsInstantiated();
 
         ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
         verify(users).save(saved.capture());
@@ -63,9 +63,9 @@ class AdminBootstrapTest {
     void existingUsersMeanTheVariablesAreIgnored() {
         when(users.count()).thenReturn(1L);
 
-        bootstrap("other", "Other-pass-2").run(null);
+        bootstrap("other", "Other-pass-2").afterSingletonsInstantiated();
         // Not even checked: missing or invalid values do not matter once users exist.
-        bootstrap(null, "short").run(null);
+        bootstrap(null, "short").afterSingletonsInstantiated();
 
         verify(users, never()).save(any());
     }
@@ -84,7 +84,7 @@ class AdminBootstrapTest {
     void missingOrInvalidVariableFailsAndNamesIt(String username, String password, String expected) {
         when(users.count()).thenReturn(0L);
 
-        Throwable failure = catchThrowable(() -> bootstrap(username, password).run(null));
+        Throwable failure = catchThrowable(() -> bootstrap(username, password).afterSingletonsInstantiated());
 
         assertThat(failure).isInstanceOf(AdminBootstrap.AdminBootstrapException.class).hasMessageContaining(expected);
         verify(users, never()).save(any());
@@ -94,7 +94,7 @@ class AdminBootstrapTest {
     void bothMissingNamesBoth() {
         when(users.count()).thenReturn(0L);
 
-        assertThat(catchThrowable(() -> bootstrap(null, null).run(null)))
+        assertThat(catchThrowable(() -> bootstrap(null, null).afterSingletonsInstantiated()))
                 .hasMessageContainingAll("BI_ADMIN_USERNAME", "BI_ADMIN_PASSWORD");
     }
 
@@ -102,7 +102,7 @@ class AdminBootstrapTest {
     void invalidPasswordIsNeverLogged(CapturedOutput output) {
         when(users.count()).thenReturn(0L);
 
-        Throwable failure = catchThrowable(() -> bootstrap("admin", "Weakpassword").run(null));
+        Throwable failure = catchThrowable(() -> bootstrap("admin", "Weakpassword").afterSingletonsInstantiated());
 
         assertThat(failure).hasMessageContaining("BI_ADMIN_PASSWORD").hasMessageNotContaining("Weakpassword");
         assertThat(output.getAll()).contains("BI_ADMIN_PASSWORD").doesNotContain("Weakpassword");

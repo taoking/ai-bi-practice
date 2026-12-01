@@ -8,8 +8,14 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.aibi.TestcontainersConfig;
@@ -479,6 +485,53 @@ class AuthFlowIT {
                 TestcontainersConfig.ADMIN_USERNAME, TestcontainersConfig.ADMIN_PASSWORD);
 
         assertError(forged, 429, "LOGIN_RATE_LIMITED");
+    }
+
+    /**
+     * PR #63 review: PostgreSQL's lower('ADMİN') is 'admin', but the rate limit keys it differently. Such
+     * spellings are unknown usernames, so they cannot be used to try the admin password outside its count.
+     */
+    @Test
+    void nonAsciiLookalikeOfAnExistingUsernameIsUnknown() throws Exception {
+        HttpResponse<String> response = login(new ApiClient(port), newIp(), "ADMİN", TestcontainersConfig.ADMIN_PASSWORD);
+
+        assertError(response, 401, "BAD_CREDENTIALS");
+    }
+
+    /** PR #63 review: parallel wrong passwords from one (username, IP) are counted up to the threshold, no more. */
+    @Test
+    void parallelWrongPasswordsReachTheThresholdAndNoMore() throws Exception {
+        long id = createUser("burst" + SEQUENCE.incrementAndGet(), "Burst", "VIEWER", true);
+        String username = usernameOf(id);
+        String ip = newIp();
+        int requests = 10;
+        List<ApiClient> clients = new ArrayList<>();
+        for (int i = 0; i < requests; i++) {
+            clients.add(new ApiClient(port).withCsrf());
+        }
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(requests);
+        try {
+            List<Future<Integer>> results = new ArrayList<>();
+            for (ApiClient client : clients) {
+                results.add(pool.submit(() -> {
+                    start.await();
+                    return login(client, ip, username, "Wrong-pass-1").statusCode();
+                }));
+            }
+            start.countDown();
+            List<Integer> statuses = new ArrayList<>();
+            for (Future<Integer> result : results) {
+                statuses.add(result.get(30, TimeUnit.SECONDS));
+            }
+
+            assertThat(statuses).filteredOn(s -> s == 401).hasSize(3);
+            assertThat(statuses).filteredOn(s -> s == 429).hasSize(requests - 3);
+            // Locked now: even the right password is refused.
+            assertError(login(new ApiClient(port), ip, username, PASSWORD), 429, "LOGIN_RATE_LIMITED");
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     // ---- helpers ------------------------------------------------------------------------------

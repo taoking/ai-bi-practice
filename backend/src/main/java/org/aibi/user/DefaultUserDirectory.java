@@ -40,7 +40,12 @@ class DefaultUserDirectory implements UserDirectory {
 
     @Override
     public LoginCheck checkLogin(String username, String rawPassword) {
-        Optional<User> found = users.findByUsernameIgnoreCase(username);
+        // Only names of the US-05 form (ASCII) can exist. Anything else is an unknown username without a lookup:
+        // PostgreSQL's lower() folds some non-ASCII letters to ASCII (lower('ADMİN') = 'admin'), so querying it
+        // would let one account be tried under many spellings that the rate limit counts separately.
+        Optional<User> found = username != null && User.USERNAME.matcher(username).matches()
+                ? users.findByUsernameIgnoreCase(username)
+                : Optional.empty();
         boolean matches = passwords.matches(rawPassword, found.map(User::passwordHash).orElse(unknownUserHash));
         if (found.isEmpty() || !matches) {
             return LoginCheck.BAD_CREDENTIALS;

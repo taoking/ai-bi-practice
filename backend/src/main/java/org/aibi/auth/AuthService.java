@@ -3,7 +3,6 @@ package org.aibi.auth;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
-import java.util.OptionalLong;
 
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
@@ -91,9 +90,11 @@ class AuthService {
         // The real client address: Nginx overwrites X-Forwarded-For and Tomcat's RemoteIpValve only trusts it
         // from the configured internal proxies (ADR-004 rule 13).
         String ip = request.getRemoteAddr();
-        OptionalLong retryAfter = rateLimiter.retryAfterSeconds(body.username(), ip);
-        if (retryAfter.isPresent()) {
-            long seconds = retryAfter.getAsLong();
+        // Check and reserve in one step, before the password check: parallel requests cannot pass the check
+        // together and then all be counted afterwards (US-04).
+        LoginRateLimiter.Attempt attempt = rateLimiter.begin(body.username(), ip);
+        if (!attempt.granted()) {
+            long seconds = attempt.retryAfterSeconds();
             log.info("auth.login_rate_limited ip={} retryAfterSeconds={}", ip, seconds);
             throw new ApiException(ErrorCode.LOGIN_RATE_LIMITED, null, new RateLimitedDetails(seconds),
                     Map.of(HttpHeaders.RETRY_AFTER, Long.toString(seconds)));
@@ -104,17 +105,21 @@ class AuthService {
             Authentication result = authenticationManager.authenticate(
                     UsernamePasswordAuthenticationToken.unauthenticated(body.username(), body.password()));
             accepted = (LoginCheck.Accepted) result.getPrincipal();
+            rateLimiter.succeeded(attempt);
         } catch (DisabledException e) {
             // The password was right: not a guess, so not counted.
+            rateLimiter.abandoned(attempt);
             log.info("auth.login_failed reason=account_disabled ip={}", ip);
             throw new ApiException(ErrorCode.ACCOUNT_DISABLED, ACCOUNT_DISABLED_MESSAGE);
         } catch (AuthenticationException e) {
-            rateLimiter.recordFailure(body.username(), ip);
+            rateLimiter.failed(attempt);
             log.info("auth.login_failed reason=bad_credentials ip={}", ip);
             throw new ApiException(ErrorCode.BAD_CREDENTIALS);
+        } finally {
+            // Any other outcome (database error): give the slots back. No-op after one of the calls above.
+            rateLimiter.abandoned(attempt);
         }
 
-        rateLimiter.recordSuccess(body.username(), ip);
         // The epoch read together with the password hash, never a later read: a disable committed in between
         // must revoke this session (架构 §2.5.2 login step 5).
         SessionPrincipal principal = new SessionPrincipal(accepted.user().id(), clock.instant(), accepted.sessionEpoch());

@@ -30,6 +30,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @ExtendWith(OutputCaptureExtension.class)
 class AdminBootstrapIT {
 
+    /** Spring Boot's log line once Tomcat listens. */
+    static final String TOMCAT_STARTED = "Tomcat started on port";
+
     static final PostgreSQLContainer DB = new PostgreSQLContainer("postgres:18.7");
     static JdbcClient jdbc;
 
@@ -57,9 +60,13 @@ class AdminBootstrapIT {
         assertThat(NestedExceptionUtils.getMostSpecificCause(weak)).hasMessageContaining("BI_ADMIN_PASSWORD 不合规");
         assertThat(output.getAll()).doesNotContain("weakpassword");
         assertThat(userCount()).isZero();
+        // 架构 §2.11: the bootstrap runs before the web server listens, so a failed start never opened the port.
+        assertThat(output.getAll()).doesNotContain(TOMCAT_STARTED);
 
         run(variables("Admin", "First-pass-1"));
         assertThat(userCount()).isEqualTo(1);
+        String log = output.getAll();
+        assertThat(log.indexOf("initial admin created")).isNotNegative().isLessThan(log.indexOf(TOMCAT_STARTED));
         String hash = jdbc.sql("SELECT password_hash FROM app_user WHERE username = 'Admin'").query(String.class).single();
 
         // Different values on a later start: nothing is overwritten or reset.
