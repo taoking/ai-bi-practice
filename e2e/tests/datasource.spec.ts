@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { Api, expectError, seedUser } from '../support/api'
 import { ADMIN, samplePg, uniq } from '../support/env'
-import { uiLogin } from '../support/ui'
+import { PORT, uiLogin } from '../support/ui'
 
 type Account = 'reader' | 'writer' | 'superuser'
 
@@ -15,7 +15,7 @@ async function fillNewDatasource(page: Page, account: Account, name: string, pas
   await expect(form).toBeVisible()
   await form.locator('input[name="name"]').fill(name)
   await expect(form.locator('[data-test="type-POSTGRESQL"] input')).toBeChecked()
-  await expect(form.locator('[data-test="port"] input')).toHaveValue(String(ds.port))
+  await expect(form.locator(PORT)).toHaveValue(String(ds.port))
   await form.locator('input[name="host"]').fill(ds.host)
   await form.locator('input[name="database"]').fill(ds.database)
   await form.locator('input[name="username"]').fill(ds.username)

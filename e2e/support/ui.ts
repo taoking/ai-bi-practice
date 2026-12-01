@@ -1,6 +1,11 @@
 // Browser helpers: log in through the real login page.
 import { expect, type Page } from '@playwright/test'
 
+// Element Plus puts extra attributes either on the <input> itself (el-input) or on the wrapper
+// (el-input-number); these selectors match both.
+export const SEARCH = 'input[data-test="list-search"], [data-test="list-search"] input'
+export const PORT = 'input[data-test="port"], [data-test="port"] input'
+
 /** Fills the login page and waits until the app layout shows the user (US-02). */
 export async function uiLogin(page: Page, username: string, password: string, path = '/login'): Promise<void> {
   await page.goto(path)

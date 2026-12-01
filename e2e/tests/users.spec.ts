@@ -2,14 +2,14 @@
 import { expect, test, type Page } from '@playwright/test'
 import { Api, expectError, PASSWORD, seedUser } from '../support/api'
 import { ADMIN, uniq } from '../support/env'
-import { uiLogin } from '../support/ui'
+import { SEARCH, uiLogin } from '../support/ui'
 
 function row(page: Page, username: string) {
   return page.locator('[data-test="list-table"] .el-table__body tr', { hasText: username })
 }
 
 async function searchUser(page: Page, username: string): Promise<void> {
-  await page.locator('[data-test="list-search"] input').fill(username)
+  await page.locator(SEARCH).fill(username)
   await expect(row(page, username)).toHaveCount(1)
 }
 

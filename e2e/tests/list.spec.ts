@@ -3,7 +3,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { Api, PASSWORD } from '../support/api'
 import { ADMIN, uniq } from '../support/env'
-import { uiLogin } from '../support/ui'
+import { SEARCH, uiLogin } from '../support/ui'
 
 const COUNT = 23 // 10 per page → 3 pages, last one has 3 rows
 
@@ -38,19 +38,19 @@ test.describe('US-70 列表页 (#36)', () => {
       const url = new URL(r.url())
       if (url.pathname === '/api/users' && url.searchParams.has('q')) searches.push(url.searchParams.get('q')!)
     })
-    await page.locator('[data-test="list-search"] input').pressSequentially(prefix, { delay: 20 })
+    await page.locator(SEARCH).pressSequentially(prefix, { delay: 20 })
     await expect(page.locator('[data-test="list-pagination"]')).toContainText(`共 ${COUNT} 条`)
     // Typed faster than 300 ms per key: one request with the whole term (US-70 防抖 300 毫秒).
     expect(searches).toEqual([prefix])
     // Search is case-insensitive (PRD §2.6).
-    await page.locator('[data-test="list-search"] input').fill(prefix.toUpperCase())
+    await page.locator(SEARCH).fill(prefix.toUpperCase())
     await expect(page.locator('[data-test="list-pagination"]')).toContainText(`共 ${COUNT} 条`)
   })
 
   test('#36 US-70-1/2 翻页与每页条数，切换页码、排序时保留搜索词', async ({ page }) => {
     await uiLogin(page, ADMIN.username, ADMIN.password)
     await page.goto('/users')
-    await page.locator('[data-test="list-search"] input').fill(prefix)
+    await page.locator(SEARCH).fill(prefix)
     const pagination = page.locator('[data-test="list-pagination"]')
     await expect(pagination).toContainText(`共 ${COUNT} 条`)
 
@@ -71,7 +71,7 @@ test.describe('US-70 列表页 (#36)', () => {
     expect(url.searchParams.get('size')).toBe('10')
     expect(url.searchParams.get('sort')).toBe('username,asc')
     await expect(usernames(page)).toHaveText([`${prefix}-20`, `${prefix}-21`, `${prefix}-22`])
-    await expect(page.locator('[data-test="list-search"] input')).toHaveValue(prefix)
+    await expect(page.locator(SEARCH)).toHaveValue(prefix)
 
     // Descending keeps the term too.
     const sortRequest = page.waitForRequest((r) => new URL(r.url()).searchParams.get('sort') === 'username,desc')
@@ -84,10 +84,10 @@ test.describe('US-70 列表页 (#36)', () => {
     await uiLogin(page, ADMIN.username, ADMIN.password)
     await page.goto('/users')
     const term = `${prefix}-none`
-    await page.locator('[data-test="list-search"] input').fill(term)
+    await page.locator(SEARCH).fill(term)
     await expect(page.locator('[data-test="list-empty"]')).toContainText(`没有与「${term}」匹配的用户`)
     await page.locator('[data-test="list-clear-search"]').click()
-    await expect(page.locator('[data-test="list-search"] input')).toHaveValue('')
+    await expect(page.locator(SEARCH)).toHaveValue('')
     await expect(usernames(page).first()).toBeVisible()
   })
 
