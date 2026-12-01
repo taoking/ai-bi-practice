@@ -60,6 +60,14 @@ bi:
     max-failures-per-user-ip: ${BI_LOGIN_MAX_FAILURES_PER_USER_IP:5}
     max-failures-per-ip: ${BI_LOGIN_MAX_FAILURES_PER_IP:20}
     window-minutes: ${BI_LOGIN_WINDOW_MINUTES:15}
+  # Datasource connections (US-11, US-14; 架构 §4.1). Ranges are checked at startup (datasource.connect.DatasourceProperties).
+  datasource:
+    connection-test-timeout-seconds: ${BI_CONNECTION_TEST_TIMEOUT_SECONDS:10}
+    forbidden-hosts: ${BI_METADB_SERVICE_HOSTS:metadb}
+    pool:
+      max-size: ${BI_POOL_MAX_SIZE:5}
+      connection-timeout-ms: ${BI_POOL_CONNECTION_TIMEOUT_MS:5000}
+      idle-timeout-ms: ${BI_POOL_IDLE_TIMEOUT_MS:600000}
 
 logging:
   # One JSON object per line; MDC entries such as requestId become top-level fields (架构 §2.10).
