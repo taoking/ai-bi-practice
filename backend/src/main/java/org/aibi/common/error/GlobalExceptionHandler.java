@@ -51,9 +51,10 @@ import tools.jackson.databind.DatabindException;
  * Turns every exception that reaches Spring MVC into an {@link ErrorBody} (架构 §2.5.4).
  *
  * <p>Ownership rule (架构 §5.4): later issues only add branches here, they do not change existing
- * mappings. Not handled yet, added by the issues that introduce them: {@code DataIntegrityViolationException}
- * (services translate the cases they know, e.g. duplicate names and foreign keys on delete).
+ * mappings. {@code DataIntegrityViolationException} has no branch: services translate the cases they know
+ * (duplicate names, foreign keys on delete and on insert); the rest is a 500 from the fallback.
  * {@code VersionConflictException} is an {@link ApiException} and needs no branch of its own.
+ * Every exception logged here goes through {@link LogSafeExceptions} (架构 §2.10).
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -65,9 +66,9 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ApiException.class)
     ResponseEntity<ErrorBody> apiException(ApiException ex, HttpServletRequest request) {
         if (ex.code().status().is5xxServerError()) {
-            log.error("request failed with {}", ex.code(), ex);
+            log.error("request failed with {}", ex.code(), LogSafeExceptions.redact(ex));
         } else {
-            log.debug("request rejected with {}", ex.code(), ex);
+            log.debug("request rejected with {}", ex.code(), LogSafeExceptions.redact(ex));
         }
         return ErrorResponses.of(request, ex.code(), ex.getMessage(), ex.details(), null, ex.headers());
     }
@@ -187,7 +188,8 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(OptimisticLockingFailureException.class)
     ResponseEntity<ErrorBody> optimisticLock(OptimisticLockingFailureException ex, HttpServletRequest request) {
-        log.warn("optimistic lock failure without current version; use OptimisticLocks in the service", ex);
+        log.warn("optimistic lock failure without current version; use OptimisticLocks in the service",
+                LogSafeExceptions.redact(ex));
         return ErrorResponses.of(request, ErrorCode.VERSION_CONFLICT);
     }
 
@@ -203,16 +205,19 @@ public class GlobalExceptionHandler {
 
     /**
      * Fallback. Framework exceptions that carry an HTTP status (Spring's {@link ErrorResponse}, e.g. 406)
-     * keep a matching code; everything else is a 500 whose details go to the log only.
+     * keep a matching code; everything else is a 500 whose details go to the log only. Database errors are logged
+     * without their messages ({@link LogSafeExceptions}): a CHECK or NOT NULL violation on {@code datasource}
+     * would otherwise write the row, password ciphertext included, to the log (架构 §2.10, #82).
      */
     @ExceptionHandler(Exception.class)
     ResponseEntity<ErrorBody> unexpected(Exception ex, HttpServletRequest request) {
         if (ex instanceof ErrorResponse response && !response.getStatusCode().is5xxServerError()) {
             ErrorCode code = ErrorResponses.codeForStatus(response.getStatusCode().value());
-            log.debug("request rejected by framework with {}", response.getStatusCode(), ex);
+            log.debug("request rejected by framework with {}", response.getStatusCode(),
+                    LogSafeExceptions.redact(ex));
             return ErrorResponses.of(request, code, null, ErrorResponses.detailsForStatus(code), null, Map.of());
         }
-        log.error("unexpected error", ex);
+        log.error("unexpected error", LogSafeExceptions.redact(ex));
         return ErrorResponses.of(request, ErrorCode.INTERNAL_ERROR);
     }
 

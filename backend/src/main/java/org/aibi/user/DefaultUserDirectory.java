@@ -1,8 +1,6 @@
 package org.aibi.user;
 
 import java.util.Collection;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -19,6 +17,7 @@ import org.springframework.stereotype.Service;
 class DefaultUserDirectory implements UserDirectory {
 
     private final UserRepository users;
+    private final UserQueries queries;
     private final PasswordEncoder passwords;
     /**
      * Compared against when the username does not exist, so an unknown username costs one BCrypt check like a
@@ -26,8 +25,9 @@ class DefaultUserDirectory implements UserDirectory {
      */
     private final String unknownUserHash;
 
-    DefaultUserDirectory(UserRepository users, PasswordEncoder passwords) {
+    DefaultUserDirectory(UserRepository users, UserQueries queries, PasswordEncoder passwords) {
         this.users = users;
+        this.queries = queries;
         this.passwords = passwords;
         this.unknownUserHash = passwords.encode(UUID.randomUUID().toString());
     }
@@ -47,9 +47,8 @@ class DefaultUserDirectory implements UserDirectory {
         if (ids.isEmpty()) {
             return Map.of();
         }
-        Map<Long, String> names = new HashMap<>();
-        users.findAllById(new HashSet<>(ids)).forEach(u -> names.put(u.id(), u.displayName()));
-        return names;
+        // Two columns only: the whole aggregate would read password_hash just to show a name.
+        return queries.displayNames(ids);
     }
 
     @Override

@@ -11,6 +11,12 @@ spring:
     url: ${BI_DB_URL:}
     username: ${BI_DB_USERNAME:}
     password: ${BI_DB_PASSWORD:}
+    hikari:
+      data-source-properties:
+        # The driver leaves PostgreSQL's detail out of exception messages: the detail of a CHECK / NOT NULL
+        # violation is the whole row, datasource.password_ciphertext included (架构 §2.10, #82). Set here, not in
+        # BI_DB_URL, so it holds whatever URL is configured. LogSafeExceptions is the second line of defence.
+        logServerErrorDetail: false
   flyway:
     enabled: true
   sql:
