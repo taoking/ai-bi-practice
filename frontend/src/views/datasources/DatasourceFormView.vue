@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Create / edit a datasource (PRD US-10, US-11, US-12; ADMIN only, the route guard checks).
-// - "测试连接" tests what is in the form; when editing, an empty password means the stored one.
+// - "测试连接" tests what is in the form; when editing, an empty password means the stored one,
+//   unless the connection target changed: then the password must be typed again (US-10, #73).
 // - The backend re-tests on save. Its 422 DATASOURCE_* answers show in the same result area.
 // - WRITABLE / UNKNOWN: save needs "我已了解风险，仍然保存"; SUPERUSER: use another account.
 //   Any change to the connection fields drops the result and the acknowledgement (US-12).
@@ -48,6 +49,7 @@ import {
   PASSWORD_MAX,
   PORT_MAX,
   PORT_MIN,
+  PASSWORD_REENTRY_MESSAGE,
   TIMEZONE_MAX,
   checkDatabase,
   checkDescription,
@@ -58,6 +60,7 @@ import {
   checkTimezone,
   checkUsername,
   formValidator,
+  type PasswordRule,
 } from './validation'
 
 const props = withDefaults(defineProps<{ datasourceId?: Id }>(), { datasourceId: undefined })
@@ -122,17 +125,38 @@ function resetCheck(): void {
   acknowledged.value = false
 }
 
+/**
+ * Edit only: type, host, port, database or username differs from the stored detail. Then the
+ * stored password is not reused and must be typed again (US-10, US-11, #73). Compared as is,
+ * like the backend (no case folding or trimming); the port by its effective value.
+ */
+const targetChanged = computed(() => {
+  const ds = current.value
+  if (!isEdit.value || !ds) return false
+  return (
+    form.type !== ds.type ||
+    form.host !== ds.host ||
+    (form.port ?? defaultPort(form.type)) !== ds.port ||
+    form.database !== ds.database ||
+    form.username !== ds.username
+  )
+})
+
+const passwordRule = computed<PasswordRule>(() => {
+  if (!isEdit.value) return 'required'
+  return targetChanged.value ? 'reentry' : 'optional'
+})
+
+const passwordPlaceholder = computed(() => {
+  if (passwordRule.value === 'reentry') return PASSWORD_REENTRY_MESSAGE
+  return passwordRule.value === 'optional' ? '已设置，留空则不修改' : ''
+})
+
 /** Create, or an edit that touches host, port, database, username or password (US-10, US-12). */
 const connectionChanged = computed(() => {
   const ds = current.value
   if (!isEdit.value || !ds) return true
-  return (
-    form.host !== ds.host ||
-    form.port !== ds.port ||
-    form.database !== ds.database ||
-    form.username !== ds.username ||
-    form.password !== ''
-  )
+  return targetChanged.value || form.password !== ''
 })
 
 const level = computed(() => (check.value?.kind === 'connected' ? check.value.privilege.level : null))
@@ -156,6 +180,13 @@ const saveBlockedHint = computed(() => {
 
 // US-12: a result (and its acknowledgement) only holds for the connection it was made with.
 watch(() => CONNECTION_FIELDS.map((f) => form[f]), resetCheck)
+
+// Back to the stored target: an empty password is fine again, so drop the "re-enter" error.
+watch(targetChanged, (changed) => {
+  if (changed) return
+  formRef.value?.clearValidate('password')
+  if (fieldErrors.value.password !== undefined) fieldErrors.value = { ...fieldErrors.value, password: undefined }
+})
 
 // The default port follows the type, unless the user typed another one. Create only: the
 // type is fixed when editing, and loading a detail must not touch its port.
@@ -181,7 +212,7 @@ const rules = computed<FormRules<FormState>>(() => ({
   database: [{ validator: formValidator(checkDatabase), trigger: 'blur' }],
   username: [{ validator: formValidator(checkUsername), trigger: 'blur' }],
   password: [
-    { validator: formValidator((v: string) => checkPassword(v, !isEdit.value)), trigger: 'blur' },
+    { validator: formValidator((v: string) => checkPassword(v, passwordRule.value)), trigger: 'blur' },
   ],
   timezone: [{ validator: formValidator(checkTimezone), trigger: 'blur' }],
   description: [{ validator: formValidator(checkDescription), trigger: 'blur' }],
@@ -462,7 +493,7 @@ function cancel(): void {
           autocomplete="new-password"
           show-password
           :maxlength="PASSWORD_MAX"
-          :placeholder="isEdit ? '已设置，留空则不修改' : ''"
+          :placeholder="passwordPlaceholder"
         />
       </el-form-item>
       <el-form-item

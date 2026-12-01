@@ -48,11 +48,13 @@ describe('datasource form checks', () => {
     expect(checkUsername(v)).not.toBeNull()
   })
 
-  it('password: required only when asked, at most 256 code points', () => {
-    expect(checkPassword('', true)).toBe('请输入密码')
-    expect(checkPassword('', false)).toBeNull()
-    expect(checkPassword('😀'.repeat(256), true)).toBeNull()
-    expect(checkPassword('x'.repeat(257), false)).toContain('256')
+  it('password: required on create, re-entry when the target changed, at most 256 code points', () => {
+    expect(checkPassword('', 'required')).toBe('请输入密码')
+    expect(checkPassword('', 'reentry')).toBe('连接目标已改变，请重新输入密码')
+    expect(checkPassword('', 'optional')).toBeNull()
+    expect(checkPassword('x', 'reentry')).toBeNull()
+    expect(checkPassword('😀'.repeat(256), 'required')).toBeNull()
+    expect(checkPassword('x'.repeat(257), 'optional')).toContain('256')
   })
 
   it('timezone: non-empty, at most 64', () => {
