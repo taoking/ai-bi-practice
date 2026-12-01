@@ -377,6 +377,7 @@ class DatasourceIT {
     void namesAreUniqueIgnoringCase() throws Exception {
         String name = uniqueName();
         createReader(name);
+        clearInvocations(tester);
 
         HttpResponse<String> response = admin.send(post("/api/datasources", readerBody(" " + name.toUpperCase() + " ")));
 
@@ -572,6 +573,7 @@ class DatasourceIT {
         long id = createReader();
         String oldCiphertext = ciphertext(id);
         Connection pooled = pools.borrow(id);
+        clearInvocations(tester);
         try {
             Map<String, Object> body = updateBody(id, Map.of());
             body.put("password", SamplePg.READER_PASSWORD);
