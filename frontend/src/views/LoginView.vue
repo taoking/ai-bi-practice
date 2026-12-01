@@ -15,12 +15,17 @@ const PASSWORD_MAX = 64
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
+interface LoginForm {
+  username: string
+  password: string
+}
+
 /** Fields shown under an el-form-item; backend errors on others become a toast. */
-const FORM_FIELDS = ['username', 'password'] as const
+const FORM_FIELDS = ['username', 'password'] as const satisfies readonly (keyof LoginForm)[]
 const { fieldErrors, onFieldErrors, clearFieldErrors } = useFieldErrors(FORM_FIELDS)
 
 const formRef = ref<FormInstance>()
-const form = reactive({ username: '', password: '' })
+const form = reactive<LoginForm>({ username: '', password: '' })
 const rules: FormRules = {
   username: [
     { required: true, whitespace: true, message: '请输入用户名', trigger: 'blur' },

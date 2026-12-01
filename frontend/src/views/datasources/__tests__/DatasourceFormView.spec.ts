@@ -434,7 +434,7 @@ describe('DatasourceFormView: edit', () => {
 
     expect(wrapper.get('[data-test="check-SUPERUSER"]').text()).toContain('不能接入')
     expect(wrapper.get('[data-test="no-recheck-note"]').text()).toBe(
-      '未修改连接信息，保存时不会重新检查（只改名称、描述、时区时沿用原检查结果）。要换账号，请修改用户名和密码。',
+      '未修改连接信息，保存时不会重新做只读检测（只改名称、描述、时区时沿用原检查结果）。要换账号，请修改用户名和密码。',
     )
     expect(wrapper.find('[data-test="save-blocked-hint"]').exists()).toBe(false)
     expect(saveDisabled(wrapper)).toBe(false)
@@ -447,14 +447,19 @@ describe('DatasourceFormView: edit', () => {
     )
   })
 
-  it('connection unchanged and WRITABLE found: same note, no acknowledgement asked, sends acknowledgeWriteRisk false', async () => {
-    api.testDatasourceConnection.mockResolvedValue(writableResult)
+  // PR #70 review: the note covers every risky level, UNKNOWN included.
+  it.each([
+    ['WRITABLE', writableResult],
+    ['UNKNOWN', unknownResult],
+  ])('connection unchanged and %s found: same note, no acknowledgement asked, sends acknowledgeWriteRisk false', async (level, result) => {
+    api.testDatasourceConnection.mockResolvedValue(result)
     api.updateDatasource.mockResolvedValue(writerDatasource)
     const wrapper = await mountEdit()
 
     await click(wrapper, 'test-connection')
     await fill(wrapper, { name: '只改名称', timezone: 'UTC' })
 
+    expect(wrapper.find(`[data-test="check-${level}"]`).exists()).toBe(true)
     expect(wrapper.find('[data-test="no-recheck-note"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="risk-ack"]').exists()).toBe(false)
     await click(wrapper, 'datasource-submit')

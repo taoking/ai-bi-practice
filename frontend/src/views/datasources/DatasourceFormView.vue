@@ -67,9 +67,21 @@ const props = withDefaults(defineProps<{ datasourceId?: Id }>(), { datasourceId:
 
 const LIST_ROUTE = { name: 'datasources' } as const
 /** What "测试连接" validates and sends; changing any of them drops the last result. */
-const CONNECTION_FIELDS = ['type', 'host', 'port', 'database', 'username', 'password'] as const
+const CONNECTION_FIELDS = [
+  'type',
+  'host',
+  'port',
+  'database',
+  'username',
+  'password',
+] as const satisfies readonly (keyof FormState)[]
 /** Fields shown under an el-form-item; backend errors on others become a toast. */
-const FORM_FIELDS = [...CONNECTION_FIELDS, 'name', 'timezone', 'description'] as const
+const FORM_FIELDS = [
+  ...CONNECTION_FIELDS,
+  'name',
+  'timezone',
+  'description',
+] as const satisfies readonly (keyof FormState)[]
 
 const vLoading = ElLoading.directive
 const router = useRouter()
@@ -164,9 +176,10 @@ const level = computed(() => (check.value?.kind === 'connected' ? check.value.pr
 const ackRequired = computed(() => connectionChanged.value && level.value !== null && needsRiskAcknowledgement(level.value))
 const superuserBlocked = computed(() => connectionChanged.value && level.value === 'SUPERUSER')
 /**
- * Edit without connection changes, and the test found a risky account: the result says
- * "不能接入" / "有写权限" yet saving is allowed, because the backend does not re-check when
- * only name, description or time zone change (US-10, openapi updateDatasource). Say so.
+ * Edit without connection changes, and the test found a risky account (WRITABLE, UNKNOWN,
+ * SUPERUSER): the result says "不能接入" / "有写权限" yet saving is allowed, because the backend
+ * does not redo the read-only check when only name, description or time zone change (US-10,
+ * openapi updateDatasource; a MySQL time zone is still checked, but that is not this check).
  */
 const noRecheckNote = computed(
   () => isEdit.value && !connectionChanged.value && level.value !== null && level.value !== 'READ_ONLY',
@@ -556,7 +569,7 @@ function cancel(): void {
           class="datasource-form-view__hint datasource-form-view__note"
           data-test="no-recheck-note"
         >
-          未修改连接信息，保存时不会重新检查（只改名称、描述、时区时沿用原检查结果）。要换账号，请修改用户名和密码。
+          未修改连接信息，保存时不会重新做只读检测（只改名称、描述、时区时沿用原检查结果）。要换账号，请修改用户名和密码。
         </div>
       </el-form-item>
 
