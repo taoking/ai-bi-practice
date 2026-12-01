@@ -139,6 +139,14 @@ const level = computed(() => (check.value?.kind === 'connected' ? check.value.pr
 /** Saving will be re-checked and the account is risky: the box must be ticked first. */
 const ackRequired = computed(() => connectionChanged.value && level.value !== null && needsRiskAcknowledgement(level.value))
 const superuserBlocked = computed(() => connectionChanged.value && level.value === 'SUPERUSER')
+/**
+ * Edit without connection changes, and the test found a risky account: the result says
+ * "不能接入" / "有写权限" yet saving is allowed, because the backend does not re-check when
+ * only name, description or time zone change (US-10, openapi updateDatasource). Say so.
+ */
+const noRecheckNote = computed(
+  () => isEdit.value && !connectionChanged.value && level.value !== null && level.value !== 'READ_ONLY',
+)
 
 const saveBlockedHint = computed(() => {
   if (superuserBlocked.value) return '请改用只读账号后再保存'
@@ -512,6 +520,13 @@ function cancel(): void {
           :check="check"
           :ack-required="ackRequired"
         />
+        <div
+          v-if="noRecheckNote"
+          class="datasource-form-view__hint datasource-form-view__note"
+          data-test="no-recheck-note"
+        >
+          未修改连接信息，保存时不会重新检查（只改名称、描述、时区时沿用原检查结果）。要换账号，请修改用户名和密码。
+        </div>
       </el-form-item>
 
       <el-form-item>
@@ -574,6 +589,10 @@ function cancel(): void {
   color: var(--el-text-color-secondary);
   font-size: 12px;
   line-height: 1.5;
+}
+
+.datasource-form-view__note {
+  margin-top: 8px;
 }
 
 .datasource-form-view__blocked {

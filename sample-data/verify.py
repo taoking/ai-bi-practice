@@ -30,7 +30,7 @@ import secrets
 import subprocess
 import sys
 import time
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 
 import generate as gen
@@ -461,17 +461,93 @@ def check_filters() -> None:
                 [(f["orders"], f["quantity"], f["amount"])])
 
 
+AVG_COLUMNS = ("quantity", "unit_price", "discount", "amount")
+REL_TOL = Decimal("1e-9")  # PRD US-24
+# ADR-007: the backend sets this on every MySQL connection; without it MySQL
+# keeps only 4 extra decimals for AVG and `/` on exact numbers.
+MY_AVG_INIT = "SET SESSION div_precision_increment = 30; "
+
+
+def rel_diff(a: Decimal | None, b: Decimal | None) -> Decimal:
+    """|a - b| / max(|a|, |b|); 0 when both are equal (incl. both 0 or both NULL), inf when only one is NULL."""
+    if a is None or b is None:
+        return Decimal(0) if a is b else Decimal("Infinity")
+    with localcontext() as ctx:
+        ctx.prec = 60  # MySQL returns 30 decimals; keep the subtraction exact
+        if a == b:
+            return Decimal(0)
+        return abs(a - b) / max(abs(a), abs(b))
+
+
+def avg_rows(sql: str, mysql: bool, init: str = MY_AVG_INIT) -> dict:
+    """Run `sql` (key, AVG(...) x 4) and return {key: (avg, ...)}."""
+    rs = my_rows(init + sql) if mysql else pg_rows(sql)
+    return {r[0]: tuple(None if c is None else Decimal(c) for c in r[1:]) for r in rs}
+
+
+def worst(got: dict, want: dict) -> tuple[Decimal, str]:
+    """Largest relative difference over all keys and AVG columns, and where it is."""
+    if got.keys() != want.keys():
+        return Decimal("Infinity"), f"keys {sorted(got)} vs {sorted(want)}"
+    w, where = Decimal(0), "-"
+    for k in sorted(got):
+        for col, a, b in zip(AVG_COLUMNS, got[k], want[k]):
+            d = rel_diff(a, b)
+            if d > w:
+                w, where = d, f"{k} AVG({col}): {a} vs {b}"
+    return w, where
+
+
 def check_avg() -> None:
-    """AVG across databases: PRD US-24 compares with relative error 1e-9."""
-    sql = "SELECT region, AVG(amount), AVG(quantity) FROM sample.sales_orders GROUP BY region ORDER BY 1;"
-    a, b = norm(pg_rows(sql)), norm(my_rows(sql))
-    exp = {i["region"]: Decimal(i["avg_amount"]) for i in EXPECTED["sales_orders"]["by_region"]}
-    worst_amount = max(abs(x[1] - exp[x[0]]) / exp[x[0]] for x in a + b)
-    record("AVG(amount) by region within 1e-9 relative of expected (both DBs)", worst_amount <= Decimal("1e-9"),
-           f"worst {worst_amount:.3e}")
-    worst_qty = max(abs(x[2] - y[2]) / x[2] for x, y in zip(a, b))
-    print(f"       info: AVG(quantity) PG vs MySQL worst relative diff {worst_qty:.3e} "
-          f"(e.g. PG {a[0][2]} / MySQL {b[0][2]})")
+    """AVG on both databases, relative error 1e-9 (PRD US-24, ADR-007)."""
+    r = my_rows("SET SESSION div_precision_increment = 30; SELECT @@SESSION.div_precision_increment;")
+    record("mysql: bi_reader can SET SESSION div_precision_increment = 30 (ADR-007)", r == [("30",)], str(r))
+
+    so = EXPECTED["sales_orders"]
+    measures = ", ".join(f"AVG({c})" for c in AVG_COLUMNS)
+
+    def avgs(item) -> tuple:
+        return tuple(None if item[f"avg_{c}"] is None else Decimal(item[f"avg_{c}"]) for c in AVG_COLUMNS)
+
+    def exp(items, label):
+        return {i[label]: avgs(i) for i in items}
+
+    pg_month, my_month = (b.format(c="order_date") for b in BUCKET["month"])
+    cases = [
+        ("no grouping", f"SELECT 'all', {measures} FROM sample.sales_orders;", None,
+         {"all": avgs(so["totals"])}),
+        ("by region", f"SELECT region, {measures} FROM sample.sales_orders GROUP BY region;", None,
+         exp(so["by_region"], "region")),
+        ("by month of order_date",
+         f"SELECT {pg_month}, {measures} FROM sample.sales_orders GROUP BY 1;",
+         f"SELECT {my_month}, {measures} FROM sample.sales_orders GROUP BY 1;",
+         exp(so["by_month"], "month")),
+    ]
+    cols = ", ".join(AVG_COLUMNS)
+    for name, pg_sql, my_sql, want in cases:
+        try:
+            a, b = avg_rows(pg_sql, mysql=False), avg_rows(my_sql or pg_sql, mysql=True)
+        except RuntimeError as e:
+            record(f"AVG {name}: query", False, str(e))
+            continue
+        d, where = worst(a, b)
+        record(f"AVG({cols}) {name}: PG vs MySQL within 1e-9 relative", d <= REL_TOL,
+               f"worst {d:.3e} at {where}")
+        print(f"       info: worst PG vs MySQL {d:.3e}")
+        for db, got in (("PG", a), ("MySQL", b)):
+            d, where = worst(got, want)
+            record(f"AVG({cols}) {name}: {db} vs expected.json within 1e-9 relative", d <= REL_TOL,
+                   f"worst {d:.3e} at {where}")
+
+    # Negative control: the 1e-9 check must catch MySQL's default precision.
+    sql = f"SELECT region, {measures} FROM sample.sales_orders GROUP BY region;"
+    try:
+        d, where = worst(avg_rows(sql, mysql=False), avg_rows(sql, mysql=True, init=""))
+    except RuntimeError as e:
+        d, where = Decimal(0), str(e)
+    record("AVG by region: MySQL with default div_precision_increment differs from PG by > 1e-9 "
+           "(the check above is not vacuous)", d > REL_TOL, f"worst {d:.3e} at {where}")
+    print(f"       info: default precision worst {d:.3e} at {where}")
 
 
 def check_slow_view() -> None:

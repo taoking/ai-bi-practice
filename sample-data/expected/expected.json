@@ -216,6 +216,9 @@
       "orders": 10952,
       "quantity": 36932,
       "amount": "7802233.50",
+      "avg_quantity": "3.3721694668",
+      "avg_unit_price": "212.1582450694",
+      "avg_discount": "11.3497701630",
       "avg_amount": "712.4026205259"
     },
     "null_counts": {
@@ -241,6 +244,9 @@
         "orders": 3287,
         "quantity": 10914,
         "amount": "2357311.40",
+        "avg_quantity": "3.3203529054",
+        "avg_unit_price": "213.7203833283",
+        "avg_discount": "11.4075067024",
         "avg_amount": "717.1619714025"
       },
       {
@@ -248,6 +254,9 @@
         "orders": 1597,
         "quantity": 5330,
         "amount": "1127947.10",
+        "avg_quantity": "3.3375078272",
+        "avg_unit_price": "215.0249843456",
+        "avg_discount": "10.8848314607",
         "avg_amount": "706.2912335629"
       },
       {
@@ -255,6 +264,9 @@
         "orders": 2720,
         "quantity": 9309,
         "amount": "1907579.20",
+        "avg_quantity": "3.4224264706",
+        "avg_unit_price": "208.6513602941",
+        "avg_discount": "11.2644628099",
         "avg_amount": "701.3158823529"
       },
       {
@@ -262,6 +274,9 @@
         "orders": 2239,
         "quantity": 7564,
         "amount": "1604241.20",
+        "avg_quantity": "3.3782938812",
+        "avg_unit_price": "210.9147387226",
+        "avg_discount": "12.0212765957",
         "avg_amount": "716.4989727557"
       },
       {
@@ -269,6 +284,9 @@
         "orders": 1109,
         "quantity": 3815,
         "amount": "805154.60",
+        "avg_quantity": "3.4400360685",
+        "avg_unit_price": "214.5117222723",
+        "avg_discount": "10.6944444444",
         "avg_amount": "726.0185752931"
       }
     ],
@@ -485,145 +503,241 @@
         "month": "2024-07-01",
         "orders": 473,
         "quantity": 1638,
-        "amount": "324177.80"
+        "amount": "324177.80",
+        "avg_quantity": "3.4630021142",
+        "avg_unit_price": "194.1346723044",
+        "avg_discount": "10.8796296296",
+        "avg_amount": "685.3653276956"
       },
       {
         "month": "2024-08-01",
         "orders": 476,
         "quantity": 1557,
-        "amount": "293516.70"
+        "amount": "293516.70",
+        "avg_quantity": "3.2710084034",
+        "avg_unit_price": "202.7220588235",
+        "avg_discount": "11.5094339623",
+        "avg_amount": "616.6317226891"
       },
       {
         "month": "2024-09-01",
         "orders": 462,
         "quantity": 1521,
-        "amount": "302758.90"
+        "amount": "302758.90",
+        "avg_quantity": "3.2922077922",
+        "avg_unit_price": "205.5902597403",
+        "avg_discount": "12.8571428571",
+        "avg_amount": "655.3222943723"
       },
       {
         "month": "2024-10-01",
         "orders": 458,
         "quantity": 1593,
-        "amount": "367244.60"
+        "amount": "367244.60",
+        "avg_quantity": "3.4781659389",
+        "avg_unit_price": "229.3491266376",
+        "avg_discount": "12.5403225806",
+        "avg_amount": "801.8441048035"
       },
       {
         "month": "2024-11-01",
         "orders": 449,
         "quantity": 1489,
-        "amount": "307745.00"
+        "amount": "307745.00",
+        "avg_quantity": "3.3162583519",
+        "avg_unit_price": "216.2086859688",
+        "avg_discount": "10.5154639175",
+        "avg_amount": "685.4008908686"
       },
       {
         "month": "2024-12-01",
         "orders": 449,
         "quantity": 1476,
-        "amount": "275220.10"
+        "amount": "275220.10",
+        "avg_quantity": "3.2873051225",
+        "avg_unit_price": "203.1875278396",
+        "avg_discount": "12.0098039216",
+        "avg_amount": "612.9623608018"
       },
       {
         "month": "2025-01-01",
         "orders": 464,
         "quantity": 1553,
-        "amount": "331654.50"
+        "amount": "331654.50",
+        "avg_quantity": "3.3469827586",
+        "avg_unit_price": "217.8653017241",
+        "avg_discount": "11.6315789474",
+        "avg_amount": "714.7726293103"
       },
       {
         "month": "2025-02-01",
         "orders": 419,
         "quantity": 1428,
-        "amount": "280759.30"
+        "amount": "280759.30",
+        "avg_quantity": "3.4081145585",
+        "avg_unit_price": "203.4420047733",
+        "avg_discount": "11.4606741573",
+        "avg_amount": "670.0699284010"
       },
       {
         "month": "2025-03-01",
         "orders": 469,
         "quantity": 1606,
-        "amount": "350107.00"
+        "amount": "350107.00",
+        "avg_quantity": "3.4243070362",
+        "avg_unit_price": "219.5313432836",
+        "avg_discount": "10.5882352941",
+        "avg_amount": "746.4968017058"
       },
       {
         "month": "2025-04-01",
         "orders": 449,
         "quantity": 1616,
-        "amount": "409772.30"
+        "amount": "409772.30",
+        "avg_quantity": "3.5991091314",
+        "avg_unit_price": "238.4855233853",
+        "avg_discount": "11.2916666667",
+        "avg_amount": "912.6331848552"
       },
       {
         "month": "2025-05-01",
         "orders": 431,
         "quantity": 1405,
-        "amount": "295804.00"
+        "amount": "295804.00",
+        "avg_quantity": "3.2598607889",
+        "avg_unit_price": "209.3800464037",
+        "avg_discount": "11.0256410256",
+        "avg_amount": "686.3201856148"
       },
       {
         "month": "2025-06-01",
         "orders": 433,
         "quantity": 1491,
-        "amount": "341914.80"
+        "amount": "341914.80",
+        "avg_quantity": "3.4434180139",
+        "avg_unit_price": "215.4413394919",
+        "avg_discount": "10.9134615385",
+        "avg_amount": "789.6415704388"
       },
       {
         "month": "2025-07-01",
         "orders": 484,
         "quantity": 1682,
-        "amount": "385826.60"
+        "amount": "385826.60",
+        "avg_quantity": "3.4752066116",
+        "avg_unit_price": "233.8935950413",
+        "avg_discount": "11.6190476190",
+        "avg_amount": "797.1623966942"
       },
       {
         "month": "2025-08-01",
         "orders": 446,
         "quantity": 1512,
-        "amount": "338319.80"
+        "amount": "338319.80",
+        "avg_quantity": "3.3901345291",
+        "avg_unit_price": "228.4730941704",
+        "avg_discount": "11.0344827586",
+        "avg_amount": "758.5645739910"
       },
       {
         "month": "2025-09-01",
         "orders": 439,
         "quantity": 1472,
-        "amount": "294274.60"
+        "amount": "294274.60",
+        "avg_quantity": "3.3530751708",
+        "avg_unit_price": "191.0145785877",
+        "avg_discount": "10.4629629630",
+        "avg_amount": "670.3293849658"
       },
       {
         "month": "2025-10-01",
         "orders": 503,
         "quantity": 1715,
-        "amount": "335288.50"
+        "amount": "335288.50",
+        "avg_quantity": "3.4095427435",
+        "avg_unit_price": "198.9214711730",
+        "avg_discount": "11.9444444444",
+        "avg_amount": "666.5775347913"
       },
       {
         "month": "2025-11-01",
         "orders": 469,
         "quantity": 1593,
-        "amount": "310580.00"
+        "amount": "310580.00",
+        "avg_quantity": "3.3965884861",
+        "avg_unit_price": "206.4995735608",
+        "avg_discount": "11.3265306122",
+        "avg_amount": "662.2174840085"
       },
       {
         "month": "2025-12-01",
         "orders": 447,
         "quantity": 1469,
-        "amount": "335484.40"
+        "amount": "335484.40",
+        "avg_quantity": "3.2863534676",
+        "avg_unit_price": "223.0458612975",
+        "avg_discount": "11.9680851064",
+        "avg_amount": "750.5243847875"
       },
       {
         "month": "2026-01-01",
         "orders": 463,
         "quantity": 1478,
-        "amount": "328674.50"
+        "amount": "328674.50",
+        "avg_quantity": "3.1922246220",
+        "avg_unit_price": "218.9751619870",
+        "avg_discount": "9.6017699115",
+        "avg_amount": "709.8801295896"
       },
       {
         "month": "2026-02-01",
         "orders": 430,
         "quantity": 1417,
-        "amount": "324744.10"
+        "amount": "324744.10",
+        "avg_quantity": "3.2953488372",
+        "avg_unit_price": "217.6906976744",
+        "avg_discount": "12.4404761905",
+        "avg_amount": "755.2188372093"
       },
       {
         "month": "2026-03-01",
         "orders": 445,
         "quantity": 1655,
-        "amount": "336418.40"
+        "amount": "336418.40",
+        "avg_quantity": "3.7191011236",
+        "avg_unit_price": "195.8723595506",
+        "avg_discount": "12.0224719101",
+        "avg_amount": "755.9964044944"
       },
       {
         "month": "2026-04-01",
         "orders": 487,
         "quantity": 1575,
-        "amount": "269267.40"
+        "amount": "269267.40",
+        "avg_quantity": "3.2340862423",
+        "avg_unit_price": "189.3613963039",
+        "avg_discount": "10.9146341463",
+        "avg_amount": "552.9104722793"
       },
       {
         "month": "2026-05-01",
         "orders": 465,
         "quantity": 1506,
-        "amount": "328788.50"
+        "amount": "328788.50",
+        "avg_quantity": "3.2387096774",
+        "avg_unit_price": "197.0165591398",
+        "avg_discount": "10.4210526316",
+        "avg_amount": "707.0720430108"
       },
       {
         "month": "2026-06-01",
         "orders": 442,
         "quantity": 1485,
-        "amount": "333891.70"
+        "amount": "333891.70",
+        "avg_quantity": "3.3597285068",
+        "avg_unit_price": "238.5696832579",
+        "avg_discount": "11.6304347826",
+        "avg_amount": "755.4110859729"
       }
     ],
     "by_week": [
