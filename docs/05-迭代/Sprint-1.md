@@ -99,7 +99,42 @@ size 标签按当量打（章程 §4，#40）：S ≤ 1，M 1～3，> 3 为 L，
 
 ## 7. QA 报告
 
-（#36 填写）
+#36 第 1 轮（2026-12-02，main `dd786b5` + 本分支用例）。#34（数据源增删改查、V2 迁移）尚未合入，依赖它的用例先写成 `test.fixme`，#34 合入后补跑并更新本节。
+
+### 7.1 结果
+
+`cd e2e && npm test`（空卷起 `aibi-e2e-local` → 跑全部用例 → 删掉）：**73 条，通过 61，失败 0，fixme 12**，用例耗时约 40 秒（不含构建和起环境）。
+
+| 文件 | 覆盖 | 条数 | 通过 | fixme |
+|---|---|---|---|---|
+| `auth.spec.ts` | US-02（按角色进首页、错误提示、换会话 ID、Cookie 属性、已登录访问 /login）、US-03（登出后旧 Cookie 401、刷新恢复）、§2.1 redirect | 8 | 8 | 0 |
+| `users.spec.ts` | US-05：界面新建 / 修改（角色下一个请求生效）/ 禁用（原会话 401、再登录 403、启用后能登录）/ 重置密码 / 删除 / 不能操作自己；禁用后直接恢复仍 401；多会话重置密码 | 9 | 9 | 0 |
+| `roles.spec.ts` | US-06：三种角色的菜单、EDITOR / VIEWER 直接输无权 URL 显示 403 页 | 6 | 6 | 0 |
+| `list.spec.ts` | US-70：搜索防抖只发一次、不区分大小写、翻页和每页条数、换页 / 排序保留搜索词、空状态；§2.6 接口 | 4 | 4 | 0 |
+| `access-control.spec.ts` | §2.3 末条：VIEWER、EDITOR 各对 10 个写接口一条（用户 6 个、数据源 4 个），断言 403 `FORBIDDEN` 且数据不变；未登录无 Token 403 `CSRF_INVALID`、有 Token 401；读接口 403 | 24 | 17 | 7 |
+| `datasource.spec.ts` | US-84 基线（连接测试"只读"）、US-11（认证失败、200 语义）、US-12（写账号发现项与风险确认、超级用户不能保存） | 9 | 5 | 4 |
+| `security-headers.spec.ts` | US-08：SPA、`/assets/`、API（成功和错误）上的安全头与 CSP；单个 `X-Request-Id`；未登录无数据、浏览器无 CSP 报错 | 5 | 5 | 0 |
+| `rate-limit.spec.ts` | US-04：经 Nginx 每次伪造不同 `X-Forwarded-For`，同一（用户名, IP）5 次后正确密码也 429；同一 IP 第 21 次 429，带 `Retry-After` | 2 | 2 | 0 |
+| `metadb-account.spec.ts` | 《架构》§1.2 复验：应用账号 `rolsuper=false` 等、库 owner、启动日志 `superuser=false`、后端环境变量无超级用户密码、V1 由应用账号执行、初始管理员能登录并建用户 | 6 | 5 | 1 |
+
+fixme（全部等 #34）：数据源新建 / 修改 / 删除的越权用例（VIEWER、EDITOR 各 3 条）、VIEWER 读数据源列表 403、基线全流程的"保存"、US-84 的"VIEWER 调数据源新建接口 403"、写账号确认风险后保存、保存接口的 422（写账号未确认 / 超级用户）、V2 迁移复验。
+
+断言值：账号的检测等级和发现项条数从 `sample-data/expected/expected.json` 新增的 `accounts` 读（`generate.py` 同步修改，两个 SQL 文件不变，`--check` 通过）。
+
+### 7.2 环境隔离验收（`bash e2e/scripts/verify-isolation.sh`，13 / 13 通过）
+
+1. 起 `aibi-e2e-a`，经接口建标记用户；对 `aibi-e2e-b` 跑完整 `npm test`（含重置，61 通过）；之后 b 已删除，标记用户在 a 里仍能登录。
+2. `E2E_PROJECT=aibi` 跑 `env.sh up / down / check / compose down -v` 都退出码 2；PATH 里放了记录调用的假 `docker`，确认一次 docker 命令都没执行；前后容器和卷列表一致。
+3. 只用 `docker-compose.yml` 起 `aibi-e2e-x`（无标签），`env.sh up`、`down` 都退出码 3，`aibi-e2e-x_metadb-data` 卷还在（脚本最后用显式 `-p` 清掉）。
+
+### 7.3 发现的问题
+
+本轮没有发现产品 bug，未开 bug issue。失败过的 4 条都是用例本身的问题，已改：Element Plus 把 `data-test` 放在 `<input>` 上而不是外层（3 条）、重置密码按契约返回 200 而不是 204（1 条）。
+
+### 7.4 未覆盖 / 人工
+
+- US-03 第 2 条空闲 30 分钟超时、第 4 条后端重启后会话失效：前者等待时间太长没写 E2E（后端集成测试覆盖）；后者由 `rate-limit.spec.ts` 重启后端间接触发，未单独断言。
+- US-80 从空机器到能登录的时间〔人工〕：G3 前实测。
 
 ## 8. 复盘
 

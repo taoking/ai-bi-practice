@@ -88,8 +88,8 @@ result "1. marker user created in $A" "$([[ $code == 200 && $code2 == 201 ]] && 
 
 (cd "$ROOT/e2e" && E2E_PROJECT=$B E2E_HTTP_PORT=18082 E2E_PULL=never npm test >"$WORK/b.out" 2>&1)
 rc=$?
-result "1. full E2E run on $B finished (npm test exit $rc; failures there are reported by the run itself)" 1 ""
-tail -5 "$WORK/b.out" | sed 's/^/      /'
+result "1. full E2E run (npm test, with reset) on $B passed" "$([[ $rc == 0 ]] && echo 1)" "rc=$rc"
+grep -E '^ +[0-9]+ (passed|failed|skipped|flaky)' "$WORK/b.out" | sed 's/^ */      /'
 result "1. $B removed after the run" "$([[ -z $(docker ps -aq --filter label=com.docker.compose.project=$B) ]] && echo 1)" ""
 code="$(login_a "$marker" "$marker_pw")"
 result "1. marker user still logs in on $A" "$([[ $code == 200 ]] && echo 1)" "login=$code"
