@@ -233,7 +233,7 @@ public class GlobalExceptionHandler {
     static String fieldCode(String constraint) {
         return switch (constraint) {
             case "NotNull", "NotBlank", "NotEmpty" -> FieldErrorItem.REQUIRED;
-            case "Size", "Length", "TrimmedLength" -> FieldErrorItem.SIZE;
+            case "Size", "Length", "TrimmedLength", "CodePointLength" -> FieldErrorItem.SIZE;
             case "Pattern", "Email" -> FieldErrorItem.PATTERN;
             case "Min", "Max", "DecimalMin", "DecimalMax", "Positive", "PositiveOrZero",
                     "Negative", "NegativeOrZero", "Range", "Digits" -> FieldErrorItem.RANGE;
