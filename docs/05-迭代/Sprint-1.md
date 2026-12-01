@@ -128,11 +128,14 @@ E2E 环境从空卷启动后：
 - `flyway_schema_history`、`app_user`、`datasource` 的 owner 是 `bi_app`；`public` 下没有不属于 `bi_app` 的表、序列或视图。
 - 初始管理员能登录、能新建用户；新建数据源写进 `datasource` 表，密码只以 `v1:` 密文存储（US-13）。
 
-### 7.3 环境隔离验收（`bash e2e/scripts/verify-isolation.sh`，13 / 13 通过）
+### 7.3 环境隔离验收（`bash e2e/scripts/verify-isolation.sh`，21 / 21 通过，PR #81 第 1 轮评审后）
 
 1. 起 `aibi-e2e-a`，经接口建标记用户；对 `aibi-e2e-b` 跑完整 `npm test`（含重置，80 / 80 通过）；之后 b 已删除，标记用户在 a 里仍能登录。
 2. `E2E_PROJECT=aibi` 跑 `env.sh up / down / check / compose down -v` 都退出码 2；PATH 里放了记录调用的假 `docker`，确认一次 docker 命令都没执行；前后容器和卷列表一致。
 3. 只用 `docker-compose.yml` 起 `aibi-e2e-x`（无标签），`env.sh up`、`down` 都退出码 3，`aibi-e2e-x_metadb-data` 卷还在（脚本最后用显式 `-p` 清掉）。
+4. （评审补充）假 `docker` 让 `ps` 或 `volume` 返回 1 时，`env.sh up`、`down` 都以退出码 4 退出，没有任何 `docker compose` 调用。修复前的 `env.sh`（`2a880e4`）在同样情况下退出码 0，并且照样执行了 `down -v`。
+
+第 2 条只在本机没有 `aibi` 项目的情况下验证过（容器、卷都是空集合）。G3 演示前要在有 `aibi` 项目的机器上再跑一次。
 
 ### 7.4 发现的问题
 
