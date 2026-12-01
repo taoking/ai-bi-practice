@@ -47,6 +47,7 @@ class MigrationAsNonSuperuserIT {
         registry.add("BI_DB_PASSWORD", () -> APP_PASSWORD);
         registry.add("BI_ADMIN_USERNAME", () -> TestcontainersConfig.ADMIN_USERNAME);
         registry.add("BI_ADMIN_PASSWORD", () -> TestcontainersConfig.ADMIN_PASSWORD);
+        registry.add("BI_ENCRYPTION_KEY", () -> TestcontainersConfig.ENCRYPTION_KEY);
     }
 
     @Autowired

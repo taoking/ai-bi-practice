@@ -29,6 +29,7 @@ import org.springframework.core.NestedExceptionUtils;
 class MetadbPropertiesStartupTest {
 
     private static final String PASSWORD = "s3cret-pw";
+    private static final String ENCRYPTION_KEY = org.aibi.TestcontainersConfig.ENCRYPTION_KEY;
 
     @ParameterizedTest
     @ValueSource(strings = {"BI_DB_URL", "BI_DB_USERNAME", "BI_DB_PASSWORD"})
@@ -54,7 +55,8 @@ class MetadbPropertiesStartupTest {
 
     @Test
     void allVariablesMissingNamesAllThree() {
-        Throwable failure = catchThrowable(() -> run(Map.of()));
+        // Only the BI_DB_* variables are missing; the encryption key has its own startup test.
+        Throwable failure = catchThrowable(() -> run(Map.of("BI_ENCRYPTION_KEY", ENCRYPTION_KEY)));
 
         assertThat(NestedExceptionUtils.getMostSpecificCause(failure)).isInstanceOf(BindValidationException.class)
                 .hasMessageContainingAll("BI_DB_URL", "BI_DB_USERNAME", "BI_DB_PASSWORD");
@@ -84,6 +86,7 @@ class MetadbPropertiesStartupTest {
         variables.put("BI_DB_URL", "jdbc:postgresql://127.0.0.1:1/bi");
         variables.put("BI_DB_USERNAME", "bi_app");
         variables.put("BI_DB_PASSWORD", PASSWORD);
+        variables.put("BI_ENCRYPTION_KEY", ENCRYPTION_KEY);
         return variables;
     }
 

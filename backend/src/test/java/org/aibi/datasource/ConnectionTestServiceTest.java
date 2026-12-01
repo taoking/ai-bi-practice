@@ -3,23 +3,31 @@ package org.aibi.datasource;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
 
+import org.aibi.common.crypto.CredentialCipher;
+import org.aibi.common.crypto.CredentialDecryptException;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.ValidationFailedException;
 import org.aibi.datasource.api.ConnectionFailureReason;
+import org.aibi.datasource.api.ConnectionIdentity;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.connect.ConnectionSpec;
 import org.aibi.datasource.connect.ConnectionSpecLookup;
+import org.aibi.datasource.connect.StoredPasswords;
+import org.aibi.datasource.connect.StoredTarget;
 import org.aibi.datasource.connect.TargetGuard;
 import org.aibi.datasource.privilege.PrivilegeLevel;
 import org.aibi.datasource.privilege.PrivilegeReport;
@@ -27,19 +35,33 @@ import org.aibi.datasource.test.ConnectionTestResult;
 import org.aibi.datasource.test.ConnectionTester;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 
-/** Defaults and branches of the connection test before anything connects (US-10, US-11). */
+/**
+ * Defaults and branches of the connection test before anything connects (US-10, US-11), and the stored-password
+ * rule of 架构 §2.7.6 (#73): a changed target with an empty password is refused before decrypting or connecting.
+ */
 class ConnectionTestServiceTest {
 
     private static final long STORED_ID = 7;
-    private static final ConnectionSpec STORED = new ConnectionSpec(DatabaseKind.POSTGRESQL, "stored", 5432, "sample",
-            "bi_reader", "stored-pw", ZoneId.of("UTC"));
+    /** Stored on a non-default port, so leaving the port out of the request changes the target. */
+    private static final int STORED_PORT = 6543;
+    private static final long MYSQL_ID = 8;
+    private static final CredentialCipher REAL = CredentialCipher.fromBase64Key("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=");
 
-    ConnectionSpecLookup lookup = id -> id == STORED_ID ? Optional.of(STORED) : Optional.empty();
+    CredentialCipher cipher = spy(REAL);
+    StoredTarget stored = new StoredTarget(STORED_ID, DatabaseKind.POSTGRESQL,
+            new ConnectionIdentity("db", STORED_PORT, "sample", "bi_reader"), REAL.encrypt("stored-pw"), ZoneId.of("UTC"));
+    StoredTarget storedMysql = new StoredTarget(MYSQL_ID, DatabaseKind.MYSQL,
+            new ConnectionIdentity("db", STORED_PORT, "sample", "bi_reader"), REAL.encrypt("stored-pw"), ZoneId.of("UTC"));
+    ConnectionSpecLookup lookup = id -> id == STORED_ID ? Optional.of(stored)
+            : id == MYSQL_ID ? Optional.of(storedMysql) : Optional.empty();
     TargetGuard targetGuard = mock(TargetGuard.class);
     ConnectionTester tester = mock(ConnectionTester.class);
-    ConnectionTestService service = new ConnectionTestService(lookup, targetGuard, tester);
+    ConnectionTestService service = new ConnectionTestService(lookup, new StoredPasswords(cipher), targetGuard, tester);
 
     @BeforeEach
     void tester() {
@@ -49,7 +71,7 @@ class ConnectionTestServiceTest {
 
     @Test
     void portDefaultsTo5432AndTimezoneToUtc() {
-        service.test(request(null, null, "pw", null));
+        service.test(request("db.example", null, "sample", "bi_reader", "pw", null, null));
 
         ConnectionSpec spec = tested();
         assertThat(spec.port()).isEqualTo(5432);
@@ -58,7 +80,7 @@ class ConnectionTestServiceTest {
 
     @Test
     void givenPortAndTimezoneAreUsed() {
-        service.test(request(6543, "Asia/Shanghai", "pw", null));
+        service.test(request("db.example", 6543, "sample", "bi_reader", "pw", "Asia/Shanghai", null));
 
         ConnectionSpec spec = tested();
         assertThat(spec.port()).isEqualTo(6543);
@@ -68,32 +90,99 @@ class ConnectionTestServiceTest {
 
     @Test
     void theMetadataDatabaseIsRefusedWithoutConnecting() {
-        when(targetGuard.forbids(any())).thenReturn(true);
+        when(targetGuard.forbids(any(ConnectionIdentity.class))).thenReturn(true);
 
-        ConnectionTestResult result = service.test(request(null, null, "pw", null));
+        ConnectionTestResult result = service.test(request("db.example", null, "sample", "bi_reader", "pw", null, null));
 
         assertThat(result.success()).isFalse();
         assertThat(result.failure().reason()).isEqualTo(ConnectionFailureReason.TARGET_FORBIDDEN);
         verify(tester, never()).test(any());
     }
 
+    // ---- the stored password (架构 §2.7.6) ------------------------------------------------------
+
     @Test
-    void emptyPasswordWithADatasourceIdUsesTheStoredOne() {
-        service.test(request(null, null, "", STORED_ID));
+    void emptyPasswordForTheUnchangedTargetUsesTheStoredOne() {
+        service.test(request("db", STORED_PORT, "sample", "bi_reader", "", null, STORED_ID));
 
         assertThat(tested().password()).isEqualTo("stored-pw");
     }
 
     @Test
-    void aGivenPasswordWinsOverTheStoredOne() {
-        service.test(request(null, null, "new-pw", STORED_ID));
+    void nullPasswordCountsAsEmpty() {
+        service.test(request("db", STORED_PORT, "sample", "bi_reader", null, null, STORED_ID));
+
+        assertThat(tested().password()).isEqualTo("stored-pw");
+    }
+
+    @Test
+    void aGivenPasswordWinsAndNothingIsDecryptedOrCompared() {
+        service.test(request("elsewhere", 1234, "other", "someone", "new-pw", null, STORED_ID));
 
         assertThat(tested().password()).isEqualTo("new-pw");
+        verify(cipher, never()).decrypt(anyString());
+    }
+
+    /** 架构 §2.7.6 必测: each part of the target on its own, the type, a left-out port, and case. */
+    static Stream<Arguments> changedTargets() {
+        return Stream.of(
+                Arguments.of("host", request("other", STORED_PORT, "sample", "bi_reader", "", null, STORED_ID)),
+                Arguments.of("host case", request("DB", STORED_PORT, "sample", "bi_reader", "", null, STORED_ID)),
+                Arguments.of("port", request("db", 5433, "sample", "bi_reader", "", null, STORED_ID)),
+                Arguments.of("port left out (default 5432)", request("db", null, "sample", "bi_reader", "", null, STORED_ID)),
+                Arguments.of("database", request("db", STORED_PORT, "other", "bi_reader", "", null, STORED_ID)),
+                Arguments.of("username", request("db", STORED_PORT, "sample", "bi_writer", null, null, STORED_ID)),
+                Arguments.of("type", request("db", STORED_PORT, "sample", "bi_reader", "", null, MYSQL_ID)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("changedTargets")
+    void aChangedTargetWithAnEmptyPasswordIsRefusedBeforeDecryptingOrConnecting(String change, ConnectionTestRequest request) {
+        assertThatThrownBy(() -> service.test(request)).isInstanceOfSatisfying(ValidationFailedException.class, e -> {
+            assertThat(e.fieldErrors()).singleElement().satisfies(error -> {
+                assertThat(error.field()).isEqualTo("password");
+                assertThat(error.code()).isEqualTo(FieldErrorItem.REENTRY_REQUIRED);
+                assertThat(error.message()).contains("类型").contains("主机").contains("请重新输入密码");
+            });
+        });
+        verify(cipher, never()).decrypt(anyString());
+        verify(tester, never()).test(any());
+        verify(targetGuard, never()).forbids(any(ConnectionIdentity.class));
+    }
+
+    @Test
+    void changingBackToTheStoredTargetNeedsNoPassword() {
+        assertThatThrownBy(() -> service.test(request("other", STORED_PORT, "sample", "bi_reader", "", null, STORED_ID)))
+                .isInstanceOf(ValidationFailedException.class);
+
+        service.test(request("db", STORED_PORT, "sample", "bi_reader", "", null, STORED_ID));
+
+        assertThat(tested().password()).isEqualTo("stored-pw");
+    }
+
+    @Test
+    void theMetadataDatabaseGuardRunsBeforeDecrypting() {
+        when(targetGuard.forbids(any(ConnectionIdentity.class))).thenReturn(true);
+
+        ConnectionTestResult result = service.test(request("db", STORED_PORT, "sample", "bi_reader", "", null, STORED_ID));
+
+        assertThat(result.failure().reason()).isEqualTo(ConnectionFailureReason.TARGET_FORBIDDEN);
+        verify(cipher, never()).decrypt(anyString());
+    }
+
+    @Test
+    void aStoredPasswordThatCannotBeDecryptedIsReportedAndNotTried() {
+        stored = new StoredTarget(STORED_ID, DatabaseKind.POSTGRESQL, stored.identity(),
+                CredentialCipher.fromBase64Key("ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA=").encrypt("x"), ZoneId.of("UTC"));
+
+        assertThatThrownBy(() -> service.test(request("db", STORED_PORT, "sample", "bi_reader", "", null, STORED_ID)))
+                .isInstanceOf(CredentialDecryptException.class);
+        verify(tester, never()).test(any());
     }
 
     @Test
     void unknownDatasourceIdIsNotFoundEvenWithAPassword() {
-        assertThatThrownBy(() -> service.test(request(null, null, "pw", 99L)))
+        assertThatThrownBy(() -> service.test(request("db", null, "sample", "bi_reader", "pw", null, 99L)))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.NOT_FOUND));
         verify(tester, never()).test(any());
     }
@@ -101,14 +190,15 @@ class ConnectionTestServiceTest {
     @Test
     void codeLevelValidation() {
         assertFieldErrors(new ConnectionTestRequest(null, DatabaseKind.MYSQL, "db", null, "sample", "u", "pw", null), "type");
-        assertFieldErrors(request(null, null, null, null), "password");
-        assertFieldErrors(request(null, null, "", null), "password");
-        assertFieldErrors(request(null, "Mars/Olympus", "pw", null), "timezone");
+        assertFieldErrors(request("db.example", null, "sample", "bi_reader", null, null, null), "password");
+        assertFieldErrors(request("db.example", null, "sample", "bi_reader", "", null, null), "password");
+        assertFieldErrors(request("db.example", null, "sample", "bi_reader", "pw", "Mars/Olympus", null), "timezone");
         verify(tester, never()).test(any());
     }
 
-    private static ConnectionTestRequest request(Integer port, String timezone, String password, Long datasourceId) {
-        return new ConnectionTestRequest(datasourceId, DatabaseKind.POSTGRESQL, "db.example", port, "sample", "bi_reader",
+    private static ConnectionTestRequest request(String host, Integer port, String database, String username,
+            String password, String timezone, Long datasourceId) {
+        return new ConnectionTestRequest(datasourceId, DatabaseKind.POSTGRESQL, host, port, database, username,
                 password, timezone);
     }
 

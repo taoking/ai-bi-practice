@@ -1,0 +1,55 @@
+package org.aibi.common.reference;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
+import org.aibi.common.error.ApiException;
+import org.aibi.common.error.ErrorCode;
+import org.springframework.stereotype.Component;
+
+/**
+ * Collects the referrers of a resource from every {@link ReferenceProvider} (架构 §2.3, 数据模型 §6, PRD US-72):
+ * totals are added up, lists are concatenated by {@link ResourceType} order (then ID ascending) and cut to
+ * {@value #LIMIT} entries.
+ */
+@Component
+public class ReferenceRegistry {
+
+    /** At most this many referrers in {@code details.references} (PRD US-72). */
+    public static final int LIMIT = 50;
+
+    private final List<ReferenceProvider> providers;
+
+    public ReferenceRegistry(List<ReferenceProvider> providers) {
+        this.providers = List.copyOf(providers);
+    }
+
+    public References find(ReferencedType type, long id) {
+        List<ResourceRef> all = new ArrayList<>();
+        long total = 0;
+        for (ReferenceProvider provider : providers) {
+            if (provider.referencedType() == type) {
+                References found = provider.find(id, LIMIT);
+                all.addAll(found.references());
+                total += found.total();
+            }
+        }
+        all.sort(Comparator.comparing(ResourceRef::type).thenComparingLong(ResourceRef::id));
+        return new References(all.size() > LIMIT ? all.subList(0, LIMIT) : all, total);
+    }
+
+    /**
+     * 409 {@code RESOURCE_IN_USE} with {@code details.references} and {@code details.total} when anything still
+     * references the resource.
+     *
+     * @param message the client-facing message, e.g. what to do instead; {@code null} for the default
+     */
+    public void requireUnreferenced(ReferencedType type, long id, String message) {
+        References found = find(type, id);
+        if (!found.isEmpty()) {
+            throw new ApiException(ErrorCode.RESOURCE_IN_USE, message,
+                    new ResourceInUseDetails(found.references(), found.total()));
+        }
+    }
+}

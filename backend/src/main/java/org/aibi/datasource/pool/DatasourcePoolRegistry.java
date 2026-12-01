@@ -19,11 +19,14 @@ import com.zaxxer.hikari.HikariDataSource;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.NotFoundDetails;
+import org.aibi.datasource.api.ConnectionIdentity;
 import org.aibi.datasource.connect.ConnectionSpec;
 import org.aibi.datasource.connect.ConnectionSpecLookup;
 import org.aibi.datasource.connect.DatasourceProperties;
 import org.aibi.datasource.connect.DriverDataSourceFactory;
 import org.aibi.datasource.connect.SessionInitializingDataSource;
+import org.aibi.datasource.connect.StoredPasswords;
+import org.aibi.datasource.connect.StoredTarget;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
@@ -37,8 +40,9 @@ import org.springframework.stereotype.Component;
  * and metadata sync, {@link #evict} only from {@code DatasourceService} after a change is committed.
  *
  * <p>Pools are created on the first borrow and never connect before that. Each pool remembers a
- * fingerprint of its connection settings; when the stored settings no longer match, {@link #borrow}
- * closes the old pool and builds a new one, so a missed {@link #evict} cannot keep using stale settings.
+ * fingerprint of the stored connection settings (with the password ciphertext, not the password); when the
+ * stored settings no longer match, {@link #borrow} closes the old pool and builds a new one, so a missed
+ * {@link #evict} cannot keep using stale settings. The stored password is decrypted only to build a pool.
  */
 @Component
 public class DatasourcePoolRegistry implements DisposableBean {
@@ -47,21 +51,26 @@ public class DatasourcePoolRegistry implements DisposableBean {
     static final String POOL_NAME_PREFIX = "ds-";
 
     private final ConnectionSpecLookup lookup;
+    private final Function<StoredTarget, ConnectionSpec> specs;
     private final DatasourceProperties.Pool settings;
     private final Function<ConnectionSpec, DataSource> driverDataSources;
     private final Map<Long, PoolEntry> pools = new ConcurrentHashMap<>();
 
     @Autowired
-    public DatasourcePoolRegistry(ConnectionSpecLookup lookup, DatasourceProperties properties,
+    public DatasourcePoolRegistry(ConnectionSpecLookup lookup, StoredPasswords passwords, DatasourceProperties properties,
             DriverDataSourceFactory factory) {
-        this(lookup, properties.pool(), spec -> factory.create(spec,
+        this(lookup, passwords::specOf, properties.pool(), spec -> factory.create(spec,
                 Duration.ofMillis(properties.pool().connectionTimeoutMs()), Duration.ZERO));
     }
 
-    /** @param driverDataSources builds the driver's data source for a spec; tests pass a fake */
-    DatasourcePoolRegistry(ConnectionSpecLookup lookup, DatasourceProperties.Pool settings,
-            Function<ConnectionSpec, DataSource> driverDataSources) {
+    /**
+     * @param specs             decrypts the stored password of a target; called only when a pool is (re)built
+     * @param driverDataSources builds the driver's data source for a spec; tests pass a fake
+     */
+    DatasourcePoolRegistry(ConnectionSpecLookup lookup, Function<StoredTarget, ConnectionSpec> specs,
+            DatasourceProperties.Pool settings, Function<ConnectionSpec, DataSource> driverDataSources) {
         this.lookup = lookup;
+        this.specs = specs;
         this.settings = settings;
         this.driverDataSources = driverDataSources;
     }
@@ -72,17 +81,19 @@ public class DatasourcePoolRegistry implements DisposableBean {
      * connection to return it.
      *
      * @throws ApiException 404 {@code NOT_FOUND} when the datasource does not exist
+     * @throws org.aibi.common.crypto.CredentialDecryptException when a new pool is needed and the stored password
+     *         cannot be decrypted (500 {@code CREDENTIAL_DECRYPT_FAILED}, US-13)
      * @throws SQLException when no connection was available in time; map it with
      *                      {@code ConnectionErrors.classifyExecution}: all connections busy →
      *                      {@code QUERY_BUSY}, datasource not reachable → {@code DATASOURCE_UNAVAILABLE}
      */
     public Connection borrow(long datasourceId) throws SQLException {
-        ConnectionSpec spec = lookup.find(datasourceId).orElseThrow(() -> new ApiException(
+        StoredTarget target = lookup.find(datasourceId).orElseThrow(() -> new ApiException(
                 ErrorCode.NOT_FOUND, null, new NotFoundDetails(NotFoundDetails.ResourceType.DATASOURCE)));
-        String fingerprint = fingerprint(spec);
+        String fingerprint = fingerprint(target);
         // Two tries: an evict() racing between lookup and getConnection closes the pool we just got.
         for (int attempt = 1; ; attempt++) {
-            HikariDataSource pool = poolFor(datasourceId, spec, fingerprint);
+            HikariDataSource pool = poolFor(datasourceId, target, fingerprint);
             try {
                 return pool.getConnection();
             } catch (SQLException e) {
@@ -119,14 +130,15 @@ public class DatasourcePoolRegistry implements DisposableBean {
         return entry == null ? null : entry.pool();
     }
 
-    private HikariDataSource poolFor(long datasourceId, ConnectionSpec spec, String fingerprint) {
+    private HikariDataSource poolFor(long datasourceId, StoredTarget target, String fingerprint) {
         PoolEntry[] replaced = new PoolEntry[1];
         PoolEntry entry = pools.compute(datasourceId, (id, current) -> {
             if (current != null && current.fingerprint().equals(fingerprint) && !current.pool().isClosed()) {
                 return current;
             }
             replaced[0] = current;
-            return new PoolEntry(fingerprint, newPool(id, spec));
+            // The password is decrypted only here, when no pool for these settings exists yet.
+            return new PoolEntry(fingerprint, newPool(id, specs.apply(target)));
         });
         if (replaced[0] != null) {
             // Closed outside compute(): closing aborts connections and must not block the map.
@@ -157,12 +169,18 @@ public class DatasourcePoolRegistry implements DisposableBean {
         log.info("datasource.pool_closed datasourceId={}", datasourceId);
     }
 
-    /** Hash of the settings a pool depends on. The password is only kept hashed. */
-    static String fingerprint(ConnectionSpec spec) {
+    /**
+     * Hash of the stored settings a pool depends on (架构 §2.7.1): type, host, port, database, username and the
+     * password <em>ciphertext</em>, so no plain password is needed to compare and none is kept. Re-entering a
+     * password always produces a new ciphertext (fresh nonce), so it rebuilds the pool. The time zone is set per
+     * query and is left out.
+     */
+    static String fingerprint(StoredTarget target) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            for (String part : new String[] {spec.kind().name(), spec.host(), Integer.toString(spec.port()),
-                    spec.database(), spec.username(), spec.password()}) {
+            ConnectionIdentity identity = target.identity();
+            for (String part : new String[] {target.kind().name(), identity.host(), Integer.toString(identity.port()),
+                    identity.database(), identity.username(), target.passwordCiphertext()}) {
                 byte[] bytes = part.getBytes(StandardCharsets.UTF_8);
                 digest.update(Integer.toString(bytes.length).getBytes(StandardCharsets.US_ASCII));
                 digest.update((byte) ':');

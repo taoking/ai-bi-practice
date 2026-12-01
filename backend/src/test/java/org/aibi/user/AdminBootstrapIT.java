@@ -90,6 +90,7 @@ class AdminBootstrapIT {
         variables.put("BI_DB_URL", DB.getJdbcUrl());
         variables.put("BI_DB_USERNAME", DB.getUsername());
         variables.put("BI_DB_PASSWORD", DB.getPassword());
+        variables.put("BI_ENCRYPTION_KEY", org.aibi.TestcontainersConfig.ENCRYPTION_KEY);
         variables.put("server.port", "0");
         if (adminUsername != null) {
             variables.put("BI_ADMIN_USERNAME", adminUsername);

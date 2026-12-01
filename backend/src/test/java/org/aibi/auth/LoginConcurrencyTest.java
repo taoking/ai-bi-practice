@@ -142,5 +142,10 @@ class LoginConcurrencyTest {
         public Optional<UserProfile> findProfile(long id) {
             return Optional.empty();
         }
+
+        @Override
+        public java.util.Map<Long, String> findDisplayNames(java.util.Collection<Long> ids) {
+            return java.util.Map.of();
+        }
     }
 }

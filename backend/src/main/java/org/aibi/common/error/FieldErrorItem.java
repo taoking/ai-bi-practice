@@ -16,4 +16,8 @@ public record FieldErrorItem(String field, String code, String message) {
     public static final String INVALID_VALUE = "INVALID_VALUE";
     /** The operation is not allowed on the signed-in user itself (openapi {@code FieldError.code}). */
     public static final String SELF_OPERATION = "SELF_OPERATION";
+    /** The field cannot change after creation, e.g. a datasource's {@code type}. */
+    public static final String IMMUTABLE = "IMMUTABLE";
+    /** A datasource's connection target changed, so the password must be entered again ({@code field = password}). */
+    public static final String REENTRY_REQUIRED = "REENTRY_REQUIRED";
 }
