@@ -134,10 +134,11 @@ static final MySQLContainer SAMPLE_MYSQL = new MySQLContainer("mysql:8.4.13")
 | 键 | 含义 |
 |---|---|
 | `tables.<表>.rows` / `.columns[]` | 行数；列名（按列顺序）、系统类型、`tzAware`。元数据同步测试（US-16）用 |
-| `sales_orders.totals` | 总单数、总数量、总金额、平均金额 |
+| `sales_orders.totals` | 总单数、总数量、总金额，以及 4 个平均值（见下面 `avg_*`） |
 | `sales_orders.null_counts` | 各可空列的 NULL 行数 |
-| `sales_orders.by_region` / `by_channel` / `by_category` / `by_product` | 按维度分组：`orders`（单数）、`quantity`、`amount`；`by_region` 另有 `avg_amount`。`channel` 为 `null` 的组排在最后 |
-| `sales_orders.by_year` / `by_quarter` / `by_month` / `by_week` | 按 `order_date`（或 `order_time`，结果相同）截断分组，键是区间第一天 `YYYY-MM-DD`，周从周一开始（US-23） |
+| `sales_orders.by_region` / `by_channel` / `by_category` / `by_product` | 按维度分组：`orders`（单数）、`quantity`、`amount`；`by_region` 另有 `avg_*`。`channel` 为 `null` 的组排在最后 |
+| `sales_orders.by_year` / `by_quarter` / `by_month` / `by_week` | 按 `order_date`（或 `order_time`，结果相同）截断分组，键是区间第一天 `YYYY-MM-DD`，周从周一开始（US-23）；`by_month` 另有 `avg_*` |
+| `avg_quantity` / `avg_unit_price` / `avg_discount` / `avg_amount` | `totals`、`by_region`、`by_month` 里各列的 `AVG`，与 SQL 一样跳过 `NULL`（`discount` 可空，组内全为 `NULL` 时为 `null`）。字符串，10 位小数（四舍六入五成双，误差 ≤ 5e-11），按相对误差 1e-9 比较（US-24、[ADR-007](../docs/04-决策/ADR-007-MySQL的AVG与除法精度.md)） |
 | `sales_orders.by_day_focus_week` | 2025-12-29～2026-01-04 每天 |
 | `sales_orders.paid_at.by_day` / `by_month` | `paid_at` 按 `UTC` 和 `Asia/Shanghai` 两种会话时区截断的结果；`by_day` 只含 `window` 内的天 |
 | `sales_orders.filters[]` | 过滤用例：`field`、`op`（`CONTAINS`/`EQ`/`IN`/`BETWEEN`/`IS_NULL`/`IS_NOT_NULL`）、`value`，以及命中的 `orders`、`quantity`、`amount`。`BETWEEN` 两端都包含 |
@@ -156,8 +157,9 @@ python3 sample-data/verify.py             # 起两个库并核对，约 1 分钟
 1. 三个账号能登录、错误密码被拒；`bi_reader` 按 ADR-006 第一节的各项检查都为空，`bi_writer` 只有 `sample.feedback` 一项；真实写入：reader 不能 INSERT / 建表，writer 能 INSERT `feedback`（事务里做完回滚），不能 UPDATE、不能写别的表。
 2. MySQL 时区表已加载，`bi_reader` 能 `SET time_zone = 'Asia/Shanghai'`。
 3. 两库的表、列、系统类型与 `expected.json` 一致。
-4. 两库跑同一组查询（行数、特殊字符串、合计、NULL 数、按维度分组、年/季/月/周/天截断、`paid_at` 两种时区、全部过滤用例、边界行、平均值），两库结果相同且等于 `expected.json`。
-5. 慢视图约 5 秒返回 1 行。
+4. 两库跑同一组查询（行数、特殊字符串、合计、NULL 数、按维度分组、年/季/月/周/天截断、`paid_at` 两种时区、全部过滤用例、边界行），两库结果相同且等于 `expected.json`。
+5. 平均值：`AVG(quantity)`、`AVG(unit_price)`、`AVG(discount)`、`AVG(amount)` 按无分组、`region`、`order_date` 的月分别查，两库之间、各库与 `expected.json` 之间相对误差 ≤ 1e-9。MySQL 一侧先 `SET SESSION div_precision_increment = 30`（与后端连接初始化一致，ADR-007），并检查 `bi_reader` 能设置；另有一项反向检查：不设时 MySQL 与 PG 的差异 > 1e-9（MySQL 默认只多保留 4 位小数，实测约 1.4e-5），保证这个比较能抓住该缺陷。
+6. 慢视图约 5 秒返回 1 行。
 
 结束时删掉容器和网络。网络和容器名带每次随机的运行 ID（`bi-sample-verify-<运行ID>-pg` 等），并打标签 `bi-sample-verify=<运行ID>`，所以同时跑两份、或上次被强杀留下残留，都不会撞名。残留要手动清：
 
@@ -168,7 +170,7 @@ docker network rm $(docker network ls -q --filter label=bi-sample-verify)
 
 （这两条会连同正在跑的其他运行一起删，确认没有别的 `verify.py` 在跑再执行。）`--pg-image`、`--mysql-image` 可以换镜像（如以后加 MySQL 9.7 矩阵）。
 
-最近一次（2026-12-01，`postgres:18.7` + `mysql:8.4.13`）：61/61 通过，全程约 25 秒；两份同时跑、以及上一份 `--keep` 的容器还在时再跑，都是 61/61。
+最近一次（2026-12-01，`postgres:18.7` + `mysql:8.4.13`，#66）：71/71 通过，全程约 24 秒；AVG 两库最大相对误差约 1.5e-17。此前（61 项时）两份同时跑、以及上一份 `--keep` 的容器还在时再跑，也都全部通过。
 
 ## MySQL 时区表（[架构](../docs/03-设计/架构.md) §7 待核实项）
 

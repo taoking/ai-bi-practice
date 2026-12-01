@@ -103,3 +103,37 @@ describe('useFieldErrors + handleApiError', () => {
     expect(showErrorToast).not.toHaveBeenCalled()
   })
 })
+
+// PR #67 review: keys come from the form, and indexed paths can be matched by a predicate.
+describe('useFieldErrors keys', () => {
+  it('types fieldErrors by the field list', () => {
+    const { fieldErrors, onFieldErrors } = useFieldErrors(['name', 'host'])
+    onFieldErrors({ host: '主机不可达' })
+    expect(fieldErrors.value.host).toBe('主机不可达')
+    // @ts-expect-error a misspelt field is a type error, not a silently missing message
+    expect(fieldErrors.value.hots).toBeUndefined()
+  })
+
+  it('accepts a type-guard predicate for indexed paths', () => {
+    type MeasurePath = `measures[${number}].field`
+    const { fieldErrors, onFieldErrors } = useFieldErrors(
+      (path): path is MeasurePath => /^measures\[\d+\]\.field$/.test(path),
+    )
+    onFieldErrors(
+      { 'measures[0].field': '字段不存在', 'measures[2].field': '不能聚合', version: '缺少 version' },
+      { requestId: 'req-3' },
+    )
+    expect(fieldErrors.value).toEqual({ 'measures[0].field': '字段不存在', 'measures[2].field': '不能聚合' })
+    expect(fieldErrors.value['measures[2].field']).toBe('不能聚合')
+    // @ts-expect-error not a measure path
+    expect(fieldErrors.value.name).toBeUndefined()
+    expect(showErrorToast).toHaveBeenCalledWith({ message: '缺少 version', requestId: 'req-3' })
+  })
+
+  it('accepts a plain boolean predicate (string keys)', () => {
+    const { fieldErrors, onFieldErrors } = useFieldErrors((path) => path.startsWith('filters['))
+    onFieldErrors({ 'filters[1].name': '重名' })
+    expect(fieldErrors.value['filters[1].name']).toBe('重名')
+    expect(showErrorToast).not.toHaveBeenCalled()
+  })
+})
