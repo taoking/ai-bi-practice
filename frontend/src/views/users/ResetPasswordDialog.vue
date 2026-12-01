@@ -24,13 +24,18 @@ const props = defineProps<{ user: Pick<User, 'id' | 'username' | 'displayName'> 
 const emit = defineEmits<{ done: [user: User]; close: [] }>()
 
 const auth = useAuthStore()
+interface ResetPasswordForm {
+  newPassword: string
+  confirm: string
+}
+
 /** Fields shown under an el-form-item; backend errors on others become a toast. */
-const FORM_FIELDS = ['newPassword'] as const
+const FORM_FIELDS = ['newPassword'] as const satisfies readonly (keyof ResetPasswordForm)[]
 const { fieldErrors, onFieldErrors, clearFieldErrors } = useFieldErrors(FORM_FIELDS)
 const isSelf = computed(() => props.user.id === auth.user?.id)
 
 const formRef = ref<FormInstance>()
-const form = reactive({ newPassword: '', confirm: '' })
+const form = reactive<ResetPasswordForm>({ newPassword: '', confirm: '' })
 const rules: FormRules = {
   newPassword: [{ validator: formValidator(checkPassword), trigger: 'blur' }],
   confirm: [

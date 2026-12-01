@@ -42,8 +42,20 @@ const emit = defineEmits<{
 
 const vLoading = ElLoading.directive
 const auth = useAuthStore()
+interface UserForm {
+  username: string
+  displayName: string
+  role: Role
+  password: string
+}
+
 /** Fields shown under an el-form-item; backend errors on others become a toast. */
-const FORM_FIELDS = ['username', 'displayName', 'role', 'password'] as const
+const FORM_FIELDS = [
+  'username',
+  'displayName',
+  'role',
+  'password',
+] as const satisfies readonly (keyof UserForm)[]
 const { fieldErrors, onFieldErrors, clearFieldErrors } = useFieldErrors(FORM_FIELDS)
 
 const isEdit = computed(() => props.userId !== undefined)
@@ -51,7 +63,7 @@ const isSelf = computed(() => isEdit.value && props.userId === auth.user?.id)
 const roles = Object.keys(ROLE_LABELS) as Role[]
 
 const formRef = ref<FormInstance>()
-const form = reactive({ username: '', displayName: '', role: 'VIEWER' as Role, password: '' })
+const form = reactive<UserForm>({ username: '', displayName: '', role: 'VIEWER', password: '' })
 let version: number | undefined
 
 const rules = computed<FormRules>(() => ({

@@ -81,6 +81,8 @@ export function deleteDatasource(id: DatasourceId): Promise<SuccessResponse<'del
 // - host `metadb` → TARGET_FORBIDDEN; host containing `slow` → TIMEOUT; hosts other than
 //   `sample-pg`, `localhost`, `127.0.0.1` → HOST_UNREACHABLE; database other than `sample`
 //   → DATABASE_NOT_FOUND; password `wrong` → AUTH_FAILED;
+// - an empty password with a changed target (type, host, port, database, username) → 400
+//   REENTRY_REQUIRED, like the backend (US-10, US-11, #73);
 // - user `bi_reader` → READ_ONLY, `bi_writer` → WRITABLE, `postgres` → SUPERUSER, others → UNKNOWN;
 // - deleting datasource 1 → RESOURCE_IN_USE. Field formats are not re-checked here.
 
@@ -212,6 +214,29 @@ function checkForSave(
   }
 }
 
+interface ConnectionTarget extends ConnectionInput {
+  port?: number
+}
+
+/** 架构 §2.7.6: the stored password only goes to the stored target. Compared as is. */
+function requireSameTarget(stored: Datasource, requested: ConnectionTarget): void {
+  const changed =
+    requested.type !== stored.type ||
+    requested.host !== stored.host ||
+    (requested.port ?? 5432) !== stored.port ||
+    requested.database !== stored.database ||
+    requested.username !== stored.username
+  if (changed) {
+    throw new ApiError(400, {
+      code: 'VALIDATION_FAILED',
+      message: '请求参数不合法',
+      fieldErrors: [
+        { field: 'password', code: 'REENTRY_REQUIRED', message: '主机、端口、库名或用户名已改变，请重新输入密码' },
+      ],
+    })
+  }
+}
+
 function duplicateName(name: string, exceptId?: Id): void {
   const key = name.trim().toLowerCase()
   if (data().items.some((d) => d.id !== exceptId && d.name.toLowerCase() === key)) {
@@ -258,7 +283,7 @@ export const fixtures = {
   async test(body: RequestBody<'testDatasourceConnection'>): Promise<ConnectionTestResult> {
     let password = body.password ?? ''
     if (password === '' && body.datasourceId !== undefined) {
-      find(body.datasourceId)
+      requireSameTarget(find(body.datasourceId), body)
       password = data().passwords.get(body.datasourceId) ?? ''
     }
     if (password === '') {
@@ -322,9 +347,10 @@ export const fixtures = {
         details: { currentVersion: ds.version },
       })
     }
+    const newPassword = body.password ?? ''
+    if (newPassword === '') requireSameTarget(ds, body)
     duplicateName(body.name, id)
     const store = data()
-    const newPassword = body.password ?? ''
     const connectionChanged =
       body.host !== ds.host ||
       body.port !== ds.port ||

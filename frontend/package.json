@@ -10,7 +10,8 @@
     "typecheck": "vue-tsc --noEmit -p tsconfig.app.json && vue-tsc --noEmit -p tsconfig.node.json",
     "lint": "eslint .",
     "test": "vitest run",
-    "gen:api": "openapi-typescript ../docs/03-设计/openapi.yaml --default-non-nullable false -o src/api/generated/schema.d.ts"
+    "gen:api": "openapi-typescript ../docs/03-设计/openapi.yaml --default-non-nullable false -o src/api/generated/schema.d.ts",
+    "check:dist": "node scripts/check-dist.mjs"
   },
   "dependencies": {
     "@vue/devtools-api": "8.2.1",

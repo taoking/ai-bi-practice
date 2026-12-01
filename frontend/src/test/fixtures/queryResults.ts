@@ -1,9 +1,13 @@
 // Query results matching docs/03-设计/spec-samples (dataset 1 in dataset-fixture.json).
 // Specs themselves are not copied here: tests read them from spec-samples directly.
 import type { QueryResult } from '../../api/types'
+import { markFixture } from './marker'
+
+/** Found by `npm run check:dist` if any of this data reaches a production build (marker.ts). */
+export const FIXTURE_MARKER = '__BI_FIXTURE__:queryResults'
 
 /** Result for spec-samples/valid/bar-region-amount.json: SUM(amount) by region. */
-export const barRegionAmount = {
+export const barRegionAmount = markFixture({
   columns: [
     { key: 'd0', kind: 'DIMENSION', fieldId: 101, label: '区域', dataType: 'STRING' },
     {
@@ -24,10 +28,10 @@ export const barRegionAmount = {
   rowCount: 4,
   truncated: false,
   limit: 1000,
-} satisfies QueryResult
+} satisfies QueryResult, FIXTURE_MARKER)
 
 /** An empty result (no rows), e.g. a filter that matches nothing. */
-export const emptyResult = {
+export const emptyResult = markFixture({
   columns: [
     { key: 'd0', kind: 'DIMENSION', fieldId: 101, label: '区域', dataType: 'STRING' },
     {
@@ -43,4 +47,4 @@ export const emptyResult = {
   rowCount: 0,
   truncated: false,
   limit: 1000,
-} satisfies QueryResult
+} satisfies QueryResult, FIXTURE_MARKER)

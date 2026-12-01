@@ -52,9 +52,23 @@ export function checkUsername(value: string): string | null {
   return checkDbIdentifier(value, '用户名')
 }
 
-/** `required`: creating, or testing without a stored password to fall back on. */
-export function checkPassword(value: string, required: boolean): string | null {
-  if (value === '') return required ? '请输入密码' : null
+/**
+ * When the password may be left empty (PRD US-10, US-11):
+ * - `required`: creating, so there is no stored password to fall back on;
+ * - `reentry`: editing, but type, host, port, database or username differs from the stored
+ *   value, so the stored password must not be sent to the new target (#73);
+ * - `optional`: editing the same target; empty keeps the stored password.
+ */
+export type PasswordRule = 'required' | 'reentry' | 'optional'
+
+export const PASSWORD_REENTRY_MESSAGE = '连接目标已改变，请重新输入密码'
+
+export function checkPassword(value: string, rule: PasswordRule): string | null {
+  if (value === '') {
+    if (rule === 'required') return '请输入密码'
+    if (rule === 'reentry') return PASSWORD_REENTRY_MESSAGE
+    return null
+  }
   if (charCount(value) > PASSWORD_MAX) return `密码不超过 ${PASSWORD_MAX} 个字符`
   return null
 }

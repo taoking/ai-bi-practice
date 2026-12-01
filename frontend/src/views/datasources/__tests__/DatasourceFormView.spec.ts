@@ -434,7 +434,7 @@ describe('DatasourceFormView: edit', () => {
 
     expect(wrapper.get('[data-test="check-SUPERUSER"]').text()).toContain('不能接入')
     expect(wrapper.get('[data-test="no-recheck-note"]').text()).toBe(
-      '未修改连接信息，保存时不会重新检查（只改名称、描述、时区时沿用原检查结果）。要换账号，请修改用户名和密码。',
+      '未修改连接信息，保存时不会重新做只读检测（只改名称、描述、时区时沿用原检查结果）。要换账号，请修改用户名和密码。',
     )
     expect(wrapper.find('[data-test="save-blocked-hint"]').exists()).toBe(false)
     expect(saveDisabled(wrapper)).toBe(false)
@@ -447,14 +447,19 @@ describe('DatasourceFormView: edit', () => {
     )
   })
 
-  it('connection unchanged and WRITABLE found: same note, no acknowledgement asked, sends acknowledgeWriteRisk false', async () => {
-    api.testDatasourceConnection.mockResolvedValue(writableResult)
+  // PR #70 review: the note covers every risky level, UNKNOWN included.
+  it.each([
+    ['WRITABLE', writableResult],
+    ['UNKNOWN', unknownResult],
+  ])('connection unchanged and %s found: same note, no acknowledgement asked, sends acknowledgeWriteRisk false', async (level, result) => {
+    api.testDatasourceConnection.mockResolvedValue(result)
     api.updateDatasource.mockResolvedValue(writerDatasource)
     const wrapper = await mountEdit()
 
     await click(wrapper, 'test-connection')
     await fill(wrapper, { name: '只改名称', timezone: 'UTC' })
 
+    expect(wrapper.find(`[data-test="check-${level}"]`).exists()).toBe(true)
     expect(wrapper.find('[data-test="no-recheck-note"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="risk-ack"]').exists()).toBe(false)
     await click(wrapper, 'datasource-submit')
@@ -472,6 +477,131 @@ describe('DatasourceFormView: edit', () => {
 
     expect(wrapper.find('[data-test="check-READ_ONLY"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="no-recheck-note"]').exists()).toBe(false)
+  })
+
+  // US-10, US-11 (#73): the stored password only goes to the stored target.
+  describe('connection target changed: password must be typed again', () => {
+    const REENTRY = '连接目标已改变，请重新输入密码'
+
+    async function setPort(wrapper: VueWrapper, port: string): Promise<void> {
+      const input = wrapper.get('input[name="port"]')
+      await input.setValue(port)
+      await input.trigger('change')
+      await flushPromises()
+    }
+
+    function placeholder(wrapper: VueWrapper): string | undefined {
+      return wrapper.get('input[name="password"]').attributes('placeholder')
+    }
+
+    it.each([
+      ['host', 'evil.example.com'],
+      ['host', 'SAMPLE-PG'],
+      ['database', 'other'],
+      ['username', 'bi_reader'],
+    ])('%s → %s with an empty password: blocks the test and the save before any request', async (name, value) => {
+      const wrapper = await mountEdit()
+
+      await fill(wrapper, { [name]: value })
+      expect(placeholder(wrapper)).toBe(REENTRY)
+
+      await click(wrapper, 'test-connection')
+      await vi.waitFor(() => expect(errorUnder(wrapper, 'password')).toBe(REENTRY))
+      expect(api.testDatasourceConnection).not.toHaveBeenCalled()
+
+      await click(wrapper, 'datasource-submit')
+      await vi.waitFor(() => expect(errorUnder(wrapper, 'password')).toBe(REENTRY))
+      expect(api.updateDatasource).not.toHaveBeenCalled()
+    })
+
+    it('a changed port counts too', async () => {
+      const wrapper = await mountEdit()
+
+      await setPort(wrapper, '5433')
+      expect(placeholder(wrapper)).toBe(REENTRY)
+      await click(wrapper, 'datasource-submit')
+      await vi.waitFor(() => expect(errorUnder(wrapper, 'password')).toBe(REENTRY))
+      expect(api.updateDatasource).not.toHaveBeenCalled()
+
+      await setPort(wrapper, '5432')
+      expect(placeholder(wrapper)).toBe('已设置，留空则不修改')
+    })
+
+    it('changing back to the stored value restores "留空则不修改" and drops the error', async () => {
+      api.testDatasourceConnection.mockResolvedValue(writableResult)
+      const wrapper = await mountEdit()
+
+      await fill(wrapper, { host: 'other-host' })
+      await click(wrapper, 'test-connection')
+      await vi.waitFor(() => expect(errorUnder(wrapper, 'password')).toBe(REENTRY))
+
+      await fill(wrapper, { host: 'sample-pg' })
+      await flushPromises()
+      expect(placeholder(wrapper)).toBe('已设置，留空则不修改')
+      expect(errorUnder(wrapper, 'password')).toBe('')
+
+      await click(wrapper, 'test-connection')
+      const body = api.testDatasourceConnection.mock.calls[0][0] as Record<string, unknown>
+      expect(body).toMatchObject({ datasourceId: writerDatasource.id, host: 'sample-pg' })
+      expect(body).not.toHaveProperty('password')
+    })
+
+    it('with a password typed, the test and the save go through and send it', async () => {
+      api.testDatasourceConnection.mockResolvedValue(readOnlyResult)
+      api.updateDatasource.mockResolvedValue(writerDatasource)
+      const wrapper = await mountEdit()
+
+      await fill(wrapper, { host: 'localhost', username: 'bi_reader', password: 'new-secret' })
+      await click(wrapper, 'test-connection')
+      expect(api.testDatasourceConnection.mock.calls[0][0]).toMatchObject({
+        host: 'localhost',
+        username: 'bi_reader',
+        password: 'new-secret',
+        datasourceId: writerDatasource.id,
+      })
+
+      await click(wrapper, 'datasource-submit')
+      expect(api.updateDatasource).toHaveBeenCalledWith(
+        writerDatasource.id,
+        expect.objectContaining({ host: 'localhost', username: 'bi_reader', password: 'new-secret' }),
+      )
+    })
+
+    it('only name, description or time zone changed: the password may stay empty', async () => {
+      api.updateDatasource.mockResolvedValue(writerDatasource)
+      const wrapper = await mountEdit()
+
+      await fill(wrapper, { name: '改名', description: '说明', timezone: 'UTC' })
+      expect(placeholder(wrapper)).toBe('已设置，留空则不修改')
+      await click(wrapper, 'datasource-submit')
+
+      expect(api.updateDatasource).toHaveBeenCalledTimes(1)
+      expect(api.updateDatasource.mock.calls[0][1]).not.toHaveProperty('password')
+    })
+
+    // Someone else changed the stored target after this page read it: the backend answers.
+    it.each(['test-connection', 'datasource-submit'])(
+      'backend 400 REENTRY_REQUIRED after %s shows under the password',
+      async (button) => {
+        const reentry = new ApiError(400, {
+          code: 'VALIDATION_FAILED',
+          message: '请求参数不合法',
+          fieldErrors: [
+            { field: 'password', code: 'REENTRY_REQUIRED', message: '主机、端口、库名或用户名已改变，请重新输入密码' },
+          ],
+        })
+        api.testDatasourceConnection.mockRejectedValue(reentry)
+        api.updateDatasource.mockRejectedValue(reentry)
+        const wrapper = await mountEdit()
+
+        await click(wrapper, button)
+
+        const call = button === 'test-connection' ? api.testDatasourceConnection : api.updateDatasource
+        expect(call).toHaveBeenCalledTimes(1)
+        await vi.waitFor(() => expect(errorUnder(wrapper, 'password')).toBe('主机、端口、库名或用户名已改变，请重新输入密码'))
+        expect(document.body.textContent).not.toContain('请求参数不合法')
+      },
+    )
   })
 
   it('409 VERSION_CONFLICT opens the conflict dialog; "重新加载" re-reads the detail', async () => {

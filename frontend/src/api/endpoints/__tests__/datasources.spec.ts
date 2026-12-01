@@ -157,6 +157,22 @@ describe('datasources fixtures', () => {
     expect(err.code).toBe('VALIDATION_FAILED')
   })
 
+  it.each([
+    [{ host: 'localhost' }],
+    [{ host: 'SAMPLE-PG' }],
+    [{ port: 5433 }],
+    [{ database: 'other' }],
+    [{ username: 'bi_reader' }],
+    [{ type: 'MYSQL' as DatasourceType }],
+  ])('connection test with the stored password and a changed target %j → REENTRY_REQUIRED', async (change) => {
+    const body = { ...createBody, username: 'bi_writer', password: undefined, datasourceId: 2, ...change }
+    const err = await rejection(fixtures.test(body))
+    expect(err.status).toBe(400)
+    expect(err.fieldErrors).toEqual([expect.objectContaining({ field: 'password', code: 'REENTRY_REQUIRED' })])
+    // A typed password is used as is, whatever the target.
+    await expect(fixtures.test({ ...body, password: 'secret', type: 'POSTGRESQL' })).resolves.toHaveProperty('success')
+  })
+
   it('create follows the US-12 rules', async () => {
     expect((await rejection(fixtures.create({ ...createBody, username: 'postgres' }))).code).toBe(
       'DATASOURCE_SUPERUSER_FORBIDDEN',
@@ -187,6 +203,9 @@ describe('datasources fixtures', () => {
     // Name only: no re-check, so no acknowledgement needed.
     const renamed = await fixtures.update(2, { ...base, name: '改名', timezone: 'Asia/Shanghai', version: 2 })
     expect(renamed.version).toBe(3)
+    // Changed target without a password: re-entry required, checked before the name.
+    const reentry = await rejection(fixtures.update(2, { ...base, name: '示例库（只读）', host: 'localhost', version: 3 }))
+    expect(reentry.fieldErrors).toEqual([expect.objectContaining({ field: 'password', code: 'REENTRY_REQUIRED' })])
     // New password: re-check, acknowledgement needed again.
     expect((await rejection(fixtures.update(2, { ...base, name: '改名', password: 'p2', version: 3 }))).code).toBe(
       'DATASOURCE_WRITE_RISK_UNACKNOWLEDGED',
