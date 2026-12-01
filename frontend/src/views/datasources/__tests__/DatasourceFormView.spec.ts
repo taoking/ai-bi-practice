@@ -119,6 +119,19 @@ describe('DatasourceFormView: create', () => {
     expect(wrapper.get('input[name="password"]').attributes('placeholder')).toBe('')
   })
 
+  // PR #67 review: el-input must pass `list` through to the native input, or the suggestions
+  // vanish silently after an Element Plus upgrade.
+  it('suggests time zones through a datalist on the native input, UTC first', async () => {
+    const wrapper = mountForm()
+    await flushPromises()
+
+    const input = wrapper.get('input[name="timezone"]')
+    expect(input.attributes('list')).toBe('datasource-timezones')
+    const options = wrapper.findAll('datalist#datasource-timezones option').map((o) => o.attributes('value'))
+    expect(options[0]).toBe('UTC')
+    expect(options.filter((v) => v === 'UTC')).toHaveLength(1)
+  })
+
   it('checks fields like the backend before sending (US-10)', async () => {
     const wrapper = mountForm()
     await flushPromises()
