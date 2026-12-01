@@ -1,6 +1,6 @@
-// Fixture data must never reach a production build (架构 §3.1 "mock", #68). api/endpoints/*
-// import it for `npm run dev:fixtures` only; `vite build` drops those branches because
-// USE_FIXTURES is a compile-time `false` there. `npm run check:dist` makes sure it stays so:
+// Fixture data must never reach a production build (架构 §3.1 "mock", #68). It is for unit
+// tests only; if a dev-only fixture mode comes back (架构 §3.1, e.g. Sprint 2), its branches
+// must be dropped by `vite build`. `npm run check:dist` makes sure no fixture is bundled:
 //
 // - every module in src/test/fixtures/ exports `FIXTURE_MARKER` (starting with the prefix
 //   below) and wraps each exported value with `markFixture(value, FIXTURE_MARKER)`;

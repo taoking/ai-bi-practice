@@ -1,4 +1,4 @@
-// Fixed datasource data for unit tests and `npm run dev:fixtures` (架构 §3.1 "mock").
+// Fixed datasource data for unit tests (架构 §3.1 "mock").
 // Accounts follow sample-data/README.md (US-18): bi_reader is read-only, bi_writer may INSERT
 // into sample.feedback, postgres is the superuser. Bound to generated types with `satisfies`.
 import type {
