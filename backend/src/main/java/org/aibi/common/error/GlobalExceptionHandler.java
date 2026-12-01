@@ -11,6 +11,7 @@ import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.ElementKind;
 import jakarta.validation.Path;
 
+import org.aibi.common.web.PayloadTooLargeException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.MessageSourceResolvable;
@@ -49,8 +50,7 @@ import tools.jackson.databind.DatabindException;
  * Turns every exception that reaches Spring MVC into an {@link ErrorBody} (架构 §2.5.4).
  *
  * <p>Ownership rule (架构 §5.4): later issues only add branches here, they do not change existing
- * mappings. Not handled yet, added by the issues that introduce them: {@code PayloadTooLargeException}
- * in the cause chain of {@code HttpMessageNotReadableException} (413),
+ * mappings. Not handled yet, added by the issues that introduce them:
  * {@code DataIntegrityViolationException}, {@code CredentialDecryptException}.
  * {@code VersionConflictException} is an {@link ApiException} and needs no branch of its own.
  */
@@ -73,6 +73,10 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     ResponseEntity<ErrorBody> notReadable(HttpMessageNotReadableException ex, HttpServletRequest request) {
+        // A chunked body that went past the limit fails inside the body reader (架构 §2.5.2 ②): 413, not 400.
+        if (findCause(ex, PayloadTooLargeException.class) != null) {
+            return payloadTooLarge(request);
+        }
         log.debug("unreadable request body", ex);
         DatabindException mapping = findCause(ex, DatabindException.class);
         if (mapping != null && !mapping.getPath().isEmpty()) {
@@ -81,6 +85,12 @@ public class GlobalExceptionHandler {
             return validationFailed(request, List.of(item));
         }
         return ErrorResponses.of(request, ErrorCode.BAD_REQUEST);
+    }
+
+    /** The body limit hit outside a message converter, e.g. code reading the request stream itself. */
+    @ExceptionHandler(PayloadTooLargeException.class)
+    ResponseEntity<ErrorBody> payloadTooLarge(HttpServletRequest request) {
+        return ErrorResponses.of(request, ErrorCode.PAYLOAD_TOO_LARGE);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

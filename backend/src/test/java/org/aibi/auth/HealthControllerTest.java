@@ -7,7 +7,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +18,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import javax.sql.DataSource;
@@ -80,5 +84,58 @@ class HealthControllerTest {
             Thread.sleep(20);
         }
         verify(dataSource, times(2)).getConnection();
+    }
+
+    /**
+     * #60 (PR #59 review): a probe that never returns (network black hole, the cancel request cannot get
+     * through) is given up after its maximum lifetime; the next request starts a fresh probe, which reports UP
+     * as soon as the database answers again.
+     */
+    @Test
+    void aProbeThatNeverReturnsIsAbandonedAfterItsLifetime() throws Exception {
+        CountDownLatch never = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        DataSource dataSource = mock(DataSource.class);
+        Connection healthy = healthyConnection();
+        when(dataSource.getConnection()).thenAnswer(invocation -> {
+            if (calls.incrementAndGet() == 1) {
+                never.await();
+                throw new SQLException("unreachable");
+            }
+            return healthy;
+        });
+        var controller = new HealthController(new JdbcTemplate(dataSource), Duration.ofMillis(100), Duration.ofMillis(500));
+
+        try {
+            assertThat(controller.health().getStatusCode().value()).isEqualTo(503);
+            // Within the lifetime the hanging probe is still shared.
+            assertThat(controller.health().getStatusCode().value()).isEqualTo(503);
+            assertThat(calls).hasValue(1);
+
+            Thread.sleep(600);
+
+            var response = controller.health();
+            assertThat(response.getStatusCode().value()).isEqualTo(200);
+            assertThat(response.getBody()).isEqualTo(Map.of("status", "UP"));
+            assertThat(calls).hasValue(2);
+        } finally {
+            never.countDown();
+        }
+    }
+
+    /** Answers {@code SELECT 1} with 1, the way JdbcTemplate reads it. */
+    private static Connection healthyConnection() throws SQLException {
+        ResultSetMetaData metaData = mock(ResultSetMetaData.class);
+        when(metaData.getColumnCount()).thenReturn(1);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(resultSet.next()).thenReturn(true, false);
+        when(resultSet.getMetaData()).thenReturn(metaData);
+        when(resultSet.getInt(1)).thenReturn(1);
+        when(resultSet.getObject(1)).thenReturn(1);
+        Statement statement = mock(Statement.class);
+        when(statement.executeQuery("SELECT 1")).thenReturn(resultSet);
+        Connection connection = mock(Connection.class);
+        when(connection.createStatement()).thenReturn(statement);
+        return connection;
     }
 }
