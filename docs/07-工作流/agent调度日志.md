@@ -113,4 +113,5 @@
 | 2026-12-02 | D Sprint 1 | reviewer（续用） | 复审 PR #81 第 2 轮 | #36 / PR #81 | 完成，PASS（0 / 1 / 0），已合并 | 2 | 统筹者在本机开着 aibi 项目时实测 E2E_PROJECT=aibi 退出码 2 | 假 docker 复现列表失败退出码 4 |
 | 2026-12-02 | D Sprint 1 | architect（新开） | Sprint 1 第二批回写 | #64 / PR #87 | 完成 | 1 | 用量上限中断后续做 | ADR-004 第 4 版、ADR-006 第 7 版、ADR-007 已接受 |
 | 2026-12-02 | D Sprint 1 | reviewer（续用） | 审 PR #86（E2E job） | #37 / PR #86 | 完成，PASS（0 / 3 / 0），已合并 | 1 | 无 | CI 上 e2e 实跑 80/80 |
-| 2026-12-02 | D Sprint 1 | reviewer（续用） | 审 PR #87 | #64 / PR #87 | 进行中 | 1 | 无 | |
+| 2026-12-02 | D Sprint 1 | reviewer（续用） | 审 PR #87 | #64 / PR #87 | 完成，PASS（0 / 1 / 0），已合并 | 1 | 无 | 建议转 #89 |
+| 2026-12-02 | D Sprint 1 | reviewer（续用） | 审 PR #90（收尾记录） | #88 / PR #90 | 打回，CHANGES（必须 1 / 建议 2 / 疑问 1） | 1 | 无 | 统筹者写的 PR 数、派活次数与实际不符 |

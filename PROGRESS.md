@@ -4,10 +4,10 @@
 
 ## 当前状态
 - 阶段：**Sprint 1 已完成，G3 通过（2026-12-02）** → 下一步 **D Sprint 2：查询链路 + MySQL + 表格/柱/折线/指标卡**（新会话做计划）
-- Sprint 1 结果见 [docs/05-迭代/Sprint-1.md](docs/05-迭代/Sprint-1.md) §6～§8：两端 R=1.0；E2E 80 条本地与 CI 全过；32 个 PR
+- Sprint 1 结果见 [docs/05-迭代/Sprint-1.md](docs/05-迭代/Sprint-1.md) §6～§8：两端 R=1.0；E2E 80 条本地与 CI 全过；合并 34 个 PR
 - G3 决定：容量保持 10/agent；契约差异检查放 Sprint 2 第一批（[关口记录](docs/07-工作流/关口记录.md)）
 - 设计以 main 上 `docs/03-设计/`、`docs/04-决策/` 为准（ADR-001～007）
-- 未关 issue：#37 余项（契约差异检查等，P1）、#45 余项（关卡改用基线分支脚本，P0）、#87 = #64 回写（评审中）、#85、#89（小项）、#19（Sprint 3 前，architect）、#8、#9（P2）
+- 未关 issue：#37 余项（契约差异检查等，P1）、#45 余项（关卡改用基线分支脚本，P0）、#85、#89（小项）、#19（Sprint 3 前，architect）、#8、#9（P2）
 
 ## 阶段进度
 | 阶段 | 内容 | 状态 |
@@ -23,7 +23,7 @@
 
 ## 下一步：Sprint 2 怎么做（新会话）
 1. 开 Sprint 2 计划 issue，按《取舍与版本方案》§4.1 Sprint 2 行（G3 验收已改为表格、柱、折线、指标卡四类）和 PRD 标 Sprint 2 的用户故事拆 issue；写 `docs/05-迭代/Sprint-2.md`。后端计划约 12，超出容量 10，要先说明从哪腾出。
-2. **第一批先做**：统筹者 #37 契约差异检查（先改 ADR-001 锁 oasdiff 版本，再写 `scripts/contract_scope.py`，`CONTRACT_SPRINT=2`）；#45 余项。CI 的 `CONTRACT_SPRINT` 在 Sprint 开始时改。
+2. **第一批先做**：统筹者 #37 契约差异检查（先改 ADR-001 锁 oasdiff 版本，再写 `scripts/contract_scope.py`；在 CI workflow 的 `env` 里**新增** `CONTRACT_SPRINT=2`、`CONTRACT_CUT_TIER=0`，见《架构》§5.2，目前 CI 里还没有这两个变量）；#45 余项。此后每个 Sprint 开始时改 `CONTRACT_SPRINT`。
 3. Sprint 2 开工前：qa 的示例库已含 AVG 期望值（#66）；MySQL 依赖（`mysql-connector-j`、`testcontainers-mysql`）在 Sprint 2 按 ADR-001 加。
 4. 派活沿用 Sprint 1 的做法（见下方备注和 Sprint-1.md §8 复盘）：每个开发 issue 新开 agent；评审 agent 约 20 万 token 换；任务说明写"每完成一块就提交并推送"；合并后确认 MERGED 再清理和派下游。
 
