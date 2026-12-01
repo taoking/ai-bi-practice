@@ -415,8 +415,26 @@ def money(d: Decimal) -> str:
     return f"{d.quantize(Decimal('0.01'))}"
 
 
-def avg(total: Decimal, n: int) -> str:
+def avg(total: Decimal, n: int) -> str | None:
+    """Exact mean rounded to 10 decimals; None when there is nothing to average (SQL AVG of no rows)."""
+    if n == 0:
+        return None
     return f"{(total / n).quantize(Decimal('1e-10'), rounding=ROUND_HALF_EVEN)}"
+
+
+def avg_fields(orders) -> dict:
+    """AVG of each numeric measure column, as SQL computes it (NULLs skipped: discount is nullable).
+
+    Rounded to 10 decimals, so the rounding error is at most 5e-11; compare with
+    relative error 1e-9 (PRD US-24, ADR-007).
+    """
+    discounts = [o.discount for o in orders if o.discount is not None]
+    return {
+        "avg_quantity": avg(Decimal(sum(o.quantity for o in orders)), len(orders)),
+        "avg_unit_price": avg(sum((o.unit_price for o in orders), Decimal("0")), len(orders)),
+        "avg_discount": avg(sum(discounts, Decimal("0")), len(discounts)),
+        "avg_amount": avg(sum((o.amount for o in orders), Decimal("0")), len(orders)),
+    }
 
 
 def week_start(d: date) -> date:
@@ -435,25 +453,22 @@ def year_start(d: date) -> date:
     return date(d.year, 1, 1)
 
 
-def group(orders, key, nulls_last=True):
-    acc: dict = defaultdict(lambda: [0, 0, Decimal("0")])
+def group(orders, key):
+    acc: dict = defaultdict(list)
     for o in orders:
-        a = acc[key(o)]
-        a[0] += 1
-        a[1] += o.quantity
-        a[2] += o.amount
+        acc[key(o)].append(o)
     keys = sorted((k for k in acc if k is not None), key=lambda k: (str(k)))
     if None in acc:
-        keys.append(None)
+        keys.append(None)  # NULL group last
     return [(k, acc[k]) for k in keys]
 
 
 def grouped_json(orders, key, label, with_avg=False):
     result = []
-    for k, (n, qty, amt) in group(orders, key):
-        item = {label: (k.isoformat() if isinstance(k, date) else k), "orders": n, "quantity": qty, "amount": money(amt)}
+    for k, members in group(orders, key):
+        item = {label: (k.isoformat() if isinstance(k, date) else k), **summary(members)}
         if with_avg:
-            item["avg_amount"] = avg(amt, n)
+            item.update(avg_fields(members))
         result.append(item)
     return result
 
@@ -577,7 +592,7 @@ def build_expected(orders: list[Order], rows: dict[str, list[tuple]]) -> dict:
         "tables": tables,
         "sales_orders": {
             "date_range": [START_DATE.isoformat(), END_DATE.isoformat()],
-            "totals": {**summary(orders), "avg_amount": avg(sum((o.amount for o in orders), Decimal("0")), len(orders))},
+            "totals": {**summary(orders), **avg_fields(orders)},
             "null_counts": {
                 "paid_at": sum(o.paid_at is None for o in orders),
                 "city": sum(o.city is None for o in orders),
@@ -592,7 +607,7 @@ def build_expected(orders: list[Order], rows: dict[str, list[tuple]]) -> dict:
             "by_product": grouped_json(orders, lambda o: o.product_code, "product_code"),
             "by_year": grouped_json(orders, lambda o: year_start(o.order_date), "year"),
             "by_quarter": grouped_json(orders, lambda o: quarter_start(o.order_date), "quarter"),
-            "by_month": grouped_json(orders, lambda o: month_start(o.order_date), "month"),
+            "by_month": grouped_json(orders, lambda o: month_start(o.order_date), "month", with_avg=True),
             "by_week": grouped_json(orders, lambda o: week_start(o.order_date), "week"),
             "by_day_focus_week": grouped_json(
                 [o for o in orders if wk_lo <= o.order_date <= wk_hi], lambda o: o.order_date, "day"),
