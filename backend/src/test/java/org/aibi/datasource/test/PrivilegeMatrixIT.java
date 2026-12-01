@@ -29,7 +29,10 @@ class PrivilegeMatrixIT {
     /** Temporary roles of this test, dropped afterwards. */
     private static final List<String> ROLES = List.of("t33_file_reader", "t33_func_reader", "t33_maintainer",
             "t33_bypass", "t33_createdb", "t33_write_all", "t33_schema_create", "t33_db_create", "t33_column",
-            "t33_sequence", "t33_owner", "t33_nologin");
+            "t33_sequence", "t33_owner", "t33_noinherit_su", "t33_set_writer", "t33_inherit_su", "t33_monitor",
+            "t33_set_reader");
+    /** Group roles without LOGIN, reached through membership. */
+    private static final List<String> GROUP_ROLES = List.of("t33_writer_role", "t33_read_role");
 
     static ConnectionTester tester;
 
@@ -57,7 +60,21 @@ class PrivilegeMatrixIT {
                 "CREATE SEQUENCE t33_scratch.counter",
                 "GRANT USAGE ON SCHEMA t33_scratch TO t33_sequence",
                 "GRANT UPDATE ON SEQUENCE t33_scratch.counter TO t33_sequence",
-                "CREATE SCHEMA t33_owned AUTHORIZATION t33_owner"));
+                "CREATE SCHEMA t33_owned AUTHORIZATION t33_owner",
+                // Membership reached with SET ROLE (PR #71 review).
+                "ALTER ROLE t33_noinherit_su NOINHERIT",
+                "GRANT postgres TO t33_noinherit_su",
+                "CREATE ROLE t33_writer_role NOLOGIN",
+                "GRANT USAGE ON SCHEMA sample TO t33_writer_role",
+                "GRANT INSERT ON sample.feedback TO t33_writer_role",
+                "GRANT t33_writer_role TO t33_set_writer WITH INHERIT FALSE",
+                "GRANT postgres TO t33_inherit_su",
+                "GRANT pg_monitor TO t33_monitor",
+                "CREATE ROLE t33_read_role NOLOGIN",
+                "GRANT USAGE ON SCHEMA sample TO t33_read_role",
+                "GRANT SELECT ON sample.regions TO t33_read_role",
+                "ALTER ROLE t33_set_reader NOINHERIT",
+                "GRANT t33_read_role TO t33_set_reader"));
         for (int i = 0; i < 25; i++) {
             sql.add("CREATE TABLE t33_owned.t" + String.format("%02d", i) + " (id int)");
             sql.add("ALTER TABLE t33_owned.t" + String.format("%02d", i) + " OWNER TO t33_owner");
@@ -76,7 +93,58 @@ class PrivilegeMatrixIT {
             sql.add("DROP OWNED BY " + role);
             sql.add("DROP ROLE IF EXISTS " + role);
         }
+        for (String role : GROUP_ROLES) {
+            sql.add("DROP OWNED BY " + role);
+            sql.add("DROP ROLE IF EXISTS " + role);
+        }
         SamplePg.asSuperuser(sql.toArray(String[]::new));
+    }
+
+    // ---- membership reached with SET ROLE (PR #71 review) ---------------------------------------
+
+    @Test
+    void noInheritMemberOfASuperuserIsSuperuser() {
+        PrivilegeReport report = report("t33_noinherit_su", PW);
+
+        assertThat(report.level()).isEqualTo(PrivilegeLevel.SUPERUSER);
+        assertThat(report.findings()).containsExactly(new PrivilegeFinding(Code.ROLE_ATTRIBUTE,
+                "账号可以 SET ROLE 到角色 postgres，该角色是超级用户（SUPERUSER）"));
+    }
+
+    @Test
+    void nonInheritedMemberOfAWriterRoleIsWritable() {
+        PrivilegeReport report = report("t33_set_writer", PW);
+
+        assertThat(report.level()).isEqualTo(PrivilegeLevel.WRITABLE);
+        assertThat(report.findings()).containsExactly(new PrivilegeFinding(Code.TABLE_WRITE,
+                "通过 SET ROLE t33_writer_role：对 sample.feedback 有 INSERT 权限"));
+    }
+
+    @Test
+    void inheritingMemberOfASuperuserIsSuperuser() {
+        PrivilegeReport report = report("t33_inherit_su", PW);
+
+        assertThat(report.level()).isEqualTo(PrivilegeLevel.SUPERUSER);
+        assertThat(report.findings()).extracting(PrivilegeFinding::message)
+                .containsExactly("账号可以 SET ROLE 到角色 postgres，该角色是超级用户（SUPERUSER）");
+    }
+
+    @Test
+    void nonInheritedMemberOfAReadOnlyRoleStaysReadOnly() {
+        PrivilegeReport report = report("t33_set_reader", PW);
+
+        assertThat(report.level()).isEqualTo(PrivilegeLevel.READ_ONLY);
+        assertThat(report.findings()).isEmpty();
+    }
+
+    /** Side effect of WRITABLE_FUNCTIONS: pg_ls_logdir() and friends are granted to pg_monitor. */
+    @Test
+    void pgMonitorMemberIsWritableThroughItsDirectoryFunctions() {
+        PrivilegeReport report = report("t33_monitor", PW);
+
+        assertThat(report.level()).isEqualTo(PrivilegeLevel.WRITABLE);
+        assertThat(report.findings()).extracting(PrivilegeFinding::code).containsOnly(Code.FUNCTION_EXECUTE);
+        assertThat(report.findings()).extracting(PrivilegeFinding::message).contains("账号可以执行函数 pg_ls_logdir()");
     }
 
     // ---- the three sample accounts (US-12 test matrix) ------------------------------------------
