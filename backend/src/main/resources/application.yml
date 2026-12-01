@@ -52,6 +52,9 @@ bi:
   bootstrap:
     admin-username: ${BI_ADMIN_USERNAME:}
     admin-password: ${BI_ADMIN_PASSWORD:}
+  # Request body limit (PRD §2.4): larger bodies get 413 PAYLOAD_TOO_LARGE. Nginx allows 2 MB.
+  web:
+    max-request-bytes: ${BI_MAX_REQUEST_BYTES:1048576}
   # Login rate limit (PRD US-04).
   login:
     max-failures-per-user-ip: ${BI_LOGIN_MAX_FAILURES_PER_USER_IP:5}

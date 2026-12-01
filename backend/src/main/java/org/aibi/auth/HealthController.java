@@ -27,26 +27,39 @@ import org.springframework.web.bind.annotation.RestController;
  * <p>At most one probe runs at a time (single flight): requests arriving while a probe is still running
  * wait for that probe instead of starting another. The endpoint is public, so without this every request
  * during a database outage would leave one more thread waiting in the pool for up to 30 s.
+ *
+ * <p>A shared probe is given up after {@link #PROBE_MAX_LIFETIME} (PR #59 review, #60). When packets to the
+ * database are silently dropped, the statement timeout cannot help: its cancel request goes over the same dead
+ * network, and the probe would hang until the operating system's TCP timeout (often 15 minutes or more), with
+ * every health check joining it and reporting DOWN long after the database is back. After the lifetime the
+ * next request starts a fresh probe; the abandoned one keeps its virtual thread until the socket fails.
  */
 @RestController
 public class HealthController {
 
     private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(2);
+    static final Duration PROBE_MAX_LIFETIME = Duration.ofSeconds(5);
     private static final Executor PROBE_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
 
     private final JdbcTemplate jdbc;
     private final Duration timeout;
+    private final Duration maxLifetime;
     private final AtomicReference<CompletableFuture<Integer>> running = new AtomicReference<>();
 
     @Autowired
     public HealthController(JdbcTemplate jdbc) {
-        this(jdbc, PROBE_TIMEOUT);
+        this(jdbc, PROBE_TIMEOUT, PROBE_MAX_LIFETIME);
     }
 
     HealthController(JdbcTemplate jdbc, Duration timeout) {
+        this(jdbc, timeout, PROBE_MAX_LIFETIME);
+    }
+
+    HealthController(JdbcTemplate jdbc, Duration timeout, Duration maxLifetime) {
         this.jdbc = new JdbcTemplate(jdbc.getDataSource());
         this.jdbc.setQueryTimeout((int) Math.max(1, timeout.toSeconds()));
         this.timeout = timeout;
+        this.maxLifetime = maxLifetime;
     }
 
     @PublicEndpoint
@@ -56,7 +69,7 @@ public class HealthController {
             probe().get(timeout.toMillis(), TimeUnit.MILLISECONDS);
             return ResponseEntity.ok(Map.of("status", "UP"));
         } catch (TimeoutException | ExecutionException e) {
-            // A timed-out probe keeps running and stays shared until the pool gives up on it.
+            // A timed-out probe keeps running and stays shared until it finishes or reaches its maximum lifetime.
             return down();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -72,6 +85,9 @@ public class HealthController {
                 return current;
             }
             CompletableFuture<Integer> fresh = new CompletableFuture<>();
+            // Completes the shared future exceptionally after the lifetime, so isDone() lets the next request
+            // start over even if the JDBC call never returns.
+            fresh.orTimeout(maxLifetime.toMillis(), TimeUnit.MILLISECONDS);
             if (running.compareAndSet(current, fresh)) {
                 PROBE_EXECUTOR.execute(() -> {
                     try {
