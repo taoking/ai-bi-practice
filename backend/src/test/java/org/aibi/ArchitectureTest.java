@@ -19,6 +19,7 @@ import java.util.List;
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaAccess;
 import com.tngtech.archunit.core.domain.JavaClass;
+import com.tngtech.archunit.core.domain.JavaFieldAccess;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.junit.AnalyzeClasses;
@@ -144,17 +145,22 @@ class ArchitectureTest {
             return module(root, "dashboard", queryPublicPart(root), "user.api..", "dataset.api..", "chart.api..");
         }
 
+        /*
+         * Rule 2 matches borrow / evict by method name and declaring class with any parameters, and covers
+         * method references too, so changing the signature cannot make the rule pass vacuously (PR #53 review).
+         */
+
         static ArchRule borrowCallers(String root) {
             return noClasses().that().resideOutsideOfPackages(
                             root + ".query..", root + ".datasource.metadata..", root + ".datasource.pool..")
-                    .should().callMethod(poolRegistry(root), "borrow", "long")
+                    .should().accessTargetWhere(poolRegistryMethod(root, "borrow"))
                     .because("only the query module and metadata sync borrow datasource connections (ADR-002 §6)");
         }
 
         static ArchRule evictCallers(String root) {
             return noClasses().that().doNotHaveFullyQualifiedName(root + ".datasource.DatasourceService")
                     .and().resideOutsideOfPackage(root + ".datasource.pool..")
-                    .should().callMethod(poolRegistry(root), "evict", "long")
+                    .should().accessTargetWhere(poolRegistryMethod(root, "evict"))
                     .because("pools are evicted only after a datasource changes (架构 §2.7.1)");
         }
 
@@ -269,8 +275,12 @@ class ArchitectureTest {
                     root + ".query.spec..", root + ".query.spi..")).as("public part of query");
         }
 
-        private static String poolRegistry(String root) {
-            return root + ".datasource.pool.DatasourcePoolRegistry";
+        /** Calls of and method references to {@code DatasourcePoolRegistry.<name>}, whatever the parameters. */
+        private static DescribedPredicate<JavaAccess<?>> poolRegistryMethod(String root, String name) {
+            String owner = root + ".datasource.pool.DatasourcePoolRegistry";
+            return describe(owner + "." + name + "(..) with any parameters",
+                    access -> !(access instanceof JavaFieldAccess) && access.getName().equals(name)
+                            && access.getTargetOwner().getFullName().equals(owner));
         }
 
         private static ArchCondition<JavaMethod> haveExactlyOneOf(List<String> annotations) {
