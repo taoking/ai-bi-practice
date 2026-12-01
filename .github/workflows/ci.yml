@@ -14,6 +14,10 @@ jobs:
         run: python3 scripts/check_links.py
       - name: review-gate 脚本单测
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: 契约 lint（Redocly，版本见 ADR-001）
+        run: npx --yes @redocly/cli@2.84.0 lint --config docs/03-设计/redocly.yaml docs/03-设计/openapi.yaml
+      - name: 示例库生成产物未过期
+        run: python3 sample-data/generate.py --check
 
   # 后端、前端在 G1 定技术栈后补全；目录不存在时跳过，保证空项目也是绿的
   backend:
@@ -48,6 +52,6 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - if: steps.detect.outputs.exists == 'true'
         working-directory: frontend
-        run: npm ci && npm run gen:api && git diff --exit-code -- src/api/generated && npm run typecheck && npm run lint && npm run build && npm test
+        run: npm ci && npm run gen:api && { test -z "$(git status --porcelain -- src/api/generated)" || { git status --porcelain -- src/api/generated; echo "::error::生成的类型与 openapi.yaml 不一致，请运行 npm run gen:api 并提交"; exit 1; }; } && npm run typecheck && npm run lint && npm run build && npm test
       - if: steps.detect.outputs.exists != 'true'
         run: echo "frontend 尚未创建，跳过"
