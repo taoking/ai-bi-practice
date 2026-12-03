@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
@@ -25,6 +26,7 @@ import org.aibi.datasource.privilege.MysqlGrant.ScopeKind;
 import org.aibi.datasource.privilege.PrivilegeFinding.Code;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -185,7 +187,20 @@ class MysqlPrivilegeInspectorTest {
                 new PrivilegeFinding(Code.DATABASE_PRIVILEGE, "对库 sample 有 EXECUTE、GRANT OPTION 权限"),
                 new PrivilegeFinding(Code.TABLE_PRIVILEGE, "对 sample.regions 有 UPDATE（部分列） 权限"),
                 new PrivilegeFinding(Code.TABLE_PRIVILEGE, "对存储过程 sample.p93 有 EXECUTE 权限"),
-                new PrivilegeFinding(Code.GLOBAL_PRIVILEGE, "账号可以代理 bi_reader@% 登录（PROXY 权限）"));
+                new PrivilegeFinding(Code.GLOBAL_PRIVILEGE, "账号可以代理账号 'bi_reader'@'%'（PROXY 权限）"));
+    }
+
+    /** #115: root's default {@code PROXY ON ''@''} covers every account; it stays WRITABLE (#113 review). */
+    @Test
+    void proxyOnTheAnonymousAccountReadsAsAnyAccount() {
+        grants("GRANT PROXY ON ``@`` TO `root`@`localhost` WITH GRANT OPTION", "GRANT PROXY ON ``@`%` TO `u`@`%`");
+
+        PrivilegeReport report = inspect();
+
+        assertThat(report.level()).isEqualTo(PrivilegeLevel.WRITABLE);
+        assertThat(report.findings()).containsExactly(
+                new PrivilegeFinding(Code.GLOBAL_PRIVILEGE, "账号可以代理任意账号（PROXY、GRANT OPTION 权限）"),
+                new PrivilegeFinding(Code.GLOBAL_PRIVILEGE, "账号可以代理账号 ''@'%'（PROXY 权限）"));
     }
 
     @Test
@@ -266,8 +281,47 @@ class MysqlPrivilegeInspectorTest {
         PrivilegeReport report = inspect();
 
         assertThat(report.level()).isEqualTo(PrivilegeLevel.UNKNOWN);
-        assertThat(report.findings()).containsExactly(new PrivilegeFinding(Code.GRANT_UNPARSEABLE,
-                "无法解析授权语句，无法判定账号权限：GRANT SELECT ON `s`.* TO `u`@`%` AS `x`@`%`"));
+        assertThat(report.findings()).containsExactly(
+                new PrivilegeFinding(Code.GRANT_UNPARSEABLE, "无法解析 SHOW GRANTS 的第 2 行，无法判定账号权限"));
+    }
+
+    /**
+     * #115: a row MySQL 8 never prints but MariaDB (or an older server) does carries a password hash; the finding,
+     * stored in the metadata database and returned in the 422 details, must not quote it.
+     */
+    @Test
+    void anUnparseableRowIsNotQuoted() {
+        String hash = "*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9";
+        grants("GRANT USAGE ON *.* TO `u`@`%` IDENTIFIED BY PASSWORD '" + hash + "'",
+                "GRANT SELECT ON `sample`.* TO `u`@`%`");
+
+        PrivilegeReport report = inspect();
+
+        assertThat(report.level()).isEqualTo(PrivilegeLevel.UNKNOWN);
+        assertThat(report.findings()).extracting(PrivilegeFinding::message)
+                .containsExactly("无法解析 SHOW GRANTS 的第 1 行，无法判定账号权限")
+                .noneMatch(m -> m.contains(hash) || m.contains("IDENTIFIED") || m.contains("`u`"));
+    }
+
+    /** #115: MariaDB 10.x / 11.x pass the 8.0 number check; it is recognized by its version text instead. */
+    @ParameterizedTest
+    @CsvSource({"11.4.2-MariaDB-ubu2404, 110402", "10.11.6-MariaDB, 101106", "10.6.18-mariadb-log, 100618"})
+    void mariaDbIsUnsupportedWithoutRunningAnything(String version, int number) {
+        Connection connection = mock(Connection.class);
+
+        PrivilegeReport report = new MysqlPrivilegeInspector().inspect(connection, version, number);
+
+        assertThat(report.level()).isEqualTo(PrivilegeLevel.UNKNOWN);
+        assertThat(report.findings()).containsExactly(new PrivilegeFinding(Code.VERSION_UNSUPPORTED,
+                "数据库是 MariaDB，只支持 MySQL 8.0 及以上，无法判定账号权限"));
+        verifyNoInteractions(connection);
+    }
+
+    @Test
+    void mysqlVersionTextsAreNotMariaDb() {
+        assertThat(MysqlPrivilegeInspector.isMariaDb("8.4.13")).isFalse();
+        assertThat(MysqlPrivilegeInspector.isMariaDb("8.0.46-log")).isFalse();
+        assertThat(MysqlPrivilegeInspector.isMariaDb(null)).isFalse();
     }
 
     @Test
@@ -283,7 +337,7 @@ class MysqlPrivilegeInspectorTest {
 
     @Test
     void versionsBelow80AreUnknownWithoutRunningAnything() {
-        PrivilegeReport report = new MysqlPrivilegeInspector().inspect(mock(Connection.class), 50744);
+        PrivilegeReport report = new MysqlPrivilegeInspector().inspect(mock(Connection.class), "5.7.44", 50744);
 
         assertThat(report.level()).isEqualTo(PrivilegeLevel.UNKNOWN);
         assertThat(report.findings()).extracting(PrivilegeFinding::code).containsExactly(Code.VERSION_UNSUPPORTED);
@@ -303,7 +357,7 @@ class MysqlPrivilegeInspectorTest {
                 when(statement.executeQuery(anyString())).thenAnswer(call -> resultSet(call.getArgument(0)));
                 return statement;
             });
-            return new MysqlPrivilegeInspector().inspect(connection, MYSQL84);
+            return new MysqlPrivilegeInspector().inspect(connection, "8.4.13", MYSQL84);
         } catch (SQLException e) {
             throw new AssertionError(e);
         }

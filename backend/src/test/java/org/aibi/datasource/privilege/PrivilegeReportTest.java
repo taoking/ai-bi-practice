@@ -34,7 +34,7 @@ class PrivilegeReportTest {
     @Test
     void serversOlderThanPg13AreUnknownWithoutRunningAnyCheck() {
         // A null connection proves nothing is executed.
-        PrivilegeReport report = new PostgresPrivilegeInspector().inspect(null, 120015);
+        PrivilegeReport report = new PostgresPrivilegeInspector().inspect(null, "12.15", 120015);
 
         assertThat(report.level()).isEqualTo(PrivilegeLevel.UNKNOWN);
         assertThat(report.findings()).extracting(PrivilegeFinding::code).containsExactly(Code.VERSION_UNSUPPORTED);
