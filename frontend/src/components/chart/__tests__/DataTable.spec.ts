@@ -68,6 +68,25 @@ describe('DataTable (US-42)', () => {
     expect(firstCells(w).slice(0, 2)).toEqual(['1', '2'])
   })
 
+  it('keeps the sort on the same column (by key) when new data reorders or drops columns', async () => {
+    const w = mountTable({ truncated: true })
+    await flushPromises()
+    w.findComponent(ElTable).vm.$emit('sort-change', { prop: 'c0', order: 'descending' })
+    await flushPromises()
+
+    // Same columns, swapped: still sorted by 序号 (c0), now the second cell.
+    const swapped = [columns[1], columns[0]]
+    await w.setProps({ columns: swapped, rows: rows.map(([a, b]) => [b, a]) })
+    await flushPromises()
+    expect(bodyRows(w).slice(0, 2).map((r) => r.findAll('td')[1].text())).toEqual(['119', '118'])
+
+    // c0 gone: no sort (fetched order), no hint.
+    await w.setProps({ columns: [columns[1]], rows: rows.map(([, b]) => [b]) })
+    await flushPromises()
+    expect(firstCells(w).slice(0, 2)).toEqual(['r1', 'r2'])
+    expect(w.find('[data-testid="sort-hint"]').exists()).toBe(false)
+  })
+
   it('clicking a header sorts too', async () => {
     const w = mountTable()
     await flushPromises()

@@ -24,12 +24,22 @@ const emit = defineEmits<{ rendered: [] }>()
 
 const page = ref(1)
 const size = ref(props.pageSize)
-const sort = ref<{ index: number; direction: SortDirection } | null>(null)
+/**
+ * The header sort, by column key (like el-table's own sort state): new data with other or
+ * reordered columns keeps sorting the same column, or none when it is gone.
+ */
+const sort = ref<{ key: string; direction: SortDirection } | null>(null)
+
+/** Index of the sorted column in the current data; -1 when unsorted. */
+const sortIndex = computed(() => {
+  const s = sort.value
+  return s ? props.columns.findIndex((c) => c.key === s.key) : -1
+})
 
 const sortedRows = computed(() => {
   const s = sort.value
-  const column = s && props.columns[s.index]
-  return s && column ? sortRows(props.rows, s.index, s.direction, column.dataType) : props.rows
+  const index = sortIndex.value
+  return s && index >= 0 ? sortRows(props.rows, index, s.direction, props.columns[index].dataType) : props.rows
 })
 
 /** The rows of the current page, as el-table records keyed by column key. */
@@ -45,8 +55,7 @@ interface SortChange {
 }
 
 function onSortChange({ prop, order }: SortChange): void {
-  const index = props.columns.findIndex((c) => c.key === prop)
-  sort.value = index >= 0 && order ? { index, direction: order === 'ascending' ? 'ASC' : 'DESC' } : null
+  sort.value = prop && order ? { key: prop, direction: order === 'ascending' ? 'ASC' : 'DESC' } : null
   page.value = 1
 }
 
@@ -88,7 +97,7 @@ function cell(row: Record<string, CellValue>, column: ResultColumn): string {
     data-testid="data-table"
   >
     <div
-      v-if="truncated && sort"
+      v-if="truncated && sortIndex >= 0"
       class="data-table__sort-hint"
       data-testid="sort-hint"
     >
