@@ -1,0 +1,60 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`bar module (US-43) > render snapshot 1`] = `
+{
+  "kind": "echarts",
+  "option": {
+    "grid": {
+      "bottom": 12,
+      "left": 12,
+      "outerBoundsContain": "axisLabel",
+      "outerBoundsMode": "same",
+      "right": 24,
+      "top": 40,
+    },
+    "legend": {
+      "show": true,
+      "top": 0,
+      "type": "scroll",
+    },
+    "series": [
+      {
+        "data": [
+          12890.5,
+          9800,
+          7650.25,
+          120,
+        ],
+        "label": {
+          "formatter": [Function],
+          "position": "top",
+          "show": false,
+        },
+        "name": "金额（求和）",
+        "type": "bar",
+      },
+    ],
+    "tooltip": {
+      "axisPointer": {
+        "type": "shadow",
+      },
+      "confine": true,
+      "formatter": [Function],
+      "trigger": "axis",
+    },
+    "xAxis": {
+      "data": [
+        "华东",
+        "华北",
+        "华南",
+        "—",
+      ],
+      "inverse": false,
+      "type": "category",
+    },
+    "yAxis": {
+      "type": "value",
+    },
+  },
+}
+`;
