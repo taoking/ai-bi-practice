@@ -1,14 +1,28 @@
 package org.aibi.datasource.test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
+import java.sql.SQLException;
 import java.time.ZoneId;
+import java.util.List;
 
+import org.aibi.datasource.api.ConnectionFailureReason;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.connect.ConnectionSpec;
+import org.aibi.datasource.connect.DatasourceProperties;
+import org.aibi.datasource.connect.DriverDataSourceFactory;
 import org.junit.jupiter.api.Test;
 
 /** The MySQL helpers of {@link ConnectionTester}; the real connections are covered by MysqlConnectionIT. */
 class ConnectionTesterTest {
+
+    private static final ConnectionTester TESTER = new ConnectionTester(mock(DriverDataSourceFactory.class), List.of(),
+            new DatasourceProperties(5, List.of(), new DatasourceProperties.Pool(5, 5000, 600000)));
+
+    private static ConnectionSpec spec(DatabaseKind kind, String password) {
+        return new ConnectionSpec(kind, "db.example", 3306, "no_such_db", "bi_reader", password, ZoneId.of("UTC"));
+    }
 
     @Test
     void mysqlVersionNumbers() {
@@ -21,6 +35,38 @@ class ConnectionTesterTest {
         assertThat(ConnectionTester.mysqlVersionNumber("v8.4.13")).isZero();
         assertThat(ConnectionTester.mysqlVersionNumber("8.100.1")).isZero();
         assertThat(ConnectionTester.mysqlVersionNumber(null)).isZero();
+    }
+
+    /** #115: MySQL 1044 stays OTHER but says that the database is missing or not accessible. */
+    @Test
+    void mysql1044SaysTheDatabaseIsMissingOrNotAccessible() {
+        SQLException denied = new SQLException("Access denied for user 'bi_reader'@'%' to database 'no_such_db'",
+                "42000", 1044);
+
+        String message = TESTER.message(ConnectionFailureReason.OTHER, denied, spec(DatabaseKind.MYSQL, "pw"));
+
+        assertThat(message).startsWith("连接失败（SQLSTATE 42000）：库不存在或账号无权访问，请检查数据库名和账号授权（Access denied")
+                .endsWith("to database 'no_such_db'）")
+                .doesNotContain("bi_reader");
+    }
+
+    @Test
+    void mysql1044KeepsTheHintWhenTheDetailIsDropped() {
+        SQLException denied = new SQLException("Access denied, echoing Secret-1", "42000", 1044);
+
+        assertThat(TESTER.message(ConnectionFailureReason.OTHER, denied, spec(DatabaseKind.MYSQL, "Secret-1")))
+                .isEqualTo("连接失败（SQLSTATE 42000）：库不存在或账号无权访问，请检查数据库名和账号授权");
+    }
+
+    @Test
+    void otherErrorsAndPostgresGetNoHint() {
+        SQLException other = new SQLException("Something else", "HY000", 1105);
+        SQLException pg1044 = new SQLException("Something else", "XX000", 1044);
+
+        assertThat(TESTER.message(ConnectionFailureReason.OTHER, other, spec(DatabaseKind.MYSQL, "pw")))
+                .isEqualTo("连接失败（SQLSTATE HY000）：Something else");
+        assertThat(TESTER.message(ConnectionFailureReason.OTHER, pg1044, spec(DatabaseKind.POSTGRESQL, "pw")))
+                .isEqualTo("连接失败（SQLSTATE XX000）：Something else");
     }
 
     @Test

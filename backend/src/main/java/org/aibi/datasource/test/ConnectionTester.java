@@ -47,6 +47,8 @@ public class ConnectionTester {
     private static final Duration SOCKET_TIMEOUT_MARGIN = Duration.ofSeconds(5);
     /** 架构 §2.8.3. */
     static final String TIMEZONE_UNSUPPORTED_MESSAGE = "该 MySQL 实例未安装时区表，请安装或改用 UTC";
+    /** MySQL 1044 stays {@code OTHER} (架构 §2.7.3); this says what it means (#115). */
+    static final String DATABASE_ACCESS_DENIED_HINT = "库不存在或账号无权访问，请检查数据库名和账号授权";
     private static final Pattern MYSQL_VERSION = Pattern.compile("(\\d{1,4})\\.(\\d{1,3})\\.(\\d{1,3})");
     /** Result of {@link #checkTimeZone}'s run when everything passed; never returned to callers. */
     private static final ConnectionTestResult CHECKED = ConnectionTestResult.succeeded("", new PrivilegeReport(
@@ -131,7 +133,7 @@ public class ConnectionTester {
             }
             return ReadOnlySession.withReadOnly(connection, spec.kind(), timeout, spec.timezone(), c -> {
                 ServerVersion version = serverVersion(c, spec.kind());
-                PrivilegeReport privilege = inspector(spec.kind()).inspect(c, version.number());
+                PrivilegeReport privilege = inspector(spec.kind()).inspect(c, version.text(), version.number());
                 return ConnectionTestResult.succeeded(version.display(), privilege);
             });
         } catch (SQLException e) {
@@ -170,14 +172,14 @@ public class ConnectionTester {
                     ResultSet rs = statement.executeQuery()) {
                 rs.next();
                 String version = rs.getString(1);
-                return new ServerVersion("MySQL " + version, mysqlVersionNumber(version));
+                return new ServerVersion("MySQL " + version, version, mysqlVersionNumber(version));
             }
         }
         String sql = "SELECT current_setting('server_version'), current_setting('server_version_num')::int";
         try (PreparedStatement statement = connection.prepareStatement(sql);
                 ResultSet rs = statement.executeQuery()) {
             rs.next();
-            return new ServerVersion("PostgreSQL " + rs.getString(1), rs.getInt(2));
+            return new ServerVersion("PostgreSQL " + rs.getString(1), rs.getString(1), rs.getInt(2));
         }
     }
 
@@ -207,7 +209,10 @@ public class ConnectionTester {
         return ConnectionTestResult.failed(reason, message(reason, e, spec));
     }
 
-    /** Chinese message of US-11. Only {@code OTHER} adds the driver's message, cleaned and checked for the password. */
+    /**
+     * Chinese message of US-11. Only {@code OTHER} adds the driver's message, cleaned and checked for the password;
+     * for MySQL 1044 it also says that the database is missing or not accessible.
+     */
     String message(ConnectionFailureReason reason, SQLException e, ConnectionSpec spec) {
         return switch (reason) {
             case HOST_UNREACHABLE -> "无法连接到主机或端口被拒绝，请检查主机名、端口和网络";
@@ -231,12 +236,17 @@ public class ConnectionTester {
         String detail = ConnectionErrors.sanitize(e.getMessage(), spec.identity());
         boolean leaksPassword = !spec.password().isEmpty() && detail.contains(spec.password());
         String state = e.getSQLState() == null ? "" : "（SQLSTATE " + e.getSQLState() + "）";
+        if (ConnectionErrors.isDatabaseAccessDenied(e, spec.kind())) {
+            String hint = "连接失败" + state + "：" + DATABASE_ACCESS_DENIED_HINT;
+            return detail.isEmpty() || leaksPassword ? hint : hint + "（" + detail + "）";
+        }
         if (detail.isEmpty() || leaksPassword) {
             return "连接失败" + state;
         }
         return "连接失败" + state + "：" + detail;
     }
 
-    private record ServerVersion(String display, int number) {
+    /** @param text the server's version text as read, passed to the inspector */
+    private record ServerVersion(String display, String text, int number) {
     }
 }

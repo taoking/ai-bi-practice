@@ -84,7 +84,7 @@ class PostgresPrivilegeInspectorTest {
 
     @Test
     void versionsBelowPg13AreUnknownWithoutAnyStatement() {
-        PrivilegeReport report = new PostgresPrivilegeInspector().inspect(mock(Connection.class), 120015);
+        PrivilegeReport report = new PostgresPrivilegeInspector().inspect(mock(Connection.class), "12.15", 120015);
 
         assertThat(report.level()).isEqualTo(PrivilegeLevel.UNKNOWN);
         assertThat(report.findings()).extracting(PrivilegeFinding::code).containsExactly(Code.VERSION_UNSUPPORTED);
@@ -102,7 +102,7 @@ class PostgresPrivilegeInspectorTest {
             Connection connection = mock(Connection.class);
             when(connection.createArrayOf(anyString(), any())).thenReturn(mock(Array.class));
             when(connection.prepareStatement(anyString())).thenAnswer(invocation -> statement(invocation.getArgument(0)));
-            return new PostgresPrivilegeInspector().inspect(connection, PG18);
+            return new PostgresPrivilegeInspector().inspect(connection, "18.7", PG18);
         } catch (SQLException e) {
             throw new IllegalStateException(e);
         }

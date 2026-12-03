@@ -96,7 +96,7 @@ public class PostgresPrivilegeInspector implements PrivilegeInspector {
     }
 
     @Override
-    public PrivilegeReport inspect(Connection connection, int serverVersionNum) {
+    public PrivilegeReport inspect(Connection connection, String serverVersion, int serverVersionNum) {
         PrivilegeReport.Builder report = new PrivilegeReport.Builder();
         if (serverVersionNum < MIN_VERSION_NUM) {
             report.add(PrivilegeLevel.UNKNOWN, Code.VERSION_UNSUPPORTED,

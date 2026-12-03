@@ -35,6 +35,8 @@ public final class ConnectionErrors {
     private static final int MYSQL_ACCESS_DENIED = 1045;
     /** ER_BAD_DB_ERROR. */
     private static final int MYSQL_UNKNOWN_DATABASE = 1049;
+    /** ER_DBACCESS_DENIED_ERROR: the database is missing or the account may not use it. */
+    private static final int MYSQL_DATABASE_ACCESS_DENIED = 1044;
     /** ER_QUERY_TIMEOUT ({@code max_execution_time}), ER_QUERY_INTERRUPTED ({@code KILL QUERY}). */
     private static final Set<Integer> MYSQL_TIMEOUT_CODES = Set.of(3024, 1317);
 
@@ -191,6 +193,14 @@ public final class ConnectionErrors {
             return ConnectionFailureReason.HOST_UNREACHABLE;
         }
         return ConnectionFailureReason.OTHER;
+    }
+
+    /**
+     * MySQL 1044 at connect time: the database does not exist or the account may not use it; MySQL does not say
+     * which. Stays {@code OTHER} (see {@link #classifyMysqlConnect}); the caller only adds a hint to the message.
+     */
+    public static boolean isDatabaseAccessDenied(SQLException e, DatabaseKind kind) {
+        return kind == DatabaseKind.MYSQL && errorCode(e) == MYSQL_DATABASE_ACCESS_DENIED;
     }
 
     /**

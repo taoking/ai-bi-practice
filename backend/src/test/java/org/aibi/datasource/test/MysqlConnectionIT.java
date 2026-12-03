@@ -147,6 +147,7 @@ class MysqlConnectionIT {
 
         assertThat(root.failure().reason()).isEqualTo(ConnectionFailureReason.DATABASE_NOT_FOUND);
         assertThat(reader.failure().reason()).isEqualTo(ConnectionFailureReason.OTHER);
+        assertThat(reader.failure().message()).contains("库不存在或账号无权访问"); // #115
         assertThat(reader.failure().message()).doesNotContain(SampleMysql.READER_PASSWORD, SampleMysql.READER + "'@");
     }
 
