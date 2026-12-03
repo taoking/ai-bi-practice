@@ -42,11 +42,22 @@ record DatasourceResponse(
     record WriteRiskAcknowledgement(Long userId, String userName, Instant acknowledgedAt) {
     }
 
-    /** openapi {@code DatasourceSync}: always {@code NEVER} until metadata sync arrives (US-16, Sprint 3). */
+    /**
+     * openapi {@code DatasourceSync}: always {@code NEVER} until metadata sync arrives (US-16, Sprint 3).
+     * The optional fields are left out of the JSON when {@code null}, as the contract does not type them nullable.
+     */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    record Sync(String status, boolean truncated) {
+    record Sync(
+            String status,
+            Instant startedAt,
+            Instant finishedAt,
+            Instant lastSucceededAt,
+            Integer tableCount,
+            Integer columnCount,
+            boolean truncated,
+            String errorMessage) {
 
-        static final Sync NEVER = new Sync("NEVER", false);
+        static final Sync NEVER = new Sync("NEVER", null, null, null, null, null, false, null);
     }
 
     static DatasourceResponse from(Datasource d, String ownerName) {
