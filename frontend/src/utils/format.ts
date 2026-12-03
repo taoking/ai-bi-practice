@@ -1,4 +1,5 @@
 // Display formats (架构 §3.1).
+import type { TimeGrain } from '../api/types'
 
 function pad(n: number): string {
   return String(n).padStart(2, '0')
@@ -9,4 +10,49 @@ export function formatDateTime(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+// ---- Query result values (PRD US-23, US-24) ----
+
+/** Plain digits (no grouping, no exponent), at most two decimals. */
+const numberFormat = new Intl.NumberFormat('en-US', {
+  maximumFractionDigits: 2,
+  useGrouping: false,
+})
+
+/**
+ * A number from a query result for display (US-24): integers as they are, decimals with at most
+ * two places (`12890.5`, `7650.26`). Never uses scientific notation (ADR-007 rule 4). Non-finite
+ * input is returned as `String(n)`.
+ */
+export function formatNumber(n: number): string {
+  if (!Number.isFinite(n)) return String(n)
+  const text = numberFormat.format(n)
+  // -0 and small negatives such as -0.001 round to "-0": show them as 0.
+  return text === '-0' ? '0' : text
+}
+
+const DATE = /^(\d{4})-(\d{2})-(\d{2})$/
+
+/**
+ * A time-grain group value (`YYYY-MM-DD`, the first day of the period, US-23) for display:
+ * `DAY` → `2026-01-01`, `WEEK` → `2025-12-29 周`, `MONTH` → `2026-01`, `QUARTER` → `2026 Q1`,
+ * `YEAR` → `2026`. Without a grain, or when the value is not `YYYY-MM-DD`, returns it unchanged.
+ */
+export function formatTimeGrain(value: string, grain: TimeGrain | undefined): string {
+  const m = DATE.exec(value)
+  if (!grain || !m) return value
+  const [, year, month] = m
+  switch (grain) {
+    case 'DAY':
+      return value
+    case 'WEEK':
+      return `${value} 周`
+    case 'MONTH':
+      return `${year}-${month}`
+    case 'QUARTER':
+      return `${year} Q${Math.floor((Number(month) - 1) / 3) + 1}`
+    case 'YEAR':
+      return year
+  }
 }
