@@ -10,6 +10,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import org.junit.jupiter.api.Test;
+import org.aibi.common.security.CurrentUser;
+import org.aibi.common.web.PageQuery;
+import org.springdoc.core.utils.SpringDocUtils;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -19,6 +22,7 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.csrf.CsrfToken;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -30,10 +34,22 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>{@code /error} is the servlet error dispatch target ({@code ApiErrorController}), not an API
  * operation of the contract, so it is excluded from the export.
  *
+ * <p>The springdoc properties only make the export describe what the controllers actually bind;
+ * {@link CsrfToken} and the {@link CurrentUser} principal are resolved by Spring Security, not sent by
+ * clients; {@link PageQuery} is built by
+ * {@code PageQueryArgumentResolver} from the raw query parameters that {@link PageQueryParams} lists.
+ *
  * <p>The application's security chain denies everything outside {@code /api/**}; {@link ApiDocsAccess}
  * opens {@code /v3/api-docs} in this test only (production has neither springdoc nor this chain).
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "springdoc.paths-to-exclude=/error")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "springdoc.paths-to-exclude=/error",
+        // request records share simple names (UserRequests.Create, DatasourceRequests.Create)
+        "springdoc.use-fqn=true",
+        // PageQuery is bound from page/size/sort/q, not one object parameter
+        "springdoc.default-flat-param-object=true",
+        "springdoc.default-produces-media-type=application/json"
+})
 @Import({TestcontainersConfig.class, OpenApiExportIT.ApiDocsAccess.class})
 class OpenApiExportIT {
 
@@ -62,8 +78,19 @@ class OpenApiExportIT {
         Files.writeString(EXPORT, response.body());
     }
 
+    /** The query parameters behind {@link PageQuery} as clients send them (PRD §2.6). */
+    record PageQueryParams(Integer page, Integer size, String sort, String q) {
+    }
+
     @TestConfiguration(proxyBeanMethods = false)
     static class ApiDocsAccess {
+
+        static {
+            SpringDocUtils.getConfig()
+                    .addRequestWrapperToIgnore(CsrfToken.class)
+                    .addRequestWrapperToIgnore(CurrentUser.class)
+                    .replaceParameterObjectWithClass(PageQuery.class, PageQueryParams.class);
+        }
 
         @Bean
         @Order(Ordered.HIGHEST_PRECEDENCE)
