@@ -110,13 +110,39 @@ describe('DatasourceFormView: create', () => {
     expect(push).toHaveBeenCalledWith({ name: 'datasources' })
   })
 
-  it('offers PostgreSQL only; MySQL is shown but not selectable yet', async () => {
+  it('offers PostgreSQL and MySQL, both selectable (US-15)', async () => {
     const wrapper = mountForm()
     await flushPromises()
     expect(wrapper.get('[data-test="type-POSTGRESQL"]').classes()).not.toContain('is-disabled')
-    expect(wrapper.get('[data-test="type-MYSQL"]').classes()).toContain('is-disabled')
-    expect(wrapper.get('[data-test="type-MYSQL"]').text()).toContain('暂未开放')
+    expect(wrapper.get('[data-test="type-MYSQL"]').classes()).not.toContain('is-disabled')
+    expect(wrapper.get('[data-test="type-MYSQL"]').text()).toBe('MySQL')
     expect(wrapper.get('input[name="password"]').attributes('placeholder')).toBe('')
+  })
+
+  it('creates a MySQL datasource: the port defaults to 3306 and the body says type MYSQL (US-15)', async () => {
+    api.createDatasource.mockResolvedValue({ ...writerDatasource, name: '示例 MySQL', type: 'MYSQL', port: 3306 })
+    const wrapper = mountForm()
+    await flushPromises()
+
+    await wrapper.get('[data-test="type-MYSQL"] input').setValue(true)
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('input[name="port"]').element.value).toBe('3306')
+
+    await fill(wrapper, { ...VALID, name: '示例 MySQL', host: 'sample-mysql' })
+    await click(wrapper, 'datasource-submit')
+
+    expect(api.createDatasource).toHaveBeenCalledWith({
+      name: '示例 MySQL',
+      type: 'MYSQL',
+      host: 'sample-mysql',
+      port: 3306,
+      database: 'sample',
+      username: 'bi_reader',
+      password: 'secret',
+      timezone: 'UTC',
+      acknowledgeWriteRisk: false,
+    })
+    expect(push).toHaveBeenCalledWith({ name: 'datasources' })
   })
 
   // PR #67 review: el-input must pass `list` through to the native input, or the suggestions
