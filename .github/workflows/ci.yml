@@ -5,6 +5,12 @@ on:
   push:
     branches: [main]
 
+# 契约差异检查的范围（《架构》§5.2）：CONTRACT_SPRINT 是正在进行的 Sprint，统筹者在每个 Sprint 开始时改；
+# CONTRACT_CUT_TIER 是已决定的砍线档位（0 不砍），G3 决定后改。
+env:
+  CONTRACT_SPRINT: 2
+  CONTRACT_CUT_TIER: 0
+
 jobs:
   docs:
     runs-on: ubuntu-latest
@@ -35,6 +41,50 @@ jobs:
       - if: steps.detect.outputs.exists == 'true'
         working-directory: backend
         run: ./mvnw -B verify
+      # OpenApiExportIT 写出的实际接口，给 contract job 用
+      - if: steps.detect.outputs.exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: openapi-actual
+          path: backend/target/openapi-actual.json
+          if-no-files-found: error
+          retention-days: 7
+      - if: steps.detect.outputs.exists != 'true'
+        run: echo "backend 尚未创建，跳过"
+
+  # 契约差异检查（PRD US-85，《架构》§5.2）：不是必过检查（分支保护里没有它）。报告写在本次运行的 Summary 里。
+  contract:
+    needs: backend
+    runs-on: ubuntu-latest
+    env:
+      OASDIFF_VERSION: 1.41.0  # ADR-001
+      OASDIFF_SHA256: 96365453163118e6503eb71742643d9ee67f91aedbaadd1a1ce9c6213e3b71c7
+    steps:
+      - uses: actions/checkout@v4
+      - id: detect
+        run: echo "exists=$([ -f backend/pom.xml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - if: steps.detect.outputs.exists == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: openapi-actual
+          path: backend/target
+      - if: steps.detect.outputs.exists == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - if: steps.detect.outputs.exists == 'true'
+        name: 安装 oasdiff
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/oasdiff.tar.gz" "https://github.com/oasdiff/oasdiff/releases/download/v${OASDIFF_VERSION}/oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz"
+          echo "${OASDIFF_SHA256}  $RUNNER_TEMP/oasdiff.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/oasdiff.tar.gz" -C "$RUNNER_TEMP" oasdiff
+      - if: steps.detect.outputs.exists == 'true'
+        name: 契约差异检查
+        run: |
+          status=0
+          python3 scripts/contract_scope.py --oasdiff "$RUNNER_TEMP/oasdiff" --report contract-report.md > /dev/null || status=$?
+          if [ -f contract-report.md ]; then cat contract-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+          exit $status
       - if: steps.detect.outputs.exists != 'true'
         run: echo "backend 尚未创建，跳过"
 
