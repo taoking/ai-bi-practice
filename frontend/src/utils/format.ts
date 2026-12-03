@@ -1,5 +1,5 @@
 // Display formats (架构 §3.1).
-import type { TimeGrain } from '../api/types'
+import type { Aggregation, CellValue, ResultColumn, TimeGrain } from '../api/types'
 
 function pad(n: number): string {
   return String(n).padStart(2, '0')
@@ -55,4 +55,38 @@ export function formatTimeGrain(value: string, grain: TimeGrain | undefined): st
     case 'YEAR':
       return year
   }
+}
+
+/** Display names of aggregations (editor menus, measure headers and legends). */
+export const AGGREGATION_LABELS: Readonly<Record<Aggregation, string>> = {
+  SUM: '求和',
+  AVG: '平均值',
+  MIN: '最小值',
+  MAX: '最大值',
+  COUNT: '计数',
+  COUNT_DISTINCT: '去重计数',
+}
+
+/**
+ * Header text of a result column: a measure's field name with its aggregation ("金额（求和）"), so
+ * two measures on the same field can be told apart; other columns as they are.
+ */
+export function columnLabel(column: Pick<ResultColumn, 'label' | 'aggregation'>): string {
+  return column.aggregation ? `${column.label}（${AGGREGATION_LABELS[column.aggregation]}）` : column.label
+}
+
+/** Shown for an empty (`null`) cell. */
+export const EMPTY_CELL = '—'
+
+/**
+ * A query result cell for display (US-24): numbers per `formatNumber`, time-grain groups per
+ * `formatTimeGrain`, date-times as `YYYY-MM-DD HH:mm:ss`, booleans as 是 / 否, `null` as "—".
+ */
+export function formatCell(value: CellValue, column: Pick<ResultColumn, 'dataType' | 'timeGrain'>): string {
+  if (value === null) return EMPTY_CELL
+  if (typeof value === 'number') return formatNumber(value)
+  if (typeof value === 'boolean') return value ? '是' : '否'
+  if (column.timeGrain) return formatTimeGrain(value, column.timeGrain)
+  if (column.dataType === 'DATETIME') return value.replace('T', ' ')
+  return value
 }

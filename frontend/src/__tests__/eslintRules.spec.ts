@@ -1,11 +1,11 @@
 // @vitest-environment node
 // The project's own ESLint rules (eslint.config.js): chart types only through the registry
 // (PRD US-41, 架构 §3.5) and the import boundaries around src/charts/ and src/spec/.
-import { fileURLToPath } from 'node:url'
 import { ESLint } from 'eslint'
 import { describe, expect, it } from 'vitest'
 
-const cwd = fileURLToPath(new URL('../..', import.meta.url))
+// frontend/ (no node:url here: tsconfig.app.json has no Node types).
+const cwd = decodeURIComponent(new URL('../..', import.meta.url).pathname)
 const eslint = new ESLint({ cwd })
 
 /** Messages of the project rules for `code` linted as if it were `filePath` (relative to frontend/). */

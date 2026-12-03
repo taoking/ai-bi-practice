@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatDateTime, formatNumber, formatTimeGrain } from '../format'
+import { columnLabel, formatCell, formatDateTime, formatNumber, formatTimeGrain } from '../format'
 
 describe('formatDateTime', () => {
   it('shows an API timestamp as local YYYY-MM-DD HH:mm', () => {
@@ -62,5 +62,27 @@ describe('formatTimeGrain (US-23)', () => {
   it('returns the value unchanged without a grain or when it is not YYYY-MM-DD', () => {
     expect(formatTimeGrain('2026-01-01', undefined)).toBe('2026-01-01')
     expect(formatTimeGrain('2026-01-01T00:00:00', 'MONTH')).toBe('2026-01-01T00:00:00')
+  })
+})
+
+describe('columnLabel', () => {
+  it('adds the aggregation to measure headers only', () => {
+    expect(columnLabel({ label: '金额', aggregation: 'SUM' })).toBe('金额（求和）')
+    expect(columnLabel({ label: '订单号', aggregation: 'COUNT_DISTINCT' })).toBe('订单号（去重计数）')
+    expect(columnLabel({ label: '区域' })).toBe('区域')
+  })
+})
+
+describe('formatCell (US-24)', () => {
+  it('formats each kind of value', () => {
+    expect(formatCell(null, { dataType: 'STRING' })).toBe('—')
+    expect(formatCell(7650.255, { dataType: 'DECIMAL' })).toBe(formatNumber(7650.255))
+    expect(formatCell(12890.5, { dataType: 'DECIMAL' })).toBe('12890.5')
+    expect(formatCell(true, { dataType: 'BOOLEAN' })).toBe('是')
+    expect(formatCell(false, { dataType: 'BOOLEAN' })).toBe('否')
+    expect(formatCell('2026-01-01', { dataType: 'DATE', timeGrain: 'QUARTER' })).toBe('2026 Q1')
+    expect(formatCell('2026-01-02', { dataType: 'DATE' })).toBe('2026-01-02')
+    expect(formatCell('2026-01-02T08:30:00', { dataType: 'DATETIME' })).toBe('2026-01-02 08:30:00')
+    expect(formatCell('<b>华东</b>', { dataType: 'STRING' })).toBe('<b>华东</b>')
   })
 })

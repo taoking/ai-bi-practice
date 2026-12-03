@@ -3,7 +3,7 @@
 import type { EChartsOption } from 'echarts'
 import type { Component } from 'vue'
 import type { CellValue, ChartSpec, ChartType, QueryResult, ResultColumn } from '../api/types'
-import type { ChannelKey } from '../spec/rules'
+import type { ChannelKey, TableMode } from '../spec/rules'
 import type { SpecField, SpecIssue } from '../spec/validate'
 
 /** The spec type of one chart type, e.g. `ChartSpecOf<'BAR'>` = `BarChartSpec`. */
@@ -16,15 +16,29 @@ export interface ChannelDef {
   label: string
   /** What fields the zone takes: dimension-role, measure-role, or any field. */
   accepts: 'dimension' | 'measure' | 'any'
-  /** Field count, as in the contract's channel table (`spec/rules.ts` `CHANNEL_LIMITS`). */
+  /**
+   * Field count, as in the contract's channel table (`spec/rules.ts` `CHANNEL_LIMITS`; for `TABLE`,
+   * `TABLE_CHANNEL_LIMITS` of the modes the zone is shown in). charts/__tests__/channels.spec.ts
+   * checks every registered module against those tables.
+   */
   min: number
   max: number
+  /** `TABLE` only: the modes the zone is shown in (columns in `DETAIL`, the others in `AGGREGATE`). Absent: always. */
+  modes?: readonly TableMode[]
 }
 
 /** What `render` turns a spec and its query result into. */
 export type ChartRenderOutput =
   | { kind: 'echarts'; option: EChartsOption }
-  | { kind: 'table'; columns: ResultColumn[]; rows: CellValue[][] }
+  | {
+      kind: 'table'
+      /** The result's columns, `label` being the header text to show (e.g. "金额（求和）"). */
+      columns: ResultColumn[]
+      /** Raw cells, as in the result: the table formats them, and sorts them client-side (US-42). */
+      rows: CellValue[][]
+      /** Rows per page at first (`TableOptions.pageSize`): 20, 50 or 100. */
+      pageSize: number
+    }
   | { kind: 'kpi'; value: number | null; target?: number | null; rate?: number | null }
 
 export interface ChartTypeModule<S extends ChartSpec = ChartSpec> {
