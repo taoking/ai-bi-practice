@@ -19,7 +19,7 @@ import {
   validateFieldZone,
   type EditResult,
   type FieldZoneValue,
-} from '../fieldZone'
+} from '../fieldZoneState'
 
 const fields = ordersDataset.fields
 const field = (id: number): DatasetField => {

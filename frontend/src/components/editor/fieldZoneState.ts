@@ -43,6 +43,12 @@ export interface FieldZoneValue {
 
 export type ZoneItem = FieldZoneValue[ZoneKey][number]
 
+/** What is being dragged: a field from the field list, or an item already in a zone. */
+export type DragSource = { kind: 'field'; fieldId: number } | { kind: 'item'; zone: ZoneKey; index: number }
+
+/** `DataTransfer` type set on drag start (Firefox starts a drag only when some data is set). */
+export const DRAG_MIME = 'application/x-bi-field'
+
 export function emptyFieldZone(): FieldZoneValue {
   return { dimensions: [], measures: [], filters: [] }
 }
