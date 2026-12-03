@@ -198,6 +198,11 @@ describe('validateSpec: meaning (R3～R18)', () => {
     })
   })
 
+  it('R9 counts the values of every filter, so a filter failing R8 can also fail R9 (file header)', () => {
+    const issues = validateSpec(filter(107, 'IS_NULL', ['x']), ctx).map((i) => `${i.path} ${i.reason}`)
+    expect(issues).toEqual(['filters[0].operator OPERATOR_NOT_ALLOWED', 'filters[0].values VALUE_COUNT'])
+  })
+
   it('R10: dates must be real calendar dates; DATETIME accepts both formats', () => {
     expect(first(filter(102, 'EQ', ['2026-02-30']))).toEqual({ path: 'filters[0].values[0]', reason: 'VALUE_TYPE_MISMATCH' })
     expect(first(filter(102, 'EQ', ['2026-01-01T00:00:00']))).toEqual({

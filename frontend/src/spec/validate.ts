@@ -3,8 +3,14 @@
 //
 // Order: issues are listed rule by rule, R1 → R18, like the backend checks them, so the first
 // issue is the one the backend would report (架构 §5.3, spec-samples/README.md). Within a rule they
-// follow the property order of the schema. Later rules skip items whose field was not found (R4),
-// whose operator is not allowed (R8), etc., so one mistake is not reported several times.
+// follow the property order of the schema. Later rules skip some items that already failed an
+// earlier rule (R10 and R18 skip filters whose field was not found or whose operator is not
+// allowed, R6 / R7 skip unknown fields, etc.), but not all: R9 and R17 count the values of every
+// filter, so one filter can get an R8 issue (`filters[i].operator`) and an R9 issue
+// (`filters[i].values`) at once. Issues with the same path and reason are reported once.
+//
+// UI code does not call this file directly: it calls `chartTypes.validate` (charts/index.ts),
+// which also reports unregistered chart types and adds each module's own checks.
 import type {
   ChartSpec,
   ChartSpecErrorReason,
@@ -76,7 +82,14 @@ export interface SpecCheck {
   fields: readonly SpecField[] | null
 }
 
-/** Checks `input` against R1～R18 and lists the issues, the backend's first issue first. */
+/**
+ * Checks `input` against R1～R18 and lists the issues, the backend's first issue first. Every chart
+ * type counts as available unless `ctx.isChartTypeAvailable` says otherwise.
+ *
+ * Not for UI code (eslint.config.js forbids the import there): editors and renderers call
+ * `chartTypes.validate` from charts/index.ts, which runs this with only the registered types
+ * available (so `PIE` is reported before Sprint 4) and then the module's own checks.
+ */
 export function validateSpec(input: unknown, ctx: SpecValidationContext): SpecIssue[] {
   return checkSpec(input, ctx).issues
 }

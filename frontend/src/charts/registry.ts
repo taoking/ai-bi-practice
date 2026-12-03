@@ -1,6 +1,7 @@
 // Chart type registry (架构 §3.5, PRD US-41). Editors and renderers reach chart types only through
-// here: no `chartType === 'BAR'` branches outside the modules (eslint.config.js enforces it).
-// The built-in modules are registered in charts/index.ts.
+// this registry, imported from charts/index.ts (which registers the built-in modules; importing
+// this file directly could see an empty registry). No `chartType === 'BAR'` branches outside the
+// modules: eslint.config.js enforces both.
 import type { ChartSpec, ChartType, QueryResult } from '../api/types'
 import { checkSpec, type SpecIssue, type SpecValidationContext } from '../spec/validate'
 import type { AnyChartTypeModule, ChartRenderOutput, ChartSpecOf, ChartTypeModule } from './types'
