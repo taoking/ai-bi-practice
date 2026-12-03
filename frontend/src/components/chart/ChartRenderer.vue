@@ -45,11 +45,7 @@ watch(
   />
   <KpiCard
     v-else-if="output.kind === 'kpi'"
-    :label="output.label"
-    :value="output.value"
-    :data-type="output.dataType"
-    :target="output.target"
-    :rate="output.rate"
+    :output="output"
     @rendered="emit('rendered')"
   />
 </template>

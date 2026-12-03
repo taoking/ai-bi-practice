@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import type { ChartRenderOutput } from '../../../charts/index'
 import KpiCard from '../KpiCard.vue'
 
-type Props = InstanceType<typeof KpiCard>['$props']
+type KpiOutput = Extract<ChartRenderOutput, { kind: 'kpi' }>
 
-function mountCard(props: Partial<Props> = {}) {
-  return mount(KpiCard, { props: { label: '金额（求和）', value: 86543.21, dataType: 'DECIMAL', ...props } })
+const output = (o: Partial<KpiOutput> = {}): KpiOutput => ({ kind: 'kpi', label: '金额（求和）', value: 86543.21, dataType: 'DECIMAL', ...o })
+
+function mountCard(o: Partial<KpiOutput> = {}) {
+  return mount(KpiCard, { props: { output: output(o) } })
 }
 const text = (w: ReturnType<typeof mountCard>, id: string) => w.get(`[data-testid="${id}"]`).text()
 
@@ -40,12 +43,15 @@ describe('KpiCard (US-45)', () => {
     expect(w.text()).toContain('<b>金额</b>')
   })
 
-  it('emits `rendered` when mounted and again for new numbers', async () => {
+  it('emits `rendered` when mounted and again for every new output, same numbers included (PR #120)', async () => {
     const w = mountCard()
     await flushPromises()
     expect(w.emitted('rendered')).toHaveLength(1)
-    await w.setProps({ value: 1 })
+    await w.setProps({ output: output({ value: 1 }) })
     await flushPromises()
     expect(w.emitted('rendered')).toHaveLength(2)
+    await w.setProps({ output: output({ value: 1 }) })
+    await flushPromises()
+    expect(w.emitted('rendered')).toHaveLength(3)
   })
 })

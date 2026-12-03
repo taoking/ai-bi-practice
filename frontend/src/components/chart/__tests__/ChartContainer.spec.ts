@@ -276,6 +276,21 @@ describe('ChartContainer states (US-47)', () => {
     expect(state(w)).toBe('empty')
   })
 
+  it.each([
+    ['same value', kpiTarget],
+    ['empty → empty', { ...kpiTarget, rows: [], rowCount: 0 }],
+  ])('KPI card: a refetch with the same numbers (%s) gets back to ready (PR #120)', async (_name, result) => {
+    const w = mountContainer({ spec: kpiSpec, result: structuredClone(result) })
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+
+    await w.setProps({ loading: true })
+    expect(state(w)).toBe('loading')
+    await w.setProps({ loading: false, result: structuredClone(result) })
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+  })
+
   it('uses the app registry (charts/index.ts) when none is provided', async () => {
     const w = mount(ChartContainer, { props: { spec: tableSpec, result: tableAggregate } })
     await flushPromises()
