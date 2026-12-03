@@ -2,7 +2,9 @@ package org.aibi.datasource.session;
 
 import java.net.SocketTimeoutException;
 import java.sql.SQLException;
+import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientConnectionException;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -29,6 +31,12 @@ public final class ConnectionErrors {
     private static final String PG_QUERY_CANCELED = "57014";
     /** admin_shutdown, crash_shutdown, cannot_connect_now: the server went away. */
     private static final Set<String> PG_SERVER_GONE_STATES = Set.of("57P01", "57P02", "57P03");
+    /** ER_ACCESS_DENIED_ERROR: wrong user name or password. */
+    private static final int MYSQL_ACCESS_DENIED = 1045;
+    /** ER_BAD_DB_ERROR. */
+    private static final int MYSQL_UNKNOWN_DATABASE = 1049;
+    /** ER_QUERY_TIMEOUT ({@code max_execution_time}), ER_QUERY_INTERRUPTED ({@code KILL QUERY}). */
+    private static final Set<Integer> MYSQL_TIMEOUT_CODES = Set.of(3024, 1317);
 
     private static final Pattern JDBC_URL = Pattern.compile("jdbc:[^\\s'\"]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern SECRET_PAIR = Pattern.compile(
@@ -49,9 +57,12 @@ public final class ConnectionErrors {
      *                        carries no cause and a localized message, so the caller's clock decides
      */
     public static ConnectionFailureReason classifyConnect(SQLException e, DatabaseKind kind, boolean deadlineReached) {
-        requirePostgres(kind);
+        Objects.requireNonNull(kind, "kind");
         if (deadlineReached || hasCause(e, SocketTimeoutException.class)) {
             return ConnectionFailureReason.TIMEOUT;
+        }
+        if (kind == DatabaseKind.MYSQL) {
+            return classifyMysqlConnect(e);
         }
         String state = sqlState(e);
         if (state == null) {
@@ -75,11 +86,14 @@ public final class ConnectionErrors {
      * failed or broke → {@code DATASOURCE_UNAVAILABLE}. Anything else is a query error for the caller.
      */
     public static Optional<ErrorCode> classifyExecution(SQLException e, DatabaseKind kind) {
-        requirePostgres(kind);
+        Objects.requireNonNull(kind, "kind");
         if (e instanceof SQLTransientConnectionException) {
             // Hikari's "Connection is not available": with a driver error as cause the pool could not
             // connect at all; without one every connection was busy for the whole wait.
             return Optional.of(driverCause(e) != null ? ErrorCode.DATASOURCE_UNAVAILABLE : ErrorCode.QUERY_BUSY);
+        }
+        if (kind == DatabaseKind.MYSQL) {
+            return classifyMysqlExecution(e);
         }
         String state = sqlState(e);
         if (state == null) {
@@ -158,9 +172,54 @@ public final class ConnectionErrors {
         return false;
     }
 
-    private static void requirePostgres(DatabaseKind kind) {
-        if (kind != DatabaseKind.POSTGRESQL) {
-            throw new UnsupportedOperationException("MySQL datasources arrive with US-15 (Sprint 2)");
+    /**
+     * MySQL by error number (架构 §2.7.3): 1045 → {@code AUTH_FAILED}, 1049 → {@code DATABASE_NOT_FOUND}, a
+     * communications failure (SQLSTATE class 08, also for an unknown host) → {@code HOST_UNREACHABLE}. MySQL answers
+     * 1044 ("access denied to database") both for a missing database and for one the account may not use, so 1044
+     * stays {@code OTHER} with the driver's message rather than guessing.
+     */
+    private static ConnectionFailureReason classifyMysqlConnect(SQLException e) {
+        int code = errorCode(e);
+        if (code == MYSQL_ACCESS_DENIED) {
+            return ConnectionFailureReason.AUTH_FAILED;
         }
+        if (code == MYSQL_UNKNOWN_DATABASE) {
+            return ConnectionFailureReason.DATABASE_NOT_FOUND;
+        }
+        String state = sqlState(e);
+        if (state != null && state.startsWith("08")) {
+            return ConnectionFailureReason.HOST_UNREACHABLE;
+        }
+        return ConnectionFailureReason.OTHER;
+    }
+
+    /**
+     * MySQL part of ADR-006 §3: 3024 ({@code max_execution_time} exceeded), 1317 (query interrupted, e.g. by the
+     * driver's {@code KILL QUERY}) and the driver's own statement timeout → {@code QUERY_TIMEOUT}; SQLSTATE class 08
+     * (communications failure, server gone) → {@code DATASOURCE_UNAVAILABLE}.
+     */
+    private static Optional<ErrorCode> classifyMysqlExecution(SQLException e) {
+        int code = errorCode(e);
+        if (MYSQL_TIMEOUT_CODES.contains(code) || hasCause(e, SQLTimeoutException.class)) {
+            return Optional.of(ErrorCode.QUERY_TIMEOUT);
+        }
+        String state = sqlState(e);
+        if (state != null && state.startsWith("08")) {
+            return Optional.of(ErrorCode.DATASOURCE_UNAVAILABLE);
+        }
+        return Optional.empty();
+    }
+
+    /** First non-zero vendor error number in the cause chain; 0 if none. */
+    private static int errorCode(SQLException e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof SQLException sql && sql.getErrorCode() != 0) {
+                return sql.getErrorCode();
+            }
+            if (t.getCause() == t) {
+                break;
+            }
+        }
+        return 0;
     }
 }
