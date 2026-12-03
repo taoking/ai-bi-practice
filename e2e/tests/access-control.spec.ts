@@ -1,9 +1,10 @@
-// PRD §2.3 末条：VIEWER 和 EDITOR 会话对本 Sprint 每个写接口各一条越权用例（#36）。
+// PRD §2.3 末条：VIEWER 和 EDITOR 会话对本 Sprint 每个写接口各一条越权用例（#36）；
+// 数据源写接口对 type = MYSQL 再各跑一遍（US-15，#103）。
 // Each request carries a valid CSRF token and a valid body, so only the role is wrong (PRD §2.5),
 // and afterwards the data is checked to be unchanged (§2.3 用例 5).
 import { expect, test } from '@playwright/test'
 import { Api, expectError, seedUser, type User } from '../support/api'
-import { samplePg, uniq } from '../support/env'
+import { sampleMysql, samplePg, uniq } from '../support/env'
 
 const ROLES = ['VIEWER', 'EDITOR'] as const
 
@@ -147,6 +148,68 @@ for (const role of ROLES) {
 
     test(`#36 §2.3 ${role} DELETE /api/datasources/{id} → 403，数据源还在`, async () => {
       const ds = await createDatasource(admin)
+      const before = await datasourceSnapshot(admin, ds.id)
+      await expectError(await caller.delete(`/api/datasources/${ds.id}`), 403, 'FORBIDDEN')
+      expect(await datasourceSnapshot(admin, ds.id)).toEqual(before)
+    })
+  })
+}
+
+// ---------- US-15: the same write endpoints with type = MYSQL (#103) ----------
+
+function mysqlBody(name: string) {
+  const { expected: _e, ...conn } = sampleMysql('reader')
+  return { name, ...conn, timezone: 'Asia/Shanghai' }
+}
+
+async function createMysqlDatasource(admin: Api): Promise<Datasource> {
+  const res = await admin.post('/api/datasources', mysqlBody(uniq('e2e-acl-my-')))
+  expect(res.status(), await res.text()).toBe(201)
+  return (await res.json()) as Datasource
+}
+
+for (const role of ROLES) {
+  test.describe(`PRD §2.3 越权：${role} 会话，MySQL 数据源 (#103)`, () => {
+    let admin: Api
+    let caller: Api
+
+    test.beforeEach(async () => {
+      admin = await Api.admin()
+      const u = await seedUser(admin, role, 'e2e-acl-')
+      caller = await Api.login(u.username, u.password)
+    })
+
+    test.afterEach(async () => {
+      await caller.dispose()
+      await admin.dispose()
+    })
+
+    test(`#103 §2.3 ${role} POST /api/datasources/connection-test（type=MYSQL）→ 403`, async () => {
+      const { expected: _e, ...conn } = sampleMysql('reader')
+      await expectError(await caller.post('/api/datasources/connection-test', conn), 403, 'FORBIDDEN')
+    })
+
+    test(`#103 §2.3 ${role} POST /api/datasources（type=MYSQL）→ 403，数据源未创建`, async () => {
+      const name = uniq('e2e-acl-my-')
+      await expectError(await caller.post('/api/datasources', mysqlBody(name)), 403, 'FORBIDDEN')
+      const list = await (await admin.get(`/api/datasources?q=${encodeURIComponent(name)}`)).json()
+      expect(list.total).toBe(0)
+    })
+
+    test(`#103 §2.3 ${role} PUT /api/datasources/{id}（MySQL 数据源）→ 403，数据源不变`, async () => {
+      const ds = await createMysqlDatasource(admin)
+      const before = await datasourceSnapshot(admin, ds.id)
+      const { expected: _e, password: _p, ...conn } = sampleMysql('reader')
+      await expectError(
+        await caller.put(`/api/datasources/${ds.id}`, { ...conn, name: '被改了', timezone: 'UTC', version: before.version }),
+        403,
+        'FORBIDDEN',
+      )
+      expect(await datasourceSnapshot(admin, ds.id)).toEqual(before)
+    })
+
+    test(`#103 §2.3 ${role} DELETE /api/datasources/{id}（MySQL 数据源）→ 403，数据源还在`, async () => {
+      const ds = await createMysqlDatasource(admin)
       const before = await datasourceSnapshot(admin, ds.id)
       await expectError(await caller.delete(`/api/datasources/${ds.id}`), 403, 'FORBIDDEN')
       expect(await datasourceSnapshot(admin, ds.id)).toEqual(before)
