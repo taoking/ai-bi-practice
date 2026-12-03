@@ -10,10 +10,10 @@ export interface DatasourceTypeOption {
   unavailable?: string
 }
 
-/** US-10: MySQL opens in Sprint 2 (US-15); the backend answers 400 until then. */
+/** US-10: PostgreSQL since Sprint 1, MySQL since Sprint 2 (US-15). */
 export const DATASOURCE_TYPES: readonly DatasourceTypeOption[] = [
   { value: 'POSTGRESQL', label: 'PostgreSQL', defaultPort: 5432 },
-  { value: 'MYSQL', label: 'MySQL', defaultPort: 3306, unavailable: '暂未开放' },
+  { value: 'MYSQL', label: 'MySQL', defaultPort: 3306 },
 ]
 
 export const DATASOURCE_TYPE_LABELS: Record<DatasourceType, string> = {
