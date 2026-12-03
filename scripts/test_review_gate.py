@@ -54,6 +54,13 @@ class DecideTest(unittest.TestCase):
         ok, _ = decide(reviews, HEAD, {"review:pass"})
         self.assertFalse(ok)
 
+    def test_bot_changes_requested_after_human_pass_is_ignored(self):
+        bot = review("CHANGES_REQUESTED", HEAD, "2026-11-30T12:00:00Z")
+        bot["user"] = {"login": "chatgpt-codex-connector[bot]", "type": "Bot"}
+        reviews = [review("PASS", HEAD, "2026-11-30T11:00:00Z"), bot]
+        ok, _ = decide(reviews, HEAD, {"review:pass"})
+        self.assertTrue(ok)
+
 
 if __name__ == "__main__":
     unittest.main()
