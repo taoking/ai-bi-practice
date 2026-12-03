@@ -11,7 +11,6 @@ import org.aibi.common.error.NotFoundDetails;
 import org.aibi.common.error.ValidationFailedException;
 import org.aibi.datasource.api.ConnectionFailureReason;
 import org.aibi.datasource.api.ConnectionIdentity;
-import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.connect.ConnectionSpec;
 import org.aibi.datasource.connect.ConnectionSpecLookup;
 import org.aibi.datasource.connect.StoredPasswords;
@@ -70,9 +69,6 @@ public class ConnectionTestService {
     /** Checks Bean Validation cannot express; returns the session time zone. */
     private static ZoneId validate(ConnectionTestRequest request) {
         List<FieldErrorItem> errors = new ArrayList<>();
-        if (request.type() == DatabaseKind.MYSQL) {
-            errors.add(new FieldErrorItem("type", FieldErrorItem.INVALID_VALUE, "当前版本只支持 PostgreSQL"));
-        }
         if (request.datasourceId() == null && StoredPasswords.isEmpty(request.password())) {
             errors.add(new FieldErrorItem("password", FieldErrorItem.REQUIRED, "不能为空"));
         }

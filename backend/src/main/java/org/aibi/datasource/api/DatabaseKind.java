@@ -2,7 +2,7 @@ package org.aibi.datasource.api;
 
 /**
  * Database type of a datasource, same values as {@code DatasourceType} in openapi.yaml.
- * {@code MYSQL} is accepted from Sprint 2 (US-15); until then requests with it fail validation.
+ * {@code MYSQL} is accepted from Sprint 2 (US-15).
  */
 public enum DatabaseKind {
     POSTGRESQL(5432),

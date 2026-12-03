@@ -1,5 +1,7 @@
 package org.aibi.datasource.connect;
 
+import static org.mockito.Mockito.times;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.inOrder;
@@ -63,9 +65,20 @@ class SessionInitializingDataSourceTest {
                 .isInstanceOf(SQLFeatureNotSupportedException.class);
     }
 
+    /** ADR-006 §2 rule 3, ADR-007 rule 1: one statement, in auto-commit mode. */
     @Test
-    void mysqlArrivesInSprint2() {
-        assertThatThrownBy(() -> new SessionInitializingDataSource(driver, DatabaseKind.MYSQL))
-                .isInstanceOf(UnsupportedOperationException.class);
+    void mysqlRunsOneStatementWithReadOnlySqlModeAndDivisionPrecision() throws SQLException {
+        when(connection.getAutoCommit()).thenReturn(false);
+
+        new SessionInitializingDataSource(driver, DatabaseKind.MYSQL).getConnection();
+
+        InOrder order = inOrder(connection, statement);
+        order.verify(connection).setAutoCommit(true);
+        order.verify(statement).execute("SET SESSION transaction_read_only = ON, SESSION sql_mode = '"
+                + "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,"
+                + "NO_ENGINE_SUBSTITUTION', SESSION div_precision_increment = 30");
+        order.verify(statement).close();
+        verify(statement, times(1)).execute(anyString());
+        assertThat(SessionInitializingDataSource.MYSQL_SQL_MODE).doesNotContain("ANSI_QUOTES", "NO_BACKSLASH_ESCAPES");
     }
 }
