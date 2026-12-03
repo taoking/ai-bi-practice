@@ -182,6 +182,49 @@ describe('ChartContainer states (US-47)', () => {
     expect(state(w)).toBe('ready')
   })
 
+  it('ECharts: after an error is cleared, the same result waits for the new instance to finish (PR #112)', async () => {
+    const w = mountContainer({ spec: barSpec, result: barRegionAmount })
+    await flushPromises()
+    charts[0].finish()
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+
+    await w.setProps({ error: { message: '无法连接服务器' } })
+    expect(state(w)).toBe('error')
+    expect(charts[0].dispose).toHaveBeenCalled()
+
+    await w.setProps({ error: null })
+    await flushPromises()
+    expect(charts).toHaveLength(2)
+    expect(charts[1].setOption).toHaveBeenCalledTimes(1)
+    expect(state(w)).toBe('loading')
+    charts[1].finish()
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+  })
+
+  it('table: after an error is cleared, ready again only with the rows back in the DOM (PR #112)', async () => {
+    const w = mountContainer({ spec: tableSpec, result: tableAggregate })
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+
+    await w.setProps({ error: { message: '无法连接服务器' } })
+    expect(state(w)).toBe('error')
+    expect(w.find('.el-table').exists()).toBe(false)
+
+    // Every value the attribute takes on the way (each record holds the value before the change).
+    const passed: (string | null)[] = []
+    const record = (records: MutationRecord[]) => passed.push(...records.map((r) => r.oldValue))
+    const observer = new MutationObserver(record)
+    observer.observe(w.element, { attributes: true, attributeOldValue: true, attributeFilter: ['data-render-state'] })
+    await w.setProps({ error: null })
+    await flushPromises()
+    record(observer.takeRecords())
+    observer.disconnect()
+    expect([...passed, state(w)]).toEqual(['error', 'loading', 'ready'])
+    expect(w.findAll('.el-table__body tbody tr')).toHaveLength(tableAggregate.rows.length)
+  })
+
   it('shows the US-25 notice when the result was truncated', async () => {
     const detail: TableChartSpec = { ...tableSpec, mode: 'DETAIL', dimensions: [], measures: [], columns: [{ fieldId: 101 }] }
     const w = mountContainer({ spec: detail, result: tableDetailTruncated })

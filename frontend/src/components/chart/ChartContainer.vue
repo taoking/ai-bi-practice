@@ -20,8 +20,13 @@ export interface ChartError {
 
 const props = withDefaults(
   defineProps<{
+    /**
+     * The spec `result` was fetched with. The two must match: the module maps the result's columns
+     * by the spec's channels, so pass a new spec only together with its new result (a spec edited
+     * while its query runs stays out until the result arrives).
+     */
     spec: ChartSpec
-    /** The query result; `null` before the first fetch returns. */
+    /** The query result for `spec`; `null` before the first fetch returns. */
     result?: QueryResult | null
     /** A fetch is running. The last chart stays visible underneath. */
     loading?: boolean
@@ -72,6 +77,12 @@ const state = computed<RenderState>(() => {
 
 /** Keep the chart on screen while it draws, and while a new fetch runs over it. */
 const showChart = computed(() => output.value !== null && !unsupported.value && (state.value === 'ready' || state.value === 'loading'))
+
+// `drawn` belongs to the mounted view: once it is removed (e.g. an error was shown), the next view
+// is a new ECharts instance or table and must signal again, even for the same output (PR #112).
+watch(showChart, (shown) => {
+  if (!shown) drawn.value = false
+})
 </script>
 
 <template>
