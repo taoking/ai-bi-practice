@@ -193,12 +193,14 @@ class QueryServiceTest {
         assertThat(lines).hasSize(1);
         assertThat(lines.getFirst()).contains("entry=FIELD_VALUES", "datasourceId=42", "error=QUERY_FAILED",
                 "sqlState=22P02", "paramCount=1");
+        // PR #111 review: a failed query is a warning, in plain text and in ECS JSON alike.
+        assertThat(lines.getFirst()).contains("WARN").doesNotContain("INFO");
         assertThat(output.getAll()).doesNotContain(SECRET_VALUE);
     }
 
     @Test
     void unsupportedIrShapesFailBeforeExecution(CapturedOutput output) {
-        when(generator.generate(any(), any())).thenThrow(new UnsupportedOperationException("time grains arrive with #94"));
+        when(generator.generate(any(), any())).thenThrow(new UnsupportedOperationException("time grains arrive with #97"));
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA)))
                 .isInstanceOf(UnsupportedOperationException.class);

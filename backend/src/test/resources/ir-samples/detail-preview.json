@@ -1,0 +1,7 @@
+{
+  "description": "Detail columns in database order: table / dataset preview (no sort, limit 100)",
+  "columns": {"order_id": "INTEGER", "order_date": "DATE", "paid_at": "DATETIME_TZ", "region": "STRING", "unit_price": "DECIMAL", "is_paid": "BOOLEAN"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"detail": ["order_id", "order_date", "paid_at", "region", "unit_price", "is_paid"]},
+  "limit": 100
+}

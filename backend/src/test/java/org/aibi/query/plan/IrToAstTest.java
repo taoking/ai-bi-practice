@@ -1,0 +1,117 @@
+package org.aibi.query.plan;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.util.List;
+import java.util.OptionalInt;
+
+import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.query.ir.ColumnRef;
+import org.aibi.query.ir.Condition;
+import org.aibi.query.ir.MetricRef;
+import org.aibi.query.ir.Projection;
+import org.aibi.query.ir.QueryIr;
+import org.aibi.query.ir.SortKey;
+import org.aibi.query.ir.Source;
+import org.aibi.query.result.Aggregation;
+import org.aibi.query.result.DataType;
+import org.aibi.query.result.TimeGrain;
+import org.aibi.query.sql.ast.Expr;
+import org.aibi.query.sql.ast.FromItem;
+import org.aibi.query.sql.ast.OrderItem;
+import org.aibi.query.sql.ast.Param;
+import org.aibi.query.sql.ast.Predicate;
+import org.aibi.query.sql.ast.Select;
+import org.junit.jupiter.api.Test;
+
+class IrToAstTest {
+
+    static final Source.Table ORDERS = new Source.Table("sample", "sales_orders");
+    static final ColumnRef REGION = ColumnRef.of("region", DataType.STRING);
+    static final ColumnRef AMOUNT = ColumnRef.of("amount", DataType.DECIMAL);
+    static final ColumnRef ORDER_DATE = ColumnRef.of("order_date", DataType.DATE);
+    static final Expr.Column REGION_COLUMN = new Expr.Column("region");
+
+    @Test
+    void aggregatedProjectionGroupsByItsDimensions() {
+        QueryIr ir = new QueryIr(1, ORDERS,
+                new Projection.Aggregated(List.of(Projection.Dimension.of(REGION), new Projection.Dimension(ORDER_DATE, TimeGrain.WEEK)),
+                        List.of(new Projection.Measure(AMOUNT, Aggregation.AVG))),
+                Condition.none(), List.of(SortKey.desc(2), SortKey.asc(1)), 50);
+
+        Select select = IrToAst.convert(ir);
+
+        Expr bucket = new Expr.TimeBucket(new Expr.Column("order_date"), TimeGrain.WEEK);
+        Expr avg = new Expr.Aggregate(Aggregation.AVG, new Expr.Column("amount"));
+        assertThat(select).isEqualTo(new Select(List.of(REGION_COLUMN, bucket, avg),
+                new FromItem.TableSource("sample", "sales_orders"), new Predicate.And(List.of()),
+                List.of(REGION_COLUMN, bucket),
+                List.of(new OrderItem(avg, OrderItem.Direction.DESC), new OrderItem(bucket, OrderItem.Direction.ASC)),
+                OptionalInt.of(51)));
+    }
+
+    @Test
+    void detailProjectionHasNoGrouping() {
+        QueryIr ir = new QueryIr(1, ORDERS, new Projection.Detail(List.of(REGION, AMOUNT)), Condition.none(), List.of(), 0);
+
+        Select select = IrToAst.convert(ir);
+
+        assertThat(select.projections()).containsExactly(REGION_COLUMN, new Expr.Column("amount"));
+        assertThat(select.groupBy()).isEmpty();
+        assertThat(select.orderBy()).isEmpty();
+        assertThat(select.limit()).isEqualTo(OptionalInt.of(1));
+    }
+
+    @Test
+    void everyConditionBecomesAPredicateWithParams() {
+        Condition condition = new Condition.Or(List.of(
+                new Condition.Compare(REGION, Condition.Operator.NE, "a"),
+                new Condition.Not(new Condition.Contains(REGION, "50%")),
+                new Condition.And(List.of(new Condition.In(REGION, List.of("x", "y"), true),
+                        new Condition.Between(AMOUNT, 1L, 2L), new Condition.IsNull(AMOUNT, true)))));
+
+        assertThat(IrToAst.predicate(condition)).isEqualTo(new Predicate.Or(List.of(
+                new Predicate.Compare(REGION_COLUMN, Predicate.Comparison.NE, new Param("a")),
+                new Predicate.Not(new Predicate.Contains(REGION_COLUMN, new Param("50%"))),
+                new Predicate.And(List.of(new Predicate.In(REGION_COLUMN, List.of(new Param("x"), new Param("y")), true),
+                        new Predicate.Between(new Expr.Column("amount"), new Param(1L), new Param(2L)),
+                        new Predicate.IsNull(new Expr.Column("amount"), true))))));
+    }
+
+    @Test
+    void everyOperatorMapsToItsComparison() {
+        for (Condition.Operator op : Condition.Operator.values()) {
+            Predicate p = IrToAst.predicate(new Condition.Compare(AMOUNT, op, 1L));
+            assertThat(((Predicate.Compare) p).op().name()).isEqualTo(op.name());
+        }
+    }
+
+    @Test
+    void sqlDatasetsAndMetricsAreNotSupportedYet() {
+        QueryIr dataset = new QueryIr(1, new Source.SqlDataset(7), new Projection.Detail(List.of(REGION)),
+                Condition.none(), List.of(), 10);
+        QueryIr metric = new QueryIr(1, ORDERS, new Projection.Detail(List.of(REGION)), Condition.none(), List.of(), 10,
+                new MetricRef("gmv"));
+
+        assertThatThrownBy(() -> IrToAst.convert(dataset)).isInstanceOf(UnsupportedOperationException.class)
+                .hasMessageContaining("Sprint 4");
+        assertThatThrownBy(() -> IrToAst.convert(metric)).isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
+    void theGeneratorPicksTheDialectAndRejectsWhatItCannotRenderYet() {
+        AstSqlGenerator generator = new AstSqlGenerator();
+        QueryIr detail = new QueryIr(1, ORDERS, new Projection.Detail(List.of(REGION)), Condition.none(), List.of(), 10);
+        QueryIr weekly = new QueryIr(1, ORDERS,
+                new Projection.Aggregated(List.of(new Projection.Dimension(ORDER_DATE, TimeGrain.WEEK)), List.of()),
+                Condition.none(), List.of(), 10);
+
+        assertThat(generator.generate(detail, DatabaseKind.POSTGRESQL).sql())
+                .isEqualTo("SELECT \"region\" FROM \"sample\".\"sales_orders\" LIMIT 11");
+        assertThatThrownBy(() -> generator.generate(detail, DatabaseKind.MYSQL))
+                .isInstanceOf(UnsupportedOperationException.class).hasMessageContaining("#95");
+        assertThatThrownBy(() -> generator.generate(weekly, DatabaseKind.POSTGRESQL))
+                .isInstanceOf(UnsupportedOperationException.class).hasMessageContaining("#97");
+    }
+}

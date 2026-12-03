@@ -167,6 +167,30 @@ class QueryIrTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    /** PR #111 review: the values that were checked are the values that are kept. */
+    @Test
+    void inChecksTheValuesItKeeps() {
+        // Reads "x" the first time and a Long afterwards, like a list another thread changes meanwhile.
+        List<Object> shifting = new java.util.AbstractList<>() {
+            int reads;
+
+            @Override
+            public Object get(int index) {
+                return reads++ == 0 ? "x" : (Object) 42L;
+            }
+
+            @Override
+            public int size() {
+                return 1;
+            }
+        };
+
+        Condition.In in = new Condition.In(REGION, shifting, false);
+
+        assertThat(in.values()).containsExactly("x");
+        assertThatThrownBy(() -> in.values().add("y")).isInstanceOf(UnsupportedOperationException.class);
+    }
+
     @Test
     void andWithNoneDropsOut() {
         Condition region = new Compare(REGION, Operator.EQ, "华东");

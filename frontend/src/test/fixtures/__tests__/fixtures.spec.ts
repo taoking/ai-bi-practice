@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChartSpec, QueryResult } from '../../../api/types'
 import { chartSamples } from '../chartSamples'
+import { ordersDataset } from '../datasets'
 import { FIXTURE_MARKER_PREFIX, hasFixtureMarker, markFixture } from '../marker'
 import * as queryResults from '../queryResults'
 import { currentUsers, userPage } from '../users'
@@ -17,7 +18,7 @@ const modules = Object.entries(
 describe('fixture markers (npm run check:dist)', () => {
   it('finds the fixture modules', () => {
     expect(modules.map(([path]) => path)).toEqual(
-      expect.arrayContaining(['../datasources.ts', '../queryResults.ts', '../users.ts']),
+      expect.arrayContaining(['../datasets.ts', '../datasources.ts', '../queryResults.ts', '../users.ts']),
     )
   })
 
@@ -93,5 +94,35 @@ describe('user fixtures', () => {
 
   it('page total matches items', () => {
     expect(userPage.total).toBe(userPage.items.length)
+  })
+})
+
+interface SharedFixture {
+  datasets: { id: number; name: string; kind: string; fields: Record<string, unknown>[] }[]
+}
+
+// The frontend's copy of the shared dataset (spec-samples, 架构 §5.3) must not drift from it.
+const shared = Object.values(
+  import.meta.glob<SharedFixture>('../../../../../docs/03-设计/spec-samples/dataset-fixture.json', {
+    eager: true,
+    import: 'default',
+  }),
+)[0]
+
+describe('dataset fixtures', () => {
+  it('ordersDataset matches dataset 1 of spec-samples/dataset-fixture.json', () => {
+    const expected = shared.datasets.find((d) => d.id === ordersDataset.id)
+    expect(expected).toBeDefined()
+    expect({ name: ordersDataset.name, kind: ordersDataset.kind }).toEqual({
+      name: expected?.name,
+      kind: expected?.kind,
+    })
+    const keys = ['id', 'columnName', 'dataType', 'role', 'defaultAggregation', 'hidden'] as const
+    const pick = (f: Record<string, unknown>) => Object.fromEntries(keys.map((k) => [k, f[k]]))
+    expect(ordersDataset.fields.map(pick)).toEqual(expected?.fields.map(pick))
+  })
+
+  it('fields are in ordinal order', () => {
+    expect(ordersDataset.fields.map((f) => f.ordinal)).toEqual(ordersDataset.fields.map((_, i) => i + 1))
   })
 })

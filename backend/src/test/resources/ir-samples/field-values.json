@@ -1,0 +1,9 @@
+{
+  "description": "Field values (US-35): the field as the only dimension, no measure, non-null, ascending",
+  "columns": {"channel": "STRING"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"dimensions": [{"column": "channel"}], "measures": []},
+  "filter": {"op": "IS_NOT_NULL", "column": "channel"},
+  "sorts": [{"output": 0, "direction": "ASC"}],
+  "limit": 1000
+}

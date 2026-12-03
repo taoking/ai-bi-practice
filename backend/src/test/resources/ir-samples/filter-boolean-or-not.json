@@ -1,0 +1,15 @@
+{
+  "description": "Boolean value, OR, NOT and an empty AND inside OR (rendered as the dialect's TRUE)",
+  "columns": {"is_paid": "BOOLEAN", "region": "STRING", "quantity": "INTEGER", "order_id": "INTEGER"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"dimensions": [], "measures": [{"column": "order_id", "aggregation": "COUNT"}]},
+  "filter": {"op": "AND", "conditions": [
+    {"op": "EQ", "column": "is_paid", "value": true},
+    {"op": "OR", "conditions": [
+      {"op": "NOT", "condition": {"op": "EQ", "column": "region", "value": "华东"}},
+      {"op": "AND", "conditions": [{"op": "GT", "column": "quantity", "value": 5}, {"op": "LT", "column": "quantity", "value": 8}]}
+    ]},
+    {"op": "OR", "conditions": [{"op": "AND", "conditions": []}, {"op": "IS_NULL", "column": "region"}]}
+  ]},
+  "limit": 1
+}
