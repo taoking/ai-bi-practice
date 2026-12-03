@@ -164,7 +164,7 @@ class PgSqlGenerationIT {
 
         assertThatThrownBy(() -> run(ir))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED))
-                .rootCause().hasMessageContaining("order table").hasMessageContaining("does not exist");
+                .rootCause().hasMessageContaining("order` table").hasMessageContaining("does not exist");
         assertThat(ordersInTable()).isEqualTo(expected().get("sales_orders").get("totals").get("orders").asLong());
     }
 

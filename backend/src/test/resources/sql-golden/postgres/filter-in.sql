@@ -1,1 +1,1 @@
-SELECT "region", SUM("amount") FROM "sample"."sales_orders" WHERE ("region" IN (?, ?) AND "quantity" NOT IN (?, ?, ?)) GROUP BY "region" ORDER BY "region" ASC NULLS LAST LIMIT 1001
+SELECT "region", SUM("amount") FROM "sample"."sales_orders" WHERE ("region" IN (?, ?) AND "category" NOT IN (?, ?)) GROUP BY "region" ORDER BY "region" ASC NULLS LAST LIMIT 1001

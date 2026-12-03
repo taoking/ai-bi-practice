@@ -26,6 +26,7 @@ import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.query.exec.ExecutionResult;
 import org.aibi.query.exec.QueryExecutor;
+import org.aibi.query.exec.QueryFailedDetails;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.Projection;
@@ -229,7 +230,7 @@ class QueryPipelineIT {
 
         ExecutionResult result = executor.execute(handle,
                 new RenderedSql("SELECT current_setting('transaction_read_only'), current_setting('statement_timeout')",
-                        List.of()), twoStrings, 1, Duration.ofSeconds(17));
+                        List.of()), twoStrings, 1, Duration.ofSeconds(17), Role.EDITOR);
 
         assertThat(result.rows()).containsExactly(List.of("on", "17s"));
     }
@@ -240,20 +241,27 @@ class QueryPipelineIT {
         List<Projection.Output> count = new Projection.Detail(List.of(ColumnRef.of("n", DataType.INTEGER))).outputs();
 
         assertThatThrownBy(() -> executor.execute(handle, new RenderedSql("SELECT count(*) FROM pg_sleep(?)", List.of(3L)),
-                count, 1, Duration.ofMillis(300)))
+                count, 1, Duration.ofMillis(300), Role.EDITOR))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.QUERY_TIMEOUT));
     }
 
     @Test
-    void otherDatabaseErrorsAreQueryFailedWithTheDefaultMessage() {
+    void otherDatabaseErrorsAreQueryFailedWithTheTextForEditorsOnly() {
         DatasourceHandle handle = catalog.find(utcDatasource).orElseThrow();
         List<Projection.Output> one = new Projection.Detail(List.of(ColumnRef.of("n", DataType.INTEGER))).outputs();
+        RenderedSql missing = new RenderedSql("SELECT count(*) FROM sample.no_such_table", List.of());
 
-        assertThatThrownBy(() -> executor.execute(handle,
-                new RenderedSql("SELECT count(*) FROM sample.no_such_table", List.of()), one, 1, Duration.ofSeconds(5)))
+        assertThatThrownBy(() -> executor.execute(handle, missing, one, 1, Duration.ofSeconds(5), Role.EDITOR))
                 .isInstanceOfSatisfying(ApiException.class, e -> {
                     assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
-                    assertThat(e.getMessage()).doesNotContain("no_such_table");
+                    assertThat(e.getMessage()).contains("no_such_table").doesNotContain(SamplePg.host() + ":");
+                    assertThat(e.details()).isEqualTo(new QueryFailedDetails("42P01"));
+                });
+        assertThatThrownBy(() -> executor.execute(handle, missing, one, 1, Duration.ofSeconds(5), Role.VIEWER))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+                    assertThat(e.getMessage()).isEqualTo("图表取数失败，请联系图表所有者");
+                    assertThat(e.details()).isNull();
                 });
         // The pooled connection is usable again after the rollback.
         assertThat(regions(1).rowCount()).isEqualTo(1);

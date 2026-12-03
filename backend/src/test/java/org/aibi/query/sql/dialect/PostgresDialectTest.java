@@ -23,8 +23,6 @@ class PostgresDialectTest {
     void forKindPicksTheDialect() {
         assertThat(Dialect.forKind(DatabaseKind.POSTGRESQL)).isSameAs(pg);
         assertThat(pg.kind()).isEqualTo(DatabaseKind.POSTGRESQL);
-        assertThatThrownBy(() -> Dialect.forKind(DatabaseKind.MYSQL)).isInstanceOf(UnsupportedOperationException.class)
-                .hasMessageContaining("#95");
     }
 
     // ---- identifiers (ADR-003 rule 2) ----------------------------------------------------------

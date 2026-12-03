@@ -21,7 +21,7 @@ public interface Dialect {
     static Dialect forKind(DatabaseKind kind) {
         return switch (kind) {
             case POSTGRESQL -> PostgresDialect.INSTANCE;
-            case MYSQL -> throw new UnsupportedOperationException("the MySQL dialect arrives with #95");
+            case MYSQL -> MysqlDialect.INSTANCE;
         };
     }
 
@@ -45,16 +45,31 @@ public interface Dialect {
     String renderTimeBucket(String expression, TimeGrain grain);
 
     /**
+     * The LIKE escape character of {@link #renderContainsIgnoreCase} and {@link #containsPattern} (ADR-003 rule 5).
+     * Both methods take it from here, so the {@code ESCAPE} clause and the escaped pattern cannot disagree (PR #116
+     * review). It is written into a string literal, so it must not be a quote, a backslash or a LIKE wildcard.
+     */
+    char likeEscape();
+
+    /**
      * Case-insensitive "contains" with exactly one {@code ?} for the pattern (ADR-003 rule 5): both dialects
      * write {@code LOWER(expression) LIKE LOWER(?) ESCAPE '<escape>'}. Bind {@link #containsPattern} to it.
+     * Dialects do not override this; they choose {@link #likeEscape()}.
      */
-    String renderContainsIgnoreCase(String expression);
+    default String renderContainsIgnoreCase(String expression) {
+        return "LOWER(" + expression + ") LIKE LOWER(?) ESCAPE '" + checkedLikeEscape(this) + "'";
+    }
 
     /**
      * The value to bind for {@link #renderContainsIgnoreCase}: {@code text} with {@code %}, {@code _} and the
      * escape character escaped, between two {@code %}, so every character of {@code text} matches literally.
+     * Dialects do not override this; they choose {@link #likeEscape()}.
      */
-    String containsPattern(String text);
+    default String containsPattern(String text) {
+        String e = String.valueOf(checkedLikeEscape(this));
+        // The escape character first, so the escapes added for % and _ are not escaped again.
+        return '%' + text.replace(e, e + e).replace("%", e + "%").replace("_", e + "_") + '%';
+    }
 
     /** {@code expression} as an ORDER BY key in {@code direction} with nulls last in both directions (US-22). */
     String renderNullsLast(String expression, OrderItem.Direction direction);
@@ -70,4 +85,13 @@ public interface Dialect {
     ErrorCode mapError(SQLException e);
 
     DialectCapabilities capabilities();
+
+    /** {@link #likeEscape()} after the checks its contract asks for. */
+    private static char checkedLikeEscape(Dialect dialect) {
+        char escape = dialect.likeEscape();
+        if (escape == '\'' || escape == '\\' || escape == '%' || escape == '_' || escape == '\0') {
+            throw new IllegalStateException("unusable LIKE escape character: " + escape);
+        }
+        return escape;
+    }
 }
