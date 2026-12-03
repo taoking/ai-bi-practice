@@ -87,6 +87,33 @@ export function samplePg(account: 'reader' | 'writer' | 'superuser') {
   }
 }
 
+const MYSQL_PASSWORDS: Record<'reader' | 'writer' | 'superuser', string> = {
+  reader: required('SAMPLE_MYSQL_READER_PASSWORD'),
+  writer: required('SAMPLE_MYSQL_WRITER_PASSWORD'),
+  superuser: required('SAMPLE_MYSQL_ROOT_PASSWORD'),
+}
+
+/** Connection fields for the sample-mysql service (compose service name, database `sample`). */
+export function sampleMysql(account: 'reader' | 'writer' | 'superuser') {
+  const a = EXPECTED.accounts.mysql[account]
+  return {
+    type: 'MYSQL' as const,
+    host: 'sample-mysql',
+    port: 3306,
+    database: EXPECTED.schema.mysql,
+    username: a.username,
+    password: MYSQL_PASSWORDS[account],
+    expected: a,
+  }
+}
+
+export type SampleDb = 'pg' | 'mysql'
+
+/** samplePg / sampleMysql by name, for specs that run the same matrix on both databases. */
+export function sampleDb(db: SampleDb, account: 'reader' | 'writer' | 'superuser') {
+  return db === 'pg' ? samplePg(account) : sampleMysql(account)
+}
+
 // ---------- docker (through env.sh, never directly) ----------
 
 /** `docker compose <args>` on the E2E project; env.sh refuses non-E2E projects first. */
