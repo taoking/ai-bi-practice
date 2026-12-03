@@ -1,0 +1,112 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`table module (US-42) > render > detail mode: page size from the spec options (snapshot) 1`] = `
+{
+  "columns": [
+    {
+      "dataType": "STRING",
+      "fieldId": 101,
+      "key": "c0",
+      "kind": "COLUMN",
+      "label": "区域",
+    },
+    {
+      "dataType": "DATE",
+      "fieldId": 102,
+      "key": "c1",
+      "kind": "COLUMN",
+      "label": "下单日期",
+    },
+    {
+      "dataType": "STRING",
+      "fieldId": 108,
+      "key": "c2",
+      "kind": "COLUMN",
+      "label": "备注",
+    },
+    {
+      "dataType": "UNKNOWN",
+      "fieldId": 107,
+      "key": "c3",
+      "kind": "COLUMN",
+      "label": "payload",
+    },
+  ],
+  "kind": "table",
+  "pageSize": 50,
+  "rows": [
+    [
+      "华南",
+      "2026-01-03",
+      "<b>加急</b>",
+      null,
+    ],
+    [
+      "华东",
+      "2026-01-01",
+      null,
+      null,
+    ],
+    [
+      "华北",
+      "2026-01-02",
+      "普通",
+      null,
+    ],
+  ],
+}
+`;
+
+exports[`table module (US-42) > render > summary mode: measure headers carry the aggregation, cells stay raw (snapshot) 1`] = `
+{
+  "columns": [
+    {
+      "dataType": "STRING",
+      "fieldId": 101,
+      "key": "d0",
+      "kind": "DIMENSION",
+      "label": "区域",
+    },
+    {
+      "aggregation": "SUM",
+      "dataType": "DECIMAL",
+      "fieldId": 104,
+      "key": "m0",
+      "kind": "MEASURE",
+      "label": "金额（求和）",
+    },
+    {
+      "aggregation": "AVG",
+      "dataType": "DECIMAL",
+      "fieldId": 105,
+      "key": "m1",
+      "kind": "MEASURE",
+      "label": "数量（平均值）",
+    },
+  ],
+  "kind": "table",
+  "pageSize": 20,
+  "rows": [
+    [
+      "华东",
+      12890.5,
+      3.3333333333,
+    ],
+    [
+      "华北",
+      9800,
+      2,
+    ],
+    [
+      "华南",
+      7650.25,
+      null,
+    ],
+    [
+      null,
+      120,
+      1.5,
+    ],
+  ],
+}
+`;

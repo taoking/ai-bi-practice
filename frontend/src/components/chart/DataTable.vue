@@ -1,0 +1,172 @@
+<script setup lang="ts">
+// Table view of a chart (US-42): pages the fetched rows (20 / 50 / 100 per page) and sorts them
+// client-side when a header is clicked. Sorting in the editor (a new query) comes in Sprint 3.
+// Emits `rendered` once the current data is in the DOM (US-47 `data-render-state`).
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { ElPagination, ElTable, ElTableColumn } from 'element-plus'
+import type { CellValue, ResultColumn, SortDirection } from '../../api/types'
+import { formatCell } from '../../utils/format'
+import { sortRows } from './tableSort'
+
+const PAGE_SIZES = [20, 50, 100]
+
+const props = defineProps<{
+  /** `label` is the header text. */
+  columns: ResultColumn[]
+  rows: CellValue[][]
+  /** Rows per page at first. */
+  pageSize: number
+  /** The result was cut at the row limit (US-25): sorting covers only the fetched rows. */
+  truncated: boolean
+}>()
+
+const emit = defineEmits<{ rendered: [] }>()
+
+const page = ref(1)
+const size = ref(props.pageSize)
+/**
+ * The header sort, by column key (like el-table's own sort state): new data with other or
+ * reordered columns keeps sorting the same column, or none when it is gone.
+ */
+const sort = ref<{ key: string; direction: SortDirection } | null>(null)
+
+/** Index of the sorted column in the current data; -1 when unsorted. */
+const sortIndex = computed(() => {
+  const s = sort.value
+  return s ? props.columns.findIndex((c) => c.key === s.key) : -1
+})
+
+const sortedRows = computed(() => {
+  const s = sort.value
+  const index = sortIndex.value
+  return s && index >= 0 ? sortRows(props.rows, index, s.direction, props.columns[index].dataType) : props.rows
+})
+
+/** The rows of the current page, as el-table records keyed by column key. */
+const pageRows = computed(() =>
+  sortedRows.value
+    .slice((page.value - 1) * size.value, page.value * size.value)
+    .map((row) => Object.fromEntries(props.columns.map((c, i) => [c.key, row[i] ?? null]))),
+)
+
+interface SortChange {
+  prop: string | null
+  order: 'ascending' | 'descending' | null
+}
+
+function onSortChange({ prop, order }: SortChange): void {
+  sort.value = prop && order ? { key: prop, direction: order === 'ascending' ? 'ASC' : 'DESC' } : null
+  page.value = 1
+}
+
+function onSizeChange(next: number): void {
+  size.value = next
+  page.value = 1
+}
+
+watch(
+  () => props.pageSize,
+  (next) => onSizeChange(next),
+)
+
+// New data (a new query): back to the first page; the header sort stays.
+watch(
+  () => [props.columns, props.rows],
+  () => {
+    page.value = 1
+    void signalRendered()
+  },
+  { flush: 'post' },
+)
+onMounted(() => void signalRendered())
+
+async function signalRendered(): Promise<void> {
+  // el-table copies `data` into its own store and renders the body on the next tick.
+  await nextTick()
+  emit('rendered')
+}
+
+function cell(row: Record<string, CellValue>, column: ResultColumn): string {
+  return formatCell(row[column.key] ?? null, column)
+}
+</script>
+
+<template>
+  <div
+    class="data-table"
+    data-testid="data-table"
+  >
+    <div
+      v-if="truncated && sortIndex >= 0"
+      class="data-table__sort-hint"
+      data-testid="sort-hint"
+    >
+      排序只针对已取回的 {{ rows.length }} 行
+    </div>
+    <el-table
+      class="data-table__table"
+      :data="pageRows"
+      height="100%"
+      border
+      stripe
+      size="small"
+      @sort-change="onSortChange"
+    >
+      <el-table-column
+        v-for="column in columns"
+        :key="column.key"
+        :prop="column.key"
+        :label="column.label"
+        :align="column.kind === 'MEASURE' ? 'right' : 'left'"
+        min-width="100"
+        sortable="custom"
+        show-overflow-tooltip
+      >
+        <template #default="{ row }">
+          <span :class="{ 'data-table__null': row[column.key] === null }">{{ cell(row, column) }}</span>
+        </template>
+      </el-table-column>
+    </el-table>
+    <el-pagination
+      class="data-table__pagination"
+      layout="total, sizes, prev, pager, next"
+      size="small"
+      :total="rows.length"
+      :current-page="page"
+      :page-size="size"
+      :page-sizes="PAGE_SIZES"
+      data-testid="table-pagination"
+      @update:current-page="page = $event"
+      @update:page-size="onSizeChange"
+    />
+  </div>
+</template>
+
+<style scoped>
+.data-table {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.data-table__table {
+  flex: 1;
+  min-height: 0;
+}
+
+.data-table__sort-hint {
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.data-table__null {
+  color: var(--el-text-color-placeholder);
+}
+
+.data-table__pagination {
+  margin-top: 8px;
+  justify-content: flex-end;
+}
+</style>

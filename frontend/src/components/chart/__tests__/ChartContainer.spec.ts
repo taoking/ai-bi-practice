@@ -1,0 +1,306 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import type { BarChartSpec, ChartSpec, KpiChartSpec, QueryResult, TableChartSpec } from '../../../api/types'
+import { chartTypes, createChartTypeRegistry, type ChartTypeModule } from '../../../charts/index'
+import { barRegionAmount, emptyResult, tableAggregate, tableDetailTruncated } from '../../../test/fixtures/queryResults'
+import ChartContainer from '../ChartContainer.vue'
+import { chartTypesKey } from '../chartTypesKey'
+
+// ---- A fake ECharts: jsdom has no canvas. Tests fire `finished` themselves. ----
+interface FakeChart {
+  el: HTMLElement
+  setOption: ReturnType<typeof vi.fn>
+  resize: ReturnType<typeof vi.fn>
+  dispose: ReturnType<typeof vi.fn>
+  finish(): void
+}
+const charts: FakeChart[] = []
+
+vi.mock('../echarts', () => ({
+  init: (el: HTMLElement) => {
+    const handlers: Record<string, (() => void)[]> = {}
+    const chart = {
+      el,
+      setOption: vi.fn(),
+      resize: vi.fn(),
+      dispose: vi.fn(),
+      on: (event: string, fn: () => void) => (handlers[event] ??= []).push(fn),
+      finish: () => handlers.finished?.forEach((fn) => fn()),
+    }
+    charts.push(chart)
+    return chart
+  },
+}))
+
+// ---- A registry with the real table module, a bar stub (ECharts output) and a KPI stub. ----
+const Icon = () => null
+const bar: ChartTypeModule<BarChartSpec> = {
+  type: 'BAR',
+  label: '柱状图',
+  icon: Icon,
+  channels: [],
+  defaultOptions: () => ({}),
+  validate: () => [],
+  render: (_spec, result) => ({ kind: 'echarts', option: { dataset: { source: result.rows.map((r) => r.map(String)) } } }),
+  migrateFrom: () => {
+    throw new Error('unused')
+  },
+}
+const kpi: ChartTypeModule<KpiChartSpec> = {
+  ...(bar as unknown as ChartTypeModule<KpiChartSpec>),
+  type: 'KPI',
+  render: () => ({ kind: 'kpi', value: 1 }),
+}
+const registry = createChartTypeRegistry()
+registry.register(chartTypes.get('TABLE'))
+registry.register(bar)
+registry.register(kpi)
+
+const barSpec: BarChartSpec = {
+  specVersion: 1,
+  datasetId: 1,
+  chartType: 'BAR',
+  dimensions: [{ fieldId: 101 }],
+  measures: [{ fieldId: 104, aggregation: 'SUM' }],
+}
+const tableSpec: TableChartSpec = {
+  specVersion: 1,
+  datasetId: 1,
+  chartType: 'TABLE',
+  mode: 'AGGREGATE',
+  dimensions: [{ fieldId: 101 }],
+  measures: [
+    { fieldId: 104, aggregation: 'SUM' },
+    { fieldId: 105, aggregation: 'AVG' },
+  ],
+}
+const kpiSpec: KpiChartSpec = { specVersion: 1, datasetId: 1, chartType: 'KPI', measures: [{ fieldId: 104, aggregation: 'SUM' }] }
+
+interface Props {
+  spec: ChartSpec
+  result?: QueryResult | null
+  loading?: boolean
+  error?: { message: string; requestId?: string } | null
+}
+
+function mountContainer(props: Props) {
+  return mount(ChartContainer, { props, global: { provide: { [chartTypesKey as symbol]: registry } }, attachTo: document.body })
+}
+
+const state = (w: ReturnType<typeof mountContainer>) => w.get('[data-testid="chart-container"]').attributes('data-render-state')
+
+beforeEach(() => {
+  charts.length = 0
+})
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  document.body.innerHTML = ''
+})
+
+describe('ChartContainer states (US-47)', () => {
+  it('loading: before the first result, and while a fetch runs', async () => {
+    const w = mountContainer({ spec: barSpec })
+    expect(state(w)).toBe('loading')
+    expect(w.find('[data-testid="chart-loading"]').text()).toBe('加载中…')
+
+    await w.setProps({ result: emptyResult, loading: true })
+    expect(state(w)).toBe('loading')
+  })
+
+  it('empty: a result without rows shows "没有数据"', () => {
+    const w = mountContainer({ spec: barSpec, result: emptyResult })
+    expect(state(w)).toBe('empty')
+    expect(w.get('[data-testid="chart-empty"]').text()).toBe('没有数据')
+    expect(charts).toHaveLength(0)
+  })
+
+  it('error: message and copyable request ID', () => {
+    const w = mountContainer({ spec: barSpec, result: barRegionAmount, error: { message: '查询超时（30 秒），请缩小范围', requestId: 'req-42' } })
+    expect(state(w)).toBe('error')
+    const error = w.get('[data-testid="chart-error"]')
+    expect(error.text()).toContain('查询超时（30 秒），请缩小范围')
+    expect(error.get('[data-testid="request-id"]').text()).toBe('req-42')
+    expect(error.find('[data-testid="copy-request-id"]').exists()).toBe(true)
+  })
+
+  it('ECharts: ready only after the `finished` event of the new option', async () => {
+    const w = mountContainer({ spec: barSpec, result: barRegionAmount })
+    await flushPromises()
+    expect(charts).toHaveLength(1)
+    expect(charts[0].setOption).toHaveBeenCalledWith(
+      { dataset: { source: barRegionAmount.rows.map((r) => r.map(String)) } },
+      { notMerge: true },
+    )
+    expect(state(w)).toBe('loading')
+
+    charts[0].finish()
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+    expect(w.find('[data-testid="chart-loading"]').exists()).toBe(false)
+
+    // A stray `finished` (e.g. after a resize) changes nothing; new data waits for its own.
+    charts[0].finish()
+    const next = { ...barRegionAmount, rows: barRegionAmount.rows.slice(0, 2), rowCount: 2 }
+    await w.setProps({ result: next })
+    await flushPromises()
+    expect(state(w)).toBe('loading')
+    expect(charts[0].setOption).toHaveBeenCalledTimes(2)
+    charts[0].finish()
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+    expect(charts).toHaveLength(1)
+  })
+
+  it('keeps the last chart visible under the loading layer while a new fetch runs', async () => {
+    const w = mountContainer({ spec: barSpec, result: barRegionAmount })
+    await flushPromises()
+    charts[0].finish()
+    await w.setProps({ loading: true })
+    expect(state(w)).toBe('loading')
+    expect(w.find('[data-testid="echart"]').exists()).toBe(true)
+    expect(w.get('[data-testid="chart-loading"]').classes()).toContain('chart-container__loading--over')
+    await w.setProps({ loading: false })
+    expect(state(w)).toBe('ready')
+  })
+
+  it('table: ready once the rows are in the DOM', async () => {
+    const w = mountContainer({ spec: tableSpec, result: tableAggregate })
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+    expect(w.findAll('.el-table__body tbody tr')).toHaveLength(tableAggregate.rows.length)
+    expect(w.find('.el-table__header').text()).toContain('金额（求和）')
+  })
+
+  it('goes from error back to loading and ready when the caller fetches again', async () => {
+    const w = mountContainer({ spec: tableSpec, error: { message: '无法连接服务器' } })
+    expect(state(w)).toBe('error')
+    await w.setProps({ error: null, loading: true })
+    expect(state(w)).toBe('loading')
+    await w.setProps({ loading: false, result: tableAggregate })
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+  })
+
+  it('ECharts: after an error is cleared, the same result waits for the new instance to finish (PR #112)', async () => {
+    const w = mountContainer({ spec: barSpec, result: barRegionAmount })
+    await flushPromises()
+    charts[0].finish()
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+
+    await w.setProps({ error: { message: '无法连接服务器' } })
+    expect(state(w)).toBe('error')
+    expect(charts[0].dispose).toHaveBeenCalled()
+
+    await w.setProps({ error: null })
+    await flushPromises()
+    expect(charts).toHaveLength(2)
+    expect(charts[1].setOption).toHaveBeenCalledTimes(1)
+    expect(state(w)).toBe('loading')
+    charts[1].finish()
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+  })
+
+  it('table: after an error is cleared, ready again only with the rows back in the DOM (PR #112)', async () => {
+    const w = mountContainer({ spec: tableSpec, result: tableAggregate })
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+
+    await w.setProps({ error: { message: '无法连接服务器' } })
+    expect(state(w)).toBe('error')
+    expect(w.find('.el-table').exists()).toBe(false)
+
+    // Every value the attribute takes on the way (each record holds the value before the change).
+    const passed: (string | null)[] = []
+    const record = (records: MutationRecord[]) => passed.push(...records.map((r) => r.oldValue))
+    const observer = new MutationObserver(record)
+    observer.observe(w.element, { attributes: true, attributeOldValue: true, attributeFilter: ['data-render-state'] })
+    await w.setProps({ error: null })
+    await flushPromises()
+    record(observer.takeRecords())
+    observer.disconnect()
+    expect([...passed, state(w)]).toEqual(['error', 'loading', 'ready'])
+    expect(w.findAll('.el-table__body tbody tr')).toHaveLength(tableAggregate.rows.length)
+  })
+
+  it('shows the US-25 notice when the result was truncated', async () => {
+    const detail: TableChartSpec = { ...tableSpec, mode: 'DETAIL', dimensions: [], measures: [], columns: [{ fieldId: 101 }] }
+    const w = mountContainer({ spec: detail, result: tableDetailTruncated })
+    await flushPromises()
+    expect(w.get('[data-testid="truncated-notice"]').text()).toBe('结果已截断，只显示前 3 行')
+
+    await w.setProps({ spec: tableSpec, result: tableAggregate })
+    expect(w.find('[data-testid="truncated-notice"]').exists()).toBe(false)
+  })
+
+  it('error: a module whose render throws', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.spyOn(bar, 'render').mockImplementation(() => {
+      throw new Error('boom')
+    })
+    const w = mountContainer({ spec: barSpec, result: barRegionAmount })
+    expect(state(w)).toBe('error')
+    expect(w.get('[data-testid="chart-error"]').text()).toContain('图表绘制失败')
+  })
+
+  it('error: an output kind with no view yet', async () => {
+    const w = mountContainer({ spec: kpiSpec, result: barRegionAmount })
+    await flushPromises()
+    expect(state(w)).toBe('error')
+    expect(w.get('[data-testid="chart-error"]').text()).toContain('暂不支持显示这种图表')
+  })
+
+  it('uses the app registry (charts/index.ts) when none is provided', async () => {
+    const w = mount(ChartContainer, { props: { spec: tableSpec, result: tableAggregate } })
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+  })
+})
+
+describe('ChartContainer resizing (US-47)', () => {
+  const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve))
+
+  it('resizes the chart when its element changes size, once per frame', async () => {
+    let notify: () => void = () => undefined
+    const observe = vi.fn()
+    const disconnect = vi.fn()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb: () => void) {
+          notify = cb
+        }
+        observe = observe
+        disconnect = disconnect
+      },
+    )
+    const w = mountContainer({ spec: barSpec, result: barRegionAmount })
+    await flushPromises()
+    expect(observe).toHaveBeenCalledWith(charts[0].el)
+
+    notify()
+    notify()
+    await nextFrame()
+    expect(charts[0].resize).toHaveBeenCalledTimes(1)
+
+    w.unmount()
+    expect(disconnect).toHaveBeenCalled()
+    expect(charts[0].dispose).toHaveBeenCalled()
+  })
+
+  it('falls back to window resize without ResizeObserver', async () => {
+    vi.stubGlobal('ResizeObserver', undefined)
+    const w = mountContainer({ spec: barSpec, result: barRegionAmount })
+    await flushPromises()
+    window.dispatchEvent(new Event('resize'))
+    await nextFrame()
+    expect(charts[0].resize).toHaveBeenCalledTimes(1)
+
+    w.unmount()
+    window.dispatchEvent(new Event('resize'))
+    await nextFrame()
+    expect(charts[0].resize).toHaveBeenCalledTimes(1)
+  })
+})

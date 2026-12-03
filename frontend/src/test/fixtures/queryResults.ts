@@ -48,3 +48,42 @@ export const emptyResult = markFixture({
   truncated: false,
   limit: 1000,
 } satisfies QueryResult, FIXTURE_MARKER)
+
+/** Result for spec-samples/valid/table-aggregate.json: SUM(amount), AVG(quantity) by region, SUM desc. */
+export const tableAggregate = markFixture({
+  columns: [
+    { key: 'd0', kind: 'DIMENSION', fieldId: 101, label: '区域', dataType: 'STRING' },
+    { key: 'm0', kind: 'MEASURE', fieldId: 104, label: '金额', dataType: 'DECIMAL', aggregation: 'SUM' },
+    { key: 'm1', kind: 'MEASURE', fieldId: 105, label: '数量', dataType: 'DECIMAL', aggregation: 'AVG' },
+  ],
+  rows: [
+    ['华东', 12890.5, 3.3333333333],
+    ['华北', 9800, 2],
+    ['华南', 7650.25, null],
+    [null, 120, 1.5],
+  ],
+  rowCount: 4,
+  truncated: false,
+  limit: 1000,
+} satisfies QueryResult, FIXTURE_MARKER)
+
+/**
+ * Result for spec-samples/valid/table-detail.json (`limit` 100), cut down to 3 rows with
+ * `truncated: true` so tests see the US-25 notice. The UNKNOWN column (`payload`) is always null.
+ */
+export const tableDetailTruncated = markFixture({
+  columns: [
+    { key: 'c0', kind: 'COLUMN', fieldId: 101, label: '区域', dataType: 'STRING' },
+    { key: 'c1', kind: 'COLUMN', fieldId: 102, label: '下单日期', dataType: 'DATE' },
+    { key: 'c2', kind: 'COLUMN', fieldId: 108, label: '备注', dataType: 'STRING' },
+    { key: 'c3', kind: 'COLUMN', fieldId: 107, label: 'payload', dataType: 'UNKNOWN' },
+  ],
+  rows: [
+    ['华南', '2026-01-03', '<b>加急</b>', null],
+    ['华东', '2026-01-01', null, null],
+    ['华北', '2026-01-02', '普通', null],
+  ],
+  rowCount: 3,
+  truncated: true,
+  limit: 3,
+} satisfies QueryResult, FIXTURE_MARKER)
