@@ -1,0 +1,57 @@
+// Chart type registry (架构 §3.5, PRD US-41). Editors and renderers reach chart types only through
+// here: no `chartType === 'BAR'` branches outside the modules (eslint.config.js enforces it).
+// The built-in modules are registered in charts/index.ts.
+import type { ChartSpec, ChartType, QueryResult } from '../api/types'
+import { checkSpec, type SpecIssue, type SpecValidationContext } from '../spec/validate'
+import type { AnyChartTypeModule, ChartRenderOutput, ChartSpecOf, ChartTypeModule } from './types'
+
+export interface ChartTypeRegistry {
+  /** Adds a module. Throws when its type is already registered. */
+  register(module: AnyChartTypeModule): void
+  /** Whether a type is registered (i.e. can be used now). */
+  has(type: ChartType): boolean
+  /** The module of a type. Throws when the type is not registered. */
+  get<T extends ChartType>(type: T): ChartTypeModule<ChartSpecOf<T>>
+  /** All modules, in registration order (the order of the type picker). */
+  list(): readonly AnyChartTypeModule[]
+  /** `render` of the spec's chart type. */
+  render(spec: ChartSpec, result: QueryResult): ChartRenderOutput
+  /** `migrateFrom` of the target type: switch `prev` to `to`. */
+  migrate<T extends ChartType>(prev: ChartSpec, to: T): { spec: ChartSpecOf<T>; dropped: string[] }
+  /**
+   * The contract rules R1～R18 (unregistered types count as unknown, like the backend treats `PIE`
+   * before Sprint 4), then the module's own checks once the spec is structurally valid and its
+   * dataset exists.
+   */
+  validate(input: unknown, ctx: Omit<SpecValidationContext, 'isChartTypeAvailable'>): SpecIssue[]
+}
+
+export function createChartTypeRegistry(): ChartTypeRegistry {
+  const modules = new Map<ChartType, AnyChartTypeModule>()
+
+  const registry: ChartTypeRegistry = {
+    register(module) {
+      if (modules.has(module.type)) throw new Error(`图表类型已注册：${module.type}`)
+      modules.set(module.type, module)
+    },
+    has: (type) => modules.has(type),
+    get<T extends ChartType>(type: T) {
+      const module = modules.get(type)
+      if (!module) throw new Error(`图表类型未注册：${type}`)
+      // The map is keyed by `module.type`, so the module for `type` handles `ChartSpecOf<T>`.
+      return module as unknown as ChartTypeModule<ChartSpecOf<T>>
+    },
+    list: () => [...modules.values()],
+    render: (spec, result) => registry.get(spec.chartType).render(spec, result),
+    migrate: (prev, to) => registry.get(to).migrateFrom(prev),
+    validate(input, ctx) {
+      const { issues, spec, fields } = checkSpec(input, { ...ctx, isChartTypeAvailable: registry.has })
+      if (!spec || !fields) return issues
+      return [...issues, ...registry.get(spec.chartType).validate(spec, fields)]
+    },
+  }
+  return registry
+}
+
+/** The app's registry; charts/index.ts fills it with the built-in modules. */
+export const chartTypes = createChartTypeRegistry()
