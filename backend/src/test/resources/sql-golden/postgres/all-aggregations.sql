@@ -1,0 +1,1 @@
+SELECT "region", "channel", SUM("quantity"), AVG("discount"), MIN("order_date"), MAX("order_date"), COUNT("customer_name"), COUNT(DISTINCT "customer_name") FROM "sample"."sales_orders" GROUP BY "region", "channel" ORDER BY "region" ASC NULLS LAST, "channel" ASC NULLS LAST LIMIT 1001

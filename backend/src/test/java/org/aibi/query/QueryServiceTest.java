@@ -200,7 +200,7 @@ class QueryServiceTest {
 
     @Test
     void unsupportedIrShapesFailBeforeExecution(CapturedOutput output) {
-        when(generator.generate(any(), any())).thenThrow(new UnsupportedOperationException("time grains arrive with #94"));
+        when(generator.generate(any(), any())).thenThrow(new UnsupportedOperationException("time grains arrive with #97"));
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA)))
                 .isInstanceOf(UnsupportedOperationException.class);

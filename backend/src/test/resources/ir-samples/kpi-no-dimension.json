@@ -1,0 +1,7 @@
+{
+  "description": "KPI card: measures without dimensions, one row and no GROUP BY",
+  "columns": {"amount": "DECIMAL", "order_id": "INTEGER"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"dimensions": [], "measures": [{"column": "amount", "aggregation": "SUM"}, {"column": "order_id", "aggregation": "COUNT"}]},
+  "limit": 1
+}

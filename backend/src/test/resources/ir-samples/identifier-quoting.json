@@ -1,0 +1,12 @@
+{
+  "description": "Identifiers from metadata with spaces, quotes, ?, ; and Chinese: always quoted, quotes doubled (ADR-003 rule 2)",
+  "columns": {"备注 note": "STRING", "a\"b": "STRING", "x; DROP TABLE y; --": "INTEGER", "why?": "STRING", "select": "STRING"},
+  "source": {"schema": "my \"schema\"", "table": "order table"},
+  "projection": {"dimensions": [{"column": "备注 note"}, {"column": "a\"b"}], "measures": [{"column": "x; DROP TABLE y; --", "aggregation": "SUM"}]},
+  "filter": {"op": "AND", "conditions": [
+    {"op": "EQ", "column": "why?", "value": "?"},
+    {"op": "IS_NOT_NULL", "column": "select"}
+  ]},
+  "sorts": [{"output": 2, "direction": "DESC"}],
+  "limit": 10
+}

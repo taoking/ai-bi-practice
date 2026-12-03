@@ -1,0 +1,41 @@
+package org.aibi.query.sql.ast;
+
+import java.util.List;
+import java.util.Objects;
+import java.util.OptionalInt;
+
+/**
+ * One SELECT statement (ADR-003): {@code SELECT projections FROM from [WHERE where] [GROUP BY groupBy]
+ * [ORDER BY orderBy] [LIMIT limit]}. Immutable.
+ *
+ * @param projections at least one; aggregates with group keys, or plain columns without grouping (ADR-002 rule 4)
+ * @param where       {@code And} of nothing for no WHERE clause
+ * @param groupBy     the grouping expressions, each also in {@code projections}
+ * @param limit       rows the database returns at most, or empty for no limit
+ */
+public record Select(List<Expr> projections, FromItem from, Predicate where, List<Expr> groupBy,
+        List<OrderItem> orderBy, OptionalInt limit) {
+
+    public Select {
+        projections = List.copyOf(projections);
+        Objects.requireNonNull(from, "from");
+        Objects.requireNonNull(where, "where");
+        groupBy = List.copyOf(groupBy);
+        orderBy = List.copyOf(orderBy);
+        Objects.requireNonNull(limit, "limit");
+        if (projections.isEmpty()) {
+            throw new IllegalArgumentException("SELECT needs at least one projection");
+        }
+        if (!projections.containsAll(groupBy)) {
+            throw new IllegalArgumentException("every GROUP BY expression must be selected");
+        }
+        if (limit.isPresent() && limit.getAsInt() < 0) {
+            throw new IllegalArgumentException("limit must not be negative");
+        }
+    }
+
+    /** {@code true} when {@code where} has nothing in it. */
+    public boolean hasWhere() {
+        return !(where instanceof Predicate.And and && and.predicates().isEmpty());
+    }
+}

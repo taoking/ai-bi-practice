@@ -1,0 +1,12 @@
+{
+  "description": "Hostile filter values (PRD US-21): they only ever appear as bound parameters",
+  "columns": {"region": "STRING", "product_name": "STRING", "order_id": "INTEGER"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"dimensions": [], "measures": [{"column": "order_id", "aggregation": "COUNT"}]},
+  "filter": {"op": "OR", "conditions": [
+    {"op": "EQ", "column": "region", "value": "' OR 1=1 --"},
+    {"op": "CONTAINS", "column": "product_name", "value": "\"; DROP TABLE x; --"},
+    {"op": "IN", "column": "region", "values": ["?", "'); DELETE FROM sample.feedback; --", "\\' OR 1=1 #"]}
+  ]},
+  "limit": 1
+}

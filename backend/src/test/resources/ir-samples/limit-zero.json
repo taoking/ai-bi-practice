@@ -1,0 +1,7 @@
+{
+  "description": "Limit 0 (SQL field inference reads no rows): one extra row is still fetched to set truncated",
+  "columns": {"region_code": "STRING"},
+  "source": {"schema": "sample", "table": "regions"},
+  "projection": {"detail": ["region_code"]},
+  "limit": 0
+}

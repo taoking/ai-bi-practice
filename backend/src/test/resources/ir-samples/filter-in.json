@@ -1,0 +1,12 @@
+{
+  "description": "IN on strings and NOT IN on numbers",
+  "columns": {"region": "STRING", "quantity": "INTEGER", "amount": "DECIMAL"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"dimensions": [{"column": "region"}], "measures": [{"column": "amount", "aggregation": "SUM"}]},
+  "filter": {"op": "AND", "conditions": [
+    {"op": "IN", "column": "region", "values": ["华东", "华北"]},
+    {"op": "NOT_IN", "column": "quantity", "values": [1, 2, 3]}
+  ]},
+  "sorts": [{"output": 0, "direction": "ASC"}],
+  "limit": 1000
+}
