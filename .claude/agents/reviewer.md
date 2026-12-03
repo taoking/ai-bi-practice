@@ -33,7 +33,7 @@ tools: Read, Grep, Glob, Bash
    ## 已检查
    <清单各项是否通过，一行一项>
    ```
-5. 打标签：PASS → `gh pr edit <号> --add-label review:pass --remove-label review:changes`；否则反过来。打标签前再查一次 head，若已不是 `$SHA`，不打 `review:pass`，按复审处理。review-gate 靠标签变化重新计算，所以**先提交评审、再改标签**，每次评审都要改一次 `review:*` 标签。
+5. 打标签：PASS → `gh pr edit <号> --add-label review:pass --remove-label review:changes`；否则反过来。打标签前再查一次 head，若已不是 `$SHA`，不打 `review:pass`，按复审处理。review-gate 靠标签变化重新计算，所以**先提交评审、再改标签**，每次评审都要改一次 `review:*` 标签。已是 `review:pass` 时在同一 head 上改判 CHANGES_REQUESTED，必须同时把标签换成 `review:changes`：关卡不监听评审事件，只提交评审不改标签，检查会一直保持绿色。
 6. 只有 `[必须]` 项会导致 CHANGES_REQUESTED。复审时只看上轮 `[必须]` 项是否解决和新改动。
 
 ## 审方案/设计文档
