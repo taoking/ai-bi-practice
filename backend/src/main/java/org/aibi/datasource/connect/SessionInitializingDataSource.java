@@ -33,13 +33,28 @@ public final class SessionInitializingDataSource implements DataSource {
             "SET standard_conforming_strings = on",
             "SET search_path = pg_catalog");
 
+    /**
+     * MySQL 8.4's default {@code sql_mode} (checked on mysql:8.4.13), fixed so a server's own setting cannot change
+     * how SQL is read: no {@code ANSI_QUOTES}, no {@code NO_BACKSLASH_ESCAPES} (ADR-006 §2 rule 3, §4 rule 3).
+     */
+    static final String MYSQL_SQL_MODE = "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,"
+            + "ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION";
+    /** Decimal places {@code AVG} and {@code /} add (ADR-007 rule 1); a constant, not configurable. */
+    static final int MYSQL_DIV_PRECISION_INCREMENT = 30;
+    /** One statement (架构 §2.7.1, ADR-007 rule 1). */
+    static final List<String> MYSQL_INIT = List.of(
+            "SET SESSION transaction_read_only = ON, SESSION sql_mode = '" + MYSQL_SQL_MODE
+                    + "', SESSION div_precision_increment = " + MYSQL_DIV_PRECISION_INCREMENT);
+
     private final DataSource delegate;
+    private final List<String> init;
 
     public SessionInitializingDataSource(DataSource delegate, DatabaseKind kind) {
         this.delegate = Objects.requireNonNull(delegate, "delegate");
-        if (Objects.requireNonNull(kind, "kind") != DatabaseKind.POSTGRESQL) {
-            throw new UnsupportedOperationException("MySQL datasources arrive with US-15 (Sprint 2)");
-        }
+        this.init = switch (Objects.requireNonNull(kind, "kind")) {
+            case POSTGRESQL -> POSTGRES_INIT;
+            case MYSQL -> MYSQL_INIT;
+        };
     }
 
     @Override
@@ -69,7 +84,7 @@ public final class SessionInitializingDataSource implements DataSource {
             connection.setAutoCommit(true);
         }
         try (Statement statement = connection.createStatement()) {
-            for (String sql : POSTGRES_INIT) {
+            for (String sql : init) {
                 statement.execute(sql);
             }
         }

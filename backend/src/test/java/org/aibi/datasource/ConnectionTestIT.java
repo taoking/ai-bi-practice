@@ -214,7 +214,6 @@ class ConnectionTestIT {
         assertFieldError(with("password", "x".repeat(257)), "password");
         assertFieldError(with("password", null), "password");
         assertFieldError(with("timezone", "Mars/Olympus"), "timezone");
-        assertFieldError(with("type", "MYSQL"), "type");
         assertFieldError(with("type", "ORACLE"), "type");
         assertFieldError(with("type", null), "type");
         assertFieldError(with("datasourceId", 0), "datasourceId");

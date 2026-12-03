@@ -393,7 +393,6 @@ class DatasourceIT {
                 Arguments.of("name", "   ", "SIZE"),
                 Arguments.of("name", "x".repeat(65), "SIZE"),
                 Arguments.of("name", null, "REQUIRED"),
-                Arguments.of("type", "MYSQL", "INVALID_VALUE"),
                 Arguments.of("type", "ORACLE", "INVALID_VALUE"),
                 Arguments.of("type", null, "REQUIRED"),
                 Arguments.of("host", "db/x?ssl=false", "PATTERN"),
@@ -638,7 +637,8 @@ class DatasourceIT {
     void typeCannotChange() throws Exception {
         long id = createReader();
 
-        assertFieldError(admin.send(put("/api/datasources/" + id, updateBody(id, Map.of("type", "MYSQL")))), "type", null);
+        assertFieldError(admin.send(put("/api/datasources/" + id, updateBody(id, Map.of("type", "MYSQL")))), "type",
+                "IMMUTABLE");
     }
 
     @Test

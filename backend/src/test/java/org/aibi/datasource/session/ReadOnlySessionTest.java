@@ -98,10 +98,62 @@ class ReadOnlySessionTest {
         verify(connection, never()).createStatement();
     }
 
+    // ---- MySQL (架构 §2.7.2 step 1, §2.8.3) --------------------------------------------------------
+
     @Test
-    void mysqlArrivesInSprint2() {
+    void mysqlSetsTimeoutAndZoneThenStartsAReadOnlyTransaction() throws SQLException {
+        PreparedStatement zone = mock(PreparedStatement.class);
+        when(connection.prepareStatement("SET time_zone = ?")).thenReturn(zone);
+
+        String result = ReadOnlySession.withReadOnly(connection, DatabaseKind.MYSQL, Duration.ofSeconds(30), SHANGHAI,
+                c -> {
+                    c.nativeSQL("work");
+                    return "done";
+                });
+
+        assertThat(result).isEqualTo("done");
+        InOrder order = inOrder(connection, statement, zone);
+        order.verify(statement).execute("SET SESSION max_execution_time = 30000");
+        order.verify(zone).setString(1, "Asia/Shanghai");
+        order.verify(zone).execute();
+        order.verify(statement).execute("START TRANSACTION READ ONLY");
+        order.verify(connection).nativeSQL("work");
+        order.verify(connection).rollback();
+    }
+
+    @Test
+    void mysqlUtcIsWrittenAsAnOffset() throws SQLException {
+        PreparedStatement zone = mock(PreparedStatement.class);
+        when(connection.prepareStatement("SET time_zone = ?")).thenReturn(zone);
+
+        ReadOnlySession.withReadOnly(connection, DatabaseKind.MYSQL, Duration.ofSeconds(1), ZoneId.of("UTC"), c -> "x");
+
+        verify(zone).setString(1, "+00:00");
+        assertThat(ReadOnlySession.mysqlTimeZone(java.time.ZoneOffset.UTC)).isEqualTo("+00:00");
+        assertThat(ReadOnlySession.mysqlTimeZone(ZoneId.of("Etc/UTC"))).isEqualTo("Etc/UTC");
+        assertThat(ReadOnlySession.isUtc(ZoneId.of("UTC"))).isTrue();
+        assertThat(ReadOnlySession.isUtc(SHANGHAI)).isFalse();
+    }
+
+    @Test
+    void mysqlRollsBackWhenTheZoneIsRejected() throws SQLException {
+        PreparedStatement zone = mock(PreparedStatement.class);
+        when(connection.prepareStatement("SET time_zone = ?")).thenReturn(zone);
+        when(zone.execute()).thenThrow(new SQLException("Unknown or incorrect time zone", "HY000", 1298));
+
         assertThatThrownBy(() -> ReadOnlySession.withReadOnly(connection, DatabaseKind.MYSQL, Duration.ofSeconds(1),
-                ZoneId.of("UTC"), c -> "never")).isInstanceOf(UnsupportedOperationException.class);
+                SHANGHAI, c -> "never")).isInstanceOf(SQLException.class);
+        verify(connection).rollback();
+        verify(statement, never()).execute("START TRANSACTION READ ONLY");
+    }
+
+    @Test
+    void mysqlRefusesAutoCommitConnections() throws SQLException {
+        when(connection.getAutoCommit()).thenReturn(true);
+
+        assertThatThrownBy(() -> ReadOnlySession.withReadOnly(connection, DatabaseKind.MYSQL, Duration.ofSeconds(1),
+                ZoneId.of("UTC"), c -> "never")).isInstanceOf(IllegalStateException.class);
+        verify(connection, never()).createStatement();
     }
 
     @Test
