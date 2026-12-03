@@ -1,0 +1,171 @@
+<script setup lang="ts">
+// The one container every chart is shown in (US-47): loading, empty ("没有数据"), error (message +
+// copyable request ID) and the chart itself. `data-render-state` on the root tells E2E tests and
+// screenshots when the chart is drawn: `ready` only after ECharts' `finished` event, or once a
+// table's rows are in the DOM. Fetching is the caller's job (useChartData, Sprint 3).
+import { computed, inject, ref, watch } from 'vue'
+import type { ChartSpec, QueryResult } from '../../api/types'
+import { chartTypes, type ChartRenderOutput } from '../../charts/index'
+import ErrorNotice from '../common/ErrorNotice.vue'
+import ChartRenderer from './ChartRenderer.vue'
+import { chartTypesKey } from './chartTypesKey'
+
+export type RenderState = 'loading' | 'empty' | 'error' | 'ready'
+
+/** What the container shows for a failed fetch; an `ApiError` fits. */
+export interface ChartError {
+  message: string
+  requestId?: string
+}
+
+const props = withDefaults(
+  defineProps<{
+    spec: ChartSpec
+    /** The query result; `null` before the first fetch returns. */
+    result?: QueryResult | null
+    /** A fetch is running. The last chart stays visible underneath. */
+    loading?: boolean
+    error?: ChartError | null
+  }>(),
+  { result: null, loading: false, error: null },
+)
+
+const registry = inject(chartTypesKey, chartTypes)
+
+const UNSUPPORTED = '暂不支持显示这种图表'
+
+/** The module's output for a non-empty result, or why there is none. */
+const rendering = computed<{ output: ChartRenderOutput } | { failure: string } | null>(() => {
+  const result = props.result
+  if (!result || result.rows.length === 0) return null
+  try {
+    return { output: registry.render(props.spec, result) }
+  } catch (e) {
+    console.error('chart render failed', e)
+    return { failure: '图表绘制失败' }
+  }
+})
+const output = computed(() => (rendering.value && 'output' in rendering.value ? rendering.value.output : null))
+
+/** The view finished drawing the current output. */
+const drawn = ref(false)
+const unsupported = ref(false)
+watch(output, () => {
+  drawn.value = false
+  unsupported.value = false
+})
+
+const failure = computed<ChartError | null>(() => {
+  if (props.error) return props.error
+  if (rendering.value && 'failure' in rendering.value) return { message: rendering.value.failure }
+  if (unsupported.value) return { message: UNSUPPORTED }
+  return null
+})
+
+const state = computed<RenderState>(() => {
+  if (props.loading) return 'loading'
+  if (failure.value) return 'error'
+  if (!props.result) return 'loading'
+  if (props.result.rows.length === 0) return 'empty'
+  return drawn.value ? 'ready' : 'loading'
+})
+
+/** Keep the chart on screen while it draws, and while a new fetch runs over it. */
+const showChart = computed(() => output.value !== null && !unsupported.value && (state.value === 'ready' || state.value === 'loading'))
+</script>
+
+<template>
+  <div
+    class="chart-container"
+    :data-render-state="state"
+    data-testid="chart-container"
+  >
+    <div
+      v-if="state === 'error' && failure"
+      class="chart-container__message"
+      data-testid="chart-error"
+    >
+      <ErrorNotice
+        :message="failure.message"
+        :request-id="failure.requestId"
+      />
+    </div>
+    <div
+      v-else-if="state === 'empty'"
+      class="chart-container__message chart-container__empty"
+      data-testid="chart-empty"
+    >
+      没有数据
+    </div>
+    <template v-else>
+      <div
+        v-if="showChart && result?.truncated"
+        class="chart-container__truncated"
+        data-testid="truncated-notice"
+      >
+        结果已截断，只显示前 {{ result.rowCount }} 行
+      </div>
+      <div
+        v-if="showChart && output"
+        class="chart-container__body"
+      >
+        <ChartRenderer
+          :output="output"
+          :truncated="result?.truncated ?? false"
+          @rendered="drawn = true"
+          @unsupported="unsupported = true"
+        />
+      </div>
+      <div
+        v-if="state === 'loading'"
+        class="chart-container__loading"
+        :class="{ 'chart-container__loading--over': showChart }"
+        data-testid="chart-loading"
+      >
+        加载中…
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.chart-container {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 160px;
+}
+
+.chart-container__body {
+  flex: 1;
+  min-height: 0;
+}
+
+.chart-container__truncated {
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--el-color-warning);
+}
+
+.chart-container__message,
+.chart-container__loading {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.chart-container__empty,
+.chart-container__loading {
+  color: var(--el-text-color-secondary);
+}
+
+.chart-container__loading--over {
+  position: absolute;
+  inset: 0;
+  background: rgb(255 255 255 / 60%);
+}
+</style>

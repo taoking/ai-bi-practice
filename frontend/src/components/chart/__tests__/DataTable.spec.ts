@@ -1,0 +1,120 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { ElPagination, ElTable } from 'element-plus'
+import type { CellValue, ResultColumn } from '../../../api/types'
+import { tableDetailTruncated } from '../../../test/fixtures/queryResults'
+import DataTable from '../DataTable.vue'
+
+const columns: ResultColumn[] = [
+  { key: 'c0', kind: 'COLUMN', fieldId: 1, label: '序号', dataType: 'INTEGER' },
+  { key: 'c1', kind: 'COLUMN', fieldId: 2, label: '名称', dataType: 'STRING' },
+]
+/** 120 rows: 序号 1..120, 名称 r1..r120; every 10th 序号 empty. */
+const rows: CellValue[][] = Array.from({ length: 120 }, (_, i) => [(i + 1) % 10 === 0 ? null : i + 1, `r${i + 1}`])
+
+function mountTable(props: Partial<InstanceType<typeof DataTable>['$props']> = {}) {
+  return mount(DataTable, { props: { columns, rows, pageSize: 20, truncated: false, ...props }, attachTo: document.body })
+}
+
+const bodyRows = (w: ReturnType<typeof mountTable>) => w.findAll('.el-table__body tbody tr')
+const firstCells = (w: ReturnType<typeof mountTable>) => bodyRows(w).map((r) => r.findAll('td')[0].text())
+
+afterEach(() => {
+  document.body.innerHTML = ''
+})
+
+describe('DataTable (US-42)', () => {
+  it('shows the first page and the page sizes 20 / 50 / 100', async () => {
+    const w = mountTable()
+    await flushPromises()
+    expect(bodyRows(w)).toHaveLength(20)
+    expect(firstCells(w).slice(0, 3)).toEqual(['1', '2', '3'])
+    expect(w.findComponent(ElPagination).props('pageSizes')).toEqual([20, 50, 100])
+    expect(w.findComponent(ElPagination).props('total')).toBe(120)
+  })
+
+  it('starts with the page size from the spec, and lets the user change it', async () => {
+    const w = mountTable({ pageSize: 50 })
+    await flushPromises()
+    expect(bodyRows(w)).toHaveLength(50)
+
+    w.findComponent(ElPagination).vm.$emit('update:page-size', 100)
+    await flushPromises()
+    expect(bodyRows(w)).toHaveLength(100)
+
+    w.findComponent(ElPagination).vm.$emit('update:current-page', 2)
+    await flushPromises()
+    expect(bodyRows(w)).toHaveLength(20)
+    expect(firstCells(w)[0]).toBe('101')
+  })
+
+  it('sorts all fetched rows on a header click, empty cells last, and goes back to page 1', async () => {
+    const w = mountTable()
+    await flushPromises()
+    w.findComponent(ElPagination).vm.$emit('update:current-page', 3)
+    await flushPromises()
+
+    w.findComponent(ElTable).vm.$emit('sort-change', { prop: 'c0', order: 'descending' })
+    await flushPromises()
+    expect(firstCells(w).slice(0, 3)).toEqual(['119', '118', '117'])
+    expect(w.findComponent(ElPagination).props('currentPage')).toBe(1)
+
+    w.findComponent(ElPagination).vm.$emit('update:current-page', 6)
+    await flushPromises()
+    expect(firstCells(w).slice(-1)).toEqual(['—'])
+
+    w.findComponent(ElTable).vm.$emit('sort-change', { prop: 'c0', order: null })
+    await flushPromises()
+    expect(firstCells(w).slice(0, 2)).toEqual(['1', '2'])
+  })
+
+  it('clicking a header sorts too', async () => {
+    const w = mountTable()
+    await flushPromises()
+    await w.findAll('.el-table__header th')[0].trigger('click')
+    await flushPromises()
+    expect(firstCells(w).slice(0, 2)).toEqual(['1', '2'])
+    await w.findAll('.el-table__header th')[0].trigger('click')
+    await flushPromises()
+    expect(firstCells(w).slice(0, 2)).toEqual(['119', '118'])
+  })
+
+  it('says the sort covers only the fetched rows when the result was truncated', async () => {
+    const w = mountTable({ truncated: true })
+    await flushPromises()
+    expect(w.find('[data-testid="sort-hint"]').exists()).toBe(false)
+    w.findComponent(ElTable).vm.$emit('sort-change', { prop: 'c1', order: 'ascending' })
+    await flushPromises()
+    expect(w.get('[data-testid="sort-hint"]').text()).toBe('排序只针对已取回的 120 行')
+
+    const complete = mountTable({ truncated: false })
+    complete.findComponent(ElTable).vm.$emit('sort-change', { prop: 'c1', order: 'ascending' })
+    await flushPromises()
+    expect(complete.find('[data-testid="sort-hint"]').exists()).toBe(false)
+  })
+
+  it('formats cells and shows text as text, never as HTML', async () => {
+    const w = mountTable({ columns: tableDetailTruncated.columns, rows: tableDetailTruncated.rows })
+    await flushPromises()
+    const first = bodyRows(w)[0].findAll('td').map((td) => td.text())
+    expect(first).toEqual(['华南', '2026-01-03', '<b>加急</b>', '—'])
+    expect(w.find('.el-table__body b').exists()).toBe(false)
+  })
+
+  it('emits `rendered` once mounted and again for new data, with the rows already in the DOM', async () => {
+    const w = mountTable()
+    await flushPromises()
+    expect(w.emitted('rendered')).toHaveLength(1)
+
+    let rowsWhenRendered = -1
+    await w.setProps({
+      rows: rows.slice(0, 5),
+      onRendered: () => {
+        rowsWhenRendered = bodyRows(w).length
+      },
+    })
+    await flushPromises()
+    expect(w.emitted('rendered')).toHaveLength(2)
+    expect(rowsWhenRendered).toBe(5)
+  })
+})
