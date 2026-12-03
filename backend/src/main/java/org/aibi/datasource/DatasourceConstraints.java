@@ -12,7 +12,6 @@ import jakarta.validation.ConstraintValidator;
 import jakarta.validation.ConstraintValidatorContext;
 import jakarta.validation.Payload;
 
-import org.aibi.datasource.api.DatabaseKind;
 
 /**
  * Field rules of the datasource requests that plain Bean Validation cannot express. As constraints they run while
@@ -49,28 +48,6 @@ final class DatasourceConstraints {
             @Override
             public boolean isValid(String value, ConstraintValidatorContext context) {
                 return value == null || ZoneId.getAvailableZoneIds().contains(value);
-            }
-        }
-    }
-
-    /** {@code MYSQL} arrives with US-15 in Sprint 2 (openapi {@code DatasourceType}); {@code null} is valid. */
-    @Target({ElementType.FIELD, ElementType.PARAMETER, ElementType.RECORD_COMPONENT})
-    @Retention(RetentionPolicy.RUNTIME)
-    @Documented
-    @Constraint(validatedBy = SupportedKind.Validator.class)
-    @interface SupportedKind {
-
-        String message() default "当前版本只支持 PostgreSQL";
-
-        Class<?>[] groups() default {};
-
-        Class<? extends Payload>[] payload() default {};
-
-        class Validator implements ConstraintValidator<SupportedKind, DatabaseKind> {
-
-            @Override
-            public boolean isValid(DatabaseKind value, ConstraintValidatorContext context) {
-                return value != DatabaseKind.MYSQL;
             }
         }
     }

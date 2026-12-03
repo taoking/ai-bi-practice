@@ -156,6 +156,14 @@ public class DatasourceService {
                             check.ackByName(), check.ackAt(now));
         } else {
             // Name, description, time zone only: no new check, the earlier result and acknowledgement stay (US-10).
+            // Exception: a MySQL time zone changed to anything but UTC needs the server's time zone tables (架构 §2.7.5).
+            ZoneId zone = ZoneId.of(request.timezone());
+            if (!request.timezone().equals(current.timezone())
+                    && ConnectionTester.needsTimeZoneTables(current.type(), zone)) {
+                String password = passwords.resolvePassword(current.target(), request.type(), requested, request.password());
+                checkTimeZone(new ConnectionSpec(current.type(), current.host(), current.port(), current.databaseName(),
+                        current.username(), password, zone));
+            }
             changed = current.withSettings(name, current.host(), current.port(), current.databaseName(),
                     current.username(), current.passwordCiphertext(), request.timezone(), request.description(),
                     request.version(), now);
@@ -223,6 +231,17 @@ public class DatasourceService {
         }
         String actorName = users.findDisplayNames(List.of(actor.id())).getOrDefault(actor.id(), "");
         return new Check(result.serverVersion(), level, findings, actor.id(), actorName);
+    }
+
+    /** Target guard and the time zone check alone, on the stored target (架构 §2.7.5, PRD US-10 exception). */
+    private void checkTimeZone(ConnectionSpec spec) {
+        if (targetGuard.forbids(spec)) {
+            throw new ApiException(ErrorCode.DATASOURCE_TARGET_FORBIDDEN);
+        }
+        tester.checkTimeZone(spec).ifPresent(failure -> {
+            throw new ApiException(ErrorCode.DATASOURCE_CONNECTION_FAILED, failure.message(),
+                    new ConnectionFailedDetails(failure.reason()));
+        });
     }
 
     /** Outcome of a passed check; {@code ackBy} is set for WRITABLE / UNKNOWN only. */

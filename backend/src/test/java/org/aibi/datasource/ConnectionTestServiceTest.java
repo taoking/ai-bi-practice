@@ -78,6 +78,18 @@ class ConnectionTestServiceTest {
         assertThat(spec.timezone()).isEqualTo(ZoneId.of("UTC"));
     }
 
+    /** US-15: MySQL is accepted from Sprint 2, with 3306 as the default port (US-10). */
+    @Test
+    void mysqlPortDefaultsTo3306() {
+        service.test(new ConnectionTestRequest(null, DatabaseKind.MYSQL, "db.example", null, "sample", "bi_reader", "pw",
+                "Asia/Shanghai"));
+
+        ConnectionSpec spec = tested();
+        assertThat(spec.kind()).isEqualTo(DatabaseKind.MYSQL);
+        assertThat(spec.port()).isEqualTo(3306);
+        assertThat(spec.timezone()).isEqualTo(ZoneId.of("Asia/Shanghai"));
+    }
+
     @Test
     void givenPortAndTimezoneAreUsed() {
         service.test(request("db.example", 6543, "sample", "bi_reader", "pw", "Asia/Shanghai", null));
@@ -189,7 +201,6 @@ class ConnectionTestServiceTest {
 
     @Test
     void codeLevelValidation() {
-        assertFieldErrors(new ConnectionTestRequest(null, DatabaseKind.MYSQL, "db", null, "sample", "u", "pw", null), "type");
         assertFieldErrors(request("db.example", null, "sample", "bi_reader", null, null, null), "password");
         assertFieldErrors(request("db.example", null, "sample", "bi_reader", "", null, null), "password");
         assertFieldErrors(request("db.example", null, "sample", "bi_reader", "pw", "Mars/Olympus", null), "timezone");

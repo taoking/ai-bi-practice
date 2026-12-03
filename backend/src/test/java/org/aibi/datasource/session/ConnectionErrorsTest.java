@@ -1,12 +1,12 @@
 package org.aibi.datasource.session;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.sql.SQLException;
+import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientConnectionException;
 
 import org.aibi.common.error.ErrorCode;
@@ -112,9 +112,45 @@ class ConnectionErrorsTest {
         assertThat(ConnectionErrors.sanitize(null, null)).isEmpty();
     }
 
+    // ---- MySQL (架构 §2.7.3, ADR-006 §3) --------------------------------------------------------------
+
+    private static final DatabaseKind MY = DatabaseKind.MYSQL;
+
     @Test
-    void mysqlArrivesInSprint2() {
-        assertThatThrownBy(() -> ConnectionErrors.classifyConnect(new SQLException(), DatabaseKind.MYSQL))
-                .isInstanceOf(UnsupportedOperationException.class);
+    void classifiesMysqlConnectFailuresByErrorNumber() {
+        assertThat(ConnectionErrors.classifyConnect(new SQLException("Access denied", "28000", 1045), MY))
+                .isEqualTo(ConnectionFailureReason.AUTH_FAILED);
+        assertThat(ConnectionErrors.classifyConnect(new SQLException("Unknown database 'x'", "42000", 1049), MY))
+                .isEqualTo(ConnectionFailureReason.DATABASE_NOT_FOUND);
+        assertThat(ConnectionErrors.classifyConnect(new SQLException("Communications link failure", "08S01",
+                new ConnectException()), MY)).isEqualTo(ConnectionFailureReason.HOST_UNREACHABLE);
+        assertThat(ConnectionErrors.classifyConnect(new SQLException("Communications link failure", "08S01",
+                new UnknownHostException("h")), MY)).isEqualTo(ConnectionFailureReason.HOST_UNREACHABLE);
+        // 1044 means "no such database" or "not allowed to use it": not guessed.
+        assertThat(ConnectionErrors.classifyConnect(new SQLException("Access denied to database", "42000", 1044), MY))
+                .isEqualTo(ConnectionFailureReason.OTHER);
+        assertThat(ConnectionErrors.classifyConnect(new SQLException("Too many connections", "08004", 1040), MY))
+                .isEqualTo(ConnectionFailureReason.HOST_UNREACHABLE);
+        assertThat(ConnectionErrors.classifyConnect(new SQLException("Communications link failure", "08S01",
+                new SocketTimeoutException("connect timed out")), MY)).isEqualTo(ConnectionFailureReason.TIMEOUT);
+        assertThat(ConnectionErrors.classifyConnect(new SQLException("x", "08S01"), MY, true))
+                .isEqualTo(ConnectionFailureReason.TIMEOUT);
+    }
+
+    @Test
+    void classifiesMysqlExecutionErrors() {
+        assertThat(ConnectionErrors.classifyExecution(new SQLException("max_execution_time exceeded", "HY000", 3024), MY))
+                .contains(ErrorCode.QUERY_TIMEOUT);
+        assertThat(ConnectionErrors.classifyExecution(new SQLException("Query execution was interrupted", "70100", 1317), MY))
+                .contains(ErrorCode.QUERY_TIMEOUT);
+        assertThat(ConnectionErrors.classifyExecution(new SQLTimeoutException("Statement cancelled due to timeout"), MY))
+                .contains(ErrorCode.QUERY_TIMEOUT);
+        assertThat(ConnectionErrors.classifyExecution(new SQLException("Communications link failure", "08S01"), MY))
+                .contains(ErrorCode.DATASOURCE_UNAVAILABLE);
+        assertThat(ConnectionErrors.classifyExecution(new SQLTransientConnectionException("ds-1 - Connection is not available"), MY))
+                .contains(ErrorCode.QUERY_BUSY);
+        // A write in the read-only transaction is a query error for the query module (ADR-006 §3).
+        assertThat(ConnectionErrors.classifyExecution(new SQLException("read only transaction", "25006", 1792), MY)).isEmpty();
+        assertThat(ConnectionErrors.classifyExecution(new SQLException("syntax", "42000", 1064), MY)).isEmpty();
     }
 }
