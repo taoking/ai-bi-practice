@@ -83,7 +83,7 @@ public class QueryService {
                     sql.params().size(), sql.sql());
             return result;
         } catch (RuntimeException e) {
-            log.info("query.failed entry={} datasourceId={} durationMs={} error={} sqlState={} paramCount={} sql={}",
+            log.warn("query.failed entry={} datasourceId={} durationMs={} error={} sqlState={} paramCount={} sql={}",
                     ctx.entry(), datasource.id(), elapsedMillis(started), errorName(e), sqlState(e),
                     sql == null ? 0 : sql.params().size(), sql == null ? "" : sql.sql());
             throw e;
