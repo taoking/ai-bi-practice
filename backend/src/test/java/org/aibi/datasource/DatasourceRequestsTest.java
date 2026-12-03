@@ -15,6 +15,8 @@ class DatasourceRequestsTest {
 
         assertThat(create.effectivePort()).isEqualTo(5432);
         assertThat(create.effectiveTimezone()).isEqualTo("UTC");
+        assertThat(new DatasourceRequests.Create("n", DatabaseKind.MYSQL, "db", null, "sample", "u", "pw", null, null,
+                null).effectivePort()).isEqualTo(3306);
     }
 
     @Test
