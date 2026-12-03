@@ -1,0 +1,8 @@
+{
+  "description": "Bar / line chart: one dimension, measures, sorted by a measure descending",
+  "columns": {"region": "STRING", "amount": "DECIMAL", "quantity": "INTEGER"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"dimensions": [{"column": "region"}], "measures": [{"column": "amount", "aggregation": "SUM"}, {"column": "quantity", "aggregation": "AVG"}]},
+  "sorts": [{"output": 1, "direction": "DESC"}],
+  "limit": 1000
+}

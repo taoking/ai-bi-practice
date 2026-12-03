@@ -1,0 +1,11 @@
+{
+  "description": "IS NULL and IS NOT NULL",
+  "columns": {"channel": "STRING", "paid_at": "DATETIME_TZ", "order_id": "INTEGER"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"dimensions": [], "measures": [{"column": "order_id", "aggregation": "COUNT"}]},
+  "filter": {"op": "AND", "conditions": [
+    {"op": "IS_NULL", "column": "channel"},
+    {"op": "IS_NOT_NULL", "column": "paid_at"}
+  ]},
+  "limit": 1
+}

@@ -1,0 +1,18 @@
+{
+  "description": "Two dimensions (series) and every aggregation; AVG stays AVG(col) in every dialect (ADR-007)",
+  "columns": {"region": "STRING", "channel": "STRING", "quantity": "INTEGER", "discount": "DECIMAL", "order_date": "DATE", "customer_name": "STRING"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {
+    "dimensions": [{"column": "region"}, {"column": "channel"}],
+    "measures": [
+      {"column": "quantity", "aggregation": "SUM"},
+      {"column": "discount", "aggregation": "AVG"},
+      {"column": "order_date", "aggregation": "MIN"},
+      {"column": "order_date", "aggregation": "MAX"},
+      {"column": "customer_name", "aggregation": "COUNT"},
+      {"column": "customer_name", "aggregation": "COUNT_DISTINCT"}
+    ]
+  },
+  "sorts": [{"output": 0, "direction": "ASC"}, {"output": 1, "direction": "ASC"}],
+  "limit": 1000
+}

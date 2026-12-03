@@ -1,0 +1,13 @@
+{
+  "description": "CONTAINS: case-insensitive; %, _ and the escape character match literally (ADR-003 rule 5)",
+  "columns": {"product_name": "STRING", "order_id": "INTEGER"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"dimensions": [{"column": "product_name"}], "measures": [{"column": "order_id", "aggregation": "COUNT"}]},
+  "filter": {"op": "OR", "conditions": [
+    {"op": "CONTAINS", "column": "product_name", "value": "50%"},
+    {"op": "CONTAINS", "column": "product_name", "value": "snake_case"},
+    {"op": "CONTAINS", "column": "product_name", "value": "a!b"}
+  ]},
+  "sorts": [{"output": 0, "direction": "ASC"}],
+  "limit": 1000
+}

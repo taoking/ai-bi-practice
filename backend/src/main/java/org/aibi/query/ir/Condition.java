@@ -95,13 +95,14 @@ public sealed interface Condition {
             if (column.type() != DataType.STRING && !column.type().isNumeric()) {
                 throw new IllegalArgumentException("IN on a " + column.type() + " column: " + column.name());
             }
+            // Copy first, then check the copy: the caller's list may still change after the check.
+            values = Collections.unmodifiableList(new ArrayList<>(values));
             if (values.isEmpty() || values.size() > MAX_IN_VALUES) {
                 throw new IllegalArgumentException("IN needs 1 to " + MAX_IN_VALUES + " values, got " + values.size());
             }
             for (Object value : values) {
                 checkValue(column, value);
             }
-            values = List.copyOf(values);
         }
     }
 

@@ -1,0 +1,8 @@
+{
+  "description": "Detail table sorted both ways; nulls last in both directions (US-22)",
+  "columns": {"region_code": "STRING", "manager": "STRING", "opened_on": "DATE"},
+  "source": {"schema": "sample", "table": "regions"},
+  "projection": {"detail": ["region_code", "manager", "opened_on"]},
+  "sorts": [{"output": 1, "direction": "ASC"}, {"output": 2, "direction": "DESC"}],
+  "limit": 500
+}

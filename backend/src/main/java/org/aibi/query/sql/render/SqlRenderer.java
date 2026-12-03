@@ -1,0 +1,155 @@
+package org.aibi.query.sql.render;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.StringJoiner;
+
+import org.aibi.query.sql.ast.Expr;
+import org.aibi.query.sql.ast.FromItem;
+import org.aibi.query.sql.ast.OrderItem;
+import org.aibi.query.sql.ast.Param;
+import org.aibi.query.sql.ast.Predicate;
+import org.aibi.query.sql.ast.Select;
+import org.aibi.query.sql.dialect.Dialect;
+
+/**
+ * AST + dialect → SQL text and bind values (ADR-003). The only place that writes SQL keywords; the dialect adds
+ * the database-specific fragments. Rules it keeps:
+ * <ul>
+ *   <li>values only as {@code ?} with the value in {@link RenderedSql#params} (rule 1);</li>
+ *   <li>identifiers only through {@link Dialect#quoteIdentifier} (rule 2);</li>
+ *   <li>one statement, no semicolon (rule 9), and as many {@code ?} as parameters (rule 3), checked on the
+ *       output.</li>
+ * </ul>
+ * GROUP BY and ORDER BY repeat the selected expression rather than an alias or position: PG does not accept an
+ * output alias inside an expression, and MySQL's {@code ONLY_FULL_GROUP_BY} matches the text exactly.
+ */
+public final class SqlRenderer {
+
+    private SqlRenderer() {
+    }
+
+    /**
+     * @throws UnsupportedOperationException for nodes the dialect does not support yet (time buckets until #97)
+     * @throws IllegalStateException         if the output breaks rule 3 or 9: a bug in the renderer or dialect
+     */
+    public static RenderedSql render(Select select, Dialect dialect) {
+        List<Object> params = new ArrayList<>();
+        StringBuilder sql = new StringBuilder("SELECT ");
+        sql.append(expressions(select.projections(), dialect));
+        sql.append(" FROM ").append(from(select.from(), dialect));
+        if (select.hasWhere()) {
+            sql.append(" WHERE ").append(predicate(select.where(), dialect, params));
+        }
+        if (!select.groupBy().isEmpty()) {
+            sql.append(" GROUP BY ").append(expressions(select.groupBy(), dialect));
+        }
+        if (!select.orderBy().isEmpty()) {
+            StringJoiner order = new StringJoiner(", ", " ORDER BY ", "");
+            for (OrderItem item : select.orderBy()) {
+                order.add(dialect.renderNullsLast(expression(item.expr(), dialect), item.direction()));
+            }
+            sql.append(order);
+        }
+        select.limit().ifPresent(rows -> sql.append(' ').append(dialect.renderLimit(rows)));
+        return checked(sql.toString(), params);
+    }
+
+    private static RenderedSql checked(String sql, List<Object> params) {
+        if (RenderedSql.countUnquoted(sql, ';') != 0) {
+            throw new IllegalStateException("generated SQL contains a semicolon");
+        }
+        int placeholders = RenderedSql.placeholderCount(sql);
+        if (placeholders != params.size()) {
+            throw new IllegalStateException(
+                    "generated SQL has " + placeholders + " placeholders but " + params.size() + " parameters");
+        }
+        return new RenderedSql(sql, params);
+    }
+
+    private static String expressions(List<Expr> exprs, Dialect dialect) {
+        StringJoiner joined = new StringJoiner(", ");
+        exprs.forEach(e -> joined.add(expression(e, dialect)));
+        return joined.toString();
+    }
+
+    static String expression(Expr expr, Dialect dialect) {
+        return switch (expr) {
+            case Expr.Column column -> dialect.quoteIdentifier(column.name());
+            case Expr.Aggregate aggregate -> {
+                String argument = expression(aggregate.argument(), dialect);
+                yield switch (aggregate.function()) {
+                    case SUM -> "SUM(" + argument + ")";
+                    case AVG -> "AVG(" + argument + ")";
+                    case MIN -> "MIN(" + argument + ")";
+                    case MAX -> "MAX(" + argument + ")";
+                    case COUNT -> "COUNT(" + argument + ")";
+                    case COUNT_DISTINCT -> "COUNT(DISTINCT " + argument + ")";
+                };
+            }
+            case Expr.TimeBucket bucket -> dialect.renderTimeBucket(expression(bucket.column(), dialect), bucket.grain());
+        };
+    }
+
+    private static String from(FromItem from, Dialect dialect) {
+        return switch (from) {
+            case FromItem.TableSource table ->
+                    dialect.quoteIdentifier(table.schema()) + "." + dialect.quoteIdentifier(table.table());
+            // Sprint 4: SubquerySource → "(" + validated SQL + ") AS " + quoted alias (ADR-003 rules 3 and 8).
+        };
+    }
+
+    static String predicate(Predicate predicate, Dialect dialect, List<Object> params) {
+        return switch (predicate) {
+            case Predicate.Compare compare ->
+                    expression(compare.left(), dialect) + " " + comparison(compare.op()) + " " + bind(compare.right(), params);
+            case Predicate.Between between -> expression(between.expr(), dialect) + " BETWEEN "
+                    + bind(between.low(), params) + " AND " + bind(between.high(), params);
+            case Predicate.In in -> {
+                StringJoiner values = new StringJoiner(", ", in.negated() ? " NOT IN (" : " IN (", ")");
+                in.values().forEach(v -> values.add(bind(v, params)));
+                yield expression(in.expr(), dialect) + values;
+            }
+            case Predicate.Contains contains -> {
+                String rendered = dialect.renderContainsIgnoreCase(expression(contains.expr(), dialect));
+                // Escaped by the dialect for its ESCAPE clause, still a bound value.
+                params.add(dialect.containsPattern((String) contains.text().value()));
+                yield rendered;
+            }
+            case Predicate.IsNull isNull ->
+                    expression(isNull.expr(), dialect) + (isNull.negated() ? " IS NOT NULL" : " IS NULL");
+            case Predicate.And and -> junction(and.predicates(), " AND ", dialect, params);
+            case Predicate.Or or -> junction(or.predicates(), " OR ", dialect, params);
+            case Predicate.Not not -> "NOT (" + predicate(not.predicate(), dialect, params) + ")";
+        };
+    }
+
+    /** One predicate as itself, several in parentheses; an empty AND is {@code TRUE}. */
+    private static String junction(List<Predicate> predicates, String operator, Dialect dialect, List<Object> params) {
+        if (predicates.isEmpty()) {
+            return dialect.renderBoolean(true);
+        }
+        if (predicates.size() == 1) {
+            return predicate(predicates.getFirst(), dialect, params);
+        }
+        StringJoiner joined = new StringJoiner(operator, "(", ")");
+        predicates.forEach(p -> joined.add(predicate(p, dialect, params)));
+        return joined.toString();
+    }
+
+    private static String bind(Param param, List<Object> params) {
+        params.add(param.value());
+        return "?";
+    }
+
+    private static String comparison(Predicate.Comparison op) {
+        return switch (op) {
+            case EQ -> "=";
+            case NE -> "<>";
+            case GT -> ">";
+            case GTE -> ">=";
+            case LT -> "<";
+            case LTE -> "<=";
+        };
+    }
+}

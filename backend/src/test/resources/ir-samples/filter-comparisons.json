@@ -1,0 +1,16 @@
+{
+  "description": "EQ, NE, GT, GTE, LT, LTE on strings, numbers, dates and date-times, combined with AND",
+  "columns": {"order_id": "INTEGER", "quantity": "INTEGER", "amount": "DECIMAL", "order_date": "DATE", "order_time": "DATETIME", "region": "STRING"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"detail": ["order_id"]},
+  "filter": {"op": "AND", "conditions": [
+    {"op": "EQ", "column": "region", "value": "华东"},
+    {"op": "NE", "column": "quantity", "value": 0},
+    {"op": "GT", "column": "amount", "value": "99.50"},
+    {"op": "GTE", "column": "order_date", "value": "2025-01-01"},
+    {"op": "LT", "column": "order_time", "value": "2026-01-05T00:00:00"},
+    {"op": "LTE", "column": "amount", "value": 5000}
+  ]},
+  "sorts": [{"output": 0, "direction": "ASC"}],
+  "limit": 100
+}

@@ -65,7 +65,7 @@ public class QueryExecutor {
                     c -> run(c, datasource, sql, columns, limit, timeout));
         } catch (SQLException e) {
             ErrorCode code = ConnectionErrors.classifyExecution(e, datasource.kind()).orElse(ErrorCode.QUERY_FAILED);
-            // Default message only: the driver's text may hold values; Dialect.mapError (#94/#95) refines this.
+            // Default message only: the driver's text may hold values; Dialect.mapError (#95) refines this.
             throw new ApiException(code, null, null, Map.of(), e);
         }
     }

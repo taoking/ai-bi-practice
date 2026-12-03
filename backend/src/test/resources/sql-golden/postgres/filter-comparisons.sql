@@ -1,0 +1,1 @@
+SELECT "order_id" FROM "sample"."sales_orders" WHERE ("region" = ? AND "quantity" <> ? AND "amount" > ? AND "order_date" >= ? AND "order_time" < ? AND "amount" <= ?) ORDER BY "order_id" ASC NULLS LAST LIMIT 101

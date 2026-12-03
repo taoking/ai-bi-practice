@@ -34,6 +34,14 @@ public record RenderedSql(String sql, List<Object> params) {
      * generated SQL has neither, and the SQL dataset lexer rejects both, as well as any {@code ?} (ADR-006 §4).
      */
     public static int placeholderCount(String sql) {
+        return countUnquoted(sql, '?');
+    }
+
+    /**
+     * Number of {@code target} characters outside string literals and quoted identifiers, with the quoting rules
+     * of {@link #placeholderCount}. The renderer also uses it to check that there is no {@code ;} (ADR-003 rule 9).
+     */
+    public static int countUnquoted(String sql, char target) {
         int count = 0;
         char quote = 0;
         for (int i = 0; i < sql.length(); i++) {
@@ -48,7 +56,7 @@ public record RenderedSql(String sql, List<Object> params) {
                 }
             } else if (c == '\'' || c == '"' || c == '`') {
                 quote = c;
-            } else if (c == '?') {
+            } else if (c == target) {
                 count++;
             }
         }
