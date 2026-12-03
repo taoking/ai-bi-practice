@@ -1,0 +1,164 @@
+// Contract tables for chart specs (openapi.yaml `ChartSpec` R1～R18, PRD US-40).
+// Data only: spec/validate.ts applies them; chart type modules (charts/*) reuse the channel limits.
+// Keep in step with openapi.yaml; when a rule changes there, change the samples first (架构 §5.3).
+import type { Aggregation, ChartType, DataType, FilterOperator, TimeGrain } from '../api/types'
+
+export const SPEC_VERSION = 1
+
+export const CHART_TYPES: readonly ChartType[] = ['TABLE', 'BAR', 'LINE', 'KPI', 'PIE']
+export const AGGREGATIONS: readonly Aggregation[] = ['SUM', 'AVG', 'MIN', 'MAX', 'COUNT', 'COUNT_DISTINCT']
+export const TIME_GRAINS: readonly TimeGrain[] = ['DAY', 'WEEK', 'MONTH', 'QUARTER', 'YEAR']
+export const FILTER_OPERATORS: readonly FilterOperator[] = [
+  'EQ', 'NE', 'GT', 'GTE', 'LT', 'LTE', 'BETWEEN', 'IN', 'NOT_IN', 'CONTAINS', 'IS_NULL', 'IS_NOT_NULL',
+]
+export const SORT_DIRECTIONS = ['ASC', 'DESC'] as const
+export const TABLE_MODES = ['DETAIL', 'AGGREGATE'] as const
+export type TableMode = (typeof TABLE_MODES)[number]
+
+/** R6: aggregations allowed per field type (`Aggregation`). */
+export const AGGREGATIONS_BY_TYPE: Readonly<Record<DataType, readonly Aggregation[]>> = {
+  INTEGER: AGGREGATIONS,
+  DECIMAL: AGGREGATIONS,
+  DATE: ['MIN', 'MAX', 'COUNT', 'COUNT_DISTINCT'],
+  DATETIME: ['MIN', 'MAX', 'COUNT', 'COUNT_DISTINCT'],
+  STRING: ['COUNT', 'COUNT_DISTINCT'],
+  BOOLEAN: ['COUNT', 'COUNT_DISTINCT'],
+  UNKNOWN: [],
+}
+
+/** R7: field types that accept a time grain. */
+export const TIME_GRAIN_TYPES: readonly DataType[] = ['DATE', 'DATETIME']
+
+/** R8: filter operators allowed per field type (`FilterOperator`). */
+export const OPERATORS_BY_TYPE: Readonly<Record<DataType, readonly FilterOperator[]>> = {
+  STRING: ['EQ', 'NE', 'IN', 'NOT_IN', 'CONTAINS', 'IS_NULL', 'IS_NOT_NULL'],
+  INTEGER: ['EQ', 'NE', 'GT', 'GTE', 'LT', 'LTE', 'BETWEEN', 'IN', 'IS_NULL', 'IS_NOT_NULL'],
+  DECIMAL: ['EQ', 'NE', 'GT', 'GTE', 'LT', 'LTE', 'BETWEEN', 'IN', 'IS_NULL', 'IS_NOT_NULL'],
+  DATE: ['EQ', 'GT', 'GTE', 'LT', 'LTE', 'BETWEEN', 'IS_NULL', 'IS_NOT_NULL'],
+  DATETIME: ['EQ', 'GT', 'GTE', 'LT', 'LTE', 'BETWEEN', 'IS_NULL', 'IS_NOT_NULL'],
+  BOOLEAN: ['EQ', 'IS_NULL', 'IS_NOT_NULL'],
+  UNKNOWN: [],
+}
+
+/** R17: at most this many filters. */
+export const MAX_FILTERS = 20
+/** R17: at most this many values for `IN` / `NOT_IN`. */
+export const MAX_LIST_VALUES = 1000
+/** R12: at most this many sort keys. */
+export const MAX_SORTS = 3
+/** R18: longest string filter value (UTF-16 code units, like Java `String.length()`). */
+export const MAX_STRING_VALUE_LENGTH = 1000
+
+export interface CountRange {
+  min: number
+  max: number
+}
+
+/**
+ * R9: number of filter values per operator. `IN` / `NOT_IN` need at least one here; their upper
+ * bound (`MAX_LIST_VALUES`) belongs to R17.
+ */
+export function valueCountFor(op: FilterOperator): CountRange {
+  switch (op) {
+    case 'IS_NULL':
+    case 'IS_NOT_NULL':
+      return { min: 0, max: 0 }
+    case 'BETWEEN':
+      return { min: 2, max: 2 }
+    case 'IN':
+    case 'NOT_IN':
+      return { min: 1, max: Number.POSITIVE_INFINITY }
+    default:
+      return { min: 1, max: 1 }
+  }
+}
+
+/** Field-list properties of a spec ("channels"). */
+export type ChannelKey = 'columns' | 'dimensions' | 'series' | 'measures'
+
+export type ChannelLimits = Partial<Record<ChannelKey, CountRange>>
+
+/** One `options` property: allowed values (`enum`), or `boolean`, or `number | null`. */
+export type OptionRule =
+  | { kind: 'enum'; values: readonly (string | number)[] }
+  | { kind: 'boolean' }
+  | { kind: 'numberOrNull' }
+
+/**
+ * The schema of each chart type, as far as validation needs it (R2). Properties not listed are
+ * not part of that type's schema and are ignored when present ("—" in the channel table).
+ * Channel order is the property order in openapi.yaml; issues follow it.
+ */
+export interface SpecShape {
+  channels: readonly ChannelKey[]
+  /** Channels that must be present (they may still be empty arrays, which R5 reports). */
+  requiredChannels: readonly ChannelKey[]
+  hasMode: boolean
+  hasSorts: boolean
+  options: Readonly<Record<string, OptionRule>>
+}
+
+const BOOL: OptionRule = { kind: 'boolean' }
+
+export const SPEC_SHAPES: Readonly<Record<ChartType, SpecShape>> = {
+  TABLE: {
+    channels: ['columns', 'dimensions', 'measures'],
+    requiredChannels: [],
+    hasMode: true,
+    hasSorts: true,
+    options: { pageSize: { kind: 'enum', values: [20, 50, 100] } },
+  },
+  BAR: {
+    channels: ['dimensions', 'measures', 'series'],
+    requiredChannels: ['dimensions', 'measures'],
+    hasMode: false,
+    hasSorts: true,
+    options: {
+      orientation: { kind: 'enum', values: ['VERTICAL', 'HORIZONTAL'] },
+      stacking: { kind: 'enum', values: ['GROUPED', 'STACKED'] },
+      showLegend: BOOL,
+      showLabels: BOOL,
+    },
+  },
+  LINE: {
+    channels: ['dimensions', 'measures', 'series'],
+    requiredChannels: ['dimensions', 'measures'],
+    hasMode: false,
+    hasSorts: true,
+    options: { area: BOOL, stacked: BOOL, smooth: BOOL, showPoints: BOOL, showLegend: BOOL },
+  },
+  KPI: {
+    channels: ['measures'],
+    requiredChannels: ['measures'],
+    hasMode: false,
+    hasSorts: false,
+    options: { target: { kind: 'numberOrNull' } },
+  },
+  PIE: {
+    channels: ['dimensions', 'measures'],
+    requiredChannels: ['dimensions', 'measures'],
+    hasMode: false,
+    hasSorts: false,
+    options: { donut: BOOL, showPercent: BOOL },
+  },
+}
+
+/** R5: channel counts per chart type (the channel table). `TABLE` is in `TABLE_CHANNEL_LIMITS`. */
+export const CHANNEL_LIMITS: Readonly<Record<Exclude<ChartType, 'TABLE'>, ChannelLimits>> = {
+  BAR: { dimensions: { min: 1, max: 1 }, measures: { min: 1, max: 5 }, series: { min: 0, max: 1 } },
+  LINE: { dimensions: { min: 1, max: 1 }, measures: { min: 1, max: 5 }, series: { min: 0, max: 1 } },
+  KPI: { measures: { min: 1, max: 1 } },
+  PIE: { dimensions: { min: 1, max: 1 }, measures: { min: 1, max: 1 } },
+}
+
+/**
+ * R15: table channel counts per mode. In `AGGREGATE` mode dimensions + measures must also total
+ * at least 1 (reported on `dimensions`).
+ */
+export const TABLE_CHANNEL_LIMITS: Readonly<Record<TableMode, ChannelLimits>> = {
+  DETAIL: { columns: { min: 1, max: 50 }, dimensions: { min: 0, max: 0 }, measures: { min: 0, max: 0 } },
+  AGGREGATE: { columns: { min: 0, max: 0 }, dimensions: { min: 0, max: 10 }, measures: { min: 0, max: 20 } },
+}
+
+/** R16: chart types where a series dimension requires exactly one measure. */
+export const SERIES_SINGLE_MEASURE_TYPES: readonly ChartType[] = ['BAR', 'LINE']
