@@ -174,7 +174,8 @@ class QueryServiceTest {
 
         List<String> lines = output.getAll().lines().filter(l -> l.contains("query.executed")).toList();
         assertThat(lines).hasSize(1);
-        assertThat(lines.getFirst()).contains("entry=DASHBOARD_CHART_DATA", "datasourceId=42", "durationMs=",
+        // Plain text when run alone, ECS JSON (quotes escaped) once a Spring context has set up logging.
+        assertThat(lines.getFirst().replace("\\\"", "\"")).contains("entry=DASHBOARD_CHART_DATA", "datasourceId=42", "durationMs=",
                 "rowCount=2", "truncated=true", "paramCount=1", "sql=" + SQL.sql());
         assertThat(output.getAll()).doesNotContain(SECRET_VALUE);
     }
