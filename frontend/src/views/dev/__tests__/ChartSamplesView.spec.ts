@@ -64,6 +64,14 @@ describe('ChartSamplesView (G3 sample page)', () => {
     expect(charts.map((c) => (c.option?.series as { type: string }[]).map((s) => s.type))).toEqual([['bar'], ['line', 'line', 'line']])
   })
 
+  it('has a field zone (#102) on the fixed dataset, starting valid', async () => {
+    const w = mount(ChartSamplesView)
+    await flushPromises()
+    const sample = w.get('[data-testid="field-zone-sample"]')
+    expect(sample.find('[data-test="field-zone"]').exists()).toBe(true)
+    expect(sample.get('[data-testid="field-zone-issues"]').text()).toBe('校验：通过')
+  })
+
   it('lists the chart types in type-picker order: bar, line, table, KPI', () => {
     const w = mount(ChartSamplesView)
     expect(w.get('[data-testid="chart-type-order"]').text()).toBe('柱状图折线图明细表指标卡')

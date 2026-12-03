@@ -2,12 +2,26 @@
 // G3 sample page (Sprint-2 §1, #101): the four Sprint 2 chart types drawn from fixed data, each in
 // the real ChartContainer, so `data-render-state="ready"` can be checked in a browser. Routed only
 // under `npm run dev:fixtures` (router/index.ts); never part of a build (`npm run check:dist`).
+import { ref } from 'vue'
+import type { SpecIssue } from '../../spec/validate'
 import { chartTypes } from '../../charts/index'
 import ChartContainer from '../../components/chart/ChartContainer.vue'
+import { FieldZone, type FieldZoneValue } from '../../components/editor'
 import { chartSamples } from '../../test/fixtures/chartSamples'
+import { ordersDataset } from '../../test/fixtures/datasets'
 
 /** Type-picker order of the registry (US-50), shown for checking it by eye. */
 const types = chartTypes.list().map((m) => ({ type: m.type, label: m.label, icon: m.icon }))
+
+// The field zone (US-48, #102) on the fixed orders dataset, to try native drag and drop in a real
+// browser. It starts from the bar sample's fields and does not drive the charts above (no query
+// in Sprint 2).
+const fieldZone = ref<FieldZoneValue>({
+  dimensions: [{ fieldId: 101 }],
+  measures: [{ fieldId: 104, aggregation: 'SUM' }],
+  filters: [],
+})
+const fieldIssues = ref<SpecIssue[]>([])
 </script>
 
 <template>
@@ -47,6 +61,28 @@ const types = chartTypes.list().map((m) => ({ type: m.type, label: m.label, icon
         </div>
       </section>
     </div>
+    <section
+      class="chart-samples__card chart-samples__fields"
+      data-testid="field-zone-sample"
+    >
+      <h2>字段区（柱状图，数据集"{{ ordersDataset.name }}"）</h2>
+      <p class="chart-samples__note">
+        拖放或用字段右侧菜单添加；不连动上面的图表。新加的筛选会提示缺值，运算符和值的编辑在 Sprint 3（US-52）。
+      </p>
+      <FieldZone
+        v-model="fieldZone"
+        :fields="ordersDataset.fields"
+        :dataset-id="ordersDataset.id"
+        chart-type="BAR"
+        @issues="fieldIssues = $event"
+      />
+      <p
+        class="chart-samples__note"
+        data-testid="field-zone-issues"
+      >
+        校验：{{ fieldIssues.length === 0 ? '通过' : `${fieldIssues.length} 个问题` }}
+      </p>
+    </section>
   </div>
 </template>
 
@@ -99,5 +135,9 @@ const types = chartTypes.list().map((m) => ({ type: m.type, label: m.label, icon
 
 .chart-samples__chart {
   height: 320px;
+}
+
+.chart-samples__fields {
+  margin-top: 16px;
 }
 </style>
