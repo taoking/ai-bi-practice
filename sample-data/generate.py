@@ -497,6 +497,84 @@ def summary(orders) -> dict:
     }
 
 
+def local_naive(v: datetime | None, tz) -> datetime | None:
+    """A UTC instant as the wall-clock time of `tz` (what a session in that time zone reads)."""
+    return None if v is None else v.astimezone(tz).replace(tzinfo=None)
+
+
+def trunc_json(d: date) -> dict:
+    return {"week": week_start(d).isoformat(), "month": month_start(d).isoformat(),
+            "quarter": quarter_start(d).isoformat(), "year": year_start(d).isoformat()}
+
+
+def date_predicate(op: str, value):
+    """Filter on a DATE column (openapi.yaml Filter): plain comparison, BETWEEN inclusive."""
+    v = [date.fromisoformat(x) for x in (value if isinstance(value, list) else [value])]
+    return {
+        "EQ": lambda d: d == v[0], "GT": lambda d: d > v[0], "GTE": lambda d: d >= v[0],
+        "LT": lambda d: d < v[0], "LTE": lambda d: d <= v[0], "BETWEEN": lambda d: v[0] <= d <= v[1],
+    }[op]
+
+
+def datetime_predicate(op: str, value):
+    """Filter on a DATETIME column (openapi.yaml Filter, PRD US-24).
+
+    A date-only value means whole days: EQ d -> [d, d+1); GT d -> >= d+1; GTE d -> >= d;
+    LT d -> < d; LTE d -> < d+1; BETWEEN [a, b] -> [a, b+1). A date-time value is compared
+    literally and BETWEEN includes both ends. Values are wall-clock times of the session time zone.
+    """
+    raw = value if isinstance(value, list) else [value]
+    if all(len(x) == 10 for x in raw):
+        start = [datetime.fromisoformat(x) for x in raw]
+        nxt = [s + timedelta(days=1) for s in start]
+        return {
+            "EQ": lambda t: start[0] <= t < nxt[0], "GT": lambda t: t >= nxt[0], "GTE": lambda t: t >= start[0],
+            "LT": lambda t: t < start[0], "LTE": lambda t: t < nxt[0], "BETWEEN": lambda t: start[0] <= t < nxt[-1],
+        }[op]
+    v = [datetime.fromisoformat(x) for x in raw]
+    return {
+        "EQ": lambda t: t == v[0], "GT": lambda t: t > v[0], "GTE": lambda t: t >= v[0],
+        "LT": lambda t: t < v[0], "LTE": lambda t: t <= v[0], "BETWEEN": lambda t: v[0] <= t <= v[1],
+    }[op]
+
+
+# Date / date-time comparisons on order_date (DATE) and order_time (DATETIME, no time zone): the
+# result does not depend on the session time zone. Kept out of `filters` on purpose: consumers of
+# `filters` (#94's PgSqlGenerationIT) bind every value as a string and know only six operators.
+DATE_FILTERS = [
+    ("order_date_eq_new_year", "order_date", "EQ", "2026-01-01", None),
+    ("order_date_gt_new_years_eve", "order_date", "GT", "2025-12-31", None),
+    ("order_date_lte_new_years_eve", "order_date", "LTE", "2025-12-31", None),
+    ("order_time_eq_new_year_day", "order_time", "EQ", "2026-01-01",
+     "date-only value on DATETIME: [2026-01-01 00:00:00, 2026-01-02 00:00:00); includes the 00:00:00 boundary row"),
+    ("order_time_gt_new_years_eve_day", "order_time", "GT", "2025-12-31",
+     "date-only GT: >= 2026-01-01 00:00:00"),
+    ("order_time_lte_new_years_eve_day", "order_time", "LTE", "2025-12-31",
+     "date-only LTE: < 2026-01-01 00:00:00; includes the 23:59:59 boundary row"),
+    ("order_time_lt_new_year_day", "order_time", "LT", "2026-01-01",
+     "date-only LT: < 2026-01-01 00:00:00 (same rows as order_time_lte_new_years_eve_day)"),
+    ("order_time_between_new_years_eve_day", "order_time", "BETWEEN", ["2025-12-31", "2025-12-31"],
+     "date-only BETWEEN on one day: >= 2025-12-31 00:00:00 AND < 2026-01-01 00:00:00"),
+    ("order_time_gte_new_year_midnight", "order_time", "GTE", "2026-01-01T00:00:00",
+     "date-time value, compared literally"),
+    ("order_time_gt_new_years_eve_last_second", "order_time", "GT", "2025-12-31T23:59:59",
+     "date-time value: excludes 2025-12-31 23:59:59 (same rows as order_time_gte_new_year_midnight)"),
+    ("order_time_between_boundary_seconds", "order_time", "BETWEEN", ["2025-12-31T23:59:59", "2026-01-01T00:00:00"],
+     "date-time BETWEEN, both ends inclusive: exactly the two boundary_rows"),
+]
+
+# Filters on paid_at (timestamptz / TIMESTAMP): values are wall-clock times of the datasource
+# time zone, so each case has one result per session time zone (PRD US-24, #96).
+PAID_AT_FILTERS = [
+    ("paid_at_eq_new_year_day", "EQ", "2026-01-01", "date-only: the whole day 2026-01-01 in the session time zone"),
+    ("paid_at_between_focus_week", "BETWEEN", ["2025-12-29", "2026-01-04"],
+     ">= 2025-12-29 00:00:00 AND < 2026-01-05 00:00:00 in the session time zone"),
+    ("paid_at_lt_2026", "LT", "2026-01-01", "date-only LT: < 2026-01-01 00:00:00 in the session time zone"),
+    ("paid_at_gte_new_year_midnight", "GTE", "2026-01-01T00:00:00", "date-time value in the session time zone"),
+]
+PAID_AT_ZONES = (("UTC", timezone.utc), ("Asia/Shanghai", SHANGHAI))
+
+
 def build_expected(orders: list[Order], rows: dict[str, list[tuple]]) -> dict:
     def local_paid(o: Order, tz) -> date | None:
         return None if o.paid_at is None else o.paid_at.astimezone(tz).date()
@@ -578,6 +656,22 @@ def build_expected(orders: list[Order], rows: dict[str, list[tuple]]) -> dict:
         },
     ]
 
+    date_filters = []
+    for name, field, op, value, description in DATE_FILTERS:
+        pred = date_predicate(op, value) if field == "order_date" else datetime_predicate(op, value)
+        item = {"name": name, **({"description": description} if description else {}),
+                "field": field, "op": op, "value": value}
+        date_filters.append({**item, **summary([o for o in orders if pred(getattr(o, field))])})
+
+    paid_filters = []
+    for name, op, value, description in PAID_AT_FILTERS:
+        pred = datetime_predicate(op, value)
+        paid_filters.append({
+            "name": name, "description": description, "field": "paid_at", "op": op, "value": value,
+            **{zone: summary([o for o in orders if o.paid_at is not None and pred(local_naive(o.paid_at, tz))])
+               for zone, tz in PAID_AT_ZONES},
+        })
+
     tables = {}
     for t, cols in COLUMNS.items():
         tables[t] = {
@@ -591,7 +685,13 @@ def build_expected(orders: list[Order], rows: dict[str, list[tuple]]) -> dict:
     }
 
     first_last = [
-        {"order_id": o.order_id, "order_time": o.order_time.isoformat()}
+        {
+            "order_id": o.order_id, "order_time": o.order_time.isoformat(),
+            "order_date": o.order_date.isoformat(),
+            "order_date_trunc": trunc_json(o.order_date),
+            "paid_at": {name: (None if o.paid_at is None else local_naive(o.paid_at, tz).isoformat())
+                        for name, tz in PAID_AT_ZONES},
+        }
         for o in orders
         if o.order_time.time().isoformat() in ("00:00:00", "23:59:59")
         and o.order_date in (date(2025, 12, 31), date(2026, 1, 1))
@@ -628,8 +728,10 @@ def build_expected(orders: list[Order], rows: dict[str, list[tuple]]) -> dict:
                 "window": [PAID_WINDOW[0].isoformat(), PAID_WINDOW[1].isoformat()],
                 "by_day": {"UTC": paid_by_day(timezone.utc), "Asia/Shanghai": paid_by_day(SHANGHAI)},
                 "by_month": {"UTC": paid_by_month(timezone.utc), "Asia/Shanghai": paid_by_month(SHANGHAI)},
+                "filters": paid_filters,
             },
             "filters": filters,
+            "date_filters": date_filters,
         },
     }
 

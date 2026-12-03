@@ -25,6 +25,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import secrets
 import subprocess
@@ -426,6 +427,20 @@ def check_groups() -> None:
     sql = f"SELECT order_id, CAST(order_time AS CHAR(19)) FROM sample.sales_orders WHERE order_id IN ({ids});"
     compare("boundary rows 2025-12-31 23:59:59 / 2026-01-01 00:00:00", sql.replace("CHAR(19)", "varchar(19)"), sql,
             rows_)
+    # order_date and its truncations (US-23), and paid_at as read in each session time zone (US-24)
+    grains = ("week", "month", "quarter", "year")
+    pg_cols = ", ".join(BUCKET[g][0].format(c="order_date") for g in grains)
+    my_cols = ", ".join(BUCKET[g][1].format(c="order_date") for g in grains)
+    where = f" FROM sample.sales_orders WHERE order_id IN ({ids});"
+    compare("boundary rows: order_date truncated to week / month / quarter / year",
+            f"SELECT order_id, order_date, {pg_cols}{where}", f"SELECT order_id, order_date, {my_cols}{where}",
+            [(r["order_id"], r["order_date"], *(r["order_date_trunc"][g] for g in grains)) for r in so["boundary_rows"]])
+    for tz, my_tz in (("UTC", "+00:00"), ("Asia/Shanghai", "Asia/Shanghai")):
+        compare(f"boundary rows: paid_at read in {tz}",
+                f"SET TIME ZONE '{tz}'; SELECT order_id, to_char(paid_at, 'YYYY-MM-DD HH24:MI:SS'){where}",
+                f"SET time_zone = '{my_tz}'; SELECT order_id, DATE_FORMAT(paid_at, '%Y-%m-%d %H:%i:%s'){where}",
+                [(r["order_id"], None if r["paid_at"][tz] is None else r["paid_at"][tz].replace("T", " "))
+                 for r in so["boundary_rows"]])
 
 
 def like_literal(dialect, value: str) -> str:
@@ -459,6 +474,47 @@ def check_filters() -> None:
         base = "SELECT COUNT(*), COALESCE(SUM(quantity), 0), COALESCE(SUM(amount), 0) FROM sample.sales_orders WHERE "
         compare(f"filter {f['name']}", base + conds[0] + ";", base + conds[1] + ";",
                 [(f["orders"], f["quantity"], f["amount"])])
+
+
+def temporal_condition(col: str, date_column: bool, op: str, value) -> str:
+    """SQL for a DATE / DATETIME filter of expected.json, written independently of generate.py.
+
+    Same text for both databases: only literal comparisons. On a DATETIME a date-only value means
+    whole days (openapi.yaml Filter); literals are read in the session time zone.
+    """
+    vals = value if isinstance(value, list) else [value]
+    if date_column or any(len(v) != 10 for v in vals):
+        lit = [f"'{v.replace('T', ' ')}'" for v in vals]
+        sym = {"EQ": "=", "GT": ">", "GTE": ">=", "LT": "<", "LTE": "<="}
+        return f"{col} BETWEEN {lit[0]} AND {lit[1]}" if op == "BETWEEN" else f"{col} {sym[op]} {lit[0]}"
+    start = [dt.date.fromisoformat(v) for v in vals]
+    nxt = [d + dt.timedelta(days=1) for d in start]
+
+    def ts(d) -> str:
+        return f"'{d.isoformat()} 00:00:00'"
+
+    return {
+        "EQ": f"{col} >= {ts(start[0])} AND {col} < {ts(nxt[0])}",
+        "GT": f"{col} >= {ts(nxt[0])}",
+        "GTE": f"{col} >= {ts(start[0])}",
+        "LT": f"{col} < {ts(start[0])}",
+        "LTE": f"{col} < {ts(nxt[0])}",
+        "BETWEEN": f"{col} >= {ts(start[0])} AND {col} < {ts(nxt[-1])}",
+    }[op]
+
+
+def check_date_filters() -> None:
+    so = EXPECTED["sales_orders"]
+    base = "SELECT COUNT(*), COALESCE(SUM(quantity), 0), COALESCE(SUM(amount), 0) FROM sample.sales_orders WHERE "
+    for f in so["date_filters"]:
+        sql = base + temporal_condition(f["field"], f["field"] == "order_date", f["op"], f["value"]) + ";"
+        compare(f"date filter {f['name']}", sql, sql, [(f["orders"], f["quantity"], f["amount"])])
+    for f in so["paid_at"]["filters"]:
+        sql = base + temporal_condition("paid_at", False, f["op"], f["value"]) + ";"
+        for tz, my_tz in (("UTC", "+00:00"), ("Asia/Shanghai", "Asia/Shanghai")):
+            e = f[tz]
+            compare(f"paid_at filter {f['name']} in {tz}", f"SET TIME ZONE '{tz}'; " + sql,
+                    f"SET time_zone = '{my_tz}'; " + sql, [(e["orders"], e["quantity"], e["amount"])])
 
 
 AVG_COLUMNS = ("quantity", "unit_price", "discount", "amount")
@@ -581,6 +637,7 @@ def main() -> int:
         check_strings()
         check_groups()
         check_filters()
+        check_date_filters()
         check_avg()
         check_slow_view()
     except Exception as e:  # noqa: BLE001 - report and clean up

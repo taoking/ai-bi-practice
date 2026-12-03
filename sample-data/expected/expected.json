@@ -271,11 +271,33 @@
     "boundary_rows": [
       {
         "order_id": 8220,
-        "order_time": "2025-12-31T23:59:59"
+        "order_time": "2025-12-31T23:59:59",
+        "order_date": "2025-12-31",
+        "order_date_trunc": {
+          "week": "2025-12-29",
+          "month": "2025-12-01",
+          "quarter": "2025-10-01",
+          "year": "2025-01-01"
+        },
+        "paid_at": {
+          "UTC": "2025-12-31T17:45:25",
+          "Asia/Shanghai": "2026-01-01T01:45:25"
+        }
       },
       {
         "order_id": 8221,
-        "order_time": "2026-01-01T00:00:00"
+        "order_time": "2026-01-01T00:00:00",
+        "order_date": "2026-01-01",
+        "order_date_trunc": {
+          "week": "2025-12-29",
+          "month": "2026-01-01",
+          "quarter": "2026-01-01",
+          "year": "2026-01-01"
+        },
+        "paid_at": {
+          "UTC": "2025-12-31T16:49:02",
+          "Asia/Shanghai": "2026-01-01T00:49:02"
+        }
       }
     ],
     "by_region": [
@@ -1880,7 +1902,80 @@
             "amount": "7.00"
           }
         ]
-      }
+      },
+      "filters": [
+        {
+          "name": "paid_at_eq_new_year_day",
+          "description": "date-only: the whole day 2026-01-01 in the session time zone",
+          "field": "paid_at",
+          "op": "EQ",
+          "value": "2026-01-01",
+          "UTC": {
+            "orders": 11,
+            "quantity": 24,
+            "amount": "7986.40"
+          },
+          "Asia/Shanghai": {
+            "orders": 13,
+            "quantity": 33,
+            "amount": "9868.60"
+          }
+        },
+        {
+          "name": "paid_at_between_focus_week",
+          "description": ">= 2025-12-29 00:00:00 AND < 2026-01-05 00:00:00 in the session time zone",
+          "field": "paid_at",
+          "op": "BETWEEN",
+          "value": [
+            "2025-12-29",
+            "2026-01-04"
+          ],
+          "UTC": {
+            "orders": 96,
+            "quantity": 320,
+            "amount": "53173.90"
+          },
+          "Asia/Shanghai": {
+            "orders": 96,
+            "quantity": 327,
+            "amount": "59496.10"
+          }
+        },
+        {
+          "name": "paid_at_lt_2026",
+          "description": "date-only LT: < 2026-01-01 00:00:00 in the session time zone",
+          "field": "paid_at",
+          "op": "LT",
+          "value": "2026-01-01",
+          "UTC": {
+            "orders": 7552,
+            "quantity": 25545,
+            "amount": "5383442.10"
+          },
+          "Asia/Shanghai": {
+            "orders": 7547,
+            "quantity": 25531,
+            "amount": "5378766.20"
+          }
+        },
+        {
+          "name": "paid_at_gte_new_year_midnight",
+          "description": "date-time value in the session time zone",
+          "field": "paid_at",
+          "op": "GTE",
+          "value": "2026-01-01T00:00:00",
+          "UTC": {
+            "orders": 2511,
+            "quantity": 8428,
+            "amount": "1751994.50"
+          },
+          "Asia/Shanghai": {
+            "orders": 2516,
+            "quantity": 8442,
+            "amount": "1756670.40"
+          }
+        }
+      ]
     },
     "filters": [
       {
@@ -2003,6 +2098,121 @@
         "orders": 10395,
         "quantity": 35017,
         "amount": "7332520.10"
+      }
+    ],
+    "date_filters": [
+      {
+        "name": "order_date_eq_new_year",
+        "field": "order_date",
+        "op": "EQ",
+        "value": "2026-01-01",
+        "orders": 12,
+        "quantity": 31,
+        "amount": "9777.60"
+      },
+      {
+        "name": "order_date_gt_new_years_eve",
+        "field": "order_date",
+        "op": "GT",
+        "value": "2025-12-31",
+        "orders": 2732,
+        "quantity": 9116,
+        "amount": "1921784.60"
+      },
+      {
+        "name": "order_date_lte_new_years_eve",
+        "field": "order_date",
+        "op": "LTE",
+        "value": "2025-12-31",
+        "orders": 8220,
+        "quantity": 27816,
+        "amount": "5880448.90"
+      },
+      {
+        "name": "order_time_eq_new_year_day",
+        "description": "date-only value on DATETIME: [2026-01-01 00:00:00, 2026-01-02 00:00:00); includes the 00:00:00 boundary row",
+        "field": "order_time",
+        "op": "EQ",
+        "value": "2026-01-01",
+        "orders": 12,
+        "quantity": 31,
+        "amount": "9777.60"
+      },
+      {
+        "name": "order_time_gt_new_years_eve_day",
+        "description": "date-only GT: >= 2026-01-01 00:00:00",
+        "field": "order_time",
+        "op": "GT",
+        "value": "2025-12-31",
+        "orders": 2732,
+        "quantity": 9116,
+        "amount": "1921784.60"
+      },
+      {
+        "name": "order_time_lte_new_years_eve_day",
+        "description": "date-only LTE: < 2026-01-01 00:00:00; includes the 23:59:59 boundary row",
+        "field": "order_time",
+        "op": "LTE",
+        "value": "2025-12-31",
+        "orders": 8220,
+        "quantity": 27816,
+        "amount": "5880448.90"
+      },
+      {
+        "name": "order_time_lt_new_year_day",
+        "description": "date-only LT: < 2026-01-01 00:00:00 (same rows as order_time_lte_new_years_eve_day)",
+        "field": "order_time",
+        "op": "LT",
+        "value": "2026-01-01",
+        "orders": 8220,
+        "quantity": 27816,
+        "amount": "5880448.90"
+      },
+      {
+        "name": "order_time_between_new_years_eve_day",
+        "description": "date-only BETWEEN on one day: >= 2025-12-31 00:00:00 AND < 2026-01-01 00:00:00",
+        "field": "order_time",
+        "op": "BETWEEN",
+        "value": [
+          "2025-12-31",
+          "2025-12-31"
+        ],
+        "orders": 12,
+        "quantity": 40,
+        "amount": "9772.40"
+      },
+      {
+        "name": "order_time_gte_new_year_midnight",
+        "description": "date-time value, compared literally",
+        "field": "order_time",
+        "op": "GTE",
+        "value": "2026-01-01T00:00:00",
+        "orders": 2732,
+        "quantity": 9116,
+        "amount": "1921784.60"
+      },
+      {
+        "name": "order_time_gt_new_years_eve_last_second",
+        "description": "date-time value: excludes 2025-12-31 23:59:59 (same rows as order_time_gte_new_year_midnight)",
+        "field": "order_time",
+        "op": "GT",
+        "value": "2025-12-31T23:59:59",
+        "orders": 2732,
+        "quantity": 9116,
+        "amount": "1921784.60"
+      },
+      {
+        "name": "order_time_between_boundary_seconds",
+        "description": "date-time BETWEEN, both ends inclusive: exactly the two boundary_rows",
+        "field": "order_time",
+        "op": "BETWEEN",
+        "value": [
+          "2025-12-31T23:59:59",
+          "2026-01-01T00:00:00"
+        ],
+        "orders": 2,
+        "quantity": 3,
+        "amount": "110.90"
       }
     ]
   }
