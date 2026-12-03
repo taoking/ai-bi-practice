@@ -1,7 +1,6 @@
 package org.aibi.auth;
 
 import java.time.Duration;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
@@ -64,10 +63,10 @@ public class HealthController {
 
     @PublicEndpoint
     @GetMapping("/api/health")
-    public ResponseEntity<Map<String, String>> health() {
+    public ResponseEntity<HealthStatus> health() {
         try {
             probe().get(timeout.toMillis(), TimeUnit.MILLISECONDS);
-            return ResponseEntity.ok(Map.of("status", "UP"));
+            return ResponseEntity.ok(HealthStatus.UP);
         } catch (TimeoutException | ExecutionException e) {
             // A timed-out probe keeps running and stays shared until it finishes or reaches its maximum lifetime.
             return down();
@@ -101,7 +100,14 @@ public class HealthController {
         }
     }
 
-    private static ResponseEntity<Map<String, String>> down() {
-        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("status", "DOWN"));
+    private static ResponseEntity<HealthStatus> down() {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(HealthStatus.DOWN);
+    }
+
+    /** openapi {@code HealthStatus}: {@code {"status":"UP"}} or {@code {"status":"DOWN"}}, nothing else. */
+    public record HealthStatus(String status) {
+
+        static final HealthStatus UP = new HealthStatus("UP");
+        static final HealthStatus DOWN = new HealthStatus("DOWN");
     }
 }

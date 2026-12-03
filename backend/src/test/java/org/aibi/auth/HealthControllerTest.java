@@ -13,7 +13,6 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -36,7 +35,7 @@ class HealthControllerTest {
         var response = new HealthController(new JdbcTemplate(dataSource)).health();
 
         assertThat(response.getStatusCode().value()).isEqualTo(503);
-        assertThat(response.getBody()).isEqualTo(Map.of("status", "DOWN"));
+        assertThat(response.getBody()).isEqualTo(new HealthController.HealthStatus("DOWN"));
     }
 
     @Test
@@ -116,7 +115,7 @@ class HealthControllerTest {
 
             var response = controller.health();
             assertThat(response.getStatusCode().value()).isEqualTo(200);
-            assertThat(response.getBody()).isEqualTo(Map.of("status", "UP"));
+            assertThat(response.getBody()).isEqualTo(new HealthController.HealthStatus("UP"));
             assertThat(calls).hasValue(2);
         } finally {
             never.countDown();

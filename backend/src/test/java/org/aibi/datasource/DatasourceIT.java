@@ -247,6 +247,8 @@ class DatasourceIT {
         assertThat(ds.get("writeRiskAcknowledgement").isNull()).isTrue();
         assertThat(ds.at("/sync/status").asString()).isEqualTo("NEVER");
         assertThat(ds.at("/sync/truncated").asBoolean()).isFalse();
+        // optional DatasourceSync fields are null before Sprint 3 and left out, not sent as null (#107)
+        assertThat(fieldNames(ds.get("sync"))).containsExactlyInAnyOrder("status", "truncated");
         assertThat(ds.get("ownerId").asLong()).isEqualTo(adminId());
         assertThat(ds.get("ownerName").asString()).isEqualTo(displayName(adminId()));
         assertThat(ds.get("version").asLong()).isZero();

@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -42,6 +43,7 @@ public class UserController {
     /** {@code createUser}: 201. */
     @AdminOnly
     @PostMapping(path = "/api/users", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
     ResponseEntity<UserResponse> create(@Valid @RequestBody UserRequests.Create body) {
         return ResponseEntity.status(HttpStatus.CREATED).body(service.create(body));
     }
@@ -64,6 +66,7 @@ public class UserController {
     /** {@code deleteUser}: 204. */
     @AdminOnly
     @DeleteMapping("/api/users/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
     ResponseEntity<Void> delete(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
         service.delete(id, user);
         return ResponseEntity.noContent().build();

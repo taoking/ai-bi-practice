@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -47,6 +48,7 @@ public class DatasourceController {
     /** {@code createDatasource}: 201. */
     @AdminOnly
     @PostMapping(path = "/api/datasources", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
     ResponseEntity<DatasourceResponse> create(@Valid @RequestBody DatasourceRequests.Create body,
             @AuthenticationPrincipal CurrentUser user) {
         return ResponseEntity.status(HttpStatus.CREATED).body(service.create(body, user));
@@ -70,6 +72,7 @@ public class DatasourceController {
     /** {@code deleteDatasource}: 204. */
     @AdminOnly
     @DeleteMapping("/api/datasources/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
     ResponseEntity<Void> delete(@PathVariable("id") long id) {
         service.delete(id);
         return ResponseEntity.noContent().build();
