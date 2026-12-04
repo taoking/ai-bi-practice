@@ -6,6 +6,9 @@ name: Review Gate
 # No pull_request_review trigger: each event type gets its own check suite, and a run fired by the
 # review (before the reviewer adds the label) stays red even after the labeled run turns green,
 # which blocks the merge. The reviewer always changes a review:* label, so `labeled` recomputes.
+# The gate script is checked out from the base commit, so a PR cannot change the logic it is judged by,
+# and nothing from the PR is executed. Not pull_request_target: GitHub blocks that event on public repos
+# by default (#45). This workflow file itself still comes from the PR; reviewers check workflow changes.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
@@ -25,6 +28,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
       - name: 新提交时撤销 review:pass
         if: github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'review:pass')
         env:
