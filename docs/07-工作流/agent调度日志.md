@@ -158,3 +158,8 @@
 | 2026-12-04 | D Sprint 2 | architect（新开） | Sprint 2 设计回写 | #104 | 中断，重开 | 1 | 用量上限 | 未开始干活，worktree 已被清掉 |
 | 2026-12-04 | D Sprint 2 | architect（新开，重做） | Sprint 2 设计回写 | #104 | 进行中 | 1 | 无 | 分支 docs/104-sprint2-writeback |
 | 2026-12-04 | D Sprint 2 | reviewer（新开） | 审 PR #130（#45 关卡改从基线取脚本）、PR #129（记录与交接） | #45 / PR #130、#129 | 完成：#130 PASS（0 / 3 / 0），已合并；#129 CHANGES_REQUESTED（1 / 1 / 0），已修复待复审 | 1 | 无 | #129 的必须项：#45 描述过时；#130 的建议转 #131 |
+| 2026-12-04 | D Sprint 2 | reviewer（新开） | 复审 PR #129 | PR #129 | 完成，PASS（0 / 0 / 0），已合并 | 2 | 无 | 上轮必须项（#45 描述过时）已解决 |
+| 2026-12-04 | D Sprint 2 | qa（新开，第三次） | Sprint 2 G3 QA 报告 | #103 余项 | 完成，PR #132 已合并 | 1 | 无 | 全部套件在 main e55d032 上通过，未发现 bug；force push 被拒，分支保留旧骨架提交；上一个 QA 在旧会话里停住（只推了骨架 a8c343d，约 1 小时无改动），产品负责人决定本会话重派；旧 worktree 和预览服务器已清 |
+| 2026-12-04 | D Sprint 2 | architect（新开，第三次） | Sprint 2 设计回写 | #104 | 完成，PR #133，待评审 | 1 | 无 | #104 评论 13 条全部回写；顺带重新生成 schema.d.ts（只有注释变化）；Condition javadoc、spec-samples 非法样例建议并入 Sprint 3；约 26 万 token；上一个 architect 在旧会话里停住，远端从未出现分支，本会话重派 |
+| 2026-12-04 | D Sprint 2 | reviewer（新开） | 审 PR #132（G3 QA 报告） | #103 / PR #132 | 完成，PASS（0 / 2 / 0），已合并 | 1 | 无 | 报告数字与 main CI 运行 47278525670 逐项对上；建议（§7 写清 PR 号、补 CI 运行编号）随 §6 一起改 |
+| 2026-12-04 | D Sprint 2 | reviewer（新开） | 审 PR #133（设计回写） | #104 / PR #133 | 进行中 | 1 | 无 | |
