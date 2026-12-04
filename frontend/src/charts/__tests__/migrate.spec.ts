@@ -197,6 +197,50 @@ describe('switching chart types (US-50)', () => {
     })
   })
 
+  describe('direct cases (PR #120 review)', () => {
+    it('KPI → bar: the measure and filters stay, nothing dropped; X axis still to add, no target, default limit', () => {
+      const { spec, dropped } = chartTypes.migrate({ ...kpi, limit: 1 }, 'BAR')
+      expect(spec).toEqual({
+        specVersion: 1,
+        datasetId: 1,
+        chartType: 'BAR',
+        dimensions: [],
+        series: [],
+        measures: kpi.measures,
+        filters,
+        sorts: [],
+        options: { orientation: 'VERTICAL', stacking: 'GROUPED', showLegend: true, showLabels: false },
+      })
+      expect(dropped).toEqual([])
+    })
+
+    it('bar → table: X axis and series become dimensions, nothing dropped, style options and limit not carried', () => {
+      const { spec, dropped } = chartTypes.migrate(bar, 'TABLE')
+      expect(spec).toEqual({
+        specVersion: 1,
+        datasetId: 1,
+        chartType: 'TABLE',
+        mode: 'AGGREGATE',
+        columns: [],
+        dimensions: [...bar.dimensions, ...(bar.series ?? [])],
+        measures: bar.measures,
+        filters,
+        sorts: bar.sorts,
+        options: { pageSize: 20 },
+      })
+      expect(dropped).toEqual([])
+      expect(chartTypes.validate(spec, ctx)).toEqual([])
+    })
+
+    it('line → table: both measures kept, nothing dropped', () => {
+      const { spec, dropped } = chartTypes.migrate(line, 'TABLE')
+      expect(spec).toMatchObject({ mode: 'AGGREGATE', dimensions: line.dimensions, measures: line.measures, filters, sorts: [] })
+      expect(spec).not.toHaveProperty('limit')
+      expect(dropped).toEqual([])
+      expect(chartTypes.validate(spec, ctx)).toEqual([])
+    })
+  })
+
   describe('→ table (summary), and back', () => {
     it('KPI → table → KPI keeps the measure; the target is a KPI option and does not survive', () => {
       const table = chartTypes.migrate(kpi, 'TABLE').spec
