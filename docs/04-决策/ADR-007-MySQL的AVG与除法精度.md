@@ -1,7 +1,7 @@
 # ADR-007 MySQL 的 AVG 与除法精度
 
 - 状态：已接受（2026-12-01，PR #65 评审通过）。不改 PRD 的验收标准（US-24 仍是相对误差 1e-9），只改 MySQL 连接初始化和测试要求
-- 日期：2026-12-01（2026-12-02 #64 回写：状态改为已接受；按 PR #65 评审的建议改 T1 的验证方法、注明 T3 的 MONTH 一组依赖 US-23、规则 4 补结果数值按 plain 输出；MySQL 8.0 能否设置该变量已由评审在 8.0.46 实测）
+- 日期：2026-12-01（2026-12-02 #64 回写：状态改为已接受；按 PR #65 评审的建议改 T1 的验证方法、注明 T3 的 MONTH 一组依赖 US-23、规则 4 补结果数值按 plain 输出；MySQL 8.0 能否设置该变量已由评审在 8.0.46 实测）；2026-12-04 #104 回写："验证方法"补 T1～T6 的实际落点和"去掉初始化后必然失败"的本地结果（#93、#95、#97 已全部做完）
 - 关联：issue #47（qa 在 #25 / PR #46 发现）；[PRD](../03-设计/PRD.md) US-22、US-24；[ADR-003](ADR-003-SQL生成用自研小构造器.md)；[ADR-006](ADR-006-只读检测与查询安全护栏.md) 第二节第 3 条；[架构](../03-设计/架构.md) §2.7.1、§2.8.4；功能 QE-03、QE-19
 
 ## 背景
@@ -86,8 +86,13 @@ US-22 的跨库集成测试（Testcontainers 起 `sample-pg` 和 `sample-mysql`�
 | T5 | 按 AVG 排序 | 规格：按 `region` 分组，度量 `AVG(quantity)`，`sorts` 按该度量降序，`limit 3`。示例库 5 个区域的均值互不相等，排序结果是确定的 | 两库的 3 行维度值和顺序完全相同。说明：示例库里没有"只在第 5 位小数才分得开"的两组，T5 只保证排序路径两库一致，不专门构造并列；那种情况由 T1 + T3 间接保证 |
 | T6 | 比较器能抓住这个缺陷 | `CrossDbAssert` 的单测。相对误差模式：`3.3204` 对 `3.3203529053848494` 不等；`701.3158823529411765` 对 `701.315882352941176470588235294118` 相等；`0` 对 `0` 相等。数值相等模式：`7.50` 对 `7.5` 相等，`7802233.50` 对 `7802233.51` 不等。各模式下 `null` 对 `null` 相等，`null` 对 `0` 不等 | 符合预期 |
 
+实际落点（Sprint 2 已全部完成，#104 回写）：
+- T1、T2：`MysqlExecutionGuardIT`（池化连接，`ROLLBACK` 后仍是 30，`7/2` 有 30 位小数）和 `MysqlConnectionIT`（临时连接），#93。
+- T3、T4、T5：`CrossDbQueryIT`（`backend/src/test/java/org/aibi/query/`，sample-pg + sample-mysql，`bi_reader`，经 `QueryService`），#95；T3 的 `MONTH` 一组在 `TimeGrainQueryIT`，#97。
+- T6：比较器 `CrossDbAssert` 在同一测试目录（包 `org.aibi.query`），模式 `EXACT` / `NUMERIC`（`compareTo`，无容差）/ `RELATIVE`（1e-9，DECIMAL128），按维度键配对或按序比较，列出全部差异；单测 `CrossDbAssertTest` 含上表全部样例，#95。
+
 另外：
-- T3 如果去掉初始化里的 `div_precision_increment`，`AVG(quantity)` 必然失败（相对误差 1.4e-5），开发 agent 本地验证一次即可，不需要写成常驻测试。
+- T3 如果去掉初始化里的 `div_precision_increment`，`AVG(quantity)` 必然失败（相对误差 1.4e-5），开发 agent 本地验证一次即可，不需要写成常驻测试。**已验证**（PR #123）：把常量临时改成 MySQL 默认值 4，`CrossDbQueryIT` 的 3 个 AVG 用例全部失败，`AVG(quantity)`、`AVG(unit_price)`、`AVG(discount)` 超出 1e-9，`AVG(amount)` 勉强过线，与本篇背景里的实测一致。
 - MySQL 方言的 golden 文件不受影响；如果 Sprint 2 的 SQL 快照里出现 `CAST(... AS DOUBLE)` 或 `DECIMAL(65,30)`，说明实现偏离了本决策，评审打回。
 
 ## 后果
