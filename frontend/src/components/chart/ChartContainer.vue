@@ -7,6 +7,7 @@ import { computed, inject, ref, watch } from 'vue'
 import type { ChartSpec, QueryResult } from '../../api/types'
 import { chartTypes, type ChartRenderOutput } from '../../charts/index'
 import ErrorNotice from '../common/ErrorNotice.vue'
+import TruncatedNotice from '../common/TruncatedNotice.vue'
 import ChartRenderer from './ChartRenderer.vue'
 import { chartTypesKey } from './chartTypesKey'
 
@@ -120,13 +121,10 @@ watch(showChart, (shown) => {
       没有数据
     </div>
     <template v-else>
-      <div
+      <TruncatedNotice
         v-if="showChart && result?.truncated"
-        class="chart-container__truncated"
-        data-testid="truncated-notice"
-      >
-        结果已截断，只显示前 {{ result.rowCount }} 行
-      </div>
+        :rows="result.rowCount"
+      />
       <div
         v-if="showChart && output"
         class="chart-container__body"
@@ -163,12 +161,6 @@ watch(showChart, (shown) => {
 .chart-container__body {
   flex: 1;
   min-height: 0;
-}
-
-.chart-container__truncated {
-  margin-bottom: 4px;
-  font-size: 12px;
-  color: var(--el-color-warning);
 }
 
 .chart-container__message,

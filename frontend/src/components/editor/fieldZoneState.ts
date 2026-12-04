@@ -55,15 +55,8 @@ export function emptyFieldZone(): FieldZoneValue {
 
 // ---------- labels ----------
 
-export const DATA_TYPE_LABELS: Readonly<Record<DataType, string>> = {
-  STRING: '文本',
-  INTEGER: '整数',
-  DECIMAL: '小数',
-  DATE: '日期',
-  DATETIME: '日期时间',
-  BOOLEAN: '布尔',
-  UNKNOWN: '未知类型',
-}
+/** Moved to utils/format.ts (shared with the schema tree and previews, #144); re-exported here. */
+export { DATA_TYPE_LABELS } from '../../utils/format'
 
 /** Short text of the type icon in the field list. */
 export const DATA_TYPE_ICONS: Readonly<Record<DataType, string>> = {
