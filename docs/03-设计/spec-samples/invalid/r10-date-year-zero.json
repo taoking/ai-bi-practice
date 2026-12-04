@@ -1,0 +1,32 @@
+{
+  "description": "日期年份 0000 不合法（年份 0001～9999）",
+  "expect": {
+    "path": "filters[0].values[0]",
+    "reason": "VALUE_TYPE_MISMATCH"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "filters": [
+      {
+        "fieldId": 102,
+        "operator": "GTE",
+        "values": [
+          "0000-01-01"
+        ]
+      }
+    ]
+  }
+}

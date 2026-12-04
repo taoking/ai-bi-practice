@@ -470,7 +470,9 @@ function valuesOf(f: Filter): ScalarValue[] {
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
 const DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})$/
 
+/** A real calendar date with a year from 0001 to 9999 (year 0000 is rejected, as on the backend). */
 function isCalendarDate(y: string, m: string, d: string): boolean {
+  if (Number(y) < 1) return false
   const date = new Date(0)
   date.setUTCFullYear(Number(y), Number(m) - 1, Number(d))
   return (
