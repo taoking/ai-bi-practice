@@ -8,7 +8,7 @@ on:
 # 契约差异检查的范围（《架构》§5.2）：CONTRACT_SPRINT 是正在进行的 Sprint，统筹者在每个 Sprint 开始时改；
 # CONTRACT_CUT_TIER 是已决定的砍线档位（0 不砍），G3 决定后改。
 env:
-  CONTRACT_SPRINT: 2
+  CONTRACT_SPRINT: 3
   CONTRACT_CUT_TIER: 0
 
 jobs:
@@ -120,7 +120,7 @@ jobs:
       - if: steps.detect.outputs.exists != 'true'
         run: echo "frontend 尚未创建，跳过"
 
-  # E2E（PRD US-84）：Sprint 1、2 不是必过检查（分支保护里没有它），Sprint 3 起设为必过。
+  # E2E（PRD US-84）：Sprint 1、2 不是必过检查；Sprint 3 起是分支保护里的必过检查（#137）。
   # 用独立的 compose 项目和一次性卷，见《架构》§1.2"E2E 环境隔离"和 e2e/README.md。
   e2e:
     runs-on: ubuntu-latest
