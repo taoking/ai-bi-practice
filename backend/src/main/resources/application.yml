@@ -78,6 +78,10 @@ bi:
       max-size: ${BI_POOL_MAX_SIZE:5}
       connection-timeout-ms: ${BI_POOL_CONNECTION_TIMEOUT_MS:5000}
       idle-timeout-ms: ${BI_POOL_IDLE_TIMEOUT_MS:600000}
+    # Metadata sync (US-16). Ranges are checked at startup (datasource.metadata.MetadataSyncProperties).
+    sync:
+      timeout-seconds: ${BI_SYNC_TIMEOUT_SECONDS:120}
+      max-tables: ${BI_SYNC_MAX_TABLES:5000}
   # Queries (US-25, US-26; 架构 §4.1). Ranges checked at startup (query.QueryProperties).
   query:
     timeout-seconds: ${BI_QUERY_TIMEOUT_SECONDS:30}

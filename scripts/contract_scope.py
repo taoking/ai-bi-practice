@@ -158,7 +158,12 @@ def normalize(spec: dict, keep: set) -> dict:
 
 
 def align_enums(contract_node, export_node):
-    """Make response enums one-way, in place: keep only what the contract promises and the export lacks."""
+    """Make response enums one-way, in place: keep only what the contract promises and the export lacks.
+
+    Limitation: lists (including the branches of ``oneOf`` / ``allOf`` / ``anyOf``) are paired by position.
+    If the contract and the export list the same branches in a different order, enums are aligned against
+    the wrong branch and a difference can be missed. No operation compared today has such a structure (#126).
+    """
     if isinstance(contract_node, list) and isinstance(export_node, list):
         for c, a in zip(contract_node, export_node):
             align_enums(c, a)
@@ -322,13 +327,13 @@ def main(argv=None) -> int:
     try:
         report = check(load_contract(args.contract), json.loads(args.actual.read_text(encoding="utf-8")),
                        int(args.sprint), int(args.cut_tier), args.oasdiff)
+        text = render(report, int(args.sprint), int(args.cut_tier))
+        print(text)
+        if args.report:
+            args.report.write_text(text, encoding="utf-8")
     except Exception as e:  # noqa: BLE001 -- a crash must not look like "differences found" (exit 1)
         print(f"contract_scope: {type(e).__name__}: {e}", file=sys.stderr)
         return 2
-    text = render(report, int(args.sprint), int(args.cut_tier))
-    print(text)
-    if args.report:
-        args.report.write_text(text, encoding="utf-8")
     return 1 if report["diff"] else 0
 
 

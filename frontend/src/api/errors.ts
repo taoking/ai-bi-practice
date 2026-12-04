@@ -1,7 +1,7 @@
 // Error type thrown by api/http.ts (架构 §3.1, §3.3; PRD §2.4).
 // Error codes are typed as the generated `ErrorCode` union, so a misspelt code in a
 // comparison like `err.code === 'CSRF_INVALD'` fails `npm run typecheck` (US-71).
-import type { ErrorBody, ErrorCode, FieldError } from './types'
+import type { ErrorBody, ErrorCode, FieldError, NotFoundDetails } from './types'
 
 /** Shown when the backend cannot be reached or answers with something that is not an ErrorBody (US-71). */
 export const BACKEND_UNAVAILABLE_MESSAGE = '无法连接服务器'
@@ -36,6 +36,16 @@ export function isAbortError(e: unknown): boolean {
   return (
     typeof e === 'object' && e !== null && 'name' in e && (e as { name: unknown }).name === 'AbortError'
   )
+}
+
+/**
+ * What a 404 `NOT_FOUND` says is missing (`details.resourceType`: `DATASOURCE`, `TABLE`, `DATASET`,
+ * ...); `undefined` for other errors or when the backend left it out.
+ */
+export function notFoundResourceType(e: ApiError): NotFoundDetails['resourceType'] | undefined {
+  if (e.code !== 'NOT_FOUND') return undefined
+  const d = e.details
+  return d && 'resourceType' in d ? d.resourceType : undefined
 }
 
 export function backendUnavailable(status = 0, requestId?: string): ApiError {

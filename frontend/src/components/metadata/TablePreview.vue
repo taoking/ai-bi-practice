@@ -5,7 +5,7 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { ElButton } from 'element-plus'
 import { previewSourceTable } from '../../api/endpoints/datasources'
-import { isAbortError, isApiError } from '../../api/errors'
+import { isAbortError, isApiError, notFoundResourceType } from '../../api/errors'
 import type { Id, QueryResult, SourceTable } from '../../api/types'
 import ErrorNotice from '../common/ErrorNotice.vue'
 import PreviewTable from '../common/PreviewTable.vue'
@@ -30,7 +30,15 @@ function describeError(e: unknown): { message: string; requestId?: string } {
         requestId: e.requestId,
       }
     case 'NOT_FOUND':
-      return { message: '这张表已不在表结构里，请刷新表结构树。', requestId: e.requestId }
+      // Which one is gone decides what helps (PR #156 review).
+      switch (notFoundResourceType(e)) {
+        case 'TABLE':
+          return { message: '这张表已不在表结构里，请刷新表结构树。', requestId: e.requestId }
+        case 'DATASOURCE':
+          return { message: '这个数据源已被删除。', requestId: e.requestId }
+        default:
+          return { message: e.message, requestId: e.requestId }
+      }
     default:
       return { message: e.message, requestId: e.requestId }
   }

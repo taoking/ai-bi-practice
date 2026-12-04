@@ -1,5 +1,6 @@
 // Spec checks against the shared samples (架构 §5.3, docs/03-设计/spec-samples/README.md):
-// every valid/ sample passes; every invalid/ sample's first issue is its expected path and reason.
+// every valid/ sample passes; every invalid/ sample's first issue is its expected path and reason;
+// every order/ sample (two problems on purpose) reports at least two issues, the expected one first.
 import { describe, expect, it } from 'vitest'
 import type { ChartSpecErrorReason, DataType } from '../../api/types'
 import { checkSpec, validateSpec, type SpecField, type SpecValidationContext } from '../validate'
@@ -36,6 +37,13 @@ const invalid = Object.entries(
   }),
 ).map(([path, sample]) => [path.slice(SAMPLES.length + 1), sample] as const)
 
+const order = Object.entries(
+  import.meta.glob<InvalidSample>('../../../../docs/03-设计/spec-samples/order/*.json', {
+    eager: true,
+    import: 'default',
+  }),
+).map(([path, sample]) => [path.slice(SAMPLES.length + 1), sample] as const)
+
 const ctx: SpecValidationContext = {
   fieldsOf: (id) => fixture.datasets.find((d) => d.id === id)?.fields,
   maxRows: fixture.maxRows,
@@ -46,6 +54,7 @@ describe('spec samples', () => {
     expect(fixture.datasets.length).toBeGreaterThan(0)
     expect(valid.length).toBeGreaterThanOrEqual(9)
     expect(invalid.length).toBeGreaterThanOrEqual(26)
+    expect(order.length).toBeGreaterThanOrEqual(2)
   })
 
   it.each(valid)('%s passes', (_name, sample) => {
@@ -57,6 +66,12 @@ describe('spec samples', () => {
     expect(issues.length).toBeGreaterThan(0)
     expect({ path: issues[0].path, reason: issues[0].reason }).toEqual(sample.expect)
     expect(issues[0].message).not.toBe('')
+  })
+
+  it.each(order)('%s reports at least two issues, its path and reason first', (_name, sample) => {
+    const issues = validateSpec(sample.spec, ctx)
+    expect(issues.length).toBeGreaterThanOrEqual(2)
+    expect({ path: issues[0].path, reason: issues[0].reason }).toEqual(sample.expect)
   })
 
   it('every invalid sample has exactly one issue (README: one problem per file)', () => {
@@ -215,6 +230,14 @@ describe('validateSpec: meaning (R3～R19)', () => {
       reason: 'VALUE_TYPE_MISMATCH',
     })
     expect(first(filter(103, 'BETWEEN', ['2026-01-01', '2026-01-31']))).toBeUndefined()
+    // Years 0001 to 9999 only.
+    expect(first(filter(102, 'EQ', ['0000-01-01']))).toEqual({ path: 'filters[0].values[0]', reason: 'VALUE_TYPE_MISMATCH' })
+    expect(first(filter(103, 'EQ', ['0000-12-31T23:59:59']))).toEqual({
+      path: 'filters[0].values[0]',
+      reason: 'VALUE_TYPE_MISMATCH',
+    })
+    expect(first(filter(102, 'EQ', ['0001-01-01']))).toBeUndefined()
+    expect(first(filter(103, 'EQ', ['9999-12-31T23:59:59']))).toBeUndefined()
     expect(first(filter(104, 'EQ', ['1']))).toEqual({ path: 'filters[0].values[0]', reason: 'VALUE_TYPE_MISMATCH' })
     expect(first(filter(101, 'EQ', [1]))).toEqual({ path: 'filters[0].values[0]', reason: 'VALUE_TYPE_MISMATCH' })
   })

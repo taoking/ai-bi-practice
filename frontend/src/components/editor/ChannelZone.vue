@@ -107,6 +107,10 @@ function onDrop(event: DragEvent, before: number | undefined): void {
 /**
  * Alt+↑ / Alt+↓: moves item `index` one step and, once the parent has applied it, puts the focus
  * back on the moved item (its `<li>` is re-created because the key carries the index).
+ *
+ * The moved item is found again with `indexOf`, so this relies on the parent keeping the item
+ * objects' identity when it reorders (`moveItem` does). If the parent rebuilt the items, focus
+ * would fall back to position `index`.
  */
 async function onMoveKey(index: number, step: -1 | 1): Promise<void> {
   const item = props.items[index]

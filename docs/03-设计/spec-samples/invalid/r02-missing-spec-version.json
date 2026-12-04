@@ -1,0 +1,22 @@
+{
+  "description": "缺少 specVersion：算结构错误（R2），不是 R1",
+  "expect": {
+    "path": "specVersion",
+    "reason": "INVALID_STRUCTURE"
+  },
+  "spec": {
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}

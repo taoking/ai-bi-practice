@@ -43,6 +43,9 @@ const UserListView = () => import('../views/users/UserListView.vue')
 const DatasourceListView = () => import('../views/datasources/DatasourceListView.vue')
 const DatasourceFormView = () => import('../views/datasources/DatasourceFormView.vue')
 const DatasourceDetailView = () => import('../views/datasources/DatasourceDetailView.vue')
+const DatasetListView = () => import('../views/datasets/DatasetListView.vue')
+const DatasetCreateView = () => import('../views/datasets/DatasetCreateView.vue')
+const DatasetDetailView = () => import('../views/datasets/DatasetDetailView.vue')
 const Empty = { render: () => null }
 
 const ID = ':id(\\d+)'
@@ -76,10 +79,17 @@ export const routes: RouteRecordRaw[] = [
         meta: { roles: ADMIN, title: '编辑数据源' },
       },
 
-      { path: 'datasets', name: 'datasets', component: PlaceholderView, meta: { roles: WRITERS, title: '数据集', menu: true } },
-      { path: 'datasets/new', component: PlaceholderView, meta: { roles: WRITERS, title: '新建数据集' } },
+      // US-30～32. VIEWER has no dataset access at all (PRD §1); edit / delete follow the owner rule in the page.
+      { path: 'datasets', name: 'datasets', component: DatasetListView, meta: { roles: WRITERS, title: '数据集', menu: true } },
+      { path: 'datasets/new', name: 'dataset-new', component: DatasetCreateView, meta: { roles: WRITERS, title: '新建数据集' } },
       { path: 'datasets/new-sql', component: PlaceholderView, meta: { roles: ADMIN, title: '新建 SQL 数据集' } },
-      { path: `datasets/${ID}`, component: PlaceholderView, meta: { roles: WRITERS, title: '数据集详情' } },
+      {
+        path: `datasets/${ID}`,
+        name: 'dataset-detail',
+        component: DatasetDetailView,
+        props: (route) => ({ datasetId: Number(route.params.id) }),
+        meta: { roles: WRITERS, title: '数据集详情' },
+      },
 
       { path: 'charts', name: 'charts', component: PlaceholderView, meta: { roles: ALL, title: '图表', menu: true } },
       { path: 'charts/new', component: PlaceholderView, meta: { roles: WRITERS, title: '新建图表' } },

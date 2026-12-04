@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ApiError, fieldErrorMap, isAbortError, isApiError, isErrorBody } from '../errors'
+import { ApiError, fieldErrorMap, isAbortError, isApiError, isErrorBody, notFoundResourceType } from '../errors'
 
 describe('ApiError', () => {
   it('defaults fieldErrors to an empty list', () => {
@@ -44,5 +44,23 @@ describe('fieldErrorMap', () => {
         { field: 'name', code: 'SIZE', message: '太长' },
       ]),
     ).toEqual({ name: '必填；太长', 'filters[0].values': '太多' })
+  })
+})
+
+describe('notFoundResourceType', () => {
+  const notFound = (details?: ApiError['details']) =>
+    new ApiError(404, { code: 'NOT_FOUND', message: '不存在', requestId: 'r', details })
+
+  it('reads details.resourceType of a 404', () => {
+    expect(notFoundResourceType(notFound({ resourceType: 'TABLE' }))).toBe('TABLE')
+    expect(notFoundResourceType(notFound({ resourceType: 'DATASOURCE' }))).toBe('DATASOURCE')
+  })
+
+  it('undefined without details or for other codes', () => {
+    expect(notFoundResourceType(notFound())).toBeUndefined()
+    expect(notFoundResourceType(notFound({ currentVersion: 1 }))).toBeUndefined()
+    expect(
+      notFoundResourceType(new ApiError(409, { code: 'RESOURCE_IN_USE', message: 'm', details: { total: 1 } })),
+    ).toBeUndefined()
   })
 })

@@ -22,6 +22,7 @@ import org.aibi.common.reference.ReferenceRegistry;
 import org.aibi.common.reference.ResourceInUseDetails;
 import org.aibi.datasource.connect.StoredPasswords;
 import org.aibi.datasource.connect.TargetGuard;
+import org.aibi.datasource.metadata.MetadataSyncService;
 import org.aibi.datasource.pool.DatasourcePoolRegistry;
 import org.aibi.datasource.test.ConnectionTester;
 import org.aibi.user.api.UserDirectory;
@@ -50,7 +51,7 @@ class DatasourceServiceTest {
         service = new DatasourceService(repository, mock(DatasourceQueries.class), new StoredPasswords(cipher), cipher,
                 mock(TargetGuard.class), mock(ConnectionTester.class), pools, mock(UserDirectory.class),
                 new ReferenceRegistry(List.of()), new TransactionTemplate(mock(PlatformTransactionManager.class)),
-                Clock.systemUTC());
+                mock(MetadataSyncService.class), Clock.systemUTC());
         when(repository.existsById(ID)).thenReturn(true);
     }
 

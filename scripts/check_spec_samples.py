@@ -6,10 +6,12 @@ docs/03-设计/spec-samples/README.md says what the JSON Schema alone must decid
   invalid/r01-*, r02-*     rejected by the schema (R1 / R2 are structural)
   invalid/r17-*            also rejected (it breaks `filters.maxItems`), although the backend reports
                            VALUE_COUNT for it, not INVALID_STRUCTURE
-  other invalid/*.json     pass the schema; only the semantic rules R3～R18 catch them
+  other invalid/*.json     pass the schema; only the semantic rules R3～R19 catch them
+  order/*.json             pass the schema; each has two semantic problems that pin the reporting order
 
 Uses ajv-cli (JSON Schema 2020-12, version in ADR-001) through npx, and Redocly to resolve the
-contract into JSON. Exit codes: 0 all as expected, 1 some sample is not, 2 tool error.
+contract into JSON. Exit codes: 0 all as expected, 1 some sample is not, 2 tool error (contract
+not readable, ajv-cli not downloadable, schema not compilable: ajv-cli then reports no per-file result).
 """
 import json
 import subprocess
@@ -42,7 +44,12 @@ def groups() -> dict:
         "valid": (sorted((SAMPLES / "valid").glob("*.json")), True),
         "invalid, structural": ([p for p in invalid if p.name.startswith(STRUCTURAL)], False),
         "invalid, semantic only": ([p for p in invalid if not p.name.startswith(STRUCTURAL)], True),
+        "order": (sorted((SAMPLES / "order").glob("*.json")), True),
     }
+
+
+class ToolError(Exception):
+    """ajv-cli did not judge every sample (download failed, schema did not compile, ...)."""
 
 
 def ajv_test(schema_file: Path, files: list, expect_valid: bool) -> bool:
@@ -52,6 +59,10 @@ def ajv_test(schema_file: Path, files: list, expect_valid: bool) -> bool:
         cmd += ["-d", str(f)]
     res = subprocess.run(cmd, capture_output=True, text=True)
     out = (res.stdout + res.stderr).strip()
+    # ajv-cli prints "<file> passed test" or "<file> failed test" for every data file it judged.
+    judged = sum(1 for f in files if f"{f} passed test" in out or f"{f} failed test" in out)
+    if judged != len(files):
+        raise ToolError(f"ajv-cli judged {judged} of {len(files)} samples (exit {res.returncode}): {out[-500:]}")
     if res.returncode != 0:
         print(out)
     return res.returncode == 0

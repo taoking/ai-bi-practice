@@ -4,17 +4,10 @@
 // and afterwards the data is checked to be unchanged (§2.3 用例 5).
 import { expect, test } from '@playwright/test'
 import { Api, expectError, seedUser, type User } from '../support/api'
+import { getDatasource, waitForSyncSettled, type DatasourceDetail } from '../support/datasource'
 import { sampleMysql, samplePg, uniq } from '../support/env'
 
 const ROLES = ['VIEWER', 'EDITOR'] as const
-
-interface Datasource {
-  id: number
-  name: string
-  host: string
-  version: number
-  updatedAt: string
-}
 
 /** Admin's view of a user, for before / after comparison. */
 async function snapshot(admin: Api, id: number): Promise<User> {
@@ -26,16 +19,15 @@ function dsBody(name: string) {
   return { name, ...conn, timezone: 'UTC' }
 }
 
-async function createDatasource(admin: Api): Promise<Datasource> {
+async function createDatasource(admin: Api): Promise<DatasourceDetail> {
   const res = await admin.post('/api/datasources', dsBody(uniq('e2e-acl-ds-')))
   expect(res.status(), await res.text()).toBe(201)
-  return (await res.json()) as Datasource
+  return (await res.json()) as DatasourceDetail
 }
 
-async function datasourceSnapshot(admin: Api, id: number): Promise<Datasource> {
-  const res = await admin.get(`/api/datasources/${id}`)
-  expect(res.status()).toBe(200)
-  return (await res.json()) as Datasource
+/** Admin's full view of a datasource (including `sync`), for before / after comparison. */
+function datasourceSnapshot(admin: Api, id: number): Promise<DatasourceDetail> {
+  return getDatasource(admin, id)
 }
 
 for (const role of ROLES) {
@@ -136,7 +128,8 @@ for (const role of ROLES) {
 
     test(`#36 §2.3 ${role} PUT /api/datasources/{id} → 403，数据源不变`, async () => {
       const ds = await createDatasource(admin)
-      const before = await datasourceSnapshot(admin, ds.id)
+      // Wait for the automatic sync after create, so `sync` only changes if the request triggered one.
+      const before = await waitForSyncSettled(admin, ds.id)
       const { expected: _e, password: _p, ...conn } = samplePg('reader')
       await expectError(
         await caller.put(`/api/datasources/${ds.id}`, { ...conn, name: '被改了', timezone: 'UTC', version: before.version }),
@@ -148,7 +141,8 @@ for (const role of ROLES) {
 
     test(`#36 §2.3 ${role} DELETE /api/datasources/{id} → 403，数据源还在`, async () => {
       const ds = await createDatasource(admin)
-      const before = await datasourceSnapshot(admin, ds.id)
+      // Wait for the automatic sync after create, so `sync` only changes if the request triggered one.
+      const before = await waitForSyncSettled(admin, ds.id)
       await expectError(await caller.delete(`/api/datasources/${ds.id}`), 403, 'FORBIDDEN')
       expect(await datasourceSnapshot(admin, ds.id)).toEqual(before)
     })
@@ -162,10 +156,10 @@ function mysqlBody(name: string) {
   return { name, ...conn, timezone: 'Asia/Shanghai' }
 }
 
-async function createMysqlDatasource(admin: Api): Promise<Datasource> {
+async function createMysqlDatasource(admin: Api): Promise<DatasourceDetail> {
   const res = await admin.post('/api/datasources', mysqlBody(uniq('e2e-acl-my-')))
   expect(res.status(), await res.text()).toBe(201)
-  return (await res.json()) as Datasource
+  return (await res.json()) as DatasourceDetail
 }
 
 for (const role of ROLES) {
@@ -198,7 +192,8 @@ for (const role of ROLES) {
 
     test(`#103 §2.3 ${role} PUT /api/datasources/{id}（MySQL 数据源）→ 403，数据源不变`, async () => {
       const ds = await createMysqlDatasource(admin)
-      const before = await datasourceSnapshot(admin, ds.id)
+      // Wait for the automatic sync after create, so `sync` only changes if the request triggered one.
+      const before = await waitForSyncSettled(admin, ds.id)
       const { expected: _e, password: _p, ...conn } = sampleMysql('reader')
       await expectError(
         await caller.put(`/api/datasources/${ds.id}`, { ...conn, name: '被改了', timezone: 'UTC', version: before.version }),
@@ -210,7 +205,8 @@ for (const role of ROLES) {
 
     test(`#103 §2.3 ${role} DELETE /api/datasources/{id}（MySQL 数据源）→ 403，数据源还在`, async () => {
       const ds = await createMysqlDatasource(admin)
-      const before = await datasourceSnapshot(admin, ds.id)
+      // Wait for the automatic sync after create, so `sync` only changes if the request triggered one.
+      const before = await waitForSyncSettled(admin, ds.id)
       await expectError(await caller.delete(`/api/datasources/${ds.id}`), 403, 'FORBIDDEN')
       expect(await datasourceSnapshot(admin, ds.id)).toEqual(before)
     })
