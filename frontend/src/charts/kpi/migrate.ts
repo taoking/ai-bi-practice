@@ -1,8 +1,8 @@
 // Switching another chart type to a KPI card (US-50 "切换类型").
 // - From a KPI card: kept as it is.
 // - Otherwise: the first measure stays; other measures, dimensions, series, detail columns and
-//   sorts (a KPI card has none) are listed in `dropped`. Filters and an explicit `limit` carry
-//   over; style options do not, and are not reported.
+//   sorts (a KPI card has none) are listed in `dropped`. Filters carry over. `limit` goes back to
+//   the KPI default (US-25) and style options are not carried; neither is reported.
 import type { ChartSpec, KpiChartSpec, Measure } from '../../api/types'
 import { CHANNEL_LIMITS } from '../../spec/rules'
 
@@ -33,6 +33,5 @@ export function migrateToKpi(prev: ChartSpec): { spec: KpiChartSpec; dropped: st
     filters: structuredClone(prev.filters ?? []),
     options: { ...KPI_DEFAULTS },
   }
-  if (prev.limit !== undefined) spec.limit = prev.limit
   return { spec, dropped }
 }

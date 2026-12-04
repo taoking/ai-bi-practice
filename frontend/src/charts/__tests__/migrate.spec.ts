@@ -91,7 +91,7 @@ describe('switching chart types (US-50)', () => {
   })
 
   describe('→ bar / line', () => {
-    it('line → bar: fields, filters and limit carry over; showLegend too, other style options do not', () => {
+    it('line → bar: fields and filters carry over, limit back to the default (PR #120); showLegend too, other style options do not', () => {
       const { spec, dropped } = chartTypes.migrate({ ...line, limit: 300 }, 'BAR')
       expect(spec).toEqual({
         specVersion: 1,
@@ -102,7 +102,6 @@ describe('switching chart types (US-50)', () => {
         measures: line.measures,
         filters,
         sorts: [],
-        limit: 300,
         options: { orientation: 'VERTICAL', stacking: 'GROUPED', showLegend: true, showLabels: false },
       })
       expect(dropped).toEqual([])
@@ -111,7 +110,8 @@ describe('switching chart types (US-50)', () => {
 
     it('bar → line: series and sorts carry over, showLegend: false stays', () => {
       const { spec, dropped } = chartTypes.migrate(bar, 'LINE')
-      expect(spec).toMatchObject({ dimensions: bar.dimensions, series: bar.series, measures: bar.measures, sorts: bar.sorts, limit: 200 })
+      expect(spec).toMatchObject({ dimensions: bar.dimensions, series: bar.series, measures: bar.measures, sorts: bar.sorts })
+      expect(spec).not.toHaveProperty('limit')
       expect(spec.options).toEqual({ area: false, stacked: false, smooth: false, showPoints: true, showLegend: false })
       expect(dropped).toEqual([])
       expect(chartTypes.validate(spec, ctx)).toEqual([])
@@ -146,7 +146,8 @@ describe('switching chart types (US-50)', () => {
 
     it('detail table → bar: the first column becomes the X axis; no measure yet', () => {
       const { spec, dropped } = chartTypes.migrate(detail, 'BAR')
-      expect(spec).toMatchObject({ dimensions: [{ fieldId: 101 }], series: [], measures: [], sorts: detail.sorts, limit: 100 })
+      expect(spec).toMatchObject({ dimensions: [{ fieldId: 101 }], series: [], measures: [], sorts: detail.sorts })
+      expect(spec).not.toHaveProperty('limit')
       expect(dropped).toEqual(['columns[1]'])
       // Incomplete, as US-50 allows: the editor says what is missing.
       expect(chartTypes.validate(spec, ctx).map((i) => `${i.path} ${i.reason}`)).toEqual(['measures CHANNEL_COUNT'])
@@ -177,7 +178,6 @@ describe('switching chart types (US-50)', () => {
         chartType: 'KPI',
         measures: bar.measures,
         filters,
-        limit: 200,
         options: { target: null },
       })
       expect(dropped).toEqual(['dimensions[0]', 'series[0]', 'sorts[0]', 'sorts[1]'])
@@ -208,7 +208,7 @@ describe('switching chart types (US-50)', () => {
     it('bar → table → bar gets the same fields back', () => {
       const table = chartTypes.migrate(bar, 'TABLE').spec
       const back = chartTypes.migrate(table, 'BAR').spec
-      expect(back).toMatchObject({ dimensions: bar.dimensions, series: bar.series, measures: bar.measures, sorts: bar.sorts, limit: 200 })
+      expect(back).toMatchObject({ dimensions: bar.dimensions, series: bar.series, measures: bar.measures, sorts: bar.sorts })
     })
   })
 })

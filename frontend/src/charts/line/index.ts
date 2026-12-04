@@ -20,7 +20,7 @@ export const lineModule: ChartTypeModule<LineChartSpec> = {
     const same = sameType<LineChartSpec>(prev, 'LINE')
     if (same) return { spec: same, dropped: [] }
     const { fields, dropped } = migrateToCartesian(prev)
-    const { showLegend, limit, ...rest } = fields
+    const { showLegend, ...rest } = fields
     const spec: LineChartSpec = {
       specVersion: prev.specVersion,
       datasetId: prev.datasetId,
@@ -28,7 +28,6 @@ export const lineModule: ChartTypeModule<LineChartSpec> = {
       ...rest,
       options: { ...LINE_DEFAULTS, ...(showLegend === undefined ? {} : { showLegend }) },
     }
-    if (limit !== undefined) spec.limit = limit
     return { spec, dropped }
   },
 }

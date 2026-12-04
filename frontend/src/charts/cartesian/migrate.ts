@@ -5,21 +5,21 @@
 //   comes along (R16), so a two-dimension summary table keeps its breakdown.
 // - Measures: in order, up to 5 (1 with a series).
 // - Everything else of those channels, and sorts on what was not kept, is listed in `dropped`.
-// - Filters and an explicit `limit` carry over. Style options do not, except `showLegend` between
-//   bar and line (same meaning); they are not reported.
+// - Filters carry over. `limit` does not: it goes back to the new type's default (US-25 sets it
+//   per chart type). Style options do not either, except `showLegend` between bar and line (same
+//   meaning). Neither is reported.
 import type { BarChartSpec, ChartSpec, ColumnRef, Dimension, LineChartSpec, Measure, Sort } from '../../api/types'
 import { CHANNEL_LIMITS } from '../../spec/rules'
 
 type CartesianSpec = BarChartSpec | LineChartSpec
 
-/** The channel fields, filters, sorts and limit a bar / line spec gets from `prev`. */
+/** The channel fields, filters and sorts a bar / line spec gets from `prev`. */
 export interface CartesianFields {
   dimensions: Dimension[]
   series: Dimension[]
   measures: Measure[]
   sorts: Sort[]
   filters: NonNullable<ChartSpec['filters']>
-  limit?: number
   /** `showLegend` of a previous bar / line chart. */
   showLegend?: boolean
 }
@@ -83,7 +83,6 @@ export function migrateToCartesian(prev: ChartSpec): { fields: CartesianFields; 
     sorts,
     filters: prev.filters ?? [],
   })
-  if (prev.limit !== undefined) fields.limit = prev.limit
   const legend = (prev.options as { showLegend?: unknown } | undefined)?.showLegend
   if (typeof legend === 'boolean') fields.showLegend = legend
   return { fields, dropped }
