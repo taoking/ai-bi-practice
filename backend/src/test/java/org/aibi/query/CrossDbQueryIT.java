@@ -16,6 +16,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -64,8 +65,9 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  * {@code sample-data/expected/expected.json}. Values are compared with {@link CrossDbAssert}, the mode of each
  * column given here.
  *
- * <p>Not here: filters with date or date-time values and {@code boundary_rows} (#96), the {@code MONTH} group of T3
- * (#97, time grains). ADR-007 T1 / T2 are in {@code MysqlExecutionGuardIT} and {@code MysqlConnectionIT}.
+ * <p>Not here: the session time zone, {@code paid_at} and {@code boundary_rows} ({@code TimeZoneQueryIT}, #96), the
+ * {@code MONTH} group of T3 (#97, time grains). ADR-007 T1 / T2 are in {@code MysqlExecutionGuardIT} and
+ * {@code MysqlConnectionIT}.
  */
 @SpringBootTest
 @Import(TestcontainersConfig.class)
@@ -248,22 +250,14 @@ class CrossDbQueryIT {
         }
     }
 
-    // ---- filters of expected.json without date or date-time values (the others: #96) ---------------
+    // ---- filters and date_filters of expected.json (US-21, US-24) ---------------------------------
 
-    static List<JsonNode> filtersWithoutDateValues() {
-        return SampleExpected.filters().stream()
-                .filter(f -> !SampleExpected.column(f.get("field").asString()).type().isTemporal()).toList();
-    }
-
-    @Test
-    void theDateFiltersAreLeftForIssue96() {
-        assertThat(SampleExpected.filters().stream().filter(f -> !filtersWithoutDateValues().contains(f))
-                .map(f -> f.get("name").asString()))
-                .containsExactlyInAnyOrder("order_date_between_focus_week", "order_time_between_focus_week");
+    static List<JsonNode> allFilters() {
+        return SampleExpected.allFilters();
     }
 
     @ParameterizedTest(name = "{index} {0}")
-    @MethodSource("filtersWithoutDateValues")
+    @MethodSource("allFilters")
     void filtersMatchOnBothDatabases(JsonNode filter) {
         QueryIr ir = aggregated(List.of(), SUMS, SampleExpected.condition(filter), List.of(), 1);
 
@@ -430,7 +424,8 @@ class CrossDbQueryIT {
     /**
      * The slow view sleeps about 5 seconds (US-18). With a 2-second timeout the statement must be visible while it
      * runs (so the probe works), end with {@code QUERY_TIMEOUT}, and be gone from the server right afterwards,
-     * well before the 5 seconds are up.
+     * well before the 5 seconds are up. The clock starts when the statement is first seen running, so building the
+     * pool and the first connection do not count (PR #123 review).
      */
     @ParameterizedTest
     @EnumSource(Db.class)
@@ -440,7 +435,6 @@ class CrossDbQueryIT {
         List<Projection.Output> count = new Projection.Detail(List.of(ColumnRef.of(marker, DataType.INTEGER))).outputs();
         RenderedSql sql = new RenderedSql("SELECT count(*) AS " + marker + " FROM sample.slow_view", List.of());
 
-        long started = System.nanoTime();
         CompletableFuture<Throwable> outcome = CompletableFuture.supplyAsync(() -> {
             try {
                 executor.execute(handle, sql, count, 1, Duration.ofSeconds(2), Role.EDITOR);
@@ -449,7 +443,9 @@ class CrossDbQueryIT {
                 return t;
             }
         });
-        assertThat(waitUntilRunning(db, marker, Duration.ofSeconds(2))).as("statement seen running").isTrue();
+        OptionalLong firstSeen = waitUntilRunning(db, marker, Duration.ofSeconds(5));
+        assertThat(firstSeen).as("statement seen running").isPresent();
+        long seen = firstSeen.getAsLong();
         Throwable failure = outcome.get(10, TimeUnit.SECONDS);
 
         assertThat(failure).isInstanceOfSatisfying(ApiException.class, e -> {
@@ -457,18 +453,19 @@ class CrossDbQueryIT {
             assertThat(e.details()).isEqualTo(new QueryTimeoutDetails(2));
         });
         assertThat(running(db, marker)).isZero();
-        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofMillis(4500));
+        assertThat(Duration.ofNanos(System.nanoTime() - seen)).isLessThan(Duration.ofMillis(4500));
     }
 
-    boolean waitUntilRunning(Db db, String marker, Duration within) throws SQLException, InterruptedException {
+    /** {@link System#nanoTime()} when the statement was first seen running; empty if it was not seen in time. */
+    OptionalLong waitUntilRunning(Db db, String marker, Duration within) throws SQLException, InterruptedException {
         long deadline = System.nanoTime() + within.toNanos();
         while (System.nanoTime() < deadline) {
             if (running(db, marker) > 0) {
-                return true;
+                return OptionalLong.of(System.nanoTime());
             }
             Thread.sleep(50);
         }
-        return false;
+        return OptionalLong.empty();
     }
 
     /** Statements other than this probe that are executing and contain {@code marker}, seen by the superuser. */

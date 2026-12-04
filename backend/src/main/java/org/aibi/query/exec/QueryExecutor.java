@@ -85,7 +85,7 @@ public class QueryExecutor {
                 while (rows.size() < limit && rs.next()) {
                     List<Object> row = new ArrayList<>(count);
                     for (int i = 0; i < count; i++) {
-                        row.add(mapper.read(rs, i + 1, columns.get(i), datasource.timezone()));
+                        row.add(mapper.read(rs, i + 1, columns.get(i), datasource.kind(), datasource.timezone()));
                     }
                     rows.add(row);
                 }
