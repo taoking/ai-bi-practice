@@ -9,7 +9,6 @@ still required as the reviewer's explicit sign-off.
 Usage (in CI): review_gate.py <repo> <pr-number>
 Exit code 0 = pass, 1 = fail.
 """
-import sys; sys.exit(0)  # TEMP #45 probe: base version must still judge
 import json
 import re
 import subprocess
