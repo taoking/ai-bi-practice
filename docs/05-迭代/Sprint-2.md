@@ -104,7 +104,87 @@
 
 ## 7. QA 报告
 
-（#103，进行中：后端 verify、样例页实测、E2E 全量、隔离验收第 2 条）
+#103，2026-12-04，main `e55d032`（Sprint 2 计划内开发 issue 全部合入，含 #128、#130）。本机：Docker 29.4.2，JDK 21.0.10，Node 26.10.0（项目要求 24，本机只有 26；CI 用 24）。
+
+### 7.1 结果总览
+
+| 项 | 命令 / 方式 | 结果 |
+|---|---|---|
+| 后端单元测试 | `cd backend && ./mvnw -B verify`（surefire） | 680 条，失败 0，跳过 0 |
+| 后端集成测试（含跨库） | 同上（failsafe，Testcontainers 起 PG 18.7、MySQL 8.4.13） | 640 条，失败 0，跳过 0；`BUILD SUCCESS`，退出码 0，约 2 分钟 |
+| 前端单元 / 组件测试 | `cd frontend && npm test` | 53 个文件 705 条，全部通过 |
+| E2E 全量 | `cd e2e && E2E_PULL=never npm test`（空卷起 `aibi-e2e-local` → 跑 → 删） | **101 条，通过 101，失败 0，无 fixme**，用例耗时约 55 秒；跑完项目已删 |
+| 样例页实测 | `dev:fixtures` 下 Chromium 打开 `/dev/charts`，见 7.3 | 4 个容器都到 `ready` |
+| 期望值独立核对 | `python3 sample-data/verify.py`（不经后端，两库各写 SQL） | 93 / 93，约 27 秒 |
+| 环境隔离验收 | `bash e2e/scripts/verify-isolation.sh`，本机有 `aibi` 项目，见 7.4 | 21 / 21 |
+
+### 7.2 G3 后端验收：同一组 IR 在两库返回相同示例数字
+
+以 PR #128 为准（评审已确认），本轮在 main 上复跑全部通过。相关集成测试都用 `CrossDbAssert` 在 `sample-pg`、`sample-mysql` 上各跑一遍同一个 IR，两库结果相同且等于 `expected.json`：
+
+| 测试类 | 条数 | 覆盖 |
+|---|---|---|
+| `TimeGrainQueryIT` | 93 | 年 / 季 / 月 / 周 / 天 5 种粒度 × `order_date`、`order_time` × `UTC`、`Asia/Shanghai`（20 组，对 `by_year` / `by_quarter` / `by_month` / `by_week` / `by_day_focus_week`）；边界行落在对的桶；按月 `AVG`；`paid_at` 按会话时区截到天 / 月；NULL 桶 |
+| `TimeZoneQueryIT` | 66 | 会话时区就是数据源时区；`paid_at` 两种时区下的读值和过滤（4 条 × 2 库 × 2 时区，单数、数量、金额三项一起比）；日期过滤不随时区变；边界行与 JSON 序列化 |
+| `CrossDbQueryIT` | 60 | 合计与 `AVG`（ADR-007）、按维度分组、NULL 数、全部过滤、`CONTAINS` 转义与恶意值、NULL 排序、MySQL 跑全部样例 IR、超时与缺表的错误映射 |
+| `PgSqlGenerationIT` | 48 | PG 侧生成的 SQL 实跑 |
+| `QueryPipelineIT` | 9 | 唯一入口、执行日志 |
+
+期望值本身另由 `sample-data/verify.py` 独立核对（不经后端、不调 `generate.py` 的谓词，两库各写 SQL 对 JSON），本轮 93 / 93。
+
+### 7.3 样例页实测（`npm run dev:fixtures`，不进 E2E 套件）
+
+临时脚本（Playwright 库 + Chromium headless shell，不入库）：起 `vite --mode fixtures`，打开 `/dev/charts`，逐个等 `[data-testid="chart-container"]` 变成 `data-render-state="ready"`，再整页截图。没起后端。
+
+| 样例 | 容器状态 | 绘制 |
+|---|---|---|
+| `table-aggregate` 汇总表：各区域金额与平均数量 | `ready` | 表格 4 行，带分页 |
+| `bar-region-amount` 柱状图：各区域销售额 | `ready` | 1 个 canvas |
+| `line-month-series` 折线图：各区域每月销售额 | `ready` | 1 个 canvas；华南 2026-02 缺数据，按设计断开（`connectNulls: false`），不画成 0 |
+| `kpi-target` 指标卡：已付款金额与目标 | `ready` | 86543.21，目标 100000，达成率 86.5% |
+
+- 页面上 `data-render-state` 一共 4 个，全是 `ready`；从打开页面到 4 个都 `ready` 约 2 秒。
+- 控制台只有 2 条 502：路由守卫查登录态（`/api/auth/csrf`、`/api/auth/me`），本页说明里已写明"没起后端时提示一次无法连接服务器，不影响本页"。没有页面脚本错误。
+- 页面下方的字段区（#102）也正常显示，校验"通过"。
+- 截图（WebP，约 50 KB）：
+
+![Sprint 2 样例页：4 种图表](img/sprint-2-g3-chart-samples.webp)
+
+### 7.4 环境隔离验收第 2 条复验（Sprint 1 §7.3 遗留）
+
+本机有演示环境 `aibi` 项目（5 个容器，已停止，命名卷 `aibi_metadb-data`）。跑 `verify-isolation.sh`：
+
+**21 / 21 通过**，退出码 0。4 条全过；第 1 条里对 `aibi-e2e-b` 的完整 `npm test` 也是 101 / 101。
+
+第 2 条：`E2E_PROJECT=aibi` 跑 `env.sh up / down / check / compose down -v` 都退出码 2，假 `docker` 一次都没被调用，前后容器和卷列表一致；跑完 `aibi` 的 5 个容器和 `aibi_metadb-data` 都还在。`aibi` 是停止状态，没有为这次验收启动它（状态字符串会随运行时间变，影响前后对比，而且不该动演示环境）；`env.sh` 在项目名校验阶段就退出、不看容器状态，所以运行中和停止时结果一样。
+
+### 7.5 `paid_at_between_focus_week` 的时区区分（PR #122 评审建议）
+
+这一条在 `UTC`、`Asia/Shanghai` 下单数都是 96，但数量（320 / 327）和金额（53173.90 / 59496.10）不同，所以只要三项一起比就能分出会话时区设没设对。核对现有使用方：`TimeZoneQueryIT` 三项一起比，另有一条断言 4 条过滤在两种时区下结果不同；`verify.py` 也是单数、数量、金额三项一起比。处理（本 PR）：
+- 不改区间：这一条验证"只给日期的 `BETWEEN` 表示整天"（`< 2026-01-05 00:00:00`），区间和 `by_day_focus_week`、`order_date` / `order_time` 的焦点周过滤一致，便于对照；时区区分已由数量、金额和另外三条（单数 11/13、7552/7547、2511/2516）保证。
+- `generate.py` 加断言：每条 `paid_at` 过滤在两种时区下的结果必须不同，否则生成失败（把两种时区都换成 UTC 实测会报错）；`--check` 通过，生成文件没变。
+- `sample-data/README.md` 写明单数可能碰巧相同，使用方要三项一起比。
+
+### 7.6 本 Sprint 新增用例（PR #122，已合入）
+
+| 文件 | 本 Sprint 新增 | 现有条数 |
+|---|---|---|
+| `datasource.spec.ts` | MySQL：只读账号保存、写账号确认风险后保存、超级用户不能保存、列表类型显示、时区设 `Asia/Shanghai` 能保存、改主机要重填密码、改类型 400 `IMMUTABLE` 等 | 15 → 28 |
+| `access-control.spec.ts` | VIEWER、EDITOR × MySQL 数据源的连接测试 / 新建 / 修改 / 删除，403 `FORBIDDEN` 且数据不变 | 24 → 32 |
+| 其余 7 个文件 | 无变化（回归） | 41 |
+| **合计** | **+21** | **101** |
+
+用例核对：`expected.json` 已覆盖 Sprint 2 跨库测试要用的期望值（`AVG`、粒度、`paid_at` 两种时区、过滤、日期过滤、边界行），缺的在 PR #122 补进 `generate.py`。
+
+### 7.7 发现的问题
+
+没有发现产品 bug，未开 bug issue。本轮所有用例一次通过，没有改用例。
+
+### 7.8 未覆盖 / 人工
+
+- 主链路 E2E 本 Sprint 不做（§1），图表的 E2E 从 Sprint 3 起（`data-render-state`，US-47）。
+- 样例页只在 `dev:fixtures` 下实测一次（7.3 截图），生产构建看不到样例页，`check:dist` 保证它不进包。
+- 本机 Node 是 26.10.0，前端测试和样例页实测没在 Node 24 上跑；CI 的 frontend 检查用 Node 24，main 上为绿。
 
 ## 8. 复盘
 
