@@ -78,9 +78,10 @@ bi:
       max-size: ${BI_POOL_MAX_SIZE:5}
       connection-timeout-ms: ${BI_POOL_CONNECTION_TIMEOUT_MS:5000}
       idle-timeout-ms: ${BI_POOL_IDLE_TIMEOUT_MS:600000}
-  # Queries (US-26; 架构 §4.1). Range checked at startup (query.QueryProperties).
+  # Queries (US-25, US-26; 架构 §4.1). Ranges checked at startup (query.QueryProperties).
   query:
     timeout-seconds: ${BI_QUERY_TIMEOUT_SECONDS:30}
+    max-rows: ${BI_QUERY_MAX_ROWS:10000}
 
 logging:
   # One JSON object per line; MDC entries such as requestId become top-level fields (架构 §2.10).

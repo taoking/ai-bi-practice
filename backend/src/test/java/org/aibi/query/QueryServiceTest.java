@@ -69,7 +69,7 @@ class QueryServiceTest {
             new Condition.Compare(REGION, Condition.Operator.NE, SECRET_VALUE), List.of(SortKey.desc(1)), 100);
     static final RenderedSql SQL = new RenderedSql("SELECT \"region\", SUM(\"quantity\") FROM \"sample\".\"sales_orders\""
             + " WHERE \"region\" <> ? GROUP BY \"region\"", List.of(SECRET_VALUE));
-    static final QueryProperties PROPERTIES = new QueryProperties(17);
+    static final QueryProperties PROPERTIES = new QueryProperties(17, 10000);
 
     DatasourceCatalog catalog = mock(DatasourceCatalog.class);
     QueryPolicy policy = spy(new NoopQueryPolicy());
@@ -155,6 +155,39 @@ class QueryServiceTest {
         assertThat(result.rowCount()).isEqualTo(2);
         assertThat(result.truncated()).isTrue();
         assertThat(result.limit()).isEqualTo(100);
+    }
+
+    // ---- BI_QUERY_MAX_ROWS (US-25) ---------------------------------------------------------------
+
+    static QueryIr withLimit(QueryIr ir, int limit) {
+        return new QueryIr(ir.datasourceId(), ir.source(), ir.projection(), ir.filter(), ir.sorts(), limit);
+    }
+
+    @Test
+    void aLimitUpToTheMaximumRuns() {
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 100));
+
+        service.run(IR, ctx(QueryEntry.CHART_DATA));
+
+        verify(executor).execute(HANDLE, SQL, IR.projection().outputs(), 100, Duration.ofSeconds(17), Role.VIEWER);
+    }
+
+    @Test
+    void aLimitAboveTheMaximumIsABugAndRunsNothing() {
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 99));
+
+        assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA)))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("BI_QUERY_MAX_ROWS");
+        verifyNoInteractions(catalog, generator, executor);
+    }
+
+    @Test
+    void thePolicyCannotRaiseTheLimitAboveTheMaximum() {
+        QueryPolicy raising = (ir, ctx) -> withLimit(ir, 10001);
+        service = new QueryService(catalog, raising, generator, executor, PROPERTIES);
+
+        assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA))).isInstanceOf(IllegalStateException.class);
+        verifyNoInteractions(generator, executor);
     }
 
     @Test

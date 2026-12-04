@@ -57,8 +57,10 @@ public class QueryService {
     /**
      * Runs an IR: steps 3 to 7 of 架构 §2.6.2. Every call passes {@link QueryPolicy#apply} exactly once.
      *
-     * @throws ApiException 404 {@code NOT_FOUND} for an unknown datasource, and the execution errors of
-     *                      {@link QueryExecutor#execute}
+     * @throws ApiException          404 {@code NOT_FOUND} for an unknown datasource, and the execution errors of
+     *                               {@link QueryExecutor#execute}
+     * @throws IllegalStateException when the policy returns no IR or another datasource, or the limit is above
+     *                               {@code BI_QUERY_MAX_ROWS} (the request layer checks it first): a bug, 500
      */
     QueryResult run(QueryIr ir, QueryContext ctx) {
         long started = System.nanoTime();
@@ -68,6 +70,11 @@ public class QueryService {
         }
         if (policed.datasourceId() != ir.datasourceId()) {
             throw new IllegalStateException("QueryPolicy must not change the datasource");
+        }
+        // US-25: requests above BI_QUERY_MAX_ROWS are rejected (R11) and defaults capped before an IR is built.
+        if (policed.limit() > properties.maxRows()) {
+            throw new IllegalStateException(
+                    "limit " + policed.limit() + " above BI_QUERY_MAX_ROWS " + properties.maxRows());
         }
         DatasourceHandle datasource = datasources.find(policed.datasourceId()).orElseThrow(() -> new ApiException(
                 ErrorCode.NOT_FOUND, null, new NotFoundDetails(NotFoundDetails.ResourceType.DATASOURCE)));
