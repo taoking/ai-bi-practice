@@ -64,6 +64,11 @@ function optionProps(select: VueWrapper): Record<string, unknown>[] {
   return select.findAllComponents(ElOption).map((o) => (o as unknown as VueWrapper).props() as Record<string, unknown>)
 }
 
+/** `data-test` of the el-option children of a select wrapper (what E2E selects options by). */
+function optionTestIds(select: VueWrapper): (string | undefined)[] {
+  return select.findAllComponents(ElOption).map((o) => (o as unknown as VueWrapper).attributes('data-test'))
+}
+
 /** Fake DataTransfer: jsdom has none. */
 function dataTransfer() {
   const data = new Map<string, string>()
@@ -211,6 +216,37 @@ describe('FieldZone: items in zones', () => {
     expect(zoneNames('dimensions')).toEqual(['下单日期', '是否已付款', '区域'])
   })
 
+  it('keeps focus on the item moved with Alt+Up / Alt+Down', async () => {
+    mountZone(three)
+    const items = () => zone('dimensions').findAll('[data-test="zone-item"]')
+    const focusedName = () =>
+      (document.activeElement as HTMLElement | null)?.querySelector('[data-test="zone-item-name"]')?.textContent
+    const press = async (index: number, key: 'ArrowUp' | 'ArrowDown') => {
+      const el = items()[index].element as HTMLElement
+      el.focus()
+      el.dispatchEvent(new KeyboardEvent('keydown', { key, altKey: true, bubbles: true }))
+      await flushPromises()
+    }
+
+    await press(0, 'ArrowDown')
+    expect(zoneNames('dimensions')).toEqual(['下单日期', '区域', '是否已付款'])
+    expect(document.activeElement).toBe(items()[1].element)
+    expect(focusedName()).toBe('区域')
+
+    await press(1, 'ArrowDown')
+    expect(zoneNames('dimensions')).toEqual(['下单日期', '是否已付款', '区域'])
+    expect(focusedName()).toBe('区域')
+
+    await press(2, 'ArrowUp')
+    expect(zoneNames('dimensions')).toEqual(['下单日期', '区域', '是否已付款'])
+    expect(focusedName()).toBe('区域')
+
+    // At the edge nothing moves and focus stays.
+    await press(0, 'ArrowUp')
+    expect(zoneNames('dimensions')).toEqual(['下单日期', '区域', '是否已付款'])
+    expect(focusedName()).toBe('下单日期')
+  })
+
   it('moves an item to another zone', async () => {
     mountZone(three)
     await dragItem('dimensions', 0, 'measures')
@@ -237,6 +273,7 @@ describe('FieldZone: items in zones', () => {
       ['COUNT', false],
       ['COUNT_DISTINCT', false],
     ])
+    expect(optionTestIds(select)).toEqual(['agg-MIN', 'agg-MAX', 'agg-COUNT', 'agg-COUNT_DISTINCT'])
     select.vm.$emit('update:modelValue', 'COUNT')
     await nextTick()
     expect(value().measures[0]).toEqual({ fieldId: 102, aggregation: 'COUNT' })
@@ -253,6 +290,13 @@ describe('FieldZone: items in zones', () => {
       'MONTH',
       'QUARTER',
       'YEAR',
+    ])
+    expect(optionTestIds(select)).toEqual([
+      'grain-DAY',
+      'grain-WEEK',
+      'grain-MONTH',
+      'grain-QUARTER',
+      'grain-YEAR',
     ])
     select.vm.$emit('update:modelValue', 'MONTH')
     await nextTick()

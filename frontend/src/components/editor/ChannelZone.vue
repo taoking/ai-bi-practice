@@ -3,7 +3,7 @@
 // order, takes drops (before an item, or at the end), and lets items be removed, reordered
 // (drag, or Alt+↑ / Alt+↓), and — for measures and date dimensions — re-aggregated or re-grained.
 // It only emits; FieldZone.vue applies the changes.
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { ElButton, ElOption, ElSelect } from 'element-plus'
 import type { Aggregation, DatasetField, DataType, Dimension, Filter, Measure, TimeGrain } from '../../api/types'
 import type { SpecIssue } from '../../spec/validate'
@@ -51,6 +51,8 @@ const emit = defineEmits<{
 const over = ref<number | null>(null)
 
 const label = computed(() => ZONE_LABELS[props.zone])
+
+const list = ref<HTMLUListElement | null>(null)
 
 const isMeasure = (item: ZoneItem): item is Measure => 'aggregation' in item
 const isFilter = (item: ZoneItem): item is Filter => 'operator' in item
@@ -102,6 +104,19 @@ function onDrop(event: DragEvent, before: number | undefined): void {
   emit('drop', before)
 }
 
+/**
+ * Alt+↑ / Alt+↓: moves item `index` one step and, once the parent has applied it, puts the focus
+ * back on the moved item (its `<li>` is re-created because the key carries the index).
+ */
+async function onMoveKey(index: number, step: -1 | 1): Promise<void> {
+  const item = props.items[index]
+  emit('move', index, step < 0 ? index - 1 : index + 2)
+  await nextTick()
+  const at = props.items.indexOf(item)
+  const items = list.value?.querySelectorAll<HTMLElement>(':scope > [data-test="zone-item"]')
+  items?.[at >= 0 ? at : index]?.focus()
+}
+
 function onDragLeave(event: DragEvent): void {
   const to = event.relatedTarget
   if (!(to instanceof Node) || !(event.currentTarget as HTMLElement).contains(to)) over.value = null
@@ -129,6 +144,7 @@ function onDragLeave(event: DragEvent): void {
       {{ issue.message }}
     </p>
     <ul
+      ref="list"
       class="channel-zone__list"
       :aria-label="label"
     >
@@ -146,8 +162,8 @@ function onDragLeave(event: DragEvent): void {
         @dragend="emit('dragend')"
         @dragover.stop="onDragOver($event, i)"
         @drop.stop="onDrop($event, i)"
-        @keydown.alt.up.prevent="emit('move', i, i - 1)"
-        @keydown.alt.down.prevent="emit('move', i, i + 2)"
+        @keydown.alt.up.prevent="onMoveKey(i, -1)"
+        @keydown.alt.down.prevent="onMoveKey(i, 1)"
       >
         <div class="channel-zone__row">
           <span
@@ -171,6 +187,7 @@ function onDragLeave(event: DragEvent): void {
             <el-option
               v-for="opt in aggregationOptions(item, i)"
               :key="opt.value"
+              :data-test="`agg-${opt.value}`"
               :value="opt.value"
               :label="AGGREGATION_LABELS[opt.value]"
               :disabled="opt.disabled"
@@ -190,6 +207,7 @@ function onDragLeave(event: DragEvent): void {
             <el-option
               v-for="grain in grainOptions(item)"
               :key="grain"
+              :data-test="`grain-${grain}`"
               :value="grain"
               :label="TIME_GRAIN_LABELS[grain]"
             />
