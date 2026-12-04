@@ -395,7 +395,7 @@ export interface paths {
         };
         /**
          * 表数据预览
-         * @description 返回前 100 行，列为元数据里的全部列（列头用列名）。经过查询链路（只读事务、超时、行数上限）。
+         * @description 返回前 100 行，列为元数据里的全部列（列头用列名）。不排序，按数据库返回的顺序，所以 `UNKNOWN` 列不影响取数（见 `ChartSpec` 的"默认排序"）。经过查询链路（只读事务、超时、行数上限）。
          *     - 表不在元数据里 → 404（`resourceType = TABLE`）。
          *     - 表在元数据里但源库已删除 → 502 `QUERY_FAILED`，提示重新同步元数据。
          *     - `UNKNOWN` 类型的列值为 null，前端显示"[不支持的类型]"。
@@ -470,7 +470,7 @@ export interface paths {
         put?: never;
         /**
          * SQL 试运行
-         * @description 只有 ADMIN 能调用。校验同新建 SQL 数据集，通过后返回子查询的前 100 行（列头为列名，`fieldId` 为 null）。不保存任何东西。
+         * @description 只有 ADMIN 能调用。校验同新建 SQL 数据集，通过后返回子查询的前 100 行（列头为列名，`fieldId` 为 null；不排序，数据库返回顺序）。不保存任何东西。
          *     POST 是因为 SQL 放在请求体里；它不产生写操作。
          */
         post: operations["dryRunSql"];
@@ -543,7 +543,7 @@ export interface paths {
         };
         /**
          * 数据集预览
-         * @description 返回前 100 行，列为未隐藏的字段（列头用显示名）。SQL 数据集就是子查询的前 100 行，SQL 每次重新校验（不再通过 → 422 `SQL_NOT_ALLOWED`）。
+         * @description 返回前 100 行，列为未隐藏的字段（列头用显示名）。不排序，按数据库返回的顺序（同表预览）。SQL 数据集就是子查询的前 100 行，SQL 每次重新校验（不再通过 → 422 `SQL_NOT_ALLOWED`）。
          */
         get: operations["previewDataset"];
         put?: never;
@@ -591,7 +591,7 @@ export interface paths {
         put?: never;
         /**
          * 新建图表
-         * @description 保存前按 `ChartSpec` 的规则 R1～R18 校验规格，不通过 → 422 `CHART_SPEC_INVALID`（`details.path`、`details.reason`）。可以用别人的数据集。
+         * @description 保存前按 `ChartSpec` 的规则 R1～R19 校验规格，不通过 → 422 `CHART_SPEC_INVALID`（`details.path`、`details.reason`）。可以用别人的数据集。
          */
         post: operations["createChart"];
         delete?: never;
@@ -903,10 +903,10 @@ export interface components {
             findings: components["schemas"]["PrivilegeFinding"][];
         };
         /**
-         * @description 图表规格校验失败的原因码，与 `ChartSpec` 说明里的规则 R1～R18 对应。
+         * @description 图表规格校验失败的原因码，与 `ChartSpec` 说明里的规则 R1～R19 对应。
          * @enum {string}
          */
-        ChartSpecErrorReason: "SPEC_VERSION_UNSUPPORTED" | "INVALID_STRUCTURE" | "DATASET_NOT_FOUND" | "FIELD_NOT_FOUND" | "CHANNEL_COUNT" | "AGGREGATION_NOT_ALLOWED" | "TIME_GRAIN_NOT_ALLOWED" | "OPERATOR_NOT_ALLOWED" | "VALUE_COUNT" | "VALUE_TYPE_MISMATCH" | "LIMIT_EXCEEDED" | "SORT_KEY_INVALID" | "DUPLICATE_FIELD" | "FIELD_TYPE_UNSUPPORTED";
+        ChartSpecErrorReason: "SPEC_VERSION_UNSUPPORTED" | "INVALID_STRUCTURE" | "DATASET_NOT_FOUND" | "FIELD_NOT_FOUND" | "CHANNEL_COUNT" | "AGGREGATION_NOT_ALLOWED" | "TIME_GRAIN_NOT_ALLOWED" | "OPERATOR_NOT_ALLOWED" | "VALUE_COUNT" | "VALUE_TYPE_MISMATCH" | "LIMIT_EXCEEDED" | "SORT_KEY_INVALID" | "DUPLICATE_FIELD" | "FIELD_TYPE_UNSUPPORTED" | "SORT_FIELD_TYPE_UNSUPPORTED";
         ChartSpecInvalidDetails: {
             /**
              * @description 规格里出错的位置（JSON 路径，相对规格根），如 `measures[0].aggregation`、`filters[1].values[0]`。根本身出错时为空串。
@@ -1402,7 +1402,7 @@ export interface components {
         };
         /** @enum {string} */
         SortDirection: "ASC" | "DESC";
-        /** @description 排序键必须对应规格里已选的一项（R12）：带 `aggregation` 时对应 `measures` 里 `fieldId` 和 `aggregation` 都相同的度量；不带时对应 `dimensions` / `series` 里的维度，或明细模式下 `columns` 里的列。空值一律排在最后（US-22）。 */
+        /** @description 排序键必须对应规格里已选的一项（R12）：带 `aggregation` 时对应 `measures` 里 `fieldId` 和 `aggregation` 都相同的度量；不带时对应 `dimensions` / `series` 里的维度，或明细模式下 `columns` 里的列。`UNKNOWN` 类型的明细列不能当排序键（R19）。空值一律排在最后（US-22）。 */
         Sort: {
             fieldId: components["schemas"]["Id"];
             aggregation?: components["schemas"]["Aggregation"];
@@ -1422,7 +1422,7 @@ export interface components {
         /**
          * @description 图表规格（PRD US-40），前后端之间唯一的查询契约。前端只发规格，后端把它转成内部 IR（IR 不在契约里，ADR-002）。按 `chartType` 区分五种结构。
          *
-         *     **校验**：请求体不是合法 JSON → 400 `BAD_REQUEST`；规格本身的任何问题（结构和语义）→ 422 `CHART_SPEC_INVALID`，`details.path` 指向出错位置，`details.reason` 取下表的原因码。后端按 R1→R18 的顺序检查，报出第一个问题。前后端共用的样例在 `docs/03-设计/spec-samples/`。
+         *     **校验**：请求体不是合法 JSON → 400 `BAD_REQUEST`；规格本身的任何问题（结构和语义）→ 422 `CHART_SPEC_INVALID`，`details.path` 指向出错位置，`details.reason` 取下表的原因码。后端按 R1→R19 的顺序检查，报出第一个问题。前后端共用的样例在 `docs/03-设计/spec-samples/`。
          *
          *     | 规则 | 内容 | reason |
          *     |---|---|---|
@@ -1444,6 +1444,7 @@ export interface components {
          *     | R16 | 柱状图、折线图有系列维度时，度量恰好 1 个 | `CHANNEL_COUNT` |
          *     | R17 | 过滤条件最多 20 个；`IN` / `NOT_IN` 最多 1000 个值（至少 1 个归 R9） | `VALUE_COUNT` |
          *     | R18 | 字符串过滤值最长 1000 | `VALUE_TYPE_MISMATCH` |
+         *     | R19 | 排序键对应的字段不能是 `UNKNOWN` 类型（这类列多半不能排序，如 PG 的 `json`、`xml`，`ORDER BY` 会报错）。`path` 为 `sorts[i].fieldId`。只检查**明细模式**下、已通过 R4、R12 的排序键。汇总模式和其他图表不查：`UNKNOWN` 字段作维度由 R14 报、作度量由 R6 报，即使按这个维度排序（能通过 R12）也不在这里重复报 | `SORT_FIELD_TYPE_UNSUPPORTED` |
          *
          *     **通道表**（R5）：
          *
@@ -1456,7 +1457,12 @@ export interface components {
          *
          *     "—"表示该类型的 schema 里没有这个字段；请求里出现时按未知字段忽略，不报错，也不保存。`KPI`、`PIE` 同样没有 `sorts`。
          *
-         *     **默认排序**（`sorts` 为空时由后端决定）：`PIE` 按度量降序；`KPI` 无；明细模式按第一个明细列升序（空值在后，保证结果被截断时取回的行稳定）；其他：有 `DATE` / `DATETIME` 维度时按第一个这样的维度升序，否则按第一个度量降序（US-52）。
+         *     **默认排序**（`sorts` 为空时由后端决定，US-52）：
+         *     - `PIE`：按度量降序。`KPI`：不排序。
+         *     - 明细模式：按第一个**不是 `UNKNOWN` 类型**的明细列升序，空值在后（`UNKNOWN` 列跳过，理由同 R19）。目的是让结果被截断时取回的行尽量稳定；这一列有重复值时，截断处取回哪几行仍不确定。明细列全是 `UNKNOWN` 时不排序（数据库返回顺序，截断时取回哪些行不确定，PRD §12.2 第 15 条）。
+         *     - 其他（柱、折线、汇总表）：有 `DATE` / `DATETIME` 维度时按第一个这样的维度升序；否则有度量时按第一个度量降序；都没有（只有维度的汇总表）时按第一个维度升序。`UNKNOWN` 字段当不了维度和度量（R6、R14），这里不用跳过。
+         *
+         *     默认排序只用于图表规格的取数（图表预览、图表取数、仪表盘图表取数）。表预览、数据集预览、SQL 试运行没有规格，**不排序**（数据库返回顺序，见这三个接口的说明），所以不存在按 `UNKNOWN` 列排序的问题；以后要给它们加排序，同样跳过 `UNKNOWN` 列。
          *
          *     **保存**：后端存规范化后的规格（未知字段去掉，可选数组补成 `[]`）。未知字段在请求里出现时忽略，不报错。
          */

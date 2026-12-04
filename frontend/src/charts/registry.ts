@@ -20,7 +20,7 @@ export interface ChartTypeRegistry {
   /** `migrateFrom` of the target type: switch `prev` to `to`. */
   migrate<T extends ChartType>(prev: ChartSpec, to: T): { spec: ChartSpecOf<T>; dropped: string[] }
   /**
-   * The contract rules R1～R18 (unregistered types count as unknown, like the backend treats `PIE`
+   * The contract rules R1～R19 (unregistered types count as unknown, like the backend treats `PIE`
    * before Sprint 4), then the module's own checks once the spec is structurally valid and its
    * dataset exists.
    */

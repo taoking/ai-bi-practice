@@ -1,0 +1,27 @@
+{
+  "description": "明细模式按 UNKNOWN 列排序：列已选（R12 通过），但这类列多半不能排序",
+  "expect": {
+    "path": "sorts[0].fieldId",
+    "reason": "SORT_FIELD_TYPE_UNSUPPORTED"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "TABLE",
+    "mode": "DETAIL",
+    "columns": [
+      {
+        "fieldId": 101
+      },
+      {
+        "fieldId": 107
+      }
+    ],
+    "sorts": [
+      {
+        "fieldId": 107,
+        "direction": "ASC"
+      }
+    ]
+  }
+}

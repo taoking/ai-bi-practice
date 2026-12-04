@@ -1,0 +1,26 @@
+{
+  "description": "明细表：第一列是 UNKNOWN 字段，按另一列排序。R19 只拦按 UNKNOWN 列排序，不拦 UNKNOWN 列排在前面",
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "TABLE",
+    "mode": "DETAIL",
+    "columns": [
+      {
+        "fieldId": 107
+      },
+      {
+        "fieldId": 101
+      },
+      {
+        "fieldId": 104
+      }
+    ],
+    "sorts": [
+      {
+        "fieldId": 104,
+        "direction": "DESC"
+      }
+    ]
+  }
+}

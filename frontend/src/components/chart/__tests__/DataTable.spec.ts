@@ -114,6 +114,42 @@ describe('DataTable (US-42)', () => {
     expect(firstCells(w).slice(0, 2)).toEqual(['119', '118'])
   })
 
+  it('offers no header sort on UNKNOWN columns (#19)', async () => {
+    const w = mountTable({ columns: tableDetailTruncated.columns, rows: tableDetailTruncated.rows })
+    await flushPromises()
+    const headers = w.findAll('.el-table__header th')
+    const unknown = tableDetailTruncated.columns.findIndex((c) => c.dataType === 'UNKNOWN')
+    expect(unknown).toBeGreaterThanOrEqual(0)
+    expect(headers[unknown].find('.caret-wrapper').exists()).toBe(false)
+    expect(headers[0].find('.caret-wrapper').exists()).toBe(true)
+
+    const before = firstCells(w)
+    await headers[unknown].trigger('click')
+    await flushPromises()
+    expect(firstCells(w)).toEqual(before)
+    // Even if el-table reported it, the sort is ignored.
+    w.findComponent(ElTable).vm.$emit('sort-change', { prop: tableDetailTruncated.columns[unknown].key, order: 'ascending' })
+    await flushPromises()
+    expect(firstCells(w)).toEqual(before)
+    expect(w.find('[data-testid="sort-hint"]').exists()).toBe(false)
+  })
+
+  it('drops the sort when new data turns its column into UNKNOWN', async () => {
+    const w = mountTable({ truncated: true })
+    await flushPromises()
+    await w.findAll('.el-table__header th')[0].trigger('click')
+    await w.findAll('.el-table__header th')[0].trigger('click')
+    await flushPromises()
+    expect(firstCells(w).slice(0, 2)).toEqual(['119', '118'])
+
+    const unknownFirst: ResultColumn[] = [{ ...columns[0], dataType: 'UNKNOWN' }, columns[1]]
+    await w.setProps({ columns: unknownFirst, rows: rows.map(([, b]) => [null, b]) })
+    await flushPromises()
+    expect(bodyRows(w).slice(0, 2).map((r) => r.findAll('td')[1].text())).toEqual(['r1', 'r2'])
+    expect(w.findAll('.el-table__header th.descending, .el-table__header th.ascending')).toHaveLength(0)
+    expect(w.find('[data-testid="sort-hint"]').exists()).toBe(false)
+  })
+
   it('says the sort covers only the fetched rows when the result was truncated', async () => {
     const w = mountTable({ truncated: true })
     await flushPromises()

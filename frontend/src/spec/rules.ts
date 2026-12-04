@@ -1,4 +1,4 @@
-// Contract tables for chart specs (openapi.yaml `ChartSpec` R1～R18, PRD US-40).
+// Contract tables for chart specs (openapi.yaml `ChartSpec` R1～R19, PRD US-40).
 // Data only: spec/validate.ts applies them; chart type modules (charts/*) reuse the channel limits.
 // Keep in step with openapi.yaml; when a rule changes there, change the samples first (架构 §5.3).
 import type { Aggregation, ChartType, DataType, FilterOperator, TimeGrain } from '../api/types'

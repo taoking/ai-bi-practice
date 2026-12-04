@@ -160,7 +160,7 @@ describe('validateSpec: structure (R1, R2)', () => {
   })
 })
 
-describe('validateSpec: meaning (R3～R18)', () => {
+describe('validateSpec: meaning (R3～R19)', () => {
   it('R6: aggregation per field type', () => {
     const agg = (fieldId: number, aggregation: string) => first({ ...bar(), measures: [{ fieldId, aggregation }] })
     expect(agg(105, 'AVG')).toBeUndefined()
@@ -295,6 +295,47 @@ describe('validateSpec: meaning (R3～R18)', () => {
 
   it('R18: a 1000-character string is fine', () => {
     expect(first(filter(101, 'EQ', ['x'.repeat(1000)]))).toBeUndefined()
+  })
+
+  it('R19: no sorting by an UNKNOWN detail column; keys failing R4 / R12 are not checked again', () => {
+    const detail = {
+      specVersion: 1,
+      datasetId: 1,
+      chartType: 'TABLE',
+      mode: 'DETAIL',
+      columns: [{ fieldId: 107 }, { fieldId: 101 }],
+    }
+    const issues = (spec: unknown) => validateSpec(spec, ctx).map((i) => `${i.path} ${i.reason}`)
+    expect(
+      issues({ ...detail, sorts: [{ fieldId: 101, direction: 'ASC' }, { fieldId: 107, direction: 'DESC' }] }),
+    ).toEqual(['sorts[1].fieldId SORT_FIELD_TYPE_UNSUPPORTED'])
+    // 107 not among the columns: R12 only.
+    expect(issues({ ...detail, columns: [{ fieldId: 101 }], sorts: [{ fieldId: 107, direction: 'ASC' }] })).toEqual([
+      'sorts[0] SORT_KEY_INVALID',
+    ])
+    // With an aggregation in detail mode: R12 only.
+    expect(issues({ ...detail, sorts: [{ fieldId: 107, aggregation: 'COUNT', direction: 'ASC' }] })).toEqual([
+      'sorts[0] SORT_KEY_INVALID',
+    ])
+    // UNKNOWN as a dimension of an aggregate table: R14 only.
+    expect(
+      issues({
+        specVersion: 1,
+        datasetId: 1,
+        chartType: 'TABLE',
+        mode: 'AGGREGATE',
+        dimensions: [{ fieldId: 107 }],
+        sorts: [{ fieldId: 107, direction: 'ASC' }],
+      }),
+    ).toEqual(['dimensions[0].fieldId FIELD_TYPE_UNSUPPORTED'])
+    // R19 comes after R18.
+    expect(
+      issues({
+        ...detail,
+        filters: [{ fieldId: 101, operator: 'EQ', values: ['x'.repeat(1001)] }],
+        sorts: [{ fieldId: 107, direction: 'ASC' }],
+      }),
+    ).toEqual(['filters[0].values[0] VALUE_TYPE_MISMATCH', 'sorts[0].fieldId SORT_FIELD_TYPE_UNSUPPORTED'])
   })
 
   it('lists issues rule by rule, not property by property', () => {
