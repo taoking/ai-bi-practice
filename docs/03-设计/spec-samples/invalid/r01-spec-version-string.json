@@ -1,0 +1,23 @@
+{
+  "description": "specVersion 是字符串 \"1\"：不等于整数 1，按 R1 报，不当成 1",
+  "expect": {
+    "path": "specVersion",
+    "reason": "SPEC_VERSION_UNSUPPORTED"
+  },
+  "spec": {
+    "specVersion": "1",
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}
