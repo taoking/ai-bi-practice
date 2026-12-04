@@ -29,6 +29,8 @@ import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.connect.ConnectionSpec;
 import org.aibi.datasource.connect.StoredPasswords;
 import org.aibi.datasource.connect.TargetGuard;
+import org.aibi.datasource.metadata.DatasourceSync;
+import org.aibi.datasource.metadata.MetadataSyncService;
 import org.aibi.datasource.pool.DatasourcePoolRegistry;
 import org.aibi.datasource.privilege.PrivilegeLevel;
 import org.aibi.datasource.privilege.PrivilegeReport;
@@ -73,11 +75,13 @@ public class DatasourceService {
     private final UserDirectory users;
     private final ReferenceRegistry references;
     private final TransactionTemplate transactions;
+    private final MetadataSyncService metadataSync;
     private final Clock clock;
 
     DatasourceService(DatasourceRepository repository, DatasourceQueries queries, StoredPasswords passwords,
             CredentialCipher cipher, TargetGuard targetGuard, ConnectionTester tester, DatasourcePoolRegistry pools,
-            UserDirectory users, ReferenceRegistry references, TransactionTemplate transactions, Clock clock) {
+            UserDirectory users, ReferenceRegistry references, TransactionTemplate transactions,
+            MetadataSyncService metadataSync, Clock clock) {
         this.repository = repository;
         this.queries = queries;
         this.passwords = passwords;
@@ -88,14 +92,16 @@ public class DatasourceService {
         this.users = users;
         this.references = references;
         this.transactions = transactions;
+        this.metadataSync = metadataSync;
         this.clock = clock;
     }
 
-    /** PRD §2.6; {@code ownerName} with one extra query per page (ADR-005 rule 10). */
+    /** PRD §2.6; {@code ownerName} and the sync state with one extra query each per page (ADR-005 rule 10). */
     public PageResult<DatasourceResponse> list(PageQuery query) {
         PageResult<Datasource> page = queries.list(query);
         Map<Long, String> names = users.findDisplayNames(page.items().stream().map(Datasource::ownerId).distinct().toList());
-        return page.map(d -> DatasourceResponse.from(d, names.get(d.ownerId())));
+        Map<Long, DatasourceSync> syncs = metadataSync.statuses(page.items().stream().map(Datasource::id).toList());
+        return page.map(d -> DatasourceResponse.from(d, names.get(d.ownerId()), syncs.get(d.id())));
     }
 
     public DatasourceResponse get(long id) {
@@ -104,7 +110,8 @@ public class DatasourceService {
 
     /**
      * openapi {@code createDatasource}: 409 {@code DUPLICATE_NAME} → 422 target forbidden → 422 connection failed →
-     * 422 superuser → 422 write risk not acknowledged → save with the encrypted password.
+     * 422 superuser → 422 write risk not acknowledged → save with the encrypted password → first metadata sync in the
+     * background (US-10, US-16), which neither delays this response nor changes its {@code version}.
      */
     public DatasourceResponse create(DatasourceRequests.Create request, CurrentUser actor) {
         String name = request.name().strip();
@@ -120,8 +127,11 @@ public class DatasourceService {
         Datasource saved = insert(datasource);
         log.info("datasource created id={} level={}", saved.id(), saved.privilegeLevel());
         logAcknowledgement(saved, actor);
-        // Sprint 3 (US-16): submit the first metadata sync after commit here.
-        return response(saved);
+        // The response is built first, so it always shows the state before the sync (NEVER) whatever the timing.
+        // repository.save committed already: no surrounding transaction, the background task sees the row.
+        DatasourceResponse response = response(saved);
+        metadataSync.syncInBackground(saved.id());
+        return response;
     }
 
     /**
@@ -325,7 +335,8 @@ public class DatasourceService {
 
     private DatasourceResponse response(Datasource datasource) {
         String ownerName = users.findDisplayNames(List.of(datasource.ownerId())).get(datasource.ownerId());
-        return DatasourceResponse.from(datasource, ownerName);
+        DatasourceSync sync = metadataSync.statuses(List.of(datasource.id())).get(datasource.id());
+        return DatasourceResponse.from(datasource, ownerName, sync);
     }
 
     private Instant now() {
