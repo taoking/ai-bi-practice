@@ -6,6 +6,7 @@ import { ApiError } from '../../../api/errors'
 import type { Role } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
 import { datasourcePage, readerDatasource, writerDatasource } from '../../../test/fixtures/datasources'
+import { failedSync, runningSync, succeededSync, truncatedSync } from '../../../test/fixtures/metadata'
 import { currentUsers } from '../../../test/fixtures/users'
 import { formatDateTime } from '../../../utils/format'
 import DatasourceListView from '../DatasourceListView.vue'
@@ -71,7 +72,7 @@ describe('DatasourceListView: list (US-10, US-70)', () => {
 
     expect(api.listDatasources).toHaveBeenCalledWith({ page: 1, size: 20 }, expect.any(AbortSignal))
     const headers = wrapper.findAll('.el-table__header th').map((th) => th.text())
-    expect(headers).toEqual(['名称', '类型', '主机', '库名', '权限检查', '所有者', '更新时间', '操作'])
+    expect(headers).toEqual(['名称', '类型', '主机', '库名', '权限检查', '元数据同步', '所有者', '更新时间', '操作'])
 
     const writer = row(wrapper, writerDatasource.name).text()
     expect(writer).toContain('PostgreSQL')
@@ -90,6 +91,36 @@ describe('DatasourceListView: list (US-10, US-70)', () => {
     expect(title).toContain('管理员 于')
   })
 
+  it('shows the metadata sync status of each datasource (US-10, US-16)', async () => {
+    api.listDatasources.mockResolvedValue({
+      ...datasourcePage,
+      items: [
+        { ...readerDatasource, id: 11, name: 'never' },
+        { ...readerDatasource, id: 12, name: 'running', sync: runningSync },
+        { ...readerDatasource, id: 13, name: 'ok', sync: succeededSync },
+        { ...readerDatasource, id: 14, name: 'cut', sync: truncatedSync },
+        { ...readerDatasource, id: 15, name: 'failed', sync: failedSync },
+      ],
+      total: 5,
+    })
+    const wrapper = await mountView()
+    const sync = (name: string) => row(wrapper, name).get('[data-test="sync"]')
+
+    expect(sync('never').text()).toBe('从未同步')
+    expect(sync('running').text()).toBe('同步中')
+    expect(sync('ok').text()).toBe('同步成功')
+    expect(sync('ok').attributes('title')).toBe(`${formatDateTime(succeededSync.finishedAt)}，6 张表，34 个字段`)
+    expect(sync('cut').text()).toBe('同步成功，已截断')
+    expect(sync('failed').text()).toBe('同步失败')
+    expect(sync('failed').attributes('title')).toBe('连接数据源超时')
+  })
+
+  it('ADMIN: the name opens the detail page', async () => {
+    const wrapper = await mountView()
+    await row(wrapper, writerDatasource.name).get('[data-test="open-detail"]').trigger('click')
+    expect(ui.push).toHaveBeenLastCalledWith(`/datasources/${writerDatasource.id}`)
+  })
+
   it('ADMIN: create, edit go to the form pages', async () => {
     const wrapper = await mountView()
 
@@ -105,6 +136,7 @@ describe('DatasourceListView: list (US-10, US-70)', () => {
     expect(wrapper.find('[data-test="datasource-create"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="edit"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="delete"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="open-detail"]').exists()).toBe(false)
   })
 
   it('empty list: "还没有数据源" with a create button for ADMIN', async () => {

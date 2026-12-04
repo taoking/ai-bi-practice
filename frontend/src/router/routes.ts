@@ -42,6 +42,7 @@ const PlaceholderView = () => import('../views/PlaceholderView.vue')
 const UserListView = () => import('../views/users/UserListView.vue')
 const DatasourceListView = () => import('../views/datasources/DatasourceListView.vue')
 const DatasourceFormView = () => import('../views/datasources/DatasourceFormView.vue')
+const DatasourceDetailView = () => import('../views/datasources/DatasourceDetailView.vue')
 const Empty = { render: () => null }
 
 const ID = ':id(\\d+)'
@@ -59,8 +60,14 @@ export const routes: RouteRecordRaw[] = [
       // EDITOR may read datasources (PRD §1) but browses them from the dataset pages, not here (US-06).
       { path: 'datasources', name: 'datasources', component: DatasourceListView, meta: { roles: ADMIN, title: '数据源', menu: true } },
       { path: 'datasources/new', name: 'datasource-new', component: DatasourceFormView, meta: { roles: ADMIN, title: '新建数据源' } },
-      // Detail (sync, schema tree, preview) is Sprint 3 (US-16, US-17).
-      { path: `datasources/${ID}`, component: PlaceholderView, meta: { roles: ADMIN, title: '数据源详情' } },
+      // Sync, schema tree and table preview (US-16, US-17). EDITOR sees the tree on the dataset pages.
+      {
+        path: `datasources/${ID}`,
+        name: 'datasource-detail',
+        component: DatasourceDetailView,
+        props: (route) => ({ datasourceId: Number(route.params.id) }),
+        meta: { roles: ADMIN, title: '数据源详情' },
+      },
       {
         path: `datasources/${ID}/edit`,
         name: 'datasource-edit',

@@ -1,6 +1,14 @@
-// Display texts for datasource enums (PRD US-10～12). Keys come from the generated types, so a
-// new enum value in openapi.yaml fails typecheck until it gets a label.
-import type { ConnectionFailureReason, Datasource, DatasourceType, PrivilegeLevel } from '../../api/types'
+// Display texts for datasource enums (PRD US-10～12, US-16). Keys come from the generated types, so
+// a new enum value in openapi.yaml fails typecheck until it gets a label.
+import type {
+  ConnectionFailureReason,
+  Datasource,
+  DatasourceSync,
+  DatasourceType,
+  PrivilegeLevel,
+  SyncStatus,
+} from '../../api/types'
+import { formatDateTime } from '../../utils/format'
 
 export interface DatasourceTypeOption {
   value: DatasourceType
@@ -52,4 +60,48 @@ export function needsRiskAcknowledgement(level: PrivilegeLevel): boolean {
 export function privilegeSummary(ds: Pick<Datasource, 'privilege' | 'writeRiskAcknowledgement'>): string {
   const label = PRIVILEGE_LABELS[ds.privilege.level]
   return ds.privilege.level === 'READ_ONLY' || !ds.writeRiskAcknowledgement ? label : `${label}，已确认风险`
+}
+
+// ---- Metadata sync (US-16) ----
+
+export const SYNC_STATUS_LABELS: Record<SyncStatus, string> = {
+  NEVER: '从未同步',
+  RUNNING: '同步中',
+  SUCCEEDED: '同步成功',
+  FAILED: '同步失败',
+}
+
+export const SYNC_TAG_TYPES: Record<SyncStatus, 'info' | 'primary' | 'success' | 'danger'> = {
+  NEVER: 'info',
+  RUNNING: 'primary',
+  SUCCEEDED: 'success',
+  FAILED: 'danger',
+}
+
+/** List column "元数据同步" (US-10): the status, plus "已截断" when only part of the tables were synced. */
+export function syncSummary(sync: DatasourceSync): string {
+  const label = SYNC_STATUS_LABELS[sync.status]
+  return sync.status === 'SUCCEEDED' && sync.truncated ? `${label}，已截断` : label
+}
+
+/** "6 张表，34 个字段" of the last successful sync; empty when the counts are missing. */
+export function syncCounts(sync: DatasourceSync): string {
+  if (sync.tableCount === undefined || sync.columnCount === undefined) return ''
+  return `${sync.tableCount} 张表，${sync.columnCount} 个字段`
+}
+
+/** One line with the details of a status (list tooltip): time and counts, or the failure reason. */
+export function syncDetail(sync: DatasourceSync): string {
+  switch (sync.status) {
+    case 'NEVER':
+      return ''
+    case 'RUNNING':
+      return sync.startedAt ? `开始于 ${formatDateTime(sync.startedAt)}` : ''
+    case 'SUCCEEDED':
+      return [sync.finishedAt ? formatDateTime(sync.finishedAt) : '', syncCounts(sync), sync.truncated ? '已截断' : '']
+        .filter(Boolean)
+        .join('，')
+    case 'FAILED':
+      return sync.errorMessage ?? ''
+  }
 }

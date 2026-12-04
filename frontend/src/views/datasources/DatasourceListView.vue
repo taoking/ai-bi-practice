@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// Datasource list (PRD US-10, US-70; the route is ADMIN only, 架构 §3.2). Create, edit and
-// delete follow auth.can('datasource.manage'). Metadata sync status and the detail page
-// (schema tree, preview) come with Sprint 3 (US-16, US-17).
+// Datasource list (PRD US-10, US-70; the route is ADMIN only, 架构 §3.2). Create, edit, delete
+// and the link to the detail page (sync, schema tree, preview; US-16, US-17; also ADMIN only)
+// follow auth.can('datasource.manage'). The sync column shows the metadata sync status (US-10).
 import { computed, h, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElButton, ElMessage, ElMessageBox, ElTableColumn, ElTag } from 'element-plus'
@@ -14,7 +14,7 @@ import { useList } from '../../composables/useList'
 import { useAuthStore } from '../../stores/auth'
 import { formatDateTime } from '../../utils/format'
 import { handleApiError } from '../../utils/handleError'
-import { DATASOURCE_TYPE_LABELS, privilegeSummary } from './labels'
+import { DATASOURCE_TYPE_LABELS, privilegeSummary, SYNC_TAG_TYPES, syncDetail, syncSummary } from './labels'
 
 const RESOURCE_LABELS: Record<ResourceType, string> = {
   DATASOURCE: '数据源',
@@ -37,6 +37,10 @@ const busy = reactive(new Set<Id>())
 
 function openCreate(): void {
   void router.push('/datasources/new')
+}
+
+function openDetail(ds: Datasource): void {
+  void router.push(`/datasources/${ds.id}`)
 }
 
 function openEdit(ds: Datasource): void {
@@ -149,7 +153,19 @@ async function remove(ds: Datasource): Promise<void> {
         min-width="160"
       >
         <template #default="{ row }">
-          <span data-test="name">{{ row.name }}</span>
+          <el-button
+            v-if="canManage"
+            link
+            type="primary"
+            data-test="open-detail"
+            @click="openDetail(row as Datasource)"
+          >
+            <span data-test="name">{{ row.name }}</span>
+          </el-button>
+          <span
+            v-else
+            data-test="name"
+          >{{ row.name }}</span>
         </template>
       </el-table-column>
       <el-table-column
@@ -187,6 +203,21 @@ async function remove(ds: Datasource): Promise<void> {
             data-test="privilege"
           >
             {{ privilegeSummary(row as Datasource) }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="元数据同步"
+        min-width="130"
+      >
+        <template #default="{ row }">
+          <el-tag
+            :type="SYNC_TAG_TYPES[(row as Datasource).sync.status]"
+            size="small"
+            :title="syncDetail((row as Datasource).sync)"
+            data-test="sync"
+          >
+            {{ syncSummary((row as Datasource).sync) }}
           </el-tag>
         </template>
       </el-table-column>
