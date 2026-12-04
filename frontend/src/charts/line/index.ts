@@ -13,6 +13,22 @@ export const lineModule: ChartTypeModule<LineChartSpec> = {
   icon: LineIcon,
   channels: CARTESIAN_CHANNELS,
   defaultOptions: () => ({ ...LINE_DEFAULTS }),
+  styleOptions: [
+    {
+      key: 'area',
+      label: '样式',
+      control: 'choice',
+      choices: [
+        { value: false, label: '折线' },
+        { value: true, label: '面积' },
+      ],
+    },
+    // `stacked` only applies to areas (openapi.yaml `LineOptions`).
+    { key: 'stacked', label: '堆叠', control: 'switch', shownWhen: { key: 'area', value: true } },
+    { key: 'smooth', label: '平滑', control: 'switch' },
+    { key: 'showPoints', label: '显示数据点', control: 'switch' },
+    { key: 'showLegend', label: '显示图例', control: 'switch' },
+  ],
   // R5 (channel counts) and R16 (series → one measure) are contract rules, checked by spec/validate.ts.
   validate: () => [],
   render: renderLine,

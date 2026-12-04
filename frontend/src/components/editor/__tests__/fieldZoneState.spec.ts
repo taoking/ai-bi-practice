@@ -48,6 +48,7 @@ function barRegistry() {
     icon: defineComponent({ render: () => null }),
     channels: [],
     defaultOptions: () => ({}),
+    styleOptions: [],
     validate: () => [],
     render: () => ({ kind: 'kpi', label: '', value: null, dataType: 'DECIMAL' }),
     migrateFrom: () => ({ spec: { specVersion: 1, chartType: 'BAR', datasetId: 1, dimensions: [], measures: [] }, dropped: [] }),
