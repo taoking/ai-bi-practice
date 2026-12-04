@@ -165,5 +165,7 @@
 | 2026-12-04 | D Sprint 2 | reviewer（新开） | 审 PR #133（设计回写） | #104 / PR #133 | 完成，PASS（0 / 7 / 1），已合并 | 1 | 无 | 两项架构决定接受；DataType 搬迁单开小 issue、spec-samples 非法样例进 SpecValidator 验收，转 Sprint 3 计划；Condition javadoc 记进 #89，0000 年记进 #126；约 16 万 token |
 | 2026-12-04 | D Sprint 2 | reviewer（新开） | 审 PR #135（G3 记录与交接） | #134 / PR #135 | 打回，CHANGES（必须 2 / 建议 3 / 疑问 0） | 1 | 无 | 统筹者漏暂存，G3 记录、§8、PROGRESS 没进提交；§6 仍写 #104 进行中；锁定来源后 review-gate 的运行来源为 15368、按预期报红 |
 | 2026-12-04 | D Sprint 2 | reviewer（续用） | 复审 PR #135 | #134 / PR #135 | 完成，PASS，已合并 | 2 | 无 | 同时确认锁定来源后 review-gate 能变绿（#131 评论已记） |
-| 2026-12-04 | D Sprint 3 | architect（新开） | 明细排序跳过 UNKNOWN 列（Sprint 3 前置） | #19 | 进行中 | 1 | 无 | 与 #138 并行；须在 #140、#142 开工前合入 |
-| 2026-12-04 | D Sprint 3 | backend-dev（新开） | DataType 移到 common.type | #138 | 进行中 | 1 | 无 | 计划 PR 评审期间先做（PR #133 评审已定） |
+| 2026-12-04 | D Sprint 3 | architect（新开） | 明细排序跳过 UNKNOWN 列（Sprint 3 前置） | #19 / PR #154 | 完成，待评审 | 1 | 无 | 与 #138 并行；新增 R19 和样例，前端测试读样例目录，需前端补 R19；约 12 万 token |
+| 2026-12-04 | D Sprint 3 | backend-dev（新开） | DataType 移到 common.type | #138 / PR #153 | 完成，待评审 | 1 | 无 | 计划 PR 评审期间先做（PR #133 评审已定）；纯移动 21 个文件，verify 680 / 640 |
+| 2026-12-04 | D Sprint 3 | reviewer（新开） | 审 PR #151（Sprint 3 计划） | #136 / PR #151 | 打回，CHANGES（必须 3 / 建议 7 / 疑问 0） | 1 | 无 | R19 前端无人做会卡 #19；e2e 未进防冒充清单；前端联调规则前后矛盾；CH-02b 后端一半漏计 |
+| 2026-12-04 | D Sprint 3 | frontend-dev（新开） | #19 前端部分：validate.ts 加 R19、UNKNOWN 列头不排序 | #19 / PR #154 | 完成，推到同一 PR | 1 | 无 | 前端 710 条全过；指出契约 R19 措辞应限定明细模式 |
