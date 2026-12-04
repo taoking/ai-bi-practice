@@ -17,10 +17,13 @@ only listed.
 Only structure is compared: paths, methods, parameters, request bodies and 2xx response bodies,
 with every $ref inlined (so components that no compared operation uses never count). Things
 springdoc cannot infer are dropped from both sides first: error responses, headers, security,
-operation ids, x-* extensions, validation keywords (lengths, formats, patterns...), nullability and
-`const`. Request parameters and bodies keep `required` and `enum` (springdoc reads them from Bean
-Validation and Java enums); response bodies keep only property names and types, because response
-records carry no such annotations.
+operation ids, x-* extensions, validation keywords (lengths, patterns...), formats other than
+`date` / `date-time`, nullability and `const`. Request parameters and bodies keep `required` and
+`enum` (springdoc reads them from Bean Validation and Java enums). Response bodies drop `required`:
+springdoc marks no response property as required. Response `enum`s are compared one way only: a
+value the contract promises but the export lacks is a difference; an export that is a plain string,
+or that allows extra values, is not (springdoc reads enums only from Java enum types, and many
+response fields are Strings).
 
 Exit codes: 0 no differences, 1 differences found, 2 usage or tool error.
 """
@@ -41,12 +44,13 @@ REDOCLY = "@redocly/cli@2.84.0"  # same version as the docs job (ADR-001)
 METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 OP_DROP = ("operationId", "security", "tags", "summary", "description", "externalDocs", "servers")
 SCHEMA_DROP = {
-    "format", "minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+    "minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
     "multipleOf", "pattern", "minItems", "maxItems", "uniqueItems", "minProperties", "maxProperties",
     "readOnly", "writeOnly", "default", "example", "examples", "title", "description", "deprecated",
     "const", "nullable",
 }
-RESPONSE_DROP = SCHEMA_DROP | {"required", "enum"}
+RESPONSE_DROP = SCHEMA_DROP | {"required"}
+KEPT_FORMATS = {"date", "date-time"}  # springdoc infers these from LocalDate / LocalDateTime / OffsetDateTime
 OASDIFF_EXCLUDE = "description,examples,extensions,summary,title,tags,servers"
 
 
@@ -113,7 +117,7 @@ def strip_schema(node, drop=SCHEMA_DROP):
                 return strip_schema(merged, drop)
     out = {}
     for k, v in node.items():
-        if k.startswith("x-") or k in drop:
+        if k.startswith("x-") or k in drop or (k == "format" and v not in KEPT_FORMATS):
             continue
         if k == "properties" and isinstance(v, dict):
             out[k] = {name: strip_schema(s, drop) for name, s in v.items()}
@@ -151,6 +155,40 @@ def normalize(spec: dict, keep: set) -> dict:
         if new_item:
             out["paths"][path] = new_item
     return out
+
+
+def align_enums(contract_node, export_node):
+    """Make response enums one-way, in place: keep only what the contract promises and the export lacks."""
+    if isinstance(contract_node, list) and isinstance(export_node, list):
+        for c, a in zip(contract_node, export_node):
+            align_enums(c, a)
+        return
+    if not (isinstance(contract_node, dict) and isinstance(export_node, dict)):
+        return
+    c_enum, a_enum = contract_node.get("enum"), export_node.get("enum")
+    if c_enum is None:
+        export_node.pop("enum", None)
+    elif a_enum is None:
+        contract_node.pop("enum")
+    else:
+        export_node["enum"] = [v for v in a_enum if v in c_enum]
+    for key, c_val in contract_node.items():
+        a_val = export_node.get(key)
+        if key == "properties" and isinstance(c_val, dict) and isinstance(a_val, dict):
+            for name in c_val.keys() & a_val.keys():
+                align_enums(c_val[name], a_val[name])
+        elif key in ("items", "content", "schema", "additionalProperties", "allOf", "oneOf", "anyOf"):
+            align_enums(c_val, a_val)
+        elif isinstance(c_val, dict) and key not in ("properties",) and isinstance(a_val, dict):
+            align_enums(c_val, a_val)  # media types, status codes
+
+
+def align_response_enums(base: dict, revision: dict) -> None:
+    for path, item in base["paths"].items():
+        for method, op in item.items():
+            other = revision["paths"].get(path, {}).get(method)
+            if other is not None:
+                align_enums(op.get("responses", {}), other.get("responses", {}))
 
 
 def load_contract(path: Path) -> dict:
@@ -201,6 +239,14 @@ def structural_diffs(paths_diff: dict) -> list[tuple[str, str, object]]:
     return rows
 
 
+def _contract_path(base: dict, path: str) -> str:
+    """The contract's spelling of an export path, so the two can be walked side by side."""
+    for p in base["paths"]:
+        if op_key("get", p) == op_key("get", path):
+            return p
+    return path
+
+
 def check(contract: dict, actual: dict, sprint: int, cut_tier: int, oasdiff: str) -> dict:
     c_ops, a_ops = operations(contract), operations(actual)
     groups = {k: group(op, sprint, cut_tier) for k, (_, _, op) in c_ops.items()}
@@ -227,7 +273,10 @@ def check(contract: dict, actual: dict, sprint: int, cut_tier: int, oasdiff: str
             report["future"].append((shown(k), present))
 
     compared = {k for k in c_ops if k in a_ops and groups[k] != "cut"}
-    paths_diff = run_oasdiff(oasdiff, normalize(contract, compared), normalize(actual, compared)).get("paths", {})
+    base, revision = normalize(contract, compared), normalize(actual, compared)
+    revision["paths"] = {_contract_path(base, p): v for p, v in revision["paths"].items()}
+    align_response_enums(base, revision)
+    paths_diff = run_oasdiff(oasdiff, base, revision).get("paths", {})
     for method, path, detail in structural_diffs(paths_diff):
         report["diff"].append(((method.upper(), path), detail))
     report["compared"] = len(compared)
@@ -239,14 +288,16 @@ def render(report: dict, sprint: int, cut_tier: int) -> str:
         return f"`{k[0]} {k[1]}`"
 
     lines = [f"# 契约差异检查（CONTRACT_SPRINT={sprint}，CONTRACT_CUT_TIER={cut_tier}）", "",
-             f"比较了 {report['compared']} 个操作。", "", f"## 差异（{len(report['diff'])}）", ""]
+             f"比较了 {report['compared']} 个操作。成功状态码不一致时 oasdiff 不再比较该操作的响应体，"
+             "修好状态码后可能出现新的响应体差异。", "", f"## 差异（{len(report['diff'])}）", ""]
     if not report["diff"]:
         lines.append("无。")
     for k, detail in report["diff"]:
         if isinstance(detail, str):
             lines.append(f"- {fmt(k)}：{detail}")
         else:
-            lines += [f"- {fmt(k)}：结构不一致（左为契约，右为导出）", "", "```json",
+            lines += [f"- {fmt(k)}：结构不一致（oasdiff 写法：added = 导出有、契约没有；deleted = 契约有、导出没有）",
+                      "", "```json",
                       json.dumps(detail, ensure_ascii=False, indent=2), "```", ""]
     lines += ["", f"## 本期未实现（{len(report['current_missing'])}）", ""]
     lines += [f"- {fmt(k)}" for k in report["current_missing"]] or ["无。"]
@@ -271,8 +322,8 @@ def main(argv=None) -> int:
     try:
         report = check(load_contract(args.contract), json.loads(args.actual.read_text(encoding="utf-8")),
                        int(args.sprint), int(args.cut_tier), args.oasdiff)
-    except (OSError, ValueError, subprocess.CalledProcessError) as e:
-        print(f"contract_scope: {e}", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001 -- a crash must not look like "differences found" (exit 1)
+        print(f"contract_scope: {type(e).__name__}: {e}", file=sys.stderr)
         return 2
     text = render(report, int(args.sprint), int(args.cut_tier))
     print(text)

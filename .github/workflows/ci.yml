@@ -16,6 +16,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: 检查文档相对链接
         run: python3 scripts/check_links.py
       - name: review-gate 脚本单测
@@ -24,6 +30,8 @@ jobs:
         run: npx --yes @redocly/cli@2.84.0 lint --config docs/03-设计/redocly.yaml docs/03-设计/openapi.yaml
       - name: 示例库生成产物未过期
         run: python3 sample-data/generate.py --check
+      - name: 图表规格样例结构校验（Ajv，版本见 ADR-001）
+        run: python3 scripts/check_spec_samples.py
 
   # 后端、前端在 G1 定技术栈后补全；目录不存在时跳过，保证空项目也是绿的
   backend:
@@ -48,6 +56,7 @@ jobs:
           name: openapi-actual
           path: backend/target/openapi-actual.json
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
       - if: steps.detect.outputs.exists != 'true'
         run: echo "backend 尚未创建，跳过"
@@ -78,6 +87,11 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/oasdiff.tar.gz" "https://github.com/oasdiff/oasdiff/releases/download/v${OASDIFF_VERSION}/oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz"
           echo "${OASDIFF_SHA256}  $RUNNER_TEMP/oasdiff.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/oasdiff.tar.gz" -C "$RUNNER_TEMP" oasdiff
+      - if: steps.detect.outputs.exists == 'true'
+        name: 脚本单测（含真实 oasdiff 的用例）
+        env:
+          OASDIFF: ${{ runner.temp }}/oasdiff
+        run: python3 -m unittest discover -s scripts -p 'test_contract_scope.py'
       - if: steps.detect.outputs.exists == 'true'
         name: 契约差异检查
         run: |
@@ -124,12 +138,23 @@ jobs:
       - if: steps.detect.outputs.exists == 'true'
         working-directory: e2e
         run: npm ci && npx playwright install --only-shell chromium
+      # E2E_KEEP=1 keeps the stack so the next step can save container logs before removing it.
       - if: steps.detect.outputs.exists == 'true'
         working-directory: e2e
         env:
           E2E_PROJECT: aibi-e2e-ci-${{ github.run_id }}
+          E2E_KEEP: '1'
         run: npm test
-      - if: failure() && steps.detect.outputs.exists == 'true'
+      - if: always() && steps.detect.outputs.exists == 'true'
+        name: 存容器日志并删除环境
+        working-directory: e2e
+        env:
+          E2E_PROJECT: aibi-e2e-ci-${{ github.run_id }}
+        run: |
+          mkdir -p test-results
+          bash scripts/env.sh compose logs --no-color --timestamps > test-results/compose.log 2>&1 || true
+          bash scripts/env.sh down
+      - if: (failure() || cancelled()) && steps.detect.outputs.exists == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: playwright-report

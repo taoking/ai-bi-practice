@@ -78,7 +78,10 @@ class OpenApiExportIT {
         Files.writeString(EXPORT, response.body());
     }
 
-    /** The query parameters behind {@link PageQuery} as clients send them (PRD §2.6). */
+    /**
+     * The query parameters behind {@link PageQuery} as clients send them (PRD §2.6). Hand-written:
+     * keep it in step with {@code PageQueryArgumentResolver}, which springdoc cannot see.
+     */
     record PageQueryParams(Integer page, Integer size, String sort, String q) {
     }
 
