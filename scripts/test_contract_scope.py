@@ -48,8 +48,13 @@ class NormalizeTest(unittest.TestCase):
         self.assertEqual(cs.strip_schema(wrapped), {"$ref": "#/x"})
 
     def test_property_named_like_a_keyword_is_kept(self):
-        s = {"type": "object", "properties": {"format": {"type": "string", "format": "date"}}}
+        s = {"type": "object", "properties": {"format": {"type": "string", "format": "email"}}}
         self.assertEqual(cs.strip_schema(s), {"type": "object", "properties": {"format": {"type": "string"}}})
+
+    def test_only_date_formats_are_kept(self):
+        self.assertEqual(cs.strip_schema({"type": "string", "format": "date-time"}),
+                         {"type": "string", "format": "date-time"})
+        self.assertEqual(cs.strip_schema({"type": "string", "format": "password"}), {"type": "string"})
 
     def test_requests_keep_required_responses_do_not(self):
         body = {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/User"}}}}
@@ -77,6 +82,39 @@ class NormalizeTest(unittest.TestCase):
             "child": {"$ref": "#/components/schemas/Node"}}}}}}
         out = cs.inline_refs({"$ref": "#/components/schemas/Node"}, s)
         self.assertEqual(out["properties"]["child"], {"$ref": "#/components/schemas/Node"})
+
+
+class AlignEnumsTest(unittest.TestCase):
+    @staticmethod
+    def resp(schema):
+        return {"200": {"content": {"application/json": {"schema": {
+            "type": "object", "properties": {"level": schema}}}}}}
+
+    def aligned(self, contract_level, export_level):
+        c, a = self.resp(contract_level), self.resp(export_level)
+        cs.align_enums(c, a)
+        get = lambda r: r["200"]["content"]["application/json"]["schema"]["properties"]["level"]
+        return get(c), get(a)
+
+    def test_plain_string_export_is_not_a_difference(self):
+        c, a = self.aligned({"type": "string", "enum": ["A", "B"]}, {"type": "string"})
+        self.assertEqual(c, a)
+
+    def test_extra_export_values_are_ignored(self):
+        c, a = self.aligned({"type": "string", "enum": ["A"]}, {"type": "string", "enum": ["A", "Z"]})
+        self.assertEqual(c, a)
+
+    def test_missing_contract_value_stays_visible(self):
+        c, a = self.aligned({"type": "string", "enum": ["A", "B"]}, {"type": "string", "enum": ["A"]})
+        self.assertEqual(c["enum"], ["A", "B"])
+        self.assertEqual(a["enum"], ["A"])
+
+
+class MainTest(unittest.TestCase):
+    def test_crash_exits_2_not_1(self):
+        with mock.patch.object(cs, "load_contract", side_effect=KeyError("components")), \
+                mock.patch.object(cs.Path, "read_text", return_value="{}"):
+            self.assertEqual(cs.main(["--sprint", "2", "--contract", "x.json", "--actual", "y.json"]), 2)
 
 
 class ScopeTest(unittest.TestCase):
