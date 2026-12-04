@@ -53,13 +53,28 @@ class DialectContainsTest {
         assertThat(likeToRegex(dialect.containsPattern("a" + escape + "b"), escape).matcher("ab").matches()).isFalse();
     }
 
+    /**
+     * Quotes, backslash, wildcards, NUL; and characters with a case, because {@code LOWER} rewrites the pattern but
+     * not the {@code ESCAPE} clause (PR #123 review): upper and lower case letters, accented letters, {@code ß},
+     * the Kelvin sign (lowers to {@code k}) and dotted capital I.
+     */
     @ParameterizedTest
-    @ValueSource(chars = {'\'', '\\', '%', '_', '\0'})
+    @ValueSource(chars = {'\'', '\\', '%', '_', '\0', 'A', 'a', 'Z', 'z', 'É', 'é', 'ß', 'Ω', 'ω', '\u212A', '\u0130'})
     void anUnusableEscapeCharacterIsRejected(char escape) {
         Dialect broken = new EscapeOnly(escape);
 
         assertThatThrownBy(() -> broken.renderContainsIgnoreCase("x")).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> broken.containsPattern("x")).isInstanceOf(IllegalStateException.class);
+    }
+
+    /** Characters without a case pass, so the check above is about case and not about letters in general. */
+    @ParameterizedTest
+    @ValueSource(chars = {'!', '#', '~', '^', '|', '0', '中'})
+    void anEscapeCharacterWithoutACaseIsAccepted(char escape) {
+        Dialect dialect = new EscapeOnly(escape);
+
+        assertThat(dialect.renderContainsIgnoreCase("x")).isEqualTo("LOWER(x) LIKE LOWER(?) ESCAPE '" + escape + "'");
+        assertThat(dialect.containsPattern("A" + escape + "%")).isEqualTo("%A" + escape + escape + escape + "%%");
     }
 
     /** LIKE semantics as a regex: {@code %} any run, {@code _} one character, {@code escape} makes the next literal. */

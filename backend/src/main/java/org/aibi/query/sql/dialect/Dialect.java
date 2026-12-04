@@ -47,7 +47,10 @@ public interface Dialect {
     /**
      * The LIKE escape character of {@link #renderContainsIgnoreCase} and {@link #containsPattern} (ADR-003 rule 5).
      * Both methods take it from here, so the {@code ESCAPE} clause and the escaped pattern cannot disagree (PR #116
-     * review). It is written into a string literal, so it must not be a quote, a backslash or a LIKE wildcard.
+     * review). It is written into a string literal, so it must not be a quote, a backslash or a LIKE wildcard; and
+     * {@code LOWER} is applied to the pattern but not to the {@code ESCAPE} clause, so it must not be a character
+     * that has a case (PR #123 review): an escape {@code 'A'} would be lowered to {@code 'a'} in the pattern and stop
+     * escaping, an escape {@code 'a'} would turn every {@code 'A'} of the text into an escape.
      */
     char likeEscape();
 
@@ -89,9 +92,16 @@ public interface Dialect {
     /** {@link #likeEscape()} after the checks its contract asks for. */
     private static char checkedLikeEscape(Dialect dialect) {
         char escape = dialect.likeEscape();
-        if (escape == '\'' || escape == '\\' || escape == '%' || escape == '_' || escape == '\0') {
+        if (escape == '\'' || escape == '\\' || escape == '%' || escape == '_' || escape == '\0'
+                || hasCase(escape)) {
             throw new IllegalStateException("unusable LIKE escape character: " + escape);
         }
         return escape;
+    }
+
+    /** Whether {@code LOWER} or its inverse could change {@code c} or produce it from another character. */
+    private static boolean hasCase(char c) {
+        return Character.toLowerCase(c) != c || Character.toUpperCase(c) != c || Character.toTitleCase(c) != c
+                || Character.isLetter(c) && (Character.isUpperCase(c) || Character.isLowerCase(c));
     }
 }
