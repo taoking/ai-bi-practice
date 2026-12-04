@@ -313,14 +313,18 @@ describe('DatasourceDetailView: sync (US-16)', () => {
     expect(w.get('[data-test="sync"]').attributes('disabled')).toBeUndefined()
   })
 
-  it('polls failing in a row: gives up after 3 retries, shows the error and enables the button', async () => {
+  it('polls failing in a row: after the failed poll and its 3 retries (4 failures), shows the error and enables the button', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const down = new ApiError(503, { code: 'BACKEND_UNAVAILABLE', message: '无法连接服务器' })
     api.getDatasource.mockResolvedValueOnce(withSync(runningSync)).mockRejectedValue(down)
     const w = await mountView()
 
-    // 3 s, then retries after 6, 12 and 24 s.
-    await vi.advanceTimersByTimeAsync(3000 + 6000 + 12000 + 24000)
+    // First poll after 3 s fails; retries after 6, 12 and 24 s fail too. Still waiting before the last.
+    await vi.advanceTimersByTimeAsync(3000 + 6000 + 12000)
+    expect(api.getDatasource).toHaveBeenCalledTimes(4)
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(w.find('[data-test="sync-stale"]').exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(24000)
     await flushPromises()
     expect(api.getDatasource).toHaveBeenCalledTimes(5)
     expect(ui.handleApiError).toHaveBeenCalledTimes(1)
@@ -328,6 +332,9 @@ describe('DatasourceDetailView: sync (US-16)', () => {
     const button = w.get('[data-test="sync"]')
     expect(button.attributes('disabled')).toBeUndefined()
     expect(button.text()).toBe('同步元数据')
+    // The panel still shows the last status read (RUNNING), so it says that may be stale.
+    expect(status(w)).toBe('RUNNING')
+    expect(w.get('[data-test="sync-stale"]').text()).toContain('同步状态暂时获取不到')
 
     // No more polling; the admin can sync again and gets the current status.
     await vi.advanceTimersByTimeAsync(60000)
@@ -337,6 +344,7 @@ describe('DatasourceDetailView: sync (US-16)', () => {
     await flushPromises()
     expect(api.syncDatasourceMetadata).toHaveBeenCalledWith(1)
     expect(status(w)).toBe('SUCCEEDED')
+    expect(w.find('[data-test="sync-stale"]').exists()).toBe(false)
   })
 
   it('poll answered 404 (datasource deleted): gives up at once', async () => {

@@ -8,7 +8,6 @@ import { ElButton, ElMessage, ElTableColumn } from 'element-plus'
 import { deleteDataset, listDatasets } from '../../api/endpoints/datasets'
 import type { DatasetSummary, Id } from '../../api/types'
 import ResourceList from '../../components/common/ResourceList.vue'
-import { useConflictReload } from '../../composables/useConflictReload'
 import { useList } from '../../composables/useList'
 import { useAuthStore } from '../../stores/auth'
 import { formatDateTime } from '../../utils/format'
@@ -19,7 +18,6 @@ const auth = useAuthStore()
 const canCreate = computed(() => auth.can('dataset.create'))
 
 const list = useList<DatasetSummary>({ fetch: (params, signal) => listDatasets(params, signal) })
-useConflictReload(() => list.reload())
 
 /** Rows with a delete request in flight (PRD §2.12). */
 const busy = reactive(new Set<Id>())

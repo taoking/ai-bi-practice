@@ -128,10 +128,15 @@ describe('checks', () => {
     expect(draftErrors(fields, fields.map(toDraft))).toEqual({})
   })
 
-  it('FIELD_PATH matches the field paths the table shows', () => {
-    expect(FIELD_PATH.test('fields[12].displayName')).toBe(true)
-    expect(FIELD_PATH.test('fields[0].defaultAggregation')).toBe(true)
-    expect(FIELD_PATH.test('fields[0].id')).toBe(false)
-    expect(FIELD_PATH.test('name')).toBe(false)
+  // Each accepted path must have a place in the table (DatasetDetailView.spec checks they show),
+  // otherwise useFieldErrors would drop the error silently (PR #162 review).
+  it('FIELD_PATH matches exactly the four field paths the table shows', () => {
+    for (const key of ['displayName', 'role', 'defaultAggregation', 'description']) {
+      expect(FIELD_PATH.test(`fields[0].${key}`), key).toBe(true)
+      expect(FIELD_PATH.test(`fields[12].${key}`), key).toBe(true)
+    }
+    for (const path of ['fields[0].id', 'fields[0].hidden', 'fields[0]', 'fields', 'name', 'version', 'xfields[0].role']) {
+      expect(FIELD_PATH.test(path), path).toBe(false)
+    }
   })
 })

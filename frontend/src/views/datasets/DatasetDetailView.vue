@@ -151,7 +151,8 @@ async function save(): Promise<void> {
     apply(saved)
     ElMessage.success('已保存')
   } catch (e) {
-    if (disposed) return
+    // Left the page, or moved on to another dataset: this answer is about one no longer shown.
+    if (disposed || props.datasetId !== ds.id) return
     handleApiError(e, { onFieldErrors })
     // Someone deleted it meanwhile: nothing left to edit.
     if (isApiError(e) && e.code === 'NOT_FOUND') void router.push(LIST_ROUTE)
@@ -363,21 +364,30 @@ onBeforeUnmount(() => {
               width="110"
             >
               <template #default="{ row, $index }">
-                <el-select
-                  v-if="canEdit && drafts[$index]"
-                  :model-value="drafts[$index].role"
-                  size="small"
-                  :disabled="rolesFor((row as DatasetField).dataType).length < 2"
-                  data-test="role-select"
-                  @update:model-value="setRole($index, $event as FieldRole)"
-                >
-                  <el-option
-                    v-for="r in rolesFor((row as DatasetField).dataType)"
-                    :key="r"
-                    :label="ROLE_LABELS[r]"
-                    :value="r"
-                  />
-                </el-select>
+                <template v-if="canEdit && drafts[$index]">
+                  <el-select
+                    :model-value="drafts[$index].role"
+                    size="small"
+                    :disabled="rolesFor((row as DatasetField).dataType).length < 2"
+                    data-test="role-select"
+                    @update:model-value="setRole($index, $event as FieldRole)"
+                  >
+                    <el-option
+                      v-for="r in rolesFor((row as DatasetField).dataType)"
+                      :key="r"
+                      :label="ROLE_LABELS[r]"
+                      :value="r"
+                    />
+                  </el-select>
+                  <!-- Only the backend reports role errors (e.g. an UNKNOWN field as a measure). -->
+                  <div
+                    v-if="errorOf(`fields[${$index}].role`)"
+                    class="dataset-detail-view__error"
+                    data-test="error-role"
+                  >
+                    {{ errorOf(`fields[${$index}].role`) }}
+                  </div>
+                </template>
                 <span
                   v-else
                   data-test="role"

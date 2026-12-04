@@ -4,9 +4,10 @@
 //
 // The sync request runs until the sync ends (up to 120 s) and returns its status. When another sync
 // is already running (the automatic one after creating the datasource, or another admin's), the
-// page polls the detail until it ends, then reloads the tree. A failed poll is retried with a
-// growing delay; after POLL_MAX_RETRIES failures in a row (or at once for a 404) the page stops
-// waiting and enables the sync button again, so a network hiccup cannot lock it (PR #156 review).
+// page polls the detail until it ends, then reloads the tree. A failed poll is retried up to
+// POLL_MAX_RETRIES times with a growing delay; when the retries fail too (4 failures in a row), or
+// at once for a 404, the page stops waiting, says the shown status may be stale and enables the
+// sync button again, so a network hiccup cannot lock it (PR #156 review).
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElButton, ElMessage, ElTag } from 'element-plus'
@@ -22,7 +23,10 @@ import SyncStatusPanel from './SyncStatusPanel.vue'
 
 /** How often the detail is fetched again while a sync runs. */
 const SYNC_POLL_MS = 3000
-/** Failed polls in a row before giving up; the delay doubles after each (6 s, 12 s, 24 s). */
+/**
+ * Retries after a failed poll; the delay doubles each time (6 s, 12 s, 24 s). Polling stops at the
+ * failure after the last retry: 1 + POLL_MAX_RETRIES failures in a row.
+ */
 const POLL_MAX_RETRIES = 3
 
 const LIST_ROUTE = '/datasources'
@@ -241,7 +245,16 @@ onBeforeUnmount(() => {
 
       <div class="datasource-detail-view__sync">
         <span class="datasource-detail-view__label">元数据</span>
-        <SyncStatusPanel :sync="shownSync ?? datasource.sync" />
+        <div class="datasource-detail-view__status">
+          <SyncStatusPanel :sync="shownSync ?? datasource.sync" />
+          <div
+            v-if="pollGaveUp"
+            class="datasource-detail-view__stale"
+            data-test="sync-stale"
+          >
+            同步状态暂时获取不到，上面的状态可能已过期；可稍后刷新页面，或重新同步查看当前状态。
+          </div>
+        </div>
         <el-button
           v-if="canManage"
           type="primary"
@@ -320,8 +333,14 @@ onBeforeUnmount(() => {
   border-radius: 4px;
 }
 
-.datasource-detail-view__sync > :nth-child(2) {
+.datasource-detail-view__status {
   flex: 1;
+}
+
+.datasource-detail-view__stale {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 
 .datasource-detail-view__label {

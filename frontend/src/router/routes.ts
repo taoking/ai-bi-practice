@@ -46,7 +46,7 @@ const DatasourceDetailView = () => import('../views/datasources/DatasourceDetail
 const DatasetListView = () => import('../views/datasets/DatasetListView.vue')
 const DatasetCreateView = () => import('../views/datasets/DatasetCreateView.vue')
 const DatasetDetailView = () => import('../views/datasets/DatasetDetailView.vue')
-const Empty ={ render: () => null }
+const Empty = { render: () => null }
 
 const ID = ':id(\\d+)'
 

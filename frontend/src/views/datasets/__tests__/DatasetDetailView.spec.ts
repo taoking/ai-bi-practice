@@ -291,6 +291,60 @@ describe('DatasetDetailView: field editing (US-31)', () => {
     expect(fieldRow(w, 'unit_price').get('[data-test="error-aggregation"]').text()).toBe('聚合与类型不兼容')
   })
 
+  // PR #162 review: every path the table accepts must show; others become a toast, never nothing.
+  it.each([
+    ['displayName', 'error-display-name'],
+    ['role', 'error-role'],
+    ['defaultAggregation', 'error-aggregation'],
+    ['description', 'error-field-description'],
+  ])('backend error on fields[3].%s shows under that cell', async (key, test) => {
+    const err = new ApiError(400, {
+      code: 'VALIDATION_FAILED',
+      message: '参数不合法',
+      fieldErrors: [{ field: `fields[3].${key}`, code: 'INVALID_VALUE', message: `${key} 不合法` }],
+    })
+    api.updateDataset.mockRejectedValue(err)
+    const w = await mountView()
+    await setDisplayName(w, 'category', '品类')
+    await saveButton(w).trigger('click')
+    await flushPromises()
+
+    ui.handleApiError.mock.calls[0][1].onFieldErrors({ [`fields[3].${key}`]: `${key} 不合法` }, err)
+    await flushPromises()
+    expect(fieldRow(w, 'unit_price').get(`[data-test="${test}"]`).text()).toBe(`${key} 不合法`)
+    expect(ui.showErrorToast).not.toHaveBeenCalled()
+  })
+
+  it('backend error on a path the table has no place for (fields[3].hidden) becomes a toast', async () => {
+    const err = new ApiError(400, { code: 'VALIDATION_FAILED', message: '参数不合法', requestId: 'r5' })
+    api.updateDataset.mockRejectedValue(err)
+    const w = await mountView()
+    await setDisplayName(w, 'category', '品类')
+    await saveButton(w).trigger('click')
+    await flushPromises()
+
+    ui.handleApiError.mock.calls[0][1].onFieldErrors({ 'fields[3].hidden': '取值不合法' }, err)
+    expect(ui.showErrorToast).toHaveBeenCalledWith({ message: '取值不合法', requestId: 'r5' })
+  })
+
+  it('moved on to another dataset while saving: the old one\'s 404 is ignored', async () => {
+    let fail: (e: unknown) => void = () => undefined
+    api.updateDataset.mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    const w = await mountView()
+    await setDisplayName(w, 'category', '品类')
+    await saveButton(w).trigger('click')
+
+    api.getDataset.mockResolvedValue(ordersDataset)
+    await w.setProps({ datasetId: ordersDataset.id })
+    await flushPromises()
+    fail(new ApiError(404, { code: 'NOT_FOUND', message: '数据集不存在', details: { resourceType: 'DATASET' } }))
+    await flushPromises()
+
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(ui.push).not.toHaveBeenCalled()
+    expect(w.get('[data-test="title"]').text()).toBe(ordersDataset.name)
+  })
+
   it('409 VERSION_CONFLICT: goes to the conflict dialog; "重新加载" fetches the dataset and drops the edits', async () => {
     const conflict = new ApiError(409, { code: 'VERSION_CONFLICT', message: '已被修改', requestId: 'r', details: { currentVersion: 4 } })
     api.updateDataset.mockRejectedValue(conflict)
