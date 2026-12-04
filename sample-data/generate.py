@@ -746,6 +746,11 @@ def outputs() -> dict[Path, str]:
     assert len({o.order_date for o in focus}) == 7, "every day of the focus week needs orders"
     rows = table_rows(orders)
     expected = build_expected(orders, rows)
+    # Every paid_at filter must give a different summary per session time zone, otherwise it cannot
+    # catch a datasource that ignores its zone. Order counts alone may coincide (paid_at_between_focus_week
+    # is 96 / 96), so consumers must compare orders, quantity and amount together (README).
+    for f in expected["sales_orders"]["paid_at"]["filters"]:
+        assert f["UTC"] != f["Asia/Shanghai"], f"{f['name']}: same result in UTC and Asia/Shanghai"
     return {
         PG_OUT: render(Pg(), rows),
         MYSQL_OUT: render(MySql(), rows),
