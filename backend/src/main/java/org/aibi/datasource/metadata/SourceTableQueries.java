@@ -15,6 +15,7 @@ import java.util.OptionalLong;
 
 import org.aibi.common.persistence.LikeEscaper;
 import org.aibi.common.type.DataType;
+import org.aibi.datasource.api.SourceMetadata;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -192,6 +193,28 @@ class SourceTableQueries {
                         rs.getString("db_type"), DataType.valueOf(rs.getString("data_type")),
                         rs.getBoolean("nullable")))
                 .list();
+    }
+
+    /**
+     * A table as the query module sees it ({@code SourceMetadata}): the stored schema and table name and the columns
+     * in ordinal order. Schema and name match exactly.
+     */
+    Optional<SourceMetadata.Table> findQueryTable(long datasourceId, String schema, String table) {
+        record Found(long id, String schema, String name) {
+        }
+        Optional<Found> found = jdbc.sql("""
+                SELECT id, schema_name, table_name FROM source_table
+                 WHERE datasource_id = ? AND schema_name = ? AND table_name = ?""")
+                .params(datasourceId, schema, table)
+                .query((rs, n) -> new Found(rs.getLong("id"), rs.getString("schema_name"), rs.getString("table_name")))
+                .optional();
+        return found.map(f -> new SourceMetadata.Table(f.schema(), f.name(), jdbc.sql("""
+                SELECT column_name, data_type, tz_aware
+                  FROM source_column WHERE table_id = ? ORDER BY ordinal_position""")
+                .param(f.id())
+                .query((rs, n) -> new SourceMetadata.Column(rs.getString("column_name"),
+                        DataType.valueOf(rs.getString("data_type")), rs.getBoolean("tz_aware")))
+                .list()));
     }
 
     private void insertTables(long datasourceId, List<MetadataSnapshot.Table> tables) {
