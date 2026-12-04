@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -31,6 +32,7 @@ import java.util.stream.Stream;
 
 import org.aibi.TestcontainersConfig;
 import org.aibi.common.crypto.CredentialCipher;
+import org.aibi.datasource.metadata.MetadataSyncExecutor;
 import org.aibi.datasource.pool.DatasourcePoolRegistry;
 import org.aibi.datasource.test.ConnectionTester;
 import org.aibi.support.ApiClient;
@@ -52,6 +54,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -64,8 +67,9 @@ import tools.jackson.databind.json.JsonMapper;
  * 架构 §2.7.5, §2.7.6, §2.9; openapi tag {@code datasources}).
  *
  * <p>{@link ConnectionTester} and {@link CredentialCipher} are Mockito spies around the real beans, so a test can
- * prove that nothing connected and nothing was decrypted (架构 §2.7.6 必测). {@link SaveHooks} wraps the real
- * Spring Data JDBC repository so two updates reach {@code save} together.
+ * prove that nothing connected and nothing was decrypted (架构 §2.7.6 必测). The background metadata sync after a
+ * create is held back ({@link MetadataSyncExecutor} is a mock; metadata sync is tested in {@code MetadataSyncIT}).
+ * {@link SaveHooks} wraps the real Spring Data JDBC repository so two updates reach {@code save} together.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "bi.datasource.connection-test-timeout-seconds=3")
@@ -102,12 +106,17 @@ class DatasourceIT {
     @MockitoSpyBean
     CredentialCipher cipher;
 
+    /** Holds back the background sync after a create (US-16): it would connect and decrypt behind the tests' back. */
+    @MockitoBean
+    MetadataSyncExecutor syncExecutor;
+
     ApiClient admin;
 
     @BeforeEach
     void admin() throws Exception {
         admin = login(TestcontainersConfig.ADMIN_USERNAME, TestcontainersConfig.ADMIN_PASSWORD);
         clearInvocations(tester, cipher);
+        when(syncExecutor.submit(any())).thenReturn(true);
     }
 
     @AfterEach
@@ -247,7 +256,7 @@ class DatasourceIT {
         assertThat(ds.get("writeRiskAcknowledgement").isNull()).isTrue();
         assertThat(ds.at("/sync/status").asString()).isEqualTo("NEVER");
         assertThat(ds.at("/sync/truncated").asBoolean()).isFalse();
-        // optional DatasourceSync fields are null before Sprint 3 and left out, not sent as null (#107)
+        // optional DatasourceSync fields are null before the first sync and left out, not sent as null (#107)
         assertThat(fieldNames(ds.get("sync"))).containsExactlyInAnyOrder("status", "truncated");
         assertThat(ds.get("ownerId").asLong()).isEqualTo(adminId());
         assertThat(ds.get("ownerName").asString()).isEqualTo(displayName(adminId()));

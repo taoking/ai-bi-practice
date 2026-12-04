@@ -45,4 +45,5 @@ npm test                                       # 重置环境 → 跑全部用�
 - `rate-limit.spec.ts` 在单独的 Playwright project `rate-limit` 里，靠 `dependencies` 排在其余所有用例之后。它跑前重启一次后端，清零内存里的失败计数，同时也清掉所有会话；跑完宿主机 IP 会被锁 `BI_LOGIN_WINDOW_MINUTES`。如果用 `E2E_KEEP=1` 保留了环境，继续用之前先 `bash scripts/env.sh compose restart backend`。
 - 所有用例的失败登录都累计在同一个宿主机 IP 上（成功登录不清零 IP 计数），上限是 `BI_LOGIN_MAX_FAILURES_PER_IP`（20）。现在整套用例在限流 spec 之前只有几次失败登录，以后加失败登录的用例时要算一下总数。
 - 等图表只用 `data-render-state`（US-47，Sprint 3 起）。
+- 新建数据源后会异步自动同步一次元数据（Sprint 3 起，`createDatasource` 第 7 条），`sync.status` 会从 `NEVER` 经 `RUNNING` 变成 `SUCCEEDED` / `FAILED`。要比对数据源详情前后快照的用例，先用 `support/datasource.ts` 的 `waitForSyncSettled()` 等这次同步结束再取"之前"的快照，`sync` 留在快照里一起比对。
 - 依赖还没合入的接口的用例写成 `test.fixme`，标题写明等哪个 issue。
