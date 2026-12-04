@@ -109,8 +109,10 @@ class IrToAstTest {
 
         assertThat(generator.generate(detail, DatabaseKind.POSTGRESQL).sql())
                 .isEqualTo("SELECT \"region\" FROM \"sample\".\"sales_orders\" LIMIT 11");
-        assertThatThrownBy(() -> generator.generate(detail, DatabaseKind.MYSQL))
-                .isInstanceOf(UnsupportedOperationException.class).hasMessageContaining("#95");
+        assertThat(generator.generate(detail, DatabaseKind.MYSQL).sql())
+                .isEqualTo("SELECT `region` FROM `sample`.`sales_orders` LIMIT 11");
+        assertThatThrownBy(() -> generator.generate(weekly, DatabaseKind.MYSQL))
+                .isInstanceOf(UnsupportedOperationException.class).hasMessageContaining("#97");
         assertThatThrownBy(() -> generator.generate(weekly, DatabaseKind.POSTGRESQL))
                 .isInstanceOf(UnsupportedOperationException.class).hasMessageContaining("#97");
     }

@@ -214,6 +214,11 @@ class SqlRendererTest {
         }
 
         @Override
+        public char likeEscape() {
+            return PG.likeEscape();
+        }
+
+        @Override
         public String renderContainsIgnoreCase(String expression) {
             return PG.renderContainsIgnoreCase(expression);
         }

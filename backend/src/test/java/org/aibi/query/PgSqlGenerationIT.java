@@ -4,19 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.math.BigDecimal;
-import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.time.LocalDate;
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import org.aibi.TestcontainersConfig;
 import org.aibi.common.crypto.CredentialCipher;
@@ -57,7 +51,6 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 @Import(TestcontainersConfig.class)
 class PgSqlGenerationIT {
 
-    static final Path EXPECTED = Path.of("..", "sample-data", "expected", "expected.json");
     static final Source.Table ORDERS = new Source.Table("sample", "sales_orders");
     static final ColumnRef ORDER_ID = ColumnRef.of("order_id", DataType.INTEGER);
     static final ColumnRef QUANTITY = ColumnRef.of("quantity", DataType.INTEGER);
@@ -164,51 +157,21 @@ class PgSqlGenerationIT {
 
         assertThatThrownBy(() -> run(ir))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED))
-                .rootCause().hasMessageContaining("order table").hasMessageContaining("does not exist");
+                .rootCause().hasMessageContaining("order` table").hasMessageContaining("does not exist");
         assertThat(ordersInTable()).isEqualTo(expected().get("sales_orders").get("totals").get("orders").asLong());
     }
 
     // ---- filters against expected.json (US-18) ---------------------------------------------------
 
     static List<JsonNode> expectedFilters() {
-        List<JsonNode> filters = new ArrayList<>();
-        expected().get("sales_orders").get("filters").forEach(filters::add);
-        return filters;
+        return SampleExpected.filters();
     }
 
     @ParameterizedTest(name = "{index} {0}")
     @MethodSource("expectedFilters")
     void filtersMatchTheSampleExpectations(JsonNode filter) {
-        assertThat(totalsOf(run(totals(reader, condition(filter))))).as(filter.get("name").asString())
+        assertThat(totalsOf(run(totals(reader, SampleExpected.condition(filter))))).as(filter.get("name").asString())
                 .isEqualTo(totalsOf(filter));
-    }
-
-    /** One {@code expected.json} filter as the IR condition {@code SpecToIr} (Sprint 3) will build. */
-    static Condition condition(JsonNode filter) {
-        ColumnRef column = salesOrdersColumns().get(filter.get("field").asString());
-        JsonNode value = filter.get("value");
-        return switch (filter.get("op").asString()) {
-            case "CONTAINS" -> new Condition.Contains(column, value.asString());
-            case "EQ" -> new Condition.Compare(column, Condition.Operator.EQ,
-                    column.type() == DataType.BOOLEAN ? (Object) value.asBoolean() : value.asString());
-            case "IN" -> {
-                List<Object> values = new ArrayList<>();
-                value.forEach(v -> values.add(v.asString()));
-                yield new Condition.In(column, values, false);
-            }
-            case "IS_NULL" -> new Condition.IsNull(column, false);
-            case "IS_NOT_NULL" -> new Condition.IsNull(column, true);
-            case "BETWEEN" -> {
-                LocalDate from = LocalDate.parse(value.get(0).asString());
-                LocalDate to = LocalDate.parse(value.get(1).asString());
-                // Both ends inclusive; on a DATETIME the IR holds >= from 00:00 AND < to + 1 00:00 (openapi.yaml Filter).
-                yield column.type() == DataType.DATE ? new Condition.Between(column, from, to)
-                        : new Condition.And(List.of(
-                                new Condition.Compare(column, Condition.Operator.GTE, from.atStartOfDay()),
-                                new Condition.Compare(column, Condition.Operator.LT, to.plusDays(1).atStartOfDay())));
-            }
-            default -> throw new IllegalArgumentException("unknown op in expected.json: " + filter.get("op"));
-        };
     }
 
     @Test
@@ -314,24 +277,10 @@ class PgSqlGenerationIT {
     }
 
     static JsonNode expectedFilter(String name) {
-        for (JsonNode filter : expected().get("sales_orders").get("filters")) {
-            if (filter.get("name").asString().equals(name)) {
-                return filter;
-            }
-        }
-        throw new IllegalArgumentException("no filter " + name + " in expected.json");
-    }
-
-    static Map<String, ColumnRef> salesOrdersColumns() {
-        Map<String, ColumnRef> columns = new HashMap<>();
-        for (JsonNode c : expected().get("tables").get("sales_orders").get("columns")) {
-            String name = c.get("name").asString();
-            columns.put(name, new ColumnRef(name, DataType.valueOf(c.get("systemType").asString()), c.get("tzAware").asBoolean()));
-        }
-        return columns;
+        return SampleExpected.filter(name);
     }
 
     static JsonNode expected() {
-        return JsonMapper.builder().build().readTree(EXPECTED.toFile());
+        return SampleExpected.root();
     }
 }

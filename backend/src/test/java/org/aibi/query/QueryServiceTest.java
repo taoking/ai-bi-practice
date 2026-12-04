@@ -81,7 +81,7 @@ class QueryServiceTest {
     void setUp() {
         when(catalog.find(DATASOURCE)).thenReturn(Optional.of(HANDLE));
         when(generator.generate(any(), any())).thenReturn(SQL);
-        when(executor.execute(any(), any(), any(), anyInt(), any()))
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(List.of("华东", 10914L), java.util.Arrays.asList(null, 3L)), true));
         service = new QueryService(catalog, policy, generator, executor, PROPERTIES);
     }
@@ -147,7 +147,7 @@ class QueryServiceTest {
     void executesTheGeneratedSqlWithTheLimitAndTheConfiguredTimeout() {
         QueryResult result = service.run(IR, ctx(QueryEntry.CHART_PREVIEW));
 
-        verify(executor).execute(HANDLE, SQL, IR.projection().outputs(), 100, Duration.ofSeconds(17));
+        verify(executor).execute(HANDLE, SQL, IR.projection().outputs(), 100, Duration.ofSeconds(17), Role.VIEWER);
         assertThat(result.columns()).containsExactly(
                 new ResultColumn("d0", ColumnKind.DIMENSION, null, "region", DataType.STRING, null, null),
                 new ResultColumn("m0", ColumnKind.MEASURE, null, "quantity", DataType.INTEGER, Aggregation.SUM, null));
@@ -184,7 +184,7 @@ class QueryServiceTest {
     void aFailedQueryLogsTheCodeAndSqlStateButNoValues(CapturedOutput output) {
         SQLException cause = new SQLException("value \"" + SECRET_VALUE + "\" is wrong", "22P02");
         ApiException failed = new ApiException(ErrorCode.QUERY_FAILED, null, null, Map.of(), cause);
-        when(executor.execute(any(), any(), any(), anyInt(), any())).thenThrow(failed);
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenThrow(failed);
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.FIELD_VALUES))).isSameAs(failed);
 

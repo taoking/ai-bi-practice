@@ -75,7 +75,8 @@ public class QueryService {
         try {
             sql = sqlGenerator.generate(policed, datasource.kind());
             List<Projection.Output> outputs = policed.projection().outputs();
-            ExecutionResult rows = executor.execute(datasource, sql, outputs, policed.limit(), properties.timeout());
+            ExecutionResult rows = executor.execute(datasource, sql, outputs, policed.limit(), properties.timeout(),
+                    ctx.role());
             QueryResult result = new QueryResult(columns(outputs), rows.rows(), rows.truncated(), policed.limit());
             // PRD §2.9: SQL text and the number of parameters, never their values.
             log.info("query.executed entry={} datasourceId={} durationMs={} rowCount={} truncated={} paramCount={} sql={}",

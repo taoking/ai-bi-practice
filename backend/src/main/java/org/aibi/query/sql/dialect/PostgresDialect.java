@@ -60,19 +60,8 @@ public final class PostgresDialect implements Dialect {
     }
 
     @Override
-    public String renderContainsIgnoreCase(String expression) {
-        return "LOWER(" + expression + ") LIKE LOWER(?) ESCAPE '" + ESCAPE + "'";
-    }
-
-    @Override
-    public String containsPattern(String text) {
-        return '%' + escapeLike(text) + '%';
-    }
-
-    /** The escape character first, so the escapes added for {@code %} and {@code _} are not escaped again. */
-    static String escapeLike(String text) {
-        String e = String.valueOf(ESCAPE);
-        return text.replace(e, e + e).replace("%", e + "%").replace("_", e + "_");
+    public char likeEscape() {
+        return ESCAPE;
     }
 
     @Override
@@ -89,9 +78,10 @@ public final class PostgresDialect implements Dialect {
     }
 
     /**
-     * Connection-level classification of {@link ConnectionErrors#classifyExecution} (busy pool, canceled statement,
-     * lost server), everything else {@code QUERY_FAILED}. The executor still calls {@code ConnectionErrors}
-     * directly; #95 switches it to this method together with the MySQL codes.
+     * ADR-006 §3 for PG: {@link ConnectionErrors#classifyExecution} first (pool wait → {@code QUERY_BUSY},
+     * {@code 57014} canceled by the statement timeout → {@code QUERY_TIMEOUT}, class {@code 08} and
+     * {@code 57P01}～{@code 57P03} → {@code DATASOURCE_UNAVAILABLE}), everything else {@code QUERY_FAILED}, including
+     * {@code 25006} (read-only transaction), whose message the executor replaces.
      */
     @Override
     public ErrorCode mapError(SQLException e) {

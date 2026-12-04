@@ -35,8 +35,9 @@ class GoldenSqlTest {
 
     static final Path GOLDEN = Path.of("src", "test", "resources", "sql-golden");
     static final boolean UPDATE = Boolean.getBoolean("golden.update");
-    /** Directory per dialect; #95 adds {@code mysql}. */
-    static final Map<String, DatabaseKind> DIALECTS = Map.of("postgres", DatabaseKind.POSTGRESQL);
+    /** Directory per dialect. */
+    static final Map<String, DatabaseKind> DIALECTS = Map.of("postgres", DatabaseKind.POSTGRESQL,
+            "mysql", DatabaseKind.MYSQL);
     /** ADR-007: the AVG precision is fixed by the MySQL session, never by casting in generated SQL. */
     static final List<Pattern> FORBIDDEN = List.of(
             Pattern.compile("CAST\\s*\\(.*\\bAS\\s+DOUBLE\\b", Pattern.CASE_INSENSITIVE | Pattern.DOTALL),

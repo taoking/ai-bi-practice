@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -24,6 +25,7 @@ import java.util.List;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.security.Role;
 import org.aibi.datasource.api.ConnectionIdentity;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.api.DatasourceHandle;
@@ -53,9 +55,9 @@ class QueryExecutorTest {
         RenderedSql tooFewParams = new RenderedSql("SELECT \"region\" FROM t WHERE a = ? AND b = ?", List.of("x"));
         RenderedSql tooManyParams = new RenderedSql("SELECT \"region?\" FROM t", List.of("x"));
 
-        assertThatThrownBy(() -> executor.execute(HANDLE, tooFewParams, ONE_COLUMN, 10, TIMEOUT))
+        assertThatThrownBy(() -> executor.execute(HANDLE, tooFewParams, ONE_COLUMN, 10, TIMEOUT, Role.EDITOR))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("2 placeholders but 1 parameters");
-        assertThatThrownBy(() -> executor.execute(HANDLE, tooManyParams, ONE_COLUMN, 10, TIMEOUT))
+        assertThatThrownBy(() -> executor.execute(HANDLE, tooManyParams, ONE_COLUMN, 10, TIMEOUT, Role.EDITOR))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("0 placeholders but 1 parameters");
         verifyNoInteractions(pools);
     }
@@ -64,9 +66,9 @@ class QueryExecutorTest {
     void anOutOfRangeLimitIsRejectedBeforeBorrowing() {
         RenderedSql sql = new RenderedSql("SELECT \"region\" FROM t", List.of());
 
-        assertThatThrownBy(() -> executor.execute(HANDLE, sql, ONE_COLUMN, -1, TIMEOUT))
+        assertThatThrownBy(() -> executor.execute(HANDLE, sql, ONE_COLUMN, -1, TIMEOUT, Role.EDITOR))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> executor.execute(HANDLE, sql, ONE_COLUMN, Integer.MAX_VALUE, TIMEOUT))
+        assertThatThrownBy(() -> executor.execute(HANDLE, sql, ONE_COLUMN, Integer.MAX_VALUE, TIMEOUT, Role.EDITOR))
                 .isInstanceOf(IllegalArgumentException.class);
         verifyNoInteractions(pools);
     }
@@ -75,20 +77,131 @@ class QueryExecutorTest {
     void noFreeConnectionIsQueryBusy() throws SQLException {
         when(pools.borrow(3)).thenThrow(new SQLTransientConnectionException("ds-3 - Connection is not available"));
 
-        assertThatThrownBy(() -> executor.execute(HANDLE, new RenderedSql("SELECT 1", List.of()), ONE_COLUMN, 1, TIMEOUT))
+        assertThatThrownBy(() -> executor.execute(HANDLE, new RenderedSql("SELECT 1", List.of()), ONE_COLUMN, 1, TIMEOUT, Role.EDITOR))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.QUERY_BUSY));
     }
 
-    @Test
-    void otherDatabaseErrorsAreQueryFailedWithoutTheDriverMessage() throws SQLException {
-        when(pools.borrow(3)).thenThrow(new SQLException("value 'secret-42' at db.example:5432", "XX000"));
+    // ---- error mapping (架构 §2.6.3, ADR-006 §3): the dialect's mapError, message by role ---------
 
-        assertThatThrownBy(() -> executor.execute(HANDLE, new RenderedSql("SELECT 1", List.of()), ONE_COLUMN, 1, TIMEOUT))
-                .isInstanceOfSatisfying(ApiException.class, e -> {
-                    assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
-                    assertThat(e.getMessage()).isEqualTo(ErrorCode.QUERY_FAILED.defaultMessage());
-                    assertThat(e.details()).isNull();
-                });
+    static final DatasourceHandle MYSQL_HANDLE = new DatasourceHandle(4, DatabaseKind.MYSQL, ZoneId.of("UTC"),
+            new ConnectionIdentity("mysql.example", 3306, "sample", "bi_reader"));
+
+    ApiException failure(DatasourceHandle handle, SQLException cause, Role role) throws SQLException {
+        // doThrow: re-stubbing with when(...) would call the previous stub, which throws.
+        doThrow(cause).when(pools).borrow(handle.id());
+        try {
+            executor.execute(handle, new RenderedSql("SELECT 1", List.of()), ONE_COLUMN, 1, TIMEOUT, role);
+        } catch (ApiException e) {
+            assertThat(e.getCause()).isSameAs(cause);
+            return e;
+        }
+        throw new AssertionError("expected an ApiException");
+    }
+
+    @Test
+    void queryFailedShowsEditorsAndAdminsTheSanitizedDatabaseTextAndCode() throws SQLException {
+        for (Role role : List.of(Role.EDITOR, Role.ADMIN)) {
+            ApiException e = failure(HANDLE, new SQLException(
+                    "ERROR: relation \"sample.nope\" does not exist (jdbc:postgresql://db.example:5432/sample user bi_reader)",
+                    "42P01"), role);
+
+            assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+            assertThat(e.getMessage()).contains("relation \"sample.nope\" does not exist")
+                    .doesNotContain("jdbc:", "db.example", "5432", "bi_reader");
+            assertThat(e.details()).isEqualTo(new QueryFailedDetails("42P01"));
+        }
+    }
+
+    @Test
+    void queryFailedGivesViewersTheFixedTextAndNoCode() throws SQLException {
+        ApiException e = failure(HANDLE, new SQLException("ERROR: relation \"sample.nope\" does not exist", "42P01"),
+                Role.VIEWER);
+
+        assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+        assertThat(e.getMessage()).isEqualTo("图表取数失败，请联系图表所有者");
+        assertThat(e.details()).isNull();
+    }
+
+    @Test
+    void mysqlQueryFailedCarriesTheErrorNumber() throws SQLException {
+        ApiException e = failure(MYSQL_HANDLE,
+                new SQLException("Table 'sample.nope' doesn't exist", "42S02", 1146), Role.EDITOR);
+
+        assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+        assertThat(e.getMessage()).isEqualTo("Table 'sample.nope' doesn't exist");
+        assertThat(e.details()).isEqualTo(new QueryFailedDetails("1146"));
+    }
+
+    @Test
+    void aWriteRejectedByTheReadOnlyTransactionSaysSo() throws SQLException {
+        ApiException pg = failure(HANDLE, new SQLException(
+                "ERROR: cannot execute INSERT in a read-only transaction", "25006"), Role.EDITOR);
+        ApiException mysql = failure(MYSQL_HANDLE, new SQLException(
+                "Cannot execute statement in a READ ONLY transaction.", "25006", 1792), Role.ADMIN);
+        ApiException viewer = failure(MYSQL_HANDLE, new SQLException(
+                "Cannot execute statement in a READ ONLY transaction.", "25006", 1792), Role.VIEWER);
+
+        assertThat(pg.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+        assertThat(pg.getMessage()).isEqualTo("只读模式下不允许写操作");
+        assertThat(pg.details()).isEqualTo(new QueryFailedDetails("25006"));
+        assertThat(mysql.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+        assertThat(mysql.getMessage()).isEqualTo("只读模式下不允许写操作");
+        assertThat(mysql.details()).isEqualTo(new QueryFailedDetails("1792"));
+        assertThat(viewer.getMessage()).isEqualTo("图表取数失败，请联系图表所有者");
+    }
+
+    @Test
+    void aDatabaseErrorWithoutTextFallsBackToTheDefaultMessage() throws SQLException {
+        ApiException e = failure(HANDLE, new SQLException(null, "XX000"), Role.EDITOR);
+
+        assertThat(e.getMessage()).isEqualTo(ErrorCode.QUERY_FAILED.defaultMessage());
+        assertThat(e.details()).isEqualTo(new QueryFailedDetails("XX000"));
+    }
+
+    @Test
+    void timeoutsCarryTheConfiguredSecondsForEveryRole() throws SQLException {
+        for (Role role : Role.values()) {
+            ApiException pg = failure(HANDLE, new SQLException("canceling statement due to statement timeout", "57014"), role);
+            ApiException mysql = failure(MYSQL_HANDLE, new SQLException(
+                    "Query execution was interrupted, maximum statement execution time exceeded", "HY000", 3024), role);
+
+            for (ApiException e : List.of(pg, mysql)) {
+                assertThat(e.code()).isEqualTo(ErrorCode.QUERY_TIMEOUT);
+                assertThat(e.getMessage()).isEqualTo("查询超时（5 秒），请缩小范围");
+                assertThat(e.details()).isEqualTo(new QueryTimeoutDetails(5));
+            }
+        }
+    }
+
+    @Test
+    void timeoutSecondsRoundUpAndAreAtLeastOne() {
+        assertThat(ExecutionErrors.timeoutSeconds(Duration.ofMillis(300))).isEqualTo(1);
+        assertThat(ExecutionErrors.timeoutSeconds(Duration.ofMillis(1001))).isEqualTo(2);
+        assertThat(ExecutionErrors.timeoutSeconds(Duration.ofSeconds(30))).isEqualTo(30);
+    }
+
+    @Test
+    void unavailableAndBusyKeepTheDefaultMessageEvenForAdmins() throws SQLException {
+        ApiException lost = failure(HANDLE, new SQLException("Connection to db.example:5432 refused", "08001"), Role.ADMIN);
+        ApiException mysqlLost = failure(MYSQL_HANDLE, new SQLException("Communications link failure", "08S01", 0),
+                Role.ADMIN);
+        ApiException serverGone = failure(HANDLE, new SQLException("terminating connection due to administrator command",
+                "57P01"), Role.ADMIN);
+
+        for (ApiException e : List.of(lost, mysqlLost, serverGone)) {
+            assertThat(e.code()).isEqualTo(ErrorCode.DATASOURCE_UNAVAILABLE);
+            assertThat(e.getMessage()).isEqualTo(ErrorCode.DATASOURCE_UNAVAILABLE.defaultMessage());
+            assertThat(e.details()).isNull();
+        }
+    }
+
+    @Test
+    void mysqlPoolWaitIsQueryBusy() throws SQLException {
+        ApiException e = failure(MYSQL_HANDLE, new SQLTransientConnectionException("ds-4 - Connection is not available"),
+                Role.EDITOR);
+
+        assertThat(e.code()).isEqualTo(ErrorCode.QUERY_BUSY);
+        assertThat(e.getMessage()).isEqualTo(ErrorCode.QUERY_BUSY.defaultMessage());
     }
 
     // ---- the statement itself (PR #111 review: mutants that skipped these went unnoticed) ---------
@@ -125,7 +238,7 @@ class QueryExecutorTest {
         when(mapper.read(any(), anyInt(), any(), any())).thenReturn("华东");
         QueryExecutor withFakeRows = new QueryExecutor(pools, mapper);
 
-        ExecutionResult result = withFakeRows.execute(HANDLE, sql, ONE_COLUMN, 2, TIMEOUT);
+        ExecutionResult result = withFakeRows.execute(HANDLE, sql, ONE_COLUMN, 2, TIMEOUT, Role.EDITOR);
 
         assertThat(result.rows()).hasSize(2);
         assertThat(result.truncated()).isTrue();
@@ -147,7 +260,7 @@ class QueryExecutorTest {
         FakeConnection fake = new FakeConnection(sql.sql(), 1);
         when(pools.borrow(3)).thenReturn(fake.connection);
 
-        ExecutionResult result = executor.execute(HANDLE, sql, ONE_COLUMN, 0, TIMEOUT);
+        ExecutionResult result = executor.execute(HANDLE, sql, ONE_COLUMN, 0, TIMEOUT, Role.EDITOR);
 
         assertThat(result.rows()).isEmpty();
         assertThat(result.truncated()).isTrue();
@@ -161,7 +274,7 @@ class QueryExecutorTest {
         ApiException notFound = new ApiException(ErrorCode.NOT_FOUND);
         when(pools.borrow(3)).thenThrow(notFound);
 
-        assertThatThrownBy(() -> executor.execute(HANDLE, new RenderedSql("SELECT 1", List.of()), ONE_COLUMN, 1, TIMEOUT))
+        assertThatThrownBy(() -> executor.execute(HANDLE, new RenderedSql("SELECT 1", List.of()), ONE_COLUMN, 1, TIMEOUT, Role.EDITOR))
                 .isSameAs(notFound);
     }
 }

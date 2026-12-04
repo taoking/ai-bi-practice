@@ -7,14 +7,12 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 import org.aibi.common.error.ApiException;
-import org.aibi.common.error.ErrorCode;
+import org.aibi.common.security.Role;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.pool.DatasourcePoolRegistry;
-import org.aibi.datasource.session.ConnectionErrors;
 import org.aibi.datasource.session.ReadOnlySession;
 import org.aibi.query.ir.Projection;
 import org.aibi.query.sql.render.RenderedSql;
@@ -42,16 +40,18 @@ public class QueryExecutor {
      * @param columns what each result column holds, in order; the statement must return exactly these
      * @param limit   rows to return; one more is fetched to set {@code truncated}
      * @param timeout statement timeout from configuration ({@code BI_QUERY_TIMEOUT_SECONDS}), never from the user
+     * @param role    who runs the query: a VIEWER never sees the database's error text (架构 §2.6.3)
      * @throws IllegalStateException when the SQL's placeholders do not match its parameters (checked before a
      *                               connection is borrowed) or the statement returns other columns: a bug, 500
-     * @throws ApiException          {@code QUERY_BUSY}, {@code QUERY_TIMEOUT}, {@code DATASOURCE_UNAVAILABLE}
-     *                               ({@link ConnectionErrors#classifyExecution}) or {@code QUERY_FAILED}; the
-     *                               database message never reaches the client. {@code NOT_FOUND} and
+     * @throws ApiException          {@code QUERY_BUSY}, {@code QUERY_TIMEOUT}, {@code DATASOURCE_UNAVAILABLE} or
+     *                               {@code QUERY_FAILED} by the dialect's {@code mapError}, with message and
+     *                               details as {@link ExecutionErrors} describes. {@code NOT_FOUND} and
      *                               {@code CREDENTIAL_DECRYPT_FAILED} come from the pool unchanged
      */
     public ExecutionResult execute(DatasourceHandle datasource, RenderedSql sql, List<Projection.Output> columns,
-            int limit, Duration timeout) {
+            int limit, Duration timeout, Role role) {
         Objects.requireNonNull(timeout, "timeout");
+        Objects.requireNonNull(role, "role");
         int placeholders = RenderedSql.placeholderCount(sql.sql());
         if (placeholders != sql.params().size()) {
             throw new IllegalStateException(
@@ -64,9 +64,7 @@ public class QueryExecutor {
             return ReadOnlySession.withReadOnly(connection, datasource.kind(), timeout, datasource.timezone(),
                     c -> run(c, datasource, sql, columns, limit, timeout));
         } catch (SQLException e) {
-            ErrorCode code = ConnectionErrors.classifyExecution(e, datasource.kind()).orElse(ErrorCode.QUERY_FAILED);
-            // Default message only: the driver's text may hold values; Dialect.mapError (#95) refines this.
-            throw new ApiException(code, null, null, Map.of(), e);
+            throw ExecutionErrors.of(e, datasource, role, timeout);
         }
     }
 
