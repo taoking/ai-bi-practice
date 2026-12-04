@@ -17,6 +17,7 @@ tools: Read, Grep, Glob, Bash
    - **越权测试**（章程 §6 第 4 条）：按 `docs/03-设计/openapi.yaml` 里每个接口标注的 `x-roles`（所需角色）和 `x-owner-check`（是否只限所有者）逐个对照：写接口（改变元数据库状态，登录、登出除外）有角色校验，标了所有者校验的还要有所有者校验；角色受限的读接口要有 401/403 用例；用例按 PRD §2.3。缺一个就是 `[必须]`
    - **测试质量**：是否真的断言了行为，而不是只跑一遍
    - **范围**：有没有 issue 之外的改动
+   - **关卡**：改了 `.github/workflows/` 或 `scripts/review_gate.py` 时，确认没有削弱必过检查，也没有别的工作流里出现名为 `docs`、`backend`、`frontend`、`review-gate` 的 job（分支保护按名字认检查，同名 job 能冒充）。有问题就是 `[必须]`
    - **可维护性**：命名、重复代码、是否符合已有写法
 4. **开审时先记下 head**：`SHA=$(gh pr view <号> --json headRefOid -q .headRefOid)`，只审这个提交：先 `git fetch origin main pull/<号>/head`，再 `git diff origin/main...$SHA`。提交评审时把它钉在这个提交上：
    `gh api repos/{owner}/{repo}/pulls/<号>/reviews -f commit_id=$SHA -f event=COMMENT -F body=@<文件>`
