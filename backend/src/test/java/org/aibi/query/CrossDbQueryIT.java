@@ -66,7 +66,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  * column given here.
  *
  * <p>Not here: the session time zone, {@code paid_at} and {@code boundary_rows} ({@code TimeZoneQueryIT}, #96), the
- * {@code MONTH} group of T3 (#97, time grains). ADR-007 T1 / T2 are in {@code MysqlExecutionGuardIT} and
+ * {@code MONTH} group of T3 and the other time grains ({@code TimeGrainQueryIT}, #97). ADR-007 T1 / T2 are in {@code MysqlExecutionGuardIT} and
  * {@code MysqlConnectionIT}.
  */
 @SpringBootTest

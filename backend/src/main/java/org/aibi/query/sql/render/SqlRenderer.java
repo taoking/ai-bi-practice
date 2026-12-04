@@ -22,7 +22,9 @@ import org.aibi.query.sql.dialect.Dialect;
  *       output.</li>
  * </ul>
  * GROUP BY and ORDER BY repeat the selected expression rather than an alias or position: PG does not accept an
- * output alias inside an expression, and MySQL's {@code ONLY_FULL_GROUP_BY} matches the text exactly.
+ * output alias inside an expression, and MySQL's {@code ONLY_FULL_GROUP_BY} matches the text exactly. A sort key
+ * that is a GROUP BY expression but not a plain column (a time bucket) goes through
+ * {@link Dialect#renderGroupedNullsLast}, because MySQL rejects such an expression inside a larger one (#97).
  */
 public final class SqlRenderer {
 
@@ -47,12 +49,20 @@ public final class SqlRenderer {
         if (!select.orderBy().isEmpty()) {
             StringJoiner order = new StringJoiner(", ", " ORDER BY ", "");
             for (OrderItem item : select.orderBy()) {
-                order.add(dialect.renderNullsLast(expression(item.expr(), dialect), item.direction()));
+                String key = expression(item.expr(), dialect);
+                order.add(isGroupedExpression(item.expr(), select)
+                        ? dialect.renderGroupedNullsLast(key, item.direction())
+                        : dialect.renderNullsLast(key, item.direction()));
             }
             sql.append(order);
         }
         select.limit().ifPresent(rows -> sql.append(' ').append(dialect.renderLimit(rows)));
         return checked(sql.toString(), params);
+    }
+
+    /** {@code expr} is one of the GROUP BY keys and more than a plain column, e.g. a time bucket. */
+    private static boolean isGroupedExpression(Expr expr, Select select) {
+        return !(expr instanceof Expr.Column) && select.groupBy().contains(expr);
     }
 
     private static RenderedSql checked(String sql, List<Object> params) {

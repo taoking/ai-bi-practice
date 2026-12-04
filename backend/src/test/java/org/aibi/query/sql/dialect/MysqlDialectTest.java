@@ -73,6 +73,15 @@ class MysqlDialectTest {
         assertThat(mysql.renderNullsLast("AVG(`a`)", OrderItem.Direction.DESC)).isEqualTo("AVG(`a`) IS NULL, AVG(`a`) DESC");
     }
 
+    /** ONLY_FULL_GROUP_BY rejects {@code DATE(`a`) IS NULL} when grouped by {@code DATE(`a`)} (1055, #97). */
+    @Test
+    void groupedExpressionsTakeTheNullFlagThroughAnyValue() {
+        assertThat(mysql.renderGroupedNullsLast("DATE(`a`)", OrderItem.Direction.ASC))
+                .isEqualTo("ANY_VALUE(DATE(`a`)) IS NULL, DATE(`a`) ASC");
+        assertThat(mysql.renderGroupedNullsLast("MAKEDATE(YEAR(`a`), 1)", OrderItem.Direction.DESC))
+                .isEqualTo("ANY_VALUE(MAKEDATE(YEAR(`a`), 1)) IS NULL, MAKEDATE(YEAR(`a`), 1) DESC");
+    }
+
     @Test
     void capabilities() {
         assertThat(mysql.capabilities()).isEqualTo(new DialectCapabilities(false, false));

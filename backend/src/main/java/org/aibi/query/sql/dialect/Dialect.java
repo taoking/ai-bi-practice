@@ -77,6 +77,16 @@ public interface Dialect {
     /** {@code expression} as an ORDER BY key in {@code direction} with nulls last in both directions (US-22). */
     String renderNullsLast(String expression, OrderItem.Direction direction);
 
+    /**
+     * Like {@link #renderNullsLast}, for an {@code expression} that is one of the GROUP BY keys but not a plain
+     * column, such as a time bucket. The renderer repeats it exactly as grouped. By default the same as
+     * {@link #renderNullsLast}; MySQL overrides it because {@code ONLY_FULL_GROUP_BY} rejects the grouped expression
+     * inside a larger one ({@code expression IS NULL}).
+     */
+    default String renderGroupedNullsLast(String expression, OrderItem.Direction direction) {
+        return renderNullsLast(expression, direction);
+    }
+
     /** A boolean literal, e.g. for an empty AND. Filter values are never literals, they are bound. */
     String renderBoolean(boolean value);
 

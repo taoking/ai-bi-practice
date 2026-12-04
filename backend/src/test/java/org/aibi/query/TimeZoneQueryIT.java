@@ -63,7 +63,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  *   <li>the JSON form of dates, date-times and decimals (数据模型 §4.3, ADR-007 rule 4).</li>
  * </ul>
  * Truncating {@code paid_at} to days and months ({@code paid_at.by_day}, {@code by_month}) and
- * {@code boundary_rows.order_date_trunc} are time grains, #97.
+ * {@code boundary_rows.order_date_trunc} are time grains, in {@code TimeGrainQueryIT} (#97).
  */
 @SpringBootTest
 @Import(TestcontainersConfig.class)
@@ -224,6 +224,7 @@ class TimeZoneQueryIT {
         List<List<Object>> utc = run(db, UTC, detail, paid, List.of(SortKey.asc(0)), 300).rows();
         List<List<Object>> shanghai = run(db, SHANGHAI, detail, paid, List.of(SortKey.asc(0)), 300).rows();
 
+        assertThat(utc).hasSize(300);
         assertThat(shanghai).hasSize(300);
         for (int i = 0; i < utc.size(); i++) {
             List<Object> u = utc.get(i);
@@ -296,8 +297,9 @@ class TimeZoneQueryIT {
     }
 
     /**
-     * {@code 9999-12-31} on a {@code DATETIME} becomes {@code < 10000-01-01 00:00:00} and {@code 0001-01-01} the
-     * other end; both databases take these bound values (no error) and compare them as dates.
+     * {@code 9999-12-31} on a {@code DATETIME} becomes {@code <= 9999-12-31 23:59:59.999999} (or {@code >} it; there
+     * is no day after it to write {@code < d+1} with, {@code TemporalFilters}) and {@code 0001-01-01} the other end;
+     * both databases take these bound values (no error) and compare them as dates.
      */
     @ParameterizedTest(name = "{0} {1}")
     @MethodSource("extremeDates")

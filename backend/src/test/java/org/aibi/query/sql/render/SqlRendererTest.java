@@ -22,6 +22,7 @@ import org.aibi.query.sql.ast.Predicate;
 import org.aibi.query.sql.ast.Select;
 import org.aibi.query.sql.dialect.Dialect;
 import org.aibi.query.sql.dialect.DialectCapabilities;
+import org.aibi.query.sql.dialect.MysqlDialect;
 import org.aibi.query.sql.dialect.PostgresDialect;
 import org.junit.jupiter.api.Test;
 
@@ -148,6 +149,40 @@ class SqlRendererTest {
                 + " WHERE \"region\" <> ? GROUP BY \"region\""
                 + " ORDER BY SUM(\"amount\") DESC NULLS LAST, \"region\" ASC NULLS LAST LIMIT 11");
         assertThat(sql.params()).containsExactly("x");
+    }
+
+    /** #97: MySQL needs the grouped-expression form for a sorted time bucket, not for columns or aggregates. */
+    @Test
+    void onlyGroupedExpressionsTakeTheGroupedNullsLastForm() {
+        Expr bucket = new Expr.TimeBucket(new Expr.Column("order_date"), TimeGrain.MONTH);
+        Expr sum = new Expr.Aggregate(Aggregation.SUM, AMOUNT);
+        Dialect marking = new FixedDialect() {
+            @Override
+            public String renderNullsLast(String expression, OrderItem.Direction direction) {
+                return "plain(" + expression + ")";
+            }
+
+            @Override
+            public String renderGroupedNullsLast(String expression, OrderItem.Direction direction) {
+                return "grouped(" + expression + ")";
+            }
+        };
+        List<OrderItem> orderBy = List.of(new OrderItem(bucket, OrderItem.Direction.ASC),
+                new OrderItem(REGION, OrderItem.Direction.ASC), new OrderItem(sum, OrderItem.Direction.DESC));
+
+        Select grouped = new Select(List.of(bucket, REGION, sum), ORDERS, NONE, List.of(bucket, REGION), orderBy,
+                OptionalInt.empty());
+        Select ungrouped = new Select(List.of(bucket), ORDERS, NONE, List.of(), List.of(orderBy.getFirst()),
+                OptionalInt.empty());
+
+        String month = "date_trunc('month', \"order_date\")::date";
+        assertThat(SqlRenderer.render(grouped, marking).sql()).endsWith(
+                " ORDER BY grouped(" + month + "), plain(\"region\"), plain(SUM(\"amount\"))");
+        assertThat(SqlRenderer.render(ungrouped, marking).sql()).endsWith(" ORDER BY plain(" + month + ")");
+        assertThat(SqlRenderer.render(grouped, MysqlDialect.INSTANCE).sql()).endsWith(" ORDER BY"
+                + " ANY_VALUE(CAST(DATE_FORMAT(`order_date`, '%Y-%m-01') AS DATE)) IS NULL,"
+                + " CAST(DATE_FORMAT(`order_date`, '%Y-%m-01') AS DATE) ASC, `region` IS NULL, `region` ASC,"
+                + " SUM(`amount`) IS NULL, SUM(`amount`) DESC");
     }
 
     @Test

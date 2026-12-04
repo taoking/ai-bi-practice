@@ -69,6 +69,8 @@ class PostgresDialectTest {
     void nullsSortLastInBothDirections() {
         assertThat(pg.renderNullsLast("\"a\"", OrderItem.Direction.ASC)).isEqualTo("\"a\" ASC NULLS LAST");
         assertThat(pg.renderNullsLast("SUM(\"a\")", OrderItem.Direction.DESC)).isEqualTo("SUM(\"a\") DESC NULLS LAST");
+        assertThat(pg.renderGroupedNullsLast("date_trunc('week', \"a\")::date", OrderItem.Direction.ASC))
+                .isEqualTo("date_trunc('week', \"a\")::date ASC NULLS LAST");
     }
 
     @Test
