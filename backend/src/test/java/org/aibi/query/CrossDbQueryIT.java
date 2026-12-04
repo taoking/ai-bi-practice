@@ -92,6 +92,9 @@ class CrossDbQueryIT {
     static final List<Mode> AVERAGES_MODES = List.of(RELATIVE, RELATIVE, RELATIVE, RELATIVE);
     static final List<String> AVERAGE_KEYS = List.of("avg_quantity", "avg_unit_price", "avg_discount", "avg_amount");
 
+    /** Datasource of IRs built once for both databases; {@link #run} puts the real one in. */
+    static final long PLACEHOLDER = Long.MAX_VALUE;
+
     enum Db {
         PG, MYSQL
     }
@@ -156,7 +159,7 @@ class CrossDbQueryIT {
 
     static QueryIr aggregated(List<ColumnRef> dimensions, List<Projection.Measure> measures, Condition filter,
             List<SortKey> sorts, int limit) {
-        return new QueryIr(0, ORDERS, new Projection.Aggregated(dimensions.stream().map(Projection.Dimension::of).toList(),
+        return new QueryIr(PLACEHOLDER, ORDERS, new Projection.Aggregated(dimensions.stream().map(Projection.Dimension::of).toList(),
                 measures), filter, sorts, limit);
     }
 
@@ -296,7 +299,7 @@ class CrossDbQueryIT {
         JsonNode so = SampleExpected.salesOrders();
         int nonNull = so.get("totals").get("orders").asInt() - so.get("null_counts").get("discount").asInt();
         // A unique order: discount, then order_id; seven rows into the nulls.
-        QueryIr ir = new QueryIr(0, ORDERS, new Projection.Detail(List.of(DISCOUNT, ORDER_ID)), Condition.none(),
+        QueryIr ir = new QueryIr(PLACEHOLDER, ORDERS, new Projection.Detail(List.of(DISCOUNT, ORDER_ID)), Condition.none(),
                 List.of(new SortKey(0, direction), SortKey.asc(1)), nonNull + 7);
 
         List<List<List<Object>>> both = onBoth(ir);
@@ -351,10 +354,12 @@ class CrossDbQueryIT {
         long before = mysqlOrders();
         QueryIr ir = IrSamples.load("identifier-quoting", mysql);
 
+        // bi_reader may read only `sample`, so MySQL checks the privilege on the odd name before its existence.
         assertThatThrownBy(() -> queries.run(ir, new QueryContext(1, Role.EDITOR, QueryEntry.CHART_DATA)))
                 .isInstanceOfSatisfying(ApiException.class, e -> {
                     assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
-                    assertThat(e.getMessage()).contains("doesn't exist");
+                    assertThat(e.getMessage()).contains("for table 'order` table'").doesNotContain("bi_reader");
+                    assertThat(e.details()).isEqualTo(new QueryFailedDetails("1142"));
                 });
         assertThat(mysqlOrders()).isEqualTo(before);
     }
@@ -405,7 +410,7 @@ class CrossDbQueryIT {
     @EnumSource(Db.class)
     void aMissingTableIsQueryFailedWithTheDatabaseTextForEditorsAndTheFixedTextForViewers(Db db) {
         Source.Table missing = new Source.Table("sample", "no_such_table_95");
-        QueryIr ir = new QueryIr(0, missing, new Projection.Detail(List.of(ORDER_ID)), Condition.none(), List.of(), 1);
+        QueryIr ir = new QueryIr(PLACEHOLDER, missing, new Projection.Detail(List.of(ORDER_ID)), Condition.none(), List.of(), 1);
         String host = db == Db.PG ? SamplePg.host() : SampleMysql.host();
 
         assertThatThrownBy(() -> run(db, ir, Role.EDITOR)).isInstanceOfSatisfying(ApiException.class, e -> {
