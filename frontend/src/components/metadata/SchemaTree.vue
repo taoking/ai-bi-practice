@@ -39,6 +39,8 @@ type TreeItem =
   | { kind: 'column'; key: string; label: string; leaf: true; column: SourceColumn }
 
 const ROOT_KEY = 'datasource'
+/** el-tree reads labels and leaf flags from these item fields. */
+const TREE_PROPS = { label: 'label', isLeaf: 'leaf' }
 const schemaKey = (schema: string) => `schema:${schema}`
 const tableKey = (t: Pick<SourceTable, 'schema' | 'name'>) => `table:${JSON.stringify([t.schema, t.name])}`
 
@@ -254,7 +256,7 @@ defineExpose({ reload })
       lazy
       :load="load"
       node-key="key"
-      :props="{ label: 'label', isLeaf: 'leaf' }"
+      :props="TREE_PROPS"
       :default-expanded-keys="expandedKeys"
       :expand-on-click-node="true"
       @node-click="onNodeClick"
