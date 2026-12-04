@@ -48,7 +48,7 @@ class QueryExecutorTest {
     static final Duration TIMEOUT = Duration.ofSeconds(5);
 
     DatasourcePoolRegistry pools = mock(DatasourcePoolRegistry.class);
-    QueryExecutor executor = new QueryExecutor(pools, new BasicResultMapper());
+    QueryExecutor executor = new QueryExecutor(pools, new JdbcResultMapper());
 
     @Test
     void placeholdersMustMatchParametersBeforeAConnectionIsBorrowed() {
@@ -235,7 +235,7 @@ class QueryExecutorTest {
         FakeConnection fake = new FakeConnection(sql.sql(), 5);
         when(pools.borrow(3)).thenReturn(fake.connection);
         ResultMapper mapper = mock(ResultMapper.class);
-        when(mapper.read(any(), anyInt(), any(), any())).thenReturn("华东");
+        when(mapper.read(any(), anyInt(), any(), any(), any())).thenReturn("华东");
         QueryExecutor withFakeRows = new QueryExecutor(pools, mapper);
 
         ExecutionResult result = withFakeRows.execute(HANDLE, sql, ONE_COLUMN, 2, TIMEOUT, Role.EDITOR);

@@ -163,8 +163,9 @@ class PgSqlGenerationIT {
 
     // ---- filters against expected.json (US-18) ---------------------------------------------------
 
+    /** {@code filters} and the date comparisons of {@code date_filters}, values bound with their types (#96). */
     static List<JsonNode> expectedFilters() {
-        return SampleExpected.filters();
+        return SampleExpected.allFilters();
     }
 
     @ParameterizedTest(name = "{index} {0}")

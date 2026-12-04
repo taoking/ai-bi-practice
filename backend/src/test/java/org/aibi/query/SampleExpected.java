@@ -2,7 +2,6 @@ package org.aibi.query;
 
 import java.math.BigDecimal;
 import java.nio.file.Path;
-import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -13,6 +12,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
+import org.aibi.query.ir.TemporalFilters;
 import org.aibi.query.result.DataType;
 
 /**
@@ -46,9 +46,35 @@ final class SampleExpected {
 
     /** Every filter case of {@code sales_orders.filters}. */
     static List<JsonNode> filters() {
-        List<JsonNode> filters = new ArrayList<>();
-        salesOrders().get("filters").forEach(filters::add);
-        return filters;
+        return list(salesOrders().get("filters"));
+    }
+
+    /** Every case of {@code sales_orders.date_filters}: {@code order_date} and {@code order_time} (#96). */
+    static List<JsonNode> dateFilters() {
+        return list(salesOrders().get("date_filters"));
+    }
+
+    /** {@code filters} and {@code date_filters}: totals that do not depend on the session time zone. */
+    static List<JsonNode> allFilters() {
+        List<JsonNode> all = new ArrayList<>(filters());
+        all.addAll(dateFilters());
+        return all;
+    }
+
+    /** {@code sales_orders.paid_at.filters}: results per session time zone, under {@code UTC} and {@code Asia/Shanghai}. */
+    static List<JsonNode> paidAtFilters() {
+        return list(salesOrders().get("paid_at").get("filters"));
+    }
+
+    /** {@code sales_orders.boundary_rows} (#96, #97). */
+    static List<JsonNode> boundaryRows() {
+        return list(salesOrders().get("boundary_rows"));
+    }
+
+    private static List<JsonNode> list(JsonNode array) {
+        List<JsonNode> list = new ArrayList<>();
+        array.forEach(list::add);
+        return list;
     }
 
     static Map<String, ColumnRef> salesOrdersColumns() {
@@ -68,11 +94,25 @@ final class SampleExpected {
         return column;
     }
 
-    /** One {@code expected.json} filter as the IR condition {@code SpecToIr} (Sprint 3) will build. */
+    /**
+     * One {@code expected.json} filter as the IR condition {@code SpecToIr} (Sprint 3) will build: values of date
+     * columns go through {@link TemporalFilters} (US-24), so a date-only value on a {@code DATETIME} becomes the
+     * half-open range of openapi.yaml {@code Filter}.
+     */
     static Condition condition(JsonNode filter) {
         ColumnRef column = column(filter.get("field").asString());
         JsonNode value = filter.get("value");
-        return switch (filter.get("op").asString()) {
+        String op = filter.get("op").asString();
+        if (column.type().isTemporal() && !op.startsWith("IS_")) {
+            List<String> values = new ArrayList<>();
+            if (value.isArray()) {
+                value.forEach(v -> values.add(v.asString()));
+            } else {
+                values.add(value.asString());
+            }
+            return TemporalFilters.condition(column, TemporalFilters.Operator.valueOf(op), values);
+        }
+        return switch (op) {
             case "CONTAINS" -> new Condition.Contains(column, value.asString());
             case "EQ" -> new Condition.Compare(column, Condition.Operator.EQ,
                     column.type() == DataType.BOOLEAN ? (Object) value.asBoolean() : value.asString());
@@ -83,15 +123,6 @@ final class SampleExpected {
             }
             case "IS_NULL" -> new Condition.IsNull(column, false);
             case "IS_NOT_NULL" -> new Condition.IsNull(column, true);
-            case "BETWEEN" -> {
-                LocalDate from = LocalDate.parse(value.get(0).asString());
-                LocalDate to = LocalDate.parse(value.get(1).asString());
-                // Both ends inclusive; on a DATETIME the IR holds >= from 00:00 AND < to + 1 00:00 (openapi.yaml Filter).
-                yield column.type() == DataType.DATE ? new Condition.Between(column, from, to)
-                        : new Condition.And(List.of(
-                                new Condition.Compare(column, Condition.Operator.GTE, from.atStartOfDay()),
-                                new Condition.Compare(column, Condition.Operator.LT, to.plusDays(1).atStartOfDay())));
-            }
             default -> throw new IllegalArgumentException("unknown op in expected.json: " + filter.get("op"));
         };
     }

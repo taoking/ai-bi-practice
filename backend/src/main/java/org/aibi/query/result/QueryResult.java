@@ -4,18 +4,25 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonPropertyOrder;
+
+import tools.jackson.databind.annotation.JsonSerialize;
+
 /**
  * Result of every data endpoint, mirrors {@code QueryResult} in openapi.yaml.
  *
- * <p>Cells hold Java values ({@code String}, {@code Long}, {@code BigDecimal}, {@code Boolean},
- * {@code LocalDate}, {@code LocalDateTime} or {@code null}); their JSON form (US-24, 数据模型 §4.3) is
- * completed by #96.
+ * <p>Cells hold Java values ({@code String}, {@code Long} or {@code BigInteger}, {@code BigDecimal},
+ * {@code Boolean}, {@code LocalDate}, {@code LocalDateTime} or {@code null}); {@link RowsSerializer} writes their
+ * JSON form (US-24, 数据模型 §4.3). {@code rowCount} is written too (openapi.yaml marks it required).
  *
  * @param rows      one list per row, in the order of {@code columns}; cells may be {@code null}
  * @param truncated more rows than {@code limit} matched (one extra row is fetched to tell, US-25)
  * @param limit     the row limit actually used
  */
-public record QueryResult(List<ResultColumn> columns, List<List<Object>> rows, boolean truncated, int limit) {
+@JsonPropertyOrder({"columns", "rows", "rowCount", "truncated", "limit"})
+public record QueryResult(List<ResultColumn> columns, @JsonSerialize(using = RowsSerializer.class) List<List<Object>> rows,
+        boolean truncated, int limit) {
 
     public QueryResult {
         columns = List.copyOf(columns);
@@ -34,6 +41,7 @@ public record QueryResult(List<ResultColumn> columns, List<List<Object>> rows, b
     }
 
     /** Length of {@code rows}. */
+    @JsonProperty("rowCount")
     public int rowCount() {
         return rows.size();
     }
