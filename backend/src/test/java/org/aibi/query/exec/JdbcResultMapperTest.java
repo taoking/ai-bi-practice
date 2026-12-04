@@ -19,10 +19,10 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 
+import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Projection;
-import org.aibi.query.result.DataType;
 import org.junit.jupiter.api.Test;
 
 /** Reading cells by system type (数据模型 §4.3, 架构 §2.8.2); the real drivers are in {@code TimeZoneQueryIT}. */

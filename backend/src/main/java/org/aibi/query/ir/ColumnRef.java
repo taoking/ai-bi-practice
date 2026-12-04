@@ -2,7 +2,7 @@ package org.aibi.query.ir;
 
 import java.util.Objects;
 
-import org.aibi.query.result.DataType;
+import org.aibi.common.type.DataType;
 
 /**
  * A physical column of the query's source (ADR-002 rule 5): the name comes from metadata, never from user input,

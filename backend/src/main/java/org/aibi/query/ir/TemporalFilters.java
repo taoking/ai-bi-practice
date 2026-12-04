@@ -11,7 +11,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
-import org.aibi.query.result.DataType;
+import org.aibi.common.type.DataType;
 
 /**
  * Filters on {@code DATE} and {@code DATETIME} columns as the contract states them (openapi.yaml {@code Filter},

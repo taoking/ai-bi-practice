@@ -4,9 +4,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+import org.aibi.common.type.DataType;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.ColumnKind;
-import org.aibi.query.result.DataType;
 import org.aibi.query.result.TimeGrain;
 
 /**

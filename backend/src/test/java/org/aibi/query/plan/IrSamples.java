@@ -16,6 +16,7 @@ import java.util.stream.Stream;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import org.aibi.common.type.DataType;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.Projection;
@@ -23,7 +24,6 @@ import org.aibi.query.ir.QueryIr;
 import org.aibi.query.ir.SortKey;
 import org.aibi.query.ir.Source;
 import org.aibi.query.result.Aggregation;
-import org.aibi.query.result.DataType;
 import org.aibi.query.result.TimeGrain;
 
 /**

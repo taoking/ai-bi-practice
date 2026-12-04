@@ -1,4 +1,4 @@
-package org.aibi.query.result;
+package org.aibi.common.type;
 
 /** System type of a field or result column, same values as {@code DataType} in openapi.yaml (数据模型 §4). */
 public enum DataType {

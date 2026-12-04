@@ -10,10 +10,10 @@ import java.util.Map;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import org.aibi.common.type.DataType;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.TemporalFilters;
-import org.aibi.query.result.DataType;
 
 /**
  * {@code sample-data/expected/expected.json} (PRD US-18) for the query tests: the columns of {@code sales_orders}

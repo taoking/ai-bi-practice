@@ -8,7 +8,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
-import org.aibi.query.result.DataType;
+import org.aibi.common.type.DataType;
 
 /**
  * The filter tree (WHERE). Leaves compare a column with values; values always become bind parameters

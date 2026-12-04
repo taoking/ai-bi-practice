@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import org.aibi.common.type.DataType;
 import org.aibi.query.ir.Condition.Compare;
 import org.aibi.query.ir.Condition.Operator;
 import org.aibi.query.ir.Projection.Aggregated;
@@ -19,7 +20,6 @@ import org.aibi.query.ir.Projection.Measure;
 import org.aibi.query.ir.Projection.Output;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.ColumnKind;
-import org.aibi.query.result.DataType;
 import org.aibi.query.result.TimeGrain;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;

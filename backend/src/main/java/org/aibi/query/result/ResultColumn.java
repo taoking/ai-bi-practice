@@ -2,6 +2,8 @@ package org.aibi.query.result;
 
 import java.util.Objects;
 
+import org.aibi.common.type.DataType;
+
 /**
  * Description of one result column, mirrors {@code ResultColumn} in openapi.yaml.
  *
