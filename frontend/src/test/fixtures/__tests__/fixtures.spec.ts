@@ -5,6 +5,7 @@ import type { ChartSpec, QueryResult } from '../../../api/types'
 import { chartSamples } from '../chartSamples'
 import { ordersDataset } from '../datasets'
 import { FIXTURE_MARKER_PREFIX, hasFixtureMarker, markFixture } from '../marker'
+import * as metadata from '../metadata'
 import * as queryResults from '../queryResults'
 import { currentUsers, userPage } from '../users'
 
@@ -65,6 +66,31 @@ describe('query result fixtures', () => {
   it('column keys are unique', () => {
     const keys = barRegionAmount.columns.map((c) => c.key)
     expect(new Set(keys).size).toBe(keys.length)
+  })
+})
+
+describe('metadata fixtures', () => {
+  const previews: [string, QueryResult][] = [
+    ['productsPreview', metadata.productsPreview],
+    ['regionsPreview', metadata.regionsPreview],
+  ]
+
+  it.each(previews)('%s: rowCount and row width match columns; UNKNOWN cells are null', (_name, result) => {
+    expect(result.rowCount).toBe(result.rows.length)
+    expect(result.rows.length).toBeLessThanOrEqual(result.limit)
+    for (const row of result.rows) {
+      expect(row).toHaveLength(result.columns.length)
+      result.columns.forEach((c, i) => {
+        if (c.dataType === 'UNKNOWN') expect(row[i]).toBeNull()
+      })
+    }
+  })
+
+  it('tables are sorted by schema, then name; total matches', () => {
+    const { items, total } = metadata.sampleTables
+    const keys = items.map((t) => `${t.schema}.${t.name}`)
+    expect(keys).toEqual([...keys].sort())
+    expect(total).toBe(items.length)
   })
 })
 

@@ -4,12 +4,17 @@ import {
   deleteDatasource,
   getDatasource,
   listDatasources,
+  listSourceColumns,
+  listSourceTables,
+  previewSourceTable,
+  syncDatasourceMetadata,
   testDatasourceConnection,
   updateDatasource,
 } from '../datasources'
 import { ApiError } from '../../errors'
 import type { DatasourceType, RequestBody } from '../../types'
 import { datasourcePage, readerDatasource, writerDatasource } from '../../../test/fixtures/datasources'
+import { failedSync, productColumns, productsPreview, sampleTables } from '../../../test/fixtures/metadata'
 
 const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
 
@@ -106,5 +111,47 @@ describe('datasources endpoints (contract paths)', () => {
     const err = await createDatasource(createBody).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ApiError)
     expect((err as ApiError).details).toEqual({ level: 'WRITABLE', findings: [{ code: 'TABLE_WRITE', message: 'x' }] })
+  })
+})
+
+describe('metadata endpoints (US-16, US-17)', () => {
+  it('syncDatasourceMetadata POSTs to /sync without a body and returns the status, also when it failed', async () => {
+    fetchMock.mockResolvedValue(json(200, failedSync))
+
+    expect(await syncDatasourceMetadata(1)).toEqual(failedSync)
+    expect(call()).toEqual({ url: '/api/datasources/1/sync', method: 'POST', body: undefined })
+    expect((fetchMock.mock.calls[0][1]?.headers as Record<string, string>)['X-XSRF-TOKEN']).toBe('t1')
+  })
+
+  it('listSourceTables GETs /tables with the optional filters and the signal', async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(json(200, sampleTables)))
+    const controller = new AbortController()
+
+    expect(await listSourceTables(1, {}, controller.signal)).toEqual(sampleTables)
+    await listSourceTables(1, { q: 'order', schema: 'sample' })
+
+    expect(call(0)).toMatchObject({ url: '/api/datasources/1/tables', method: 'GET' })
+    expect(fetchMock.mock.calls[0][1]?.signal).toBe(controller.signal)
+    expect(call(1).url).toBe('/api/datasources/1/tables?q=order&schema=sample')
+  })
+
+  it('listSourceColumns and previewSourceTable pass schema and table as query parameters', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, productColumns)).mockResolvedValueOnce(json(200, productsPreview))
+
+    expect(await listSourceColumns(1, { schema: 'sample', table: '备注 表' })).toEqual(productColumns)
+    expect(await previewSourceTable(1, { schema: 'sample', table: 'products' })).toEqual(productsPreview)
+
+    expect(call(0)).toMatchObject({
+      url: '/api/datasources/1/columns?schema=sample&table=%E5%A4%87%E6%B3%A8+%E8%A1%A8',
+      method: 'GET',
+    })
+    expect(call(1)).toMatchObject({ url: '/api/datasources/1/table-preview?schema=sample&table=products', method: 'GET' })
+  })
+
+  it('previewSourceTable rejects with 502 QUERY_FAILED as an ApiError', async () => {
+    fetchMock.mockResolvedValue(json(502, { code: 'QUERY_FAILED', message: '数据源执行查询出错', requestId: 'r2' }))
+    const err = await previewSourceTable(1, { schema: 'sample', table: 'gone' }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect((err as ApiError).code).toBe('QUERY_FAILED')
   })
 })
