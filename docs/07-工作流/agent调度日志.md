@@ -164,4 +164,6 @@
 | 2026-12-04 | D Sprint 2 | reviewer（新开） | 审 PR #132（G3 QA 报告） | #103 / PR #132 | 完成，PASS（0 / 2 / 0），已合并 | 1 | 无 | 报告数字与 main CI 运行 47278525670 逐项对上；建议（§7 写清 PR 号、补 CI 运行编号）随 §6 一起改 |
 | 2026-12-04 | D Sprint 2 | reviewer（新开） | 审 PR #133（设计回写） | #104 / PR #133 | 完成，PASS（0 / 7 / 1），已合并 | 1 | 无 | 两项架构决定接受；DataType 搬迁单开小 issue、spec-samples 非法样例进 SpecValidator 验收，转 Sprint 3 计划；Condition javadoc 记进 #89，0000 年记进 #126；约 16 万 token |
 | 2026-12-04 | D Sprint 2 | reviewer（新开） | 审 PR #135（G3 记录与交接） | #134 / PR #135 | 打回，CHANGES（必须 2 / 建议 3 / 疑问 0） | 1 | 无 | 统筹者漏暂存，G3 记录、§8、PROGRESS 没进提交；§6 仍写 #104 进行中；锁定来源后 review-gate 的运行来源为 15368、按预期报红 |
-| 2026-12-04 | D Sprint 2 | reviewer（续用） | 复审 PR #135 | #134 / PR #135 | 结果见 PR #135 评审 | 2 | 无 | 同时确认锁定来源后 review-gate 能变绿 |
+| 2026-12-04 | D Sprint 2 | reviewer（续用） | 复审 PR #135 | #134 / PR #135 | 完成，PASS，已合并 | 2 | 无 | 同时确认锁定来源后 review-gate 能变绿（#131 评论已记） |
+| 2026-12-04 | D Sprint 3 | architect（新开） | 明细排序跳过 UNKNOWN 列（Sprint 3 前置） | #19 | 进行中 | 1 | 无 | 与 #138 并行；须在 #140、#142 开工前合入 |
+| 2026-12-04 | D Sprint 3 | backend-dev（新开） | DataType 移到 common.type | #138 | 进行中 | 1 | 无 | 计划 PR 评审期间先做（PR #133 评审已定） |
