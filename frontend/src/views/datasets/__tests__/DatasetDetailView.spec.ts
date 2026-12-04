@@ -1,0 +1,399 @@
+// Dataset detail (US-30～32, US-73, AC-01): info, field editing with version, preview tab, delete.
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type DOMWrapper, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { ElOption, ElSelect } from 'element-plus'
+import { ApiError } from '../../../api/errors'
+import type { Dataset, Role } from '../../../api/types'
+import { useAuthStore } from '../../../stores/auth'
+import { useUiStore } from '../../../stores/ui'
+import { ordersDataset, ordersPreview, productsDataset } from '../../../test/fixtures/datasets'
+import { currentUsers } from '../../../test/fixtures/users'
+import { formatDateTime } from '../../../utils/format'
+import DatasetDetailView from '../DatasetDetailView.vue'
+
+const api = vi.hoisted(() => ({
+  getDataset: vi.fn(),
+  updateDataset: vi.fn(),
+  deleteDataset: vi.fn(),
+  previewDataset: vi.fn(),
+}))
+vi.mock('../../../api/endpoints/datasets', () => api)
+
+const ui = vi.hoisted(() => ({
+  confirm: vi.fn(),
+  alert: vi.fn(),
+  success: vi.fn(),
+  handleApiError: vi.fn(),
+  showErrorToast: vi.fn(),
+  push: vi.fn(),
+}))
+vi.mock('element-plus', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('element-plus')>()),
+  ElMessageBox: { confirm: ui.confirm, alert: ui.alert },
+  ElMessage: { success: ui.success },
+}))
+vi.mock('../../../utils/handleError', () => ({
+  handleApiError: ui.handleApiError,
+  showErrorToast: ui.showErrorToast,
+}))
+vi.mock('vue-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-router')>()),
+  useRouter: () => ({ push: ui.push }),
+}))
+
+async function mountView(role: Role = 'EDITOR', dataset: Dataset = productsDataset): Promise<VueWrapper> {
+  api.getDataset.mockResolvedValue(dataset)
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const auth = useAuthStore()
+  auth.user = { ...currentUsers[role] }
+  auth.loaded = true
+  const wrapper = mount(DatasetDetailView, {
+    props: { datasetId: dataset.id },
+    global: { plugins: [pinia] },
+    attachTo: document.body,
+  })
+  await flushPromises()
+  return wrapper
+}
+
+function fieldRow(w: VueWrapper, columnName: string): DOMWrapper<Element> {
+  const tr = w
+    .get('[data-test="fields"]')
+    .findAll('.el-table__body tr')
+    .find((r) => r.find('[data-test="column-name"]').text() === columnName)
+  if (!tr) throw new Error(`no field ${columnName}`)
+  return tr
+}
+
+/** The el-select of a row (role or aggregation), to pick a value as a user would. */
+function select(w: VueWrapper, columnName: string, test: 'role-select' | 'aggregation-select') {
+  const el = fieldRow(w, columnName).get(`[data-test="${test}"]`).element
+  const found = w.findAllComponents(ElSelect).find((c) => c.element === el || c.element.contains(el) || el.contains(c.element))
+  if (!found) throw new Error(`no ${test} for ${columnName}`)
+  return found
+}
+
+async function setDisplayName(w: VueWrapper, columnName: string, value: string): Promise<void> {
+  await fieldRow(w, columnName).get('input[data-test="display-name-input"]').setValue(value)
+}
+
+const saveButton = (w: VueWrapper) => w.get('[data-test="save"]')
+
+beforeEach(() => {
+  for (const fn of [...Object.values(api), ...Object.values(ui)]) fn.mockReset()
+  api.previewDataset.mockResolvedValue(ordersPreview)
+  document.body.innerHTML = ''
+})
+
+describe('DatasetDetailView: page (US-30)', () => {
+  it('shows name, datasource, source table, owner, update time and the fields', async () => {
+    const w = await mountView()
+
+    expect(api.getDataset).toHaveBeenCalledWith(productsDataset.id)
+    expect(w.get('[data-test="title"]').text()).toBe('products')
+    expect(w.get('[data-test="info-datasource"]').text()).toContain('示例库（只读）')
+    expect(w.get('[data-test="info-datasource"]').text()).toContain('PostgreSQL')
+    expect(w.get('[data-test="info-source"]').text()).toBe('sample.products')
+    expect(w.get('[data-test="info-owner"]').text()).toBe('编辑者')
+    expect(w.get('[data-test="info-updated"]').text()).toBe(formatDateTime(productsDataset.updatedAt))
+
+    const names = w.findAll('[data-test="column-name"]').map((c) => c.text())
+    expect(names).toEqual(productsDataset.fields.map((f) => f.columnName))
+    // Column name and type are read-only text, never inputs (US-31).
+    expect(fieldRow(w, 'unit_price').get('[data-test="data-type"]').text()).toBe('小数')
+    expect(fieldRow(w, 'spec_json').get('[data-test="data-type"]').text()).toBe('未知类型')
+  })
+
+  it('a dataset that cannot be loaded: error shown, back to the list', async () => {
+    const err = new ApiError(404, { code: 'NOT_FOUND', message: '数据集不存在', details: { resourceType: 'DATASET' } })
+    api.getDataset.mockRejectedValue(err)
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAuthStore().user = { ...currentUsers.EDITOR }
+    mount(DatasetDetailView, { props: { datasetId: 9 }, global: { plugins: [pinia] } })
+    await flushPromises()
+    expect(ui.handleApiError).toHaveBeenCalledWith(err)
+    expect(ui.push).toHaveBeenCalledWith('/datasets')
+  })
+
+  it('left before the detail failed to load: no error, no navigation', async () => {
+    let fail: (e: unknown) => void = () => undefined
+    api.getDataset.mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAuthStore().user = { ...currentUsers.EDITOR }
+    const w = mount(DatasetDetailView, { props: { datasetId: 9 }, global: { plugins: [pinia] } })
+    w.unmount()
+    fail(new ApiError(404, { code: 'NOT_FOUND', message: '数据集不存在' }))
+    await flushPromises()
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(ui.push).not.toHaveBeenCalled()
+  })
+})
+
+describe('DatasetDetailView: entries by role and owner (AC-01)', () => {
+  it('the owner (EDITOR) can edit and delete', async () => {
+    const w = await mountView('EDITOR', productsDataset)
+    expect(w.find('[data-test="name-input"]').exists()).toBe(true)
+    expect(w.findAll('[data-test="display-name-input"]')).toHaveLength(productsDataset.fields.length)
+    expect(w.find('[data-test="save"]').exists()).toBe(true)
+    expect(w.find('[data-test="delete"]').exists()).toBe(true)
+  })
+
+  it('an EDITOR who is not the owner sees the fields read-only, no save, no delete', async () => {
+    const w = await mountView('EDITOR', ordersDataset)
+    expect(w.find('[data-test="name-input"]').exists()).toBe(false)
+    expect(w.find('[data-test="display-name-input"]').exists()).toBe(false)
+    expect(w.find('[data-test="role-select"]').exists()).toBe(false)
+    expect(w.find('[data-test="hidden-checkbox"]').exists()).toBe(false)
+    expect(w.find('[data-test="save"]').exists()).toBe(false)
+    expect(w.find('[data-test="delete"]').exists()).toBe(false)
+    expect(fieldRow(w, 'amount').get('[data-test="display-name"]').text()).toBe('金额')
+    expect(fieldRow(w, 'amount').get('[data-test="role"]').text()).toBe('度量')
+    expect(fieldRow(w, 'amount').get('[data-test="aggregation"]').text()).toBe('求和')
+    expect(fieldRow(w, 'payload').get('[data-test="hidden"]').text()).toBe('是')
+  })
+
+  it('ADMIN can edit and delete someone else\'s dataset', async () => {
+    const w = await mountView('ADMIN', productsDataset)
+    expect(w.find('[data-test="name-input"]').exists()).toBe(true)
+    expect(w.find('[data-test="delete"]').exists()).toBe(true)
+  })
+})
+
+describe('DatasetDetailView: field editing (US-31)', () => {
+  it('save is off until something changes; sends name, description, every field and the version', async () => {
+    const saved: Dataset = { ...productsDataset, version: 4, fields: productsDataset.fields.map((f) => (f.id === 202 ? { ...f, displayName: '商品名' } : f)) }
+    api.updateDataset.mockResolvedValue(saved)
+    const w = await mountView()
+    expect(saveButton(w).attributes('disabled')).toBeDefined()
+
+    await setDisplayName(w, 'product_name', '  商品名 ')
+    await fieldRow(w, 'category').get('[data-test="hidden-checkbox"] input').setValue(true)
+    await fieldRow(w, 'category').get('input[data-test="field-description-input"]').setValue('一级品类')
+    expect(saveButton(w).attributes('disabled')).toBeUndefined()
+    await saveButton(w).trigger('click')
+    await flushPromises()
+
+    expect(api.updateDataset).toHaveBeenCalledOnce()
+    const [id, body] = api.updateDataset.mock.calls[0]
+    expect(id).toBe(productsDataset.id)
+    expect(body.name).toBe('products')
+    expect(body.description).toBeNull()
+    expect(body.version).toBe(3)
+    expect(body.fields).toHaveLength(productsDataset.fields.length)
+    expect(body.fields.find((f: { id: number }) => f.id === 202)).toEqual({
+      id: 202, displayName: '商品名', role: 'DIMENSION', defaultAggregation: null, hidden: false, description: null,
+    })
+    expect(body.fields.find((f: { id: number }) => f.id === 203)).toMatchObject({ hidden: true, description: '一级品类' })
+    expect(body.fields.find((f: { id: number }) => f.id === 204)).toMatchObject({ role: 'MEASURE', defaultAggregation: 'SUM' })
+
+    expect(ui.success).toHaveBeenCalledWith('已保存')
+    // The saved dataset (new version) is now the baseline.
+    expect(saveButton(w).attributes('disabled')).toBeDefined()
+  })
+
+  it('renaming the dataset is a change too', async () => {
+    api.updateDataset.mockResolvedValue({ ...productsDataset, name: '商品', version: 4 })
+    const w = await mountView()
+    await w.get('input[data-test="name-input"]').setValue(' 商品 ')
+    await saveButton(w).trigger('click')
+    await flushPromises()
+    expect(api.updateDataset.mock.calls[0][1]).toMatchObject({ name: '商品', version: 3 })
+    expect(w.get('[data-test="title"]').text()).toBe('商品')
+  })
+
+  it('an empty or too long display name is shown under the field and blocks saving', async () => {
+    const w = await mountView()
+    await setDisplayName(w, 'category', '   ')
+    expect(fieldRow(w, 'category').get('[data-test="error-display-name"]').text()).toBe('请输入显示名')
+    expect(saveButton(w).attributes('disabled')).toBeDefined()
+    expect(w.get('[data-test="save-blocked"]').text()).toContain('先改正')
+
+    await setDisplayName(w, 'category', 'x'.repeat(65))
+    expect(fieldRow(w, 'category').get('[data-test="error-display-name"]').text()).toBe('显示名不超过 64 个字符')
+
+    await setDisplayName(w, 'category', '品类')
+    expect(fieldRow(w, 'category').find('[data-test="error-display-name"]').exists()).toBe(false)
+    expect(saveButton(w).attributes('disabled')).toBeUndefined()
+  })
+
+  it('dimension → measure: only the aggregations the type allows, COUNT preselected for text', async () => {
+    api.updateDataset.mockResolvedValue({ ...productsDataset, version: 4 })
+    const w = await mountView()
+    expect(fieldRow(w, 'category').get('[data-test="aggregation"]').text()).toBe('—')
+
+    select(w, 'category', 'role-select').vm.$emit('update:modelValue', 'MEASURE')
+    await flushPromises()
+    const agg = select(w, 'category', 'aggregation-select')
+    expect(agg.props('modelValue')).toBe('COUNT')
+    // Options of this select only (the dropdowns of all selects are teleported to body).
+    const labels = agg.findAllComponents(ElOption).map((o) => o.props('label'))
+    expect(labels).toEqual(['计数', '去重计数'])
+    // A number field offers all six.
+    const numberAgg = select(w, 'unit_price', 'aggregation-select').findAllComponents(ElOption).map((o) => o.props('label'))
+    expect(numberAgg).toEqual(['求和', '平均值', '最小值', '最大值', '计数', '去重计数'])
+
+    await saveButton(w).trigger('click')
+    await flushPromises()
+    const sent = api.updateDataset.mock.calls[0][1].fields.find((f: { id: number }) => f.id === 203)
+    expect(sent).toMatchObject({ role: 'MEASURE', defaultAggregation: 'COUNT' })
+  })
+
+  it('measure → dimension: the aggregation goes away and is sent as null', async () => {
+    api.updateDataset.mockResolvedValue({ ...productsDataset, version: 4 })
+    const w = await mountView()
+    select(w, 'unit_price', 'role-select').vm.$emit('update:modelValue', 'DIMENSION')
+    await flushPromises()
+    expect(fieldRow(w, 'unit_price').find('[data-test="aggregation-select"]').exists()).toBe(false)
+    await saveButton(w).trigger('click')
+    await flushPromises()
+    const sent = api.updateDataset.mock.calls[0][1].fields.find((f: { id: number }) => f.id === 204)
+    expect(sent).toMatchObject({ role: 'DIMENSION', defaultAggregation: null })
+  })
+
+  it('an UNKNOWN field can only be a dimension', async () => {
+    const w = await mountView()
+    const role = select(w, 'spec_json', 'role-select')
+    expect(role.props('disabled')).toBe(true)
+  })
+
+  it('revert drops the edits', async () => {
+    const w = await mountView()
+    await setDisplayName(w, 'category', '品类')
+    await w.get('[data-test="revert"]').trigger('click')
+    await flushPromises()
+    expect((fieldRow(w, 'category').get('input[data-test="display-name-input"]').element as HTMLInputElement).value).toBe('category')
+    expect(saveButton(w).attributes('disabled')).toBeDefined()
+  })
+
+  it('VALIDATION_FAILED: the backend field errors show under their fields', async () => {
+    api.updateDataset.mockRejectedValue(
+      new ApiError(400, {
+        code: 'VALIDATION_FAILED',
+        message: '参数不合法',
+        requestId: 'r',
+        fieldErrors: [{ field: 'fields[3].defaultAggregation', code: 'INVALID_VALUE', message: '聚合与类型不兼容' }],
+      }),
+    )
+    const w = await mountView()
+    await setDisplayName(w, 'category', '品类')
+    await saveButton(w).trigger('click')
+    await flushPromises()
+
+    const [err, options] = ui.handleApiError.mock.calls[0]
+    expect(err.code).toBe('VALIDATION_FAILED')
+    // handleApiError is mocked: hand the errors over as it would.
+    options.onFieldErrors({ 'fields[3].defaultAggregation': '聚合与类型不兼容' }, err)
+    await flushPromises()
+    expect(fieldRow(w, 'unit_price').get('[data-test="error-aggregation"]').text()).toBe('聚合与类型不兼容')
+  })
+
+  it('409 VERSION_CONFLICT: goes to the conflict dialog; "重新加载" fetches the dataset and drops the edits', async () => {
+    const conflict = new ApiError(409, { code: 'VERSION_CONFLICT', message: '已被修改', requestId: 'r', details: { currentVersion: 4 } })
+    api.updateDataset.mockRejectedValue(conflict)
+    const w = await mountView()
+    await setDisplayName(w, 'category', '品类')
+    await saveButton(w).trigger('click')
+    await flushPromises()
+    expect(ui.handleApiError).toHaveBeenCalledWith(conflict, expect.any(Object))
+    // Nothing is overwritten: the edit is still there.
+    expect((fieldRow(w, 'category').get('input[data-test="display-name-input"]').element as HTMLInputElement).value).toBe('品类')
+
+    // The dialog's reload is this page's (registered with useConflictReload).
+    const store = useUiStore()
+    store.openConflict(conflict)
+    api.getDataset.mockResolvedValue({ ...productsDataset, version: 4, name: '别人改的名字' })
+    await store.conflict?.reload()
+    await flushPromises()
+    expect(api.getDataset).toHaveBeenCalledTimes(2)
+    expect(w.get('[data-test="title"]').text()).toBe('别人改的名字')
+    expect((fieldRow(w, 'category').get('input[data-test="display-name-input"]').element as HTMLInputElement).value).toBe('category')
+  })
+
+  it('save is disabled while the request runs', async () => {
+    api.updateDataset.mockReturnValue(new Promise(() => undefined))
+    const w = await mountView()
+    await setDisplayName(w, 'category', '品类')
+    await saveButton(w).trigger('click')
+    await saveButton(w).trigger('click')
+    expect(api.updateDataset).toHaveBeenCalledOnce()
+    expect(saveButton(w).attributes('disabled')).toBeDefined()
+  })
+})
+
+describe('DatasetDetailView: preview tab (US-32)', () => {
+  it('loads only when opened; display names as headers, no hidden field, truncation notice', async () => {
+    const w = await mountView('EDITOR', ordersDataset)
+    expect(api.previewDataset).not.toHaveBeenCalled()
+
+    await w.get('#tab-preview').trigger('click')
+    await flushPromises()
+
+    expect(api.previewDataset).toHaveBeenCalledWith(ordersDataset.id, expect.any(AbortSignal))
+    const preview = w.get('[data-testid="dataset-preview"]')
+    const headers = preview.findAll('[data-testid="preview-header"]').map((h) => h.find('span').text())
+    expect(headers).toEqual(['区域', '下单日期', '创建时间', '金额', '数量', '是否已付款', '备注'])
+    expect(headers).not.toContain('原始报文')
+    expect(preview.get('[data-testid="truncated-notice"]').text()).toBe('结果已截断，只显示前 2 行')
+    expect(preview.findAll('.el-table__body tbody tr')).toHaveLength(2)
+  })
+
+  it('reloads after the fields were saved (new version)', async () => {
+    api.updateDataset.mockResolvedValue({ ...productsDataset, version: 4 })
+    const w = await mountView()
+    await w.get('#tab-preview').trigger('click')
+    await flushPromises()
+    expect(api.previewDataset).toHaveBeenCalledTimes(1)
+
+    await w.get('#tab-fields').trigger('click')
+    await setDisplayName(w, 'category', '品类')
+    await saveButton(w).trigger('click')
+    await flushPromises()
+    expect(api.previewDataset).toHaveBeenCalledTimes(2)
+  })
+
+  it('502 QUERY_FAILED: says the source table may have changed, with the request ID', async () => {
+    api.previewDataset.mockRejectedValue(new ApiError(502, { code: 'QUERY_FAILED', message: '执行出错', requestId: 'req-9' }))
+    const w = await mountView()
+    await w.get('#tab-preview').trigger('click')
+    await flushPromises()
+    const error = w.get('[data-testid="dataset-preview-error"]')
+    expect(error.text()).toContain('来源表可能已在数据源里被删除或修改')
+    expect(error.text()).toContain('req-9')
+  })
+
+  it('all fields hidden: says there is nothing to show', async () => {
+    api.previewDataset.mockResolvedValue({ columns: [], rows: [], rowCount: 0, truncated: false, limit: 100 })
+    const w = await mountView()
+    await w.get('#tab-preview').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="dataset-preview-no-columns"]').text()).toContain('所有字段都已隐藏')
+  })
+})
+
+describe('DatasetDetailView: delete (US-30, US-72)', () => {
+  it('asks first, deletes, goes back to the list', async () => {
+    ui.confirm.mockResolvedValue('confirm')
+    api.deleteDataset.mockResolvedValue(undefined)
+    const w = await mountView()
+    await w.get('[data-test="delete"]').trigger('click')
+    await flushPromises()
+    expect(ui.confirm.mock.calls[0][0]).toContain('products')
+    expect(api.deleteDataset).toHaveBeenCalledWith(productsDataset.id)
+    expect(ui.push).toHaveBeenCalledWith('/datasets')
+  })
+
+  it('409 RESOURCE_IN_USE: explains and stays', async () => {
+    ui.confirm.mockResolvedValue('confirm')
+    ui.alert.mockResolvedValue('confirm')
+    api.deleteDataset.mockRejectedValue(new ApiError(409, { code: 'RESOURCE_IN_USE', message: 'x' }))
+    const w = await mountView()
+    await w.get('[data-test="delete"]').trigger('click')
+    await flushPromises()
+    expect(ui.alert.mock.calls[0][0]).toContain('仍被图表或仪表盘筛选器引用，不能删除')
+    expect(ui.push).not.toHaveBeenCalled()
+  })
+})
