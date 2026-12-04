@@ -128,10 +128,22 @@ class TemporalFiltersTest {
                 .isEqualTo(range(PAID, LocalDateTime.of(2024, 2, 28, 0, 0), LocalDateTime.of(2024, 3, 1, 0, 0)));
     }
 
+    /** Year 10000 is not a MySQL date-time, so the day after 9999-12-31 is not used (TimeZoneQueryIT runs these). */
     @Test
-    void theLastDayOfTheRangeEndsInYear10000() {
-        assertThat(of(TIME, TemporalFilters.Operator.LTE, "9999-12-31"))
-                .isEqualTo(new Compare(TIME, Operator.LT, LocalDateTime.of(10000, 1, 1, 0, 0)));
+    void theLastDayEndsAtItsLastMicrosecond() {
+        LocalDateTime last = LocalDateTime.of(9999, 12, 31, 23, 59, 59, 999_999_000);
+        LocalDateTime start = LocalDateTime.of(9999, 12, 31, 0, 0);
+
+        assertThat(of(TIME, TemporalFilters.Operator.LTE, "9999-12-31")).isEqualTo(new Compare(TIME, Operator.LTE, last));
+        assertThat(of(TIME, TemporalFilters.Operator.GT, "9999-12-31")).isEqualTo(new Compare(TIME, Operator.GT, last));
+        assertThat(of(TIME, TemporalFilters.Operator.EQ, "9999-12-31")).isEqualTo(new Condition.And(List.of(
+                new Compare(TIME, Operator.GTE, start), new Compare(TIME, Operator.LTE, last))));
+        assertThat(of(PAID, TemporalFilters.Operator.BETWEEN, "2026-01-01", "9999-12-31")).isEqualTo(new Condition.And(
+                List.of(new Compare(PAID, Operator.GTE, NEXT), new Compare(PAID, Operator.LTE, last))));
+        // The day before still uses the next day.
+        assertThat(of(TIME, TemporalFilters.Operator.LTE, "9999-12-30")).isEqualTo(new Compare(TIME, Operator.LT, start));
+        assertThat(of(DAY, TemporalFilters.Operator.GT, "9999-12-31"))
+                .isEqualTo(new Compare(DAY, Operator.GT, LocalDate.of(9999, 12, 31)));
     }
 
     // ---- invalid input -----------------------------------------------------------------------------

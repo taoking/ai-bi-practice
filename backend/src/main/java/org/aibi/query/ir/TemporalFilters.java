@@ -27,7 +27,9 @@ import org.aibi.query.result.DataType;
  *   <li>A {@code DATE} column, or a date-time value: compared literally, {@code BETWEEN} includes both ends.</li>
  *   <li>A date-only value on a {@code DATETIME} column means the whole day: {@code EQ d} → {@code [d, d+1)};
  *       {@code GT d} → {@code >= d+1}; {@code GTE d} → {@code >= d}; {@code LT d} → {@code < d};
- *       {@code LTE d} → {@code < d+1}; {@code BETWEEN [a, b]} → {@code >= a AND < b+1}, all at 00:00:00.</li>
+ *       {@code LTE d} → {@code < d+1}; {@code BETWEEN [a, b]} → {@code >= a AND < b+1}, all at 00:00:00. There is
+ *       no day after 9999-12-31, so there {@code < d+1} is {@code <= 9999-12-31 23:59:59.999999} and
+ *       {@code >= d+1} is {@code >} that.</li>
  * </ul>
  */
 public final class TemporalFilters {
@@ -48,6 +50,15 @@ public final class TemporalFilters {
             .withResolverStyle(ResolverStyle.STRICT);
     private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss")
             .withResolverStyle(ResolverStyle.STRICT);
+
+    /** The last day a value can name (years 0001 to 9999). */
+    static final LocalDate LAST_DAY = LocalDate.of(9999, 12, 31);
+    /**
+     * Stands in for "the next day" after {@link #LAST_DAY}: year 10000 is not a valid MySQL {@code DATETIME} /
+     * {@code TIMESTAMP} value, so the bound becomes {@code <= 9999-12-31 23:59:59.999999} (or {@code >} it). Both
+     * databases store at most microseconds, so this is the same set of rows.
+     */
+    static final LocalDateTime LAST_MICROSECOND = LocalDateTime.of(9999, 12, 31, 23, 59, 59, 999_999_000);
 
     private TemporalFilters() {
     }
@@ -114,19 +125,20 @@ public final class TemporalFilters {
                         + " needs two dates or two date-times, not one of each");
             }
             if (first instanceof LocalDate from && column.type() == DataType.DATETIME) {
-                return range(column, from.atStartOfDay(), ((LocalDate) second).plusDays(1).atStartOfDay());
+                return new Condition.And(List.of(compare(column, Condition.Operator.GTE, from.atStartOfDay()),
+                        beforeNextDay(column, (LocalDate) second)));
             }
             return new Condition.Between(column, first, second);
         }
         if (first instanceof LocalDate day && column.type() == DataType.DATETIME) {
             LocalDateTime start = day.atStartOfDay();
-            LocalDateTime next = day.plusDays(1).atStartOfDay();
             return switch (operator) {
-                case EQ -> range(column, start, next);
-                case GT -> compare(column, Condition.Operator.GTE, next);
+                case EQ -> new Condition.And(List.of(compare(column, Condition.Operator.GTE, start),
+                        beforeNextDay(column, day)));
+                case GT -> fromNextDay(column, day);
                 case GTE -> compare(column, Condition.Operator.GTE, start);
                 case LT -> compare(column, Condition.Operator.LT, start);
-                case LTE -> compare(column, Condition.Operator.LT, next);
+                case LTE -> beforeNextDay(column, day);
                 case BETWEEN -> throw new AssertionError("handled above");
             };
         }
@@ -147,10 +159,16 @@ public final class TemporalFilters {
                         + " value for " + column.name()));
     }
 
-    /** {@code column >= from AND column < to}. */
-    private static Condition range(ColumnRef column, LocalDateTime from, LocalDateTime to) {
-        return new Condition.And(List.of(compare(column, Condition.Operator.GTE, from),
-                compare(column, Condition.Operator.LT, to)));
+    /** {@code column < day+1 00:00:00}; for 9999-12-31 {@code column <= }{@link #LAST_MICROSECOND}. */
+    private static Condition beforeNextDay(ColumnRef column, LocalDate day) {
+        return day.equals(LAST_DAY) ? compare(column, Condition.Operator.LTE, LAST_MICROSECOND)
+                : compare(column, Condition.Operator.LT, day.plusDays(1).atStartOfDay());
+    }
+
+    /** {@code column >= day+1 00:00:00}; for 9999-12-31 {@code column > }{@link #LAST_MICROSECOND}. */
+    private static Condition fromNextDay(ColumnRef column, LocalDate day) {
+        return day.equals(LAST_DAY) ? compare(column, Condition.Operator.GT, LAST_MICROSECOND)
+                : compare(column, Condition.Operator.GTE, day.plusDays(1).atStartOfDay());
     }
 
     private static Condition compare(ColumnRef column, Condition.Operator operator, Object value) {
