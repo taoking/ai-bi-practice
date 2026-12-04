@@ -62,7 +62,7 @@ export interface ChartTypeModule<S extends ChartSpec = ChartSpec> {
   /** Style options of a new chart of this type (chart-type options from the contract, nothing ECharts-specific). */
   defaultOptions(): NonNullable<S['options']>
   /**
-   * Checks beyond the contract rules R1～R18, which `spec/validate.ts` already covers. Called only
+   * Checks beyond the contract rules R1～R19, which `spec/validate.ts` already covers. Called only
    * for a structurally valid spec whose dataset exists. Usually returns `[]`.
    */
   validate(spec: S, fields: readonly SpecField[]): SpecIssue[]

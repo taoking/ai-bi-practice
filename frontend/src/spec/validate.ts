@@ -1,11 +1,11 @@
-// Front-end check of a chart spec, the same rules R1～R18 as the backend (openapi.yaml `ChartSpec`,
+// Front-end check of a chart spec, the same rules R1～R19 as the backend (openapi.yaml `ChartSpec`,
 // PRD US-40). It only improves the editing experience: the backend check is the one that counts.
 //
-// Order: issues are listed rule by rule, R1 → R18, like the backend checks them, so the first
+// Order: issues are listed rule by rule, R1 → R19, like the backend checks them, so the first
 // issue is the one the backend would report (架构 §5.3, spec-samples/README.md). Within a rule they
 // follow the property order of the schema. Later rules skip some items that already failed an
 // earlier rule (R10 and R18 skip filters whose field was not found or whose operator is not
-// allowed, R6 / R7 skip unknown fields, etc.), but not all: R9 and R17 count the values of every
+// allowed, R6 / R7 skip unknown fields, R19 skips sort keys that failed R4 or R12, etc.), but not all: R9 and R17 count the values of every
 // filter, so one filter can get an R8 issue (`filters[i].operator`) and an R9 issue
 // (`filters[i].values`) at once. Issues with the same path and reason are reported once.
 //
@@ -83,7 +83,7 @@ export interface SpecCheck {
 }
 
 /**
- * Checks `input` against R1～R18 and lists the issues, the backend's first issue first. Every chart
+ * Checks `input` against R1～R19 and lists the issues, the backend's first issue first. Every chart
  * type counts as available unless `ctx.isChartTypeAvailable` says otherwise.
  *
  * Not for UI code (eslint.config.js forbids the import there): editors and renderers call
@@ -278,7 +278,7 @@ function checkArray(
   return value
 }
 
-// ---------- R4～R18: meaning ----------
+// ---------- R4～R19: meaning ----------
 
 function checkSemantics(spec: ParsedSpec, fields: readonly SpecField[], maxRows: number, out: SpecIssue[]): void {
   const byId = new Map(fields.map((f) => [f.id, f]))
@@ -359,7 +359,8 @@ function checkSemantics(spec: ParsedSpec, fields: readonly SpecField[], maxRows:
     add('limit', 'LIMIT_EXCEEDED', `limit 不能超过 ${maxRows}`)
   }
 
-  // R12: at most 3 sort keys, each matching a selected item.
+  // R12: at most 3 sort keys, each matching a selected item. Keys that pass R4 and R12 go on to R19.
+  const matchedSorts: { s: Sort; i: number }[] = []
   if (shape.hasSorts) {
     if (sorts.length > MAX_SORTS) add('sorts', 'SORT_KEY_INVALID', `排序最多 ${MAX_SORTS} 个`)
     const detail = spec.mode === 'DETAIL'
@@ -370,7 +371,8 @@ function checkSemantics(spec: ParsedSpec, fields: readonly SpecField[], maxRows:
         : s.aggregation !== undefined
           ? channels.measures.some((m) => m.fieldId === s.fieldId && m.aggregation === s.aggregation)
           : [...channels.dimensions, ...channels.series].some((d) => d.fieldId === s.fieldId)
-      if (!ok) add(`sorts[${i}]`, 'SORT_KEY_INVALID', '排序键必须是已选的维度、度量或明细列')
+      if (ok) matchedSorts.push({ s, i })
+      else add(`sorts[${i}]`, 'SORT_KEY_INVALID', '排序键必须是已选的维度、度量或明细列')
     })
   }
 
@@ -429,6 +431,14 @@ function checkSemantics(spec: ParsedSpec, fields: readonly SpecField[], maxRows:
         add(`filters[${i}].values[${j}]`, 'VALUE_TYPE_MISMATCH', `字符串最长 ${MAX_STRING_VALUE_LENGTH} 个字符`)
       }
     })
+  }
+
+  // R19: no sorting by UNKNOWN fields. Only keys that passed R4 and R12, and only detail columns:
+  // an UNKNOWN dimension or measure already failed R14 / R6 and is not reported again (contract).
+  for (const { s, i } of matchedSorts) {
+    if (spec.mode === 'DETAIL' && typeOf(s.fieldId) === 'UNKNOWN') {
+      add(`sorts[${i}].fieldId`, 'SORT_FIELD_TYPE_UNSUPPORTED', '未知类型的字段不能用来排序')
+    }
   }
 }
 

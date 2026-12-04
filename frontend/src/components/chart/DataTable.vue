@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Table view of a chart (US-42): pages the fetched rows (20 / 50 / 100 per page) and sorts them
 // client-side when a header is clicked. Sorting in the editor (a new query) comes in Sprint 3.
+// UNKNOWN columns have no header sort (#19): their cells are all empty.
 // Emits `rendered` once the current data is in the DOM (US-47 `data-render-state`).
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ElPagination, ElTable, ElTableColumn } from 'element-plus'
@@ -24,11 +25,25 @@ const emit = defineEmits<{ rendered: [] }>()
 
 const page = ref(1)
 const size = ref(props.pageSize)
+/** UNKNOWN columns cannot be sorted (US-42, openapi.yaml `ChartSpec` R19). */
+function canSort(column: ResultColumn): boolean {
+  return column.dataType !== 'UNKNOWN'
+}
+
+/**
+ * The el-table column's key. A column that turns UNKNOWN (or back) gets a new el-table column, so
+ * el-table drops its arrow with the old one, as when a column is dropped (see `sort` below).
+ */
+function columnKey(column: ResultColumn): string {
+  return canSort(column) ? column.key : `${column.key}:unsortable`
+}
+
 /**
  * The header sort, by column key (like el-table's own sort state): new data with reordered
  * columns keeps sorting the same column. When that column is gone the sort is cleared, not just
  * paused: el-table drops its arrow with the column, so a sort that came back with the column
- * would reorder the rows under a header with no arrow (PR #112 review).
+ * would reorder the rows under a header with no arrow (PR #112 review). Same when the column comes
+ * back as UNKNOWN, which has no sort.
  */
 const sort = ref<{ key: string; direction: SortDirection } | null>(null)
 
@@ -36,7 +51,7 @@ watch(
   () => props.columns,
   (columns) => {
     const s = sort.value
-    if (s && !columns.some((c) => c.key === s.key)) sort.value = null
+    if (s && !columns.some((c) => c.key === s.key && canSort(c))) sort.value = null
   },
 )
 
@@ -65,7 +80,8 @@ interface SortChange {
 }
 
 function onSortChange({ prop, order }: SortChange): void {
-  sort.value = prop && order ? { key: prop, direction: order === 'ascending' ? 'ASC' : 'DESC' } : null
+  const sortable = props.columns.some((c) => c.key === prop && canSort(c))
+  sort.value = prop && order && sortable ? { key: prop, direction: order === 'ascending' ? 'ASC' : 'DESC' } : null
   page.value = 1
 }
 
@@ -124,12 +140,12 @@ function cell(row: Record<string, CellValue>, column: ResultColumn): string {
     >
       <el-table-column
         v-for="column in columns"
-        :key="column.key"
+        :key="columnKey(column)"
         :prop="column.key"
         :label="column.label"
         :align="column.kind === 'MEASURE' ? 'right' : 'left'"
         min-width="100"
-        sortable="custom"
+        :sortable="canSort(column) ? 'custom' : false"
         show-overflow-tooltip
       >
         <template #default="{ row }">
