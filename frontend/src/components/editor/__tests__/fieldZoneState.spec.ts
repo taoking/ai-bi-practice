@@ -278,3 +278,45 @@ describe('placeIssues', () => {
     expect(placed.other.map((i) => i.path)).toEqual(['chartType', 'sorts[0]', 'dimensionsX'])
   })
 })
+
+describe('series and detail columns (#146: zones from the chart type channels)', () => {
+  it('keeps dimensions and series one set (R13) and refuses UNKNOWN there (R14)', () => {
+    const v = ok(addField(emptyFieldZone(), REGION, 'dimensions'))
+    expect(addField(v, REGION, 'series')).toEqual({ ok: false, reason: '「区域」已在维度区' })
+    const withSeries = ok(addField(v, ORDER_DATE, 'series'))
+    expect(withSeries.series).toEqual([{ fieldId: 102 }])
+    expect(addField(withSeries, ORDER_DATE, 'dimensions')).toEqual({ ok: false, reason: '「下单日期」已在系列区' })
+    expect(addField(v, PAYLOAD, 'series')).toEqual({ ok: false, reason: '「原始报文」是未知类型，不能作为维度' })
+  })
+
+  it('takes UNKNOWN fields as detail columns, once each', () => {
+    const v = ok(addField(emptyFieldZone(), PAYLOAD, 'columns'))
+    expect(v.columns).toEqual([{ fieldId: 107 }])
+    expect(addField(v, PAYLOAD, 'columns')).toEqual({ ok: false, reason: '「原始报文」已在列区' })
+  })
+
+  it('moves, removes and re-grains items of a zone the value did not have yet', () => {
+    const v = ok(addField(ok(addField(emptyFieldZone(), REGION, 'columns')), AMOUNT, 'columns'))
+    expect(moveItem(v, 'columns', 1, 0).columns).toEqual([{ fieldId: 104 }, { fieldId: 101 }])
+    expect(removeItem(v, 'columns', 0).columns).toEqual([{ fieldId: 104 }])
+    const s = ok(addField(emptyFieldZone(), CREATED_AT, 'series'))
+    expect(setTimeGrain(s, 0, 'MONTH', 'series').series).toEqual([{ fieldId: 103, timeGrain: 'MONTH' }])
+    const moved = ok(moveBetweenZones(s, 'series', 0, 'dimensions', undefined, CREATED_AT))
+    expect(moved).toMatchObject({ dimensions: [{ fieldId: 103 }], series: [] })
+  })
+
+  it('builds the spec with only the lists the value has', () => {
+    const ctx = { registry: barRegistry(), chartType: 'BAR' as const, datasetId: 1, fields }
+    expect(buildSpec(emptyFieldZone(), ctx)).not.toHaveProperty('series')
+    expect(buildSpec({ ...emptyFieldZone(), series: [{ fieldId: 101 }] }, ctx)).toHaveProperty('series', [
+      { fieldId: 101 },
+    ])
+  })
+
+  it('places issues of series and columns on their zones', () => {
+    const issue = (path: string) => ({ path, reason: 'CHANNEL_COUNT' as const, message: path })
+    const placed = placeIssues([issue('series'), issue('columns[0].fieldId')])
+    expect(placed.zones.series.map((i) => i.path)).toEqual(['series'])
+    expect(placed.items.columns.get(0)?.map((i) => i.path)).toEqual(['columns[0].fieldId'])
+  })
+})
