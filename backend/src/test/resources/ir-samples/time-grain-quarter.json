@@ -1,0 +1,9 @@
+{
+  "description": "QUARTER on a DATETIME without time zone (order_time), filtered by a date range",
+  "columns": {"order_time": "DATETIME", "order_date": "DATE", "amount": "DECIMAL"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"dimensions": [{"column": "order_time", "timeGrain": "QUARTER"}], "measures": [{"column": "amount", "aggregation": "SUM"}]},
+  "filter": {"op": "BETWEEN", "column": "order_date", "values": ["2025-01-01", "2025-12-31"]},
+  "sorts": [{"output": 0, "direction": "ASC"}],
+  "limit": 100
+}

@@ -1,0 +1,1 @@
+SELECT date_trunc('day', "paid_at")::date, COUNT("order_id"), SUM("amount") FROM "sample"."sales_orders" WHERE ("paid_at" IS NULL OR ("paid_at" >= ? AND "paid_at" < ?)) GROUP BY date_trunc('day', "paid_at")::date ORDER BY date_trunc('day', "paid_at")::date ASC NULLS LAST LIMIT 101

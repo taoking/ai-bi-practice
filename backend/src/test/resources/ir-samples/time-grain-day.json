@@ -1,0 +1,15 @@
+{
+  "description": "DAY on a time-zone aware DATETIME (paid_at): truncated in the session time zone, null bucket last",
+  "columns": {"paid_at": "DATETIME_TZ", "order_id": "INTEGER", "amount": "DECIMAL"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"dimensions": [{"column": "paid_at", "timeGrain": "DAY"}], "measures": [{"column": "order_id", "aggregation": "COUNT"}, {"column": "amount", "aggregation": "SUM"}]},
+  "filter": {"op": "OR", "conditions": [
+    {"op": "IS_NULL", "column": "paid_at"},
+    {"op": "AND", "conditions": [
+      {"op": "GTE", "column": "paid_at", "value": "2025-12-28T00:00:00"},
+      {"op": "LT", "column": "paid_at", "value": "2026-01-06T00:00:00"}
+    ]}
+  ]},
+  "sorts": [{"output": 0, "direction": "ASC"}],
+  "limit": 100
+}

@@ -12,8 +12,8 @@ public interface SqlGenerator {
 
     /**
      * @param kind the datasource's database type, which picks the dialect
-     * @throws UnsupportedOperationException for IR shapes the generator does not handle yet: time grains until
-     *                                       #97, SQL datasets until Sprint 4
+     * @throws UnsupportedOperationException for IR shapes the generator does not handle yet: SQL datasets until
+     *                                       Sprint 4, v2 metric references
      */
     RenderedSql generate(QueryIr ir, DatabaseKind kind);
 }

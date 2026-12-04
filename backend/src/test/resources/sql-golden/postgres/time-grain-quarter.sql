@@ -1,0 +1,1 @@
+SELECT date_trunc('quarter', "order_time")::date, SUM("amount") FROM "sample"."sales_orders" WHERE "order_date" BETWEEN ? AND ? GROUP BY date_trunc('quarter', "order_time")::date ORDER BY date_trunc('quarter', "order_time")::date ASC NULLS LAST LIMIT 101

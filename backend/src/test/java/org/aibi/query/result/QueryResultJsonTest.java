@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Test;
 /**
  * The JSON of {@link QueryResult} (openapi.yaml {@code QueryResult}, PRD US-24, 数据模型 §4.3, ADR-007 rule 4).
  * The cell form must not depend on the mapper's settings, so it is checked with a default mapper and with one whose
- * date and number settings are the opposite.
+ * date setting is the opposite ({@code WRITE_DATES_AS_TIMESTAMPS}; the number settings are left at their defaults).
  */
 class QueryResultJsonTest {
 

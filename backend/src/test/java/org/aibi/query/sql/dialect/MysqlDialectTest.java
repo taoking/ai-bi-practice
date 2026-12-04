@@ -73,6 +73,15 @@ class MysqlDialectTest {
         assertThat(mysql.renderNullsLast("AVG(`a`)", OrderItem.Direction.DESC)).isEqualTo("AVG(`a`) IS NULL, AVG(`a`) DESC");
     }
 
+    /** ONLY_FULL_GROUP_BY rejects {@code DATE(`a`) IS NULL} when grouped by {@code DATE(`a`)} (1055, #97). */
+    @Test
+    void groupedExpressionsTakeTheNullFlagThroughAnyValue() {
+        assertThat(mysql.renderGroupedNullsLast("DATE(`a`)", OrderItem.Direction.ASC))
+                .isEqualTo("ANY_VALUE(DATE(`a`)) IS NULL, DATE(`a`) ASC");
+        assertThat(mysql.renderGroupedNullsLast("MAKEDATE(YEAR(`a`), 1)", OrderItem.Direction.DESC))
+                .isEqualTo("ANY_VALUE(MAKEDATE(YEAR(`a`), 1)) IS NULL, MAKEDATE(YEAR(`a`), 1) DESC");
+    }
+
     @Test
     void capabilities() {
         assertThat(mysql.capabilities()).isEqualTo(new DialectCapabilities(false, false));
@@ -121,12 +130,26 @@ class MysqlDialectTest {
         assertThat(mysql.mapError(new SQLException("no state"))).isEqualTo(ErrorCode.QUERY_FAILED);
     }
 
-    // ---- left for other issues -----------------------------------------------------------------
+    // ---- time buckets (US-23, ADR-003 rule 7) --------------------------------------------------
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
+            "DAY     | DATE(`d`)",
+            "WEEK    | DATE_SUB(DATE(`d`), INTERVAL WEEKDAY(`d`) DAY)",
+            "MONTH   | CAST(DATE_FORMAT(`d`, '%Y-%m-01') AS DATE)",
+            "QUARTER | DATE_ADD(MAKEDATE(YEAR(`d`), 1), INTERVAL (QUARTER(`d`) - 1) QUARTER)",
+            "YEAR    | MAKEDATE(YEAR(`d`), 1)"})
+    void timeBucketsTruncateToADate(TimeGrain grain, String sql) {
+        assertThat(mysql.renderTimeBucket("`d`", grain)).isEqualTo(sql);
+    }
 
     @ParameterizedTest
     @EnumSource(TimeGrain.class)
-    void timeBucketsArriveWithIssue97(TimeGrain grain) {
-        assertThatThrownBy(() -> mysql.renderTimeBucket("`order_date`", grain))
-                .isInstanceOf(UnsupportedOperationException.class).hasMessageContaining("#97");
+    void timeBucketsOnlyWrapTheRenderedExpression(TimeGrain grain) {
+        String sql = mysql.renderTimeBucket("`a``b`", grain);
+
+        assertThat(sql).contains("`a``b`").doesNotContain("?").doesNotContain(";");
+        assertThatThrownBy(() -> mysql.renderTimeBucket(null, grain)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> mysql.renderTimeBucket("`x`", null)).isInstanceOf(NullPointerException.class);
     }
 }

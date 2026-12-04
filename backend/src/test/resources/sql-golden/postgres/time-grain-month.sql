@@ -1,0 +1,1 @@
+SELECT date_trunc('month', "order_date")::date, "region", AVG("quantity"), AVG("unit_price"), AVG("discount"), AVG("amount") FROM "sample"."sales_orders" GROUP BY date_trunc('month', "order_date")::date, "region" ORDER BY date_trunc('month', "order_date")::date ASC NULLS LAST, "region" ASC NULLS LAST LIMIT 1001

@@ -69,6 +69,8 @@ class PostgresDialectTest {
     void nullsSortLastInBothDirections() {
         assertThat(pg.renderNullsLast("\"a\"", OrderItem.Direction.ASC)).isEqualTo("\"a\" ASC NULLS LAST");
         assertThat(pg.renderNullsLast("SUM(\"a\")", OrderItem.Direction.DESC)).isEqualTo("SUM(\"a\") DESC NULLS LAST");
+        assertThat(pg.renderGroupedNullsLast("date_trunc('week', \"a\")::date", OrderItem.Direction.ASC))
+                .isEqualTo("date_trunc('week', \"a\")::date ASC NULLS LAST");
     }
 
     @Test
@@ -99,13 +101,27 @@ class PostgresDialectTest {
         assertThat(pg.containsPattern(text)).isEqualTo(pattern);
     }
 
-    // ---- left for other issues -----------------------------------------------------------------
+    // ---- time buckets (US-23, ADR-003 rule 7) --------------------------------------------------
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
+            "DAY     | date_trunc('day', \"order_date\")::date",
+            "WEEK    | date_trunc('week', \"order_date\")::date",
+            "MONTH   | date_trunc('month', \"order_date\")::date",
+            "QUARTER | date_trunc('quarter', \"order_date\")::date",
+            "YEAR    | date_trunc('year', \"order_date\")::date"})
+    void timeBucketsTruncateToADate(TimeGrain grain, String sql) {
+        assertThat(pg.renderTimeBucket("\"order_date\"", grain)).isEqualTo(sql);
+    }
 
     @ParameterizedTest
     @EnumSource(TimeGrain.class)
-    void timeBucketsArriveWithIssue97(TimeGrain grain) {
-        assertThatThrownBy(() -> pg.renderTimeBucket("\"order_date\"", grain))
-                .isInstanceOf(UnsupportedOperationException.class).hasMessageContaining("#97");
+    void timeBucketsOnlyWrapTheRenderedExpression(TimeGrain grain) {
+        String sql = pg.renderTimeBucket("\"a\"\"b\"", grain);
+
+        assertThat(sql).contains(", \"a\"\"b\")").doesNotContain("?").doesNotContain(";");
+        assertThatThrownBy(() -> pg.renderTimeBucket(null, grain)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> pg.renderTimeBucket("\"x\"", null)).isInstanceOf(NullPointerException.class);
     }
 
     @Test

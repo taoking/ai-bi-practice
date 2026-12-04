@@ -1,0 +1,8 @@
+{
+  "description": "MONTH on a DATE with the averages of ADR-007 T3, next to a plain dimension",
+  "columns": {"order_date": "DATE", "region": "STRING", "quantity": "INTEGER", "unit_price": "DECIMAL", "discount": "DECIMAL", "amount": "DECIMAL"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"dimensions": [{"column": "order_date", "timeGrain": "MONTH"}, {"column": "region"}], "measures": [{"column": "quantity", "aggregation": "AVG"}, {"column": "unit_price", "aggregation": "AVG"}, {"column": "discount", "aggregation": "AVG"}, {"column": "amount", "aggregation": "AVG"}]},
+  "sorts": [{"output": 0, "direction": "ASC"}, {"output": 1, "direction": "ASC"}],
+  "limit": 1000
+}
