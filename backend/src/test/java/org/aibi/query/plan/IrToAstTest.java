@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.util.List;
 import java.util.OptionalInt;
 
+import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
@@ -15,7 +16,6 @@ import org.aibi.query.ir.QueryIr;
 import org.aibi.query.ir.SortKey;
 import org.aibi.query.ir.Source;
 import org.aibi.query.result.Aggregation;
-import org.aibi.query.result.DataType;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.query.sql.ast.Expr;
 import org.aibi.query.sql.ast.FromItem;

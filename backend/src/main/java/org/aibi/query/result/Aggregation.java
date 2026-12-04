@@ -1,5 +1,7 @@
 package org.aibi.query.result;
 
+import org.aibi.common.type.DataType;
+
 /** Aggregation of a measure, same values as {@code Aggregation} in openapi.yaml (US-40). */
 public enum Aggregation {
     SUM, AVG, MIN, MAX, COUNT, COUNT_DISTINCT;

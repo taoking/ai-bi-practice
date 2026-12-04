@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.util.List;
 
 import org.aibi.common.security.Role;
+import org.aibi.common.type.DataType;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.Projection;
@@ -12,7 +13,6 @@ import org.aibi.query.ir.QueryIr;
 import org.aibi.query.ir.Source;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
-import org.aibi.query.result.DataType;
 import org.junit.jupiter.api.Test;
 
 class NoopQueryPolicyTest {
