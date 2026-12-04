@@ -3284,8 +3284,10 @@ components:
         - `STRING`：字符串，最长 1000；
         - `INTEGER`：不带小数的数字；`DECIMAL`：数字；
         - `BOOLEAN`：布尔；
-        - `DATE`：`YYYY-MM-DD`；
+        - `DATE`：`YYYY-MM-DD`（不接受日期时间）；
         - `DATETIME`：`YYYY-MM-DD`（表示一整天）或 `YYYY-MM-DDTHH:mm:ss`（视为数据源时区）。只给日期时：`EQ d` → `[d 00:00, d+1 00:00)`；`GT d` → `>= d+1 00:00`；`GTE d` → `>= d 00:00`；`LT d` → `< d 00:00`；`LTE d` → `< d+1 00:00`；`BETWEEN [a, b]` → `>= a 00:00 AND < b+1 00:00`（US-24）。给日期时间时按字面比较，`BETWEEN` 两端都包含。`BETWEEN` 的两个值必须同为日期或同为日期时间。
+
+        日期和日期时间都必须真实存在（`2026-02-30`、`25:00:00` 不合法），年份 0001～9999，不带小数秒和时区偏移。`9999-12-31` 没有"次日"：上面的 `< d+1 00:00` 按 `<= 9999-12-31 23:59:59.999999`、`>= d+1 00:00` 按 `> 9999-12-31 23:59:59.999999` 处理，两种库都只存到微秒，筛出的行与"次日"写法相同。
       properties:
         fieldId:
           $ref: '#/components/schemas/Id'
@@ -3340,23 +3342,23 @@ components:
 
         | 规则 | 内容 | reason |
         |---|---|---|
-        | R1 | `specVersion` 必须为 1 | `SPEC_VERSION_UNSUPPORTED` |
-        | R2 | 结构与本 schema 一致：必需字段、类型、枚举值、数值范围（数组长度的限制不在这里报，见 R5、R9、R12、R15～R17） | `INVALID_STRUCTURE` |
+        | R1 | `specVersion` 存在但不等于整数 1（字符串 `"1"` 也算） | `SPEC_VERSION_UNSUPPORTED` |
+        | R2 | 结构与本 schema 一致：必需字段（含缺少 `specVersion`）、类型、枚举值、数值范围；可选数组字段给 `null` 也算结构错误（不当成 `[]`）。数组长度的限制不在这里报，见 R5、R9、R12、R15～R17 | `INVALID_STRUCTURE` |
         | R3 | `datasetId` 指向存在的数据集 | `DATASET_NOT_FOUND` |
         | R4 | 每个 `fieldId` 都属于该数据集（隐藏字段可以用） | `FIELD_NOT_FOUND` |
-        | R5 | 各通道的个数符合下面的通道表 | `CHANNEL_COUNT` |
+        | R5 | 各通道的个数符合下面的通道表（`TABLE` 不在这里查，在 R15 的位置查，即排在 R6～R14 之后） | `CHANNEL_COUNT` |
         | R6 | 聚合方式与字段类型兼容（见 `Aggregation`） | `AGGREGATION_NOT_ALLOWED` |
         | R7 | `timeGrain` 只用于 `DATE`、`DATETIME` 字段 | `TIME_GRAIN_NOT_ALLOWED` |
         | R8 | 过滤运算符与字段类型兼容（见 `FilterOperator`） | `OPERATOR_NOT_ALLOWED` |
-        | R9 | 过滤值的个数符合运算符 | `VALUE_COUNT` |
-        | R10 | 过滤值的类型和格式符合字段类型（见 `Filter`） | `VALUE_TYPE_MISMATCH` |
+        | R9 | 过滤值的个数符合运算符（见 `FilterOperator`）。`IN` / `NOT_IN` 没有值报在这里，超过 1000 个报 R17 | `VALUE_COUNT` |
+        | R10 | 过滤值的类型和格式符合字段类型（见 `Filter`；日期必须真实存在，如 `2026-02-30` 不合法） | `VALUE_TYPE_MISMATCH` |
         | R11 | `limit` 不超过 `BI_QUERY_MAX_ROWS` | `LIMIT_EXCEEDED` |
         | R12 | 排序键最多 3 个，每个都对应一个已选的维度、度量或明细列（见 `Sort`） | `SORT_KEY_INVALID` |
         | R13 | 不重复：同一 `fieldId` 不能在 `dimensions` + `series` 里出现两次；同一（`fieldId`, `aggregation`）不能在 `measures` 里出现两次；同一 `fieldId` 不能在 `columns` 里出现两次 | `DUPLICATE_FIELD` |
         | R14 | `UNKNOWN` 类型的字段只能出现在明细表的 `columns` 里 | `FIELD_TYPE_UNSUPPORTED` |
         | R15 | 明细表：`mode = DETAIL` 时 `columns` 1～50 个，`dimensions`、`measures` 为空；`mode = AGGREGATE` 时 `columns` 为空，维度 0～10 个、度量 0～20 个且合计至少 1 个 | `CHANNEL_COUNT` |
         | R16 | 柱状图、折线图有系列维度时，度量恰好 1 个 | `CHANNEL_COUNT` |
-        | R17 | 过滤条件最多 20 个；`IN` / `NOT_IN` 最多 1000 个值 | `VALUE_COUNT` |
+        | R17 | 过滤条件最多 20 个；`IN` / `NOT_IN` 最多 1000 个值（至少 1 个归 R9） | `VALUE_COUNT` |
         | R18 | 字符串过滤值最长 1000 | `VALUE_TYPE_MISMATCH` |
 
         **通道表**（R5）：

@@ -5,7 +5,7 @@
 ## 1. 目标与 G3 验收
 
 - 后端集成测试：同一组 IR 在 `sample-pg` 和 `sample-mysql` 上返回同一组示例数字（含周、月、年粒度），与 `sample-data/expected/expected.json` 一致。
-- 前端：用固定数据渲染表格、柱状图、折线图、指标卡 4 种图表，每个容器都发出渲染完成信号（`data-render-state="ready"`）。核对方式：#101 的组件测试挂载样例页，断言 4 个容器都到 `ready`（ECharts 在 jsdom 里用 mock 触发 `finished`）；G3 前 QA 在 `npm run dev:fixtures` 下用浏览器实测一次并截图，写进 §7（不进 E2E 套件，E2E 跑的是生产构建，看不到样例页）。
+- 前端：用固定数据渲染表格、柱状图、折线图、指标卡 4 种图表，每个容器都发出渲染完成信号（`data-render-state="ready"`）。核对方式：#101 的组件测试挂载样例页，断言 4 个容器都到 `ready`（ECharts 在 jsdom 里用 mock 触发 `finished`）；G3 前 QA 在 `npm run dev:fixtures` 下打开样例页 `/dev/charts`（`views/dev/ChartSamplesView.vue`，《架构》§3.1）用浏览器实测一次并截图，写进 §7（不进 E2E 套件，E2E 跑的是生产构建，看不到样例页）。
 - MySQL 数据源可以新建、连接测试、保存（US-15）。
 - 本 Sprint 不做主链路 E2E。
 - **砍线决策点**：G3 取 Sprint 1～2 的累计 R，按《取舍与版本方案》§3.2 决定是否砍第 1 档（DT-02、DT-14、DS-16、CH-08）。
