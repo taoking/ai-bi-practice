@@ -2,6 +2,7 @@ package org.aibi.datasource.metadata;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doAnswer;
@@ -435,6 +436,8 @@ class MetadataSyncIT {
         assertThat(snapshot.tables()).extracting(MetadataSnapshot.Table::name)
                 .containsExactly("feedback", "products", "regions");
         assertThat(snapshot.tables().get(1).columns()).hasSize(8);
+        // The column statement cuts off at the same tables (MySQL: it reads no columns past them).
+        assertThat(snapshot.tables()).allSatisfy(table -> assertThat(table.columns()).isNotEmpty());
         assertThat(reader.read(handle, 5, Deadline.after(Duration.ofSeconds(60))).truncated()).isFalse();
     }
 
@@ -469,7 +472,9 @@ class MetadataSyncIT {
                         + "sp t139_scratch.small_positive, m t139_scratch.mood, arr int4[], code char(3), "
                         + "doomed text, seen_at timestamptz)",
                 "CREATE TABLE t139_scratch.gone (id int)",
-                "CREATE MATERIALIZED VIEW t139_scratch.mv AS SELECT 1 AS one");
+                "CREATE MATERIALIZED VIEW t139_scratch.mv AS SELECT 1 AS one",
+                "GRANT USAGE ON SCHEMA t139_scratch TO " + SamplePg.READER,
+                "GRANT SELECT ON ALL TABLES IN SCHEMA t139_scratch TO " + SamplePg.READER);
         try {
             ok(admin.send(post("/api/datasources/" + id + "/sync")));
 
@@ -491,7 +496,8 @@ class MetadataSyncIT {
                     "DROP TABLE t139_scratch.gone",
                     "ALTER TABLE t139_scratch.\"Probe\" DROP COLUMN doomed",
                     "ALTER TABLE t139_scratch.\"Probe\" ADD COLUMN fresh date",
-                    "CREATE VIEW t139_scratch.new_view AS SELECT id FROM t139_scratch.\"Probe\"");
+                    "CREATE VIEW t139_scratch.new_view AS SELECT id FROM t139_scratch.\"Probe\"",
+                    "GRANT SELECT ON t139_scratch.new_view TO " + SamplePg.READER);
             clock.advance(Duration.ofSeconds(1));
             JsonNode again = ok(admin.send(post("/api/datasources/" + id + "/sync")));
 
@@ -505,6 +511,84 @@ class MetadataSyncIT {
         } finally {
             SamplePg.asSuperuser("DROP SCHEMA IF EXISTS t139_scratch CASCADE");
         }
+    }
+
+    /**
+     * PG lists only what the account can read (SELECT on the relation, USAGE on its schema) and a partitioned table
+     * without its partitions. The schemas sort before {@code sample}, so the hidden relations would take places in
+     * the first N if either statement missed the filter; with the limit, every table listed still has its columns.
+     */
+    @Test
+    void pgListsOnlyReadableRelationsAndPartitionedParents() throws Exception {
+        long id = savePg();
+        String account = SamplePg.READER;
+        SamplePg.asSuperuser(
+                "CREATE SCHEMA a139_hidden",
+                "CREATE TABLE a139_hidden.granted (id int)",
+                "GRANT SELECT ON a139_hidden.granted TO " + account,
+                "CREATE SCHEMA a139_scope",
+                "GRANT USAGE ON SCHEMA a139_scope TO " + account,
+                "CREATE TABLE a139_scope.events (id int, day date) PARTITION BY RANGE (day)",
+                "CREATE TABLE a139_scope.events_2026 PARTITION OF a139_scope.events "
+                        + "FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')",
+                "CREATE TABLE a139_scope.readable (id int, label text)",
+                "CREATE TABLE a139_scope.secret (id int)",
+                "CREATE VIEW a139_scope.secret_view AS SELECT 1 AS one",
+                "CREATE MATERIALIZED VIEW a139_scope.secret_mv AS SELECT 1 AS one",
+                // The partition is readable too: it is left out for being a partition, not for lack of privilege.
+                "GRANT SELECT ON a139_scope.events, a139_scope.events_2026, a139_scope.readable TO " + account);
+        try {
+            DatasourceHandle handle = catalog.find(id).orElseThrow();
+            MetadataSnapshot cut = reader.read(handle, 3, Deadline.after(Duration.ofSeconds(60)));
+            assertThat(cut.truncated()).isTrue();
+            assertThat(cut.tables()).extracting(MetadataSnapshot.Table::schema, MetadataSnapshot.Table::name)
+                    .containsExactly(tuple("a139_scope", "events"), tuple("a139_scope", "readable"),
+                            tuple("sample", "feedback"));
+            assertThat(cut.tables()).allSatisfy(table -> assertThat(table.columns()).isNotEmpty());
+
+            JsonNode sync = ok(admin.send(post("/api/datasources/" + id + "/sync")));
+
+            assertThat(sync.get("tableCount").asInt()).isEqualTo(5 + 2);
+            assertThat(tableNames(id, "a139_scope")).containsExactly("events", "readable");
+            assertThat(tableNames(id, "a139_hidden")).isEmpty();
+            assertThat(tableNames(id, null)).doesNotContain("granted", "events_2026", "secret", "secret_view",
+                    "secret_mv");
+            assertThat(typeOf(ok(admin.send(get("/api/datasources/" + id + "/tables?schema=a139_scope"))), "events"))
+                    .isEqualTo("TABLE");
+            assertThat(dataTypes(id, "a139_scope", "events"))
+                    .containsExactly(Map.entry("id", "INTEGER"), Map.entry("day", "DATE"));
+            assertNotFound(admin.send(get(columnsPath(id, "a139_scope", "secret"))), "TABLE");
+            assertNotFound(admin.send(get(columnsPath(id, "a139_scope", "events_2026"))), "TABLE");
+            assertNotFound(admin.send(get(columnsPath(id, "a139_hidden", "granted"))), "TABLE");
+        } finally {
+            SamplePg.asSuperuser("DROP SCHEMA IF EXISTS a139_hidden CASCADE", "DROP SCHEMA IF EXISTS a139_scope CASCADE");
+        }
+    }
+
+    /**
+     * The write-back transaction itself fails (here a duplicate table in the snapshot breaks
+     * {@code uq_source_table_name}): rolled back, and the round is recorded as failed at once instead of staying
+     * {@code RUNNING} until it goes stale. The tables of the last success stay.
+     */
+    @Test
+    void failedWriteBackIsRecordedAsFailedAndKeepsTheLastTables() throws Exception {
+        long id = savePg();
+        ok(admin.send(post("/api/datasources/" + id + "/sync")));
+        List<String> before = tableNames(id, null);
+        MetadataSnapshot.Table twice = new MetadataSnapshot.Table("sample", "twice", TableType.TABLE,
+                List.of(new MetadataSnapshot.Column("x", 1, "integer", DataType.INTEGER, false, true)));
+        doAnswer(invocation -> new MetadataSnapshot(List.of(twice, twice), false))
+                .doCallRealMethod().when(reader).read(any(), anyInt(), any());
+        clock.advance(Duration.ofSeconds(1));
+
+        assertError(admin.send(post("/api/datasources/" + id + "/sync")), 500, "INTERNAL_ERROR");
+
+        DatasourceSync state = service.status(id);
+        assertThat(state.status()).isEqualTo(SyncStatus.FAILED);
+        assertThat(state.errorMessage()).isEqualTo(SyncFailures.INTERNAL);
+        assertThat(state.finishedAt()).isEqualTo(clock.instant());
+        assertThat(state.tableCount()).isEqualTo(5);
+        assertThat(tableNames(id, null)).isEqualTo(before);
     }
 
     // ---- superseded rounds (数据模型 §3.3 必测场景) -------------------------------------------------

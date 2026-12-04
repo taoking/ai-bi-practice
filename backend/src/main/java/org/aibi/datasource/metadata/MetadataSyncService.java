@@ -126,13 +126,25 @@ public class MetadataSyncService {
             fail(id, runId, SyncFailures.INTERNAL, e.getClass().getSimpleName());
             throw e;
         }
-        Boolean written = transactions.execute(status -> {
-            boolean ours = queries.replace(id, runId, snapshot, now());
-            if (!ours) {
-                status.setRollbackOnly();
+        Boolean written;
+        try {
+            written = transactions.execute(status -> {
+                boolean ours = queries.replace(id, runId, snapshot, now());
+                if (!ours) {
+                    status.setRollbackOnly();
+                }
+                return ours;
+            });
+        } catch (RuntimeException e) {
+            // The write-back itself failed (metadata database, batch insert) and was rolled back: record the round
+            // as failed now rather than leave it RUNNING until it goes stale. The last tables stay.
+            try {
+                fail(id, runId, SyncFailures.INTERNAL, e.getClass().getSimpleName());
+            } catch (RuntimeException recording) {
+                e.addSuppressed(recording);
             }
-            return ours;
-        });
+            throw e;
+        }
         if (Boolean.TRUE.equals(written)) {
             log.info("metadata.sync succeeded datasourceId={} runId={} tables={} columns={} truncated={}", id, runId,
                     snapshot.tables().size(), snapshot.columnCount(), snapshot.truncated());

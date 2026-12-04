@@ -21,40 +21,43 @@ import org.springframework.stereotype.Component;
  * transaction: the tables (one more than the limit, to see whether there are more) and their columns.
  *
  * <p>Scope (PRD US-16, US-15): PG reads every schema but {@code pg_catalog}, {@code information_schema},
- * {@code pg_toast} and the temporary schemas; MySQL reads the configured database only. Order is by schema and
+ * {@code pg_toast} and the temporary schemas; MySQL reads the configured database only. Both list only what the
+ * account can read, and PG lists a partitioned table without its partitions. Order is by schema and
  * name in code point order, the same on both databases and in the metadata database ({@code COLLATE "C"}), so the
  * first N tables are the same set whichever side sorts.
  */
 @Component
 public class SourceMetadataReader {
 
-    /** Relations shown in the tree (数据模型 §3.4): tables, partitioned and foreign tables, views, materialized views. */
-    private static final String PG_TABLES = """
+    /**
+     * The first N relations shown in the tree (数据模型 §3.4): tables, partitioned tables (the parent only; partitions
+     * are left out), foreign tables, views and materialized views, and only those the current account can read:
+     * SELECT on the relation and USAGE on its schema (without USAGE, SELECT alone does not let it read). MySQL's
+     * {@code information_schema} likewise lists only tables the account has privileges on. {@link #PG_TABLES} and
+     * {@link #PG_COLUMNS} share this statement, filter, order and limit included, so both pick the same N relations.
+     */
+    private static final String PG_RELATIONS = """
             SELECT c.oid, n.nspname, c.relname, c.relkind
               FROM pg_class c
               JOIN pg_namespace n ON n.oid = c.relnamespace
              WHERE c.relkind IN ('r', 'p', 'f', 'v', 'm')
+               AND NOT c.relispartition
                AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
                AND n.nspname NOT LIKE 'pg\\_temp\\_%' ESCAPE '\\'
                AND n.nspname NOT LIKE 'pg\\_toast\\_temp\\_%' ESCAPE '\\'
+               AND has_schema_privilege(n.oid, 'USAGE')
+               AND has_table_privilege(c.oid, 'SELECT')
              ORDER BY n.nspname, c.relname
              LIMIT ?""";
+
+    private static final String PG_TABLES = PG_RELATIONS;
 
     /**
      * Columns of the first N relations. Domains are resolved to their base type, through domains over domains
      * (数据模型 §4.1); {@code name} columns sort in C order, the type's default collation.
      */
-    private static final String PG_COLUMNS = """
-            WITH RECURSIVE t AS (
-                SELECT c.oid, n.nspname, c.relname
-                  FROM pg_class c
-                  JOIN pg_namespace n ON n.oid = c.relnamespace
-                 WHERE c.relkind IN ('r', 'p', 'f', 'v', 'm')
-                   AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
-                   AND n.nspname NOT LIKE 'pg\\_temp\\_%' ESCAPE '\\'
-                   AND n.nspname NOT LIKE 'pg\\_toast\\_temp\\_%' ESCAPE '\\'
-                 ORDER BY n.nspname, c.relname
-                 LIMIT ?
+    private static final String PG_COLUMNS = "WITH RECURSIVE t AS (\n" + PG_RELATIONS + """
+
             ), dom (oid, base, depth) AS (
                 SELECT oid, typbasetype, 1 FROM pg_type WHERE typtype = 'd'
                 UNION ALL
@@ -73,19 +76,27 @@ public class SourceMetadataReader {
              WHERE a.attnum > 0 AND NOT a.attisdropped
              ORDER BY t.nspname, t.relname, a.attnum""";
 
-    /** Binary order = code point order for utf8mb3, the same as PG's C order. */
-    private static final String MYSQL_TABLES = """
+    /**
+     * The first N tables and views of the configured database, in binary order (= code point order for utf8mb3, the
+     * same as PG's C order). {@link #MYSQL_TABLES} and {@link #MYSQL_COLUMNS} share it, so the column statement only
+     * reads the columns of those N tables, not of the whole database (Connector/J holds a whole result set in memory
+     * unless cursor fetch is on).
+     */
+    private static final String MYSQL_RELATIONS = """
             SELECT TABLE_NAME, TABLE_TYPE
               FROM information_schema.TABLES
              WHERE TABLE_SCHEMA = ? AND TABLE_TYPE IN ('BASE TABLE', 'VIEW')
              ORDER BY CAST(TABLE_NAME AS BINARY)
              LIMIT ?""";
 
-    private static final String MYSQL_COLUMNS = """
-            SELECT TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE
-              FROM information_schema.COLUMNS
-             WHERE TABLE_SCHEMA = ?
-             ORDER BY CAST(TABLE_NAME AS BINARY), ORDINAL_POSITION""";
+    private static final String MYSQL_TABLES = MYSQL_RELATIONS;
+
+    private static final String MYSQL_COLUMNS = "SELECT c.TABLE_NAME, c.COLUMN_NAME, c.ORDINAL_POSITION, c.DATA_TYPE,"
+            + " c.COLUMN_TYPE, c.IS_NULLABLE\n  FROM (\n" + MYSQL_RELATIONS + """
+
+                   ) t
+              JOIN information_schema.COLUMNS c ON c.TABLE_SCHEMA = ? AND c.TABLE_NAME = t.TABLE_NAME
+             ORDER BY CAST(c.TABLE_NAME AS BINARY), c.ORDINAL_POSITION""";
 
     private final DatasourcePoolRegistry pools;
 
@@ -171,11 +182,13 @@ public class SourceMetadataReader {
         }
         try (PreparedStatement statement = ReadOnlySession.prepare(connection, MYSQL_COLUMNS, deadline.require())) {
             statement.setString(1, database);
+            statement.setInt(2, maxTables);
+            statement.setString(3, database);
             try (ResultSet rs = statement.executeQuery()) {
                 while (rs.next()) {
                     TableBuilder table = tables.get(new Key(database, rs.getString("TABLE_NAME")));
                     if (table == null) {
-                        continue; // past the limit, or created between the two statements
+                        continue; // created between the two statements
                     }
                     String columnType = rs.getString("COLUMN_TYPE");
                     TypeMapper.MappedType mapped = TypeMapper.mysql(rs.getString("DATA_TYPE"), columnType);
