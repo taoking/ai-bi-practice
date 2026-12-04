@@ -245,6 +245,9 @@ describe('FieldZone: items in zones', () => {
     await press(0, 'ArrowUp')
     expect(zoneNames('dimensions')).toEqual(['下单日期', '区域', '是否已付款'])
     expect(focusedName()).toBe('下单日期')
+    await press(2, 'ArrowDown')
+    expect(zoneNames('dimensions')).toEqual(['下单日期', '区域', '是否已付款'])
+    expect(focusedName()).toBe('是否已付款')
   })
 
   it('moves an item to another zone', async () => {

@@ -215,6 +215,14 @@ describe('validateSpec: meaning (R3～R19)', () => {
       reason: 'VALUE_TYPE_MISMATCH',
     })
     expect(first(filter(103, 'BETWEEN', ['2026-01-01', '2026-01-31']))).toBeUndefined()
+    // Years 0001 to 9999 only.
+    expect(first(filter(102, 'EQ', ['0000-01-01']))).toEqual({ path: 'filters[0].values[0]', reason: 'VALUE_TYPE_MISMATCH' })
+    expect(first(filter(103, 'EQ', ['0000-12-31T23:59:59']))).toEqual({
+      path: 'filters[0].values[0]',
+      reason: 'VALUE_TYPE_MISMATCH',
+    })
+    expect(first(filter(102, 'EQ', ['0001-01-01']))).toBeUndefined()
+    expect(first(filter(103, 'EQ', ['9999-12-31T23:59:59']))).toBeUndefined()
     expect(first(filter(104, 'EQ', ['1']))).toEqual({ path: 'filters[0].values[0]', reason: 'VALUE_TYPE_MISMATCH' })
     expect(first(filter(101, 'EQ', [1]))).toEqual({ path: 'filters[0].values[0]', reason: 'VALUE_TYPE_MISMATCH' })
   })
