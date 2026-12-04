@@ -3361,7 +3361,7 @@ components:
         | R16 | 柱状图、折线图有系列维度时，度量恰好 1 个 | `CHANNEL_COUNT` |
         | R17 | 过滤条件最多 20 个；`IN` / `NOT_IN` 最多 1000 个值（至少 1 个归 R9） | `VALUE_COUNT` |
         | R18 | 字符串过滤值最长 1000 | `VALUE_TYPE_MISMATCH` |
-        | R19 | 排序键对应的字段不能是 `UNKNOWN` 类型（这类列多半不能排序，如 PG 的 `json`、`xml`，`ORDER BY` 会报错）。`path` 为 `sorts[i].fieldId`。只检查通过了 R4、R12 的排序键，所以实际只在明细模式出现：汇总模式和其他图表里，`UNKNOWN` 字段作维度已在 R14 报、作度量已在 R6 报，这里不重复报 | `SORT_FIELD_TYPE_UNSUPPORTED` |
+        | R19 | 排序键对应的字段不能是 `UNKNOWN` 类型（这类列多半不能排序，如 PG 的 `json`、`xml`，`ORDER BY` 会报错）。`path` 为 `sorts[i].fieldId`。只检查**明细模式**下、已通过 R4、R12 的排序键。汇总模式和其他图表不查：`UNKNOWN` 字段作维度由 R14 报、作度量由 R6 报，即使按这个维度排序（能通过 R12）也不在这里重复报 | `SORT_FIELD_TYPE_UNSUPPORTED` |
 
         **通道表**（R5）：
 
