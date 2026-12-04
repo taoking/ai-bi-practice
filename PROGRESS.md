@@ -3,14 +3,10 @@
 新会话接手：在本目录启动，先读本文件和 [CLAUDE.md](CLAUDE.md)，再 `gh issue list` / `gh pr list` 看看板。
 
 ## 当前状态
-- 阶段：**D Sprint 2 进行中（2026-12-03 开工）**：查询链路（PG + MySQL）+ 表格 / 柱 / 折线 / 指标卡渲染。计划见 [docs/05-迭代/Sprint-2.md](docs/05-迭代/Sprint-2.md)
-- 计划当量：后端 10.25（#92～#97）、前端 8.25（#98～#102）；QA #103；回写 #104（各 PR 的回写点都记在它的评论里）
-- 已合并（截至 2026-12-04）：计划 #91；后端 #92～#97（后端计划全部完成）；前端 #98～#102（前端计划全部完成）；QA #103 前三条（PR #122）；统筹者 #37（PR #108、#125，已关）、#45（PR #109 探针、PR #130 关卡改从基线取脚本，已关）；计划外 #107、#115、#118
-- **Sprint 2 计划内开发 issue 全部合入（2026-12-04）**；PR #128 评审确认 G3 后端验收满足
-- 进行中：QA #103 G3 报告；architect #104 设计回写
-- G3 前还要做：等 #103、#104 合入；统筹者补 Sprint-2.md §6（实际），准备 G3 关口材料（含砍线决策：累计 R）
-- 统筹者待办：#126 收尾小项；#131 review-gate 收尾（P2，绑定检查来源要产品负责人确认）
-- 未关的小项：#85、#89（后端 P2，已累积多条评审建议）、#126（P2）、#19（Sprint 3 前，architect）、#8、#9
+- 阶段：**Sprint 2 已过 G3（2026-12-04），下一步开 Sprint 3**。Sprint 2 记录见 [docs/05-迭代/Sprint-2.md](docs/05-迭代/Sprint-2.md)（§6 实际、§7 QA 报告、§8 复盘）
+- G3 决定：通过；累计 R = 1.0，不砍线；容量保持 10；确认 PRD US-42 新增验收项；分支保护里 `review-gate` 已锁来源为 GitHub Actions（#131 第 1 条，已执行）
+- Sprint 2 计划 18.5（后 10.25 / 前 8.25）全部合入并经 QA 验收；#103（PR #122、#132）、#104（PR #133）、#45（PR #109、#130）已关
+- 带入 Sprint 3 的小项：#126、#131（剩文档部分）、#85、#89（P2，已累积多条评审建议）、#19（Sprint 3 开工前，architect）、#8、#9
 - `contract` 检查（非必过）在 main 上为绿
 
 ## 阶段进度
@@ -21,19 +17,18 @@
 | G1 | 取舍定版本 | ✅ 2026-11-30（10 题全选推荐：标准版 + 砍线，上限 6 个 Sprint） |
 | C 设计 | PRD、架构、数据模型、openapi.yaml、ADR | ✅ 2026-11-30（PR #13 评审 4 轮；PR #18 评审 2 轮） |
 | G2 | 设计评审 | ✅ 2026-11-30（通过，遗留 #19） |
-| D Sprint | 见 docs/05-迭代/ | Sprint 1 ✅（G3 2026-12-02）；Sprint 2 🔄（2026-12-03 开工） |
+| D Sprint | 见 docs/05-迭代/ | Sprint 1 ✅（G3 2026-12-02）；Sprint 2 ✅（G3 2026-12-04）；Sprint 3 ⬜ |
 | G4 / E | 发布 v1.0 | ⬜ |
 | F | 变更与演进 | ⬜ |
 
-## 下一步（2026-12-04 交接：上一会话记录超过 5 MB，换新会话）
-1. **等两个 PR**（上一会话派出的 agent 仍在跑，交回时会建 PR；新会话用 `gh pr list` 看）：
-   - QA #103 余项，分支 `test/103-g3-report`：G3 QA 报告写进 Sprint-2.md §7，含后端 verify、`dev:fixtures` 样例页 4 个 `ready` 实测、E2E 全量、隔离复验、`paid_at` 区间建议。
-   - architect #104，分支 `docs/104-sprint2-writeback`：按 #104 评论逐条回写设计文档，架构.md 末尾加回写记录。
-   - 若一段时间后仍不见 PR、远端也没有分支，按 issue 正文重新派（任务说明照 CLAUDE.md 模板）。
-2. 两个 PR 各派新 reviewer 审，通过后合并（同时只 1 个评审）。
-3. 统筹者写 Sprint-2.md §6（实际）：计划 18.5（后 10.25 / 前 8.25）全部合入；R 待 QA 验收后算，累计分母 37.25；计划外工作（#107、#115、#118、#126 及统筹者 #37、#45）；评审统计（调度日志里有每单的必须 / 建议 / 疑问）。
-4. 准备 G3 关口材料，用 AskUserQuestion 让产品负责人拍板：是否通过、砍线（按累计 R 和《取舍与版本方案》§3.2；R ≥ 0.8 不砍）、容量参数、带入 Sprint 3 的项。
-5. G3 后写 §8 复盘，开 Sprint 3 计划。Sprint 3 开工时把 CI 的 `CONTRACT_SPRINT` 改成 3。
+## 下一步：Sprint 3
+章程规定每个 Sprint 一个主会话，Sprint 3 在新会话里做。
+1. 看 #131 评论里有没有记"锁定来源后 review-gate 在 PR #135 上正常变绿"。没有的话在下一个 PR 上确认；变不了绿就把分支保护里 `review-gate` 的 `app_id` 改回 null 并记进 #131。
+2. 写 Sprint 3 计划（`docs/05-迭代/Sprint-3.md`，参照 Sprint-2.md 结构）：依据《取舍与版本方案》§4.1 Sprint 3 行和 PRD 标 Sprint 3 的故事，加上 Sprint-2.md §2.1 移过来的条目；容量 10 / agent。开 issue 前先看 Sprint-2.md §6.5 的待落项：
+   - `DataType` 移到 `common.type`：单独开小 issue，放 Sprint 3 开头（PR #133 评审）。
+   - `SpecValidator` issue 的验收标准加 `spec-samples/invalid/` 新样例（PR #133 评审）。
+   - #19 在 Sprint 3 开工前由 architect 做。
+3. Sprint 3 开工时把 CI 的 `CONTRACT_SPRINT` 改成 3。
 
 ## 未决与遗留
 - **#89**（后端 P2）已累积多条评审建议：MariaDB `@@version_comment`、MySQL 错误原文带客户端 IP、cause 链工具方法、PG NaN/Infinity 与超范围年份、PG DATE 截断在 Pacific/Apia 偏移、负偏移时区用例。#85、#126（P2）也未做。
