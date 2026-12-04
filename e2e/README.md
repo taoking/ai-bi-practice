@@ -39,7 +39,7 @@ npm test                                       # 重置环境 → 跑全部用�
 ## 约定
 
 - 用例名以 issue 号开头，并写对应的验收条目，如 `#36 US-05-6 ...`。
-- 断言值从 `sample-data/expected/expected.json` 读（`support/env.ts` 的 `EXPECTED`、`samplePg()`），不在用例里手写数字。账号和密码从 `.env.e2e` 读。
+- 断言值从 `sample-data/expected/expected.json` 读（`support/env.ts` 的 `EXPECTED`、`samplePg()`、`sampleMysql()`），不在用例里手写数字。账号和密码从 `.env.e2e` 读。
 - `.env.e2e` 入库，只放假密码（PRD US-80 的例外），不要拿去别处用。
 - 每个用例自己建用户、自己登录，名字带随机后缀，不依赖别的用例留下的数据。默认串行（`workers: 1`）只是为了输出好读，正确性不依赖它。
 - `rate-limit.spec.ts` 在单独的 Playwright project `rate-limit` 里，靠 `dependencies` 排在其余所有用例之后。它跑前重启一次后端，清零内存里的失败计数，同时也清掉所有会话；跑完宿主机 IP 会被锁 `BI_LOGIN_WINDOW_MINUTES`。如果用 `E2E_KEEP=1` 保留了环境，继续用之前先 `bash scripts/env.sh compose restart backend`。
