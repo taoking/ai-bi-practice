@@ -157,3 +157,4 @@
 | 2026-12-04 | D Sprint 2 | qa（新开，重做） | Sprint 2 G3 QA 报告 | #103 余项 | 进行中 | 1 | 无 | 分支 test/103-g3-report |
 | 2026-12-04 | D Sprint 2 | architect（新开） | Sprint 2 设计回写 | #104 | 中断，重开 | 1 | 用量上限 | 未开始干活，worktree 已被清掉 |
 | 2026-12-04 | D Sprint 2 | architect（新开，重做） | Sprint 2 设计回写 | #104 | 进行中 | 1 | 无 | 分支 docs/104-sprint2-writeback |
+| 2026-12-04 | D Sprint 2 | reviewer（新开） | 审 PR #130（#45 关卡改从基线取脚本）、PR #129（记录与交接） | #45 / PR #130、#129 | 完成：#130 PASS（0 / 3 / 0），已合并；#129 CHANGES_REQUESTED（1 / 1 / 0），已修复待复审 | 1 | 无 | #129 的必须项：#45 描述过时；#130 的建议转 #131 |
