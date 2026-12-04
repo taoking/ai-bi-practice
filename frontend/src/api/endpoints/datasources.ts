@@ -1,6 +1,6 @@
 // /api/datasources/* (openapi.yaml tag `datasources`, PRD US-10～12). One function per operation.
-// Writes and the connection test are ADMIN only; list and detail are also open to EDITOR.
-// Metadata sync, schema tree and table preview (US-16, US-17) come with Sprint 3.
+// Writes, the connection test and metadata sync are ADMIN only; list, detail, the schema tree
+// (tag `metadata`) and table preview are also open to EDITOR (US-16, US-17).
 import { request } from '../http'
 import type { PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
 
@@ -48,4 +48,40 @@ export function updateDatasource(
 /** DELETE /api/datasources/{id} (operationId `deleteDatasource`); resolves with undefined (204). */
 export function deleteDatasource(id: DatasourceId): Promise<SuccessResponse<'deleteDatasource'>> {
   return request<SuccessResponse<'deleteDatasource'>>('DELETE', `/datasources/${id}`)
+}
+
+/**
+ * POST /api/datasources/{id}/sync (operationId `syncDatasourceMetadata`). Runs synchronously (up to
+ * 120 s) and resolves with the sync status: 200 also when the sync failed (`FAILED`) or another one
+ * is still running (`RUNNING`).
+ */
+export function syncDatasourceMetadata(id: DatasourceId): Promise<SuccessResponse<'syncDatasourceMetadata'>> {
+  return request<SuccessResponse<'syncDatasourceMetadata'>>('POST', `/datasources/${id}/sync`)
+}
+
+/** GET /api/datasources/{id}/tables (operationId `listSourceTables`): tables and views of the last sync, not paged. */
+export function listSourceTables(
+  id: DatasourceId,
+  query: QueryParams<'listSourceTables'> = {},
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'listSourceTables'>> {
+  return request<SuccessResponse<'listSourceTables'>>('GET', `/datasources/${id}/tables`, { query, signal })
+}
+
+/** GET /api/datasources/{id}/columns (operationId `listSourceColumns`): columns of one table, in column order. */
+export function listSourceColumns(
+  id: DatasourceId,
+  query: QueryParams<'listSourceColumns'>,
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'listSourceColumns'>> {
+  return request<SuccessResponse<'listSourceColumns'>>('GET', `/datasources/${id}/columns`, { query, signal })
+}
+
+/** GET /api/datasources/{id}/table-preview (operationId `previewSourceTable`): first 100 rows, unsorted. */
+export function previewSourceTable(
+  id: DatasourceId,
+  query: QueryParams<'previewSourceTable'>,
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'previewSourceTable'>> {
+  return request<SuccessResponse<'previewSourceTable'>>('GET', `/datasources/${id}/table-preview`, { query, signal })
 }

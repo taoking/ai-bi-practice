@@ -1,5 +1,5 @@
 // Display formats (架构 §3.1).
-import type { Aggregation, CellValue, ResultColumn, TimeGrain } from '../api/types'
+import type { Aggregation, CellValue, DataType, ResultColumn, TimeGrain } from '../api/types'
 
 function pad(n: number): string {
   return String(n).padStart(2, '0')
@@ -75,8 +75,22 @@ export function columnLabel(column: Pick<ResultColumn, 'label' | 'aggregation'>)
   return column.aggregation ? `${column.label}（${AGGREGATION_LABELS[column.aggregation]}）` : column.label
 }
 
+/** Display names of the system types (schema tree, preview headers, editor field list). */
+export const DATA_TYPE_LABELS: Readonly<Record<DataType, string>> = {
+  STRING: '文本',
+  INTEGER: '整数',
+  DECIMAL: '小数',
+  DATE: '日期',
+  DATETIME: '日期时间',
+  BOOLEAN: '布尔',
+  UNKNOWN: '未知类型',
+}
+
 /** Shown for an empty (`null`) cell. */
 export const EMPTY_CELL = '—'
+
+/** Shown for every cell of an `UNKNOWN` column, whose values are always null (US-17, PRD 已知限制 14). */
+export const UNSUPPORTED_CELL = '[不支持的类型]'
 
 /**
  * A query result cell for display (US-24): numbers per `formatNumber`, time-grain groups per
