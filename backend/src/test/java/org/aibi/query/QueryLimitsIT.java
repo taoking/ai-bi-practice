@@ -3,23 +3,26 @@ package org.aibi.query;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.net.URI;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.aibi.TestcontainersConfig;
 import org.aibi.common.crypto.CredentialCipher;
-import org.aibi.common.error.ApiException;
-import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
+import org.aibi.datasource.metadata.MetadataSyncService;
 import org.aibi.datasource.pool.DatasourcePoolRegistry;
-import org.aibi.query.exec.QueryTimeoutDetails;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.Projection;
@@ -27,8 +30,8 @@ import org.aibi.query.ir.QueryIr;
 import org.aibi.query.ir.Source;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
-import org.aibi.query.request.RowLimits;
 import org.aibi.query.result.QueryResult;
+import org.aibi.support.ApiClient;
 import org.aibi.support.SampleMysql;
 import org.aibi.support.SamplePg;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,24 +40,27 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
-import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Row limits and timeouts as configured (PRD US-25, US-26, US-14): the {@code BI_*} variables reach the pipeline
- * through application.yml, a slow preview is canceled on the server after the configured 2 seconds, and a full pool
- * gives {@code QUERY_BUSY}. PG and MySQL each (US-15).
+ * through application.yml; previewing the slow view through {@code GET /api/datasources/{id}/table-preview} gives 504
+ * after the configured 2 seconds with the statement canceled on the server; a full pool gives 503. PG and MySQL each
+ * (US-15).
  */
-@SpringBootTest(properties = {"BI_QUERY_TIMEOUT_SECONDS=2", "BI_QUERY_MAX_ROWS=500", "BI_POOL_MAX_SIZE=1",
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "BI_QUERY_TIMEOUT_SECONDS=2", "BI_QUERY_MAX_ROWS=500", "BI_POOL_MAX_SIZE=1",
         "BI_POOL_CONNECTION_TIMEOUT_MS=500"})
 @Import(TestcontainersConfig.class)
 class QueryLimitsIT {
 
-    /** The sample's slow view (US-18): one row {@code (1, 'slow')} after sleeping about 5 seconds. */
-    static final Source.Table SLOW_VIEW = new Source.Table("sample", "slow_view");
-    static final Projection.Detail SLOW_VIEW_COLUMNS = new Projection.Detail(
-            List.of(ColumnRef.of("id", DataType.INTEGER), ColumnRef.of("label", DataType.STRING)));
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final AtomicInteger SEQUENCE = new AtomicInteger();
 
     enum Db {
         PG, MYSQL
@@ -62,6 +68,9 @@ class QueryLimitsIT {
 
     static Long pg;
     static Long mysql;
+
+    @LocalServerPort
+    int port;
 
     @Autowired
     QueryService queries;
@@ -73,18 +82,27 @@ class QueryLimitsIT {
     DatasourcePoolRegistry pools;
 
     @Autowired
+    MetadataSyncService sync;
+
+    @Autowired
     JdbcClient jdbc;
 
     @Autowired
     CredentialCipher cipher;
 
+    ApiClient admin;
+
     @BeforeEach
-    void datasources() {
+    void setUp() throws Exception {
+        admin = login();
         if (pg == null) {
             pg = save("t140-pg", "POSTGRESQL", SamplePg.host(), SamplePg.port(), SamplePg.DATABASE, SamplePg.READER,
                     SamplePg.READER_PASSWORD);
             mysql = save("t140-mysql", "MYSQL", SampleMysql.host(), SampleMysql.port(), SampleMysql.DATABASE,
                     SampleMysql.READER, SampleMysql.READER_PASSWORD);
+            // The table preview takes its tables from the synced metadata (#139).
+            sync.sync(pg);
+            sync.sync(mysql);
         }
     }
 
@@ -104,16 +122,6 @@ class QueryLimitsIT {
         return db == Db.PG ? pg : mysql;
     }
 
-    static QueryContext ctx(QueryEntry entry) {
-        return new QueryContext(1, Role.EDITOR, entry);
-    }
-
-    /** The slow view as a table preview builds it: every column, no sort, the preview's row count. */
-    static QueryIr slowViewPreview(Db db) {
-        return new QueryIr(id(db), SLOW_VIEW, SLOW_VIEW_COLUMNS, Condition.none(), List.of(),
-                RowLimits.defaultFor(QueryEntry.TABLE_PREVIEW));
-    }
-
     // ---- configuration (架构 §4.1) -----------------------------------------------------------------
 
     @Test
@@ -131,9 +139,10 @@ class QueryLimitsIT {
                 new Projection.Detail(List.of(ColumnRef.of("order_id", DataType.INTEGER))), Condition.none(), List.of(),
                 501);
         QueryIr atMost = new QueryIr(id(db), tooMany.source(), tooMany.projection(), Condition.none(), List.of(), 500);
+        QueryContext ctx = new QueryContext(1, Role.EDITOR, QueryEntry.CHART_DATA);
 
-        assertThatThrownBy(() -> queries.run(tooMany, ctx(QueryEntry.CHART_DATA))).isInstanceOf(IllegalStateException.class);
-        QueryResult result = queries.run(atMost, ctx(QueryEntry.CHART_DATA));
+        assertThatThrownBy(() -> queries.run(tooMany, ctx)).isInstanceOf(IllegalStateException.class);
+        QueryResult result = queries.run(atMost, ctx);
         assertThat(result.rowCount()).isEqualTo(500);
         assertThat(result.truncated()).isTrue();
         assertThat(result.limit()).isEqualTo(500);
@@ -150,29 +159,25 @@ class QueryLimitsIT {
     @EnumSource(Db.class)
     void previewingTheSlowViewTimesOutAfterTheConfiguredSecondsAndIsCanceledOnTheServer(Db db) throws Exception {
         // Warm the pool, so connecting does not count towards the 2 seconds.
-        queries.run(new QueryIr(id(db), new Source.Table("sample", "regions"),
-                new Projection.Detail(List.of(ColumnRef.of("region_code", DataType.STRING))), Condition.none(),
-                List.of(), 1), ctx(QueryEntry.TABLE_PREVIEW));
+        assertThat(admin.send(get(previewPath(id(db), "regions"))).statusCode()).isEqualTo(200);
 
         long started = System.nanoTime();
-        CompletableFuture<Throwable> outcome = CompletableFuture.supplyAsync(() -> {
+        CompletableFuture<HttpResponse<String>> outcome = CompletableFuture.supplyAsync(() -> {
             try {
-                queries.run(slowViewPreview(db), ctx(QueryEntry.TABLE_PREVIEW));
-                return null;
-            } catch (Throwable t) {
-                return t;
+                return admin.send(get(previewPath(id(db), "slow_view")));
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
             }
         });
         assertThat(waitUntilRunning(db, Duration.ofSeconds(2))).as("slow view seen running").isTrue();
-        Throwable failure = outcome.get(10, TimeUnit.SECONDS);
+        HttpResponse<String> response = outcome.get(10, TimeUnit.SECONDS);
         Duration took = Duration.ofNanos(System.nanoTime() - started);
 
-        assertThat(failure).isInstanceOfSatisfying(ApiException.class, e -> {
-            assertThat(e.code()).isEqualTo(ErrorCode.QUERY_TIMEOUT);
-            assertThat(e.code().status()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT);
-            assertThat(e.getMessage()).isEqualTo("查询超时（2 秒），请缩小范围");
-            assertThat(e.details()).isEqualTo(new QueryTimeoutDetails(2));
-        });
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(504);
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(body.get("code").asString()).isEqualTo("QUERY_TIMEOUT");
+        assertThat(body.get("message").asString()).isEqualTo("查询超时（2 秒），请缩小范围");
+        assertThat(body.at("/details/timeoutSeconds").asInt()).isEqualTo(2);
         // About 2 seconds: not the 5 of the view, nor the client-side backstop of 2 + 2.
         assertThat(took).isBetween(Duration.ofMillis(1900), Duration.ofMillis(3500));
         assertThat(running(db)).isZero();
@@ -182,24 +187,20 @@ class QueryLimitsIT {
 
     @ParameterizedTest
     @EnumSource(Db.class)
-    void noFreeConnectionWithinTheWaitIsQueryBusy(Db db) throws SQLException {
-        QueryIr regions = new QueryIr(id(db), new Source.Table("sample", "regions"),
-                new Projection.Detail(List.of(ColumnRef.of("region_code", DataType.STRING))), Condition.none(),
-                List.of(), 1);
-
+    void noFreeConnectionWithinTheWaitIsQueryBusy(Db db) throws Exception {
         try (Connection held = pools.borrow(id(db))) {
             long started = System.nanoTime();
-            assertThatThrownBy(() -> queries.run(regions, ctx(QueryEntry.TABLE_PREVIEW)))
-                    .isInstanceOfSatisfying(ApiException.class, e -> {
-                        assertThat(e.code()).isEqualTo(ErrorCode.QUERY_BUSY);
-                        assertThat(e.code().status()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
-                        assertThat(e.getMessage()).isEqualTo(ErrorCode.QUERY_BUSY.defaultMessage());
-                    });
+            HttpResponse<String> response = admin.send(get(previewPath(id(db), "regions")));
+
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(503);
+            JsonNode body = JSON.readTree(response.body());
+            assertThat(body.get("code").asString()).isEqualTo("QUERY_BUSY");
+            assertThat(body.get("message").asString()).isEqualTo("数据源繁忙，请稍后再试");
             assertThat(Duration.ofNanos(System.nanoTime() - started)).isGreaterThanOrEqualTo(Duration.ofMillis(450));
             assertThat(held.isClosed()).isFalse();
         }
-        // The connection is back: the next query runs.
-        assertThat(queries.run(regions, ctx(QueryEntry.TABLE_PREVIEW)).rowCount()).isEqualTo(1);
+        // The connection is back: the next preview runs.
+        assertThat(admin.send(get(previewPath(id(db), "regions"))).statusCode()).isEqualTo(200);
     }
 
     // ---- helpers -----------------------------------------------------------------------------------
@@ -228,5 +229,28 @@ class QueryLimitsIT {
             rs.next();
             return rs.getLong(1);
         }
+    }
+
+    static String previewPath(long id, String table) {
+        return "/api/datasources/" + id + "/table-preview?schema=sample&table=" + table;
+    }
+
+    private HttpRequest.Builder get(String path) {
+        return HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).GET();
+    }
+
+    /** Signs in as the initial admin, from its own client IP (rate limit). */
+    private ApiClient login() throws Exception {
+        ApiClient client = new ApiClient(port).withCsrf();
+        int n = SEQUENCE.incrementAndGet();
+        HttpResponse<String> response = client.send(HttpRequest.newBuilder(
+                        URI.create("http://localhost:" + port + "/api/auth/login"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of(
+                        "username", TestcontainersConfig.ADMIN_USERNAME, "password", TestcontainersConfig.ADMIN_PASSWORD))))
+                .header("X-Forwarded-For", "198.23." + (n / 250 % 250) + "." + (n % 250 + 1)));
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        client.withCsrf();
+        return client;
     }
 }
