@@ -1,0 +1,8 @@
+{
+  "description": "WEEK on a DATE (weeks start on Monday), sorted by the bucket",
+  "columns": {"order_date": "DATE", "order_id": "INTEGER", "quantity": "INTEGER", "amount": "DECIMAL"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"dimensions": [{"column": "order_date", "timeGrain": "WEEK"}], "measures": [{"column": "order_id", "aggregation": "COUNT"}, {"column": "quantity", "aggregation": "SUM"}, {"column": "amount", "aggregation": "SUM"}]},
+  "sorts": [{"output": 0, "direction": "ASC"}],
+  "limit": 1000
+}

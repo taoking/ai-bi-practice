@@ -52,11 +52,23 @@ public final class PostgresDialect implements Dialect {
         return "LIMIT " + rows;
     }
 
-    /** #97 (US-23) adds {@code date_trunc(..., expression)::date} with the US-23 boundary tests. */
+    /**
+     * {@code date_trunc('<grain>', expression)::date} (ADR-003 rule 7). PG's {@code week} is the ISO week, which
+     * starts on Monday. A {@code timestamptz} is truncated in the session time zone, which is the datasource zone
+     * (架构 §2.8.1); a {@code date} argument goes through {@code timestamptz} in that same zone and comes back as
+     * the same date, so DATE columns do not move with the zone. {@code NULL} stays {@code NULL}.
+     */
     @Override
     public String renderTimeBucket(String expression, TimeGrain grain) {
-        Objects.requireNonNull(grain, "grain");
-        throw new UnsupportedOperationException("time grains arrive with #97");
+        Objects.requireNonNull(expression, "expression");
+        String field = switch (grain) {
+            case DAY -> "day";
+            case WEEK -> "week";
+            case MONTH -> "month";
+            case QUARTER -> "quarter";
+            case YEAR -> "year";
+        };
+        return "date_trunc('" + field + "', " + expression + ")::date";
     }
 
     @Override

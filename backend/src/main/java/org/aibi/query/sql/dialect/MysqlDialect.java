@@ -57,11 +57,31 @@ public final class MysqlDialect implements Dialect {
         return "LIMIT " + rows;
     }
 
-    /** #97 (US-23) adds the MySQL forms of ADR-003 rule 7 with the US-23 boundary tests. */
+    /**
+     * The MySQL forms of ADR-003 rule 7, each a {@code DATE}:
+     * <ul>
+     *   <li>day: {@code DATE(e)};</li>
+     *   <li>week: {@code DATE_SUB(DATE(e), INTERVAL WEEKDAY(e) DAY)}; {@code WEEKDAY} is 0 on Monday;</li>
+     *   <li>month: {@code CAST(DATE_FORMAT(e, '%Y-%m-01') AS DATE)};</li>
+     *   <li>quarter: {@code DATE_ADD(MAKEDATE(YEAR(e), 1), INTERVAL (QUARTER(e) - 1) QUARTER)}, the function form of
+     *       ADR-003's {@code MAKEDATE(...) + INTERVAL ... QUARTER}, so the bucket is a single term wherever the
+     *       renderer puts it (e.g. before {@code IS NULL} in ORDER BY);</li>
+     *   <li>year: {@code MAKEDATE(YEAR(e), 1)}.</li>
+     * </ul>
+     * A {@code TIMESTAMP} value is converted to the session time zone, the datasource zone, before these functions
+     * see it (架构 §2.8.1); {@code DATE} and {@code DATETIME} are taken as stored. {@code NULL} stays {@code NULL}.
+     */
     @Override
     public String renderTimeBucket(String expression, TimeGrain grain) {
-        Objects.requireNonNull(grain, "grain");
-        throw new UnsupportedOperationException("time grains arrive with #97");
+        Objects.requireNonNull(expression, "expression");
+        return switch (grain) {
+            case DAY -> "DATE(" + expression + ")";
+            case WEEK -> "DATE_SUB(DATE(" + expression + "), INTERVAL WEEKDAY(" + expression + ") DAY)";
+            case MONTH -> "CAST(DATE_FORMAT(" + expression + ", '%Y-%m-01') AS DATE)";
+            case QUARTER -> "DATE_ADD(MAKEDATE(YEAR(" + expression + "), 1), INTERVAL (QUARTER(" + expression
+                    + ") - 1) QUARTER)";
+            case YEAR -> "MAKEDATE(YEAR(" + expression + "), 1)";
+        };
     }
 
     @Override

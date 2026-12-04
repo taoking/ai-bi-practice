@@ -1,0 +1,8 @@
+{
+  "description": "YEAR on a DATE, sorted by the bucket descending (nulls last) and then by a measure",
+  "columns": {"order_date": "DATE", "order_id": "INTEGER", "amount": "DECIMAL"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"dimensions": [{"column": "order_date", "timeGrain": "YEAR"}], "measures": [{"column": "order_id", "aggregation": "COUNT"}, {"column": "amount", "aggregation": "SUM"}]},
+  "sorts": [{"output": 0, "direction": "DESC"}, {"output": 2, "direction": "ASC"}],
+  "limit": 10
+}

@@ -30,7 +30,7 @@ public final class SqlRenderer {
     }
 
     /**
-     * @throws UnsupportedOperationException for nodes the dialect does not support yet (time buckets until #97)
+     * @throws UnsupportedOperationException for nodes the dialect does not support
      * @throws IllegalStateException         if the output breaks rule 3 or 9: a bug in the renderer or dialect
      */
     public static RenderedSql render(Select select, Dialect dialect) {

@@ -1,0 +1,1 @@
+SELECT date_trunc('week', "order_date")::date, COUNT("order_id"), SUM("quantity"), SUM("amount") FROM "sample"."sales_orders" GROUP BY date_trunc('week', "order_date")::date ORDER BY date_trunc('week', "order_date")::date ASC NULLS LAST LIMIT 1001

@@ -66,7 +66,7 @@ class SqlRendererTest {
         };
 
         assertThat(SqlRenderer.expression(bucket, truncating)).isEqualTo("trunc_month(\"order_date\")");
-        assertThatThrownBy(() -> SqlRenderer.expression(bucket, PG)).isInstanceOf(UnsupportedOperationException.class);
+        assertThat(SqlRenderer.expression(bucket, PG)).isEqualTo("date_trunc('month', \"order_date\")::date");
     }
 
     // ---- predicates: values only as ? (ADR-003 rule 1) -----------------------------------------
