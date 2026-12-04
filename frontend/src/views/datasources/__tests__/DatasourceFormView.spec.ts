@@ -613,7 +613,7 @@ describe('DatasourceFormView: edit', () => {
           code: 'VALIDATION_FAILED',
           message: '请求参数不合法',
           fieldErrors: [
-            { field: 'password', code: 'REENTRY_REQUIRED', message: '主机、端口、库名或用户名已改变，请重新输入密码' },
+            { field: 'password', code: 'REENTRY_REQUIRED', message: '类型、主机、端口、库名或用户名已改变，请重新输入密码' },
           ],
         })
         api.testDatasourceConnection.mockRejectedValue(reentry)
@@ -624,7 +624,7 @@ describe('DatasourceFormView: edit', () => {
 
         const call = button === 'test-connection' ? api.testDatasourceConnection : api.updateDatasource
         expect(call).toHaveBeenCalledTimes(1)
-        await vi.waitFor(() => expect(errorUnder(wrapper, 'password')).toBe('主机、端口、库名或用户名已改变，请重新输入密码'))
+        await vi.waitFor(() => expect(errorUnder(wrapper, 'password')).toBe('类型、主机、端口、库名或用户名已改变，请重新输入密码'))
         expect(document.body.textContent).not.toContain('请求参数不合法')
       },
     )
