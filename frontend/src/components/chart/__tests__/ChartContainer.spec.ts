@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import type { BarChartSpec, ChartSpec, KpiChartSpec, QueryResult, TableChartSpec } from '../../../api/types'
-import { chartTypes, createChartTypeRegistry, type ChartTypeModule } from '../../../charts/index'
-import { barRegionAmount, emptyResult, tableAggregate, tableDetailTruncated } from '../../../test/fixtures/queryResults'
+import type { BarChartSpec, ChartSpec, KpiChartSpec, PieChartSpec, QueryResult, TableChartSpec } from '../../../api/types'
+import { chartTypes, createChartTypeRegistry, type ChartRenderOutput, type ChartTypeModule } from '../../../charts/index'
+import { barRegionAmount, emptyResult, kpiTarget, tableAggregate, tableDetailTruncated } from '../../../test/fixtures/queryResults'
 import ChartContainer from '../ChartContainer.vue'
 import { chartTypesKey } from '../chartTypesKey'
 
@@ -46,15 +46,17 @@ const bar: ChartTypeModule<BarChartSpec> = {
     throw new Error('unused')
   },
 }
-const kpi: ChartTypeModule<KpiChartSpec> = {
-  ...(bar as unknown as ChartTypeModule<KpiChartSpec>),
-  type: 'KPI',
-  render: () => ({ kind: 'kpi', value: 1 }),
+/** A type whose output kind has no view (a module ahead of its renderer). */
+const pie: ChartTypeModule<PieChartSpec> = {
+  ...(bar as unknown as ChartTypeModule<PieChartSpec>),
+  type: 'PIE',
+  render: () => ({ kind: 'pie' }) as unknown as ChartRenderOutput,
 }
 const registry = createChartTypeRegistry()
 registry.register(chartTypes.get('TABLE'))
 registry.register(bar)
-registry.register(kpi)
+registry.register(chartTypes.get('KPI'))
+registry.register(pie)
 
 const barSpec: BarChartSpec = {
   specVersion: 1,
@@ -246,10 +248,47 @@ describe('ChartContainer states (US-47)', () => {
   })
 
   it('error: an output kind with no view yet', async () => {
-    const w = mountContainer({ spec: kpiSpec, result: barRegionAmount })
+    const pieSpec: PieChartSpec = { specVersion: 1, datasetId: 1, chartType: 'PIE', dimensions: barSpec.dimensions, measures: barSpec.measures }
+    const w = mountContainer({ spec: pieSpec, result: barRegionAmount })
     await flushPromises()
     expect(state(w)).toBe('error')
     expect(w.get('[data-testid="chart-error"]').text()).toContain('暂不支持显示这种图表')
+  })
+
+  it('KPI card: ready once its numbers are in the DOM (US-45)', async () => {
+    const w = mountContainer({ spec: { ...kpiSpec, options: { target: 100000 } }, result: kpiTarget })
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+    expect(w.get('[data-testid="kpi-value"]').text()).toBe('86543.21')
+    expect(w.get('[data-testid="kpi-rate"]').text()).toBe('86.5%')
+  })
+
+  it('KPI card: an empty result shows "—", not "没有数据" (产品决定, #101)', async () => {
+    const kpiEmpty: QueryResult = { ...kpiTarget, rows: [], rowCount: 0 }
+    const w = mountContainer({ spec: kpiSpec, result: kpiEmpty })
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+    expect(w.find('[data-testid="chart-empty"]').exists()).toBe(false)
+    expect(w.get('[data-testid="kpi-value"]').text()).toBe('—')
+
+    // Other types still say "没有数据".
+    await w.setProps({ spec: barSpec, result: emptyResult })
+    expect(state(w)).toBe('empty')
+  })
+
+  it.each([
+    ['same value', kpiTarget],
+    ['empty → empty', { ...kpiTarget, rows: [], rowCount: 0 }],
+  ])('KPI card: a refetch with the same numbers (%s) gets back to ready (PR #120)', async (_name, result) => {
+    const w = mountContainer({ spec: kpiSpec, result: structuredClone(result) })
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+
+    await w.setProps({ loading: true })
+    expect(state(w)).toBe('loading')
+    await w.setProps({ loading: false, result: structuredClone(result) })
+    await flushPromises()
+    expect(state(w)).toBe('ready')
   })
 
   it('uses the app registry (charts/index.ts) when none is provided', async () => {

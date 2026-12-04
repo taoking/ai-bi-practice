@@ -1,10 +1,14 @@
 // Type conformance of fixtures is checked by `satisfies` at typecheck time.
 // These tests cover the invariants the type system cannot express.
 import { describe, expect, it } from 'vitest'
+import type { ChartSpec, QueryResult } from '../../../api/types'
+import { chartSamples } from '../chartSamples'
 import { ordersDataset } from '../datasets'
 import { FIXTURE_MARKER_PREFIX, hasFixtureMarker, markFixture } from '../marker'
-import { barRegionAmount, emptyResult } from '../queryResults'
+import * as queryResults from '../queryResults'
 import { currentUsers, userPage } from '../users'
+
+const { barRegionAmount } = queryResults
 
 // Every fixture module, so a new one cannot skip the marker (#68, `npm run check:dist`).
 const modules = Object.entries(
@@ -44,10 +48,13 @@ describe('fixture markers (npm run check:dist)', () => {
 })
 
 describe('query result fixtures', () => {
-  it.each([
-    ['barRegionAmount', barRegionAmount],
-    ['emptyResult', emptyResult],
-  ])('%s: rowCount and row width match columns', (_name, result) => {
+  const results = Object.entries(queryResults).filter(([name]) => name !== 'FIXTURE_MARKER') as [string, QueryResult][]
+
+  it('covers every result fixture', () => {
+    expect(results.map(([name]) => name)).toEqual(expect.arrayContaining(['barRegionAmount', 'emptyResult', 'lineMonthSeries', 'kpiTarget']))
+  })
+
+  it.each(results)('%s: rowCount and row width match columns', (_name, result) => {
     expect(result.rowCount).toBe(result.rows.length)
     expect(result.rows.length).toBeLessThanOrEqual(result.limit)
     for (const row of result.rows) {
@@ -58,6 +65,23 @@ describe('query result fixtures', () => {
   it('column keys are unique', () => {
     const keys = barRegionAmount.columns.map((c) => c.key)
     expect(new Set(keys).size).toBe(keys.length)
+  })
+})
+
+describe('chart samples (dev:fixtures sample page)', () => {
+  const docs = import.meta.glob<{ spec: ChartSpec }>('../../../../../docs/03-设计/spec-samples/valid/*.json', {
+    eager: true,
+    import: 'default',
+  })
+
+  it('one sample per Sprint 2 chart type: table, bar, line, KPI', () => {
+    expect(chartSamples.map((s) => s.spec.chartType)).toEqual(['TABLE', 'BAR', 'LINE', 'KPI'])
+  })
+
+  it.each(chartSamples.map((s) => [s.sample, s] as const))('%s: the spec is the one in spec-samples', (name, s) => {
+    const entry = Object.entries(docs).find(([path]) => path.endsWith(`/${name}.json`))
+    expect(entry, name).toBeDefined()
+    expect(s.spec).toEqual(entry?.[1].spec)
   })
 })
 

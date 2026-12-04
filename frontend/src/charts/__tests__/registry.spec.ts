@@ -45,7 +45,7 @@ function kpiModule(): ChartTypeModule<KpiChartSpec> {
     channels: [{ key: 'measures', label: '指标', accepts: 'any', min: 1, max: 1 }],
     defaultOptions: () => ({ target: null }),
     validate: () => [],
-    render: () => ({ kind: 'kpi', value: 42 }),
+    render: () => ({ kind: 'kpi', label: '金额（求和）', value: 42, dataType: 'DECIMAL' }),
     migrateFrom: (prev: ChartSpec) => ({
       spec: { specVersion: 1, datasetId: prev.datasetId, chartType: 'KPI', measures: [] },
       dropped: ['dimensions[0]'],

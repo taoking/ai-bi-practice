@@ -25,10 +25,20 @@ const emit = defineEmits<{ rendered: [] }>()
 const page = ref(1)
 const size = ref(props.pageSize)
 /**
- * The header sort, by column key (like el-table's own sort state): new data with other or
- * reordered columns keeps sorting the same column, or none when it is gone.
+ * The header sort, by column key (like el-table's own sort state): new data with reordered
+ * columns keeps sorting the same column. When that column is gone the sort is cleared, not just
+ * paused: el-table drops its arrow with the column, so a sort that came back with the column
+ * would reorder the rows under a header with no arrow (PR #112 review).
  */
 const sort = ref<{ key: string; direction: SortDirection } | null>(null)
+
+watch(
+  () => props.columns,
+  (columns) => {
+    const s = sort.value
+    if (s && !columns.some((c) => c.key === s.key)) sort.value = null
+  },
+)
 
 /** Index of the sorted column in the current data; -1 when unsorted. */
 const sortIndex = computed(() => {

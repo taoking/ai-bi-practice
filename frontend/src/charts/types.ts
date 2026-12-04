@@ -2,7 +2,7 @@
 // charts/<type>/; editors and renderers use them only through charts/registry.ts.
 import type { EChartsOption } from 'echarts'
 import type { Component } from 'vue'
-import type { CellValue, ChartSpec, ChartType, QueryResult, ResultColumn } from '../api/types'
+import type { CellValue, ChartSpec, ChartType, DataType, QueryResult, ResultColumn } from '../api/types'
 import type { ChannelKey, TableMode } from '../spec/rules'
 import type { SpecField, SpecIssue } from '../spec/validate'
 
@@ -39,7 +39,19 @@ export type ChartRenderOutput =
       /** Rows per page at first (`TableOptions.pageSize`): 20, 50 or 100. */
       pageSize: number
     }
-  | { kind: 'kpi'; value: number | null; target?: number | null; rate?: number | null }
+  | {
+      kind: 'kpi'
+      /** The measure header, e.g. "金额（求和）". */
+      label: string
+      /** The measure's value, raw like a table cell (MIN / MAX of a date is a date); `null`: none. */
+      value: CellValue
+      /** How to format `value` (utils/format.ts `formatCell`). */
+      dataType: DataType
+      /** Only when the spec sets a target. */
+      target?: number
+      /** `value / target`, a fraction (0.865 = 86.5%); `null` when the target is 0 or there is no numeric value. */
+      rate?: number | null
+    }
 
 export interface ChartTypeModule<S extends ChartSpec = ChartSpec> {
   type: S['chartType']
@@ -59,6 +71,11 @@ export interface ChartTypeModule<S extends ChartSpec = ChartSpec> {
    * (snapshot tests). Every ECharts tooltip / label formatter escapes values with `escapeHtml`.
    */
   render(spec: S, result: QueryResult): ChartRenderOutput
+  /**
+   * `true`: a result without rows goes to `render` too, and the chart shows it its own way (the
+   * KPI card shows "—", US-45). Otherwise the container shows "没有数据" (US-47).
+   */
+  drawsEmptyResult?: boolean
   /** Switching chart type: carry over what fits from `prev`, list in `dropped` what did not. */
   migrateFrom(prev: ChartSpec): { spec: S; dropped: string[] }
 }

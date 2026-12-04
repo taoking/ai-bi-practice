@@ -1,0 +1,80 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`line module (US-44) > one line per region over the months; a missing month is a gap, not 0 (snapshot) 1`] = `
+{
+  "kind": "echarts",
+  "option": {
+    "grid": {
+      "bottom": 12,
+      "left": 12,
+      "outerBoundsContain": "axisLabel",
+      "outerBoundsMode": "same",
+      "right": 24,
+      "top": 40,
+    },
+    "legend": {
+      "show": true,
+      "top": 0,
+      "type": "scroll",
+    },
+    "series": [
+      {
+        "connectNulls": false,
+        "data": [
+          4200.5,
+          3890,
+          4800,
+        ],
+        "name": "华东",
+        "showSymbol": true,
+        "smooth": false,
+        "type": "line",
+      },
+      {
+        "connectNulls": false,
+        "data": [
+          3100,
+          2900,
+          3800,
+        ],
+        "name": "华北",
+        "showSymbol": true,
+        "smooth": false,
+        "type": "line",
+      },
+      {
+        "connectNulls": false,
+        "data": [
+          2650.25,
+          null,
+          5000,
+        ],
+        "name": "华南",
+        "showSymbol": true,
+        "smooth": false,
+        "type": "line",
+      },
+    ],
+    "tooltip": {
+      "axisPointer": {
+        "type": "line",
+      },
+      "confine": true,
+      "formatter": [Function],
+      "trigger": "axis",
+    },
+    "xAxis": {
+      "boundaryGap": false,
+      "data": [
+        "2026-01",
+        "2026-02",
+        "2026-03",
+      ],
+      "type": "category",
+    },
+    "yAxis": {
+      "type": "value",
+    },
+  },
+}
+`;

@@ -87,3 +87,37 @@ export const tableDetailTruncated = markFixture({
   truncated: true,
   limit: 3,
 } satisfies QueryResult, FIXTURE_MARKER)
+
+/**
+ * Result for spec-samples/valid/line-month-series.json: SUM(amount) by month and region, date
+ * ascending. 华南 has no row for 2026-02 (the line breaks there, US-44).
+ */
+export const lineMonthSeries = markFixture({
+  columns: [
+    { key: 'd0', kind: 'DIMENSION', fieldId: 102, label: '下单日期', dataType: 'DATE', timeGrain: 'MONTH' },
+    { key: 's0', kind: 'SERIES', fieldId: 101, label: '区域', dataType: 'STRING' },
+    { key: 'm0', kind: 'MEASURE', fieldId: 104, label: '金额', dataType: 'DECIMAL', aggregation: 'SUM' },
+  ],
+  rows: [
+    ['2026-01-01', '华东', 4200.5],
+    ['2026-01-01', '华北', 3100],
+    ['2026-01-01', '华南', 2650.25],
+    ['2026-02-01', '华东', 3890],
+    ['2026-02-01', '华北', 2900],
+    ['2026-03-01', '华东', 4800],
+    ['2026-03-01', '华北', 3800],
+    ['2026-03-01', '华南', 5000],
+  ],
+  rowCount: 8,
+  truncated: false,
+  limit: 1000,
+} satisfies QueryResult, FIXTURE_MARKER)
+
+/** Result for spec-samples/valid/kpi-target.json: SUM(amount) of paid orders (target 100000). */
+export const kpiTarget = markFixture({
+  columns: [{ key: 'm0', kind: 'MEASURE', fieldId: 104, label: '金额', dataType: 'DECIMAL', aggregation: 'SUM' }],
+  rows: [[86543.21]],
+  rowCount: 1,
+  truncated: false,
+  limit: 1,
+} satisfies QueryResult, FIXTURE_MARKER)

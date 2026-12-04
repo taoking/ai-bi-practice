@@ -39,10 +39,21 @@ const registry = inject(chartTypesKey, chartTypes)
 
 const UNSUPPORTED = '暂不支持显示这种图表'
 
-/** The module's output for a non-empty result, or why there is none. */
+/**
+ * A result without rows: "没有数据", unless the chart type shows it itself (the KPI card's "—",
+ * US-45; `drawsEmptyResult` of the module).
+ */
+const isEmpty = computed(() => {
+  const result = props.result
+  if (!result || result.rows.length > 0) return false
+  const type = props.spec.chartType
+  return !(registry.has(type) && registry.get(type).drawsEmptyResult === true)
+})
+
+/** The module's output for a result it draws, or why there is none. */
 const rendering = computed<{ output: ChartRenderOutput } | { failure: string } | null>(() => {
   const result = props.result
-  if (!result || result.rows.length === 0) return null
+  if (!result || isEmpty.value) return null
   try {
     return { output: registry.render(props.spec, result) }
   } catch (e) {
@@ -71,7 +82,7 @@ const state = computed<RenderState>(() => {
   if (props.loading) return 'loading'
   if (failure.value) return 'error'
   if (!props.result) return 'loading'
-  if (props.result.rows.length === 0) return 'empty'
+  if (isEmpty.value) return 'empty'
   return drawn.value ? 'ready' : 'loading'
 })
 

@@ -92,7 +92,7 @@ describe('table module (US-42)', () => {
       expect(dropped).toEqual([])
     })
 
-    it('bar → summary table: X axis and series become dimensions; filters, sorts, limit carry over', () => {
+    it('bar → summary table: X axis and series become dimensions; filters and sorts carry over, limit back to the default', () => {
       const { spec, dropped } = tableModule.migrateFrom(bar)
       expect(spec).toEqual({
         specVersion: 1,
@@ -104,7 +104,6 @@ describe('table module (US-42)', () => {
         measures: [{ fieldId: 104, aggregation: 'SUM' }],
         filters: [{ fieldId: 106, operator: 'EQ', values: [true] }],
         sorts: [{ fieldId: 104, aggregation: 'SUM', direction: 'DESC' }],
-        limit: 200,
         options: { pageSize: 20 },
       })
       expect(dropped).toEqual([])

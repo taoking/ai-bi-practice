@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // Draws what a chart type module's `render` returned, by output kind (not by chart type: the
 // container got the output from the registry). Emits `rendered` when the view is drawn, or
-// `unsupported` for a kind with no view yet (`kpi` until #101).
+// `unsupported` for a kind with no view (none today; kept for kinds a new module may bring).
 import { watch } from 'vue'
 import type { ChartRenderOutput } from '../../charts/index'
 import DataTable from './DataTable.vue'
 import EChart from './EChart.vue'
+import KpiCard from './KpiCard.vue'
 
 const props = defineProps<{
   output: ChartRenderOutput
@@ -16,7 +17,7 @@ const props = defineProps<{
 const emit = defineEmits<{ rendered: []; unsupported: [] }>()
 
 /** Output kinds this component draws. */
-const KINDS: readonly ChartRenderOutput['kind'][] = ['echarts', 'table']
+const KINDS: readonly string[] = ['echarts', 'table', 'kpi'] satisfies ChartRenderOutput['kind'][]
 
 // Every new output, not just a new kind: the container resets its state for each output.
 watch(
@@ -40,6 +41,11 @@ watch(
     :rows="output.rows"
     :page-size="output.pageSize"
     :truncated="truncated"
+    @rendered="emit('rendered')"
+  />
+  <KpiCard
+    v-else-if="output.kind === 'kpi'"
+    :output="output"
     @rendered="emit('rendered')"
   />
 </template>

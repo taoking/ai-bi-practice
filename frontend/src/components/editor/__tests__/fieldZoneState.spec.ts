@@ -49,7 +49,7 @@ function barRegistry() {
     channels: [],
     defaultOptions: () => ({}),
     validate: () => [],
-    render: () => ({ kind: 'kpi', value: null }),
+    render: () => ({ kind: 'kpi', label: '', value: null, dataType: 'DECIMAL' }),
     migrateFrom: () => ({ spec: { specVersion: 1, chartType: 'BAR', datasetId: 1, dimensions: [], measures: [] }, dropped: [] }),
   }
   registry.register(bar)

@@ -1,0 +1,12 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`KPI module (US-45) > value, target and rate (snapshot) 1`] = `
+{
+  "dataType": "DECIMAL",
+  "kind": "kpi",
+  "label": "金额（求和）",
+  "rate": 0.8654321,
+  "target": 100000,
+  "value": 86543.21,
+}
+`;

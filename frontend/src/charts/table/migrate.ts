@@ -2,7 +2,8 @@
 // - From a table: kept as it is.
 // - From BAR / LINE / PIE / KPI: summary mode; the X-axis dimension and the series dimension become
 //   dimensions, measures stay measures (up to the R15 limits; the rest is reported in `dropped`).
-//   Filters, sorts on kept items and an explicit `limit` carry over; style options do not (they
+//   Filters and sorts on kept items carry over. `limit` goes back to the table default (US-25
+//   sets it per chart type, PR #120); style options do not carry over either (they
 //   belong to the old type), and are not reported.
 // - From a spec with no fields yet: detail mode, the usual way to start a table.
 import type { ChartSpec, Dimension, Measure, Sort, TableChartSpec } from '../../api/types'
@@ -61,6 +62,5 @@ export function migrateToTable(prev: ChartSpec): { spec: TableChartSpec; dropped
     sorts: structuredClone(sorts),
     options: { pageSize: DEFAULT_PAGE_SIZE },
   }
-  if (prev.limit !== undefined) spec.limit = prev.limit
   return { spec, dropped }
 }

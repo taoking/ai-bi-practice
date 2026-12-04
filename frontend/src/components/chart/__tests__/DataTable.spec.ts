@@ -68,7 +68,7 @@ describe('DataTable (US-42)', () => {
     expect(firstCells(w).slice(0, 2)).toEqual(['1', '2'])
   })
 
-  it('keeps the sort on the same column (by key) when new data reorders or drops columns', async () => {
+  it('keeps the sort on the same column (by key) when new data reorders columns, clears it when the column is dropped', async () => {
     const w = mountTable({ truncated: true })
     await flushPromises()
     w.findComponent(ElTable).vm.$emit('sort-change', { prop: 'c0', order: 'descending' })
@@ -80,10 +80,26 @@ describe('DataTable (US-42)', () => {
     await flushPromises()
     expect(bodyRows(w).slice(0, 2).map((r) => r.findAll('td')[1].text())).toEqual(['119', '118'])
 
-    // c0 gone: no sort (fetched order), no hint.
+    // c0 gone: sort cleared (fetched order), no hint.
     await w.setProps({ columns: [columns[1]], rows: rows.map(([, b]) => [b]) })
     await flushPromises()
     expect(firstCells(w).slice(0, 2)).toEqual(['r1', 'r2'])
+    expect(w.find('[data-testid="sort-hint"]').exists()).toBe(false)
+  })
+
+  it('forgets the sort when its column goes, so the column comes back unsorted (PR #112 review)', async () => {
+    const w = mountTable({ truncated: true })
+    await flushPromises()
+    w.findComponent(ElTable).vm.$emit('sort-change', { prop: 'c0', order: 'descending' })
+    await flushPromises()
+
+    await w.setProps({ columns: [columns[1]], rows: rows.map(([, b]) => [b]) })
+    await flushPromises()
+    await w.setProps({ columns, rows })
+    await flushPromises()
+    // Fetched order, no arrow on the header, no hint.
+    expect(firstCells(w).slice(0, 2)).toEqual(['1', '2'])
+    expect(w.findAll('.el-table__header th.descending, .el-table__header th.ascending')).toHaveLength(0)
     expect(w.find('[data-testid="sort-hint"]').exists()).toBe(false)
   })
 
