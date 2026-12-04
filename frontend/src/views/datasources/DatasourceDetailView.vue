@@ -4,11 +4,14 @@
 //
 // The sync request runs until the sync ends (up to 120 s) and returns its status. When another sync
 // is already running (the automatic one after creating the datasource, or another admin's), the
-// page polls the detail until it ends, then reloads the tree.
+// page polls the detail until it ends, then reloads the tree. A failed poll is retried with a
+// growing delay; after POLL_MAX_RETRIES failures in a row (or at once for a 404) the page stops
+// waiting and enables the sync button again, so a network hiccup cannot lock it (PR #156 review).
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElButton, ElMessage, ElTag } from 'element-plus'
 import { getDatasource, syncDatasourceMetadata } from '../../api/endpoints/datasources'
+import { isApiError } from '../../api/errors'
 import type { Datasource, DatasourceSync, SourceTable } from '../../api/types'
 import SchemaTree from '../../components/metadata/SchemaTree.vue'
 import TablePreview from '../../components/metadata/TablePreview.vue'
@@ -19,6 +22,8 @@ import SyncStatusPanel from './SyncStatusPanel.vue'
 
 /** How often the detail is fetched again while a sync runs. */
 const SYNC_POLL_MS = 3000
+/** Failed polls in a row before giving up; the delay doubles after each (6 s, 12 s, 24 s). */
+const POLL_MAX_RETRIES = 3
 
 const LIST_ROUTE = '/datasources'
 
@@ -29,17 +34,41 @@ const auth = useAuthStore()
 const canManage = computed(() => auth.can('datasource.manage'))
 
 const datasource = ref<Datasource | null>(null)
-/** The sync request is in flight. */
+/** Our own sync request is in flight; `syncStartedAt` is when it was sent. */
 const syncing = ref(false)
+const syncStartedAt = ref('')
+/** Polling gave up after errors: the shown status may be stale, so the button is enabled again. */
+const pollGaveUp = ref(false)
 const selected = ref<SourceTable | null>(null)
 const tree = ref<InstanceType<typeof SchemaTree> | null>(null)
 let pollTimer: ReturnType<typeof setTimeout> | null = null
+let pollFailures = 0
 let disposed = false
 
-const running = computed(() => syncing.value || datasource.value?.sync.status === 'RUNNING')
+/**
+ * The status to show. While our own request runs, the stored status predates the click, so show
+ * RUNNING from the click on, like the button does (PR #156 review). Tables of the last successful
+ * sync are kept meanwhile, as the backend does.
+ */
+const shownSync = computed<DatasourceSync | null>(() => {
+  const s = datasource.value?.sync
+  if (!s) return null
+  if (!syncing.value || s.status === 'RUNNING') return s
+  const kept = s.lastSucceededAt !== undefined
+  return {
+    status: 'RUNNING',
+    startedAt: syncStartedAt.value,
+    lastSucceededAt: s.lastSucceededAt,
+    tableCount: kept ? s.tableCount : undefined,
+    columnCount: kept ? s.columnCount : undefined,
+    truncated: kept ? s.truncated : false,
+  }
+})
+
+const running = computed(() => syncing.value || (shownSync.value?.status === 'RUNNING' && !pollGaveUp.value))
 
 const treeEmptyText = computed(() => {
-  switch (datasource.value?.sync.status) {
+  switch (shownSync.value?.status) {
     case 'RUNNING':
       return '正在同步元数据…'
     case 'FAILED':
@@ -55,24 +84,35 @@ async function load(): Promise<void> {
   stopPolling()
   datasource.value = null
   selected.value = null
+  const id = props.datasourceId
   try {
-    datasource.value = await getDatasource(props.datasourceId)
-    if (datasource.value.sync.status === 'RUNNING') schedulePoll()
+    const ds = await getDatasource(id)
+    // Left the page, or moved on to another datasource, while this was loading (PR #156 review).
+    if (disposed || id !== props.datasourceId) return
+    datasource.value = ds
+    if (ds.sync.status === 'RUNNING') schedulePoll()
   } catch (e) {
+    if (disposed || id !== props.datasourceId) return
     handleApiError(e)
     void router.push(LIST_ROUTE)
   }
 }
 
-function stopPolling(): void {
+function clearPollTimer(): void {
   if (pollTimer !== null) clearTimeout(pollTimer)
   pollTimer = null
 }
 
-function schedulePoll(): void {
-  stopPolling()
+function stopPolling(): void {
+  clearPollTimer()
+  pollFailures = 0
+  pollGaveUp.value = false
+}
+
+function schedulePoll(delay = SYNC_POLL_MS): void {
+  clearPollTimer()
   if (disposed) return
-  pollTimer = setTimeout(() => void poll(), SYNC_POLL_MS)
+  pollTimer = setTimeout(() => void poll(), delay)
 }
 
 async function poll(): Promise<void> {
@@ -81,12 +121,23 @@ async function poll(): Promise<void> {
   try {
     const ds = await getDatasource(id)
     if (disposed || id !== props.datasourceId) return
+    pollFailures = 0
     datasource.value = ds
     if (ds.sync.status === 'RUNNING') schedulePoll()
     else finished(ds.sync)
   } catch (e) {
-    // Stop polling; the status stays "同步中" until the page is reloaded.
-    if (!disposed) handleApiError(e)
+    if (disposed || id !== props.datasourceId) return
+    // 401: http.ts already sent the user to the login page.
+    if (isApiError(e) && e.code === 'UNAUTHENTICATED') return
+    pollFailures += 1
+    const gone = isApiError(e) && e.code === 'NOT_FOUND'
+    if (!gone && pollFailures <= POLL_MAX_RETRIES) {
+      schedulePoll(SYNC_POLL_MS * 2 ** pollFailures)
+      return
+    }
+    // Give up: say why and enable the button; syncing again returns the current status.
+    pollGaveUp.value = true
+    handleApiError(e)
   }
 }
 
@@ -105,6 +156,8 @@ function finished(sync: DatasourceSync): void {
 async function sync(): Promise<void> {
   const ds = datasource.value
   if (!ds || running.value) return
+  stopPolling()
+  syncStartedAt.value = new Date().toISOString()
   syncing.value = true
   try {
     const status = await syncDatasourceMetadata(ds.id)
@@ -188,7 +241,7 @@ onBeforeUnmount(() => {
 
       <div class="datasource-detail-view__sync">
         <span class="datasource-detail-view__label">元数据</span>
-        <SyncStatusPanel :sync="datasource.sync" />
+        <SyncStatusPanel :sync="shownSync ?? datasource.sync" />
         <el-button
           v-if="canManage"
           type="primary"
