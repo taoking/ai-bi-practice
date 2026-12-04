@@ -127,6 +127,46 @@ describe('DatasourceDetailView: page', () => {
     expect(ui.handleApiError).toHaveBeenCalledWith(err)
     expect(ui.push).toHaveBeenCalledWith('/datasources')
   })
+
+  // PR #156 review: a late answer must not pull a user who already left back to the list.
+  it('left before the detail failed to load: no error, no navigation', async () => {
+    let fail: (e: unknown) => void = () => undefined
+    api.getDatasource.mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    const w = await mountView()
+    w.unmount()
+    fail(new ApiError(404, { code: 'NOT_FOUND', message: '数据源不存在', requestId: 'r' }))
+    await flushPromises()
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(ui.push).not.toHaveBeenCalled()
+  })
+
+  it('moved to another datasource: the late answer of the first one is dropped', async () => {
+    let resolveFirst: (d: Datasource) => void = () => undefined
+    const second: Datasource = { ...syncedDatasource, id: 2, name: '第二个数据源' }
+    api.getDatasource.mockReturnValueOnce(new Promise((r) => (resolveFirst = r))).mockResolvedValueOnce(second)
+    const w = await mountView()
+    await w.setProps({ datasourceId: 2 })
+    await flushPromises()
+    expect(w.get('[data-test="title"]').text()).toBe('第二个数据源')
+
+    resolveFirst(syncedDatasource)
+    await flushPromises()
+    expect(w.get('[data-test="title"]').text()).toBe('第二个数据源')
+  })
+
+  it('moved to another datasource: a late error of the first one is ignored', async () => {
+    let failFirst: (e: unknown) => void = () => undefined
+    api.getDatasource
+      .mockReturnValueOnce(new Promise((_, reject) => (failFirst = reject)))
+      .mockResolvedValueOnce({ ...syncedDatasource, id: 2 })
+    const w = await mountView()
+    await w.setProps({ datasourceId: 2 })
+    await flushPromises()
+    failFirst(new ApiError(404, { code: 'NOT_FOUND', message: '数据源不存在', requestId: 'r' }))
+    await flushPromises()
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(ui.push).not.toHaveBeenCalled()
+  })
 })
 
 describe('DatasourceDetailView: sync (US-16)', () => {
@@ -142,6 +182,9 @@ describe('DatasourceDetailView: sync (US-16)', () => {
     expect(api.syncDatasourceMetadata).toHaveBeenCalledWith(1)
     expect(w.get('[data-test="sync"]').attributes('disabled')).toBeDefined()
     expect(w.get('[data-test="sync"]').text()).toBe('同步中…')
+    // PR #156 review: the status panel agrees with the button while our request runs.
+    expect(status(w)).toBe('RUNNING')
+    expect(w.get('[data-testid="sync-status-detail"]').text()).toContain('正在读取表结构')
     // A second click while it runs does nothing.
     await w.get('[data-test="sync"]').trigger('click')
     expect(api.syncDatasourceMetadata).toHaveBeenCalledTimes(1)
@@ -214,6 +257,134 @@ describe('DatasourceDetailView: sync (US-16)', () => {
     w.unmount()
     await vi.advanceTimersByTimeAsync(9000)
     expect(api.getDatasource).toHaveBeenCalledTimes(1)
+  })
+
+  it('never synced: while our sync runs, the tree and the panel say so too', async () => {
+    api.getDatasource.mockResolvedValue(withSync(neverSync))
+    api.listSourceTables.mockResolvedValue({ items: [], total: 0, truncated: false })
+    let finish: (s: DatasourceSync) => void = () => undefined
+    api.syncDatasourceMetadata.mockReturnValue(new Promise((r) => (finish = r)))
+    const w = await mountView()
+    expect(w.get('[data-testid="schema-tree-empty"]').text()).toContain('点"同步元数据"')
+
+    await w.get('[data-test="sync"]').trigger('click')
+    expect(w.get('[data-testid="schema-tree-empty"]').text()).toBe('正在同步元数据…')
+    expect(status(w)).toBe('RUNNING')
+    expect(w.get('[data-testid="sync-status-tag"]').text()).toBe('同步中')
+    // Never synced before: nothing kept from an earlier sync.
+    expect(w.find('[data-testid="sync-status-kept"]').exists()).toBe(false)
+
+    finish(failedSync)
+    await flushPromises()
+    expect(status(w)).toBe('FAILED')
+    expect(w.get('[data-testid="schema-tree-empty"]').text()).toContain('同步失败')
+  })
+
+  it('synced before: while our sync runs, the panel keeps the earlier tables', async () => {
+    api.syncDatasourceMetadata.mockReturnValue(new Promise(() => undefined))
+    const w = await mountView()
+    await w.get('[data-test="sync"]').trigger('click')
+    expect(status(w)).toBe('RUNNING')
+    expect(w.get('[data-testid="sync-status-kept"]').text()).toContain('6 张表，34 个字段')
+  })
+
+  // PR #156 review: one failed poll must not leave the button disabled for good.
+  it('a failed poll is retried with a longer delay and polling goes on', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const down = new ApiError(0, { code: 'BACKEND_UNAVAILABLE', message: '无法连接服务器' })
+    api.getDatasource
+      .mockResolvedValueOnce(withSync(runningSync))
+      .mockRejectedValueOnce(down)
+      .mockResolvedValueOnce(withSync(succeededSync))
+    const w = await mountView()
+
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(api.getDatasource).toHaveBeenCalledTimes(2)
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(w.get('[data-test="sync"]').attributes('disabled')).toBeDefined()
+
+    // Next try after 6 s, not 3 s.
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(api.getDatasource).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
+    expect(api.getDatasource).toHaveBeenCalledTimes(3)
+    expect(status(w)).toBe('SUCCEEDED')
+    expect(w.get('[data-test="sync"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('polls failing in a row: after the failed poll and its 3 retries (4 failures), shows the error and enables the button', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const down = new ApiError(503, { code: 'BACKEND_UNAVAILABLE', message: '无法连接服务器' })
+    api.getDatasource.mockResolvedValueOnce(withSync(runningSync)).mockRejectedValue(down)
+    const w = await mountView()
+
+    // First poll after 3 s fails; retries after 6, 12 and 24 s fail too. Still waiting before the last.
+    await vi.advanceTimersByTimeAsync(3000 + 6000 + 12000)
+    expect(api.getDatasource).toHaveBeenCalledTimes(4)
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(w.find('[data-test="sync-stale"]').exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(24000)
+    await flushPromises()
+    expect(api.getDatasource).toHaveBeenCalledTimes(5)
+    expect(ui.handleApiError).toHaveBeenCalledTimes(1)
+    expect(ui.handleApiError).toHaveBeenCalledWith(down)
+    const button = w.get('[data-test="sync"]')
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(button.text()).toBe('同步元数据')
+    // The panel still shows the last status read (RUNNING), so it says that may be stale.
+    expect(status(w)).toBe('RUNNING')
+    expect(w.get('[data-test="sync-stale"]').text()).toContain('同步状态暂时获取不到')
+
+    // No more polling; the admin can sync again and gets the current status.
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(api.getDatasource).toHaveBeenCalledTimes(5)
+    api.syncDatasourceMetadata.mockResolvedValue(succeededSync)
+    await button.trigger('click')
+    await flushPromises()
+    expect(api.syncDatasourceMetadata).toHaveBeenCalledWith(1)
+    expect(status(w)).toBe('SUCCEEDED')
+    expect(w.find('[data-test="sync-stale"]').exists()).toBe(false)
+  })
+
+  it('poll answered 404 (datasource deleted): gives up at once', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const gone = new ApiError(404, { code: 'NOT_FOUND', message: '数据源不存在', requestId: 'r', details: { resourceType: 'DATASOURCE' } })
+    api.getDatasource.mockResolvedValueOnce(withSync(runningSync)).mockRejectedValue(gone)
+    const w = await mountView()
+    await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
+    expect(ui.handleApiError).toHaveBeenCalledWith(gone)
+    expect(w.get('[data-test="sync"]').attributes('disabled')).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(api.getDatasource).toHaveBeenCalledTimes(2)
+  })
+
+  it('poll answered 401: stops quietly (http.ts goes to the login page)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    api.getDatasource
+      .mockResolvedValueOnce(withSync(runningSync))
+      .mockRejectedValue(new ApiError(401, { code: 'UNAUTHENTICATED', message: '未登录', requestId: 'r' }))
+    await mountView()
+    await vi.advanceTimersByTimeAsync(3000)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(api.getDatasource).toHaveBeenCalledTimes(2)
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+  })
+
+  it('left while a poll was in flight: its answer is dropped', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let fail: (e: unknown) => void = () => undefined
+    api.getDatasource
+      .mockResolvedValueOnce(withSync(runningSync))
+      .mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+    const w = await mountView()
+    await vi.advanceTimersByTimeAsync(3000)
+    w.unmount()
+    fail(new ApiError(503, { code: 'BACKEND_UNAVAILABLE', message: '无法连接服务器' }))
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(api.getDatasource).toHaveBeenCalledTimes(2)
+    expect(ui.handleApiError).not.toHaveBeenCalled()
   })
 
   it('a request error (e.g. 500 CREDENTIAL_DECRYPT_FAILED) goes to the error handler', async () => {

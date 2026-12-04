@@ -63,3 +63,16 @@ describe('route table meta.roles', () => {
     expect(route?.record.meta?.roles).toEqual(roles)
   })
 })
+
+describe('detail routes pass the id as a number', () => {
+  it.each([
+    ['/datasources/:id(\\d+)', 'datasourceId'],
+    ['/datasets/:id(\\d+)', 'datasetId'],
+  ])('%s → %s', (path, prop) => {
+    const record = pages.find((r) => r.path === path)?.record
+    const props = record && 'props' in record ? record.props : undefined
+    expect(typeof props).toBe('function')
+    const toProps = props as (route: { params: Record<string, string> }) => Record<string, unknown>
+    expect(toProps({ params: { id: '42' } })).toEqual({ [prop]: 42 })
+  })
+})

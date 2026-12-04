@@ -1,9 +1,9 @@
 // Type conformance of fixtures is checked by `satisfies` at typecheck time.
 // These tests cover the invariants the type system cannot express.
 import { describe, expect, it } from 'vitest'
-import type { ChartSpec, QueryResult } from '../../../api/types'
+import type { ChartSpec, DatasetField, QueryResult } from '../../../api/types'
 import { chartSamples } from '../chartSamples'
-import { ordersDataset } from '../datasets'
+import { datasetPage, ordersDataset, ordersPreview, productsDataset } from '../datasets'
 import { FIXTURE_MARKER_PREFIX, hasFixtureMarker, markFixture } from '../marker'
 import * as metadata from '../metadata'
 import * as queryResults from '../queryResults'
@@ -149,6 +149,37 @@ describe('dataset fixtures', () => {
   })
 
   it('fields are in ordinal order', () => {
-    expect(ordersDataset.fields.map((f) => f.ordinal)).toEqual(ordersDataset.fields.map((_, i) => i + 1))
+    for (const d of [ordersDataset, productsDataset]) {
+      expect(d.fields.map((f) => f.ordinal)).toEqual(d.fields.map((_, i) => i + 1))
+    }
+  })
+
+  it('productsDataset has the US-30 defaults for the columns of sample.products', () => {
+    expect(productsDataset.fields.map((f) => [f.columnName, f.dataType])).toEqual(
+      metadata.productColumns.map((c) => [c.name, c.dataType]),
+    )
+    const fields: DatasetField[] = productsDataset.fields
+    for (const f of fields) {
+      const numeric = f.dataType === 'INTEGER' || f.dataType === 'DECIMAL'
+      expect(f.displayName).toBe(f.columnName)
+      expect(f.role).toBe(numeric ? 'MEASURE' : 'DIMENSION')
+      expect(f.defaultAggregation).toBe(numeric ? 'SUM' : null)
+      expect(f.hidden).toBe(f.dataType === 'UNKNOWN')
+    }
+  })
+
+  it('datasetPage summarises the datasets; total matches', () => {
+    expect(datasetPage.items.map((s) => [s.id, s.fieldCount, s.version])).toEqual([
+      [productsDataset.id, productsDataset.fields.length, productsDataset.version],
+      [ordersDataset.id, ordersDataset.fields.length, ordersDataset.version],
+    ])
+    expect(datasetPage.total).toBe(datasetPage.items.length)
+  })
+
+  it('ordersPreview: visible fields only, display names as headers; rows match columns', () => {
+    const visible = ordersDataset.fields.filter((f) => !f.hidden)
+    expect(ordersPreview.columns.map((c) => [c.fieldId, c.label])).toEqual(visible.map((f) => [f.id, f.displayName]))
+    expect(ordersPreview.rowCount).toBe(ordersPreview.rows.length)
+    for (const row of ordersPreview.rows) expect(row).toHaveLength(ordersPreview.columns.length)
   })
 })

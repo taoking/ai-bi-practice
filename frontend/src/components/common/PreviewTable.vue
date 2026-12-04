@@ -3,6 +3,8 @@
 // in the order the backend returned them: previews have no default sort (#19) and no header sort.
 // Headers show the column name and its type; UNKNOWN cells read "[不支持的类型]"; a truncated
 // result gets the US-25 notice.
+// Layout: the table fills its parent (`height="100%"`, scrolls inside), so the parent must have a
+// definite height (e.g. a flex child with `min-height: 0`), or the table collapses.
 import { computed } from 'vue'
 import { ElTable, ElTableColumn } from 'element-plus'
 import type { CellValue, QueryResult, ResultColumn } from '../../api/types'

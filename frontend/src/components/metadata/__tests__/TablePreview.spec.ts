@@ -59,10 +59,31 @@ describe('TablePreview (US-17)', () => {
     expect(w.find('[data-testid="preview-table"]').exists()).toBe(false)
   })
 
-  it('404: the table left the metadata, refresh the tree', async () => {
-    api.previewSourceTable.mockRejectedValue(new ApiError(404, { code: 'NOT_FOUND', message: '不存在', requestId: 'r' }))
+  it('404 TABLE: the table left the metadata, refresh the tree', async () => {
+    api.previewSourceTable.mockRejectedValue(
+      new ApiError(404, { code: 'NOT_FOUND', message: '表不存在', requestId: 'r', details: { resourceType: 'TABLE' } }),
+    )
     const w = await mountPreview()
-    expect(w.get('[data-testid="table-preview-error"]').text()).toContain('请刷新表结构树')
+    expect(w.get('[data-testid="table-preview-error"]').text()).toContain('这张表已不在表结构里，请刷新表结构树')
+  })
+
+  // PR #156 review: a deleted datasource is not a missing table.
+  it('404 DATASOURCE: says the datasource was deleted, not the table', async () => {
+    api.previewSourceTable.mockRejectedValue(
+      new ApiError(404, { code: 'NOT_FOUND', message: '数据源不存在', requestId: 'r', details: { resourceType: 'DATASOURCE' } }),
+    )
+    const w = await mountPreview()
+    const text = w.get('[data-testid="table-preview-error"]').text()
+    expect(text).toContain('这个数据源已被删除')
+    expect(text).not.toContain('表结构树')
+  })
+
+  it('404 without resourceType: shows the backend message', async () => {
+    api.previewSourceTable.mockRejectedValue(new ApiError(404, { code: 'NOT_FOUND', message: '资源不存在', requestId: 'r' }))
+    const w = await mountPreview()
+    const text = w.get('[data-testid="table-preview-error"]').text()
+    expect(text).toContain('资源不存在')
+    expect(text).not.toContain('表结构树')
   })
 
   it('other errors show their message', async () => {
