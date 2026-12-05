@@ -1,10 +1,20 @@
 // PRD §2.3 末条：VIEWER 和 EDITOR 会话对本 Sprint 每个写接口各一条越权用例（#36）；
 // 数据源写接口对 type = MYSQL 再各跑一遍（US-15，#103）；
-// 元数据同步与表预览的越权用例（US-16 / US-17，#149 第一部分）。
-// Each request carries a valid CSRF token and a valid body, so only the role is wrong (PRD §2.5),
+// 元数据同步与表预览、单表数据集、图表的越权与所有权校验用例（#149）。
+// Each request carries a valid CSRF token and a valid body, so only the role/owner is wrong (PRD §2.5),
 // and afterwards the data is checked to be unchanged (§2.3 用例 5).
 import { expect, test } from '@playwright/test'
 import { Api, expectError, seedUser, type User } from '../support/api'
+import {
+  buildRegionAmountBarSpec,
+  createRegionAmountBarChartApi,
+  createSyncedSampleDatasource,
+  createTableDatasetApi,
+  expectRegionAmountQueryResult,
+  type ChartDto,
+  type DatasetDto,
+  type QueryResultDto,
+} from '../support/chart'
 import { getDatasource, waitForSyncSettled, type DatasourceDetail } from '../support/datasource'
 import { EXPECTED, sampleMysql, samplePg, uniq } from '../support/env'
 
@@ -353,6 +363,327 @@ test.describe('PRD §2.3 元数据同步与表预览越权 (#149)', () => {
     const anon = await Api.anonymous()
     await expectError(await anon.ctx.post(`/api/datasources/${ds.id}/sync`), 403, 'CSRF_INVALID')
     expect(await datasourceSnapshot(admin, ds.id)).toEqual(before)
+
+    await anon.dispose()
+    await admin.dispose()
+  })
+})
+
+async function datasetSnapshot(api: Api, id: number): Promise<DatasetDto> {
+  const res = await api.get(`/api/datasets/${id}`)
+  expect(res.status(), await res.text()).toBe(200)
+  return (await res.json()) as DatasetDto
+}
+
+async function chartSnapshot(api: Api, id: number): Promise<ChartDto> {
+  const res = await api.get(`/api/charts/${id}`)
+  expect(res.status(), await res.text()).toBe(200)
+  return (await res.json()) as ChartDto
+}
+
+function datasetUpdateBody(before: DatasetDto) {
+  return {
+    name: '被改了',
+    description: '越权修改',
+    fields: before.fields.map((f) => ({
+      id: f.id,
+      displayName: f.displayName,
+      role: f.role,
+      defaultAggregation: f.role === 'MEASURE' ? f.defaultAggregation : null,
+      hidden: f.hidden,
+      description: f.description,
+    })),
+    version: before.version,
+  }
+}
+
+function chartUpdateBody(before: ChartDto) {
+  return {
+    name: '被改了',
+    description: '越权修改',
+    spec: before.spec,
+    version: before.version,
+  }
+}
+
+test.describe('PRD §2.3 数据集与图表越权：VIEWER 会话 (#149)', () => {
+  let admin: Api
+  let viewer: Api
+  let dsId: number
+  let schema: string
+  let dataset: DatasetDto
+  let chart: ChartDto
+
+  test.beforeEach(async () => {
+    admin = await Api.admin()
+    const v = await seedUser(admin, 'VIEWER', 'e2e-acl-v-')
+    viewer = await Api.login(v.username, v.password)
+    const ds = await createSyncedSampleDatasource(admin, 'pg', 'e2e-acl-v-')
+    dsId = ds.id
+    schema = ds.schema
+    dataset = await createTableDatasetApi(admin, dsId, schema, 'sales_orders', uniq('e2e-acl-dset-'))
+    chart = await createRegionAmountBarChartApi(admin, dataset, uniq('e2e-acl-chart-'))
+  })
+
+  test.afterEach(async () => {
+    await viewer.dispose()
+    await admin.dispose()
+  })
+
+  test('#149 §2.3 VIEWER POST /api/datasets → 403，数据集未创建', async () => {
+    const name = uniq('e2e-acl-v-dset-')
+    await expectError(
+      await viewer.post('/api/datasets', { name, datasourceId: dsId, schema, table: 'regions' }),
+      403,
+      'FORBIDDEN',
+    )
+    const list = await (await admin.get(`/api/datasets?q=${encodeURIComponent(name)}`)).json()
+    expect(list.total).toBe(0)
+  })
+
+  test('#149 §2.3 VIEWER PUT /api/datasets/{id} → 403，数据集不变', async () => {
+    const before = await datasetSnapshot(admin, dataset.id)
+    await expectError(await viewer.put(`/api/datasets/${dataset.id}`, datasetUpdateBody(before)), 403, 'FORBIDDEN')
+    expect(await datasetSnapshot(admin, dataset.id)).toEqual(before)
+  })
+
+  test('#149 §2.3 VIEWER DELETE /api/datasets/{id} → 403，数据集还在', async () => {
+    const unused = await createTableDatasetApi(admin, dsId, schema, 'regions', uniq('e2e-acl-del-dset-'))
+    const before = await datasetSnapshot(admin, unused.id)
+    await expectError(await viewer.delete(`/api/datasets/${unused.id}`), 403, 'FORBIDDEN')
+    expect(await datasetSnapshot(admin, unused.id)).toEqual(before)
+  })
+
+  test('#149 §2.3 VIEWER 调数据集列表、详情、数据集预览 → 403', async () => {
+    await expectError(await viewer.get('/api/datasets'), 403, 'FORBIDDEN')
+    await expectError(await viewer.get(`/api/datasets/${dataset.id}`), 403, 'FORBIDDEN')
+    await expectError(await viewer.get(`/api/datasets/${dataset.id}/preview`), 403, 'FORBIDDEN')
+  })
+
+  test('#149 §2.3 VIEWER POST /api/charts → 403，图表未创建', async () => {
+    const name = uniq('e2e-acl-v-chart-')
+    await expectError(
+      await viewer.post('/api/charts', { name, spec: buildRegionAmountBarSpec(dataset) }),
+      403,
+      'FORBIDDEN',
+    )
+    const list = await (await admin.get(`/api/charts?q=${encodeURIComponent(name)}`)).json()
+    expect(list.total).toBe(0)
+  })
+
+  test('#149 §2.3 VIEWER PUT /api/charts/{id} → 403，图表不变', async () => {
+    const before = await chartSnapshot(admin, chart.id)
+    await expectError(await viewer.put(`/api/charts/${chart.id}`, chartUpdateBody(before)), 403, 'FORBIDDEN')
+    expect(await chartSnapshot(admin, chart.id)).toEqual(before)
+  })
+
+  test('#149 §2.3 VIEWER DELETE /api/charts/{id} → 403，图表还在', async () => {
+    const before = await chartSnapshot(admin, chart.id)
+    await expectError(await viewer.delete(`/api/charts/${chart.id}`), 403, 'FORBIDDEN')
+    expect(await chartSnapshot(admin, chart.id)).toEqual(before)
+  })
+
+  test('#149 §2.3 VIEWER POST /api/charts/preview → 403', async () => {
+    await expectError(
+      await viewer.post('/api/charts/preview', { spec: buildRegionAmountBarSpec(dataset) }),
+      403,
+      'FORBIDDEN',
+    )
+  })
+
+  test('#149 §2.3 VIEWER 调 GET /api/charts、/api/charts/{id} 与 /api/charts/{id}/data → 200', async () => {
+    const listRes = await viewer.get(`/api/charts?q=${encodeURIComponent(chart.name)}`)
+    expect(listRes.status(), await listRes.text()).toBe(200)
+    expect(((await listRes.json()) as { total: number }).total).toBe(1)
+
+    const detailRes = await viewer.get(`/api/charts/${chart.id}`)
+    expect(detailRes.status(), await detailRes.text()).toBe(200)
+    expect(((await detailRes.json()) as ChartDto).id).toBe(chart.id)
+
+    const dataRes = await viewer.get(`/api/charts/${chart.id}/data`)
+    expect(dataRes.status(), await dataRes.text()).toBe(200)
+    const data = (await dataRes.json()) as QueryResultDto
+    expectRegionAmountQueryResult(data, 'VIEWER GET /api/charts/{id}/data')
+  })
+})
+
+test.describe('PRD §2.3 数据集与图表所有权越权：非所有者 EDITOR 会话 (#149)', () => {
+  let admin: Api
+  let owner: Api
+  let otherEditor: Api
+  let dsId: number
+  let schema: string
+  let ownerDataset: DatasetDto
+  let ownerChart: ChartDto
+
+  test.beforeEach(async () => {
+    admin = await Api.admin()
+    const u1 = await seedUser(admin, 'EDITOR', 'e2e-acl-own-')
+    const u2 = await seedUser(admin, 'EDITOR', 'e2e-acl-oth-')
+    owner = await Api.login(u1.username, u1.password)
+    otherEditor = await Api.login(u2.username, u2.password)
+
+    const ds = await createSyncedSampleDatasource(admin, 'pg', 'e2e-acl-e-')
+    dsId = ds.id
+    schema = ds.schema
+    ownerDataset = await createTableDatasetApi(owner, dsId, schema, 'sales_orders', uniq('e2e-acl-own-dset-'))
+    ownerChart = await createRegionAmountBarChartApi(owner, ownerDataset, uniq('e2e-acl-own-chart-'))
+  })
+
+  test.afterEach(async () => {
+    await otherEditor.dispose()
+    await owner.dispose()
+    await admin.dispose()
+  })
+
+  test('#149 §2.3 非所有者 EDITOR PUT /api/datasets/{id} → 403，数据集不变', async () => {
+    const before = await datasetSnapshot(admin, ownerDataset.id)
+    await expectError(
+      await otherEditor.put(`/api/datasets/${ownerDataset.id}`, datasetUpdateBody(before)),
+      403,
+      'FORBIDDEN',
+    )
+    expect(await datasetSnapshot(admin, ownerDataset.id)).toEqual(before)
+  })
+
+  test('#149 §2.3 非所有者 EDITOR DELETE /api/datasets/{id} → 403，数据集还在', async () => {
+    const unused = await createTableDatasetApi(owner, dsId, schema, 'regions', uniq('e2e-acl-own-del-'))
+    const before = await datasetSnapshot(admin, unused.id)
+    await expectError(await otherEditor.delete(`/api/datasets/${unused.id}`), 403, 'FORBIDDEN')
+    expect(await datasetSnapshot(admin, unused.id)).toEqual(before)
+  })
+
+  test('#149 §2.3 非所有者 EDITOR PUT /api/charts/{id} → 403，图表不变', async () => {
+    const before = await chartSnapshot(admin, ownerChart.id)
+    await expectError(
+      await otherEditor.put(`/api/charts/${ownerChart.id}`, chartUpdateBody(before)),
+      403,
+      'FORBIDDEN',
+    )
+    expect(await chartSnapshot(admin, ownerChart.id)).toEqual(before)
+  })
+
+  test('#149 §2.3 非所有者 EDITOR DELETE /api/charts/{id} → 403，图表还在', async () => {
+    const before = await chartSnapshot(admin, ownerChart.id)
+    await expectError(await otherEditor.delete(`/api/charts/${ownerChart.id}`), 403, 'FORBIDDEN')
+    expect(await chartSnapshot(admin, ownerChart.id)).toEqual(before)
+  })
+
+  test('#149 §2.3 非所有者 EDITOR 可读/预览他人数据集并预览图表 → 200', async () => {
+    const dsPreview = await otherEditor.get(`/api/datasets/${ownerDataset.id}/preview`)
+    expect(dsPreview.status(), await dsPreview.text()).toBe(200)
+    expect(((await dsPreview.json()) as QueryResultDto).rowCount).toBe(100)
+
+    const chartPreview = await otherEditor.post('/api/charts/preview', {
+      spec: buildRegionAmountBarSpec(ownerDataset),
+    })
+    expect(chartPreview.status(), await chartPreview.text()).toBe(200)
+    expectRegionAmountQueryResult((await chartPreview.json()) as QueryResultDto, '非所有者 EDITOR POST /api/charts/preview')
+  })
+})
+
+test.describe('PRD §2.3 数据集与图表未登录校验 (#149)', () => {
+  test('#149 §2.3 未登录（带有效 CSRF）调数据集与图表全部读写接口 → 401 UNAUTHENTICATED，数据不变', async () => {
+    const admin = await Api.admin()
+    const ds = await createSyncedSampleDatasource(admin, 'pg', 'e2e-acl-anon-')
+    const dataset = await createTableDatasetApi(admin, ds.id, ds.schema, 'sales_orders', uniq('e2e-acl-anon-dset-'))
+    const unused = await createTableDatasetApi(admin, ds.id, ds.schema, 'regions', uniq('e2e-acl-anon-del-'))
+    const chart = await createRegionAmountBarChartApi(admin, dataset, uniq('e2e-acl-anon-chart-'))
+
+    const datasetBefore = await datasetSnapshot(admin, dataset.id)
+    const unusedBefore = await datasetSnapshot(admin, unused.id)
+    const chartBefore = await chartSnapshot(admin, chart.id)
+
+    const anon = await Api.anonymous()
+    await anon.refreshCsrf()
+
+    // Datasets
+    const newDatasetName = uniq('e2e-anon-new-dset-')
+    await expectError(await anon.get('/api/datasets'), 401, 'UNAUTHENTICATED')
+    await expectError(
+      await anon.post('/api/datasets', { name: newDatasetName, datasourceId: ds.id, schema: ds.schema, table: 'regions' }),
+      401,
+      'UNAUTHENTICATED',
+    )
+    await expectError(await anon.get(`/api/datasets/${dataset.id}`), 401, 'UNAUTHENTICATED')
+    await expectError(await anon.put(`/api/datasets/${dataset.id}`, datasetUpdateBody(datasetBefore)), 401, 'UNAUTHENTICATED')
+    await expectError(await anon.delete(`/api/datasets/${unused.id}`), 401, 'UNAUTHENTICATED')
+    await expectError(await anon.get(`/api/datasets/${dataset.id}/preview`), 401, 'UNAUTHENTICATED')
+
+    // Charts
+    const newChartName = uniq('e2e-anon-new-chart-')
+    await expectError(await anon.get('/api/charts'), 401, 'UNAUTHENTICATED')
+    await expectError(
+      await anon.post('/api/charts', { name: newChartName, spec: buildRegionAmountBarSpec(dataset) }),
+      401,
+      'UNAUTHENTICATED',
+    )
+    await expectError(
+      await anon.post('/api/charts/preview', { spec: buildRegionAmountBarSpec(dataset) }),
+      401,
+      'UNAUTHENTICATED',
+    )
+    await expectError(await anon.get(`/api/charts/${chart.id}`), 401, 'UNAUTHENTICATED')
+    await expectError(await anon.put(`/api/charts/${chart.id}`, chartUpdateBody(chartBefore)), 401, 'UNAUTHENTICATED')
+    await expectError(await anon.delete(`/api/charts/${chart.id}`), 401, 'UNAUTHENTICATED')
+    await expectError(await anon.get(`/api/charts/${chart.id}/data`), 401, 'UNAUTHENTICATED')
+
+    // Confirm nothing was created, modified, or deleted.
+    expect(((await (await admin.get(`/api/datasets?q=${encodeURIComponent(newDatasetName)}`)).json()) as { total: number }).total).toBe(0)
+    expect(((await (await admin.get(`/api/charts?q=${encodeURIComponent(newChartName)}`)).json()) as { total: number }).total).toBe(0)
+    expect(await datasetSnapshot(admin, dataset.id)).toEqual(datasetBefore)
+    expect(await datasetSnapshot(admin, unused.id)).toEqual(unusedBefore)
+    expect(await chartSnapshot(admin, chart.id)).toEqual(chartBefore)
+
+    await anon.dispose()
+    await admin.dispose()
+  })
+
+  test('#149 §2.3 未登录且不带 CSRF 调数据集与图表写/POST 接口 → 403 CSRF_INVALID，数据不变', async () => {
+    const admin = await Api.admin()
+    const ds = await createSyncedSampleDatasource(admin, 'pg', 'e2e-acl-csrf-')
+    const dataset = await createTableDatasetApi(admin, ds.id, ds.schema, 'sales_orders', uniq('e2e-acl-csrf-dset-'))
+    const unused = await createTableDatasetApi(admin, ds.id, ds.schema, 'regions', uniq('e2e-acl-csrf-del-'))
+    const chart = await createRegionAmountBarChartApi(admin, dataset, uniq('e2e-acl-csrf-chart-'))
+
+    const datasetBefore = await datasetSnapshot(admin, dataset.id)
+    const unusedBefore = await datasetSnapshot(admin, unused.id)
+    const chartBefore = await chartSnapshot(admin, chart.id)
+
+    const anon = await Api.anonymous()
+    await expectError(
+      await anon.ctx.post('/api/datasets', {
+        data: { name: uniq('e2e-csrf-dset-'), datasourceId: ds.id, schema: ds.schema, table: 'regions' },
+      }),
+      403,
+      'CSRF_INVALID',
+    )
+    await expectError(
+      await anon.ctx.put(`/api/datasets/${dataset.id}`, { data: datasetUpdateBody(datasetBefore) }),
+      403,
+      'CSRF_INVALID',
+    )
+    await expectError(await anon.ctx.delete(`/api/datasets/${unused.id}`), 403, 'CSRF_INVALID')
+    await expectError(
+      await anon.ctx.post('/api/charts', { data: { name: uniq('e2e-csrf-chart-'), spec: buildRegionAmountBarSpec(dataset) } }),
+      403,
+      'CSRF_INVALID',
+    )
+    await expectError(
+      await anon.ctx.post('/api/charts/preview', { data: { spec: buildRegionAmountBarSpec(dataset) } }),
+      403,
+      'CSRF_INVALID',
+    )
+    await expectError(
+      await anon.ctx.put(`/api/charts/${chart.id}`, { data: chartUpdateBody(chartBefore) }),
+      403,
+      'CSRF_INVALID',
+    )
+    await expectError(await anon.ctx.delete(`/api/charts/${chart.id}`), 403, 'CSRF_INVALID')
+
+    expect(await datasetSnapshot(admin, dataset.id)).toEqual(datasetBefore)
+    expect(await datasetSnapshot(admin, unused.id)).toEqual(unusedBefore)
+    expect(await chartSnapshot(admin, chart.id)).toEqual(chartBefore)
 
     await anon.dispose()
     await admin.dispose()
