@@ -1,14 +1,40 @@
 // /api/charts/* (openapi.yaml tag `charts`, PRD US-49～51). One function per operation.
-// #146 adds `getChart` (editor opens a saved chart), #147 adds `previewChart` (editor live query);
-// list, create, update, delete and chart view data come with #148.
+// list, get, getData: all roles (VIEWER may only read saved charts); create, preview: ADMIN & EDITOR;
+// update, delete: owner or ADMIN (PRD §1).
 import { request } from '../http'
-import type { PathParams, RequestBody, SuccessResponse } from '../types'
+import type { PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
 
 type ChartId = PathParams<'getChart'>['id']
+
+/** GET /api/charts (operationId `listCharts`): paged chart summaries (US-51, US-70). */
+export function listCharts(
+  query: QueryParams<'listCharts'> = {},
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'listCharts'>> {
+  return request<SuccessResponse<'listCharts'>>('GET', '/charts', { query, signal })
+}
+
+/** POST /api/charts (operationId `createChart`): save a new chart (US-51). */
+export function createChart(body: RequestBody<'createChart'>): Promise<SuccessResponse<'createChart'>> {
+  return request<SuccessResponse<'createChart'>>('POST', '/charts', { body })
+}
 
 /** GET /api/charts/{id} (operationId `getChart`): the chart with its spec. */
 export function getChart(id: ChartId, signal?: AbortSignal): Promise<SuccessResponse<'getChart'>> {
   return request<SuccessResponse<'getChart'>>('GET', `/charts/${id}`, { signal })
+}
+
+/** PUT /api/charts/{id} (operationId `updateChart`): replace name, description and spec with `version`. */
+export function updateChart(
+  id: ChartId,
+  body: RequestBody<'updateChart'>,
+): Promise<SuccessResponse<'updateChart'>> {
+  return request<SuccessResponse<'updateChart'>>('PUT', `/charts/${id}`, { body })
+}
+
+/** DELETE /api/charts/{id} (operationId `deleteChart`); resolves with undefined (204). */
+export function deleteChart(id: ChartId): Promise<SuccessResponse<'deleteChart'>> {
+  return request<SuccessResponse<'deleteChart'>>('DELETE', `/charts/${id}`)
 }
 
 /** POST /api/charts/preview (operationId `previewChart`): live query of an unsaved spec (US-49). */
@@ -17,4 +43,9 @@ export function previewChart(
   signal?: AbortSignal,
 ): Promise<SuccessResponse<'previewChart'>> {
   return request<SuccessResponse<'previewChart'>>('POST', '/charts/preview', { body, signal })
+}
+
+/** GET /api/charts/{id}/data (operationId `getChartData`): query data for a saved chart (all roles, US-51). */
+export function getChartData(id: ChartId, signal?: AbortSignal): Promise<SuccessResponse<'getChartData'>> {
+  return request<SuccessResponse<'getChartData'>>('GET', `/charts/${id}/data`, { signal })
 }

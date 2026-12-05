@@ -89,23 +89,45 @@ export function zoneValueOf(spec: ChartSpec): FieldZoneValue {
 }
 
 /**
- * The spec with the field zone's lists of `zones` taken from `value`. Sorts left without the item
- * they sort by (R12) are removed, as the editor has no sort editor yet (#148) and they would block
- * saving with nothing the user could do about them.
+ * Drops sort keys that no longer match a selected item (R12) and reports their paths (`sorts[i]`)
+ * in `spec` so the editor can tell the user what was removed (#146 review) via `describeDropped`.
  */
-export function withZoneValue(spec: ChartSpec, value: FieldZoneValue, zones: readonly ZoneDef[]): ChartSpec {
-  const next: Loose = { ...loose(spec) }
-  for (const z of zones) next[z.key] = itemsOf(value, z.key)
-  return pruneSorts(next as unknown as ChartSpec)
+export function pruneSortsWithDropped(spec: ChartSpec): { spec: ChartSpec; dropped: string[] } {
+  const s = loose(spec)
+  if (!Array.isArray(s.sorts)) return { spec, dropped: [] }
+  const kept: Sort[] = []
+  const dropped: string[] = []
+  ;(s.sorts as Sort[]).forEach((sort, i) => {
+    if (sortMatchesSelection(spec, sort)) kept.push(sort)
+    else dropped.push(`sorts[${i}]`)
+  })
+  if (dropped.length === 0) return { spec, dropped }
+  return { spec: { ...s, sorts: kept } as unknown as ChartSpec, dropped }
 }
 
 /** Drops sort keys that no longer match a selected item (R12). The spec itself when none. */
 export function pruneSorts(spec: ChartSpec): ChartSpec {
-  const s = loose(spec)
-  if (!Array.isArray(s.sorts)) return spec
-  const sorts = (s.sorts as Sort[]).filter((sort) => sortMatchesSelection(spec, sort))
-  if (sorts.length === s.sorts.length) return spec
-  return { ...s, sorts } as unknown as ChartSpec
+  return pruneSortsWithDropped(spec).spec
+}
+
+/**
+ * Applies the field zone's lists of `zones` from `value` and drops sorts left without the item
+ * they sort by (R12), returning their `sorts[i]` paths in `spec` so the caller can notify the user
+ * instead of discarding them silently (#146 review).
+ */
+export function applyZoneValue(
+  spec: ChartSpec,
+  value: FieldZoneValue,
+  zones: readonly ZoneDef[],
+): { spec: ChartSpec; dropped: string[] } {
+  const next: Loose = { ...loose(spec) }
+  for (const z of zones) next[z.key] = itemsOf(value, z.key)
+  return pruneSortsWithDropped(next as unknown as ChartSpec)
+}
+
+/** Convenience wrapper around `applyZoneValue` when the caller only needs the updated spec. */
+export function withZoneValue(spec: ChartSpec, value: FieldZoneValue, zones: readonly ZoneDef[]): ChartSpec {
+  return applyZoneValue(spec, value, zones).spec
 }
 
 export interface MissingChannel {
@@ -197,6 +219,92 @@ export function withSort(spec: ChartSpec, sort: Sort | null): ChartSpec {
     return spec
   }
   return { ...s, sorts: [sort] } as unknown as ChartSpec
+}
+
+/** Stable identifier for a sort key (`fieldId` or `fieldId:aggregation`). */
+export function sortKeyOf(sort: Pick<Sort, 'fieldId' | 'aggregation'>): string {
+  return sort.aggregation ? `${sort.fieldId}:${sort.aggregation}` : String(sort.fieldId)
+}
+
+export interface SortCandidate {
+  key: string
+  fieldId: number
+  aggregation?: Aggregation
+  label: string
+  /** Measures default to DESC, dimensions / detail columns to ASC when newly added. */
+  defaultDirection: 'ASC' | 'DESC'
+}
+
+/**
+ * Sortable items currently selected in `spec` (US-52, R12, R19):
+ * - DETAIL mode: non-UNKNOWN `columns` (UNKNOWN columns cannot be sorted and are omitted).
+ * - Other sortable types: `dimensions`, `series`, and `measures` (by fieldId + aggregation).
+ */
+export function sortCandidates(spec: ChartSpec, fields: readonly DatasetField[]): SortCandidate[] {
+  if (!supportsSorts(spec.chartType)) return []
+  const byId = new Map(fields.map((f) => [f.id, f]))
+  const nameOf = (fieldId: number) => byId.get(fieldId)?.displayName ?? `字段 ${fieldId}`
+  const s = loose(spec)
+  const out: SortCandidate[] = []
+  const seen = new Set<string>()
+  const push = (candidate: SortCandidate) => {
+    if (seen.has(candidate.key)) return
+    seen.add(candidate.key)
+    out.push(candidate)
+  }
+
+  if (specMode(spec) === 'DETAIL') {
+    const columns = (s.columns as { fieldId: number }[] | undefined) ?? []
+    for (const col of columns) {
+      if (byId.get(col.fieldId)?.dataType === 'UNKNOWN') continue
+      push({ key: String(col.fieldId), fieldId: col.fieldId, label: nameOf(col.fieldId), defaultDirection: 'ASC' })
+    }
+    return out
+  }
+
+  for (const key of ['dimensions', 'series'] as const) {
+    const list = (s[key] as { fieldId: number; timeGrain?: TimeGrain }[] | undefined) ?? []
+    for (const dim of list) {
+      const grain = dim.timeGrain ? `（${TIME_GRAIN_LABELS[dim.timeGrain]}）` : ''
+      push({
+        key: String(dim.fieldId),
+        fieldId: dim.fieldId,
+        label: `${nameOf(dim.fieldId)}${grain}`,
+        defaultDirection: 'ASC',
+      })
+    }
+  }
+
+  const measures = (s.measures as { fieldId: number; aggregation: Aggregation }[] | undefined) ?? []
+  for (const m of measures) {
+    push({
+      key: sortKeyOf(m),
+      fieldId: m.fieldId,
+      aggregation: m.aggregation,
+      label: `${nameOf(m.fieldId)}（${AGGREGATION_LABELS[m.aggregation]}）`,
+      defaultDirection: 'DESC',
+    })
+  }
+  return out
+}
+
+/** Replaces `spec.sorts` (no-op for chart types without `sorts`). */
+export function withSorts(spec: ChartSpec, sorts: Sort[]): ChartSpec {
+  if (!supportsSorts(spec.chartType)) return spec
+  return { ...loose(spec), sorts } as unknown as ChartSpec
+}
+
+/** Sets `spec.limit`, or removes it when `null` / `undefined` (restores chart-type default). */
+export function withLimit(spec: ChartSpec, limit: number | null | undefined): ChartSpec {
+  const next: Loose = { ...loose(spec) }
+  if (limit === null || limit === undefined) {
+    if (!('limit' in next)) return spec
+    delete next.limit
+    return next as unknown as ChartSpec
+  }
+  if (next.limit === limit) return spec
+  next.limit = limit
+  return next as unknown as ChartSpec
 }
 
 const DROPPED_PATH = /^(columns|dimensions|series|measures|filters|sorts)\[(\d+)\]$/

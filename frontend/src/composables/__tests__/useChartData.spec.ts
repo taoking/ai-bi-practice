@@ -204,13 +204,24 @@ describe('useChartData (US-49)', () => {
     scope.stop()
   })
 
-  it('exposes ApiError message and requestId, ignores AbortError and UNAUTHENTICATED', async () => {
+  it('exposes ApiError message and requestId, ignores AbortError and UNAUTHENTICATED without getting stuck loading', async () => {
     const err = new ApiError(504, {
       code: 'QUERY_TIMEOUT',
       message: '查询超时（30 秒），请缩小范围',
       requestId: 'req-504',
     })
-    const fetcher = vi.fn().mockRejectedValueOnce(err).mockResolvedValueOnce(barRegionAmount)
+    const abortErr = new DOMException('aborted', 'AbortError')
+    const unauthErr = new ApiError(401, {
+      code: 'UNAUTHENTICATED',
+      message: '未登录',
+      requestId: 'req-401',
+    })
+    const fetcher = vi
+      .fn()
+      .mockRejectedValueOnce(err)
+      .mockRejectedValueOnce(abortErr)
+      .mockRejectedValueOnce(unauthErr)
+      .mockResolvedValueOnce(barRegionAmount)
 
     const spec = shallowRef<ChartSpec | null>(barA)
     const scope = effectScope()
@@ -220,12 +231,27 @@ describe('useChartData (US-49)', () => {
     expect(state.error.value).toEqual({ message: '查询超时（30 秒），请缩小范围', requestId: 'req-504' })
     expect(state.loading.value).toBe(false)
 
-    // Subsequent valid edit clears error and fetches again.
+    // Current request rejects with AbortError -> ignored (no error), loading cleared so it does not get stuck.
     spec.value = barB
     await flushMicrotasks()
     await vi.advanceTimersByTimeAsync(PREVIEW_DEBOUNCE_MS)
     expect(state.error.value).toBeNull()
+    expect(state.loading.value).toBe(false)
+
+    // Current request rejects with UNAUTHENTICATED -> ignored (no error), loading cleared.
+    spec.value = { ...barB, limit: 50 }
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(PREVIEW_DEBOUNCE_MS)
+    expect(state.error.value).toBeNull()
+    expect(state.loading.value).toBe(false)
+
+    // Subsequent valid edit fetches again and succeeds.
+    spec.value = { ...barB, limit: 100 }
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(PREVIEW_DEBOUNCE_MS)
+    expect(state.error.value).toBeNull()
     expect(state.result.value).toEqual(barRegionAmount)
+    expect(state.loading.value).toBe(false)
 
     scope.stop()
   })

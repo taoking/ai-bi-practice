@@ -276,3 +276,51 @@ describe('save button', () => {
     expect(wrapper.emitted('save')).toBeUndefined()
   })
 })
+
+describe('sort editor and row limit (US-52)', () => {
+  it('shows sort editor for BAR/LINE/TABLE and hides it for KPI', () => {
+    mountPanel(SOURCES.BAR)
+    expect(wrapper.find('[data-test="sort-section"]').exists()).toBe(true)
+    wrapper.unmount()
+
+    mountPanel(SOURCES.KPI)
+    expect(wrapper.find('[data-test="sort-section"]').exists()).toBe(false)
+  })
+
+  it('edits row limit and displays limit validation errors', async () => {
+    mountPanel(SOURCES.BAR)
+    const input = wrapper.get('[data-test="limit-input"]')
+    expect((input.element as HTMLInputElement).value).toBe('10')
+
+    await input.setValue('250')
+    expect(last().limit).toBe(250)
+
+    await input.setValue('')
+    expect(last()).not.toHaveProperty('limit')
+
+    await input.setValue('10001')
+    expect(last().limit).toBe(10001)
+    await wrapper.setProps({
+      issues: [{ path: 'limit', reason: 'LIMIT_EXCEEDED', message: 'limit 不能超过 10000' }],
+    })
+    expect(wrapper.get('[data-test="limit-issue"]').text()).toBe('limit 不能超过 10000')
+  })
+
+  it('shows external dropped notice and hides save button in readonly mode', async () => {
+    wrapper = mount(ConfigPanel, {
+      attachTo: document.body,
+      props: {
+        spec: SOURCES.BAR,
+        fields,
+        issues: [],
+        externalNotice: { title: '字段变动，去掉了 1 项：', items: ['排序「金额（求和）」'] },
+        readonly: true,
+      },
+    })
+    expect(wrapper.get('[data-test="dropped-notice"]').text()).toContain('字段变动，去掉了 1 项')
+    expect(texts('[data-test="dropped-item"]')).toEqual(['排序「金额（求和）」'])
+    expect(wrapper.find('[data-test="save"]').exists()).toBe(false)
+    await wrapper.get('[data-test="dropped-notice"] .el-alert__close-btn').trigger('click')
+    expect(wrapper.emitted('clear-notice')).toHaveLength(1)
+  })
+})

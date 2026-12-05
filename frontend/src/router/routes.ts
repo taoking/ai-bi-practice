@@ -46,6 +46,8 @@ const DatasourceDetailView = () => import('../views/datasources/DatasourceDetail
 const DatasetListView = () => import('../views/datasets/DatasetListView.vue')
 const DatasetCreateView = () => import('../views/datasets/DatasetCreateView.vue')
 const DatasetDetailView = () => import('../views/datasets/DatasetDetailView.vue')
+const ChartListView = () => import('../views/charts/ChartListView.vue')
+const ChartView = () => import('../views/charts/ChartView.vue')
 const ChartEditorView = () => import('../views/charts/ChartEditorView.vue')
 const Empty = { render: () => null }
 
@@ -99,7 +101,7 @@ export const routes: RouteRecordRaw[] = [
         meta: { roles: WRITERS, title: '数据集详情' },
       },
 
-      { path: 'charts', name: 'charts', component: PlaceholderView, meta: { roles: ALL, title: '图表', menu: true } },
+      { path: 'charts', name: 'charts', component: ChartListView, meta: { roles: ALL, title: '图表', menu: true } },
       // Chart editor (US-48～50): ADMIN and EDITOR only, like the live query it uses (PRD §1).
       {
         path: 'charts/new',
@@ -108,7 +110,13 @@ export const routes: RouteRecordRaw[] = [
         props: (route) => ({ datasetId: queryId(route.query.datasetId) }),
         meta: { roles: WRITERS, title: '新建图表' },
       },
-      { path: `charts/${ID}`, component: PlaceholderView, meta: { roles: ALL, title: '查看图表' } },
+      {
+        path: `charts/${ID}`,
+        name: 'chart-view',
+        component: ChartView,
+        props: (route) => ({ chartId: Number(route.params.id) }),
+        meta: { roles: ALL, title: '查看图表' },
+      },
       {
         path: `charts/${ID}/edit`,
         name: 'chart-edit',

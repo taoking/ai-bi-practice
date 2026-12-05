@@ -19,8 +19,9 @@ const props = withDefaults(
     fields: readonly DatasetField[]
     /** The zones the field menu offers ("添加到…"). */
     zones?: readonly ZoneDef[]
+    readonly?: boolean
   }>(),
-  { zones: () => DEFAULT_ZONES },
+  { zones: () => DEFAULT_ZONES, readonly: false },
 )
 
 const emit = defineEmits<{
@@ -40,6 +41,7 @@ const sections = computed(() => {
 })
 
 function onDragStart(event: DragEvent, field: DatasetField): void {
+  if (props.readonly) return
   if (event.dataTransfer) {
     event.dataTransfer.setData(DRAG_MIME, String(field.id))
     event.dataTransfer.effectAllowed = 'copyMove'
@@ -48,6 +50,7 @@ function onDragStart(event: DragEvent, field: DatasetField): void {
 }
 
 function onCommand(field: DatasetField, zone: ZoneKey): void {
+  if (props.readonly) return
   emit('add', field.id, zone)
 }
 </script>
@@ -79,7 +82,7 @@ function onCommand(field: DatasetField, zone: ZoneKey): void {
           v-for="field in section.fields"
           :key="field.id"
           class="field-panel__field"
-          draggable="true"
+          :draggable="!readonly"
           data-test="field-item"
           :data-field-id="field.id"
           @dragstart="onDragStart($event, field)"
@@ -99,6 +102,7 @@ function onCommand(field: DatasetField, zone: ZoneKey): void {
             data-test="field-name"
           >{{ field.displayName }}</span>
           <el-dropdown
+            v-if="!readonly"
             trigger="click"
             @command="(zone: ZoneKey) => onCommand(field, zone)"
           >

@@ -7,7 +7,7 @@
 // The chart editor (#146) feeds it the fields of GET /api/datasets/{id}.
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import type { Aggregation, ChartType, DatasetField, TimeGrain } from '../../api/types'
+import type { Aggregation, ChartType, DatasetField, FilterOperator, ScalarValue, TimeGrain } from '../../api/types'
 import { chartTypes, type ChartTypeRegistry } from '../../charts/index'
 import type { SpecIssue } from '../../spec/validate'
 import ChannelZone from './ChannelZone.vue'
@@ -22,6 +22,8 @@ import {
   placeIssues,
   removeItem,
   setAggregation,
+  setFilterOperator,
+  setFilterValues,
   setTimeGrain,
   validateFieldZone,
   type DragSource,
@@ -45,8 +47,10 @@ const props = withDefaults(
     maxRows?: number
     /** The zones shown, in order; the editor passes the chart type's channels plus "筛选". */
     zones?: readonly ZoneDef[]
+    /** Read-only view (e.g. non-owner EDITOR opening `/charts/:id/edit`). */
+    readonly?: boolean
   }>(),
-  { specRest: undefined, registry: () => chartTypes, maxRows: undefined, zones: () => DEFAULT_ZONES },
+  { specRest: undefined, registry: () => chartTypes, maxRows: undefined, zones: () => DEFAULT_ZONES, readonly: false },
 )
 
 const emit = defineEmits<{
@@ -74,6 +78,7 @@ watch(issues, (list) => emit('issues', list), { immediate: true })
 const drag = ref<DragSource | null>(null)
 
 function update(value: FieldZoneValue): void {
+  if (props.readonly) return
   if (value !== props.modelValue) emit('update:modelValue', value)
 }
 
@@ -123,6 +128,7 @@ function onTimeGrain(zone: ZoneKey, index: number, grain: TimeGrain | null): voi
       class="field-zone__panel"
       :fields="fields"
       :zones="zones"
+      :readonly="readonly"
       @add="(fieldId, zone) => add(fieldId, zone)"
       @dragstart="(fieldId) => (drag = { kind: 'field', fieldId })"
       @dragend="drag = null"
@@ -149,6 +155,7 @@ function onTimeGrain(zone: ZoneKey, index: number, grain: TimeGrain | null): voi
         :items="itemsOf(modelValue, z.key)"
         :fields-by-id="fieldsById"
         :dragging="drag !== null"
+        :readonly="readonly"
         :zone-issues="placed.zones[z.key]"
         :item-issues="placed.items[z.key]"
         @drop="(before) => onDrop(z.key, before)"
@@ -158,6 +165,8 @@ function onTimeGrain(zone: ZoneKey, index: number, grain: TimeGrain | null): voi
         @move="(from, before) => update(moveItem(modelValue, z.key, from, before))"
         @aggregation="(index, agg: Aggregation) => update(setAggregation(modelValue, index, agg))"
         @time-grain="(index, grain: TimeGrain | null) => onTimeGrain(z.key, index, grain)"
+        @filter-operator="(index, op: FilterOperator) => update(setFilterOperator(modelValue, index, op))"
+        @filter-values="(index, vals: ScalarValue[]) => update(setFilterValues(modelValue, index, vals))"
       />
     </div>
   </div>

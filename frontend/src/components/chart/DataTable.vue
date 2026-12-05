@@ -44,8 +44,12 @@ let syncingSort = false
 
 const page = ref(1)
 const size = ref(props.pageSize)
-/** UNKNOWN columns cannot be sorted (US-42, openapi.yaml `ChartSpec` R19). */
+/**
+ * Whether a column header can be clicked to sort: UNKNOWN columns never (US-42, R19), and in
+ * `server` mode only columns that `columnToSort` can map back to a spec `Sort` key.
+ */
 function canSort(column: ResultColumn): boolean {
+  if (props.sortMode === 'server') return columnToSort(column, 'ASC') !== null
   return column.dataType !== 'UNKNOWN'
 }
 

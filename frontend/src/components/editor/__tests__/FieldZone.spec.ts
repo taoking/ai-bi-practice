@@ -336,4 +336,29 @@ describe('FieldZone: validation through the registry', () => {
     mountZone(emptyFieldZone(), 'PIE')
     expect(wrapper.get('[data-test="spec-issue"]').text()).toBe('不支持的图表类型')
   })
+
+  it('edits filter operator and values (including comma-separated IN and AND hint for multiple filters)', async () => {
+    mountZone({
+      dimensions: [{ fieldId: 101 }],
+      measures: [{ fieldId: 104, aggregation: 'SUM' }],
+      filters: [{ fieldId: 101, operator: 'EQ', values: [] }],
+    })
+    expect(wrapper.find('[data-test="filter-and-hint"]').exists()).toBe(false)
+    expect(emittedIssues.at(-1)?.map((i) => i.path)).toEqual(['filters[0].values'])
+
+    // Switch operator to IN and enter comma-separated values -> becomes valid.
+    const filterZone = zone('filters')
+    filterZone.findComponent(ElSelect).vm.$emit('update:modelValue', 'IN')
+    await nextTick()
+    expect(value().filters[0]).toEqual({ fieldId: 101, operator: 'IN', values: [] })
+
+    await filterZone.get('[data-test="filter-list-input"]').setValue('华东, 华北')
+    await nextTick()
+    expect(value().filters[0]).toEqual({ fieldId: 101, operator: 'IN', values: ['华东', '华北'] })
+    expect(emittedIssues.at(-1)).toEqual([])
+
+    // Adding a second filter shows the AND hint.
+    await addByMenu(105, 'filters')
+    expect(wrapper.get('[data-test="filter-and-hint"]').text()).toContain('AND')
+  })
 })

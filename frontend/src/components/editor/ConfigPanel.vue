@@ -1,19 +1,15 @@
 <script setup lang="ts">
-// The chart editor's config panel (PRD US-50): chart type, the table's mode, style options, and the
-// save button. Everything per type comes from the registry (US-41): the type list, `migrateFrom`
-// on a type switch, `modes` / `switchMode`, `styleOptions`. No per-type branches here.
-// - Switching type keeps what the target type's `migrateFrom` keeps; each dropped item is listed
-//   until the notice is closed or the next switch. `limit` and style options are the module's
-//   business (US-50: not carried, not reported).
-// - Save is disabled while the spec has missing channels or issues (R1～R19 and the modules' own
-//   checks, from the parent), listing each reason once in the chart type's own channel names.
-//   Saving itself is the parent's (`save`; the API is #148).
-import { computed, ref } from 'vue'
-import { ElAlert, ElButton, ElInputNumber, ElRadioButton, ElRadioGroup, ElSwitch } from 'element-plus'
-import type { ChartSpec, ChartType, DatasetField } from '../../api/types'
+// The chart editor's config panel (PRD US-50, US-52): chart type, table mode, sort editor,
+// row limit ("只显示前 N 条"), style options, and the save button. Everything per type comes from
+// the registry (US-41) and contract tables (spec/rules.ts, spec/defaults.ts): no per-type branches.
+import { computed, ref, watch } from 'vue'
+import { ElAlert, ElButton, ElInput, ElInputNumber, ElRadioButton, ElRadioGroup, ElSwitch } from 'element-plus'
+import type { ChartSpec, ChartType, DatasetField, Sort } from '../../api/types'
 import { chartTypes, type ChartTypeRegistry, type StyleOptionValue } from '../../charts/index'
-import type { TableMode } from '../../spec/rules'
+import { DEFAULT_MAX_ROWS, defaultLimitOf } from '../../spec/defaults'
+import { supportsSorts, type TableMode } from '../../spec/rules'
 import type { SpecIssue } from '../../spec/validate'
+import SortEditor from './SortEditor.vue'
 import {
   describeDropped,
   isOptionShown,
@@ -21,45 +17,99 @@ import {
   optionValue,
   specMode,
   specReasonMessages,
+  withLimit,
   withOption,
+  withSorts,
 } from './specDraft'
 import TypePicker from './TypePicker.vue'
+
+export interface DroppedNotice {
+  title: string
+  items: string[]
+}
 
 const props = withDefaults(
   defineProps<{
     spec: ChartSpec
-    /** All fields of the spec's dataset (for naming dropped items). */
+    /** All fields of the spec's dataset (for naming dropped items and sort candidates). */
     fields: readonly DatasetField[]
-    /** The spec's issues; `[]` = it can be saved. */
+    /** The spec's issues; `[]` = spec itself can be saved. */
     issues: readonly SpecIssue[]
+    /** Extra save-blocking reasons from the page (e.g. chart name / description validation). */
+    extraReasons?: readonly string[]
+    /** Notice raised by the parent (e.g. dropped sorts when removing a field, #146 review). */
+    externalNotice?: DroppedNotice | null
     registry?: ChartTypeRegistry
     /** While saving: the button shows it and does not fire again. */
     saving?: boolean
+    /** Read-only view (e.g. non-owner EDITOR opening `/charts/:id/edit`). */
+    readonly?: boolean
   }>(),
-  { registry: () => chartTypes, saving: false },
+  {
+    extraReasons: () => [],
+    externalNotice: null,
+    registry: () => chartTypes,
+    saving: false,
+    readonly: false,
+  },
 )
 
 const emit = defineEmits<{
   'update:spec': [spec: ChartSpec]
   save: []
+  'clear-notice': []
 }>()
 
 /** What the last type or mode switch dropped, until closed. */
-const notice = ref<{ title: string; items: string[] } | null>(null)
+const localNotice = ref<DroppedNotice | null>(null)
+const activeNotice = computed(() => props.externalNotice ?? localNotice.value)
 
 const module = computed(() => props.registry.get(props.spec.chartType))
 const modes = computed(() => props.registry.modes(props.spec.chartType))
 const mode = computed(() => specMode(props.spec))
+const hasSorts = computed(() => supportsSorts(props.spec.chartType))
+const defaultLimit = computed(() => defaultLimitOf(props.spec.chartType))
+const limitIssues = computed(() => props.issues.filter((i) => i.path === 'limit'))
 const styleOptions = computed(() =>
   module.value.styleOptions
     .filter((o) => isOptionShown(props.spec, o, props.registry))
     .map((o) => ({ def: o, value: optionValue(props.spec, o.key, props.registry) })),
 )
-/** Missing channels and validation issues, each stated once in the chart type's channel names. */
-const reasons = computed(() => specReasonMessages(props.spec, props.issues, props.registry))
+/** Missing channels, spec issues, and form reasons, each stated once. */
+const reasons = computed(() => [
+  ...new Set([...props.extraReasons, ...specReasonMessages(props.spec, props.issues, props.registry)]),
+])
+
+// Keep the text input in sync with `spec.limit`, preserving invalid text while the user types so
+// R2 / R11 validation messages stay visible instead of reverting the input.
+const limitDraft = ref(props.spec.limit !== undefined ? String(props.spec.limit) : '')
+
+function parseLimitDraft(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (trimmed === '') return null
+  return Number(trimmed)
+}
+
+watch(
+  () => props.spec.limit,
+  (next) => {
+    const parsed = parseLimitDraft(limitDraft.value)
+    if (next === undefined) {
+      if (parsed !== null) limitDraft.value = ''
+    } else if (!Object.is(parsed, next)) {
+      limitDraft.value = Number.isNaN(next) ? limitDraft.value : String(next)
+    }
+  },
+)
+
+function onLimitInput(raw: string): void {
+  limitDraft.value = raw
+  emit('update:spec', withLimit(props.spec, parseLimitDraft(raw)))
+}
 
 function showDropped(prev: ChartSpec, dropped: readonly string[], title: string): void {
-  notice.value =
+  emit('clear-notice')
+  localNotice.value =
     dropped.length === 0
       ? null
       : {
@@ -68,7 +118,13 @@ function showDropped(prev: ChartSpec, dropped: readonly string[], title: string)
         }
 }
 
+function closeNotice(): void {
+  localNotice.value = null
+  emit('clear-notice')
+}
+
 function switchType(to: ChartType): void {
+  if (props.readonly) return
   const prev = props.spec
   if (to === prev.chartType) return
   const { spec, dropped } = props.registry.migrate(prev, to)
@@ -77,6 +133,7 @@ function switchType(to: ChartType): void {
 }
 
 function switchMode(to: TableMode): void {
+  if (props.readonly) return
   const prev = props.spec
   const result = props.registry.switchMode(prev, to, props.fields)
   if (!result) return
@@ -84,7 +141,13 @@ function switchMode(to: TableMode): void {
   emit('update:spec', result.spec)
 }
 
+function setSorts(sorts: Sort[]): void {
+  if (props.readonly) return
+  emit('update:spec', withSorts(props.spec, sorts))
+}
+
 function setOption(key: string, value: StyleOptionValue | undefined): void {
+  if (props.readonly) return
   emit('update:spec', withOption(props.spec, key, value ?? null))
 }
 </script>
@@ -101,21 +164,22 @@ function setOption(key: string, value: StyleOptionValue | undefined): void {
       <type-picker
         :model-value="spec.chartType"
         :registry="registry"
+        :disabled="readonly"
         @update:model-value="switchType"
       />
     </section>
 
     <el-alert
-      v-if="notice"
+      v-if="activeNotice"
       type="warning"
-      :title="notice.title"
+      :title="activeNotice.title"
       show-icon
       data-test="dropped-notice"
-      @close="notice = null"
+      @close="closeNotice"
     >
       <ul class="config-panel__list">
         <li
-          v-for="(item, i) in notice.items"
+          v-for="(item, i) in activeNotice.items"
           :key="i"
           data-test="dropped-item"
         >
@@ -133,6 +197,7 @@ function setOption(key: string, value: StyleOptionValue | undefined): void {
       </h3>
       <el-radio-group
         :model-value="mode"
+        :disabled="readonly"
         size="small"
         aria-label="模式"
         data-test="mode-picker"
@@ -147,6 +212,50 @@ function setOption(key: string, value: StyleOptionValue | undefined): void {
           {{ MODE_LABELS[m] }}
         </el-radio-button>
       </el-radio-group>
+    </section>
+
+    <section
+      v-if="hasSorts"
+      class="config-panel__section"
+      data-test="sort-section"
+    >
+      <h3 class="config-panel__title">
+        排序
+      </h3>
+      <sort-editor
+        :spec="spec"
+        :fields="fields"
+        :issues="issues"
+        :readonly="readonly"
+        @update:sorts="setSorts"
+      />
+    </section>
+
+    <section
+      class="config-panel__section"
+      data-test="limit-section"
+    >
+      <h3 class="config-panel__title">
+        只显示前 N 条
+      </h3>
+      <el-input
+        :model-value="limitDraft"
+        size="small"
+        clearable
+        :disabled="readonly"
+        :placeholder="`默认 ${defaultLimit}（上限 ${DEFAULT_MAX_ROWS}）`"
+        aria-label="只显示前 N 条"
+        data-test="limit-input"
+        @update:model-value="onLimitInput"
+      />
+      <p
+        v-for="issue in limitIssues"
+        :key="issue.path + issue.reason"
+        class="config-panel__issue"
+        data-test="limit-issue"
+      >
+        {{ issue.message }}
+      </p>
     </section>
 
     <section
@@ -167,12 +276,14 @@ function setOption(key: string, value: StyleOptionValue | undefined): void {
         <el-switch
           v-if="def.control === 'switch'"
           :model-value="value === true"
+          :disabled="readonly"
           :aria-label="def.label"
           @update:model-value="(v) => setOption(def.key, Boolean(v))"
         />
         <el-radio-group
           v-else-if="def.control === 'choice'"
           :model-value="value ?? undefined"
+          :disabled="readonly"
           size="small"
           :aria-label="def.label"
           @update:model-value="(v) => setOption(def.key, v as StyleOptionValue)"
@@ -189,6 +300,7 @@ function setOption(key: string, value: StyleOptionValue | undefined): void {
         <el-input-number
           v-else
           :model-value="typeof value === 'number' ? value : undefined"
+          :disabled="readonly"
           :controls="false"
           :placeholder="def.placeholder"
           :aria-label="def.label"
@@ -198,7 +310,10 @@ function setOption(key: string, value: StyleOptionValue | undefined): void {
       </div>
     </section>
 
-    <section class="config-panel__section config-panel__save">
+    <section
+      v-if="!readonly"
+      class="config-panel__section config-panel__save"
+    >
       <el-button
         type="primary"
         :disabled="reasons.length > 0"
@@ -264,6 +379,12 @@ function setOption(key: string, value: StyleOptionValue | undefined): void {
 .config-panel__label {
   font-size: 13px;
   color: var(--el-text-color-regular);
+}
+
+.config-panel__issue {
+  margin: 0;
+  font-size: 12px;
+  color: var(--el-color-danger);
 }
 
 .config-panel__reasons {
