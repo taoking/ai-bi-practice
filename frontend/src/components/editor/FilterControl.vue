@@ -60,6 +60,9 @@ watch(
 
 function toggleDatetimeMode(): void {
   datetimeDateOnly.value = !datetimeDateOnly.value
+  singleDraft.value = ''
+  betweenStartDraft.value = ''
+  betweenEndDraft.value = ''
   if (values.value.length > 0) emit('values', [])
 }
 
@@ -73,7 +76,8 @@ const dateValueFormat = computed(() =>
   datePickerType.value === 'datetime' ? 'YYYY-MM-DDTHH:mm:ss' : 'YYYY-MM-DD',
 )
 
-// Local text drafts so typing trailing commas, decimal points or minus signs does not jump.
+// Local drafts so typing trailing commas / decimal points / minus signs, or picking the end
+// date before the start date (or clearing the start date) in BETWEEN, does not jump or overwrite.
 const singleDraft = ref(formatScalarValue(values.value[0]))
 const listDraft = ref(formatListValues(values.value))
 const betweenStartDraft = ref(formatScalarValue(values.value[0]))
@@ -85,15 +89,16 @@ function sameValues(a: readonly ScalarValue[], b: readonly ScalarValue[]): boole
 
 watch(
   () => [props.filter.fieldId, props.filter.operator, values.value, dataType.value] as const,
-  ([, , vals, type]) => {
+  ([fieldId, , vals, type], old) => {
+    const fieldChanged = old !== undefined && fieldId !== old[0]
     const parsedSingle = parseScalarInput(singleDraft.value, type)
-    if (!sameValues(parsedSingle === null ? [] : [parsedSingle], vals)) {
+    if (fieldChanged || !sameValues(parsedSingle === null ? [] : [parsedSingle], vals)) {
       singleDraft.value = formatScalarValue(vals[0])
     }
-    if (!sameValues(parseListInput(listDraft.value, type), vals)) {
+    if (fieldChanged || !sameValues(parseListInput(listDraft.value, type), vals)) {
       listDraft.value = formatListValues(vals)
     }
-    if (!sameValues(parseBetweenInputs(betweenStartDraft.value, betweenEndDraft.value, type), vals)) {
+    if (fieldChanged || !sameValues(parseBetweenInputs(betweenStartDraft.value, betweenEndDraft.value, type), vals)) {
       betweenStartDraft.value = formatScalarValue(vals[0])
       betweenEndDraft.value = formatScalarValue(vals[1])
     }
@@ -126,12 +131,9 @@ function onDateSingleChange(v: string | null): void {
 }
 
 function onDateBetweenChange(which: 'start' | 'end', v: string | null): void {
-  const start = which === 'start' ? (v ?? '') : formatScalarValue(values.value[0])
-  const end = which === 'end' ? (v ?? '') : formatScalarValue(values.value[1])
-  const next: ScalarValue[] = []
-  if (start) next.push(start)
-  if (end) next.push(end)
-  emit('values', next)
+  if (which === 'start') betweenStartDraft.value = v ?? ''
+  else betweenEndDraft.value = v ?? ''
+  emit('values', parseBetweenInputs(betweenStartDraft.value, betweenEndDraft.value, dataType.value))
 }
 
 const isNumeric = computed(() => dataType.value === 'INTEGER' || dataType.value === 'DECIMAL')
@@ -216,7 +218,7 @@ const boolValue = computed<boolean | ''>(() => (typeof values.value[0] === 'bool
             :format="dateDisplayFormat"
             :value-format="dateValueFormat"
             :disabled="readonly"
-            :model-value="formatScalarValue(values[0]) || undefined"
+            :model-value="betweenStartDraft || undefined"
             placeholder="开始"
             data-test="filter-between-start"
             @update:model-value="(v: string | null) => onDateBetweenChange('start', v)"
@@ -229,7 +231,7 @@ const boolValue = computed<boolean | ''>(() => (typeof values.value[0] === 'bool
             :format="dateDisplayFormat"
             :value-format="dateValueFormat"
             :disabled="readonly"
-            :model-value="formatScalarValue(values[1]) || undefined"
+            :model-value="betweenEndDraft || undefined"
             placeholder="结束"
             data-test="filter-between-end"
             @update:model-value="(v: string | null) => onDateBetweenChange('end', v)"

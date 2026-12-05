@@ -370,11 +370,6 @@ function onDragLeave(event: DragEvent): void {
   width: 110px;
 }
 
-.channel-zone__operator {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-
 .channel-zone__issue {
   margin: 2px 0 0;
   font-size: 12px;

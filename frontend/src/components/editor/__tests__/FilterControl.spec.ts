@@ -102,6 +102,45 @@ describe('FilterControl (US-40, US-52)', () => {
     expect(wrapper.emitted('values')?.at(-1)).toEqual([[]])
   })
 
+  it('DATE BETWEEN: picking end date first then start date keeps end date in the end picker', async () => {
+    const filter: Filter = { fieldId: 102, operator: 'BETWEEN', values: [] }
+    mountFilter(filter)
+    const pickers = () => wrapper.findAllComponents(ElDatePicker)
+
+    // Pick end date first; parent echoes emitted values back into props.
+    pickers()[1].vm.$emit('update:modelValue', '2026-01-31')
+    await wrapper.setProps({ filter: { ...filter, values: ['2026-01-31'] } })
+    expect(pickers()[0].props('modelValue')).toBe('')
+    expect(pickers()[1].props('modelValue')).toBe('2026-01-31')
+
+    // Now pick start date: emits both [start, end] without overwriting end.
+    pickers()[0].vm.$emit('update:modelValue', '2026-01-01')
+    await wrapper.setProps({ filter: { ...filter, values: ['2026-01-01', '2026-01-31'] } })
+    expect(wrapper.emitted('values')?.at(-1)).toEqual([['2026-01-01', '2026-01-31']])
+    expect(pickers()[0].props('modelValue')).toBe('2026-01-01')
+    expect(pickers()[1].props('modelValue')).toBe('2026-01-31')
+  })
+
+  it('DATE BETWEEN: clearing start date and re-picking keeps the existing end date', async () => {
+    const filter: Filter = { fieldId: 102, operator: 'BETWEEN', values: ['2026-01-01', '2026-01-31'] }
+    mountFilter(filter)
+    const pickers = () => wrapper.findAllComponents(ElDatePicker)
+
+    // Clear start date -> end date stays in the end picker.
+    pickers()[0].vm.$emit('update:modelValue', null)
+    await wrapper.setProps({ filter: { ...filter, values: ['2026-01-31'] } })
+    expect(wrapper.emitted('values')?.at(-1)).toEqual([['2026-01-31']])
+    expect(pickers()[0].props('modelValue')).toBe('')
+    expect(pickers()[1].props('modelValue')).toBe('2026-01-31')
+
+    // Pick a new start date -> combines with the preserved end date.
+    pickers()[0].vm.$emit('update:modelValue', '2026-01-10')
+    await wrapper.setProps({ filter: { ...filter, values: ['2026-01-10', '2026-01-31'] } })
+    expect(wrapper.emitted('values')?.at(-1)).toEqual([['2026-01-10', '2026-01-31']])
+    expect(pickers()[0].props('modelValue')).toBe('2026-01-10')
+    expect(pickers()[1].props('modelValue')).toBe('2026-01-31')
+  })
+
   it('emits operator change', () => {
     mountFilter({ fieldId: 101, operator: 'EQ', values: ['华东'] })
     wrapper.getComponent(ElSelect).vm.$emit('update:modelValue', 'CONTAINS' satisfies FilterOperator)

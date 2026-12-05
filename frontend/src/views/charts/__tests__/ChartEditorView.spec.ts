@@ -309,6 +309,39 @@ describe('editing and saving a saved chart (US-51, US-73, AC-01, #146 review)', 
     expect(ui.handleApiError).toHaveBeenCalledWith(specErr, expect.any(Object))
   })
 
+  it('shows 400 VALIDATION_FAILED fieldErrors under name and description and clears them on edit', async () => {
+    const valErr = new ApiError(400, {
+      code: 'VALIDATION_FAILED',
+      message: '请求参数不合法',
+      fieldErrors: [
+        { field: 'name', code: 'INVALID', message: '名称包含非法字符' },
+        { field: 'description', code: 'TOO_LONG', message: '描述不能超过 500 个字符' },
+      ],
+    })
+    api.updateChart.mockRejectedValueOnce(valErr)
+    ui.handleApiError.mockImplementationOnce(
+      (_err: unknown, opts?: { onFieldErrors?: (errors: Record<string, string>) => void }) => {
+        opts?.onFieldErrors?.({
+          name: '名称包含非法字符',
+          description: '描述不能超过 500 个字符',
+        })
+      },
+    )
+
+    await mountEditor({ chartId: 7 })
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="error-name"]').text()).toBe('名称包含非法字符')
+    expect(wrapper.get('[data-test="error-description"]').text()).toBe('描述不能超过 500 个字符')
+
+    // Editing name clears the stale server field errors.
+    await wrapper.get('[data-test="chart-name-input"]').setValue('合法图表名称')
+    await flushPromises()
+    expect(wrapper.find('[data-test="error-name"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="error-description"]').exists()).toBe(false)
+  })
+
   it('shows a dropped-sort notice instead of silently dropping sorts when removing a sorted measure (#146 review)', async () => {
     await mountEditor({ chartId: 7 })
     await addByMenu(105, 'measures')
