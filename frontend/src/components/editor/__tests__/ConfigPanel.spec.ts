@@ -134,7 +134,7 @@ describe('type picker', () => {
     } else {
       expect(wrapper.find('[data-test="dropped-notice"]').exists()).toBe(false)
     }
-    expect(texts('[data-test="missing-channel"]')).toEqual(MISSING[`${from}→${to}`] ?? [])
+    expect(texts('[data-test="save-reason"]')).toEqual(MISSING[`${from}→${to}`] ?? [])
   })
 
   it.each(SWITCHES)('%s → %s: limit is not carried over nor reported; filters are carried', async (from, to) => {
@@ -260,15 +260,18 @@ describe('save button', () => {
     expect(wrapper.emitted('save')).toHaveLength(1)
   })
 
-  it('is disabled while the spec has issues, listing each reason once', async () => {
-    mountPanel(SOURCES.BAR, [
-      issue('dimensions', '维度必须恰好 1 个'),
-      issue('filters[0].values', 'EQ 需要 1 个值'),
-      issue('filters[1].values', 'EQ 需要 1 个值'),
-    ])
+  it('is disabled while the spec has issues, stating missing channels once in channel wording', async () => {
+    mountPanel(
+      { ...SOURCES.BAR, dimensions: [] } as ChartSpec,
+      [
+        issue('dimensions', '维度必须恰好 1 个'),
+        { path: 'filters[0].values', reason: 'VALUE_COUNT', message: 'EQ 需要 1 个值' },
+        { path: 'filters[1].values', reason: 'VALUE_COUNT', message: 'EQ 需要 1 个值' },
+      ],
+    )
     const button = wrapper.get('[data-test="save"]')
     expect(button.attributes('disabled')).toBeDefined()
-    expect(texts('[data-test="save-reason"]')).toEqual(['维度必须恰好 1 个', 'EQ 需要 1 个值'])
+    expect(texts('[data-test="save-reason"]')).toEqual(['「X 轴」还需要 1 个字段', 'EQ 需要 1 个值'])
     await button.trigger('click')
     expect(wrapper.emitted('save')).toBeUndefined()
   })

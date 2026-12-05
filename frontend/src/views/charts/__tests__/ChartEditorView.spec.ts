@@ -81,7 +81,7 @@ describe('without a dataset', () => {
     await mountEditor({})
     await wrapper.setProps({ datasetId: 1 })
     await flushPromises()
-    expect(api.getDataset).toHaveBeenCalledWith(1)
+    expect(api.getDataset).toHaveBeenCalledWith(1, expect.any(AbortSignal))
     expect(wrapper.find('[data-test="dataset-pick"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="field-zone"]').exists()).toBe(true)
   })
@@ -95,12 +95,11 @@ describe('new chart on a dataset', () => {
     expect(wrapper.get('[data-test="editor-dataset"]').text()).toBe('数据集：订单')
   })
 
-  it('starts as a bar chart: its channels as zones, what is missing, save disabled with reasons', async () => {
+  it('starts as a bar chart: its channels as zones, save disabled with channel-worded reasons once', async () => {
     await mountEditor({ datasetId: 1 })
     expect(zoneLabels()).toEqual(['X 轴', '度量', '系列', '筛选'])
-    expect(texts('[data-test="missing-channel"]')).toEqual(['「X 轴」还需要 1 个字段', '「度量」还需要 1 个字段'])
     expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
-    expect(texts('[data-test="save-reason"]')).toEqual(['维度必须恰好 1 个', '度量应为 1～5 个'])
+    expect(texts('[data-test="save-reason"]')).toEqual(['「X 轴」还需要 1 个字段', '「度量」还需要 1 个字段'])
   })
 
   it('filling the channels enables save; a series takes the menu like the other zones', async () => {
@@ -108,7 +107,7 @@ describe('new chart on a dataset', () => {
     await addByMenu(101, 'dimensions')
     await addByMenu(104, 'measures')
     expect(zoneNames('dimensions')).toEqual(['区域'])
-    expect(wrapper.find('[data-test="missing-channels"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="save-blocked"]').exists()).toBe(false)
     expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeUndefined()
 
     await addByMenu(105, 'measures')
@@ -158,8 +157,8 @@ describe('new chart on a dataset', () => {
 describe('editing a saved chart', () => {
   it('opens the chart spec on its dataset', async () => {
     await mountEditor({ chartId: 7 })
-    expect(api.getChart).toHaveBeenCalledWith(7)
-    expect(api.getDataset).toHaveBeenCalledWith(1)
+    expect(api.getChart).toHaveBeenCalledWith(7, expect.any(AbortSignal))
+    expect(api.getDataset).toHaveBeenCalledWith(1, expect.any(AbortSignal))
     expect(wrapper.get('h1').text()).toBe('编辑图表「各区域销售额」')
     expect(zoneNames('dimensions')).toEqual(['区域'])
     expect(zoneNames('measures')).toEqual(['金额'])
@@ -183,5 +182,25 @@ describe('editing a saved chart', () => {
     expect(ui.handleApiError).toHaveBeenCalledWith(error)
     expect(ui.replace).toHaveBeenCalledWith('/charts')
     expect(api.getDataset).not.toHaveBeenCalled()
+  })
+
+  it('aborts the previous load request when switching routes or unmounting', async () => {
+    const signals: AbortSignal[] = []
+    api.getChart.mockImplementation((_id: number, signal?: AbortSignal) => {
+      if (signal) signals.push(signal)
+      return new Promise(() => undefined)
+    })
+    await mountEditor({ chartId: 7 })
+    expect(signals).toHaveLength(1)
+    expect(signals[0].aborted).toBe(false)
+
+    await wrapper.setProps({ chartId: 8 })
+    await flushPromises()
+    expect(signals).toHaveLength(2)
+    expect(signals[0].aborted).toBe(true)
+    expect(signals[1].aborted).toBe(false)
+
+    wrapper.unmount()
+    expect(signals[1].aborted).toBe(true)
   })
 })

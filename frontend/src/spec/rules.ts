@@ -170,6 +170,11 @@ export const TABLE_CHANNEL_LIMITS: Readonly<Record<TableMode, ChannelLimits>> = 
   AGGREGATE: { columns: { min: 0, max: 0 }, dimensions: { min: 0, max: 10 }, measures: { min: 0, max: 20 } },
 }
 
+/** Whether `type` supports `sorts` in the contract (`SPEC_SHAPES[type].hasSorts`). */
+export function supportsSorts(type: ChartType): boolean {
+  return SPEC_SHAPES[type].hasSorts
+}
+
 /** R16: chart types where a series dimension requires exactly one measure. */
 export const SERIES_SINGLE_MEASURE_TYPES: readonly ChartType[] = ['BAR', 'LINE']
 

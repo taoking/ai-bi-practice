@@ -37,41 +37,44 @@ const chart = shallowRef<Chart | null>(null)
 const dataset = shallowRef<Dataset | null>(null)
 const spec = shallowRef<ChartSpec | null>(null)
 const loading = ref(false)
-let disposed = false
-/** Bumped on each load, so an older load that resolves late is ignored. */
-let loadSeq = 0
+let loadController: AbortController | null = null
 
 async function load(): Promise<void> {
-  const seq = ++loadSeq
-  const stale = () => disposed || seq !== loadSeq
+  loadController?.abort()
+  loadController = null
   chart.value = null
   dataset.value = null
   spec.value = null
   const { chartId, datasetId } = props
-  if (chartId === undefined && datasetId === undefined) return
+  if (chartId === undefined && datasetId === undefined) {
+    loading.value = false
+    return
+  }
+  const c = new AbortController()
+  loadController = c
   loading.value = true
   try {
     if (chartId !== undefined) {
-      const c = await getChart(chartId)
-      if (stale()) return
-      const ds = await getDataset(c.datasetId)
-      if (stale()) return
-      chart.value = c
+      const loadedChart = await getChart(chartId, c.signal)
+      if (loadController !== c) return
+      const ds = await getDataset(loadedChart.datasetId, c.signal)
+      if (loadController !== c) return
+      chart.value = loadedChart
       dataset.value = ds
-      spec.value = c.spec
+      spec.value = loadedChart.spec
     } else if (datasetId !== undefined) {
-      const ds = await getDataset(datasetId)
-      if (stale()) return
+      const ds = await getDataset(datasetId, c.signal)
+      if (loadController !== c) return
       dataset.value = ds
       spec.value = newSpec(ds.id)
     }
   } catch (e) {
-    if (stale()) return
+    if (loadController !== c) return
     handleApiError(e)
     // A chart that cannot be opened: back to the list. A dataset that cannot: pick another.
     void router.replace(chartId !== undefined ? LIST_ROUTE : NEW_ROUTE)
   } finally {
-    if (!stale()) loading.value = false
+    if (loadController === c) loading.value = false
   }
 }
 
@@ -86,8 +89,10 @@ const datasetsLoading = ref(false)
 let datasetController: AbortController | null = null
 
 onBeforeUnmount(() => {
-  disposed = true
+  loadController?.abort()
+  loadController = null
   datasetController?.abort()
+  datasetController = null
 })
 
 async function searchDatasets(q = ''): Promise<void> {

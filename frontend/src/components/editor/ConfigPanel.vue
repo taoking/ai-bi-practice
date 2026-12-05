@@ -5,9 +5,9 @@
 // - Switching type keeps what the target type's `migrateFrom` keeps; each dropped item is listed
 //   until the notice is closed or the next switch. `limit` and style options are the module's
 //   business (US-50: not carried, not reported).
-// - Channels short of their minimum are listed ("「X 轴」还需要 1 个字段"), whatever the type.
-// - Save is disabled while the spec has issues (R1～R19 and the modules' own checks, from the
-//   parent), and the issues are listed. Saving itself is the parent's (`save`; the API is #148).
+// - Save is disabled while the spec has missing channels or issues (R1～R19 and the modules' own
+//   checks, from the parent), listing each reason once in the chart type's own channel names.
+//   Saving itself is the parent's (`save`; the API is #148).
 import { computed, ref } from 'vue'
 import { ElAlert, ElButton, ElInputNumber, ElRadioButton, ElRadioGroup, ElSwitch } from 'element-plus'
 import type { ChartSpec, ChartType, DatasetField } from '../../api/types'
@@ -17,10 +17,10 @@ import type { SpecIssue } from '../../spec/validate'
 import {
   describeDropped,
   isOptionShown,
-  missingChannels,
   MODE_LABELS,
   optionValue,
   specMode,
+  specReasonMessages,
   withOption,
 } from './specDraft'
 import TypePicker from './TypePicker.vue'
@@ -50,14 +50,13 @@ const notice = ref<{ title: string; items: string[] } | null>(null)
 const module = computed(() => props.registry.get(props.spec.chartType))
 const modes = computed(() => props.registry.modes(props.spec.chartType))
 const mode = computed(() => specMode(props.spec))
-const missing = computed(() => missingChannels(props.spec, props.registry))
 const styleOptions = computed(() =>
   module.value.styleOptions
     .filter((o) => isOptionShown(props.spec, o, props.registry))
     .map((o) => ({ def: o, value: optionValue(props.spec, o.key, props.registry) })),
 )
-/** Issue messages, each once (several items can fail the same way). */
-const reasons = computed(() => [...new Set(props.issues.map((i) => i.message))])
+/** Missing channels and validation issues, each stated once in the chart type's channel names. */
+const reasons = computed(() => specReasonMessages(props.spec, props.issues, props.registry))
 
 function showDropped(prev: ChartSpec, dropped: readonly string[], title: string): void {
   notice.value =
@@ -124,20 +123,6 @@ function setOption(key: string, value: StyleOptionValue | undefined): void {
         </li>
       </ul>
     </el-alert>
-
-    <ul
-      v-if="missing.length > 0"
-      class="config-panel__missing"
-      data-test="missing-channels"
-    >
-      <li
-        v-for="text in missing"
-        :key="text"
-        data-test="missing-channel"
-      >
-        {{ text }}
-      </li>
-    </ul>
 
     <section
       v-if="modes.length > 0"
@@ -266,15 +251,6 @@ function setOption(key: string, value: StyleOptionValue | undefined): void {
 .config-panel__list {
   margin: 4px 0 0;
   padding-left: 18px;
-}
-
-.config-panel__missing {
-  margin: 0;
-  padding: 8px 8px 8px 24px;
-  border-radius: 4px;
-  font-size: 12px;
-  color: var(--el-color-warning-dark-2);
-  background: var(--el-color-warning-light-9);
 }
 
 .config-panel__option {
