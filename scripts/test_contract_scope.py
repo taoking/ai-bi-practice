@@ -83,6 +83,14 @@ class NormalizeTest(unittest.TestCase):
         out = cs.inline_refs({"$ref": "#/components/schemas/Node"}, s)
         self.assertEqual(out["properties"]["child"], {"$ref": "#/components/schemas/Node"})
 
+    def test_discriminator_mapping_is_dropped_while_property_name_stays(self):
+        s = {
+            "oneOf": [{"type": "object", "properties": {"kind": {"type": "string"}}}],
+            "discriminator": {"propertyName": "kind", "mapping": {"A": "#/components/schemas/A"}},
+        }
+        out = cs.strip_schema(s)
+        self.assertEqual(out["discriminator"], {"propertyName": "kind"})
+
 
 class AlignEnumsTest(unittest.TestCase):
     @staticmethod
@@ -187,6 +195,25 @@ class OasdiffTest(unittest.TestCase):
         props = actual["components"]["schemas"]["User"]["properties"]
         props["fullName"] = props.pop("name")
         self.assertEqual(len(self.check(actual)["diff"]), 1)
+
+    def test_oneof_with_discriminator_mapping_passes_and_catches_branch_diff(self):
+        body = {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Spec"}}}}
+        base = spec({"/api/charts": {"post": op(3, requestBody=body, responses={"201": body})}})
+        base["components"] = {"schemas": {
+            "A": {"type": "object", "required": ["kind", "x"],
+                  "properties": {"kind": {"type": "string", "const": "A"}, "x": {"type": "integer"}}},
+            "B": {"type": "object", "required": ["kind", "y"],
+                  "properties": {"kind": {"type": "string", "const": "B"}, "y": {"type": "string"}}},
+            "Spec": {
+                "oneOf": [{"$ref": "#/components/schemas/A"}, {"$ref": "#/components/schemas/B"}],
+                "discriminator": {"propertyName": "kind",
+                                  "mapping": {"A": "#/components/schemas/A", "B": "#/components/schemas/B"}},
+            },
+        }}
+        actual = copy.deepcopy(base)
+        self.assertEqual(cs.check(base, actual, 3, 0, os.environ.get("OASDIFF", "oasdiff"))["diff"], [])
+        actual["components"]["schemas"]["B"]["properties"]["y"]["type"] = "integer"
+        self.assertEqual(len(cs.check(base, actual, 3, 0, os.environ.get("OASDIFF", "oasdiff"))["diff"]), 1)
 
 
 if __name__ == "__main__":
