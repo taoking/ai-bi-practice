@@ -3,18 +3,30 @@
 // container got the output from the registry). Emits `rendered` when the view is drawn, or
 // `unsupported` for a kind with no view (none today; kept for kinds a new module may bring).
 import { watch } from 'vue'
+import type { Sort } from '../../api/types'
 import type { ChartRenderOutput } from '../../charts/index'
 import DataTable from './DataTable.vue'
 import EChart from './EChart.vue'
 import KpiCard from './KpiCard.vue'
 
-const props = defineProps<{
-  output: ChartRenderOutput
-  /** The result was cut at the row limit (US-25). */
-  truncated: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    output: ChartRenderOutput
+    /** The result was cut at the row limit (US-25). */
+    truncated: boolean
+    /** Table header sorting mode (US-42): `client` (default) or `server` (editor). */
+    tableSortMode?: 'client' | 'server'
+    /** Primary spec sort for the table header arrow in `server` mode. */
+    activeSort?: Sort | null
+  }>(),
+  { tableSortMode: 'client', activeSort: null },
+)
 
-const emit = defineEmits<{ rendered: []; unsupported: [] }>()
+const emit = defineEmits<{
+  rendered: []
+  unsupported: []
+  'table-sort-change': [sort: Sort | null]
+}>()
 
 /** Output kinds this component draws. */
 const KINDS: readonly string[] = ['echarts', 'table', 'kpi'] satisfies ChartRenderOutput['kind'][]
@@ -41,7 +53,10 @@ watch(
     :rows="output.rows"
     :page-size="output.pageSize"
     :truncated="truncated"
+    :sort-mode="tableSortMode"
+    :active-sort="activeSort"
     @rendered="emit('rendered')"
+    @sort-change="emit('table-sort-change', $event)"
   />
   <KpiCard
     v-else-if="output.kind === 'kpi'"

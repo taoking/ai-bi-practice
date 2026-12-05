@@ -1,6 +1,7 @@
-// Client-side sort of the rows a table already fetched (US-42, view page and dashboards): no new
-// query. Empty cells go last in both directions, as the backend sorts them (US-22).
-import type { CellValue, DataType, SortDirection } from '../../api/types'
+// Client-side sort of the rows a table already fetched (US-42, view page and dashboards), plus
+// mapping between result columns and spec `Sort` keys for server-side header sorting in the editor.
+// Empty cells go last in both directions, as the backend sorts them (US-22).
+import type { CellValue, DataType, ResultColumn, Sort, SortDirection } from '../../api/types'
 
 const collator = new Intl.Collator('zh-Hans-CN', { numeric: true })
 
@@ -29,4 +30,34 @@ export function sortRows(
     if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1
     return sign * compare(a, b, dataType)
   })
+}
+
+/**
+ * Turns a clicked table column and direction into a spec `Sort` key (US-42 editor sorting), or
+ * `null` if the column cannot be sorted (e.g. `UNKNOWN` or without a dataset field).
+ */
+export function columnToSort(column: ResultColumn, direction: SortDirection): Sort | null {
+  if (column.dataType === 'UNKNOWN' || column.fieldId == null) return null
+  if (column.kind === 'MEASURE') {
+    if (!column.aggregation) return null
+    return { fieldId: column.fieldId, aggregation: column.aggregation, direction }
+  }
+  return { fieldId: column.fieldId, direction }
+}
+
+/** Finds the sortable column matching a spec `Sort` key, or `null` when none matches. */
+export function findSortColumn(
+  columns: readonly ResultColumn[],
+  sort: Sort | null | undefined,
+): ResultColumn | null {
+  if (!sort) return null
+  return (
+    columns.find((c) => {
+      if (c.dataType === 'UNKNOWN' || c.fieldId !== sort.fieldId) return false
+      if (sort.aggregation !== undefined) {
+        return c.kind === 'MEASURE' && c.aggregation === sort.aggregation
+      }
+      return c.kind !== 'MEASURE'
+    }) ?? null
+  )
 }

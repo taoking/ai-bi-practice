@@ -1,27 +1,46 @@
 <script setup lang="ts">
-// Table view of a chart (US-42): pages the fetched rows (20 / 50 / 100 per page) and sorts them
-// client-side when a header is clicked. Sorting in the editor (a new query) comes in Sprint 3.
-// UNKNOWN columns have no header sort (#19): their cells are all empty.
+// Table view of a chart (US-42): pages the fetched rows (20 / 50 / 100 per page).
+// Header click sorting has two modes (US-42):
+// - `client` (default, view page & dashboards): sorts the fetched rows in place; shows the
+//   fetched-row hint when truncated.
+// - `server` (chart editor): emits `sort-change` with the spec `Sort` key (or `null` to clear)
+//   so the editor updates the spec and re-queries; does not re-sort client-side or show the
+//   client-sort hint.
+// UNKNOWN columns have no header sort (#19): their cells show "[不支持的类型]".
 // Emits `rendered` once the current data is in the DOM (US-47 `data-render-state`).
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { ElPagination, ElTable, ElTableColumn } from 'element-plus'
-import type { CellValue, ResultColumn, SortDirection } from '../../api/types'
+import { ElPagination, ElTable, ElTableColumn, type TableInstance } from 'element-plus'
+import type { CellValue, ResultColumn, Sort, SortDirection } from '../../api/types'
 import { formatCell } from '../../utils/format'
-import { sortRows } from './tableSort'
+import { columnToSort, findSortColumn, sortRows } from './tableSort'
 
 const PAGE_SIZES = [20, 50, 100]
 
-const props = defineProps<{
-  /** `label` is the header text. */
-  columns: ResultColumn[]
-  rows: CellValue[][]
-  /** Rows per page at first. */
-  pageSize: number
-  /** The result was cut at the row limit (US-25): sorting covers only the fetched rows. */
-  truncated: boolean
+const props = withDefaults(
+  defineProps<{
+    /** `label` is the header text. */
+    columns: ResultColumn[]
+    rows: CellValue[][]
+    /** Rows per page at first. */
+    pageSize: number
+    /** The result was cut at the row limit (US-25): client-side sorting covers only the fetched rows. */
+    truncated: boolean
+    /** `client` (default, view/dashboard) vs `server` (editor updates spec and re-queries). */
+    sortMode?: 'client' | 'server'
+    /** Current primary spec sort (only used in `server` mode to reflect the header arrow). */
+    activeSort?: Sort | null
+  }>(),
+  { sortMode: 'client', activeSort: null },
+)
+
+const emit = defineEmits<{
+  rendered: []
+  /** Emitted in `server` mode when the user clicks a sortable header (`null` clears sort). */
+  'sort-change': [sort: Sort | null]
 }>()
 
-const emit = defineEmits<{ rendered: [] }>()
+const tableRef = ref<TableInstance | null>(null)
+let syncingSort = false
 
 const page = ref(1)
 const size = ref(props.pageSize)
@@ -62,6 +81,7 @@ const sortIndex = computed(() => {
 })
 
 const sortedRows = computed(() => {
+  if (props.sortMode === 'server') return props.rows
   const s = sort.value
   const index = sortIndex.value
   return s && index >= 0 ? sortRows(props.rows, index, s.direction, props.columns[index].dataType) : props.rows
@@ -80,10 +100,41 @@ interface SortChange {
 }
 
 function onSortChange({ prop, order }: SortChange): void {
+  if (syncingSort) return
+  if (props.sortMode === 'server') {
+    const column = prop ? props.columns.find((c) => c.key === prop && canSort(c)) : undefined
+    if (prop && order && !column) return
+    const next = column && order ? columnToSort(column, order === 'ascending' ? 'ASC' : 'DESC') : null
+    emit('sort-change', next)
+    return
+  }
   const sortable = props.columns.some((c) => c.key === prop && canSort(c))
   sort.value = prop && order && sortable ? { key: prop, direction: order === 'ascending' ? 'ASC' : 'DESC' } : null
   page.value = 1
 }
+
+async function syncServerSort(): Promise<void> {
+  if (props.sortMode !== 'server') return
+  await nextTick()
+  if (!tableRef.value) return
+  const col = findSortColumn(props.columns, props.activeSort)
+  syncingSort = true
+  try {
+    if (col && props.activeSort) {
+      tableRef.value.sort(col.key, props.activeSort.direction === 'ASC' ? 'ascending' : 'descending')
+    } else {
+      tableRef.value.clearSort()
+    }
+  } finally {
+    syncingSort = false
+  }
+}
+
+watch(
+  () => [props.sortMode, props.activeSort, props.columns],
+  () => void syncServerSort(),
+  { flush: 'post' },
+)
 
 function onSizeChange(next: number): void {
   size.value = next
@@ -104,7 +155,10 @@ watch(
   },
   { flush: 'post' },
 )
-onMounted(() => void signalRendered())
+onMounted(() => {
+  void syncServerSort()
+  void signalRendered()
+})
 
 async function signalRendered(): Promise<void> {
   // el-table copies `data` into its own store and renders the body on the next tick.
@@ -123,13 +177,14 @@ function cell(row: Record<string, CellValue>, column: ResultColumn): string {
     data-testid="data-table"
   >
     <div
-      v-if="truncated && sortIndex >= 0"
+      v-if="sortMode === 'client' && truncated && sortIndex >= 0"
       class="data-table__sort-hint"
       data-testid="sort-hint"
     >
       排序只针对已取回的 {{ rows.length }} 行
     </div>
     <el-table
+      ref="tableRef"
       class="data-table__table"
       :data="pageRows"
       height="100%"

@@ -4,7 +4,7 @@
 // screenshots when the chart is drawn: `ready` only after ECharts' `finished` event, or once a
 // table's rows are in the DOM. Fetching is the caller's job (useChartData, Sprint 3).
 import { computed, inject, ref, watch } from 'vue'
-import type { ChartSpec, QueryResult } from '../../api/types'
+import type { ChartSpec, QueryResult, Sort } from '../../api/types'
 import { chartTypes, type ChartRenderOutput } from '../../charts/index'
 import ErrorNotice from '../common/ErrorNotice.vue'
 import TruncatedNotice from '../common/TruncatedNotice.vue'
@@ -32,9 +32,20 @@ const props = withDefaults(
     /** A fetch is running. The last chart stays visible underneath. */
     loading?: boolean
     error?: ChartError | null
+    /** Table header sorting mode (US-42): `client` (default, view/dashboard) or `server` (editor). */
+    tableSortMode?: 'client' | 'server'
   }>(),
-  { result: null, loading: false, error: null },
+  { result: null, loading: false, error: null, tableSortMode: 'client' },
 )
+
+const emit = defineEmits<{
+  'table-sort-change': [sort: Sort | null]
+}>()
+
+const primarySort = computed<Sort | null>(() => {
+  const sorts = 'sorts' in props.spec ? props.spec.sorts : undefined
+  return sorts?.[0] ?? null
+})
 
 const registry = inject(chartTypesKey, chartTypes)
 
@@ -132,8 +143,11 @@ watch(showChart, (shown) => {
         <ChartRenderer
           :output="output"
           :truncated="result?.truncated ?? false"
+          :table-sort-mode="tableSortMode"
+          :active-sort="primarySort"
           @rendered="drawn = true"
           @unsupported="unsupported = true"
+          @table-sort-change="emit('table-sort-change', $event)"
         />
       </div>
       <div

@@ -84,6 +84,7 @@ interface Props {
   result?: QueryResult | null
   loading?: boolean
   error?: { message: string; requestId?: string } | null
+  tableSortMode?: 'client' | 'server'
 }
 
 function mountContainer(props: Props) {
@@ -296,6 +297,21 @@ describe('ChartContainer states (US-47)', () => {
     const w = mount(ChartContainer, { props: { spec: tableSpec, result: tableAggregate } })
     await flushPromises()
     expect(state(w)).toBe('ready')
+  })
+
+  it('forwards table-sort-change and syncs primary sort arrow in server sort mode (US-42)', async () => {
+    const sortedTable: TableChartSpec = {
+      ...tableSpec,
+      sorts: [{ fieldId: 104, aggregation: 'SUM', direction: 'DESC' }],
+    }
+    const w = mountContainer({ spec: sortedTable, result: tableAggregate, tableSortMode: 'server' })
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+    expect(w.findAll('.el-table__header th')[1].classes()).toContain('descending')
+
+    await w.findAll('.el-table__header th')[0].trigger('click')
+    await flushPromises()
+    expect(w.emitted('table-sort-change')).toEqual([[{ fieldId: 101, direction: 'ASC' }]])
   })
 })
 
