@@ -39,6 +39,7 @@ import {
   OPERATORS_BY_TYPE,
   SERIES_SINGLE_MEASURE_TYPES,
   SORT_DIRECTIONS,
+  sortMatchesSelection,
   SPEC_SHAPES,
   SPEC_VERSION,
   TABLE_CHANNEL_LIMITS,
@@ -363,15 +364,10 @@ function checkSemantics(spec: ParsedSpec, fields: readonly SpecField[], maxRows:
   const matchedSorts: { s: Sort; i: number }[] = []
   if (shape.hasSorts) {
     if (sorts.length > MAX_SORTS) add('sorts', 'SORT_KEY_INVALID', `排序最多 ${MAX_SORTS} 个`)
-    const detail = spec.mode === 'DETAIL'
+    const selection = { mode: spec.mode, ...channels }
     sorts.forEach((s, i) => {
       if (!byId.has(s.fieldId)) return
-      const ok = detail
-        ? s.aggregation === undefined && channels.columns.some((c) => c.fieldId === s.fieldId)
-        : s.aggregation !== undefined
-          ? channels.measures.some((m) => m.fieldId === s.fieldId && m.aggregation === s.aggregation)
-          : [...channels.dimensions, ...channels.series].some((d) => d.fieldId === s.fieldId)
-      if (ok) matchedSorts.push({ s, i })
+      if (sortMatchesSelection(selection, s)) matchedSorts.push({ s, i })
       else add(`sorts[${i}]`, 'SORT_KEY_INVALID', '排序键必须是已选的维度、度量或明细列')
     })
   }

@@ -1,21 +1,31 @@
 <script setup lang="ts">
-// Chart editor (PRD US-48～50; ADMIN and EDITOR, 架构 §3.2): /charts/new?datasetId= and
-// /charts/:id/edit. Left: the field zone (#102) on the dataset's fields (GET /api/datasets/{id};
-// hidden fields are not listed), with the chart type's channels as zones. Right: the config panel
-// (type, mode, style, save). The state is one immutable spec draft plus its issues (架构 §3.4).
+// Chart editor (PRD US-48～50, US-42 editor sort; ADMIN and EDITOR, 架构 §3.2): /charts/new?datasetId=
+// and /charts/:id/edit. Left: field zone (#102) on the dataset's fields (GET /api/datasets/{id};
+// hidden fields excluded). Center: live preview via POST /api/charts/preview (useChartData: 500 ms
+// debounce, AbortController cancellation, ChartContainer for loading / empty / error / truncated /
+// ready, server-side table header sort). Right: config panel (type, mode, style, save).
 // - /charts/new without `datasetId`: pick a dataset first; the pick goes into the URL.
 // - /charts/:id/edit: the saved chart (GET /api/charts/{id}), then its dataset.
-// - Not here yet: the live preview (US-49, #147), saving (US-51, #148), filter values and sorts
-//   (US-52, #148).
+// - Not here yet: saving (US-51, #148), filter values and sort editor (US-52, #148).
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElOption, ElSelect } from 'element-plus'
 import { getChart } from '../../api/endpoints/charts'
 import { getDataset, listDatasets } from '../../api/endpoints/datasets'
-import type { Chart, ChartSpec, Dataset, DatasetSummary } from '../../api/types'
+import type { Chart, ChartSpec, Dataset, DatasetSummary, Sort } from '../../api/types'
 import { chartTypes } from '../../charts/index'
+import ChartContainer from '../../components/chart/ChartContainer.vue'
 import { ConfigPanel, FieldZone, type FieldZoneValue } from '../../components/editor'
-import { newSpec, withZoneValue, zonesOf, zoneValueOf } from '../../components/editor/specDraft'
+import {
+  missingChannels,
+  newSpec,
+  specReasonMessages,
+  withSort,
+  withZoneValue,
+  zonesOf,
+  zoneValueOf,
+} from '../../components/editor/specDraft'
+import { useChartData } from '../../composables/useChartData'
 import { normalizeSearch } from '../../composables/useList'
 import { handleApiError } from '../../utils/handleError'
 
@@ -37,41 +47,44 @@ const chart = shallowRef<Chart | null>(null)
 const dataset = shallowRef<Dataset | null>(null)
 const spec = shallowRef<ChartSpec | null>(null)
 const loading = ref(false)
-let disposed = false
-/** Bumped on each load, so an older load that resolves late is ignored. */
-let loadSeq = 0
+let loadController: AbortController | null = null
 
 async function load(): Promise<void> {
-  const seq = ++loadSeq
-  const stale = () => disposed || seq !== loadSeq
+  loadController?.abort()
+  loadController = null
   chart.value = null
   dataset.value = null
   spec.value = null
   const { chartId, datasetId } = props
-  if (chartId === undefined && datasetId === undefined) return
+  if (chartId === undefined && datasetId === undefined) {
+    loading.value = false
+    return
+  }
+  const c = new AbortController()
+  loadController = c
   loading.value = true
   try {
     if (chartId !== undefined) {
-      const c = await getChart(chartId)
-      if (stale()) return
-      const ds = await getDataset(c.datasetId)
-      if (stale()) return
-      chart.value = c
+      const loadedChart = await getChart(chartId, c.signal)
+      if (loadController !== c) return
+      const ds = await getDataset(loadedChart.datasetId, c.signal)
+      if (loadController !== c) return
+      chart.value = loadedChart
       dataset.value = ds
-      spec.value = c.spec
+      spec.value = loadedChart.spec
     } else if (datasetId !== undefined) {
-      const ds = await getDataset(datasetId)
-      if (stale()) return
+      const ds = await getDataset(datasetId, c.signal)
+      if (loadController !== c) return
       dataset.value = ds
       spec.value = newSpec(ds.id)
     }
   } catch (e) {
-    if (stale()) return
+    if (loadController !== c) return
     handleApiError(e)
     // A chart that cannot be opened: back to the list. A dataset that cannot: pick another.
     void router.replace(chartId !== undefined ? LIST_ROUTE : NEW_ROUTE)
   } finally {
-    if (!stale()) loading.value = false
+    if (loadController === c) loading.value = false
   }
 }
 
@@ -86,8 +99,10 @@ const datasetsLoading = ref(false)
 let datasetController: AbortController | null = null
 
 onBeforeUnmount(() => {
-  disposed = true
+  loadController?.abort()
+  loadController = null
   datasetController?.abort()
+  datasetController = null
 })
 
 async function searchDatasets(q = ''): Promise<void> {
@@ -129,6 +144,14 @@ function pickDataset(id: number): void {
 const fieldsOf = (id: number) => (dataset.value && id === dataset.value.id ? dataset.value.fields : undefined)
 
 const issues = computed(() => (spec.value ? chartTypes.validate(spec.value, { fieldsOf }) : []))
+const missing = computed(() => (spec.value ? missingChannels(spec.value) : []))
+const previewHints = computed(() => (spec.value ? specReasonMessages(spec.value, issues.value) : []))
+const canPreview = computed(() => spec.value !== null && issues.value.length === 0 && missing.value.length === 0)
+const preview = useChartData(
+  () => spec.value,
+  () => canPreview.value,
+)
+const previewSpec = computed(() => preview.fetchedSpec.value ?? spec.value)
 const zones = computed(() => (spec.value ? zonesOf(spec.value) : []))
 const zoneValue = computed(() => (spec.value ? zoneValueOf(spec.value) : null))
 /** The whole spec, for the field zone's own check (it overrides the lists it edits). */
@@ -140,6 +163,10 @@ function onZones(value: FieldZoneValue): void {
 
 function onSpec(next: ChartSpec): void {
   spec.value = next
+}
+
+function onTableSort(sort: Sort | null): void {
+  if (spec.value) spec.value = withSort(spec.value, sort)
 }
 
 const title = computed(() => {
@@ -229,9 +256,36 @@ function save(): void {
       />
       <section
         class="chart-editor__preview"
-        data-test="preview-placeholder"
+        :class="{ 'chart-editor__preview--incomplete': !canPreview }"
+        data-test="editor-preview"
       >
-        预览会在这里显示（取数随后接入）
+        <div
+          v-if="!canPreview"
+          class="chart-editor__incomplete"
+          data-test="preview-missing"
+        >
+          <p class="chart-editor__incomplete-title">
+            {{ missing.length > 0 ? '请先配置必填字段：' : '请先修正配置：' }}
+          </p>
+          <ul class="chart-editor__incomplete-list">
+            <li
+              v-for="text in missing.length > 0 ? missing : previewHints"
+              :key="text"
+              data-test="preview-missing-item"
+            >
+              {{ text }}
+            </li>
+          </ul>
+        </div>
+        <chart-container
+          v-else-if="previewSpec"
+          :spec="previewSpec"
+          :result="preview.result.value"
+          :loading="preview.loading.value"
+          :error="preview.error.value"
+          table-sort-mode="server"
+          @table-sort-change="onTableSort"
+        />
       </section>
       <config-panel
         class="chart-editor__config"
@@ -299,11 +353,36 @@ function save(): void {
 
 .chart-editor__preview {
   display: flex;
+  flex-direction: column;
+  height: 480px;
+  min-height: 360px;
+  padding: 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+  background: var(--el-bg-color);
+}
+
+.chart-editor__preview--incomplete {
   align-items: center;
   justify-content: center;
-  min-height: 360px;
-  border: 1px dashed var(--el-border-color);
-  border-radius: 4px;
-  color: var(--el-text-color-placeholder);
+  border-style: dashed;
+  border-color: var(--el-border-color);
+  color: var(--el-text-color-secondary);
+}
+
+.chart-editor__incomplete {
+  text-align: left;
+  font-size: 13px;
+}
+
+.chart-editor__incomplete-title {
+  margin: 0 0 8px;
+  font-weight: 500;
+}
+
+.chart-editor__incomplete-list {
+  margin: 0;
+  padding-left: 18px;
 }
 </style>

@@ -1,20 +1,49 @@
-// Chart editor page (#146, US-48～50): dataset first, the field zone on the real dataset's fields
-// with the chart type's channels, type switching, save disabled with reasons, opening a saved chart.
+// Chart editor page (#146, #147; US-48～50, US-42 editor sort): dataset first, field zone on the
+// real dataset's fields with the chart type's channels, live preview (500 ms debounce, abort,
+// missing-channel hint, truncation, error, data-render-state), editor table header server sorting,
+// type switching, save disabled with unified reasons, opening a saved chart.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ElSelect } from 'element-plus'
 import { ApiError } from '../../../api/errors'
+import type { ChartPreviewRequest, QueryResult } from '../../../api/types'
 import { savedBarChart } from '../../../test/fixtures/charts'
 import { datasetPage, ordersDataset } from '../../../test/fixtures/datasets'
+import { barRegionAmount, tableAggregate, tableDetailTruncated } from '../../../test/fixtures/queryResults'
 import ChartEditorView from '../ChartEditorView.vue'
+
+interface FakeChart {
+  setOption: ReturnType<typeof vi.fn>
+  resize: ReturnType<typeof vi.fn>
+  dispose: ReturnType<typeof vi.fn>
+  finish(): void
+}
+const fakeCharts: FakeChart[] = []
+vi.mock('../../../components/chart/echarts', () => ({
+  init: () => {
+    const handlers: Record<string, (() => void)[]> = {}
+    const chart: FakeChart & { on(event: string, fn: () => void): void } = {
+      setOption: vi.fn(),
+      resize: vi.fn(),
+      dispose: vi.fn(),
+      on: (event, fn) => {
+        ;(handlers[event] ??= []).push(fn)
+      },
+      finish: () => handlers.finished?.forEach((fn) => fn()),
+    }
+    fakeCharts.push(chart)
+    return chart
+  },
+}))
 
 const api = vi.hoisted(() => ({
   getDataset: vi.fn(),
   listDatasets: vi.fn(),
   getChart: vi.fn(),
+  previewChart: vi.fn(),
 }))
 vi.mock('../../../api/endpoints/datasets', () => ({ getDataset: api.getDataset, listDatasets: api.listDatasets }))
-vi.mock('../../../api/endpoints/charts', () => ({ getChart: api.getChart }))
+vi.mock('../../../api/endpoints/charts', () => ({ getChart: api.getChart, previewChart: api.previewChart }))
 
 const ui = vi.hoisted(() => ({
   info: vi.fn(),
@@ -42,14 +71,17 @@ async function mountEditor(props: { chartId?: number; datasetId?: number }): Pro
 
 beforeEach(() => {
   vi.clearAllMocks()
+  fakeCharts.length = 0
   api.getDataset.mockResolvedValue(ordersDataset)
   api.listDatasets.mockResolvedValue(datasetPage)
   api.getChart.mockResolvedValue(savedBarChart)
+  api.previewChart.mockResolvedValue(barRegionAmount)
 })
 
 afterEach(() => {
   wrapper?.unmount()
   document.body.innerHTML = ''
+  vi.useRealTimers()
 })
 
 const texts = (selector: string) => wrapper.findAll(selector).map((n) => n.text())
@@ -81,7 +113,7 @@ describe('without a dataset', () => {
     await mountEditor({})
     await wrapper.setProps({ datasetId: 1 })
     await flushPromises()
-    expect(api.getDataset).toHaveBeenCalledWith(1)
+    expect(api.getDataset).toHaveBeenCalledWith(1, expect.any(AbortSignal))
     expect(wrapper.find('[data-test="dataset-pick"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="field-zone"]').exists()).toBe(true)
   })
@@ -95,12 +127,11 @@ describe('new chart on a dataset', () => {
     expect(wrapper.get('[data-test="editor-dataset"]').text()).toBe('数据集：订单')
   })
 
-  it('starts as a bar chart: its channels as zones, what is missing, save disabled with reasons', async () => {
+  it('starts as a bar chart: its channels as zones, save disabled with channel-worded reasons once', async () => {
     await mountEditor({ datasetId: 1 })
     expect(zoneLabels()).toEqual(['X 轴', '度量', '系列', '筛选'])
-    expect(texts('[data-test="missing-channel"]')).toEqual(['「X 轴」还需要 1 个字段', '「度量」还需要 1 个字段'])
     expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
-    expect(texts('[data-test="save-reason"]')).toEqual(['维度必须恰好 1 个', '度量应为 1～5 个'])
+    expect(texts('[data-test="save-reason"]')).toEqual(['「X 轴」还需要 1 个字段', '「度量」还需要 1 个字段'])
   })
 
   it('filling the channels enables save; a series takes the menu like the other zones', async () => {
@@ -108,7 +139,7 @@ describe('new chart on a dataset', () => {
     await addByMenu(101, 'dimensions')
     await addByMenu(104, 'measures')
     expect(zoneNames('dimensions')).toEqual(['区域'])
-    expect(wrapper.find('[data-test="missing-channels"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="save-blocked"]').exists()).toBe(false)
     expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeUndefined()
 
     await addByMenu(105, 'measures')
@@ -158,8 +189,8 @@ describe('new chart on a dataset', () => {
 describe('editing a saved chart', () => {
   it('opens the chart spec on its dataset', async () => {
     await mountEditor({ chartId: 7 })
-    expect(api.getChart).toHaveBeenCalledWith(7)
-    expect(api.getDataset).toHaveBeenCalledWith(1)
+    expect(api.getChart).toHaveBeenCalledWith(7, expect.any(AbortSignal))
+    expect(api.getDataset).toHaveBeenCalledWith(1, expect.any(AbortSignal))
     expect(wrapper.get('h1').text()).toBe('编辑图表「各区域销售额」')
     expect(zoneNames('dimensions')).toEqual(['区域'])
     expect(zoneNames('measures')).toEqual(['金额'])
@@ -183,5 +214,207 @@ describe('editing a saved chart', () => {
     expect(ui.handleApiError).toHaveBeenCalledWith(error)
     expect(ui.replace).toHaveBeenCalledWith('/charts')
     expect(api.getDataset).not.toHaveBeenCalled()
+  })
+
+  it('aborts the previous load request when switching routes or unmounting', async () => {
+    const signals: AbortSignal[] = []
+    api.getChart.mockImplementation((_id: number, signal?: AbortSignal) => {
+      if (signal) signals.push(signal)
+      return new Promise(() => undefined)
+    })
+    await mountEditor({ chartId: 7 })
+    expect(signals).toHaveLength(1)
+    expect(signals[0].aborted).toBe(false)
+
+    await wrapper.setProps({ chartId: 8 })
+    await flushPromises()
+    expect(signals).toHaveLength(2)
+    expect(signals[0].aborted).toBe(true)
+    expect(signals[1].aborted).toBe(false)
+
+    wrapper.unmount()
+    expect(signals[1].aborted).toBe(true)
+  })
+})
+
+describe('live preview and editor table sorting (#147, US-49, US-42)', () => {
+  it('does not call previewChart while required channels are missing, and shows what is missing in the chart area', async () => {
+    vi.useFakeTimers()
+    await mountEditor({ datasetId: 1 })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(api.previewChart).not.toHaveBeenCalled()
+    expect(texts('[data-test="preview-missing-item"]')).toEqual([
+      '「X 轴」还需要 1 个字段',
+      '「度量」还需要 1 个字段',
+    ])
+
+    // Filling only one required channel still does not fetch.
+    await addByMenu(101, 'dimensions')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(api.previewChart).not.toHaveBeenCalled()
+    expect(texts('[data-test="preview-missing-item"]')).toEqual(['「度量」还需要 1 个字段'])
+  })
+
+  it('debounces 500 ms after channels are filled, cancels in-flight requests on newer edits, and reaches ready', async () => {
+    vi.useFakeTimers()
+    const signals: AbortSignal[] = []
+    let resolveFirst!: (r: QueryResult) => void
+    let resolveSecond!: (r: QueryResult) => void
+    api.previewChart
+      .mockImplementationOnce((_body: ChartPreviewRequest, signal?: AbortSignal) => {
+        if (signal) signals.push(signal)
+        return new Promise<QueryResult>((res) => {
+          resolveFirst = res
+        })
+      })
+      .mockImplementationOnce((_body: ChartPreviewRequest, signal?: AbortSignal) => {
+        if (signal) signals.push(signal)
+        return new Promise<QueryResult>((res) => {
+          resolveSecond = res
+        })
+      })
+
+    await mountEditor({ datasetId: 1 })
+    await addByMenu(101, 'dimensions')
+    await addByMenu(104, 'measures')
+    expect(wrapper.find('[data-test="preview-missing"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="chart-container"]').attributes('data-render-state')).toBe('loading')
+
+    await vi.advanceTimersByTimeAsync(499)
+    expect(api.previewChart).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(api.previewChart).toHaveBeenCalledTimes(1)
+    expect(signals[0].aborted).toBe(false)
+
+    // Edit spec while request 1 is still in flight -> request 1 is aborted.
+    await addByMenu(105, 'measures')
+    expect(signals[0].aborted).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(500)
+    expect(api.previewChart).toHaveBeenCalledTimes(2)
+    expect(signals[1].aborted).toBe(false)
+
+    // Late resolution of request 1 is ignored.
+    resolveFirst(barRegionAmount)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="chart-container"]').attributes('data-render-state')).toBe('loading')
+
+    // Request 2 resolves and ECharts finishes -> data-render-state becomes ready.
+    resolveSecond(barRegionAmount)
+    await flushPromises()
+    expect(fakeCharts).toHaveLength(1)
+    fakeCharts[0].finish()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="chart-container"]').attributes('data-render-state')).toBe('ready')
+  })
+
+  it('shows US-47 error with requestId (data-render-state="error") and recovers to ready on next success', async () => {
+    vi.useFakeTimers()
+    api.previewChart
+      .mockRejectedValueOnce(
+        new ApiError(504, {
+          code: 'QUERY_TIMEOUT',
+          message: '查询超时（30 秒），请缩小范围',
+          requestId: 'req-timeout-1',
+        }),
+      )
+      .mockResolvedValueOnce(barRegionAmount)
+
+    await mountEditor({ chartId: 7 })
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+
+    const container = wrapper.get('[data-testid="chart-container"]')
+    expect(container.attributes('data-render-state')).toBe('error')
+    expect(wrapper.get('[data-testid="chart-error"]').text()).toContain('查询超时（30 秒），请缩小范围')
+    expect(wrapper.get('[data-testid="request-id"]').text()).toBe('req-timeout-1')
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+
+    // Editing the spec triggers a new fetch that succeeds -> ready.
+    await addByMenu(105, 'measures')
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+    fakeCharts[fakeCharts.length - 1].finish()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="chart-container"]').attributes('data-render-state')).toBe('ready')
+  })
+
+  it('table in editor: clicking a header updates spec sorts and re-fetches, shows US-25 truncation and UNKNOWN placeholder', async () => {
+    vi.useFakeTimers()
+    api.getDataset.mockResolvedValue({
+      ...ordersDataset,
+      fields: ordersDataset.fields.map((f) => (f.id === 107 ? { ...f, hidden: false } : f)),
+    })
+    api.previewChart.mockResolvedValue(tableDetailTruncated)
+
+    await mountEditor({ datasetId: 1 })
+    await wrapper.get('[data-test="type-TABLE"] input').setValue(true)
+    await wrapper.get('[data-test="mode-DETAIL"] input').setValue(true)
+    await addByMenu(101, 'columns')
+    await addByMenu(102, 'columns')
+    await addByMenu(108, 'columns')
+    await addByMenu(107, 'columns')
+
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+    expect(api.previewChart).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-testid="chart-container"]').attributes('data-render-state')).toBe('ready')
+    expect(wrapper.get('[data-testid="truncated-notice"]').text()).toBe('结果已截断，只显示前 3 行')
+
+    // UNKNOWN column shows "[不支持的类型]" and clicking it does not re-fetch.
+    const firstRowCells = wrapper.findAll('.el-table__body tbody tr')[0].findAll('td').map((td) => td.text())
+    expect(firstRowCells).toEqual(['华南', '2026-01-03', '<b>加急</b>', '[不支持的类型]'])
+    await wrapper.findAll('.el-table__header th')[3].trigger('click')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(api.previewChart).toHaveBeenCalledTimes(1)
+
+    // Clicking a sortable column header updates spec.sorts and triggers a server re-query.
+    await wrapper.findAll('.el-table__header th')[1].trigger('click')
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+    expect(api.previewChart).toHaveBeenCalledTimes(2)
+    expect(api.previewChart.mock.calls[1][0].spec.sorts).toEqual([{ fieldId: 102, direction: 'ASC' }])
+    // Server sort does not show the client-side fetched-rows sort hint even when truncated.
+    expect(wrapper.find('[data-testid="sort-hint"]').exists()).toBe(false)
+
+    // Clicking again switches to DESC, then clears sorts.
+    await wrapper.findAll('.el-table__header th')[1].trigger('click')
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+    expect(api.previewChart.mock.calls[2][0].spec.sorts).toEqual([{ fieldId: 102, direction: 'DESC' }])
+
+    await wrapper.findAll('.el-table__header th')[1].trigger('click')
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+    expect(api.previewChart.mock.calls[3][0].spec.sorts).toEqual([])
+  })
+
+  it('aggregate table in editor: clicking a measure header writes fieldId + aggregation into spec sorts', async () => {
+    vi.useFakeTimers()
+    api.previewChart.mockResolvedValue(tableAggregate)
+
+    await mountEditor({ datasetId: 1 })
+    await wrapper.get('[data-test="type-TABLE"] input').setValue(true)
+    await wrapper.get('[data-test="mode-AGGREGATE"] input').setValue(true)
+    expect(texts('[data-test="preview-missing-item"]')).toEqual(['至少需要 1 个「维度」或「度量」'])
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(api.previewChart).not.toHaveBeenCalled()
+
+    await addByMenu(101, 'dimensions')
+    await addByMenu(104, 'measures')
+    await addByMenu(105, 'measures')
+
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+    expect(api.previewChart).toHaveBeenCalledTimes(1)
+
+    await wrapper.findAll('.el-table__header th')[1].trigger('click')
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+    expect(api.previewChart).toHaveBeenCalledTimes(2)
+    expect(api.previewChart.mock.calls[1][0].spec.sorts).toEqual([
+      { fieldId: 104, aggregation: 'SUM', direction: 'ASC' },
+    ])
   })
 })

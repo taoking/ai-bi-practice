@@ -10,8 +10,10 @@ import {
   newSpec,
   optionValue,
   pruneSorts,
+  specReasonMessages,
   visibleChannels,
   withOption,
+  withSort,
   withZoneValue,
   zonesOf,
   zoneValueOf,
@@ -114,6 +116,66 @@ describe('missingChannels', () => {
     ])
     expect(missingChannels(bar)).toEqual([])
     expect(missingChannels({ ...detail, columns: [] })).toEqual(['「列」还需要 1 个字段'])
+    expect(missingChannels({ ...detail, mode: 'AGGREGATE', columns: [], dimensions: [], measures: [] })).toEqual([
+      '至少需要 1 个「维度」或「度量」',
+    ])
+  })
+})
+
+describe('specReasonMessages', () => {
+  it('states each missing channel once using the type channel label, replacing generic CHANNEL_COUNT text', () => {
+    const emptyBar: BarChartSpec = { ...bar, dimensions: [], measures: [] }
+    expect(
+      specReasonMessages(emptyBar, [
+        { path: 'dimensions', reason: 'CHANNEL_COUNT', message: '维度必须恰好 1 个' },
+        { path: 'measures', reason: 'CHANNEL_COUNT', message: '度量应为 1～5 个' },
+        { path: 'filters[0].values', reason: 'VALUE_COUNT', message: 'EQ 需要 1 个值' },
+        { path: 'filters[1].values', reason: 'VALUE_COUNT', message: 'EQ 需要 1 个值' },
+      ]),
+    ).toEqual(['「X 轴」还需要 1 个字段', '「度量」还需要 1 个字段', 'EQ 需要 1 个值'])
+  })
+
+  it('uses the channel label when a channel exceeds its maximum, and keeps R16 as is', () => {
+    const twoDims: BarChartSpec = { ...bar, dimensions: [{ fieldId: 101 }, { fieldId: 102 }] }
+    expect(
+      specReasonMessages(twoDims, [
+        { path: 'dimensions', reason: 'CHANNEL_COUNT', message: '维度必须恰好 1 个' },
+      ]),
+    ).toEqual(['「X 轴」最多 1 个字段'])
+
+    expect(
+      specReasonMessages(bar, [
+        { path: 'measures', reason: 'CHANNEL_COUNT', message: '有系列维度时只能有一个度量' },
+      ]),
+    ).toEqual(['有系列维度时只能有一个度量'])
+  })
+
+  it('replaces the aggregate-table empty-channels issue without repeating it', () => {
+    const emptyAgg: TableChartSpec = { ...detail, mode: 'AGGREGATE', columns: [], dimensions: [], measures: [] }
+    expect(
+      specReasonMessages(emptyAgg, [
+        { path: 'dimensions', reason: 'CHANNEL_COUNT', message: '汇总模式至少要有一个维度或度量' },
+      ]),
+    ).toEqual(['至少需要 1 个「维度」或「度量」'])
+  })
+})
+
+describe('withSort', () => {
+  it('sets or clears the header sort, returning the same spec when unchanged', () => {
+    const sort = { fieldId: 101, direction: 'ASC' as const }
+    const sorted = withSort(detail, sort)
+    expect(sorted).toMatchObject({ sorts: [sort] })
+    expect(withSort(sorted, sort)).toBe(sorted)
+
+    const cleared = withSort(sorted, null)
+    expect(cleared).toMatchObject({ sorts: [] })
+    expect(withSort(cleared, null)).toBe(cleared)
+    expect(withSort(detail, null)).toBe(detail)
+  })
+
+  it('ignores types that have no sorts', () => {
+    const kpi: ChartSpec = { specVersion: 1, datasetId: 1, chartType: 'KPI', measures: [{ fieldId: 104, aggregation: 'SUM' }] }
+    expect(withSort(kpi, { fieldId: 104, aggregation: 'SUM', direction: 'DESC' })).toBe(kpi)
   })
 })
 

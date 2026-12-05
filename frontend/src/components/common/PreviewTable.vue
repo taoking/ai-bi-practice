@@ -8,7 +8,7 @@
 import { computed } from 'vue'
 import { ElTable, ElTableColumn } from 'element-plus'
 import type { CellValue, QueryResult, ResultColumn } from '../../api/types'
-import { DATA_TYPE_LABELS, formatCell, UNSUPPORTED_CELL } from '../../utils/format'
+import { DATA_TYPE_LABELS, formatCell } from '../../utils/format'
 import TruncatedNotice from './TruncatedNotice.vue'
 
 const props = defineProps<{
@@ -21,7 +21,7 @@ const records = computed(() =>
 )
 
 function cell(value: CellValue, column: ResultColumn): string {
-  return column.dataType === 'UNKNOWN' ? UNSUPPORTED_CELL : formatCell(value, column)
+  return formatCell(value, column)
 }
 
 function muted(value: CellValue, column: ResultColumn): boolean {

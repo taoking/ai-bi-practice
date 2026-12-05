@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { columnLabel, formatCell, formatDateTime, formatNumber, formatTimeGrain } from '../format'
+import { columnLabel, formatCell, formatDateTime, formatNumber, formatTimeGrain, UNSUPPORTED_CELL } from '../format'
 
 describe('formatDateTime', () => {
   it('shows an API timestamp as local YYYY-MM-DD HH:mm', () => {
@@ -84,5 +84,7 @@ describe('formatCell (US-24)', () => {
     expect(formatCell('2026-01-02', { dataType: 'DATE' })).toBe('2026-01-02')
     expect(formatCell('2026-01-02T08:30:00', { dataType: 'DATETIME' })).toBe('2026-01-02 08:30:00')
     expect(formatCell('<b>华东</b>', { dataType: 'STRING' })).toBe('<b>华东</b>')
+    expect(formatCell(null, { dataType: 'UNKNOWN' })).toBe(UNSUPPORTED_CELL)
+    expect(formatCell('raw', { dataType: 'UNKNOWN' })).toBe('[不支持的类型]')
   })
 })

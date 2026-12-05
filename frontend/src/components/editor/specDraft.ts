@@ -9,7 +9,14 @@ import {
   type StyleOptionDef,
   type StyleOptionValue,
 } from '../../charts/index'
-import { SPEC_VERSION, type TableMode } from '../../spec/rules'
+import {
+  sortMatchesSelection,
+  SPEC_VERSION,
+  supportsSorts,
+  type ChannelKey,
+  type TableMode,
+} from '../../spec/rules'
+import type { SpecIssue } from '../../spec/validate'
 import {
   AGGREGATION_LABELS,
   itemsOf,
@@ -96,28 +103,100 @@ export function withZoneValue(spec: ChartSpec, value: FieldZoneValue, zones: rea
 export function pruneSorts(spec: ChartSpec): ChartSpec {
   const s = loose(spec)
   if (!Array.isArray(s.sorts)) return spec
-  const list = (key: string) => (s[key] as { fieldId: number; aggregation?: string }[] | undefined) ?? []
-  const keep = (sort: Sort): boolean => {
-    if (specMode(spec) === 'DETAIL') {
-      return sort.aggregation === undefined && list('columns').some((c) => c.fieldId === sort.fieldId)
-    }
-    if (sort.aggregation !== undefined) {
-      return list('measures').some((m) => m.fieldId === sort.fieldId && m.aggregation === sort.aggregation)
-    }
-    return [...list('dimensions'), ...list('series')].some((d) => d.fieldId === sort.fieldId)
-  }
-  const sorts = (s.sorts as Sort[]).filter(keep)
+  const sorts = (s.sorts as Sort[]).filter((sort) => sortMatchesSelection(spec, sort))
   if (sorts.length === s.sorts.length) return spec
   return { ...s, sorts } as unknown as ChartSpec
 }
 
-/** "「X 轴」还需要 1 个字段" for each visible channel with fewer fields than its minimum. */
-export function missingChannels(spec: ChartSpec, registry: ChartTypeRegistry = chartTypes): string[] {
+export interface MissingChannel {
+  /** Channel key (`dimensions`, `measures`, `columns`, ...), matching `SpecIssue.path`. */
+  path: ChannelKey
+  /** Human-readable message using the chart type's channel label. */
+  message: string
+}
+
+/**
+ * Channels short of what the chart type requires, in the type's own words (e.g.
+ * `「X 轴」还需要 1 个字段`). When every visible channel has `min === 0` (the aggregate table)
+ * and none of them has any field, reports that at least one of them is needed.
+ */
+export function missingChannelEntries(spec: ChartSpec, registry: ChartTypeRegistry = chartTypes): MissingChannel[] {
   const s = loose(spec)
-  return visibleChannels(spec, registry).flatMap((c) => {
-    const n = Array.isArray(s[c.key]) ? (s[c.key] as unknown[]).length : 0
-    return n < c.min ? [`「${c.label}」还需要 ${c.min - n} 个字段`] : []
+  const visible = visibleChannels(spec, registry)
+  const count = (key: ChannelKey) => (Array.isArray(s[key]) ? (s[key] as unknown[]).length : 0)
+  const missing = visible.flatMap<MissingChannel>((c) => {
+    const n = count(c.key)
+    return n < c.min ? [{ path: c.key, message: `「${c.label}」还需要 ${c.min - n} 个字段` }] : []
   })
+  if (missing.length > 0) return missing
+  if (visible.length > 0 && visible.every((c) => c.min === 0) && visible.every((c) => count(c.key) === 0)) {
+    const names = visible.map((c) => `「${c.label}」`).join('或')
+    return [{ path: visible[0].key, message: `至少需要 1 个${names}` }]
+  }
+  return []
+}
+
+/** "「X 轴」还需要 1 个字段" for each visible channel short of what the chart type requires. */
+export function missingChannels(spec: ChartSpec, registry: ChartTypeRegistry = chartTypes): string[] {
+  return missingChannelEntries(spec, registry).map((m) => m.message)
+}
+
+/**
+ * User-facing reasons why `spec` cannot be saved or previewed, each stated once and in the chart
+ * type's own channel names:
+ * - Missing channels (`missingChannelEntries`) replace the contract's generic `CHANNEL_COUNT`
+ *   wording ("维度必须恰好 1 个" → "「X 轴」还需要 1 个字段") instead of saying the same thing twice.
+ * - A channel exceeding its maximum also uses the channel's label ("「X 轴」最多 1 个字段").
+ * - Other issues keep their messages, deduplicated.
+ */
+export function specReasonMessages(
+  spec: ChartSpec,
+  issues: readonly SpecIssue[],
+  registry: ChartTypeRegistry = chartTypes,
+): string[] {
+  const missing = missingChannelEntries(spec, registry)
+  const missingPaths = new Set<string>(missing.map((m) => m.path))
+  const visibleByKey = new Map(visibleChannels(spec, registry).map((c) => [c.key, c]))
+  const s = loose(spec)
+  const result: string[] = missing.map((m) => m.message)
+  for (const issue of issues) {
+    if (issue.reason === 'CHANNEL_COUNT') {
+      if (missingPaths.has(issue.path)) continue
+      const ch = visibleByKey.get(issue.path as ChannelKey)
+      if (ch) {
+        const n = Array.isArray(s[ch.key]) ? (s[ch.key] as unknown[]).length : 0
+        if (n > ch.max) {
+          result.push(`「${ch.label}」最多 ${ch.max} 个字段`)
+          continue
+        }
+      }
+    }
+    result.push(issue.message)
+  }
+  return [...new Set(result)]
+}
+
+/**
+ * Sets a single header sort on `spec`, or clears sorts when `sort` is `null`. Returns `spec`
+ * unchanged when the chart type has no sorts or the spec already has that exact sort.
+ */
+export function withSort(spec: ChartSpec, sort: Sort | null): ChartSpec {
+  if (!supportsSorts(spec.chartType)) return spec
+  const s = loose(spec)
+  const current = (s.sorts as Sort[] | undefined) ?? []
+  if (sort === null) {
+    if (current.length === 0) return spec
+    return { ...s, sorts: [] } as unknown as ChartSpec
+  }
+  if (
+    current.length === 1 &&
+    current[0].fieldId === sort.fieldId &&
+    current[0].aggregation === sort.aggregation &&
+    current[0].direction === sort.direction
+  ) {
+    return spec
+  }
+  return { ...s, sorts: [sort] } as unknown as ChartSpec
 }
 
 const DROPPED_PATH = /^(columns|dimensions|series|measures|filters|sorts)\[(\d+)\]$/

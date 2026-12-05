@@ -168,7 +168,7 @@ describe('DataTable (US-42)', () => {
     const w = mountTable({ columns: tableDetailTruncated.columns, rows: tableDetailTruncated.rows })
     await flushPromises()
     const first = bodyRows(w)[0].findAll('td').map((td) => td.text())
-    expect(first).toEqual(['华南', '2026-01-03', '<b>加急</b>', '—'])
+    expect(first).toEqual(['华南', '2026-01-03', '<b>加急</b>', '[不支持的类型]'])
     expect(w.find('.el-table__body b').exists()).toBe(false)
   })
 
@@ -187,5 +187,68 @@ describe('DataTable (US-42)', () => {
     await flushPromises()
     expect(w.emitted('rendered')).toHaveLength(2)
     expect(rowsWhenRendered).toBe(5)
+  })
+})
+
+describe('DataTable server sort mode (US-42 editor)', () => {
+  const aggColumns: ResultColumn[] = [
+    { key: 'd0', kind: 'DIMENSION', fieldId: 101, label: '区域', dataType: 'STRING' },
+    { key: 'm0', kind: 'MEASURE', fieldId: 104, label: '金额（求和）', dataType: 'DECIMAL', aggregation: 'SUM' },
+  ]
+  const aggRows: CellValue[][] = [
+    ['华南', 7650.25],
+    ['华东', 12890.5],
+    ['华北', 9800],
+  ]
+
+  it('emits spec Sort on header click without client-side sorting or truncated client-sort hint', async () => {
+    const w = mountTable({
+      columns: aggColumns,
+      rows: aggRows,
+      truncated: true,
+      sortMode: 'server',
+    })
+    await flushPromises()
+
+    await w.findAll('.el-table__header th')[1].trigger('click')
+    await flushPromises()
+    expect(w.emitted('sort-change')?.[0]).toEqual([{ fieldId: 104, aggregation: 'SUM', direction: 'ASC' }])
+    // Rows stay in server-returned order (not re-sorted client-side), and no fetched-rows hint.
+    expect(firstCells(w)).toEqual(['华南', '华东', '华北'])
+    expect(w.find('[data-testid="sort-hint"]').exists()).toBe(false)
+
+    await w.findAll('.el-table__header th')[1].trigger('click')
+    await flushPromises()
+    expect(w.emitted('sort-change')?.[1]).toEqual([{ fieldId: 104, aggregation: 'SUM', direction: 'DESC' }])
+
+    await w.findAll('.el-table__header th')[1].trigger('click')
+    await flushPromises()
+    expect(w.emitted('sort-change')?.[2]).toEqual([null])
+  })
+
+  it('reflects activeSort on the header arrow without emitting a spurious sort-change', async () => {
+    const w = mountTable({
+      columns: aggColumns,
+      rows: aggRows,
+      sortMode: 'server',
+      activeSort: { fieldId: 104, aggregation: 'SUM', direction: 'DESC' },
+    })
+    await flushPromises()
+    expect(w.findAll('.el-table__header th')[1].classes()).toContain('descending')
+    expect(w.emitted('sort-change')).toBeUndefined()
+  })
+
+  it('does not sort or emit on UNKNOWN columns in server mode', async () => {
+    const w = mountTable({
+      columns: tableDetailTruncated.columns,
+      rows: tableDetailTruncated.rows,
+      truncated: true,
+      sortMode: 'server',
+    })
+    await flushPromises()
+    const unknownIndex = tableDetailTruncated.columns.findIndex((c) => c.dataType === 'UNKNOWN')
+    await w.findAll('.el-table__header th')[unknownIndex].trigger('click')
+    await flushPromises()
+    expect(w.emitted('sort-change')).toBeUndefined()
   })
 })
