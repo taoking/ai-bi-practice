@@ -333,7 +333,8 @@ export interface paths {
         /**
          * 同步元数据
          * @description 同步执行，最长 120 秒（`BI_SYNC_TIMEOUT_SECONDS`），完成后返回同步状态。
-         *     - 已经在同步中 → 不重复执行，直接返回当前状态（`RUNNING`）。
+         *     - 同步范围：PG 为该库下所有非系统 schema，MySQL 为配置的库；均只含当前账号有 `SELECT` 权限的表和视图（PG 还要求对所属 schema 有 `USAGE` 权限），PG 分区表只列父表、不列子分区（US-16）。
+         *     - 已经在同步中 → 不重复执行，直接返回当前状态（`RUNNING`）。返回 `RUNNING` 时（或新建数据源后自动异步同步尚未结束时），客户端可轮询 `GET /api/datasources/{id}` 查看 `sync` 字段直至 `SUCCEEDED` 或 `FAILED`（僵死 `RUNNING` 超过时限会被后端直接展示为 `FAILED`，见《数据模型》§3.3，轮询保证终止）。
          *     - 同步失败（连不上、超时、权限不够）也返回 200，`status = FAILED`、`errorMessage` 写原因，旧的表结构保留。
          *     - 密码无法解密 → 500 `CREDENTIAL_DECRYPT_FAILED`。
          *     - 表数超过上限（默认 5000）时只同步前 N 张（按 schema、表名排序），`truncated = true`。
@@ -355,7 +356,7 @@ export interface paths {
         };
         /**
          * 表结构树：表列表
-         * @description 返回最近一次同步得到的表和视图，不分页，按 schema、表名排序。从未同步过时返回空列表（前端提示"请先让管理员同步元数据"）。
+         * @description 返回最近一次同步得到的表和视图，不分页，按 schema、表名排序。从未同步过时返回空列表（前端提示"请先让管理员同步元数据"）。前端表结构树可一次取全量在本地按与 `q` 相同口径过滤，不必每次输入都重发请求。
          */
         get: operations["listSourceTables"];
         put?: never;
@@ -376,6 +377,7 @@ export interface paths {
         /**
          * 表结构树：字段列表
          * @description 返回一张表在最近一次同步时的字段，按列序。表不在元数据里 → 404（`resourceType = TABLE`）。
+         *     缺少必需参数 `schema` / `table` → 400 `BAD_REQUEST`；为空或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（在角色校验之前，与 `listSourceTables` 和 PRD §2.5 统一；Sprint 3 实现暂在角色校验之后返回 400 `BAD_REQUEST`，待 P2 清理 issue 改用注解校验统一，见 #150）。
          */
         get: operations["listSourceColumns"];
         put?: never;
@@ -395,10 +397,12 @@ export interface paths {
         };
         /**
          * 表数据预览
-         * @description 返回前 100 行，列为元数据里的全部列（列头用列名）。不排序，按数据库返回的顺序，所以 `UNKNOWN` 列不影响取数（见 `ChartSpec` 的"默认排序"）。经过查询链路（只读事务、超时、行数上限）。
+         * @description 返回前 100 行，列为元数据里的全部列（列头用列名，列类型取系统类型 `ResultColumn.dataType`，不含数据库原始类型 `dbType`）。不排序，按数据库返回的顺序，所以 `UNKNOWN` 列不影响取数（见 `ChartSpec` 的"默认排序"）。经过查询链路（只读事务、超时、行数上限）。
          *     - 表不在元数据里 → 404（`resourceType = TABLE`）。
+         *     - 源表没有任何列（PG 允许无列表）→ 直接返回 200 空 `columns` / `rows`，不查源库（《架构》§2.6.1）。
          *     - 表在元数据里但源库已删除 → 502 `QUERY_FAILED`，提示重新同步元数据。
          *     - `UNKNOWN` 类型的列值为 null，前端显示"[不支持的类型]"。
+         *     - `schema` / `table` 缺失 → 400 `BAD_REQUEST`；为空或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（在角色校验之前，与 `listSourceTables` 和 PRD §2.5 统一；Sprint 3 实现暂在角色校验之后返回 400 `BAD_REQUEST`，待 P2 清理 issue 改用注解校验统一，见 #150）。
          *     实现位置：dataset 模块的 `TablePreviewController`（《架构》§2.6.1）。
          */
         get: operations["previewSourceTable"];
@@ -543,7 +547,7 @@ export interface paths {
         };
         /**
          * 数据集预览
-         * @description 返回前 100 行，列为未隐藏的字段（列头用显示名）。不排序，按数据库返回的顺序（同表预览）。SQL 数据集就是子查询的前 100 行，SQL 每次重新校验（不再通过 → 422 `SQL_NOT_ALLOWED`）。
+         * @description 返回前 100 行，列为未隐藏的字段（列头用显示名）。不排序，按数据库返回的顺序（同表预览）。所有字段均隐藏（或来源表无列）时，直接返回 200 空 `columns` / `rows`，不查源库（《架构》§2.6.1）。SQL 数据集就是子查询的前 100 行，SQL 每次重新校验（不再通过 → 422 `SQL_NOT_ALLOWED`）。
          */
         get: operations["previewDataset"];
         put?: never;
@@ -658,7 +662,7 @@ export interface paths {
         };
         /**
          * 取已保存图表的数据
-         * @description 按已保存的规格取数，所有角色可用。规格每次重新校验（例如 SQL 数据集改 SQL 后字段类型变了）：不再合法 → 422 `CHART_SPEC_INVALID`。
+         * @description 按已保存的规格取数，所有角色可用。规格每次执行都重新跑 R1～R19 校验（含按当前 `BI_QUERY_MAX_ROWS` 检查 R11，以及 SQL 数据集改 SQL 后字段类型变化等）：不再合法 → 422 `CHART_SPEC_INVALID`。
          *     `QUERY_FAILED` 对 VIEWER 只返回通用提示"图表取数失败，请联系图表所有者"（PRD §2.4）。
          */
         get: operations["getChartData"];
@@ -1121,17 +1125,22 @@ export interface components {
         };
         /** @enum {string} */
         SyncStatus: "NEVER" | "RUNNING" | "SUCCEEDED" | "FAILED";
-        /** @description 元数据同步状态（US-16）。系统写入，不影响数据源的 `version` 和 `updatedAt`。Sprint 3 之前恒为 `NEVER`。 */
+        /** @description 元数据同步状态（US-16）。系统写入，不影响数据源的 `version` 和 `updatedAt`。`lastSucceededAt`、`tableCount`、`columnCount`、`truncated` 始终反映最近一次成功同步的结果（新同步 `RUNNING` 期间或失败 `FAILED` 后仍保留上次成功值，与表结构树展示内容一致；从未成功过时前三个字段不返回，`truncated` 为 `false`）。`RUNNING` 期间 `finishedAt` 与 `errorMessage` 不返回。 */
         DatasourceSync: {
             status: components["schemas"]["SyncStatus"];
+            /** @description 最近一次同步的开始时间（`NEVER` 时不返回）。 */
             startedAt?: components["schemas"]["Timestamp"];
+            /** @description 最近一次同步的结束时间（`NEVER` 或 `RUNNING` 时不返回）。 */
             finishedAt?: components["schemas"]["Timestamp"];
+            /** @description 最近一次成功同步的完成时间（从未成功过时不返回；`RUNNING` / `FAILED` 时保留上次成功值）。 */
             lastSucceededAt?: components["schemas"]["Timestamp"];
+            /** @description 最近一次成功同步的表数（从未成功过时不返回；`RUNNING` / `FAILED` 时保留上次成功值）。 */
             tableCount?: number;
+            /** @description 最近一次成功同步的字段总数（从未成功过时不返回；`RUNNING` / `FAILED` 时保留上次成功值）。 */
             columnCount?: number;
-            /** @description 表数超过上限（默认 5000）时只同步了前 N 张。 */
+            /** @description 最近一次成功同步时表数是否超过上限（默认 5000，只同步了前 N 张）；从未成功过时为 `false`。 */
             truncated: boolean;
-            /** @description 失败原因，`FAILED` 时有。 */
+            /** @description 失败原因，仅 `FAILED` 时返回。 */
             errorMessage?: string;
         };
         Datasource: {
@@ -1907,17 +1916,17 @@ export interface components {
         Q: string;
         /** @description 在候选值里搜索：不区分大小写的包含匹配，转义规则同 US-21；最长 64 字符。 */
         ValuesQ: string;
-        /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+        /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
         Id: components["schemas"]["Id"];
-        /** @description 图表 ID。 */
+        /** @description 图表 ID。非整数 → 400 `BAD_REQUEST`；非正整数按不存在处理 → 404 `NOT_FOUND`（同 `Id`）。 */
         ChartIdPath: components["schemas"]["Id"];
-        /** @description 数据集字段 ID。 */
+        /** @description 数据集字段 ID。非整数 → 400 `BAD_REQUEST`；非正整数按不存在处理 → 404 `NOT_FOUND`（同 `Id`）。 */
         FieldIdPath: components["schemas"]["Id"];
         /** @description 仪表盘筛选器 ID。 */
         FilterIdPath: components["schemas"]["DashboardFilterId"];
-        /** @description schema 名（MySQL 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。 */
+        /** @description schema 名（MySQL 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（见各操作说明）。 */
         SchemaName: string;
-        /** @description 表名或视图名，必须与同步来的元数据完全一致（区分大小写）。 */
+        /** @description 表名或视图名，必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（见各操作说明）。 */
         TableName: string;
     };
     requestBodies: never;
@@ -2126,7 +2135,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2154,7 +2163,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2189,7 +2198,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2216,7 +2225,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2250,7 +2259,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2278,7 +2287,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2403,7 +2412,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2431,7 +2440,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2467,7 +2476,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2494,7 +2503,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2527,7 +2536,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2553,14 +2562,14 @@ export interface operations {
     listSourceColumns: {
         parameters: {
             query: {
-                /** @description schema 名（MySQL 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。 */
+                /** @description schema 名（MySQL 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（见各操作说明）。 */
                 schema: components["parameters"]["SchemaName"];
-                /** @description 表名或视图名，必须与同步来的元数据完全一致（区分大小写）。 */
+                /** @description 表名或视图名，必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（见各操作说明）。 */
                 table: components["parameters"]["TableName"];
             };
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2586,14 +2595,14 @@ export interface operations {
     previewSourceTable: {
         parameters: {
             query: {
-                /** @description schema 名（MySQL 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。 */
+                /** @description schema 名（MySQL 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（见各操作说明）。 */
                 schema: components["parameters"]["SchemaName"];
-                /** @description 表名或视图名，必须与同步来的元数据完全一致（区分大小写）。 */
+                /** @description 表名或视图名，必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（见各操作说明）。 */
                 table: components["parameters"]["TableName"];
             };
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2760,7 +2769,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2788,7 +2797,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2823,7 +2832,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2850,7 +2859,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2889,7 +2898,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -2924,9 +2933,9 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
-                /** @description 数据集字段 ID。 */
+                /** @description 数据集字段 ID。非整数 → 400 `BAD_REQUEST`；非正整数按不存在处理 → 404 `NOT_FOUND`（同 `Id`）。 */
                 fieldId: components["parameters"]["FieldIdPath"];
             };
             cookie?: never;
@@ -3059,7 +3068,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -3086,7 +3095,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -3122,7 +3131,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -3149,7 +3158,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -3242,7 +3251,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -3269,7 +3278,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -3304,7 +3313,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
             };
             cookie?: never;
@@ -3330,9 +3339,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
-                /** @description 图表 ID。 */
+                /** @description 图表 ID。非整数 → 400 `BAD_REQUEST`；非正整数按不存在处理 → 404 `NOT_FOUND`（同 `Id`）。 */
                 chartId: components["parameters"]["ChartIdPath"];
             };
             cookie?: never;
@@ -3373,7 +3382,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description 资源 ID。不是正整数 → 400 `BAD_REQUEST`。 */
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
                 id: components["parameters"]["Id"];
                 /** @description 仪表盘筛选器 ID。 */
                 filterId: components["parameters"]["FilterIdPath"];

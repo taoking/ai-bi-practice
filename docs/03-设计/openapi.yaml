@@ -762,7 +762,8 @@ paths:
       tags: [datasources]
       description: |-
         同步执行，最长 120 秒（`BI_SYNC_TIMEOUT_SECONDS`），完成后返回同步状态。
-        - 已经在同步中 → 不重复执行，直接返回当前状态（`RUNNING`）。
+        - 同步范围：PG 为该库下所有非系统 schema，MySQL 为配置的库；均只含当前账号有 `SELECT` 权限的表和视图（PG 还要求对所属 schema 有 `USAGE` 权限），PG 分区表只列父表、不列子分区（US-16）。
+        - 已经在同步中 → 不重复执行，直接返回当前状态（`RUNNING`）。返回 `RUNNING` 时（或新建数据源后自动异步同步尚未结束时），客户端可轮询 `GET /api/datasources/{id}` 查看 `sync` 字段直至 `SUCCEEDED` 或 `FAILED`（僵死 `RUNNING` 超过时限会被后端直接展示为 `FAILED`，见《数据模型》§3.3，轮询保证终止）。
         - 同步失败（连不上、超时、权限不够）也返回 200，`status = FAILED`、`errorMessage` 写原因，旧的表结构保留。
         - 密码无法解密 → 500 `CREDENTIAL_DECRYPT_FAILED`。
         - 表数超过上限（默认 5000）时只同步前 N 张（按 schema、表名排序），`truncated = true`。
@@ -800,7 +801,7 @@ paths:
       summary: 表结构树：表列表
       tags: [metadata]
       description: |-
-        返回最近一次同步得到的表和视图，不分页，按 schema、表名排序。从未同步过时返回空列表（前端提示"请先让管理员同步元数据"）。
+        返回最近一次同步得到的表和视图，不分页，按 schema、表名排序。从未同步过时返回空列表（前端提示"请先让管理员同步元数据"）。前端表结构树可一次取全量在本地按与 `q` 相同口径过滤，不必每次输入都重发请求。
       x-roles: [ADMIN, EDITOR]
       x-owner-check: false
       x-sprint: 3
@@ -839,11 +840,12 @@ paths:
       tags: [metadata]
       description: |-
         返回一张表在最近一次同步时的字段，按列序。表不在元数据里 → 404（`resourceType = TABLE`）。
+        缺少必需参数 `schema` / `table` → 400 `BAD_REQUEST`；为空或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（在角色校验之前，与 `listSourceTables` 和 PRD §2.5 统一；Sprint 3 实现暂在角色校验之后返回 400 `BAD_REQUEST`，待 P2 清理 issue 改用注解校验统一，见 #150）。
       x-roles: [ADMIN, EDITOR]
       x-owner-check: false
       x-sprint: 3
       x-stories: [US-16, US-34]
-      x-error-codes: [BAD_REQUEST, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, INTERNAL_ERROR]
+      x-error-codes: [BAD_REQUEST, VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, INTERNAL_ERROR]
       parameters:
         - $ref: '#/components/parameters/Id'
         - $ref: '#/components/parameters/SchemaName'
@@ -873,16 +875,18 @@ paths:
       summary: 表数据预览
       tags: [metadata]
       description: |-
-        返回前 100 行，列为元数据里的全部列（列头用列名）。不排序，按数据库返回的顺序，所以 `UNKNOWN` 列不影响取数（见 `ChartSpec` 的"默认排序"）。经过查询链路（只读事务、超时、行数上限）。
+        返回前 100 行，列为元数据里的全部列（列头用列名，列类型取系统类型 `ResultColumn.dataType`，不含数据库原始类型 `dbType`）。不排序，按数据库返回的顺序，所以 `UNKNOWN` 列不影响取数（见 `ChartSpec` 的"默认排序"）。经过查询链路（只读事务、超时、行数上限）。
         - 表不在元数据里 → 404（`resourceType = TABLE`）。
+        - 源表没有任何列（PG 允许无列表）→ 直接返回 200 空 `columns` / `rows`，不查源库（《架构》§2.6.1）。
         - 表在元数据里但源库已删除 → 502 `QUERY_FAILED`，提示重新同步元数据。
         - `UNKNOWN` 类型的列值为 null，前端显示"[不支持的类型]"。
+        - `schema` / `table` 缺失 → 400 `BAD_REQUEST`；为空或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（在角色校验之前，与 `listSourceTables` 和 PRD §2.5 统一；Sprint 3 实现暂在角色校验之后返回 400 `BAD_REQUEST`，待 P2 清理 issue 改用注解校验统一，见 #150）。
         实现位置：dataset 模块的 `TablePreviewController`（《架构》§2.6.1）。
       x-roles: [ADMIN, EDITOR]
       x-owner-check: false
       x-sprint: 3
       x-stories: [US-17, US-25, US-26]
-      x-error-codes: [BAD_REQUEST, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, DATASOURCE_UNAVAILABLE, QUERY_FAILED, QUERY_BUSY, QUERY_TIMEOUT, CREDENTIAL_DECRYPT_FAILED, INTERNAL_ERROR]
+      x-error-codes: [BAD_REQUEST, VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, DATASOURCE_UNAVAILABLE, QUERY_FAILED, QUERY_BUSY, QUERY_TIMEOUT, CREDENTIAL_DECRYPT_FAILED, INTERNAL_ERROR]
       parameters:
         - $ref: '#/components/parameters/Id'
         - $ref: '#/components/parameters/SchemaName'
@@ -1271,7 +1275,7 @@ paths:
       summary: 数据集预览
       tags: [datasets]
       description: |-
-        返回前 100 行，列为未隐藏的字段（列头用显示名）。不排序，按数据库返回的顺序（同表预览）。SQL 数据集就是子查询的前 100 行，SQL 每次重新校验（不再通过 → 422 `SQL_NOT_ALLOWED`）。
+        返回前 100 行，列为未隐藏的字段（列头用显示名）。不排序，按数据库返回的顺序（同表预览）。所有字段均隐藏（或来源表无列）时，直接返回 200 空 `columns` / `rows`，不查源库（《架构》§2.6.1）。SQL 数据集就是子查询的前 100 行，SQL 每次重新校验（不再通过 → 422 `SQL_NOT_ALLOWED`）。
       x-roles: [ADMIN, EDITOR]
       x-owner-check: false
       x-sprint: 3
@@ -1592,7 +1596,7 @@ paths:
       summary: 取已保存图表的数据
       tags: [charts]
       description: |-
-        按已保存的规格取数，所有角色可用。规格每次重新校验（例如 SQL 数据集改 SQL 后字段类型变了）：不再合法 → 422 `CHART_SPEC_INVALID`。
+        按已保存的规格取数，所有角色可用。规格每次执行都重新跑 R1～R19 校验（含按当前 `BI_QUERY_MAX_ROWS` 检查 R11，以及 SQL 数据集改 SQL 后字段类型变化等）：不再合法 → 422 `CHART_SPEC_INVALID`。
         `QUERY_FAILED` 对 VIEWER 只返回通用提示"图表取数失败，请联系图表所有者"（PRD §2.4）。
       x-roles: [ADMIN, EDITOR, VIEWER]
       x-owner-check: false
@@ -1970,21 +1974,21 @@ components:
       name: id
       in: path
       required: true
-      description: 资源 ID。不是正整数 → 400 `BAD_REQUEST`。
+      description: 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。
       schema:
         $ref: '#/components/schemas/Id'
     ChartIdPath:
       name: chartId
       in: path
       required: true
-      description: 图表 ID。
+      description: 图表 ID。非整数 → 400 `BAD_REQUEST`；非正整数按不存在处理 → 404 `NOT_FOUND`（同 `Id`）。
       schema:
         $ref: '#/components/schemas/Id'
     FieldIdPath:
       name: fieldId
       in: path
       required: true
-      description: 数据集字段 ID。
+      description: 数据集字段 ID。非整数 → 400 `BAD_REQUEST`；非正整数按不存在处理 → 404 `NOT_FOUND`（同 `Id`）。
       schema:
         $ref: '#/components/schemas/Id'
     FilterIdPath:
@@ -1998,7 +2002,7 @@ components:
       name: schema
       in: query
       required: true
-      description: schema 名（MySQL 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。
+      description: schema 名（MySQL 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（见各操作说明）。
       schema:
         type: string
         minLength: 1
@@ -2007,7 +2011,7 @@ components:
       name: table
       in: query
       required: true
-      description: 表名或视图名，必须与同步来的元数据完全一致（区分大小写）。
+      description: 表名或视图名，必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（见各操作说明）。
       schema:
         type: string
         minLength: 1
@@ -2778,29 +2782,34 @@ components:
       enum: [NEVER, RUNNING, SUCCEEDED, FAILED]
     DatasourceSync:
       type: object
-      description: 元数据同步状态（US-16）。系统写入，不影响数据源的 `version` 和 `updatedAt`。Sprint 3 之前恒为 `NEVER`。
+      description: 元数据同步状态（US-16）。系统写入，不影响数据源的 `version` 和 `updatedAt`。`lastSucceededAt`、`tableCount`、`columnCount`、`truncated` 始终反映最近一次成功同步的结果（新同步 `RUNNING` 期间或失败 `FAILED` 后仍保留上次成功值，与表结构树展示内容一致；从未成功过时前三个字段不返回，`truncated` 为 `false`）。`RUNNING` 期间 `finishedAt` 与 `errorMessage` 不返回。
       required: [status, truncated]
       properties:
         status:
           $ref: '#/components/schemas/SyncStatus'
         startedAt:
           $ref: '#/components/schemas/Timestamp'
+          description: 最近一次同步的开始时间（`NEVER` 时不返回）。
         finishedAt:
           $ref: '#/components/schemas/Timestamp'
+          description: 最近一次同步的结束时间（`NEVER` 或 `RUNNING` 时不返回）。
         lastSucceededAt:
           $ref: '#/components/schemas/Timestamp'
+          description: 最近一次成功同步的完成时间（从未成功过时不返回；`RUNNING` / `FAILED` 时保留上次成功值）。
         tableCount:
           type: integer
           minimum: 0
+          description: 最近一次成功同步的表数（从未成功过时不返回；`RUNNING` / `FAILED` 时保留上次成功值）。
         columnCount:
           type: integer
           minimum: 0
+          description: 最近一次成功同步的字段总数（从未成功过时不返回；`RUNNING` / `FAILED` 时保留上次成功值）。
         truncated:
           type: boolean
-          description: 表数超过上限（默认 5000）时只同步了前 N 张。
+          description: 最近一次成功同步时表数是否超过上限（默认 5000，只同步了前 N 张）；从未成功过时为 `false`。
         errorMessage:
           type: string
-          description: 失败原因，`FAILED` 时有。
+          description: 失败原因，仅 `FAILED` 时返回。
     Datasource:
       type: object
       required: [id, name, type, host, port, database, username, passwordSet, timezone, privilege, sync, ownerId, ownerName, version, createdAt, updatedAt]

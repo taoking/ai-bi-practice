@@ -1,0 +1,17 @@
+{
+  "description": "两个问题：specVersion 为 2（R1）、柱状图缺少必需字段 measures（R2）。R1 排在 R2 之前，防止后端先反序列化结构再检查版本",
+  "expect": {
+    "path": "specVersion",
+    "reason": "SPEC_VERSION_UNSUPPORTED"
+  },
+  "spec": {
+    "specVersion": 2,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ]
+  }
+}
