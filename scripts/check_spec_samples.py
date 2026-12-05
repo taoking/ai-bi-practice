@@ -7,7 +7,8 @@ docs/03-设计/spec-samples/README.md says what the JSON Schema alone must decid
   invalid/r17-*            also rejected (it breaks `filters.maxItems`), although the backend reports
                            VALUE_COUNT for it, not INVALID_STRUCTURE
   other invalid/*.json     pass the schema; only the semantic rules R3～R19 catch them
-  order/*.json             pass the schema; each has two semantic problems that pin the reporting order
+  order/r01-*, r02-*       rejected by the schema (e.g. R1 before R2, #150)
+  other order/*.json       pass the schema; each has two semantic problems that pin the reporting order
 
 Uses ajv-cli (JSON Schema 2020-12, version in ADR-001) through npx, and Redocly to resolve the
 contract into JSON. Exit codes: 0 all as expected, 1 some sample is not, 2 tool error (contract
@@ -40,11 +41,13 @@ def wrapper_schema(contract: dict) -> dict:
 
 def groups() -> dict:
     invalid = sorted((SAMPLES / "invalid").glob("*.json"))
+    order = sorted((SAMPLES / "order").glob("*.json"))
     return {
         "valid": (sorted((SAMPLES / "valid").glob("*.json")), True),
         "invalid, structural": ([p for p in invalid if p.name.startswith(STRUCTURAL)], False),
         "invalid, semantic only": ([p for p in invalid if not p.name.startswith(STRUCTURAL)], True),
-        "order": (sorted((SAMPLES / "order").glob("*.json")), True),
+        "order, structural": ([p for p in order if p.name.startswith(STRUCTURAL)], False),
+        "order, semantic only": ([p for p in order if not p.name.startswith(STRUCTURAL)], True),
     }
 
 
