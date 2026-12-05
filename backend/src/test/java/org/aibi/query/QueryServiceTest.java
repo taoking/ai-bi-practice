@@ -39,6 +39,7 @@ import org.aibi.query.ir.SortKey;
 import org.aibi.query.ir.Source;
 import org.aibi.query.policy.NoopQueryPolicy;
 import org.aibi.query.policy.QueryPolicy;
+import org.aibi.query.request.ChartQuery;
 import org.aibi.query.request.DatasetPreviewQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
@@ -47,6 +48,11 @@ import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.ColumnKind;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.result.ResultColumn;
+import org.aibi.query.result.TimeGrain;
+import org.aibi.query.spec.ChartSpecErrorReason;
+import org.aibi.query.spec.ChartType;
+import org.aibi.query.spec.ResolvedSpec;
+import org.aibi.query.spec.SpecError;
 import org.aibi.query.spi.DatasetKind;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.query.spi.FieldRole;
@@ -59,6 +65,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /** The pipeline of 架构 §2.6.2 steps 3-7 with its collaborators mocked (PRD US-20). */
 @ExtendWith(OutputCaptureExtension.class)
@@ -514,5 +523,141 @@ class QueryServiceTest {
         assertThatThrownBy(() -> service.run(DATASET_PREVIEW, editor(QueryEntry.DATASET_PREVIEW)))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("projection outputs (1) != dataset fields (3)");
+    }
+
+    // ---- chart specs (US-20, US-21, US-40, US-52): validateSpec & ChartQuery --------------------
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    private static JsonNode lineSeriesSpec(Long limit) {
+        String limitPart = limit == null ? "" : ", \"limit\": " + limit;
+        return JSON.readTree("""
+                {"specVersion": 1, "datasetId": %d, "chartType": "LINE",
+                 "dimensions": [{"fieldId": 104, "timeGrain": "MONTH"}],
+                 "series": [{"fieldId": 102}],
+                 "measures": [{"fieldId": 103, "aggregation": "SUM"}]%s}
+                """.formatted(DATASET, limitPart));
+    }
+
+    @Test
+    void validateSpecReturnsResolvedSpecWithTypesAndReferencedFields() {
+        when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
+
+        ResolvedSpec resolved = service.validateSpec(lineSeriesSpec(null));
+
+        assertThat(resolved.chartType()).isEqualTo(ChartType.LINE);
+        assertThat(resolved.datasetId()).isEqualTo(DATASET);
+        assertThat(resolved.dataType(102)).isEqualTo(DataType.STRING);
+        assertThat(resolved.dataType(103)).isEqualTo(DataType.DECIMAL);
+        assertThat(resolved.dataType(104)).isEqualTo(DataType.DATETIME);
+        assertThat(resolved.referencedFieldIds()).containsExactly(104L, 102L, 103L);
+        verifyNoInteractions(catalog, policy, generator, executor);
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = QueryEntry.class, names = {"CHART_PREVIEW", "CHART_DATA", "DASHBOARD_CHART_DATA"})
+    void chartQueryPassesPolicyOnceAndRenamesSeriesColumnToS0(QueryEntry entry) {
+        when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+                .thenReturn(new ExecutionResult(List.of(List.of("2026-01-01", "华东", "100.00")), false));
+
+        ChartQuery request = new ChartQuery(entry, lineSeriesSpec(null), List.of());
+        QueryResult result = service.run(request, editor(entry));
+
+        verify(policy, times(1)).apply(any(), eq(editor(entry)));
+        assertThat(result.columns()).containsExactly(
+                new ResultColumn("d0", ColumnKind.DIMENSION, 104L, "下单时间", DataType.DATE, null, TimeGrain.MONTH),
+                new ResultColumn("s0", ColumnKind.SERIES, 102L, "大区", DataType.STRING, null, null),
+                new ResultColumn("m0", ColumnKind.MEASURE, 103L, "销售额", DataType.DECIMAL, Aggregation.SUM, null));
+        assertThat(result.limit()).isEqualTo(1000);
+    }
+
+    @Test
+    void chartQueryRejectsMismatchedProjectionOutputs() {
+        QueryPolicy droppingColumn = (ir, ctx) -> new QueryIr(ir.datasourceId(), ir.source(),
+                new Projection.Aggregated(List.of(Projection.Dimension.of(ColumnRef.of("region", DataType.STRING))),
+                        List.of()),
+                ir.filter(), List.of(), ir.limit());
+        service = new QueryService(catalog, droppingColumn, generator, executor, PROPERTIES, metadata, datasets);
+        when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
+
+        assertThatThrownBy(() -> service.run(ChartQuery.preview(lineSeriesSpec(null)), editor(QueryEntry.CHART_PREVIEW)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("projection outputs (1) != spec columns (3)");
+    }
+
+    /**
+     * Issue #142 comment (PR #161 review): saved chart data ({@code CHART_DATA}) always runs R11 against the live
+     * {@code BI_QUERY_MAX_ROWS}, returning 422 {@code CHART_SPEC_INVALID} rather than {@code QueryService}'s 500 guard
+     * when ops lowers the cap.
+     */
+    @Test
+    void savedChartDataWithLimitAboveLoweredMaxRowsReturns422Not500() {
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 500), metadata, datasets);
+        when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
+
+        ChartQuery savedChart = ChartQuery.data(lineSeriesSpec(1000L));
+        assertThatThrownBy(() -> service.run(savedChart, ctx(QueryEntry.CHART_DATA)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.CHART_SPEC_INVALID);
+                    assertThat(e.code().status().value()).isEqualTo(422);
+                    assertThat(e.details()).isEqualTo(new SpecError("limit", ChartSpecErrorReason.LIMIT_EXCEEDED));
+                });
+        verifyNoInteractions(catalog, policy, generator, executor);
+    }
+
+    @Test
+    void specReferencingUnknownOrInjectionFieldReturns422AndNeverReachesSql() {
+        when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
+
+        JsonNode unknownId = JSON.readTree("""
+                {"specVersion": 1, "datasetId": %d, "chartType": "BAR",
+                 "dimensions": [{"fieldId": 999}],
+                 "measures": [{"fieldId": 103, "aggregation": "SUM"}]}
+                """.formatted(DATASET));
+        assertThatThrownBy(() -> service.run(ChartQuery.preview(unknownId), editor(QueryEntry.CHART_PREVIEW)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.CHART_SPEC_INVALID);
+                    assertThat(e.details()).isEqualTo(
+                            new SpecError("dimensions[0].fieldId", ChartSpecErrorReason.FIELD_NOT_FOUND));
+                });
+
+        JsonNode injectionField = JSON.readTree("""
+                {"specVersion": 1, "datasetId": %d, "chartType": "BAR",
+                 "dimensions": [{"fieldId": "1;DROP"}],
+                 "measures": [{"fieldId": 103, "aggregation": "SUM"}]}
+                """.formatted(DATASET));
+        assertThatThrownBy(() -> service.run(ChartQuery.preview(injectionField), editor(QueryEntry.CHART_PREVIEW)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.CHART_SPEC_INVALID);
+                    assertThat(e.details()).isEqualTo(
+                            new SpecError("dimensions[0].fieldId", ChartSpecErrorReason.INVALID_STRUCTURE));
+                });
+
+        verifyNoInteractions(catalog, policy, generator, executor);
+    }
+
+    @Test
+    void pieChartIsRejectedInSprint3WithInvalidStructure() {
+        JsonNode pie = JSON.readTree("""
+                {"specVersion": 1, "datasetId": %d, "chartType": "PIE",
+                 "dimensions": [{"fieldId": 102}],
+                 "measures": [{"fieldId": 103, "aggregation": "SUM"}]}
+                """.formatted(DATASET));
+
+        assertThatThrownBy(() -> service.validateSpec(pie))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.CHART_SPEC_INVALID);
+                    assertThat(e.details()).isEqualTo(new SpecError("chartType", ChartSpecErrorReason.INVALID_STRUCTURE));
+                });
+        verifyNoInteractions(datasets, catalog, policy, generator, executor);
+    }
+
+    @Test
+    void chartQueryEntryMustMatchContextEntry() {
+        assertThatThrownBy(() -> service.run(ChartQuery.preview(lineSeriesSpec(null)), editor(QueryEntry.CHART_DATA)))
+                .isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(datasets, catalog, policy, generator, executor);
     }
 }

@@ -2,6 +2,7 @@ package org.aibi.query;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -23,15 +24,24 @@ import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.Projection;
 import org.aibi.query.ir.QueryIr;
 import org.aibi.query.ir.Source;
+import org.aibi.query.ir.SpecToIr;
 import org.aibi.query.policy.QueryPolicy;
+import org.aibi.query.request.ChartQuery;
 import org.aibi.query.request.DatasetPreviewQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.request.QueryRequest;
 import org.aibi.query.request.RowLimits;
 import org.aibi.query.request.TablePreviewQuery;
+import org.aibi.query.result.ColumnKind;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.result.ResultColumn;
+import org.aibi.query.spec.ChartSpec;
+import org.aibi.query.spec.ChartSpecParser;
+import org.aibi.query.spec.ChartType;
+import org.aibi.query.spec.ResolvedSpec;
+import org.aibi.query.spec.SpecValidator;
+import org.aibi.query.spec.TableMode;
 import org.aibi.query.spi.DatasetKind;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.query.sql.SqlGenerator;
@@ -39,6 +49,8 @@ import org.aibi.query.sql.render.RenderedSql;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+
+import tools.jackson.databind.JsonNode;
 
 /**
  * The single entry to user data (ADR-002 rule 2, 架构 §2.6.1). Every data endpoint calls it; nothing else
@@ -59,6 +71,9 @@ public class QueryService {
     static final String RESYNC_MESSAGE = "表 %s.%s 在数据源里已不存在或结构已变化，请重新同步元数据";
     /** Undefined table / column: PG SQLSTATE 42P01 / 42703, MySQL error 1146 / 1054. */
     private static final Set<String> MISSING_OBJECT_CODES = Set.of("42P01", "42703", "1146", "1054");
+    /** Chart types enabled in Sprint 3; {@code PIE} joins in Sprint 4 (openapi.yaml {@code ChartType}). */
+    private static final Set<ChartType> AVAILABLE_CHART_TYPES = EnumSet.of(
+            ChartType.TABLE, ChartType.BAR, ChartType.LINE, ChartType.KPI);
 
     private final DatasourceCatalog datasources;
     private final QueryPolicy policy;
@@ -80,11 +95,22 @@ public class QueryService {
     }
 
     /**
+     * Parses and validates a chart spec (rules R1～R19, 架构 §2.6.1) without executing it; used when saving a chart
+     * and at the start of every {@link ChartQuery} run.
+     *
+     * @throws ApiException 422 {@code CHART_SPEC_INVALID} with {@link org.aibi.query.spec.SpecError} details
+     */
+    public ResolvedSpec validateSpec(JsonNode spec) {
+        ChartSpec parsed = ChartSpecParser.parse(spec, AVAILABLE_CHART_TYPES);
+        return SpecValidator.validate(parsed, datasets, properties.maxRows());
+    }
+
+    /**
      * Runs a data endpoint's request (架构 §2.6.1, §2.6.2).
      *
      * @param ctx its {@code entry} must be the request's
      * @throws ApiException             404 {@code NOT_FOUND} ({@code DATASOURCE}, {@code TABLE} or {@code DATASET}),
-     *                                  and the errors of the IR run
+     *                                  422 {@code CHART_SPEC_INVALID}, and the errors of the IR run
      * @throws IllegalArgumentException when {@code ctx} names another entry than the request
      */
     public QueryResult run(QueryRequest request, QueryContext ctx) {
@@ -94,7 +120,29 @@ public class QueryService {
         return switch (request) {
             case TablePreviewQuery preview -> previewTable(preview, ctx);
             case DatasetPreviewQuery preview -> previewDataset(preview, ctx);
+            case ChartQuery chart -> runChart(chart, ctx);
         };
+    }
+
+    /**
+     * Chart preview / saved chart data / dashboard chart data (PRD US-20, US-40, US-49, US-52; 架构 §2.6.1).
+     * Every run re-validates R1～R19 (including R11 against the live {@code BI_QUERY_MAX_ROWS}) so lowering the cap
+     * or altering the dataset produces 422 {@code CHART_SPEC_INVALID} rather than a 500.
+     */
+    private QueryResult runChart(ChartQuery request, QueryContext ctx) {
+        ResolvedSpec resolved = validateSpec(request.spec());
+        QueryIr ir = SpecToIr.toIr(resolved, request.extraFilters(), properties.maxRows());
+        DatasetLookup.Dataset dataset = resolved.dataset();
+        try {
+            return run(ir, ctx,
+                    () -> datasources.find(dataset.datasourceId()).orElseThrow(QueryService::datasourceNotFound),
+                    outputs -> chartColumns(outputs, resolved));
+        } catch (ApiException e) {
+            if (dataset.kind() == DatasetKind.TABLE) {
+                throw resyncHint(e, dataset.schema(), dataset.table());
+            }
+            throw e;
+        }
     }
 
     /**
@@ -255,6 +303,57 @@ public class QueryService {
             DatasetLookup.Field f = fields.get(i);
             result.add(new ResultColumn(o.key(), o.kind(), f.id(), f.displayName(), o.type(), o.aggregation(),
                     o.timeGrain()));
+        }
+        return result;
+    }
+
+    /**
+     * Column descriptions of a chart query: pairs each IR output with its dataset field's ID and display name, and
+     * renames series dimensions from {@code dN} to {@code s0} with {@link ColumnKind#SERIES} (openapi.yaml
+     * {@code ResultColumn}).
+     */
+    private static List<ResultColumn> chartColumns(List<Projection.Output> outputs, ResolvedSpec resolved) {
+        ChartSpec spec = resolved.spec();
+        List<ResultColumn> result = new ArrayList<>(outputs.size());
+        if (spec instanceof ChartSpec.Table table && table.mode() == TableMode.DETAIL) {
+            List<ChartSpec.Column> cols = table.columns();
+            if (outputs.size() != cols.size()) {
+                throw new IllegalStateException(
+                        "projection outputs (" + outputs.size() + ") != spec columns (" + cols.size() + ")");
+            }
+            for (int i = 0; i < cols.size(); i++) {
+                Projection.Output o = outputs.get(i);
+                DatasetLookup.Field f = resolved.field(cols.get(i).fieldId());
+                result.add(new ResultColumn("c" + i, ColumnKind.COLUMN, f.id(), f.displayName(), o.type(), null, null));
+            }
+            return result;
+        }
+        List<ChartSpec.Dimension> dims = spec.allDimensions();
+        List<ChartSpec.Dimension> series = spec.allSeries();
+        List<ChartSpec.Measure> measures = spec.allMeasures();
+        int expected = dims.size() + series.size() + measures.size();
+        if (outputs.size() != expected) {
+            throw new IllegalStateException(
+                    "projection outputs (" + outputs.size() + ") != spec columns (" + expected + ")");
+        }
+        int idx = 0;
+        for (int i = 0; i < dims.size(); i++, idx++) {
+            Projection.Output o = outputs.get(idx);
+            DatasetLookup.Field f = resolved.field(dims.get(i).fieldId());
+            result.add(new ResultColumn("d" + i, ColumnKind.DIMENSION, f.id(), f.displayName(), o.type(), null,
+                    o.timeGrain()));
+        }
+        for (int i = 0; i < series.size(); i++, idx++) {
+            Projection.Output o = outputs.get(idx);
+            DatasetLookup.Field f = resolved.field(series.get(i).fieldId());
+            result.add(new ResultColumn("s" + i, ColumnKind.SERIES, f.id(), f.displayName(), o.type(), null,
+                    o.timeGrain()));
+        }
+        for (int i = 0; i < measures.size(); i++, idx++) {
+            Projection.Output o = outputs.get(idx);
+            DatasetLookup.Field f = resolved.field(measures.get(i).fieldId());
+            result.add(new ResultColumn("m" + i, ColumnKind.MEASURE, f.id(), f.displayName(), o.type(),
+                    o.aggregation(), null));
         }
         return result;
     }
