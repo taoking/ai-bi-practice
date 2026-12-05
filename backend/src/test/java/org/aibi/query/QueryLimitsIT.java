@@ -19,6 +19,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.aibi.TestcontainersConfig;
 import org.aibi.common.crypto.CredentialCipher;
+import org.aibi.common.error.ApiException;
+import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
 import org.aibi.datasource.metadata.MetadataSyncService;
@@ -28,9 +30,12 @@ import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.Projection;
 import org.aibi.query.ir.QueryIr;
 import org.aibi.query.ir.Source;
+import org.aibi.query.request.ChartQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.result.QueryResult;
+import org.aibi.query.spec.ChartSpecErrorReason;
+import org.aibi.query.spec.SpecError;
 import org.aibi.support.ApiClient;
 import org.aibi.support.SampleMysql;
 import org.aibi.support.SamplePg;
@@ -183,6 +188,41 @@ class QueryLimitsIT {
         assertThat(running(db)).isZero();
     }
 
+    /** PRD US-26 & US-32: building a dataset on the slow view and previewing it also times out and cancels on server. */
+    @ParameterizedTest
+    @EnumSource(Db.class)
+    void previewingASlowViewDatasetTimesOutAndCancelsOnTheServer(Db db) throws Exception {
+        assertThat(admin.send(get(previewPath(id(db), "regions"))).statusCode()).isEqualTo(200);
+        HttpResponse<String> created = admin.send(HttpRequest.newBuilder(
+                        URI.create("http://localhost:" + port + "/api/datasets"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of(
+                        "name", "slow-" + db + "-" + SEQUENCE.incrementAndGet(),
+                        "datasourceId", id(db), "schema", "sample", "table", "slow_view")))));
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+        long datasetId = JSON.readTree(created.body()).get("id").asLong();
+
+        long started = System.nanoTime();
+        CompletableFuture<HttpResponse<String>> outcome = CompletableFuture.supplyAsync(() -> {
+            try {
+                return admin.send(get("/api/datasets/" + datasetId + "/preview"));
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        assertThat(waitUntilRunning(db, Duration.ofSeconds(2))).as("slow view dataset seen running").isTrue();
+        HttpResponse<String> response = outcome.get(10, TimeUnit.SECONDS);
+        Duration took = Duration.ofNanos(System.nanoTime() - started);
+
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(504);
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(body.get("code").asString()).isEqualTo("QUERY_TIMEOUT");
+        assertThat(body.get("message").asString()).isEqualTo("查询超时（2 秒），请缩小范围");
+        assertThat(body.at("/details/timeoutSeconds").asInt()).isEqualTo(2);
+        assertThat(took).isBetween(Duration.ofMillis(1900), Duration.ofMillis(3500));
+        assertThat(running(db)).isZero();
+    }
+
     // ---- pool wait (US-14, US-26) ------------------------------------------------------------------
 
     @ParameterizedTest
@@ -201,6 +241,48 @@ class QueryLimitsIT {
         }
         // The connection is back: the next preview runs.
         assertThat(admin.send(get(previewPath(id(db), "regions"))).statusCode()).isEqualTo(200);
+    }
+
+    // ---- saved chart limit vs lowered BI_QUERY_MAX_ROWS (issue #142 comment) -----------------------
+
+    @Test
+    void savedChartDataAboveConfiguredMaxRowsReturns422ChartSpecInvalidNot500() throws Exception {
+        HttpResponse<String> created = admin.send(HttpRequest.newBuilder(
+                        URI.create("http://localhost:" + port + "/api/datasets"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of(
+                        "name", "t142-limit-check-" + SEQUENCE.incrementAndGet(),
+                        "datasourceId", pg, "schema", "sample", "table", "sales_orders")))));
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+        JsonNode ds = JSON.readTree(created.body());
+        long datasetId = ds.get("id").asLong();
+        long regionId = -1;
+        long amountId = -1;
+        for (JsonNode f : ds.get("fields")) {
+            if (f.get("columnName").asString().equals("region")) {
+                regionId = f.get("id").asLong();
+            } else if (f.get("columnName").asString().equals("amount")) {
+                amountId = f.get("id").asLong();
+            }
+        }
+        assertThat(regionId).isPositive();
+        assertThat(amountId).isPositive();
+
+        // BI_QUERY_MAX_ROWS=500 in this test context; a saved chart with limit=600 must fail R11 with 422.
+        JsonNode savedSpec = JSON.readTree("""
+                {"specVersion": 1, "datasetId": %d, "chartType": "BAR",
+                 "dimensions": [{"fieldId": %d}],
+                 "measures": [{"fieldId": %d, "aggregation": "SUM"}],
+                 "limit": 600}
+                """.formatted(datasetId, regionId, amountId));
+
+        assertThatThrownBy(() -> queries.run(ChartQuery.data(savedSpec),
+                new QueryContext(1, Role.VIEWER, QueryEntry.CHART_DATA)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.CHART_SPEC_INVALID);
+                    assertThat(e.code().status().value()).isEqualTo(422);
+                    assertThat(e.details()).isEqualTo(new SpecError("limit", ChartSpecErrorReason.LIMIT_EXCEEDED));
+                });
     }
 
     // ---- helpers -----------------------------------------------------------------------------------
