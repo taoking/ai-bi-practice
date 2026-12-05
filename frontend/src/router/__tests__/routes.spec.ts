@@ -68,6 +68,7 @@ describe('detail routes pass the id as a number', () => {
   it.each([
     ['/datasources/:id(\\d+)', 'datasourceId'],
     ['/datasets/:id(\\d+)', 'datasetId'],
+    ['/charts/:id(\\d+)', 'chartId'],
   ])('%s → %s', (path, prop) => {
     const record = pages.find((r) => r.path === path)?.record
     const props = record && 'props' in record ? record.props : undefined

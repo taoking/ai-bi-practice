@@ -1,0 +1,209 @@
+// Chart view page (#148; US-51, US-42 client table sort, US-47, US-72, AC-01):
+// accessible to all roles, renders the chart only (no editor) using GET /api/charts/{id}/data,
+// keeps client-side sorting on table charts, enforces edit/delete permissions, and handles errors.
+import { createPinia, setActivePinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { ApiError } from '../../../api/errors'
+import type { CurrentUser } from '../../../api/types'
+import { useAuthStore } from '../../../stores/auth'
+import { savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
+import { barRegionAmount, tableDetailTruncated } from '../../../test/fixtures/queryResults'
+import { currentUsers } from '../../../test/fixtures/users'
+import ChartView from '../ChartView.vue'
+
+interface FakeChart {
+  setOption: ReturnType<typeof vi.fn>
+  resize: ReturnType<typeof vi.fn>
+  dispose: ReturnType<typeof vi.fn>
+  finish(): void
+}
+const fakeCharts: FakeChart[] = []
+vi.mock('../../../components/chart/echarts', () => ({
+  init: () => {
+    const handlers: Record<string, (() => void)[]> = {}
+    const chart: FakeChart & { on(event: string, fn: () => void): void } = {
+      setOption: vi.fn(),
+      resize: vi.fn(),
+      dispose: vi.fn(),
+      on: (event, fn) => {
+        ;(handlers[event] ??= []).push(fn)
+      },
+      finish: () => handlers.finished?.forEach((fn) => fn()),
+    }
+    fakeCharts.push(chart)
+    return chart
+  },
+}))
+
+const api = vi.hoisted(() => ({
+  getChart: vi.fn(),
+  getChartData: vi.fn(),
+  deleteChart: vi.fn(),
+  previewChart: vi.fn(),
+}))
+vi.mock('../../../api/endpoints/charts', () => ({
+  getChart: api.getChart,
+  getChartData: api.getChartData,
+  deleteChart: api.deleteChart,
+  previewChart: api.previewChart,
+}))
+
+const ui = vi.hoisted(() => ({
+  success: vi.fn(),
+  confirm: vi.fn(),
+  alert: vi.fn(),
+  handleApiError: vi.fn(),
+  push: vi.fn(),
+  replace: vi.fn(),
+}))
+vi.mock('element-plus', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('element-plus')>()),
+  ElMessage: { success: ui.success },
+  ElMessageBox: { confirm: ui.confirm, alert: ui.alert },
+}))
+vi.mock('../../../utils/handleError', () => ({ handleApiError: ui.handleApiError }))
+vi.mock('vue-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-router')>()),
+  useRouter: () => ({ push: ui.push, replace: ui.replace }),
+}))
+
+let wrapper: VueWrapper
+
+async function mountView(chartId = 7, user: CurrentUser = currentUsers.VIEWER): Promise<VueWrapper> {
+  const auth = useAuthStore()
+  auth.user = user
+  auth.loaded = true
+  wrapper = mount(ChartView, { props: { chartId }, attachTo: document.body })
+  await flushPromises()
+  return wrapper
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  vi.clearAllMocks()
+  fakeCharts.length = 0
+  api.getChart.mockResolvedValue(savedBarChart)
+  api.getChartData.mockResolvedValue(barRegionAmount)
+  api.deleteChart.mockResolvedValue(undefined)
+  ui.confirm.mockResolvedValue('confirm')
+  ui.alert.mockResolvedValue('confirm')
+})
+
+afterEach(() => {
+  wrapper?.unmount()
+  document.body.innerHTML = ''
+})
+
+describe('ChartView (US-51, US-42, US-47, AC-01)', () => {
+  it('VIEWER views a saved chart via GET /api/charts/{id}/data only, with no editor and no edit/delete buttons', async () => {
+    await mountView(7, currentUsers.VIEWER)
+
+    expect(api.getChart).toHaveBeenCalledWith(7, expect.any(AbortSignal))
+    expect(api.getChartData).toHaveBeenCalledWith(7, expect.any(AbortSignal))
+    expect(api.previewChart).not.toHaveBeenCalled()
+
+    expect(wrapper.get('[data-test="title"]').text()).toBe('各区域销售额')
+    expect(wrapper.get('[data-test="chart-type"]').text()).toBe('柱状图')
+    expect(wrapper.get('[data-test="meta-dataset"]').text()).toBe('订单')
+    expect(wrapper.find('[data-test="field-zone"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="config-panel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="edit"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="delete"]').exists()).toBe(false)
+
+    expect(fakeCharts).toHaveLength(1)
+    fakeCharts[0].finish()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="chart-container"]').attributes('data-render-state')).toBe('ready')
+  })
+
+  it('keeps client-side header sorting on table charts without re-fetching data (US-42)', async () => {
+    api.getChart.mockResolvedValue(savedTableChart)
+    api.getChartData.mockResolvedValue(tableDetailTruncated)
+    await mountView(8, currentUsers.VIEWER)
+
+    expect(api.getChartData).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-testid="chart-container"]').attributes('data-render-state')).toBe('ready')
+
+    // Clicking a sortable column sorts the fetched rows client-side and shows the fetched-rows hint.
+    await wrapper.findAll('.el-table__header th')[1].trigger('click')
+    await flushPromises()
+    expect(api.getChartData).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-testid="sort-hint"]').text()).toBe('排序只针对已取回的 3 行')
+    const dates = wrapper.findAll('.el-table__body tbody tr').map((tr) => tr.findAll('td')[1].text())
+    expect(dates).toEqual(['2026-01-01', '2026-01-02', '2026-01-03'])
+  })
+
+  it('renders US-47 error state with requestId when data fails, and refreshes on click', async () => {
+    api.getChartData
+      .mockRejectedValueOnce(
+        new ApiError(502, {
+          code: 'QUERY_FAILED',
+          message: '图表取数失败，请联系图表所有者',
+          requestId: 'req-view-502',
+        }),
+      )
+      .mockResolvedValueOnce(barRegionAmount)
+
+    await mountView(7, currentUsers.VIEWER)
+    expect(wrapper.get('[data-testid="chart-container"]').attributes('data-render-state')).toBe('error')
+    expect(wrapper.get('[data-testid="chart-error"]').text()).toContain('图表取数失败，请联系图表所有者')
+    expect(wrapper.get('[data-testid="request-id"]').text()).toBe('req-view-502')
+    expect(ui.replace).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-test="refresh"]').trigger('click')
+    await flushPromises()
+    fakeCharts[fakeCharts.length - 1].finish()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="chart-container"]').attributes('data-render-state')).toBe('ready')
+  })
+
+  it('redirects back to /charts when the chart metadata returns 404', async () => {
+    const err = new ApiError(404, { code: 'NOT_FOUND', message: '图表不存在' })
+    api.getChart.mockRejectedValueOnce(err)
+    await mountView(999, currentUsers.VIEWER)
+    expect(ui.handleApiError).toHaveBeenCalledWith(err)
+    expect(ui.replace).toHaveBeenCalledWith('/charts')
+  })
+
+  it('AC-01 shows edit and delete for owner EDITOR and ADMIN, hides them for non-owner EDITOR', async () => {
+    // Non-owner EDITOR (id 2) viewing ADMIN's chart (id 8, ownerId 1)
+    api.getChart.mockResolvedValue(savedTableChart)
+    api.getChartData.mockResolvedValue(tableDetailTruncated)
+    await mountView(8, currentUsers.EDITOR)
+    expect(wrapper.find('[data-test="edit"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="delete"]').exists()).toBe(false)
+    wrapper.unmount()
+
+    // Owner EDITOR (id 2) viewing own chart (id 7, ownerId 2)
+    api.getChart.mockResolvedValue(savedBarChart)
+    api.getChartData.mockResolvedValue(barRegionAmount)
+    await mountView(7, currentUsers.EDITOR)
+    expect(wrapper.find('[data-test="edit"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="delete"]').exists()).toBe(true)
+    await wrapper.get('[data-test="edit"]').trigger('click')
+    expect(ui.push).toHaveBeenCalledWith('/charts/7/edit')
+
+    // Delete succeeds and returns to /charts.
+    await wrapper.get('[data-test="delete"]').trigger('click')
+    await flushPromises()
+    expect(api.deleteChart).toHaveBeenCalledWith(7)
+    expect(ui.push).toHaveBeenCalledWith('/charts')
+  })
+
+  it('aborts in-flight requests on unmount', async () => {
+    const signals: AbortSignal[] = []
+    api.getChart.mockImplementation((_id: number, signal?: AbortSignal) => {
+      if (signal) signals.push(signal)
+      return new Promise(() => undefined)
+    })
+    api.getChartData.mockImplementation((_id: number, signal?: AbortSignal) => {
+      if (signal) signals.push(signal)
+      return new Promise(() => undefined)
+    })
+    await mountView(7, currentUsers.VIEWER)
+    expect(signals).toHaveLength(2)
+    wrapper.unmount()
+    expect(signals.every((s) => s.aborted)).toBe(true)
+  })
+})

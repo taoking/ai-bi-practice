@@ -1,0 +1,193 @@
+// Chart list page (#148; US-51, US-70, US-72, AC-01):
+// displays chart type and dataset name, supports search / sort / pagination, enforces role and
+// owner entry visibility (VIEWER sees no create/edit/delete; non-owner EDITOR sees no edit/delete),
+// and handles delete with 409 RESOURCE_IN_USE alert.
+import { createPinia, setActivePinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { ElTable } from 'element-plus'
+import { ApiError } from '../../../api/errors'
+import type { CurrentUser } from '../../../api/types'
+import { SEARCH_DEBOUNCE_MS } from '../../../composables/useList'
+import { useAuthStore } from '../../../stores/auth'
+import { chartPage } from '../../../test/fixtures/charts'
+import { currentUsers } from '../../../test/fixtures/users'
+import ChartListView from '../ChartListView.vue'
+
+const api = vi.hoisted(() => ({
+  listCharts: vi.fn(),
+  deleteChart: vi.fn(),
+}))
+vi.mock('../../../api/endpoints/charts', () => ({
+  listCharts: api.listCharts,
+  deleteChart: api.deleteChart,
+}))
+
+const ui = vi.hoisted(() => ({
+  success: vi.fn(),
+  confirm: vi.fn(),
+  alert: vi.fn(),
+  handleApiError: vi.fn(),
+  push: vi.fn(),
+}))
+vi.mock('element-plus', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('element-plus')>()),
+  ElMessage: { success: ui.success },
+  ElMessageBox: { confirm: ui.confirm, alert: ui.alert },
+}))
+vi.mock('../../../utils/handleError', () => ({ handleApiError: ui.handleApiError }))
+vi.mock('vue-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-router')>()),
+  useRouter: () => ({ push: ui.push }),
+}))
+
+let wrapper: VueWrapper
+
+async function mountList(user: CurrentUser = currentUsers.EDITOR): Promise<VueWrapper> {
+  const auth = useAuthStore()
+  auth.user = user
+  auth.loaded = true
+  wrapper = mount(ChartListView, { attachTo: document.body })
+  await flushPromises()
+  return wrapper
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  vi.clearAllMocks()
+  api.listCharts.mockResolvedValue(chartPage)
+  api.deleteChart.mockResolvedValue(undefined)
+  ui.confirm.mockResolvedValue('confirm')
+  ui.alert.mockResolvedValue('confirm')
+})
+
+afterEach(() => {
+  wrapper?.unmount()
+  document.body.innerHTML = ''
+  vi.useRealTimers()
+})
+
+describe('ChartListView (US-51, US-70, AC-01)', () => {
+  it('lists charts with chart type label and dataset name, and opens view page on name click', async () => {
+    await mountList(currentUsers.ADMIN)
+    expect(api.listCharts).toHaveBeenCalledWith(
+      { page: 1, size: 20 },
+      expect.any(AbortSignal),
+    )
+
+    expect(wrapper.findAll('[data-test="name"]').map((n) => n.text())).toEqual(['订单明细表', '各区域销售额'])
+    expect(wrapper.findAll('[data-test="chart-type"]').map((n) => n.text())).toEqual(['明细表', '柱状图'])
+    expect(wrapper.findAll('[data-test="dataset-name"]').map((n) => n.text())).toEqual(['订单', '订单'])
+
+    await wrapper.findAll('[data-test="open-view"]')[1].trigger('click')
+    expect(ui.push).toHaveBeenCalledWith('/charts/7')
+  })
+
+  it('supports search (300 ms debounce) and sorting by name / chartType / updatedAt', async () => {
+    vi.useFakeTimers()
+    await mountList(currentUsers.ADMIN)
+    api.listCharts.mockClear()
+
+    await wrapper.get('[data-test="list-search"]').setValue('销售')
+    await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS)
+    await flushPromises()
+    expect(api.listCharts).toHaveBeenLastCalledWith(
+      { page: 1, size: 20, q: '销售' },
+      expect.any(AbortSignal),
+    )
+
+    wrapper.getComponent(ElTable).vm.$emit('sort-change', { prop: 'chartType', order: 'ascending' })
+    await flushPromises()
+    expect(api.listCharts).toHaveBeenLastCalledWith(
+      { page: 1, size: 20, sort: 'chartType,asc', q: '销售' },
+      expect.any(AbortSignal),
+    )
+  })
+
+  it('AC-01 VIEWER sees neither create nor edit/delete buttons, even on empty list', async () => {
+    await mountList(currentUsers.VIEWER)
+    expect(wrapper.find('[data-test="chart-create"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="edit"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="delete"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-test="view"]')).toHaveLength(2)
+
+    wrapper.unmount()
+    api.listCharts.mockResolvedValueOnce({ items: [], page: 1, size: 20, total: 0 })
+    await mountList(currentUsers.VIEWER)
+    expect(wrapper.find('[data-test="list-empty-create"]').exists()).toBe(false)
+  })
+
+  it('AC-01 EDITOR sees create, and edit/delete only on own charts (not ADMIN’s chart)', async () => {
+    await mountList(currentUsers.EDITOR) // user id 2: owns chart 7, does not own chart 8 (ownerId 1)
+    expect(wrapper.find('[data-test="chart-create"]').exists()).toBe(true)
+
+    const ownActions = wrapper.get('[data-test="actions-7"]')
+    expect(ownActions.find('[data-test="edit"]').exists()).toBe(true)
+    expect(ownActions.find('[data-test="delete"]').exists()).toBe(true)
+
+    const otherActions = wrapper.get('[data-test="actions-8"]')
+    expect(otherActions.find('[data-test="view"]').exists()).toBe(true)
+    expect(otherActions.find('[data-test="edit"]').exists()).toBe(false)
+    expect(otherActions.find('[data-test="delete"]').exists()).toBe(false)
+
+    await ownActions.get('[data-test="edit"]').trigger('click')
+    expect(ui.push).toHaveBeenCalledWith('/charts/7/edit')
+  })
+
+  it('AC-01 ADMIN sees edit and delete on every chart', async () => {
+    await mountList(currentUsers.ADMIN)
+    expect(wrapper.get('[data-test="actions-7"]').find('[data-test="edit"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="actions-7"]').find('[data-test="delete"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="actions-8"]').find('[data-test="edit"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="actions-8"]').find('[data-test="delete"]').exists()).toBe(true)
+  })
+
+  it('deletes a chart after confirmation and reloads the list', async () => {
+    await mountList(currentUsers.EDITOR)
+    await wrapper.get('[data-test="actions-7"] [data-test="delete"]').trigger('click')
+    await flushPromises()
+
+    expect(ui.confirm).toHaveBeenCalledTimes(1)
+    expect(api.deleteChart).toHaveBeenCalledWith(7)
+    expect(ui.success).toHaveBeenCalledWith('已删除「各区域销售额」')
+    expect(api.listCharts).toHaveBeenCalledTimes(2)
+  })
+
+  it('alerts with referencing dashboards on 409 RESOURCE_IN_USE (US-72)', async () => {
+    api.deleteChart.mockRejectedValueOnce(
+      new ApiError(409, {
+        code: 'RESOURCE_IN_USE',
+        message: '资源正在使用中',
+        details: {
+          total: 1,
+          references: [{ type: 'DASHBOARD', id: 3, name: '销售总览', ownerId: 1, ownerName: '管理员' }],
+        },
+      }),
+    )
+    await mountList(currentUsers.EDITOR)
+    await wrapper.get('[data-test="actions-7"] [data-test="delete"]').trigger('click')
+    await flushPromises()
+
+    expect(ui.alert).toHaveBeenCalledWith(
+      expect.stringContaining('销售总览'),
+      '无法删除',
+      expect.objectContaining({ type: 'warning' }),
+    )
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+  })
+
+  it('alerts cleanly on 409 RESOURCE_IN_USE without a reference list (Sprint 3 FK)', async () => {
+    api.deleteChart.mockRejectedValueOnce(
+      new ApiError(409, { code: 'RESOURCE_IN_USE', message: '资源正在使用中' }),
+    )
+    await mountList(currentUsers.ADMIN)
+    await wrapper.get('[data-test="actions-8"] [data-test="delete"]').trigger('click')
+    await flushPromises()
+
+    expect(ui.alert).toHaveBeenCalledWith(
+      expect.stringContaining('仍被仪表盘引用'),
+      '无法删除',
+      expect.objectContaining({ type: 'warning' }),
+    )
+  })
+})
