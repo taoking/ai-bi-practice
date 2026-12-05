@@ -116,11 +116,12 @@ export function useChartData(
       result.value = data
       loading.value = false
     } catch (e) {
-      if (disposed || isAbortError(e) || controller !== c) return
+      if (disposed || controller !== c) return
       controller = null
       pendingKey = null
-      lastFetchedKey = null
       loading.value = false
+      if (isAbortError(e)) return
+      lastFetchedKey = null
       if (isApiError(e)) {
         if (e.code === 'UNAUTHENTICATED') return
         error.value = { message: e.message, requestId: e.requestId }

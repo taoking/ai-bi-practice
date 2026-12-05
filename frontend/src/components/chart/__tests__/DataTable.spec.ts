@@ -251,4 +251,27 @@ describe('DataTable server sort mode (US-42 editor)', () => {
     await flushPromises()
     expect(w.emitted('sort-change')).toBeUndefined()
   })
+
+  it('aligns canSort with columnToSort in server mode: unmapped columns and measures without aggregation are not sortable', async () => {
+    const unmappedColumns: ResultColumn[] = [
+      { key: 'd0', kind: 'DIMENSION', label: '无字段ID列', dataType: 'STRING' },
+      { key: 'm0', kind: 'MEASURE', fieldId: 104, label: '无聚合度量', dataType: 'DECIMAL' },
+      { key: 'm1', kind: 'MEASURE', fieldId: 104, label: '金额（求和）', dataType: 'DECIMAL', aggregation: 'SUM' },
+    ]
+    const w = mountTable({
+      columns: unmappedColumns,
+      rows: [['华东', 100, 100]],
+      sortMode: 'server',
+    })
+    await flushPromises()
+    const headers = w.findAll('.el-table__header th')
+    expect(headers[0].find('.caret-wrapper').exists()).toBe(false)
+    expect(headers[1].find('.caret-wrapper').exists()).toBe(false)
+    expect(headers[2].find('.caret-wrapper').exists()).toBe(true)
+
+    await headers[0].trigger('click')
+    await headers[1].trigger('click')
+    await flushPromises()
+    expect(w.emitted('sort-change')).toBeUndefined()
+  })
 })

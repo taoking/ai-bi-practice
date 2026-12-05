@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getChart, previewChart } from '../charts'
-import { savedBarChart } from '../../../test/fixtures/charts'
+import {
+  createChart,
+  deleteChart,
+  getChart,
+  getChartData,
+  listCharts,
+  previewChart,
+  updateChart,
+} from '../charts'
+import { chartPage, savedBarChart } from '../../../test/fixtures/charts'
 import { barRegionAmount } from '../../../test/fixtures/queryResults'
 
 const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
@@ -14,7 +22,36 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('chart endpoints (#146)', () => {
+describe('chart endpoints (#146, #147, #148)', () => {
+  it('listCharts GETs /charts with query params and signal', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify(chartPage), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    )
+    const controller = new AbortController()
+
+    expect(
+      await listCharts({ page: 2, size: 10, sort: 'name,asc', q: '销售', chartType: 'BAR' }, controller.signal),
+    ).toEqual(chartPage)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toBe('/api/charts?page=2&size=10&sort=name%2Casc&q=%E9%94%80%E5%94%AE&chartType=BAR')
+    expect(init?.method).toBe('GET')
+    expect(init?.signal).toBe(controller.signal)
+  })
+
+  it('createChart POSTs /charts with name, description and spec', async () => {
+    document.cookie = 'XSRF-TOKEN=tok-create; path=/'
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify(savedBarChart), { status: 201, headers: { 'Content-Type': 'application/json' } }),
+    )
+    const body = { name: savedBarChart.name, description: '按区域统计', spec: savedBarChart.spec }
+
+    expect(await createChart(body)).toEqual(savedBarChart)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toBe('/api/charts')
+    expect(init?.method).toBe('POST')
+    expect(JSON.parse(String(init?.body))).toEqual(body)
+  })
+
   it('getChart GETs /charts/{id} with the signal', async () => {
     fetchMock.mockResolvedValue(
       new Response(JSON.stringify(savedBarChart), { status: 200, headers: { 'Content-Type': 'application/json' } }),
@@ -26,6 +63,31 @@ describe('chart endpoints (#146)', () => {
     expect(String(url)).toBe('/api/charts/7')
     expect(init?.method).toBe('GET')
     expect(init?.signal).toBe(controller.signal)
+  })
+
+  it('updateChart PUTs /charts/{id} with name, description, spec and version', async () => {
+    document.cookie = 'XSRF-TOKEN=tok-update; path=/'
+    const updated = { ...savedBarChart, version: 4 }
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify(updated), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    )
+    const body = { name: savedBarChart.name, description: null, spec: savedBarChart.spec, version: 3 }
+
+    expect(await updateChart(7, body)).toEqual(updated)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toBe('/api/charts/7')
+    expect(init?.method).toBe('PUT')
+    expect(JSON.parse(String(init?.body))).toEqual(body)
+  })
+
+  it('deleteChart DELETEs /charts/{id}', async () => {
+    document.cookie = 'XSRF-TOKEN=tok-delete; path=/'
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
+
+    expect(await deleteChart(7)).toBeUndefined()
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toBe('/api/charts/7')
+    expect(init?.method).toBe('DELETE')
   })
 
   it('previewChart POSTs /charts/preview with { spec } and the signal (#147)', async () => {
@@ -40,6 +102,19 @@ describe('chart endpoints (#146)', () => {
     expect(String(url)).toBe('/api/charts/preview')
     expect(init?.method).toBe('POST')
     expect(JSON.parse(String(init?.body))).toEqual({ spec: savedBarChart.spec })
+    expect(init?.signal).toBe(controller.signal)
+  })
+
+  it('getChartData GETs /charts/{id}/data with the signal', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify(barRegionAmount), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    )
+    const controller = new AbortController()
+
+    expect(await getChartData(7, controller.signal)).toEqual(barRegionAmount)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toBe('/api/charts/7/data')
+    expect(init?.method).toBe('GET')
     expect(init?.signal).toBe(controller.signal)
   })
 })
