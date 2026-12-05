@@ -271,6 +271,9 @@ class QueryServiceTest {
                 new ColumnRef("created_at", DataType.DATETIME, true))), Condition.none(), List.of(), 100);
         verify(policy, times(1)).apply(expected, editor(QueryEntry.TABLE_PREVIEW));
         verify(generator).generate(expected, DatabaseKind.POSTGRESQL);
+        // PR #161 review: the datasource looked up for the 404 is the one the query runs on, read once.
+        verify(catalog, times(1)).find(DATASOURCE);
+        verify(executor).execute(eq(HANDLE), eq(SQL), any(), eq(100), any(), eq(Role.EDITOR));
         assertThat(result.columns()).containsExactly(
                 new ResultColumn("c0", ColumnKind.COLUMN, null, "payload", DataType.UNKNOWN, null, null),
                 new ResultColumn("c1", ColumnKind.COLUMN, null, "id", DataType.INTEGER, null, null),
@@ -331,8 +334,9 @@ class QueryServiceTest {
         verifyNoInteractions(generator, executor);
     }
 
+    /** A deliberate exception to "every exit passes the policy once" (架构 §2.6.2): nothing to select, no SQL. */
     @Test
-    void aTableWithoutColumnsHasAnEmptyPreview() {
+    void aTableWithoutColumnsHasAnEmptyPreviewWithoutPolicyOrQuery(CapturedOutput output) {
         when(metadata.findTable(DATASOURCE, "sample", "docs"))
                 .thenReturn(Optional.of(new SourceMetadata.Table("sample", "docs", List.of())));
 
@@ -341,7 +345,9 @@ class QueryServiceTest {
         assertThat(result.columns()).isEmpty();
         assertThat(result.rows()).isEmpty();
         assertThat(result.truncated()).isFalse();
-        verifyNoInteractions(generator, executor);
+        assertThat(result.limit()).isEqualTo(100);
+        verifyNoInteractions(policy, generator, executor);
+        assertThat(output.getAll()).doesNotContain("query.executed", "query.failed");
     }
 
     @ParameterizedTest

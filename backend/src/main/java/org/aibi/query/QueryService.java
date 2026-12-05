@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
@@ -95,15 +96,16 @@ public class QueryService {
      * from the database since the sync fails with 502 {@code QUERY_FAILED} and {@value #RESYNC_MESSAGE}.
      */
     private QueryResult previewTable(TablePreviewQuery request, QueryContext ctx) {
-        if (datasources.find(request.datasourceId()).isEmpty()) {
-            throw datasourceNotFound();
-        }
+        DatasourceHandle datasource = datasources.find(request.datasourceId())
+                .orElseThrow(QueryService::datasourceNotFound);
         SourceMetadata.Table table = metadata.findTable(request.datasourceId(), request.schema(), request.table())
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, TABLE_NOT_SYNCED_MESSAGE,
                         new NotFoundDetails(NotFoundDetails.ResourceType.TABLE)));
         int limit = RowLimits.capped(RowLimits.defaultFor(QueryEntry.TABLE_PREVIEW), properties.maxRows());
         if (table.columns().isEmpty()) {
-            // PG allows a table without columns; there is nothing to select.
+            // PG allows a table without columns; there is nothing to select. A deliberate exception to "every exit
+            // passes QueryPolicy exactly once and logs query.executed" (架构 §2.6.2, US-20): no IR, no SQL, no
+            // connection. The v1 policy changes nothing; once a policy can deny a table, ask it here first (#150).
             return new QueryResult(List.of(), List.of(), false, limit);
         }
         List<ColumnRef> columns = table.columns().stream()
@@ -111,7 +113,7 @@ public class QueryService {
         QueryIr ir = new QueryIr(request.datasourceId(), new Source.Table(table.schema(), table.name()),
                 new Projection.Detail(columns), Condition.none(), List.of(), limit);
         try {
-            return run(ir, ctx);
+            return run(ir, ctx, () -> datasource);
         } catch (ApiException e) {
             throw resyncHint(e, table.schema(), table.name());
         }
@@ -144,6 +146,14 @@ public class QueryService {
      *                               {@code BI_QUERY_MAX_ROWS} (the request layer checks it first): a bug, 500
      */
     QueryResult run(QueryIr ir, QueryContext ctx) {
+        return run(ir, ctx, () -> datasources.find(ir.datasourceId()).orElseThrow(QueryService::datasourceNotFound));
+    }
+
+    /**
+     * @param lookup the IR's datasource, asked for after the policy (step 3); a request that has already looked it
+     *               up (table preview) passes it on instead of reading it again
+     */
+    private QueryResult run(QueryIr ir, QueryContext ctx, Supplier<DatasourceHandle> lookup) {
         long started = System.nanoTime();
         QueryIr policed = policy.apply(ir, ctx);
         if (policed == null) {
@@ -157,7 +167,8 @@ public class QueryService {
             throw new IllegalStateException(
                     "limit " + policed.limit() + " above BI_QUERY_MAX_ROWS " + properties.maxRows());
         }
-        DatasourceHandle datasource = datasources.find(policed.datasourceId()).orElseThrow(QueryService::datasourceNotFound);
+        // The policy cannot change the datasource (checked above), so the IR's datasource is the policed one's.
+        DatasourceHandle datasource = lookup.get();
         RenderedSql sql = null;
         try {
             sql = sqlGenerator.generate(policed, datasource.kind());

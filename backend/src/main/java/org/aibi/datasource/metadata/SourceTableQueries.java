@@ -198,23 +198,33 @@ class SourceTableQueries {
     /**
      * A table as the query module sees it ({@code SourceMetadata}): the stored schema and table name and the columns
      * in ordinal order. Schema and name match exactly.
+     *
+     * <p>One statement (PR #161 review): a sync committing {@link #replace} between a table read and a column read
+     * would give the old table ID, no columns, and an empty preview instead of the new table.
      */
     Optional<SourceMetadata.Table> findQueryTable(long datasourceId, String schema, String table) {
-        record Found(long id, String schema, String name) {
+        record Row(String schema, String name, SourceMetadata.Column column) {
         }
-        Optional<Found> found = jdbc.sql("""
-                SELECT id, schema_name, table_name FROM source_table
-                 WHERE datasource_id = ? AND schema_name = ? AND table_name = ?""")
+        List<Row> rows = jdbc.sql("""
+                SELECT t.schema_name, t.table_name, c.column_name, c.data_type, c.tz_aware
+                  FROM source_table t
+                  LEFT JOIN source_column c ON c.table_id = t.id
+                 WHERE t.datasource_id = ? AND t.schema_name = ? AND t.table_name = ?
+                 ORDER BY c.ordinal_position""")
                 .params(datasourceId, schema, table)
-                .query((rs, n) -> new Found(rs.getLong("id"), rs.getString("schema_name"), rs.getString("table_name")))
-                .optional();
-        return found.map(f -> new SourceMetadata.Table(f.schema(), f.name(), jdbc.sql("""
-                SELECT column_name, data_type, tz_aware
-                  FROM source_column WHERE table_id = ? ORDER BY ordinal_position""")
-                .param(f.id())
-                .query((rs, n) -> new SourceMetadata.Column(rs.getString("column_name"),
-                        DataType.valueOf(rs.getString("data_type")), rs.getBoolean("tz_aware")))
-                .list()));
+                .query((rs, n) -> {
+                    String column = rs.getString("column_name");
+                    // LEFT JOIN: a table without columns is one row with a NULL column
+                    return new Row(rs.getString("schema_name"), rs.getString("table_name"), column == null ? null
+                            : new SourceMetadata.Column(column, DataType.valueOf(rs.getString("data_type")),
+                                    rs.getBoolean("tz_aware")));
+                })
+                .list();
+        if (rows.isEmpty()) {
+            return Optional.empty();
+        }
+        List<SourceMetadata.Column> columns = rows.stream().map(Row::column).filter(c -> c != null).toList();
+        return Optional.of(new SourceMetadata.Table(rows.getFirst().schema(), rows.getFirst().name(), columns));
     }
 
     private void insertTables(long datasourceId, List<MetadataSnapshot.Table> tables) {
