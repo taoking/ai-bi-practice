@@ -1,33 +1,41 @@
 <script setup lang="ts">
-// Chart editor (PRD US-48～50, US-42 editor sort; ADMIN and EDITOR, 架构 §3.2): /charts/new?datasetId=
-// and /charts/:id/edit. Left: field zone (#102) on the dataset's fields (GET /api/datasets/{id};
-// hidden fields excluded). Center: live preview via POST /api/charts/preview (useChartData: 500 ms
-// debounce, AbortController cancellation, ChartContainer for loading / empty / error / truncated /
-// ready, server-side table header sort). Right: config panel (type, mode, style, save).
-// - /charts/new without `datasetId`: pick a dataset first; the pick goes into the URL.
-// - /charts/:id/edit: the saved chart (GET /api/charts/{id}), then its dataset.
-// - Not here yet: saving (US-51, #148), filter values and sort editor (US-52, #148).
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+// Chart editor (PRD US-48～52, US-42 editor sort, US-73; ADMIN and EDITOR, 架构 §3.2):
+// /charts/new?datasetId= and /charts/:id/edit.
+// - Left: field zone on the dataset's fields (GET /api/datasets/{id}; hidden fields excluded)
+//   with chart-level filters (US-40, US-52).
+// - Center: live preview via POST /api/charts/preview (useChartData: 500 ms debounce,
+//   AbortController cancellation, ChartContainer, server-side table header sort).
+// - Right: config panel (type, mode, sort editor, row limit, style options, save).
+// - Save: POST /api/charts (new) or PUT /api/charts/{id} with `version` (edit); 409 opens the
+//   shared ConflictDialog (useConflictReload). Non-owner EDITOR sees read-only mode without save.
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, ElOption, ElSelect } from 'element-plus'
-import { getChart } from '../../api/endpoints/charts'
+import { ElAlert, ElButton, ElInput, ElMessage, ElOption, ElSelect } from 'element-plus'
+import { createChart, getChart, updateChart } from '../../api/endpoints/charts'
 import { getDataset, listDatasets } from '../../api/endpoints/datasets'
+import { isApiError } from '../../api/errors'
 import type { Chart, ChartSpec, Dataset, DatasetSummary, Sort } from '../../api/types'
 import { chartTypes } from '../../charts/index'
 import ChartContainer from '../../components/chart/ChartContainer.vue'
 import { ConfigPanel, FieldZone, type FieldZoneValue } from '../../components/editor'
+import type { DroppedNotice } from '../../components/editor/ConfigPanel.vue'
 import {
+  applyZoneValue,
+  describeDropped,
   missingChannels,
   newSpec,
   specReasonMessages,
   withSort,
-  withZoneValue,
   zonesOf,
   zoneValueOf,
 } from '../../components/editor/specDraft'
 import { useChartData } from '../../composables/useChartData'
+import { useConflictReload } from '../../composables/useConflictReload'
+import { useFieldErrors } from '../../composables/useFieldErrors'
 import { normalizeSearch } from '../../composables/useList'
+import { useAuthStore } from '../../stores/auth'
 import { handleApiError } from '../../utils/handleError'
+import { checkDescription, checkName, DESCRIPTION_MAX, NAME_MAX } from '../datasources/validation'
 
 const props = defineProps<{
   /** /charts/:id/edit */
@@ -41,21 +49,53 @@ const NEW_ROUTE = '/charts/new'
 /** Datasets offered per search (the API's largest page). */
 const DATASET_PAGE_SIZE = 100
 
+type MetaErrorPath = 'name' | 'description'
+
 const router = useRouter()
+const auth = useAuthStore()
+const { fieldErrors: serverErrors, onFieldErrors, clearFieldErrors } = useFieldErrors(
+  (p): p is MetaErrorPath => p === 'name' || p === 'description',
+)
 
 const chart = shallowRef<Chart | null>(null)
 const dataset = shallowRef<Dataset | null>(null)
 const spec = shallowRef<ChartSpec | null>(null)
+const form = reactive({ name: '', description: '' })
+const droppedNotice = ref<DroppedNotice | null>(null)
+const saveError = ref<string | null>(null)
 const loading = ref(false)
+const saving = ref(false)
 let loadController: AbortController | null = null
+let disposed = false
+
+function applyChart(loaded: Chart): void {
+  chart.value = loaded
+  form.name = loaded.name
+  form.description = loaded.description ?? ''
+  spec.value = loaded.spec
+  droppedNotice.value = null
+  saveError.value = null
+  clearFieldErrors()
+}
 
 async function load(): Promise<void> {
   loadController?.abort()
   loadController = null
+  const { chartId, datasetId } = props
+  // After creating a chart we replace the URL to `/charts/:id/edit`; avoid refetching what we just saved.
+  if (chartId !== undefined && chart.value?.id === chartId && dataset.value?.id === chart.value.datasetId) {
+    loading.value = false
+    return
+  }
   chart.value = null
   dataset.value = null
   spec.value = null
-  const { chartId, datasetId } = props
+  form.name = ''
+  form.description = ''
+  droppedNotice.value = null
+  saveError.value = null
+  clearFieldErrors()
+
   if (chartId === undefined && datasetId === undefined) {
     loading.value = false
     return
@@ -69,9 +109,8 @@ async function load(): Promise<void> {
       if (loadController !== c) return
       const ds = await getDataset(loadedChart.datasetId, c.signal)
       if (loadController !== c) return
-      chart.value = loadedChart
       dataset.value = ds
-      spec.value = loadedChart.spec
+      applyChart(loadedChart)
     } else if (datasetId !== undefined) {
       const ds = await getDataset(datasetId, c.signal)
       if (loadController !== c) return
@@ -88,7 +127,15 @@ async function load(): Promise<void> {
   }
 }
 
-watch(() => [props.chartId, props.datasetId], load, { immediate: true })
+async function reloadFromServer(): Promise<void> {
+  chart.value = null
+  await load()
+}
+
+// "重新加载（放弃我的修改）" of the shared conflict dialog (PRD §2.7, US-73).
+useConflictReload(() => reloadFromServer())
+
+watch(() => [props.chartId, props.datasetId], () => void load(), { immediate: true })
 
 // ---- Dataset picker (no datasetId yet) ----
 
@@ -99,6 +146,7 @@ const datasetsLoading = ref(false)
 let datasetController: AbortController | null = null
 
 onBeforeUnmount(() => {
+  disposed = true
   loadController?.abort()
   loadController = null
   datasetController?.abort()
@@ -139,6 +187,32 @@ function pickDataset(id: number): void {
   void router.replace({ path: NEW_ROUTE, query: { datasetId: String(id) } })
 }
 
+// ---- Permissions & validation ----
+
+// Non-owner EDITOR opening `/charts/:id/edit` sees read-only mode and cannot save (AC-01, PRD §1).
+const readonly = computed(() => chart.value !== null && !auth.can('chart.edit', chart.value))
+const canSave = computed(() => (chart.value ? auth.can('chart.edit', chart.value) : auth.can('chart.create')))
+
+const localNameError = computed(() => checkName(form.name))
+const localDescriptionError = computed(() => checkDescription(form.description.trim()))
+const nameError = computed(() => localNameError.value ?? serverErrors.value.name)
+const descriptionError = computed(() => localDescriptionError.value ?? serverErrors.value.description)
+const formReasons = computed(() => {
+  const out: string[] = []
+  if (localNameError.value) out.push(`名称：${localNameError.value}`)
+  if (localDescriptionError.value) out.push(`描述：${localDescriptionError.value}`)
+  return out
+})
+
+watch([() => form.name, () => form.description], () => {
+  clearFieldErrors()
+  saveError.value = null
+})
+
+watch(spec, () => {
+  saveError.value = null
+})
+
 // ---- Editing ----
 
 const fieldsOf = (id: number) => (dataset.value && id === dataset.value.id ? dataset.value.fields : undefined)
@@ -158,15 +232,26 @@ const zoneValue = computed(() => (spec.value ? zoneValueOf(spec.value) : null))
 const specRest = computed(() => spec.value as unknown as Readonly<Record<string, unknown>> | null)
 
 function onZones(value: FieldZoneValue): void {
-  if (spec.value) spec.value = withZoneValue(spec.value, value, zones.value)
+  const prev = spec.value
+  if (!prev || readonly.value) return
+  const { spec: next, dropped } = applyZoneValue(prev, value, zones.value)
+  spec.value = next
+  if (dropped.length > 0 && dataset.value) {
+    droppedNotice.value = {
+      title: `字段变动，去掉了 ${dropped.length} 项失效排序：`,
+      items: dropped.map((path) => describeDropped(prev, path, dataset.value!.fields)),
+    }
+  }
 }
 
 function onSpec(next: ChartSpec): void {
+  if (readonly.value) return
   spec.value = next
 }
 
 function onTableSort(sort: Sort | null): void {
-  if (spec.value) spec.value = withSort(spec.value, sort)
+  if (readonly.value || !spec.value) return
+  spec.value = withSort(spec.value, sort)
 }
 
 const title = computed(() => {
@@ -174,9 +259,67 @@ const title = computed(() => {
   return dataset.value ? `新建图表 · ${dataset.value.name}` : '新建图表'
 })
 
-function save(): void {
-  // Saving (POST / PUT /api/charts with version) comes with #148.
-  ElMessage.info('保存功能尚未开放')
+async function save(): Promise<void> {
+  const currentSpec = spec.value
+  if (
+    !currentSpec ||
+    readonly.value ||
+    !canSave.value ||
+    saving.value ||
+    formReasons.value.length > 0 ||
+    issues.value.length > 0 ||
+    missing.value.length > 0
+  ) {
+    return
+  }
+  const name = form.name.trim()
+  const description = form.description.trim()
+  saving.value = true
+  saveError.value = null
+  clearFieldErrors()
+  try {
+    if (chart.value) {
+      const targetId = chart.value.id
+      const saved = await updateChart(targetId, {
+        name,
+        description: description === '' ? null : description,
+        spec: currentSpec,
+        version: chart.value.version,
+      })
+      if (disposed || props.chartId !== targetId) return
+      applyChart(saved)
+      ElMessage.success('已保存')
+    } else {
+      const saved = await createChart({
+        name,
+        ...(description === '' ? {} : { description }),
+        spec: currentSpec,
+      })
+      if (disposed) return
+      applyChart(saved)
+      ElMessage.success('已保存')
+      void router.replace(`/charts/${saved.id}/edit`)
+    }
+  } catch (e) {
+    if (disposed) return
+    if (isApiError(e) && e.code === 'CHART_SPEC_INVALID') {
+      saveError.value = e.message
+    }
+    handleApiError(e, { onFieldErrors })
+    if (isApiError(e) && e.code === 'NOT_FOUND') {
+      void router.replace(LIST_ROUTE)
+    }
+  } finally {
+    saving.value = false
+  }
+}
+
+function backToList(): void {
+  void router.push(LIST_ROUTE)
+}
+
+function openView(): void {
+  if (chart.value) void router.push(`/charts/${chart.value.id}`)
 }
 </script>
 
@@ -186,6 +329,13 @@ function save(): void {
     data-test="chart-editor"
   >
     <header class="chart-editor__header">
+      <el-button
+        link
+        data-test="back-to-list"
+        @click="backToList"
+      >
+        ← 图表
+      </el-button>
       <h1 class="chart-editor__title">
         {{ title }}
       </h1>
@@ -194,7 +344,44 @@ function save(): void {
         class="chart-editor__dataset"
         data-test="editor-dataset"
       >数据集：{{ dataset.name }}</span>
+      <span class="chart-editor__spacer" />
+      <el-button
+        v-if="chart"
+        size="small"
+        data-test="open-view"
+        @click="openView"
+      >
+        查看
+      </el-button>
     </header>
+
+    <el-alert
+      v-if="readonly && chart"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="你不是该图表的所有者，当前为只读模式，不能保存修改。"
+      data-test="readonly-notice"
+    >
+      <el-button
+        link
+        type="primary"
+        size="small"
+        data-test="readonly-open-view"
+        @click="openView"
+      >
+        前往查看页
+      </el-button>
+    </el-alert>
+
+    <el-alert
+      v-if="saveError"
+      type="error"
+      show-icon
+      :title="saveError"
+      data-test="save-error"
+      @close="saveError = null"
+    />
 
     <section
       v-if="picking"
@@ -240,62 +427,111 @@ function save(): void {
       加载中…
     </p>
 
-    <div
-      v-else-if="spec && dataset && zoneValue"
-      class="chart-editor__body"
-    >
-      <field-zone
-        class="chart-editor__fields"
-        :model-value="zoneValue"
-        :fields="dataset.fields"
-        :dataset-id="dataset.id"
-        :chart-type="spec.chartType"
-        :spec-rest="specRest ?? undefined"
-        :zones="zones"
-        @update:model-value="onZones"
-      />
-      <section
-        class="chart-editor__preview"
-        :class="{ 'chart-editor__preview--incomplete': !canPreview }"
-        data-test="editor-preview"
+    <template v-else-if="spec && dataset && zoneValue">
+      <div
+        class="chart-editor__meta"
+        data-test="chart-meta"
       >
-        <div
-          v-if="!canPreview"
-          class="chart-editor__incomplete"
-          data-test="preview-missing"
-        >
-          <p class="chart-editor__incomplete-title">
-            {{ missing.length > 0 ? '请先配置必填字段：' : '请先修正配置：' }}
-          </p>
-          <ul class="chart-editor__incomplete-list">
-            <li
-              v-for="text in missing.length > 0 ? missing : previewHints"
-              :key="text"
-              data-test="preview-missing-item"
-            >
-              {{ text }}
-            </li>
-          </ul>
-        </div>
-        <chart-container
-          v-else-if="previewSpec"
-          :spec="previewSpec"
-          :result="preview.result.value"
-          :loading="preview.loading.value"
-          :error="preview.error.value"
-          table-sort-mode="server"
-          @table-sort-change="onTableSort"
+        <label class="chart-editor__meta-field">
+          <span class="chart-editor__meta-label">名称</span>
+          <span class="chart-editor__meta-control">
+            <el-input
+              v-model="form.name"
+              size="small"
+              :maxlength="NAME_MAX"
+              :disabled="readonly"
+              placeholder="输入图表名称"
+              aria-label="图表名称"
+              data-test="chart-name-input"
+            />
+            <span
+              v-if="nameError"
+              class="chart-editor__field-error"
+              data-test="error-name"
+            >{{ nameError }}</span>
+          </span>
+        </label>
+        <label class="chart-editor__meta-field chart-editor__meta-field--desc">
+          <span class="chart-editor__meta-label">描述</span>
+          <span class="chart-editor__meta-control">
+            <el-input
+              v-model="form.description"
+              size="small"
+              :maxlength="DESCRIPTION_MAX"
+              :disabled="readonly"
+              placeholder="描述（可选）"
+              aria-label="图表描述"
+              data-test="chart-description-input"
+            />
+            <span
+              v-if="descriptionError"
+              class="chart-editor__field-error"
+              data-test="error-description"
+            >{{ descriptionError }}</span>
+          </span>
+        </label>
+      </div>
+
+      <div class="chart-editor__body">
+        <field-zone
+          class="chart-editor__fields"
+          :model-value="zoneValue"
+          :fields="dataset.fields"
+          :dataset-id="dataset.id"
+          :chart-type="spec.chartType"
+          :spec-rest="specRest ?? undefined"
+          :zones="zones"
+          :readonly="readonly"
+          @update:model-value="onZones"
         />
-      </section>
-      <config-panel
-        class="chart-editor__config"
-        :spec="spec"
-        :fields="dataset.fields"
-        :issues="issues"
-        @update:spec="onSpec"
-        @save="save"
-      />
-    </div>
+        <section
+          class="chart-editor__preview"
+          :class="{ 'chart-editor__preview--incomplete': !canPreview }"
+          data-test="editor-preview"
+        >
+          <div
+            v-if="!canPreview"
+            class="chart-editor__incomplete"
+            data-test="preview-missing"
+          >
+            <p class="chart-editor__incomplete-title">
+              {{ missing.length > 0 ? '请先配置必填字段：' : '请先修正配置：' }}
+            </p>
+            <ul class="chart-editor__incomplete-list">
+              <li
+                v-for="text in missing.length > 0 ? missing : previewHints"
+                :key="text"
+                data-test="preview-missing-item"
+              >
+                {{ text }}
+              </li>
+            </ul>
+          </div>
+          <chart-container
+            v-else-if="previewSpec"
+            :spec="previewSpec"
+            :result="preview.result.value"
+            :loading="preview.loading.value"
+            :error="preview.error.value"
+            :table-sort-mode="readonly ? 'client' : 'server'"
+            @table-sort-change="onTableSort"
+          />
+        </section>
+        <config-panel
+          class="chart-editor__config"
+          :spec="spec"
+          :fields="dataset.fields"
+          :issues="issues"
+          :extra-reasons="formReasons"
+          :external-notice="droppedNotice"
+          :saving="saving"
+          :readonly="readonly"
+          @update:spec="onSpec"
+          @clear-notice="droppedNotice = null"
+          @save="save"
+        />
+      </div>
+    </template>
   </div>
 </template>
 
@@ -303,18 +539,22 @@ function save(): void {
 .chart-editor {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .chart-editor__header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 12px;
 }
 
 .chart-editor__title {
   margin: 0;
   font-size: 20px;
+}
+
+.chart-editor__spacer {
+  flex: 1;
 }
 
 .chart-editor__dataset,
@@ -327,6 +567,44 @@ function save(): void {
 .chart-editor__option-source {
   float: right;
   margin-left: 12px;
+}
+
+.chart-editor__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.chart-editor__meta-field {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 260px;
+}
+
+.chart-editor__meta-field--desc {
+  flex: 1;
+  min-width: 300px;
+}
+
+.chart-editor__meta-label {
+  flex: none;
+  line-height: 24px;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+}
+
+.chart-editor__meta-control {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+
+.chart-editor__field-error {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--el-color-danger);
 }
 
 .chart-editor__pick {

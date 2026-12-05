@@ -1,15 +1,20 @@
-// Chart editor page (#146, #147; US-48～50, US-42 editor sort): dataset first, field zone on the
-// real dataset's fields with the chart type's channels, live preview (500 ms debounce, abort,
-// missing-channel hint, truncation, error, data-render-state), editor table header server sorting,
-// type switching, save disabled with unified reasons, opening a saved chart.
+// Chart editor page (#146, #147, #148; US-48～52, US-42 editor sort, US-73, AC-01):
+// dataset first, field zone on the real dataset's fields with filters, live preview (500 ms debounce,
+// abort, missing-channel hint, truncation, error, data-render-state), editor table header server
+// sorting, sort editor, row limit, dropped-sort notice (#146 review), create / update save with
+// version, 409 conflict reload, 422 CHART_SPEC_INVALID display, and non-owner EDITOR read-only mode.
+import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ElSelect } from 'element-plus'
 import { ApiError } from '../../../api/errors'
-import type { ChartPreviewRequest, QueryResult } from '../../../api/types'
-import { savedBarChart } from '../../../test/fixtures/charts'
+import type { ChartPreviewRequest, CurrentUser, QueryResult } from '../../../api/types'
+import { useAuthStore } from '../../../stores/auth'
+import { useUiStore } from '../../../stores/ui'
+import { savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
 import { datasetPage, ordersDataset } from '../../../test/fixtures/datasets'
 import { barRegionAmount, tableAggregate, tableDetailTruncated } from '../../../test/fixtures/queryResults'
+import { currentUsers } from '../../../test/fixtures/users'
 import ChartEditorView from '../ChartEditorView.vue'
 
 interface FakeChart {
@@ -40,41 +45,63 @@ const api = vi.hoisted(() => ({
   getDataset: vi.fn(),
   listDatasets: vi.fn(),
   getChart: vi.fn(),
+  createChart: vi.fn(),
+  updateChart: vi.fn(),
   previewChart: vi.fn(),
 }))
 vi.mock('../../../api/endpoints/datasets', () => ({ getDataset: api.getDataset, listDatasets: api.listDatasets }))
-vi.mock('../../../api/endpoints/charts', () => ({ getChart: api.getChart, previewChart: api.previewChart }))
+vi.mock('../../../api/endpoints/charts', () => ({
+  getChart: api.getChart,
+  createChart: api.createChart,
+  updateChart: api.updateChart,
+  previewChart: api.previewChart,
+}))
 
 const ui = vi.hoisted(() => ({
   info: vi.fn(),
+  success: vi.fn(),
   warning: vi.fn(),
   handleApiError: vi.fn(),
   replace: vi.fn(),
+  push: vi.fn(),
 }))
 vi.mock('element-plus', async (importOriginal) => ({
   ...(await importOriginal<typeof import('element-plus')>()),
-  ElMessage: { info: ui.info, warning: ui.warning },
+  ElMessage: { info: ui.info, success: ui.success, warning: ui.warning },
 }))
 vi.mock('../../../utils/handleError', () => ({ handleApiError: ui.handleApiError }))
 vi.mock('vue-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-router')>()),
-  useRouter: () => ({ replace: ui.replace }),
+  useRouter: () => ({ replace: ui.replace, push: ui.push }),
 }))
 
 let wrapper: VueWrapper
 
-async function mountEditor(props: { chartId?: number; datasetId?: number }): Promise<VueWrapper> {
+function setUser(user: CurrentUser): void {
+  const auth = useAuthStore()
+  auth.user = user
+  auth.loaded = true
+}
+
+async function mountEditor(
+  props: { chartId?: number; datasetId?: number },
+  user: CurrentUser = currentUsers.EDITOR,
+): Promise<VueWrapper> {
+  setUser(user)
   wrapper = mount(ChartEditorView, { props, attachTo: document.body })
   await flushPromises()
   return wrapper
 }
 
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.clearAllMocks()
   fakeCharts.length = 0
   api.getDataset.mockResolvedValue(ordersDataset)
   api.listDatasets.mockResolvedValue(datasetPage)
   api.getChart.mockResolvedValue(savedBarChart)
+  api.createChart.mockResolvedValue(savedBarChart)
+  api.updateChart.mockResolvedValue({ ...savedBarChart, version: savedBarChart.version + 1 })
   api.previewChart.mockResolvedValue(barRegionAmount)
 })
 
@@ -127,36 +154,58 @@ describe('new chart on a dataset', () => {
     expect(wrapper.get('[data-test="editor-dataset"]').text()).toBe('数据集：订单')
   })
 
-  it('starts as a bar chart: its channels as zones, save disabled with channel-worded reasons once', async () => {
+  it('starts as a bar chart: its channels as zones, save disabled with name and channel reasons once', async () => {
     await mountEditor({ datasetId: 1 })
     expect(zoneLabels()).toEqual(['X 轴', '度量', '系列', '筛选'])
     expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
-    expect(texts('[data-test="save-reason"]')).toEqual(['「X 轴」还需要 1 个字段', '「度量」还需要 1 个字段'])
+    expect(texts('[data-test="save-reason"]')).toEqual([
+      '名称：请输入名称',
+      '「X 轴」还需要 1 个字段',
+      '「度量」还需要 1 个字段',
+    ])
   })
 
-  it('filling the channels enables save; a series takes the menu like the other zones', async () => {
+  it('filling name and channels enables save and creates a new chart (POST /api/charts)', async () => {
     await mountEditor({ datasetId: 1 })
     await addByMenu(101, 'dimensions')
     await addByMenu(104, 'measures')
+    // Still blocked until name is entered.
+    expect(texts('[data-test="save-reason"]')).toEqual(['名称：请输入名称'])
+
+    await wrapper.get('[data-test="chart-name-input"]').setValue('  各区域销售额  ')
+    await wrapper.get('[data-test="chart-description-input"]').setValue('  按区域汇总  ')
     expect(zoneNames('dimensions')).toEqual(['区域'])
     expect(wrapper.find('[data-test="save-blocked"]').exists()).toBe(false)
     expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeUndefined()
 
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(api.createChart).toHaveBeenCalledWith({
+      name: '各区域销售额',
+      description: '按区域汇总',
+      spec: expect.objectContaining({
+        chartType: 'BAR',
+        datasetId: 1,
+        dimensions: [{ fieldId: 101 }],
+        measures: [{ fieldId: 104, aggregation: 'SUM' }],
+      }),
+    })
+    expect(ui.success).toHaveBeenCalledWith('已保存')
+    expect(ui.replace).toHaveBeenCalledWith('/charts/7/edit')
+  })
+
+  it('blocks save when series has more than one measure', async () => {
+    await mountEditor({ datasetId: 1 })
+    await wrapper.get('[data-test="chart-name-input"]').setValue('多度量测试')
+    await addByMenu(101, 'dimensions')
+    await addByMenu(104, 'measures')
     await addByMenu(105, 'measures')
     await addByMenu(102, 'series')
     expect(zoneNames('series')).toEqual(['下单日期'])
     expect(texts('[data-test="save-reason"]')).toEqual(['有系列维度时只能有一个度量'])
 
     await wrapper.get('[data-test="save"]').trigger('click')
-    expect(ui.info).not.toHaveBeenCalled()
-  })
-
-  it('save, when allowed, is not wired yet (#148)', async () => {
-    await mountEditor({ datasetId: 1 })
-    await addByMenu(101, 'dimensions')
-    await addByMenu(104, 'measures')
-    await wrapper.get('[data-test="save"]').trigger('click')
-    expect(ui.info).toHaveBeenCalledWith('保存功能尚未开放')
+    expect(api.createChart).not.toHaveBeenCalled()
   })
 
   it('switching type changes the zones and keeps what the target type keeps', async () => {
@@ -186,25 +235,108 @@ describe('new chart on a dataset', () => {
   })
 })
 
-describe('editing a saved chart', () => {
-  it('opens the chart spec on its dataset', async () => {
+describe('editing and saving a saved chart (US-51, US-73, AC-01, #146 review)', () => {
+  it('opens the chart spec on its dataset with matching name, fields, filter, sort, limit and options', async () => {
     await mountEditor({ chartId: 7 })
     expect(api.getChart).toHaveBeenCalledWith(7, expect.any(AbortSignal))
     expect(api.getDataset).toHaveBeenCalledWith(1, expect.any(AbortSignal))
     expect(wrapper.get('h1').text()).toBe('编辑图表「各区域销售额」')
+    expect((wrapper.get('[data-test="chart-name-input"]').element as HTMLInputElement).value).toBe('各区域销售额')
     expect(zoneNames('dimensions')).toEqual(['区域'])
     expect(zoneNames('measures')).toEqual(['金额'])
     expect(zoneNames('filters')).toEqual(['是否已付款'])
+    expect(wrapper.findAll('[data-test="sort-item"]')).toHaveLength(1)
+    expect((wrapper.get('[data-test="limit-input"]').element as HTMLInputElement).value).toBe('20')
     expect(wrapper.get('[data-test="option-orientation-HORIZONTAL"]').classes()).toContain('is-active')
     expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeUndefined()
   })
 
-  it('removing the sorted measure removes its sort too, so the spec stays valid', async () => {
+  it('updates a saved chart with version (PUT /api/charts/{id})', async () => {
+    await mountEditor({ chartId: 7 })
+    await wrapper.get('[data-test="chart-name-input"]').setValue('各区域销售额 v2')
+    await wrapper.get('[data-test="limit-input"]').setValue('50')
+
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+
+    expect(api.updateChart).toHaveBeenCalledWith(7, {
+      name: '各区域销售额 v2',
+      description: null,
+      spec: expect.objectContaining({ limit: 50 }),
+      version: 3,
+    })
+    expect(ui.success).toHaveBeenCalledWith('已保存')
+  })
+
+  it('handles 409 VERSION_CONFLICT by registering reload with the shared conflict dialog', async () => {
+    const conflict = new ApiError(409, {
+      code: 'VERSION_CONFLICT',
+      message: '版本冲突',
+      details: { currentVersion: 4 },
+    })
+    api.updateChart.mockRejectedValueOnce(conflict)
+    await mountEditor({ chartId: 7 })
+
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(ui.handleApiError).toHaveBeenCalledWith(conflict, expect.objectContaining({ onFieldErrors: expect.any(Function) }))
+
+    // Conflict dialog's "重新加载" reloads the latest chart from the server.
+    const newer = { ...savedBarChart, name: '别人刚改的名', version: 4 }
+    api.getChart.mockResolvedValueOnce(newer)
+    const uiStore = useUiStore()
+    uiStore.openConflict(conflict)
+    await uiStore.conflict?.reload()
+    await flushPromises()
+    expect(api.getChart).toHaveBeenCalledTimes(2)
+    expect((wrapper.get('[data-test="chart-name-input"]').element as HTMLInputElement).value).toBe('别人刚改的名')
+  })
+
+  it('displays backend 422 CHART_SPEC_INVALID (e.g. smaller BI_QUERY_MAX_ROWS) on save', async () => {
+    const specErr = new ApiError(422, {
+      code: 'CHART_SPEC_INVALID',
+      message: 'limit 不能超过 500',
+      requestId: 'req-limit-422',
+      details: { path: 'limit', reason: 'LIMIT_EXCEEDED' },
+    })
+    api.updateChart.mockRejectedValueOnce(specErr)
+    await mountEditor({ chartId: 7 })
+    await wrapper.get('[data-test="limit-input"]').setValue('1000')
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="save-error"]').text()).toContain('limit 不能超过 500')
+    expect(ui.handleApiError).toHaveBeenCalledWith(specErr, expect.any(Object))
+  })
+
+  it('shows a dropped-sort notice instead of silently dropping sorts when removing a sorted measure (#146 review)', async () => {
     await mountEditor({ chartId: 7 })
     await addByMenu(105, 'measures')
     await wrapper.get('[data-test="zone-measures"]').findAll('[data-test="zone-item-remove"]')[0].trigger('click')
     expect(zoneNames('measures')).toEqual(['数量'])
     expect(wrapper.find('[data-test="save-blocked"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="dropped-notice"]').text()).toContain('字段变动，去掉了 1 项失效排序')
+    expect(texts('[data-test="dropped-item"]')).toEqual(['排序「金额（求和）」'])
+  })
+
+  it('non-owner EDITOR opens /charts/:id/edit in read-only mode without saving (AC-01)', async () => {
+    api.getChart.mockResolvedValue(savedTableChart) // owned by ADMIN (id 1)
+    await mountEditor({ chartId: 8 }, currentUsers.EDITOR) // EDITOR (id 2)
+
+    expect(wrapper.get('[data-test="readonly-notice"]').text()).toContain('你不是该图表的所有者')
+    expect(wrapper.find('[data-test="save"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="chart-name-input"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-test="field-menu"]').exists()).toBe(false)
+    expect(api.updateChart).not.toHaveBeenCalled()
+  })
+
+  it('ADMIN can edit and save another user’s chart (AC-01)', async () => {
+    await mountEditor({ chartId: 7 }, currentUsers.ADMIN) // owned by EDITOR (id 2)
+    expect(wrapper.find('[data-test="readonly-notice"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(api.updateChart).toHaveBeenCalledTimes(1)
   })
 
   it('a chart that cannot be opened: error shown, back to the list', async () => {
