@@ -1,0 +1,83 @@
+package org.aibi.chart;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.Optional;
+
+import org.aibi.common.persistence.Paging;
+import org.aibi.common.web.PageQuery;
+import org.aibi.common.web.PageResult;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+/**
+ * {@code chart} statements outside the aggregate repository (ADR-005 rule 8): the list (omitting {@code spec} JSONB)
+ * and the current version. Every value is a bound parameter (PRD §2.10).
+ */
+@Repository
+class ChartQueries {
+
+    private static final String LIST_COLUMNS = """
+            id, name, description, chart_type, dataset_id, owner_id, version, created_at, updated_at""";
+
+    private final JdbcClient jdbc;
+
+    ChartQueries(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    /** One row of the list without {@code spec}. */
+    record SummaryRow(
+            long id,
+            String name,
+            String description,
+            ChartType chartType,
+            long datasetId,
+            long ownerId,
+            long version,
+            Instant createdAt,
+            Instant updatedAt) {
+    }
+
+    /**
+     * PRD §2.6, US-70; {@code q} matches the name.
+     *
+     * @param datasetId only charts using this dataset; {@code null} = all
+     * @param chartType only charts of this type; {@code null} = all
+     */
+    PageResult<SummaryRow> list(PageQuery query, Long datasetId, ChartType chartType) {
+        Paging paging = Paging.from("chart", LIST_COLUMNS).search(query.q(), "name");
+        if (datasetId != null) {
+            paging.where("dataset_id = ?", datasetId);
+        }
+        if (chartType != null) {
+            paging.where("chart_type = ?", chartType.name());
+        }
+        return paging.build(query).fetch(jdbc, ChartQueries::summaryRow);
+    }
+
+    /** The current version, empty when the chart is gone (for {@code OptimisticLocks}). */
+    Optional<Long> findVersion(long id) {
+        return jdbc.sql("SELECT version FROM chart WHERE id = ?").param(id).query(Long.class).optional();
+    }
+
+    private static SummaryRow summaryRow(ResultSet rs, int rowNum) throws SQLException {
+        return new SummaryRow(
+                rs.getLong("id"),
+                rs.getString("name"),
+                rs.getString("description"),
+                ChartType.valueOf(rs.getString("chart_type")),
+                rs.getLong("dataset_id"),
+                rs.getLong("owner_id"),
+                rs.getLong("version"),
+                instant(rs, "created_at"),
+                instant(rs, "updated_at"));
+    }
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        OffsetDateTime value = rs.getObject(column, OffsetDateTime.class);
+        return value == null ? null : value.toInstant();
+    }
+}

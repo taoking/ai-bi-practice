@@ -4,7 +4,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.aibi.common.persistence.Paging;
@@ -65,6 +68,20 @@ class DatasetQueries {
     /** The current version, empty when the dataset is gone (for {@code OptimisticLocks}). */
     Optional<Long> findVersion(long id) {
         return jdbc.sql("SELECT version FROM dataset WHERE id = ?").param(id).query(Long.class).optional();
+    }
+
+    /** Names by ID; one statement for all IDs (ADR-005 rule 10). */
+    Map<Long, String> findNames(Collection<Long> ids) {
+        Map<Long, String> names = new HashMap<>();
+        if (ids.isEmpty()) {
+            return names;
+        }
+        jdbc.sql("SELECT id, name FROM dataset WHERE id IN (:ids)")
+                .param("ids", ids)
+                .query((rs, n) -> Map.entry(rs.getLong("id"), rs.getString("name")))
+                .list()
+                .forEach(entry -> names.put(entry.getKey(), entry.getValue()));
+        return names;
     }
 
     private static Dataset listRow(ResultSet rs) throws SQLException {

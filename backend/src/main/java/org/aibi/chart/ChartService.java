@@ -1,0 +1,204 @@
+package org.aibi.chart;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.aibi.common.error.ApiException;
+import org.aibi.common.error.ErrorCode;
+import org.aibi.common.error.NotFoundDetails;
+import org.aibi.common.persistence.IntegrityViolations;
+import org.aibi.common.persistence.OptimisticLocks;
+import org.aibi.common.reference.ReferenceRegistry;
+import org.aibi.common.reference.ReferencedType;
+import org.aibi.common.reference.ResourceInUseDetails;
+import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.OwnershipGuard;
+import org.aibi.common.web.PageQuery;
+import org.aibi.common.web.PageResult;
+import org.aibi.dataset.api.DatasetDirectory;
+import org.aibi.user.api.UserDirectory;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Charts CRUD (PRD US-51, US-70, US-72, US-73; openapi tag {@code charts}). Roles are enforced on the controller
+ * (all roles for list/get; ADMIN and EDITOR for create/update/delete); update and delete enforce ownership here
+ * (EDITOR only its own, PRD §1, 架构 §2.5.3).
+ *
+ * <p>Writes follow 数据模型 §1.1: write the {@code chart} aggregate root first (a versioned {@code UPDATE} on modify so
+ * conflicts stop before touching the derived table), then rewrite {@code chart_field_usage} in the same transaction.
+ * Integrity violations are translated here by constraint name (架构 §2.5.4).
+ */
+@Service
+public class ChartService {
+
+    private static final Logger log = LoggerFactory.getLogger(ChartService.class);
+
+    static final String IN_USE_MESSAGE = "该图表正在被仪表盘引用，不能删除";
+    private static final String OWNER_FOREIGN_KEY = "fk_chart_owner_id";
+    private static final String DATASET_FOREIGN_KEY = "fk_chart_dataset_id";
+    private static final String FIELD_USAGE_FOREIGN_KEY = "fk_chart_field_usage_field_id";
+    /** What refuses deleting a chart (数据模型 §6): dashboards that place this chart in their layout (Sprint 4). */
+    static final Set<String> REFERRER_FOREIGN_KEYS = Set.of("fk_dashboard_chart_chart_id");
+
+    private final ChartRepository repository;
+    private final ChartQueries queries;
+    private final ChartFieldUsageWriter fieldUsageWriter;
+    private final ChartSpecValidator specValidator;
+    private final DatasetDirectory datasets;
+    private final UserDirectory users;
+    private final OwnershipGuard ownership;
+    private final ReferenceRegistry references;
+    private final Clock clock;
+
+    ChartService(ChartRepository repository, ChartQueries queries, ChartFieldUsageWriter fieldUsageWriter,
+            ChartSpecValidator specValidator, DatasetDirectory datasets, UserDirectory users, OwnershipGuard ownership,
+            ReferenceRegistry references, Clock clock) {
+        this.repository = repository;
+        this.queries = queries;
+        this.fieldUsageWriter = fieldUsageWriter;
+        this.specValidator = specValidator;
+        this.datasets = datasets;
+        this.users = users;
+        this.ownership = ownership;
+        this.references = references;
+        this.clock = clock;
+    }
+
+    /**
+     * PRD §2.6, US-70, US-51; {@code datasetName} and {@code ownerName} cost one extra query each per page (ADR-005
+     * rule 10).
+     */
+    @Transactional(readOnly = true)
+    public PageResult<ChartResponse.Summary> list(PageQuery query, Long datasetId, ChartType chartType) {
+        PageResult<ChartQueries.SummaryRow> page = queries.list(query, datasetId, chartType);
+        List<ChartQueries.SummaryRow> rows = page.items();
+        Map<Long, String> owners = users.findDisplayNames(
+                rows.stream().map(ChartQueries.SummaryRow::ownerId).distinct().toList());
+        Map<Long, String> datasetNames = datasets.findNames(
+                rows.stream().map(ChartQueries.SummaryRow::datasetId).distinct().toList());
+        return page.map(row -> ChartResponse.Summary.from(row, datasetNames.get(row.datasetId()),
+                owners.get(row.ownerId())));
+    }
+
+    /**
+     * openapi {@code createChart} (PRD US-51): validates spec (422 {@code CHART_SPEC_INVALID}), inserts {@code chart}
+     * root and rewrites {@code chart_field_usage} in one transaction. Duplicate names are allowed (PRD §2.8); users may
+     * build charts on another user's dataset.
+     */
+    @Transactional
+    public ChartResponse create(ChartRequests.Create request, CurrentUser actor) {
+        ChartSpecValidator.ValidatedChartSpec validated = specValidator.validate(request.spec());
+        Instant now = now();
+        Chart toSave = Chart.create(request.name().strip(), request.description(), validated.chartType(),
+                validated.datasetId(), validated.specVersion(), validated.normalizedSpec(), actor.id(), now);
+        Chart saved = saveRoot(toSave);
+        replaceFieldUsage(saved.id(), validated.referencedFieldIds());
+        log.info("chart created id={} type={} datasetId={} fields={}", saved.id(), saved.chartType(),
+                saved.datasetId(), validated.referencedFieldIds().size());
+        return response(saved);
+    }
+
+    /** openapi {@code getChart}: visible to all roles, includes the normalised spec. */
+    @Transactional(readOnly = true)
+    public ChartResponse get(long id) {
+        return response(load(id));
+    }
+
+    /**
+     * openapi {@code updateChart}: 404 → 403 not the owner → 409 {@code VERSION_CONFLICT} → 422
+     * {@code CHART_SPEC_INVALID} → update root with the request's version, then rewrite {@code chart_field_usage}.
+     */
+    @Transactional
+    public ChartResponse update(long id, ChartRequests.Update request, CurrentUser actor) {
+        Chart current = load(id);
+        ownership.requireCanModify(current, actor);
+        OptimisticLocks.requireVersion(request.version(), current.version());
+        ChartSpecValidator.ValidatedChartSpec validated = specValidator.validate(request.spec());
+        Chart changed = current.withChanges(request.name().strip(), request.description(), validated.chartType(),
+                validated.datasetId(), validated.specVersion(), validated.normalizedSpec(), request.version(), now());
+        Chart saved = OptimisticLocks.save(() -> saveRoot(changed), () -> queries.findVersion(id),
+                NotFoundDetails.ResourceType.CHART);
+        replaceFieldUsage(saved.id(), validated.referencedFieldIds());
+        log.info("chart updated id={} type={} datasetId={} fields={}", id, saved.chartType(), saved.datasetId(),
+                validated.referencedFieldIds().size());
+        return response(saved);
+    }
+
+    /**
+     * openapi {@code deleteChart}: 404 → 403 not the owner → 409 {@code RESOURCE_IN_USE}. {@code chart_field_usage}
+     * cascades automatically; dashboards referencing this chart refuse the delete (Sprint 4).
+     */
+    @Transactional
+    public void delete(long id, CurrentUser actor) {
+        Chart chart = load(id);
+        ownership.requireCanModify(chart, actor);
+        references.requireUnreferenced(ReferencedType.CHART, id, IN_USE_MESSAGE);
+        try {
+            repository.deleteById(id);
+        } catch (DataIntegrityViolationException e) {
+            if (IntegrityViolations.isForeignKeyViolation(e, REFERRER_FOREIGN_KEYS)) {
+                throw new ApiException(ErrorCode.RESOURCE_IN_USE, IN_USE_MESSAGE, ResourceInUseDetails.UNKNOWN,
+                        Map.of(), e);
+            }
+            throw e;
+        }
+        log.info("chart deleted id={}", id);
+    }
+
+    // ---- helpers ---------------------------------------------------------------------------------
+
+    private Chart saveRoot(Chart chart) {
+        try {
+            return repository.save(chart);
+        } catch (DataIntegrityViolationException e) {
+            if (IntegrityViolations.isForeignKeyViolation(e, OWNER_FOREIGN_KEY)) {
+                throw new ApiException(ErrorCode.UNAUTHENTICATED, null, null, Map.of(), e);
+            }
+            if (IntegrityViolations.isForeignKeyViolation(e, DATASET_FOREIGN_KEY)) {
+                throw new ApiException(ErrorCode.CHART_SPEC_INVALID, "引用的数据集不存在",
+                        new ChartSpecInvalidDetails("datasetId", ChartSpecInvalidDetails.DATASET_NOT_FOUND),
+                        Map.of(), e);
+            }
+            throw e;
+        }
+    }
+
+    private void replaceFieldUsage(long chartId, List<Long> fieldIds) {
+        try {
+            fieldUsageWriter.replace(chartId, fieldIds);
+        } catch (DataIntegrityViolationException e) {
+            if (IntegrityViolations.isForeignKeyViolation(e, FIELD_USAGE_FOREIGN_KEY)) {
+                throw new ApiException(ErrorCode.CHART_SPEC_INVALID, "引用的字段不存在",
+                        new ChartSpecInvalidDetails("", ChartSpecInvalidDetails.FIELD_NOT_FOUND), Map.of(), e);
+            }
+            throw e;
+        }
+    }
+
+    private Chart load(long id) {
+        return repository.findById(id).orElseThrow(ChartService::notFound);
+    }
+
+    private ChartResponse response(Chart chart) {
+        String datasetName = datasets.findNames(List.of(chart.datasetId())).get(chart.datasetId());
+        String ownerName = users.findDisplayNames(List.of(chart.ownerId())).get(chart.ownerId());
+        return ChartResponse.from(chart, datasetName, ownerName);
+    }
+
+    private Instant now() {
+        // timestamptz keeps microseconds; truncating here makes the response equal to what a later read returns.
+        return clock.instant().truncatedTo(ChronoUnit.MICROS);
+    }
+
+    static ApiException notFound() {
+        return new ApiException(ErrorCode.NOT_FOUND, null, new NotFoundDetails(NotFoundDetails.ResourceType.CHART));
+    }
+}
