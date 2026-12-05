@@ -9,7 +9,8 @@ import jakarta.validation.constraints.PositiveOrZero;
 import tools.jackson.databind.JsonNode;
 
 /**
- * Request bodies of {@code /api/charts} (openapi {@code ChartCreateRequest}, {@code ChartUpdateRequest}).
+ * Request bodies of {@code /api/charts} (openapi {@code ChartCreateRequest}, {@code ChartUpdateRequest},
+ * {@code ChartPreviewRequest}).
  *
  * <p>{@code spec} is kept as raw {@link JsonNode} so spec structure and type errors reach the spec validator and return
  * 422 {@code CHART_SPEC_INVALID} with {@code details.path} instead of failing Jackson binding as 400 (架构 §2.6.2).
@@ -40,5 +41,9 @@ final class ChartRequests {
             String description,
             @NotNull(message = "缺少图表配置") JsonNode spec,
             @NotNull(message = "缺少版本号") @PositiveOrZero(message = "版本号不能为负数") Long version) {
+    }
+
+    /** openapi {@code ChartPreviewRequest}: live ad-hoc query for the chart editor (PRD US-49). */
+    record Preview(@NotNull(message = "缺少图表配置") JsonNode spec) {
     }
 }

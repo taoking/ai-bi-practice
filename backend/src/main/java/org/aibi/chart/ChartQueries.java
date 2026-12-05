@@ -9,6 +9,7 @@ import java.util.Optional;
 import org.aibi.common.persistence.Paging;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
+import org.aibi.query.spec.ChartType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 

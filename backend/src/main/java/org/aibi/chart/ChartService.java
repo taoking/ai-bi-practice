@@ -3,6 +3,7 @@ package org.aibi.chart;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -20,6 +21,15 @@ import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.dataset.api.DatasetDirectory;
+import org.aibi.query.QueryService;
+import org.aibi.query.request.ChartQuery;
+import org.aibi.query.request.QueryContext;
+import org.aibi.query.request.QueryEntry;
+import org.aibi.query.result.QueryResult;
+import org.aibi.query.spec.ChartSpecErrorReason;
+import org.aibi.query.spec.ChartType;
+import org.aibi.query.spec.ResolvedSpec;
+import org.aibi.query.spec.SpecError;
 import org.aibi.user.api.UserDirectory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,19 +37,23 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import tools.jackson.databind.json.JsonMapper;
+
 /**
- * Charts CRUD (PRD US-51, US-70, US-72, US-73; openapi tag {@code charts}). Roles are enforced on the controller
- * (all roles for list/get; ADMIN and EDITOR for create/update/delete); update and delete enforce ownership here
- * (EDITOR only its own, PRD §1, 架构 §2.5.3).
+ * Charts CRUD and data endpoints (PRD US-49, US-51, US-70, US-72, US-73; openapi tag {@code charts}). Roles are
+ * enforced on the controller (all roles for list/get/data; ADMIN and EDITOR for create/update/delete/preview); update
+ * and delete enforce ownership here (EDITOR only its own, PRD §1, 架构 §2.5.3).
  *
- * <p>Writes follow 数据模型 §1.1: write the {@code chart} aggregate root first (a versioned {@code UPDATE} on modify so
- * conflicts stop before touching the derived table), then rewrite {@code chart_field_usage} in the same transaction.
- * Integrity violations are translated here by constraint name (架构 §2.5.4).
+ * <p>Writes follow 数据模型 §1.1: validate the spec through {@link QueryService#validateSpec}, write the {@code chart}
+ * aggregate root first (a versioned {@code UPDATE} on modify so conflicts stop before touching the derived table), then
+ * rewrite {@code chart_field_usage} from {@link ResolvedSpec#referencedFieldIds()} in the same transaction. Integrity
+ * violations are translated here by constraint name (架构 §2.5.4).
  */
 @Service
 public class ChartService {
 
     private static final Logger log = LoggerFactory.getLogger(ChartService.class);
+    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     static final String IN_USE_MESSAGE = "该图表正在被仪表盘引用，不能删除";
     private static final String OWNER_FOREIGN_KEY = "fk_chart_owner_id";
@@ -51,7 +65,7 @@ public class ChartService {
     private final ChartRepository repository;
     private final ChartQueries queries;
     private final ChartFieldUsageWriter fieldUsageWriter;
-    private final ChartSpecValidator specValidator;
+    private final QueryService queryService;
     private final DatasetDirectory datasets;
     private final UserDirectory users;
     private final OwnershipGuard ownership;
@@ -59,12 +73,12 @@ public class ChartService {
     private final Clock clock;
 
     ChartService(ChartRepository repository, ChartQueries queries, ChartFieldUsageWriter fieldUsageWriter,
-            ChartSpecValidator specValidator, DatasetDirectory datasets, UserDirectory users, OwnershipGuard ownership,
+            QueryService queryService, DatasetDirectory datasets, UserDirectory users, OwnershipGuard ownership,
             ReferenceRegistry references, Clock clock) {
         this.repository = repository;
         this.queries = queries;
         this.fieldUsageWriter = fieldUsageWriter;
-        this.specValidator = specValidator;
+        this.queryService = queryService;
         this.datasets = datasets;
         this.users = users;
         this.ownership = ownership;
@@ -89,20 +103,22 @@ public class ChartService {
     }
 
     /**
-     * openapi {@code createChart} (PRD US-51): validates spec (422 {@code CHART_SPEC_INVALID}), inserts {@code chart}
-     * root and rewrites {@code chart_field_usage} in one transaction. Duplicate names are allowed (PRD §2.8); users may
-     * build charts on another user's dataset.
+     * openapi {@code createChart} (PRD US-51): validates spec via R1～R19 (422 {@code CHART_SPEC_INVALID}), stores the
+     * normalised spec, inserts {@code chart} root and rewrites {@code chart_field_usage} in one transaction. Duplicate
+     * names are allowed (PRD §2.8); users may build charts on another user's dataset.
      */
     @Transactional
     public ChartResponse create(ChartRequests.Create request, CurrentUser actor) {
-        ChartSpecValidator.ValidatedChartSpec validated = specValidator.validate(request.spec());
+        ResolvedSpec resolved = queryService.validateSpec(request.spec());
+        ChartSpecJson normalizedSpec = normalizedSpecJson(resolved);
+        Set<Long> referencedFields = resolved.referencedFieldIds();
         Instant now = now();
-        Chart toSave = Chart.create(request.name().strip(), request.description(), validated.chartType(),
-                validated.datasetId(), validated.specVersion(), validated.normalizedSpec(), actor.id(), now);
+        Chart toSave = Chart.create(request.name().strip(), request.description(), resolved.chartType(),
+                resolved.datasetId(), resolved.spec().specVersion(), normalizedSpec, actor.id(), now);
         Chart saved = saveRoot(toSave);
-        replaceFieldUsage(saved.id(), validated.referencedFieldIds());
+        replaceFieldUsage(saved.id(), referencedFields);
         log.info("chart created id={} type={} datasetId={} fields={}", saved.id(), saved.chartType(),
-                saved.datasetId(), validated.referencedFieldIds().size());
+                saved.datasetId(), referencedFields.size());
         return response(saved);
     }
 
@@ -121,14 +137,16 @@ public class ChartService {
         Chart current = load(id);
         ownership.requireCanModify(current, actor);
         OptimisticLocks.requireVersion(request.version(), current.version());
-        ChartSpecValidator.ValidatedChartSpec validated = specValidator.validate(request.spec());
-        Chart changed = current.withChanges(request.name().strip(), request.description(), validated.chartType(),
-                validated.datasetId(), validated.specVersion(), validated.normalizedSpec(), request.version(), now());
+        ResolvedSpec resolved = queryService.validateSpec(request.spec());
+        ChartSpecJson normalizedSpec = normalizedSpecJson(resolved);
+        Set<Long> referencedFields = resolved.referencedFieldIds();
+        Chart changed = current.withChanges(request.name().strip(), request.description(), resolved.chartType(),
+                resolved.datasetId(), resolved.spec().specVersion(), normalizedSpec, request.version(), now());
         Chart saved = OptimisticLocks.save(() -> saveRoot(changed), () -> queries.findVersion(id),
                 NotFoundDetails.ResourceType.CHART);
-        replaceFieldUsage(saved.id(), validated.referencedFieldIds());
+        replaceFieldUsage(saved.id(), referencedFields);
         log.info("chart updated id={} type={} datasetId={} fields={}", id, saved.chartType(), saved.datasetId(),
-                validated.referencedFieldIds().size());
+                referencedFields.size());
         return response(saved);
     }
 
@@ -153,7 +171,33 @@ public class ChartService {
         log.info("chart deleted id={}", id);
     }
 
+    /**
+     * openapi {@code previewChart} (PRD US-49): ad-hoc query on an unsaved spec for ADMIN and EDITOR, without writing
+     * anything to the metadata database. No {@code @Transactional} so external query execution never holds a metadb
+     * connection.
+     */
+    public QueryResult preview(ChartRequests.Preview request, CurrentUser actor) {
+        return queryService.run(ChartQuery.preview(request.spec()),
+                new QueryContext(actor.id(), actor.role(), QueryEntry.CHART_PREVIEW));
+    }
+
+    /**
+     * openapi {@code getChartData} (PRD US-51): executes only the chart's saved spec for any authenticated role
+     * (including VIEWER). Re-validates R1～R19 inside {@link QueryService} so lowered {@code BI_QUERY_MAX_ROWS} or
+     * changed datasets fail cleanly with 422 {@code CHART_SPEC_INVALID}. No outer {@code @Transactional} so the metadb
+     * connection is returned before querying the user datasource.
+     */
+    public QueryResult getData(long id, CurrentUser reader) {
+        Chart chart = load(id);
+        return queryService.run(ChartQuery.data(chart.spec().value()),
+                new QueryContext(reader.id(), reader.role(), QueryEntry.CHART_DATA));
+    }
+
     // ---- helpers ---------------------------------------------------------------------------------
+
+    private static ChartSpecJson normalizedSpecJson(ResolvedSpec resolved) {
+        return new ChartSpecJson(JSON.valueToTree(resolved.spec()));
+    }
 
     private Chart saveRoot(Chart chart) {
         try {
@@ -164,20 +208,19 @@ public class ChartService {
             }
             if (IntegrityViolations.isForeignKeyViolation(e, DATASET_FOREIGN_KEY)) {
                 throw new ApiException(ErrorCode.CHART_SPEC_INVALID, "引用的数据集不存在",
-                        new ChartSpecInvalidDetails("datasetId", ChartSpecInvalidDetails.DATASET_NOT_FOUND),
-                        Map.of(), e);
+                        new SpecError("datasetId", ChartSpecErrorReason.DATASET_NOT_FOUND), Map.of(), e);
             }
             throw e;
         }
     }
 
-    private void replaceFieldUsage(long chartId, List<Long> fieldIds) {
+    private void replaceFieldUsage(long chartId, Collection<Long> fieldIds) {
         try {
             fieldUsageWriter.replace(chartId, fieldIds);
         } catch (DataIntegrityViolationException e) {
             if (IntegrityViolations.isForeignKeyViolation(e, FIELD_USAGE_FOREIGN_KEY)) {
                 throw new ApiException(ErrorCode.CHART_SPEC_INVALID, "引用的字段不存在",
-                        new ChartSpecInvalidDetails("", ChartSpecInvalidDetails.FIELD_NOT_FOUND), Map.of(), e);
+                        new SpecError("", ChartSpecErrorReason.FIELD_NOT_FOUND), Map.of(), e);
             }
             throw e;
         }

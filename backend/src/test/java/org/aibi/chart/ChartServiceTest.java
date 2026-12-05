@@ -29,10 +29,26 @@ import org.aibi.common.reference.ResourceInUseDetails;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.security.Role;
+import org.aibi.common.type.DataType;
 import org.aibi.dataset.api.DatasetDirectory;
+import org.aibi.query.QueryService;
+import org.aibi.query.request.ChartQuery;
+import org.aibi.query.request.QueryContext;
+import org.aibi.query.request.QueryEntry;
+import org.aibi.query.result.Aggregation;
+import org.aibi.query.result.QueryResult;
+import org.aibi.query.spec.ChartSpec;
+import org.aibi.query.spec.ChartSpecErrorReason;
+import org.aibi.query.spec.ChartType;
+import org.aibi.query.spec.ResolvedSpec;
+import org.aibi.query.spec.SpecError;
+import org.aibi.query.spi.DatasetKind;
+import org.aibi.query.spi.DatasetLookup;
+import org.aibi.query.spi.FieldRole;
 import org.aibi.user.api.UserDirectory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.postgresql.util.PSQLException;
 import org.postgresql.util.ServerErrorMessage;
@@ -43,8 +59,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Unit tests for {@link ChartService} and {@link BasicChartSpecValidator}: ordering of checks (404 → 403 → 409 → 422),
- * write order (root before {@code chart_field_usage}), and constraint-name FK translation (架构 §2.5.4).
+ * Unit tests for {@link ChartService}: ordering of checks (404 → 403 → 409 → 422), write order (root before
+ * {@code chart_field_usage}), spec normalization, constraint-name FK translation (架构 §2.5.4), and {@code preview} /
+ * {@code getData} delegation to {@link QueryService}.
  */
 class ChartServiceTest {
 
@@ -53,11 +70,12 @@ class ChartServiceTest {
     private static final CurrentUser ADMIN = new CurrentUser(1L, Role.ADMIN);
     private static final CurrentUser OWNER = new CurrentUser(2L, Role.EDITOR);
     private static final CurrentUser OTHER_EDITOR = new CurrentUser(3L, Role.EDITOR);
+    private static final CurrentUser VIEWER = new CurrentUser(4L, Role.VIEWER);
 
     private ChartRepository repository;
     private ChartQueries queries;
     private ChartFieldUsageWriter fieldUsageWriter;
-    private ChartSpecValidator specValidator;
+    private QueryService queryService;
     private DatasetDirectory datasets;
     private UserDirectory users;
     private ChartService service;
@@ -67,19 +85,21 @@ class ChartServiceTest {
         repository = mock(ChartRepository.class);
         queries = mock(ChartQueries.class);
         fieldUsageWriter = mock(ChartFieldUsageWriter.class);
-        specValidator = mock(ChartSpecValidator.class);
+        queryService = mock(QueryService.class);
         datasets = mock(DatasetDirectory.class);
         users = mock(UserDirectory.class);
-        service = new ChartService(repository, queries, fieldUsageWriter, specValidator, datasets, users,
+        service = new ChartService(repository, queries, fieldUsageWriter, queryService, datasets, users,
                 new OwnershipGuard(), new ReferenceRegistry(List.of()), Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     @Test
-    void createValidatesWritesRootBeforeFieldUsageAndTrimsName() {
-        JsonNode raw = kpiSpec(10L, 101L);
-        var validated = new ChartSpecValidator.ValidatedChartSpec(1, ChartType.KPI, 10L,
-                new ChartSpecJson(raw), List.of(101L));
-        when(specValidator.validate(raw)).thenReturn(validated);
+    void createValidatesNormalizesSpecWritesRootBeforeFieldUsageAndTrimsName() {
+        // Raw spec carries an unknown field and omits optional filters; resolved spec strips unknown and normalizes filters=[]
+        JsonNode raw = JSON.readTree("""
+                {"specVersion":1,"chartType":"KPI","datasetId":10,"measures":[{"fieldId":101,"aggregation":"SUM"}],"extra":"drop"}
+                """);
+        ResolvedSpec resolved = resolvedKpi(10L, 101L);
+        when(queryService.validateSpec(raw)).thenReturn(resolved);
         when(repository.save(any())).thenAnswer(inv -> {
             Chart c = inv.getArgument(0);
             return new Chart(50L, c.name(), c.description(), c.chartType(), c.datasetId(), c.specVersion(),
@@ -98,10 +118,14 @@ class ChartServiceTest {
         assertThat(resp.datasetName()).isEqualTo("订单表");
         assertThat(resp.ownerName()).isEqualTo("编辑者");
         assertThat(resp.version()).isZero();
+        assertThat(resp.spec().has("extra")).isFalse();
+        assertThat(resp.spec().get("filters").isArray()).isTrue();
+        assertThat(resp.spec().get("filters")).isEmpty();
+        assertThat(resp.spec().has("limit")).isFalse();
 
         InOrder order = inOrder(repository, fieldUsageWriter);
         order.verify(repository).save(any());
-        order.verify(fieldUsageWriter).replace(50L, List.of(101L));
+        order.verify(fieldUsageWriter).replace(eq(50L), eq(resolved.referencedFieldIds()));
     }
 
     @Test
@@ -132,7 +156,7 @@ class ChartServiceTest {
                 .extracting(e -> ((VersionConflictException) e).currentVersion())
                 .isEqualTo(2L);
 
-        verify(specValidator, never()).validate(any());
+        verify(queryService, never()).validateSpec(any());
         verify(repository, never()).save(any());
         verify(fieldUsageWriter, never()).replace(any(Long.class), anyCollection());
     }
@@ -142,8 +166,7 @@ class ChartServiceTest {
         Chart existing = existingChart(50L, OWNER.id(), 1L);
         JsonNode raw = kpiSpec(10L, 102L);
         when(repository.findById(50L)).thenReturn(Optional.of(existing));
-        when(specValidator.validate(raw)).thenReturn(new ChartSpecValidator.ValidatedChartSpec(1, ChartType.KPI, 10L,
-                new ChartSpecJson(raw), List.of(102L)));
+        when(queryService.validateSpec(raw)).thenReturn(resolvedKpi(10L, 102L));
         when(repository.save(any())).thenThrow(new OptimisticLockingFailureException("stale"));
         when(queries.findVersion(50L)).thenReturn(Optional.of(2L));
 
@@ -158,9 +181,7 @@ class ChartServiceTest {
     @Test
     void translatesForeignKeyViolationsByConstraintNameOnWriteAndDelete() {
         JsonNode raw = kpiSpec(10L, 101L);
-        var validated = new ChartSpecValidator.ValidatedChartSpec(1, ChartType.KPI, 10L,
-                new ChartSpecJson(raw), List.of(101L));
-        when(specValidator.validate(raw)).thenReturn(validated);
+        when(queryService.validateSpec(raw)).thenReturn(resolvedKpi(10L, 101L));
 
         // fk_chart_dataset_id -> 422 CHART_SPEC_INVALID (datasetId, DATASET_NOT_FOUND)
         doThrow(fkViolation("23503", "fk_chart_dataset_id")).when(repository).save(any());
@@ -170,7 +191,7 @@ class ChartServiceTest {
                     ApiException api = (ApiException) e;
                     assertThat(api.code()).isEqualTo(ErrorCode.CHART_SPEC_INVALID);
                     assertThat(api.details()).isEqualTo(
-                            new ChartSpecInvalidDetails("datasetId", ChartSpecInvalidDetails.DATASET_NOT_FOUND));
+                            new SpecError("datasetId", ChartSpecErrorReason.DATASET_NOT_FOUND));
                 });
 
         // fk_chart_owner_id -> 401 UNAUTHENTICATED
@@ -190,7 +211,7 @@ class ChartServiceTest {
                     ApiException api = (ApiException) e;
                     assertThat(api.code()).isEqualTo(ErrorCode.CHART_SPEC_INVALID);
                     assertThat(api.details()).isEqualTo(
-                            new ChartSpecInvalidDetails("", ChartSpecInvalidDetails.FIELD_NOT_FOUND));
+                            new SpecError("", ChartSpecErrorReason.FIELD_NOT_FOUND));
                 });
 
         // Delete: fk_dashboard_chart_chart_id -> 409 RESOURCE_IN_USE (no list)
@@ -211,42 +232,52 @@ class ChartServiceTest {
     }
 
     @Test
-    void basicSpecValidatorRejectsBadVersionStructurePieAndMissingDataset() {
-        BasicChartSpecValidator validator = new BasicChartSpecValidator(datasets);
-        when(datasets.findNames(List.of(10L))).thenReturn(Map.of(10L, "orders"));
-        when(datasets.findNames(List.of(999L))).thenReturn(Map.of());
+    void previewAndGetDataDelegateThroughQueryServiceWithMatchingEntries() {
+        JsonNode adHocSpec = kpiSpec(10L, 101L);
+        QueryResult expected = new QueryResult(List.of(), List.of(), false, 1);
+        when(queryService.run(any(), any())).thenReturn(expected);
 
-        assertSpecError(() -> validator.validate(JSON.readTree("[]")), "", "INVALID_STRUCTURE");
-        assertSpecError(() -> validator.validate(JSON.readTree("""
-                {"chartType":"KPI","datasetId":10}""")), "specVersion", "INVALID_STRUCTURE");
-        assertSpecError(() -> validator.validate(JSON.readTree("""
-                {"specVersion":2,"chartType":"KPI","datasetId":10}""")), "specVersion", "SPEC_VERSION_UNSUPPORTED");
-        assertSpecError(() -> validator.validate(JSON.readTree("""
-                {"specVersion":"1","chartType":"KPI","datasetId":10}""")), "specVersion", "SPEC_VERSION_UNSUPPORTED");
-        assertSpecError(() -> validator.validate(JSON.readTree("""
-                {"specVersion":1,"chartType":"SCATTER","datasetId":10}""")), "chartType", "INVALID_STRUCTURE");
-        assertSpecError(() -> validator.validate(JSON.readTree("""
-                {"specVersion":1,"chartType":"PIE","datasetId":10}""")), "chartType", "INVALID_STRUCTURE");
-        assertSpecError(() -> validator.validate(JSON.readTree("""
-                {"specVersion":1,"chartType":"KPI","datasetId":0}""")), "datasetId", "INVALID_STRUCTURE");
-        assertSpecError(() -> validator.validate(JSON.readTree("""
-                {"specVersion":1,"chartType":"KPI","datasetId":999}""")), "datasetId", "DATASET_NOT_FOUND");
+        QueryResult previewResult = service.preview(new ChartRequests.Preview(adHocSpec), OWNER);
+        assertThat(previewResult).isSameAs(expected);
 
-        var ok = validator.validate(kpiSpec(10L, 101L));
-        assertThat(ok.specVersion()).isEqualTo(1);
-        assertThat(ok.chartType()).isEqualTo(ChartType.KPI);
-        assertThat(ok.datasetId()).isEqualTo(10L);
-        assertThat(ok.referencedFieldIds()).containsExactly(101L);
-    }
+        ArgumentCaptor<ChartQuery> reqCaptor = ArgumentCaptor.forClass(ChartQuery.class);
+        ArgumentCaptor<QueryContext> ctxCaptor = ArgumentCaptor.forClass(QueryContext.class);
+        verify(queryService).run(reqCaptor.capture(), ctxCaptor.capture());
+        assertThat(reqCaptor.getValue().entry()).isEqualTo(QueryEntry.CHART_PREVIEW);
+        assertThat(reqCaptor.getValue().spec()).isEqualTo(adHocSpec);
+        assertThat(reqCaptor.getValue().extraFilters()).isEmpty();
+        assertThat(ctxCaptor.getValue()).isEqualTo(new QueryContext(OWNER.id(), OWNER.role(), QueryEntry.CHART_PREVIEW));
+        verify(repository, never()).save(any());
 
-    private static void assertSpecError(Runnable call, String expectedPath, String expectedReason) {
-        assertThatThrownBy(call::run)
+        // getData: missing chart -> 404 CHART
+        when(repository.findById(999L)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.getData(999L, VIEWER))
                 .isInstanceOf(ApiException.class)
                 .satisfies(e -> {
                     ApiException api = (ApiException) e;
-                    assertThat(api.code()).isEqualTo(ErrorCode.CHART_SPEC_INVALID);
-                    assertThat(api.details()).isEqualTo(new ChartSpecInvalidDetails(expectedPath, expectedReason));
+                    assertThat(api.code()).isEqualTo(ErrorCode.NOT_FOUND);
+                    assertThat(api.details()).isEqualTo(new NotFoundDetails(NotFoundDetails.ResourceType.CHART));
                 });
+
+        // getData: saved chart -> runs saved spec with CHART_DATA and reader's role
+        Chart saved = existingChart(50L, OWNER.id(), 0L);
+        when(repository.findById(50L)).thenReturn(Optional.of(saved));
+        QueryResult dataResult = service.getData(50L, VIEWER);
+        assertThat(dataResult).isSameAs(expected);
+
+        verify(queryService).run(
+                ChartQuery.data(saved.spec().value()),
+                new QueryContext(VIEWER.id(), VIEWER.role(), QueryEntry.CHART_DATA));
+    }
+
+    private static ResolvedSpec resolvedKpi(long datasetId, long fieldId) {
+        DatasetLookup.Field field = new DatasetLookup.Field(fieldId, "amount", 1, DataType.DECIMAL, false,
+                "金额", FieldRole.MEASURE, Aggregation.SUM, false);
+        DatasetLookup.Dataset dataset = new DatasetLookup.Dataset(datasetId, 1L, DatasetKind.TABLE, "sample",
+                "sales_orders", null, List.of(field));
+        ChartSpec.Kpi spec = new ChartSpec.Kpi(1, ChartType.KPI, datasetId,
+                List.of(new ChartSpec.Measure(fieldId, Aggregation.SUM)), List.of(), null, null);
+        return new ResolvedSpec(spec, dataset, Map.of(fieldId, field));
     }
 
     private static JsonNode kpiSpec(long datasetId, long fieldId) {

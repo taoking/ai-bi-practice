@@ -3,6 +3,7 @@ package org.aibi.chart;
 import java.time.Instant;
 
 import org.aibi.common.security.OwnedResource;
+import org.aibi.query.spec.ChartType;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.annotation.Version;
 import org.springframework.data.relational.core.mapping.Table;

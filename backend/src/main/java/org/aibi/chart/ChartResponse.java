@@ -2,6 +2,8 @@ package org.aibi.chart;
 
 import java.time.Instant;
 
+import org.aibi.query.spec.ChartType;
+
 import tools.jackson.databind.JsonNode;
 
 /**

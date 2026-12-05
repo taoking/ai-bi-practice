@@ -8,13 +8,22 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 
-import org.junit.jupiter.api.Test;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.web.PageQuery;
+import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.QueryResult;
+import org.aibi.query.result.TimeGrain;
+import org.aibi.query.spec.ChartSpec;
+import org.aibi.query.spec.FilterOperator;
+import org.aibi.query.spec.SortDirection;
+import org.aibi.query.spec.TableMode;
+import org.junit.jupiter.api.Test;
 import org.springdoc.core.customizers.OpenApiCustomizer;
 import org.springdoc.core.utils.SpringDocUtils;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -28,6 +37,7 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.csrf.CsrfToken;
 
+import io.swagger.v3.oas.models.media.Discriminator;
 import io.swagger.v3.oas.models.media.JsonSchema;
 import io.swagger.v3.oas.models.media.Schema;
 import tools.jackson.databind.JsonNode;
@@ -45,7 +55,10 @@ import tools.jackson.databind.json.JsonMapper;
  * clients; {@link PageQuery} is built by
  * {@code PageQueryArgumentResolver} from the raw query parameters that {@link PageQueryParams} lists. The cells of
  * {@link QueryResult#rows()} are {@code Object} to Java; {@link ApiDocsAccess#queryResultCells()} gives them the type
- * that {@code RowsSerializer} actually writes ({@code CellValue} in openapi.yaml).
+ * that {@code RowsSerializer} actually writes ({@code CellValue} in openapi.yaml). Likewise, chart request/response
+ * {@code spec} fields are declared as Jackson 3 {@link JsonNode} so invalid specs reach the spec validator as 422
+ * instead of failing MVC binding as 400 (架构 §2.6.2); {@link ApiDocsAccess#chartSpecSchema()} describes them as the
+ * {@code ChartSpec} discriminated union actually parsed by {@code ChartSpecParser}.
  *
  * <p>The application's security chain denies everything outside {@code /api/**}; {@link ApiDocsAccess}
  * opens {@code /v3/api-docs} in this test only (production has neither springdoc nor this chain).
@@ -64,6 +77,8 @@ class OpenApiExportIT {
     static final Path EXPORT = Path.of("target", "openapi-actual.json");
     /** openapi.yaml {@code CellValue}: what {@code RowsSerializer} writes for a cell (PRD US-24). */
     static final List<String> CELL_TYPES = List.of("string", "number", "boolean", "null");
+    /** openapi.yaml {@code ScalarValue}: filter values inside {@code ChartSpec}. */
+    static final List<String> SCALAR_TYPES = List.of("string", "number", "boolean");
 
     @LocalServerPort
     int port;
@@ -82,10 +97,18 @@ class OpenApiExportIT {
         assertThat(api.at("/paths/~1api~1auth~1login/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1auth~1logout/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1auth~1me/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1charts/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1charts/post").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1charts~1preview/post").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1charts~1{id}/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1charts~1{id}/put").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1charts~1{id}/delete").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1charts~1{id}~1data/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1error").isMissingNode()).isTrue();
         JsonNode cell = api.at("/components/schemas/" + QueryResult.class.getName() + "/properties/rows/items/items/type");
         assertThat(cell.isArray()).as("QueryResult cell type: %s", cell).isTrue();
         assertThat(cell.values().stream().map(JsonNode::asString).toList()).containsExactlyElementsOf(CELL_TYPES);
+        assertThat(api.at("/components/schemas/ChartSpec/oneOf")).hasSize(5);
 
         Files.createDirectories(EXPORT.getParent());
         Files.writeString(EXPORT, response.body());
@@ -99,7 +122,14 @@ class OpenApiExportIT {
     }
 
     @TestConfiguration(proxyBeanMethods = false)
+    @SuppressWarnings({"rawtypes", "unchecked"})
     static class ApiDocsAccess {
+
+        private static final List<String> CHART_SPEC_HOLDERS = List.of(
+                "org.aibi.chart.ChartRequests.Create",
+                "org.aibi.chart.ChartRequests.Update",
+                "org.aibi.chart.ChartRequests.Preview",
+                "org.aibi.chart.ChartResponse");
 
         static {
             SpringDocUtils.getConfig()
@@ -124,12 +154,227 @@ class OpenApiExportIT {
             };
         }
 
+        /**
+         * Chart endpoints receive/return {@code spec} as raw {@link JsonNode} so invalid specs are handled as 422
+         * {@code CHART_SPEC_INVALID} (架构 §2.6.2). Replace the reflected {@code JsonNode} schema with the actual
+         * {@code ChartSpec} union accepted and produced by {@code ChartSpecParser} / {@link ChartSpec}.
+         */
+        @Bean
+        @SuppressWarnings({"rawtypes", "unchecked"})
+        OpenApiCustomizer chartSpecSchema() {
+            return api -> {
+                Map<String, Schema> schemas = api.getComponents().getSchemas();
+                if (schemas == null) {
+                    return;
+                }
+                schemas.put("TableChartSpec", tableChartSpec());
+                schemas.put("BarChartSpec", barChartSpec());
+                schemas.put("LineChartSpec", lineChartSpec());
+                schemas.put("KpiChartSpec", kpiChartSpec());
+                schemas.put("PieChartSpec", pieChartSpec());
+
+                Map<String, String> mapping = new LinkedHashMap<>();
+                mapping.put("TABLE", "#/components/schemas/TableChartSpec");
+                mapping.put("BAR", "#/components/schemas/BarChartSpec");
+                mapping.put("LINE", "#/components/schemas/LineChartSpec");
+                mapping.put("KPI", "#/components/schemas/KpiChartSpec");
+                mapping.put("PIE", "#/components/schemas/PieChartSpec");
+
+                Schema<?> chartSpec = new JsonSchema()
+                        .oneOf(List.of(
+                                ref("TableChartSpec"),
+                                ref("BarChartSpec"),
+                                ref("LineChartSpec"),
+                                ref("KpiChartSpec"),
+                                ref("PieChartSpec")))
+                        .discriminator(new Discriminator().propertyName("chartType").mapping(mapping));
+                schemas.put("ChartSpec", chartSpec);
+
+                for (String holder : CHART_SPEC_HOLDERS) {
+                    Schema<?> schema = schemas.get(holder);
+                    if (schema != null && schema.getProperties() != null && schema.getProperties().containsKey("spec")) {
+                        schema.getProperties().put("spec", ref("ChartSpec"));
+                    }
+                }
+                schemas.remove(JsonNode.class.getName());
+            };
+        }
+
         @Bean
         @Order(Ordered.HIGHEST_PRECEDENCE)
         SecurityFilterChain apiDocs(HttpSecurity http) throws Exception {
             return http.securityMatcher("/v3/api-docs/**")
                     .authorizeHttpRequests(a -> a.anyRequest().permitAll())
                     .build();
+        }
+
+        private static Schema ref(String name) {
+            return new Schema<>().$ref("#/components/schemas/" + name);
+        }
+
+        private static Schema tableChartSpec() {
+            Schema options = objectSchema(Map.of("pageSize", intEnum(List.of(20, 50, 100))), List.of());
+            Map<String, Schema> props = new LinkedHashMap<>();
+            props.put("specVersion", intSchema());
+            props.put("chartType", stringSchema());
+            props.put("datasetId", intSchema());
+            props.put("mode", enumSchema(TableMode.values()));
+            props.put("columns", arrayOf(columnRefSchema()));
+            props.put("dimensions", arrayOf(dimensionSchema()));
+            props.put("measures", arrayOf(measureSchema()));
+            props.put("filters", arrayOf(filterSchema()));
+            props.put("sorts", arrayOf(sortSchema()));
+            props.put("limit", intSchema());
+            props.put("options", options);
+            return objectSchema(props, List.of("specVersion", "chartType", "datasetId", "mode"));
+        }
+
+        private static Schema barChartSpec() {
+            Map<String, Schema> optProps = new LinkedHashMap<>();
+            optProps.put("orientation", enumSchema(ChartSpec.BarOrientation.values()));
+            optProps.put("stacking", enumSchema(ChartSpec.BarStacking.values()));
+            optProps.put("showLegend", boolSchema());
+            optProps.put("showLabels", boolSchema());
+            Map<String, Schema> props = new LinkedHashMap<>();
+            props.put("specVersion", intSchema());
+            props.put("chartType", stringSchema());
+            props.put("datasetId", intSchema());
+            props.put("dimensions", arrayOf(dimensionSchema()));
+            props.put("measures", arrayOf(measureSchema()));
+            props.put("series", arrayOf(dimensionSchema()));
+            props.put("filters", arrayOf(filterSchema()));
+            props.put("sorts", arrayOf(sortSchema()));
+            props.put("limit", intSchema());
+            props.put("options", objectSchema(optProps, List.of()));
+            return objectSchema(props, List.of("specVersion", "chartType", "datasetId", "dimensions", "measures"));
+        }
+
+        private static Schema lineChartSpec() {
+            Map<String, Schema> optProps = new LinkedHashMap<>();
+            optProps.put("area", boolSchema());
+            optProps.put("stacked", boolSchema());
+            optProps.put("smooth", boolSchema());
+            optProps.put("showPoints", boolSchema());
+            optProps.put("showLegend", boolSchema());
+            Map<String, Schema> props = new LinkedHashMap<>();
+            props.put("specVersion", intSchema());
+            props.put("chartType", stringSchema());
+            props.put("datasetId", intSchema());
+            props.put("dimensions", arrayOf(dimensionSchema()));
+            props.put("measures", arrayOf(measureSchema()));
+            props.put("series", arrayOf(dimensionSchema()));
+            props.put("filters", arrayOf(filterSchema()));
+            props.put("sorts", arrayOf(sortSchema()));
+            props.put("limit", intSchema());
+            props.put("options", objectSchema(optProps, List.of()));
+            return objectSchema(props, List.of("specVersion", "chartType", "datasetId", "dimensions", "measures"));
+        }
+
+        private static Schema kpiChartSpec() {
+            Schema target = new JsonSchema().types(new LinkedHashSet<>(List.of("number", "null")));
+            Map<String, Schema> props = new LinkedHashMap<>();
+            props.put("specVersion", intSchema());
+            props.put("chartType", stringSchema());
+            props.put("datasetId", intSchema());
+            props.put("measures", arrayOf(measureSchema()));
+            props.put("filters", arrayOf(filterSchema()));
+            props.put("limit", intSchema());
+            props.put("options", objectSchema(Map.of("target", target), List.of()));
+            return objectSchema(props, List.of("specVersion", "chartType", "datasetId", "measures"));
+        }
+
+        private static Schema pieChartSpec() {
+            Map<String, Schema> optProps = new LinkedHashMap<>();
+            optProps.put("donut", boolSchema());
+            optProps.put("showPercent", boolSchema());
+            Map<String, Schema> props = new LinkedHashMap<>();
+            props.put("specVersion", intSchema());
+            props.put("chartType", stringSchema());
+            props.put("datasetId", intSchema());
+            props.put("dimensions", arrayOf(dimensionSchema()));
+            props.put("measures", arrayOf(measureSchema()));
+            props.put("filters", arrayOf(filterSchema()));
+            props.put("limit", intSchema());
+            props.put("options", objectSchema(optProps, List.of()));
+            return objectSchema(props, List.of("specVersion", "chartType", "datasetId", "dimensions", "measures"));
+        }
+
+        private static Schema dimensionSchema() {
+            Map<String, Schema> props = new LinkedHashMap<>();
+            props.put("fieldId", intSchema());
+            props.put("timeGrain", enumSchema(TimeGrain.values()));
+            return objectSchema(props, List.of("fieldId"));
+        }
+
+        private static Schema measureSchema() {
+            Map<String, Schema> props = new LinkedHashMap<>();
+            props.put("fieldId", intSchema());
+            props.put("aggregation", enumSchema(Aggregation.values()));
+            return objectSchema(props, List.of("fieldId", "aggregation"));
+        }
+
+        private static Schema columnRefSchema() {
+            return objectSchema(Map.of("fieldId", intSchema()), List.of("fieldId"));
+        }
+
+        private static Schema filterSchema() {
+            Map<String, Schema> props = new LinkedHashMap<>();
+            props.put("fieldId", intSchema());
+            props.put("operator", enumSchema(FilterOperator.values()));
+            props.put("values", arrayOf(new JsonSchema().types(new LinkedHashSet<>(SCALAR_TYPES))));
+            return objectSchema(props, List.of("fieldId", "operator"));
+        }
+
+        private static Schema sortSchema() {
+            Map<String, Schema> props = new LinkedHashMap<>();
+            props.put("fieldId", intSchema());
+            props.put("aggregation", enumSchema(Aggregation.values()));
+            props.put("direction", enumSchema(SortDirection.values()));
+            return objectSchema(props, List.of("fieldId", "direction"));
+        }
+
+        @SuppressWarnings({"rawtypes", "unchecked"})
+        private static Schema objectSchema(Map<String, Schema> properties, List<String> required) {
+            Schema schema = new JsonSchema().types(new LinkedHashSet<>(List.of("object")));
+            schema.setProperties(new LinkedHashMap<>(properties));
+            if (!required.isEmpty()) {
+                schema.setRequired(required);
+            }
+            return schema;
+        }
+
+        @SuppressWarnings("rawtypes")
+        private static Schema arrayOf(Schema items) {
+            return new JsonSchema().types(new LinkedHashSet<>(List.of("array"))).items(items);
+        }
+
+        @SuppressWarnings("rawtypes")
+        private static Schema intSchema() {
+            return new JsonSchema().types(new LinkedHashSet<>(List.of("integer")));
+        }
+
+        @SuppressWarnings("rawtypes")
+        private static Schema stringSchema() {
+            return new JsonSchema().types(new LinkedHashSet<>(List.of("string")));
+        }
+
+        @SuppressWarnings("rawtypes")
+        private static Schema boolSchema() {
+            return new JsonSchema().types(new LinkedHashSet<>(List.of("boolean")));
+        }
+
+        @SuppressWarnings({"rawtypes", "unchecked"})
+        private static Schema enumSchema(Enum<?>[] values) {
+            Schema schema = stringSchema();
+            schema.setEnum(Arrays.stream(values).map(Enum::name).toList());
+            return schema;
+        }
+
+        @SuppressWarnings({"rawtypes", "unchecked"})
+        private static Schema intEnum(List<Integer> values) {
+            Schema schema = intSchema();
+            schema.setEnum(values);
+            return schema;
         }
     }
 }

@@ -6,6 +6,8 @@ import org.aibi.common.security.EditorOrAdmin;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.common.web.SortWhitelist;
+import org.aibi.query.result.QueryResult;
+import org.aibi.query.spec.ChartType;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -24,10 +26,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
 
 /**
- * {@code /api/charts/**} (openapi tag {@code charts}, PRD US-51, US-49).
- *
- * <p>Stage 1 exposes the 5 CRUD endpoints; Stage 2 adds {@code POST /api/charts/preview} and
- * {@code GET /api/charts/{id}/data} once #142's spec query entry lands on {@code main}.
+ * {@code /api/charts/**} (openapi tag {@code charts}, PRD US-49, US-51): all 7 chart CRUD and data endpoints.
  */
 @RestController
 class ChartController {
@@ -57,6 +56,13 @@ class ChartController {
         return ResponseEntity.status(HttpStatus.CREATED).body(service.create(body, user));
     }
 
+    /** {@code previewChart}: ADMIN and EDITOR; runs an unsaved spec through {@code QueryService} without saving. */
+    @EditorOrAdmin
+    @PostMapping(path = "/api/charts/preview", consumes = MediaType.APPLICATION_JSON_VALUE)
+    QueryResult preview(@Valid @RequestBody ChartRequests.Preview body, @AuthenticationPrincipal CurrentUser user) {
+        return service.preview(body, user);
+    }
+
     /** {@code getChart}: all roles. */
     @AnyRole
     @GetMapping("/api/charts/{id}")
@@ -79,5 +85,12 @@ class ChartController {
     ResponseEntity<Void> delete(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
         service.delete(id, user);
         return ResponseEntity.noContent().build();
+    }
+
+    /** {@code getChartData}: all roles; runs only the saved spec of the chart. */
+    @AnyRole
+    @GetMapping("/api/charts/{id}/data")
+    QueryResult data(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
+        return service.getData(id, user);
     }
 }
