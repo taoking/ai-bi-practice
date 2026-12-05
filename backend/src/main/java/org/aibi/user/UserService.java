@@ -1,10 +1,10 @@
 package org.aibi.user;
 
-import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Set;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.DuplicateNameDetails;
@@ -12,6 +12,7 @@ import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.NotFoundDetails;
 import org.aibi.common.error.ValidationFailedException;
+import org.aibi.common.persistence.IntegrityViolations;
 import org.aibi.common.persistence.OptimisticLocks;
 import org.aibi.common.reference.ReferenceRegistry;
 import org.aibi.common.reference.ReferencedType;
@@ -44,7 +45,9 @@ class UserService {
     static final String SELF_OPERATION_MESSAGE = "不能对自己执行此操作";
     /** PRD US-05: a user who still owns resources cannot be deleted; disabling is the alternative. */
     static final String IN_USE_MESSAGE = "该用户名下还有资源，不能删除，可以改为禁用该用户";
-    private static final String FOREIGN_KEY_VIOLATION = "23503";
+    /** The {@code owner_id} foreign keys of the resource tables, ON DELETE RESTRICT (数据模型 §6). */
+    private static final Set<String> OWNER_FOREIGN_KEYS = Set.of("fk_datasource_owner_id", "fk_dataset_owner_id",
+            "fk_chart_owner_id", "fk_dashboard_owner_id");
 
     private static final Logger log = LoggerFactory.getLogger(UserService.class);
 
@@ -137,7 +140,7 @@ class UserService {
         } catch (DataIntegrityViolationException e) {
             // A resource was given to this user after the check above: the owner_id foreign key (ON DELETE RESTRICT)
             // stops the delete. Without the list, as US-72's fallback (架构 §2.5.4, delete direction).
-            if (isForeignKeyViolation(e)) {
+            if (IntegrityViolations.isForeignKeyViolation(e, OWNER_FOREIGN_KEYS)) {
                 throw new ApiException(ErrorCode.RESOURCE_IN_USE, IN_USE_MESSAGE, ResourceInUseDetails.UNKNOWN,
                         java.util.Map.of(), e);
             }
@@ -220,18 +223,6 @@ class UserService {
     private static ValidationFailedException selfOperation(String field) {
         return new ValidationFailedException(List.of(
                 new FieldErrorItem(field, FieldErrorItem.SELF_OPERATION, SELF_OPERATION_MESSAGE)));
-    }
-
-    private static boolean isForeignKeyViolation(Throwable e) {
-        for (Throwable current = e; current != null; current = current.getCause()) {
-            if (current instanceof SQLException sql && FOREIGN_KEY_VIOLATION.equals(sql.getSQLState())) {
-                return true;
-            }
-            if (current.getCause() == current) {
-                break;
-            }
-        }
-        return false;
     }
 
     private static boolean hasCause(Throwable e, Class<? extends Throwable> type) {

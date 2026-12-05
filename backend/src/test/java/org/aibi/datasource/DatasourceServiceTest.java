@@ -10,7 +10,6 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import java.sql.SQLException;
 import java.time.Clock;
 import java.util.List;
 
@@ -26,6 +25,7 @@ import org.aibi.datasource.metadata.MetadataSyncService;
 import org.aibi.datasource.pool.DatasourcePoolRegistry;
 import org.aibi.datasource.test.ConnectionTester;
 import org.aibi.user.api.UserDirectory;
+import org.aibi.support.Violations;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -57,7 +57,7 @@ class DatasourceServiceTest {
 
     @Test
     void foreignKeyViolationOnDeleteIsResourceInUseWithoutList() {
-        DataIntegrityViolationException fk = violation("23503");
+        DataIntegrityViolationException fk = Violations.foreignKey("fk_dataset_datasource_id");
         doThrow(fk).when(repository).deleteById(ID);
 
         ApiException ex = catchThrowableOfType(ApiException.class, () -> service.delete(ID));
@@ -72,15 +72,10 @@ class DatasourceServiceTest {
 
     @Test
     void otherIntegrityViolationOnDeleteIsRethrown() {
-        DataIntegrityViolationException check = violation("23514");
+        DataIntegrityViolationException check = Violations.of("23514", "ck_something");
         doThrow(check).when(repository).deleteById(ID);
 
         assertThatThrownBy(() -> service.delete(ID)).isSameAs(check);
         verify(pools, never()).evict(anyLong());
-    }
-
-    /** As Spring translates it: the driver's SQLException with its SQLState is the cause. */
-    private static DataIntegrityViolationException violation(String sqlState) {
-        return new DataIntegrityViolationException("violation", new SQLException("violation", sqlState));
     }
 }
