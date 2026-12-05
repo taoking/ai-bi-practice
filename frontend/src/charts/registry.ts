@@ -3,7 +3,8 @@
 // this file directly could see an empty registry). No `chartType === 'BAR'` branches outside the
 // modules: eslint.config.js enforces both.
 import type { ChartSpec, ChartType, QueryResult } from '../api/types'
-import { checkSpec, type SpecIssue, type SpecValidationContext } from '../spec/validate'
+import { TABLE_MODES, type TableMode } from '../spec/rules'
+import { checkSpec, type SpecField, type SpecIssue, type SpecValidationContext } from '../spec/validate'
 import type { AnyChartTypeModule, ChartRenderOutput, ChartSpecOf, ChartTypeModule } from './types'
 
 export interface ChartTypeRegistry {
@@ -19,6 +20,14 @@ export interface ChartTypeRegistry {
   render(spec: ChartSpec, result: QueryResult): ChartRenderOutput
   /** `migrateFrom` of the target type: switch `prev` to `to`. */
   migrate<T extends ChartType>(prev: ChartSpec, to: T): { spec: ChartSpecOf<T>; dropped: string[] }
+  /** The modes of a type (from its channels' `modes`, in contract order); `[]` when it has none. */
+  modes(type: ChartType): readonly TableMode[]
+  /** `switchMode` of the spec's type; `null` when the type has no modes. */
+  switchMode(
+    spec: ChartSpec,
+    mode: TableMode,
+    fields: readonly SpecField[],
+  ): { spec: ChartSpec; dropped: string[] } | null
   /**
    * The contract rules R1～R19 (unregistered types count as unknown, like the backend treats `PIE`
    * before Sprint 4), then the module's own checks once the spec is structurally valid and its
@@ -45,6 +54,15 @@ export function createChartTypeRegistry(): ChartTypeRegistry {
     list: () => [...modules.values()],
     render: (spec, result) => registry.get(spec.chartType).render(spec, result),
     migrate: (prev, to) => registry.get(to).migrateFrom(prev),
+    modes(type) {
+      const used = new Set(registry.get(type).channels.flatMap((c) => c.modes ?? []))
+      return TABLE_MODES.filter((m) => used.has(m))
+    },
+    switchMode(spec, mode, fields) {
+      // The module of `spec.chartType` handles that spec type (same reasoning as `get`).
+      const module = registry.get(spec.chartType) as unknown as ChartTypeModule
+      return module.switchMode ? module.switchMode(spec, mode, fields) : null
+    },
     validate(input, ctx) {
       const { issues, spec, fields } = checkSpec(input, { ...ctx, isChartTypeAvailable: registry.has })
       if (!spec || !fields) return issues

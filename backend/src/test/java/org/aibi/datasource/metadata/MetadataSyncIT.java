@@ -38,6 +38,7 @@ import org.aibi.common.crypto.CredentialCipher;
 import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceHandle;
+import org.aibi.datasource.api.SourceMetadata;
 import org.aibi.support.ApiClient;
 import org.aibi.support.MutableClock;
 import org.aibi.support.SampleMysql;
@@ -102,6 +103,9 @@ class MetadataSyncIT {
 
     @Autowired
     DatasourceCatalog catalog;
+
+    @Autowired
+    SourceMetadata sourceMetadata;
 
     @MockitoSpyBean
     SourceMetadataReader reader;
@@ -890,6 +894,50 @@ class MetadataSyncIT {
     private long runId(long datasourceId) {
         return jdbc.sql("SELECT run_id FROM datasource_sync WHERE datasource_id = ?").param(datasourceId)
                 .query(Long.class).single();
+    }
+
+    // ---- SourceMetadata for the query module (#140) ----------------------------------------------------
+
+    /**
+     * One {@code LEFT JOIN} statement (PR #161 review): the columns in ordinal order, a table without columns is
+     * found with none, and schema and name match exactly within the datasource.
+     */
+    @Test
+    void sourceMetadataReadsATableWithItsColumnsInOneStatement() {
+        long id = savePg();
+        long other = savePg();
+        long orders = insertSourceTable(id, "sample", "Orders");
+        insertSourceColumn(orders, "created_at", 3, "DATETIME", true);
+        insertSourceColumn(orders, "id", 1, "INTEGER", false);
+        insertSourceColumn(orders, "payload", 2, "UNKNOWN", false);
+        insertSourceTable(id, "sample", "empty");
+        insertSourceTable(other, "sample", "Orders");
+
+        assertThat(sourceMetadata.findTable(id, "sample", "Orders")).contains(new SourceMetadata.Table("sample",
+                "Orders", List.of(new SourceMetadata.Column("id", DataType.INTEGER, false),
+                        new SourceMetadata.Column("payload", DataType.UNKNOWN, false),
+                        new SourceMetadata.Column("created_at", DataType.DATETIME, true))));
+        assertThat(sourceMetadata.findTable(id, "sample", "empty"))
+                .contains(new SourceMetadata.Table("sample", "empty", List.of()));
+        assertThat(sourceMetadata.findTable(other, "sample", "Orders")).get()
+                .satisfies(t -> assertThat(t.columns()).isEmpty());
+        assertThat(sourceMetadata.findTable(id, "sample", "orders")).isEmpty();
+        assertThat(sourceMetadata.findTable(id, "Sample", "Orders")).isEmpty();
+        assertThat(sourceMetadata.findTable(id, "sample", "missing")).isEmpty();
+    }
+
+    private long insertSourceTable(long datasourceId, String schema, String table) {
+        return jdbc.sql("""
+                INSERT INTO source_table (datasource_id, schema_name, table_name, table_type)
+                VALUES (?, ?, ?, 'TABLE') RETURNING id""")
+                .params(datasourceId, schema, table).query(Long.class).single();
+    }
+
+    private void insertSourceColumn(long tableId, String name, int ordinal, String dataType, boolean tzAware) {
+        jdbc.sql("""
+                INSERT INTO source_column (table_id, column_name, ordinal_position, db_type, data_type, tz_aware, nullable)
+                VALUES (?, ?, ?, 'text', ?, ?, true)""")
+                .params(tableId, name, ordinal, dataType, tzAware).update();
     }
 
     /** Everything a sync could change for one datasource. */

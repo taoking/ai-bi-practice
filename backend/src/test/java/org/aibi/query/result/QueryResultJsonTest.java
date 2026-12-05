@@ -107,6 +107,34 @@ class QueryResultJsonTest {
                 .isEqualTo("{\"columns\":[],\"rows\":[],\"rowCount\":0,\"truncated\":false,\"limit\":0}");
     }
 
+    /** openapi.yaml: {@code ignoredFilterIds} appears only in dashboard chart data responses. */
+    @Test
+    void ignoredFilterIdsAreWrittenOnlyWhenSet() {
+        QueryResult plain = new QueryResult(List.of(), List.of(), false, 0);
+        QueryResult none = new QueryResult(List.of(), List.of(), false, 0, List.of());
+        QueryResult some = new QueryResult(List.of(), List.of(), false, 0, List.of("f-region", "f_2"));
+
+        assertThat(plain.ignoredFilterIds()).isNull();
+        assertThat(DEFAULT.readTree(DEFAULT.writeValueAsString(plain)).has("ignoredFilterIds")).isFalse();
+        assertThat(DEFAULT.writeValueAsString(none)).isEqualTo(
+                "{\"columns\":[],\"rows\":[],\"rowCount\":0,\"truncated\":false,\"limit\":0,\"ignoredFilterIds\":[]}");
+        JsonNode tree = DEFAULT.readTree(DEFAULT.writeValueAsString(some));
+        assertThat(tree.propertyNames()).containsExactly("columns", "rows", "rowCount", "truncated", "limit",
+                "ignoredFilterIds");
+        assertThat(tree.get("ignoredFilterIds").get(0).asString()).isEqualTo("f-region");
+        assertThat(tree.get("ignoredFilterIds").get(1).asString()).isEqualTo("f_2");
+    }
+
+    @Test
+    void ignoredFilterIdsAreCopied() {
+        List<String> ids = new ArrayList<>(List.of("f1"));
+        QueryResult result = new QueryResult(List.of(), List.of(), false, 0, ids);
+        ids.add("f2");
+
+        assertThat(result.ignoredFilterIds()).containsExactly("f1");
+        assertThatThrownBy(() -> result.ignoredFilterIds().add("f3")).isInstanceOf(UnsupportedOperationException.class);
+    }
+
     /** The result mapper never produces these (架构 §2.8.2); if it did, the response fails instead of guessing. */
     @Test
     void otherCellTypesAreABug() {

@@ -18,6 +18,7 @@ function barRegistry() {
     icon: defineComponent({ render: () => null }),
     channels: [],
     defaultOptions: () => ({}),
+    styleOptions: [],
     validate: () => [],
     render: () => ({ kind: 'kpi', label: '', value: null, dataType: 'DECIMAL' }),
     migrateFrom: () => ({

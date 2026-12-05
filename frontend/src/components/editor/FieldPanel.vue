@@ -4,9 +4,24 @@
 import { computed, ref } from 'vue'
 import { ElButton, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput } from 'element-plus'
 import type { DatasetField } from '../../api/types'
-import { DATA_TYPE_ICONS, DATA_TYPE_LABELS, DRAG_MIME, fieldGroups, ZONE_KEYS, ZONE_LABELS, type ZoneKey } from './fieldZoneState'
+import {
+  DATA_TYPE_ICONS,
+  DATA_TYPE_LABELS,
+  DEFAULT_ZONES,
+  DRAG_MIME,
+  fieldGroups,
+  type ZoneDef,
+  type ZoneKey,
+} from './fieldZoneState'
 
-const props = defineProps<{ fields: readonly DatasetField[] }>()
+const props = withDefaults(
+  defineProps<{
+    fields: readonly DatasetField[]
+    /** The zones the field menu offers ("添加到…"). */
+    zones?: readonly ZoneDef[]
+  }>(),
+  { zones: () => DEFAULT_ZONES },
+)
 
 const emit = defineEmits<{
   add: [fieldId: number, zone: ZoneKey]
@@ -100,13 +115,13 @@ function onCommand(field: DatasetField, zone: ZoneKey): void {
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item
-                  v-for="zone in ZONE_KEYS"
-                  :key="zone"
-                  :command="zone"
-                  :data-test="`add-to-${zone}`"
+                  v-for="zone in zones"
+                  :key="zone.key"
+                  :command="zone.key"
+                  :data-test="`add-to-${zone.key}`"
                   :data-field-id="field.id"
                 >
-                  添加到{{ ZONE_LABELS[zone] }}
+                  添加到{{ zone.label }}
                 </el-dropdown-item>
               </el-dropdown-menu>
             </template>

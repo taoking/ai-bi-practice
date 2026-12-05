@@ -1,9 +1,10 @@
 <script setup lang="ts">
-// The chart editor's field zone (PRD US-48): the field list on the left, the "维度", "度量" and
-// "筛选" zones on the right. v-model is the dimension, measure and filter parts of the spec;
-// every change is checked with the rest of the spec through the chart type registry
+// The chart editor's field zone (PRD US-48): the field list on the left, the zones on the right —
+// the chart type's channels (`zones`, from the registry's `ChannelDef`s) and "筛选"; without
+// `zones`, "维度", "度量" and "筛选". v-model is the channel and filter parts of the spec; every
+// change is checked with the rest of the spec through the chart type registry
 // (`chartTypes.validate`) and the issues are shown where they belong and emitted as `issues`.
-// Sprint 2 feeds it fixed fields (src/test/fixtures/datasets.ts); Sprint 3 the dataset API (CH-02b).
+// The chart editor (#146) feeds it the fields of GET /api/datasets/{id}.
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { Aggregation, ChartType, DatasetField, TimeGrain } from '../../api/types'
@@ -13,6 +14,9 @@ import ChannelZone from './ChannelZone.vue'
 import FieldPanel from './FieldPanel.vue'
 import {
   addField,
+  DEFAULT_ZONES,
+  isDimensionZone,
+  itemsOf,
   moveBetweenZones,
   moveItem,
   placeIssues,
@@ -20,10 +24,10 @@ import {
   setAggregation,
   setTimeGrain,
   validateFieldZone,
-  ZONE_KEYS,
   type DragSource,
   type EditResult,
   type FieldZoneValue,
+  type ZoneDef,
   type ZoneKey,
 } from './fieldZoneState'
 
@@ -39,8 +43,10 @@ const props = withDefaults(
     /** Defaults to the app's registry; tests and previews may pass their own. */
     registry?: ChartTypeRegistry
     maxRows?: number
+    /** The zones shown, in order; the editor passes the chart type's channels plus "筛选". */
+    zones?: readonly ZoneDef[]
   }>(),
-  { specRest: undefined, registry: () => chartTypes, maxRows: undefined },
+  { specRest: undefined, registry: () => chartTypes, maxRows: undefined, zones: () => DEFAULT_ZONES },
 )
 
 const emit = defineEmits<{
@@ -89,10 +95,10 @@ function onDrop(zone: ZoneKey, before: number | undefined): void {
     add(source.fieldId, zone, before)
     return
   }
-  const item = props.modelValue[source.zone][source.index]
+  const item = itemsOf(props.modelValue, source.zone)[source.index]
   if (!item) return
   if (source.zone === zone) {
-    update(moveItem(props.modelValue, zone, source.index, before ?? props.modelValue[zone].length))
+    update(moveItem(props.modelValue, zone, source.index, before ?? itemsOf(props.modelValue, zone).length))
     return
   }
   const field = fieldsById.value.get(item.fieldId)
@@ -101,6 +107,10 @@ function onDrop(zone: ZoneKey, before: number | undefined): void {
     return
   }
   apply(moveBetweenZones(props.modelValue, source.zone, source.index, zone, before, field))
+}
+
+function onTimeGrain(zone: ZoneKey, index: number, grain: TimeGrain | null): void {
+  if (isDimensionZone(zone)) update(setTimeGrain(props.modelValue, index, grain, zone))
 }
 </script>
 
@@ -112,6 +122,7 @@ function onDrop(zone: ZoneKey, before: number | undefined): void {
     <field-panel
       class="field-zone__panel"
       :fields="fields"
+      :zones="zones"
       @add="(fieldId, zone) => add(fieldId, zone)"
       @dragstart="(fieldId) => (drag = { kind: 'field', fieldId })"
       @dragend="drag = null"
@@ -131,21 +142,22 @@ function onDrop(zone: ZoneKey, before: number | undefined): void {
         </li>
       </ul>
       <channel-zone
-        v-for="zone in ZONE_KEYS"
-        :key="zone"
-        :zone="zone"
-        :items="modelValue[zone]"
+        v-for="z in zones"
+        :key="z.key"
+        :zone="z.key"
+        :label="z.label"
+        :items="itemsOf(modelValue, z.key)"
         :fields-by-id="fieldsById"
         :dragging="drag !== null"
-        :zone-issues="placed.zones[zone]"
-        :item-issues="placed.items[zone]"
-        @drop="(before) => onDrop(zone, before)"
-        @item-dragstart="(index) => (drag = { kind: 'item', zone, index })"
+        :zone-issues="placed.zones[z.key]"
+        :item-issues="placed.items[z.key]"
+        @drop="(before) => onDrop(z.key, before)"
+        @item-dragstart="(index) => (drag = { kind: 'item', zone: z.key, index })"
         @dragend="drag = null"
-        @remove="(index) => update(removeItem(modelValue, zone, index))"
-        @move="(from, before) => update(moveItem(modelValue, zone, from, before))"
+        @remove="(index) => update(removeItem(modelValue, z.key, index))"
+        @move="(from, before) => update(moveItem(modelValue, z.key, from, before))"
         @aggregation="(index, agg: Aggregation) => update(setAggregation(modelValue, index, agg))"
-        @time-grain="(index, grain: TimeGrain | null) => update(setTimeGrain(modelValue, index, grain))"
+        @time-grain="(index, grain: TimeGrain | null) => onTimeGrain(z.key, index, grain)"
       />
     </div>
   </div>

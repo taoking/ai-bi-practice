@@ -1,7 +1,8 @@
 <script setup lang="ts">
-// One drop zone of the field zone (US-48): "维度", "度量" or "筛选". Shows its items in spec
-// order, takes drops (before an item, or at the end), and lets items be removed, reordered
-// (drag, or Alt+↑ / Alt+↓), and — for measures and date dimensions — re-aggregated or re-grained.
+// One drop zone of the field zone (US-48): a channel of the chart type ("X 轴", "度量", "系列",
+// "列", ...) or "筛选". Shows its items in spec order, takes drops (before an item, or at the end),
+// and lets items be removed, reordered (drag, or Alt+↑ / Alt+↓), and — for measures and date
+// dimensions / series — re-aggregated or re-grained.
 // It only emits; FieldZone.vue applies the changes.
 import { computed, nextTick, ref } from 'vue'
 import { ElButton, ElOption, ElSelect } from 'element-plus'
@@ -13,6 +14,7 @@ import {
   DATA_TYPE_ICONS,
   DATA_TYPE_LABELS,
   DRAG_MIME,
+  isDimensionZone,
   OPERATOR_LABELS,
   TIME_GRAIN_LABELS,
   timeGrainsFor,
@@ -24,6 +26,8 @@ import {
 const props = withDefaults(
   defineProps<{
     zone: ZoneKey
+    /** Zone name; defaults to `ZONE_LABELS[zone]`. */
+    label?: string
     items: readonly ZoneItem[]
     /** All dataset fields by id, hidden ones included. */
     fieldsById: ReadonlyMap<number, DatasetField>
@@ -32,7 +36,7 @@ const props = withDefaults(
     zoneIssues?: readonly SpecIssue[]
     itemIssues?: ReadonlyMap<number, readonly SpecIssue[]>
   }>(),
-  { dragging: false, zoneIssues: () => [], itemIssues: () => new Map() },
+  { label: undefined, dragging: false, zoneIssues: () => [], itemIssues: () => new Map() },
 )
 
 const emit = defineEmits<{
@@ -50,13 +54,15 @@ const emit = defineEmits<{
 /** Index the pointer is over while dragging: an item index, `items.length` (end), or null. */
 const over = ref<number | null>(null)
 
-const label = computed(() => ZONE_LABELS[props.zone])
+const label = computed(() => props.label ?? ZONE_LABELS[props.zone])
 
 const list = ref<HTMLUListElement | null>(null)
 
 const isMeasure = (item: ZoneItem): item is Measure => 'aggregation' in item
 const isFilter = (item: ZoneItem): item is Filter => 'operator' in item
-const isDimension = (item: ZoneItem): item is Dimension => !isMeasure(item) && !isFilter(item)
+// Detail columns have the same shape as dimensions but no time grain (`ColumnRef`).
+const isDimension = (item: ZoneItem): item is Dimension =>
+  isDimensionZone(props.zone) && !isMeasure(item) && !isFilter(item)
 
 function fieldName(item: ZoneItem): string {
   return props.fieldsById.get(item.fieldId)?.displayName ?? `字段 ${item.fieldId}（已不存在）`

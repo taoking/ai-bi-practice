@@ -27,6 +27,27 @@ export interface ChannelDef {
   modes?: readonly TableMode[]
 }
 
+/** A value of a style option: what `options` of the contract holds. */
+export type StyleOptionValue = string | number | boolean | null
+
+/**
+ * One style option of the editor's config panel (US-50, US-42～US-45): a property of the spec's
+ * `options`, with how to edit it. The panel reads these from the module and has no per-type code.
+ */
+export type StyleOptionDef<O = Record<string, unknown>> = {
+  key: keyof O & string
+  /** Shown next to the control, e.g. "显示图例". */
+  label: string
+  /** Shown only while another option of the spec has this value (e.g. "堆叠" only for areas). */
+  shownWhen?: { key: keyof O & string; value: StyleOptionValue }
+} & (
+  | { control: 'switch' }
+  /** One of a few values (the contract's `enum`, or a boolean shown as two words). */
+  | { control: 'choice'; choices: readonly { value: string | number | boolean; label: string }[] }
+  /** A number, or `null` when cleared. */
+  | { control: 'number'; placeholder?: string }
+)
+
 /** What `render` turns a spec and its query result into. */
 export type ChartRenderOutput =
   | { kind: 'echarts'; option: EChartsOption }
@@ -61,6 +82,17 @@ export interface ChartTypeModule<S extends ChartSpec = ChartSpec> {
   channels: readonly ChannelDef[]
   /** Style options of a new chart of this type (chart-type options from the contract, nothing ECharts-specific). */
   defaultOptions(): NonNullable<S['options']>
+  /**
+   * The style options the editor offers, in panel order (US-50). Covers every property of the type's
+   * `options` (charts/__tests__/styleOptions.spec.ts checks them against `SPEC_SHAPES`).
+   */
+  styleOptions: readonly StyleOptionDef<NonNullable<S['options']>>[]
+  /**
+   * `TABLE` only: switch the spec to another mode (the modes are those of `channels[].modes`),
+   * moving what fits into the channels of that mode and listing in `dropped` what did not (same
+   * paths as `migrateFrom`). Absent: the type has no modes.
+   */
+  switchMode?(spec: S, mode: TableMode, fields: readonly SpecField[]): { spec: S; dropped: string[] }
   /**
    * Checks beyond the contract rules R1～R19, which `spec/validate.ts` already covers. Called only
    * for a structurally valid spec whose dataset exists. Usually returns `[]`.
