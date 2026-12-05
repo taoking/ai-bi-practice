@@ -6,7 +6,17 @@
 // It only emits; FieldZone.vue applies the changes.
 import { computed, nextTick, ref } from 'vue'
 import { ElButton, ElOption, ElSelect } from 'element-plus'
-import type { Aggregation, DatasetField, DataType, Dimension, Filter, Measure, TimeGrain } from '../../api/types'
+import type {
+  Aggregation,
+  DatasetField,
+  DataType,
+  Dimension,
+  Filter,
+  FilterOperator,
+  Measure,
+  ScalarValue,
+  TimeGrain,
+} from '../../api/types'
 import type { SpecIssue } from '../../spec/validate'
 import {
   AGGREGATION_LABELS,
@@ -15,13 +25,13 @@ import {
   DATA_TYPE_LABELS,
   DRAG_MIME,
   isDimensionZone,
-  OPERATOR_LABELS,
   TIME_GRAIN_LABELS,
   timeGrainsFor,
   ZONE_LABELS,
   type ZoneItem,
   type ZoneKey,
 } from './fieldZoneState'
+import FilterControl from './FilterControl.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -33,10 +43,11 @@ const props = withDefaults(
     fieldsById: ReadonlyMap<number, DatasetField>
     /** Whether something is being dragged inside the field zone (other drags are ignored). */
     dragging?: boolean
+    readonly?: boolean
     zoneIssues?: readonly SpecIssue[]
     itemIssues?: ReadonlyMap<number, readonly SpecIssue[]>
   }>(),
-  { label: undefined, dragging: false, zoneIssues: () => [], itemIssues: () => new Map() },
+  { label: undefined, dragging: false, readonly: false, zoneIssues: () => [], itemIssues: () => new Map() },
 )
 
 const emit = defineEmits<{
@@ -49,6 +60,8 @@ const emit = defineEmits<{
   move: [from: number, before: number]
   aggregation: [index: number, aggregation: Aggregation]
   timeGrain: [index: number, timeGrain: TimeGrain | null]
+  filterOperator: [index: number, operator: FilterOperator]
+  filterValues: [index: number, values: ScalarValue[]]
 }>()
 
 /** Index the pointer is over while dragging: an item index, `items.length` (end), or null. */
@@ -90,6 +103,7 @@ function grainOptions(item: Dimension): readonly TimeGrain[] {
 }
 
 function onItemDragStart(event: DragEvent, index: number): void {
+  if (props.readonly) return
   if (event.dataTransfer) {
     event.dataTransfer.setData(DRAG_MIME, `${props.zone}:${index}`)
     event.dataTransfer.effectAllowed = 'copyMove'
@@ -98,14 +112,14 @@ function onItemDragStart(event: DragEvent, index: number): void {
 }
 
 function onDragOver(event: DragEvent, index: number): void {
-  if (!props.dragging) return
+  if (props.readonly || !props.dragging) return
   event.preventDefault()
   over.value = index
 }
 
 function onDrop(event: DragEvent, before: number | undefined): void {
   over.value = null
-  if (!props.dragging) return
+  if (props.readonly || !props.dragging) return
   event.preventDefault()
   emit('drop', before)
 }
@@ -119,6 +133,7 @@ function onDrop(event: DragEvent, before: number | undefined): void {
  * would fall back to position `index`.
  */
 async function onMoveKey(index: number, step: -1 | 1): Promise<void> {
+  if (props.readonly) return
   const item = props.items[index]
   emit('move', index, step < 0 ? index - 1 : index + 2)
   await nextTick()
@@ -142,8 +157,15 @@ function onDragLeave(event: DragEvent): void {
     @dragleave="onDragLeave"
     @drop="onDrop($event, undefined)"
   >
-    <div class="channel-zone__header">
-      {{ label }}
+    <div class="channel-zone__top">
+      <div class="channel-zone__header">
+        {{ label }}
+      </div>
+      <span
+        v-if="zone === 'filters' && items.length > 1"
+        class="channel-zone__and-hint"
+        data-test="filter-and-hint"
+      >全部满足（AND）</span>
     </div>
     <p
       v-for="issue in zoneIssues"
@@ -164,7 +186,7 @@ function onDragLeave(event: DragEvent): void {
         class="channel-zone__item"
         :class="{ 'is-before': over === i, 'has-issue': itemIssues.has(i) }"
         tabindex="0"
-        draggable="true"
+        :draggable="!readonly"
         data-test="zone-item"
         :data-field-id="item.fieldId"
         :aria-label="`${fieldName(item)}，Alt+↑/↓ 调整顺序`"
@@ -189,6 +211,7 @@ function onDragLeave(event: DragEvent): void {
             v-if="isMeasure(item)"
             class="channel-zone__select"
             size="small"
+            :disabled="readonly"
             :model-value="item.aggregation"
             :aria-label="`${fieldName(item)}的聚合方式`"
             data-test="aggregation-select"
@@ -208,6 +231,7 @@ function onDragLeave(event: DragEvent): void {
             class="channel-zone__select"
             size="small"
             clearable
+            :disabled="readonly"
             placeholder="原值"
             :model-value="item.timeGrain ?? ''"
             :aria-label="`${fieldName(item)}的时间粒度`"
@@ -222,12 +246,8 @@ function onDragLeave(event: DragEvent): void {
               :label="TIME_GRAIN_LABELS[grain]"
             />
           </el-select>
-          <span
-            v-else-if="isFilter(item)"
-            class="channel-zone__operator"
-            data-test="filter-operator"
-          >{{ OPERATOR_LABELS[item.operator] }}</span>
           <el-button
+            v-if="!readonly"
             link
             size="small"
             class="channel-zone__remove"
@@ -238,6 +258,14 @@ function onDragLeave(event: DragEvent): void {
             ✕
           </el-button>
         </div>
+        <filter-control
+          v-if="isFilter(item)"
+          :filter="item"
+          :field="fieldsById.get(item.fieldId)"
+          :readonly="readonly"
+          @operator="(op) => emit('filterOperator', i, op)"
+          @values="(vals) => emit('filterValues', i, vals)"
+        />
         <p
           v-for="issue in itemIssues.get(i) ?? []"
           :key="issue.path + issue.reason"
@@ -271,10 +299,23 @@ function onDragLeave(event: DragEvent): void {
   background: var(--el-color-primary-light-9);
 }
 
-.channel-zone__header {
+.channel-zone__top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
   margin-bottom: 6px;
+}
+
+.channel-zone__header {
   font-size: 13px;
   font-weight: 600;
+}
+
+.channel-zone__and-hint {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--el-text-color-secondary);
 }
 
 .channel-zone__list {

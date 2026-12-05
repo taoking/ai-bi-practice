@@ -15,8 +15,10 @@ import type {
   Filter,
   FilterOperator,
   Measure,
+  ScalarValue,
   TimeGrain,
 } from '../../api/types'
+import { withFilterOperator, withFilterValues } from './filterState'
 import type { ChartTypeRegistry } from '../../charts/index'
 import {
   AGGREGATIONS_BY_TYPE,
@@ -297,6 +299,30 @@ export function setTimeGrain(
       return timeGrain ? { ...d, timeGrain } : { fieldId: d.fieldId }
     }),
   )
+}
+
+/** Changes the operator of filter `index`, adjusting its values to the new operator's shape (US-52). */
+export function setFilterOperator(
+  value: FieldZoneValue,
+  index: number,
+  operator: FilterOperator,
+): FieldZoneValue {
+  return {
+    ...value,
+    filters: value.filters.map((f, i) => (i === index ? withFilterOperator(f, operator) : f)),
+  }
+}
+
+/** Replaces the values of filter `index` (US-52). */
+export function setFilterValues(
+  value: FieldZoneValue,
+  index: number,
+  values: ScalarValue[],
+): FieldZoneValue {
+  return {
+    ...value,
+    filters: value.filters.map((f, i) => (i === index ? withFilterValues(f, values) : f)),
+  }
 }
 
 // ---------- validation ----------
