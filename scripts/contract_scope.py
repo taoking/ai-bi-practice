@@ -102,6 +102,8 @@ def strip_schema(node, drop=SCHEMA_DROP):
     """Drop the given keywords recursively; collapse `type: [T, "null"]` and `oneOf: [X, null]` to the non-null part.
 
     "properties" maps property names to schemas, so its keys are never treated as keywords.
+    `discriminator.mapping` is dropped because `inline_refs` inlines every `$ref` and `normalize` omits
+    `components`, which would otherwise leave dangling `#/components/...` strings that fail oasdiff.
     """
     if isinstance(node, list):
         return [strip_schema(n, drop) for n in node]
@@ -121,6 +123,10 @@ def strip_schema(node, drop=SCHEMA_DROP):
             continue
         if k == "properties" and isinstance(v, dict):
             out[k] = {name: strip_schema(s, drop) for name, s in v.items()}
+        elif k == "discriminator" and isinstance(v, dict):
+            disc = {dk: dv for dk, dv in v.items() if dk != "mapping"}
+            if disc:
+                out[k] = disc
         elif k == "type" and isinstance(v, list):
             types = [t for t in v if t != "null"]
             out[k] = types[0] if len(types) == 1 else types
