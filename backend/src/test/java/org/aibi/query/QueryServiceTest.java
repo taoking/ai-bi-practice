@@ -501,4 +501,18 @@ class QueryServiceTest {
                 .isInstanceOf(UnsupportedOperationException.class);
         verifyNoInteractions(catalog, policy, generator, executor);
     }
+
+    @Test
+    void datasetPreviewRejectsMismatchedProjectionOutputs() {
+        QueryPolicy droppingColumn = (ir, ctx) -> new QueryIr(ir.datasourceId(), ir.source(),
+                new Projection.Detail(List.of(ColumnRef.of("region", DataType.STRING))), ir.filter(), ir.sorts(),
+                ir.limit());
+        service = new QueryService(catalog, droppingColumn, generator, executor, PROPERTIES, metadata, datasets);
+        when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
+
+        assertThatThrownBy(() -> service.run(DATASET_PREVIEW, editor(QueryEntry.DATASET_PREVIEW)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("projection outputs (1) != dataset fields (3)");
+    }
 }

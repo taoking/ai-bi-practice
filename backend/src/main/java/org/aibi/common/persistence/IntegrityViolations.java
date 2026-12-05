@@ -54,7 +54,7 @@ public final class IntegrityViolations {
      */
     public static Optional<String> constraint(Throwable e, Set<String> sqlStates) {
         return sqlExceptions(e).stream()
-                .filter(sql -> sqlStates.contains(sql.getSQLState()))
+                .filter(sql -> sql.getSQLState() != null && sqlStates.contains(sql.getSQLState()))
                 .filter(PSQLException.class::isInstance)
                 .map(sql -> ((PSQLException) sql).getServerErrorMessage())
                 .filter(Objects::nonNull)
@@ -85,7 +85,8 @@ public final class IntegrityViolations {
         Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         for (Throwable current = e; current != null && seen.add(current); current = current.getCause()) {
             if (current instanceof SQLException sql) {
-                for (SQLException next = sql; next != null && (next == sql || seen.add(next));
+                found.add(sql);
+                for (SQLException next = sql.getNextException(); next != null && seen.add(next);
                         next = next.getNextException()) {
                     found.add(next);
                 }

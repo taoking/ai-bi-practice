@@ -69,4 +69,25 @@ class IntegrityViolationsTest {
         assertThat(IntegrityViolations.hasSqlState(loop, "23503")).isFalse();
         assertThat(IntegrityViolations.constraint(null, "23503")).isEmpty();
     }
+
+    @Test
+    void nullSqlStateIsIgnoredWithoutNpeAndInnerPostgresErrorStillMatches() {
+        SQLException nullStateOnly = new SQLException("no state", (String) null);
+        assertThat(IntegrityViolations.constraint(nullStateOnly, IntegrityViolations.FOREIGN_KEY_VIOLATION)).isEmpty();
+        assertThat(IntegrityViolations.isForeignKeyViolation(nullStateOnly, "fk_dataset_datasource_id")).isFalse();
+
+        SQLException outerNull = new SQLException("wrapper", (String) null,
+                Violations.psql(IntegrityViolations.RESTRICT_VIOLATION, "fk_dataset_datasource_id"));
+        DataIntegrityViolationException wrapped = new DataIntegrityViolationException("wrapped", outerNull);
+        assertThat(IntegrityViolations.isForeignKeyViolation(wrapped, "fk_dataset_datasource_id")).isTrue();
+    }
+
+    @Test
+    void nextExceptionSelfLoopTerminatesCleanly() {
+        SQLException selfLoop = new SQLException("self", "23503");
+        selfLoop.setNextException(selfLoop);
+
+        assertThat(IntegrityViolations.hasSqlState(selfLoop, "23503")).isTrue();
+        assertThat(IntegrityViolations.isForeignKeyViolation(selfLoop, "fk_x")).isFalse();
+    }
 }

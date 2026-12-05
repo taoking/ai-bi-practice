@@ -245,6 +245,10 @@ public class QueryService {
     /** Column descriptions of a dataset preview: each output paired with its dataset field's ID and display name. */
     private static List<ResultColumn> datasetColumns(List<Projection.Output> outputs,
             List<DatasetLookup.Field> fields) {
+        if (outputs.size() != fields.size()) {
+            throw new IllegalStateException(
+                    "projection outputs (" + outputs.size() + ") != dataset fields (" + fields.size() + ")");
+        }
         List<ResultColumn> result = new ArrayList<>(outputs.size());
         for (int i = 0; i < outputs.size(); i++) {
             Projection.Output o = outputs.get(i);
