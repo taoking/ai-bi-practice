@@ -27,8 +27,10 @@ import org.aibi.datasource.api.ConnectionIdentity;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceHandle;
+import org.aibi.datasource.api.SourceMetadata;
 import org.aibi.query.exec.ExecutionResult;
 import org.aibi.query.exec.QueryExecutor;
+import org.aibi.query.exec.QueryFailedDetails;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.Projection;
@@ -39,6 +41,7 @@ import org.aibi.query.policy.NoopQueryPolicy;
 import org.aibi.query.policy.QueryPolicy;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
+import org.aibi.query.request.TablePreviewQuery;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.ColumnKind;
 import org.aibi.query.result.QueryResult;
@@ -69,12 +72,13 @@ class QueryServiceTest {
             new Condition.Compare(REGION, Condition.Operator.NE, SECRET_VALUE), List.of(SortKey.desc(1)), 100);
     static final RenderedSql SQL = new RenderedSql("SELECT \"region\", SUM(\"quantity\") FROM \"sample\".\"sales_orders\""
             + " WHERE \"region\" <> ? GROUP BY \"region\"", List.of(SECRET_VALUE));
-    static final QueryProperties PROPERTIES = new QueryProperties(17);
+    static final QueryProperties PROPERTIES = new QueryProperties(17, 10000);
 
     DatasourceCatalog catalog = mock(DatasourceCatalog.class);
     QueryPolicy policy = spy(new NoopQueryPolicy());
     SqlGenerator generator = mock(SqlGenerator.class);
     QueryExecutor executor = mock(QueryExecutor.class);
+    SourceMetadata metadata = mock(SourceMetadata.class);
     QueryService service;
 
     @BeforeEach
@@ -83,7 +87,7 @@ class QueryServiceTest {
         when(generator.generate(any(), any())).thenReturn(SQL);
         when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(List.of("华东", 10914L), java.util.Arrays.asList(null, 3L)), true));
-        service = new QueryService(catalog, policy, generator, executor, PROPERTIES);
+        service = new QueryService(catalog, policy, generator, executor, PROPERTIES, metadata);
     }
 
     static QueryContext ctx(QueryEntry entry) {
@@ -105,7 +109,7 @@ class QueryServiceTest {
     void theRewrittenIrIsWhatRuns() {
         Condition onlyEast = new Condition.Compare(REGION, Condition.Operator.EQ, "华东");
         QueryPolicy restricting = (ir, ctx) -> ir.withAddedFilter(onlyEast);
-        service = new QueryService(catalog, restricting, generator, executor, PROPERTIES);
+        service = new QueryService(catalog, restricting, generator, executor, PROPERTIES, metadata);
 
         service.run(IR, ctx(QueryEntry.CHART_DATA));
 
@@ -114,7 +118,7 @@ class QueryServiceTest {
 
     @Test
     void aPolicyReturningNothingStopsTheQuery() {
-        service = new QueryService(catalog, (ir, ctx) -> null, generator, executor, PROPERTIES);
+        service = new QueryService(catalog, (ir, ctx) -> null, generator, executor, PROPERTIES, metadata);
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA))).isInstanceOf(IllegalStateException.class);
         verifyNoInteractions(generator, executor);
@@ -124,7 +128,7 @@ class QueryServiceTest {
     void aPolicyCannotSwitchTheDatasource() {
         QueryPolicy switching = (ir, ctx) -> new QueryIr(ir.datasourceId() + 1, ir.source(), ir.projection(), ir.filter(),
                 ir.sorts(), ir.limit());
-        service = new QueryService(catalog, switching, generator, executor, PROPERTIES);
+        service = new QueryService(catalog, switching, generator, executor, PROPERTIES, metadata);
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA))).isInstanceOf(IllegalStateException.class);
         verifyNoInteractions(generator, executor);
@@ -135,7 +139,7 @@ class QueryServiceTest {
         ApiException denied = new ApiException(ErrorCode.FORBIDDEN);
         service = new QueryService(catalog, (ir, ctx) -> {
             throw denied;
-        }, generator, executor, PROPERTIES);
+        }, generator, executor, PROPERTIES, metadata);
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA))).isSameAs(denied);
         verifyNoInteractions(catalog, generator, executor);
@@ -155,6 +159,39 @@ class QueryServiceTest {
         assertThat(result.rowCount()).isEqualTo(2);
         assertThat(result.truncated()).isTrue();
         assertThat(result.limit()).isEqualTo(100);
+    }
+
+    // ---- BI_QUERY_MAX_ROWS (US-25) ---------------------------------------------------------------
+
+    static QueryIr withLimit(QueryIr ir, int limit) {
+        return new QueryIr(ir.datasourceId(), ir.source(), ir.projection(), ir.filter(), ir.sorts(), limit);
+    }
+
+    @Test
+    void aLimitUpToTheMaximumRuns() {
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 100), metadata);
+
+        service.run(IR, ctx(QueryEntry.CHART_DATA));
+
+        verify(executor).execute(HANDLE, SQL, IR.projection().outputs(), 100, Duration.ofSeconds(17), Role.VIEWER);
+    }
+
+    @Test
+    void aLimitAboveTheMaximumIsABugAndRunsNothing() {
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 99), metadata);
+
+        assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA)))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("BI_QUERY_MAX_ROWS");
+        verifyNoInteractions(catalog, generator, executor);
+    }
+
+    @Test
+    void thePolicyCannotRaiseTheLimitAboveTheMaximum() {
+        QueryPolicy raising = (ir, ctx) -> withLimit(ir, 10001);
+        service = new QueryService(catalog, raising, generator, executor, PROPERTIES, metadata);
+
+        assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA))).isInstanceOf(IllegalStateException.class);
+        verifyNoInteractions(generator, executor);
     }
 
     @Test
@@ -206,5 +243,146 @@ class QueryServiceTest {
                 .isInstanceOf(UnsupportedOperationException.class);
         verifyNoInteractions(executor);
         assertThat(output.getAll()).contains("query.failed", "error=UnsupportedOperationException");
+    }
+
+    // ---- table preview (US-17): run(QueryRequest, ...) -----------------------------------------------
+
+    static final TablePreviewQuery PREVIEW = new TablePreviewQuery(DATASOURCE, "sample", "docs");
+    /** First column UNKNOWN (#19): a preview does not sort, so it does not matter. */
+    static final SourceMetadata.Table DOCS = new SourceMetadata.Table("sample", "docs", List.of(
+            new SourceMetadata.Column("payload", DataType.UNKNOWN, false),
+            new SourceMetadata.Column("id", DataType.INTEGER, false),
+            new SourceMetadata.Column("created_at", DataType.DATETIME, true)));
+
+    static QueryContext editor(QueryEntry entry) {
+        return new QueryContext(7, Role.EDITOR, entry);
+    }
+
+    @Test
+    void aTablePreviewSelectsEverySyncedColumnUnsortedWithOneHundredRows() {
+        when(metadata.findTable(DATASOURCE, "sample", "docs")).thenReturn(Optional.of(DOCS));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+                .thenReturn(new ExecutionResult(List.of(java.util.Arrays.asList(null, 1L, null)), false));
+
+        QueryResult result = service.run(PREVIEW, editor(QueryEntry.TABLE_PREVIEW));
+
+        QueryIr expected = new QueryIr(DATASOURCE, new Source.Table("sample", "docs"), new Projection.Detail(List.of(
+                ColumnRef.of("payload", DataType.UNKNOWN), ColumnRef.of("id", DataType.INTEGER),
+                new ColumnRef("created_at", DataType.DATETIME, true))), Condition.none(), List.of(), 100);
+        verify(policy, times(1)).apply(expected, editor(QueryEntry.TABLE_PREVIEW));
+        verify(generator).generate(expected, DatabaseKind.POSTGRESQL);
+        // PR #161 review: the datasource looked up for the 404 is the one the query runs on, read once.
+        verify(catalog, times(1)).find(DATASOURCE);
+        verify(executor).execute(eq(HANDLE), eq(SQL), any(), eq(100), any(), eq(Role.EDITOR));
+        assertThat(result.columns()).containsExactly(
+                new ResultColumn("c0", ColumnKind.COLUMN, null, "payload", DataType.UNKNOWN, null, null),
+                new ResultColumn("c1", ColumnKind.COLUMN, null, "id", DataType.INTEGER, null, null),
+                new ResultColumn("c2", ColumnKind.COLUMN, null, "created_at", DataType.DATETIME, null, null));
+        assertThat(result.limit()).isEqualTo(100);
+        assertThat(result.truncated()).isFalse();
+    }
+
+    @Test
+    void theIdentifiersAreTheMetadatasOwn() {
+        // An implementation may match more loosely than the request; the SQL still gets the stored names.
+        when(metadata.findTable(DATASOURCE, "sample", "docs"))
+                .thenReturn(Optional.of(new SourceMetadata.Table("Sample", "Docs", DOCS.columns())));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
+
+        service.run(PREVIEW, editor(QueryEntry.TABLE_PREVIEW));
+
+        verify(generator).generate(org.mockito.ArgumentMatchers.argThat(ir ->
+                ir.source().equals(new Source.Table("Sample", "Docs"))), eq(DatabaseKind.POSTGRESQL));
+    }
+
+    @Test
+    void aPreviewAboveTheMaximumRowsIsLoweredToIt() {
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 20), metadata);
+        when(metadata.findTable(DATASOURCE, "sample", "docs")).thenReturn(Optional.of(DOCS));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
+
+        QueryResult result = service.run(PREVIEW, editor(QueryEntry.TABLE_PREVIEW));
+
+        verify(executor).execute(any(), any(), any(), eq(20), any(), any());
+        assertThat(result.limit()).isEqualTo(20);
+    }
+
+    @Test
+    void anUnknownDatasourceIsNotFoundBeforeTheTable() {
+        when(catalog.find(DATASOURCE)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.run(PREVIEW, editor(QueryEntry.TABLE_PREVIEW)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.NOT_FOUND);
+                    assertThat(e.details()).isEqualTo(new org.aibi.common.error.NotFoundDetails(
+                            org.aibi.common.error.NotFoundDetails.ResourceType.DATASOURCE));
+                });
+        verifyNoInteractions(metadata, generator, executor);
+    }
+
+    @Test
+    void aTableMissingFromTheMetadataIsNotFoundAndRunsNothing() {
+        when(metadata.findTable(DATASOURCE, "sample", "docs")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.run(PREVIEW, editor(QueryEntry.TABLE_PREVIEW)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.NOT_FOUND);
+                    assertThat(e.getMessage()).isEqualTo("表不在元数据里，请先同步元数据");
+                    assertThat(e.details()).isEqualTo(new org.aibi.common.error.NotFoundDetails(
+                            org.aibi.common.error.NotFoundDetails.ResourceType.TABLE));
+                });
+        verifyNoInteractions(generator, executor);
+    }
+
+    /** A deliberate exception to "every exit passes the policy once" (架构 §2.6.2): nothing to select, no SQL. */
+    @Test
+    void aTableWithoutColumnsHasAnEmptyPreviewWithoutPolicyOrQuery(CapturedOutput output) {
+        when(metadata.findTable(DATASOURCE, "sample", "docs"))
+                .thenReturn(Optional.of(new SourceMetadata.Table("sample", "docs", List.of())));
+
+        QueryResult result = service.run(PREVIEW, editor(QueryEntry.TABLE_PREVIEW));
+
+        assertThat(result.columns()).isEmpty();
+        assertThat(result.rows()).isEmpty();
+        assertThat(result.truncated()).isFalse();
+        assertThat(result.limit()).isEqualTo(100);
+        verifyNoInteractions(policy, generator, executor);
+        assertThat(output.getAll()).doesNotContain("query.executed", "query.failed");
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"42P01", "42703", "1146", "1054"})
+    void aTableOrColumnGoneSinceTheSyncSaysToSyncAgain(String dbCode) {
+        when(metadata.findTable(DATASOURCE, "sample", "docs")).thenReturn(Optional.of(DOCS));
+        SQLException cause = new SQLException("relation \"sample.docs\" does not exist", "42P01");
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenThrow(new ApiException(
+                ErrorCode.QUERY_FAILED, "relation does not exist", new QueryFailedDetails(dbCode), Map.of(), cause));
+
+        assertThatThrownBy(() -> service.run(PREVIEW, editor(QueryEntry.TABLE_PREVIEW)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+                    assertThat(e.getMessage()).isEqualTo("表 sample.docs 在数据源里已不存在或结构已变化，请重新同步元数据");
+                    assertThat(e.details()).isEqualTo(new QueryFailedDetails(dbCode));
+                    assertThat(e.getCause()).isSameAs(cause);
+                });
+    }
+
+    @Test
+    void otherPreviewErrorsPassUnchanged() {
+        when(metadata.findTable(DATASOURCE, "sample", "docs")).thenReturn(Optional.of(DOCS));
+        ApiException denied = new ApiException(ErrorCode.QUERY_FAILED, "permission denied",
+                new QueryFailedDetails("42501"), Map.of(), new SQLException("permission denied", "42501"));
+        ApiException timeout = new ApiException(ErrorCode.QUERY_TIMEOUT);
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenThrow(denied, timeout);
+
+        assertThatThrownBy(() -> service.run(PREVIEW, editor(QueryEntry.TABLE_PREVIEW))).isSameAs(denied);
+        assertThatThrownBy(() -> service.run(PREVIEW, editor(QueryEntry.TABLE_PREVIEW))).isSameAs(timeout);
+    }
+
+    @Test
+    void theContextMustNameTheRequestsEntry() {
+        assertThatThrownBy(() -> service.run(PREVIEW, editor(QueryEntry.DATASET_PREVIEW)))
+                .isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(catalog, metadata, generator, executor);
     }
 }

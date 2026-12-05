@@ -9,7 +9,10 @@ import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.validation.autoconfigure.ValidationAutoConfiguration;
 
-/** {@code BI_QUERY_TIMEOUT_SECONDS} (架构 §4.1): default 30, 1 to 300, otherwise startup fails naming it. */
+/**
+ * 架构 §4.1: {@code BI_QUERY_TIMEOUT_SECONDS} default 30, 1 to 300; {@code BI_QUERY_MAX_ROWS} default 10000, 1 to
+ * 100000. Out of range stops startup naming the variable.
+ */
 class QueryPropertiesTest {
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
@@ -17,22 +20,44 @@ class QueryPropertiesTest {
             .withUserConfiguration(QueryConfig.class);
 
     @Test
-    void defaultsToThirtySeconds() {
-        runner.run(context -> assertThat(context.getBean(QueryProperties.class).timeout()).isEqualTo(Duration.ofSeconds(30)));
+    void defaultsToThirtySecondsAndTenThousandRows() {
+        runner.run(context -> {
+            QueryProperties properties = context.getBean(QueryProperties.class);
+            assertThat(properties.timeout()).isEqualTo(Duration.ofSeconds(30));
+            assertThat(properties.maxRows()).isEqualTo(10000);
+        });
     }
 
     @Test
     void acceptsTheRange() {
-        runner.withPropertyValues("bi.query.timeout-seconds=300")
-                .run(context -> assertThat(context.getBean(QueryProperties.class).timeoutSeconds()).isEqualTo(300));
+        runner.withPropertyValues("bi.query.timeout-seconds=300", "bi.query.max-rows=100000")
+                .run(context -> {
+                    assertThat(context.getBean(QueryProperties.class).timeoutSeconds()).isEqualTo(300);
+                    assertThat(context.getBean(QueryProperties.class).maxRows()).isEqualTo(100000);
+                });
+        runner.withPropertyValues("bi.query.timeout-seconds=1", "bi.query.max-rows=1")
+                .run(context -> {
+                    assertThat(context.getBean(QueryProperties.class).timeoutSeconds()).isEqualTo(1);
+                    assertThat(context.getBean(QueryProperties.class).maxRows()).isEqualTo(1);
+                });
     }
 
     @Test
-    void outOfRangeStopsStartupNamingTheVariable() {
+    void timeoutOutOfRangeStopsStartupNamingTheVariable() {
         for (String value : new String[] {"0", "301"}) {
             runner.withPropertyValues("bi.query.timeout-seconds=" + value).run(context -> {
                 assertThat(context).hasFailed();
                 assertThat(context.getStartupFailure()).rootCause().hasMessageContaining("BI_QUERY_TIMEOUT_SECONDS");
+            });
+        }
+    }
+
+    @Test
+    void maxRowsOutOfRangeStopsStartupNamingTheVariable() {
+        for (String value : new String[] {"0", "100001"}) {
+            runner.withPropertyValues("bi.query.max-rows=" + value).run(context -> {
+                assertThat(context).hasFailed();
+                assertThat(context.getStartupFailure()).rootCause().hasMessageContaining("BI_QUERY_MAX_ROWS");
             });
         }
     }

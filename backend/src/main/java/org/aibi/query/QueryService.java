@@ -2,19 +2,31 @@ package org.aibi.query;
 
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.NotFoundDetails;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceHandle;
+import org.aibi.datasource.api.SourceMetadata;
 import org.aibi.query.exec.ExecutionResult;
 import org.aibi.query.exec.QueryExecutor;
+import org.aibi.query.exec.QueryFailedDetails;
+import org.aibi.query.ir.ColumnRef;
+import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.Projection;
 import org.aibi.query.ir.QueryIr;
+import org.aibi.query.ir.Source;
 import org.aibi.query.policy.QueryPolicy;
 import org.aibi.query.request.QueryContext;
+import org.aibi.query.request.QueryEntry;
+import org.aibi.query.request.QueryRequest;
+import org.aibi.query.request.RowLimits;
+import org.aibi.query.request.TablePreviewQuery;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.result.ResultColumn;
 import org.aibi.query.sql.SqlGenerator;
@@ -27,40 +39,121 @@ import org.springframework.stereotype.Service;
  * The single entry to user data (ADR-002 rule 2, 架构 §2.6.1). Every data endpoint calls it; nothing else
  * borrows a datasource connection.
  *
- * <p>Sprint 2 builds the second half of the fixed steps of 架构 §2.6.2, from the IR on: policy (3) → SQL
+ * <p>{@link #run(QueryRequest, QueryContext)} is the public entry: it builds the IR from the request (架构 §2.6.2 steps
+ * 1-2) and hands it to the package-private {@link #run(QueryIr, QueryContext)}, which does policy (3) → SQL
  * generation (4) → execution in the read-only session (5) → result mapping (6) → the {@code query.executed} log
- * line (7). The public methods taking a request ({@code run(QueryRequest, QueryContext)}, {@code validateSpec},
- * {@code inferSqlColumns}) arrive with the spec parsing and the endpoints in Sprint 3. Until then the pipeline is
- * reachable only through {@link #run(QueryIr, QueryContext)}, which is package-private: the IR stays internal
- * (ADR-002 rule 1) and there is no HTTP endpoint for it.
+ * line (7). The IR stays internal (ADR-002 rule 1). Requests so far: table preview (#140); the chart, dataset and
+ * field value requests join with their endpoints.
  */
 @Service
 public class QueryService {
 
     private static final Logger log = LoggerFactory.getLogger(QueryService.class);
 
+    static final String TABLE_NOT_SYNCED_MESSAGE = "表不在元数据里，请先同步元数据";
+    static final String RESYNC_MESSAGE = "表 %s.%s 在数据源里已不存在或结构已变化，请重新同步元数据";
+    /** Undefined table / column: PG SQLSTATE 42P01 / 42703, MySQL error 1146 / 1054. */
+    private static final Set<String> MISSING_OBJECT_CODES = Set.of("42P01", "42703", "1146", "1054");
+
     private final DatasourceCatalog datasources;
     private final QueryPolicy policy;
     private final SqlGenerator sqlGenerator;
     private final QueryExecutor executor;
     private final QueryProperties properties;
+    private final SourceMetadata metadata;
 
     QueryService(DatasourceCatalog datasources, QueryPolicy policy, SqlGenerator sqlGenerator, QueryExecutor executor,
-            QueryProperties properties) {
+            QueryProperties properties, SourceMetadata metadata) {
         this.datasources = datasources;
         this.policy = policy;
         this.sqlGenerator = sqlGenerator;
         this.executor = executor;
         this.properties = properties;
+        this.metadata = metadata;
+    }
+
+    /**
+     * Runs a data endpoint's request (架构 §2.6.1, §2.6.2).
+     *
+     * @param ctx its {@code entry} must be the request's
+     * @throws ApiException             404 {@code NOT_FOUND} ({@code DATASOURCE}, then {@code TABLE} for a table
+     *                                  missing from the synced metadata), and the errors of the IR run
+     * @throws IllegalArgumentException when {@code ctx} names another entry than the request
+     */
+    public QueryResult run(QueryRequest request, QueryContext ctx) {
+        if (request.entry() != ctx.entry()) {
+            throw new IllegalArgumentException("request of " + request.entry() + " run as " + ctx.entry());
+        }
+        return switch (request) {
+            case TablePreviewQuery preview -> previewTable(preview, ctx);
+        };
+    }
+
+    /**
+     * Table preview (PRD US-17, openapi {@code previewSourceTable}): every synced column, no sort (database order,
+     * so {@code UNKNOWN} columns do not matter, #19), {@link RowLimits#PREVIEW} rows capped by
+     * {@code BI_QUERY_MAX_ROWS}. Schema, table and column names in the SQL are the stored metadata's. A table gone
+     * from the database since the sync fails with 502 {@code QUERY_FAILED} and {@value #RESYNC_MESSAGE}.
+     */
+    private QueryResult previewTable(TablePreviewQuery request, QueryContext ctx) {
+        DatasourceHandle datasource = datasources.find(request.datasourceId())
+                .orElseThrow(QueryService::datasourceNotFound);
+        SourceMetadata.Table table = metadata.findTable(request.datasourceId(), request.schema(), request.table())
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, TABLE_NOT_SYNCED_MESSAGE,
+                        new NotFoundDetails(NotFoundDetails.ResourceType.TABLE)));
+        int limit = RowLimits.capped(RowLimits.defaultFor(QueryEntry.TABLE_PREVIEW), properties.maxRows());
+        if (table.columns().isEmpty()) {
+            // PG allows a table without columns; there is nothing to select. A deliberate exception to "every exit
+            // passes QueryPolicy exactly once and logs query.executed" (架构 §2.6.2, US-20): no IR, no SQL, no
+            // connection. The v1 policy changes nothing; once a policy can deny a table, ask it here first (#150).
+            return new QueryResult(List.of(), List.of(), false, limit);
+        }
+        List<ColumnRef> columns = table.columns().stream()
+                .map(c -> new ColumnRef(c.name(), c.dataType(), c.tzAware())).toList();
+        QueryIr ir = new QueryIr(request.datasourceId(), new Source.Table(table.schema(), table.name()),
+                new Projection.Detail(columns), Condition.none(), List.of(), limit);
+        try {
+            return run(ir, ctx, () -> datasource);
+        } catch (ApiException e) {
+            throw resyncHint(e, table.schema(), table.name());
+        }
+    }
+
+    /**
+     * A table or column of the synced metadata that the database no longer has (PG {@code 42P01} / {@code 42703},
+     * MySQL {@code 1146} / {@code 1054}) means the metadata is stale: the message says to sync again (PRD US-17),
+     * keeping {@code details.dbCode}. Other errors pass unchanged.
+     */
+    private static ApiException resyncHint(ApiException e, String schema, String table) {
+        if (e.code() == ErrorCode.QUERY_FAILED && e.details() instanceof QueryFailedDetails details
+                && MISSING_OBJECT_CODES.contains(details.dbCode())) {
+            return new ApiException(ErrorCode.QUERY_FAILED, RESYNC_MESSAGE.formatted(schema, table), details, Map.of(),
+                    e.getCause());
+        }
+        return e;
+    }
+
+    private static ApiException datasourceNotFound() {
+        return new ApiException(ErrorCode.NOT_FOUND, null, new NotFoundDetails(NotFoundDetails.ResourceType.DATASOURCE));
     }
 
     /**
      * Runs an IR: steps 3 to 7 of 架构 §2.6.2. Every call passes {@link QueryPolicy#apply} exactly once.
      *
-     * @throws ApiException 404 {@code NOT_FOUND} for an unknown datasource, and the execution errors of
-     *                      {@link QueryExecutor#execute}
+     * @throws ApiException          404 {@code NOT_FOUND} for an unknown datasource, and the execution errors of
+     *                               {@link QueryExecutor#execute}
+     * @throws IllegalStateException when the policy returns no IR or another datasource, or the limit is above
+     *                               {@code BI_QUERY_MAX_ROWS} (the request layer checks it first): a bug, 500
      */
     QueryResult run(QueryIr ir, QueryContext ctx) {
+        return run(ir, ctx, () -> datasources.find(ir.datasourceId()).orElseThrow(QueryService::datasourceNotFound));
+    }
+
+    /**
+     * @param lookup the IR's datasource, asked for after the policy (step 3); a request that has already looked it
+     *               up (table preview) passes it on instead of reading it again
+     */
+    private QueryResult run(QueryIr ir, QueryContext ctx, Supplier<DatasourceHandle> lookup) {
         long started = System.nanoTime();
         QueryIr policed = policy.apply(ir, ctx);
         if (policed == null) {
@@ -69,8 +162,13 @@ public class QueryService {
         if (policed.datasourceId() != ir.datasourceId()) {
             throw new IllegalStateException("QueryPolicy must not change the datasource");
         }
-        DatasourceHandle datasource = datasources.find(policed.datasourceId()).orElseThrow(() -> new ApiException(
-                ErrorCode.NOT_FOUND, null, new NotFoundDetails(NotFoundDetails.ResourceType.DATASOURCE)));
+        // US-25: requests above BI_QUERY_MAX_ROWS are rejected (R11) and defaults capped before an IR is built.
+        if (policed.limit() > properties.maxRows()) {
+            throw new IllegalStateException(
+                    "limit " + policed.limit() + " above BI_QUERY_MAX_ROWS " + properties.maxRows());
+        }
+        // The policy cannot change the datasource (checked above), so the IR's datasource is the policed one's.
+        DatasourceHandle datasource = lookup.get();
         RenderedSql sql = null;
         try {
             sql = sqlGenerator.generate(policed, datasource.kind());

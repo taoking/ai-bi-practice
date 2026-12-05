@@ -11,10 +11,13 @@ import org.springframework.validation.annotation.Validated;
 
 /**
  * Query settings (架构 §4.1). application.yml maps the {@code BI_*} variables; an out-of-range value stops the
- * application at startup with a message naming the variable. {@code BI_QUERY_MAX_ROWS} and
- * {@code BI_FIELD_VALUES_LIMIT} join when the spec validation and field values need them (Sprint 3).
+ * application at startup with a message naming the variable. {@code BI_FIELD_VALUES_LIMIT} joins with the field
+ * values endpoint (US-35).
  *
  * @param timeoutSeconds {@code BI_QUERY_TIMEOUT_SECONDS}: statement timeout of every query (US-26)
+ * @param maxRows        {@code BI_QUERY_MAX_ROWS}: the most rows any query returns (US-25). A spec's {@code limit}
+ *                       above it is rejected (R11); the default row counts of the entries are capped by it
+ *                       ({@link org.aibi.query.request.RowLimits})
  */
 @Validated
 @ConfigurationProperties("bi.query")
@@ -22,7 +25,11 @@ public record QueryProperties(
         @DefaultValue("30")
         @Min(value = 1, message = "BI_QUERY_TIMEOUT_SECONDS 必须在 1～300 之间")
         @Max(value = 300, message = "BI_QUERY_TIMEOUT_SECONDS 必须在 1～300 之间")
-        int timeoutSeconds) {
+        int timeoutSeconds,
+        @DefaultValue("10000")
+        @Min(value = 1, message = "BI_QUERY_MAX_ROWS 必须在 1～100000 之间")
+        @Max(value = 100000, message = "BI_QUERY_MAX_ROWS 必须在 1～100000 之间")
+        int maxRows) {
 
     public Duration timeout() {
         return Duration.ofSeconds(timeoutSeconds);

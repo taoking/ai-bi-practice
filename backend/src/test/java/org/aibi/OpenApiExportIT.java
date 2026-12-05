@@ -8,10 +8,14 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashSet;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.web.PageQuery;
+import org.aibi.query.result.QueryResult;
+import org.springdoc.core.customizers.OpenApiCustomizer;
 import org.springdoc.core.utils.SpringDocUtils;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -24,6 +28,8 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.csrf.CsrfToken;
 
+import io.swagger.v3.oas.models.media.JsonSchema;
+import io.swagger.v3.oas.models.media.Schema;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -37,7 +43,9 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>The springdoc properties only make the export describe what the controllers actually bind;
  * {@link CsrfToken} and the {@link CurrentUser} principal are resolved by Spring Security, not sent by
  * clients; {@link PageQuery} is built by
- * {@code PageQueryArgumentResolver} from the raw query parameters that {@link PageQueryParams} lists.
+ * {@code PageQueryArgumentResolver} from the raw query parameters that {@link PageQueryParams} lists. The cells of
+ * {@link QueryResult#rows()} are {@code Object} to Java; {@link ApiDocsAccess#queryResultCells()} gives them the type
+ * that {@code RowsSerializer} actually writes ({@code CellValue} in openapi.yaml).
  *
  * <p>The application's security chain denies everything outside {@code /api/**}; {@link ApiDocsAccess}
  * opens {@code /v3/api-docs} in this test only (production has neither springdoc nor this chain).
@@ -54,6 +62,8 @@ import tools.jackson.databind.json.JsonMapper;
 class OpenApiExportIT {
 
     static final Path EXPORT = Path.of("target", "openapi-actual.json");
+    /** openapi.yaml {@code CellValue}: what {@code RowsSerializer} writes for a cell (PRD US-24). */
+    static final List<String> CELL_TYPES = List.of("string", "number", "boolean", "null");
 
     @LocalServerPort
     int port;
@@ -73,6 +83,9 @@ class OpenApiExportIT {
         assertThat(api.at("/paths/~1api~1auth~1logout/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1auth~1me/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1error").isMissingNode()).isTrue();
+        JsonNode cell = api.at("/components/schemas/" + QueryResult.class.getName() + "/properties/rows/items/items/type");
+        assertThat(cell.isArray()).as("QueryResult cell type: %s", cell).isTrue();
+        assertThat(cell.values().stream().map(JsonNode::asString).toList()).containsExactlyElementsOf(CELL_TYPES);
 
         Files.createDirectories(EXPORT.getParent());
         Files.writeString(EXPORT, response.body());
@@ -93,6 +106,22 @@ class OpenApiExportIT {
                     .addRequestWrapperToIgnore(CsrfToken.class)
                     .addRequestWrapperToIgnore(CurrentUser.class)
                     .replaceParameterObjectWithClass(PageQuery.class, PageQueryParams.class);
+        }
+
+        /**
+         * {@code List<List<Object>>} gives the cells an empty schema; they are the JSON types of
+         * {@code CellValue}. Hand-written: keep it in step with {@code RowsSerializer}.
+         */
+        @Bean
+        OpenApiCustomizer queryResultCells() {
+            return api -> {
+                Schema<?> result = api.getComponents().getSchemas().get(QueryResult.class.getName());
+                if (result == null) {
+                    return; // no endpoint returns a QueryResult yet; the assertion in the test reports it
+                }
+                Schema<?> row = result.getProperties().get("rows").getItems();
+                row.setItems(new JsonSchema().types(new LinkedHashSet<>(CELL_TYPES)));
+            };
         }
 
         @Bean
