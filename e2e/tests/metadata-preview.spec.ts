@@ -56,7 +56,7 @@ for (const { db, label, typeLabel } of DBS) {
     test(`#149 US-16 ${label}：ADMIN 同步元数据，表结构树显示示例表与字段类型，不改 version/updatedAt`, async ({ page }) => {
       const admin = await Api.admin()
       const ds = await createSampleDatasource(admin, db)
-      // US-16: creating a datasource triggers an automatic metadata sync.
+      // US-16: creating a datasource triggers an automatic metadata sync without bumping version/updatedAt (PRD §2.7).
       const settled = await waitForSyncSettled(admin, ds.id)
       expect(settled.sync).toMatchObject({
         status: 'SUCCEEDED',
@@ -64,8 +64,8 @@ for (const { db, label, typeLabel } of DBS) {
         columnCount: EXPECTED_COLUMN_COUNT,
         truncated: false,
       })
-      const versionBefore = settled.version
-      const updatedAtBefore = settled.updatedAt
+      expect(settled.version).toBe(ds.version)
+      expect(settled.updatedAt).toBe(ds.updatedAt)
 
       // Open the datasource detail page from the list and check the list sync badge.
       await uiLogin(page, ADMIN.username, ADMIN.password)
@@ -79,30 +79,46 @@ for (const { db, label, typeLabel } of DBS) {
       await expect(page.locator('[data-test="title"]')).toHaveText(ds.name)
       await expect(page.locator('.datasource-detail-view__head')).toContainText(typeLabel)
 
-      // Trigger manual sync from the detail page and verify status + counts.
+      // Confirm the initial schema tree has loaded before triggering a manual sync, so the reload
+      // GET /tables and <el-tree> rebuild (treeVersion += 1) can be awaited deterministically.
+      const tree = page.locator('[data-testid="schema-tree"]')
+      const tableNodes = tree.locator('[data-test="node-table"]')
+      await expect(tableNodes).toHaveCount(EXPECTED_TABLE_COUNT)
+      const oldTreeEl = await tree.locator('.schema-tree__tree').elementHandle()
+      expect(oldTreeEl).not.toBeNull()
+
+      // Trigger manual sync from the detail page and wait for both the sync status and the tree reload.
+      const reloadTables = page.waitForResponse(
+        (res) =>
+          res.request().method() === 'GET' &&
+          res.url().endsWith(`/api/datasources/${ds.id}/tables`) &&
+          res.status() === 200,
+      )
       await page.locator('[data-test="sync"]').click()
       const expectedCounts = `${EXPECTED_TABLE_COUNT} 张表，${EXPECTED_COLUMN_COUNT} 个字段`
       await expect(page.getByText(`同步完成：${expectedCounts}`)).toBeVisible()
+      await reloadTables
+      await page.waitForFunction((el) => !el.isConnected, oldTreeEl!)
+      await oldTreeEl!.dispose()
+
       await expect(page.locator('[data-testid="sync-status"]')).toHaveAttribute('data-status', 'SUCCEEDED')
       await expect(page.locator('[data-testid="sync-status-tag"]')).toHaveText('同步成功')
       await expect(page.locator('[data-testid="sync-status-detail"]')).toContainText(expectedCounts)
       await expect(page.locator('[data-testid="sync-status-truncated"]')).toHaveCount(0)
 
-      // US-16 / PRD §2.7: metadata sync is system state and must not bump version or updatedAt.
+      // US-16 / PRD §2.7: manual metadata sync is system state and must not bump version or updatedAt.
       const afterSync = await getDatasource(admin, ds.id)
-      expect(afterSync.version).toBe(versionBefore)
-      expect(afterSync.updatedAt).toBe(updatedAtBefore)
+      expect(afterSync.version).toBe(ds.version)
+      expect(afterSync.updatedAt).toBe(ds.updatedAt)
 
       // Schema tree: datasource -> schema -> tables / views (sorted) -> columns with mapped types.
-      const tree = page.locator('[data-testid="schema-tree"]')
       await expect(tree.locator('[data-test="node-datasource"]')).toContainText(ds.name)
       const schemaNode = tree.locator(`[data-test="node-schema"][data-key="schema:${schema}"]`)
       await expect(schemaNode).toContainText(schema)
       await expect(schemaNode).toContainText(String(EXPECTED_TABLE_COUNT))
 
-      const tableNodes = tree.locator('[data-test="node-table"]')
       await expect(tableNodes).toHaveCount(EXPECTED_TABLE_COUNT)
-      expect(await tableNodes.locator('.schema-tree__label').allInnerTexts()).toEqual(EXPECTED_TABLE_NAMES)
+      await expect(tableNodes.locator('.schema-tree__label')).toHaveText(EXPECTED_TABLE_NAMES)
 
       for (const name of EXPECTED_TABLE_NAMES) {
         const node = tableNode(page, schema, name)
@@ -115,8 +131,8 @@ for (const { db, label, typeLabel } of DBS) {
       const productCols = EXPECTED.tables.products.columns
       const colNodes = columnNodes(page, schema, 'products')
       await expect(colNodes).toHaveCount(productCols.length)
-      expect(await colNodes.locator('.schema-tree__label').allInnerTexts()).toEqual(productCols.map((c) => c.name))
-      expect(await colNodes.locator('[data-test="column-type"]').allInnerTexts()).toEqual(
+      await expect(colNodes.locator('.schema-tree__label')).toHaveText(productCols.map((c) => c.name))
+      await expect(colNodes.locator('[data-test="column-type"]')).toHaveText(
         productCols.map((c) => DATA_TYPE_LABELS[c.systemType]),
       )
 
@@ -180,18 +196,18 @@ for (const { db, label, typeLabel } of DBS) {
       const salesCols = EXPECTED.tables.sales_orders.columns
       const salesHeaders = preview.locator('.el-table__header [data-testid="preview-header"]')
       await expect(salesHeaders).toHaveCount(salesCols.length)
-      expect(await salesHeaders.locator('.preview-table__name').allInnerTexts()).toEqual(salesCols.map((c) => c.name))
-      expect(await salesHeaders.locator('[data-testid="preview-header-type"]').allInnerTexts()).toEqual(
+      await expect(salesHeaders.locator('.preview-table__name')).toHaveText(salesCols.map((c) => c.name))
+      await expect(salesHeaders.locator('[data-testid="preview-header-type"]')).toHaveText(
         salesCols.map((c) => DATA_TYPE_LABELS[c.systemType]),
       )
 
       const salesRows = preview.locator('.el-table__body tbody tr')
       await expect(salesRows).toHaveCount(PREVIEW_LIMIT)
       // Unsorted preview (US-17 / #19): assert rendered values are real data without assuming row order.
-      const firstRowCells = await salesRows.first().locator('td').allInnerTexts()
-      expect(firstRowCells).toHaveLength(salesCols.length)
-      expect(firstRowCells[0].trim()).toMatch(/^\d+$/)
-      expect(firstRowCells[1].trim()).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+      const firstRowCells = salesRows.first().locator('td')
+      await expect(firstRowCells).toHaveCount(salesCols.length)
+      await expect(firstRowCells.nth(0)).toHaveText(/^\d+$/)
+      await expect(firstRowCells.nth(1)).toHaveText(/^\d{4}-\d{2}-\d{2}$/)
 
       // 2. `products` (12 rows <= 100): no truncation notice, Chinese+space column, UNKNOWN column renders "[不支持的类型]".
       await tableNode(page, schema, 'products').click()
@@ -199,14 +215,14 @@ for (const { db, label, typeLabel } of DBS) {
       const productCols = EXPECTED.tables.products.columns
       const productHeaders = preview.locator('.el-table__header [data-testid="preview-header"]')
       await expect(productHeaders).toHaveCount(productCols.length)
-      expect(await productHeaders.locator('.preview-table__name').allInnerTexts()).toEqual(productCols.map((c) => c.name))
-      expect(await productHeaders.locator('[data-testid="preview-header-type"]').allInnerTexts()).toEqual(
+      await expect(productHeaders.locator('.preview-table__name')).toHaveText(productCols.map((c) => c.name))
+      await expect(productHeaders.locator('[data-testid="preview-header-type"]')).toHaveText(
         productCols.map((c) => DATA_TYPE_LABELS[c.systemType]),
       )
-      await expect(preview.locator('[data-testid="truncated-notice"]')).toHaveCount(0)
 
       const productRows = preview.locator('.el-table__body tbody tr')
       await expect(productRows).toHaveCount(EXPECTED.tables.products.rows)
+      await expect(preview.locator('[data-testid="truncated-notice"]')).toHaveCount(0)
 
       // Every product code from expected.json is rendered (order-independent).
       const renderedProductCodes = (
@@ -226,9 +242,9 @@ for (const { db, label, typeLabel } of DBS) {
       // 3. `regions` (5 rows <= 100): all expected regions rendered, no truncation.
       await tableNode(page, schema, 'regions').click()
       await expect(page.locator('[data-testid="table-preview-title"]')).toHaveText(`${schema}.regions`)
-      await expect(preview.locator('[data-testid="truncated-notice"]')).toHaveCount(0)
       const regionRows = preview.locator('.el-table__body tbody tr')
       await expect(regionRows).toHaveCount(EXPECTED.tables.regions.rows)
+      await expect(preview.locator('[data-testid="truncated-notice"]')).toHaveCount(0)
       const renderedRegions = (
         await regionRows.evaluateAll((trs) => trs.map((tr) => tr.querySelectorAll('td')[1]?.textContent?.trim() ?? ''))
       ).sort()
