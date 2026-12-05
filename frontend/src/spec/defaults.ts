@@ -13,7 +13,12 @@ export const DEFAULT_LIMIT: Readonly<Record<ChartType, number>> = {
   KPI: 1,
 }
 
+/** Default row limit for `type` when the spec has no `limit`. */
+export function defaultLimitOf(type: ChartType): number {
+  return DEFAULT_LIMIT[type]
+}
+
 /** The row limit a query with this spec runs with. */
 export function effectiveLimit(spec: ChartSpec): number {
-  return spec.limit ?? DEFAULT_LIMIT[spec.chartType]
+  return spec.limit ?? defaultLimitOf(spec.chartType)
 }

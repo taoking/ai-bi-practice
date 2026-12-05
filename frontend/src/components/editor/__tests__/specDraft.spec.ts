@@ -4,16 +4,21 @@ import type { BarChartSpec, ChartSpec, LineChartSpec, TableChartSpec } from '../
 import { chartTypes } from '../../../charts/index'
 import { ordersDataset } from '../../../test/fixtures/datasets'
 import {
+  applyZoneValue,
   describeDropped,
   isOptionShown,
   missingChannels,
   newSpec,
   optionValue,
   pruneSorts,
+  pruneSortsWithDropped,
+  sortCandidates,
   specReasonMessages,
   visibleChannels,
+  withLimit,
   withOption,
   withSort,
+  withSorts,
   withZoneValue,
   zonesOf,
   zoneValueOf,
@@ -105,6 +110,47 @@ describe('pruneSorts', () => {
   it('in detail mode, matches columns only', () => {
     const spec: ChartSpec = { ...detail, sorts: [{ fieldId: 101, direction: 'ASC' }, { fieldId: 104, direction: 'ASC' }] }
     expect(pruneSorts(spec)).toMatchObject({ sorts: [{ fieldId: 101, direction: 'ASC' }] })
+    expect(pruneSortsWithDropped(spec)).toEqual({
+      spec: { ...detail, sorts: [{ fieldId: 101, direction: 'ASC' }] },
+      dropped: ['sorts[1]'],
+    })
+  })
+
+  it('applyZoneValue reports dropped sort paths so the editor does not discard them silently (#146 review)', () => {
+    const zones = zonesOf(bar)
+    const { spec, dropped } = applyZoneValue(
+      bar,
+      { dimensions: [{ fieldId: 101 }], measures: [{ fieldId: 105, aggregation: 'SUM' }], filters: [] },
+      zones,
+    )
+    expect(dropped).toEqual(['sorts[0]'])
+    expect(describeDropped(bar, dropped[0], fields)).toBe('排序「金额（求和）」')
+    expect(spec).toMatchObject({ sorts: [] })
+  })
+})
+
+describe('sortCandidates, withSorts and withLimit (US-52)', () => {
+  it('lists dimensions, series and measures; skips UNKNOWN columns in DETAIL mode; empty for KPI', () => {
+    expect(sortCandidates(bar, fields)).toEqual([
+      { key: '101', fieldId: 101, label: '区域', defaultDirection: 'ASC' },
+      { key: '104:SUM', fieldId: 104, aggregation: 'SUM', label: '金额（求和）', defaultDirection: 'DESC' },
+    ])
+    const detailWithUnknown: TableChartSpec = { ...detail, columns: [{ fieldId: 101 }, { fieldId: 107 }] }
+    expect(sortCandidates(detailWithUnknown, fields)).toEqual([
+      { key: '101', fieldId: 101, label: '区域', defaultDirection: 'ASC' },
+    ])
+    const kpi: ChartSpec = { specVersion: 1, datasetId: 1, chartType: 'KPI', measures: [{ fieldId: 104, aggregation: 'SUM' }] }
+    expect(sortCandidates(kpi, fields)).toEqual([])
+  })
+
+  it('updates sorts and limit cleanly', () => {
+    const updated = withSorts(bar, [{ fieldId: 101, direction: 'ASC' }])
+    expect(updated).toMatchObject({ sorts: [{ fieldId: 101, direction: 'ASC' }] })
+    const limited = withLimit(bar, 50)
+    expect(limited.limit).toBe(50)
+    expect(withLimit(limited, 50)).toBe(limited)
+    expect(withLimit(limited, null)).not.toHaveProperty('limit')
+    expect(withLimit(bar, null)).toBe(bar)
   })
 })
 

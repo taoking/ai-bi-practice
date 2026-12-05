@@ -6,9 +6,10 @@ import { ElRadioButton, ElRadioGroup } from 'element-plus'
 import type { ChartType } from '../../api/types'
 import { chartTypes, type ChartTypeRegistry } from '../../charts/index'
 
-const props = withDefaults(defineProps<{ modelValue: ChartType; registry?: ChartTypeRegistry }>(), {
-  registry: () => chartTypes,
-})
+const props = withDefaults(
+  defineProps<{ modelValue: ChartType; registry?: ChartTypeRegistry; disabled?: boolean }>(),
+  { registry: () => chartTypes, disabled: false },
+)
 
 const emit = defineEmits<{ 'update:modelValue': [type: ChartType] }>()
 
@@ -19,6 +20,7 @@ const types = computed(() => props.registry.list().map((m) => ({ type: m.type, l
   <el-radio-group
     class="type-picker"
     :model-value="modelValue"
+    :disabled="disabled"
     aria-label="图表类型"
     data-test="type-picker"
     @update:model-value="(v) => emit('update:modelValue', v as ChartType)"
