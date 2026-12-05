@@ -39,12 +39,15 @@ public interface SourceMetadata {
     /**
      * A synced column.
      *
+     * @param ordinal 1-based column position from the source database
+     * @param dbType  raw type text from the source database (e.g. {@code numeric(10,2)}, {@code varchar(64)})
      * @param tzAware only for {@code DATETIME}: PG {@code timestamptz}, MySQL {@code TIMESTAMP} (数据模型 §4)
      */
-    record Column(String name, DataType dataType, boolean tzAware) {
+    record Column(String name, int ordinal, String dbType, DataType dataType, boolean tzAware) {
 
         public Column {
             Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(dbType, "dbType");
             Objects.requireNonNull(dataType, "dataType");
         }
     }

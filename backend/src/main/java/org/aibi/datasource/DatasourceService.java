@@ -1,6 +1,5 @@
 package org.aibi.datasource;
 
-import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -8,6 +7,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import org.aibi.common.crypto.CredentialCipher;
 import org.aibi.common.error.ApiException;
@@ -16,6 +16,7 @@ import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.NotFoundDetails;
 import org.aibi.common.error.ValidationFailedException;
+import org.aibi.common.persistence.IntegrityViolations;
 import org.aibi.common.persistence.OptimisticLocks;
 import org.aibi.common.reference.ReferenceRegistry;
 import org.aibi.common.reference.ReferencedType;
@@ -60,7 +61,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class DatasourceService {
 
     private static final Logger log = LoggerFactory.getLogger(DatasourceService.class);
-    private static final String FOREIGN_KEY_VIOLATION = "23503";
+    /** Datasets point at the datasource; ON DELETE RESTRICT (数据模型 §6). */
+    private static final String DATASET_FOREIGN_KEY = "fk_dataset_datasource_id";
+    /** The signed-in user written as owner or acknowledging user (数据模型 §3.2). */
+    private static final Set<String> ACTOR_FOREIGN_KEYS = Set.of("fk_datasource_owner_id",
+            "fk_datasource_write_risk_ack_by");
     static final String SUPERUSER_MESSAGE = "数据源账号是超级用户或拥有同等权限，请改用只读账号";
     static final String WRITE_RISK_MESSAGE = "数据源账号有写权限或无法判定是否只读，请确认风险后再保存";
     static final String IN_USE_MESSAGE = "该数据源正在被引用，不能删除";
@@ -203,7 +208,7 @@ public class DatasourceService {
                 repository.deleteById(id);
             } catch (DataIntegrityViolationException e) {
                 // A dataset was created after the check: its foreign key (ON DELETE RESTRICT) stops the delete.
-                if (hasSqlState(e, FOREIGN_KEY_VIOLATION)) {
+                if (IntegrityViolations.isForeignKeyViolation(e, DATASET_FOREIGN_KEY)) {
                     throw new ApiException(ErrorCode.RESOURCE_IN_USE, IN_USE_MESSAGE, ResourceInUseDetails.UNKNOWN,
                             Map.of(), e);
                 }
@@ -289,8 +294,8 @@ public class DatasourceService {
             // A concurrent create of the same name got past the check; uq_datasource_name_lower stops it.
             throw duplicateName(e);
         } catch (DataIntegrityViolationException e) {
-            if (hasSqlState(e, FOREIGN_KEY_VIOLATION)) {
-                // fk_datasource_owner_id: the signed-in user was deleted meanwhile (架构 §2.5.4).
+            if (IntegrityViolations.isForeignKeyViolation(e, ACTOR_FOREIGN_KEYS)) {
+                // The signed-in user was deleted meanwhile (架构 §2.5.4).
                 throw new ApiException(ErrorCode.UNAUTHENTICATED, null, null, Map.of(), e);
             }
             throw e;
@@ -350,17 +355,5 @@ public class DatasourceService {
 
     private static ApiException duplicateName(Throwable cause) {
         return new ApiException(ErrorCode.DUPLICATE_NAME, "数据源名称已存在", DuplicateNameDetails.NAME, Map.of(), cause);
-    }
-
-    private static boolean hasSqlState(Throwable e, String state) {
-        for (Throwable current = e; current != null; current = current.getCause()) {
-            if (current instanceof SQLException sql && state.equals(sql.getSQLState())) {
-                return true;
-            }
-            if (current.getCause() == current) {
-                break;
-            }
-        }
-        return false;
     }
 }

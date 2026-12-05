@@ -914,9 +914,9 @@ class MetadataSyncIT {
         insertSourceTable(other, "sample", "Orders");
 
         assertThat(sourceMetadata.findTable(id, "sample", "Orders")).contains(new SourceMetadata.Table("sample",
-                "Orders", List.of(new SourceMetadata.Column("id", DataType.INTEGER, false),
-                        new SourceMetadata.Column("payload", DataType.UNKNOWN, false),
-                        new SourceMetadata.Column("created_at", DataType.DATETIME, true))));
+                "Orders", List.of(new SourceMetadata.Column("id", 1, "text", DataType.INTEGER, false),
+                        new SourceMetadata.Column("payload", 2, "text", DataType.UNKNOWN, false),
+                        new SourceMetadata.Column("created_at", 3, "text", DataType.DATETIME, true))));
         assertThat(sourceMetadata.findTable(id, "sample", "empty"))
                 .contains(new SourceMetadata.Table("sample", "empty", List.of()));
         assertThat(sourceMetadata.findTable(other, "sample", "Orders")).get()

@@ -1,10 +1,12 @@
 package org.aibi.query;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.aibi.common.error.ApiException;
@@ -22,6 +24,7 @@ import org.aibi.query.ir.Projection;
 import org.aibi.query.ir.QueryIr;
 import org.aibi.query.ir.Source;
 import org.aibi.query.policy.QueryPolicy;
+import org.aibi.query.request.DatasetPreviewQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.request.QueryRequest;
@@ -29,6 +32,8 @@ import org.aibi.query.request.RowLimits;
 import org.aibi.query.request.TablePreviewQuery;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.result.ResultColumn;
+import org.aibi.query.spi.DatasetKind;
+import org.aibi.query.spi.DatasetLookup;
 import org.aibi.query.sql.SqlGenerator;
 import org.aibi.query.sql.render.RenderedSql;
 import org.slf4j.Logger;
@@ -42,8 +47,8 @@ import org.springframework.stereotype.Service;
  * <p>{@link #run(QueryRequest, QueryContext)} is the public entry: it builds the IR from the request (架构 §2.6.2 steps
  * 1-2) and hands it to the package-private {@link #run(QueryIr, QueryContext)}, which does policy (3) → SQL
  * generation (4) → execution in the read-only session (5) → result mapping (6) → the {@code query.executed} log
- * line (7). The IR stays internal (ADR-002 rule 1). Requests so far: table preview (#140); the chart, dataset and
- * field value requests join with their endpoints.
+ * line (7). The IR stays internal (ADR-002 rule 1). Requests so far: table preview (#140) and dataset preview (#141);
+ * the chart and field value requests join with their endpoints.
  */
 @Service
 public class QueryService {
@@ -61,23 +66,25 @@ public class QueryService {
     private final QueryExecutor executor;
     private final QueryProperties properties;
     private final SourceMetadata metadata;
+    private final DatasetLookup datasets;
 
     QueryService(DatasourceCatalog datasources, QueryPolicy policy, SqlGenerator sqlGenerator, QueryExecutor executor,
-            QueryProperties properties, SourceMetadata metadata) {
+            QueryProperties properties, SourceMetadata metadata, DatasetLookup datasets) {
         this.datasources = datasources;
         this.policy = policy;
         this.sqlGenerator = sqlGenerator;
         this.executor = executor;
         this.properties = properties;
         this.metadata = metadata;
+        this.datasets = datasets;
     }
 
     /**
      * Runs a data endpoint's request (架构 §2.6.1, §2.6.2).
      *
      * @param ctx its {@code entry} must be the request's
-     * @throws ApiException             404 {@code NOT_FOUND} ({@code DATASOURCE}, then {@code TABLE} for a table
-     *                                  missing from the synced metadata), and the errors of the IR run
+     * @throws ApiException             404 {@code NOT_FOUND} ({@code DATASOURCE}, {@code TABLE} or {@code DATASET}),
+     *                                  and the errors of the IR run
      * @throws IllegalArgumentException when {@code ctx} names another entry than the request
      */
     public QueryResult run(QueryRequest request, QueryContext ctx) {
@@ -86,6 +93,7 @@ public class QueryService {
         }
         return switch (request) {
             case TablePreviewQuery preview -> previewTable(preview, ctx);
+            case DatasetPreviewQuery preview -> previewDataset(preview, ctx);
         };
     }
 
@@ -113,9 +121,39 @@ public class QueryService {
         QueryIr ir = new QueryIr(request.datasourceId(), new Source.Table(table.schema(), table.name()),
                 new Projection.Detail(columns), Condition.none(), List.of(), limit);
         try {
-            return run(ir, ctx, () -> datasource);
+            return run(ir, ctx, () -> datasource, QueryService::columns);
         } catch (ApiException e) {
             throw resyncHint(e, table.schema(), table.name());
+        }
+    }
+
+    /**
+     * Dataset preview (PRD US-32, openapi {@code previewDataset}): visible fields only, labelled with their display
+     * names and {@code fieldId}, unsorted (database order, #19), {@link RowLimits#PREVIEW} rows capped by
+     * {@code BI_QUERY_MAX_ROWS}. When every field is hidden (or the table has no columns), returns an empty result
+     * without hitting the database (same deliberate exception as {@link #previewTable}, #150).
+     */
+    private QueryResult previewDataset(DatasetPreviewQuery request, QueryContext ctx) {
+        DatasetLookup.Dataset dataset = datasets.find(request.datasetId())
+                .orElseThrow(QueryService::datasetNotFound);
+        if (dataset.kind() != DatasetKind.TABLE) {
+            throw new UnsupportedOperationException("SQL datasets arrive in Sprint 4");
+        }
+        int limit = RowLimits.capped(RowLimits.defaultFor(QueryEntry.DATASET_PREVIEW), properties.maxRows());
+        List<DatasetLookup.Field> visible = dataset.fields().stream().filter(f -> !f.hidden()).toList();
+        if (visible.isEmpty()) {
+            return new QueryResult(List.of(), List.of(), false, limit);
+        }
+        List<ColumnRef> columns = visible.stream()
+                .map(f -> new ColumnRef(f.columnName(), f.dataType(), f.tzAware())).toList();
+        QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.Table(dataset.schema(), dataset.table()),
+                new Projection.Detail(columns), Condition.none(), List.of(), limit);
+        try {
+            return run(ir, ctx,
+                    () -> datasources.find(dataset.datasourceId()).orElseThrow(QueryService::datasourceNotFound),
+                    outputs -> datasetColumns(outputs, visible));
+        } catch (ApiException e) {
+            throw resyncHint(e, dataset.schema(), dataset.table());
         }
     }
 
@@ -137,6 +175,10 @@ public class QueryService {
         return new ApiException(ErrorCode.NOT_FOUND, null, new NotFoundDetails(NotFoundDetails.ResourceType.DATASOURCE));
     }
 
+    private static ApiException datasetNotFound() {
+        return new ApiException(ErrorCode.NOT_FOUND, null, new NotFoundDetails(NotFoundDetails.ResourceType.DATASET));
+    }
+
     /**
      * Runs an IR: steps 3 to 7 of 架构 §2.6.2. Every call passes {@link QueryPolicy#apply} exactly once.
      *
@@ -146,14 +188,18 @@ public class QueryService {
      *                               {@code BI_QUERY_MAX_ROWS} (the request layer checks it first): a bug, 500
      */
     QueryResult run(QueryIr ir, QueryContext ctx) {
-        return run(ir, ctx, () -> datasources.find(ir.datasourceId()).orElseThrow(QueryService::datasourceNotFound));
+        return run(ir, ctx, () -> datasources.find(ir.datasourceId()).orElseThrow(QueryService::datasourceNotFound),
+                QueryService::columns);
     }
 
     /**
-     * @param lookup the IR's datasource, asked for after the policy (step 3); a request that has already looked it
-     *               up (table preview) passes it on instead of reading it again
+     * @param lookup       the IR's datasource, asked for after the policy (step 3); a request that has already looked
+     *                     it up (table preview) passes it on instead of reading it again
+     * @param columnMapper turns the IR outputs into {@link ResultColumn}s (with field IDs and display names when the
+     *                     query is on a dataset)
      */
-    private QueryResult run(QueryIr ir, QueryContext ctx, Supplier<DatasourceHandle> lookup) {
+    private QueryResult run(QueryIr ir, QueryContext ctx, Supplier<DatasourceHandle> lookup,
+            Function<List<Projection.Output>, List<ResultColumn>> columnMapper) {
         long started = System.nanoTime();
         QueryIr policed = policy.apply(ir, ctx);
         if (policed == null) {
@@ -175,7 +221,8 @@ public class QueryService {
             List<Projection.Output> outputs = policed.projection().outputs();
             ExecutionResult rows = executor.execute(datasource, sql, outputs, policed.limit(), properties.timeout(),
                     ctx.role());
-            QueryResult result = new QueryResult(columns(outputs), rows.rows(), rows.truncated(), policed.limit());
+            QueryResult result = new QueryResult(columnMapper.apply(outputs), rows.rows(), rows.truncated(),
+                    policed.limit());
             // PRD §2.9: SQL text and the number of parameters, never their values.
             log.info("query.executed entry={} datasourceId={} durationMs={} rowCount={} truncated={} paramCount={} sql={}",
                     ctx.entry(), datasource.id(), elapsedMillis(started), result.rowCount(), result.truncated(),
@@ -193,6 +240,23 @@ public class QueryService {
     private static List<ResultColumn> columns(List<Projection.Output> outputs) {
         return outputs.stream().map(o -> new ResultColumn(o.key(), o.kind(), null, o.column().name(), o.type(),
                 o.aggregation(), o.timeGrain())).toList();
+    }
+
+    /** Column descriptions of a dataset preview: each output paired with its dataset field's ID and display name. */
+    private static List<ResultColumn> datasetColumns(List<Projection.Output> outputs,
+            List<DatasetLookup.Field> fields) {
+        if (outputs.size() != fields.size()) {
+            throw new IllegalStateException(
+                    "projection outputs (" + outputs.size() + ") != dataset fields (" + fields.size() + ")");
+        }
+        List<ResultColumn> result = new ArrayList<>(outputs.size());
+        for (int i = 0; i < outputs.size(); i++) {
+            Projection.Output o = outputs.get(i);
+            DatasetLookup.Field f = fields.get(i);
+            result.add(new ResultColumn(o.key(), o.kind(), f.id(), f.displayName(), o.type(), o.aggregation(),
+                    o.timeGrain()));
+        }
+        return result;
     }
 
     private static long elapsedMillis(long started) {
