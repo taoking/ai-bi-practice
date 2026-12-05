@@ -24,6 +24,17 @@ class IntegrityViolationsTest {
     }
 
     @Test
+    void onDeleteRestrictViolationIsAlsoMatchedAsForeignKeyByConstraintName() {
+        DataIntegrityViolationException e = Violations.restrict("fk_dataset_datasource_id");
+
+        assertThat(IntegrityViolations.isForeignKeyViolation(e, "fk_dataset_datasource_id")).isTrue();
+        assertThat(IntegrityViolations.isForeignKeyViolation(e, "fk_dataset_owner_id")).isFalse();
+        assertThat(IntegrityViolations.isForeignKeyViolation(e, Set.of("fk_a", "fk_dataset_datasource_id"))).isTrue();
+        assertThat(IntegrityViolations.constraint(e, IntegrityViolations.RESTRICT_VIOLATION))
+                .contains("fk_dataset_datasource_id");
+    }
+
+    @Test
     void otherSqlStateWithTheSameNameIsNoForeignKeyViolation() {
         DataIntegrityViolationException e = Violations.of("23514", "fk_dataset_datasource_id");
 

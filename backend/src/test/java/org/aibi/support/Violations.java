@@ -21,6 +21,11 @@ public final class Violations {
         return of("23503", constraint);
     }
 
+    /** {@code 23001} ({@code ON DELETE RESTRICT}) on {@code constraint}. */
+    public static DataIntegrityViolationException restrict(String constraint) {
+        return of("23001", constraint);
+    }
+
     /** {@code sqlState} on {@code constraint}, the driver's exception as the cause. */
     public static DataIntegrityViolationException of(String sqlState, String constraint) {
         return new DataIntegrityViolationException("violation", psql(sqlState, constraint));

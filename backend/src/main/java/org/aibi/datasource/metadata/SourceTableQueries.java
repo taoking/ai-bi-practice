@@ -206,7 +206,7 @@ class SourceTableQueries {
         record Row(String schema, String name, SourceMetadata.Column column) {
         }
         List<Row> rows = jdbc.sql("""
-                SELECT t.schema_name, t.table_name, c.column_name, c.data_type, c.tz_aware
+                SELECT t.schema_name, t.table_name, c.column_name, c.ordinal_position, c.db_type, c.data_type, c.tz_aware
                   FROM source_table t
                   LEFT JOIN source_column c ON c.table_id = t.id
                  WHERE t.datasource_id = ? AND t.schema_name = ? AND t.table_name = ?
@@ -216,8 +216,8 @@ class SourceTableQueries {
                     String column = rs.getString("column_name");
                     // LEFT JOIN: a table without columns is one row with a NULL column
                     return new Row(rs.getString("schema_name"), rs.getString("table_name"), column == null ? null
-                            : new SourceMetadata.Column(column, DataType.valueOf(rs.getString("data_type")),
-                                    rs.getBoolean("tz_aware")));
+                            : new SourceMetadata.Column(column, rs.getInt("ordinal_position"), rs.getString("db_type"),
+                                    DataType.valueOf(rs.getString("data_type")), rs.getBoolean("tz_aware")));
                 })
                 .list();
         if (rows.isEmpty()) {

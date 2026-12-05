@@ -5,7 +5,10 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.aibi.common.persistence.Paging;
@@ -13,6 +16,7 @@ import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.datasource.api.ConnectionIdentity;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.api.DatasourceSummary;
 import org.aibi.datasource.connect.StoredTarget;
 import org.aibi.datasource.privilege.PrivilegeLevel;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -76,6 +80,21 @@ class DatasourceQueries {
                                 rs.getString("username")),
                         rs.getString("password_ciphertext"), ZoneId.of(rs.getString("timezone"))))
                 .optional();
+    }
+
+    /** Name and type by ID; one statement for all IDs. */
+    Map<Long, DatasourceSummary> findSummaries(Collection<Long> ids) {
+        Map<Long, DatasourceSummary> summaries = new HashMap<>();
+        if (ids.isEmpty()) {
+            return summaries;
+        }
+        jdbc.sql("SELECT id, name, type FROM datasource WHERE id IN (:ids)")
+                .param("ids", ids)
+                .query((rs, n) -> new DatasourceSummary(rs.getLong("id"), rs.getString("name"),
+                        DatabaseKind.valueOf(rs.getString("type"))))
+                .list()
+                .forEach(s -> summaries.put(s.id(), s));
+        return summaries;
     }
 
     /** IDs and names of the first {@code limit} datasources owned by a user, by ID (数据模型 §6). */

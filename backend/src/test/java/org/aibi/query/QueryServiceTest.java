@@ -39,6 +39,7 @@ import org.aibi.query.ir.SortKey;
 import org.aibi.query.ir.Source;
 import org.aibi.query.policy.NoopQueryPolicy;
 import org.aibi.query.policy.QueryPolicy;
+import org.aibi.query.request.DatasetPreviewQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.request.TablePreviewQuery;
@@ -46,6 +47,9 @@ import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.ColumnKind;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.result.ResultColumn;
+import org.aibi.query.spi.DatasetKind;
+import org.aibi.query.spi.DatasetLookup;
+import org.aibi.query.spi.FieldRole;
 import org.aibi.query.sql.SqlGenerator;
 import org.aibi.query.sql.render.RenderedSql;
 import org.junit.jupiter.api.BeforeEach;
@@ -79,6 +83,7 @@ class QueryServiceTest {
     SqlGenerator generator = mock(SqlGenerator.class);
     QueryExecutor executor = mock(QueryExecutor.class);
     SourceMetadata metadata = mock(SourceMetadata.class);
+    DatasetLookup datasets = mock(DatasetLookup.class);
     QueryService service;
 
     @BeforeEach
@@ -87,7 +92,7 @@ class QueryServiceTest {
         when(generator.generate(any(), any())).thenReturn(SQL);
         when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(List.of("华东", 10914L), java.util.Arrays.asList(null, 3L)), true));
-        service = new QueryService(catalog, policy, generator, executor, PROPERTIES, metadata);
+        service = new QueryService(catalog, policy, generator, executor, PROPERTIES, metadata, datasets);
     }
 
     static QueryContext ctx(QueryEntry entry) {
@@ -109,7 +114,7 @@ class QueryServiceTest {
     void theRewrittenIrIsWhatRuns() {
         Condition onlyEast = new Condition.Compare(REGION, Condition.Operator.EQ, "华东");
         QueryPolicy restricting = (ir, ctx) -> ir.withAddedFilter(onlyEast);
-        service = new QueryService(catalog, restricting, generator, executor, PROPERTIES, metadata);
+        service = new QueryService(catalog, restricting, generator, executor, PROPERTIES, metadata, datasets);
 
         service.run(IR, ctx(QueryEntry.CHART_DATA));
 
@@ -118,7 +123,7 @@ class QueryServiceTest {
 
     @Test
     void aPolicyReturningNothingStopsTheQuery() {
-        service = new QueryService(catalog, (ir, ctx) -> null, generator, executor, PROPERTIES, metadata);
+        service = new QueryService(catalog, (ir, ctx) -> null, generator, executor, PROPERTIES, metadata, datasets);
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA))).isInstanceOf(IllegalStateException.class);
         verifyNoInteractions(generator, executor);
@@ -128,7 +133,7 @@ class QueryServiceTest {
     void aPolicyCannotSwitchTheDatasource() {
         QueryPolicy switching = (ir, ctx) -> new QueryIr(ir.datasourceId() + 1, ir.source(), ir.projection(), ir.filter(),
                 ir.sorts(), ir.limit());
-        service = new QueryService(catalog, switching, generator, executor, PROPERTIES, metadata);
+        service = new QueryService(catalog, switching, generator, executor, PROPERTIES, metadata, datasets);
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA))).isInstanceOf(IllegalStateException.class);
         verifyNoInteractions(generator, executor);
@@ -139,7 +144,7 @@ class QueryServiceTest {
         ApiException denied = new ApiException(ErrorCode.FORBIDDEN);
         service = new QueryService(catalog, (ir, ctx) -> {
             throw denied;
-        }, generator, executor, PROPERTIES, metadata);
+        }, generator, executor, PROPERTIES, metadata, datasets);
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA))).isSameAs(denied);
         verifyNoInteractions(catalog, generator, executor);
@@ -169,7 +174,7 @@ class QueryServiceTest {
 
     @Test
     void aLimitUpToTheMaximumRuns() {
-        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 100), metadata);
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 100), metadata, datasets);
 
         service.run(IR, ctx(QueryEntry.CHART_DATA));
 
@@ -178,7 +183,7 @@ class QueryServiceTest {
 
     @Test
     void aLimitAboveTheMaximumIsABugAndRunsNothing() {
-        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 99), metadata);
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 99), metadata, datasets);
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA)))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("BI_QUERY_MAX_ROWS");
@@ -188,7 +193,7 @@ class QueryServiceTest {
     @Test
     void thePolicyCannotRaiseTheLimitAboveTheMaximum() {
         QueryPolicy raising = (ir, ctx) -> withLimit(ir, 10001);
-        service = new QueryService(catalog, raising, generator, executor, PROPERTIES, metadata);
+        service = new QueryService(catalog, raising, generator, executor, PROPERTIES, metadata, datasets);
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA))).isInstanceOf(IllegalStateException.class);
         verifyNoInteractions(generator, executor);
@@ -250,9 +255,9 @@ class QueryServiceTest {
     static final TablePreviewQuery PREVIEW = new TablePreviewQuery(DATASOURCE, "sample", "docs");
     /** First column UNKNOWN (#19): a preview does not sort, so it does not matter. */
     static final SourceMetadata.Table DOCS = new SourceMetadata.Table("sample", "docs", List.of(
-            new SourceMetadata.Column("payload", DataType.UNKNOWN, false),
-            new SourceMetadata.Column("id", DataType.INTEGER, false),
-            new SourceMetadata.Column("created_at", DataType.DATETIME, true)));
+            new SourceMetadata.Column("payload", 1, "jsonb", DataType.UNKNOWN, false),
+            new SourceMetadata.Column("id", 2, "integer", DataType.INTEGER, false),
+            new SourceMetadata.Column("created_at", 3, "timestamptz", DataType.DATETIME, true)));
 
     static QueryContext editor(QueryEntry entry) {
         return new QueryContext(7, Role.EDITOR, entry);
@@ -297,7 +302,7 @@ class QueryServiceTest {
 
     @Test
     void aPreviewAboveTheMaximumRowsIsLoweredToIt() {
-        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 20), metadata);
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 20), metadata, datasets);
         when(metadata.findTable(DATASOURCE, "sample", "docs")).thenReturn(Optional.of(DOCS));
         when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
 
@@ -383,6 +388,117 @@ class QueryServiceTest {
     void theContextMustNameTheRequestsEntry() {
         assertThatThrownBy(() -> service.run(PREVIEW, editor(QueryEntry.DATASET_PREVIEW)))
                 .isInstanceOf(IllegalArgumentException.class);
-        verifyNoInteractions(catalog, metadata, generator, executor);
+        assertThatThrownBy(() -> service.run(new DatasetPreviewQuery(99), editor(QueryEntry.TABLE_PREVIEW)))
+                .isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(catalog, metadata, datasets, generator, executor);
+    }
+
+    // ---- dataset preview (US-32): run(DatasetPreviewQuery, ...) -------------------------------------
+
+    static final long DATASET = 99;
+    static final DatasetPreviewQuery DATASET_PREVIEW = new DatasetPreviewQuery(DATASET);
+    static final DatasetLookup.Dataset ORDERS_DATASET = new DatasetLookup.Dataset(DATASET, DATASOURCE,
+            DatasetKind.TABLE, "sample", "orders", null, List.of(
+                    new DatasetLookup.Field(101, "payload", 1, DataType.UNKNOWN, false, "原始报文",
+                            FieldRole.DIMENSION, null, true),
+                    new DatasetLookup.Field(102, "region", 2, DataType.STRING, false, "大区",
+                            FieldRole.DIMENSION, null, false),
+                    new DatasetLookup.Field(103, "amount", 3, DataType.DECIMAL, false, "销售额",
+                            FieldRole.MEASURE, Aggregation.SUM, false),
+                    new DatasetLookup.Field(104, "created_at", 4, DataType.DATETIME, true, "下单时间",
+                            FieldRole.DIMENSION, null, false)));
+
+    @Test
+    void aDatasetPreviewSelectsOnlyVisibleFieldsLabelledByDisplayNameAndFieldId() {
+        when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+                .thenReturn(new ExecutionResult(List.of(java.util.Arrays.asList("华东", "12.5", null)), false));
+
+        QueryResult result = service.run(DATASET_PREVIEW, editor(QueryEntry.DATASET_PREVIEW));
+
+        QueryIr expected = new QueryIr(DATASOURCE, new Source.Table("sample", "orders"), new Projection.Detail(List.of(
+                ColumnRef.of("region", DataType.STRING), ColumnRef.of("amount", DataType.DECIMAL),
+                new ColumnRef("created_at", DataType.DATETIME, true))), Condition.none(), List.of(), 100);
+        verify(policy, times(1)).apply(expected, editor(QueryEntry.DATASET_PREVIEW));
+        verify(generator).generate(expected, DatabaseKind.POSTGRESQL);
+        verify(executor).execute(eq(HANDLE), eq(SQL), any(), eq(100), any(), eq(Role.EDITOR));
+        assertThat(result.columns()).containsExactly(
+                new ResultColumn("c0", ColumnKind.COLUMN, 102L, "大区", DataType.STRING, null, null),
+                new ResultColumn("c1", ColumnKind.COLUMN, 103L, "销售额", DataType.DECIMAL, null, null),
+                new ResultColumn("c2", ColumnKind.COLUMN, 104L, "下单时间", DataType.DATETIME, null, null));
+        assertThat(result.limit()).isEqualTo(100);
+        assertThat(result.truncated()).isFalse();
+    }
+
+    @Test
+    void aDatasetPreviewIsCappedByMaxRows() {
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 25), metadata, datasets);
+        when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
+
+        QueryResult result = service.run(DATASET_PREVIEW, editor(QueryEntry.DATASET_PREVIEW));
+
+        verify(executor).execute(any(), any(), any(), eq(25), any(), any());
+        assertThat(result.limit()).isEqualTo(25);
+    }
+
+    @Test
+    void aMissingDatasetIsNotFoundAndRunsNothing() {
+        when(datasets.find(DATASET)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.run(DATASET_PREVIEW, editor(QueryEntry.DATASET_PREVIEW)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.NOT_FOUND);
+                    assertThat(e.details()).isEqualTo(new org.aibi.common.error.NotFoundDetails(
+                            org.aibi.common.error.NotFoundDetails.ResourceType.DATASET));
+                });
+        verifyNoInteractions(catalog, policy, generator, executor);
+    }
+
+    @Test
+    void aDatasetWithAllFieldsHiddenReturnsEmptyPreviewWithoutQuery(CapturedOutput output) {
+        DatasetLookup.Dataset allHidden = new DatasetLookup.Dataset(DATASET, DATASOURCE, DatasetKind.TABLE,
+                "sample", "orders", null, List.of(
+                        new DatasetLookup.Field(101, "region", 1, DataType.STRING, false, "大区",
+                                FieldRole.DIMENSION, null, true)));
+        when(datasets.find(DATASET)).thenReturn(Optional.of(allHidden));
+
+        QueryResult result = service.run(DATASET_PREVIEW, editor(QueryEntry.DATASET_PREVIEW));
+
+        assertThat(result.columns()).isEmpty();
+        assertThat(result.rows()).isEmpty();
+        assertThat(result.rowCount()).isZero();
+        assertThat(result.truncated()).isFalse();
+        assertThat(result.limit()).isEqualTo(100);
+        verifyNoInteractions(catalog, policy, generator, executor);
+        assertThat(output.getAll()).doesNotContain("query.executed", "query.failed");
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"42P01", "42703", "1146", "1054"})
+    void aDatasetWhoseTableOrColumnDisappearedSaysToSyncAgain(String dbCode) {
+        when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
+        SQLException cause = new SQLException("column \"region\" does not exist", "42703");
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenThrow(new ApiException(
+                ErrorCode.QUERY_FAILED, "column does not exist", new QueryFailedDetails(dbCode), Map.of(), cause));
+
+        assertThatThrownBy(() -> service.run(DATASET_PREVIEW, editor(QueryEntry.DATASET_PREVIEW)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+                    assertThat(e.getMessage()).isEqualTo("表 sample.orders 在数据源里已不存在或结构已变化，请重新同步元数据");
+                    assertThat(e.details()).isEqualTo(new QueryFailedDetails(dbCode));
+                    assertThat(e.getCause()).isSameAs(cause);
+                });
+    }
+
+    @Test
+    void sqlDatasetPreviewIsUnsupportedUntilSprint4() {
+        DatasetLookup.Dataset sqlDataset = new DatasetLookup.Dataset(DATASET, DATASOURCE, DatasetKind.SQL,
+                null, null, "SELECT 1", List.of());
+        when(datasets.find(DATASET)).thenReturn(Optional.of(sqlDataset));
+
+        assertThatThrownBy(() -> service.run(DATASET_PREVIEW, editor(QueryEntry.DATASET_PREVIEW)))
+                .isInstanceOf(UnsupportedOperationException.class);
+        verifyNoInteractions(catalog, policy, generator, executor);
     }
 }

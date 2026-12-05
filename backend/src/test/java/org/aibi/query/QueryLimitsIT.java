@@ -183,6 +183,41 @@ class QueryLimitsIT {
         assertThat(running(db)).isZero();
     }
 
+    /** PRD US-26 & US-32: building a dataset on the slow view and previewing it also times out and cancels on server. */
+    @ParameterizedTest
+    @EnumSource(Db.class)
+    void previewingASlowViewDatasetTimesOutAndCancelsOnTheServer(Db db) throws Exception {
+        assertThat(admin.send(get(previewPath(id(db), "regions"))).statusCode()).isEqualTo(200);
+        HttpResponse<String> created = admin.send(HttpRequest.newBuilder(
+                        URI.create("http://localhost:" + port + "/api/datasets"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of(
+                        "name", "slow-" + db + "-" + SEQUENCE.incrementAndGet(),
+                        "datasourceId", id(db), "schema", "sample", "table", "slow_view")))));
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+        long datasetId = JSON.readTree(created.body()).get("id").asLong();
+
+        long started = System.nanoTime();
+        CompletableFuture<HttpResponse<String>> outcome = CompletableFuture.supplyAsync(() -> {
+            try {
+                return admin.send(get("/api/datasets/" + datasetId + "/preview"));
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        assertThat(waitUntilRunning(db, Duration.ofSeconds(2))).as("slow view dataset seen running").isTrue();
+        HttpResponse<String> response = outcome.get(10, TimeUnit.SECONDS);
+        Duration took = Duration.ofNanos(System.nanoTime() - started);
+
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(504);
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(body.get("code").asString()).isEqualTo("QUERY_TIMEOUT");
+        assertThat(body.get("message").asString()).isEqualTo("查询超时（2 秒），请缩小范围");
+        assertThat(body.at("/details/timeoutSeconds").asInt()).isEqualTo(2);
+        assertThat(took).isBetween(Duration.ofMillis(1900), Duration.ofMillis(3500));
+        assertThat(running(db)).isZero();
+    }
+
     // ---- pool wait (US-14, US-26) ------------------------------------------------------------------
 
     @ParameterizedTest

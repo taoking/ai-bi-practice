@@ -23,10 +23,14 @@ import org.postgresql.util.ServerErrorMessage;
  */
 public final class IntegrityViolations {
 
-    /** PostgreSQL {@code foreign_key_violation}. */
+    /** PostgreSQL {@code foreign_key_violation} (INSERT/UPDATE missing parent, or {@code ON DELETE NO ACTION}). */
     public static final String FOREIGN_KEY_VIOLATION = "23503";
+    /** PostgreSQL {@code restrict_violation} (raised by {@code ON DELETE RESTRICT} foreign keys). */
+    public static final String RESTRICT_VIOLATION = "23001";
     /** PostgreSQL {@code unique_violation}. */
     public static final String UNIQUE_VIOLATION = "23505";
+
+    private static final Set<String> FOREIGN_KEY_STATES = Set.of(FOREIGN_KEY_VIOLATION, RESTRICT_VIOLATION);
 
     private IntegrityViolations() {
     }
@@ -41,8 +45,16 @@ public final class IntegrityViolations {
      * or PostgreSQL did not name a constraint.
      */
     public static Optional<String> constraint(Throwable e, String sqlState) {
+        return constraint(e, Set.of(sqlState));
+    }
+
+    /**
+     * The violated constraint of an error whose SQLSTATE is in {@code sqlStates}: empty when no such PostgreSQL error
+     * is in the chain or it named no constraint.
+     */
+    public static Optional<String> constraint(Throwable e, Set<String> sqlStates) {
         return sqlExceptions(e).stream()
-                .filter(sql -> sqlState.equals(sql.getSQLState()))
+                .filter(sql -> sqlStates.contains(sql.getSQLState()))
                 .filter(PSQLException.class::isInstance)
                 .map(sql -> ((PSQLException) sql).getServerErrorMessage())
                 .filter(Objects::nonNull)
@@ -51,9 +63,12 @@ public final class IntegrityViolations {
                 .findFirst();
     }
 
-    /** Whether {@code e} is a foreign key violation of one of {@code constraints}. */
+    /**
+     * Whether {@code e} is a foreign key violation ({@code 23503} or {@code 23001} from {@code ON DELETE RESTRICT})
+     * of one of {@code constraints}.
+     */
     public static boolean isForeignKeyViolation(Throwable e, Set<String> constraints) {
-        return constraint(e, FOREIGN_KEY_VIOLATION).filter(constraints::contains).isPresent();
+        return constraint(e, FOREIGN_KEY_STATES).filter(constraints::contains).isPresent();
     }
 
     /** Whether {@code e} is a foreign key violation of {@code constraint}. */
