@@ -40,6 +40,7 @@ const bar: ChartTypeModule<BarChartSpec> = {
   icon: Icon,
   channels: [],
   defaultOptions: () => ({}),
+  styleOptions: [],
   validate: () => [],
   render: (_spec, result) => ({ kind: 'echarts', option: { dataset: { source: result.rows.map((r) => r.map(String)) } } }),
   migrateFrom: () => {

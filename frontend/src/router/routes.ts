@@ -1,5 +1,5 @@
 // Route table (架构 §3.2). Business pages are placeholders until their issues land.
-import type { RouteRecordRaw } from 'vue-router'
+import type { LocationQueryValue, RouteRecordRaw } from 'vue-router'
 import type { Role } from '../api/types'
 
 declare module 'vue-router' {
@@ -46,9 +46,17 @@ const DatasourceDetailView = () => import('../views/datasources/DatasourceDetail
 const DatasetListView = () => import('../views/datasets/DatasetListView.vue')
 const DatasetCreateView = () => import('../views/datasets/DatasetCreateView.vue')
 const DatasetDetailView = () => import('../views/datasets/DatasetDetailView.vue')
+const ChartEditorView = () => import('../views/charts/ChartEditorView.vue')
 const Empty = { render: () => null }
 
 const ID = ':id(\\d+)'
+
+/** An ID from the query string (`?datasetId=3`); `undefined` when absent, repeated or not a positive integer. */
+export function queryId(value: LocationQueryValue | LocationQueryValue[] | undefined): number | undefined {
+  if (typeof value !== 'string' || !/^[1-9]\d{0,15}$/.test(value)) return undefined
+  const id = Number(value)
+  return Number.isSafeInteger(id) ? id : undefined
+}
 
 export const routes: RouteRecordRaw[] = [
   { path: '/login', name: LOGIN_ROUTE, component: LoginView, meta: { public: true, title: '登录' } },
@@ -92,9 +100,22 @@ export const routes: RouteRecordRaw[] = [
       },
 
       { path: 'charts', name: 'charts', component: PlaceholderView, meta: { roles: ALL, title: '图表', menu: true } },
-      { path: 'charts/new', component: PlaceholderView, meta: { roles: WRITERS, title: '新建图表' } },
+      // Chart editor (US-48～50): ADMIN and EDITOR only, like the live query it uses (PRD §1).
+      {
+        path: 'charts/new',
+        name: 'chart-new',
+        component: ChartEditorView,
+        props: (route) => ({ datasetId: queryId(route.query.datasetId) }),
+        meta: { roles: WRITERS, title: '新建图表' },
+      },
       { path: `charts/${ID}`, component: PlaceholderView, meta: { roles: ALL, title: '查看图表' } },
-      { path: `charts/${ID}/edit`, component: PlaceholderView, meta: { roles: WRITERS, title: '编辑图表' } },
+      {
+        path: `charts/${ID}/edit`,
+        name: 'chart-edit',
+        component: ChartEditorView,
+        props: (route) => ({ chartId: Number(route.params.id) }),
+        meta: { roles: WRITERS, title: '编辑图表' },
+      },
 
       { path: 'dashboards', name: 'dashboards', component: PlaceholderView, meta: { roles: ALL, title: '仪表盘', menu: true } },
       { path: `dashboards/${ID}`, component: PlaceholderView, meta: { roles: ALL, title: '仪表盘' } },

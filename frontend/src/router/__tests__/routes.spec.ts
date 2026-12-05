@@ -1,7 +1,7 @@
 // Every page route states who may enter (架构 #48 rule, PRD §1).
 import { describe, expect, it } from 'vitest'
 import type { RouteRecordRaw } from 'vue-router'
-import { routes } from '../routes'
+import { queryId, routes } from '../routes'
 
 interface FlatRoute {
   path: string
@@ -74,5 +74,38 @@ describe('detail routes pass the id as a number', () => {
     expect(typeof props).toBe('function')
     const toProps = props as (route: { params: Record<string, string> }) => Record<string, unknown>
     expect(toProps({ params: { id: '42' } })).toEqual({ [prop]: 42 })
+  })
+})
+
+describe('chart editor routes (#146)', () => {
+  type ToProps = (route: { params: Record<string, string>; query: Record<string, unknown> }) => Record<string, unknown>
+  const toProps = (path: string): ToProps => {
+    const record = pages.find((r) => r.path === path)?.record
+    const props = record && 'props' in record ? record.props : undefined
+    expect(typeof props).toBe('function')
+    return props as ToProps
+  }
+
+  it('/charts/:id/edit passes the chart id', () => {
+    expect(toProps('/charts/:id(\\d+)/edit')({ params: { id: '7' }, query: {} })).toEqual({ chartId: 7 })
+  })
+
+  it.each([
+    ['3', 3],
+    [undefined, undefined],
+    ['', undefined],
+    ['0', undefined],
+    ['03', undefined],
+    ['abc', undefined],
+    ['1.5', undefined],
+    ['99999999999999999', undefined],
+    [['3', '4'], undefined],
+  ])('/charts/new?datasetId=%j → %j', (value, expected) => {
+    expect(toProps('/charts/new')({ params: {}, query: { datasetId: value } })).toEqual({ datasetId: expected })
+  })
+
+  it('queryId accepts positive safe integers only', () => {
+    expect(queryId('42')).toBe(42)
+    expect(queryId(null)).toBeUndefined()
   })
 })

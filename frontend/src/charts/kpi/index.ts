@@ -12,6 +12,7 @@ export const kpiModule: ChartTypeModule<KpiChartSpec> = {
   icon: KpiIcon,
   channels: [{ key: 'measures', label: '度量', accepts: 'any', min: 1, max: 1 }],
   defaultOptions: () => ({ ...KPI_DEFAULTS }),
+  styleOptions: [{ key: 'target', label: '目标值', control: 'number', placeholder: '不设置' }],
   // R5 (one measure) is a contract rule, checked by spec/validate.ts.
   validate: () => [],
   render: renderKpi,

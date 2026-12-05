@@ -27,6 +27,7 @@ function barModule(overrides: Partial<ChartTypeModule<BarChartSpec>> = {}): Char
       { key: 'series', label: '系列', accepts: 'dimension', min: 0, max: 1 },
     ],
     defaultOptions: () => ({ orientation: 'VERTICAL', stacking: 'GROUPED', showLegend: true, showLabels: false }),
+    styleOptions: [],
     validate: () => [],
     render: (spec) => ({ kind: 'echarts', option: { dataset: { source: [[spec.chartType]] } } }),
     migrateFrom: (prev) => ({
@@ -44,6 +45,7 @@ function kpiModule(): ChartTypeModule<KpiChartSpec> {
     icon: Icon,
     channels: [{ key: 'measures', label: '指标', accepts: 'any', min: 1, max: 1 }],
     defaultOptions: () => ({ target: null }),
+    styleOptions: [],
     validate: () => [],
     render: () => ({ kind: 'kpi', label: '金额（求和）', value: 42, dataType: 'DECIMAL' }),
     migrateFrom: (prev: ChartSpec) => ({

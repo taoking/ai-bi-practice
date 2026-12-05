@@ -1,11 +1,14 @@
-// State and rules of the chart editor's field zone (PRD US-48): the dimensions, measures and
-// filters of a spec, edited by dragging dataset fields into zones or through the field menu.
+// State and rules of the chart editor's field zone (PRD US-48): the channels (detail columns,
+// dimensions, series, measures) and filters of a spec, edited by dragging dataset fields into zones
+// or through the field menu. Which channels a chart has comes from the registry (`ChannelDef`); the
+// editor passes them in as zones (#146), and without them the zones are 维度、度量、筛选 (#102).
 // Pure functions over an immutable value, so FieldZone.vue stays thin and this is unit-tested.
 // Rules come from the contract tables (spec/rules.ts); the spec check runs through the chart type
 // registry (`chartTypes.validate`), never spec/validate.ts directly.
 import type {
   Aggregation,
   ChartType,
+  ColumnRef,
   DatasetField,
   DataType,
   Dimension,
@@ -21,27 +24,60 @@ import {
   SPEC_VERSION,
   TIME_GRAIN_TYPES,
   TIME_GRAINS,
+  type ChannelKey,
 } from '../../spec/rules'
 import type { SpecIssue } from '../../spec/validate'
 
-export type ZoneKey = 'dimensions' | 'measures' | 'filters'
+/** A channel of the spec (`ChannelKey`), or the filters. */
+export type ZoneKey = ChannelKey | 'filters'
 
+/** The zones without a chart type's channels (#102): 维度、度量、筛选. */
 export const ZONE_KEYS: readonly ZoneKey[] = ['dimensions', 'measures', 'filters']
 
+/** Default zone names; a chart type's `ChannelDef.label` (e.g. "X 轴") replaces them. */
 export const ZONE_LABELS: Readonly<Record<ZoneKey, string>> = {
+  columns: '列',
   dimensions: '维度',
+  series: '系列',
   measures: '度量',
   filters: '筛选',
 }
 
-/** What the field zone edits: the dimension, measure and filter parts of a chart spec. */
+/** A zone as the field zone shows it. */
+export interface ZoneDef {
+  key: ZoneKey
+  label: string
+}
+
+export const DEFAULT_ZONES: readonly ZoneDef[] = ZONE_KEYS.map((key) => ({ key, label: ZONE_LABELS[key] }))
+
+/**
+ * What the field zone edits: the channel and filter parts of a chart spec. `series` and `columns`
+ * are there only for chart types that have them.
+ */
 export interface FieldZoneValue {
+  columns?: ColumnRef[]
   dimensions: Dimension[]
+  series?: Dimension[]
   measures: Measure[]
   filters: Filter[]
 }
 
-export type ZoneItem = FieldZoneValue[ZoneKey][number]
+export type ZoneItem = ColumnRef | Dimension | Measure | Filter
+
+/** The items of a zone (`[]` when the value has no such list). */
+export function itemsOf(value: FieldZoneValue, zone: ZoneKey): readonly ZoneItem[] {
+  return value[zone] ?? []
+}
+
+/** Zones whose items are dimensions (R13: one set; R7: time grains; R14: no `UNKNOWN`). */
+export function isDimensionZone(zone: ZoneKey): zone is 'dimensions' | 'series' {
+  return zone === 'dimensions' || zone === 'series'
+}
+
+function withItems(value: FieldZoneValue, zone: ZoneKey, items: readonly ZoneItem[]): FieldZoneValue {
+  return { ...value, [zone]: items }
+}
 
 /** What is being dragged: a field from the field list, or an item already in a zone. */
 export type DragSource = { kind: 'field'; fieldId: number } | { kind: 'item'; zone: ZoneKey; index: number }
@@ -148,7 +184,9 @@ export type EditResult = { ok: true; value: FieldZoneValue } | { ok: false; reas
 /**
  * Adds `field` to `zone`, before position `index` (default: at the end).
  *
- * - Dimensions: once per field (R13); not for `UNKNOWN` fields (R14). A measure-role field is fine.
+ * - Dimensions and series: once per field across both (R13); not for `UNKNOWN` fields (R14). A
+ *   measure-role field is fine.
+ * - Detail columns: once per field (R13); `UNKNOWN` fields too (R14 allows them only here).
  * - Measures: a dimension-role field gets `COUNT_DISTINCT`, a measure-role field its default
  *   aggregation; when that field already has a measure with it, the next allowed aggregation it
  *   does not have yet (R13 forbids the same field + aggregation twice).
@@ -158,15 +196,23 @@ export type EditResult = { ok: true; value: FieldZoneValue } | { ok: false; reas
 export function addField(value: FieldZoneValue, field: DatasetField, zone: ZoneKey, index?: number): EditResult {
   const item = newItem(value, field, zone)
   if (typeof item === 'string') return { ok: false, reason: item }
-  return { ok: true, value: { ...value, [zone]: insertAt(value[zone], item, index) } }
+  return { ok: true, value: withItems(value, zone, insertAt(itemsOf(value, zone), item, index)) }
 }
 
 function newItem(value: FieldZoneValue, field: DatasetField, zone: ZoneKey): ZoneItem | string {
   const name = `「${field.displayName}」`
   switch (zone) {
     case 'dimensions':
+    case 'series': {
       if (field.dataType === 'UNKNOWN') return `${name}是未知类型，不能作为维度`
-      if (value.dimensions.some((d) => d.fieldId === field.id)) return `${name}已在维度区`
+      const taken = (['dimensions', 'series'] as const).find((z) =>
+        itemsOf(value, z).some((d) => d.fieldId === field.id),
+      )
+      if (taken) return `${name}已在${ZONE_LABELS[taken]}区`
+      return { fieldId: field.id }
+    }
+    case 'columns':
+      if (itemsOf(value, 'columns').some((c) => c.fieldId === field.id)) return `${name}已在${ZONE_LABELS.columns}区`
       return { fieldId: field.id }
     case 'measures': {
       const allowed = aggregationsFor(field)
@@ -193,7 +239,7 @@ function insertAt<T>(list: readonly T[], item: T, index?: number): T[] {
 }
 
 export function removeItem(value: FieldZoneValue, zone: ZoneKey, index: number): FieldZoneValue {
-  return { ...value, [zone]: value[zone].filter((_, i) => i !== index) }
+  return withItems(value, zone, itemsOf(value, zone).filter((_, i) => i !== index))
 }
 
 /**
@@ -201,13 +247,13 @@ export function removeItem(value: FieldZoneValue, zone: ZoneKey, index: number):
  * to the end). Out-of-range positions are clamped; a no-op returns `value` itself.
  */
 export function moveItem(value: FieldZoneValue, zone: ZoneKey, from: number, before: number): FieldZoneValue {
-  const list = value[zone] as ZoneItem[]
+  const list = itemsOf(value, zone)
   if (from < 0 || from >= list.length) return value
   const target = Math.max(0, Math.min(before, list.length))
   const to = target > from ? target - 1 : target
   if (to === from) return value
   const rest = list.filter((_, i) => i !== from)
-  return { ...value, [zone]: [...rest.slice(0, to), list[from], ...rest.slice(to)] }
+  return withItems(value, zone, [...rest.slice(0, to), list[from], ...rest.slice(to)])
 }
 
 /**
@@ -222,7 +268,9 @@ export function moveBetweenZones(
   before: number | undefined,
   field: DatasetField,
 ): EditResult {
-  if (source === target) return { ok: true, value: moveItem(value, source, from, before ?? value[source].length) }
+  if (source === target) {
+    return { ok: true, value: moveItem(value, source, from, before ?? itemsOf(value, source).length) }
+  }
   const removed = removeItem(value, source, from)
   return addField(removed, field, target, before)
 }
@@ -234,15 +282,21 @@ export function setAggregation(value: FieldZoneValue, index: number, aggregation
   }
 }
 
-/** Sets or (with `null`) clears the time grain of dimension `index`. */
-export function setTimeGrain(value: FieldZoneValue, index: number, timeGrain: TimeGrain | null): FieldZoneValue {
-  return {
-    ...value,
-    dimensions: value.dimensions.map((d, i) => {
+/** Sets or (with `null`) clears the time grain of item `index` of a dimension zone (dimensions by default). */
+export function setTimeGrain(
+  value: FieldZoneValue,
+  index: number,
+  timeGrain: TimeGrain | null,
+  zone: 'dimensions' | 'series' = 'dimensions',
+): FieldZoneValue {
+  return withItems(
+    value,
+    zone,
+    (value[zone] ?? []).map((d, i) => {
       if (i !== index) return d
       return timeGrain ? { ...d, timeGrain } : { fieldId: d.fieldId }
     }),
-  }
+  )
 }
 
 // ---------- validation ----------
@@ -258,16 +312,15 @@ export interface FieldZoneContext {
   maxRows?: number
 }
 
-/** The spec the field zone's value belongs to. */
+/** The spec the field zone's value belongs to (lists the value does not have are left out). */
 export function buildSpec(value: FieldZoneValue, ctx: FieldZoneContext): Record<string, unknown> {
+  const lists = Object.fromEntries(Object.entries(value).filter(([, list]) => list !== undefined))
   return {
     ...ctx.specRest,
     specVersion: SPEC_VERSION,
     chartType: ctx.chartType,
     datasetId: ctx.datasetId,
-    dimensions: value.dimensions,
-    measures: value.measures,
-    filters: value.filters,
+    ...lists,
   }
 }
 
@@ -288,13 +341,13 @@ export interface PlacedIssues {
   other: SpecIssue[]
 }
 
-const ISSUE_PATH = /^(dimensions|measures|filters)(?:\[(\d+)\])?(?:[.[]|$)/
+const ISSUE_PATH = /^(columns|dimensions|series|measures|filters)(?:\[(\d+)\])?(?:[.[]|$)/
 
 /** Sorts issues by where the field zone shows them. */
 export function placeIssues(issues: readonly SpecIssue[]): PlacedIssues {
   const placed: PlacedIssues = {
-    zones: { dimensions: [], measures: [], filters: [] },
-    items: { dimensions: new Map(), measures: new Map(), filters: new Map() },
+    zones: { columns: [], dimensions: [], series: [], measures: [], filters: [] },
+    items: { columns: new Map(), dimensions: new Map(), series: new Map(), measures: new Map(), filters: new Map() },
     other: [],
   }
   for (const issue of issues) {

@@ -13,6 +13,28 @@ export const barModule: ChartTypeModule<BarChartSpec> = {
   icon: BarIcon,
   channels: CARTESIAN_CHANNELS,
   defaultOptions: () => ({ ...BAR_DEFAULTS }),
+  styleOptions: [
+    {
+      key: 'orientation',
+      label: '方向',
+      control: 'choice',
+      choices: [
+        { value: 'VERTICAL', label: '纵向' },
+        { value: 'HORIZONTAL', label: '横向' },
+      ],
+    },
+    {
+      key: 'stacking',
+      label: '多个度量或系列',
+      control: 'choice',
+      choices: [
+        { value: 'GROUPED', label: '分组' },
+        { value: 'STACKED', label: '堆叠' },
+      ],
+    },
+    { key: 'showLegend', label: '显示图例', control: 'switch' },
+    { key: 'showLabels', label: '显示数值标签', control: 'switch' },
+  ],
   // R5 (channel counts) and R16 (series → one measure) are contract rules, checked by spec/validate.ts.
   validate: () => [],
   render: renderBar,
