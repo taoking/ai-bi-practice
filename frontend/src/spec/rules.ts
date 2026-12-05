@@ -1,7 +1,17 @@
 // Contract tables for chart specs (openapi.yaml `ChartSpec` R1～R19, PRD US-40).
 // Data only: spec/validate.ts applies them; chart type modules (charts/*) reuse the channel limits.
 // Keep in step with openapi.yaml; when a rule changes there, change the samples first (架构 §5.3).
-import type { Aggregation, ChartType, DataType, FilterOperator, TimeGrain } from '../api/types'
+import type {
+  Aggregation,
+  ChartType,
+  ColumnRef,
+  DataType,
+  Dimension,
+  FilterOperator,
+  Measure,
+  Sort,
+  TimeGrain,
+} from '../api/types'
 
 export const SPEC_VERSION = 1
 
@@ -162,3 +172,30 @@ export const TABLE_CHANNEL_LIMITS: Readonly<Record<TableMode, ChannelLimits>> = 
 
 /** R16: chart types where a series dimension requires exactly one measure. */
 export const SERIES_SINGLE_MEASURE_TYPES: readonly ChartType[] = ['BAR', 'LINE']
+
+/** The part of a chart spec that R12 checks sort keys against. */
+export interface SortSelection {
+  mode?: TableMode
+  columns?: readonly Pick<ColumnRef, 'fieldId'>[]
+  dimensions?: readonly Pick<Dimension, 'fieldId'>[]
+  series?: readonly Pick<Dimension, 'fieldId'>[]
+  measures?: readonly Pick<Measure, 'fieldId' | 'aggregation'>[]
+}
+
+/**
+ * R12: whether `sort` matches an item selected in `selection`.
+ * In `DETAIL` mode, only unaggregated detail columns match; otherwise measures match by
+ * `(fieldId, aggregation)` and dimensions / series match by `fieldId`.
+ */
+export function sortMatchesSelection(
+  selection: SortSelection,
+  sort: Pick<Sort, 'fieldId' | 'aggregation'>,
+): boolean {
+  if (selection.mode === 'DETAIL') {
+    return sort.aggregation === undefined && (selection.columns ?? []).some((c) => c.fieldId === sort.fieldId)
+  }
+  if (sort.aggregation !== undefined) {
+    return (selection.measures ?? []).some((m) => m.fieldId === sort.fieldId && m.aggregation === sort.aggregation)
+  }
+  return [...(selection.dimensions ?? []), ...(selection.series ?? [])].some((d) => d.fieldId === sort.fieldId)
+}

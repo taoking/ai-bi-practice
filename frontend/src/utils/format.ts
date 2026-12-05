@@ -93,10 +93,12 @@ export const EMPTY_CELL = '—'
 export const UNSUPPORTED_CELL = '[不支持的类型]'
 
 /**
- * A query result cell for display (US-24): numbers per `formatNumber`, time-grain groups per
- * `formatTimeGrain`, date-times as `YYYY-MM-DD HH:mm:ss`, booleans as 是 / 否, `null` as "—".
+ * A query result cell for display (US-24, PRD §12.2 #14): `UNKNOWN` columns as `[不支持的类型]`,
+ * numbers per `formatNumber`, time-grain groups per `formatTimeGrain`, date-times as
+ * `YYYY-MM-DD HH:mm:ss`, booleans as 是 / 否, `null` as "—".
  */
 export function formatCell(value: CellValue, column: Pick<ResultColumn, 'dataType' | 'timeGrain'>): string {
+  if (column.dataType === 'UNKNOWN') return UNSUPPORTED_CELL
   if (value === null) return EMPTY_CELL
   if (typeof value === 'number') return formatNumber(value)
   if (typeof value === 'boolean') return value ? '是' : '否'

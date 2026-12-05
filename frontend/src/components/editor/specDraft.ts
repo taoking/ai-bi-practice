@@ -9,7 +9,7 @@ import {
   type StyleOptionDef,
   type StyleOptionValue,
 } from '../../charts/index'
-import { SPEC_VERSION, type TableMode } from '../../spec/rules'
+import { sortMatchesSelection, SPEC_VERSION, type TableMode } from '../../spec/rules'
 import {
   AGGREGATION_LABELS,
   itemsOf,
@@ -96,17 +96,7 @@ export function withZoneValue(spec: ChartSpec, value: FieldZoneValue, zones: rea
 export function pruneSorts(spec: ChartSpec): ChartSpec {
   const s = loose(spec)
   if (!Array.isArray(s.sorts)) return spec
-  const list = (key: string) => (s[key] as { fieldId: number; aggregation?: string }[] | undefined) ?? []
-  const keep = (sort: Sort): boolean => {
-    if (specMode(spec) === 'DETAIL') {
-      return sort.aggregation === undefined && list('columns').some((c) => c.fieldId === sort.fieldId)
-    }
-    if (sort.aggregation !== undefined) {
-      return list('measures').some((m) => m.fieldId === sort.fieldId && m.aggregation === sort.aggregation)
-    }
-    return [...list('dimensions'), ...list('series')].some((d) => d.fieldId === sort.fieldId)
-  }
-  const sorts = (s.sorts as Sort[]).filter(keep)
+  const sorts = (s.sorts as Sort[]).filter((sort) => sortMatchesSelection(spec, sort))
   if (sorts.length === s.sorts.length) return spec
   return { ...s, sorts } as unknown as ChartSpec
 }

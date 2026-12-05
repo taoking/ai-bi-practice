@@ -149,7 +149,7 @@ function cell(row: Record<string, CellValue>, column: ResultColumn): string {
         show-overflow-tooltip
       >
         <template #default="{ row }">
-          <span :class="{ 'data-table__null': row[column.key] === null }">{{ cell(row, column) }}</span>
+          <span :class="{ 'data-table__null': row[column.key] === null || column.dataType === 'UNKNOWN' }">{{ cell(row, column) }}</span>
         </template>
       </el-table-column>
     </el-table>

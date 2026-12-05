@@ -168,7 +168,7 @@ describe('DataTable (US-42)', () => {
     const w = mountTable({ columns: tableDetailTruncated.columns, rows: tableDetailTruncated.rows })
     await flushPromises()
     const first = bodyRows(w)[0].findAll('td').map((td) => td.text())
-    expect(first).toEqual(['华南', '2026-01-03', '<b>加急</b>', '—'])
+    expect(first).toEqual(['华南', '2026-01-03', '<b>加急</b>', '[不支持的类型]'])
     expect(w.find('.el-table__body b').exists()).toBe(false)
   })
 
