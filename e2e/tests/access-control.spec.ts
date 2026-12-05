@@ -1,11 +1,12 @@
 // PRD §2.3 末条：VIEWER 和 EDITOR 会话对本 Sprint 每个写接口各一条越权用例（#36）；
-// 数据源写接口对 type = MYSQL 再各跑一遍（US-15，#103）。
+// 数据源写接口对 type = MYSQL 再各跑一遍（US-15，#103）；
+// 元数据同步与表预览的越权用例（US-16 / US-17，#149 第一部分）。
 // Each request carries a valid CSRF token and a valid body, so only the role is wrong (PRD §2.5),
 // and afterwards the data is checked to be unchanged (§2.3 用例 5).
 import { expect, test } from '@playwright/test'
 import { Api, expectError, seedUser, type User } from '../support/api'
 import { getDatasource, waitForSyncSettled, type DatasourceDetail } from '../support/datasource'
-import { sampleMysql, samplePg, uniq } from '../support/env'
+import { EXPECTED, sampleMysql, samplePg, uniq } from '../support/env'
 
 const ROLES = ['VIEWER', 'EDITOR'] as const
 
@@ -146,6 +147,15 @@ for (const role of ROLES) {
       await expectError(await caller.delete(`/api/datasources/${ds.id}`), 403, 'FORBIDDEN')
       expect(await datasourceSnapshot(admin, ds.id)).toEqual(before)
     })
+
+    test(`#149 §2.3 ${role} POST /api/datasources/{id}/sync → 403，数据源与同步状态不变`, async () => {
+      const ds = await createDatasource(admin)
+      const before = await waitForSyncSettled(admin, ds.id)
+      const tablesBefore = await (await admin.get(`/api/datasources/${ds.id}/tables`)).json()
+      await expectError(await caller.post(`/api/datasources/${ds.id}/sync`), 403, 'FORBIDDEN')
+      expect(await datasourceSnapshot(admin, ds.id)).toEqual(before)
+      expect(await (await admin.get(`/api/datasources/${ds.id}/tables`)).json()).toEqual(tablesBefore)
+    })
   })
 }
 
@@ -210,6 +220,15 @@ for (const role of ROLES) {
       await expectError(await caller.delete(`/api/datasources/${ds.id}`), 403, 'FORBIDDEN')
       expect(await datasourceSnapshot(admin, ds.id)).toEqual(before)
     })
+
+    test(`#149 §2.3 ${role} POST /api/datasources/{id}/sync（MySQL 数据源）→ 403，数据源与同步状态不变`, async () => {
+      const ds = await createMysqlDatasource(admin)
+      const before = await waitForSyncSettled(admin, ds.id)
+      const tablesBefore = await (await admin.get(`/api/datasources/${ds.id}/tables`)).json()
+      await expectError(await caller.post(`/api/datasources/${ds.id}/sync`), 403, 'FORBIDDEN')
+      expect(await datasourceSnapshot(admin, ds.id)).toEqual(before)
+      expect(await (await admin.get(`/api/datasources/${ds.id}/tables`)).json()).toEqual(tablesBefore)
+    })
   })
 }
 
@@ -263,6 +282,79 @@ test.describe('PRD §2.3 通用 (#36)', () => {
     expect(detail.status()).toBe(200)
     expect(await detail.json()).toMatchObject({ id: ds.id, passwordSet: true })
     await e.dispose()
+    await admin.dispose()
+  })
+})
+
+test.describe('PRD §2.3 元数据同步与表预览越权 (#149)', () => {
+  test('#149 §2.3 VIEWER 调表结构树和表预览 → 403；EDITOR 可读（PG、MySQL）', async () => {
+    const admin = await Api.admin()
+    const pg = await createDatasource(admin)
+    const my = await createMysqlDatasource(admin)
+    await waitForSyncSettled(admin, pg.id)
+    await waitForSyncSettled(admin, my.id)
+
+    const viewer = await seedUser(admin, 'VIEWER', 'e2e-acl-')
+    const v = await Api.login(viewer.username, viewer.password)
+    const editor = await seedUser(admin, 'EDITOR', 'e2e-acl-')
+    const e = await Api.login(editor.username, editor.password)
+
+    for (const [id, schema] of [
+      [pg.id, EXPECTED.schema.pg],
+      [my.id, EXPECTED.schema.mysql],
+    ] as const) {
+      const q = `schema=${encodeURIComponent(schema)}&table=regions`
+      await expectError(await v.get(`/api/datasources/${id}/tables`), 403, 'FORBIDDEN')
+      await expectError(await v.get(`/api/datasources/${id}/columns?${q}`), 403, 'FORBIDDEN')
+      await expectError(await v.get(`/api/datasources/${id}/table-preview?${q}`), 403, 'FORBIDDEN')
+
+      const tables = await e.get(`/api/datasources/${id}/tables`)
+      expect(tables.status(), await tables.text()).toBe(200)
+      expect(((await tables.json()) as { total: number }).total).toBe(Object.keys(EXPECTED.tables).length)
+
+      const cols = await e.get(`/api/datasources/${id}/columns?${q}`)
+      expect(cols.status(), await cols.text()).toBe(200)
+      expect((await cols.json()) as unknown[]).toHaveLength(EXPECTED.tables.regions.columns.length)
+
+      const preview = await e.get(`/api/datasources/${id}/table-preview?${q}`)
+      expect(preview.status(), await preview.text()).toBe(200)
+      expect(((await preview.json()) as { rowCount: number }).rowCount).toBe(EXPECTED.tables.regions.rows)
+    }
+
+    await v.dispose()
+    await e.dispose()
+    await admin.dispose()
+  })
+
+  test('#149 §2.3 未登录调元数据同步（带 CSRF）、表结构树和表预览 → 401 UNAUTHENTICATED，数据不变', async () => {
+    const admin = await Api.admin()
+    const ds = await createDatasource(admin)
+    const before = await waitForSyncSettled(admin, ds.id)
+    const q = `schema=${encodeURIComponent(EXPECTED.schema.pg)}&table=regions`
+
+    const anon = await Api.anonymous()
+    await anon.refreshCsrf()
+    await expectError(await anon.post(`/api/datasources/${ds.id}/sync`), 401, 'UNAUTHENTICATED')
+    expect(await datasourceSnapshot(admin, ds.id)).toEqual(before)
+
+    await expectError(await anon.get(`/api/datasources/${ds.id}/tables`), 401, 'UNAUTHENTICATED')
+    await expectError(await anon.get(`/api/datasources/${ds.id}/columns?${q}`), 401, 'UNAUTHENTICATED')
+    await expectError(await anon.get(`/api/datasources/${ds.id}/table-preview?${q}`), 401, 'UNAUTHENTICATED')
+
+    await anon.dispose()
+    await admin.dispose()
+  })
+
+  test('#149 §2.3 未登录且不带 CSRF 调 POST /api/datasources/{id}/sync → 403 CSRF_INVALID，数据不变', async () => {
+    const admin = await Api.admin()
+    const ds = await createDatasource(admin)
+    const before = await waitForSyncSettled(admin, ds.id)
+
+    const anon = await Api.anonymous()
+    await expectError(await anon.ctx.post(`/api/datasources/${ds.id}/sync`), 403, 'CSRF_INVALID')
+    expect(await datasourceSnapshot(admin, ds.id)).toEqual(before)
+
+    await anon.dispose()
     await admin.dispose()
   })
 })

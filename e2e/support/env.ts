@@ -58,9 +58,26 @@ interface AccountExpectation {
   findingCount?: number
   writableTables?: string[]
 }
+export type SystemDataType = 'STRING' | 'INTEGER' | 'DECIMAL' | 'DATE' | 'DATETIME' | 'BOOLEAN' | 'UNKNOWN'
+export interface ExpectedColumn {
+  name: string
+  systemType: SystemDataType
+  tzAware: boolean
+}
+export interface ExpectedTable {
+  rows: number
+  view?: boolean
+  sleepSeconds?: number
+  columns: ExpectedColumn[]
+}
 interface Expected {
   schema: { pg: string; mysql: string }
   accounts: Record<'pg' | 'mysql', Record<'reader' | 'writer' | 'superuser', AccountExpectation>>
+  tables: Record<string, ExpectedTable>
+  sales_orders: {
+    by_region: { region: string; orders: number; quantity: number; amount: string }[]
+    by_product: { product_code: string; orders: number; quantity: number; amount: string }[]
+  }
 }
 
 export const EXPECTED: Expected = JSON.parse(
