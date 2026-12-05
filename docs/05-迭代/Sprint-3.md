@@ -121,7 +121,82 @@ QA：#149 同步部分（#139、#140、#144 后）→ 主线（#143、#148 后�
 
 ## 7. QA 报告
 
-（#149，G3 前填写。）
+#149，2026-12-06，基线 `main` `182c001`（Sprint 3 计划内后端 #138～#143、前端 #144～#148 及前置 #19、#137、#126 全部合入；最后合入的是 PR #171（#143）和 PR #172（#148））。本机：Docker 29.4.2，JDK 21.0.10，Node 26.10.0（项目要求 24，本机只有 26；CI 用 24），Python 3.14.6。
+
+### 7.1 结果总览
+
+| 项 | 命令 / 方式 | 结果 |
+|---|---|---|
+| 后端单元测试 | `cd backend && ./mvnw -B verify`（surefire） | 925 条，失败 0，跳过 0 |
+| 后端集成测试（含跨库） | 同上（failsafe，Testcontainers 起 PG 18.7、MySQL 8.4.13） | 741 条，失败 0，跳过 0；`BUILD SUCCESS`，耗时 2 分 13 秒 |
+| 前端单元 / 组件测试 | `cd frontend && npm ci && npm test` | 77 个文件 1073 条，全部通过（10.4 秒） |
+| E2E 类型检查 | `cd e2e && npm run typecheck` | 通过，退出码 0 |
+| E2E 全量 | `cd e2e && E2E_PROJECT=aibi-e2e-149p2 E2E_PULL=never npm test`（空卷起隔离环境 → 跑 → 删） | **131 条，通过 131，失败 0，跳过 0，无 fixme**，用例耗时约 1.5 分钟；跑完项目已删，本机 `aibi` 演示环境未受影响 |
+| 期望值核对 | `python3 sample-data/generate.py --check` + `python3 sample-data/verify.py` | 生成文件无漂移；独立核对 93 / 93（27 秒） |
+| 文档链接检查 | `python3 scripts/check_links.py` | 通过，退出码 0 |
+| CI（对照） | `main` `182c001` 的 CI 运行 [47564838959](https://github.com/taoking/ai-bi-practice/actions/runs/47564838959)（Node 24） | 全绿 |
+
+### 7.2 主线 E2E（两库）、元数据同步与并发编辑冲突
+
+1. **主线 E2E（`e2e/tests/chart-flow.spec.ts`，`sample-pg`、`sample-mysql` 各跑一遍）**：
+   - 自动同步完成的示例数据源 → EDITOR 通过 `/datasets/new` 选 `sales_orders` 建单表数据集 → `/charts/new` 选该数据集并新建柱状图「各区域销售额」（X 轴 `region` + 度量 `SUM(amount)`）→ 实时预览 → 保存 → 返回 `/charts` 列表搜索并重开 `/charts/:id/edit` 编辑器 → 返回列表打开 `/charts/:id` 查看页 → 另起 VIEWER 浏览器上下文打开 `/charts/:id` 查看页（验证无编辑/删除按钮）。
+   - **渲染等待**：全程只等待 `[data-testid="chart-container"]` 的 `data-render-state="ready"`，无任何固定 sleep。
+   - **数据断言**：全部断言值读自 `sample-data/expected/expected.json` 的 `sales_orders.by_region`，同时校验接口返回（`POST /api/charts/preview`、`GET /api/charts/{id}/data`）与 ECharts 渲染画布/tooltip 的 5 个区域名称与数值，并按 BAR 默认排序（`SUM(amount) DESC`：`华东` → `华北` → `华南` → `华中` → `西部`）逐项一致；PG、MySQL 两库完全一致。
+2. **元数据同步与表预览（`e2e/tests/metadata-preview.spec.ts`，PR #166，PG/MySQL 各 2 条共 4 条）**：
+   - 自动同步与手动同步后表结构树出现全部示例表与字段类型映射（含中文空格列与 `UNKNOWN` 列），且同步不改动 `version` / `updatedAt`；表预览验证大表 `sales_orders` 前 100 行与截断提示、`products` 的 `UNKNOWN` 列渲染为「`[不支持的类型]`」、`regions` 全量区域与接口契约一致。
+3. **并发编辑冲突（`e2e/tests/concurrent-edit.spec.ts`，US-73，1 条）**：
+   - 两个独立浏览器上下文（图表所有者 EDITOR 与 ADMIN）同时打开 `/charts/:id/edit` 并等 `data-render-state="ready"`；先保存的一方返回 200（`version + 1`）；后保存的一方触发 409 `VERSION_CONFLICT` 并弹出通用冲突对话框（`[data-test="conflict-dialog"]`）。
+   - 点「取消（留在当前页）」关闭对话框、保留本地输入草稿且服务端数据未被覆盖；再次点保存仍触发 409 与对话框；点「重新加载（放弃我的修改）」拉取最新内容并重绘至 `data-render-state="ready"`，随后再次修改并保存成功（`version + 2`）。
+
+### 7.3 越权用例覆盖（`e2e/tests/access-control.spec.ts`）
+
+Sprint 3 共新增 23 条越权用例（PR #166 +7 条，本 PR +16 条；文件总计 55 条），请求均带合法 CSRF Token 与合法请求体，并校验请求前后服务端快照不变：
+
+- **元数据同步与表预览（PR #166，+7）**：VIEWER、EDITOR 调 `POST /api/datasources/{id}/sync`（PG、MySQL）→ 403 且同步状态与表清单不变；VIEWER 调表结构树（`/tables`、`/columns`）与表预览（`/table-preview`）→ 403（EDITOR 可读 → 200）；未登录调同步/树/预览 → 401，无 CSRF 调同步 → 403 `CSRF_INVALID`。
+- **VIEWER 对数据集与图表（本 PR，+9）**：
+  - 数据集：`POST /api/datasets`、`PUT /api/datasets/{id}`、`DELETE /api/datasets/{id}` → 403 `FORBIDDEN` 且数据不变；`GET /api/datasets`、`GET /api/datasets/{id}`、`GET /api/datasets/{id}/preview` → 403 `FORBIDDEN`。
+  - 图表：`POST /api/charts`、`PUT /api/charts/{id}`、`DELETE /api/charts/{id}`、`POST /api/charts/preview` → 403 `FORBIDDEN` 且数据不变。
+  - 正向验证：VIEWER 调 `GET /api/charts`、`GET /api/charts/{id}`、`GET /api/charts/{id}/data` → 200，且 `/data` 返回值与 `expected.json` 的 `sales_orders.by_region` 一致。
+- **非所有者 EDITOR 对数据集与图表（本 PR，+5）**：对他人创建的数据集与图表调 `PUT`、`DELETE` → 403 `FORBIDDEN` 且数据不变；同时正向验证非所有者 EDITOR 可调 `GET /api/datasets/{id}/preview` 与 `POST /api/charts/preview` → 200。
+- **未登录校验（本 PR，+2）**：带有效 CSRF Token 调数据集与图表全部读写接口（共 13 个端点）→ 401 `UNAUTHENTICATED` 且数据不变；不带 CSRF Token 调全部写/POST 接口（共 7 个端点）→ 403 `CSRF_INVALID` 且数据不变。
+
+### 7.4 后端规格入口与 Sprint 3 集成测试基线
+
+本轮在 `main` `182c001` 上全量复跑 `cd backend && ./mvnw -B verify`（单元 925、集成 741）全部通过。Sprint 3 新增集成测试及核心跨库回归如下：
+
+| 测试类 | 条数 | 覆盖 |
+|---|---|---|
+| `ChartSpecQueryIT` | 5 | `spec-samples/valid/` 4 份样例（`bar-region-amount`、`table-aggregate`、`kpi-target`、`line-month-series`）经规格入口在 `sample-pg`、`sample-mysql` 上跨库对齐 `expected.json`（#142） |
+| `MetadataSyncIT` | 37 | PG、MySQL 元数据同步、自动同步、截断与越权（#139） |
+| `TablePreviewIT` / `QueryLimitsIT` | 13 / 10 | 行数上限与截断、超时数据库侧取消、表预览与 `UNKNOWN` 列（#140） |
+| `DatasetIT` / `DatasetPreviewIT` | 12 / 10 | 单表数据集增删改查、字段元数据编辑、所有者校验与数据集预览（#141） |
+| `ChartIT` / `ChartDataLimitIT` | 13 / 1 | 图表增删改查、乐观锁冲突、`chart_field_usage`、`/preview` 与 `/data`、越权（#143） |
+| 跨库查询回归（`TimeGrainQueryIT`、`TimeZoneQueryIT`、`CrossDbQueryIT`、`PgSqlGenerationIT`、`QueryPipelineIT`） | 276 | Sprint 2 跨库一致性、时区、时间粒度与唯一入口回归全绿 |
+
+### 7.5 期望值核对
+
+本 Sprint 主线与越权用例直接复用 `sample-data/expected/expected.json` 中已有的 `tables` 与 `sales_orders.by_region`（含 5 个区域名称及精确金额），未引入新数字。本轮复跑 `python3 sample-data/generate.py --check` 确认生成文件无漂移，复跑 `python3 sample-data/verify.py` 93 / 93 全部通过。
+
+### 7.6 本 Sprint 新增 E2E 用例统计
+
+| 文件 | Sprint 3 新增 | 现有条数 |
+|---|---|---|
+| `metadata-preview.spec.ts` | PR #166：PG / MySQL 元数据同步、表结构树与表预览 | 0 → 4 |
+| `chart-flow.spec.ts` | 本 PR：PG / MySQL 主线（数据源 → 数据集 → 柱状图预览保存 → 列表重开编辑器与查看页 + VIEWER 查看） | 0 → 2 |
+| `concurrent-edit.spec.ts` | 本 PR：US-73 双上下文并发编辑同一图表冲突对话框与重载恢复 | 0 → 1 |
+| `access-control.spec.ts` | PR #166（+7：同步与表预览）；本 PR（+16：VIEWER、非所有者 EDITOR、未登录对数据集与图表全部接口及 VIEWER `/data` 200） | 32 → 55 |
+| 其余 8 个文件 | 无变化（回归全绿） | 69 |
+| **合计** | **+30**（PR #166 +11，本 PR +19） | **131** |
+
+### 7.7 发现的问题
+
+本轮验收未发现产品 bug，未开 bug issue。全部 131 条 E2E、后端 1666 条（单元 925 + 集成 741）、前端 1073 条及 `verify.py` 93 条均通过。
+
+### 7.8 未覆盖 / 人工与 G3 结论
+
+- 本机 Node 为 26.10.0，本地前端与 E2E 测试在 Node 26 上运行；CI 使用 Node 24（`main` `182c001` 运行 [47564838959](https://github.com/taoking/ai-bi-practice/actions/runs/47564838959) 全绿，本 PR 提交后由 CI 再次以 Node 24 跑全量 `e2e`）。
+- §2.3 列出的 4 项（删除被引用返回引用列表、字符串 `IN` 候选值下拉、SQL 数据集预览、饼图迁移）按计划归属 Sprint 4，不在本 Sprint 验收范围。
+- **G3 结论**：#149 全部 6 条验收标准与 §1 G3 验收目标均已满足，无阻塞项与未决 bug，**建议通过 G3 验收**。
 
 ## 8. 复盘
 
