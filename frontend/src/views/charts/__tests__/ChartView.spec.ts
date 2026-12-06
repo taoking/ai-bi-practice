@@ -7,6 +7,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ApiError } from '../../../api/errors'
 import type { CurrentUser } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
+import { useUiStore } from '../../../stores/ui'
 import { savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
 import { barRegionAmount, tableDetailTruncated } from '../../../test/fixtures/queryResults'
 import { currentUsers } from '../../../test/fixtures/users'
@@ -189,6 +190,29 @@ describe('ChartView (US-51, US-42, US-47, AC-01)', () => {
     await flushPromises()
     expect(api.deleteChart).toHaveBeenCalledWith(7)
     expect(ui.push).toHaveBeenCalledWith('/charts')
+  })
+
+  it('opens references dialog on 409 RESOURCE_IN_USE when deleting from chart view (US-72)', async () => {
+    api.deleteChart.mockRejectedValueOnce(
+      new ApiError(409, {
+        code: 'RESOURCE_IN_USE',
+        message: '资源正在使用中',
+        details: {
+          total: 2,
+          references: [{ type: 'DASHBOARD', id: 3, name: '销售总览', ownerId: 1, ownerName: '管理员' }],
+        },
+      }),
+    )
+    await mountView(7, currentUsers.EDITOR)
+    await wrapper.get('[data-test="delete"]').trigger('click')
+    await flushPromises()
+
+    expect(useUiStore().references).toMatchObject({
+      title: '无法删除',
+      total: 2,
+      references: [{ type: 'DASHBOARD', id: 3, name: '销售总览', ownerId: 1, ownerName: '管理员' }],
+    })
+    expect(ui.push).not.toHaveBeenCalled()
   })
 
   it('aborts in-flight requests on unmount', async () => {

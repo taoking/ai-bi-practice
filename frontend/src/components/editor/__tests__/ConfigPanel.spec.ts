@@ -12,7 +12,7 @@ import ConfigPanel from '../ConfigPanel.vue'
 const fields = ordersDataset.fields
 
 /** One spec per type, each with something the other types cannot keep. */
-const SOURCES: Record<Exclude<ChartType, 'PIE'>, ChartSpec> = {
+const SOURCES: Record<ChartType, ChartSpec> = {
   BAR: {
     specVersion: 1,
     datasetId: 1,
@@ -61,21 +61,36 @@ const SOURCES: Record<Exclude<ChartType, 'PIE'>, ChartSpec> = {
     limit: 1,
     options: { target: 100 },
   },
+  PIE: {
+    specVersion: 1,
+    datasetId: 1,
+    chartType: 'PIE',
+    dimensions: [{ fieldId: 101 }],
+    measures: [{ fieldId: 105, aggregation: 'SUM' }],
+    filters: [{ fieldId: 106, operator: 'EQ', values: [true] }],
+    limit: 50,
+    options: { donut: true, showPercent: false },
+  },
 }
 
-/** Dropped items listed for each switch (US-50 rules, #101 / #104); no entry = nothing dropped. */
+/** Dropped items listed for each switch (US-50 rules, #101 / #104 / #185); no entry = nothing dropped. */
 const DROPPED: Partial<Record<string, string[]>> = {
   'BAR→KPI': ['度量「数量（求和）」', 'X 轴「区域」', '排序「数量（求和）」'],
+  'BAR→PIE': ['度量「数量（求和）」', '排序「数量（求和）」'],
   'LINE→KPI': ['X 轴「下单日期（按月）」', '系列「区域」', '排序「下单日期」'],
+  'LINE→PIE': ['系列「区域」', '排序「下单日期」'],
   'TABLE→BAR': ['维度「下单日期」', '维度「是否已付款」', '排序「是否已付款」'],
   'TABLE→LINE': ['维度「下单日期」', '维度「是否已付款」', '排序「是否已付款」'],
   'TABLE→KPI': ['度量「数量（平均值）」', '维度「区域」', '维度「下单日期」', '维度「是否已付款」', '排序「是否已付款」'],
+  'TABLE→PIE': ['维度「下单日期」', '维度「是否已付款」', '度量「数量（平均值）」', '排序「是否已付款」'],
+  'PIE→KPI': ['维度「区域」'],
 }
 
 /** What the switched-to type is missing (`missing-channel`), when anything. */
 const MISSING: Partial<Record<string, string[]>> = {
   'KPI→BAR': ['「X 轴」还需要 1 个字段'],
   'KPI→LINE': ['「X 轴」还需要 1 个字段'],
+  'KPI→PIE': ['「维度」还需要 1 个字段'],
 }
 
 const TYPES = Object.keys(SOURCES) as (keyof typeof SOURCES)[]
@@ -118,8 +133,10 @@ describe('type picker', () => {
       'type-LINE',
       'type-TABLE',
       'type-KPI',
+      'type-PIE',
     ])
     expect(wrapper.get('[data-test="type-BAR"]').text()).toBe('柱状图')
+    expect(wrapper.get('[data-test="type-PIE"]').text()).toBe('饼图')
   })
 
   it.each(SWITCHES)('%s → %s: lists each dropped item, and what is missing', async (from, to) => {
@@ -203,12 +220,13 @@ describe('table mode', () => {
   })
 })
 
-describe('style options (US-42～US-45)', () => {
+describe('style options (US-42～US-46)', () => {
   it.each([
     ['BAR', ['orientation', 'stacking', 'showLegend', 'showLabels']],
     ['LINE', ['area', 'stacked', 'smooth', 'showPoints', 'showLegend']],
     ['TABLE', ['pageSize']],
     ['KPI', ['target']],
+    ['PIE', ['donut', 'showPercent']],
   ] as const)('%s shows its options', (type, keys) => {
     mountPanel(SOURCES[type])
     const shown = wrapper.findAll('[data-test^="option-"]').map((n) => n.attributes('data-test'))
@@ -245,6 +263,16 @@ describe('style options (US-42～US-45)', () => {
     expect(last().options).toEqual({ target: 80.5 })
     input.vm.$emit('update:modelValue', null)
     expect(last().options).toEqual({ target: null })
+  })
+
+  it('PIE: donut choice and showPercent switch set the options; sort editor hidden and default limit 50', async () => {
+    mountPanel(SOURCES.PIE)
+    expect(wrapper.find('[data-test="sort-section"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="limit-input"]').attributes('placeholder')).toContain('默认 50')
+    await pick('[data-test="option-donut-false"]')
+    expect(last().options).toMatchObject({ donut: false, showPercent: false })
+    await wrapper.get('[data-test="option-showPercent"] .el-switch').trigger('click')
+    expect(last().options).toMatchObject({ donut: false, showPercent: true })
   })
 })
 

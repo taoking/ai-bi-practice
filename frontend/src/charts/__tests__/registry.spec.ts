@@ -131,8 +131,10 @@ describe('chart type registry', () => {
     ])
   })
 
-  it('the app registry holds only the built-in modules, each once', () => {
+  it('the app registry holds all five built-in modules (including PIE), each once', () => {
     const types = chartTypes.list().map((m) => m.type)
+    expect(types).toEqual(['BAR', 'LINE', 'TABLE', 'KPI', 'PIE'])
+    expect(chartTypes.has('PIE')).toBe(true)
     expect(new Set(types).size).toBe(types.length)
   })
 })

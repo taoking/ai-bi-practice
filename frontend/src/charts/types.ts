@@ -73,6 +73,11 @@ export type ChartRenderOutput =
       /** `value / target`, a fraction (0.865 = 86.5%); `null` when the target is 0 or there is no numeric value. */
       rate?: number | null
     }
+  | {
+      /** Data-level refusal to render (e.g. pie chart with negative measure values, US-46). */
+      kind: 'error'
+      message: string
+    }
 
 export interface ChartTypeModule<S extends ChartSpec = ChartSpec> {
   type: S['chartType']

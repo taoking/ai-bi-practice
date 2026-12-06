@@ -440,14 +440,23 @@ describe('DatasetDetailView: delete (US-30, US-72)', () => {
     expect(ui.push).toHaveBeenCalledWith('/datasets')
   })
 
-  it('409 RESOURCE_IN_USE: explains and stays', async () => {
+  it('409 RESOURCE_IN_USE: opens references dialog and stays', async () => {
     ui.confirm.mockResolvedValue('confirm')
-    ui.alert.mockResolvedValue('confirm')
-    api.deleteDataset.mockRejectedValue(new ApiError(409, { code: 'RESOURCE_IN_USE', message: 'x' }))
+    api.deleteDataset.mockRejectedValue(
+      new ApiError(409, {
+        code: 'RESOURCE_IN_USE',
+        message: 'x',
+        details: {
+          total: 1,
+          references: [{ type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者' }],
+        },
+      }),
+    )
     const w = await mountView()
     await w.get('[data-test="delete"]').trigger('click')
     await flushPromises()
-    expect(ui.alert.mock.calls[0][0]).toContain('仍被图表或仪表盘筛选器引用，不能删除')
+    expect(useUiStore().references?.summary).toContain('被 1 个图表或仪表盘筛选器引用，不能删除')
+    expect(useUiStore().references?.references).toHaveLength(1)
     expect(ui.push).not.toHaveBeenCalled()
   })
 })

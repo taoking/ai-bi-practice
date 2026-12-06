@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { ApiError } from '../../../api/errors'
 import type { Role } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
+import { useUiStore } from '../../../stores/ui'
 import { datasourcePage, readerDatasource, writerDatasource } from '../../../test/fixtures/datasources'
 import { failedSync, runningSync, succeededSync, truncatedSync } from '../../../test/fixtures/metadata'
 import { currentUsers } from '../../../test/fixtures/users'
@@ -171,9 +172,8 @@ describe('DatasourceListView: delete', () => {
     expect(api.deleteDatasource).not.toHaveBeenCalled()
   })
 
-  it('RESOURCE_IN_USE: lists the datasets that use it', async () => {
+  it('RESOURCE_IN_USE: opens the shared references dialog with referencing datasets', async () => {
     ui.confirm.mockResolvedValue('confirm')
-    ui.alert.mockResolvedValue('confirm')
     api.deleteDatasource.mockRejectedValue(
       new ApiError(409, {
         code: 'RESOURCE_IN_USE',
@@ -189,12 +189,13 @@ describe('DatasourceListView: delete', () => {
     await row(wrapper, readerDatasource.name).get('[data-test="delete"]').trigger('click')
     await flushPromises()
 
-    expect(ui.alert).toHaveBeenCalledOnce()
-    const [message, title] = ui.alert.mock.calls[0]
-    expect(title).toBe('无法删除')
-    const box = mount({ render: () => message })
-    expect(box.text()).toContain('被 1 个资源引用')
-    expect(box.text()).toContain('数据集：订单明细')
+    const refState = useUiStore().references
+    expect(refState).toMatchObject({
+      title: '无法删除',
+      total: 1,
+      references: [{ type: 'DATASET', id: 11, name: '订单明细', ownerId: 2, ownerName: '编辑者' }],
+    })
+    expect(refState?.summary).toContain('被 1 个资源引用')
     expect(ui.handleApiError).not.toHaveBeenCalled()
   })
 

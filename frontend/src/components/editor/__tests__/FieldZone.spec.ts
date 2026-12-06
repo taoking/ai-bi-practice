@@ -337,7 +337,7 @@ describe('FieldZone: validation through the registry', () => {
     expect(wrapper.get('[data-test="spec-issue"]').text()).toBe('不支持的图表类型')
   })
 
-  it('edits filter operator and values (including comma-separated IN and AND hint for multiple filters)', async () => {
+  it('edits filter operator and values (including string IN multi-select and AND hint for multiple filters)', async () => {
     mountZone({
       dimensions: [{ fieldId: 101 }],
       measures: [{ fieldId: 104, aggregation: 'SUM' }],
@@ -346,13 +346,14 @@ describe('FieldZone: validation through the registry', () => {
     expect(wrapper.find('[data-test="filter-and-hint"]').exists()).toBe(false)
     expect(emittedIssues.at(-1)?.map((i) => i.path)).toEqual(['filters[0].values'])
 
-    // Switch operator to IN and enter comma-separated values -> becomes valid.
+    // Switch operator to IN and pick values in the string multi-select -> becomes valid.
     const filterZone = zone('filters')
     filterZone.findComponent(ElSelect).vm.$emit('update:modelValue', 'IN')
     await nextTick()
     expect(value().filters[0]).toEqual({ fieldId: 101, operator: 'IN', values: [] })
 
-    await filterZone.get('[data-test="filter-list-input"]').setValue('华东, 华北')
+    const selects = filterZone.findAllComponents(ElSelect)
+    selects[1].vm.$emit('update:modelValue', ['华东', '华北'])
     await nextTick()
     expect(value().filters[0]).toEqual({ fieldId: 101, operator: 'IN', values: ['华东', '华北'] })
     expect(emittedIssues.at(-1)).toEqual([])

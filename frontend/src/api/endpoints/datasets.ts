@@ -5,6 +5,7 @@ import { request } from '../http'
 import type { PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
 
 type DatasetId = PathParams<'getDataset'>['id']
+type FieldId = PathParams<'listDatasetFieldValues'>['fieldId']
 
 /** GET /api/datasets (operationId `listDatasets`). `q` matches the name. */
 export function listDatasets(
@@ -42,4 +43,20 @@ export function deleteDataset(id: DatasetId): Promise<SuccessResponse<'deleteDat
 /** GET /api/datasets/{id}/preview (operationId `previewDataset`): first 100 rows of the visible fields, unsorted. */
 export function previewDataset(id: DatasetId, signal?: AbortSignal): Promise<SuccessResponse<'previewDataset'>> {
   return request<SuccessResponse<'previewDataset'>>('GET', `/datasets/${id}/preview`, { signal })
+}
+
+/**
+ * GET /api/datasets/{id}/fields/{fieldId}/values (operationId `listDatasetFieldValues`):
+ * distinct non-null values in ascending order (US-35, US-52).
+ */
+export function listDatasetFieldValues(
+  id: DatasetId,
+  fieldId: FieldId,
+  query: QueryParams<'listDatasetFieldValues'> = {},
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'listDatasetFieldValues'>> {
+  return request<SuccessResponse<'listDatasetFieldValues'>>('GET', `/datasets/${id}/fields/${fieldId}/values`, {
+    query,
+    signal,
+  })
 }

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { BarChartSpec, ChartSpec, KpiChartSpec, PieChartSpec, QueryResult, TableChartSpec } from '../../../api/types'
 import { chartTypes, createChartTypeRegistry, type ChartRenderOutput, type ChartTypeModule } from '../../../charts/index'
-import { barRegionAmount, emptyResult, kpiTarget, tableAggregate, tableDetailTruncated } from '../../../test/fixtures/queryResults'
+import { barRegionAmount, emptyResult, kpiTarget, pieRegionQuantity, tableAggregate, tableDetailTruncated } from '../../../test/fixtures/queryResults'
 import ChartContainer from '../ChartContainer.vue'
 import { chartTypesKey } from '../chartTypesKey'
 
@@ -295,6 +295,38 @@ describe('ChartContainer states (US-47)', () => {
 
   it('uses the app registry (charts/index.ts) when none is provided', async () => {
     const w = mount(ChartContainer, { props: { spec: tableSpec, result: tableAggregate } })
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+  })
+
+  it('PIE: renders ECharts to ready for non-negative values and shows "饼图不支持负值" with error state for negative values (US-46)', async () => {
+    const pieSpec: PieChartSpec = {
+      specVersion: 1,
+      datasetId: 1,
+      chartType: 'PIE',
+      dimensions: [{ fieldId: 101 }],
+      measures: [{ fieldId: 105, aggregation: 'SUM' }],
+      options: { donut: true, showPercent: true },
+    }
+    const negativeResult: QueryResult = {
+      ...pieRegionQuantity,
+      rows: [
+        ['华东', 520],
+        ['华北', -10],
+      ],
+      rowCount: 2,
+    }
+    const w = mount(ChartContainer, { props: { spec: pieSpec, result: negativeResult }, attachTo: document.body })
+    await flushPromises()
+    expect(state(w)).toBe('error')
+    expect(w.get('[data-testid="chart-error"]').text()).toContain('饼图不支持负值')
+    expect(charts).toHaveLength(0)
+
+    await w.setProps({ result: pieRegionQuantity })
+    await flushPromises()
+    expect(charts).toHaveLength(1)
+    expect(state(w)).toBe('loading')
+    charts[0].finish()
     await flushPromises()
     expect(state(w)).toBe('ready')
   })

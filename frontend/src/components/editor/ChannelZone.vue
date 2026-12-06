@@ -41,13 +41,15 @@ const props = withDefaults(
     items: readonly ZoneItem[]
     /** All dataset fields by id, hidden ones included. */
     fieldsById: ReadonlyMap<number, DatasetField>
+    /** Dataset ID for loading string filter candidate values (US-35, US-52). */
+    datasetId?: number
     /** Whether something is being dragged inside the field zone (other drags are ignored). */
     dragging?: boolean
     readonly?: boolean
     zoneIssues?: readonly SpecIssue[]
     itemIssues?: ReadonlyMap<number, readonly SpecIssue[]>
   }>(),
-  { label: undefined, dragging: false, readonly: false, zoneIssues: () => [], itemIssues: () => new Map() },
+  { label: undefined, datasetId: undefined, dragging: false, readonly: false, zoneIssues: () => [], itemIssues: () => new Map() },
 )
 
 const emit = defineEmits<{
@@ -262,6 +264,7 @@ function onDragLeave(event: DragEvent): void {
           v-if="isFilter(item)"
           :filter="item"
           :field="fieldsById.get(item.fieldId)"
+          :dataset-id="datasetId"
           :readonly="readonly"
           @operator="(op) => emit('filterOperator', i, op)"
           @values="(vals) => emit('filterValues', i, vals)"

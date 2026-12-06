@@ -62,12 +62,16 @@ const isEmpty = computed(() => {
   return !(registry.has(type) && registry.get(type).drawsEmptyResult === true)
 })
 
+type DrawableOutput = Exclude<ChartRenderOutput, { kind: 'error' }>
+
 /** The module's output for a result it draws, or why there is none. */
-const rendering = computed<{ output: ChartRenderOutput } | { failure: string } | null>(() => {
+const rendering = computed<{ output: DrawableOutput } | { failure: string } | null>(() => {
   const result = props.result
   if (!result || isEmpty.value) return null
   try {
-    return { output: registry.render(props.spec, result) }
+    const rendered = registry.render(props.spec, result)
+    if (rendered.kind === 'error') return { failure: rendered.message }
+    return { output: rendered }
   } catch (e) {
     console.error('chart render failed', e)
     return { failure: '图表绘制失败' }

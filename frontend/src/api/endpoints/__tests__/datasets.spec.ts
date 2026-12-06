@@ -3,6 +3,7 @@ import {
   createTableDataset,
   deleteDataset,
   getDataset,
+  listDatasetFieldValues,
   listDatasets,
   previewDataset,
   updateDataset,
@@ -83,6 +84,19 @@ describe('dataset endpoints (US-30～32)', () => {
 
     expect(await previewDataset(1, controller.signal)).toEqual(ordersPreview)
     expect(call()).toMatchObject({ url: '/api/datasets/1/preview', method: 'GET' })
+    expect(fetchMock.mock.calls[0][1]?.signal).toBe(controller.signal)
+  })
+
+  it('listDatasetFieldValues GETs /datasets/{id}/fields/{fieldId}/values with q and signal (US-35)', async () => {
+    const body = { values: ['华东', '华北'], truncated: false }
+    fetchMock.mockResolvedValue(json(200, body))
+    const controller = new AbortController()
+
+    expect(await listDatasetFieldValues(1, 101, { q: '华' }, controller.signal)).toEqual(body)
+    expect(call()).toMatchObject({
+      url: '/api/datasets/1/fields/101/values?q=%E5%8D%8E',
+      method: 'GET',
+    })
     expect(fetchMock.mock.calls[0][1]?.signal).toBe(controller.signal)
   })
 

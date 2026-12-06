@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { ApiError } from '../../../api/errors'
 import type { Role } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
+import { useUiStore } from '../../../stores/ui'
 import { datasetPage, ordersDataset, productsDataset } from '../../../test/fixtures/datasets'
 import { currentUsers } from '../../../test/fixtures/users'
 import { formatDateTime } from '../../../utils/format'
@@ -151,9 +152,8 @@ describe('DatasetListView: delete', () => {
     expect(api.deleteDataset).not.toHaveBeenCalled()
   })
 
-  it('409 RESOURCE_IN_USE (no reference list in Sprint 3): says it is in use and what to do', async () => {
+  it('409 RESOURCE_IN_USE without list (FK fallback): opens references dialog with fallback info', async () => {
     ui.confirm.mockResolvedValue('confirm')
-    ui.alert.mockResolvedValue('confirm')
     api.deleteDataset.mockRejectedValue(
       new ApiError(409, { code: 'RESOURCE_IN_USE', message: '资源被引用', requestId: 'r', details: { total: 0 } }),
     )
@@ -162,22 +162,37 @@ describe('DatasetListView: delete', () => {
     await row(wrapper, ordersDataset.name).get('[data-test="delete"]').trigger('click')
     await flushPromises()
 
-    expect(ui.alert).toHaveBeenCalledOnce()
-    const [message, title] = ui.alert.mock.calls[0]
-    expect(title).toBe('无法删除')
-    expect(message).toBe('「订单」仍被图表或仪表盘筛选器引用，不能删除。先删除引用它的图表或筛选器，再删除它。')
+    const refState = useUiStore().references
+    expect(refState).toMatchObject({
+      title: '无法删除',
+      summary: '「订单」仍被图表或仪表盘筛选器引用，不能删除。',
+      references: [],
+      total: 0,
+    })
     expect(ui.handleApiError).not.toHaveBeenCalled()
     expect(api.listDatasets).toHaveBeenCalledTimes(1)
   })
 
-  it('409 RESOURCE_IN_USE with a count says how many', async () => {
+  it('409 RESOURCE_IN_USE with references passes them and total to the shared references dialog', async () => {
     ui.confirm.mockResolvedValue('confirm')
-    ui.alert.mockResolvedValue('confirm')
-    api.deleteDataset.mockRejectedValue(new ApiError(409, { code: 'RESOURCE_IN_USE', message: 'x', details: { total: 3 } }))
+    api.deleteDataset.mockRejectedValue(
+      new ApiError(409, {
+        code: 'RESOURCE_IN_USE',
+        message: 'x',
+        details: {
+          total: 3,
+          references: [{ type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者' }],
+        },
+      }),
+    )
     const wrapper = await mountView()
     await row(wrapper, ordersDataset.name).get('[data-test="delete"]').trigger('click')
     await flushPromises()
-    expect(ui.alert.mock.calls[0][0]).toContain('被 3 个图表或仪表盘筛选器引用')
+
+    const refState = useUiStore().references
+    expect(refState?.summary).toContain('被 3 个图表或仪表盘筛选器引用')
+    expect(refState?.total).toBe(3)
+    expect(refState?.references).toEqual([{ type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者' }])
   })
 
   it('404: already deleted by someone else, the list is reloaded', async () => {

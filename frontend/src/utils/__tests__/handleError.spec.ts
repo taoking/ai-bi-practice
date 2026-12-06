@@ -3,7 +3,7 @@ import { mount } from '@vue/test-utils'
 import type { VNode } from 'vue'
 import { ApiError } from '../../api/errors'
 import type { ErrorCode, FieldError } from '../../api/types'
-import { ERROR_TOAST_DURATION_MS, handleApiError, setVersionConflictHandler } from '../handleError'
+import { ERROR_TOAST_DURATION_MS, handleApiError, setReferencesHandler, setVersionConflictHandler } from '../handleError'
 
 const { messageError } = vi.hoisted(() => ({ messageError: vi.fn() }))
 
@@ -118,6 +118,25 @@ describe('handleApiError (US-71)', () => {
       expect(second).toHaveBeenCalledOnce()
       expect(first).not.toHaveBeenCalled()
       unregisterSecond()
+    })
+  })
+
+  describe('RESOURCE_IN_USE / DATASET_FIELD_IN_USE hook (#185, 架构 §3.3)', () => {
+    it.each(['RESOURCE_IN_USE', 'DATASET_FIELD_IN_USE'] as const)('%s goes to the registered handler', (code) => {
+      const handler = vi.fn()
+      const unregister = setReferencesHandler(handler)
+      const err = apiError(code)
+      handleApiError(err)
+      expect(handler).toHaveBeenCalledWith(err)
+      expect(messageError).not.toHaveBeenCalled()
+      unregister()
+    })
+
+    it('falls back to a toast when nothing is registered', () => {
+      const unregister = setReferencesHandler(vi.fn())
+      unregister()
+      handleApiError(apiError('RESOURCE_IN_USE'))
+      expect(messageError).toHaveBeenCalledOnce()
     })
   })
 })

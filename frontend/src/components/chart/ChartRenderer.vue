@@ -9,9 +9,11 @@ import DataTable from './DataTable.vue'
 import EChart from './EChart.vue'
 import KpiCard from './KpiCard.vue'
 
+type DrawableOutput = Exclude<ChartRenderOutput, { kind: 'error' }>
+
 const props = withDefaults(
   defineProps<{
-    output: ChartRenderOutput
+    output: DrawableOutput
     /** The result was cut at the row limit (US-25). */
     truncated: boolean
     /** Table header sorting mode (US-42): `client` (default) or `server` (editor). */
@@ -29,7 +31,7 @@ const emit = defineEmits<{
 }>()
 
 /** Output kinds this component draws. */
-const KINDS: readonly string[] = ['echarts', 'table', 'kpi'] satisfies ChartRenderOutput['kind'][]
+const KINDS: readonly string[] = ['echarts', 'table', 'kpi'] satisfies DrawableOutput['kind'][]
 
 // Every new output, not just a new kind: the container resets its state for each output.
 watch(

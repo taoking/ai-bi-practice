@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { ApiError } from '../../../api/errors'
 import type { Role, User } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
+import { useUiStore } from '../../../stores/ui'
 import { currentUsers, userPage } from '../../../test/fixtures/users'
 import { formatDateTime } from '../../../utils/format'
 import UserFormDialog from '../UserFormDialog.vue'
@@ -225,7 +226,7 @@ describe('UserListView: enable / disable / delete', () => {
     expect(api.listUsers).toHaveBeenCalledOnce()
   })
 
-  it('RESOURCE_IN_USE: lists the resources and offers to disable instead', async () => {
+  it('RESOURCE_IN_USE: opens the shared references dialog with resources and disable action', async () => {
     const inUse = new ApiError(409, {
       code: 'RESOURCE_IN_USE',
       message: 'x',
@@ -240,7 +241,6 @@ describe('UserListView: enable / disable / delete', () => {
         })),
       },
     })
-    // 1st confirm: "delete?" → yes; 2nd: "cannot delete, disable instead?" → yes.
     ui.confirm.mockResolvedValue('confirm')
     api.deleteUser.mockRejectedValue(inUse)
     api.disableUser.mockResolvedValue({ ...editor, enabled: false })
@@ -249,21 +249,23 @@ describe('UserListView: enable / disable / delete', () => {
     await actions(wrapper, 'editor').get('[data-test="delete"]').trigger('click')
     await flushPromises()
 
-    expect(ui.confirm).toHaveBeenCalledTimes(2)
-    const [message, title, options] = ui.confirm.mock.calls[1]
-    expect(title).toBe('无法删除')
-    expect(options).toMatchObject({ confirmButtonText: '改为禁用', cancelButtonText: '关闭' })
-    const box = mount({ render: () => message })
-    expect(box.text()).toContain('「编辑者」名下还有 12 个资源，不能删除。')
-    expect(box.text()).toContain('图表：图表1')
-    expect(box.findAll('li')).toHaveLength(10)
-    expect(box.text()).toContain('共 12 个')
+    expect(ui.confirm).toHaveBeenCalledOnce()
+    const refState = useUiStore().references
+    expect(refState).not.toBeNull()
+    expect(refState?.title).toBe('无法删除')
+    expect(refState?.summary).toBe('「编辑者」名下还有 12 个资源，不能删除。')
+    expect(refState?.references).toHaveLength(12)
+    expect(refState?.total).toBe(12)
+    expect(refState?.action?.label).toBe('改为禁用')
+
+    await refState?.action?.run()
+    await flushPromises()
     expect(api.disableUser).toHaveBeenCalledWith(editor.id)
     expect(ui.handleApiError).not.toHaveBeenCalled()
   })
 
-  it('RESOURCE_IN_USE without a list (foreign-key fallback) still explains', async () => {
-    ui.confirm.mockResolvedValueOnce('confirm').mockRejectedValueOnce('cancel')
+  it('RESOURCE_IN_USE without a list (foreign-key fallback) still opens references dialog', async () => {
+    ui.confirm.mockResolvedValueOnce('confirm')
     api.deleteUser.mockRejectedValue(
       new ApiError(409, { code: 'RESOURCE_IN_USE', message: 'x', details: { total: 0 } }),
     )
@@ -272,21 +274,25 @@ describe('UserListView: enable / disable / delete', () => {
     await actions(wrapper, 'editor').get('[data-test="delete"]').trigger('click')
     await flushPromises()
 
-    const box = mount({ render: () => ui.confirm.mock.calls[1][0] })
-    expect(box.text()).toContain('「编辑者」名下还有资源，不能删除。')
+    const refState = useUiStore().references
+    expect(refState?.summary).toBe('「编辑者」名下还有资源，不能删除。')
+    expect(refState?.references).toEqual([])
+    expect(refState?.total).toBe(0)
+    expect(refState?.action?.label).toBe('改为禁用')
     expect(api.disableUser).not.toHaveBeenCalled()
   })
 
-  it('a disabled user that owns resources gets a plain notice', async () => {
+  it('a disabled user that owns resources opens references dialog without disable action', async () => {
     ui.confirm.mockResolvedValue('confirm')
-    ui.alert.mockResolvedValue('confirm')
     api.deleteUser.mockRejectedValue(new ApiError(409, { code: 'RESOURCE_IN_USE', message: 'x', details: { total: 1 } }))
     const wrapper = await mountView()
 
     await actions(wrapper, 'viewer').get('[data-test="delete"]').trigger('click')
     await flushPromises()
 
-    expect(ui.alert).toHaveBeenCalledOnce()
+    const refState = useUiStore().references
+    expect(refState?.summary).toBe('「查看者」名下还有 1 个资源，不能删除。')
+    expect(refState?.action).toBeUndefined()
     expect(api.disableUser).not.toHaveBeenCalled()
   })
 

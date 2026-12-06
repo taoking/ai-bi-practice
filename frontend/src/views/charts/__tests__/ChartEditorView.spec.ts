@@ -44,12 +44,17 @@ vi.mock('../../../components/chart/echarts', () => ({
 const api = vi.hoisted(() => ({
   getDataset: vi.fn(),
   listDatasets: vi.fn(),
+  listDatasetFieldValues: vi.fn(),
   getChart: vi.fn(),
   createChart: vi.fn(),
   updateChart: vi.fn(),
   previewChart: vi.fn(),
 }))
-vi.mock('../../../api/endpoints/datasets', () => ({ getDataset: api.getDataset, listDatasets: api.listDatasets }))
+vi.mock('../../../api/endpoints/datasets', () => ({
+  getDataset: api.getDataset,
+  listDatasets: api.listDatasets,
+  listDatasetFieldValues: api.listDatasetFieldValues,
+}))
 vi.mock('../../../api/endpoints/charts', () => ({
   getChart: api.getChart,
   createChart: api.createChart,

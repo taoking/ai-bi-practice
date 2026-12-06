@@ -2,7 +2,7 @@
 // User management (PRD US-05, US-70; ADMIN only, the route guard checks the role).
 // Buttons follow auth.can('user.manage'). An admin's own row cannot be disabled or deleted,
 // and its role cannot be changed in the edit dialog (the backend checks again: SELF_OPERATION).
-import { computed, h, reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { ElButton, ElMessage, ElMessageBox, ElTableColumn, ElTag } from 'element-plus'
 import {
   deleteUser,
@@ -11,26 +11,20 @@ import {
   listUsers,
 } from '../../api/endpoints/users'
 import { isApiError, type ApiError } from '../../api/errors'
-import type { Id, ResourceInUseDetails, ResourceType, User } from '../../api/types'
+import type { Id, User } from '../../api/types'
 import ResourceList from '../../components/common/ResourceList.vue'
 import { useConflictReload } from '../../composables/useConflictReload'
 import { useList } from '../../composables/useList'
 import { ROLE_LABELS, useAuthStore } from '../../stores/auth'
+import { useUiStore } from '../../stores/ui'
 import { formatDateTime } from '../../utils/format'
+import { extractResourceInUse } from '../../utils/references'
 import ResetPasswordDialog from './ResetPasswordDialog.vue'
 import UserFormDialog from './UserFormDialog.vue'
 import { handleUserError } from './userErrors'
 
-const RESOURCE_LABELS: Record<ResourceType, string> = {
-  DATASOURCE: '数据源',
-  DATASET: '数据集',
-  CHART: '图表',
-  DASHBOARD: '仪表盘',
-}
-/** How many owned resources the "cannot delete" box lists by name. */
-const SHOWN_REFERENCES = 10
-
 const auth = useAuthStore()
+const ui = useUiStore()
 const canManage = computed(() => auth.can('user.manage'))
 
 const list = useList<User>({ fetch: (params, signal) => listUsers(params, signal) })
@@ -126,7 +120,7 @@ async function remove(user: User): Promise<void> {
       void list.reload()
     } catch (e) {
       if (isApiError(e) && e.code === 'RESOURCE_IN_USE') {
-        void showInUse(user, e)
+        showInUse(user, e)
         return
       }
       handleUserError(e)
@@ -134,44 +128,28 @@ async function remove(user: User): Promise<void> {
   })
 }
 
-function inUseDetails(e: ApiError): ResourceInUseDetails {
-  const d = e.details
-  return d && 'total' in d ? d : { total: 0 }
-}
-
-/** US-05: the user still owns resources → list them and offer to disable instead. */
-async function showInUse(user: User, e: ApiError): Promise<void> {
-  const { references = [], total } = inUseDetails(e)
-  const shown = references.slice(0, SHOWN_REFERENCES)
+/** US-05 / US-72: the user still owns resources → show the shared references dialog and offer to disable instead. */
+function showInUse(user: User, e: ApiError): void {
+  const { references, total } = extractResourceInUse(e.details)
   const count = Math.max(total, references.length)
-  const message = h('div', { 'data-test': 'in-use-message' }, [
-    h(
-      'p',
+  ui.openReferences({
+    title: '无法删除',
+    summary:
       count > 0
         ? `「${user.displayName}」名下还有 ${count} 个资源，不能删除。`
         : `「${user.displayName}」名下还有资源，不能删除。`,
-    ),
-    shown.length > 0
-      ? h(
-          'ul',
-          shown.map((r) => h('li', { key: `${r.type}-${r.id}` }, `${RESOURCE_LABELS[r.type]}：${r.name}`)),
-        )
-      : null,
-    count > shown.length && shown.length > 0 ? h('p', `……共 ${count} 个`) : null,
-    h('p', user.enabled ? '如果不想让他再登录，可以改为禁用该用户。' : '该用户已被禁用。'),
-  ])
-  if (!user.enabled || isSelf(user)) {
-    await confirmed(ElMessageBox.alert(message, '无法删除', { type: 'warning', confirmButtonText: '知道了' }))
-    return
-  }
-  const disable = await confirmed(
-    ElMessageBox.confirm(message, '无法删除', {
-      type: 'warning',
-      confirmButtonText: '改为禁用',
-      cancelButtonText: '关闭',
-    }),
-  )
-  if (disable) await setEnabled(user, false, false)
+    hint: user.enabled ? '如果不想让他再登录，可以改为禁用该用户。' : '该用户已被禁用。',
+    references,
+    total,
+    action:
+      user.enabled && !isSelf(user)
+        ? {
+            label: '改为禁用',
+            type: 'warning',
+            run: () => setEnabled(user, false, false),
+          }
+        : undefined,
+  })
 }
 </script>
 

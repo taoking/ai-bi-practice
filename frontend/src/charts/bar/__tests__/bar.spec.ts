@@ -41,7 +41,7 @@ afterEach(() => {
 describe('bar module (US-43)', () => {
   it('is registered under BAR, first in the type picker', () => {
     expect(chartTypes.get('BAR')).toBe(barModule)
-    expect(chartTypes.list().map((m) => m.type)).toEqual(['BAR', 'LINE', 'TABLE', 'KPI'])
+    expect(chartTypes.list().map((m) => m.type)).toEqual(['BAR', 'LINE', 'TABLE', 'KPI', 'PIE'])
     expect(barModule.label).toBe('柱状图')
     expect(barModule.defaultOptions()).toEqual({ orientation: 'VERTICAL', stacking: 'GROUPED', showLegend: true, showLabels: false })
   })

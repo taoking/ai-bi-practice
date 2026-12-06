@@ -2,31 +2,25 @@
 // Datasource list (PRD US-10, US-70; the route is ADMIN only, 架构 §3.2). Create, edit, delete
 // and the link to the detail page (sync, schema tree, preview; US-16, US-17; also ADMIN only)
 // follow auth.can('datasource.manage'). The sync column shows the metadata sync status (US-10).
-import { computed, h, reactive } from 'vue'
+import { computed, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElButton, ElMessage, ElMessageBox, ElTableColumn, ElTag } from 'element-plus'
 import { deleteDatasource, listDatasources } from '../../api/endpoints/datasources'
 import { isApiError, type ApiError } from '../../api/errors'
-import type { Datasource, Id, ResourceInUseDetails, ResourceType } from '../../api/types'
+import type { Datasource, Id } from '../../api/types'
 import ResourceList from '../../components/common/ResourceList.vue'
 import { useConflictReload } from '../../composables/useConflictReload'
 import { useList } from '../../composables/useList'
 import { useAuthStore } from '../../stores/auth'
+import { useUiStore } from '../../stores/ui'
 import { formatDateTime } from '../../utils/format'
 import { handleApiError } from '../../utils/handleError'
+import { extractResourceInUse } from '../../utils/references'
 import { DATASOURCE_TYPE_LABELS, privilegeSummary, SYNC_TAG_TYPES, syncDetail, syncSummary } from './labels'
-
-const RESOURCE_LABELS: Record<ResourceType, string> = {
-  DATASOURCE: '数据源',
-  DATASET: '数据集',
-  CHART: '图表',
-  DASHBOARD: '仪表盘',
-}
-/** How many referencing resources the "cannot delete" box lists by name. */
-const SHOWN_REFERENCES = 10
 
 const router = useRouter()
 const auth = useAuthStore()
+const ui = useUiStore()
 const canManage = computed(() => auth.can('datasource.manage'))
 
 const list = useList<Datasource>({ fetch: (params, signal) => listDatasources(params, signal) })
@@ -68,31 +62,18 @@ async function confirmed(box: Promise<unknown>): Promise<boolean> {
   }
 }
 
-function inUseDetails(e: ApiError): ResourceInUseDetails {
-  const d = e.details
-  return d && 'total' in d ? d : { total: 0 }
-}
-
-/** US-72 (list part): the datasets that still use it. */
-async function showInUse(ds: Datasource, e: ApiError): Promise<void> {
-  const { references = [], total } = inUseDetails(e)
-  const shown = references.slice(0, SHOWN_REFERENCES)
+/** US-72: open the shared references dialog showing datasets that still use this datasource. */
+function showInUse(ds: Datasource, e: ApiError): void {
+  const { references, total } = extractResourceInUse(e.details)
   const count = Math.max(total, references.length)
-  const message = h('div', { 'data-test': 'in-use-message' }, [
-    h(
-      'p',
+  ui.openReferences({
+    title: '无法删除',
+    summary:
       count > 0 ? `「${ds.name}」被 ${count} 个资源引用，不能删除。` : `「${ds.name}」仍被引用，不能删除。`,
-    ),
-    shown.length > 0
-      ? h(
-          'ul',
-          shown.map((r) => h('li', { key: `${r.type}-${r.id}` }, `${RESOURCE_LABELS[r.type]}：${r.name}`)),
-        )
-      : null,
-    count > shown.length && shown.length > 0 ? h('p', `……共 ${count} 个`) : null,
-    h('p', '先删除或改用其他数据源，再删除它。'),
-  ])
-  await confirmed(ElMessageBox.alert(message, '无法删除', { type: 'warning', confirmButtonText: '知道了' }))
+    hint: '先删除或改用其他数据源，再删除它。',
+    references,
+    total,
+  })
 }
 
 async function remove(ds: Datasource): Promise<void> {
@@ -112,7 +93,7 @@ async function remove(ds: Datasource): Promise<void> {
     void list.reload()
   } catch (e) {
     if (isApiError(e) && e.code === 'RESOURCE_IN_USE') {
-      void showInUse(ds, e)
+      showInUse(ds, e)
       return
     }
     handleApiError(e)
