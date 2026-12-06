@@ -8,7 +8,7 @@ on:
 # 契约差异检查的范围（《架构》§5.2）：CONTRACT_SPRINT 是正在进行的 Sprint，统筹者在每个 Sprint 开始时改；
 # CONTRACT_CUT_TIER 是已决定的砍线档位（0 不砍），G3 决定后改。
 env:
-  CONTRACT_SPRINT: 3
+  CONTRACT_SPRINT: 4
   CONTRACT_CUT_TIER: 0
 
 jobs:
