@@ -182,3 +182,94 @@ export const ordersPreview = markFixture({
   truncated: true,
   limit: 2,
 } satisfies QueryResult, FIXTURE_MARKER)
+
+// ---- SQL dataset pages (#187, US-33) ----
+
+const sqlOrdersFields = [
+  {
+    id: 301,
+    columnName: 'region',
+    ordinal: 1,
+    dataType: 'STRING',
+    displayName: '区域',
+    role: 'DIMENSION',
+    defaultAggregation: null,
+    hidden: false,
+  },
+  {
+    id: 302,
+    columnName: 'total_amount',
+    ordinal: 2,
+    dataType: 'DECIMAL',
+    displayName: '总金额',
+    role: 'MEASURE',
+    defaultAggregation: 'SUM',
+    hidden: false,
+  },
+  {
+    id: 303,
+    columnName: 'order_count',
+    ordinal: 3,
+    dataType: 'INTEGER',
+    displayName: '订单数',
+    role: 'MEASURE',
+    defaultAggregation: 'SUM',
+    hidden: false,
+  },
+] satisfies DatasetField[]
+
+/** SQL dataset as returned to ADMIN (includes `sql` text; `source` is null). */
+export const sqlOrdersDataset = markFixture({
+  id: 3,
+  name: '各区域订单汇总',
+  description: '按区域统计总金额与订单数',
+  kind: 'SQL',
+  datasourceId: 1,
+  datasourceName: '示例库（只读）',
+  datasourceType: 'POSTGRESQL',
+  source: null,
+  sql: 'SELECT region, SUM(amount) AS total_amount, COUNT(*) AS order_count FROM sample.orders GROUP BY region',
+  fields: sqlOrdersFields,
+  ownerId: 1,
+  ownerName: '管理员',
+  version: 2,
+  createdAt: '2026-12-04T10:00:00Z',
+  updatedAt: '2026-12-05T11:30:00Z',
+} satisfies Dataset, FIXTURE_MARKER)
+
+/** Same SQL dataset as returned to EDITOR: `sql` field is omitted by the backend (US-33). */
+export const sqlOrdersDatasetForEditor = markFixture({
+  id: 3,
+  name: '各区域订单汇总',
+  description: '按区域统计总金额与订单数',
+  kind: 'SQL',
+  datasourceId: 1,
+  datasourceName: '示例库（只读）',
+  datasourceType: 'POSTGRESQL',
+  source: null,
+  fields: sqlOrdersFields,
+  ownerId: 1,
+  ownerName: '管理员',
+  version: 2,
+  createdAt: '2026-12-04T10:00:00Z',
+  updatedAt: '2026-12-05T11:30:00Z',
+} satisfies Dataset, FIXTURE_MARKER)
+
+/** Summary of `sqlOrdersDataset` as returned in list pages (`kind: 'SQL'`, `source: null`). */
+export const sqlOrdersSummary = markFixture(summary(sqlOrdersDataset), FIXTURE_MARKER)
+
+/** Dry-run result of `sqlOrdersDataset`: column headers are SQL column names with `fieldId: null`. */
+export const sqlDryRunResult = markFixture({
+  columns: [
+    { key: 'c0', kind: 'COLUMN', fieldId: null, label: 'region', dataType: 'STRING' },
+    { key: 'c1', kind: 'COLUMN', fieldId: null, label: 'total_amount', dataType: 'DECIMAL' },
+    { key: 'c2', kind: 'COLUMN', fieldId: null, label: 'order_count', dataType: 'INTEGER' },
+  ],
+  rows: [
+    ['华东', 12000.5, 42],
+    ['华北', 8800, 19],
+  ],
+  rowCount: 2,
+  truncated: false,
+  limit: 100,
+} satisfies QueryResult, FIXTURE_MARKER)

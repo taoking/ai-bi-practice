@@ -159,6 +159,7 @@ describe('role guard (US-06)', () => {
     ['VIEWER', '/datasources'],
     ['VIEWER', '/users'],
     ['VIEWER', '/datasets/4'],
+    ['VIEWER', '/datasets/new-sql'],
     ['VIEWER', '/charts/new'],
     ['VIEWER', '/charts/7/edit'],
     ['EDITOR', '/datasources'],

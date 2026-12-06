@@ -6,7 +6,7 @@ import { ApiError } from '../../../api/errors'
 import type { Role } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
-import { datasetPage, ordersDataset, productsDataset } from '../../../test/fixtures/datasets'
+import { datasetPage, ordersDataset, productsDataset, sqlOrdersSummary } from '../../../test/fixtures/datasets'
 import { currentUsers } from '../../../test/fixtures/users'
 import { formatDateTime } from '../../../utils/format'
 import DatasetListView from '../DatasetListView.vue'
@@ -96,6 +96,31 @@ describe('DatasetListView: list (US-30, US-70)', () => {
     const wrapper = await mountView(role)
     await wrapper.get('[data-test="dataset-create"]').trigger('click')
     expect(ui.push).toHaveBeenLastCalledWith('/datasets/new')
+  })
+
+  it('ADMIN sees "新建 SQL 数据集" button and navigates to /datasets/new-sql (US-33, AC-01)', async () => {
+    const wrapper = await mountView('ADMIN')
+    const btn = wrapper.find('[data-test="dataset-create-sql"]')
+    expect(btn.exists()).toBe(true)
+    expect(btn.text()).toContain('新建 SQL 数据集')
+    await btn.trigger('click')
+    expect(ui.push).toHaveBeenLastCalledWith('/datasets/new-sql')
+  })
+
+  it.each<Role>(['EDITOR', 'VIEWER'])('%s does not see "新建 SQL 数据集" button (US-33, AC-01)', async (role) => {
+    const wrapper = await mountView(role)
+    expect(wrapper.find('[data-test="dataset-create-sql"]').exists()).toBe(false)
+  })
+
+  it('displays "SQL" as source for a SQL dataset row', async () => {
+    api.listDatasets.mockResolvedValue({
+      items: [sqlOrdersSummary, ...datasetPage.items],
+      page: 1,
+      size: 20,
+      total: 3,
+    })
+    const wrapper = await mountView('EDITOR')
+    expect(row(wrapper, sqlOrdersSummary.name).get('[data-test="source"]').text()).toBe('SQL')
   })
 
   it('empty list: "还没有数据集" with a create button', async () => {

@@ -45,6 +45,7 @@ const DatasourceFormView = () => import('../views/datasources/DatasourceFormView
 const DatasourceDetailView = () => import('../views/datasources/DatasourceDetailView.vue')
 const DatasetListView = () => import('../views/datasets/DatasetListView.vue')
 const DatasetCreateView = () => import('../views/datasets/DatasetCreateView.vue')
+const SqlDatasetCreateView = () => import('../views/datasets/SqlDatasetCreateView.vue')
 const DatasetDetailView = () => import('../views/datasets/DatasetDetailView.vue')
 const ChartListView = () => import('../views/charts/ChartListView.vue')
 const ChartView = () => import('../views/charts/ChartView.vue')
@@ -89,10 +90,10 @@ export const routes: RouteRecordRaw[] = [
         meta: { roles: ADMIN, title: '编辑数据源' },
       },
 
-      // US-30～32. VIEWER has no dataset access at all (PRD §1); edit / delete follow the owner rule in the page.
+      // US-30～34. VIEWER has no dataset access at all (PRD §1); new-sql is ADMIN only; edit / delete follow the owner rule.
       { path: 'datasets', name: 'datasets', component: DatasetListView, meta: { roles: WRITERS, title: '数据集', menu: true } },
       { path: 'datasets/new', name: 'dataset-new', component: DatasetCreateView, meta: { roles: WRITERS, title: '新建数据集' } },
-      { path: 'datasets/new-sql', component: PlaceholderView, meta: { roles: ADMIN, title: '新建 SQL 数据集' } },
+      { path: 'datasets/new-sql', name: 'dataset-new-sql', component: SqlDatasetCreateView, meta: { roles: ADMIN, title: '新建 SQL 数据集' } },
       {
         path: `datasets/${ID}`,
         name: 'dataset-detail',

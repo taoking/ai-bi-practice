@@ -1,6 +1,6 @@
-// /api/datasets/* (openapi.yaml tag `datasets`, PRD US-30～32). One function per operation.
-// ADMIN and EDITOR only; rename, field edits and delete are owner-checked for EDITOR (PRD §1).
-// SQL datasets (US-33, Sprint 4) get their functions with their pages.
+// /api/datasets/* (openapi.yaml tag `datasets`, PRD US-30～35). One function per operation.
+// ADMIN and EDITOR may view / create table datasets; rename, field edits and delete are
+// owner-checked for EDITOR; SQL dataset creation, dry-run and SQL updates are ADMIN only (PRD §1).
 import { request } from '../http'
 import type { PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
 
@@ -22,7 +22,22 @@ export function createTableDataset(
   return request<SuccessResponse<'createTableDataset'>>('POST', '/datasets', { body })
 }
 
-/** GET /api/datasets/{id} (operationId `getDataset`): all fields, hidden ones included. */
+/** POST /api/datasets/sql (operationId `createSqlDataset`, ADMIN only): validates SQL and infers fields. */
+export function createSqlDataset(
+  body: RequestBody<'createSqlDataset'>,
+): Promise<SuccessResponse<'createSqlDataset'>> {
+  return request<SuccessResponse<'createSqlDataset'>>('POST', '/datasets/sql', { body })
+}
+
+/** POST /api/datasets/sql/dry-run (operationId `dryRunSql`, ADMIN only): validates SQL and returns first 100 rows. */
+export function dryRunSqlDataset(
+  body: RequestBody<'dryRunSql'>,
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'dryRunSql'>> {
+  return request<SuccessResponse<'dryRunSql'>>('POST', '/datasets/sql/dry-run', { body, signal })
+}
+
+/** GET /api/datasets/{id} (operationId `getDataset`): all fields, hidden ones included; `sql` is ADMIN only. */
 export function getDataset(id: DatasetId, signal?: AbortSignal): Promise<SuccessResponse<'getDataset'>> {
   return request<SuccessResponse<'getDataset'>>('GET', `/datasets/${id}`, { signal })
 }
@@ -33,6 +48,14 @@ export function updateDataset(
   body: RequestBody<'updateDataset'>,
 ): Promise<SuccessResponse<'updateDataset'>> {
   return request<SuccessResponse<'updateDataset'>>('PUT', `/datasets/${id}`, { body })
+}
+
+/** PUT /api/datasets/{id}/sql (operationId `updateDatasetSql`, ADMIN only): updates SQL with optimistic `version`. */
+export function updateSqlDatasetSql(
+  id: DatasetId,
+  body: RequestBody<'updateDatasetSql'>,
+): Promise<SuccessResponse<'updateDatasetSql'>> {
+  return request<SuccessResponse<'updateDatasetSql'>>('PUT', `/datasets/${id}/sql`, { body })
 }
 
 /** DELETE /api/datasets/{id} (operationId `deleteDataset`); resolves with undefined (204). */

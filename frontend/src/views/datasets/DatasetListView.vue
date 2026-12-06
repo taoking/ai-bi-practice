@@ -1,7 +1,8 @@
 <script setup lang="ts">
-// Dataset list (PRD US-30, US-70; ADMIN and EDITOR, 架构 §3.2). "新建" follows
-// auth.can('dataset.create'); delete follows auth.can('dataset.delete', row): the owner or an
-// ADMIN (AC-01). Field editing and the preview are on the detail page.
+// Dataset list (PRD US-30, US-33, US-70; ADMIN and EDITOR, 架构 §3.2). "新建数据集" follows
+// auth.can('dataset.create'); "新建 SQL 数据集" follows auth.can('dataset.sql') (ADMIN only);
+// delete follows auth.can('dataset.delete', row): the owner or an ADMIN (AC-01).
+// Field editing, SQL editing (ADMIN) and the preview are on the detail page.
 import { computed, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElButton, ElMessage, ElTableColumn } from 'element-plus'
@@ -16,6 +17,7 @@ import { confirmDelete, explainDeleteError, sourceLabel } from './datasetLabels'
 const router = useRouter()
 const auth = useAuthStore()
 const canCreate = computed(() => auth.can('dataset.create'))
+const canCreateSql = computed(() => auth.can('dataset.sql'))
 
 const list = useList<DatasetSummary>({ fetch: (params, signal) => listDatasets(params, signal) })
 
@@ -24,6 +26,10 @@ const busy = reactive(new Set<Id>())
 
 function openCreate(): void {
   void router.push('/datasets/new')
+}
+
+function openCreateSql(): void {
+  void router.push('/datasets/new-sql')
 }
 
 function openDetail(ds: DatasetSummary): void {
@@ -61,6 +67,13 @@ async function remove(ds: DatasetSummary): Promise<void> {
       @create="openCreate"
     >
       <template #actions>
+        <el-button
+          v-if="canCreateSql"
+          data-test="dataset-create-sql"
+          @click="openCreateSql"
+        >
+          新建 SQL 数据集
+        </el-button>
         <el-button
           v-if="canCreate"
           type="primary"
