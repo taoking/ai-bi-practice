@@ -86,6 +86,7 @@ public final class SqlRenderer {
     static String expression(Expr expr, Dialect dialect) {
         return switch (expr) {
             case Expr.Column column -> dialect.quoteIdentifier(column.name());
+            case Expr.AllColumns ignored -> "*";
             case Expr.Aggregate aggregate -> {
                 String argument = expression(aggregate.argument(), dialect);
                 yield switch (aggregate.function()) {
@@ -105,7 +106,13 @@ public final class SqlRenderer {
         return switch (from) {
             case FromItem.TableSource table ->
                     dialect.quoteIdentifier(table.schema()) + "." + dialect.quoteIdentifier(table.table());
-            // Sprint 4: SubquerySource → "(" + validated SQL + ") AS " + quoted alias (ADR-003 rules 3 and 8).
+            case FromItem.SubquerySource subquery -> {
+                if (subquery.sql().kind() != dialect.kind()) {
+                    throw new IllegalArgumentException("subquery SQL was validated for " + subquery.sql().kind()
+                            + " but rendered for " + dialect.kind());
+                }
+                yield "(" + subquery.sql().sql() + ") AS " + dialect.quoteIdentifier(subquery.alias());
+            }
         };
     }
 

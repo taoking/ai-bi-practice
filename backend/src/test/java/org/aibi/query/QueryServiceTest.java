@@ -28,6 +28,7 @@ import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.api.SourceMetadata;
+import org.aibi.query.exec.DynamicExecutionResult;
 import org.aibi.query.exec.ExecutionResult;
 import org.aibi.query.exec.QueryExecutor;
 import org.aibi.query.exec.QueryFailedDetails;
@@ -43,9 +44,13 @@ import org.aibi.query.request.ChartQuery;
 import org.aibi.query.request.DatasetPreviewQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
+import org.aibi.query.request.SqlDryRunQuery;
+import org.aibi.query.request.SqlFieldInferenceQuery;
 import org.aibi.query.request.TablePreviewQuery;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.ColumnKind;
+import org.aibi.query.result.InferredColumn;
+import org.aibi.query.result.InferredSql;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.result.ResultColumn;
 import org.aibi.query.result.TimeGrain;
@@ -501,14 +506,81 @@ class QueryServiceTest {
     }
 
     @Test
-    void sqlDatasetPreviewIsUnsupportedUntilSprint4() {
+    void sqlDatasetPreviewRevalidatesSqlAndWrapsInSubquerySource() {
         DatasetLookup.Dataset sqlDataset = new DatasetLookup.Dataset(DATASET, DATASOURCE, DatasetKind.SQL,
-                null, null, "SELECT 1", List.of());
+                null, null, "SELECT region, amount FROM \"sample\".\"sales_orders\";", List.of(
+                        new DatasetLookup.Field(101, "region", 1, DataType.STRING, false, "大区",
+                                FieldRole.DIMENSION, null, false),
+                        new DatasetLookup.Field(102, "amount", 2, DataType.DECIMAL, false, "销售额",
+                                FieldRole.MEASURE, Aggregation.SUM, true)));
         when(datasets.find(DATASET)).thenReturn(Optional.of(sqlDataset));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+                .thenReturn(new ExecutionResult(List.of(List.of("华东")), false));
+
+        QueryResult result = service.run(DATASET_PREVIEW, editor(QueryEntry.DATASET_PREVIEW));
+
+        verify(policy, times(1)).apply(org.mockito.ArgumentMatchers.argThat(ir ->
+                ir.source() instanceof Source.SqlDataset s
+                        && s.sql().sql().equals("SELECT region, amount FROM \"sample\".\"sales_orders\"")
+                        && s.sql().kind() == DatabaseKind.POSTGRESQL), eq(editor(QueryEntry.DATASET_PREVIEW)));
+        assertThat(result.columns()).containsExactly(
+                new ResultColumn("c0", ColumnKind.COLUMN, 101L, "大区", DataType.STRING, null, null));
+    }
+
+    @Test
+    void sqlDatasetPreviewAndChartQueryRejectStoredSqlThatNoLongerPassesGuard() {
+        DatasetLookup.Dataset badSqlDataset = new DatasetLookup.Dataset(DATASET, DATASOURCE, DatasetKind.SQL,
+                null, null, "SELECT pg_sleep(1) AS s FROM \"sample\".\"sales_orders\"", List.of(
+                        new DatasetLookup.Field(101, "s", 1, DataType.STRING, false, "s",
+                                FieldRole.DIMENSION, null, false)));
+        when(datasets.find(DATASET)).thenReturn(Optional.of(badSqlDataset));
 
         assertThatThrownBy(() -> service.run(DATASET_PREVIEW, editor(QueryEntry.DATASET_PREVIEW)))
-                .isInstanceOf(UnsupportedOperationException.class);
-        verifyNoInteractions(catalog, policy, generator, executor);
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.SQL_NOT_ALLOWED));
+
+        JsonNode chartSpec = JSON.readTree("""
+                {"specVersion": 1, "datasetId": %d, "chartType": "TABLE", "mode": "DETAIL",
+                 "columns": [{"fieldId": 101}]}
+                """.formatted(DATASET));
+        assertThatThrownBy(() -> service.run(ChartQuery.preview(chartSpec), editor(QueryEntry.CHART_PREVIEW)))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.SQL_NOT_ALLOWED));
+        verifyNoInteractions(policy, generator, executor);
+    }
+
+    @Test
+    void sqlDryRunAndFieldInferencePassPolicyAndValidateThroughSqlGuard() {
+        List<InferredColumn> inferredCols = List.of(
+                new InferredColumn("region", 1, "varchar", DataType.STRING, false),
+                new InferredColumn("total", 2, "numeric", DataType.DECIMAL, false));
+        when(executor.executeDynamic(any(), any(), eq(100), any(), any(), any()))
+                .thenReturn(new DynamicExecutionResult(inferredCols, List.of(List.of("华东", "10.50")), true));
+        when(executor.executeDynamic(any(), any(), eq(0), any(), any(), any()))
+                .thenReturn(new DynamicExecutionResult(inferredCols, List.of(), false));
+
+        QueryContext dryCtx = new QueryContext(1, Role.ADMIN, QueryEntry.SQL_DRY_RUN);
+        QueryResult dryResult = service.run(
+                new SqlDryRunQuery(DATASOURCE, "SELECT region, amount AS total FROM \"sample\".\"sales_orders\";"), dryCtx);
+
+        verify(policy, times(1)).apply(org.mockito.ArgumentMatchers.argThat(ir ->
+                ir.projection() instanceof Projection.AllColumns && ir.limit() == 100
+                        && ir.source() instanceof Source.SqlDataset), eq(dryCtx));
+        assertThat(dryResult.columns()).containsExactly(
+                new ResultColumn("c0", ColumnKind.COLUMN, null, "region", DataType.STRING, null, null),
+                new ResultColumn("c1", ColumnKind.COLUMN, null, "total", DataType.DECIMAL, null, null));
+        assertThat(dryResult.truncated()).isTrue();
+        assertThat(dryResult.limit()).isEqualTo(100);
+
+        QueryContext inferCtx = new QueryContext(1, Role.ADMIN, QueryEntry.SQL_FIELD_INFERENCE);
+        InferredSql inferred = service.inferSqlColumns(
+                new SqlFieldInferenceQuery(DATASOURCE, "  SELECT region, amount AS total FROM \"sample\".\"sales_orders\"; "),
+                inferCtx);
+
+        verify(policy, times(1)).apply(org.mockito.ArgumentMatchers.argThat(ir ->
+                ir.projection() instanceof Projection.AllColumns && ir.limit() == 0
+                        && ir.source() instanceof Source.SqlDataset), eq(inferCtx));
+        assertThat(inferred.normalizedSql()).isEqualTo("SELECT region, amount AS total FROM \"sample\".\"sales_orders\"");
+        assertThat(inferred.kind()).isEqualTo(DatabaseKind.POSTGRESQL);
+        assertThat(inferred.columns()).containsExactlyElementsOf(inferredCols);
     }
 
     @Test

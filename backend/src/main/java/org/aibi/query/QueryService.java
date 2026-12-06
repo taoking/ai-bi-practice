@@ -16,9 +16,11 @@ import org.aibi.common.error.NotFoundDetails;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.api.SourceMetadata;
+import org.aibi.query.exec.DynamicExecutionResult;
 import org.aibi.query.exec.ExecutionResult;
 import org.aibi.query.exec.QueryExecutor;
 import org.aibi.query.exec.QueryFailedDetails;
+import org.aibi.query.exec.SqlLocationContext;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.Projection;
@@ -32,8 +34,12 @@ import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.request.QueryRequest;
 import org.aibi.query.request.RowLimits;
+import org.aibi.query.request.SqlDryRunQuery;
+import org.aibi.query.request.SqlFieldInferenceQuery;
 import org.aibi.query.request.TablePreviewQuery;
 import org.aibi.query.result.ColumnKind;
+import org.aibi.query.result.InferredColumn;
+import org.aibi.query.result.InferredSql;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.result.ResultColumn;
 import org.aibi.query.spec.ChartSpec;
@@ -46,8 +52,11 @@ import org.aibi.query.spi.DatasetKind;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.query.sql.SqlGenerator;
 import org.aibi.query.sql.render.RenderedSql;
+import org.aibi.query.sqlguard.SqlGuard;
+import org.aibi.query.sqlguard.ValidatedSql;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import tools.jackson.databind.JsonNode;
@@ -59,8 +68,7 @@ import tools.jackson.databind.JsonNode;
  * <p>{@link #run(QueryRequest, QueryContext)} is the public entry: it builds the IR from the request (架构 §2.6.2 steps
  * 1-2) and hands it to the package-private {@link #run(QueryIr, QueryContext)}, which does policy (3) → SQL
  * generation (4) → execution in the read-only session (5) → result mapping (6) → the {@code query.executed} log
- * line (7). The IR stays internal (ADR-002 rule 1). Requests so far: table preview (#140) and dataset preview (#141);
- * the chart and field value requests join with their endpoints.
+ * line (7). The IR stays internal (ADR-002 rule 1).
  */
 @Service
 public class QueryService {
@@ -82,9 +90,11 @@ public class QueryService {
     private final QueryProperties properties;
     private final SourceMetadata metadata;
     private final DatasetLookup datasets;
+    private final SqlGuard sqlGuard;
 
+    @Autowired
     QueryService(DatasourceCatalog datasources, QueryPolicy policy, SqlGenerator sqlGenerator, QueryExecutor executor,
-            QueryProperties properties, SourceMetadata metadata, DatasetLookup datasets) {
+            QueryProperties properties, SourceMetadata metadata, DatasetLookup datasets, SqlGuard sqlGuard) {
         this.datasources = datasources;
         this.policy = policy;
         this.sqlGenerator = sqlGenerator;
@@ -92,6 +102,12 @@ public class QueryService {
         this.properties = properties;
         this.metadata = metadata;
         this.datasets = datasets;
+        this.sqlGuard = sqlGuard;
+    }
+
+    QueryService(DatasourceCatalog datasources, QueryPolicy policy, SqlGenerator sqlGenerator, QueryExecutor executor,
+            QueryProperties properties, SourceMetadata metadata, DatasetLookup datasets) {
+        this(datasources, policy, sqlGenerator, executor, properties, metadata, datasets, new SqlGuard());
     }
 
     /**
@@ -110,7 +126,8 @@ public class QueryService {
      *
      * @param ctx its {@code entry} must be the request's
      * @throws ApiException             404 {@code NOT_FOUND} ({@code DATASOURCE}, {@code TABLE} or {@code DATASET}),
-     *                                  422 {@code CHART_SPEC_INVALID}, and the errors of the IR run
+     *                                  422 {@code CHART_SPEC_INVALID} / {@code SQL_PARSE_ERROR} /
+     *                                  {@code SQL_NOT_ALLOWED}, and the errors of the IR run
      * @throws IllegalArgumentException when {@code ctx} names another entry than the request
      */
     public QueryResult run(QueryRequest request, QueryContext ctx) {
@@ -121,27 +138,52 @@ public class QueryService {
             case TablePreviewQuery preview -> previewTable(preview, ctx);
             case DatasetPreviewQuery preview -> previewDataset(preview, ctx);
             case ChartQuery chart -> runChart(chart, ctx);
+            case SqlDryRunQuery dryRun -> dryRunSql(dryRun, ctx);
+            case SqlFieldInferenceQuery inference -> runSqlFieldInference(inference, ctx);
         };
     }
 
     /**
+     * Infers the column metadata of a SQL dataset query by validating it through {@link SqlGuard} and executing
+     * {@code SELECT * FROM (<sql>) AS t LIMIT 0} through the standard pipeline (PRD US-33, 架构 §2.6.1).
+     */
+    public InferredSql inferSqlColumns(SqlFieldInferenceQuery request, QueryContext ctx) {
+        if (request.entry() != ctx.entry()) {
+            throw new IllegalArgumentException("request of " + request.entry() + " run as " + ctx.entry());
+        }
+        DatasourceHandle datasource = datasources.find(request.datasourceId())
+                .orElseThrow(QueryService::datasourceNotFound);
+        ValidatedSql validated = sqlGuard.validate(request.sql(), datasource.kind());
+        int limit = RowLimits.capped(RowLimits.defaultFor(QueryEntry.SQL_FIELD_INFERENCE), properties.maxRows());
+        QueryIr ir = new QueryIr(datasource.id(), new Source.SqlDataset(validated), Projection.AllColumns.INSTANCE,
+                Condition.none(), List.of(), limit);
+        DynamicExecutionResult result = runDynamic(ir, ctx, () -> datasource, request.sql(), validated.sql());
+        return new InferredSql(validated.sql(), datasource.kind(), result.columns());
+    }
+
+    /**
      * Chart preview / saved chart data / dashboard chart data (PRD US-20, US-40, US-49, US-52; 架构 §2.6.1).
-     * Every run re-validates R1～R19 (including R11 against the live {@code BI_QUERY_MAX_ROWS}) so lowering the cap
-     * or altering the dataset produces 422 {@code CHART_SPEC_INVALID} rather than a 500.
+     * Every run re-validates R1～R19 (including R11 against the live {@code BI_QUERY_MAX_ROWS}) and, for SQL
+     * datasets, re-validates the stored SQL through {@link SqlGuard} (ADR-006 §4 rule 9).
      */
     private QueryResult runChart(ChartQuery request, QueryContext ctx) {
         ResolvedSpec resolved = validateSpec(request.spec());
-        QueryIr ir = SpecToIr.toIr(resolved, request.extraFilters(), properties.maxRows());
         DatasetLookup.Dataset dataset = resolved.dataset();
+        if (dataset.kind() == DatasetKind.SQL) {
+            DatasourceHandle datasource = datasources.find(dataset.datasourceId())
+                    .orElseThrow(QueryService::datasourceNotFound);
+            ValidatedSql validated = sqlGuard.validate(dataset.sql(), datasource.kind());
+            QueryIr ir = SpecToIr.toIr(resolved, request.extraFilters(), properties.maxRows(),
+                    new Source.SqlDataset(validated));
+            return run(ir, ctx, () -> datasource, outputs -> chartColumns(outputs, resolved));
+        }
+        QueryIr ir = SpecToIr.toIr(resolved, request.extraFilters(), properties.maxRows());
         try {
             return run(ir, ctx,
                     () -> datasources.find(dataset.datasourceId()).orElseThrow(QueryService::datasourceNotFound),
                     outputs -> chartColumns(outputs, resolved));
         } catch (ApiException e) {
-            if (dataset.kind() == DatasetKind.TABLE) {
-                throw resyncHint(e, dataset.schema(), dataset.table());
-            }
-            throw e;
+            throw resyncHint(e, dataset.schema(), dataset.table());
         }
     }
 
@@ -178,15 +220,13 @@ public class QueryService {
     /**
      * Dataset preview (PRD US-32, openapi {@code previewDataset}): visible fields only, labelled with their display
      * names and {@code fieldId}, unsorted (database order, #19), {@link RowLimits#PREVIEW} rows capped by
-     * {@code BI_QUERY_MAX_ROWS}. When every field is hidden (or the table has no columns), returns an empty result
-     * without hitting the database (same deliberate exception as {@link #previewTable}, #150).
+     * {@code BI_QUERY_MAX_ROWS}. Supports both {@code TABLE} and {@code SQL} datasets (re-validating the SQL on
+     * every preview, ADR-006 §4 rule 9). When every field is hidden (or the table has no columns), returns an empty
+     * result without hitting the database (same deliberate exception as {@link #previewTable}, #150).
      */
     private QueryResult previewDataset(DatasetPreviewQuery request, QueryContext ctx) {
         DatasetLookup.Dataset dataset = datasets.find(request.datasetId())
                 .orElseThrow(QueryService::datasetNotFound);
-        if (dataset.kind() != DatasetKind.TABLE) {
-            throw new UnsupportedOperationException("SQL datasets arrive in Sprint 4");
-        }
         int limit = RowLimits.capped(RowLimits.defaultFor(QueryEntry.DATASET_PREVIEW), properties.maxRows());
         List<DatasetLookup.Field> visible = dataset.fields().stream().filter(f -> !f.hidden()).toList();
         if (visible.isEmpty()) {
@@ -194,6 +234,14 @@ public class QueryService {
         }
         List<ColumnRef> columns = visible.stream()
                 .map(f -> new ColumnRef(f.columnName(), f.dataType(), f.tzAware())).toList();
+        if (dataset.kind() == DatasetKind.SQL) {
+            DatasourceHandle datasource = datasources.find(dataset.datasourceId())
+                    .orElseThrow(QueryService::datasourceNotFound);
+            ValidatedSql validated = sqlGuard.validate(dataset.sql(), datasource.kind());
+            QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.SqlDataset(validated),
+                    new Projection.Detail(columns), Condition.none(), List.of(), limit);
+            return run(ir, ctx, () -> datasource, outputs -> datasetColumns(outputs, visible));
+        }
         QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.Table(dataset.schema(), dataset.table()),
                 new Projection.Detail(columns), Condition.none(), List.of(), limit);
         try {
@@ -203,6 +251,27 @@ public class QueryService {
         } catch (ApiException e) {
             throw resyncHint(e, dataset.schema(), dataset.table());
         }
+    }
+
+    /**
+     * SQL dry-run (PRD US-33, US-34, openapi {@code dryRunSql}): validates the SQL, runs it wrapped as a subquery
+     * with {@link RowLimits#PREVIEW} rows capped by {@code BI_QUERY_MAX_ROWS}, and returns columns labelled by raw
+     * column name with {@code fieldId = null}.
+     */
+    private QueryResult dryRunSql(SqlDryRunQuery request, QueryContext ctx) {
+        DatasourceHandle datasource = datasources.find(request.datasourceId())
+                .orElseThrow(QueryService::datasourceNotFound);
+        ValidatedSql validated = sqlGuard.validate(request.sql(), datasource.kind());
+        int limit = RowLimits.capped(RowLimits.defaultFor(QueryEntry.SQL_DRY_RUN), properties.maxRows());
+        QueryIr ir = new QueryIr(datasource.id(), new Source.SqlDataset(validated), Projection.AllColumns.INSTANCE,
+                Condition.none(), List.of(), limit);
+        DynamicExecutionResult dynamic = runDynamic(ir, ctx, () -> datasource, request.sql(), validated.sql());
+        return new QueryResult(inferredColumns(dynamic.columns()), dynamic.rows(), dynamic.truncated(), limit);
+    }
+
+    private QueryResult runSqlFieldInference(SqlFieldInferenceQuery request, QueryContext ctx) {
+        InferredSql inferred = inferSqlColumns(request, ctx);
+        return new QueryResult(inferredColumns(inferred.columns()), List.of(), false, 0);
     }
 
     /**
@@ -236,8 +305,14 @@ public class QueryService {
      *                               {@code BI_QUERY_MAX_ROWS} (the request layer checks it first): a bug, 500
      */
     QueryResult run(QueryIr ir, QueryContext ctx) {
-        return run(ir, ctx, () -> datasources.find(ir.datasourceId()).orElseThrow(QueryService::datasourceNotFound),
-                QueryService::columns);
+        Supplier<DatasourceHandle> lookup = () -> datasources.find(ir.datasourceId())
+                .orElseThrow(QueryService::datasourceNotFound);
+        if (ir.projection() instanceof Projection.AllColumns) {
+            String trimmed = ir.source() instanceof Source.SqlDataset s ? s.sql().sql() : null;
+            DynamicExecutionResult dynamic = runDynamic(ir, ctx, lookup, trimmed, trimmed);
+            return new QueryResult(inferredColumns(dynamic.columns()), dynamic.rows(), dynamic.truncated(), ir.limit());
+        }
+        return run(ir, ctx, lookup, QueryService::columns);
     }
 
     /**
@@ -249,19 +324,8 @@ public class QueryService {
     private QueryResult run(QueryIr ir, QueryContext ctx, Supplier<DatasourceHandle> lookup,
             Function<List<Projection.Output>, List<ResultColumn>> columnMapper) {
         long started = System.nanoTime();
-        QueryIr policed = policy.apply(ir, ctx);
-        if (policed == null) {
-            throw new IllegalStateException("QueryPolicy returned no IR");
-        }
-        if (policed.datasourceId() != ir.datasourceId()) {
-            throw new IllegalStateException("QueryPolicy must not change the datasource");
-        }
-        // US-25: requests above BI_QUERY_MAX_ROWS are rejected (R11) and defaults capped before an IR is built.
-        if (policed.limit() > properties.maxRows()) {
-            throw new IllegalStateException(
-                    "limit " + policed.limit() + " above BI_QUERY_MAX_ROWS " + properties.maxRows());
-        }
-        // The policy cannot change the datasource (checked above), so the IR's datasource is the policed one's.
+        QueryIr policed = applyPolicy(ir, ctx);
+        // The policy cannot change the datasource (checked in applyPolicy), so the IR's datasource is the policed one's.
         DatasourceHandle datasource = lookup.get();
         RenderedSql sql = null;
         try {
@@ -284,10 +348,61 @@ public class QueryService {
         }
     }
 
+    private DynamicExecutionResult runDynamic(QueryIr ir, QueryContext ctx, Supplier<DatasourceHandle> lookup,
+            String rawSql, String trimmedSql) {
+        long started = System.nanoTime();
+        QueryIr policed = applyPolicy(ir, ctx);
+        DatasourceHandle datasource = lookup.get();
+        RenderedSql sql = null;
+        try {
+            sql = sqlGenerator.generate(policed, datasource.kind());
+            SqlLocationContext location = (rawSql != null && trimmedSql != null)
+                    ? SqlLocationContext.forWrapped(rawSql, trimmedSql, sql.sql())
+                    : null;
+            DynamicExecutionResult result = executor.executeDynamic(datasource, sql, policed.limit(),
+                    properties.timeout(), ctx.role(), location);
+            log.info("query.executed entry={} datasourceId={} durationMs={} rowCount={} truncated={} paramCount={} sql={}",
+                    ctx.entry(), datasource.id(), elapsedMillis(started), result.rows().size(), result.truncated(),
+                    sql.params().size(), sql.sql());
+            return result;
+        } catch (RuntimeException e) {
+            log.warn("query.failed entry={} datasourceId={} durationMs={} error={} sqlState={} paramCount={} sql={}",
+                    ctx.entry(), datasource.id(), elapsedMillis(started), errorName(e), sqlState(e),
+                    sql == null ? 0 : sql.params().size(), sql == null ? "" : sql.sql());
+            throw e;
+        }
+    }
+
+    private QueryIr applyPolicy(QueryIr ir, QueryContext ctx) {
+        QueryIr policed = policy.apply(ir, ctx);
+        if (policed == null) {
+            throw new IllegalStateException("QueryPolicy returned no IR");
+        }
+        if (policed.datasourceId() != ir.datasourceId()) {
+            throw new IllegalStateException("QueryPolicy must not change the datasource");
+        }
+        // US-25: requests above BI_QUERY_MAX_ROWS are rejected (R11) and defaults capped before an IR is built.
+        if (policed.limit() > properties.maxRows()) {
+            throw new IllegalStateException(
+                    "limit " + policed.limit() + " above BI_QUERY_MAX_ROWS " + properties.maxRows());
+        }
+        return policed;
+    }
+
     /** Column descriptions of an IR-built query: no dataset field, the column name as label. */
     private static List<ResultColumn> columns(List<Projection.Output> outputs) {
         return outputs.stream().map(o -> new ResultColumn(o.key(), o.kind(), null, o.column().name(), o.type(),
                 o.aggregation(), o.timeGrain())).toList();
+    }
+
+    /** Column descriptions of a dynamic SQL query (dry-run / inference): {@code fieldId = null}, raw column label. */
+    private static List<ResultColumn> inferredColumns(List<InferredColumn> columns) {
+        List<ResultColumn> result = new ArrayList<>(columns.size());
+        for (int i = 0; i < columns.size(); i++) {
+            InferredColumn col = columns.get(i);
+            result.add(new ResultColumn("c" + i, ColumnKind.COLUMN, null, col.columnName(), col.dataType(), null, null));
+        }
+        return result;
     }
 
     /** Column descriptions of a dataset preview: each output paired with its dataset field's ID and display name. */

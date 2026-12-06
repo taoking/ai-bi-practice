@@ -58,6 +58,31 @@ record DatasetField(
     }
 
     /**
+     * Schema updated when a SQL dataset's SQL changes (数据模型 §3.7, US-33): updates ordinal and database/system types
+     * while keeping {@code id}, {@code displayName}, {@code hidden}, and {@code description}. If the previous
+     * {@code role} / {@code defaultAggregation} is no longer compatible with {@code newDataType}, resets both to
+     * {@code newDataType}'s US-30 defaults.
+     */
+    DatasetField withInferredSchema(int newOrdinal, String newDbType, DataType newDataType, boolean newTzAware) {
+        FieldRole nextRole = role;
+        Aggregation nextAggregation = defaultAggregation;
+        if (!isRoleCompatible(role, defaultAggregation, newDataType)) {
+            boolean measure = newDataType.isNumeric();
+            nextRole = measure ? FieldRole.MEASURE : FieldRole.DIMENSION;
+            nextAggregation = measure ? Aggregation.SUM : null;
+        }
+        return new DatasetField(id, datasetId, columnName, newOrdinal, newDbType, newDataType, newTzAware,
+                displayName, nextRole, nextAggregation, hidden, description);
+    }
+
+    static boolean isRoleCompatible(FieldRole role, Aggregation aggregation, DataType dataType) {
+        if (role == FieldRole.DIMENSION) {
+            return aggregation == null;
+        }
+        return dataType != DataType.UNKNOWN && aggregation != null && aggregation.accepts(dataType);
+    }
+
+    /**
      * The column name cut to {@value #MAX_DISPLAY_NAME} code points. A name of white space only (PG allows a quoted
      * {@code " "}) would break {@code ck_dataset_field_display_name}, so it becomes "字段 n".
      */

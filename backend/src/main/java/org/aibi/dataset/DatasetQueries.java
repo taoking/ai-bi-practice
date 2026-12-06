@@ -6,9 +6,11 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.aibi.common.persistence.Paging;
 import org.aibi.common.type.DataType;
@@ -82,6 +84,54 @@ class DatasetQueries {
                 .list()
                 .forEach(entry -> names.put(entry.getKey(), entry.getValue()));
         return names;
+    }
+
+    /** A chart referencing one or more disappearing dataset fields (fallback until {@code chart.references} lands). */
+    record ChartRefRow(long id, String name, long ownerId) {
+    }
+
+    /** Chart references for a batch of disappearing dataset fields. */
+    record ChartFieldReferences(Set<Long> referencedFieldIds, List<ChartRefRow> charts, long total) {
+        static final ChartFieldReferences NONE = new ChartFieldReferences(Set.of(), List.of(), 0);
+    }
+
+    /**
+     * Queries {@code chart_field_usage} joined with {@code chart} for the given field IDs: returns which field IDs
+     * are referenced, the first {@code limit} distinct charts by ID ascending, and the total distinct chart count.
+     */
+    ChartFieldReferences findChartFieldReferences(Collection<Long> fieldIds, int limit) {
+        if (fieldIds.isEmpty()) {
+            return ChartFieldReferences.NONE;
+        }
+        Set<Long> referencedFields = new LinkedHashSet<>(jdbc.sql("""
+                SELECT DISTINCT field_id
+                  FROM chart_field_usage
+                 WHERE field_id IN (:ids)""")
+                .param("ids", fieldIds)
+                .query(Long.class)
+                .list());
+        if (referencedFields.isEmpty()) {
+            return ChartFieldReferences.NONE;
+        }
+        long total = jdbc.sql("""
+                SELECT count(DISTINCT chart_id)
+                  FROM chart_field_usage
+                 WHERE field_id IN (:ids)""")
+                .param("ids", fieldIds)
+                .query(Long.class)
+                .single();
+        List<ChartRefRow> charts = jdbc.sql("""
+                SELECT DISTINCT c.id, c.name, c.owner_id
+                  FROM chart_field_usage u
+                  JOIN chart c ON c.id = u.chart_id
+                 WHERE u.field_id IN (:ids)
+                 ORDER BY c.id ASC
+                 LIMIT :limit""")
+                .param("ids", fieldIds)
+                .param("limit", limit)
+                .query((rs, n) -> new ChartRefRow(rs.getLong("id"), rs.getString("name"), rs.getLong("owner_id")))
+                .list();
+        return new ChartFieldReferences(Set.copyOf(referencedFields), charts, total);
     }
 
     private static Dataset listRow(ResultSet rs) throws SQLException {

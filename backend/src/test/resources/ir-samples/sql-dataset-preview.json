@@ -1,0 +1,12 @@
+{
+  "description": "SQL dataset preview: visible columns projected from the wrapped subquery, database order, limit 100 (US-32, US-33)",
+  "columns": {"region": "STRING", "amount": "DECIMAL"},
+  "source": {
+    "sql": {
+      "postgres": "SELECT region, amount FROM \"sample\".\"sales_orders\"",
+      "mysql": "SELECT region, amount FROM `sample`.`sales_orders`"
+    }
+  },
+  "projection": {"detail": ["region", "amount"]},
+  "limit": 100
+}

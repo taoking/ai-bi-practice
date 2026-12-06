@@ -29,6 +29,7 @@ import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
+import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.query.CrossDbAssert.Mode;
@@ -335,11 +336,15 @@ class CrossDbQueryIT {
     @ParameterizedTest
     @MethodSource("samplesOnTheSampleSchema")
     void everySampleIrRunsOnMysql(String name) {
-        QueryIr ir = IrSamples.load(name, mysql);
+        QueryIr ir = IrSamples.load(name, mysql, DatabaseKind.MYSQL);
 
         QueryResult result = queries.run(ir, new QueryContext(1, Role.EDITOR, QueryEntry.CHART_DATA));
 
-        assertThat(result.columns()).hasSize(ir.projection().outputs().size());
+        if (ir.projection() instanceof Projection.AllColumns) {
+            assertThat(result.columns()).isNotEmpty();
+        } else {
+            assertThat(result.columns()).hasSize(ir.projection().outputs().size());
+        }
         assertThat(result.rowCount()).isLessThanOrEqualTo(ir.limit());
     }
 

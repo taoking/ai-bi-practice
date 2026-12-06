@@ -24,6 +24,9 @@ final class DatasetRequests {
     static final String DESCRIPTION_MESSAGE = "描述不能超过 500 个字符";
     /** openapi {@code TableDatasetCreateRequest.schema} / {@code table}: 1..255. */
     static final int MAX_SOURCE_NAME = 255;
+    /** openapi {@code SqlText}: 1..20000 (ADR-006 §4.1). */
+    static final int MAX_SQL_LENGTH = 20_000;
+    static final String SQL_LENGTH_MESSAGE = "SQL 长度须为 1～20000 个字符";
     /** PostgreSQL cannot store NUL in text; names reject it through {@code TrimmedLength}. */
     static final String NO_NUL = "[^\\x00]*";
     static final String NUL_MESSAGE = "不能包含 NUL 字符";
@@ -68,5 +71,29 @@ final class DatasetRequests {
             @NotNull(message = "请选择是否隐藏") Boolean hidden,
             @CodePointLength(max = 500, message = DESCRIPTION_MESSAGE) @Pattern(regexp = NO_NUL, message = NUL_MESSAGE)
             String description) {
+    }
+
+    /** openapi {@code SqlDatasetCreateRequest}: ADMIN only (US-33). */
+    record CreateSql(
+            @NotNull(message = "请输入名称") @TrimmedLength(max = 64, message = NAME_MESSAGE) String name,
+            @CodePointLength(max = 500, message = DESCRIPTION_MESSAGE) @Pattern(regexp = NO_NUL, message = NUL_MESSAGE)
+            String description,
+            @NotNull(message = "请选择数据源") @Positive(message = "必须是正整数") Long datasourceId,
+            @NotNull(message = "请输入 SQL")
+            @CodePointLength(min = 1, max = MAX_SQL_LENGTH, message = SQL_LENGTH_MESSAGE) String sql) {
+    }
+
+    /** openapi {@code SqlDryRunRequest}: ADMIN only (US-33, US-34). */
+    record SqlDryRun(
+            @NotNull(message = "请选择数据源") @Positive(message = "必须是正整数") Long datasourceId,
+            @NotNull(message = "请输入 SQL")
+            @CodePointLength(min = 1, max = MAX_SQL_LENGTH, message = SQL_LENGTH_MESSAGE) String sql) {
+    }
+
+    /** openapi {@code SqlUpdateRequest}: ADMIN only, versioned (US-33). */
+    record UpdateSql(
+            @NotNull(message = "请输入 SQL")
+            @CodePointLength(min = 1, max = MAX_SQL_LENGTH, message = SQL_LENGTH_MESSAGE) String sql,
+            @NotNull(message = "缺少版本号") @PositiveOrZero(message = "版本号不能为负数") Long version) {
     }
 }

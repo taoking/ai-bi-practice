@@ -277,4 +277,38 @@ class QueryExecutorTest {
         assertThatThrownBy(() -> executor.execute(HANDLE, new RenderedSql("SELECT 1", List.of()), ONE_COLUMN, 1, TIMEOUT, Role.EDITOR))
                 .isSameAs(notFound);
     }
+
+    @Test
+    void executeDynamicInfersColumnsAndHandlesZeroAndPositiveLimits() throws SQLException {
+        RenderedSql sql = new RenderedSql("SELECT * FROM (SELECT region FROM \"sample\".\"regions\") AS \"t\" LIMIT 0",
+                List.of());
+        FakeConnection fake = new FakeConnection(sql.sql(), 3);
+        ResultSetMetaData meta = fake.rs.getMetaData();
+        when(meta.getColumnLabel(1)).thenReturn("region");
+        when(meta.getColumnTypeName(1)).thenReturn("varchar");
+        when(pools.borrow(3)).thenReturn(fake.connection);
+
+        // limit = 0 (field inference): reads no rows, sets maxRows = 1 (never 0 = unlimited), truncated = false
+        DynamicExecutionResult inferred = executor.executeDynamic(HANDLE, sql, 0, TIMEOUT, Role.ADMIN, null);
+        assertThat(inferred.columns()).hasSize(1);
+        assertThat(inferred.columns().getFirst().columnName()).isEqualTo("region");
+        assertThat(inferred.columns().getFirst().dataType()).isEqualTo(DataType.STRING);
+        assertThat(inferred.rows()).isEmpty();
+        assertThat(inferred.truncated()).isFalse();
+        verify(fake.query).setMaxRows(1);
+
+        // limit = 2 (dry-run): reads 2 rows, detects truncation on 3rd row, sets maxRows = 3
+        FakeConnection fakeDry = new FakeConnection(sql.sql(), 3);
+        ResultSetMetaData dryMeta = fakeDry.rs.getMetaData();
+        when(dryMeta.getColumnLabel(1)).thenReturn("region");
+        when(dryMeta.getColumnTypeName(1)).thenReturn("varchar");
+        when(fakeDry.rs.getString(1)).thenReturn("华东", "华北");
+        when(pools.borrow(3)).thenReturn(fakeDry.connection);
+
+        DynamicExecutionResult dry = executor.executeDynamic(HANDLE, sql, 2, TIMEOUT, Role.ADMIN, null);
+        assertThat(dry.columns()).hasSize(1);
+        assertThat(dry.rows()).containsExactly(List.of("华东"), List.of("华北"));
+        assertThat(dry.truncated()).isTrue();
+        verify(fakeDry.query).setMaxRows(3);
+    }
 }

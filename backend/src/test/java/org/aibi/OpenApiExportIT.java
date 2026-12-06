@@ -97,6 +97,9 @@ class OpenApiExportIT {
         assertThat(api.at("/paths/~1api~1auth~1login/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1auth~1logout/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1auth~1me/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1datasets~1sql/post").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1datasets~1sql~1dry-run/post").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1datasets~1{id}~1sql/put").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts~1preview/post").isMissingNode()).isFalse();

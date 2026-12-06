@@ -17,6 +17,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import org.aibi.common.type.DataType;
+import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.Projection;
@@ -25,6 +26,7 @@ import org.aibi.query.ir.SortKey;
 import org.aibi.query.ir.Source;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.TimeGrain;
+import org.aibi.query.sqlguard.SqlGuard;
 
 /**
  * The sample IRs of {@code src/test/resources/ir-samples/} (架构 §6, ADR-003 "测试要求"): one JSON file per IR
@@ -52,6 +54,7 @@ public final class IrSamples {
 
     public static final Path DIRECTORY = Path.of("src", "test", "resources", "ir-samples");
     private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final SqlGuard SQL_GUARD = new SqlGuard();
 
     private IrSamples() {
     }
@@ -66,20 +69,35 @@ public final class IrSamples {
         }
     }
 
-    /** The sample {@code name} as an IR on {@code datasourceId}. */
+    /** The sample {@code name} as an IR on {@code datasourceId} (PostgreSQL dialect for SQL dataset sources). */
     public static QueryIr load(String name, long datasourceId) {
+        return load(name, datasourceId, DatabaseKind.POSTGRESQL);
+    }
+
+    /** The sample {@code name} as an IR on {@code datasourceId} for {@code kind}. */
+    public static QueryIr load(String name, long datasourceId, DatabaseKind kind) {
         JsonNode root = JSON.readTree(DIRECTORY.resolve(name + ".json").toFile());
         Map<String, ColumnRef> columns = new HashMap<>();
-        root.required("columns").properties().forEach(e -> columns.put(e.getKey(), column(e.getKey(), e.getValue().asString())));
+        root.path("columns").properties().forEach(e -> columns.put(e.getKey(), column(e.getKey(), e.getValue().asString())));
         Reader reader = new Reader(columns);
-        JsonNode source = root.required("source");
+        JsonNode sourceNode = root.required("source");
+        Source source;
+        if (sourceNode.has("sql")) {
+            JsonNode sqlNode = sourceNode.get("sql");
+            String sqlText = sqlNode.isObject()
+                    ? sqlNode.required(kind == DatabaseKind.POSTGRESQL ? "postgres" : "mysql").asString()
+                    : sqlNode.asString();
+            source = new Source.SqlDataset(SQL_GUARD.validate(sqlText, kind));
+        } else {
+            source = new Source.Table(sourceNode.required("schema").asString(), sourceNode.required("table").asString());
+        }
         List<SortKey> sorts = new ArrayList<>();
         for (JsonNode sort : root.path("sorts")) {
             sorts.add(new SortKey(sort.required("output").asInt(), SortKey.Direction.valueOf(sort.required("direction").asString())));
         }
         Condition filter = root.has("filter") ? reader.condition(root.get("filter")) : Condition.none();
-        return new QueryIr(datasourceId, new Source.Table(source.required("schema").asString(), source.required("table").asString()),
-                reader.projection(root.required("projection")), filter, sorts, root.required("limit").asInt());
+        return new QueryIr(datasourceId, source, reader.projection(root.required("projection")), filter, sorts,
+                root.required("limit").asInt());
     }
 
     private static ColumnRef column(String name, String type) {
@@ -97,6 +115,9 @@ public final class IrSamples {
         }
 
         Projection projection(JsonNode node) {
+            if (node.path("all").asBoolean(false)) {
+                return Projection.AllColumns.INSTANCE;
+            }
             if (node.has("detail")) {
                 List<ColumnRef> detail = new ArrayList<>();
                 node.get("detail").forEach(c -> detail.add(column(c)));

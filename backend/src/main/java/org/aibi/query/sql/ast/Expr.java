@@ -22,6 +22,12 @@ public sealed interface Expr {
         }
     }
 
+    /** {@code *}: selects every column of a subquery during SQL dry-run and field inference (PRD US-33). */
+    record AllColumns() implements Expr {
+
+        public static final AllColumns INSTANCE = new AllColumns();
+    }
+
     /** An aggregate over one column; {@code COUNT_DISTINCT} is {@code COUNT(DISTINCT column)}. */
     record Aggregate(Aggregation function, Expr argument) implements Expr {
 
@@ -30,6 +36,9 @@ public sealed interface Expr {
             Objects.requireNonNull(argument, "argument");
             if (argument instanceof Aggregate) {
                 throw new IllegalArgumentException("aggregates cannot be nested");
+            }
+            if (argument instanceof AllColumns) {
+                throw new IllegalArgumentException("aggregates cannot wrap *");
             }
         }
     }

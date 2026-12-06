@@ -1,9 +1,12 @@
 package org.aibi.query.sql.ast;
 
+import java.util.Objects;
+
+import org.aibi.query.sqlguard.ValidatedSql;
+
 /**
- * Where a {@link Select} reads from (ADR-003): a table now; a SQL dataset as an aliased subquery
- * ({@code SubquerySource(ValidatedSql, alias)}, ADR-003 rule 3 and 8) arrives with the SQL guard in Sprint 4. The
- * renderer switches over this interface, so the new kind has one place to go.
+ * Where a {@link Select} reads from (ADR-003): a physical table or a SQL dataset as an aliased subquery
+ * ({@link SubquerySource}, ADR-003 rules 3 and 8).
  */
 public sealed interface FromItem {
 
@@ -17,6 +20,18 @@ public sealed interface FromItem {
         public TableSource {
             Identifiers.check(schema, "schema");
             Identifiers.check(table, "table");
+        }
+    }
+
+    /**
+     * A validated SQL query wrapped as an aliased subquery {@code (<sql>) AS <alias>} (ADR-003 rules 3 and 8).
+     * Only {@link ValidatedSql} (produced by {@code SqlGuard}) is accepted.
+     */
+    record SubquerySource(ValidatedSql sql, String alias) implements FromItem {
+
+        public SubquerySource {
+            Objects.requireNonNull(sql, "sql");
+            Identifiers.check(alias, "alias");
         }
     }
 }
