@@ -4,14 +4,21 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 
+import org.aibi.chart.api.ChartSnapshot;
+import org.aibi.chart.api.ChartSummary;
 import org.aibi.common.persistence.Paging;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.query.spec.ChartType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * {@code chart} statements outside the aggregate repository (ADR-005 rule 8): the list (omitting {@code spec} JSONB)
@@ -20,6 +27,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 class ChartQueries {
 
+    private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String LIST_COLUMNS = """
             id, name, description, chart_type, dataset_id, owner_id, version, created_at, updated_at""";
 
@@ -62,6 +70,51 @@ class ChartQueries {
     /** The current version, empty when the chart is gone (for {@code OptimisticLocks}). */
     Optional<Long> findVersion(long id) {
         return jdbc.sql("SELECT version FROM chart WHERE id = ?").param(id).query(Long.class).optional();
+    }
+
+    /** Batch summary lookup without {@code spec} JSONB, one query for all IDs (ADR-005 rule 10). */
+    Map<Long, ChartSummary> findSummaries(Collection<Long> ids) {
+        Map<Long, ChartSummary> summaries = new HashMap<>();
+        if (ids.isEmpty()) {
+            return summaries;
+        }
+        jdbc.sql("""
+                SELECT id, name, chart_type, dataset_id, owner_id
+                  FROM chart
+                 WHERE id IN (:ids)""")
+                .param("ids", ids)
+                .query((rs, n) -> new ChartSummary(
+                        rs.getLong("id"),
+                        rs.getString("name"),
+                        ChartType.valueOf(rs.getString("chart_type")),
+                        rs.getLong("dataset_id"),
+                        rs.getLong("owner_id")))
+                .list()
+                .forEach(s -> summaries.put(s.id(), s));
+        return summaries;
+    }
+
+    /** Batch snapshot lookup with normalised {@code spec} JSON, one query for all IDs (ADR-005 rule 10). */
+    Map<Long, ChartSnapshot> findSnapshots(Collection<Long> ids) {
+        Map<Long, ChartSnapshot> snapshots = new HashMap<>();
+        if (ids.isEmpty()) {
+            return snapshots;
+        }
+        jdbc.sql("""
+                SELECT id, name, chart_type, dataset_id, owner_id, spec::text AS spec
+                  FROM chart
+                 WHERE id IN (:ids)""")
+                .param("ids", ids)
+                .query((rs, n) -> new ChartSnapshot(
+                        rs.getLong("id"),
+                        rs.getString("name"),
+                        ChartType.valueOf(rs.getString("chart_type")),
+                        rs.getLong("dataset_id"),
+                        rs.getLong("owner_id"),
+                        JSON.readTree(rs.getString("spec"))))
+                .list()
+                .forEach(s -> snapshots.put(s.id(), s));
+        return snapshots;
     }
 
     private static SummaryRow summaryRow(ResultSet rs, int rowNum) throws SQLException {

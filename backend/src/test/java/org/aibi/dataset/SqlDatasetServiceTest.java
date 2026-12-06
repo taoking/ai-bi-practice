@@ -3,7 +3,6 @@ package org.aibi.dataset;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -20,7 +19,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
+import java.util.stream.LongStream;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
@@ -94,7 +93,6 @@ class SqlDatasetServiceTest {
         when(datasources.findSummaries(List.of(DS_ID))).thenReturn(Map.of(DS_ID, PG_SUMMARY));
         when(users.findDisplayNames(any())).thenReturn(Map.of(1L, "管理员", 2L, "编辑者"));
         when(references.find(eq(ReferencedType.DATASET_FIELD), any(Long.class))).thenReturn(References.NONE);
-        when(queries.findChartFieldReferences(any(), anyInt())).thenReturn(DatasetQueries.ChartFieldReferences.NONE);
         service = new SqlDatasetService(repository, queries, fieldWriter, datasources, users, queryService, references,
                 transactions, Clock.fixed(NOW, ZoneOffset.UTC));
     }
@@ -183,7 +181,7 @@ class SqlDatasetServiceTest {
     }
 
     @Test
-    void updateSqlBlocksWhenDisappearingFieldIsReferencedByChartFieldUsageFallback() {
+    void updateSqlBlocksWhenDisappearingFieldIsReferencedViaRegistry() {
         Dataset sqlDs = new Dataset(DATASET_ID, "SQL", null, DatasetKind.SQL, DS_ID, null, null,
                 "SELECT region, amount FROM \"sample\".\"sales_orders\"", 1L, 0L, NOW, NOW);
         when(repository.findById(DATASET_ID)).thenReturn(Optional.of(sqlDs));
@@ -195,9 +193,8 @@ class SqlDatasetServiceTest {
         when(queryService.inferSqlColumns(any(), any())).thenReturn(new InferredSql(
                 "SELECT region FROM \"sample\".\"sales_orders\"", DatabaseKind.POSTGRESQL,
                 List.of(new InferredColumn("region", 1, "varchar", DataType.STRING, false))));
-        when(queries.findChartFieldReferences(List.of(102L), ReferenceRegistry.LIMIT))
-                .thenReturn(new DatasetQueries.ChartFieldReferences(
-                        Set.of(102L), List.of(new DatasetQueries.ChartRefRow(55L, "大区销售额", 2L)), 1L));
+        ResourceRef chartRef = new ResourceRef(ResourceType.CHART, 55L, "大区销售额", 2L, "编辑者");
+        when(references.find(ReferencedType.DATASET_FIELD, 102L)).thenReturn(new References(List.of(chartRef), 1L));
 
         assertThatThrownBy(() -> service.updateSql(DATASET_ID,
                 new DatasetRequests.UpdateSql("SELECT region FROM \"sample\".\"sales_orders\"", 0L), ADMIN))
@@ -205,7 +202,7 @@ class SqlDatasetServiceTest {
                     assertThat(e.code()).isEqualTo(ErrorCode.DATASET_FIELD_IN_USE);
                     assertThat(e.details()).isEqualTo(new DatasetFieldInUseDetails(
                             List.of(new DatasetFieldInUseDetails.FieldRef(102L, "amount")),
-                            List.of(new ResourceRef(ResourceType.CHART, 55L, "大区销售额", 2L, "编辑者")),
+                            List.of(chartRef),
                             1L));
                 });
         verify(repository, never()).save(any());
@@ -213,7 +210,7 @@ class SqlDatasetServiceTest {
     }
 
     @Test
-    void updateSqlMergesRegistryAndChartFallbackWithoutDoubleCounting() {
+    void updateSqlDeduplicatesAndTruncatesRegistryReferencesAcrossDisappearingFields() {
         Dataset sqlDs = new Dataset(DATASET_ID, "SQL", null, DatasetKind.SQL, DS_ID, null, null,
                 "SELECT region, amount FROM \"sample\".\"sales_orders\"", 1L, 0L, NOW, NOW);
         when(repository.findById(DATASET_ID)).thenReturn(Optional.of(sqlDs));
@@ -226,26 +223,30 @@ class SqlDatasetServiceTest {
                 "SELECT 1 AS x", DatabaseKind.POSTGRESQL,
                 List.of(new InferredColumn("x", 1, "int4", DataType.INTEGER, false))));
 
-        // Registry returns a CHART ref (simulating #182 landed) AND a DASHBOARD ref; same chart references both fields.
-        ResourceRef chartRef = new ResourceRef(ResourceType.CHART, 55L, "图表A", 2L, "编辑者");
+        // Same chart references both fields; also add overflow above ReferenceRegistry.LIMIT (50).
+        List<ResourceRef> fiftyCharts = LongStream.rangeClosed(1, 50)
+                .mapToObj(i -> new ResourceRef(ResourceType.CHART, i, "图表" + i, 2L, "编辑者"))
+                .toList();
         ResourceRef dashRef = new ResourceRef(ResourceType.DASHBOARD, 77L, "看板B", 1L, "管理员");
         when(references.find(ReferencedType.DATASET_FIELD, 101L))
-                .thenReturn(new References(List.of(chartRef), 1));
+                .thenReturn(new References(fiftyCharts, 55L));
         when(references.find(ReferencedType.DATASET_FIELD, 102L))
-                .thenReturn(new References(List.of(chartRef, dashRef), 2));
+                .thenReturn(new References(List.of(fiftyCharts.getFirst(), dashRef), 2L));
 
         assertThatThrownBy(() -> service.updateSql(DATASET_ID,
                 new DatasetRequests.UpdateSql("SELECT 1 AS x", 0L), ADMIN))
                 .isInstanceOfSatisfying(ApiException.class, e -> {
                     assertThat(e.code()).isEqualTo(ErrorCode.DATASET_FIELD_IN_USE);
-                    assertThat(e.details()).isEqualTo(new DatasetFieldInUseDetails(
-                            List.of(new DatasetFieldInUseDetails.FieldRef(101L, "region"),
-                                    new DatasetFieldInUseDetails.FieldRef(102L, "amount")),
-                            List.of(chartRef, dashRef),
-                            2L));
+                    assertThat(e.details()).isInstanceOfSatisfying(DatasetFieldInUseDetails.class, details -> {
+                        assertThat(details.fields()).containsExactly(
+                                new DatasetFieldInUseDetails.FieldRef(101L, "region"),
+                                new DatasetFieldInUseDetails.FieldRef(102L, "amount"));
+                        assertThat(details.references()).hasSize(ReferenceRegistry.LIMIT);
+                        assertThat(details.references()).containsExactlyElementsOf(fiftyCharts);
+                        // 51 distinct in-memory refs (50 charts + 1 dashboard) + 5 overflow = 56
+                        assertThat(details.total()).isEqualTo(56L);
+                    });
                 });
-        // Because ReferenceRegistry already supplied CHART references, chart_field_usage fallback is not queried.
-        verify(queries, never()).findChartFieldReferences(any(), anyInt());
     }
 
     @Test

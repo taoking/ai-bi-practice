@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.OptionalInt;
 
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.TimeGrain;
@@ -278,6 +279,11 @@ class SqlRendererTest {
         @Override
         public String renderTimeBucket(String expression, TimeGrain grain) {
             return PG.renderTimeBucket(expression, grain);
+        }
+
+        @Override
+        public String renderAsText(String expression, DataType dataType) {
+            return PG.renderAsText(expression, dataType);
         }
 
         @Override

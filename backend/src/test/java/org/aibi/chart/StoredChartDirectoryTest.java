@@ -1,0 +1,47 @@
+package org.aibi.chart;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.util.List;
+import java.util.Map;
+
+import org.aibi.chart.api.ChartSnapshot;
+import org.aibi.chart.api.ChartSummary;
+import org.aibi.query.spec.ChartType;
+import org.junit.jupiter.api.Test;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/** Unit tests for {@link StoredChartDirectory} and {@link org.aibi.chart.api.ChartDirectory} (架构 §2.2). */
+class StoredChartDirectoryTest {
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    @Test
+    void delegatesBatchSummarySnapshotAndSingleLookupsToChartQueries() {
+        ChartQueries queries = mock(ChartQueries.class);
+        StoredChartDirectory directory = new StoredChartDirectory(queries);
+
+        ChartSummary s1 = new ChartSummary(1L, "柱状图", ChartType.BAR, 10L, 2L);
+        JsonNode spec = JSON.readTree("{\"specVersion\":1,\"chartType\":\"PIE\",\"datasetId\":10}");
+        ChartSnapshot snap1 = new ChartSnapshot(1L, "饼图", ChartType.PIE, 10L, 2L, spec);
+
+        when(queries.findSummaries(List.of(1L, 2L))).thenReturn(Map.of(1L, s1));
+        when(queries.findSnapshots(List.of(1L, 2L))).thenReturn(Map.of(1L, snap1));
+        when(queries.findSnapshots(List.of(1L))).thenReturn(Map.of(1L, snap1));
+        when(queries.findSnapshots(List.of(99L))).thenReturn(Map.of());
+
+        assertThat(directory.findSummaries(List.of(1L, 2L))).containsOnly(Map.entry(1L, s1));
+        assertThat(directory.findSnapshots(List.of(1L, 2L))).containsOnly(Map.entry(1L, snap1));
+        assertThat(directory.find(1L)).contains(snap1);
+        assertThat(directory.find(99L)).isEmpty();
+        assertThat(snap1.summary()).isEqualTo(new ChartSummary(1L, "饼图", ChartType.PIE, 10L, 2L));
+
+        verify(queries).findSummaries(List.of(1L, 2L));
+        verify(queries).findSnapshots(List.of(1L, 2L));
+    }
+}

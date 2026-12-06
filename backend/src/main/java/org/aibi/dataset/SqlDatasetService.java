@@ -211,7 +211,6 @@ public class SqlDatasetService {
 
         Map<Long, DatasetField> inUseFields = new LinkedHashMap<>();
         Map<RefKey, ResourceRef> mergedRefs = new LinkedHashMap<>();
-        boolean hasChartFromRegistry = false;
         long registryOverflow = 0;
 
         for (DatasetField field : removed) {
@@ -220,33 +219,8 @@ public class SqlDatasetService {
                 inUseFields.put(field.id(), field);
                 for (ResourceRef ref : found.references()) {
                     mergedRefs.putIfAbsent(new RefKey(ref.type(), ref.id()), ref);
-                    if (ref.type() == ResourceType.CHART) {
-                        hasChartFromRegistry = true;
-                    }
                 }
                 registryOverflow += Math.max(0, found.total() - found.references().size());
-            }
-        }
-
-        long chartOverflow = 0;
-        if (!hasChartFromRegistry) {
-            List<Long> removedIds = removed.stream().map(DatasetField::id).toList();
-            DatasetQueries.ChartFieldReferences chartRefs = queries.findChartFieldReferences(removedIds,
-                    ReferenceRegistry.LIMIT);
-            if (!chartRefs.referencedFieldIds().isEmpty()) {
-                for (DatasetField field : removed) {
-                    if (chartRefs.referencedFieldIds().contains(field.id())) {
-                        inUseFields.putIfAbsent(field.id(), field);
-                    }
-                }
-                Map<Long, String> ownerNames = users.findDisplayNames(chartRefs.charts().stream()
-                        .map(DatasetQueries.ChartRefRow::ownerId).distinct().toList());
-                for (DatasetQueries.ChartRefRow row : chartRefs.charts()) {
-                    String ownerName = ownerNames.getOrDefault(row.ownerId(), "");
-                    mergedRefs.putIfAbsent(new RefKey(ResourceType.CHART, row.id()),
-                            new ResourceRef(ResourceType.CHART, row.id(), row.name(), row.ownerId(), ownerName));
-                }
-                chartOverflow = Math.max(0, chartRefs.total() - chartRefs.charts().size());
             }
         }
 
@@ -262,7 +236,7 @@ public class SqlDatasetService {
 
         List<ResourceRef> sortedRefs = new ArrayList<>(mergedRefs.values());
         sortedRefs.sort(Comparator.comparing(ResourceRef::type).thenComparingLong(ResourceRef::id));
-        long total = mergedRefs.size() + registryOverflow + chartOverflow;
+        long total = mergedRefs.size() + registryOverflow;
         List<ResourceRef> limitedRefs = sortedRefs.size() > ReferenceRegistry.LIMIT
                 ? sortedRefs.subList(0, ReferenceRegistry.LIMIT)
                 : sortedRefs;

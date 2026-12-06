@@ -5,7 +5,8 @@ package org.aibi.query.request;
  * added as their endpoints arrive.
  */
 public sealed interface QueryRequest
-        permits TablePreviewQuery, DatasetPreviewQuery, ChartQuery, SqlDryRunQuery, SqlFieldInferenceQuery {
+        permits TablePreviewQuery, DatasetPreviewQuery, ChartQuery, FieldValuesQuery, SqlDryRunQuery,
+        SqlFieldInferenceQuery {
 
     /** The entry this request belongs to; {@code QueryContext.entry()} must match it. */
     QueryEntry entry();

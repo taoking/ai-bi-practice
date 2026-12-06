@@ -17,6 +17,7 @@ import java.util.Map;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.web.PageQuery;
 import org.aibi.query.result.Aggregation;
+import org.aibi.query.result.FieldValues;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.query.spec.ChartSpec;
@@ -100,6 +101,7 @@ class OpenApiExportIT {
         assertThat(api.at("/paths/~1api~1datasets~1sql/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1datasets~1sql~1dry-run/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1datasets~1{id}~1sql/put").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1datasets~1{id}~1fields~1{fieldId}~1values/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts~1preview/post").isMissingNode()).isFalse();
@@ -111,6 +113,9 @@ class OpenApiExportIT {
         JsonNode cell = api.at("/components/schemas/" + QueryResult.class.getName() + "/properties/rows/items/items/type");
         assertThat(cell.isArray()).as("QueryResult cell type: %s", cell).isTrue();
         assertThat(cell.values().stream().map(JsonNode::asString).toList()).containsExactlyElementsOf(CELL_TYPES);
+        JsonNode scalar = api.at("/components/schemas/" + FieldValues.class.getName() + "/properties/values/items/type");
+        assertThat(scalar.isArray()).as("FieldValues scalar type: %s", scalar).isTrue();
+        assertThat(scalar.values().stream().map(JsonNode::asString).toList()).containsExactlyElementsOf(SCALAR_TYPES);
         assertThat(api.at("/components/schemas/ChartSpec/oneOf")).hasSize(5);
 
         Files.createDirectories(EXPORT.getParent());
@@ -149,11 +154,15 @@ class OpenApiExportIT {
         OpenApiCustomizer queryResultCells() {
             return api -> {
                 Schema<?> result = api.getComponents().getSchemas().get(QueryResult.class.getName());
-                if (result == null) {
-                    return; // no endpoint returns a QueryResult yet; the assertion in the test reports it
+                if (result != null) {
+                    Schema<?> row = result.getProperties().get("rows").getItems();
+                    row.setItems(new JsonSchema().types(new LinkedHashSet<>(CELL_TYPES)));
                 }
-                Schema<?> row = result.getProperties().get("rows").getItems();
-                row.setItems(new JsonSchema().types(new LinkedHashSet<>(CELL_TYPES)));
+                Schema<?> fieldValues = api.getComponents().getSchemas().get(FieldValues.class.getName());
+                if (fieldValues != null) {
+                    fieldValues.getProperties().get("values")
+                            .setItems(new JsonSchema().types(new LinkedHashSet<>(SCALAR_TYPES)));
+                }
             };
         }
 

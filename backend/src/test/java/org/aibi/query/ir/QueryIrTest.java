@@ -154,6 +154,12 @@ class QueryIrTest {
         assertThatThrownBy(() -> new Condition.Contains(QUANTITY, "1")).isInstanceOf(IllegalArgumentException.class);
         assertThat(new Condition.Between(QUANTITY, 1L, 5L).high()).isEqualTo(5L);
         assertThat(new Condition.Contains(REGION, "50%").text()).isEqualTo("50%");
+        // TextContains supports every non-UNKNOWN column (US-35 field value search q).
+        for (ColumnRef col : List.of(REGION, QUANTITY, AMOUNT, ORDER_DATE, ORDER_TIME, PAID_AT, IS_PAID)) {
+            assertThat(new Condition.TextContains(col, "2026").text()).isEqualTo("2026");
+        }
+        assertThatThrownBy(() -> new Condition.TextContains(SPEC_JSON, "x")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Condition.TextContains(REGION, null)).isInstanceOf(NullPointerException.class);
     }
 
     @Test

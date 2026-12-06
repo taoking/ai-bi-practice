@@ -4,6 +4,7 @@ import java.sql.SQLException;
 import java.util.Objects;
 
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.session.ConnectionErrors;
 import org.aibi.query.result.TimeGrain;
@@ -81,6 +82,19 @@ public final class MysqlDialect implements Dialect {
             case QUARTER -> "DATE_ADD(MAKEDATE(YEAR(" + expression + "), 1), INTERVAL (QUARTER(" + expression
                     + ") - 1) QUARTER)";
             case YEAR -> "MAKEDATE(YEAR(" + expression + "), 1)";
+        };
+    }
+
+    @Override
+    public String renderAsText(String expression, DataType dataType) {
+        Objects.requireNonNull(expression, "expression");
+        Objects.requireNonNull(dataType, "dataType");
+        return switch (dataType) {
+            case STRING -> expression;
+            case INTEGER, DECIMAL, DATE -> "CAST(" + expression + " AS CHAR)";
+            case DATETIME -> "DATE_FORMAT(" + expression + ", '%Y-%m-%dT%H:%i:%s')";
+            case BOOLEAN -> "(CASE WHEN " + expression + " THEN 'true' ELSE 'false' END)";
+            case UNKNOWN -> throw new IllegalArgumentException("cannot render UNKNOWN as text");
         };
     }
 

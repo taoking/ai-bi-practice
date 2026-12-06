@@ -12,7 +12,10 @@ import java.util.function.Supplier;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.NotFoundDetails;
+import org.aibi.common.error.ValidationFailedException;
+import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.api.SourceMetadata;
@@ -25,11 +28,13 @@ import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.Projection;
 import org.aibi.query.ir.QueryIr;
+import org.aibi.query.ir.SortKey;
 import org.aibi.query.ir.Source;
 import org.aibi.query.ir.SpecToIr;
 import org.aibi.query.policy.QueryPolicy;
 import org.aibi.query.request.ChartQuery;
 import org.aibi.query.request.DatasetPreviewQuery;
+import org.aibi.query.request.FieldValuesQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.request.QueryRequest;
@@ -38,6 +43,7 @@ import org.aibi.query.request.SqlDryRunQuery;
 import org.aibi.query.request.SqlFieldInferenceQuery;
 import org.aibi.query.request.TablePreviewQuery;
 import org.aibi.query.result.ColumnKind;
+import org.aibi.query.result.FieldValues;
 import org.aibi.query.result.InferredColumn;
 import org.aibi.query.result.InferredSql;
 import org.aibi.query.result.QueryResult;
@@ -77,11 +83,11 @@ public class QueryService {
 
     static final String TABLE_NOT_SYNCED_MESSAGE = "表不在元数据里，请先同步元数据";
     static final String RESYNC_MESSAGE = "表 %s.%s 在数据源里已不存在或结构已变化，请重新同步元数据";
+    static final String UNSUPPORTED_FIELD_VALUES_TYPE_MESSAGE = "不支持查询该字段的取值";
     /** Undefined table / column: PG SQLSTATE 42P01 / 42703, MySQL error 1146 / 1054. */
     private static final Set<String> MISSING_OBJECT_CODES = Set.of("42P01", "42703", "1146", "1054");
-    /** Chart types enabled in Sprint 3; {@code PIE} joins in Sprint 4 (openapi.yaml {@code ChartType}). */
-    private static final Set<ChartType> AVAILABLE_CHART_TYPES = EnumSet.of(
-            ChartType.TABLE, ChartType.BAR, ChartType.LINE, ChartType.KPI);
+    /** All 5 chart types are enabled from Sprint 4 (openapi.yaml {@code ChartType}, PRD US-46). */
+    private static final Set<ChartType> AVAILABLE_CHART_TYPES = EnumSet.allOf(ChartType.class);
 
     private final DatasourceCatalog datasources;
     private final QueryPolicy policy;
@@ -138,9 +144,37 @@ public class QueryService {
             case TablePreviewQuery preview -> previewTable(preview, ctx);
             case DatasetPreviewQuery preview -> previewDataset(preview, ctx);
             case ChartQuery chart -> runChart(chart, ctx);
+            case FieldValuesQuery fieldValues -> runFieldValues(fieldValues, ctx);
             case SqlDryRunQuery dryRun -> dryRunSql(dryRun, ctx);
             case SqlFieldInferenceQuery inference -> runSqlFieldInference(inference, ctx);
         };
+    }
+
+    /**
+     * Enumerates distinct non-null values of a dataset field in ascending order (PRD US-35, 架构 §2.6.1), capped at
+     * {@code BI_FIELD_VALUES_LIMIT} (and {@code BI_QUERY_MAX_ROWS}). Supports both {@code TABLE} and {@code SQL}
+     * datasets and both {@code FIELD_VALUES} and {@code DASHBOARD_FILTER_VALUES} entries.
+     *
+     * @throws ApiException              404 {@code NOT_FOUND} ({@code DATASET}, {@code DATASET_FIELD} or
+     *                                   {@code DATASOURCE}), 422 {@code SQL_PARSE_ERROR} / {@code SQL_NOT_ALLOWED},
+     *                                   and execution errors
+     * @throws ValidationFailedException 400 {@code VALIDATION_FAILED} ({@code fieldId}, {@code TYPE_MISMATCH}) when the
+     *                                   field has {@code UNKNOWN} type
+     * @throws IllegalArgumentException  when {@code ctx} names another entry than the request
+     */
+    public FieldValues listFieldValues(FieldValuesQuery request, QueryContext ctx) {
+        if (request.entry() != ctx.entry()) {
+            throw new IllegalArgumentException("request of " + request.entry() + " run as " + ctx.entry());
+        }
+        QueryResult result = runFieldValues(request, ctx);
+        List<Object> values = new ArrayList<>(result.rows().size());
+        for (List<Object> row : result.rows()) {
+            Object value = row.getFirst();
+            if (value != null) {
+                values.add(value);
+            }
+        }
+        return new FieldValues(values, result.truncated());
     }
 
     /**
@@ -254,6 +288,50 @@ public class QueryService {
     }
 
     /**
+     * Field values enumeration (PRD US-35, openapi {@code listDatasetFieldValues} / {@code listDashboardFilterValues}):
+     * single-dimension aggregation with no measures, {@code IS NOT NULL}, optional case-insensitive substring search
+     * {@code q}, ascending order, capped at {@code BI_FIELD_VALUES_LIMIT} (and {@code BI_QUERY_MAX_ROWS}).
+     */
+    private QueryResult runFieldValues(FieldValuesQuery request, QueryContext ctx) {
+        DatasetLookup.Dataset dataset = datasets.find(request.datasetId())
+                .orElseThrow(QueryService::datasetNotFound);
+        DatasetLookup.Field field = dataset.fields().stream()
+                .filter(f -> f.id() == request.fieldId())
+                .findFirst()
+                .orElseThrow(QueryService::datasetFieldNotFound);
+        if (field.dataType() == DataType.UNKNOWN) {
+            throw new ValidationFailedException(List.of(
+                    new FieldErrorItem("fieldId", FieldErrorItem.TYPE_MISMATCH, UNSUPPORTED_FIELD_VALUES_TYPE_MESSAGE)));
+        }
+        ColumnRef column = new ColumnRef(field.columnName(), field.dataType(), field.tzAware());
+        Condition filter = new Condition.IsNull(column, true);
+        String strippedQ = request.q() == null ? "" : request.q().strip();
+        if (!strippedQ.isEmpty()) {
+            filter = Condition.and(filter, new Condition.TextContains(column, strippedQ));
+        }
+        int limit = RowLimits.capped(properties.fieldValuesLimit(), properties.maxRows());
+        Projection projection = new Projection.Aggregated(List.of(Projection.Dimension.of(column)), List.of());
+        List<SortKey> sorts = List.of(SortKey.asc(0));
+        if (dataset.kind() == DatasetKind.SQL) {
+            DatasourceHandle datasource = datasources.find(dataset.datasourceId())
+                    .orElseThrow(QueryService::datasourceNotFound);
+            ValidatedSql validated = sqlGuard.validate(dataset.sql(), datasource.kind());
+            QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.SqlDataset(validated), projection, filter, sorts,
+                    limit);
+            return run(ir, ctx, () -> datasource, outputs -> datasetColumns(outputs, List.of(field)));
+        }
+        QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.Table(dataset.schema(), dataset.table()), projection,
+                filter, sorts, limit);
+        try {
+            return run(ir, ctx,
+                    () -> datasources.find(dataset.datasourceId()).orElseThrow(QueryService::datasourceNotFound),
+                    outputs -> datasetColumns(outputs, List.of(field)));
+        } catch (ApiException e) {
+            throw resyncHint(e, dataset.schema(), dataset.table());
+        }
+    }
+
+    /**
      * SQL dry-run (PRD US-33, US-34, openapi {@code dryRunSql}): validates the SQL, runs it wrapped as a subquery
      * with {@link RowLimits#PREVIEW} rows capped by {@code BI_QUERY_MAX_ROWS}, and returns columns labelled by raw
      * column name with {@code fieldId = null}.
@@ -294,6 +372,11 @@ public class QueryService {
 
     private static ApiException datasetNotFound() {
         return new ApiException(ErrorCode.NOT_FOUND, null, new NotFoundDetails(NotFoundDetails.ResourceType.DATASET));
+    }
+
+    private static ApiException datasetFieldNotFound() {
+        return new ApiException(ErrorCode.NOT_FOUND, null,
+                new NotFoundDetails(NotFoundDetails.ResourceType.DATASET_FIELD));
     }
 
     /**

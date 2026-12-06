@@ -4,6 +4,7 @@ import java.sql.SQLException;
 import java.util.Objects;
 
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.session.ConnectionErrors;
 import org.aibi.query.result.TimeGrain;
@@ -69,6 +70,19 @@ public final class PostgresDialect implements Dialect {
             case YEAR -> "year";
         };
         return "date_trunc('" + field + "', " + expression + ")::date";
+    }
+
+    @Override
+    public String renderAsText(String expression, DataType dataType) {
+        Objects.requireNonNull(expression, "expression");
+        Objects.requireNonNull(dataType, "dataType");
+        return switch (dataType) {
+            case STRING -> expression;
+            case INTEGER, DECIMAL, DATE -> "CAST(" + expression + " AS text)";
+            case DATETIME -> "to_char(" + expression + ", 'YYYY-MM-DD\"T\"HH24:MI:SS')";
+            case BOOLEAN -> "(CASE WHEN " + expression + " THEN 'true' ELSE 'false' END)";
+            case UNKNOWN -> throw new IllegalArgumentException("cannot render UNKNOWN as text");
+        };
     }
 
     @Override
