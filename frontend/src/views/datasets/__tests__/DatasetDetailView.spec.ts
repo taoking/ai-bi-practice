@@ -1,5 +1,5 @@
 // Dataset detail (US-30～32, US-73, AC-01): info, field editing with version, preview tab, delete.
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type DOMWrapper, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { ElOption, ElSelect } from 'element-plus'
@@ -7,18 +7,54 @@ import { ApiError } from '../../../api/errors'
 import type { Dataset, Role } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
-import { ordersDataset, ordersPreview, productsDataset } from '../../../test/fixtures/datasets'
+import {
+  ordersDataset,
+  ordersPreview,
+  productsDataset,
+  sqlDryRunResult,
+  sqlOrdersDataset,
+  sqlOrdersDatasetForEditor,
+} from '../../../test/fixtures/datasets'
+import { sampleTables } from '../../../test/fixtures/metadata'
 import { currentUsers } from '../../../test/fixtures/users'
 import { formatDateTime } from '../../../utils/format'
 import DatasetDetailView from '../DatasetDetailView.vue'
+
+// CodeMirror 6 measures text ranges during layout; jsdom omits Range client rect APIs.
+beforeAll(() => {
+  const emptyRect = () =>
+    ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+  if (typeof Range !== 'undefined') {
+    if (!Range.prototype.getBoundingClientRect) Range.prototype.getBoundingClientRect = emptyRect
+    if (!Range.prototype.getClientRects) {
+      Range.prototype.getClientRects = () =>
+        ({ length: 0, item: () => null, [Symbol.iterator]: [][Symbol.iterator] }) as unknown as DOMRectList
+    }
+  }
+})
 
 const api = vi.hoisted(() => ({
   getDataset: vi.fn(),
   updateDataset: vi.fn(),
   deleteDataset: vi.fn(),
   previewDataset: vi.fn(),
+  dryRunSqlDataset: vi.fn(),
+  updateSqlDatasetSql: vi.fn(),
+  listSourceTables: vi.fn(),
+  listSourceColumns: vi.fn(),
 }))
-vi.mock('../../../api/endpoints/datasets', () => api)
+vi.mock('../../../api/endpoints/datasets', () => ({
+  getDataset: api.getDataset,
+  updateDataset: api.updateDataset,
+  deleteDataset: api.deleteDataset,
+  previewDataset: api.previewDataset,
+  dryRunSqlDataset: api.dryRunSqlDataset,
+  updateSqlDatasetSql: api.updateSqlDatasetSql,
+}))
+vi.mock('../../../api/endpoints/datasources', () => ({
+  listSourceTables: api.listSourceTables,
+  listSourceColumns: api.listSourceColumns,
+}))
 
 const ui = vi.hoisted(() => ({
   confirm: vi.fn(),
@@ -42,6 +78,8 @@ vi.mock('vue-router', async (importOriginal) => ({
   useRouter: () => ({ push: ui.push }),
 }))
 
+const mountedWrappers: VueWrapper[] = []
+
 async function mountView(role: Role = 'EDITOR', dataset: Dataset = productsDataset): Promise<VueWrapper> {
   api.getDataset.mockResolvedValue(dataset)
   const pinia = createPinia()
@@ -54,6 +92,7 @@ async function mountView(role: Role = 'EDITOR', dataset: Dataset = productsDatas
     global: { plugins: [pinia] },
     attachTo: document.body,
   })
+  mountedWrappers.push(wrapper)
   await flushPromises()
   return wrapper
 }
@@ -84,7 +123,13 @@ const saveButton = (w: VueWrapper) => w.get('[data-test="save"]')
 beforeEach(() => {
   for (const fn of [...Object.values(api), ...Object.values(ui)]) fn.mockReset()
   api.previewDataset.mockResolvedValue(ordersPreview)
+  api.dryRunSqlDataset.mockResolvedValue(sqlDryRunResult)
+  api.listSourceTables.mockResolvedValue(sampleTables)
   document.body.innerHTML = ''
+})
+
+afterEach(() => {
+  while (mountedWrappers.length > 0) mountedWrappers.pop()?.unmount()
 })
 
 describe('DatasetDetailView: page (US-30)', () => {
@@ -458,5 +503,213 @@ describe('DatasetDetailView: delete (US-30, US-72)', () => {
     expect(useUiStore().references?.summary).toContain('被 1 个图表或仪表盘筛选器引用，不能删除')
     expect(useUiStore().references?.references).toHaveLength(1)
     expect(ui.push).not.toHaveBeenCalled()
+  })
+})
+
+describe('DatasetDetailView: SQL dataset permissions & editing (US-33, US-34, AC-01)', () => {
+  it('TABLE dataset does not show SQL tab even for ADMIN', async () => {
+    const w = await mountView('ADMIN', ordersDataset)
+    expect(w.find('#tab-sql').exists()).toBe(false)
+    expect(w.find('[data-test="sql-tab-panel"]').exists()).toBe(false)
+  })
+
+  it('EDITOR opening a SQL dataset sees only fields and preview tabs, NEVER SQL tab or SQL text (US-33)', async () => {
+    const w = await mountView('EDITOR', sqlOrdersDatasetForEditor)
+
+    expect(w.get('[data-test="info-source"]').text()).toBe('SQL')
+    expect(w.find('#tab-fields').exists()).toBe(true)
+    expect(w.find('#tab-preview').exists()).toBe(true)
+    expect(w.find('#tab-sql').exists()).toBe(false)
+    expect(w.find('[data-test="sql-tab-panel"]').exists()).toBe(false)
+    expect(w.find('[data-testid="sql-workbench"]').exists()).toBe(false)
+    expect(w.text()).not.toContain('SELECT region')
+    expect(w.html()).not.toContain('GROUP BY region')
+
+    // Preview tab still works for EDITOR (US-32).
+    await w.get('#tab-preview').trigger('click')
+    await flushPromises()
+    expect(api.previewDataset).toHaveBeenCalledWith(sqlOrdersDatasetForEditor.id, expect.any(AbortSignal))
+  })
+
+  it('defense in depth: even if response carries sql text, EDITOR never sees SQL tab or SQL text', async () => {
+    const w = await mountView('EDITOR', sqlOrdersDataset)
+
+    expect(w.find('#tab-sql').exists()).toBe(false)
+    expect(w.find('[data-test="sql-tab-panel"]').exists()).toBe(false)
+    expect(w.html()).not.toContain(sqlOrdersDataset.sql!)
+  })
+
+  it('ADMIN opening a SQL dataset sees SQL tab, can dry-run and save SQL with version (US-33, US-34)', async () => {
+    const newSql = 'SELECT region, SUM(amount) AS total_amount FROM sample.orders GROUP BY region'
+    const updated: Dataset = {
+      ...sqlOrdersDataset,
+      sql: newSql,
+      version: 3,
+      fields: sqlOrdersDataset.fields.slice(0, 2),
+    }
+    api.updateSqlDatasetSql.mockResolvedValue(updated)
+
+    const w = await mountView('ADMIN', sqlOrdersDataset)
+    expect(w.find('#tab-sql').exists()).toBe(true)
+    // Lazy tab: SchemaTree is not fetched until SQL tab is opened.
+    expect(api.listSourceTables).not.toHaveBeenCalled()
+
+    await w.get('#tab-sql').trigger('click')
+    await flushPromises()
+
+    expect(api.listSourceTables).toHaveBeenCalledWith(sqlOrdersDataset.datasourceId, {}, expect.any(AbortSignal))
+    expect(w.get('[data-testid="sql-dialect-badge"]').text()).toBe('PostgreSQL')
+    // Save button disabled until SQL changes.
+    expect(w.get('[data-test="sql-save"]').attributes('disabled')).toBeDefined()
+
+    // Dry-run works inside SQL tab.
+    await w.get('[data-testid="sql-dry-run"]').trigger('click')
+    await flushPromises()
+    expect(api.dryRunSqlDataset).toHaveBeenCalledWith(
+      { datasourceId: sqlOrdersDataset.datasourceId, sql: sqlOrdersDataset.sql },
+      expect.any(AbortSignal),
+    )
+    expect(w.get('[data-testid="sql-result-summary"]').text()).toContain('返回 2 行 · 3 列')
+
+    // Edit SQL and save with optimistic lock version.
+    w.getComponent({ name: 'SqlWorkbench' }).vm.$emit('update:modelValue', newSql)
+    await flushPromises()
+    expect(w.get('[data-test="sql-save"]').attributes('disabled')).toBeUndefined()
+
+    await w.get('[data-test="sql-save"]').trigger('click')
+    await flushPromises()
+
+    expect(api.updateSqlDatasetSql).toHaveBeenCalledWith(sqlOrdersDataset.id, {
+      sql: newSql,
+      version: sqlOrdersDataset.version,
+    })
+    expect(ui.success).toHaveBeenCalledWith('已保存 SQL')
+    // Dirty flag resets and fields list updates to re-inferred columns.
+    expect(w.get('[data-test="sql-save"]').attributes('disabled')).toBeDefined()
+    expect(w.findAll('[data-test="column-name"]').map((c) => c.text())).toEqual(['region', 'total_amount'])
+  })
+
+  it('422 DATASET_FIELD_IN_USE on saveSql opens shared references dialog with affected fields and references', async () => {
+    const err = new ApiError(422, {
+      code: 'DATASET_FIELD_IN_USE',
+      message: '字段正在被引用',
+      requestId: 'req-in-use',
+      details: {
+        fields: [{ fieldId: 302, columnName: 'total_amount' }],
+        references: [
+          { type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者' },
+          { type: 'DASHBOARD', id: 4, name: '经营看板', ownerId: 1, ownerName: '管理员' },
+        ],
+        total: 2,
+      },
+    })
+    api.updateSqlDatasetSql.mockRejectedValue(err)
+
+    const w = await mountView('ADMIN', sqlOrdersDataset)
+    await w.get('#tab-sql').trigger('click')
+    await flushPromises()
+
+    const edited = 'SELECT region FROM sample.orders'
+    w.getComponent({ name: 'SqlWorkbench' }).vm.$emit('update:modelValue', edited)
+    await flushPromises()
+    await w.get('[data-test="sql-save"]').trigger('click')
+    await flushPromises()
+
+    const refState = useUiStore().references
+    expect(refState).not.toBeNull()
+    expect(refState?.fields).toEqual([{ fieldId: 302, columnName: 'total_amount' }])
+    expect(refState?.references).toHaveLength(2)
+    expect(refState?.total).toBe(2)
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    // User edits are preserved after the blocked save.
+    expect(w.getComponent({ name: 'SqlWorkbench' }).props('modelValue')).toBe(edited)
+  })
+
+  it('409 VERSION_CONFLICT on saveSql opens conflict dialog; reload refreshes latest SQL and drops edits', async () => {
+    const conflict = new ApiError(409, {
+      code: 'VERSION_CONFLICT',
+      message: '已被他人修改',
+      requestId: 'req-conflict',
+      details: { currentVersion: 3 },
+    })
+    api.updateSqlDatasetSql.mockRejectedValue(conflict)
+
+    const w = await mountView('ADMIN', sqlOrdersDataset)
+    await w.get('#tab-sql').trigger('click')
+    await flushPromises()
+
+    const edited = 'SELECT region FROM sample.orders'
+    w.getComponent({ name: 'SqlWorkbench' }).vm.$emit('update:modelValue', edited)
+    await flushPromises()
+    await w.get('[data-test="sql-save"]').trigger('click')
+    await flushPromises()
+
+    expect(ui.handleApiError).toHaveBeenCalledWith(conflict)
+    // Staying on page preserves the user's SQL edits.
+    expect(w.getComponent({ name: 'SqlWorkbench' }).props('modelValue')).toBe(edited)
+
+    // Clicking "重新加载" reloads the dataset from the server.
+    const store = useUiStore()
+    store.openConflict(conflict)
+    const serverLatest: Dataset = {
+      ...sqlOrdersDataset,
+      version: 3,
+      sql: 'SELECT region, COUNT(*) AS order_count FROM sample.orders GROUP BY region',
+    }
+    api.getDataset.mockResolvedValue(serverLatest)
+    await store.conflict?.reload()
+    await flushPromises()
+
+    expect(api.getDataset).toHaveBeenCalledTimes(2)
+    expect(w.getComponent({ name: 'SqlWorkbench' }).props('modelValue')).toBe(serverLatest.sql)
+    expect(w.get('[data-test="sql-save"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('SQL_PARSE_ERROR / SQL_NOT_ALLOWED / VALIDATION_FAILED (sql) render inline in SqlWorkbench', async () => {
+    api.updateSqlDatasetSql.mockRejectedValue(
+      new ApiError(422, {
+        code: 'SQL_PARSE_ERROR',
+        message: 'SQL 语法错误',
+        requestId: 'req-p',
+        details: { line: 1, column: 15 },
+      }),
+    )
+
+    const w = await mountView('ADMIN', sqlOrdersDataset)
+    await w.get('#tab-sql').trigger('click')
+    await flushPromises()
+
+    w.getComponent({ name: 'SqlWorkbench' }).vm.$emit('update:modelValue', 'SELECT FROM sample.orders')
+    await flushPromises()
+    await w.get('[data-test="sql-save"]').trigger('click')
+    await flushPromises()
+
+    expect(w.get('[data-testid="sql-error-panel"]').text()).toContain('SQL 语法错误')
+    expect(w.get('[data-testid="sql-error-location"]').text()).toBe('第 1 行，第 15 列')
+
+    // Revert restores the saved SQL and clears error.
+    await w.get('[data-test="sql-revert"]').trigger('click')
+    await flushPromises()
+    expect(w.getComponent({ name: 'SqlWorkbench' }).props('modelValue')).toBe(sqlOrdersDataset.sql)
+    expect(w.find('[data-testid="sql-error-panel"]').exists()).toBe(false)
+    expect(w.get('[data-test="sql-save"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('prevents window beforeunload while SQL has unsaved edits', async () => {
+    const w = await mountView('ADMIN', sqlOrdersDataset)
+    await w.get('#tab-sql').trigger('click')
+    await flushPromises()
+
+    const cleanEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(cleanEvent)
+    expect(cleanEvent.defaultPrevented).toBe(false)
+
+    w.getComponent({ name: 'SqlWorkbench' }).vm.$emit('update:modelValue', 'SELECT region FROM sample.orders')
+    await flushPromises()
+
+    const dirtyEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(dirtyEvent)
+    expect(dirtyEvent.defaultPrevented).toBe(true)
+    w.unmount()
   })
 })

@@ -3,7 +3,16 @@
 import { describe, expect, it } from 'vitest'
 import type { ChartSpec, DatasetField, QueryResult } from '../../../api/types'
 import { chartSamples } from '../chartSamples'
-import { datasetPage, ordersDataset, ordersPreview, productsDataset } from '../datasets'
+import {
+  datasetPage,
+  ordersDataset,
+  ordersPreview,
+  productsDataset,
+  sqlDryRunResult,
+  sqlOrdersDataset,
+  sqlOrdersDatasetForEditor,
+  sqlOrdersSummary,
+} from '../datasets'
 import { FIXTURE_MARKER_PREFIX, hasFixtureMarker, markFixture } from '../marker'
 import * as metadata from '../metadata'
 import * as queryResults from '../queryResults'
@@ -149,9 +158,23 @@ describe('dataset fixtures', () => {
   })
 
   it('fields are in ordinal order', () => {
-    for (const d of [ordersDataset, productsDataset]) {
+    for (const d of [ordersDataset, productsDataset, sqlOrdersDataset, sqlOrdersDatasetForEditor]) {
       expect(d.fields.map((f) => f.ordinal)).toEqual(d.fields.map((_, i) => i + 1))
     }
+  })
+
+  it('SQL dataset fixtures match US-33 contract (ADMIN sees sql, EDITOR does not)', () => {
+    expect(sqlOrdersDataset.kind).toBe('SQL')
+    expect(sqlOrdersDataset.source).toBeNull()
+    expect(sqlOrdersDataset.sql).toBeTruthy()
+    expect(sqlOrdersDatasetForEditor.kind).toBe('SQL')
+    expect(sqlOrdersDatasetForEditor.source).toBeNull()
+    expect('sql' in sqlOrdersDatasetForEditor).toBe(false)
+    expect(sqlOrdersSummary.kind).toBe('SQL')
+    expect(sqlOrdersSummary.source).toBeNull()
+    expect(sqlDryRunResult.rowCount).toBe(sqlDryRunResult.rows.length)
+    for (const col of sqlDryRunResult.columns) expect(col.fieldId).toBeNull()
+    for (const row of sqlDryRunResult.rows) expect(row).toHaveLength(sqlDryRunResult.columns.length)
   })
 
   it('productsDataset has the US-30 defaults for the columns of sample.products', () => {

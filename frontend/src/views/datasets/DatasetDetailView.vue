@@ -1,11 +1,13 @@
 <script setup lang="ts">
-// Dataset detail (PRD US-30～32; ADMIN and EDITOR, 架构 §3.2): name, datasource, source table,
-// owner, update time; the "字段" tab edits field metadata (US-31) and the "预览" tab shows the first
-// 100 rows (US-32).
-// - Editing and deleting follow auth.can('dataset.edit' / 'dataset.delete', dataset): the owner or an
-//   ADMIN (AC-01). Others see the fields read-only.
-// - Saving sends the name, description and every field with the `version` read (PRD §2.7); 409
-//   opens the conflict dialog, whose "重新加载" reloads this page. Column names and types are read-only.
+// Dataset detail (PRD US-30～34; ADMIN and EDITOR, 架构 §3.2): name, datasource, source,
+// owner, update time; the "字段" tab edits field metadata (US-31), the "预览" tab shows the first
+// 100 rows (US-32), and for SQL datasets the "SQL" tab is shown ONLY to ADMIN (`dataset.sql`,
+// US-33) so EDITOR never sees the SQL tab or any SQL text.
+// - Field editing and deleting follow auth.can('dataset.edit' / 'dataset.delete', dataset): the
+//   owner or an ADMIN (AC-01). Others see the fields read-only.
+// - Saving fields or SQL sends `version` (PRD §2.7); 409 opens the conflict dialog whose "重新加载"
+//   reloads this page. 422 `DATASET_FIELD_IN_USE` on SQL save opens the shared references dialog.
+// - Unsaved SQL edits are protected by `useUnsavedGuard` (US-34).
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
@@ -21,12 +23,20 @@ import {
   ElTabs,
   ElTag,
 } from 'element-plus'
-import { deleteDataset, getDataset, updateDataset } from '../../api/endpoints/datasets'
-import { isApiError } from '../../api/errors'
-import type { Dataset, DatasetField, FieldRole } from '../../api/types'
+import {
+  deleteDataset,
+  dryRunSqlDataset,
+  getDataset,
+  updateDataset,
+  updateSqlDatasetSql,
+} from '../../api/endpoints/datasets'
+import { isAbortError, isApiError } from '../../api/errors'
+import type { Dataset, DatasetField, FieldRole, QueryResult } from '../../api/types'
+import { isSqlDirty, SQL_MAX_LENGTH, SqlWorkbench, useUnsavedGuard } from '../../components/sql'
 import { useConflictReload } from '../../composables/useConflictReload'
 import { useFieldErrors } from '../../composables/useFieldErrors'
 import { useAuthStore } from '../../stores/auth'
+import { useUiStore } from '../../stores/ui'
 import { AGGREGATION_LABELS, DATA_TYPE_LABELS, formatDateTime } from '../../utils/format'
 import { handleApiError } from '../../utils/handleError'
 import { checkDescription, checkName, DESCRIPTION_MAX, NAME_MAX } from '../datasources/validation'
@@ -47,6 +57,7 @@ import {
   type FieldDraft,
   type FieldPath,
 } from './fields'
+import { isSqlWorkbenchError } from './sqlErrors'
 
 const props = defineProps<{ datasetId: number }>()
 
@@ -63,23 +74,68 @@ const { fieldErrors: serverErrors, onFieldErrors, clearFieldErrors } = useFieldE
 const dataset = shallowRef<Dataset | null>(null)
 const form = reactive({ name: '', description: '' })
 const drafts = ref<FieldDraft[]>([])
-const tab = ref<'fields' | 'preview'>('fields')
+const tab = ref<'fields' | 'preview' | 'sql'>('fields')
 const saving = ref(false)
 const deleting = ref(false)
 let disposed = false
 
+// ---- SQL tab state (ADMIN + kind === 'SQL' only, PRD US-33) ----
+
+const savedSql = ref('')
+const sqlDraft = ref('')
+const sqlDryRunResult = shallowRef<QueryResult | null>(null)
+const sqlError = shallowRef<unknown>(null)
+const sqlDryRunning = ref(false)
+const sqlSaving = ref(false)
+let dryRunController: AbortController | null = null
+
 const canEdit = computed(() => dataset.value !== null && auth.can('dataset.edit', dataset.value))
 const canDelete = computed(() => dataset.value !== null && auth.can('dataset.delete', dataset.value))
+const isSqlDataset = computed(() => dataset.value?.kind === 'SQL')
+const canEditSql = computed(() => isSqlDataset.value && auth.can('dataset.sql'))
+const sqlDatasource = computed(() => {
+  const ds = dataset.value
+  if (!ds || !canEditSql.value) return null
+  return { id: ds.datasourceId, name: ds.datasourceName, type: ds.datasourceType }
+})
 
-function apply(ds: Dataset): void {
-  dataset.value = ds
+const sqlDirty = computed(() => canEditSql.value && isSqlDirty(sqlDraft.value, savedSql.value))
+const sqlBlank = computed(() => sqlDraft.value.trim().length === 0)
+const sqlTooLong = computed(() => sqlDraft.value.length > SQL_MAX_LENGTH)
+const canSaveSql = computed(
+  () => canEditSql.value && sqlDirty.value && !sqlSaving.value && !sqlBlank.value && !sqlTooLong.value,
+)
+
+const unsavedGuard = useUnsavedGuard({ dirty: sqlDirty })
+
+function applyFields(ds: Dataset): void {
   form.name = ds.name
   form.description = ds.description ?? ''
   drafts.value = ds.fields.map(toDraft)
   clearFieldErrors()
 }
 
+function apply(ds: Dataset, options: { keepSqlDraft?: boolean } = {}): void {
+  const preserveDraft = Boolean(options.keepSqlDraft && sqlDirty.value)
+  dataset.value = ds
+  applyFields(ds)
+  if (ds.kind === 'SQL' && auth.can('dataset.sql')) {
+    savedSql.value = ds.sql ?? ''
+    if (!preserveDraft) sqlDraft.value = savedSql.value
+  } else {
+    savedSql.value = ''
+    sqlDraft.value = ''
+    if (tab.value === 'sql') tab.value = 'fields'
+  }
+  if (!preserveDraft) sqlError.value = null
+}
+
 async function load(): Promise<void> {
+  dryRunController?.abort()
+  dryRunController = null
+  sqlDryRunning.value = false
+  sqlDryRunResult.value = null
+  sqlError.value = null
   dataset.value = null
   const id = props.datasetId
   try {
@@ -90,9 +146,20 @@ async function load(): Promise<void> {
   } catch (e) {
     if (disposed || id !== props.datasetId) return
     handleApiError(e)
-    void router.push(LIST_ROUTE)
+    void unsavedGuard.runWithoutGuard(() => router.push(LIST_ROUTE))
   }
 }
+
+watch(canEditSql, (allowed) => {
+  // Only drop SQL tab/draft when a loaded dataset is not editable as SQL (ignore transient null while reloading).
+  if (!allowed && dataset.value !== null) {
+    savedSql.value = ''
+    sqlDraft.value = ''
+    sqlDryRunResult.value = null
+    sqlError.value = null
+    if (tab.value === 'sql') tab.value = 'fields'
+  }
+})
 
 // "重新加载（放弃我的修改）" of the conflict dialog (PRD §2.7).
 useConflictReload(() => load())
@@ -148,21 +215,89 @@ async function save(): Promise<void> {
       version: ds.version,
     })
     if (disposed || props.datasetId !== ds.id) return
-    apply(saved)
+    apply(saved, { keepSqlDraft: true })
     ElMessage.success('已保存')
   } catch (e) {
     // Left the page, or moved on to another dataset: this answer is about one no longer shown.
     if (disposed || props.datasetId !== ds.id) return
     handleApiError(e, { onFieldErrors })
     // Someone deleted it meanwhile: nothing left to edit.
-    if (isApiError(e) && e.code === 'NOT_FOUND') void router.push(LIST_ROUTE)
+    if (isApiError(e) && e.code === 'NOT_FOUND') void unsavedGuard.runWithoutGuard(() => router.push(LIST_ROUTE))
   } finally {
     saving.value = false
   }
 }
 
 function revert(): void {
-  if (dataset.value) apply(dataset.value)
+  if (dataset.value) applyFields(dataset.value)
+}
+
+async function runSqlDryRun(sql: string): Promise<void> {
+  const ds = dataset.value
+  if (!ds || !canEditSql.value) return
+  dryRunController?.abort()
+  const c = new AbortController()
+  dryRunController = c
+  sqlDryRunning.value = true
+  sqlError.value = null
+  try {
+    const result = await dryRunSqlDataset({ datasourceId: ds.datasourceId, sql }, c.signal)
+    if (disposed || dryRunController !== c || props.datasetId !== ds.id) return
+    sqlDryRunResult.value = result
+  } catch (e) {
+    if (disposed || isAbortError(e) || dryRunController !== c || props.datasetId !== ds.id) return
+    if (isApiError(e) && e.code === 'UNAUTHENTICATED') return
+    sqlError.value = e
+  } finally {
+    if (dryRunController === c) {
+      sqlDryRunning.value = false
+      dryRunController = null
+    }
+  }
+}
+
+async function saveSql(): Promise<void> {
+  const ds = dataset.value
+  if (!ds || !canSaveSql.value) return
+  sqlSaving.value = true
+  sqlError.value = null
+  try {
+    const saved = await updateSqlDatasetSql(ds.id, { sql: sqlDraft.value, version: ds.version })
+    if (disposed || props.datasetId !== ds.id) return
+    apply(saved)
+    ElMessage.success('已保存 SQL')
+  } catch (e) {
+    if (disposed || props.datasetId !== ds.id) return
+    if (isApiError(e) && e.code === 'UNAUTHENTICATED') return
+    if (isApiError(e) && e.code === 'DATASET_FIELD_IN_USE') {
+      useUiStore().openReferences(e)
+      return
+    }
+    if (isApiError(e) && e.code === 'VERSION_CONFLICT') {
+      handleApiError(e)
+      return
+    }
+    if (isApiError(e) && e.code === 'NOT_FOUND') {
+      handleApiError(e)
+      void unsavedGuard.runWithoutGuard(() => router.push(LIST_ROUTE))
+      return
+    }
+    if (
+      isSqlWorkbenchError(e) ||
+      (isApiError(e) && e.code === 'VALIDATION_FAILED' && e.fieldErrors.some((fe) => fe.field === 'sql'))
+    ) {
+      sqlError.value = e
+      return
+    }
+    handleApiError(e)
+  } finally {
+    sqlSaving.value = false
+  }
+}
+
+function revertSql(): void {
+  sqlDraft.value = savedSql.value
+  sqlError.value = null
 }
 
 async function remove(): Promise<void> {
@@ -173,9 +308,9 @@ async function remove(): Promise<void> {
   try {
     await deleteDataset(ds.id)
     ElMessage.success(`已删除「${ds.name}」`)
-    void router.push(LIST_ROUTE)
+    await unsavedGuard.runWithoutGuard(() => router.push(LIST_ROUTE))
   } catch (e) {
-    if (explainDeleteError(ds.name, e) === 'gone') void router.push(LIST_ROUTE)
+    if (explainDeleteError(ds.name, e) === 'gone') void unsavedGuard.runWithoutGuard(() => router.push(LIST_ROUTE))
   } finally {
     deleting.value = false
   }
@@ -189,6 +324,7 @@ watch(() => props.datasetId, () => void load(), { immediate: true })
 
 onBeforeUnmount(() => {
   disposed = true
+  dryRunController?.abort()
 })
 </script>
 
@@ -518,6 +654,48 @@ onBeforeUnmount(() => {
             />
           </div>
         </el-tab-pane>
+        <el-tab-pane
+          v-if="canEditSql && sqlDatasource"
+          label="SQL"
+          name="sql"
+          lazy
+        >
+          <div
+            class="dataset-detail-view__sql"
+            data-test="sql-tab-panel"
+          >
+            <SqlWorkbench
+              v-model="sqlDraft"
+              :datasource="sqlDatasource"
+              :result="sqlDryRunResult"
+              :error="sqlError"
+              :running="sqlDryRunning"
+              @dry-run="runSqlDryRun"
+              @clear-error="sqlError = null"
+            />
+            <div class="dataset-detail-view__sql-actions">
+              <span class="dataset-detail-view__sql-hint">
+                保存 SQL 将重新推导字段：保留列沿用原设置，新增列按默认值加入；移除已被引用的列将被阻止。
+              </span>
+              <el-button
+                :disabled="!sqlDirty || sqlSaving"
+                data-test="sql-revert"
+                @click="revertSql"
+              >
+                还原
+              </el-button>
+              <el-button
+                type="primary"
+                :loading="sqlSaving"
+                :disabled="!canSaveSql"
+                data-test="sql-save"
+                @click="saveSql"
+              >
+                保存 SQL
+              </el-button>
+            </div>
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </template>
   </section>
@@ -616,6 +794,26 @@ onBeforeUnmount(() => {
 /* PreviewTable fills its parent, so the parent needs a definite height (#144). */
 .dataset-detail-view__preview {
   height: 480px;
+}
+
+.dataset-detail-view__sql {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dataset-detail-view__sql-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.dataset-detail-view__sql-hint {
+  flex: 1;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 
 .dataset-detail-view__loading {

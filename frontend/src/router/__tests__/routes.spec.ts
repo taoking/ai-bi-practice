@@ -1,7 +1,7 @@
 // Every page route states who may enter (架构 #48 rule, PRD §1).
 import { describe, expect, it } from 'vitest'
 import type { RouteRecordRaw } from 'vue-router'
-import { queryId, routes } from '../routes'
+import { FORBIDDEN_ROUTE, NOT_FOUND_ROUTE, queryId, routes } from '../routes'
 
 interface FlatRoute {
   path: string
@@ -61,6 +61,20 @@ describe('route table meta.roles', () => {
     const route = pages.find((r) => r.path === path)
     expect(route, path).toBeDefined()
     expect(route?.record.meta?.roles).toEqual(roles)
+  })
+  it('the two catch-all routes stay last in order (not-found before forbidden, 架构 §3.2)', () => {
+    const layoutChildren = routes.find((r) => r.path === '/')?.children ?? []
+    const lastTwo = layoutChildren.slice(-2)
+    expect(lastTwo.map((r) => [r.path, r.name])).toEqual([
+      [':pathMatch(.*)*', NOT_FOUND_ROUTE],
+      [':pathMatch(.*)*', FORBIDDEN_ROUTE],
+    ])
+  })
+
+  it('/datasets/new-sql is mounted to the real page with ADMIN-only role (#187)', () => {
+    const route = pages.find((r) => r.path === '/datasets/new-sql')
+    expect(route?.record.name).toBe('dataset-new-sql')
+    expect(route?.record.meta?.roles).toEqual(['ADMIN'])
   })
 })
 
