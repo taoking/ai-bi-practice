@@ -507,7 +507,6 @@ class SqlDatasetIT {
         ApiClient editor = loginAs(createUser("EDITOR"));
         ApiClient viewer = loginAs(createUser("VIEWER"));
         ApiClient anonWithCsrf = new ApiClient(port).withCsrf();
-        ApiClient anonNoCsrf = new ApiClient(port);
 
         Map<String, Object> createBody = Map.of(
                 "name", "越权测试", "datasourceId", pgReaderDs, "sql", "SELECT region_name FROM \"sample\".\"regions\"");
@@ -523,10 +522,13 @@ class SqlDatasetIT {
         assertError(anonWithCsrf.send(postJson("/api/datasets/sql/dry-run", dryRunBody)), 401, "UNAUTHENTICATED");
         assertError(anonWithCsrf.send(putJson("/api/datasets/" + existingId + "/sql", updateBody)), 401, "UNAUTHENTICATED");
 
-        // 2. Missing CSRF -> 403 CSRF_INVALID
-        assertError(anonNoCsrf.send(postJson("/api/datasets/sql", createBody)), 403, "CSRF_INVALID");
-        assertError(anonNoCsrf.send(postJson("/api/datasets/sql/dry-run", dryRunBody)), 403, "CSRF_INVALID");
-        assertError(anonNoCsrf.send(putJson("/api/datasets/" + existingId + "/sql", updateBody)), 403, "CSRF_INVALID");
+        // 2. Missing CSRF header -> 403 CSRF_INVALID (both unauthenticated and signed-in ADMIN)
+        assertError(new ApiClient(port).sendRaw(postJson("/api/datasets/sql", createBody)), 403, "CSRF_INVALID");
+        assertError(new ApiClient(port).sendRaw(postJson("/api/datasets/sql/dry-run", dryRunBody)), 403, "CSRF_INVALID");
+        assertError(new ApiClient(port).sendRaw(putJson("/api/datasets/" + existingId + "/sql", updateBody)), 403, "CSRF_INVALID");
+        assertError(admin.sendRaw(postJson("/api/datasets/sql", createBody)), 403, "CSRF_INVALID");
+        assertError(admin.sendRaw(postJson("/api/datasets/sql/dry-run", dryRunBody)), 403, "CSRF_INVALID");
+        assertError(admin.sendRaw(putJson("/api/datasets/" + existingId + "/sql", updateBody)), 403, "CSRF_INVALID");
 
         // 3. EDITOR -> 403 FORBIDDEN on all 3 endpoints
         assertError(editor.send(postJson("/api/datasets/sql", createBody)), 403, "FORBIDDEN");
@@ -614,12 +616,12 @@ class SqlDatasetIT {
         assertError(qualified, 422, "SQL_NOT_ALLOWED");
         assertThat(JSON.readTree(qualified.body()).at("/details/reason").asString()).isEqualTo("FUNCTION_NOT_ALLOWED");
 
-        // Unqualified table name in PG SQL dataset -> 422 SQL_NOT_ALLOWED (SCHEMA_REQUIRED)
+        // Unqualified table name in PG SQL dataset -> 422 SQL_NOT_ALLOWED (TABLE_SCHEMA_REQUIRED)
         HttpResponse<String> noSchema = admin.send(postJson("/api/datasets/sql/dry-run", Map.of(
                 "datasourceId", pgProbeDs,
                 "sql", "SELECT product_name FROM products")));
         assertError(noSchema, 422, "SQL_NOT_ALLOWED");
-        assertThat(JSON.readTree(noSchema.body()).at("/details/reason").asString()).isEqualTo("SCHEMA_REQUIRED");
+        assertThat(JSON.readTree(noSchema.body()).at("/details/reason").asString()).isEqualTo("TABLE_SCHEMA_REQUIRED");
     }
 
     // ---- helpers -------------------------------------------------------------------------------
