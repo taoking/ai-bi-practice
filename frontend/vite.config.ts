@@ -18,10 +18,12 @@ export default defineConfig(({ command, mode }) => ({
     environment: 'jsdom',
     server: {
       deps: {
-        // Let Vite transform Element Plus in tests too. Loaded by Node directly, its
-        // `import AsyncValidator from 'async-validator'` (a CJS package) gets the module
-        // object instead of the class, and el-form validation silently passes.
-        inline: ['element-plus'],
+        // Let Vite transform Element Plus and GridStack in tests too.
+        // - Element Plus: loaded by Node directly, its `import AsyncValidator from 'async-validator'`
+        //   (a CJS package) gets the module object instead of the class, and el-form validation silently passes.
+        // - GridStack 14.1.1: dist/gridstack.js is ESM without `"type": "module"` in package.json,
+        //   so Node cannot import it directly without Vite transforming it.
+        inline: ['element-plus', 'gridstack'],
       },
     },
   },
