@@ -3,13 +3,11 @@
 新会话接手：在本目录启动，先读本文件和 [CLAUDE.md](CLAUDE.md)，再 `gh issue list` / `gh pr list` 看看板。
 
 ## 当前状态
-- 阶段：**Sprint 3 进行中**（2026-12-04 开工）。计划见 [docs/05-迭代/Sprint-3.md](docs/05-迭代/Sprint-3.md)（#136，PR #151 已合并）；Sprint 2 记录见 [Sprint-2.md](docs/05-迭代/Sprint-2.md)
-- 计划当量 18.25（后 9.5 / 前 8.75），容量 10 / agent，无超量；issue #136～#150 已开
-- 已合并：#151 计划、#152 CI、#153（#138）、#154（#19）、#156（#144）、#157（#142 样例）、#158 / #160 / #163（#126、#89 小项）、#159（#139）、#162（#145）
-- 进行中：#140（PR #161，backend-dev 补表预览）；#146（frontend-dev）。下一步后端 #141，前端 #147
-- 判断 agent 是否已停：看对应远端分支和 `git worktree list` 里 worktree 的最后改动时间；用量上限打断后用 SendMessage 续做，不重派
-- #131 第 1 条已验证（PR #135 上 review-gate 来源 15368，PASS 后变绿）；剩文档部分
-- 带着的小项：#126、#131（文档）、#85、#89、#8、#9
+- 阶段：**Sprint 3 已完成（G3 2026-12-06 本地实机验收通过），准备启动 Sprint 4**。Sprint 3 记录见 [docs/05-迭代/Sprint-3.md](docs/05-迭代/Sprint-3.md)；关口决策见 [docs/07-工作流/关口记录.md](docs/07-工作流/关口记录.md)
+- **G3 结论**：1A 通过；2A 不砍线（Sprint 1～3 累计 R = 55.5 / 55.5 = 1.0，保持标准版全部 63 项进入 Sprint 4）；3A 容量维持 10 当量 / agent（允许前后端进度不均时借调空闲开发名额给较重一端），收尾记录合入后直接开 Sprint 4
+- **Sprint 3 成果**：后端 9.5/9.5（`#138`～`#143`）、前端 8.75/8.75（`#144`～`#148`）、QA `#149`（E2E 131/131 全绿，0 bug）、设计回写 `#150`（PR #173 + PR #174）全部合入 `main`；CI `contract` 比较 Sprint 3 全部 **36 / 36 操作 0 差异、0 未实现**
+- **当前看板**：0 open PR（除本收尾 PR）；仅剩 7 个 P2 计划外小项：`#155`、`#131`（文档）、`#126`（脚本单测）、`#89`（后端清理）、`#85`、`#9`、`#8`
+- **演示环境**：本机 `aibi`（`http://localhost:18100`）已基于最新 `main` 重建运行，元数据库卷 `v2 → v5` 升级完成；不用时 `docker compose stop`，**不要** `down -v`
 
 ## 阶段进度
 | 阶段 | 内容 | 状态 |
@@ -19,36 +17,28 @@
 | G1 | 取舍定版本 | ✅ 2026-11-30（10 题全选推荐：标准版 + 砍线，上限 6 个 Sprint） |
 | C 设计 | PRD、架构、数据模型、openapi.yaml、ADR | ✅ 2026-11-30（PR #13 评审 4 轮；PR #18 评审 2 轮） |
 | G2 | 设计评审 | ✅ 2026-11-30（通过，遗留 #19） |
-| D Sprint | 见 docs/05-迭代/ | Sprint 1 ✅（G3 2026-12-02）；Sprint 2 ✅（G3 2026-12-04）；Sprint 3 🔄（2026-12-04 开工） |
+| D Sprint | 见 docs/05-迭代/ | Sprint 1 ✅（G3 2026-12-02）；Sprint 2 ✅（G3 2026-12-04）；Sprint 3 ✅（G3 2026-12-06）；Sprint 4 ⬜（待规划开工） |
 | G4 / E | 发布 v1.0 | ⬜ |
 | F | 变更与演进 | ⬜ |
 
-## 下一步：Sprint 3
-顺序见 Sprint-3.md §4。
-1. #161 补完表预览 → 评审 → 合入；后端接着 #141 → #142 → #143。
-2. 前端 #146 → #147 → #148；联调按 Sprint-3.md §3.2 顺延到下一单。
-3. QA #149：按 Sprint-3.md §4，同步与表预览部分在 #139、#140、#144 都合入后开始。#139（PR #159）、#144（PR #156）已合入，只差 #140 的表预览（PR #161）。
-4. 各 PR 点名的设计回写点继续记成 #150 的评论；#126 还剩统筹者的脚本单测（见 #126 评论）；#155 有空做。
+## 下一步：Sprint 4（v1.0 最后一个开发 Sprint）
+依据《[取舍与版本方案](docs/01-方案探索/取舍与版本方案.md)》§4.1 与 Sprint 3 G3 决定（不砍线，保留全部 63 项）：
+1. **制订 Sprint 4 计划**（`docs/05-迭代/Sprint-4.md`）并拆开 issue：
+   - **后端（逐项约 7.625）**：`DS-16` SQL 安全校验（ADR-006 三层白名单）、`DT-02` SQL 数据集（子查询包裹 + 仅 ADMIN + 试运行/预览）、`DT-08` 字段取值枚举接口、`DB-01/03/04` 仪表盘 CRUD / 放入图表 / 全局筛选器与 `ExtraFilter` 接线、`UX-09` 删除返回引用详情列表 `details.references`、`AC-01` 越权；余力消化 `#89` / `#85`。
+   - **前端（逐项约 10.125）**：`CH-08` 饼/环图及类型切换迁移、`DT-14` + `DT-02` SQL 编辑器与 SQL 数据集页、`DB-01/02/03/04` 仪表盘 CRUD / 栅格布局 / 放入图表 / 全局筛选器（含 `DT-08` 字符串 `IN` 候选值下拉）、`UX-09` 删除引用列表提示、`AC-01`。
+   - **CI / 统筹**：`CONTRACT_SPRINT=4`（放开剩余 11 个操作至全部 47 个）、`#155` 等基础设施小项。
+   - **QA & 发布准备**：主链路全量 E2E（数据源 → 数据集 → 图表 → 仪表盘 → 全局筛选）、SQL 安全对抗用例、G3 报告、操作手册 `OP-14` 与发布制品 `OP-10` → G4 发布 v1.0。
+2. 沿用成功经验：前后端进度不一时可借调空闲名额并行推进（总开发 agent ≤ 2）；PR 合并前先本地验 `contract_scope.py`；回写按文档拆单；`review:pass` 严格由 `reviewer` 亲自打标。
 
 ## 未决与遗留
-- **#89**（后端 P2）已累积多条评审建议：MariaDB `@@version_comment`、MySQL 错误原文带客户端 IP、cause 链工具方法、PG NaN/Infinity 与超范围年份、PG DATE 截断在 Pacific/Apia 偏移、负偏移时区用例；第 2 条前端文案已随 PR #163 完成。#85（P2）未做；#126 只剩统筹者的脚本单测（见 #126 评论）。
-- GitHub 偶有延迟：加标签后 review-gate 运行晚几分钟才创建（期间显示红），或 PR 一个检查都不触发（关闭再重开）。先等，再 `gh run rerun`，不要推空提交（会让评审失效）。
-- 用量上限经常打断 agent：续做前先看 worktree 有没有未提交的改动；worktree 被清掉且分支没有提交时直接重派。
-
-## 待办
-- ✅ 越权测试已进 PRD §2.3 和章程 §6 DoD（#14）。
-- ✅ 契约扩展字段确为 `x-roles` / `x-owner-check`，与 reviewer.md 一致。
-- #15 Maven Wrapper：已随 #23 完成。
+- **#89**（后端 P2）：累计评审建议含 MariaDB `@@version_comment`、MySQL 错误原文清洗客户端 IP、PG NaN/Infinity 与超范围年份、PG DATE 截断 Pacific/Apia 偏移、负偏移时区用例、Jackson `USE_BIG_DECIMAL_FOR_FLOATS`、`SpecToIr` `fieldsById()` O(1)、`listSourceColumns` / `previewSourceTable` 注解校验与单语句 `LEFT JOIN`。
+- **其余 P2 小项**：`#155`（CI 缺工程文件应失败）、`#131`（review-gate 文档部分）、`#126`（`test_check_spec_samples.py` 等收尾）、`#85`（`LogSafeExceptions` 脱敏单测）、`#9`、`#8`。
+- **GitHub Actions 偶有延迟**：加标签后 review-gate 运行可能晚几分钟创建，或 PR 漏触发检查；先等，再 `gh run rerun`，不要推空提交（会让评审失效）。
+- **本机未跟踪文件**：仓库根有历史审查笔记 `plan.md`（未入库），提交时请按目录精确 `git add`，避免误提交。
 
 ## 备注
-- 本机开着一套演示环境（compose 项目 `aibi`，`http://localhost:18100`，配置在仓库根 `.env`，已被 .gitignore 忽略）。不用时 `docker compose stop`；**不要** `down -v`。
-- **review-gate 合并注意**：每个事件类型是独立的检查套件，只要有一个红色运行残留，分支保护就会拒绝合并。#55 合入后不再监听评审事件。在那之前开的 PR 如果还没合并 main，可能残留评审事件触发的红色运行，合并前用 `gh pr checks <号>` 确认，必要时 `gh run rerun <id>`。**合并后要确认 PR 状态是 MERGED，再清理 worktree、派下游任务**。
-- 本机网络慢：Docker Hub、npm 偶尔超时，Testcontainers 首次拉镜像可能超过 2 分钟；镜像都在本地时用 `--pull never`。
-- 已改用公开仓库 `taoking/ai-bi-practice`，`main` 开了分支保护（含管理员）：必过检查 docs / backend / frontend / e2e（Sprint 3 起，#137）/ review-gate，禁止 force push。
-- 同一账号不能 approve 自己的 PR，评审结论看 PR 评论里的 `VERDICT:` 行和 `review:pass` 标签；`review-gate` 检查把它变成了硬关卡。
-- 立项阶段已用 PR #1 端到端验证：review-gate 拦截未评审合并 → 评审 PASS 后放行 → 新提交自动撤销 → 复审 → 合并。
-- 本会话 agent 上下文经验：同一 PR 多轮修订续用同一 agent；新一批工作新开 agent（单个 agent 到 30 万 token 左右就该换）。
-- 旧私有仓库已删除（#2 已关）。合并一律 `--author-email <noreply>`，见 CLAUDE.md。
+- 本机演示环境：compose 项目 `aibi`，`http://localhost:18100`，配置在仓库根 `.env`（已被 `.gitignore` 忽略）。不用时 `docker compose stop`；**不要** `down -v`。
+- 本机网络慢：Docker Hub、npm 偶尔超时，镜像都在本地时 E2E 用 `E2E_PULL=never`。
+- 公开仓库 `taoking/ai-bi-practice`，`main` 分支保护（含管理员）：必过检查 `docs` / `backend` / `frontend` / `e2e` / `review-gate`（来源锁 GitHub Actions `15368`），禁止 force push。
+- 合并一律 `gh pr merge <号> --squash --delete-branch --author-email 12207705+taoking@users.noreply.github.com`，合并后确认 `MERGED` 再清 worktree 与派下游。
 - 提交作者统一用 GitHub noreply 邮箱（本仓库 git config 已设置）。
-- `/agents` 向导已被 Claude Code 移除；验证项目 agent 是否加载：在本目录新会话里问"列出你可用的 subagent 类型"。
-

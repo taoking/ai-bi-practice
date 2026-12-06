@@ -191,5 +191,37 @@
 | 2026-12-05 | D Sprint 3 | frontend-dev（续用 #145 那个） | 返工 PR #162 第 1 轮 | #145 / PR #162 | 完成，已合并 | 2 | 无 | 约 25.6 万 token，收尾 |
 | 2026-12-05 | D Sprint 3 | reviewer（续用） | 复审 PR #162 第 2 轮 | #145 / PR #162 | 完成，PASS（0 / 0 / 0），已合并 | 2 | 无 | |
 | 2026-12-05 | D Sprint 3 | reviewer（续用） | 复审 PR #159 第 2 轮 | #139 / PR #159 | 完成，PASS（0 / 0 / 0），已合并 | 2 | 无 | |
-| 2026-12-05 | D Sprint 3 | frontend-dev（新开） | 图表编辑器页与配置面板 | #146 | 进行中 | 1 | 无 | 联调预计顺延 #147 |
-| 2026-12-05 | D Sprint 3 | backend-dev（续用 #140 那个） | 表预览（#159 合入后） | #140 / PR #161 | 进行中 | 1 | 无 | |
+| 2026-12-05 | D Sprint 3 | frontend-dev（新开） | 图表编辑器页与配置面板 | #146 / PR #165 | 完成，已合并 | 1 | 无 | 联调顺延 #147 |
+| 2026-12-05 | D Sprint 3 | backend-dev（续用 #140 那个） | 表预览（#159 合入后） | #140 / PR #161 | 完成前半与表预览，推 20c4aa3 | 1 | 无 | 单测 781 + 集成 696 |
+| 2026-12-05 | D Sprint 3 | reviewer（新开） | 审 PR #164（Sprint 3 第一批记录） | — / PR #164 | 完成，PASS，已合并 | 1 | 无 | |
+| 2026-12-05 | D Sprint 3 | reviewer（新开） | 审 PR #161（行数上限、超时与表预览） | #140 / PR #161 | 打回，CHANGES（必须 1 / 建议 3 / 疑问 1） | 1 | 统筹者裁决：不拆契约，Java QueryResult 加可选 ignoredFilterIds、导出补 CellValue、findQueryTable 改 JOIN | `contract` 因 `QueryResult` 导出差异变红 |
+| 2026-12-05 | D Sprint 3 | reviewer（新开） | 审 PR #165（图表编辑器与配置面板） | #146 / PR #165 | 完成，PASS（0 / 5 / 1），已合并 | 1 | 统筹者合并 PR #165、把 3 条建议记进 #147 / #148 / #150 | 本地 70 文件 986 用例全过 |
+| 2026-12-05 | D Sprint 3 | backend-dev（新开） | 返工 PR #161 第 1 轮（旧会话中断） | #140 / PR #161 | 中断，新会话接管 | 2 | 旧会话 09:08 跑完 697 集成测试后中断，未提交 | 改动保留在 `rework/140-r1` worktree |
+| 2026-12-05 | D Sprint 3 | backend-dev（新开） | 单表数据集、字段编辑与预览（旧会话中断） | #141 | 中断，新会话接管 | 1 | 旧会话 09:03 推 V4 `55707a2`、09:07 写完主体类后中断，未写测试 | 改动保留在 `feat/141-datasets` worktree |
+| 2026-12-05 | D Sprint 3 | backend-dev（新会话接管） | 核验并收尾 PR #161 返工 | #140 / PR #161 | 完成，推 c7675ba | 2 | 子 agent 推送审批超时，统筹者代提交推送与回复评论 | 783 单测 + 697 集成全绿；本地 oasdiff 23 操作 0 差异 |
+| 2026-12-05 | D Sprint 3 | reviewer（新开） | 复审 PR #161 第 2 轮 | #140 / PR #161 | 完成，PASS（0 / 0 / 0），已合并 | 2 | 无 | 6/6 CI 全绿（含 `contract`） |
+| 2026-12-05 | D Sprint 3 | frontend-dev（新开） | 编辑器取数与预览、列头排序 | #147 / PR #167 | 完成，已合并 | 1 | 子 agent `gh pr create` 审批超时，统筹者代建 PR #167 | 72 文件 1014 用例全绿；真实接口联调顺延 #148 |
+| 2026-12-05 | D Sprint 3 | reviewer（新开） | 审 PR #167（编辑器取数与预览） | #147 / PR #167 | 完成，PASS（0 / 3 / 0），已合并 | 1 | 3 条建议记进 #148 | 6/6 CI 全绿 |
+| 2026-12-05 | D Sprint 3 | qa（新开） | #149 第一部分：同步与表预览及越权 E2E | #149 / PR #166 | 完成，待评审 | 1 | 无 | 新增 11 条，本地 112 / 112 全绿 |
+| 2026-12-05 | D Sprint 3 | reviewer（新开） | 审 PR #166（#149 第一部分） | #149 / PR #166 | 打回，CHANGES（必须 2 / 建议 2 / 疑问 0） | 1 | 子 agent 发评审评论审批超时，统筹者代发其生成的 `/tmp/review-166.md` 与 `review:changes` | `regions` 无截断断言时机过早；手动同步后未等 `GET /tables` 重建树 |
+| 2026-12-05 | D Sprint 3 | qa（续用） | 返工 PR #166 第 1 轮 | #149 / PR #166 | 完成，已合并 | 2 | 统筹者代提交推送 `fe8d882` 与回复评论 | 本地与 CI 均为 112 / 112 全绿 |
+| 2026-12-05 | D Sprint 3 | reviewer（续用） | 复审 PR #166 第 2 轮 | #149 / PR #166 | 完成，PASS（0 / 0 / 0），已合并 | 2 | 无 | reviewer 亲自打标 `review:pass` |
+| 2026-12-05 | D Sprint 3 | backend-dev（新会话接管） | 续做 #141（合并 #140、补建表/预览/测试/越权） | #141 / PR #168 | 完成，待评审 | 1 | 统筹者代跑 `./mvnw verify` 与 `contract_scope.py` 并提交建 PR #168 | 实测抓出 PG `ON DELETE RESTRICT` 返回 `SQLSTATE 23001`；827 单测 + 721 集成 + 29 操作 0 差异 |
+| 2026-12-05 | D Sprint 3 | reviewer（新开） | 审 PR #168（单表数据集与预览） | #141 / PR #168 | 打回，CHANGES（必须 1 / 建议 2 / 疑问 0） | 1 | 无 | `IntegrityViolations.constraint` 未判 `sql.getSQLState() == null` 致 `Set.of().contains(null)` 抛 NPE |
+| 2026-12-05 | D Sprint 3 | backend-dev（续用） | 返工 PR #168 第 1 轮 | #141 / PR #168 | 完成，已合并 | 2 | 统筹者代跑 `./mvnw verify`、提交推送 `f7e86a2` 与回复评论 | 830 单测 + 721 集成全绿 |
+| 2026-12-05 | D Sprint 3 | reviewer（续用） | 复审 PR #168 第 2 轮 | #141 / PR #168 | 完成，PASS（0 / 0 / 0），已合并 | 2 | 无 | 6/6 CI 全绿 |
+| 2026-12-05 | D Sprint 3 | frontend-dev（新开） | 图表保存、列表、查看页与筛选排序（两阶段含真栈联调） | #148 / PR #172 | 完成，待评审 | 1 | 统筹者代建 PR #172 | 独立栈 `aibi-e2e-int-148` 9 项浏览器真接口联调一次全绿；77 文件 1070 用例 |
+| 2026-12-05 | D Sprint 3 | backend-dev（新开） | 规格解析、R1～R19 校验与规格 → IR | #142 / PR #169 | 完成，已合并 | 1 | 产品负责人授权前后端进度不一时可并行双后端；统筹者代跑 verify/contract 与建 PR #169 | 916 单测（含 44 样例）+ 727 集成全绿；4 样例双库核对 `expected.json` |
+| 2026-12-05 | D Sprint 3 | reviewer（新开） | 审 PR #169（规格校验与 IR） | #142 / PR #169 | 完成，PASS（0 / 2 / 0），已合并 | 1 | 2 条建议记进 #89 | 6/6 CI 全绿 |
+| 2026-12-05 | D Sprint 3 | backend-dev（新开） | 图表增删改查、V5、`chart_field_usage` 与 `/preview` `/data` | #143 / PR #171 | 完成，已合并 | 1 | 借调前端空闲名额与 #142 并行（零改动 `query/`）；统筹者代跑 verify/contract、先修 PR #170 解除 `oasdiff` 102 阻塞后建 PR #171 | 741 集成全绿；Sprint 3 全部 36 操作 0 差异、0 未实现 |
+| 2026-12-05 | D Sprint 3 | reviewer（新开） | 审 PR #170（统筹者 `contract_scope.py` 移除悬空 `discriminator.mapping`） | #126 / PR #170 | 完成，PASS（0 / 2 / 0），已合并 | 1 | 无 | 24/24 脚本单测含真实 `oasdiff` 分支变异测试全过 |
+| 2026-12-05 | D Sprint 3 | reviewer（新开） | 审 PR #171（图表 CRUD 与取数接口） | #143 / PR #171 | 完成，PASS（0 / 2 / 0），已合并 | 1 | 无 | 6/6 CI 全绿；Sprint 3 后端 9.5/9.5 全部收官 |
+| 2026-12-05 | D Sprint 3 | reviewer（新开） | 审 PR #172（图表保存、列表、查看与筛选排序） | #148 / PR #172 | 打回，CHANGES（必须 1 / 建议 2 / 疑问 0） | 1 | 无 | `FilterControl.vue` `DATE`/`DATETIME` `BETWEEN` 缺本地 start/end 草稿导致先选结束日期时错位覆盖 |
+| 2026-12-05 | D Sprint 3 | frontend-dev（续用） | 返工 PR #172 第 1 轮 | #148 / PR #172 | 完成，已合并 | 2 | 统筹者代发 PR #172 回复评论 | 77 文件 1073 用例全绿 |
+| 2026-12-05 | D Sprint 3 | reviewer（续用） | 复审 PR #172 第 2 轮 | #148 / PR #172 | 完成，PASS（0 / 1 / 0），已合并 | 2 | 无 | 6/6 CI 全绿；Sprint 3 前端 8.75/8.75 全部收官 |
+| 2026-12-05 | D Sprint 3 | architect（新开） | #150 第一单：架构与数据模型设计回写 | #150 / PR #173 | 完成，已合并 | 1 | 无 | 严格文件隔离，只改 `架构.md` 与 `数据模型.md`；核实 `POLL_MAX_RETRIES = 3` 退避次数 |
+| 2026-12-05 | D Sprint 3 | reviewer（新开） | 审 PR #173（架构与数据模型回写） | #150 / PR #173 | 完成，PASS（0 / 0 / 0），已合并 | 1 | 无 | 6/6 CI 全绿 |
+| 2026-12-05 | D Sprint 3 | architect（新开） | #150 第二单：PRD、openapi.yaml 与 order 样例回写 | #150 / PR #174 | 完成，已合并 | 1 | 遗留 P2 清理建议记进 #89；两单合入后关闭 #150 | 同步更新 `schema.d.ts` 与 `order/r01-version-before-structure.json` |
+| 2026-12-05 | D Sprint 3 | reviewer（新开） | 审 PR #174（PRD 与契约回写） | #150 / PR #174 | 完成，PASS（0 / 3 / 0），已合并 | 1 | 无 | 6/6 CI 全绿（前端 1074 / 后端单元 926） |
+| 2026-12-05 | D Sprint 3 | qa（新开） | #149 第二部分：两库主线 E2E、并发冲突、越权与 G3 报告 | #149 / PR #175 | 完成，已合并 | 1 | 子 agent `gh pr create` 审批超时，统筹者代建 PR #175 | 新增 19 条，全量 131 / 131 全绿，0 bug |
+| 2026-12-05 | D Sprint 3 | reviewer（新开） | 审 PR #175（#149 第二部分与 G3 报告） | #149 / PR #175 | 完成，PASS（0 / 3 / 0），已合并 | 1 | 无 | 6/6 CI 全绿（131 passed） |
