@@ -57,4 +57,38 @@ class DatasetFieldWriter {
                     ps.setLong(7, datasetId);
                 });
     }
+
+    /**
+     * Updates the inferred schema columns (and role / defaultAggregation if reset due to type incompatibility) of
+     * retained fields when a SQL dataset's SQL changes (数据模型 §3.7, US-33), keeping their IDs and user settings.
+     */
+    void updateSchema(long datasetId, List<DatasetField> fields) {
+        if (fields.isEmpty()) {
+            return;
+        }
+        jdbc.batchUpdate("""
+                UPDATE dataset_field
+                   SET ordinal = ?, db_type = ?, data_type = ?, tz_aware = ?, role = ?, default_aggregation = ?
+                 WHERE id = ? AND dataset_id = ?""", fields, BATCH_SIZE, (ps, f) -> {
+                    ps.setInt(1, f.ordinal());
+                    ps.setString(2, f.dbType());
+                    ps.setString(3, f.dataType().name());
+                    ps.setBoolean(4, f.tzAware());
+                    ps.setString(5, f.role().name());
+                    ps.setString(6, f.defaultAggregation() == null ? null : f.defaultAggregation().name());
+                    ps.setLong(7, f.id());
+                    ps.setLong(8, datasetId);
+                });
+    }
+
+    /** Deletes disappeared fields of a SQL dataset by primary key (数据模型 §3.7, US-33). */
+    void deleteByIds(long datasetId, List<Long> fieldIds) {
+        if (fieldIds.isEmpty()) {
+            return;
+        }
+        jdbc.batchUpdate("DELETE FROM dataset_field WHERE id = ? AND dataset_id = ?", fieldIds, BATCH_SIZE, (ps, id) -> {
+            ps.setLong(1, id);
+            ps.setLong(2, datasetId);
+        });
+    }
 }

@@ -35,20 +35,31 @@ public final class SpecToIr {
     }
 
     /**
-     * Translates {@code resolved} and {@code extraFilters} into an executable {@link QueryIr}.
+     * Translates {@code resolved} and {@code extraFilters} for a single-table dataset into an executable
+     * {@link QueryIr}.
      *
      * @param maxRows {@code BI_QUERY_MAX_ROWS}: caps chart-type default limits; an explicit spec {@code limit} above it
      *                is already rejected by R11
-     * @throws ExtraFilterException          when an {@link ExtraFilter} fails R4 / R8～R10 / R17 / R18
-     * @throws UnsupportedOperationException for SQL datasets until Sprint 4
+     * @throws ExtraFilterException     when an {@link ExtraFilter} fails R4 / R8～R10 / R17 / R18
+     * @throws IllegalArgumentException for SQL datasets (pass a validated {@link Source.SqlDataset} via the 4-arg
+     *                                  overload)
      */
     public static QueryIr toIr(ResolvedSpec resolved, List<ExtraFilter> extraFilters, int maxRows) {
         Objects.requireNonNull(resolved, "resolved");
+        return toIr(resolved, extraFilters, maxRows, tableSource(resolved.dataset()));
+    }
+
+    /**
+     * Translates {@code resolved} and {@code extraFilters} using the resolved {@link Source} (either
+     * {@link Source.Table} or a freshly validated {@link Source.SqlDataset}, ADR-006 §4 rule 9).
+     */
+    public static QueryIr toIr(ResolvedSpec resolved, List<ExtraFilter> extraFilters, int maxRows, Source source) {
+        Objects.requireNonNull(resolved, "resolved");
         Objects.requireNonNull(extraFilters, "extraFilters");
+        Objects.requireNonNull(source, "source");
 
         ChartSpec spec = resolved.spec();
         DatasetLookup.Dataset dataset = resolved.dataset();
-        Source source = toSource(dataset);
         Projection projection = toProjection(resolved);
         Condition filter = toFilter(resolved, extraFilters);
         List<SortKey> sorts = toSorts(resolved);
@@ -57,9 +68,9 @@ public final class SpecToIr {
         return new QueryIr(dataset.datasourceId(), source, projection, filter, sorts, limit);
     }
 
-    private static Source toSource(DatasetLookup.Dataset dataset) {
+    private static Source tableSource(DatasetLookup.Dataset dataset) {
         if (dataset.kind() != DatasetKind.TABLE) {
-            throw new UnsupportedOperationException("SQL datasets arrive in Sprint 4");
+            throw new IllegalArgumentException("SQL dataset requires a validated Source.SqlDataset");
         }
         return new Source.Table(dataset.schema(), dataset.table());
     }

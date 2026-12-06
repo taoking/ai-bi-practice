@@ -40,9 +40,22 @@ record Dataset(
                 now, now);
     }
 
+    /** A new SQL dataset (US-33); {@code sqlText} is the normalized SQL from {@code SqlGuard}. */
+    static Dataset newSql(String name, String description, long datasourceId, String sqlText, long ownerId,
+            Instant now) {
+        return new Dataset(null, name, description, DatasetKind.SQL, datasourceId, null, null, sqlText, ownerId, null,
+                now, now);
+    }
+
     /** Name and description replaced (PUT), with the request's version (ADR-005 rule 5). */
     Dataset withSettings(String newName, String newDescription, long requestVersion, Instant now) {
         return new Dataset(id, newName, newDescription, kind, datasourceId, sourceSchema, sourceTable, sqlText, ownerId,
+                requestVersion, createdAt, now);
+    }
+
+    /** SQL text replaced ({@code PUT /api/datasets/{id}/sql}), with the request's version (ADR-005 rule 5). */
+    Dataset withSql(String newSqlText, long requestVersion, Instant now) {
+        return new Dataset(id, name, description, kind, datasourceId, sourceSchema, sourceTable, newSqlText, ownerId,
                 requestVersion, createdAt, now);
     }
 }

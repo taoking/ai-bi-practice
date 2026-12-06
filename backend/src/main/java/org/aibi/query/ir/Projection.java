@@ -109,6 +109,21 @@ public sealed interface Projection {
     }
 
     /**
+     * Selects every column ({@code SELECT *}) of a subquery when the result columns are not known ahead of time
+     * (SQL dry-run and SQL field inference, 架构 §2.6.1). {@link #outputs()} is empty because columns are inferred
+     * from {@code ResultSetMetaData} at execution time.
+     */
+    record AllColumns() implements Projection {
+
+        public static final AllColumns INSTANCE = new AllColumns();
+
+        @Override
+        public List<Output> outputs() {
+            return List.of();
+        }
+    }
+
+    /**
      * One result column as the projection produces it.
      *
      * @param key     {@code d0}, {@code m0}, {@code c0}...; the request layer renames dimensions to series

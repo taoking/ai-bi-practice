@@ -1,5 +1,6 @@
 package org.aibi.dataset;
 
+import org.aibi.common.security.AdminOnly;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.EditorOrAdmin;
 import org.aibi.common.web.PageQuery;
@@ -28,17 +29,19 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
 
 /**
- * {@code /api/datasets/**} (openapi tag {@code datasets}, PRD US-30..US-32). Every operation is
- * {@code x-roles: [ADMIN, EDITOR]}; update and delete are {@code x-owner-check: true} (checked in the service).
+ * {@code /api/datasets/**} (openapi tag {@code datasets}, PRD US-30..US-34). Table dataset and read endpoints are
+ * {@code x-roles: [ADMIN, EDITOR]}; SQL dataset create / dry-run / update-sql endpoints are {@code x-roles: [ADMIN]}.
  */
 @RestController
 class DatasetController {
 
     private final DatasetService service;
+    private final SqlDatasetService sqlService;
     private final QueryService queries;
 
-    DatasetController(DatasetService service, QueryService queries) {
+    DatasetController(DatasetService service, SqlDatasetService sqlService, QueryService queries) {
         this.service = service;
+        this.sqlService = sqlService;
         this.queries = queries;
     }
 
@@ -57,6 +60,23 @@ class DatasetController {
     ResponseEntity<DatasetResponse> createTable(@Valid @RequestBody DatasetRequests.CreateTable body,
             @AuthenticationPrincipal CurrentUser user) {
         return ResponseEntity.status(HttpStatus.CREATED).body(service.createTable(body, user));
+    }
+
+    /** {@code createSqlDataset}: ADMIN only, 201 (PRD US-33). */
+    @AdminOnly
+    @PostMapping(path = "/api/datasets/sql", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    ResponseEntity<DatasetResponse> createSql(@Valid @RequestBody DatasetRequests.CreateSql body,
+            @AuthenticationPrincipal CurrentUser user) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(sqlService.create(body, user));
+    }
+
+    /** {@code dryRunSql}: ADMIN only, 200 (PRD US-33, US-34). */
+    @AdminOnly
+    @PostMapping(path = "/api/datasets/sql/dry-run", consumes = MediaType.APPLICATION_JSON_VALUE)
+    QueryResult dryRunSql(@Valid @RequestBody DatasetRequests.SqlDryRun body,
+            @AuthenticationPrincipal CurrentUser user) {
+        return sqlService.dryRun(body, user);
     }
 
     /** {@code getDataset}. */
@@ -81,6 +101,14 @@ class DatasetController {
     ResponseEntity<Void> delete(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
         service.delete(id, user);
         return ResponseEntity.noContent().build();
+    }
+
+    /** {@code updateDatasetSql}: ADMIN only, 200 (PRD US-33). */
+    @AdminOnly
+    @PutMapping(path = "/api/datasets/{id}/sql", consumes = MediaType.APPLICATION_JSON_VALUE)
+    DatasetResponse updateSql(@PathVariable("id") long id, @Valid @RequestBody DatasetRequests.UpdateSql body,
+            @AuthenticationPrincipal CurrentUser user) {
+        return sqlService.updateSql(id, body, user);
     }
 
     /** {@code previewDataset}: first 100 rows of the visible fields, headers labelled with display names. */

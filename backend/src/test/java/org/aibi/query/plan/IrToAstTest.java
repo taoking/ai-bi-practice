@@ -23,6 +23,8 @@ import org.aibi.query.sql.ast.OrderItem;
 import org.aibi.query.sql.ast.Param;
 import org.aibi.query.sql.ast.Predicate;
 import org.aibi.query.sql.ast.Select;
+import org.aibi.query.sqlguard.SqlGuard;
+import org.aibi.query.sqlguard.ValidatedSql;
 import org.junit.jupiter.api.Test;
 
 class IrToAstTest {
@@ -88,14 +90,32 @@ class IrToAstTest {
     }
 
     @Test
-    void sqlDatasetsAndMetricsAreNotSupportedYet() {
-        QueryIr dataset = new QueryIr(1, new Source.SqlDataset(7), new Projection.Detail(List.of(REGION)),
+    void sqlDatasetWrapsValidatedSqlAsSubqueryAndAllColumnsHandlesZeroAndPositiveLimits() {
+        SqlGuard guard = new SqlGuard();
+        ValidatedSql pgSql = guard.validate("SELECT region, amount FROM \"sample\".\"sales_orders\"", DatabaseKind.POSTGRESQL);
+        QueryIr dataset = new QueryIr(1, new Source.SqlDataset(pgSql), new Projection.Detail(List.of(REGION)),
                 Condition.none(), List.of(), 10);
+        Select select = IrToAst.convert(dataset);
+
+        assertThat(select.from()).isEqualTo(new FromItem.SubquerySource(pgSql, IrToAst.SUBQUERY_ALIAS));
+        assertThat(select.limit()).isEqualTo(OptionalInt.of(11));
+
+        // Dry-run: AllColumns with limit 100 -> SELECT * ... LIMIT 101
+        QueryIr dryRun = new QueryIr(1, new Source.SqlDataset(pgSql), Projection.AllColumns.INSTANCE,
+                Condition.none(), List.of(), 100);
+        Select dryRunSelect = IrToAst.convert(dryRun);
+        assertThat(dryRunSelect.projections()).containsExactly(Expr.AllColumns.INSTANCE);
+        assertThat(dryRunSelect.limit()).isEqualTo(OptionalInt.of(101));
+
+        // Field inference: AllColumns with limit 0 -> SELECT * ... LIMIT 0
+        QueryIr inference = new QueryIr(1, new Source.SqlDataset(pgSql), Projection.AllColumns.INSTANCE,
+                Condition.none(), List.of(), 0);
+        Select inferenceSelect = IrToAst.convert(inference);
+        assertThat(inferenceSelect.projections()).containsExactly(Expr.AllColumns.INSTANCE);
+        assertThat(inferenceSelect.limit()).isEqualTo(OptionalInt.of(0));
+
         QueryIr metric = new QueryIr(1, ORDERS, new Projection.Detail(List.of(REGION)), Condition.none(), List.of(), 10,
                 new MetricRef("gmv"));
-
-        assertThatThrownBy(() -> IrToAst.convert(dataset)).isInstanceOf(UnsupportedOperationException.class)
-                .hasMessageContaining("Sprint 4");
         assertThatThrownBy(() -> IrToAst.convert(metric)).isInstanceOf(UnsupportedOperationException.class);
     }
 

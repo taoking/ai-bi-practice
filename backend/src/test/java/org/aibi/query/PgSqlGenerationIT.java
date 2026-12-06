@@ -18,6 +18,7 @@ import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
+import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.Projection;
@@ -142,11 +143,15 @@ class PgSqlGenerationIT {
     @ParameterizedTest
     @MethodSource("samplesOnTheSampleSchema")
     void everySampleIrRunsOnPg(String name) {
-        QueryIr ir = IrSamples.load(name, reader);
+        QueryIr ir = IrSamples.load(name, reader, DatabaseKind.POSTGRESQL);
 
         QueryResult result = run(ir);
 
-        assertThat(result.columns()).hasSize(ir.projection().outputs().size());
+        if (ir.projection() instanceof Projection.AllColumns) {
+            assertThat(result.columns()).isNotEmpty();
+        } else {
+            assertThat(result.columns()).hasSize(ir.projection().outputs().size());
+        }
         assertThat(result.rowCount()).isLessThanOrEqualTo(ir.limit());
     }
 

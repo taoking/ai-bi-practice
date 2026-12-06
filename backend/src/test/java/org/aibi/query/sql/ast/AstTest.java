@@ -11,7 +11,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalInt;
 
+import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.result.Aggregation;
+import org.aibi.query.sqlguard.SqlGuard;
+import org.aibi.query.sqlguard.ValidatedSql;
 import org.junit.jupiter.api.Test;
 
 class AstTest {
@@ -52,6 +55,8 @@ class AstTest {
     void aggregatesDoNotNest() {
         Expr sum = new Expr.Aggregate(Aggregation.SUM, REGION);
         assertThatThrownBy(() -> new Expr.Aggregate(Aggregation.MAX, sum)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Expr.Aggregate(Aggregation.COUNT, Expr.AllColumns.INSTANCE))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -72,6 +77,23 @@ class AstTest {
         assertThat(new Select(List.of(REGION), ORDERS, NONE, List.of(), List.of(), OptionalInt.empty()).hasWhere()).isFalse();
         assertThat(new Select(List.of(REGION), ORDERS, new Predicate.IsNull(REGION, false), List.of(), List.of(),
                 OptionalInt.empty()).hasWhere()).isTrue();
+        // AllColumns (*) cannot mix with other projections, GROUP BY or ORDER BY.
+        assertThat(new Select(List.of(Expr.AllColumns.INSTANCE), ORDERS, NONE, List.of(), List.of(),
+                OptionalInt.of(0)).projections()).containsExactly(Expr.AllColumns.INSTANCE);
+        assertThatThrownBy(() -> new Select(List.of(Expr.AllColumns.INSTANCE, REGION), ORDERS, NONE, List.of(),
+                List.of(), OptionalInt.empty())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Select(List.of(Expr.AllColumns.INSTANCE), ORDERS, NONE, List.of(),
+                List.of(new OrderItem(REGION, OrderItem.Direction.ASC)), OptionalInt.empty()))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void subquerySourceRequiresValidatedSqlAndValidAlias() {
+        ValidatedSql pg = new SqlGuard().validate("SELECT 1 AS a", DatabaseKind.POSTGRESQL);
+        assertThat(new FromItem.SubquerySource(pg, "t").alias()).isEqualTo("t");
+        assertThatThrownBy(() -> new FromItem.SubquerySource(null, "t")).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new FromItem.SubquerySource(pg, "")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new FromItem.SubquerySource(pg, "a\0")).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
