@@ -104,9 +104,10 @@ final class FunctionWhitelist {
 
     /**
      * Validates a function call represented by multipart identifier segments (as returned by
-     * {@code Function.getMultipartName()} or {@link #splitQualifiedName(String)}).
+     * {@code Function.getMultipartName()} or {@link #splitQualifiedName(String)}) and returns the
+     * normalized lowercase function name.
      */
-    static void check(List<String> nameParts, DatabaseKind kind) {
+    static String check(List<String> nameParts, DatabaseKind kind) {
         Objects.requireNonNull(kind, "kind");
         if (nameParts == null || nameParts.isEmpty()) {
             throw new ApiException(
@@ -136,6 +137,7 @@ final class FunctionWhitelist {
         if (!isAllowed(normalizedName, kind)) {
             throw functionNotAllowed(normalizedName);
         }
+        return normalizedName;
     }
 
     /**
@@ -189,7 +191,7 @@ final class FunctionWhitelist {
         return "pg_catalog".equalsIgnoreCase(rawSchema);
     }
 
-    private static ApiException functionNotAllowed(String normalizedName) {
+    static ApiException functionNotAllowed(String normalizedName) {
         return new ApiException(
                 ErrorCode.SQL_NOT_ALLOWED,
                 "不允许调用函数: " + normalizedName,

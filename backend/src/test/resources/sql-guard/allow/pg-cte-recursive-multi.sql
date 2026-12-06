@@ -1,0 +1,4 @@
+# dialect: POSTGRESQL
+# expect: ALLOW
+---
+WITH RECURSIVE a AS (SELECT 1 AS n), b AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM b WHERE n < 5) SELECT * FROM b

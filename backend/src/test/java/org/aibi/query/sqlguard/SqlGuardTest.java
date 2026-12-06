@@ -190,6 +190,73 @@ class SqlGuardTest {
         assertThat(guard.validate("SELECT 'LOCK IN SHARE MODE' AS txt FROM orders", DatabaseKind.MYSQL)).isNotNull();
     }
 
+    @Test
+    void enforcesAllTableColumnsAndFunctionExtraClausesAndCastTypes() throws Exception {
+        // AllTableColumns subclass check must be reachable (not shadowed by AllColumns)
+        var ps = (net.sf.jsqlparser.statement.select.PlainSelect)
+                net.sf.jsqlparser.parser.CCJSqlParserUtil.parse("SELECT o.* FROM public.orders o");
+        var allTableCols = (net.sf.jsqlparser.statement.select.AllTableColumns) ps.getSelectItems().get(0).getExpression();
+        allTableCols.setReturningReferenceType(net.sf.jsqlparser.statement.ReturningReferenceType.NEW);
+        ApiException returningEx = catchThrowableOfType(ApiException.class,
+                () -> NodeWhitelist.validateStatement(ps, DatabaseKind.POSTGRESQL));
+        assertThat(returningEx).isNotNull();
+        assertThat(((SqlNotAllowedDetails) returningEx.details()).reason()).isEqualTo(SqlNotAllowedReason.FORBIDDEN_NODE);
+
+        // Function with extraKeyword / chainedParameters / havingClause / limit rejected
+        var fnPs = (net.sf.jsqlparser.statement.select.PlainSelect)
+                net.sf.jsqlparser.parser.CCJSqlParserUtil.parse("SELECT lower(name) FROM public.orders");
+        var fn = (net.sf.jsqlparser.expression.Function) fnPs.getSelectItems().get(0).getExpression();
+        fn.setExtraKeyword("IGNORE");
+        ApiException extraKwEx = catchThrowableOfType(ApiException.class,
+                () -> NodeWhitelist.validateStatement(fnPs, DatabaseKind.POSTGRESQL));
+        assertThat(extraKwEx).isNotNull();
+        assertThat(((SqlNotAllowedDetails) extraKwEx.details()).reason()).isEqualTo(SqlNotAllowedReason.FORBIDDEN_NODE);
+
+        // MySQL group_concat SEPARATOR with non-string expression (e.g. BINARY separator(1)) rejected
+        assertNotAllowed("SELECT group_concat(BINARY separator(1)) FROM orders",
+                DatabaseKind.MYSQL, SqlNotAllowedReason.FORBIDDEN_NODE);
+        // Legitimate MySQL group_concat SEPARATOR literal remains allowed
+        assertThat(guard.validate("SELECT group_concat(name ORDER BY id SEPARATOR ',') FROM orders",
+                DatabaseKind.MYSQL)).isNotNull();
+
+        // Legitimate CAST precision/scale remains allowed
+        assertThat(guard.validate(
+                "SELECT CAST(a AS VARCHAR(20)), CAST(b AS DECIMAL(10, 2)), CAST(c AS TIMESTAMP(6) WITH TIME ZONE), d::numeric(10, 2) FROM public.orders",
+                DatabaseKind.POSTGRESQL)).isNotNull();
+    }
+
+    @Test
+    void enforcesWithRecursiveMultiCteWithoutForwardReference() {
+        // Multi-CTE WITH RECURSIVE where second CTE is recursive: allowed
+        assertThat(guard.validate(
+                "WITH RECURSIVE a AS (SELECT 1 AS n), b AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM b WHERE n < 5) SELECT * FROM b",
+                DatabaseKind.POSTGRESQL)).isNotNull();
+
+        // Forward reference in WITH RECURSIVE (a referencing b before b is defined): rejected on PG
+        assertNotAllowed(
+                "WITH RECURSIVE a AS (SELECT * FROM b), b AS (SELECT 1 AS n) SELECT * FROM a",
+                DatabaseKind.POSTGRESQL, SqlNotAllowedReason.TABLE_SCHEMA_REQUIRED);
+    }
+
+    @Test
+    void niladicSessionFunctionsRejectedBareButAllowedWhenQuotedOrTableQualified() {
+        for (String bare : List.of("CURRENT_USER", "SESSION_USER", "CURRENT_CATALOG", "CURRENT_SCHEMA", "CURRENT_ROLE", "USER")) {
+            ApiException ex = catchThrowableOfType(ApiException.class,
+                    () -> guard.validate("SELECT " + bare + " FROM public.orders", DatabaseKind.POSTGRESQL));
+            assertThat(ex).as("Expected PG bare %s to be rejected", bare).isNotNull();
+            assertThat(ex.code()).isEqualTo(ErrorCode.SQL_NOT_ALLOWED);
+            SqlNotAllowedDetails d = (SqlNotAllowedDetails) ex.details();
+            assertThat(d.reason()).isEqualTo(SqlNotAllowedReason.FUNCTION_NOT_ALLOWED);
+            assertThat(d.function()).isEqualTo(bare.toLowerCase());
+        }
+        // Quoted or table-qualified column names remain allowed
+        assertThat(guard.validate("SELECT \"current_user\", \"user\", o.current_schema FROM public.orders o",
+                DatabaseKind.POSTGRESQL)).isNotNull();
+        // MySQL bare `user` can be a normal column name; `CURRENT_USER` is rejected
+        assertThat(guard.validate("SELECT user, `current_user`, o.current_schema FROM orders o",
+                DatabaseKind.MYSQL)).isNotNull();
+    }
+
     private void assertNotAllowed(String sql, DatabaseKind kind, SqlNotAllowedReason expectedReason) {
         ApiException ex = catchThrowableOfType(ApiException.class, () -> guard.validate(sql, kind));
         assertThat(ex).as("Expected %s for [%s]", expectedReason, sql).isNotNull();

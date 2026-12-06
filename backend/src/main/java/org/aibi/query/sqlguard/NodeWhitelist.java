@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import net.sf.jsqlparser.expression.AnalyticExpression;
 import net.sf.jsqlparser.expression.AnyComparisonExpression;
@@ -63,6 +64,7 @@ import net.sf.jsqlparser.expression.operators.relational.ParenthesedExpressionLi
 import net.sf.jsqlparser.schema.Column;
 import net.sf.jsqlparser.schema.Table;
 import net.sf.jsqlparser.statement.Statement;
+import net.sf.jsqlparser.statement.create.table.ColDataType;
 import net.sf.jsqlparser.statement.select.AllColumns;
 import net.sf.jsqlparser.statement.select.AllTableColumns;
 import net.sf.jsqlparser.statement.select.Distinct;
@@ -175,8 +177,18 @@ final class NodeWhitelist {
     private static final Set<String> MYSQL_SYSTEM_SCHEMAS = Set.of(
             "mysql", "information_schema", "performance_schema", "sys");
 
+    /** Aligned with ADR-006 §4.7 date/time whitelist (no current_time). */
     private static final Set<String> ALLOWED_TIME_KEYS = Set.of(
-            "current_date", "current_timestamp", "current_time");
+            "current_date", "current_timestamp");
+
+    /**
+     * SQL-standard niladic session functions parsed as bare {@link Column} nodes by JSqlParser 5.4.
+     * Rejected when unquoted and unqualified (quoted or table-qualified column references remain allowed).
+     */
+    private static final Set<String> FORBIDDEN_NILADIC_FUNCTIONS = Set.of(
+            "current_user", "session_user", "current_catalog", "current_schema", "current_role");
+
+    private static final Pattern DIGITS_ONLY = Pattern.compile("[0-9]+");
 
     private NodeWhitelist() {
     }
@@ -196,8 +208,11 @@ final class NodeWhitelist {
 
         Set<String> ctes = new HashSet<>(outerCtes);
         if (select.getWithItemsList() != null) {
+            // JSqlParser 5.4 sets recursive=true only on the first WithItem of a WITH RECURSIVE list.
+            boolean isRecursiveWith = select.getWithItemsList().stream()
+                    .anyMatch(item -> item != null && item.isRecursive());
             for (WithItem<?> item : select.getWithItemsList()) {
-                validateWithItem(item, kind, ctes);
+                validateWithItem(item, kind, ctes, isRecursiveWith);
             }
         }
 
@@ -241,7 +256,8 @@ final class NodeWhitelist {
         }
     }
 
-    private static void validateWithItem(WithItem<?> item, DatabaseKind kind, Set<String> ctes) {
+    private static void validateWithItem(WithItem<?> item, DatabaseKind kind, Set<String> ctes,
+            boolean isRecursiveWith) {
         if (item == null
                 || item.getWithFunctionDeclaration() != null
                 || !(item.getStatement() instanceof ParenthesedSelect cteSelect)) {
@@ -256,7 +272,7 @@ final class NodeWhitelist {
             }
         }
         String cteName = item.getAliasName() != null ? normalizeCteName(item.getAliasName(), kind) : null;
-        if (item.isRecursive() && cteName != null) {
+        if (isRecursiveWith && cteName != null) {
             ctes.add(cteName);
         }
         validateSelect(cteSelect, kind, ctes);
@@ -403,6 +419,7 @@ final class NodeWhitelist {
                 || table.getIndexHint() != null
                 || table.getSqlServerHints() != null
                 || table.getTimeTravel() != null
+                || table.getTimeTravelStrAfterAlias() != null
                 || table.isTableVariable()) {
             throw forbiddenNode();
         }
@@ -419,14 +436,14 @@ final class NodeWhitelist {
                         "不允许引用系统 schema 下的表",
                         SqlNotAllowedDetails.of(SqlNotAllowedReason.SYSTEM_SCHEMA_FORBIDDEN));
             }
-            if (rawDb != null) {
-                // 3-part table names (catalog.schema.table) are not permitted
+            if (rawDb != null || (table.getNameParts() != null && table.getNameParts().size() > 2)) {
+                // 3+-part table names (catalog.schema.table) are not permitted
                 throw forbiddenNode();
             }
             return;
         }
 
-        if (rawDb != null) {
+        if (rawDb != null || (table.getNameParts() != null && table.getNameParts().size() > 2)) {
             throw forbiddenNode();
         }
 
@@ -599,14 +616,19 @@ final class NodeWhitelist {
                     || col.getReturningReferenceType() != null) {
                 throw forbiddenNode();
             }
+            checkNiladicSessionFunction(col, kind);
+        } else if (expr instanceof AllTableColumns allTableCols) {
+            // Subclass must precede AllColumns; check both subclass and inherited fields.
+            if (allTableCols.getReturningReferenceType() != null
+                    || allTableCols.getExceptColumns() != null
+                    || allTableCols.getReplaceExpressions() != null
+                    || allTableCols.getExceptKeyword() != null) {
+                throw forbiddenNode();
+            }
         } else if (expr instanceof AllColumns allCols) {
             if (allCols.getExceptColumns() != null
                     || allCols.getReplaceExpressions() != null
                     || allCols.getExceptKeyword() != null) {
-                throw forbiddenNode();
-            }
-        } else if (expr instanceof AllTableColumns allTableCols) {
-            if (allTableCols.getReturningReferenceType() != null) {
                 throw forbiddenNode();
             }
         } else if (expr instanceof LongValue
@@ -651,6 +673,7 @@ final class NodeWhitelist {
             if (like.getOldOracleJoinSyntax() != 0 || like.getOraclePriorPosition() != 0) {
                 throw forbiddenNode();
             }
+            validateLikeKeyword(like.getLikeKeyWord(), kind);
             validateBinary(like, kind, ctes);
             if (like.getEscape() != null) {
                 validateExpression(like.getEscape(), kind, ctes);
@@ -730,6 +753,7 @@ final class NodeWhitelist {
             } else if (kind == DatabaseKind.MYSQL) {
                 throw forbiddenNode();
             }
+            validateColDataType(cast.getColDataType());
             validateExpression(cast.getLeftExpression(), kind, ctes);
         } else if (expr instanceof ExtractExpression extract) {
             validateExpression(extract.getExpression(), kind, ctes);
@@ -767,28 +791,42 @@ final class NodeWhitelist {
                 || fn.getKeep() != null
                 || fn.getAttribute() != null
                 || fn.getAttributeColumn() != null
-                || fn.getOnOverflowTruncate() != null) {
+                || fn.getOnOverflowTruncate() != null
+                || (fn.getChainedParameters() != null && !fn.getChainedParameters().isEmpty())
+                || fn.getHavingClause() != null
+                || fn.getLimit() != null
+                || fn.getExtraKeyword() != null) {
             throw forbiddenNode();
         }
-        FunctionWhitelist.check(fn.getMultipartName(), kind);
+        String normalizedName = FunctionWhitelist.check(fn.getMultipartName(), kind);
 
         validateExpressionList(fn.getParameters(), kind, ctes);
         validateExpressionList(fn.getNamedParameters(), kind, ctes);
-        validateExpressionList(fn.getChainedParameters(), kind, ctes);
         validateOrderBy(fn.getOrderByElements(), kind, ctes);
-        if (fn.getKeywordArguments() != null) {
-            for (Function.KeywordArgument kwArg : fn.getKeywordArguments()) {
-                validateExpression(kwArg.getExpression(), kind, ctes);
+        if (fn.getKeywordArguments() != null && !fn.getKeywordArguments().isEmpty()) {
+            // Only MySQL group_concat(... SEPARATOR '<literal>') is permitted to carry KeywordArguments.
+            // Other forms (e.g. BINARY sleep(5), VARIADIC pg_sleep(5)) are parsed as KeywordArgument(keyword=<fn>)
+            // and would bypass FunctionWhitelist if allowed.
+            if (kind != DatabaseKind.MYSQL
+                    || !"group_concat".equals(normalizedName)
+                    || fn.getKeywordArguments().size() != 1) {
+                throw forbiddenNode();
             }
+            Function.KeywordArgument kwArg = fn.getKeywordArguments().get(0);
+            if (!"SEPARATOR".equalsIgnoreCase(kwArg.getKeyword())
+                    || !(kwArg.getExpression() instanceof StringValue)) {
+                throw forbiddenNode();
+            }
+            validateExpression(kwArg.getExpression(), kind, ctes);
         }
-        if (fn.getHavingClause() != null) {
-            validateExpression(fn.getHavingClause().getExpression(), kind, ctes);
-        }
-        validateLimit(fn.getLimit(), kind, ctes);
     }
 
     private static void validateAnalyticExpression(AnalyticExpression ae, DatabaseKind kind, Set<String> ctes) {
-        if (ae.getKeep() != null || ae.getOnOverflowTruncate() != null) {
+        if (ae.getKeep() != null
+                || ae.getOnOverflowTruncate() != null
+                || ae.getHavingClause() != null
+                || ae.getLimit() != null
+                || (ae.getKeywordArguments() != null && !ae.getKeywordArguments().isEmpty())) {
             throw forbiddenNode();
         }
         FunctionWhitelist.check(FunctionWhitelist.splitQualifiedName(ae.getName()), kind);
@@ -802,14 +840,73 @@ final class NodeWhitelist {
         validateOrderBy(ae.getFuncOrderBy(), kind, ctes);
         validateWindowElement(ae.getWindowElement(), kind, ctes);
         validateWindowDefinition(ae.getWindowDefinition(), kind, ctes);
-        if (ae.getHavingClause() != null) {
-            validateExpression(ae.getHavingClause().getExpression(), kind, ctes);
+    }
+
+    private static void validateLikeKeyword(LikeExpression.KeyWord keyword, DatabaseKind kind) {
+        if (keyword == null || keyword == LikeExpression.KeyWord.LIKE) {
+            return;
         }
-        validateLimit(ae.getLimit(), kind, ctes);
-        if (ae.getKeywordArguments() != null) {
-            for (Function.KeywordArgument kwArg : ae.getKeywordArguments()) {
-                validateExpression(kwArg.getExpression(), kind, ctes);
+        if (kind == DatabaseKind.POSTGRESQL && keyword == LikeExpression.KeyWord.ILIKE) {
+            return;
+        }
+        throw forbiddenNode();
+    }
+
+    private static void validateColDataType(ColDataType dataType) {
+        if (dataType == null) {
+            return;
+        }
+        if (dataType.getArgumentsStringList() != null) {
+            for (String arg : dataType.getArgumentsStringList()) {
+                if (arg == null || !DIGITS_ONLY.matcher(arg.trim()).matches()) {
+                    throw forbiddenNode();
+                }
             }
+        }
+        String rawType = dataType.getDataType();
+        if (rawType != null && rawType.indexOf('(') >= 0) {
+            // Any parenthesized type modifier (e.g. VARCHAR (20), DECIMAL (10, 2), TIMESTAMP(6))
+            // may contain only integer digits, commas, and ASCII whitespace.
+            int depth = 0;
+            for (int i = 0; i < rawType.length(); i++) {
+                char c = rawType.charAt(i);
+                if (c == '(') {
+                    depth++;
+                    if (depth > 1) {
+                        throw forbiddenNode();
+                    }
+                } else if (c == ')') {
+                    depth--;
+                    if (depth < 0) {
+                        throw forbiddenNode();
+                    }
+                } else if (depth > 0 && !(c >= '0' && c <= '9') && c != ',' && c != ' ') {
+                    throw forbiddenNode();
+                }
+            }
+            if (depth != 0) {
+                throw forbiddenNode();
+            }
+        }
+    }
+
+    private static void checkNiladicSessionFunction(Column col, DatabaseKind kind) {
+        if (col.getTable() != null) {
+            return;
+        }
+        String raw = col.getColumnName();
+        if (raw == null || raw.isEmpty()) {
+            return;
+        }
+        // Quoted identifiers (e.g. "current_user" / `current_user`) refer to columns, not niladic functions.
+        char first = raw.charAt(0);
+        if (first == '"' || first == '`') {
+            return;
+        }
+        String lower = raw.toLowerCase(Locale.ROOT);
+        if (FORBIDDEN_NILADIC_FUNCTIONS.contains(lower)
+                || (kind == DatabaseKind.POSTGRESQL && "user".equals(lower))) {
+            throw FunctionWhitelist.functionNotAllowed(lower);
         }
     }
 
