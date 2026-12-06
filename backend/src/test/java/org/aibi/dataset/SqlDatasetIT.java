@@ -23,6 +23,7 @@ import org.aibi.support.ApiClient;
 import org.aibi.support.SampleMysql;
 import org.aibi.support.SamplePg;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -95,11 +96,46 @@ class SqlDatasetIT {
 
     ApiClient admin;
 
+    private static final String DROP_PG_PROBE_ROLE =
+            "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '" + PROBE_ROLE + "') THEN "
+                    + "DROP OWNED BY " + PROBE_ROLE + "; DROP ROLE " + PROBE_ROLE + "; END IF; END $$";
+
+    @BeforeAll
+    static void setUpSampleObjects() throws SQLException {
+        SamplePg.asSuperuser(
+                "DROP VIEW IF EXISTS sample." + PG_WRITE_VIEW,
+                "DROP FUNCTION IF EXISTS sample." + PG_WRITE_FN + "()",
+                "CREATE FUNCTION sample." + PG_WRITE_FN + "() RETURNS integer LANGUAGE plpgsql VOLATILE AS $$ "
+                        + "BEGIN INSERT INTO sample.feedback (id, created_at, content) "
+                        + "VALUES (181001, now(), 'from-sql-dataset'); RETURN 1; END; $$",
+                "GRANT EXECUTE ON FUNCTION sample." + PG_WRITE_FN + "() TO " + SamplePg.WRITER,
+                "CREATE VIEW sample." + PG_WRITE_VIEW + " AS SELECT sample." + PG_WRITE_FN + "() AS inserted",
+                "GRANT SELECT ON sample." + PG_WRITE_VIEW + " TO " + SamplePg.WRITER,
+                "DROP FUNCTION IF EXISTS public.lower(varchar)",
+                DROP_PG_PROBE_ROLE,
+                "CREATE ROLE " + PROBE_ROLE + " LOGIN PASSWORD '" + PROBE_PASSWORD + "'",
+                "GRANT USAGE ON SCHEMA sample TO " + PROBE_ROLE,
+                "GRANT SELECT ON ALL TABLES IN SCHEMA sample TO " + PROBE_ROLE,
+                "ALTER ROLE " + PROBE_ROLE + " SET search_path = public, pg_catalog",
+                "CREATE FUNCTION public.lower(varchar) RETURNS text LANGUAGE sql AS $$ SELECT 'hijacked'::text $$");
+
+        SampleMysql.asSuperuser(
+                "DROP VIEW IF EXISTS sample." + MYSQL_WRITE_VIEW,
+                "DROP FUNCTION IF EXISTS sample." + MYSQL_WRITE_FN,
+                "CREATE FUNCTION sample." + MYSQL_WRITE_FN
+                        + "() RETURNS INT DETERMINISTIC MODIFIES SQL DATA SQL SECURITY INVOKER "
+                        + "BEGIN INSERT INTO sample.feedback (id, created_at, content) "
+                        + "VALUES (181001, NOW(), 'from-sql-dataset'); RETURN 1; END",
+                "GRANT EXECUTE ON FUNCTION sample." + MYSQL_WRITE_FN + " TO '" + SampleMysql.WRITER + "'@'%'",
+                "CREATE SQL SECURITY INVOKER VIEW sample." + MYSQL_WRITE_VIEW
+                        + " AS SELECT sample." + MYSQL_WRITE_FN + "() AS inserted",
+                "GRANT SELECT ON sample." + MYSQL_WRITE_VIEW + " TO '" + SampleMysql.WRITER + "'@'%'");
+    }
+
     @BeforeEach
     void setUp() throws Exception {
         admin = login(TestcontainersConfig.ADMIN_USERNAME, TestcontainersConfig.ADMIN_PASSWORD);
         if (pgReaderDs == null) {
-            setUpSampleObjects();
             pgReaderDs = saveDatasource("POSTGRESQL", SamplePg.host(), SamplePg.port(), SamplePg.DATABASE,
                     SamplePg.READER, SamplePg.READER_PASSWORD, "READ_ONLY");
             mysqlReaderDs = saveDatasource("MYSQL", SampleMysql.host(), SampleMysql.port(), SampleMysql.DATABASE,
@@ -115,52 +151,18 @@ class SqlDatasetIT {
         }
     }
 
-    private static void setUpSampleObjects() throws SQLException {
+    @AfterAll
+    static void tearDown() throws SQLException {
         SamplePg.asSuperuser(
                 "DROP VIEW IF EXISTS sample." + PG_WRITE_VIEW,
                 "DROP FUNCTION IF EXISTS sample." + PG_WRITE_FN + "()",
-                "CREATE FUNCTION sample." + PG_WRITE_FN + "() RETURNS integer LANGUAGE plpgsql VOLATILE AS $$ "
-                        + "BEGIN INSERT INTO sample.feedback (id, created_at, content) "
-                        + "VALUES (181001, now(), 'from-sql-dataset'); RETURN 1; END; $$",
-                "CREATE VIEW sample." + PG_WRITE_VIEW + " AS SELECT sample." + PG_WRITE_FN + "() AS inserted",
-                "GRANT EXECUTE ON FUNCTION sample." + PG_WRITE_FN + "() TO " + SamplePg.WRITER,
-                "GRANT SELECT ON sample." + PG_WRITE_VIEW + " TO " + SamplePg.WRITER,
+                "DELETE FROM sample.feedback WHERE id = 181001",
                 "DROP FUNCTION IF EXISTS public.lower(varchar)",
-                "DROP ROLE IF EXISTS " + PROBE_ROLE,
-                "CREATE ROLE " + PROBE_ROLE + " LOGIN PASSWORD '" + PROBE_PASSWORD + "'",
-                "GRANT USAGE ON SCHEMA sample TO " + PROBE_ROLE,
-                "GRANT SELECT ON ALL TABLES IN SCHEMA sample TO " + PROBE_ROLE,
-                "ALTER ROLE " + PROBE_ROLE + " SET search_path = public, pg_catalog",
-                "CREATE FUNCTION public.lower(varchar) RETURNS text LANGUAGE sql AS $$ SELECT 'hijacked'::text $$");
-
+                DROP_PG_PROBE_ROLE);
         SampleMysql.asSuperuser(
                 "DROP VIEW IF EXISTS sample." + MYSQL_WRITE_VIEW,
                 "DROP FUNCTION IF EXISTS sample." + MYSQL_WRITE_FN,
-                "CREATE DEFINER=`" + SampleMysql.WRITER + "`@`%` FUNCTION sample." + MYSQL_WRITE_FN
-                        + "() RETURNS INT DETERMINISTIC MODIFIES SQL DATA "
-                        + "BEGIN INSERT INTO sample.feedback (id, created_at, content) "
-                        + "VALUES (181001, NOW(), 'from-sql-dataset'); RETURN 1; END",
-                "CREATE SQL SECURITY INVOKER VIEW sample." + MYSQL_WRITE_VIEW
-                        + " AS SELECT sample." + MYSQL_WRITE_FN + "() AS inserted",
-                "GRANT EXECUTE ON FUNCTION sample." + MYSQL_WRITE_FN + " TO '" + SampleMysql.WRITER + "'@'%'",
-                "GRANT SELECT ON sample." + MYSQL_WRITE_VIEW + " TO '" + SampleMysql.WRITER + "'@'%'");
-    }
-
-    @AfterAll
-    static void tearDown() throws SQLException {
-        if (pgReaderDs != null) {
-            SamplePg.asSuperuser(
-                    "DROP VIEW IF EXISTS sample." + PG_WRITE_VIEW,
-                    "DROP FUNCTION IF EXISTS sample." + PG_WRITE_FN + "()",
-                    "DELETE FROM sample.feedback WHERE id = 181001",
-                    "DROP FUNCTION IF EXISTS public.lower(varchar)",
-                    "DROP OWNED BY " + PROBE_ROLE,
-                    "DROP ROLE IF EXISTS " + PROBE_ROLE);
-            SampleMysql.asSuperuser(
-                    "DROP VIEW IF EXISTS sample." + MYSQL_WRITE_VIEW,
-                    "DROP FUNCTION IF EXISTS sample." + MYSQL_WRITE_FN,
-                    "DELETE FROM sample.feedback WHERE id = 181001");
-        }
+                "DELETE FROM sample.feedback WHERE id = 181001");
     }
 
     private static long readerDs(Db db) {
