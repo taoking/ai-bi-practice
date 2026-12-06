@@ -154,6 +154,7 @@ function onTimeGrain(zone: ZoneKey, index: number, grain: TimeGrain | null): voi
         :label="z.label"
         :items="itemsOf(modelValue, z.key)"
         :fields-by-id="fieldsById"
+        :dataset-id="datasetId"
         :dragging="drag !== null"
         :readonly="readonly"
         :zone-issues="placed.zones[z.key]"

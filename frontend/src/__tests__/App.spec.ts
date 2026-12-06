@@ -32,4 +32,24 @@ describe('App', () => {
     expect(document.body.textContent).toContain('重新加载（放弃我的修改）')
     wrapper.unmount()
   })
+
+  it('opens the references dialog for RESOURCE_IN_USE handled anywhere (US-72, 架构 §3.3)', async () => {
+    const wrapper = await mountApp()
+
+    handleApiError(
+      new ApiError(409, {
+        code: 'RESOURCE_IN_USE',
+        message: '资源正在使用中',
+        details: {
+          total: 1,
+          references: [{ type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者' }],
+        },
+      }),
+    )
+    await flushPromises()
+
+    expect(document.body.textContent).toContain('无法删除')
+    expect(document.body.textContent).toContain('各区域销售额')
+    wrapper.unmount()
+  })
 })

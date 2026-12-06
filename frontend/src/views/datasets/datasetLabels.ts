@@ -1,8 +1,10 @@
 // Texts and the delete flow shared by the dataset list and detail pages (PRD US-30, US-72).
 import { ElMessageBox } from 'element-plus'
 import { isApiError } from '../../api/errors'
-import type { DatasetSummary, ResourceInUseDetails } from '../../api/types'
+import type { DatasetSummary } from '../../api/types'
+import { useUiStore } from '../../stores/ui'
 import { handleApiError } from '../../utils/handleError'
+import { extractResourceInUse } from '../../utils/references'
 
 /** "sample.orders" for a table dataset; "SQL" for a SQL dataset (Sprint 4). */
 export function sourceLabel(ds: Pick<DatasetSummary, 'kind' | 'source'>): string {
@@ -30,26 +32,26 @@ export function confirmDelete(name: string): Promise<boolean> {
   )
 }
 
-function inUseCount(details: unknown): number {
-  const d = details as Partial<ResourceInUseDetails> | undefined
-  return typeof d?.total === 'number' ? d.total : 0
-}
-
 /**
- * Shows why a delete failed. 409 `RESOURCE_IN_USE` (charts or dashboard filters use it): Sprint 3
- * has no reference list yet (US-72, from the foreign key), so it says what to do. Returns `gone`
- * for 404 (someone deleted it first) so the caller can leave or refresh.
+ * Shows why a delete failed.
+ * - 409 `RESOURCE_IN_USE` (referenced by charts or dashboard filters, US-72): opens the shared
+ *   references dialog with clickable items (or a fallback notice when no list was returned).
+ * - 404 `NOT_FOUND`: returns `'gone'` so the caller can leave or refresh.
  */
 export function explainDeleteError(name: string, e: unknown): 'in-use' | 'gone' | 'other' {
   if (isApiError(e) && e.code === 'RESOURCE_IN_USE') {
-    const count = inUseCount(e.details)
-    const used = count > 0 ? `被 ${count} 个图表或仪表盘筛选器引用` : '仍被图表或仪表盘筛选器引用'
-    void confirmed(
-      ElMessageBox.alert(`「${name}」${used}，不能删除。先删除引用它的图表或筛选器，再删除它。`, '无法删除', {
-        type: 'warning',
-        confirmButtonText: '知道了',
-      }),
-    )
+    const { references, total } = extractResourceInUse(e.details)
+    const count = Math.max(total, references.length)
+    useUiStore().openReferences({
+      title: '无法删除',
+      summary:
+        count > 0
+          ? `「${name}」被 ${count} 个图表或仪表盘筛选器引用，不能删除。`
+          : `「${name}」仍被图表或仪表盘筛选器引用，不能删除。`,
+      hint: '先删除引用它的图表或筛选器，再删除它。',
+      references,
+      total,
+    })
     return 'in-use'
   }
   handleApiError(e)

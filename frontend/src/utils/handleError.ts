@@ -14,8 +14,10 @@ export interface HandleErrorOptions {
 }
 
 export type VersionConflictHandler = (err: ApiError) => void
+export type ReferencesHandler = (err: ApiError) => void
 
 let versionConflictHandler: VersionConflictHandler | null = null
+let referencesHandler: ReferencesHandler | null = null
 
 /**
  * Hook for the version-conflict dialog (#32, PRD §2.7). Until something registers,
@@ -25,6 +27,17 @@ export function setVersionConflictHandler(handler: VersionConflictHandler): () =
   versionConflictHandler = handler
   return () => {
     if (versionConflictHandler === handler) versionConflictHandler = null
+  }
+}
+
+/**
+ * Hook for the references dialog (#185, PRD US-72, 架构 §3.3). Until something registers,
+ * `RESOURCE_IN_USE` / `DATASET_FIELD_IN_USE` falls back to the normal toast.
+ */
+export function setReferencesHandler(handler: ReferencesHandler): () => void {
+  referencesHandler = handler
+  return () => {
+    if (referencesHandler === handler) referencesHandler = null
   }
 }
 
@@ -53,6 +66,13 @@ export function handleApiError(e: unknown, options: HandleErrorOptions = {}): vo
     case 'VERSION_CONFLICT':
       if (versionConflictHandler) {
         versionConflictHandler(e)
+        return
+      }
+      break
+    case 'RESOURCE_IN_USE':
+    case 'DATASET_FIELD_IN_USE':
+      if (referencesHandler) {
+        referencesHandler(e)
         return
       }
       break

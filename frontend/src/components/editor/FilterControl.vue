@@ -1,9 +1,13 @@
 <script setup lang="ts">
-// Operator picker and value input(s) for one chart-level filter (PRD US-40, US-52).
-// Lists only the operators allowed for the field's data type; string `IN`/`NOT_IN` uses
-// comma-separated manual input in Sprint 3 (US-35 candidate values arrive in Sprint 4).
-import { computed, ref, watch } from 'vue'
+// Operator picker and value input(s) for one chart-level filter (PRD US-35, US-40, US-52).
+// Lists only the operators allowed for the field's data type; string `IN`/`NOT_IN` uses a
+// remote-searchable multi-select backed by `GET /api/datasets/{id}/fields/{fieldId}/values` with
+// `allow-create` so manual input always stays available (e.g. when candidates are truncated or
+// unavailable). Numeric `IN` keeps comma-separated manual input.
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElButton, ElDatePicker, ElInput, ElOption, ElSelect } from 'element-plus'
+import { listDatasetFieldValues } from '../../api/endpoints/datasets'
+import { isAbortError } from '../../api/errors'
 import type { DatasetField, DataType, Filter, FilterOperator, ScalarValue } from '../../api/types'
 import { OPERATOR_LABELS, operatorsFor } from './fieldZoneState'
 import {
@@ -16,13 +20,20 @@ import {
   parseScalarInput,
 } from './filterState'
 
+/** Debounce for remote candidate search (`q`, US-35). */
+const CANDIDATE_SEARCH_DEBOUNCE_MS = 250
+/** Max length of `ValuesQ` in openapi.yaml. */
+const MAX_VALUES_Q = 64
+
 const props = withDefaults(
   defineProps<{
     filter: Filter
     field?: DatasetField
+    /** Dataset ID for fetching string `IN`/`NOT_IN` candidate values (US-35). */
+    datasetId?: number
     readonly?: boolean
   }>(),
-  { field: undefined, readonly: false },
+  { field: undefined, datasetId: undefined, readonly: false },
 )
 
 const emit = defineEmits<{
@@ -37,6 +48,139 @@ const allowedOperators = computed<readonly FilterOperator[]>(() =>
 )
 const kind = computed(() => filterValueKind(props.filter.operator))
 const values = computed<readonly ScalarValue[]>(() => props.filter.values ?? [])
+const isStringList = computed(() => kind.value === 'list' && dataType.value === 'STRING')
+const canFetchCandidates = computed(
+  () => isStringList.value && props.datasetId !== undefined && !props.readonly,
+)
+
+// ---- String IN / NOT_IN candidate dropdown (US-35, US-52) ----
+
+const candidates = ref<string[]>([])
+const candidatesLoading = ref(false)
+const candidatesTruncated = ref(false)
+const candidatesError = ref<string | null>(null)
+const candidatesLoaded = ref(false)
+let lastQuery = ''
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+let candidatesController: AbortController | null = null
+
+const stringListValues = computed<string[]>(() => values.value.map((v) => String(v)))
+
+const stringListOptions = computed<string[]>(() => {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const v of candidates.value) {
+    if (!seen.has(v)) {
+      seen.add(v)
+      out.push(v)
+    }
+  }
+  for (const v of stringListValues.value) {
+    if (!seen.has(v)) {
+      seen.add(v)
+      out.push(v)
+    }
+  }
+  return out
+})
+
+function cancelCandidateFetch(): void {
+  if (searchTimer !== null) {
+    clearTimeout(searchTimer)
+    searchTimer = null
+  }
+  candidatesController?.abort()
+  candidatesController = null
+  candidatesLoading.value = false
+}
+
+function resetCandidates(): void {
+  cancelCandidateFetch()
+  candidates.value = []
+  candidatesTruncated.value = false
+  candidatesError.value = null
+  candidatesLoaded.value = false
+  lastQuery = ''
+}
+
+watch(
+  () => [props.datasetId, props.filter.fieldId, isStringList.value] as const,
+  () => resetCandidates(),
+)
+
+onBeforeUnmount(() => cancelCandidateFetch())
+
+async function fetchCandidates(q: string): Promise<void> {
+  if (!canFetchCandidates.value || props.datasetId === undefined) return
+  cancelCandidateFetch()
+  const c = new AbortController()
+  candidatesController = c
+  candidatesLoading.value = true
+  candidatesError.value = null
+  try {
+    const res = await listDatasetFieldValues(
+      props.datasetId,
+      props.filter.fieldId,
+      q ? { q } : {},
+      c.signal,
+    )
+    if (candidatesController !== c) return
+    const seen = new Set<string>()
+    const next: string[] = []
+    for (const v of res.values) {
+      const s = String(v)
+      if (!seen.has(s)) {
+        seen.add(s)
+        next.push(s)
+      }
+    }
+    candidates.value = next
+    candidatesTruncated.value = res.truncated
+    candidatesLoaded.value = true
+    lastQuery = q
+  } catch (e) {
+    if (candidatesController !== c || isAbortError(e)) return
+    candidatesError.value = '候选值加载失败，可直接输入后回车添加'
+  } finally {
+    if (candidatesController === c) {
+      candidatesLoading.value = false
+      candidatesController = null
+    }
+  }
+}
+
+function onDropdownVisibleChange(visible: boolean): void {
+  if (!visible || !canFetchCandidates.value) return
+  if (!candidatesLoaded.value || lastQuery !== '') {
+    void fetchCandidates('')
+  }
+}
+
+function onCandidateSearch(raw: string): void {
+  if (!canFetchCandidates.value) return
+  if (searchTimer !== null) {
+    clearTimeout(searchTimer)
+    searchTimer = null
+  }
+  const q = raw.trim().slice(0, MAX_VALUES_Q)
+  searchTimer = setTimeout(() => {
+    searchTimer = null
+    void fetchCandidates(q)
+  }, CANDIDATE_SEARCH_DEBOUNCE_MS)
+}
+
+function onStringListChange(next: string[]): void {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of next) {
+    if (item === '' || seen.has(item)) continue
+    seen.add(item)
+    out.push(item)
+  }
+  emit('values', out)
+}
+
+// ---- DATETIME whole-day vs exact-timestamp mode ----
 
 // DATETIME supports YYYY-MM-DD (whole day) or YYYY-MM-DDTHH:mm:ss (exact timestamp);
 // preserve the format of an already-saved filter without silently rewriting it.
@@ -277,7 +421,58 @@ const boolValue = computed<boolean | ''>(() => (typeof values.value[0] === 'bool
         />
       </div>
 
-      <!-- IN / NOT_IN (comma-separated manual input) -->
+      <!-- STRING IN / NOT_IN: remote-searchable multi-select with manual entry (US-35, US-52) -->
+      <div
+        v-else-if="isStringList"
+        class="filter-control__list-wrap"
+      >
+        <el-select
+          class="filter-control__list-select"
+          size="small"
+          multiple
+          filterable
+          allow-create
+          default-first-option
+          remote-show-suffix
+          :reserve-keyword="false"
+          :remote="canFetchCandidates"
+          :remote-method="canFetchCandidates ? onCandidateSearch : undefined"
+          :loading="candidatesLoading"
+          :disabled="readonly"
+          :model-value="stringListValues"
+          placeholder="选择或输入值"
+          no-data-text="暂无候选值，可直接输入后回车添加"
+          no-match-text="无匹配候选值，按回车直接添加"
+          :aria-label="`${fieldLabel}的筛选值列表`"
+          data-test="filter-list-select"
+          @visible-change="onDropdownVisibleChange"
+          @update:model-value="onStringListChange"
+        >
+          <el-option
+            v-for="opt in stringListOptions"
+            :key="opt"
+            :value="opt"
+            :label="opt"
+            data-test="filter-candidate-option"
+          />
+        </el-select>
+        <p
+          v-if="candidatesTruncated"
+          class="filter-control__hint"
+          data-test="filter-candidates-truncated"
+        >
+          候选值过多，仅显示前 {{ candidates.length }} 项，可输入关键词搜索或直接输入后回车添加
+        </p>
+        <p
+          v-else-if="candidatesError"
+          class="filter-control__hint filter-control__hint--error"
+          data-test="filter-candidates-error"
+        >
+          {{ candidatesError }}
+        </p>
+      </div>
+
+      <!-- Numeric IN (comma-separated manual input) -->
       <el-input
         v-else-if="kind === 'list'"
         class="filter-control__value"
@@ -323,6 +518,29 @@ const boolValue = computed<boolean | ''>(() => (typeof values.value[0] === 'bool
 .filter-control__value {
   flex: 1;
   min-width: 110px;
+}
+
+.filter-control__list-wrap {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 140px;
+}
+
+.filter-control__list-select {
+  width: 100%;
+}
+
+.filter-control__hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--el-text-color-secondary);
+}
+
+.filter-control__hint--error {
+  color: var(--el-color-warning);
 }
 
 .filter-control__between,

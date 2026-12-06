@@ -121,3 +121,27 @@ export const kpiTarget = markFixture({
   truncated: false,
   limit: 1,
 } satisfies QueryResult, FIXTURE_MARKER)
+
+/** Result for spec-samples/valid/pie-region.json: SUM(quantity) by region, limit 50. */
+export const pieRegionQuantity = markFixture({
+  columns: [
+    { key: 'd0', kind: 'DIMENSION', fieldId: 101, label: '区域', dataType: 'STRING' },
+    {
+      key: 'm0',
+      kind: 'MEASURE',
+      fieldId: 105,
+      label: '数量',
+      dataType: 'INTEGER',
+      aggregation: 'SUM',
+    },
+  ],
+  rows: [
+    ['华东', 520],
+    ['华北', 310],
+    ['华南', 160],
+    [null, 10],
+  ],
+  rowCount: 4,
+  truncated: false,
+  limit: 50,
+} satisfies QueryResult, FIXTURE_MARKER)

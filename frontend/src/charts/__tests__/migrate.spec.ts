@@ -1,7 +1,7 @@
 // Switching between bar, line, table and KPI (US-50 "切换类型"): what each module's `migrateFrom`
 // keeps and what it reports in `dropped`. Table-specific cases are in table/__tests__.
 import { describe, expect, it } from 'vitest'
-import type { BarChartSpec, ChartSpec, KpiChartSpec, LineChartSpec, TableChartSpec } from '../../api/types'
+import type { BarChartSpec, ChartSpec, KpiChartSpec, LineChartSpec, PieChartSpec, TableChartSpec } from '../../api/types'
 import type { SpecField, SpecValidationContext } from '../../spec/validate'
 import { chartTypes } from '../index'
 
@@ -82,8 +82,19 @@ const kpi: KpiChartSpec = {
   options: { target: 100000 },
 }
 
+const pie: PieChartSpec = {
+  specVersion: 1,
+  datasetId: 1,
+  chartType: 'PIE',
+  dimensions: [{ fieldId: 101 }],
+  measures: [{ fieldId: 104, aggregation: 'SUM' }],
+  filters,
+  limit: 50,
+  options: { donut: true, showPercent: false },
+}
+
 describe('switching chart types (US-50)', () => {
-  it.each([bar, line, kpi])('$chartType → same type: kept as it is, a copy', (spec) => {
+  it.each([bar, line, kpi, pie])('$chartType → same type: kept as it is, a copy', (spec) => {
     const { spec: next, dropped } = chartTypes.migrate(spec, spec.chartType)
     expect(next).toEqual(spec)
     expect(next).not.toBe(spec)
@@ -253,6 +264,106 @@ describe('switching chart types (US-50)', () => {
       const table = chartTypes.migrate(bar, 'TABLE').spec
       const back = chartTypes.migrate(table, 'BAR').spec
       expect(back).toMatchObject({ dimensions: bar.dimensions, series: bar.series, measures: bar.measures, sorts: bar.sorts })
+    })
+  })
+
+  describe('→ PIE and PIE → other types (US-46, US-50)', () => {
+    it('bar → PIE: keeps 1st dimension, 1st measure, filters; drops series and sorts; resets limit and options', () => {
+      const { spec, dropped } = chartTypes.migrate(bar, 'PIE')
+      expect(spec).toEqual({
+        specVersion: 1,
+        datasetId: 1,
+        chartType: 'PIE',
+        dimensions: bar.dimensions,
+        measures: bar.measures,
+        filters,
+        options: { donut: false, showPercent: true },
+      })
+      expect(spec).not.toHaveProperty('limit')
+      expect(dropped).toEqual(['series[0]', 'sorts[0]', 'sorts[1]'])
+      expect(chartTypes.validate(spec, ctx)).toEqual([])
+    })
+
+    it('line with two measures → PIE: keeps 1st dimension and 1st measure, drops 2nd measure', () => {
+      const { spec, dropped } = chartTypes.migrate(line, 'PIE')
+      expect(spec.dimensions).toEqual(line.dimensions)
+      expect(spec.measures).toEqual([line.measures[0]])
+      expect(dropped).toEqual(['measures[1]'])
+      expect(chartTypes.validate(spec, ctx)).toEqual([])
+    })
+
+    it('summary table → PIE: keeps 1st dimension and 1st measure, drops extra dimensions and sorts', () => {
+      const { spec, dropped } = chartTypes.migrate(summary, 'PIE')
+      expect(spec.dimensions).toEqual([{ fieldId: 101 }])
+      expect(spec.measures).toEqual([{ fieldId: 104, aggregation: 'SUM' }])
+      expect(dropped).toEqual(['dimensions[1]', 'dimensions[2]', 'sorts[0]', 'sorts[1]'])
+      expect(chartTypes.validate(spec, ctx)).toEqual([])
+    })
+
+    it('detail table → PIE: 1st column becomes dimension, rest dropped, no measure yet', () => {
+      const { spec, dropped } = chartTypes.migrate(detail, 'PIE')
+      expect(spec.dimensions).toEqual([{ fieldId: 101 }])
+      expect(spec.measures).toEqual([])
+      expect(dropped).toEqual(['columns[1]', 'sorts[0]'])
+      expect(chartTypes.validate(spec, ctx).map((i) => `${i.path} ${i.reason}`)).toEqual(['measures CHANNEL_COUNT'])
+    })
+
+    it('KPI → PIE: keeps measure and filters, dimension still missing', () => {
+      const { spec, dropped } = chartTypes.migrate(kpi, 'PIE')
+      expect(spec.dimensions).toEqual([])
+      expect(spec.measures).toEqual(kpi.measures)
+      expect(spec.filters).toEqual(filters)
+      expect(dropped).toEqual([])
+      expect(chartTypes.validate(spec, ctx).map((i) => `${i.path} ${i.reason}`)).toEqual(['dimensions CHANNEL_COUNT'])
+    })
+
+    it('PIE → BAR / LINE: keeps dimension, measure and filters; resets limit and options', () => {
+      for (const target of ['BAR', 'LINE'] as const) {
+        const { spec, dropped } = chartTypes.migrate(pie, target)
+        expect(spec).toMatchObject({
+          chartType: target,
+          dimensions: pie.dimensions,
+          series: [],
+          measures: pie.measures,
+          filters,
+          sorts: [],
+        })
+        expect(spec).not.toHaveProperty('limit')
+        expect(dropped).toEqual([])
+        expect(chartTypes.validate(spec, ctx)).toEqual([])
+      }
+    })
+
+    it('PIE → TABLE: enters AGGREGATE mode with dimension, measure and filters', () => {
+      const { spec, dropped } = chartTypes.migrate(pie, 'TABLE')
+      expect(spec).toEqual({
+        specVersion: 1,
+        datasetId: 1,
+        chartType: 'TABLE',
+        mode: 'AGGREGATE',
+        columns: [],
+        dimensions: pie.dimensions,
+        measures: pie.measures,
+        filters,
+        sorts: [],
+        options: { pageSize: 20 },
+      })
+      expect(dropped).toEqual([])
+      expect(chartTypes.validate(spec, ctx)).toEqual([])
+    })
+
+    it('PIE → KPI: keeps measure and filters, drops dimension', () => {
+      const { spec, dropped } = chartTypes.migrate(pie, 'KPI')
+      expect(spec).toEqual({
+        specVersion: 1,
+        datasetId: 1,
+        chartType: 'KPI',
+        measures: pie.measures,
+        filters,
+        options: { target: null },
+      })
+      expect(dropped).toEqual(['dimensions[0]'])
+      expect(chartTypes.validate(spec, ctx)).toEqual([])
     })
   })
 })

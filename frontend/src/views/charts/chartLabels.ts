@@ -1,9 +1,11 @@
 // Texts and the delete flow shared by the chart list and view pages (PRD US-51, US-72).
 import { ElMessageBox } from 'element-plus'
 import { isApiError } from '../../api/errors'
-import type { ChartType, ResourceInUseDetails } from '../../api/types'
+import type { ChartType } from '../../api/types'
 import { chartTypes } from '../../charts/index'
+import { useUiStore } from '../../stores/ui'
 import { handleApiError } from '../../utils/handleError'
+import { extractResourceInUse } from '../../utils/references'
 
 /** Display label of a chart type from the registry (US-41); falls back to the code if unregistered. */
 export function chartTypeLabel(type: ChartType): string {
@@ -30,33 +32,26 @@ export function confirmDeleteChart(name: string): Promise<boolean> {
   )
 }
 
-function inUseDetails(details: unknown): { total: number; names: string[] } {
-  const d = details as Partial<ResourceInUseDetails> | undefined
-  const total = typeof d?.total === 'number' ? d.total : 0
-  const names = Array.isArray(d?.references)
-    ? d.references.map((r) => r.name).filter((n): n is string => typeof n === 'string' && n.length > 0)
-    : []
-  return { total, names }
-}
-
 /**
  * Explains why deleting a chart failed.
- * - 409 `RESOURCE_IN_USE` (referenced by dashboards, US-72): alerts the user, naming the
- *   referencing dashboards when provided (Sprint 4+) or explaining the block (Sprint 3 FK).
+ * - 409 `RESOURCE_IN_USE` (referenced by dashboards, US-72): opens the shared references dialog
+ *   with clickable items (or a fallback notice when no list was returned).
  * - 404 `NOT_FOUND`: returns `'gone'` so the caller can refresh or leave.
  */
 export function explainChartDeleteError(name: string, e: unknown): 'in-use' | 'gone' | 'other' {
   if (isApiError(e) && e.code === 'RESOURCE_IN_USE') {
-    const { total, names } = inUseDetails(e.details)
-    const count = total || names.length
-    const used = count > 0 ? `被 ${count} 个仪表盘引用` : '仍被仪表盘引用'
-    const refText = names.length > 0 ? `（${names.slice(0, 5).join('、')}${names.length > 5 ? ' 等' : ''}）` : ''
-    void confirmed(
-      ElMessageBox.alert(`「${name}」${used}${refText}，不能删除。请先从引用它的仪表盘中移除，再删除它。`, '无法删除', {
-        type: 'warning',
-        confirmButtonText: '知道了',
-      }),
-    )
+    const { references, total } = extractResourceInUse(e.details)
+    const count = Math.max(total, references.length)
+    useUiStore().openReferences({
+      title: '无法删除',
+      summary:
+        count > 0
+          ? `「${name}」被 ${count} 个仪表盘引用，不能删除。`
+          : `「${name}」仍被仪表盘引用，不能删除。`,
+      hint: '请先从引用它的仪表盘中移除，再删除它。',
+      references,
+      total,
+    })
     return 'in-use'
   }
   handleApiError(e)

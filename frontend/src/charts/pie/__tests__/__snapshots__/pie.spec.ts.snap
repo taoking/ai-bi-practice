@@ -1,0 +1,55 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`pie module (US-46) > render snapshot 1`] = `
+{
+  "kind": "echarts",
+  "option": {
+    "legend": {
+      "show": true,
+      "top": 0,
+      "type": "scroll",
+    },
+    "series": [
+      {
+        "center": [
+          "50%",
+          "55%",
+        ],
+        "data": [
+          {
+            "name": "华东",
+            "value": 520,
+          },
+          {
+            "name": "华北",
+            "value": 310,
+          },
+          {
+            "name": "华南",
+            "value": 160,
+          },
+          {
+            "name": "—",
+            "value": 10,
+          },
+        ],
+        "label": {
+          "formatter": [Function],
+          "show": true,
+        },
+        "labelLine": {
+          "show": true,
+        },
+        "name": "数量（求和）",
+        "radius": "70%",
+        "type": "pie",
+      },
+    ],
+    "tooltip": {
+      "confine": true,
+      "formatter": [Function],
+      "trigger": "item",
+    },
+  },
+}
+`;

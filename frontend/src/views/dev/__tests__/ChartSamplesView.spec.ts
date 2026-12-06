@@ -41,27 +41,32 @@ const states = (w: ReturnType<typeof mount>) =>
   w.findAll('[data-testid="chart-container"]').map((c) => c.attributes('data-render-state'))
 
 describe('ChartSamplesView (G3 sample page)', () => {
-  it('draws table, bar, line and KPI, and all four containers reach ready', async () => {
+  it('draws table, bar, line, KPI and pie, and all five containers reach ready', async () => {
     const w = mount(ChartSamplesView, { attachTo: document.body })
     await flushPromises()
 
     const cards = w.findAll('[data-sample]').map((c) => c.attributes('data-sample'))
-    expect(cards).toEqual(['table-aggregate', 'bar-region-amount', 'line-month-series', 'kpi-target'])
-    // Bar and line wait for ECharts' `finished`; table and KPI are ready once in the DOM.
-    expect(states(w)).toEqual(['ready', 'loading', 'loading', 'ready'])
-    expect(charts).toHaveLength(2)
+    expect(cards).toEqual(['table-aggregate', 'bar-region-amount', 'line-month-series', 'kpi-target', 'pie-region'])
+    // Bar, line and pie wait for ECharts' `finished`; table and KPI are ready once in the DOM.
+    expect(states(w)).toEqual(['ready', 'loading', 'loading', 'ready', 'loading'])
+    expect(charts).toHaveLength(3)
 
     charts.forEach((c) => c.finish())
     await flushPromises()
-    expect(states(w)).toEqual(['ready', 'ready', 'ready', 'ready'])
+    expect(states(w)).toEqual(['ready', 'ready', 'ready', 'ready', 'ready'])
 
-    const [table, bar, line, kpi] = w.findAll('[data-sample]')
+    const [table, bar, line, kpi, pie] = w.findAll('[data-sample]')
     expect(table.findAll('.el-table__body tbody tr')).toHaveLength(4)
     expect(bar.find('[data-testid="echart"]').exists()).toBe(true)
     expect(line.find('[data-testid="echart"]').exists()).toBe(true)
     expect(kpi.get('[data-testid="kpi-value"]').text()).toBe('86543.21')
     expect(kpi.get('[data-testid="kpi-rate"]').text()).toBe('86.5%')
-    expect(charts.map((c) => (c.option?.series as { type: string }[]).map((s) => s.type))).toEqual([['bar'], ['line', 'line', 'line']])
+    expect(pie.find('[data-testid="echart"]').exists()).toBe(true)
+    expect(charts.map((c) => (c.option?.series as { type: string }[]).map((s) => s.type))).toEqual([
+      ['bar'],
+      ['line', 'line', 'line'],
+      ['pie'],
+    ])
   })
 
   it('has a field zone (#102) on the fixed dataset, starting valid', async () => {
@@ -72,8 +77,8 @@ describe('ChartSamplesView (G3 sample page)', () => {
     expect(sample.get('[data-testid="field-zone-issues"]').text()).toBe('校验：通过')
   })
 
-  it('lists the chart types in type-picker order: bar, line, table, KPI', () => {
+  it('lists the chart types in type-picker order: bar, line, table, KPI, pie', () => {
     const w = mount(ChartSamplesView)
-    expect(w.get('[data-testid="chart-type-order"]').text()).toBe('柱状图折线图明细表指标卡')
+    expect(w.get('[data-testid="chart-type-order"]').text()).toBe('柱状图折线图明细表指标卡饼图')
   })
 })

@@ -4,7 +4,7 @@
 // they still equal the samples.
 import type { ChartSpec, QueryResult } from '../../api/types'
 import { markFixture } from './marker'
-import { barRegionAmount, kpiTarget, lineMonthSeries, tableAggregate } from './queryResults'
+import { barRegionAmount, kpiTarget, lineMonthSeries, pieRegionQuantity, tableAggregate } from './queryResults'
 
 /** Found by `npm run check:dist` if any of this data reaches a production build (marker.ts). */
 export const FIXTURE_MARKER = '__BI_FIXTURE__:chartSamples'
@@ -76,6 +76,20 @@ export const chartSamples = markFixture<ChartSample[]>(
         options: { target: 100000 },
       },
       result: kpiTarget,
+    },
+    {
+      sample: 'pie-region',
+      title: '饼图：各区域数量占比',
+      spec: {
+        specVersion: 1,
+        datasetId: 1,
+        chartType: 'PIE',
+        dimensions: [{ fieldId: 101 }],
+        measures: [{ fieldId: 105, aggregation: 'SUM' }],
+        limit: 50,
+        options: { donut: true, showPercent: true },
+      },
+      result: pieRegionQuantity,
     },
   ],
   FIXTURE_MARKER,

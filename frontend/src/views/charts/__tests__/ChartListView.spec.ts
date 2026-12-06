@@ -10,6 +10,7 @@ import { ApiError } from '../../../api/errors'
 import type { CurrentUser } from '../../../api/types'
 import { SEARCH_DEBOUNCE_MS } from '../../../composables/useList'
 import { useAuthStore } from '../../../stores/auth'
+import { useUiStore } from '../../../stores/ui'
 import { chartPage } from '../../../test/fixtures/charts'
 import { currentUsers } from '../../../test/fixtures/users'
 import ChartListView from '../ChartListView.vue'
@@ -153,7 +154,7 @@ describe('ChartListView (US-51, US-70, AC-01)', () => {
     expect(api.listCharts).toHaveBeenCalledTimes(2)
   })
 
-  it('alerts with referencing dashboards on 409 RESOURCE_IN_USE (US-72)', async () => {
+  it('opens references dialog with referencing dashboards on 409 RESOURCE_IN_USE (US-72)', async () => {
     api.deleteChart.mockRejectedValueOnce(
       new ApiError(409, {
         code: 'RESOURCE_IN_USE',
@@ -168,15 +169,16 @@ describe('ChartListView (US-51, US-70, AC-01)', () => {
     await wrapper.get('[data-test="actions-7"] [data-test="delete"]').trigger('click')
     await flushPromises()
 
-    expect(ui.alert).toHaveBeenCalledWith(
-      expect.stringContaining('销售总览'),
-      '无法删除',
-      expect.objectContaining({ type: 'warning' }),
-    )
+    expect(useUiStore().references).toMatchObject({
+      title: '无法删除',
+      total: 1,
+      references: [{ type: 'DASHBOARD', id: 3, name: '销售总览', ownerId: 1, ownerName: '管理员' }],
+    })
+    expect(useUiStore().references?.summary).toContain('被 1 个仪表盘引用')
     expect(ui.handleApiError).not.toHaveBeenCalled()
   })
 
-  it('alerts cleanly on 409 RESOURCE_IN_USE without a reference list (Sprint 3 FK)', async () => {
+  it('opens references dialog with fallback on 409 RESOURCE_IN_USE without a reference list (FK fallback)', async () => {
     api.deleteChart.mockRejectedValueOnce(
       new ApiError(409, { code: 'RESOURCE_IN_USE', message: '资源正在使用中' }),
     )
@@ -184,10 +186,11 @@ describe('ChartListView (US-51, US-70, AC-01)', () => {
     await wrapper.get('[data-test="actions-8"] [data-test="delete"]').trigger('click')
     await flushPromises()
 
-    expect(ui.alert).toHaveBeenCalledWith(
-      expect.stringContaining('仍被仪表盘引用'),
-      '无法删除',
-      expect.objectContaining({ type: 'warning' }),
-    )
+    expect(useUiStore().references).toMatchObject({
+      title: '无法删除',
+      total: 0,
+      references: [],
+    })
+    expect(useUiStore().references?.summary).toContain('仍被仪表盘引用')
   })
 })
