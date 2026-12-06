@@ -175,6 +175,30 @@ describe('SchemaTree: select', () => {
     expect(node(w, 'table', 'products').classes()).toContain('is-selected')
     expect(node(w, 'table', 'regions').classes()).not.toContain('is-selected')
   })
+
+  it('clicking a column emits select-column with table and column metadata without emitting select (US-34)', async () => {
+    const w = await mountTree()
+    await click(w, 'schema', 'sample')
+    await click(w, 'table', 'products')
+    await click(w, 'column', 'unit_price')
+    await click(w, 'column', '备注 note')
+
+    expect(w.emitted('select')).toEqual([[{ schema: 'sample', name: 'products', type: 'TABLE' }]])
+    expect(w.emitted('select-column')).toEqual([
+      [
+        {
+          table: { schema: 'sample', name: 'products', type: 'TABLE' },
+          column: productColumns[3],
+        },
+      ],
+      [
+        {
+          table: { schema: 'sample', name: 'products', type: 'TABLE' },
+          column: productColumns[6],
+        },
+      ],
+    ])
+  })
 })
 
 describe('SchemaTree: states', () => {
