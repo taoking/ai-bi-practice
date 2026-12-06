@@ -1,0 +1,1039 @@
+<script setup lang="ts">
+// Dashboard view / edit page (PRD US-60～63, US-35, US-47, US-73, AC-01; all roles, 架构 §3.2):
+// `/dashboards/:id` (view mode by default; `?mode=edit` for owner or ADMIN).
+// - Independent per-chart fetching via DashboardChartCard (AbortController + ChartContainer).
+// - Edit mode reuses DashboardGrid (12-col drag/resize), AddChartDialog, FilterConfigDialog,
+//   useUnsavedGuard ("有未保存的修改"), and useConflictReload (409 VERSION_CONFLICT).
+// - Supports `?appendChartId=<chartId>` return from `/charts/new?dashboardId=<id>` (US-62).
+// - Auto-recovers when chart data returns `ignoredFilterIds` or stale-filterId 400 (with loop guard).
+import { computed, getCurrentInstance, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
+import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
+import { ElAlert, ElButton, ElInput, ElMessage, ElTag } from 'element-plus'
+import { deleteDashboard, getDashboard, updateDashboard } from '../../api/endpoints/dashboards'
+import { isAbortError, isApiError } from '../../api/errors'
+import type {
+  CellValue,
+  ChartSummary,
+  ChartType,
+  Dashboard,
+  DashboardChartSummary,
+  DashboardFilter,
+  DashboardFilterId,
+  DashboardLayoutItem,
+  FilterValueInput,
+  Id,
+} from '../../api/types'
+import { chartTypes } from '../../charts/index'
+import {
+  AddChartDialog,
+  appendChartToLayout,
+  areFiltersEqual,
+  areLayoutsEqual,
+  chartFilterValuesForChart,
+  cloneFilters,
+  DashboardChartCard,
+  DashboardGrid,
+  FilterBar,
+  FilterConfigDialog,
+  initialFilterValueMap,
+  pruneExcludedChartIds,
+  reconcileFilterValueMap,
+  removeChartFromLayout,
+  validateLayout,
+  type StaleFiltersEvent,
+} from '../../components/dashboard'
+import { useUnsavedGuard } from '../../components/sql/useUnsavedGuard'
+import { useConflictReload } from '../../composables/useConflictReload'
+import { useFieldErrors } from '../../composables/useFieldErrors'
+import { queryId } from '../../router/routes'
+import { useAuthStore } from '../../stores/auth'
+import { formatDateTime } from '../../utils/format'
+import { handleApiError } from '../../utils/handleError'
+import { checkDescription, checkName, DESCRIPTION_MAX, NAME_MAX } from '../datasources/validation'
+import { confirmDeleteDashboard, explainDashboardDeleteError } from './dashboardLabels'
+
+function chartTypeLabel(type: ChartType): string {
+  return chartTypes.has(type) ? chartTypes.get(type).label : type
+}
+
+const props = defineProps<{ dashboardId: number }>()
+
+const LIST_ROUTE = '/dashboards'
+
+type MetaErrorPath = 'name' | 'description'
+
+const route = useRoute()
+const router = useRouter()
+const auth = useAuthStore()
+const { fieldErrors: serverErrors, onFieldErrors, clearFieldErrors } = useFieldErrors(
+  (p): p is MetaErrorPath => p === 'name' || p === 'description',
+)
+
+const dashboard = shallowRef<Dashboard | null>(null)
+const loading = ref(false)
+const saving = ref(false)
+const deleting = ref(false)
+const isEditing = ref(false)
+const saveError = ref<string | null>(null)
+
+// Editable drafts (only used while `isEditing` is true).
+const draftName = ref('')
+const draftDescription = ref('')
+const draftLayout = ref<DashboardLayoutItem[]>([])
+const draftFilters = ref<DashboardFilter[]>([])
+/** Summaries of charts added in edit mode before saving, keyed by chartId. */
+const draftChartMap = reactive(new Map<Id, DashboardChartSummary>())
+
+// Runtime filter values (in memory only; never persisted to URL, PRD US-63).
+const filterValues = ref<Record<DashboardFilterId, CellValue[]>>({})
+
+// Per-chart manual refresh counters.
+const chartRefreshKeys = reactive<Record<number, number>>({})
+
+// Modal visibility.
+const addChartOpen = ref(false)
+const filterConfigOpen = ref(false)
+
+let loadController: AbortController | null = null
+let disposed = false
+
+// Anti-infinite-loop state for stale-filter auto-reload.
+let staleReloadInFlight = false
+let staleReloadedVersion: number | null = null
+
+const canEdit = computed(() => dashboard.value !== null && auth.can('dashboard.edit', dashboard.value))
+const canDelete = computed(() => dashboard.value !== null && auth.can('dashboard.delete', dashboard.value))
+
+const activeLayout = computed<DashboardLayoutItem[]>(() =>
+  isEditing.value ? draftLayout.value : (dashboard.value?.layout ?? []),
+)
+
+const activeFilters = computed<DashboardFilter[]>(() =>
+  isEditing.value ? draftFilters.value : (dashboard.value?.filters ?? []),
+)
+
+const persistedChartIds = computed<ReadonlySet<Id>>(
+  () => new Set((dashboard.value?.layout ?? []).map((item) => item.chartId)),
+)
+
+const persistedFilterIds = computed<ReadonlySet<DashboardFilterId>>(() => {
+  const persisted = dashboard.value?.filters ?? []
+  const byId = new Map(persisted.map((f) => [f.id, f]))
+  const valid = new Set<DashboardFilterId>()
+  for (const f of activeFilters.value) {
+    const saved = byId.get(f.id)
+    if (saved && saved.datasetId === f.datasetId && saved.fieldId === f.fieldId && saved.type === f.type) {
+      valid.add(f.id)
+    }
+  }
+  return valid
+})
+
+const chartSummaryMap = computed<Map<Id, DashboardChartSummary>>(() => {
+  const map = new Map<Id, DashboardChartSummary>()
+  for (const c of dashboard.value?.charts ?? []) {
+    map.set(c.id, c)
+  }
+  if (isEditing.value) {
+    for (const [id, c] of draftChartMap.entries()) {
+      if (!map.has(id)) map.set(id, c)
+    }
+  }
+  return map
+})
+
+const activeCharts = computed<DashboardChartSummary[]>(() => {
+  const map = chartSummaryMap.value
+  const out: DashboardChartSummary[] = []
+  for (const item of activeLayout.value) {
+    const summary = map.get(item.chartId)
+    if (summary) out.push(summary)
+  }
+  return out
+})
+
+const activeLayoutChartIds = computed<ReadonlySet<Id>>(
+  () => new Set(activeLayout.value.map((i) => i.chartId)),
+)
+
+const isDirty = computed(() => {
+  if (!isEditing.value || !dashboard.value) return false
+  const saved = dashboard.value
+  if (draftName.value.trim() !== saved.name) return true
+  const draftDesc = draftDescription.value.trim() || null
+  const savedDesc = saved.description ?? null
+  if (draftDesc !== savedDesc) return true
+  if (!areLayoutsEqual(draftLayout.value, saved.layout)) return true
+  if (!areFiltersEqual(draftFilters.value, saved.filters)) return true
+  return false
+})
+
+const localNameError = computed(() => (isEditing.value ? checkName(draftName.value) : null))
+const localDescriptionError = computed(() =>
+  isEditing.value ? checkDescription(draftDescription.value.trim()) : null,
+)
+const nameError = computed(() => localNameError.value ?? serverErrors.value.name)
+const descriptionError = computed(() => localDescriptionError.value ?? serverErrors.value.description)
+
+watch([draftName, draftDescription], () => {
+  clearFieldErrors()
+  saveError.value = null
+})
+
+const unsavedGuard = useUnsavedGuard({ dirty: isDirty })
+
+// Guard same-route query transitions (e.g. browser Back leaving `?mode=edit` while dirty).
+const instance = getCurrentInstance()
+if (instance?.appContext.config.globalProperties.$router) {
+  onBeforeRouteUpdate(async (to, from) => {
+    const leavingEdit = from.query.mode === 'edit' && to.query.mode !== 'edit'
+    const switchingDashboard = to.params.id !== from.params.id
+    if (leavingEdit || switchingDashboard) {
+      return unsavedGuard.confirmCanLeave()
+    }
+    return true
+  })
+}
+
+function cloneLayout(items: readonly DashboardLayoutItem[]): DashboardLayoutItem[] {
+  return items.map((i) => ({ chartId: i.chartId, x: i.x, y: i.y, w: i.w, h: i.h }))
+}
+
+function initDraftsFrom(d: Dashboard): void {
+  draftName.value = d.name
+  draftDescription.value = d.description ?? ''
+  draftLayout.value = cloneLayout(d.layout)
+  draftFilters.value = cloneFilters(d.filters)
+  draftChartMap.clear()
+  for (const c of d.charts) {
+    draftChartMap.set(c.id, c)
+  }
+  clearFieldErrors()
+  saveError.value = null
+}
+
+function applyDashboard(loaded: Dashboard, options: { resetFilterValues?: boolean; bumpRefresh?: boolean } = {}): void {
+  const prevFilters = dashboard.value?.filters ?? []
+  dashboard.value = loaded
+  if (options.resetFilterValues) {
+    filterValues.value = initialFilterValueMap(loaded.filters)
+  } else {
+    filterValues.value = reconcileFilterValueMap(prevFilters, loaded.filters, filterValues.value)
+  }
+  if (isEditing.value) {
+    initDraftsFrom(loaded)
+  }
+  if (options.bumpRefresh) {
+    bumpAllChartsRefresh(loaded.layout)
+  }
+}
+
+function bumpAllChartsRefresh(layout: readonly DashboardLayoutItem[] = activeLayout.value): void {
+  for (const item of layout) {
+    chartRefreshKeys[item.chartId] = (chartRefreshKeys[item.chartId] ?? 0) + 1
+  }
+}
+
+function bumpChartRefresh(chartId: Id): void {
+  chartRefreshKeys[chartId] = (chartRefreshKeys[chartId] ?? 0) + 1
+}
+
+function filterValuesForChart(chartId: Id): FilterValueInput[] {
+  const summary = chartSummaryMap.value.get(chartId)
+  if (!summary) return []
+  return chartFilterValuesForChart(activeFilters.value, filterValues.value, summary)
+}
+
+async function stripEditQuery(keepEditMode: boolean): Promise<void> {
+  const nextQuery: Record<string, string> = keepEditMode ? { mode: 'edit' } : {}
+  await unsavedGuard.runWithoutGuard(() =>
+    router.replace({ path: `/dashboards/${props.dashboardId}`, query: nextQuery }),
+  )
+}
+
+/**
+ * Handles US-62 return from `/charts/new?dashboardId=<id>`: appends the newly created chart
+ * at the bottom and auto-saves the dashboard once with its current `version`.
+ */
+async function handleAppendNewChart(loaded: Dashboard, chartId: Id): Promise<void> {
+  await stripEditQuery(true)
+  const appended = appendChartToLayout(loaded.layout, chartId)
+  if (!appended.ok) {
+    ElMessage.warning(appended.message)
+    return
+  }
+  draftLayout.value = appended.layout
+  saving.value = true
+  try {
+    const saved = await updateDashboard(loaded.id, {
+      name: loaded.name,
+      description: loaded.description ?? null,
+      layout: appended.layout,
+      filters: loaded.filters,
+      version: loaded.version,
+    })
+    if (disposed || props.dashboardId !== loaded.id) return
+    staleReloadedVersion = null
+    applyDashboard(saved)
+    ElMessage.success('已创建图表并添加到仪表盘')
+  } catch (e) {
+    if (disposed || props.dashboardId !== loaded.id) return
+    if (isApiError(e) && e.code === 'VERSION_CONFLICT') {
+      // Keep the appended item in the unsaved draft and let ConflictDialog guide recovery.
+      handleApiError(e)
+      return
+    }
+    draftLayout.value = cloneLayout(loaded.layout)
+    handleApiError(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function load(options: { resetFilterValues?: boolean; bumpRefresh?: boolean } = {}): Promise<void> {
+  loadController?.abort()
+  const c = new AbortController()
+  loadController = c
+  loading.value = true
+  saveError.value = null
+  clearFieldErrors()
+
+  const id = props.dashboardId
+  const wantsEdit = route.query.mode === 'edit'
+  const appendChartId = queryId(route.query.appendChartId)
+
+  try {
+    const loaded = await getDashboard(id, c.signal)
+    if (disposed || loadController !== c) return
+
+    staleReloadedVersion = null
+    const mayEdit = auth.can('dashboard.edit', loaded)
+
+    if (wantsEdit || appendChartId !== undefined) {
+      if (mayEdit) {
+        isEditing.value = true
+        applyDashboard(loaded, {
+          resetFilterValues: options.resetFilterValues ?? true,
+          bumpRefresh: options.bumpRefresh,
+        })
+        if (appendChartId !== undefined) {
+          await handleAppendNewChart(loaded, appendChartId)
+        }
+      } else {
+        isEditing.value = false
+        applyDashboard(loaded, {
+          resetFilterValues: options.resetFilterValues ?? true,
+          bumpRefresh: options.bumpRefresh,
+        })
+        await stripEditQuery(false)
+        ElMessage.warning(
+          appendChartId !== undefined
+            ? '无权编辑该仪表盘，图表已保存至图表列表'
+            : '无权编辑该仪表盘，已切换为查看模式',
+        )
+      }
+    } else {
+      isEditing.value = false
+      applyDashboard(loaded, {
+        resetFilterValues: options.resetFilterValues ?? true,
+        bumpRefresh: options.bumpRefresh,
+      })
+    }
+  } catch (e) {
+    if (disposed || loadController !== c || isAbortError(e)) return
+    handleApiError(e)
+    void unsavedGuard.runWithoutGuard(() => router.replace(LIST_ROUTE))
+  } finally {
+    if (loadController === c) loading.value = false
+  }
+}
+
+async function reloadFromServer(): Promise<void> {
+  await load({ resetFilterValues: false, bumpRefresh: true })
+}
+
+// PRD §2.7 / US-73: "重新加载（放弃我的修改）" reloads the latest server dashboard.
+useConflictReload(() => reloadFromServer())
+
+watch(
+  () => props.dashboardId,
+  () => {
+    dashboard.value = null
+    isEditing.value = false
+    draftChartMap.clear()
+    staleReloadedVersion = null
+    void load({ resetFilterValues: true })
+  },
+  { immediate: true },
+)
+
+// React to in-page `?mode=edit` changes after initial load.
+watch(
+  () => route.query.mode,
+  (mode) => {
+    const current = dashboard.value
+    if (!current || loading.value) return
+    if (mode === 'edit') {
+      if (!auth.can('dashboard.edit', current)) {
+        void stripEditQuery(false)
+        ElMessage.warning('无权编辑该仪表盘，已切换为查看模式')
+        return
+      }
+      if (!isEditing.value) {
+        initDraftsFrom(current)
+        isEditing.value = true
+      }
+    } else if (isEditing.value) {
+      isEditing.value = false
+      draftChartMap.clear()
+    }
+  },
+)
+
+onBeforeUnmount(() => {
+  disposed = true
+  loadController?.abort()
+  loadController = null
+})
+
+// ---- Edit mode actions ----
+
+function enterEdit(): void {
+  if (!dashboard.value || !canEdit.value) return
+  initDraftsFrom(dashboard.value)
+  isEditing.value = true
+  void router.replace({ path: `/dashboards/${dashboard.value.id}`, query: { mode: 'edit' } })
+}
+
+async function exitEdit(): Promise<void> {
+  if (!isEditing.value) return
+  const ok = await unsavedGuard.confirmCanLeave()
+  if (!ok) return
+  isEditing.value = false
+  draftChartMap.clear()
+  clearFieldErrors()
+  saveError.value = null
+  if (dashboard.value) {
+    filterValues.value = reconcileFilterValueMap(
+      draftFilters.value,
+      dashboard.value.filters,
+      filterValues.value,
+    )
+  }
+  await stripEditQuery(false)
+}
+
+function onLayoutUpdate(next: DashboardLayoutItem[]): void {
+  if (!isEditing.value) return
+  draftLayout.value = next
+}
+
+function onRemoveChart(chartId: Id): void {
+  if (!isEditing.value) return
+  draftLayout.value = removeChartFromLayout(draftLayout.value, chartId)
+  draftFilters.value = pruneExcludedChartIds(
+    draftFilters.value,
+    new Set(draftLayout.value.map((i) => i.chartId)),
+  )
+}
+
+function onAddExistingChart(chart: ChartSummary): void {
+  if (!isEditing.value) return
+  const res = appendChartToLayout(draftLayout.value, chart.id)
+  if (!res.ok) {
+    ElMessage.warning(res.message)
+    return
+  }
+  draftChartMap.set(chart.id, {
+    id: chart.id,
+    name: chart.name,
+    chartType: chart.chartType,
+    datasetId: chart.datasetId,
+    ownerId: chart.ownerId,
+    ownerName: chart.ownerName,
+  })
+  draftLayout.value = res.layout
+  ElMessage.success(`已添加「${chart.name}」`)
+}
+
+function openCreateChart(): void {
+  if (!dashboard.value) return
+  void router.push({ path: '/charts/new', query: { dashboardId: String(dashboard.value.id) } })
+}
+
+function onSaveFilters(nextFilters: DashboardFilter[]): void {
+  const prev = draftFilters.value
+  draftFilters.value = cloneFilters(nextFilters)
+  filterValues.value = reconcileFilterValueMap(prev, draftFilters.value, filterValues.value)
+  filterConfigOpen.value = false
+}
+
+async function save(): Promise<void> {
+  const current = dashboard.value
+  if (!current || !isEditing.value || !canEdit.value || saving.value) return
+  if (localNameError.value || localDescriptionError.value) return
+
+  const layoutErrors = validateLayout(draftLayout.value)
+  if (layoutErrors.length > 0) {
+    saveError.value = layoutErrors[0].message
+    return
+  }
+
+  const name = draftName.value.trim()
+  const description = draftDescription.value.trim()
+  const sanitizedFilters = pruneExcludedChartIds(
+    draftFilters.value,
+    new Set(draftLayout.value.map((i) => i.chartId)),
+  )
+
+  saving.value = true
+  saveError.value = null
+  clearFieldErrors()
+  try {
+    const saved = await updateDashboard(current.id, {
+      name,
+      description: description === '' ? null : description,
+      layout: draftLayout.value,
+      filters: sanitizedFilters,
+      version: current.version,
+    })
+    if (disposed || props.dashboardId !== current.id) return
+    staleReloadedVersion = null
+    isEditing.value = false
+    draftChartMap.clear()
+    applyDashboard(saved, { resetFilterValues: false, bumpRefresh: false })
+    await stripEditQuery(false)
+    ElMessage.success('已保存')
+  } catch (e) {
+    if (disposed) return
+    handleApiError(e, { onFieldErrors })
+    if (isApiError(e) && e.code === 'NOT_FOUND') {
+      void unsavedGuard.runWithoutGuard(() => router.replace(LIST_ROUTE))
+    }
+  } finally {
+    saving.value = false
+  }
+}
+
+async function removeDashboard(): Promise<void> {
+  const current = dashboard.value
+  if (!current || deleting.value || !canDelete.value) return
+  if (!(await confirmDeleteDashboard(current.name))) return
+  deleting.value = true
+  try {
+    await deleteDashboard(current.id)
+    ElMessage.success(`已删除「${current.name}」`)
+    void unsavedGuard.runWithoutGuard(() => router.push(LIST_ROUTE))
+  } catch (e) {
+    if (explainDashboardDeleteError(e) === 'gone') {
+      void unsavedGuard.runWithoutGuard(() => router.push(LIST_ROUTE))
+    }
+  } finally {
+    deleting.value = false
+  }
+}
+
+// ---- Stale filter auto-recovery (ignoredFilterIds / 400 VALIDATION_FAILED / 404 DASHBOARD_FILTER) ----
+
+async function recoverStaleFilters(_event?: StaleFiltersEvent | DashboardFilterId): Promise<void> {
+  void _event
+  const current = dashboard.value
+  if (!current || staleReloadInFlight) return
+
+  if (isEditing.value && isDirty.value) {
+    ElMessage.warning('筛选配置已在服务端变化，请保存或重新加载仪表盘')
+    return
+  }
+
+  // Loop guard: allow at most one automatic reload per dashboard version.
+  if (staleReloadedVersion === current.version) {
+    return
+  }
+
+  staleReloadInFlight = true
+  staleReloadedVersion = current.version
+  ElMessage.info('筛选配置已变化，正在刷新仪表盘')
+  try {
+    const loaded = await getDashboard(current.id)
+    if (disposed || props.dashboardId !== current.id) return
+    if (loaded.version !== current.version) {
+      staleReloadedVersion = null
+    }
+    applyDashboard(loaded, { resetFilterValues: false, bumpRefresh: true })
+  } catch (e) {
+    if (disposed || isAbortError(e)) return
+    handleApiError(e)
+  } finally {
+    staleReloadInFlight = false
+  }
+}
+
+function backToList(): void {
+  void router.push(LIST_ROUTE)
+}
+
+function openChartDetail(chartId: Id): void {
+  void router.push(`/charts/${chartId}`)
+}
+</script>
+
+<template>
+  <section
+    class="dashboard-view"
+    data-test="dashboard-view"
+    :data-mode="isEditing ? 'edit' : 'view'"
+  >
+    <header class="dashboard-view__head">
+      <el-button
+        link
+        data-test="back"
+        @click="backToList"
+      >
+        ← 仪表盘
+      </el-button>
+
+      <template v-if="dashboard">
+        <template v-if="!isEditing">
+          <h2
+            class="dashboard-view__title"
+            data-test="title"
+          >
+            {{ dashboard.name }}
+          </h2>
+          <span class="dashboard-view__spacer" />
+          <el-button
+            size="small"
+            data-test="refresh-all"
+            @click="bumpAllChartsRefresh()"
+          >
+            刷新
+          </el-button>
+          <el-button
+            v-if="canEdit"
+            type="primary"
+            size="small"
+            data-test="enter-edit"
+            @click="enterEdit"
+          >
+            编辑
+          </el-button>
+          <el-button
+            v-if="canDelete"
+            type="danger"
+            plain
+            size="small"
+            :loading="deleting"
+            :disabled="deleting"
+            data-test="delete-dashboard"
+            @click="removeDashboard"
+          >
+            删除
+          </el-button>
+        </template>
+
+        <template v-else>
+          <el-tag
+            type="warning"
+            size="small"
+            data-test="edit-badge"
+          >
+            编辑模式
+          </el-tag>
+          <span class="dashboard-view__spacer" />
+          <el-button
+            size="small"
+            data-test="add-chart"
+            @click="addChartOpen = true"
+          >
+            添加图表
+          </el-button>
+          <el-button
+            size="small"
+            data-test="new-chart"
+            @click="openCreateChart"
+          >
+            新建图表
+          </el-button>
+          <el-button
+            size="small"
+            data-test="config-filters"
+            @click="filterConfigOpen = true"
+          >
+            配置筛选器
+          </el-button>
+          <el-button
+            size="small"
+            data-test="exit-edit"
+            @click="exitEdit"
+          >
+            退出编辑
+          </el-button>
+          <el-button
+            type="primary"
+            size="small"
+            :loading="saving"
+            :disabled="saving || Boolean(localNameError) || Boolean(localDescriptionError)"
+            data-test="save-dashboard"
+            @click="save"
+          >
+            保存
+          </el-button>
+        </template>
+      </template>
+    </header>
+
+    <el-alert
+      v-if="saveError"
+      type="error"
+      show-icon
+      :title="saveError"
+      data-test="save-error"
+      @close="saveError = null"
+    />
+
+    <p
+      v-if="loading && !dashboard"
+      class="dashboard-view__loading"
+      data-test="loading"
+    >
+      加载中…
+    </p>
+
+    <template v-else-if="dashboard">
+      <div
+        v-if="isEditing"
+        class="dashboard-view__edit-meta"
+        data-test="edit-meta"
+      >
+        <label class="dashboard-view__meta-field">
+          <span class="dashboard-view__meta-label">名称</span>
+          <span class="dashboard-view__meta-control">
+            <el-input
+              v-model="draftName"
+              size="small"
+              :maxlength="NAME_MAX"
+              placeholder="输入仪表盘名称"
+              aria-label="仪表盘名称"
+              data-test="edit-name-input"
+            />
+            <span
+              v-if="nameError"
+              class="dashboard-view__field-error"
+              data-test="error-name"
+            >{{ nameError }}</span>
+          </span>
+        </label>
+        <label class="dashboard-view__meta-field dashboard-view__meta-field--desc">
+          <span class="dashboard-view__meta-label">描述</span>
+          <span class="dashboard-view__meta-control">
+            <el-input
+              v-model="draftDescription"
+              size="small"
+              :maxlength="DESCRIPTION_MAX"
+              placeholder="描述（可选）"
+              aria-label="仪表盘描述"
+              data-test="edit-description-input"
+            />
+            <span
+              v-if="descriptionError"
+              class="dashboard-view__field-error"
+              data-test="error-description"
+            >{{ descriptionError }}</span>
+          </span>
+        </label>
+      </div>
+
+      <template v-else>
+        <p
+          v-if="dashboard.description"
+          class="dashboard-view__description"
+          data-test="description"
+        >
+          {{ dashboard.description }}
+        </p>
+        <dl
+          class="dashboard-view__meta"
+          data-test="meta"
+        >
+          <dt>所有者</dt>
+          <dd data-test="meta-owner">
+            {{ dashboard.ownerName }}
+          </dd>
+          <dt>更新时间</dt>
+          <dd data-test="meta-updated">
+            {{ formatDateTime(dashboard.updatedAt) }}
+          </dd>
+        </dl>
+      </template>
+
+      <filter-bar
+        v-model="filterValues"
+        :dashboard-id="dashboard.id"
+        :filters="activeFilters"
+        :editable="isEditing"
+        :persisted-filter-ids="persistedFilterIds"
+        @stale-filter="recoverStaleFilters"
+        @configure="filterConfigOpen = true"
+      />
+
+      <dashboard-grid
+        :model-value="activeLayout"
+        :editable="isEditing"
+        @update:model-value="onLayoutUpdate"
+        @remove="onRemoveChart"
+      >
+        <template #empty="{ editable }">
+          <div
+            class="dashboard-view__empty"
+            data-test="dashboard-empty"
+          >
+            <p>{{ editable ? '还没有图表，点击下方按钮添加或新建图表' : '该仪表盘还没有图表' }}</p>
+            <div
+              v-if="editable"
+              class="dashboard-view__empty-actions"
+            >
+              <el-button
+                type="primary"
+                size="small"
+                data-test="empty-add-chart"
+                @click="addChartOpen = true"
+              >
+                添加图表
+              </el-button>
+              <el-button
+                size="small"
+                data-test="empty-new-chart"
+                @click="openCreateChart"
+              >
+                新建图表
+              </el-button>
+            </div>
+            <el-button
+              v-else-if="canEdit"
+              type="primary"
+              size="small"
+              data-test="empty-enter-edit"
+              @click="enterEdit"
+            >
+              进入编辑
+            </el-button>
+          </div>
+        </template>
+
+        <template #header="{ item, editable, remove }">
+          <div class="dashboard-view__card-title">
+            <span
+              class="dashboard-view__card-name"
+              :data-test="`card-title-${item.chartId}`"
+            >
+              {{ chartSummaryMap.get(item.chartId)?.name ?? `图表 #${item.chartId}` }}
+            </span>
+            <el-tag
+              v-if="chartSummaryMap.get(item.chartId)"
+              size="small"
+              type="info"
+            >
+              {{ chartTypeLabel(chartSummaryMap.get(item.chartId)!.chartType) }}
+            </el-tag>
+            <el-tag
+              v-if="editable && !persistedChartIds.has(item.chartId)"
+              size="small"
+              type="warning"
+              :data-test="`card-unsaved-${item.chartId}`"
+            >
+              未保存
+            </el-tag>
+          </div>
+          <div class="dashboard-view__card-actions">
+            <el-button
+              link
+              size="small"
+              :data-test="`card-refresh-${item.chartId}`"
+              @click="bumpChartRefresh(item.chartId)"
+            >
+              刷新
+            </el-button>
+            <el-button
+              v-if="!editable"
+              link
+              size="small"
+              type="primary"
+              :data-test="`card-open-${item.chartId}`"
+              @click="openChartDetail(item.chartId)"
+            >
+              详情
+            </el-button>
+            <el-button
+              v-if="editable"
+              link
+              size="small"
+              type="danger"
+              :data-test="`card-remove-${item.chartId}`"
+              @click="remove"
+            >
+              移除
+            </el-button>
+          </div>
+        </template>
+
+        <template #content="{ item }">
+          <dashboard-chart-card
+            :dashboard-id="dashboard.id"
+            :chart-id="item.chartId"
+            :filter-values="filterValuesForChart(item.chartId)"
+            :persisted="persistedChartIds.has(item.chartId)"
+            :refresh-key="chartRefreshKeys[item.chartId] ?? 0"
+            @stale-filters="recoverStaleFilters"
+          />
+        </template>
+      </dashboard-grid>
+
+      <add-chart-dialog
+        :visible="addChartOpen"
+        :existing-chart-ids="activeLayoutChartIds"
+        @add="onAddExistingChart"
+        @close="addChartOpen = false"
+      />
+
+      <filter-config-dialog
+        :visible="filterConfigOpen"
+        :filters="draftFilters"
+        :charts="activeCharts"
+        :layout-chart-ids="activeLayoutChartIds"
+        @save="onSaveFilters"
+        @close="filterConfigOpen = false"
+      />
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.dashboard-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dashboard-view__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.dashboard-view__title {
+  margin: 0;
+  font-size: 20px;
+}
+
+.dashboard-view__spacer {
+  flex: 1;
+}
+
+.dashboard-view__loading {
+  padding: 24px 0;
+  color: var(--el-text-color-secondary);
+}
+
+.dashboard-view__description {
+  margin: 0;
+  color: var(--el-text-color-regular);
+}
+
+.dashboard-view__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+
+.dashboard-view__meta dt {
+  color: var(--el-text-color-secondary);
+}
+
+.dashboard-view__meta dd {
+  margin: 0 12px 0 0;
+}
+
+.dashboard-view__edit-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background: var(--el-bg-color);
+}
+
+.dashboard-view__meta-field {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 260px;
+}
+
+.dashboard-view__meta-field--desc {
+  flex: 1;
+  min-width: 300px;
+}
+
+.dashboard-view__meta-label {
+  flex: none;
+  line-height: 24px;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+}
+
+.dashboard-view__meta-control {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+
+.dashboard-view__field-error {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--el-color-danger);
+}
+
+.dashboard-view__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.dashboard-view__empty p {
+  margin: 0;
+}
+
+.dashboard-view__empty-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.dashboard-view__card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dashboard-view__card-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.dashboard-view__card-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+</style>

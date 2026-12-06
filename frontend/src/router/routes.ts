@@ -38,7 +38,6 @@ const AppLayout = () => import('../layouts/AppLayout.vue')
 const LoginView = () => import('../views/LoginView.vue')
 const ForbiddenView = () => import('../views/ForbiddenView.vue')
 const NotFoundView = () => import('../views/NotFoundView.vue')
-const PlaceholderView = () => import('../views/PlaceholderView.vue')
 const UserListView = () => import('../views/users/UserListView.vue')
 const DatasourceListView = () => import('../views/datasources/DatasourceListView.vue')
 const DatasourceFormView = () => import('../views/datasources/DatasourceFormView.vue')
@@ -50,6 +49,8 @@ const DatasetDetailView = () => import('../views/datasets/DatasetDetailView.vue'
 const ChartListView = () => import('../views/charts/ChartListView.vue')
 const ChartView = () => import('../views/charts/ChartView.vue')
 const ChartEditorView = () => import('../views/charts/ChartEditorView.vue')
+const DashboardListView = () => import('../views/dashboards/DashboardListView.vue')
+const DashboardView = () => import('../views/dashboards/DashboardView.vue')
 const Empty = { render: () => null }
 
 const ID = ':id(\\d+)'
@@ -108,7 +109,10 @@ export const routes: RouteRecordRaw[] = [
         path: 'charts/new',
         name: 'chart-new',
         component: ChartEditorView,
-        props: (route) => ({ datasetId: queryId(route.query.datasetId) }),
+        props: (route) => ({
+          datasetId: queryId(route.query.datasetId),
+          dashboardId: queryId(route.query.dashboardId),
+        }),
         meta: { roles: WRITERS, title: '新建图表' },
       },
       {
@@ -126,8 +130,14 @@ export const routes: RouteRecordRaw[] = [
         meta: { roles: WRITERS, title: '编辑图表' },
       },
 
-      { path: 'dashboards', name: 'dashboards', component: PlaceholderView, meta: { roles: ALL, title: '仪表盘', menu: true } },
-      { path: `dashboards/${ID}`, component: PlaceholderView, meta: { roles: ALL, title: '仪表盘' } },
+      { path: 'dashboards', name: 'dashboards', component: DashboardListView, meta: { roles: ALL, title: '仪表盘', menu: true } },
+      {
+        path: `dashboards/${ID}`,
+        name: 'dashboard-view',
+        component: DashboardView,
+        props: (route) => ({ dashboardId: Number(route.params.id) }),
+        meta: { roles: ALL, title: '仪表盘' },
+      },
 
       { path: 'users', name: 'users', component: UserListView, meta: { roles: ADMIN, title: '用户管理', menu: true } },
 

@@ -89,7 +89,7 @@ function setUser(user: CurrentUser): void {
 }
 
 async function mountEditor(
-  props: { chartId?: number; datasetId?: number },
+  props: { chartId?: number; datasetId?: number; dashboardId?: number },
   user: CurrentUser = currentUsers.EDITOR,
 ): Promise<VueWrapper> {
   setUser(user)
@@ -586,5 +586,40 @@ describe('live preview and editor table sorting (#147, US-49, US-42)', () => {
     expect(api.previewChart.mock.calls[1][0].spec.sorts).toEqual([
       { fieldId: 104, aggregation: 'SUM', direction: 'ASC' },
     ])
+  })
+
+  it('from dashboard (/charts/new?dashboardId=10): preserves dashboardId when picking dataset and redirects back after save (US-62)', async () => {
+    await mountEditor({ dashboardId: 10 })
+    expect(wrapper.find('[data-test="dashboard-return-notice"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="back-to-list"]').text()).toContain('返回仪表盘')
+
+    // Picking a dataset preserves dashboardId in query string.
+    wrapper.findComponent(ElSelect).vm.$emit('update:modelValue', 1)
+    await flushPromises()
+    expect(ui.replace).toHaveBeenCalledWith({
+      path: '/charts/new',
+      query: { datasetId: '1', dashboardId: '10' },
+    })
+
+    // Back button returns to the dashboard edit mode.
+    await wrapper.get('[data-test="back-to-list"]').trigger('click')
+    expect(ui.push).toHaveBeenCalledWith({ path: '/dashboards/10', query: { mode: 'edit' } })
+  })
+
+  it('from dashboard with datasetId: saving a new chart redirects to /dashboards/:id?mode=edit&appendChartId= (US-62)', async () => {
+    await mountEditor({ datasetId: 1, dashboardId: 10 })
+    await wrapper.get('[data-test="chart-name-input"]').setValue('新销售柱图')
+    await addByMenu(101, 'dimensions')
+    await addByMenu(104, 'measures')
+    await flushPromises()
+
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+
+    expect(api.createChart).toHaveBeenCalledTimes(1)
+    expect(ui.replace).toHaveBeenCalledWith({
+      path: '/dashboards/10',
+      query: { mode: 'edit', appendChartId: String(savedBarChart.id) },
+    })
   })
 })

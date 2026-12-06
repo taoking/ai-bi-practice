@@ -1,0 +1,140 @@
+// Unit tests for FilterConfigDialog.vue (PRD US-63): max 10 filters, valid unique IDs,
+// BOOLEAN forced single-select, DATE_RANGE switching, chart scope (`excludedChartIds`), validation.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { ElDatePicker, ElSelect, ElSwitch } from 'element-plus'
+import type { DashboardFilter } from '../../../api/types'
+import { datasetPage, ordersDataset } from '../../../test/fixtures/datasets'
+import { regionFilter, regionFilterValues, salesDashboard } from '../../../test/fixtures/dashboards'
+import { FILTER_ID_PATTERN } from '../filters'
+import FilterConfigDialog from '../FilterConfigDialog.vue'
+
+const api = vi.hoisted(() => ({
+  listDatasets: vi.fn(),
+  getDataset: vi.fn(),
+  listDatasetFieldValues: vi.fn(),
+}))
+vi.mock('../../../api/endpoints/datasets', () => ({
+  listDatasets: api.listDatasets,
+  getDataset: api.getDataset,
+  listDatasetFieldValues: api.listDatasetFieldValues,
+}))
+
+let wrapper: VueWrapper
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  api.listDatasets.mockResolvedValue(datasetPage)
+  api.getDataset.mockResolvedValue(ordersDataset)
+  api.listDatasetFieldValues.mockResolvedValue(regionFilterValues)
+})
+
+afterEach(() => {
+  wrapper?.unmount()
+  document.body.innerHTML = ''
+})
+
+function mountDialog(filters: DashboardFilter[] = []) {
+  wrapper = mount(FilterConfigDialog, {
+    props: {
+      visible: true,
+      filters,
+      charts: salesDashboard.charts,
+      layoutChartIds: new Set(salesDashboard.layout.map((i) => i.chartId)),
+    },
+    attachTo: document.body,
+  })
+  return flushPromises()
+}
+
+describe('FilterConfigDialog', () => {
+  it('adds a filter with a valid unique ID and saves pruned configuration', async () => {
+    await mountDialog([])
+    await wrapper.get('[data-test="add-filter"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-test="filter-name-input"]').setValue('区域筛选')
+    await wrapper.get('[data-test="filter-config-confirm"]').trigger('click')
+    await flushPromises()
+
+    const saved = wrapper.emitted('save')?.[0]?.[0] as DashboardFilter[]
+    expect(saved).toHaveLength(1)
+    expect(saved[0].id).toMatch(FILTER_ID_PATTERN)
+    expect(saved[0].name).toBe('区域筛选')
+    expect(saved[0].datasetId).toBe(1)
+    expect(saved[0].type).toBe('SELECT')
+    expect(saved[0].excludedChartIds).toEqual([])
+  })
+
+  it('enforces max 10 filters and disables add button at limit', async () => {
+    const tenFilters: DashboardFilter[] = Array.from({ length: 10 }, (_, idx) => ({
+      ...regionFilter,
+      id: `f_${idx}`,
+      name: `筛选 ${idx + 1}`,
+    }))
+    await mountDialog(tenFilters)
+    const addBtn = wrapper.get('[data-test="add-filter"]')
+    expect(addBtn.attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-test="filter-limit-hint"]').exists()).toBe(true)
+  })
+
+  it('forces BOOLEAN field to single-select (disables multi-select switch and shows hint)', async () => {
+    // Field 106 in ordersDataset is BOOLEAN (`is_vip`)
+    await mountDialog([{ ...regionFilter, multiple: true }])
+    const fieldSelect = wrapper
+      .findAllComponents(ElSelect)
+      .find((s) => s.attributes('data-test') === 'filter-field-select')!
+    fieldSelect.vm.$emit('update:modelValue', 106)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="boolean-single-hint"]').text()).toContain('布尔字段不支持多选')
+    const multiSwitch = wrapper.findComponent(ElSwitch)
+    expect(multiSwitch.props('disabled')).toBe(true)
+    expect(multiSwitch.props('modelValue')).toBe(false)
+
+    await wrapper.get('[data-test="filter-config-confirm"]').trigger('click')
+    await flushPromises()
+    const saved = wrapper.emitted('save')?.[0]?.[0] as DashboardFilter[]
+    expect(saved[0].fieldId).toBe(106)
+    expect(saved[0].type).toBe('SELECT')
+    expect(saved[0].multiple).toBe(false)
+  })
+
+  it('switches to DATE_RANGE when selecting a DATE/DATETIME field and validates scope checkboxes', async () => {
+    // Field 102 in ordersDataset is DATE (`order_date`); charts 7 and 8 use dataset 1, chart 9 uses dataset 2
+    await mountDialog([{ ...regionFilter }])
+    expect(wrapper.find('[data-test="filter-scope-chart-7"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="filter-scope-chart-8"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="filter-scope-chart-9"]').exists()).toBe(false)
+
+    // Uncheck chart 8 so it goes into excludedChartIds
+    await wrapper.get('[data-test="filter-scope-chart-8"] input').setValue(false)
+    await flushPromises()
+
+    // Switch field to DATE (102)
+    const fieldSelect = wrapper
+      .findAllComponents(ElSelect)
+      .find((s) => s.attributes('data-test') === 'filter-field-select')!
+    fieldSelect.vm.$emit('update:modelValue', 102)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="filter-multiple-switch"]').exists()).toBe(false)
+    expect(wrapper.findAllComponents(ElDatePicker)).toHaveLength(2)
+
+    await wrapper.get('[data-test="filter-config-confirm"]').trigger('click')
+    await flushPromises()
+    const saved = wrapper.emitted('save')?.[0]?.[0] as DashboardFilter[]
+    expect(saved[0].type).toBe('DATE_RANGE')
+    expect(saved[0].multiple).toBe(false)
+    expect(saved[0].excludedChartIds).toEqual([8])
+  })
+
+  it('blocks saving and shows validation errors when name is blank', async () => {
+    await mountDialog([{ ...regionFilter, name: '   ' }])
+    await wrapper.get('[data-test="filter-config-confirm"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.emitted('save')).toBeUndefined()
+    expect(wrapper.find('[data-test="filter-validation-errors"]').text()).toContain('请输入名称')
+  })
+})

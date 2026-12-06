@@ -83,6 +83,7 @@ describe('detail routes pass the id as a number', () => {
     ['/datasources/:id(\\d+)', 'datasourceId'],
     ['/datasets/:id(\\d+)', 'datasetId'],
     ['/charts/:id(\\d+)', 'chartId'],
+    ['/dashboards/:id(\\d+)', 'dashboardId'],
   ])('%s → %s', (path, prop) => {
     const record = pages.find((r) => r.path === path)?.record
     const props = record && 'props' in record ? record.props : undefined
@@ -116,7 +117,21 @@ describe('chart editor routes (#146)', () => {
     ['99999999999999999', undefined],
     [['3', '4'], undefined],
   ])('/charts/new?datasetId=%j → %j', (value, expected) => {
-    expect(toProps('/charts/new')({ params: {}, query: { datasetId: value } })).toEqual({ datasetId: expected })
+    expect(toProps('/charts/new')({ params: {}, query: { datasetId: value } })).toEqual({
+      datasetId: expected,
+      dashboardId: undefined,
+    })
+  })
+
+  it('/charts/new?dashboardId=10 passes dashboardId (#189 US-62)', () => {
+    expect(toProps('/charts/new')({ params: {}, query: { datasetId: '1', dashboardId: '10' } })).toEqual({
+      datasetId: 1,
+      dashboardId: 10,
+    })
+    expect(toProps('/charts/new')({ params: {}, query: { dashboardId: 'bad' } })).toEqual({
+      datasetId: undefined,
+      dashboardId: undefined,
+    })
   })
 
   it('queryId accepts positive safe integers only', () => {

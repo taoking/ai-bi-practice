@@ -1,0 +1,176 @@
+// Unit tests for FilterBar.vue (PRD US-63, US-35): remote candidate search, truncated hint,
+// single/multi SELECT, DATE_RANGE validation, reset to defaultValues, stale filter 404.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { ElDatePicker, ElSelect } from 'element-plus'
+import { ApiError } from '../../../api/errors'
+import {
+  orderDateFilter,
+  regionFilter,
+  regionFilterValues,
+  truncatedFilterValues,
+} from '../../../test/fixtures/dashboards'
+import FilterBar from '../FilterBar.vue'
+
+const api = vi.hoisted(() => ({
+  listDashboardFilterValues: vi.fn(),
+}))
+vi.mock('../../../api/endpoints/dashboards', () => ({
+  listDashboardFilterValues: api.listDashboardFilterValues,
+}))
+
+let wrapper: VueWrapper
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  api.listDashboardFilterValues.mockResolvedValue(regionFilterValues)
+})
+
+afterEach(() => {
+  wrapper?.unmount()
+  document.body.innerHTML = ''
+  vi.useRealTimers()
+})
+
+describe('FilterBar', () => {
+  it('loads remote candidates when dropdown opens, supports debounced search and shows truncated notice', async () => {
+    vi.useFakeTimers()
+    api.listDashboardFilterValues.mockResolvedValueOnce(truncatedFilterValues)
+
+    wrapper = mount(FilterBar, {
+      props: {
+        dashboardId: 10,
+        filters: [regionFilter],
+        modelValue: { f_region: [] },
+      },
+      attachTo: document.body,
+    })
+
+    const select = wrapper.findComponent(ElSelect)
+    select.vm.$emit('visible-change', true)
+    await flushPromises()
+
+    expect(api.listDashboardFilterValues).toHaveBeenCalledTimes(1)
+    expect(api.listDashboardFilterValues).toHaveBeenCalledWith(10, 'f_region', {}, expect.any(AbortSignal))
+    expect(wrapper.find('[data-test="filter-truncated-f_region"]').exists()).toBe(true)
+
+    // Remote search is debounced by 250ms.
+    const remoteMethod = select.props('remoteMethod') as (q: string) => void
+    remoteMethod('华东')
+    expect(api.listDashboardFilterValues).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+
+    expect(api.listDashboardFilterValues).toHaveBeenCalledTimes(2)
+    expect(api.listDashboardFilterValues).toHaveBeenLastCalledWith(
+      10,
+      'f_region',
+      { q: '华东' },
+      expect.any(AbortSignal),
+    )
+  })
+
+  it('emits updated values and changed filterId on select and date range changes, and rejects start > end', async () => {
+    wrapper = mount(FilterBar, {
+      props: {
+        dashboardId: 10,
+        filters: [regionFilter, orderDateFilter],
+        modelValue: {
+          f_region: [],
+          f_order_date: ['2026-01-01', '2026-12-31'],
+        },
+      },
+      attachTo: document.body,
+    })
+
+    // Select multi values
+    wrapper.findComponent(ElSelect).vm.$emit('update:modelValue', ['华东', '华北'])
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toEqual({
+      f_region: ['华东', '华北'],
+      f_order_date: ['2026-01-01', '2026-12-31'],
+    })
+    expect(wrapper.emitted('change')?.[0]?.[0]).toEqual(['f_region'])
+
+    // Setting start=2026-12-31 with end=2026-12-31 is valid (emits 2nd change),
+    // then setting end=2026-01-01 makes start > end, showing inline error without emitting a 3rd change.
+    const datePickers = wrapper.findAllComponents(ElDatePicker)
+    datePickers[0].vm.$emit('update:modelValue', '2026-12-31')
+    datePickers[1].vm.$emit('update:modelValue', '2026-01-01')
+    await flushPromises()
+    expect(wrapper.find('[data-test="filter-date-error-f_order_date"]').text()).toContain('开始日期不能晚于结束日期')
+    expect(wrapper.emitted('change')).toHaveLength(2)
+
+    // Valid date range clears error and emits updated range
+    datePickers[1].vm.$emit('update:modelValue', '2026-12-31')
+    await flushPromises()
+    expect(wrapper.find('[data-test="filter-date-error-f_order_date"]').exists()).toBe(false)
+    expect(wrapper.emitted('change')?.[2]?.[0]).toEqual(['f_order_date'])
+  })
+
+  it('reset button restores each filter defaultValues and emits only changed filterIds', async () => {
+    wrapper = mount(FilterBar, {
+      props: {
+        dashboardId: 10,
+        filters: [regionFilter, orderDateFilter],
+        modelValue: {
+          f_region: ['华东'],
+          f_order_date: ['2026-01-01', '2026-12-31'],
+        },
+      },
+      attachTo: document.body,
+    })
+
+    const resetBtn = wrapper.get('[data-test="filter-bar-reset"]')
+    expect(resetBtn.attributes('disabled')).toBeUndefined()
+    await resetBtn.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toEqual({
+      f_region: [],
+      f_order_date: ['2026-01-01', '2026-12-31'],
+    })
+    expect(wrapper.emitted('change')?.[0]?.[0]).toEqual(['f_region'])
+  })
+
+  it('emits stale-filter when listDashboardFilterValues returns 404 DASHBOARD_FILTER', async () => {
+    api.listDashboardFilterValues.mockRejectedValueOnce(
+      new ApiError(404, {
+        code: 'NOT_FOUND',
+        message: '筛选器不存在',
+        details: { resourceType: 'DASHBOARD_FILTER' },
+      }),
+    )
+
+    wrapper = mount(FilterBar, {
+      props: {
+        dashboardId: 10,
+        filters: [regionFilter],
+        modelValue: { f_region: [] },
+      },
+      attachTo: document.body,
+    })
+
+    wrapper.findComponent(ElSelect).vm.$emit('visible-change', true)
+    await flushPromises()
+    expect(wrapper.emitted('stale-filter')?.[0]).toEqual(['f_region'])
+  })
+
+  it('skips remote fetch for unsaved draft filters not in persistedFilterIds', async () => {
+    wrapper = mount(FilterBar, {
+      props: {
+        dashboardId: 10,
+        filters: [regionFilter],
+        modelValue: { f_region: [] },
+        editable: true,
+        persistedFilterIds: new Set<string>(),
+      },
+      attachTo: document.body,
+    })
+
+    wrapper.findComponent(ElSelect).vm.$emit('visible-change', true)
+    await flushPromises()
+    expect(api.listDashboardFilterValues).not.toHaveBeenCalled()
+    expect(wrapper.findComponent(ElSelect).props('disabled')).toBe(true)
+  })
+})

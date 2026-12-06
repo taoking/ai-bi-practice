@@ -1,4 +1,37 @@
+export { default as AddChartDialog } from './AddChartDialog.vue'
+export { default as DashboardChartCard, type StaleFiltersEvent } from './DashboardChartCard.vue'
 export { default as DashboardGrid } from './DashboardGrid.vue'
+export { default as FilterBar } from './FilterBar.vue'
+export { default as FilterConfigDialog } from './FilterConfigDialog.vue'
+export {
+  affectedChartIds,
+  areFiltersEqual,
+  areFilterValuesEqual,
+  canFilterBeMultiple,
+  chartFilterValuesForChart,
+  cloneFilters,
+  DASHBOARD_MAX_FILTERS,
+  DATE_ONLY_PATTERN,
+  DATE_RANGE_DATA_TYPES,
+  defaultFilterTypeForDataType,
+  FILTER_ID_PATTERN,
+  FILTER_MAX_SELECT_VALUES,
+  filterAppliesToChart,
+  formatFilterOptionLabel,
+  generateFilterId,
+  initialFilterValueMap,
+  isFieldCompatibleWithFilterType,
+  isSelectValueValidForType,
+  isStaleFilterIdError,
+  isValidIsoDate,
+  normalizeFilterValues,
+  parseSelectValueForType,
+  pruneExcludedChartIds,
+  reconcileFilterValueMap,
+  SELECT_DATA_TYPES,
+  validateDashboardFilter,
+  type FilterValidationContext,
+} from './filters'
 export {
   areLayoutsEqual,
   appendChartToLayout,
