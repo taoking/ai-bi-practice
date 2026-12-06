@@ -1,12 +1,14 @@
 <script setup lang="ts">
-// Schema tree of one datasource (US-16): datasource → schema → table / view → column (name, type).
-// Shared by the datasource detail page and the dataset create page (#145).
+// Schema tree of one datasource (US-16, US-34): datasource → schema → table / view → column (name, type).
+// Shared by the datasource detail page, the single-table dataset create page (#145), and the SQL
+// editor workbench (#186).
 //
 // - Tables come from the last metadata sync in one request (not paged, at most the sync limit);
 //   the table name search filters them here, with the same rule as the API's `q` (trimmed,
 //   case-insensitive substring), so typing sends no requests.
 // - Columns load when a table is expanded and are kept until `reload()` or another datasource.
-// - Clicking a table or view emits `select`; the parent shows the preview (US-17) or picks it.
+// - Clicking a table or view emits `select`; clicking a column emits `select-column` with both the
+//   parent table and column so the SQL editor can insert it at the cursor.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElButton, ElInput, ElTree, type LoadFunction } from 'element-plus'
 import { listSourceColumns, listSourceTables } from '../../api/endpoints/datasources'
@@ -27,7 +29,16 @@ const props = withDefaults(
   { selected: null, emptyText: '没有表结构，请先让管理员同步元数据' },
 )
 
-const emit = defineEmits<{ select: [table: SourceTable] }>()
+/** Payload emitted when a column node is clicked (US-34 SQL editor insertion). */
+export interface SchemaTreeColumnSelection {
+  table: SourceTable
+  column: SourceColumn
+}
+
+const emit = defineEmits<{
+  select: [table: SourceTable]
+  'select-column': [selection: SchemaTreeColumnSelection]
+}>()
 
 /** Longest search, as the API's `q` (openapi.yaml `Q`). */
 const MAX_QUERY_LENGTH = 64
@@ -36,7 +47,7 @@ type TreeItem =
   | { kind: 'datasource'; key: string; label: string; leaf: false }
   | { kind: 'schema'; key: string; label: string; leaf: false; count: number }
   | { kind: 'table'; key: string; label: string; leaf: false; table: SourceTable }
-  | { kind: 'column'; key: string; label: string; leaf: true; column: SourceColumn }
+  | { kind: 'column'; key: string; label: string; leaf: true; table: SourceTable; column: SourceColumn }
 
 const ROOT_KEY = 'datasource'
 /** el-tree reads labels and leaf flags from these item fields. */
@@ -134,7 +145,7 @@ const load: LoadFunction = (node, resolve, reject) => {
 }
 
 function columnItem(table: SourceTable, column: SourceColumn): TreeItem {
-  return { kind: 'column', key: `${tableKey(table)}:${column.ordinal}`, label: column.name, leaf: true, column }
+  return { kind: 'column', key: `${tableKey(table)}:${column.ordinal}`, label: column.name, leaf: true, table, column }
 }
 
 /** Columns of a table, from the cache or the API; `null` after an error (the node stays closed). */
@@ -156,6 +167,7 @@ async function loadColumns(table: SourceTable): Promise<SourceColumn[] | null> {
 
 function onNodeClick(data: TreeItem): void {
   if (data.kind === 'table') emit('select', data.table)
+  else if (data.kind === 'column') emit('select-column', { table: data.table, column: data.column })
 }
 
 function isSelected(item: TreeItem): boolean {

@@ -14,7 +14,9 @@
     "check:dist": "node scripts/check-dist.mjs"
   },
   "dependencies": {
+    "@codemirror/lang-sql": "6.10.0",
     "@vue/devtools-api": "8.2.1",
+    "codemirror": "6.0.2",
     "echarts": "6.1.0",
     "element-plus": "2.14.9",
     "gridstack": "14.1.1",
