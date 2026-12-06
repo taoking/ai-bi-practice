@@ -2,6 +2,7 @@ package org.aibi.query.sql.ast;
 
 import java.util.Objects;
 
+import org.aibi.common.type.DataType;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.TimeGrain;
 
@@ -53,6 +54,21 @@ public sealed interface Expr {
         public TimeBucket {
             Objects.requireNonNull(column, "column");
             Objects.requireNonNull(grain, "grain");
+        }
+    }
+
+    /**
+     * A non-{@code UNKNOWN} column converted to its US-24 text form so {@code Predicate.Contains} can search non-string
+     * fields in {@code FieldValuesQuery} (PRD US-35). The dialect renders the fixed conversion fragment.
+     */
+    record AsText(Column column, DataType dataType) implements Expr {
+
+        public AsText {
+            Objects.requireNonNull(column, "column");
+            Objects.requireNonNull(dataType, "dataType");
+            if (dataType == DataType.UNKNOWN) {
+                throw new IllegalArgumentException("cannot render UNKNOWN column as text: " + column.name());
+            }
         }
     }
 }

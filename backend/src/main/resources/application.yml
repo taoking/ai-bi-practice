@@ -82,10 +82,11 @@ bi:
     sync:
       timeout-seconds: ${BI_SYNC_TIMEOUT_SECONDS:120}
       max-tables: ${BI_SYNC_MAX_TABLES:5000}
-  # Queries (US-25, US-26; 架构 §4.1). Ranges checked at startup (query.QueryProperties).
+  # Queries (US-25, US-26, US-35; 架构 §4.1). Ranges checked at startup (query.QueryProperties).
   query:
     timeout-seconds: ${BI_QUERY_TIMEOUT_SECONDS:30}
     max-rows: ${BI_QUERY_MAX_ROWS:10000}
+    field-values-limit: ${BI_FIELD_VALUES_LIMIT:1000}
 
 logging:
   # One JSON object per line; MDC entries such as requestId become top-level fields (架构 §2.10).

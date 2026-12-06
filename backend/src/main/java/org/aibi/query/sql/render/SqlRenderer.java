@@ -99,6 +99,7 @@ public final class SqlRenderer {
                 };
             }
             case Expr.TimeBucket bucket -> dialect.renderTimeBucket(expression(bucket.column(), dialect), bucket.grain());
+            case Expr.AsText asText -> dialect.renderAsText(expression(asText.column(), dialect), asText.dataType());
         };
     }
 

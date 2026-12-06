@@ -3,13 +3,16 @@ package org.aibi.dataset;
 import org.aibi.common.security.AdminOnly;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.EditorOrAdmin;
+import org.aibi.common.validation.TrimmedLength;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.common.web.SortWhitelist;
 import org.aibi.query.QueryService;
 import org.aibi.query.request.DatasetPreviewQuery;
+import org.aibi.query.request.FieldValuesQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
+import org.aibi.query.result.FieldValues;
 import org.aibi.query.result.QueryResult;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -117,5 +120,19 @@ class DatasetController {
     QueryResult preview(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
         return queries.run(new DatasetPreviewQuery(id),
                 new QueryContext(user.id(), user.role(), QueryEntry.DATASET_PREVIEW));
+    }
+
+    /**
+     * {@code listDatasetFieldValues} (PRD US-35): distinct non-null values of a dataset field in ascending order,
+     * capped by {@code BI_FIELD_VALUES_LIMIT}. {@code q} is checked before the role annotation (PRD §2.5).
+     */
+    @EditorOrAdmin
+    @GetMapping("/api/datasets/{id}/fields/{fieldId}/values")
+    FieldValues fieldValues(@PathVariable("id") long id, @PathVariable("fieldId") long fieldId,
+            @RequestParam(name = "q", required = false)
+            @TrimmedLength(min = 0, max = 64, message = "最长 64 个字符") String q,
+            @AuthenticationPrincipal CurrentUser user) {
+        return queries.listFieldValues(FieldValuesQuery.dataset(id, fieldId, q),
+                new QueryContext(user.id(), user.role(), QueryEntry.FIELD_VALUES));
     }
 }

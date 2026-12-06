@@ -315,6 +315,33 @@ class ChartSpecQueryIT {
         }
     }
 
+    // ---- 5. valid/pie-region.json vs sales_orders.by_region (PRD US-46, #182) -------------------
+
+    @Test
+    void pieRegionMatchesAcrossDatabasesAndExpectedJson() {
+        QueryResult pg = runPreview(pgDataset, "pie-region.json");
+        QueryResult mysql = runData(mysqlDataset, "pie-region.json");
+
+        assertThat(pg.limit()).isEqualTo(50);
+        assertThat(pg.truncated()).isFalse();
+        assertThat(pg.columns()).containsExactly(
+                new ResultColumn("d0", ColumnKind.DIMENSION, pgDataset.fieldIdByColumn().get("region"), "region",
+                        DataType.STRING, null, null),
+                new ResultColumn("m0", ColumnKind.MEASURE, pgDataset.fieldIdByColumn().get("quantity"), "quantity",
+                        DataType.INTEGER, Aggregation.SUM, null));
+
+        // Default sort for PIE is measure DESC (openapi.yaml ChartSpec).
+        List<List<Object>> expected = new ArrayList<>();
+        SampleExpected.salesOrders().get("by_region").forEach(g -> expected.add(
+                row(g.get("region").asString(), g.get("quantity").asLong())));
+        expected.sort(Comparator.comparing((List<Object> r) -> (Long) r.get(1)).reversed());
+
+        List<CrossDbAssert.Mode> modes = List.of(EXACT, EXACT);
+        CrossDbAssert.assertSameRowsInOrder("pie-region: PG vs MySQL", pg.rows(), mysql.rows(), modes);
+        CrossDbAssert.assertSameRowsInOrder("pie-region: PG vs expected.json (by_region)", expected, pg.rows(), modes);
+        CrossDbAssert.assertSameRowsInOrder("pie-region: MySQL vs expected.json (by_region)", expected, mysql.rows(), modes);
+    }
+
     // ---- US-21 security: unknown or injected field never enters SQL -----------------------------
 
     @Test

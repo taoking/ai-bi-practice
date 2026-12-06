@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalInt;
 
+import org.aibi.common.type.DataType;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.Projection;
@@ -86,6 +87,12 @@ public final class IrToAst {
             case Condition.In in ->
                     new Predicate.In(column(in.column()), in.values().stream().map(Param::new).toList(), in.negated());
             case Condition.Contains contains -> new Predicate.Contains(column(contains.column()), new Param(contains.text()));
+            case Condition.TextContains contains -> {
+                Expr target = contains.column().type() == DataType.STRING
+                        ? column(contains.column())
+                        : new Expr.AsText(column(contains.column()), contains.column().type());
+                yield new Predicate.Contains(target, new Param(contains.text()));
+            }
             case Condition.IsNull isNull -> new Predicate.IsNull(column(isNull.column()), isNull.negated());
             case Condition.And and -> new Predicate.And(and.conditions().stream().map(IrToAst::predicate).toList());
             case Condition.Or or -> new Predicate.Or(or.conditions().stream().map(IrToAst::predicate).toList());

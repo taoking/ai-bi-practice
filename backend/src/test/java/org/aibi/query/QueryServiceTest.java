@@ -21,6 +21,9 @@ import java.util.Optional;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.error.FieldErrorItem;
+import org.aibi.common.error.NotFoundDetails;
+import org.aibi.common.error.ValidationFailedException;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.ConnectionIdentity;
@@ -42,6 +45,7 @@ import org.aibi.query.policy.NoopQueryPolicy;
 import org.aibi.query.policy.QueryPolicy;
 import org.aibi.query.request.ChartQuery;
 import org.aibi.query.request.DatasetPreviewQuery;
+import org.aibi.query.request.FieldValuesQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.request.SqlDryRunQuery;
@@ -49,6 +53,7 @@ import org.aibi.query.request.SqlFieldInferenceQuery;
 import org.aibi.query.request.TablePreviewQuery;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.ColumnKind;
+import org.aibi.query.result.FieldValues;
 import org.aibi.query.result.InferredColumn;
 import org.aibi.query.result.InferredSql;
 import org.aibi.query.result.QueryResult;
@@ -90,7 +95,7 @@ class QueryServiceTest {
             new Condition.Compare(REGION, Condition.Operator.NE, SECRET_VALUE), List.of(SortKey.desc(1)), 100);
     static final RenderedSql SQL = new RenderedSql("SELECT \"region\", SUM(\"quantity\") FROM \"sample\".\"sales_orders\""
             + " WHERE \"region\" <> ? GROUP BY \"region\"", List.of(SECRET_VALUE));
-    static final QueryProperties PROPERTIES = new QueryProperties(17, 10000);
+    static final QueryProperties PROPERTIES = new QueryProperties(17, 10000, 1000);
 
     DatasourceCatalog catalog = mock(DatasourceCatalog.class);
     QueryPolicy policy = spy(new NoopQueryPolicy());
@@ -188,7 +193,7 @@ class QueryServiceTest {
 
     @Test
     void aLimitUpToTheMaximumRuns() {
-        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 100), metadata, datasets);
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 100, 1000), metadata, datasets);
 
         service.run(IR, ctx(QueryEntry.CHART_DATA));
 
@@ -197,7 +202,7 @@ class QueryServiceTest {
 
     @Test
     void aLimitAboveTheMaximumIsABugAndRunsNothing() {
-        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 99), metadata, datasets);
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 99, 1000), metadata, datasets);
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA)))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("BI_QUERY_MAX_ROWS");
@@ -316,7 +321,7 @@ class QueryServiceTest {
 
     @Test
     void aPreviewAboveTheMaximumRowsIsLoweredToIt() {
-        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 20), metadata, datasets);
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 20, 1000), metadata, datasets);
         when(metadata.findTable(DATASOURCE, "sample", "docs")).thenReturn(Optional.of(DOCS));
         when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
 
@@ -446,7 +451,7 @@ class QueryServiceTest {
 
     @Test
     void aDatasetPreviewIsCappedByMaxRows() {
-        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 25), metadata, datasets);
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 25, 1000), metadata, datasets);
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
         when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
 
@@ -666,7 +671,7 @@ class QueryServiceTest {
      */
     @Test
     void savedChartDataWithLimitAboveLoweredMaxRowsReturns422Not500() {
-        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 500), metadata, datasets);
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 500, 1000), metadata, datasets);
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
 
         ChartQuery savedChart = ChartQuery.data(lineSeriesSpec(1000L));
@@ -711,19 +716,23 @@ class QueryServiceTest {
     }
 
     @Test
-    void pieChartIsRejectedInSprint3WithInvalidStructure() {
+    void pieChartIsEnabledInSprint4AndRunsWithLimit50AndMeasureDescSort() {
+        when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+                .thenReturn(new ExecutionResult(List.of(List.of("华东", 10914L)), false));
         JsonNode pie = JSON.readTree("""
                 {"specVersion": 1, "datasetId": %d, "chartType": "PIE",
                  "dimensions": [{"fieldId": 102}],
                  "measures": [{"fieldId": 103, "aggregation": "SUM"}]}
                 """.formatted(DATASET));
 
-        assertThatThrownBy(() -> service.validateSpec(pie))
-                .isInstanceOfSatisfying(ApiException.class, e -> {
-                    assertThat(e.code()).isEqualTo(ErrorCode.CHART_SPEC_INVALID);
-                    assertThat(e.details()).isEqualTo(new SpecError("chartType", ChartSpecErrorReason.INVALID_STRUCTURE));
-                });
-        verifyNoInteractions(datasets, catalog, policy, generator, executor);
+        ResolvedSpec resolved = service.validateSpec(pie);
+        assertThat(resolved.chartType()).isEqualTo(ChartType.PIE);
+
+        QueryResult result = service.run(ChartQuery.preview(pie), editor(QueryEntry.CHART_PREVIEW));
+        assertThat(result.limit()).isEqualTo(50);
+        assertThat(result.columns()).extracting(ResultColumn::key).containsExactly("d0", "m0");
+        verify(policy, times(1)).apply(any(), eq(editor(QueryEntry.CHART_PREVIEW)));
     }
 
     @Test
@@ -731,5 +740,120 @@ class QueryServiceTest {
         assertThatThrownBy(() -> service.run(ChartQuery.preview(lineSeriesSpec(null)), editor(QueryEntry.CHART_DATA)))
                 .isInstanceOf(IllegalArgumentException.class);
         verifyNoInteractions(datasets, catalog, policy, generator, executor);
+    }
+
+    // ---- field values (PRD US-35, 架构 §2.6.1) ---------------------------------------------------
+
+    @Test
+    void fieldValuesEnumeratesDistinctNonNullAscendingWithOptionalSearchAndSupportsBothEntries() {
+        when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+                .thenReturn(new ExecutionResult(List.of(List.of("华东"), List.of("华北")), true));
+
+        FieldValues values = service.listFieldValues(
+                FieldValuesQuery.dataset(DATASET, 102L, "  华  "), editor(QueryEntry.FIELD_VALUES));
+
+        assertThat(values.values()).containsExactly("华东", "华北");
+        assertThat(values.truncated()).isTrue();
+        ColumnRef region = ColumnRef.of("region", DataType.STRING);
+        QueryIr expected = new QueryIr(DATASOURCE, new Source.Table("sample", "orders"),
+                new Projection.Aggregated(List.of(Projection.Dimension.of(region)), List.of()),
+                Condition.and(new Condition.IsNull(region, true), new Condition.TextContains(region, "华")),
+                List.of(SortKey.asc(0)), 1000);
+        verify(policy, times(1)).apply(expected, editor(QueryEntry.FIELD_VALUES));
+        verify(generator).generate(expected, DatabaseKind.POSTGRESQL);
+
+        // Blank q produces IS NOT NULL only; DASHBOARD_FILTER_VALUES entry is also accepted for VIEWER.
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+                .thenReturn(new ExecutionResult(List.of(List.of(10L)), false));
+        FieldValues dashValues = service.listFieldValues(
+                FieldValuesQuery.dashboardFilter(DATASET, 103L, "   "), ctx(QueryEntry.DASHBOARD_FILTER_VALUES));
+        assertThat(dashValues.values()).containsExactly(10L);
+        assertThat(dashValues.truncated()).isFalse();
+        ColumnRef amount = ColumnRef.of("amount", DataType.DECIMAL);
+        QueryIr expectedDash = new QueryIr(DATASOURCE, new Source.Table("sample", "orders"),
+                new Projection.Aggregated(List.of(Projection.Dimension.of(amount)), List.of()),
+                new Condition.IsNull(amount, true), List.of(SortKey.asc(0)), 1000);
+        verify(policy, times(1)).apply(expectedDash, ctx(QueryEntry.DASHBOARD_FILTER_VALUES));
+    }
+
+    @Test
+    void fieldValuesSupportsSqlDatasetsAndRevalidatesSqlThroughSqlGuard() {
+        DatasetLookup.Dataset sqlDataset = new DatasetLookup.Dataset(DATASET, DATASOURCE, DatasetKind.SQL, null, null,
+                "SELECT region, quantity FROM \"sample\".\"sales_orders\"",
+                List.of(new DatasetLookup.Field(102, "region", 1, DataType.STRING, false, "大区", FieldRole.DIMENSION,
+                        null, false)));
+        when(datasets.find(DATASET)).thenReturn(Optional.of(sqlDataset));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+                .thenReturn(new ExecutionResult(List.of(List.of("华东")), false));
+
+        FieldValues values = service.listFieldValues(
+                FieldValuesQuery.dataset(DATASET, 102L, null), editor(QueryEntry.FIELD_VALUES));
+
+        assertThat(values.values()).containsExactly("华东");
+        verify(policy, times(1)).apply(any(), eq(editor(QueryEntry.FIELD_VALUES)));
+
+        // Stored SQL that violates SqlGuard is rejected before execution (ADR-006 §4 rule 9).
+        DatasetLookup.Dataset badSql = new DatasetLookup.Dataset(DATASET, DATASOURCE, DatasetKind.SQL, null, null,
+                "SELECT pg_sleep(1) AS region FROM \"sample\".\"sales_orders\"",
+                List.of(new DatasetLookup.Field(102, "region", 1, DataType.STRING, false, "大区", FieldRole.DIMENSION,
+                        null, false)));
+        when(datasets.find(DATASET)).thenReturn(Optional.of(badSql));
+
+        assertThatThrownBy(() -> service.listFieldValues(
+                FieldValuesQuery.dataset(DATASET, 102L, null), editor(QueryEntry.FIELD_VALUES)))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.SQL_NOT_ALLOWED));
+    }
+
+    @Test
+    void fieldValuesRejectsUnknownFieldTypeMissingDatasetMissingFieldAndEntryMismatch() {
+        DatasetLookup.Dataset withUnknown = new DatasetLookup.Dataset(DATASET, DATASOURCE, DatasetKind.TABLE,
+                "sample", "products", null, List.of(
+                        new DatasetLookup.Field(201, "spec_json", 1, DataType.UNKNOWN, false, "规格", FieldRole.DIMENSION,
+                                null, true)));
+        when(datasets.find(DATASET)).thenReturn(Optional.of(withUnknown));
+
+        assertThatThrownBy(() -> service.listFieldValues(
+                FieldValuesQuery.dataset(DATASET, 201L, null), editor(QueryEntry.FIELD_VALUES)))
+                .isInstanceOfSatisfying(ValidationFailedException.class, e -> assertThat(e.fieldErrors()).containsExactly(
+                        new FieldErrorItem("fieldId", FieldErrorItem.TYPE_MISMATCH,
+                                QueryService.UNSUPPORTED_FIELD_VALUES_TYPE_MESSAGE)));
+
+        assertThatThrownBy(() -> service.listFieldValues(
+                FieldValuesQuery.dataset(DATASET, 999L, null), editor(QueryEntry.FIELD_VALUES)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.NOT_FOUND);
+                    assertThat(e.details()).isEqualTo(new NotFoundDetails(NotFoundDetails.ResourceType.DATASET_FIELD));
+                });
+
+        when(datasets.find(DATASET)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.listFieldValues(
+                FieldValuesQuery.dataset(DATASET, 201L, null), editor(QueryEntry.FIELD_VALUES)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.NOT_FOUND);
+                    assertThat(e.details()).isEqualTo(new NotFoundDetails(NotFoundDetails.ResourceType.DATASET));
+                });
+
+        assertThatThrownBy(() -> service.listFieldValues(
+                FieldValuesQuery.dataset(DATASET, 201L, null), editor(QueryEntry.DASHBOARD_FILTER_VALUES)))
+                .isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(catalog, policy, generator, executor);
+    }
+
+    @Test
+    void fieldValuesLimitUsesConfiguredLimitAndIsCappedByMaxRows() {
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 50, 200),
+                metadata, datasets);
+        when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+                .thenReturn(new ExecutionResult(List.of(), false));
+
+        service.listFieldValues(FieldValuesQuery.dataset(DATASET, 102L, null), editor(QueryEntry.FIELD_VALUES));
+        verify(executor).execute(any(), any(), any(), eq(50), any(), any());
+
+        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 10000, 15),
+                metadata, datasets);
+        service.listFieldValues(FieldValuesQuery.dataset(DATASET, 102L, null), editor(QueryEntry.FIELD_VALUES));
+        verify(executor).execute(any(), any(), any(), eq(15), any(), any());
     }
 }

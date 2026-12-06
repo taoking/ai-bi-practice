@@ -20,4 +20,6 @@ public record FieldErrorItem(String field, String code, String message) {
     public static final String IMMUTABLE = "IMMUTABLE";
     /** A datasource's connection target changed, so the password must be entered again ({@code field = password}). */
     public static final String REENTRY_REQUIRED = "REENTRY_REQUIRED";
+    /** The field's type is incompatible with the operation (e.g. enumerating values of an {@code UNKNOWN} field). */
+    public static final String TYPE_MISMATCH = "TYPE_MISMATCH";
 }

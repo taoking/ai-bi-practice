@@ -120,6 +120,45 @@ class IrToAstTest {
     }
 
     @Test
+    void textContainsUsesPlainColumnForStringsAndAsTextForOtherTypesOnBothDialects() {
+        AstSqlGenerator generator = new AstSqlGenerator();
+
+        assertThat(IrToAst.predicate(new Condition.TextContains(REGION, "50%")))
+                .isEqualTo(new Predicate.Contains(REGION_COLUMN, new Param("50%")));
+        assertThat(IrToAst.predicate(new Condition.TextContains(AMOUNT, "12.5")))
+                .isEqualTo(new Predicate.Contains(new Expr.AsText(new Expr.Column("amount"), DataType.DECIMAL),
+                        new Param("12.5")));
+
+        ColumnRef qty = ColumnRef.of("quantity", DataType.INTEGER);
+        ColumnRef paidAt = new ColumnRef("paid_at", DataType.DATETIME, true);
+        ColumnRef isPaid = ColumnRef.of("is_paid", DataType.BOOLEAN);
+
+        QueryIr intSearch = new QueryIr(1, ORDERS, new Projection.Aggregated(List.of(Projection.Dimension.of(qty)), List.of()),
+                Condition.and(new Condition.IsNull(qty, true), new Condition.TextContains(qty, "10")),
+                List.of(SortKey.asc(0)), 1000);
+        assertThat(generator.generate(intSearch, DatabaseKind.POSTGRESQL).sql())
+                .contains("LOWER(CAST(\"quantity\" AS text)) LIKE LOWER(?) ESCAPE '!'");
+        assertThat(generator.generate(intSearch, DatabaseKind.MYSQL).sql())
+                .contains("LOWER(CAST(`quantity` AS CHAR)) LIKE LOWER(?) ESCAPE '!'");
+
+        QueryIr dtSearch = new QueryIr(1, ORDERS, new Projection.Aggregated(List.of(Projection.Dimension.of(paidAt)), List.of()),
+                Condition.and(new Condition.IsNull(paidAt, true), new Condition.TextContains(paidAt, "2026-01")),
+                List.of(SortKey.asc(0)), 1000);
+        assertThat(generator.generate(dtSearch, DatabaseKind.POSTGRESQL).sql())
+                .contains("LOWER(to_char(\"paid_at\", 'YYYY-MM-DD\"T\"HH24:MI:SS')) LIKE LOWER(?) ESCAPE '!'");
+        assertThat(generator.generate(dtSearch, DatabaseKind.MYSQL).sql())
+                .contains("LOWER(DATE_FORMAT(`paid_at`, '%Y-%m-%dT%H:%i:%s')) LIKE LOWER(?) ESCAPE '!'");
+
+        QueryIr boolSearch = new QueryIr(1, ORDERS, new Projection.Aggregated(List.of(Projection.Dimension.of(isPaid)), List.of()),
+                Condition.and(new Condition.IsNull(isPaid, true), new Condition.TextContains(isPaid, "true")),
+                List.of(SortKey.asc(0)), 1000);
+        assertThat(generator.generate(boolSearch, DatabaseKind.POSTGRESQL).sql())
+                .contains("LOWER((CASE WHEN \"is_paid\" THEN 'true' ELSE 'false' END)) LIKE LOWER(?) ESCAPE '!'");
+        assertThat(generator.generate(boolSearch, DatabaseKind.MYSQL).sql())
+                .contains("LOWER((CASE WHEN `is_paid` THEN 'true' ELSE 'false' END)) LIKE LOWER(?) ESCAPE '!'");
+    }
+
+    @Test
     void theGeneratorPicksTheDialect() {
         AstSqlGenerator generator = new AstSqlGenerator();
         QueryIr detail = new QueryIr(1, ORDERS, new Projection.Detail(List.of(REGION)), Condition.none(), List.of(), 10);

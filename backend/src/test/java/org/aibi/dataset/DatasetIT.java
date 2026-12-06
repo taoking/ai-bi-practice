@@ -447,20 +447,29 @@ class DatasetIT {
 
         long datasetId = createDataset(tempEditor, "引用保护测试", tempDs, "sample", "regions").get("id").asLong();
 
-        // Deleting referenced datasource -> 409 RESOURCE_IN_USE (FK fk_dataset_datasource_id, no list)
+        // Deleting referenced datasource -> 409 RESOURCE_IN_USE with DATASET referrer list (UX-09 / US-72)
         HttpResponse<String> delDs = admin.send(delete("/api/datasources/" + tempDs));
         assertError(delDs, 409, "RESOURCE_IN_USE");
         JsonNode delDsBody = JSON.readTree(delDs.body());
-        assertThat(delDsBody.at("/details/references").isMissingNode()).isTrue();
-        assertThat(delDsBody.at("/details/total").asLong()).isZero();
+        assertThat(delDsBody.at("/details/total").asLong()).isEqualTo(1L);
+        assertThat(delDsBody.at("/details/references")).hasSize(1);
+        assertThat(delDsBody.at("/details/references/0/type").asString()).isEqualTo("DATASET");
+        assertThat(delDsBody.at("/details/references/0/id").asLong()).isEqualTo(datasetId);
+        assertThat(delDsBody.at("/details/references/0/name").asString()).isEqualTo("引用保护测试");
+        assertThat(delDsBody.at("/details/references/0/ownerId").asLong()).isEqualTo(tempEditorId);
+        assertThat(delDsBody.at("/details/references/0/ownerName").asString()).isNotBlank();
         assertThat(admin.send(get("/api/datasources/" + tempDs)).statusCode()).isEqualTo(200);
 
-        // Deleting dataset owner -> 409 RESOURCE_IN_USE (FK fk_dataset_owner_id, no list)
+        // Deleting dataset owner -> 409 RESOURCE_IN_USE with DATASET referrer list (UX-09 / US-72)
         HttpResponse<String> delUser = admin.send(delete("/api/users/" + tempEditorId));
         assertError(delUser, 409, "RESOURCE_IN_USE");
         JsonNode delUserBody = JSON.readTree(delUser.body());
-        assertThat(delUserBody.at("/details/references").isMissingNode()).isTrue();
-        assertThat(delUserBody.at("/details/total").asLong()).isZero();
+        assertThat(delUserBody.at("/details/total").asLong()).isEqualTo(1L);
+        assertThat(delUserBody.at("/details/references")).hasSize(1);
+        assertThat(delUserBody.at("/details/references/0/type").asString()).isEqualTo("DATASET");
+        assertThat(delUserBody.at("/details/references/0/id").asLong()).isEqualTo(datasetId);
+        assertThat(delUserBody.at("/details/references/0/name").asString()).isEqualTo("引用保护测试");
+        assertThat(delUserBody.at("/details/references/0/ownerId").asLong()).isEqualTo(tempEditorId);
         assertThat(admin.send(get("/api/users/" + tempEditorId)).statusCode()).isEqualTo(200);
 
         // After deleting the dataset, both datasource and user can be deleted

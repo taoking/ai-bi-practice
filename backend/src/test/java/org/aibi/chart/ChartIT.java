@@ -273,18 +273,24 @@ class ChartIT {
                 "measures", List.of(Map.of("fieldId", ds.field("amount"), "aggregation", "SUM")))))),
                 "specVersion", "SPEC_VERSION_UNSUPPORTED");
 
-        // R2: missing specVersion, unknown chartType, PIE -> 422 INVALID_STRUCTURE
+        // R2: missing specVersion, unknown chartType -> 422 INVALID_STRUCTURE
         assertSpecInvalid(admin.send(postJson("/api/charts", Map.of("name", "nov", "spec", Map.of(
                 "chartType", "KPI", "datasetId", ds.id())))),
                 "specVersion", "INVALID_STRUCTURE");
         assertSpecInvalid(admin.send(postJson("/api/charts", Map.of("name", "badtype", "spec", Map.of(
                 "specVersion", 1, "chartType", "SCATTER", "datasetId", ds.id())))),
                 "chartType", "INVALID_STRUCTURE");
-        assertSpecInvalid(admin.send(postJson("/api/charts", Map.of("name", "pie", "spec", Map.of(
+
+        // PIE is enabled from Sprint 4 (US-46): valid pie spec creates and queries cleanly
+        JsonNode pieCreated = createChart(admin, "大区饼图", Map.of(
                 "specVersion", 1, "chartType", "PIE", "datasetId", ds.id(),
                 "dimensions", List.of(Map.of("fieldId", ds.field("region"))),
-                "measures", List.of(Map.of("fieldId", ds.field("amount"), "aggregation", "SUM")))))),
-                "chartType", "INVALID_STRUCTURE");
+                "measures", List.of(Map.of("fieldId", ds.field("amount"), "aggregation", "SUM")),
+                "options", Map.of("donut", true, "showPercent", true)));
+        assertThat(pieCreated.get("chartType").asString()).isEqualTo("PIE");
+        JsonNode pieData = ok(admin.send(get("/api/charts/" + pieCreated.get("id").asLong() + "/data")));
+        assertThat(pieData.get("limit").asInt()).isEqualTo(50);
+        assertThat(pieData.get("rowCount").asInt()).isEqualTo(5);
 
         // R3: non-existent datasetId -> 422 DATASET_NOT_FOUND
         assertSpecInvalid(admin.send(postJson("/api/charts", Map.of("name", "nods", "spec",
@@ -531,12 +537,17 @@ class ChartIT {
         long chartId = createChart(chartOwner, "引用保护图表", kpiSpec(ds.id(), referencedFieldId))
                 .get("id").asLong();
 
-        // Deleting referenced dataset -> 409 RESOURCE_IN_USE (no references list, total = 0)
+        // Deleting referenced dataset -> 409 RESOURCE_IN_USE with CHART referrer list (UX-09 / US-72)
         HttpResponse<String> delDataset = admin.send(delete("/api/datasets/" + ds.id()));
         assertError(delDataset, 409, "RESOURCE_IN_USE");
         JsonNode delDatasetBody = JSON.readTree(delDataset.body());
-        assertThat(delDatasetBody.at("/details/references").isMissingNode()).isTrue();
-        assertThat(delDatasetBody.at("/details/total").asLong()).isZero();
+        assertThat(delDatasetBody.at("/details/total").asLong()).isEqualTo(1L);
+        assertThat(delDatasetBody.at("/details/references")).hasSize(1);
+        assertThat(delDatasetBody.at("/details/references/0/type").asString()).isEqualTo("CHART");
+        assertThat(delDatasetBody.at("/details/references/0/id").asLong()).isEqualTo(chartId);
+        assertThat(delDatasetBody.at("/details/references/0/name").asString()).isEqualTo("引用保护图表");
+        assertThat(delDatasetBody.at("/details/references/0/ownerId").asLong()).isEqualTo(chartOwnerId);
+        assertThat(delDatasetBody.at("/details/references/0/ownerName").asString()).isNotBlank();
         assertThat(admin.send(get("/api/datasets/" + ds.id())).statusCode()).isEqualTo(200);
 
         // Deleting referenced dataset_field directly -> FK fk_chart_field_usage_field_id (ON DELETE RESTRICT)
@@ -545,12 +556,16 @@ class ChartIT {
                 .satisfies(e -> assertThat(IntegrityViolations.isForeignKeyViolation(e,
                         "fk_chart_field_usage_field_id")).isTrue());
 
-        // Deleting chart owner -> 409 RESOURCE_IN_USE via UserService (FK fk_chart_owner_id, no list)
+        // Deleting chart owner -> 409 RESOURCE_IN_USE via UserService with CHART referrer list (UX-09 / US-72)
         HttpResponse<String> delOwner = admin.send(delete("/api/users/" + chartOwnerId));
         assertError(delOwner, 409, "RESOURCE_IN_USE");
         JsonNode delOwnerBody = JSON.readTree(delOwner.body());
-        assertThat(delOwnerBody.at("/details/references").isMissingNode()).isTrue();
-        assertThat(delOwnerBody.at("/details/total").asLong()).isZero();
+        assertThat(delOwnerBody.at("/details/total").asLong()).isEqualTo(1L);
+        assertThat(delOwnerBody.at("/details/references")).hasSize(1);
+        assertThat(delOwnerBody.at("/details/references/0/type").asString()).isEqualTo("CHART");
+        assertThat(delOwnerBody.at("/details/references/0/id").asLong()).isEqualTo(chartId);
+        assertThat(delOwnerBody.at("/details/references/0/name").asString()).isEqualTo("引用保护图表");
+        assertThat(delOwnerBody.at("/details/references/0/ownerId").asLong()).isEqualTo(chartOwnerId);
         assertThat(admin.send(get("/api/users/" + chartOwnerId)).statusCode()).isEqualTo(200);
 
         // After deleting the chart, chart_field_usage cascades and dataset & owner can both be deleted
