@@ -85,7 +85,7 @@ const draftFilters = ref<DashboardFilter[]>([])
 const draftChartMap = reactive(new Map<Id, DashboardChartSummary>())
 
 // Runtime filter values (in memory only; never persisted to URL, PRD US-63).
-const filterValues = ref<Record<DashboardFilterId, CellValue[]>>({})
+const filterValues = shallowRef(new Map<DashboardFilterId, CellValue[]>())
 
 // Per-chart manual refresh counters.
 const chartRefreshKeys = reactive<Record<number, number>>({})
@@ -103,6 +103,7 @@ let staleReloadedVersion: number | null = null
 
 const canEdit = computed(() => dashboard.value !== null && auth.can('dashboard.edit', dashboard.value))
 const canDelete = computed(() => dashboard.value !== null && auth.can('dashboard.delete', dashboard.value))
+const canChangeDraft = computed(() => isEditing.value && canEdit.value && !saving.value)
 
 const activeLayout = computed<DashboardLayoutItem[]>(() =>
   isEditing.value ? draftLayout.value : (dashboard.value?.layout ?? []),
@@ -387,16 +388,16 @@ onBeforeUnmount(() => {
 // ---- Edit mode actions ----
 
 function enterEdit(): void {
-  if (!dashboard.value || !canEdit.value) return
+  if (!dashboard.value || !canEdit.value || saving.value) return
   initDraftsFrom(dashboard.value)
   isEditing.value = true
   void router.replace({ path: `/dashboards/${dashboard.value.id}`, query: { mode: 'edit' } })
 }
 
 async function exitEdit(): Promise<void> {
-  if (!isEditing.value) return
+  if (!canChangeDraft.value) return
   const ok = await unsavedGuard.confirmCanLeave()
-  if (!ok) return
+  if (!ok || !canChangeDraft.value) return
   isEditing.value = false
   draftChartMap.clear()
   clearFieldErrors()
@@ -405,12 +406,12 @@ async function exitEdit(): Promise<void> {
 }
 
 function onLayoutUpdate(next: DashboardLayoutItem[]): void {
-  if (!isEditing.value) return
+  if (!canChangeDraft.value) return
   draftLayout.value = next
 }
 
 function onRemoveChart(chartId: Id): void {
-  if (!isEditing.value) return
+  if (!canChangeDraft.value) return
   draftLayout.value = removeChartFromLayout(draftLayout.value, chartId)
   draftFilters.value = pruneExcludedChartIds(
     draftFilters.value,
@@ -419,7 +420,7 @@ function onRemoveChart(chartId: Id): void {
 }
 
 function onAddExistingChart(chart: ChartSummary): void {
-  if (!isEditing.value) return
+  if (!canChangeDraft.value) return
   const res = appendChartToLayout(draftLayout.value, chart.id)
   if (!res.ok) {
     ElMessage.warning(res.message)
@@ -437,19 +438,28 @@ function onAddExistingChart(chart: ChartSummary): void {
   ElMessage.success(`已添加「${chart.name}」`)
 }
 
+function openAddChart(): void {
+  if (canChangeDraft.value) addChartOpen.value = true
+}
+
+function openFilterConfig(): void {
+  if (canChangeDraft.value) filterConfigOpen.value = true
+}
+
 function openCreateChart(): void {
-  if (!dashboard.value) return
+  if (!dashboard.value || !canChangeDraft.value) return
   void router.push({ path: '/charts/new', query: { dashboardId: String(dashboard.value.id) } })
 }
 
 function onSaveFilters(nextFilters: DashboardFilter[]): void {
+  if (!canChangeDraft.value) return
   draftFilters.value = cloneFilters(nextFilters)
   filterConfigOpen.value = false
 }
 
 async function save(): Promise<void> {
   const current = dashboard.value
-  if (!current || !isEditing.value || !canEdit.value || saving.value) return
+  if (!current || !canChangeDraft.value) return
   if (localNameError.value || localDescriptionError.value) return
 
   const layoutErrors = validateLayout(draftLayout.value)
@@ -467,13 +477,15 @@ async function save(): Promise<void> {
   )
 
   saving.value = true
+  addChartOpen.value = false
+  filterConfigOpen.value = false
   saveError.value = null
   clearFieldErrors()
   try {
     const saved = await updateDashboard(current.id, {
       name,
       description: description === '' ? null : description,
-      layout: draftLayout.value,
+      layout: cloneLayout(draftLayout.value),
       filters: sanitizedFilters,
       version: current.version,
     })
@@ -561,6 +573,7 @@ async function recoverStaleFilters(_event?: StaleFiltersEvent | DashboardFilterI
 }
 
 function backToList(): void {
+  if (saving.value) return
   void router.push(LIST_ROUTE)
 }
 
@@ -578,6 +591,7 @@ function openChartDetail(chartId: Id): void {
     <header class="dashboard-view__head">
       <el-button
         link
+        :disabled="saving"
         data-test="back"
         @click="backToList"
       >
@@ -634,13 +648,15 @@ function openChartDetail(chartId: Id): void {
           <span class="dashboard-view__spacer" />
           <el-button
             size="small"
+            :disabled="!canChangeDraft"
             data-test="add-chart"
-            @click="addChartOpen = true"
+            @click="openAddChart"
           >
             添加图表
           </el-button>
           <el-button
             size="small"
+            :disabled="!canChangeDraft"
             data-test="new-chart"
             @click="openCreateChart"
           >
@@ -648,13 +664,15 @@ function openChartDetail(chartId: Id): void {
           </el-button>
           <el-button
             size="small"
+            :disabled="!canChangeDraft"
             data-test="config-filters"
-            @click="filterConfigOpen = true"
+            @click="openFilterConfig"
           >
             配置筛选器
           </el-button>
           <el-button
             size="small"
+            :disabled="!canChangeDraft"
             data-test="exit-edit"
             @click="exitEdit"
           >
@@ -664,7 +682,7 @@ function openChartDetail(chartId: Id): void {
             type="primary"
             size="small"
             :loading="saving"
-            :disabled="saving || Boolean(localNameError) || Boolean(localDescriptionError)"
+            :disabled="!canChangeDraft || Boolean(localNameError) || Boolean(localDescriptionError)"
             data-test="save-dashboard"
             @click="save"
           >
@@ -701,12 +719,14 @@ function openChartDetail(chartId: Id): void {
           <span class="dashboard-view__meta-label">名称</span>
           <span class="dashboard-view__meta-control">
             <el-input
-              v-model="draftName"
+              :model-value="draftName"
+              :disabled="!canChangeDraft"
               size="small"
               :maxlength="NAME_MAX"
               placeholder="输入仪表盘名称"
               aria-label="仪表盘名称"
               data-test="edit-name-input"
+              @update:model-value="canChangeDraft && (draftName = $event)"
             />
             <span
               v-if="nameError"
@@ -719,12 +739,14 @@ function openChartDetail(chartId: Id): void {
           <span class="dashboard-view__meta-label">描述</span>
           <span class="dashboard-view__meta-control">
             <el-input
-              v-model="draftDescription"
+              :model-value="draftDescription"
+              :disabled="!canChangeDraft"
               size="small"
               :maxlength="DESCRIPTION_MAX"
               placeholder="描述（可选）"
               aria-label="仪表盘描述"
               data-test="edit-description-input"
+              @update:model-value="canChangeDraft && (draftDescription = $event)"
             />
             <span
               v-if="descriptionError"
@@ -770,37 +792,39 @@ function openChartDetail(chartId: Id): void {
         v-model="filterValues"
         :dashboard-id="dashboard.id"
         :filters="dashboard.filters"
-        :editable="isEditing"
+        :editable="canChangeDraft"
         @stale-filter="recoverStaleFilters"
-        @configure="filterConfigOpen = true"
+        @configure="openFilterConfig"
       />
 
       <dashboard-grid
         :model-value="activeLayout"
-        :editable="isEditing"
+        :editable="canChangeDraft"
         @update:model-value="onLayoutUpdate"
         @remove="onRemoveChart"
       >
-        <template #empty="{ editable }">
+        <template #empty>
           <div
             class="dashboard-view__empty"
             data-test="dashboard-empty"
           >
-            <p>{{ editable ? '还没有图表，点击下方按钮添加或新建图表' : '该仪表盘还没有图表' }}</p>
+            <p>{{ isEditing ? '还没有图表，点击下方按钮添加或新建图表' : '该仪表盘还没有图表' }}</p>
             <div
-              v-if="editable"
+              v-if="isEditing"
               class="dashboard-view__empty-actions"
             >
               <el-button
                 type="primary"
                 size="small"
+                :disabled="!canChangeDraft"
                 data-test="empty-add-chart"
-                @click="addChartOpen = true"
+                @click="openAddChart"
               >
                 添加图表
               </el-button>
               <el-button
                 size="small"
+                :disabled="!canChangeDraft"
                 data-test="empty-new-chart"
                 @click="openCreateChart"
               >
@@ -819,7 +843,7 @@ function openChartDetail(chartId: Id): void {
           </div>
         </template>
 
-        <template #header="{ item, editable, remove }">
+        <template #header="{ item, remove }">
           <div class="dashboard-view__card-title">
             <span
               class="dashboard-view__card-name"
@@ -835,7 +859,7 @@ function openChartDetail(chartId: Id): void {
               {{ chartTypeLabel(chartSummaryMap.get(item.chartId)!.chartType) }}
             </el-tag>
             <el-tag
-              v-if="editable && !persistedChartIds.has(item.chartId)"
+              v-if="isEditing && !persistedChartIds.has(item.chartId)"
               size="small"
               type="warning"
               :data-test="`card-unsaved-${item.chartId}`"
@@ -853,7 +877,7 @@ function openChartDetail(chartId: Id): void {
               刷新
             </el-button>
             <el-button
-              v-if="!editable"
+              v-if="!isEditing"
               link
               size="small"
               type="primary"
@@ -863,10 +887,11 @@ function openChartDetail(chartId: Id): void {
               详情
             </el-button>
             <el-button
-              v-if="editable"
+              v-if="isEditing"
               link
               size="small"
               type="danger"
+              :disabled="!canChangeDraft"
               :data-test="`card-remove-${item.chartId}`"
               @click="remove"
             >

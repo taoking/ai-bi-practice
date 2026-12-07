@@ -75,7 +75,7 @@ const emit = defineEmits<{
 
 const drafts = ref<FilterDraft[]>([])
 const selectedId = ref<DashboardFilterId | null>(null)
-const validationErrors = ref<Record<DashboardFilterId, string[]>>({})
+const validationErrors = ref(new Map<DashboardFilterId, string[]>())
 const defaultInputWarning = ref<string | null>(null)
 
 // Datasets list and cached full Dataset definitions (for fields).
@@ -187,7 +187,7 @@ watch(
     }
     drafts.value = cloneFilters(props.filters).map(toDraft)
     selectedId.value = drafts.value[0]?.id ?? null
-    validationErrors.value = {}
+    validationErrors.value.clear()
     resetCandidates()
     void loadDatasetList()
     const ids = new Set<number>()
@@ -311,7 +311,7 @@ function removeFilter(id: DashboardFilterId): void {
   const idx = drafts.value.findIndex((f) => f.id === id)
   if (idx < 0) return
   drafts.value.splice(idx, 1)
-  delete validationErrors.value[id]
+  validationErrors.value.delete(id)
   if (selectedId.value === id) {
     selectedId.value = drafts.value[idx]?.id ?? drafts.value[idx - 1]?.id ?? null
   }
@@ -509,7 +509,7 @@ function onDateDefaultChange(which: 'start' | 'end', value: string | null): void
 // ---- Validation & save ----
 
 function validateAll(): boolean {
-  const nextErrors: Record<DashboardFilterId, string[]> = {}
+  const nextErrors = new Map<DashboardFilterId, string[]>()
   const seenIds = new Set<string>()
   let firstInvalidId: DashboardFilterId | null = null
 
@@ -523,7 +523,7 @@ function validateAll(): boolean {
     })
     seenIds.add(f.id)
     if (errs.length > 0) {
-      nextErrors[f.id] = errs
+      nextErrors.set(f.id, errs)
       if (firstInvalidId === null) firstInvalidId = f.id
     }
   }
@@ -599,7 +599,7 @@ function handleSave(): void {
             class="filter-config__item"
             :class="{
               'filter-config__item--active': item.id === selectedId,
-              'filter-config__item--error': (validationErrors[item.id]?.length ?? 0) > 0,
+              'filter-config__item--error': (validationErrors.get(item.id)?.length ?? 0) > 0,
             }"
             :data-test="`filter-list-item-${item.id}`"
             @click="selectFilter(item.id)"
@@ -633,12 +633,12 @@ function handleSave(): void {
       <div class="filter-config__editor">
         <template v-if="activeFilter">
           <div
-            v-if="(validationErrors[activeFilter.id]?.length ?? 0) > 0"
+            v-if="(validationErrors.get(activeFilter.id)?.length ?? 0) > 0"
             class="filter-config__errors"
             data-test="filter-validation-errors"
           >
             <p
-              v-for="err in validationErrors[activeFilter.id]"
+              v-for="err in validationErrors.get(activeFilter.id)"
               :key="err"
               class="filter-config__error-line"
             >

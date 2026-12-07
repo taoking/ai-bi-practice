@@ -117,6 +117,19 @@ describe('dashboard/filters', () => {
     expect(chartFilterValuesForChart([regionFilter, dateFilter], map, charts[2])).toEqual([])
   })
 
+  it('keeps a saved filter ID as a data key through initialization, reconciliation and querying', () => {
+    const saved = { ...regionFilter, id: 'constructor' }
+    const filters = [saved]
+    const defaults = initialFilterValueMap(filters)
+    expect(defaults.get(saved.id)).toEqual(['华东'])
+
+    const selected = new Map(defaults).set(saved.id, ['华北'])
+    const reloaded = reconcileFilterValueMap(filters, filters, selected)
+    expect(chartFilterValuesForChart(filters, reloaded, charts[0])).toEqual([
+      { filterId: saved.id, values: ['华北'] },
+    ])
+  })
+
   it('prunes excludedChartIds not in layout', () => {
     const pruned = pruneExcludedChartIds([regionFilter], new Set([7]))
     expect(pruned[0].excludedChartIds).toEqual([])
@@ -136,14 +149,14 @@ describe('dashboard/filters', () => {
         defaultValues: [true],
       },
     ]
-    const next = reconcileFilterValueMap([regionFilter, dateFilter], nextFilters, {
-      f_region: ['华北', '华南'],
-      f_date: ['2026-03-01', null],
-    })
-    expect(next).toEqual({
-      f_region: ['华北'], // narrowed to single-select
-      f_new: [true], // new filter initialized to defaultValues
-    })
+    const next = reconcileFilterValueMap([regionFilter, dateFilter], nextFilters, new Map([
+      ['f_region', ['华北', '华南']],
+      ['f_date', ['2026-03-01', null]],
+    ]))
+    expect(next).toEqual(new Map<string, (string | boolean)[]>([
+      ['f_region', ['华北']], // narrowed to single-select
+      ['f_new', [true]], // new filter initialized to defaultValues
+    ]))
   })
 
   it('validates filter rules including BOOLEAN multi-select rejection and date ordering', () => {

@@ -160,12 +160,20 @@ describe('FilterConfigDialog', () => {
     expect(saved[0].excludedChartIds).toEqual([8])
   })
 
-  it('blocks saving and shows validation errors when name is blank', async () => {
-    await mountDialog([{ ...regionFilter, name: '   ' }])
+  it('keeps validation errors on the corresponding saved filter ID', async () => {
+    await mountDialog([regionFilter, { ...regionFilter, id: 'toString', name: '   ' }])
     await wrapper.get('[data-test="filter-config-confirm"]').trigger('click')
     await flushPromises()
 
     expect(wrapper.emitted('save')).toBeUndefined()
-    expect(wrapper.find('[data-test="filter-validation-errors"]').text()).toContain('请输入名称')
+    expect(wrapper.get('[data-test="filter-validation-errors"]').text()).toContain('请输入名称')
+    expect(wrapper.get('[data-test="filter-list-item-toString"]').classes()).toContain('filter-config__item--error')
+    expect(wrapper.get('[data-test="filter-list-item-f_region"]').classes()).not.toContain('filter-config__item--error')
+
+    await wrapper.get('[data-test="filter-name-input"]').setValue('渠道')
+    await wrapper.get('[data-test="filter-config-confirm"]').trigger('click')
+    expect(wrapper.emitted('save')?.[0]?.[0]).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'toString', name: '渠道' }),
+    ]))
   })
 })

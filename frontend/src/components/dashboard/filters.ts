@@ -125,10 +125,10 @@ export function areFilterValuesEqual(a: readonly CellValue[], b: readonly CellVa
 /** Builds the initial runtime filter value map from each filter's `defaultValues` (US-63). */
 export function initialFilterValueMap(
   filters: readonly DashboardFilter[],
-): Record<DashboardFilterId, CellValue[]> {
-  const map: Record<DashboardFilterId, CellValue[]> = {}
+): Map<DashboardFilterId, CellValue[]> {
+  const map = new Map<DashboardFilterId, CellValue[]>()
   for (const filter of filters) {
-    map[filter.id] = normalizeFilterValues(filter, filter.defaultValues)
+    map.set(filter.id, normalizeFilterValues(filter, filter.defaultValues))
   }
   return map
 }
@@ -141,10 +141,10 @@ export function initialFilterValueMap(
 export function reconcileFilterValueMap(
   prevFilters: readonly DashboardFilter[],
   nextFilters: readonly DashboardFilter[],
-  currentValues: Readonly<Record<DashboardFilterId, CellValue[]>>,
-): Record<DashboardFilterId, CellValue[]> {
+  currentValues: ReadonlyMap<DashboardFilterId, CellValue[]>,
+): Map<DashboardFilterId, CellValue[]> {
   const prevById = new Map(prevFilters.map((f) => [f.id, f]))
-  const next: Record<DashboardFilterId, CellValue[]> = {}
+  const next = new Map<DashboardFilterId, CellValue[]>()
   for (const filter of nextFilters) {
     const prev = prevById.get(filter.id)
     const sameBinding =
@@ -152,11 +152,8 @@ export function reconcileFilterValueMap(
       prev.type === filter.type &&
       prev.datasetId === filter.datasetId &&
       prev.fieldId === filter.fieldId
-    if (sameBinding && Object.prototype.hasOwnProperty.call(currentValues, filter.id)) {
-      next[filter.id] = normalizeFilterValues(filter, currentValues[filter.id])
-    } else {
-      next[filter.id] = normalizeFilterValues(filter, filter.defaultValues)
-    }
+    const values = sameBinding ? currentValues.get(filter.id) : undefined
+    next.set(filter.id, normalizeFilterValues(filter, values ?? filter.defaultValues))
   }
   return next
 }
@@ -167,13 +164,13 @@ export function reconcileFilterValueMap(
  */
 export function chartFilterValuesForChart(
   filters: readonly DashboardFilter[],
-  valuesByFilterId: Readonly<Record<DashboardFilterId, CellValue[]>>,
+  valuesByFilterId: ReadonlyMap<DashboardFilterId, CellValue[]>,
   chart: Pick<DashboardChartSummary, 'id' | 'datasetId'>,
 ): FilterValueInput[] {
   const out: FilterValueInput[] = []
   for (const filter of filters) {
     if (!filterAppliesToChart(filter, chart)) continue
-    const normalized = normalizeFilterValues(filter, valuesByFilterId[filter.id])
+    const normalized = normalizeFilterValues(filter, valuesByFilterId.get(filter.id))
     if (normalized.length === 0) continue
     if (
       filter.type === 'DATE_RANGE' &&

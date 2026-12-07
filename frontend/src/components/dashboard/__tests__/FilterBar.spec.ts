@@ -11,6 +11,7 @@ import {
   truncatedFilterValues,
 } from '../../../test/fixtures/dashboards'
 import FilterBar from '../FilterBar.vue'
+import { initialFilterValueMap } from '../filters'
 
 const api = vi.hoisted(() => ({
   listDashboardFilterValues: vi.fn(),
@@ -41,7 +42,7 @@ describe('FilterBar', () => {
       props: {
         dashboardId: 10,
         filters: [regionFilter],
-        modelValue: { f_region: [] },
+        modelValue: new Map([['f_region', []]]),
       },
       attachTo: document.body,
     })
@@ -75,10 +76,7 @@ describe('FilterBar', () => {
       props: {
         dashboardId: 10,
         filters: [regionFilter, orderDateFilter],
-        modelValue: {
-          f_region: [],
-          f_order_date: ['2026-01-01', '2026-12-31'],
-        },
+        modelValue: initialFilterValueMap([regionFilter, orderDateFilter]),
       },
       attachTo: document.body,
     })
@@ -86,10 +84,10 @@ describe('FilterBar', () => {
     // Select multi values
     wrapper.findComponent(ElSelect).vm.$emit('update:modelValue', ['华东', '华北'])
     await flushPromises()
-    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toEqual({
-      f_region: ['华东', '华北'],
-      f_order_date: ['2026-01-01', '2026-12-31'],
-    })
+    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toEqual(new Map([
+      ['f_region', ['华东', '华北']],
+      ['f_order_date', ['2026-01-01', '2026-12-31']],
+    ]))
     expect(wrapper.emitted('change')?.[0]?.[0]).toEqual(['f_region'])
 
     // Setting start=2026-12-31 with end=2026-12-31 is valid (emits 2nd change),
@@ -111,21 +109,21 @@ describe('FilterBar', () => {
   it('emits an empty string as a SELECT value and undefined as clear', async () => {
     const filter = { ...regionFilter, multiple: false }
     wrapper = mount(FilterBar, {
-      props: { dashboardId: 10, filters: [filter], modelValue: { f_region: [] } },
+      props: { dashboardId: 10, filters: [filter], modelValue: new Map([['f_region', []]]) },
       attachTo: document.body,
     })
     const select = wrapper.getComponent(ElSelect)
     expect(select.props('emptyValues')).toEqual([null, undefined])
     select.vm.$emit('update:modelValue', '')
     await flushPromises()
-    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toEqual({ f_region: [''] })
+    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toEqual(new Map([['f_region', ['']]]))
 
-    await wrapper.setProps({ modelValue: { f_region: [''] } })
+    await wrapper.setProps({ modelValue: new Map([['f_region', ['']]]) })
     expect(select.text()).toContain('（空字符串）')
     await select.trigger('mouseenter')
     await wrapper.get('.el-select__clear').trigger('click')
     await flushPromises()
-    expect(wrapper.emitted('update:modelValue')?.[1]?.[0]).toEqual({ f_region: [] })
+    expect(wrapper.emitted('update:modelValue')?.[1]?.[0]).toEqual(new Map([['f_region', []]]))
   })
 
   it('reset button restores each filter defaultValues and emits only changed filterIds', async () => {
@@ -133,10 +131,10 @@ describe('FilterBar', () => {
       props: {
         dashboardId: 10,
         filters: [regionFilter, orderDateFilter],
-        modelValue: {
-          f_region: ['华东'],
-          f_order_date: ['2026-01-01', '2026-12-31'],
-        },
+        modelValue: new Map([
+          ['f_region', ['华东']],
+          ['f_order_date', ['2026-01-01', '2026-12-31']],
+        ]),
       },
       attachTo: document.body,
     })
@@ -146,10 +144,7 @@ describe('FilterBar', () => {
     await resetBtn.trigger('click')
     await flushPromises()
 
-    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toEqual({
-      f_region: [],
-      f_order_date: ['2026-01-01', '2026-12-31'],
-    })
+    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toEqual(initialFilterValueMap([regionFilter, orderDateFilter]))
     expect(wrapper.emitted('change')?.[0]?.[0]).toEqual(['f_region'])
   })
 
@@ -158,7 +153,7 @@ describe('FilterBar', () => {
       props: {
         dashboardId: 10,
         filters: [orderDateFilter],
-        modelValue: { f_order_date: orderDateFilter.defaultValues! },
+        modelValue: initialFilterValueMap([orderDateFilter]),
       },
       attachTo: document.body,
     })
@@ -191,7 +186,7 @@ describe('FilterBar', () => {
       props: {
         dashboardId: 10,
         filters: [regionFilter],
-        modelValue: { f_region: [] },
+        modelValue: new Map([['f_region', []]]),
       },
       attachTo: document.body,
     })
@@ -201,12 +196,40 @@ describe('FilterBar', () => {
     expect(wrapper.emitted('stale-filter')?.[0]).toEqual(['f_region'])
   })
 
+  it('keeps candidates and date errors separate for saved IDs that match object property names', async () => {
+    const region = { ...regionFilter, id: 'constructor', defaultValues: ['华北'] }
+    const date = { ...orderDateFilter, id: 'toString' }
+    const filters = [region, date]
+    wrapper = mount(FilterBar, {
+      props: { dashboardId: 10, filters, modelValue: initialFilterValueMap(filters) },
+      attachTo: document.body,
+    })
+
+    const select = wrapper.getComponent(ElSelect)
+    expect(select.props('modelValue')).toEqual(['华北'])
+    select.vm.$emit('visible-change', true)
+    await flushPromises()
+    expect(api.listDashboardFilterValues).toHaveBeenCalledWith(10, region.id, {}, expect.any(AbortSignal))
+    expect(select.findAllComponents({ name: 'ElOption' }).map((option) => option.props('value'))).toContain('华东')
+
+    const [start, end] = wrapper.findAllComponents(ElDatePicker)
+    expect(start.props('modelValue')).toBe('2026-01-01')
+    end.vm.$emit('update:modelValue', '2025-12-31')
+    await flushPromises()
+    expect(wrapper.get('[data-test="filter-date-error-toString"]').text()).toBe('开始日期不能晚于结束日期')
+    expect(wrapper.find('[data-test="filter-error-constructor"]').exists()).toBe(false)
+    await wrapper.get('[data-test="filter-bar-reset"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="filter-date-error-toString"]').exists()).toBe(false)
+    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toEqual(initialFilterValueMap(filters))
+  })
+
   it('refreshes remote candidates when a saved filter ID is rebound to a different field', async () => {
     wrapper = mount(FilterBar, {
       props: {
         dashboardId: 10,
         filters: [regionFilter],
-        modelValue: { f_region: [] },
+        modelValue: new Map([['f_region', []]]),
       },
       attachTo: document.body,
     })

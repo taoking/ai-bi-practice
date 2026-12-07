@@ -32,37 +32,38 @@ const props = withDefaults(
   defineProps<{
     dashboardId: Id
     filters: DashboardFilter[]
-    modelValue: Record<DashboardFilterId, CellValue[]>
+    modelValue: ReadonlyMap<DashboardFilterId, CellValue[]>
     editable?: boolean
   }>(),
   { editable: false },
 )
 
 const emit = defineEmits<{
-  'update:modelValue': [values: Record<DashboardFilterId, CellValue[]>]
+  'update:modelValue': [values: Map<DashboardFilterId, CellValue[]>]
   change: [changedFilterIds: DashboardFilterId[]]
   'stale-filter': [filterId: DashboardFilterId]
   configure: []
 }>()
 
-const candidateStates = reactive<Record<DashboardFilterId, CandidateState>>({})
-const dateRangeErrors = reactive<Record<DashboardFilterId, string | null>>({})
-const dateDrafts = reactive<Record<DashboardFilterId, { start: string; end: string }>>({})
+const candidateStates = reactive(new Map<DashboardFilterId, CandidateState>())
+const dateRangeErrors = reactive(new Map<DashboardFilterId, string>())
+const dateDrafts = reactive(new Map<DashboardFilterId, { start: string; end: string }>())
 const controllers = new Map<DashboardFilterId, AbortController>()
 const timers = new Map<DashboardFilterId, ReturnType<typeof setTimeout>>()
 
 function ensureState(filterId: DashboardFilterId): CandidateState {
-  if (!candidateStates[filterId]) {
-    candidateStates[filterId] = {
-      values: [],
-      loading: false,
-      truncated: false,
-      error: null,
-      loaded: false,
-      lastQuery: '',
-    }
-  }
-  return candidateStates[filterId]
+  const existing = candidateStates.get(filterId)
+  if (existing) return existing
+  const state = reactive<CandidateState>({
+    values: [],
+    loading: false,
+    truncated: false,
+    error: null,
+    loaded: false,
+    lastQuery: '',
+  })
+  candidateStates.set(filterId, state)
+  return state
 }
 
 function cancelFetch(filterId: DashboardFilterId): void {
@@ -73,9 +74,8 @@ function cancelFetch(filterId: DashboardFilterId): void {
   }
   controllers.get(filterId)?.abort()
   controllers.delete(filterId)
-  if (candidateStates[filterId]) {
-    candidateStates[filterId].loading = false
-  }
+  const state = candidateStates.get(filterId)
+  if (state) state.loading = false
 }
 
 function clearAllFetches(): void {
@@ -95,19 +95,18 @@ watch(
       const next = filtersById.get(oldFilter.id)
       if (next?.datasetId === oldFilter.datasetId && next.fieldId === oldFilter.fieldId && next.type === oldFilter.type) continue
       cancelFetch(oldFilter.id)
-      delete candidateStates[oldFilter.id]
-      delete dateRangeErrors[oldFilter.id]
-      delete dateDrafts[oldFilter.id]
+      candidateStates.delete(oldFilter.id)
+      dateRangeErrors.delete(oldFilter.id)
+      dateDrafts.delete(oldFilter.id)
     }
     for (const f of filters) {
       if (f.type === 'DATE_RANGE') {
-        const vals = valMap[f.id] ?? []
+        const vals = valMap.get(f.id) ?? []
         const start = typeof vals[0] === 'string' ? vals[0] : ''
         const end = typeof vals[1] === 'string' ? vals[1] : ''
-        const current = dateDrafts[f.id]
-        if (!current || (dateRangeErrors[f.id] === null && (current.start !== start || current.end !== end))) {
-          dateDrafts[f.id] = { start, end }
-          dateRangeErrors[f.id] = null
+        const current = dateDrafts.get(f.id)
+        if (!current || (!dateRangeErrors.has(f.id) && (current.start !== start || current.end !== end))) {
+          dateDrafts.set(f.id, { start, end })
         }
       }
     }
@@ -178,8 +177,8 @@ function onCandidateSearch(filter: DashboardFilter, raw: string): void {
 }
 
 function optionsFor(filter: DashboardFilter): ScalarValue[] {
-  const state = candidateStates[filter.id]
-  const current = props.modelValue[filter.id] ?? []
+  const state = candidateStates.get(filter.id)
+  const current = props.modelValue.get(filter.id) ?? []
   const seen = new Set<ScalarValue>()
   const out: ScalarValue[] = []
   for (const v of state?.values ?? []) {
@@ -198,16 +197,16 @@ function optionsFor(filter: DashboardFilter): ScalarValue[] {
 }
 
 function selectModelValue(filter: DashboardFilter): ScalarValue | ScalarValue[] | undefined {
-  const vals = (props.modelValue[filter.id] ?? []).filter((v): v is ScalarValue => v !== null)
+  const vals = (props.modelValue.get(filter.id) ?? []).filter((v): v is ScalarValue => v !== null)
   if (filter.multiple) return vals
   return vals.length > 0 ? vals[0] : undefined
 }
 
 function updateOne(filter: DashboardFilter, rawValues: CellValue[]): void {
   const normalized = normalizeFilterValues(filter, rawValues)
-  const prev = props.modelValue[filter.id] ?? []
+  const prev = props.modelValue.get(filter.id) ?? []
   if (areFilterValuesEqual(prev, normalized)) return
-  const next = { ...props.modelValue, [filter.id]: normalized }
+  const next = new Map(props.modelValue).set(filter.id, normalized)
   emit('update:modelValue', next)
   emit('change', [filter.id])
 }
@@ -222,21 +221,15 @@ function onSelectChange(filter: DashboardFilter, val: ScalarValue | ScalarValue[
   }
 }
 
-function dateDraftFor(filterId: DashboardFilterId): { start: string; end: string } {
-  if (!dateDrafts[filterId]) {
-    dateDrafts[filterId] = { start: '', end: '' }
-  }
-  return dateDrafts[filterId]
-}
-
 function onDateChange(filter: DashboardFilter, which: 'start' | 'end', value: string | null): void {
-  const draft = dateDraftFor(filter.id)
+  const draft = dateDrafts.get(filter.id) ?? { start: '', end: '' }
   draft[which] = value ?? ''
+  dateDrafts.set(filter.id, draft)
   if (draft.start && draft.end && draft.start > draft.end) {
-    dateRangeErrors[filter.id] = '开始日期不能晚于结束日期'
+    dateRangeErrors.set(filter.id, '开始日期不能晚于结束日期')
     return
   }
-  dateRangeErrors[filter.id] = null
+  dateRangeErrors.delete(filter.id)
   if (!draft.start && !draft.end) {
     updateOne(filter, [])
   } else {
@@ -247,7 +240,7 @@ function onDateChange(filter: DashboardFilter, which: 'start' | 'end', value: st
 const canReset = computed(() => {
   const defaults = initialFilterValueMap(props.filters)
   return props.filters.some(
-    (f) => Boolean(dateRangeErrors[f.id]) || !areFilterValuesEqual(props.modelValue[f.id] ?? [], defaults[f.id] ?? []),
+    (f) => dateRangeErrors.has(f.id) || !areFilterValuesEqual(props.modelValue.get(f.id) ?? [], defaults.get(f.id) ?? []),
   )
 })
 
@@ -255,15 +248,15 @@ function resetAll(): void {
   const defaults = initialFilterValueMap(props.filters)
   const changedIds: DashboardFilterId[] = []
   for (const f of props.filters) {
-    dateRangeErrors[f.id] = null
+    dateRangeErrors.delete(f.id)
     if (f.type === 'DATE_RANGE') {
-      const def = defaults[f.id] ?? []
-      dateDrafts[f.id] = {
+      const def = defaults.get(f.id) ?? []
+      dateDrafts.set(f.id, {
         start: typeof def[0] === 'string' ? def[0] : '',
         end: typeof def[1] === 'string' ? def[1] : '',
-      }
+      })
     }
-    if (!areFilterValuesEqual(props.modelValue[f.id] ?? [], defaults[f.id] ?? [])) {
+    if (!areFilterValuesEqual(props.modelValue.get(f.id) ?? [], defaults.get(f.id) ?? [])) {
       changedIds.push(f.id)
     }
   }
@@ -309,7 +302,7 @@ function resetAll(): void {
             remote
             :remote-method="(q: string) => onCandidateSearch(filter, q)"
             remote-show-suffix
-            :loading="candidateStates[filter.id]?.loading ?? false"
+            :loading="candidateStates.get(filter.id)?.loading ?? false"
             :model-value="selectModelValue(filter)"
             :placeholder="filter.multiple ? '全部（可多选）' : '全部'"
             no-data-text="暂无候选值"
@@ -328,18 +321,18 @@ function resetAll(): void {
             />
           </el-select>
           <span
-            v-if="candidateStates[filter.id]?.truncated"
+            v-if="candidateStates.get(filter.id)?.truncated"
             class="filter-bar__hint"
             :data-test="`filter-truncated-${filter.id}`"
           >
-            候选值过多，仅显示前 {{ candidateStates[filter.id].values.length }} 项，可输入搜索
+            候选值过多，仅显示前 {{ candidateStates.get(filter.id)?.values.length }} 项，可输入搜索
           </span>
           <span
-            v-else-if="candidateStates[filter.id]?.error"
+            v-else-if="candidateStates.get(filter.id)?.error"
             class="filter-bar__hint filter-bar__hint--error"
             :data-test="`filter-error-${filter.id}`"
           >
-            {{ candidateStates[filter.id].error }}
+            {{ candidateStates.get(filter.id)?.error }}
           </span>
         </div>
 
@@ -356,7 +349,7 @@ function resetAll(): void {
               value-format="YYYY-MM-DD"
               clearable
               placeholder="开始日期"
-              :model-value="dateDraftFor(filter.id).start || undefined"
+              :model-value="dateDrafts.get(filter.id)?.start || undefined"
               :aria-label="`${filter.name}开始日期`"
               :data-test="`filter-date-start-${filter.id}`"
               @update:model-value="(v: string | null) => onDateChange(filter, 'start', v)"
@@ -370,18 +363,18 @@ function resetAll(): void {
               value-format="YYYY-MM-DD"
               clearable
               placeholder="结束日期"
-              :model-value="dateDraftFor(filter.id).end || undefined"
+              :model-value="dateDrafts.get(filter.id)?.end || undefined"
               :aria-label="`${filter.name}结束日期`"
               :data-test="`filter-date-end-${filter.id}`"
               @update:model-value="(v: string | null) => onDateChange(filter, 'end', v)"
             />
           </div>
           <span
-            v-if="dateRangeErrors[filter.id]"
+            v-if="dateRangeErrors.get(filter.id)"
             class="filter-bar__hint filter-bar__hint--error"
             :data-test="`filter-date-error-${filter.id}`"
           >
-            {{ dateRangeErrors[filter.id] }}
+            {{ dateRangeErrors.get(filter.id) }}
           </span>
         </div>
       </div>

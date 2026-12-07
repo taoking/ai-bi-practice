@@ -6,9 +6,9 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { ElDatePicker, ElSelect } from 'element-plus'
+import { ElDatePicker, ElInput, ElSelect } from 'element-plus'
 import { ApiError } from '../../../api/errors'
-import { FilterConfigDialog } from '../../../components/dashboard'
+import { AddChartDialog, DashboardGrid, FilterConfigDialog } from '../../../components/dashboard'
 import type { CurrentUser, Dashboard, DashboardLayoutItem } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
@@ -289,6 +289,50 @@ describe('DashboardView', () => {
     await flushPromises()
 
     expect((wrapper.get('[data-test="edit-name-input"]').element as HTMLInputElement).value).toBe('服务端最新标题')
+  })
+
+  it('locks the draft while saving and restores edit controls if the request fails', async () => {
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    const name = wrapper.get('[data-test="edit-name-input"]')
+    const description = wrapper.get('[data-test="edit-description-input"]')
+    const grid = wrapper.getComponent(DashboardGrid)
+    await name.setValue('正在保存的标题')
+
+    let rejectSave!: (error: ApiError) => void
+    api.updateDashboard.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectSave = reject }))
+    const save = wrapper.get('[data-test="save-dashboard"]')
+    await save.trigger('click')
+    await flushPromises()
+
+    expect(name.attributes('disabled')).toBeDefined()
+    expect(description.attributes('disabled')).toBeDefined()
+    expect(grid.props('editable')).toBe(false)
+    for (const action of ['add-chart', 'new-chart', 'config-filters', 'exit-edit', 'card-remove-7']) {
+      expect(wrapper.get(`[data-test="${action}"]`).attributes('disabled')).toBeDefined()
+    }
+
+    // Reject delayed component events as well as new user input while the request is pending.
+    wrapper.getComponent(ElInput).vm.$emit('update:modelValue', '上次请求待回包时的标题')
+    grid.vm.$emit('update:modelValue', [])
+    grid.vm.$emit('remove', 7)
+    wrapper.getComponent(AddChartDialog).vm.$emit('add', chartPage.items[0])
+    wrapper.getComponent(FilterConfigDialog).vm.$emit('save', [])
+    rejectSave(new ApiError(503, { code: 'QUERY_BUSY', message: '服务暂不可用' }))
+    await flushPromises()
+
+    expect(name.attributes('disabled')).toBeUndefined()
+    expect(description.attributes('disabled')).toBeUndefined()
+    expect(grid.props('editable')).toBe(true)
+    expect((name.element as HTMLInputElement).value).toBe('正在保存的标题')
+    await save.trigger('click')
+    await flushPromises()
+    expect(api.updateDashboard).toHaveBeenLastCalledWith(10, expect.objectContaining({
+      name: '正在保存的标题',
+      layout: salesDashboard.layout,
+      filters: salesDashboard.filters,
+      version: salesDashboard.version,
+    }))
+    expect(wrapper.get('[data-test="title"]').text()).toBe('正在保存的标题')
   })
 
   it('adds existing chart to bottom, prevents duplicate addition, removes block without deleting chart (US-62)', async () => {
