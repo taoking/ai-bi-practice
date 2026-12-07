@@ -1,0 +1,40 @@
+{
+  "commit": "6d9d7eb2d2aca76405b802bac7e1a01b1faf70a1",
+  "test": "#190 US-60–63 sample-pg 双库主链：数据源、单表与 SQL、柱图和饼图、布局持久化、华东与重置",
+  "db": "sample-pg",
+  "viewport": {
+    "width": 1280,
+    "height": 960
+  },
+  "command": "E2E_MANUAL_SCREENSHOTS=<目录> npm test -- tests/dashboard-flow.spec.ts --grep sample-pg",
+  "screenshots": [
+    {
+      "file": "01-login.png",
+      "description": "空登录页"
+    },
+    {
+      "file": "02-datasource.png",
+      "description": "只读示例库同步成功，显示 sales_orders 表结构"
+    },
+    {
+      "file": "03-table-dataset.png",
+      "description": "已保存单表数据集的真实数据预览"
+    },
+    {
+      "file": "04-sql-dataset.png",
+      "description": "SQL 编辑器和 SELECT 试运行结果"
+    },
+    {
+      "file": "05-chart.png",
+      "description": "已保存的各区域销售额柱状图"
+    },
+    {
+      "file": "06-dashboard.png",
+      "description": "保存并重新打开后的双图仪表盘，所有区域"
+    },
+    {
+      "file": "07-dashboard-filter.png",
+      "description": "选择华东后重新取数的双图仪表盘"
+    }
+  ]
+}

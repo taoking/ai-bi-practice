@@ -3,8 +3,9 @@
 // Levels and finding counts come from sample-data/expected/expected.json (`accounts.pg`, `accounts.mysql`).
 import { expect, test, type Page } from '@playwright/test'
 import { Api, expectError, seedUser } from '../support/api'
-import { ADMIN, sampleDb, sampleMysql, samplePg, uniq, type SampleDb } from '../support/env'
-import { PORT, SEARCH, uiLogin } from '../support/ui'
+import { fillNewDatasource } from '../support/datasource'
+import { ADMIN, sampleMysql, samplePg, uniq } from '../support/env'
+import { SEARCH, uiLogin } from '../support/ui'
 
 function dsRow(page: Page, name: string) {
   return page.locator('[data-test="list-table"] .el-table__body tr', { hasText: name })
@@ -16,33 +17,6 @@ async function createReaderDatasource(api: Api, name = uniq('e2e-pg-')): Promise
   const res = await api.post('/api/datasources', { name, ...conn, timezone: 'UTC' })
   expect(res.status(), await res.text()).toBe(201)
   return (await res.json()) as { id: number; name: string; version: number }
-}
-
-type Account = 'reader' | 'writer' | 'superuser'
-
-async function fillNewDatasource(
-  page: Page,
-  account: Account,
-  name: string,
-  password?: string,
-  db: SampleDb = 'pg',
-): Promise<void> {
-  const ds = sampleDb(db, account)
-  await page.goto('/datasources/new')
-  const form = page.locator('[data-test="datasource-form"]')
-  await expect(form).toBeVisible()
-  await form.locator('input[name="name"]').fill(name)
-  await expect(form.locator('[data-test="type-POSTGRESQL"] input')).toBeChecked()
-  if (ds.type !== 'POSTGRESQL') {
-    // US-10: the default port follows the type (5432 → 3306).
-    await form.locator(`[data-test="type-${ds.type}"]`).click()
-    await expect(form.locator(`[data-test="type-${ds.type}"] input`)).toBeChecked()
-  }
-  await expect(form.locator(PORT)).toHaveValue(String(ds.port))
-  await form.locator('input[name="host"]').fill(ds.host)
-  await form.locator('input[name="database"]').fill(ds.database)
-  await form.locator('input[name="username"]').fill(ds.username)
-  await form.locator('input[name="password"]').fill(password ?? ds.password)
 }
 
 async function testConnection(page: Page): Promise<void> {

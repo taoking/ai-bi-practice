@@ -1,5 +1,5 @@
 // Shared dataset / chart API helpers and chart assertions for Sprint 3–4 specs (#149, #190).
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import type { Api } from './api'
 import { waitForSyncSettled } from './datasource'
 import { EXPECTED, sampleDb, uniq, type SampleDb, type SystemDataType } from './env'
@@ -168,15 +168,18 @@ export async function createRegionAmountBarChartApi(
  * Waits for ChartContainer to finish rendering using ONLY `data-render-state="ready"` (US-47).
  * Never uses fixed sleeps.
  */
-export async function waitForChartReady(page: Page): Promise<void> {
-  const container = page.locator('[data-testid="chart-container"]')
+export async function waitForChartReady(root: Page | Locator): Promise<void> {
+  const container = root.getByTestId('chart-container')
   await expect(container).toBeVisible()
   await expect(container).toHaveAttribute('data-render-state', 'ready')
 }
 
 /** Asserts a QueryResult matches `sales_orders.by_region` (`region` + `SUM(amount)` in default DESC order). */
-export function expectRegionAmountQueryResult(result: QueryResultDto, context: string): void {
-  const expected = expectedRegionAmounts()
+export function expectRegionAmountQueryResult(
+  result: QueryResultDto,
+  context: string,
+  expected = expectedRegionAmounts(),
+): void {
   expect(result.truncated, `${context}: truncated`).toBe(false)
   expect(result.rowCount, `${context}: rowCount`).toBe(expected.length)
   expect(result.columns, `${context}: columns`).toHaveLength(2)
@@ -202,11 +205,17 @@ export function expectRegionAmountQueryResult(result: QueryResultDto, context: s
  * amount from `expected.json` by sweeping across the chart's bars and reading ECharts' axis tooltip.
  * Waits only for DOM / `data-render-state`, with zero fixed sleeps.
  */
-export async function expectBarChartRenderedRegions(page: Page, context: string): Promise<void> {
-  await waitForChartReady(page)
-  const echart = page.locator('[data-testid="chart-container"] [data-testid="echart"]')
+export async function expectBarChartRenderedRegions(
+  page: Page,
+  context: string,
+  expected = expectedRegionAmounts(),
+  root: Page | Locator = page,
+): Promise<void> {
+  await waitForChartReady(root)
+  const echart = root.getByTestId('chart-container').getByTestId('echart')
   const canvas = echart.locator('canvas').first()
   await expect(canvas).toBeVisible()
+  await canvas.scrollIntoViewIfNeeded()
   const box = await canvas.boundingBox()
   expect(box, `${context}: canvas bounding box`).not.toBeNull()
   expect(box!.width, `${context}: canvas width`).toBeGreaterThan(100)
@@ -232,7 +241,6 @@ export async function expectBarChartRenderedRegions(page: Page, context: string)
     }
   }
 
-  const expected = expectedRegionAmounts()
   // Sweeping left-to-right verifies both X-axis bar order (default measure DESC) and exact values.
   expect([...observed.entries()], `${context}: rendered ECharts tooltip values`).toEqual(
     expected.map(({ region, formatted }) => [region, formatted]),
@@ -245,6 +253,20 @@ export async function expectBarChartRenderedRegions(page: Page, context: string)
  */
 export function sampleTableSqlRef(db: SampleDb, table: string): string {
   return db === 'pg' ? `"${EXPECTED.schema.pg}"."${table}"` : `\`${table}\``
+}
+
+/** Replaces the CodeMirror document verbatim, avoiding closeBrackets auto-pairing. */
+export async function setSqlEditorValue(page: Page, sql: string): Promise<void> {
+  const content = page.locator('[data-testid="sql-editor"] .cm-content')
+  await expect(content).toBeVisible()
+  await content.click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.press('Backspace')
+  await expect(page.getByTestId('sql-char-count')).toHaveText('0 / 20000')
+  if (sql.length > 0) {
+    await page.keyboard.insertText(sql)
+  }
+  await expect(page.getByTestId('sql-char-count')).toHaveText(`${sql.length} / 20000`)
 }
 
 /** Creates a SQL dataset via API (`POST /api/datasets/sql`, ADMIN only) and returns its full detail. */
@@ -329,11 +351,13 @@ export async function expectPieChartRenderedRegions(
   page: Page,
   context: string,
   expectedRows: readonly { region: string; amount: number; formatted: string }[] = expectedRegionAmounts(),
+  root: Page | Locator = page,
 ): Promise<void> {
-  await waitForChartReady(page)
-  const echart = page.locator('[data-testid="chart-container"] [data-testid="echart"]')
+  await waitForChartReady(root)
+  const echart = root.getByTestId('chart-container').getByTestId('echart')
   const canvas = echart.locator('canvas').first()
   await expect(canvas).toBeVisible()
+  await canvas.scrollIntoViewIfNeeded()
   const box = await canvas.boundingBox()
   expect(box, `${context}: canvas bounding box`).not.toBeNull()
   expect(box!.width, `${context}: canvas width`).toBeGreaterThan(100)

@@ -24,6 +24,18 @@ npm test                                       # 重置环境 → 跑全部用�
 
 环境已经起着时只跑用例：`npm run test:only -- tests/users.spec.ts`。
 
+## 用户手册截图
+
+用户手册（#192 / OP-14）引用的 7 张图存放在仓库的 `docs/08-用户手册-img/`，由 PG 仪表盘主链用例在独立栈里重新生成：
+
+```sh
+E2E_PROJECT=aibi-e2e-qa190v1 E2E_HTTP_PORT=18190 E2E_PULL=never \
+  E2E_MANUAL_SCREENSHOTS="$(cd .. && pwd)/docs/08-用户手册-img" \
+  npm test -- tests/dashboard-flow.spec.ts --grep sample-pg
+```
+
+`E2E_MANUAL_SCREENSHOTS` 必须是绝对路径；不设时用例照常跑，不出图。用例通过后目录里有 `01-login.png` 到 `07-dashboard-filter.png` 和 `metadata.json`（生成时的提交、用例名与每张图对应的步骤）。截图来自真实示例库和已保存的仪表盘，视口 1280 × 960；截图名固定，手册直接引用，改名要同步改手册。
+
 ## 安全规则（`scripts/env.sh`）
 
 - 项目名不匹配上面的正则 → 退出码 2，不执行任何 docker 命令。

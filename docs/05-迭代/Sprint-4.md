@@ -105,7 +105,99 @@ architect：                                                 #191 设计回写�
 
 ## 7. QA 报告
 
-（待 #190 完成后由 `qa` 补充）
+#190，2026-12-07，基线 `main` `6d9d7eb`（Sprint 4 计划内后端 #180～#183、前端 #184～#189 全部合入，另含 bug 修复 #207（PR #209）、#210（PR #211））。分两批：第一批 PR #204（SQL 数据集、安全对抗、饼/环图、删除引用保护、SQL 数据集越权），第二批即本 PR（两库主链路、栅格持久化、全局筛选器、仪表盘越权、截图、本报告）。本机：Docker 29.4.2，JDK 21.0.10，Node 26.10.0（项目要求 24，CI 用 24），Python 3.14.6。
+
+### 7.1 结果总览
+
+| 项 | 命令 / 方式 | 结果 |
+|---|---|---|
+| 后端单元测试 | `cd backend && ./mvnw -B verify`（surefire） | 1405 条，失败 0，跳过 0 |
+| 后端集成测试（含跨库） | 同上（failsafe，Testcontainers） | 788 条，失败 0，跳过 0；`BUILD SUCCESS`，耗时 2 分 28 秒 |
+| 前端 | `cd frontend && npm ci && npm run gen:api`（生成物无差异）`&& npm run typecheck && npm run lint && npm run build && npm run check:dist && npm test` | 全部通过；单元 / 组件测试 97 个文件 1294 条 |
+| E2E 类型检查 | `cd e2e && npm run typecheck` | 通过 |
+| E2E 全量 | `cd e2e && E2E_PROJECT=aibi-e2e-qa190v1 E2E_HTTP_PORT=18190 E2E_PULL=never npm test`（空卷起隔离环境 → 跑 → 删） | **163 条，通过 163，失败 0，跳过 0，无 fixme / flaky**，耗时 3.4 分钟；跑完项目已删，本机 `aibi` 演示环境未受影响 |
+| 期望值核对 | `python3 sample-data/generate.py --check` + `python3 sample-data/verify.py` | 生成文件无漂移；独立核对 93 / 93（27 秒） |
+| 文档链接检查 | `python3 scripts/check_links.py` | 通过（202 条相对链接） |
+| CI（对照） | `main` `6d9d7eb` 的 CI 运行 [47810250611](https://github.com/taoking/ai-bi-practice/actions/runs/47810250611)（Node 24，`CONTRACT_SPRINT=4`） | `backend`、`frontend`、`e2e`、`contract`、`docs` 全绿 |
+
+同一套用例在 `47e9169`（#211 合入前）上也跑过一轮全量 162 / 162 通过；新增的 #210 回归用例在 `47e9169` 上失败（卡片刷新不重新读取图表规格），在 `6d9d7eb` 上通过，说明它能拦住这个缺陷。
+
+### 7.2 主链路 E2E（两库，`e2e/tests/dashboard-flow.spec.ts`）
+
+`sample-pg`、`sample-mysql` 各跑一遍，全程用浏览器操作，ADMIN 登录：
+
+1. 新建数据源（只读账号）→ 连接测试提示「连接成功，账号只读」→ 保存 → 自动同步成功 → 表结构树展开 `sales_orders`。
+2. 新建单表数据集（`sales_orders`），字段与 `expected.json` 的列清单一致，预览行数与截断状态与 `expected.json` 一致。
+3. 新建 SQL 数据集（`SELECT order_id, region, amount FROM …`），试运行返回 3 列并推断字段，保存。
+4. 图表：PG 用 SQL 数据集、MySQL 用单表数据集，各建柱状图与饼图（`region` × `SUM(amount)`）；编辑器预览接口结果对齐 `sales_orders.by_region`，柱图查看页逐柱读 tooltip 对齐。
+5. 仪表盘：新建 → 放入两张同数据集图表（重复添加被拦截并提示）→ **真实鼠标拖动**饼图卡片到 `x=6, y=0`、**拖右边缘缩放**到 `w=5` → 配置「区域」筛选器（作用于两张图）→ 保存（`PUT` 200，`version + 1`，`layout` 与栅格 `data-x/y/w/h` 一致）→ 回列表搜索后重开，栅格坐标与保存值、`GET /api/dashboards/{id}` 三者一致。
+6. 全局筛选器：打开时两张图的取数请求体为 `{"filterValues": []}`，结果为 5 个区域全量；选「华东」后两张图各发一次请求，请求体带该筛选器与 `["华东"]`，接口结果与画布 tooltip 都只剩 `华东 2357311.4`（`expected.json` `sales_orders.by_region` 中华东的 `amount`）；点「重置」后恢复 5 个区域全量，重置按钮变为不可用。
+7. 数值断言同时校验接口返回与 ECharts 渲染（柱图逐柱 tooltip、饼图逐扇区 tooltip），两库结果完全一致。等待只用 `data-render-state="ready"` 与响应 / DOM 条件，无固定 sleep。
+
+### 7.3 仪表盘其他场景
+
+- **过期筛选器恢复（`dashboard-recovery.spec.ts`，US-63，2 条）**：VIEWER 已打开仪表盘并选「华东」，管理员随后把筛选器移出该图作用范围或删除。卡片刷新时服务端分别返回 200 + `ignoredFilterIds` 和 400 `VALIDATION_FAILED`（`filterValues[0].filterId` / `NOT_FOUND`）；页面提示「筛选配置已变化，正在刷新仪表盘」，重新拉配置并以空筛选重新取数，渲染 5 个区域全量。
+- **手动刷新同步图表规格（`dashboard-recovery.spec.ts`，#210，1 条）**：仪表盘打开期间把图表从柱图改为饼图并保存，点卡片「刷新」后重新读取 `GET /api/charts/{id}` 并按饼图渲染；再改回柱图，点整页「刷新」后按柱图渲染。
+- **删除引用保护（`dashboard-references.spec.ts`，US-72，3 条）**：被仪表盘布局引用的图表、被仪表盘筛选器引用的 SQL 数据集、只拥有仪表盘的用户，删除均返回 409 `RESOURCE_IN_USE`，`details.total = 1`、`details.references` 指向该仪表盘，弹窗点击可跳转到仪表盘查看页；改 SQL 去掉被筛选器引用的 `region` 字段返回 422 `DATASET_FIELD_IN_USE`，弹窗列出受影响字段并可跳转，数据集未被修改；从仪表盘移除图表后图表可删除。
+- 第一批（PR #204）已覆盖：SQL 数据集两库新建 / 试运行 / 编辑 / 乐观锁 / 删字段 422（`sql-dataset.spec.ts`），SQL 安全对抗两库（多语句、`INSERT` / `DROP`、注释、系统 schema、黑名单函数、PG 缺 schema 均 422 `SQL_NOT_ALLOWED`），EDITOR 看不到 SQL 数据集入口与 SQL 文本；饼 / 环图、负值报错、字符串 `IN` 候选值下拉、数据源 / 数据集 / 用户删除引用弹窗（`pie-and-refs.spec.ts`）。
+
+### 7.4 越权用例覆盖（Sprint 4 全部 11 个新增端点）
+
+请求均带合法 CSRF Token（缺 CSRF 的用例除外）与合法请求体，写类用例在请求前后核对服务端快照不变。
+
+| 端点 | 未登录 401 | 缺 CSRF 403 | 角色越权 403 | 非所有者 EDITOR 403 | 允许的访问 |
+|---|---|---|---|---|---|
+| `POST /api/datasets/sql`、`POST /api/datasets/sql/dry-run`、`PUT /api/datasets/{id}/sql` | 有 | 有 | VIEWER、EDITOR（仅 ADMIN 可用） | 由角色覆盖 | — |
+| `GET /api/datasets/{id}/fields/{fieldId}/values` | 有 | 不适用（GET） | VIEWER | — | 非所有者 EDITOR 200 |
+| `GET /api/dashboards`、`GET /api/dashboards/{id}` | 有 | 不适用 | — | — | VIEWER 200、非所有者 EDITOR 200 |
+| `POST /api/dashboards` | 有 | 有 | VIEWER | — | EDITOR 可用别人的图表建自己的仪表盘 |
+| `PUT`、`DELETE /api/dashboards/{id}` | 有 | 有 | VIEWER | 有 | — |
+| `POST /api/dashboards/{id}/charts/{chartId}/data` | 有 | 有 | — | — | VIEWER 200 且结果对齐 `expected.json`；传另一仪表盘的 `filterId` → 400 `VALIDATION_FAILED`（`NOT_FOUND`） |
+| `GET /api/dashboards/{id}/filters/{filterId}/values` | 有 | 不适用 | — | — | VIEWER 200，候选值为 5 个区域；别的仪表盘的 `filterId` → 404 |
+
+SQL 数据集与字段取值在 `access-control.spec.ts`（第一批 +9 条），仪表盘在 `dashboard-access.spec.ts`（本批 5 条）。
+
+### 7.5 期望值核对
+
+本 Sprint 主链路、筛选与越权用例只用 `sample-data/expected/expected.json` 中已有的 `tables.sales_orders` 与 `sales_orders.by_region`（华东 `2357311.40`、全量 5 个区域），未改示例数据、未引入新数字。
+
+### 7.6 本 Sprint 新增 E2E 用例统计
+
+| 文件 | Sprint 4 新增 | 现有条数 |
+|---|---|---|
+| `sql-dataset.spec.ts` | PR #204：两库 SQL 数据集主流程与安全对抗、EDITOR 隔离 | 0 → 5 |
+| `pie-and-refs.spec.ts` | PR #204：饼 / 环图、负值、`IN` 候选值、删除引用弹窗 | 0 → 5 |
+| `access-control.spec.ts` | PR #204：SQL 数据集与字段取值越权 +9 | 55 → 64 |
+| `dashboard-flow.spec.ts` | 本 PR：PG / MySQL 主链路 | 0 → 2 |
+| `dashboard-access.spec.ts` | 本 PR：仪表盘 7 个端点越权 | 0 → 5 |
+| `dashboard-recovery.spec.ts` | 本 PR：过期筛选器恢复 2 条、#210 刷新同步规格 1 条 | 0 → 3 |
+| `dashboard-references.spec.ts` | 本 PR：仪表盘相关删除引用保护 | 0 → 3 |
+| 其余 11 个文件 | 无新增（回归全绿；`datasource.spec.ts` 只把表单填写函数挪到 `support/`） | 76 |
+| **合计** | **+32**（PR #204 +19，本 PR +13） | **163** |
+
+### 7.7 用户手册截图（供 #192）
+
+`docs/08-用户手册-img/` 下 7 张 PNG（1280 × 960，单张 13～165 KB）：`01-login`、`02-datasource`、`03-table-dataset`、`04-sql-dataset`、`05-chart`、`06-dashboard`、`07-dashboard-filter`，另有 `metadata.json` 记录生成时的提交（`6d9d7eb`）和每张图对应的步骤。全部由 PG 主链路用例在真实示例库上生成，截图前确认无消息提示与多余 tooltip（07 保留饼图 tooltip，显示华东金额）；未出现密码等敏感信息。重新生成方法见 [e2e/README.md](../../e2e/README.md)「用户手册截图」。
+
+### 7.8 发现的问题
+
+| issue | 级别 | 现象 | 状态 |
+|---|---|---|---|
+| #210 | P2 | 仪表盘手动刷新时没有同步已保存的图表规格（#208 评审提出） | PR #211 已修复，本轮 E2E 回归通过 |
+| #207 | P2 | SQL 数据集同时移除多个字段时引用总数重复计入 | PR #209 已修复，本轮全量回归通过 |
+| [#213](https://github.com/taoking/ai-bi-practice/issues/213) | P2 | 仪表盘中半宽饼图的百分比标签被截成省略号（1280 宽时 5 个标签有 3 个只剩 `华...` / `...`） | 新开，未修；只影响显示，数值与 tooltip 正确 |
+
+无 P0 / P1 未决 bug。
+
+### 7.9 未覆盖 / 人工与 G3 / G4 结论
+
+- 本机 Node 为 26.10.0；CI 用 Node 24 跑全量（运行 47810250611 全绿）。
+- 未覆盖：拖动 / 缩放只验了一张卡片向右上移动与右边缘缩窄，未覆盖下边缘 / 角缩放、碰撞挤压和最小 2×2 限制（这些在前端组件测试里有）；全局筛选器只验了单选「华东」，多选与默认值走接口层和前端单测；只在 Chromium 上跑。
+- **G3 结论建议**：#190 六条验收标准均满足（主链路两库、SQL 安全对抗、删除引用保护、11 个端点越权、截图产出、全量跑通并出报告）；§1 中 E2E、SQL 安全、US-72、越权、契约（CI `contract` 绿）各项达成。唯一未决 bug #213 为 P2 显示问题。**建议通过 G3**，#213 可在 G4 前修，或作为已知问题写入 `CHANGELOG.md`。
+- **G4 发布风险**：
+  1. #213 若不修，用户手册截图 `06-dashboard.png` 会带着被截断的饼图标签，手册与 `CHANGELOG.md` 需说明；修后要重新生成截图。
+  2. #192（用户手册）、#193（发布制品）尚未完成；#193 的 `v1.0.0` 镜像需在发布前用 `E2E_PULL=never` 对发布镜像再跑一次全量 E2E。
+  3. Sprint 3 遗留 7 个 P2 小项（#155、#131、#126、#89、#85、#9、#8）都是 CI / 测试收尾，不影响功能，建议列入已知问题或下个版本。
 
 ## 8. 复盘
 

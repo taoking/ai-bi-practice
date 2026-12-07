@@ -11,6 +11,7 @@ import {
   expectRegionAmountQueryResult,
   pickRemoteSelect,
   sampleTableSqlRef,
+  setSqlEditorValue,
   type DatasetDto,
   type QueryResultDto,
   type ResourceRefDto,
@@ -32,20 +33,6 @@ interface SqlAttackCase {
   reason: string
   forbiddenFunction?: string
   expectedUiText: string
-}
-
-/** Replaces the entire CodeMirror 6 SQL document verbatim (avoiding closeBrackets auto-pairing). */
-async function setSqlEditorValue(page: Page, sql: string): Promise<void> {
-  const content = page.locator('[data-testid="sql-editor"] .cm-content')
-  await expect(content).toBeVisible()
-  await content.click()
-  await page.keyboard.press('ControlOrMeta+a')
-  await page.keyboard.press('Backspace')
-  await expect(page.locator('[data-testid="sql-char-count"]')).toHaveText('0 / 20000')
-  if (sql.length > 0) {
-    await page.keyboard.insertText(sql)
-  }
-  await expect(page.locator('[data-testid="sql-char-count"]')).toHaveText(`${sql.length} / 20000`)
 }
 
 function adversarialCasesFor(db: SampleDb): SqlAttackCase[] {
