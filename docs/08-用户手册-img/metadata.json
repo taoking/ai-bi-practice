@@ -1,5 +1,5 @@
 {
-  "commit": "6d9d7eb2d2aca76405b802bac7e1a01b1faf70a1",
+  "commit": "f4677cce3461a3e658ed3a97af6affb37081ccf4",
   "test": "#190 US-60–63 sample-pg 双库主链：数据源、单表与 SQL、柱图和饼图、布局持久化、华东与重置",
   "db": "sample-pg",
   "viewport": {
