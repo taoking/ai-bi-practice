@@ -38,6 +38,16 @@ E2E_PROJECT=aibi-e2e-qa190v1 E2E_HTTP_PORT=18190 E2E_PULL=never \
 
 截图模式下数据源、数据集、图表、仪表盘用固定名字（不加随机后缀），只能在刚重置的环境上跑。要用上面的 `npm test`（先重置环境），不要用 `test:only` 在已有数据的环境上生成截图。
 
+## 演示数据种子脚本（`seed-demo`）
+
+`tests/seed-demo.spec.ts`（#229，[CR-001](../docs/06-变更/CR-001-演示数据.md) §4.4）用 `python3` 实跑 `scripts/seed_demo.py`，依次检查：`--dry-run` 不写入 → 首次运行建好清单 36 项（逐项比对用户、数据源、数据集字段、图表规格、仪表盘布局和筛选器）→ 22 张图表取数，数值对 `expected.json` → `demo-viewer` 打开 3 个仪表盘，图表都到 `ready` → 再运行一次全部"已做完"、不写入 → 删掉 C21 后重跑只补建 C21。需要 Python 3.9+（CI 用 `ubuntu-latest` 自带的）。
+
+- 脚本建的是**固定清单**，所以这个 spec 是"名字带随机后缀"约定的例外，只能在刚重置、还没有演示数据的环境上跑；第一个用例会先检查，环境里已有 `demo-*` 用户就直接失败。
+- 它在单独的 Playwright project `seed-demo` 里，`chromium` 用 `testIgnore` 排除它。执行顺序：`chromium` → `seed-demo` → `rate-limit`。
+- `seed-demo` 依赖 `chromium`：`chromium` 里任何一个用例失败，`seed-demo` 都会被跳过（显示为 did not run），脚本本身的问题可能被别的失败遮住。单独排查：`npm test -- --project seed-demo --no-deps`（`npm test` 会先重置环境）。
+- 演示用户的密码是 `.env.e2e` 里的假密码 `DEMO_USER_PASSWORD`，经进程环境变量传给脚本，同时用 `--env-file .env.e2e`，不读开发者的 `.env`。
+- `support/seed-demo.ts` 负责跑脚本（`runSeedDemo`）和从脚本里读出清单（`loadManifest`），用例不另存一份清单。
+
 ## 安全规则（`scripts/env.sh`）
 
 - 项目名不匹配上面的正则 → 退出码 2，不执行任何 docker 命令。
@@ -55,8 +65,8 @@ E2E_PROJECT=aibi-e2e-qa190v1 E2E_HTTP_PORT=18190 E2E_PULL=never \
 - 用例名以 issue 号开头，并写对应的验收条目，如 `#36 US-05-6 ...`。
 - 断言值从 `sample-data/expected/expected.json` 读（`support/env.ts` 的 `EXPECTED`、`samplePg()`、`sampleMysql()`），不在用例里手写数字。账号和密码从 `.env.e2e` 读。
 - `.env.e2e` 入库，只放假密码（PRD US-80 的例外），不要拿去别处用。
-- 每个用例自己建用户、自己登录，名字带随机后缀，不依赖别的用例留下的数据。默认串行（`workers: 1`）只是为了输出好读，正确性不依赖它。
-- `rate-limit.spec.ts` 在单独的 Playwright project `rate-limit` 里，靠 `dependencies` 排在其余所有用例之后。它跑前重启一次后端，清零内存里的失败计数，同时也清掉所有会话；跑完宿主机 IP 会被锁 `BI_LOGIN_WINDOW_MINUTES`。如果用 `E2E_KEEP=1` 保留了环境，继续用之前先 `bash scripts/env.sh compose restart backend`。
+- 每个用例自己建用户、自己登录，名字带随机后缀，不依赖别的用例留下的数据。默认串行（`workers: 1`）只是为了输出好读，正确性不依赖它。例外是 `seed-demo.spec.ts`（见上面"演示数据种子脚本"）；其他用例不要用 `演示-` 前缀或 `demo-` 开头的用户名。
+- `rate-limit.spec.ts` 在单独的 Playwright project `rate-limit` 里，靠 `dependencies`（依赖 `seed-demo`）排在其余所有用例之后。它跑前重启一次后端，清零内存里的失败计数，同时也清掉所有会话；跑完宿主机 IP 会被锁 `BI_LOGIN_WINDOW_MINUTES`。如果用 `E2E_KEEP=1` 保留了环境，继续用之前先 `bash scripts/env.sh compose restart backend`。
 - 所有用例的失败登录都累计在同一个宿主机 IP 上（成功登录不清零 IP 计数），上限是 `BI_LOGIN_MAX_FAILURES_PER_IP`（20）。现在整套用例在限流 spec 之前只有几次失败登录，以后加失败登录的用例时要算一下总数。
 - 等图表只用 `data-render-state`（US-47，Sprint 3 起）。
 - 新建数据源后会异步自动同步一次元数据（Sprint 3 起，`createDatasource` 第 7 条），`sync.status` 会从 `NEVER` 经 `RUNNING` 变成 `SUCCEEDED` / `FAILED`。要比对数据源详情前后快照的用例，先用 `support/datasource.ts` 的 `waitForSyncSettled()` 等这次同步结束再取"之前"的快照，`sync` 留在快照里一起比对。

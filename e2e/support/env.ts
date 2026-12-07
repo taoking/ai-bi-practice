@@ -75,8 +75,15 @@ interface Expected {
   accounts: Record<'pg' | 'mysql', Record<'reader' | 'writer' | 'superuser', AccountExpectation>>
   tables: Record<string, ExpectedTable>
   sales_orders: {
+    null_counts: Record<string, number>
     by_region: { region: string; orders: number; quantity: number; amount: string }[]
+    by_channel: { channel: string | null; orders: number; quantity: number; amount: string }[]
     by_product: { product_code: string; orders: number; quantity: number; amount: string }[]
+    by_year: { year: string; orders: number; quantity: number; amount: string }[]
+    by_month: { month: string; orders: number; quantity: number; amount: string }[]
+    paid_at: {
+      by_month: Record<'UTC' | 'Asia/Shanghai', { month: string; orders: number; quantity: number; amount: string }[]>
+    }
   }
 }
 
