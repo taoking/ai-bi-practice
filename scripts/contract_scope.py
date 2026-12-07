@@ -98,16 +98,18 @@ def inline_refs(node, spec: dict, seen: tuple = ()):
     return {k: inline_refs(v, spec, seen) for k, v in node.items()}
 
 
-_FLAT_OBJECT_KEYS = {"type", "properties", "required", "additionalProperties"}
+_FLAT_OBJECT_KEYS = {"type", "properties", "required"}
 
 
 def _flatten_object_allof(out: dict) -> dict:
     """Flatten `allOf` when every branch (and sibling keys) is a pure object schema without conflicts.
 
     Springdoc always exports a flat `type: object` for Java records/DTOs, whereas hand-written OpenAPI
-    composes shared fields with `allOf` (e.g. DashboardCreateRequest / DashboardUpdateRequest). Non-object
-    branches or conflicting property / `additionalProperties` definitions are left untouched so real
-    differences are never hidden.
+    composes shared fields with `allOf` (e.g. DashboardCreateRequest / DashboardUpdateRequest). At least
+    one branch (or outer schema) must explicitly declare `type: "object"` so validation-only `allOf`
+    branches stripped to `{}` are never turned into objects; `additionalProperties` is intentionally
+    excluded because its JSON Schema scope is per-subschema; conflicting property definitions are left
+    untouched so real differences are never hidden.
     """
     branches = out.get("allOf")
     if not isinstance(branches, list) or not branches:
@@ -118,11 +120,11 @@ def _flatten_object_allof(out: dict) -> dict:
         return out
     if any("type" in p and p["type"] != "object" for p in parts):
         return out
+    if not any(p.get("type") == "object" for p in parts):
+        return out
     props: dict = {}
     required: list = []
     seen_req: set = set()
-    addl_set = False
-    addl_val = None
     for part in parts:
         p_props = part.get("properties")
         if p_props is not None:
@@ -140,18 +142,11 @@ def _flatten_object_allof(out: dict) -> dict:
                 if name not in seen_req:
                     seen_req.add(name)
                     required.append(name)
-        if "additionalProperties" in part:
-            if addl_set and part["additionalProperties"] != addl_val:
-                return out
-            addl_set = True
-            addl_val = part["additionalProperties"]
     merged: dict = {"type": "object"}
     if props:
         merged["properties"] = props
     if required:
         merged["required"] = required
-    if addl_set:
-        merged["additionalProperties"] = addl_val
     return merged
 
 

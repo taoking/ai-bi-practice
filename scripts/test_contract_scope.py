@@ -121,6 +121,38 @@ class NormalizeTest(unittest.TestCase):
         self.assertIn("allOf", cs.strip_schema(conflict))
         non_obj = {"allOf": [{"type": "string"}, {"enum": ["A", "B"]}]}
         self.assertIn("allOf", cs.strip_schema(non_obj))
+        addl = {
+            "allOf": [
+                {"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": False},
+                {"type": "object", "properties": {"b": {"type": "string"}}},
+            ]
+        }
+        self.assertIn("allOf", cs.strip_schema(addl))
+        validation_only = {"allOf": [{"minLength": 1}, {"maxLength": 10}]}
+        self.assertEqual(cs.strip_schema(validation_only), {"allOf": [{}, {}]})
+
+    def test_nested_sibling_and_duplicate_required_allof_flattens_cleanly(self):
+        s = {
+            "allOf": [
+                {"allOf": [
+                    {"type": "object", "required": ["a", "b"], "properties": {"a": {"type": "string"}}},
+                    {"required": ["b", "c"], "properties": {"b": {"type": "integer"}}},
+                ]},
+                {"properties": {"c": {"type": "boolean"}}},
+            ],
+            "required": ["a", "d"],
+            "properties": {"d": {"type": "string"}},
+        }
+        self.assertEqual(cs.strip_schema(s), {
+            "type": "object",
+            "properties": {
+                "a": {"type": "string"},
+                "b": {"type": "integer"},
+                "c": {"type": "boolean"},
+                "d": {"type": "string"},
+            },
+            "required": ["a", "b", "c", "d"],
+        })
 
 
 class AlignEnumsTest(unittest.TestCase):
