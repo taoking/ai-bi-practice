@@ -1,6 +1,6 @@
 // Runs scripts/seed_demo.py (CR-001 demo content) against the E2E stack and reads its manifest, so
 // specs check the script's real behaviour without keeping a second copy of the manifest here.
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { resolve } from 'node:path'
 import { ENV, BASE_URL, REPO_ROOT } from './env'
 
@@ -164,12 +164,28 @@ export function parseLines(stdout: string): SeedLine[] {
   return lines
 }
 
+/** Upper bound of one script run; specs that run the script set their timeout above this. */
+export const SEED_TIMEOUT_MS = 240_000
+/** Test timeout for a spec with ONE script run: the run plus margin for the API checks around it. */
+export const SEED_TEST_TIMEOUT_MS = SEED_TIMEOUT_MS + 60_000
+
+const running = new Set<ChildProcess>()
+
+/**
+ * Kills every script run still alive (call from `afterEach`): when a test fails or times out
+ * first, the child must not keep calling the stack while the next project restarts the backend.
+ */
+export function killSeedDemo(): void {
+  for (const child of running) child.kill('SIGKILL')
+  running.clear()
+}
+
 /**
  * `python3 scripts/seed_demo.py --base-url <E2E stack> --env-file e2e/.env.e2e [...args]`.
  * Secrets go in as process environment; stdin is closed, so the script never prompts.
  * `--env-file` keeps a developer's repository `.env` out of the run.
  */
-export function runSeedDemo(args: string[] = [], timeoutMs = 240_000): Promise<SeedRun> {
+export function runSeedDemo(args: string[] = [], timeoutMs = SEED_TIMEOUT_MS): Promise<SeedRun> {
   const env: NodeJS.ProcessEnv = { ...process.env, BI_ADMIN_USERNAME: envValue('BI_ADMIN_USERNAME') }
   for (const key of SECRET_KEYS) env[key] = envValue(key)
   const started = Date.now()
@@ -179,6 +195,7 @@ export function runSeedDemo(args: string[] = [], timeoutMs = 240_000): Promise<S
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
+    running.add(child)
     let stdout = ''
     let stderr = ''
     child.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d))
@@ -186,10 +203,12 @@ export function runSeedDemo(args: string[] = [], timeoutMs = 240_000): Promise<S
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs)
     child.on('error', (err) => {
       clearTimeout(timer)
+      running.delete(child)
       reject(err)
     })
     child.on('close', (code) => {
       clearTimeout(timer)
+      running.delete(child)
       resolvePromise({ code, stdout, stderr, ms: Date.now() - started, lines: parseLines(stdout) })
     })
   })

@@ -13,8 +13,8 @@ import { chartDataPath, dashboardCard, EAST, type DashboardDto } from '../suppor
 import { getDatasource } from '../support/datasource'
 import { EXPECTED } from '../support/env'
 import {
-  DEMO_PASSWORD, describeRun, KIND, loadManifest, resolveCols, runSeedDemo, SECRETS,
-  type Kind, type Manifest, type Owner, type SeedRun,
+  DEMO_PASSWORD, describeRun, KIND, killSeedDemo, loadManifest, resolveCols, runSeedDemo, SECRETS,
+  SEED_TEST_TIMEOUT_MS, type Kind, type Manifest, type Owner, type SeedRun,
 } from '../support/seed-demo'
 import { uiLogin } from '../support/ui'
 
@@ -39,6 +39,22 @@ const PATH: Record<Kind, string> = {
   dashboard: '/api/dashboards',
 }
 
+/**
+ * Size of the demo content as CR-001 §2 specifies it (section titles §2.2–§2.6), kept here as an
+ * anchor independent of the script: a manifest or a run that drops an item must fail this spec.
+ */
+const CR_COUNTS: Record<Kind, number> = { user: 4, datasource: 2, dataset: 5, chart: 22, dashboard: 3 }
+const CR_FILTERS = 9
+const keys = (prefix: string, n: number, pad = 1) =>
+  Array.from({ length: n }, (_, i) => `${prefix}${String(i + 1).padStart(pad, '0')}`)
+const CR_KEYS: Record<Kind, string[]> = {
+  user: keys('U', 4), datasource: keys('S', 2), dataset: keys('D', 5), chart: keys('C', 22, 2), dashboard: keys('DB', 3),
+}
+const CR_TOTAL = Object.values(CR_COUNTS).reduce((a, b) => a + b, 0)
+/** Name prefixes of the demo content (CR-001 §2.1); E2E specs other than this one never use them. */
+const DEMO_USER_PREFIX = 'demo-'
+const DEMO_PREFIX = '演示-'
+
 /** Manifest key → resource ID, filled by the first real run. */
 const ids: Record<string, number> = {}
 
@@ -53,7 +69,12 @@ test.beforeAll(async () => {
   adminId = ((await me.json()) as { id: number }).id
 })
 
+test.afterEach(() => {
+  killSeedDemo()
+})
+
 test.afterAll(async () => {
+  killSeedDemo()
   await admin?.dispose()
 })
 
@@ -97,6 +118,18 @@ async function totals(): Promise<Record<Kind, number>> {
   return out
 }
 
+/** Resources on the stack named like demo content, per kind (independent of the manifest). */
+async function demoResources(): Promise<Record<Kind, Record<string, unknown>[]>> {
+  const out = {} as Record<Kind, Record<string, unknown>[]>
+  for (const kind of Object.keys(PATH) as Kind[]) {
+    const prefix = kind === 'user' ? DEMO_USER_PREFIX : DEMO_PREFIX
+    const field = kind === 'user' ? 'username' : 'name'
+    out[kind] = (await search<Record<string, unknown>>(PATH[kind], prefix))
+      .filter((i) => String(i[field]).toLowerCase().startsWith(prefix))
+  }
+  return out
+}
+
 /** version / updatedAt (and the sync state of datasources) of every demo resource. */
 async function snapshot(): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {}
@@ -109,16 +142,17 @@ async function snapshot(): Promise<Record<string, unknown>> {
 
 /** Exit code, one output line per manifest item with the given status, and no secret in the output. */
 function expectRun(run: SeedRun, code: number, statusOf: (key: string) => string): void {
+  // First, and without the output in the message: a leaked password must not end up in the report.
+  for (const secret of SECRETS) {
+    expect(run.stdout.includes(secret) || run.stderr.includes(secret), 'a password appears in the output').toBe(false)
+  }
   const context = describeRun(run)
   expect(run.code, context).toBe(code)
   expect(
     run.lines.map((l) => `[${l.status}] ${l.kind} ${l.name}`),
     context,
   ).toEqual(expect.arrayContaining(ITEMS.map((i) => `[${statusOf(i.key)}] ${KIND[i.kind]} ${i.name}`)))
-  expect(run.lines, context).toHaveLength(ITEMS.length)
-  for (const secret of SECRETS) {
-    expect(run.stdout.includes(secret) || run.stderr.includes(secret), 'a password appears in the output').toBe(false)
-  }
+  expect(run.lines, context).toHaveLength(CR_TOTAL)
 }
 
 const amount = (v: unknown) => Number(v)
@@ -132,11 +166,23 @@ const expectedPairs = <T extends Record<string, unknown>>(rows: T[], key: keyof 
 
 // ---------- tests ----------
 
+test('#229 CR-001 §2 脚本清单的规模与 CR 一致：4 用户、2 数据源、5 数据集、22 图表、3 仪表盘、9 筛选器', () => {
+  const count = (kind: Kind) => ITEMS.filter((i) => i.kind === kind).length
+  expect(Object.fromEntries((Object.keys(CR_COUNTS) as Kind[]).map((k) => [k, count(k)]))).toEqual(CR_COUNTS)
+  for (const kind of Object.keys(CR_KEYS) as Kind[]) {
+    expect(ITEMS.filter((i) => i.kind === kind).map((i) => i.key).sort(), `${KIND[kind]} keys`)
+      .toEqual([...CR_KEYS[kind]].sort())
+  }
+  expect(M.dashboards.reduce((n, d) => n + d.filters.length, 0), 'filters').toBe(CR_FILTERS)
+})
+
 test('#229 CR-001 §4.7-4 --dry-run 在没有演示数据的环境上只预检：退出码 0，36 项"将新建"，各资源数量不变', async () => {
-  // Precondition of the fixed-name exception: nothing from the manifest exists yet.
-  const users = await search<{ username: string }>(PATH.user, 'demo-')
-  const existing = users.filter((u) => M.users.some((m) => m.username === u.username.toLowerCase()))
-  expect(existing, 'seed-demo 用固定名称，只能在刚重置的 E2E 环境上跑（npm test 会先重置）').toEqual([])
+  test.setTimeout(SEED_TEST_TIMEOUT_MS)
+  // Precondition of the fixed-name exception: no demo-named resource of any kind exists yet.
+  const existing = Object.fromEntries(Object.entries(await demoResources())
+    .map(([kind, items]) => [kind, items.map((i) => i.username ?? i.name)]))
+  expect(existing, 'seed-demo 用固定名称，只能在刚重置的 E2E 环境上跑（npm test 会先重置）')
+    .toEqual({ user: [], datasource: [], dataset: [], chart: [], dashboard: [] })
 
   const before = await totals()
   const run = await runSeedDemo(['--dry-run'])
@@ -146,9 +192,14 @@ test('#229 CR-001 §4.7-4 --dry-run 在没有演示数据的环境上只预检�
 })
 
 test('#229 CR-001 §4.7-1 首次运行：退出码 0，清单 36 项全部新建并满足完成判据', async () => {
-  test.setTimeout(300_000)
+  test.setTimeout(SEED_TEST_TIMEOUT_MS)
   const run = await runSeedDemo()
   expectRun(run, 0, () => '新建')
+
+  // What is on the stack now, counted by name prefix only: the anchor for "every §2 item was created".
+  const created = await demoResources()
+  expect(Object.fromEntries(Object.entries(created).map(([k, v]) => [k, v.length])), 'demo resources on the stack')
+    .toEqual(CR_COUNTS)
 
   // Users: U4 is disabled right after creation.
   for (const u of M.users) {
@@ -196,6 +247,7 @@ test('#229 CR-001 §4.7-1 首次运行：退出码 0，清单 36 项全部新建
   }
 
   // Dashboards: layout and global filters with IDs resolved.
+  let filterCount = 0
   for (const d of M.dashboards) {
     const found = await findOne<Record<string, unknown>>('dashboard', d.name, d.owner)
     ids[d.key] = found.id as number
@@ -204,11 +256,14 @@ test('#229 CR-001 §4.7-1 首次运行：退出码 0，清单 36 项全部新建
     expect(detail.layout, `${d.name}: layout`).toHaveLength(d.layout.length)
     expect(detail.layout, `${d.name}: layout`).toEqual(expect.arrayContaining(
       d.layout.map((l) => ({ chartId: ids[l.chart], x: l.x, y: l.y, w: l.w, h: l.h }))))
+    filterCount += detail.filters.length
     expect(detail.filters, `${d.name}: filters`).toEqual(d.filters.map((f) => ({
       id: f.id, name: f.name, type: f.type, datasetId: ids[f.dataset], fieldId: fieldIds[f.dataset][f.column],
       multiple: f.multiple, excludedChartIds: f.excluded.map((k) => ids[k]), defaultValues: f.defaultValues,
     })))
   }
+
+  expect(filterCount, 'global filters on the demo dashboards').toBe(CR_FILTERS)
 
   // The IDs the script printed are the ones found above.
   for (const item of ITEMS) {
@@ -219,8 +274,9 @@ test('#229 CR-001 §4.7-1 首次运行：退出码 0，清单 36 项全部新建
 
 test('#229 CR-001 §4.7-5 22 张图表取数都是 200，关键图表的数值与 expected.json 一致', async () => {
   const data: Record<string, QueryResultDto> = {}
-  for (const c of M.charts) {
-    data[c.key] = await getJson<QueryResultDto>(admin, `${PATH.chart}/${ids[c.key]}/data`)
+  for (const key of CR_KEYS.chart) {
+    expect(ids[key], `${key}: created`).toBeDefined()
+    data[key] = await getJson<QueryResultDto>(admin, `${PATH.chart}/${ids[key]}/data`)
   }
   const y2025 = SO.by_year.find((r) => r.year === '2025-01-01')!
   const single = (key: string) => {
@@ -256,6 +312,7 @@ test('#229 CR-001 §4.7-5 以 demo-viewer 打开 3 个仪表盘，所有图表 d
   test.setTimeout(180_000)
   const viewer = M.users.find((u) => u.role === 'VIEWER' && u.enabled)!
   await uiLogin(page, viewer.username, DEMO_PASSWORD)
+  expect(M.dashboards).toHaveLength(CR_COUNTS.dashboard)
   for (const d of M.dashboards) {
     await page.goto(`/dashboards/${ids[d.key]}`)
     await expect(page.locator('[data-test^="dashboard-chart-card-"]'), d.name).toHaveCount(d.layout.length)
@@ -269,6 +326,7 @@ test('#229 CR-001 §4.7-5 以 demo-viewer 打开 3 个仪表盘，所有图表 d
 })
 
 test('#229 CR-001 §4.7-2 再运行一次：退出码 0，36 项"已做完"，没有任何写入', async () => {
+  test.setTimeout(SEED_TEST_TIMEOUT_MS)
   const beforeTotals = await totals()
   const before = await snapshot()
   const run = await runSeedDemo()
@@ -278,6 +336,7 @@ test('#229 CR-001 §4.7-2 再运行一次：退出码 0，36 项"已做完"，�
 })
 
 test('#229 CR-001 §4.7-6 删除 C21 后重跑：只补建 C21，退出码 0', async () => {
+  test.setTimeout(SEED_TEST_TIMEOUT_MS)
   const c21 = M.charts.find((c) => c.key === 'C21')!
   const del = await admin.delete(`${PATH.chart}/${ids.C21}`)
   expect(del.status(), await del.text()).toBe(204)

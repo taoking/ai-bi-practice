@@ -42,7 +42,8 @@ E2E_PROJECT=aibi-e2e-qa190v1 E2E_HTTP_PORT=18190 E2E_PULL=never \
 
 `tests/seed-demo.spec.ts`（#229，[CR-001](../docs/06-变更/CR-001-演示数据.md) §4.4）用 `python3` 实跑 `scripts/seed_demo.py`，依次检查：`--dry-run` 不写入 → 首次运行建好清单 36 项（逐项比对用户、数据源、数据集字段、图表规格、仪表盘布局和筛选器）→ 22 张图表取数，数值对 `expected.json` → `demo-viewer` 打开 3 个仪表盘，图表都到 `ready` → 再运行一次全部"已做完"、不写入 → 删掉 C21 后重跑只补建 C21。需要 Python 3.9+（CI 用 `ubuntu-latest` 自带的）。
 
-- 脚本建的是**固定清单**，所以这个 spec 是"名字带随机后缀"约定的例外，只能在刚重置、还没有演示数据的环境上跑；第一个用例会先检查，环境里已有 `demo-*` 用户就直接失败。
+- 脚本建的是**固定清单**，所以这个 spec 是"名字带随机后缀"约定的例外，只能在刚重置、还没有演示数据的环境上跑；跑脚本前先检查，环境里已有 `demo-` 开头的用户或 `演示-` 开头的数据源、数据集、图表、仪表盘就直接失败。
+- 各类资源数量按 CR §2 写死在 spec 里（4 用户、2 数据源、5 数据集、22 图表、3 仪表盘、9 筛选器），作为和脚本清单无关的对照；改清单规模要先改 CR，再同步改 spec 里的 `CR_COUNTS`。
 - 它在单独的 Playwright project `seed-demo` 里，`chromium` 用 `testIgnore` 排除它。执行顺序：`chromium` → `seed-demo` → `rate-limit`。
 - `seed-demo` 依赖 `chromium`：`chromium` 里任何一个用例失败，`seed-demo` 都会被跳过（显示为 did not run），脚本本身的问题可能被别的失败遮住。单独排查：`npm test -- --project seed-demo --no-deps`（`npm test` 会先重置环境）。
 - 演示用户的密码是 `.env.e2e` 里的假密码 `DEMO_USER_PASSWORD`，经进程环境变量传给脚本，同时用 `--env-file .env.e2e`，不读开发者的 `.env`。
