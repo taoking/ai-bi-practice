@@ -1,6 +1,7 @@
 // PRD §2.3 末条：VIEWER 和 EDITOR 会话对本 Sprint 每个写接口各一条越权用例（#36）；
 // 数据源写接口对 type = MYSQL 再各跑一遍（US-15，#103）；
-// 元数据同步与表预览、单表数据集、图表的越权与所有权校验用例（#149）。
+// 元数据同步与表预览、单表数据集、图表的越权与所有权校验用例（#149）；
+// SQL 数据集 3 接口与字段取值枚举的越权与未登录/CSRF 校验（#190）。
 // Each request carries a valid CSRF token and a valid body, so only the role/owner is wrong (PRD §2.5),
 // and afterwards the data is checked to be unchanged (§2.3 用例 5).
 import { expect, test } from '@playwright/test'
@@ -8,11 +9,13 @@ import { Api, expectError, seedUser, type User } from '../support/api'
 import {
   buildRegionAmountBarSpec,
   createRegionAmountBarChartApi,
+  createSqlDatasetApi,
   createSyncedSampleDatasource,
   createTableDatasetApi,
   expectRegionAmountQueryResult,
   type ChartDto,
   type DatasetDto,
+  type FieldValuesDto,
   type QueryResultDto,
 } from '../support/chart'
 import { getDatasource, waitForSyncSettled, type DatasourceDetail } from '../support/datasource'
@@ -686,6 +689,214 @@ test.describe('PRD §2.3 数据集与图表未登录校验 (#149)', () => {
     expect(await chartSnapshot(admin, chart.id)).toEqual(chartBefore)
 
     await anon.dispose()
+    await admin.dispose()
+  })
+})
+
+// ---------- Sprint 4 Batch 1: SQL datasets & field values (#190) ----------
+
+const VALID_PG_SQL = 'SELECT region, amount FROM "sample"."sales_orders"'
+const UPDATED_PG_SQL = 'SELECT region, category, amount FROM "sample"."sales_orders"'
+
+for (const role of ROLES) {
+  test.describe(`PRD §2.3 SQL 数据集越权：${role} 会话 (#190)`, () => {
+    let admin: Api
+    let caller: Api
+    let dsId: number
+    let sqlDataset: DatasetDto
+
+    test.beforeEach(async () => {
+      admin = await Api.admin()
+      const u = await seedUser(admin, role, 'e2e-acl-sql-')
+      caller = await Api.login(u.username, u.password)
+      const ds = await createSyncedSampleDatasource(admin, 'pg', 'e2e-acl-sql-')
+      dsId = ds.id
+      sqlDataset = await createSqlDatasetApi(admin, dsId, VALID_PG_SQL, uniq('e2e-acl-sql-dset-'))
+    })
+
+    test.afterEach(async () => {
+      await caller.dispose()
+      await admin.dispose()
+    })
+
+    test(`#190 §2.3 / US-33 ${role} POST /api/datasets/sql → 403，SQL 数据集未创建`, async () => {
+      const name = uniq('e2e-acl-sql-new-')
+      await expectError(
+        await caller.post('/api/datasets/sql', { name, datasourceId: dsId, sql: VALID_PG_SQL }),
+        403,
+        'FORBIDDEN',
+      )
+      const list = (await (await admin.get(`/api/datasets?q=${encodeURIComponent(name)}`)).json()) as {
+        total: number
+      }
+      expect(list.total).toBe(0)
+    })
+
+    test(`#190 §2.3 / US-33 ${role} POST /api/datasets/sql/dry-run → 403`, async () => {
+      await expectError(
+        await caller.post('/api/datasets/sql/dry-run', { datasourceId: dsId, sql: VALID_PG_SQL }),
+        403,
+        'FORBIDDEN',
+      )
+    })
+
+    test(`#190 §2.3 / US-33 ${role} PUT /api/datasets/{id}/sql → 403，SQL 数据集不变`, async () => {
+      const before = await datasetSnapshot(admin, sqlDataset.id)
+      await expectError(
+        await caller.put(`/api/datasets/${sqlDataset.id}/sql`, { sql: UPDATED_PG_SQL, version: before.version }),
+        403,
+        'FORBIDDEN',
+      )
+      expect(await datasetSnapshot(admin, sqlDataset.id)).toEqual(before)
+    })
+  })
+}
+
+test.describe('PRD §2.3 SQL 数据集与字段取值枚举未登录及角色校验 (#190)', () => {
+  test('#190 §2.3 / US-33 / US-35 未登录（带有效 CSRF）调 SQL 数据集写接口与字段取值枚举 → 401 UNAUTHENTICATED，数据不变', async () => {
+    const admin = await Api.admin()
+    const ds = await createSyncedSampleDatasource(admin, 'pg', 'e2e-acl-s4-anon-')
+    const tableDataset = await createTableDatasetApi(admin, ds.id, ds.schema, 'sales_orders', uniq('e2e-acl-s4-tbl-'))
+    const sqlDataset = await createSqlDatasetApi(admin, ds.id, VALID_PG_SQL, uniq('e2e-acl-s4-sql-'))
+    const tableRegion = tableDataset.fields.find((f) => f.columnName === 'region')!
+    const sqlRegion = sqlDataset.fields.find((f) => f.columnName === 'region')!
+
+    const sqlBefore = await datasetSnapshot(admin, sqlDataset.id)
+    const newSqlName = uniq('e2e-anon-new-sql-')
+
+    const anon = await Api.anonymous()
+    await anon.refreshCsrf()
+
+    await expectError(
+      await anon.post('/api/datasets/sql', { name: newSqlName, datasourceId: ds.id, sql: VALID_PG_SQL }),
+      401,
+      'UNAUTHENTICATED',
+    )
+    await expectError(
+      await anon.post('/api/datasets/sql/dry-run', { datasourceId: ds.id, sql: VALID_PG_SQL }),
+      401,
+      'UNAUTHENTICATED',
+    )
+    await expectError(
+      await anon.put(`/api/datasets/${sqlDataset.id}/sql`, { sql: UPDATED_PG_SQL, version: sqlBefore.version }),
+      401,
+      'UNAUTHENTICATED',
+    )
+    await expectError(
+      await anon.get(`/api/datasets/${tableDataset.id}/fields/${tableRegion.id}/values`),
+      401,
+      'UNAUTHENTICATED',
+    )
+    await expectError(
+      await anon.get(`/api/datasets/${sqlDataset.id}/fields/${sqlRegion.id}/values`),
+      401,
+      'UNAUTHENTICATED',
+    )
+
+    expect(
+      ((await (await admin.get(`/api/datasets?q=${encodeURIComponent(newSqlName)}`)).json()) as { total: number })
+        .total,
+    ).toBe(0)
+    expect(await datasetSnapshot(admin, sqlDataset.id)).toEqual(sqlBefore)
+
+    await anon.dispose()
+    await admin.dispose()
+  })
+
+  test('#190 §2.3 / US-33 未登录且不带 CSRF 调 SQL 数据集写接口 → 403 CSRF_INVALID，数据不变', async () => {
+    const admin = await Api.admin()
+    const ds = await createSyncedSampleDatasource(admin, 'pg', 'e2e-acl-s4-csrf-')
+    const sqlDataset = await createSqlDatasetApi(admin, ds.id, VALID_PG_SQL, uniq('e2e-acl-s4-csrf-sql-'))
+    const sqlBefore = await datasetSnapshot(admin, sqlDataset.id)
+    const newSqlName = uniq('e2e-csrf-new-sql-')
+
+    const anon = await Api.anonymous()
+    await expectError(
+      await anon.ctx.post('/api/datasets/sql', {
+        data: { name: newSqlName, datasourceId: ds.id, sql: VALID_PG_SQL },
+      }),
+      403,
+      'CSRF_INVALID',
+    )
+    await expectError(
+      await anon.ctx.post('/api/datasets/sql/dry-run', {
+        data: { datasourceId: ds.id, sql: VALID_PG_SQL },
+      }),
+      403,
+      'CSRF_INVALID',
+    )
+    await expectError(
+      await anon.ctx.put(`/api/datasets/${sqlDataset.id}/sql`, {
+        data: { sql: UPDATED_PG_SQL, version: sqlBefore.version },
+      }),
+      403,
+      'CSRF_INVALID',
+    )
+
+    expect(
+      ((await (await admin.get(`/api/datasets?q=${encodeURIComponent(newSqlName)}`)).json()) as { total: number })
+        .total,
+    ).toBe(0)
+    expect(await datasetSnapshot(admin, sqlDataset.id)).toEqual(sqlBefore)
+
+    await anon.dispose()
+    await admin.dispose()
+  })
+
+  test('#190 §2.3 / US-35 GET /api/datasets/{id}/fields/{fieldId}/values：VIEWER → 403，非所有者 EDITOR → 200（表数据集与 SQL 数据集）', async () => {
+    const admin = await Api.admin()
+    const ownerUser = await seedUser(admin, 'EDITOR', 'e2e-acl-fv-own-')
+    const otherEditorUser = await seedUser(admin, 'EDITOR', 'e2e-acl-fv-oth-')
+    const viewerUser = await seedUser(admin, 'VIEWER', 'e2e-acl-fv-v-')
+
+    const ownerApi = await Api.login(ownerUser.username, ownerUser.password)
+    const otherEditorApi = await Api.login(otherEditorUser.username, otherEditorUser.password)
+    const viewerApi = await Api.login(viewerUser.username, viewerUser.password)
+
+    const ds = await createSyncedSampleDatasource(admin, 'pg', 'e2e-acl-fv-')
+    const ownerTableDataset = await createTableDatasetApi(
+      ownerApi,
+      ds.id,
+      ds.schema,
+      'sales_orders',
+      uniq('e2e-acl-fv-tbl-'),
+    )
+    const adminSqlDataset = await createSqlDatasetApi(admin, ds.id, VALID_PG_SQL, uniq('e2e-acl-fv-sql-'))
+    const tableRegion = ownerTableDataset.fields.find((f) => f.columnName === 'region')!
+    const sqlRegion = adminSqlDataset.fields.find((f) => f.columnName === 'region')!
+
+    // VIEWER is forbidden on both table and SQL datasets.
+    await expectError(
+      await viewerApi.get(`/api/datasets/${ownerTableDataset.id}/fields/${tableRegion.id}/values`),
+      403,
+      'FORBIDDEN',
+    )
+    await expectError(
+      await viewerApi.get(`/api/datasets/${adminSqlDataset.id}/fields/${sqlRegion.id}/values`),
+      403,
+      'FORBIDDEN',
+    )
+
+    // Non-owner EDITOR can read distinct field values on another user's table dataset and ADMIN's SQL dataset.
+    const expectedRegions = EXPECTED.sales_orders.by_region.map((r) => r.region)
+    const tblRes = await otherEditorApi.get(`/api/datasets/${ownerTableDataset.id}/fields/${tableRegion.id}/values`)
+    expect(tblRes.status(), await tblRes.text()).toBe(200)
+    const tblValues = (await tblRes.json()) as FieldValuesDto
+    expect(tblValues.truncated).toBe(false)
+    expect(tblValues.values).toHaveLength(expectedRegions.length)
+    expect(new Set(tblValues.values)).toEqual(new Set(expectedRegions))
+
+    const sqlRes = await otherEditorApi.get(
+      `/api/datasets/${adminSqlDataset.id}/fields/${sqlRegion.id}/values?q=${encodeURIComponent('华东')}`,
+    )
+    expect(sqlRes.status(), await sqlRes.text()).toBe(200)
+    const sqlValues = (await sqlRes.json()) as FieldValuesDto
+    expect(sqlValues.truncated).toBe(false)
+    expect(sqlValues.values).toEqual(['华东'])
+
+    await viewerApi.dispose()
+    await otherEditorApi.dispose()
+    await ownerApi.dispose()
     await admin.dispose()
   })
 })
