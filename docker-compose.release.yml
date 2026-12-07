@@ -1,7 +1,11 @@
 # v1.0.0 release overlay (OP-10 / #193): runs the tagged images instead of building from source.
-# From the repository root, configure .env as described in .env.example, then:
-#   docker build -t aibi-backend:v1.0.0 ./backend
-#   docker build -t aibi-frontend:v1.0.0 ./frontend
+# Requires Docker Compose 2.24+ (`!reset`). From the repository root, configure .env as described
+# in .env.example, then:
+#   rev=$(git rev-parse HEAD)
+#   docker build -t aibi-backend:v1.0.0 --label org.opencontainers.image.version=1.0.0 \
+#     --label org.opencontainers.image.revision=$rev ./backend
+#   docker build -t aibi-frontend:v1.0.0 --label org.opencontainers.image.version=1.0.0 \
+#     --label org.opencontainers.image.revision=$rev ./frontend
 #   docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --wait
 #
 # Release smoke check (fresh volume, health, login time, 10 concurrent viewers), in an E2E project:

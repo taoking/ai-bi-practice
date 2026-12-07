@@ -29,6 +29,16 @@ test('v1.0.0 fresh-volume login and ten concurrent dashboard viewers', async ({ 
 
   const admin = await Api.admin()
   try {
+    // The boot time is only meaningful on a fresh volume: only the initial admin, no datasource.
+    const users = await admin.get('/api/users?page=1&size=100')
+    expect(users.status()).toBe(200)
+    const userPage = await users.json() as { total: number, items: { username: string }[] }
+    expect(userPage.total, 'release smoke needs a fresh metadb volume').toBe(1)
+    expect(userPage.items[0].username).toBe(ADMIN.username)
+    const sources = await admin.get('/api/datasources?page=1&size=100')
+    expect(sources.status()).toBe(200)
+    expect((await sources.json() as { total: number }).total, 'release smoke needs a fresh metadb volume').toBe(0)
+
     const source = await createSyncedSampleDatasource(admin, 'pg', 'release-smoke-')
     const dataset = await createTableDatasetApi(admin, source.id, source.schema, 'sales_orders')
     const chart = await createRegionAmountBarChartApi(admin, dataset, '按地区汇总销售额')
