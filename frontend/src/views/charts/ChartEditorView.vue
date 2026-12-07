@@ -42,6 +42,8 @@ const props = defineProps<{
   chartId?: number
   /** /charts/new?datasetId= (ignored with `chartId`) */
   datasetId?: number
+  /** /charts/new?dashboardId= (US-62: save then return and append to this dashboard) */
+  dashboardId?: number
 }>()
 
 const LIST_ROUTE = '/charts'
@@ -121,7 +123,13 @@ async function load(): Promise<void> {
     if (loadController !== c) return
     handleApiError(e)
     // A chart that cannot be opened: back to the list. A dataset that cannot: pick another.
-    void router.replace(chartId !== undefined ? LIST_ROUTE : NEW_ROUTE)
+    if (chartId !== undefined) {
+      void router.replace(LIST_ROUTE)
+    } else if (props.dashboardId !== undefined) {
+      void router.replace({ path: NEW_ROUTE, query: { dashboardId: String(props.dashboardId) } })
+    } else {
+      void router.replace(NEW_ROUTE)
+    }
   } finally {
     if (loadController === c) loading.value = false
   }
@@ -184,7 +192,9 @@ watch(
 )
 
 function pickDataset(id: number): void {
-  void router.replace({ path: NEW_ROUTE, query: { datasetId: String(id) } })
+  const query: Record<string, string> = { datasetId: String(id) }
+  if (props.dashboardId !== undefined) query.dashboardId = String(props.dashboardId)
+  void router.replace({ path: NEW_ROUTE, query })
 }
 
 // ---- Permissions & validation ----
@@ -297,8 +307,16 @@ async function save(): Promise<void> {
       })
       if (disposed) return
       applyChart(saved)
-      ElMessage.success('已保存')
-      void router.replace(`/charts/${saved.id}/edit`)
+      if (props.dashboardId !== undefined) {
+        ElMessage.success('已保存图表，正在返回仪表盘')
+        void router.replace({
+          path: `/dashboards/${props.dashboardId}`,
+          query: { mode: 'edit', appendChartId: String(saved.id) },
+        })
+      } else {
+        ElMessage.success('已保存')
+        void router.replace(`/charts/${saved.id}/edit`)
+      }
     }
   } catch (e) {
     if (disposed) return
@@ -315,6 +333,10 @@ async function save(): Promise<void> {
 }
 
 function backToList(): void {
+  if (props.dashboardId !== undefined && !chart.value) {
+    void router.push({ path: `/dashboards/${props.dashboardId}`, query: { mode: 'edit' } })
+    return
+  }
   void router.push(LIST_ROUTE)
 }
 
@@ -334,7 +356,7 @@ function openView(): void {
         data-test="back-to-list"
         @click="backToList"
       >
-        ← 图表
+        {{ dashboardId !== undefined && !chart ? '← 返回仪表盘' : '← 图表' }}
       </el-button>
       <h1 class="chart-editor__title">
         {{ title }}
@@ -354,6 +376,15 @@ function openView(): void {
         查看
       </el-button>
     </header>
+
+    <el-alert
+      v-if="dashboardId !== undefined && !chart"
+      type="info"
+      :closable="false"
+      show-icon
+      title="保存图表后将自动返回仪表盘并添加到最下方。"
+      data-test="dashboard-return-notice"
+    />
 
     <el-alert
       v-if="readonly && chart"

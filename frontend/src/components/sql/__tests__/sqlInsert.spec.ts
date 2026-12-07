@@ -34,11 +34,16 @@ describe('sqlInsert: identifier formatting', () => {
   })
 
   it('formats table references with schema prefix for PG and table name for MySQL', () => {
-    expect(formatTableRef({ schema: 'sample', name: 'products' }, 'POSTGRESQL')).toBe('sample.products')
+    expect(formatTableRef({ schema: 'analytics', name: 'products' }, 'POSTGRESQL')).toBe('analytics.products')
     expect(formatTableRef({ schema: 'My Schema', name: '备注表' }, 'POSTGRESQL')).toBe('"My Schema"."备注表"')
     expect(formatTableRef({ schema: 'sample', name: 'products' }, 'MYSQL')).toBe('products')
     expect(formatTableRef({ schema: 'sample', name: '备注 表' }, 'MYSQL')).toBe('`备注 表`')
     expect(formatTableRef({ schema: 'sample', name: 'order' }, 'MYSQL')).toBe('`order`')
+  })
+
+  it('quotes SAMPLE identifiers for the SQL dataset parser', () => {
+    expect(formatTableRef({ schema: 'sample', name: 'sales_orders' }, 'POSTGRESQL')).toBe('"sample".sales_orders')
+    expect(formatTableRef({ schema: 'analytics', name: 'sample' }, 'MYSQL')).toBe('`sample`')
   })
 
   it('formats column references per dialect', () => {

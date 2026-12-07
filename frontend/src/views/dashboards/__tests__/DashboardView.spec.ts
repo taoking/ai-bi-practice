@@ -1,0 +1,609 @@
+// Unit tests for DashboardView.vue (PRD US-60～63, US-35, US-47, US-73, AC-01):
+// view/edit modes & permission fallback, independent chart loading & error isolation,
+// DashboardGrid layout save + 409 VERSION_CONFLICT + useUnsavedGuard, add/duplicate/remove/create
+// chart flows (US-62), selective filter re-query, reset without URL mutation, and stale filter recovery.
+import { createPinia, setActivePinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { reactive } from 'vue'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { ElDatePicker, ElInput, ElSelect } from 'element-plus'
+import { ApiError } from '../../../api/errors'
+import { AddChartDialog, DashboardGrid, FilterConfigDialog } from '../../../components/dashboard'
+import type { CurrentUser, Dashboard, DashboardLayoutItem } from '../../../api/types'
+import { useAuthStore } from '../../../stores/auth'
+import { useUiStore } from '../../../stores/ui'
+import { chartPage, savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
+import {
+  orderDateFilter,
+  regionFilter,
+  regionFilterValues,
+  salesDashboard,
+  savedCustomersKpiChart,
+} from '../../../test/fixtures/dashboards'
+import { barRegionAmount, kpiTarget, tableDetailTruncated } from '../../../test/fixtures/queryResults'
+import { currentUsers } from '../../../test/fixtures/users'
+import DashboardView from '../DashboardView.vue'
+
+// Mock ECharts so ChartContainer can reach `ready` deterministically.
+vi.mock('../../../components/chart/echarts', () => ({
+  init: () => {
+    const handlers: Record<string, (() => void)[]> = {}
+    return {
+      setOption: () => {
+        handlers.finished?.forEach((fn) => fn())
+      },
+      resize: vi.fn(),
+      dispose: vi.fn(),
+      on: (event: string, fn: () => void) => {
+        ;(handlers[event] ??= []).push(fn)
+      },
+    }
+  },
+}))
+
+// Stub GridStack so DashboardGrid mounts cleanly in jsdom without layout engine quirks.
+vi.mock('gridstack', () => ({
+  GridStack: {
+    init: () => ({
+      on: vi.fn(),
+      offAll: vi.fn(),
+      destroy: vi.fn(),
+      batchUpdate: vi.fn(),
+      makeWidget: vi.fn(),
+      removeWidget: vi.fn(),
+      load: vi.fn(),
+      update: vi.fn(),
+      setStatic: vi.fn(),
+      cellHeight: vi.fn(),
+      margin: vi.fn(),
+      mode: vi.fn(),
+      isIgnoreChangeCB: () => false,
+    }),
+  },
+}))
+
+const api = vi.hoisted(() => ({
+  getDashboard: vi.fn(),
+  updateDashboard: vi.fn(),
+  deleteDashboard: vi.fn(),
+  getDashboardChartData: vi.fn(),
+  listDashboardFilterValues: vi.fn(),
+  getChart: vi.fn(),
+  getChartData: vi.fn(),
+  listCharts: vi.fn(),
+  deleteChart: vi.fn(),
+}))
+vi.mock('../../../api/endpoints/dashboards', () => ({
+  getDashboard: api.getDashboard,
+  updateDashboard: api.updateDashboard,
+  deleteDashboard: api.deleteDashboard,
+  getDashboardChartData: api.getDashboardChartData,
+  listDashboardFilterValues: api.listDashboardFilterValues,
+}))
+vi.mock('../../../api/endpoints/charts', () => ({
+  getChart: api.getChart,
+  getChartData: api.getChartData,
+  listCharts: api.listCharts,
+  deleteChart: api.deleteChart,
+}))
+
+const routeState = reactive<{ params: Record<string, string>; query: Record<string, string> }>({
+  params: { id: '10' },
+  query: {},
+})
+
+const ui = vi.hoisted(() => ({
+  info: vi.fn(),
+  success: vi.fn(),
+  warning: vi.fn(),
+  confirm: vi.fn(),
+  handleApiError: vi.fn(),
+  push: vi.fn(),
+  replace: vi.fn(),
+}))
+vi.mock('element-plus', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('element-plus')>()),
+  ElMessage: { info: ui.info, success: ui.success, warning: ui.warning },
+  ElMessageBox: { confirm: ui.confirm },
+}))
+vi.mock('../../../utils/handleError', () => ({ handleApiError: ui.handleApiError }))
+vi.mock('vue-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-router')>()),
+  useRoute: () => routeState,
+  useRouter: () => ({
+    push: ui.push,
+    replace: ui.replace,
+  }),
+}))
+
+let wrapper: VueWrapper
+
+function setUser(user: CurrentUser): void {
+  const auth = useAuthStore()
+  auth.user = user
+  auth.loaded = true
+}
+
+function setupDefaultMocks(dash: Dashboard = salesDashboard): void {
+  api.getDashboard.mockResolvedValue(dash)
+  api.updateDashboard.mockImplementation((_id: number, body: { name: string; description?: string | null; layout: DashboardLayoutItem[]; filters: Dashboard['filters']; version: number }) =>
+    Promise.resolve({
+      ...dash,
+      name: body.name,
+      description: body.description ?? null,
+      layout: body.layout,
+      filters: body.filters,
+      version: body.version + 1,
+    }),
+  )
+  api.deleteDashboard.mockResolvedValue(undefined)
+  api.listDashboardFilterValues.mockResolvedValue(regionFilterValues)
+  api.listCharts.mockResolvedValue(chartPage)
+  api.getChart.mockImplementation((chartId: number) => {
+    if (chartId === 7) return Promise.resolve(savedBarChart)
+    if (chartId === 8) return Promise.resolve(savedTableChart)
+    return Promise.resolve(savedCustomersKpiChart)
+  })
+  api.getChartData.mockResolvedValue(barRegionAmount)
+  api.getDashboardChartData.mockImplementation((_dashId: number, chartId: number) => {
+    if (chartId === 7) return Promise.resolve(barRegionAmount)
+    if (chartId === 8) return Promise.resolve(tableDetailTruncated)
+    return Promise.resolve(kpiTarget)
+  })
+}
+
+async function mountView(
+  user: CurrentUser = currentUsers.EDITOR,
+  query: Record<string, string> = {},
+): Promise<VueWrapper> {
+  setUser(user)
+  routeState.query = { ...query }
+  wrapper = mount(DashboardView, {
+    props: { dashboardId: 10 },
+    attachTo: document.body,
+  })
+  await flushPromises()
+  return wrapper
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  vi.clearAllMocks()
+  routeState.params = { id: '10' }
+  routeState.query = {}
+  ui.confirm.mockResolvedValue('confirm')
+  ui.replace.mockImplementation((loc: { query?: Record<string, string> }) => {
+    routeState.query = { ...(loc.query ?? {}) }
+    return Promise.resolve()
+  })
+  setupDefaultMocks()
+})
+
+afterEach(() => {
+  wrapper?.unmount()
+  document.body.innerHTML = ''
+})
+
+describe('DashboardView', () => {
+  it('renders charts independently in view mode and isolates single-chart errors (US-60, US-47)', async () => {
+    api.getDashboardChartData.mockImplementation((_dashId: number, chartId: number) => {
+      if (chartId === 7) {
+        return Promise.reject(
+          new ApiError(504, { code: 'QUERY_TIMEOUT', message: '查询超时', requestId: 'req-timeout-7' }),
+        )
+      }
+      if (chartId === 8) return Promise.resolve(tableDetailTruncated)
+      return Promise.resolve(kpiTarget)
+    })
+
+    await mountView(currentUsers.VIEWER)
+
+    expect(wrapper.get('[data-test="dashboard-view"]').attributes('data-mode')).toBe('view')
+    expect(wrapper.find('[data-test="enter-edit"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="delete-dashboard"]').exists()).toBe(false)
+
+    // Chart 7 errored, while Chart 8 and Chart 9 rendered independently!
+    const card7 = wrapper.get('[data-test="dashboard-chart-card-7"] [data-testid="chart-container"]')
+    const card8 = wrapper.get('[data-test="dashboard-chart-card-8"] [data-testid="chart-container"]')
+    const card9 = wrapper.get('[data-test="dashboard-chart-card-9"] [data-testid="chart-container"]')
+    expect(card7.attributes('data-render-state')).toBe('error')
+    expect(card7.text()).toContain('查询超时')
+    expect(card8.attributes('data-render-state')).toBe('ready')
+    expect(card9.attributes('data-render-state')).toBe('ready')
+  })
+
+  it('leaves the login redirect to the global handler if loading the dashboard returns 401', async () => {
+    api.getDashboard.mockRejectedValueOnce(new ApiError(401, {
+      code: 'UNAUTHENTICATED',
+      message: '请重新登录',
+    }))
+    await mountView()
+    expect(ui.replace).not.toHaveBeenCalled()
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+  })
+
+  it('rejects ?mode=edit for VIEWER and non-owner EDITOR and falls back to view mode (AC-01)', async () => {
+    await mountView(currentUsers.VIEWER, { mode: 'edit' })
+    expect(wrapper.get('[data-test="dashboard-view"]').attributes('data-mode')).toBe('view')
+    expect(ui.warning).toHaveBeenCalledWith('无权编辑该仪表盘，已切换为查看模式')
+    expect(ui.replace).toHaveBeenCalledWith({ path: '/dashboards/10', query: {} })
+    wrapper.unmount()
+
+    // Non-owner EDITOR (id 99) opening EDITOR(id 2)'s dashboard with ?mode=edit
+    vi.clearAllMocks()
+    setupDefaultMocks()
+    await mountView({ ...currentUsers.EDITOR, id: 99 }, { mode: 'edit' })
+    expect(wrapper.get('[data-test="dashboard-view"]').attributes('data-mode')).toBe('view')
+    expect(ui.warning).toHaveBeenCalledWith('无权编辑该仪表盘，已切换为查看模式')
+  })
+
+  it('guards unsaved changes when leaving edit mode and saves with optimistic version (US-61, US-73)', async () => {
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    expect(wrapper.get('[data-test="dashboard-view"]').attributes('data-mode')).toBe('edit')
+
+    // Modify name so draft becomes dirty
+    await wrapper.get('[data-test="edit-name-input"]').setValue('销售总览（新版）')
+    await flushPromises()
+
+    // Cancel leaving edit mode keeps user in edit mode
+    ui.confirm.mockRejectedValueOnce('cancel')
+    await wrapper.get('[data-test="exit-edit"]').trigger('click')
+    await flushPromises()
+    expect(ui.confirm).toHaveBeenCalledWith('有未保存的修改，确定要离开吗？', '未保存的修改', expect.any(Object))
+    expect(wrapper.get('[data-test="dashboard-view"]').attributes('data-mode')).toBe('edit')
+
+    // Save sends PUT with version=4 and exits edit mode
+    await wrapper.get('[data-test="save-dashboard"]').trigger('click')
+    await flushPromises()
+    expect(api.updateDashboard).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({
+        name: '销售总览（新版）',
+        version: 4,
+      }),
+    )
+    expect(wrapper.get('[data-test="dashboard-view"]').attributes('data-mode')).toBe('view')
+    expect(wrapper.get('[data-test="title"]').text()).toBe('销售总览（新版）')
+  })
+
+  it('handles 409 VERSION_CONFLICT on save and reloads latest dashboard via useConflictReload (US-73)', async () => {
+    const conflictErr = new ApiError(409, {
+      code: 'VERSION_CONFLICT',
+      message: '已被他人修改',
+      details: { currentVersion: 5 },
+    })
+    api.updateDashboard.mockRejectedValueOnce(conflictErr)
+
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    await wrapper.get('[data-test="edit-name-input"]').setValue('冲突标题')
+    await wrapper.get('[data-test="save-dashboard"]').trigger('click')
+    await flushPromises()
+
+    expect(ui.handleApiError).toHaveBeenCalledWith(conflictErr, expect.any(Object))
+
+    // Trigger shared conflict reload callback ("重新加载（放弃我的修改）")
+    api.getDashboard.mockResolvedValueOnce({ ...salesDashboard, name: '服务端最新标题', version: 5 })
+    const uiStore = useUiStore()
+    uiStore.openConflict(conflictErr)
+    await uiStore.conflict?.reload()
+    await flushPromises()
+
+    expect((wrapper.get('[data-test="edit-name-input"]').element as HTMLInputElement).value).toBe('服务端最新标题')
+  })
+
+  it('locks the draft while saving and restores edit controls if the request fails', async () => {
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    const name = wrapper.get('[data-test="edit-name-input"]')
+    const description = wrapper.get('[data-test="edit-description-input"]')
+    const grid = wrapper.getComponent(DashboardGrid)
+    await name.setValue('正在保存的标题')
+
+    let rejectSave!: (error: ApiError) => void
+    api.updateDashboard.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectSave = reject }))
+    const save = wrapper.get('[data-test="save-dashboard"]')
+    await save.trigger('click')
+    await flushPromises()
+
+    expect(name.attributes('disabled')).toBeDefined()
+    expect(description.attributes('disabled')).toBeDefined()
+    expect(grid.props('editable')).toBe(false)
+    for (const action of ['add-chart', 'new-chart', 'config-filters', 'exit-edit', 'card-remove-7']) {
+      expect(wrapper.get(`[data-test="${action}"]`).attributes('disabled')).toBeDefined()
+    }
+
+    // Reject delayed component events as well as new user input while the request is pending.
+    wrapper.getComponent(ElInput).vm.$emit('update:modelValue', '上次请求待回包时的标题')
+    grid.vm.$emit('update:modelValue', [])
+    grid.vm.$emit('remove', 7)
+    wrapper.getComponent(AddChartDialog).vm.$emit('add', chartPage.items[0])
+    wrapper.getComponent(FilterConfigDialog).vm.$emit('save', [])
+    rejectSave(new ApiError(503, { code: 'QUERY_BUSY', message: '服务暂不可用' }))
+    await flushPromises()
+
+    expect(name.attributes('disabled')).toBeUndefined()
+    expect(description.attributes('disabled')).toBeUndefined()
+    expect(grid.props('editable')).toBe(true)
+    expect((name.element as HTMLInputElement).value).toBe('正在保存的标题')
+    await save.trigger('click')
+    await flushPromises()
+    expect(api.updateDashboard).toHaveBeenLastCalledWith(10, expect.objectContaining({
+      name: '正在保存的标题',
+      layout: salesDashboard.layout,
+      filters: salesDashboard.filters,
+      version: salesDashboard.version,
+    }))
+    expect(wrapper.get('[data-test="title"]').text()).toBe('正在保存的标题')
+  })
+
+  it('adds existing chart to bottom, prevents duplicate addition, removes block without deleting chart (US-62)', async () => {
+    const newChartSummary = {
+      id: 20,
+      name: '他人创建的折线图',
+      description: null,
+      chartType: 'LINE' as const,
+      datasetId: 1,
+      datasetName: '订单',
+      ownerId: 1,
+      ownerName: '管理员',
+      version: 1,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-02T00:00:00Z',
+    }
+    api.listCharts.mockResolvedValue({
+      items: [...chartPage.items, newChartSummary],
+      page: 1,
+      size: 10,
+      total: 3,
+    })
+
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+
+    // Open AddChartDialog
+    await wrapper.get('[data-test="add-chart"]').trigger('click')
+    await flushPromises()
+
+    // Duplicate click on chart 7 warns and does NOT duplicate
+    await wrapper.get('[data-test="add-chart-btn-7"]').trigger('click')
+    await flushPromises()
+    expect(ui.warning).toHaveBeenCalledWith('该图表已在仪表盘中，不能重复添加')
+
+    // Click chart 20 appends at bottom (y = max(y+h) = 7)
+    await wrapper.get('[data-test="add-chart-btn-20"]').trigger('click')
+    await flushPromises()
+    expect(ui.success).toHaveBeenCalledWith('已添加「他人创建的折线图」')
+
+    // Remove chart 8 (was in orderDateFilter.excludedChartIds) — does NOT delete chart itself
+    await wrapper.get('[data-test="card-remove-8"]').trigger('click')
+    await flushPromises()
+    expect(api.deleteChart).not.toHaveBeenCalled()
+
+    // Save verifies chart 20 is at y=7 and chart 8 was pruned from excludedChartIds!
+    await wrapper.get('[data-test="save-dashboard"]').trigger('click')
+    await flushPromises()
+    const payload = api.updateDashboard.mock.calls[0][1]
+    expect(payload.layout.find((i: DashboardLayoutItem) => i.chartId === 20)).toEqual({
+      chartId: 20,
+      x: 0,
+      y: 7,
+      w: 6,
+      h: 4,
+    })
+    expect(payload.layout.find((i: DashboardLayoutItem) => i.chartId === 8)).toBeUndefined()
+    const dateFilterPayload = payload.filters.find((f: Dashboard['filters'][number]) => f.id === 'f_order_date')
+    expect(dateFilterPayload.excludedChartIds).toEqual([])
+  })
+
+  it('navigates to /charts/new?dashboardId= and auto-appends + saves on return with ?appendChartId= (US-62)', async () => {
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    await wrapper.get('[data-test="new-chart"]').trigger('click')
+    expect(ui.push).toHaveBeenCalledWith({ path: '/charts/new', query: { dashboardId: '10' } })
+    wrapper.unmount()
+
+    // Simulate returning from /charts/new?dashboardId=10 with appendChartId=30
+    vi.clearAllMocks()
+    setupDefaultMocks()
+    await mountView(currentUsers.EDITOR, { mode: 'edit', appendChartId: '30' })
+
+    expect(api.updateDashboard).toHaveBeenCalledTimes(1)
+    expect(api.updateDashboard).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({
+        version: 4,
+        layout: expect.arrayContaining([{ chartId: 30, x: 0, y: 7, w: 6, h: 4 }]),
+      }),
+    )
+    // appendChartId is stripped from URL so refresh won't repeat
+    expect(routeState.query).toEqual({ mode: 'edit' })
+    expect(ui.success).toHaveBeenCalledWith('已创建图表并添加到仪表盘')
+    wrapper.unmount()
+
+    // 409 VERSION_CONFLICT during append auto-save triggers conflict handler cleanly without looping
+    vi.clearAllMocks()
+    setupDefaultMocks()
+    const conflictErr = new ApiError(409, {
+      code: 'VERSION_CONFLICT',
+      message: '已被他人修改',
+      details: { currentVersion: 5 },
+    })
+    api.updateDashboard.mockRejectedValueOnce(conflictErr)
+    await mountView(currentUsers.EDITOR, { mode: 'edit', appendChartId: '30' })
+    expect(ui.handleApiError).toHaveBeenCalledWith(conflictErr)
+    expect(routeState.query).toEqual({ mode: 'edit' })
+  })
+
+  it('global filter changes re-query ONLY affected charts and reset restores defaultValues without touching URL (US-63)', async () => {
+    await mountView(currentUsers.VIEWER)
+    // Initial mount fetched 3 charts: 7, 8, 9
+    expect(api.getDashboardChartData).toHaveBeenCalledTimes(3)
+    api.getDashboardChartData.mockClear()
+
+    // Change `f_region` (dataset 1, applies to chart 7 & 8, NOT chart 9 on dataset 2)
+    wrapper.findComponent(ElSelect).vm.$emit('update:modelValue', ['华东'])
+    await flushPromises()
+
+    const queriedAfterRegion = api.getDashboardChartData.mock.calls.map((c) => c[1])
+    expect(queriedAfterRegion.sort()).toEqual([7, 8])
+    // Filter values are NEVER written to URL
+    expect(ui.replace).not.toHaveBeenCalled()
+    expect(routeState.query).toEqual({})
+
+    api.getDashboardChartData.mockClear()
+
+    // Change `f_order_date` (dataset 1, excludes chart 8 → applies ONLY to chart 7!)
+    const datePickers = wrapper.findAllComponents(ElDatePicker)
+    datePickers[0].vm.$emit('update:modelValue', '2026-03-01')
+    await flushPromises()
+
+    const queriedAfterDate = api.getDashboardChartData.mock.calls.map((c) => c[1])
+    expect(queriedAfterDate).toEqual([7])
+
+    api.getDashboardChartData.mockClear()
+
+    // Click reset → restores defaultValues (`f_region: []`, `f_order_date: ['2026-01-01', '2026-12-31']`)
+    await wrapper.get('[data-test="filter-bar-reset"]').trigger('click')
+    await flushPromises()
+    const queriedAfterReset = api.getDashboardChartData.mock.calls.map((c) => c[1])
+    expect(queriedAfterReset.sort()).toEqual([7, 8])
+  })
+
+  it('uses saved filter definitions for chart requests until the dashboard is saved', async () => {
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+
+    const reboundFilter = {
+      ...orderDateFilter,
+      name: '仅表格的渠道',
+      type: 'SELECT' as const,
+      fieldId: 103,
+      excludedChartIds: [7],
+      defaultValues: ['线上'],
+    }
+    const newFilter = {
+      ...regionFilter,
+      id: 'f_new',
+      excludedChartIds: [8],
+      defaultValues: ['华北'],
+    }
+    api.getDashboardChartData.mockClear()
+    wrapper.getComponent(FilterConfigDialog).vm.$emit('save', [regionFilter, reboundFilter, newFilter])
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="draft-filter-notice"]').text()).toContain('保存仪表盘后生效')
+    expect(wrapper.find('[data-test="filter-select-f_new"]').exists()).toBe(false)
+    expect(api.getDashboardChartData).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-test="card-refresh-7"]').trigger('click')
+    await wrapper.get('[data-test="card-refresh-8"]').trigger('click')
+    await flushPromises()
+    expect(api.getDashboardChartData).toHaveBeenCalledWith(
+      10, 7, { filterValues: [{ filterId: orderDateFilter.id, values: orderDateFilter.defaultValues }] }, expect.any(AbortSignal),
+    )
+    expect(api.getDashboardChartData).toHaveBeenCalledWith(10, 8, { filterValues: [] }, expect.any(AbortSignal))
+
+    api.getDashboardChartData.mockClear()
+    await wrapper.get('[data-test="save-dashboard"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="draft-filter-notice"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="filter-select-f_new"]').exists()).toBe(true)
+    expect(api.getDashboardChartData).toHaveBeenCalledWith(
+      10, 7, { filterValues: [{ filterId: newFilter.id, values: newFilter.defaultValues }] }, expect.any(AbortSignal),
+    )
+    expect(api.getDashboardChartData).toHaveBeenCalledWith(
+      10, 8, { filterValues: [{ filterId: reboundFilter.id, values: reboundFilter.defaultValues }] }, expect.any(AbortSignal),
+    )
+  })
+
+  it('preserves a new edit draft when a stale-filter reload finishes and allows a later retry', async () => {
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+
+    let finishReload!: (dashboard: Dashboard) => void
+    const pendingReload = new Promise<Dashboard>((resolve) => { finishReload = resolve })
+    api.getDashboard.mockReturnValueOnce(pendingReload)
+    const staleResult = { ...barRegionAmount, ignoredFilterIds: ['f_order_date'] }
+    api.getDashboardChartData.mockResolvedValueOnce(staleResult)
+    await wrapper.get('[data-test="card-refresh-7"]').trigger('click')
+    await flushPromises()
+    expect(api.getDashboard).toHaveBeenCalledTimes(2)
+
+    await wrapper.get('[data-test="edit-name-input"]').setValue('慢请求期间的编辑')
+    const latest = { ...salesDashboard, name: '服务端标题', version: 5 }
+    finishReload(latest)
+    await flushPromises()
+    expect((wrapper.get('[data-test="edit-name-input"]').element as HTMLInputElement).value).toBe('慢请求期间的编辑')
+
+    await wrapper.get('[data-test="exit-edit"]').trigger('click')
+    await flushPromises()
+    api.getDashboard.mockResolvedValueOnce(latest)
+    api.getDashboardChartData.mockResolvedValueOnce(staleResult)
+    await wrapper.get('[data-test="card-refresh-7"]').trigger('click')
+    await flushPromises()
+    expect(api.getDashboard).toHaveBeenCalledTimes(3)
+    expect(wrapper.get('[data-test="title"]').text()).toBe('服务端标题')
+  })
+
+  it('discards a stale-filter response after a newer save has succeeded', async () => {
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+
+    let finishReload!: (dashboard: Dashboard) => void
+    const pendingReload = new Promise<Dashboard>((resolve) => { finishReload = resolve })
+    api.getDashboard.mockReturnValueOnce(pendingReload)
+    api.getDashboardChartData.mockResolvedValueOnce({ ...barRegionAmount, ignoredFilterIds: ['f_order_date'] })
+    await wrapper.get('[data-test="card-refresh-7"]').trigger('click')
+    await flushPromises()
+    const signal = api.getDashboard.mock.calls[1][1] as AbortSignal
+
+    await wrapper.get('[data-test="edit-name-input"]').setValue('已保存的新标题')
+    await wrapper.get('[data-test="save-dashboard"]').trigger('click')
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    finishReload({ ...salesDashboard, name: '旧标题', version: 4 })
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="title"]').text()).toBe('已保存的新标题')
+  })
+
+  it('allows another refresh to recover if the previous stale-filter reload failed', async () => {
+    const staleResult = { ...barRegionAmount, ignoredFilterIds: ['f_order_date'] }
+    const unavailable = new ApiError(503, { code: 'QUERY_BUSY', message: '服务暂不可用' })
+    await mountView(currentUsers.VIEWER)
+    api.getDashboard.mockRejectedValueOnce(unavailable)
+    api.getDashboardChartData.mockResolvedValueOnce(staleResult)
+    await wrapper.get('[data-test="card-refresh-7"]').trigger('click')
+    await flushPromises()
+    expect(ui.handleApiError).toHaveBeenCalledWith(unavailable)
+
+    const latest = { ...salesDashboard, name: '重新加载后的标题', version: 5 }
+    api.getDashboard.mockResolvedValueOnce(latest)
+    api.getDashboardChartData.mockResolvedValueOnce(staleResult)
+    await wrapper.get('[data-test="card-refresh-7"]').trigger('click')
+    await flushPromises()
+    expect(api.getDashboard).toHaveBeenCalledTimes(3)
+    expect(wrapper.get('[data-test="title"]').text()).toBe('重新加载后的标题')
+  })
+
+  it('auto-reloads dashboard on ignoredFilterIds / stale 400 and stops looping if version stays unchanged', async () => {
+    // First data fetch returns ignoredFilterIds on chart 7
+    api.getDashboardChartData.mockImplementationOnce(() =>
+      Promise.resolve({ ...barRegionAmount, ignoredFilterIds: ['f_order_date'] }),
+    )
+    // Server reload returns same version 4 (simulating persistent mismatch to verify loop guard)
+    api.getDashboard
+      .mockResolvedValueOnce(salesDashboard) // initial load (v4)
+      .mockResolvedValueOnce(salesDashboard) // auto-reload #1 (still v4)
+
+    await mountView(currentUsers.VIEWER)
+    expect(api.getDashboard).toHaveBeenCalledTimes(2)
+    expect(ui.info).toHaveBeenCalledWith('筛选配置已变化，正在刷新仪表盘')
+
+    // Even if another chart returns stale 400 on the same version 4, loop guard prevents infinite reload!
+    api.getDashboardChartData.mockRejectedValueOnce(
+      new ApiError(400, {
+        code: 'VALIDATION_FAILED',
+        message: '参数错误',
+        fieldErrors: [{ field: 'filterValues[0].filterId', code: 'NOT_FOUND', message: '不存在' }],
+      }),
+    )
+    await wrapper.get('[data-test="card-refresh-7"]').trigger('click')
+    await flushPromises()
+    expect(api.getDashboard).toHaveBeenCalledTimes(2)
+  })
+})
