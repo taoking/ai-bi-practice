@@ -43,6 +43,7 @@ docker compose up -d --build --wait
 ```
 - 打开 `http://localhost:8080`（端口改 `.env` 里的 `BI_HTTP_PORT`）。只有 Nginx 对宿主机开放端口，后端和数据库只在 compose 内部网络。
 - 首次启动用 `BI_ADMIN_USERNAME` / `BI_ADMIN_PASSWORD` 登录。
+- 想一键灌入能展示全部功能的演示数据（演示用户、两库数据源、22 张图表、3 个仪表盘），在 `.env` 设好 `DEMO_USER_PASSWORD` 后执行 `python3 scripts/seed_demo.py`，见《[用户手册](docs/08-用户手册.md#10-演示数据可选)》§10。
 - 示例数据源：`sample-pg`（端口 5432，库 `sample`）、`sample-mysql`（端口 3306，库 `sample`），只读账号 `bi_reader`，密码见 `.env`。说明见 [sample-data/README.md](sample-data/README.md)。
 - 改了示例库初始化脚本后只重建示例库：`docker compose up -d --force-recreate --renew-anon-volumes sample-pg sample-mysql`。
 - **不要在开发 / 演示环境用 `docker compose down -v`**：会连元数据库卷 `aibi_metadb-data` 一起删掉。E2E 用独立项目（`aibi-e2e-*`）和覆盖文件 `docker-compose.e2e.yml`，见《[架构](docs/03-设计/架构.md)》§1.2。
