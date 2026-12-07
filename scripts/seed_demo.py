@@ -2,19 +2,28 @@
 """Seed the demo content of CR-001 through the public REST API (docs/06-变更/CR-001-演示数据.md).
 
     python3 scripts/seed_demo.py [--base-url URL] [--env-file PATH] [--dry-run]
-                                 [--reset-demo-passwords] [--allow-remote [--allow-insecure-http]]
+                                 [--purge [--yes]] [--reset-demo-passwords]
+                                 [--allow-remote [--allow-insecure-http]]
 
 Creates 4 users, 2 datasources, 5 datasets, 22 charts and 3 dashboards (9 global filters) as the
 admin and as `demo-editor`, so every resource goes through the same validation as one built in the
 UI. Re-running is safe: every manifest item is looked up by type + exact name + expected owner,
 unfinished steps are completed, and items that were changed by hand are reported, never overwritten
-(CR-001 §3.5 "完成判据"). `--purge` is a separate issue (CR-001 I-2).
+(CR-001 §3.5 "完成判据").
+
+`--purge` lists the manifest resources (type + exact name + expected owner, users U1～U4 by
+username) and the prefixed resources that are not in the manifest; only with `--yes` (and without
+`--dry-run`) it deletes the manifest ones, dashboards → charts → datasets → datasources → users.
+Prefixed resources outside the manifest are never deleted. A 409 prints the referrers and the run
+ends with exit code 1.
 
 Configuration comes from the process environment first, then from `--env-file` (default: the
 repository's `.env`). Passwords are never accepted on the command line and never printed.
 
-Exit codes: 0 every manifest item is done; 1 some item failed, was skipped, is duplicated or deviates
-from the manifest; 2 configuration or pre-flight check failed and no write request was sent.
+Exit codes: 0 every manifest item is done (`--purge`: every manifest resource found was deleted, or
+only listed); 1 some item failed, was skipped, is duplicated or deviates from the manifest (`--purge`:
+some manifest resource could not be deleted); 2 configuration or pre-flight check failed and no write
+request was sent.
 
 Python 3.9+ standard library only (macOS ships 3.9.6).
 """
@@ -596,6 +605,7 @@ def q(value: str) -> str:
 CREATED, DONE, FIXED = "新建", "已做完", "补做"
 DEVIATED, DUPLICATE, FAILED, SKIPPED = "偏离清单", "重名", "失败", "跳过：依赖失败"
 WILL_CREATE, WILL_FIX, PRECHECK_FAILED = "将新建", "将补做", "预检失败"
+WILL_DELETE, DELETED, DELETE_FAILED, NOT_DELETED = "将删除", "已删除", "删除失败", "未删除"
 OK_STATUSES = (CREATED, DONE, FIXED, WILL_CREATE, WILL_FIX)
 STATUS_ORDER = (CREATED, FIXED, DONE, WILL_CREATE, WILL_FIX, DEVIATED, DUPLICATE, FAILED, SKIPPED,
                 PRECHECK_FAILED)
@@ -1116,6 +1126,163 @@ class Seeder:
         bad = any(r.status not in OK_STATUSES for r in self.records.values())
         return 1 if bad else 0
 
+    # ---------- purge (CR-001 §3.5 "--purge") ----------
+
+    def purge_plan(self) -> Tuple[List[PurgeItem], List[PurgeItem]]:
+        """(manifest resources to delete in deletion order, prefixed resources that stay).
+
+        Every prefixed resource is listed (all pages, `startswith` on the client); a resource is a
+        manifest resource only when its type, exact name and owner are those of a manifest item
+        (users: U1～U4 by username, case-insensitively, never the admin running the script).
+        """
+        admin_id = self.admin.user.get("id")
+        admin_name = str(self.admin.user.get("username") or "")
+        targets: List[PurgeItem] = []
+        keep: List[PurgeItem] = []
+
+        manifest_users = {u["username"].lower() for u in USERS}
+        users = self.all_pages("/api/users", USER_PREFIX,
+                               lambda i: str(i.get("username", "")).lower().startswith(USER_PREFIX))
+        editor_id: Optional[int] = None
+        user_items: List[PurgeItem] = []
+        for u in users:
+            item = PurgeItem("user", u["id"], str(u.get("username")), "")
+            username = item.name.lower()
+            if u["id"] == admin_id:
+                item.reason = "是运行本脚本的管理员（U0），从不删除"
+                keep.append(item)
+            elif username in manifest_users:
+                if username == EDITOR_USERNAME:
+                    editor_id = u["id"]
+                user_items.append(item)
+            else:
+                item.reason = "用户名不在清单中"
+                keep.append(item)
+
+        owners = {ADMIN: (admin_id, admin_name), EDITOR: (editor_id, EDITOR_USERNAME)}
+        for kind, path, manifest in PURGE_KINDS:
+            expected = {spec["name"]: owners[spec.get("owner", ADMIN)] for spec in manifest}
+            found = self.all_pages(path, PREFIX, lambda i: str(i.get("name", "")).startswith(PREFIX))
+            for res in found:
+                name = str(res.get("name"))
+                item = PurgeItem(kind, res["id"], name, str(res.get("ownerName") or res.get("ownerId")))
+                if name not in expected:
+                    item.reason = f"名称不在清单中，所有者 {item.owner}"
+                    keep.append(item)
+                    continue
+                owner_id, owner_name = expected[name]
+                if owner_id is None or res.get("ownerId") != owner_id:
+                    item.reason = f"所有者为 {item.owner}，清单为 {owner_name}"
+                    keep.append(item)
+                    continue
+                targets.append(item)
+        return targets + user_items, keep
+
+    def purge(self, execute: bool) -> int:
+        try:
+            targets, keep = self.purge_plan()
+        except ApiError as exc:
+            self.out.write(f"[{FAILED}] 列举演示资源：{exc.describe()}；未删除任何资源\n")
+            return 1
+        failed = 0
+        if execute:
+            self.out.write("删除清单内的资源（类型 + 名称 + 所有者都对上）：\n")
+        else:
+            self.out.write("将删除（清单内，类型 + 名称 + 所有者都对上）：\n")
+        for item in targets:
+            if execute:
+                self.delete(item)
+                failed += item.status == DELETE_FAILED
+            else:
+                item.status = WILL_DELETE
+            self.emit_purge(item)
+        if not targets:
+            self.out.write("    （无）\n")
+        self.out.write("\n疑似演示资源，未删除（带前缀但不在清单里，或所有者不符；请人工处理）：\n")
+        for item in keep:
+            item.status = NOT_DELETED
+            item.notes.append(item.reason)
+            self.emit_purge(item)
+        if not keep:
+            self.out.write("    （无）\n")
+        if execute:
+            parts = [f"{DELETED} {len(targets) - failed}", f"{DELETE_FAILED} {failed}"]
+            title = "汇总（--purge --yes）"
+        else:
+            parts = [f"{WILL_DELETE} {len(targets)}"]
+            why = "--dry-run" if self.dry else "没有 --yes"
+            title = f"汇总（--purge，{why}，只列出，没有删除）"
+        parts.append(f"{NOT_DELETED} {len(keep)}")
+        self.out.write(f"\n{title}：" + "，".join(parts) + "\n")
+        if not execute and targets and not self.dry:
+            self.out.write("确认上面的清单后，加 --yes 执行删除\n")
+        return 1 if failed else 0
+
+    def delete(self, item: PurgeItem) -> None:
+        path = dict((k, p) for k, p, _ in PURGE_KINDS).get(item.kind, "/api/users")
+        try:
+            self.admin.call("DELETE", f"{path}/{item.id}", ok=(200, 204))
+        except ApiError as exc:
+            if exc.status == 404:
+                item.status = DELETED
+                item.notes.append("删除时已不存在")
+                return
+            item.status = DELETE_FAILED
+            item.notes.append(exc.describe())
+            item.notes.extend(reference_notes(exc))
+            return
+        item.status = DELETED
+
+    def emit_purge(self, item: PurgeItem) -> None:
+        self.out.write(f"[{item.status}] {KIND_LABEL[item.kind]} {item.name} (#{item.id})\n")
+        for note in item.notes:
+            self.out.write(f"    - {note}\n")
+        self.out.flush()
+
+
+class PurgeItem:
+    """One resource seen by `--purge`."""
+
+    def __init__(self, kind: str, rid: int, name: str, owner: str) -> None:
+        self.kind = kind
+        self.id = rid
+        self.name = name
+        self.owner = owner
+        self.reason = ""
+        self.status = ""
+        self.notes: List[str] = []
+
+
+# deletion order (CR-001 §3.5): dashboards → charts → datasets → datasources, then users
+PURGE_KINDS: Tuple[Tuple[str, str, List[Dict[str, Any]]], ...] = (
+    ("dashboard", "/api/dashboards", DASHBOARDS),
+    ("chart", "/api/charts", CHARTS),
+    ("dataset", "/api/datasets", DATASETS),
+    ("datasource", "/api/datasources", DATASOURCES),
+)
+REF_LABEL = {"DATASOURCE": "数据源", "DATASET": "数据集", "CHART": "图表", "DASHBOARD": "仪表盘", "USER": "用户"}
+
+
+def reference_notes(exc: ApiError) -> List[str]:
+    """Referrers of a 409 RESOURCE_IN_USE (openapi ResourceInUseDetails, at most 50 listed)."""
+    if exc.status != 409:
+        return []
+    details = exc.body.get("details")
+    details = details if isinstance(details, dict) else {}
+    refs = details.get("references")
+    if not isinstance(refs, list):
+        return ["引用方未知（后端由外键兜底，没有返回列表）；请在界面上查看后手工处理"]
+    notes = []
+    for ref in refs:
+        if not isinstance(ref, dict):
+            continue
+        label = REF_LABEL.get(str(ref.get("type")), str(ref.get("type")))
+        notes.append(f"引用方：{label} {ref.get('name')} (#{ref.get('id')})，所有者 {ref.get('ownerName')}")
+    total = details.get("total")
+    if isinstance(total, int) and total > len(notes):
+        notes.append(f"引用方共 {total} 个，以上只列出 {len(notes)} 个")
+    return notes
+
 
 def spec_columns(value: Any) -> List[str]:
     """Column names referenced by a manifest spec (every Col placeholder)."""
@@ -1200,10 +1367,13 @@ def field_edit_diffs(detail: Dict[str, Any], edits: Dict[str, Dict[str, Any]]) -
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="经 REST API 建 CR-001 的演示数据（用户、数据源、数据集、图表、仪表盘）。密码只从环境变量或 .env 读取。")
+        description="经 REST API 建 CR-001 的演示数据（用户、数据源、数据集、图表、仪表盘），或用 --purge 清理。密码只从环境变量或 .env 读取。")
     p.add_argument("--base-url", help="BI 地址，默认 http://localhost:${BI_HTTP_PORT:-8080}")
     p.add_argument("--env-file", help="配置文件，默认仓库根目录的 .env；进程环境变量优先")
     p.add_argument("--dry-run", action="store_true", help="只查看和预检，不写元数据库")
+    p.add_argument("--purge", action="store_true",
+                   help="清理演示数据：只列出清单内的资源和带前缀但不在清单里的资源；加 --yes 才删除")
+    p.add_argument("--yes", action="store_true", help="配合 --purge，确认删除清单内的资源")
     p.add_argument("--reset-demo-passwords", action="store_true",
                    help="由管理员把已有演示用户的密码重置为 DEMO_USER_PASSWORD")
     p.add_argument("--allow-remote", action="store_true", help="允许非本机地址（必须 https）")
@@ -1226,12 +1396,18 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Dict[str, str]] = N
         env_file = Path(args.env_file) if args.env_file else DEFAULT_ENV_FILE
         config = load_config(environ, env_file, bool(args.env_file))
         problems = list(config.problems)
-        for key in ("BI_ADMIN_USERNAME", "SAMPLE_PG_READER_PASSWORD", "SAMPLE_MYSQL_READER_PASSWORD",
-                    "DEMO_USER_PASSWORD"):
+        if args.yes and not args.purge:
+            problems.append("--yes 只能和 --purge 一起用")
+        if args.purge and args.reset_demo_passwords:
+            problems.append("--purge 不能和 --reset-demo-passwords 一起用")
+        # --purge only logs in as the admin: the data source and demo passwords are not needed
+        required = ("BI_ADMIN_USERNAME",) if args.purge else (
+            "BI_ADMIN_USERNAME", "SAMPLE_PG_READER_PASSWORD", "SAMPLE_MYSQL_READER_PASSWORD", "DEMO_USER_PASSWORD")
+        for key in required:
             if not config.get(key) and not any(key in p for p in problems):
                 problems.append(f"缺少 {key}（设在进程环境变量或 .env 中）")
         demo_pw = config.get("DEMO_USER_PASSWORD")
-        if demo_pw:
+        if demo_pw and not args.purge:
             problem = demo_password_problem(demo_pw)
             if problem:
                 problems.append(f"DEMO_USER_PASSWORD 不合规：{problem}")
@@ -1255,7 +1431,13 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Dict[str, str]] = N
             return 2
 
         seeder = Seeder(args, config, base_url, out)
-        out.write(f"目标 {base_url}{'（--dry-run，不写入）' if seeder.dry else ''}\n")
+        execute_purge = args.purge and args.yes and not seeder.dry
+        mode = ""
+        if args.purge:
+            mode = "（--purge --yes，删除清单内的资源）" if execute_purge else "（--purge，只列出，不删除）"
+        elif seeder.dry:
+            mode = "（--dry-run，不写入）"
+        out.write(f"目标 {base_url}{mode}\n")
         out.flush()
         try:
             health = seeder.admin.get("/api/health")
@@ -1275,6 +1457,8 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Dict[str, str]] = N
         try:
             if me.get("role") != "ADMIN":
                 raise ConfigError(f"{config.get('BI_ADMIN_USERNAME')} 不是管理员")
+            if args.purge:
+                return seeder.purge(execute_purge)
             try:
                 seeder.precheck_editor_login()
             except ApiError as exc:

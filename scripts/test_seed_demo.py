@@ -75,6 +75,7 @@ class FakeBI:
         self.reject_login: set = set()  # usernames answered with 401 BAD_CREDENTIALS
         self.no_session_cookie = False  # login 200 without a usable session (BI_COOKIE_SECURE over http)
         self.sync_sequence: List[str] = []  # sync statuses served by successive datasource detail GETs
+        self.fk_fallback = False  # 409 RESOURCE_IN_USE without `references` (foreign-key fallback, US-72)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -203,6 +204,8 @@ class FakeBI:
         if not m:
             return self.error(404, "NOT_FOUND")
         kind, rid, action, action2 = m.groups()
+        if method == "DELETE" and rid is not None and action is None:
+            return self.delete(kind, rid, me)
         if kind == "users":
             if method == "GET" and rid is None:
                 return 200, self.page([self.public_user(u) for u in self.users], query, "username"), []
@@ -278,6 +281,49 @@ class FakeBI:
             dash = self.find(self.dashboards, rid)
             return (200, dash, []) if dash else self.error(404, "NOT_FOUND")
         return self.error(404, "NOT_FOUND")
+
+    def collections(self) -> Dict[str, List[Dict[str, Any]]]:
+        return {"users": self.users, "datasources": self.datasources, "datasets": self.datasets,
+                "charts": self.charts, "dashboards": self.dashboards}
+
+    @staticmethod
+    def ref(rtype: str, item: Dict[str, Any]) -> Dict[str, Any]:
+        return {"type": rtype, "id": item["id"], "name": item["name"], "ownerId": item["ownerId"],
+                "ownerName": item["ownerName"]}
+
+    def referrers(self, kind: str, target: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Reference protection as in the backend (US-72): who still points at `target`."""
+        tid = target["id"]
+        if kind == "charts":
+            return [self.ref("DASHBOARD", d) for d in self.dashboards
+                    if any(i["chartId"] == tid for i in d.get("layout") or [])]
+        if kind == "datasets":
+            return ([self.ref("CHART", c) for c in self.charts if c["datasetId"] == tid]
+                    + [self.ref("DASHBOARD", d) for d in self.dashboards
+                       if any(f.get("datasetId") == tid for f in d.get("filters") or [])])
+        if kind == "datasources":
+            return [self.ref("DATASET", d) for d in self.datasets if d["datasourceId"] == tid]
+        if kind == "users":
+            return [self.ref(rtype, i) for rtype, items in (("DATASOURCE", self.datasources),
+                                                            ("DATASET", self.datasets), ("CHART", self.charts),
+                                                            ("DASHBOARD", self.dashboards))
+                    for i in items if i["ownerId"] == tid]
+        return []
+
+    def delete(self, kind: str, rid: str, me: Dict[str, Any]) -> Tuple[int, Any, List[str]]:
+        items = self.collections().get(kind)
+        target = self.find(items, rid) if items is not None else None
+        if target is None:
+            return self.error(404, "NOT_FOUND")
+        if kind == "users" and target["id"] == me["id"]:
+            return self.error(400, "VALIDATION_FAILED")
+        refs = self.referrers(kind, target)
+        if refs:
+            details: Dict[str, Any] = {"total": 0} if self.fk_fallback else {"references": refs[:50],
+                                                                             "total": len(refs)}
+            return self.error(409, "RESOURCE_IN_USE", details=details)
+        items.remove(target)
+        return 204, None, []
 
     def make_fields(self, columns: List[Tuple[str, str]]) -> List[Dict[str, Any]]:
         fields = []
@@ -1018,6 +1064,270 @@ class EngineTest(SeedCase):
         self.assertEqual((spec["specVersion"], spec["chartType"], spec["datasetId"]), (1, "BAR", 7))
         self.assertNotIn("Col(", json.dumps(spec))
         self.assertEqual(spec["filters"][1], {"fieldId": fields["is_paid"], "operator": "EQ", "values": [True]})
+
+
+# ====================================================================================================
+# --purge (CR-001 §3.5, I-2)
+# ====================================================================================================
+
+MANIFEST_NAMES = {i["name"] for i in sd.DATASOURCES + sd.DATASETS + sd.CHARTS + sd.DASHBOARDS}
+MANIFEST_USERS = {u["username"] for u in sd.USERS}
+LOGIN_ONLY = {"/api/auth/login", "/api/auth/logout"}
+DELETE_ORDER = ["dashboards", "charts", "datasets", "datasources", "users"]
+
+
+class PurgeTest(SeedCase):
+    def snapshot(self) -> str:
+        return json.dumps(self.fake.collections(), sort_keys=True, ensure_ascii=False)
+
+    def left(self) -> List[str]:
+        """Resources with a manifest name (any owner) and manifest users still in the fake, sorted."""
+        names = [i["name"] for k in ("datasources", "datasets", "charts", "dashboards")
+                 for i in self.fake.collections()[k] if i["name"] in MANIFEST_NAMES]
+        return sorted(names + [u["username"] for u in self.fake.users if u["username"].lower() in MANIFEST_USERS])
+
+    def deletes(self) -> List[str]:
+        return [p for m, p in self.fake.log if m == "DELETE"]
+
+    def statuses(self, out: str, name: str) -> List[str]:
+        rx = re.compile(rf"^\[([^\]]+)\] \S+ {re.escape(name)} \(#\d+\)$")
+        return sorted(m.group(1) for m in map(rx.match, out.splitlines()) if m)
+
+    def notes_of(self, out: str, name: str, status: str) -> str:
+        """The `    - ...` lines under the `[status] ... name` line."""
+        lines = out.splitlines()
+        start = next(i for i, l in enumerate(lines)
+                     if re.match(rf"^\[{re.escape(status)}\] \S+ {re.escape(name)} \(#\d+\)$", l))
+        notes = []
+        for l in lines[start + 1:]:
+            if not l.startswith("    - "):
+                break
+            notes.append(l)
+        return "\n".join(notes)
+
+    def add(self, collection: str, owner: str, **fields: Any) -> Dict[str, Any]:
+        user = self.fake.user_by_name(owner)
+        item = dict(fields, id=self.fake.new_id(), ownerId=user["id"], ownerName=user["displayName"], version=0)
+        self.fake.collections()[collection].append(item)
+        return item
+
+    def own_dataset(self, name: str = "我的数据集", owner: str = "admin") -> Dict[str, Any]:
+        """A user's own datasource + dataset, so test resources reference nothing from the manifest."""
+        src = self.add("datasources", owner, name="我的库", type="POSTGRESQL", host="h", port=5432, database="d",
+                       username="u", timezone="UTC", sync={"status": "SUCCEEDED"})
+        return self.add("datasets", owner, name=name, kind="TABLE", datasourceId=src["id"], fields=[])
+
+    def test_without_yes_only_lists(self) -> None:
+        self.seed_full()
+        before = self.snapshot()
+        code, out, err = self.run_seed("--purge")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual({p for _, p in self.fake.writes()}, LOGIN_ONLY)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(out.count("[将删除]"), 36)
+        self.assertNotIn("[已删除]", out)
+        self.assertIn("将删除 36，未删除 0", out)
+        self.assertIn("加 --yes", out)
+
+    def test_dry_run_with_yes_still_only_lists(self) -> None:
+        self.seed_full()
+        before = self.snapshot()
+        code, out, err = self.run_seed("--dry-run", "--purge", "--yes")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual({p for _, p in self.fake.writes()}, LOGIN_ONLY)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(out.count("[将删除]"), 36)
+        self.assertNotIn("[已删除]", out)
+        self.assertIn("--dry-run", out.splitlines()[-1])
+
+    def test_deletes_only_type_exact_name_and_owner_matches(self) -> None:
+        self.seed_full()
+        admin = self.fake.user_by_name("admin")
+        own = self.own_dataset("演示-我的数据集")  # prefixed, not in the manifest
+        mine = self.add("charts", "admin", name="演示-我的图表", chartType="BAR", datasetId=own["id"])
+        # C15「演示-商品清单」belongs to demo-editor in the manifest; this one is the admin's
+        wrong_owner = self.add("charts", "admin", name="演示-商品清单", chartType="TABLE", datasetId=own["id"])
+        self.add("charts", "admin", name="我的演示-订单数", chartType="KPI", datasetId=own["id"])  # no prefix
+        self.add("dashboards", "admin", name="演示-我的看板", layout=[{"chartId": mine["id"]}], filters=[])
+        c02 = next(c for c in self.fake.charts if c["name"] == "演示-订单数")
+        self.fake.charts.append(dict(c02, id=self.fake.new_id()))  # same identity twice: both are demo
+        self.fake.users.append(self.fake._user("demo-guest", "访客", "VIEWER", "Guest-Passw0rd"))
+        self.fake.user_by_name("demo-viewer")["username"] = "DEMO-Viewer"  # usernames ignore case
+
+        code, out, err = self.run_seed("--purge", "--yes")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.left(), ["演示-商品清单"])
+        self.assertIn(wrong_owner, self.fake.charts)
+        for name in ("演示-我的图表", "演示-我的数据集", "演示-我的看板", "我的演示-订单数", "我的库"):
+            self.assertTrue(any(i["name"] == name for k in ("charts", "datasets", "dashboards", "datasources")
+                                for i in self.fake.collections()[k]), name)
+        self.assertEqual([u["username"] for u in self.fake.users], ["admin", "demo-guest"])
+        self.assertNotIn(f"/api/users/{admin['id']}", self.deletes())
+
+        self.assertEqual(self.statuses(out, "演示-商品清单"), ["已删除", "未删除"])
+        self.assertIn("所有者为 管理员", self.notes_of(out, "演示-商品清单", "未删除"))
+        self.assertIn("清单为 demo-editor", self.notes_of(out, "演示-商品清单", "未删除"))
+        for name in ("演示-我的图表", "演示-我的数据集", "演示-我的看板", "demo-guest"):
+            self.assertEqual(self.statuses(out, name), ["未删除"], name)
+            self.assertIn("不在清单中", self.notes_of(out, name, "未删除"))
+        self.assertEqual(self.statuses(out, "演示-订单数"), ["已删除", "已删除"])
+        self.assertEqual(self.statuses(out, "DEMO-Viewer"), ["已删除"])
+        self.assertNotIn("我的演示-订单数", out)
+        self.assertNotIn("我的库", out)
+        self.assertIn("已删除 37，删除失败 0，未删除 5", out)
+        # dashboards → charts → datasets → datasources → users
+        order = [DELETE_ORDER.index(p.split("/")[2]) for p in self.deletes()]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(set(order), set(range(5)))
+
+    def test_conflict_prints_referrers_continues_and_exits_1(self) -> None:
+        self.seed_full()
+        c03 = next(c for c in self.fake.charts if c["name"] == "演示-各区域销售额")
+        mine = self.add("dashboards", "demo-editor2", name="我的看板", filters=[],
+                        layout=[{"chartId": c03["id"], "x": 0, "y": 0, "w": 6, "h": 6}])
+
+        code, out, err = self.run_seed("--purge", "--yes")
+        self.assertEqual(code, 1, out + err)
+        # C03 is held by the user's dashboard, D1 by C03, S1 by D1, demo-editor2 owns the dashboard
+        self.assertEqual(self.left(), sorted(["演示-各区域销售额", "演示-销售订单（PG）", "演示-示例库（PG）",
+                                              "demo-editor2"]))
+        notes = self.notes_of(out, "演示-各区域销售额", "删除失败")
+        self.assertIn("RESOURCE_IN_USE", notes)
+        self.assertIn(f"引用方：仪表盘 我的看板 (#{mine['id']})，所有者 演示编辑者乙", notes)
+        self.assertIn("引用方：图表 演示-各区域销售额", self.notes_of(out, "演示-销售订单（PG）", "删除失败"))
+        self.assertIn("引用方：数据集 演示-销售订单（PG）", self.notes_of(out, "演示-示例库（PG）", "删除失败"))
+        self.assertIn("引用方：仪表盘 我的看板", self.notes_of(out, "demo-editor2", "删除失败"))
+        self.assertEqual(self.statuses(out, "演示-销售订单（MySQL）"), ["已删除"])
+        self.assertEqual(self.statuses(out, "demo-editor"), ["已删除"])
+        self.assertIn("删除失败 4", out)
+        self.assertEqual(len(self.deletes()), 36, "every manifest item is tried, none twice")
+
+        self.fake.dashboards.remove(mine)
+        self.fake.log.clear()
+        code, out, _ = self.run_seed("--purge", "--yes")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.left(), [])
+        self.assertIn("已删除 4，删除失败 0", out)
+
+    def test_already_gone_counts_as_deleted_other_errors_fail(self) -> None:
+        self.seed_full()
+        c21 = next(c for c in self.fake.charts if c["name"] == "演示-未付款订单数（可删除）")
+        # gone between listing and deleting (someone else deleted it): the DELETE answers 404
+        original = self.fake.delete
+
+        def delete_after_someone_else(kind: str, rid: str, me: Dict[str, Any]) -> Tuple[int, Any, List[str]]:
+            if kind == "charts" and int(rid) == c21["id"] and c21 in self.fake.charts:
+                self.fake.charts.remove(c21)
+            return original(kind, rid, me)
+
+        self.fake.delete = delete_after_someone_else  # type: ignore[method-assign]
+        self.fake.faults[r"DELETE /api/charts/\d+"] = 1  # the first chart DELETE answers 500
+        code, out, _ = self.run_seed("--purge", "--yes")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.statuses(out, "演示-未付款订单数（可删除）"), ["已删除"])
+        self.assertIn("删除时已不存在", self.notes_of(out, "演示-未付款订单数（可删除）", "已删除"))
+        failed = [m.group(1) for m in map(re.compile(r"^\[删除失败\] 图表 (.+) \(#\d+\)$").match, out.splitlines())
+                  if m]
+        self.assertEqual(len(failed), 1, out)
+        notes = self.notes_of(out, failed[0], "删除失败")
+        self.assertIn("INTERNAL_ERROR", notes)
+        self.assertNotIn("引用方", notes)
+
+    def test_conflict_without_reference_list(self) -> None:
+        self.seed_full()
+        self.fake.fk_fallback = True
+        c21 = next(c for c in self.fake.charts if c["name"] == "演示-未付款订单数（可删除）")
+        self.add("dashboards", "admin", name="我的看板", filters=[], layout=[{"chartId": c21["id"]}])
+        code, out, _ = self.run_seed("--purge", "--yes")
+        self.assertEqual(code, 1)
+        self.assertIn("引用方未知", self.notes_of(out, "演示-未付款订单数（可删除）", "删除失败"))
+
+    def test_conflict_with_more_than_50_referrers(self) -> None:
+        self.seed_full()
+        c21 = next(c for c in self.fake.charts if c["name"] == "演示-未付款订单数（可删除）")
+        for i in range(60):
+            self.add("dashboards", "admin", name=f"我的看板 {i}", filters=[], layout=[{"chartId": c21["id"]}])
+        code, out, _ = self.run_seed("--purge", "--yes")
+        self.assertEqual(code, 1)
+        notes = self.notes_of(out, "演示-未付款订单数（可删除）", "删除失败")
+        self.assertEqual(notes.count("引用方：仪表盘"), 50)
+        self.assertIn("引用方共 60 个，以上只列出 50 个", notes)
+
+    def test_purge_then_seed_rebuilds(self) -> None:
+        self.seed_full()
+        code, out, _ = self.run_seed("--purge", "--yes")
+        self.assertEqual(code, 0, out)
+        self.assertIn("已删除 36，删除失败 0，未删除 0", out)
+        self.assertEqual(self.left(), [])
+        self.assertEqual({k: len(v) for k, v in self.fake.collections().items()},
+                         {"users": 1, "datasources": 0, "datasets": 0, "charts": 0, "dashboards": 0})
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertIn("新建 36", out)
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertIn("已做完 36", out)
+
+    def test_every_page_is_listed(self) -> None:
+        self.seed_full()
+        own = self.own_dataset()
+        # prefixed fillers in front, so the manifest charts and users are on page 2 and later
+        self.fake.charts[:0] = [dict(name=f"演示-填充 {i}", chartType="KPI", datasetId=own["id"], id=self.fake.new_id(),
+                                     ownerId=1, ownerName="x", version=0) for i in range(150)]
+        self.fake.users[1:1] = [self.fake._user(f"demo-filler{i}", "x", "VIEWER", "Filler-Passw0rd")
+                                for i in range(150)]
+        code, out, _ = self.run_seed("--purge", "--yes")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.left(), [])
+        self.assertIn("已删除 36，删除失败 0，未删除 300", out)
+
+    def test_listing_failure_deletes_nothing(self) -> None:
+        self.seed_full()
+        self.fake.faults["GET /api/datasources"] = 1  # the last kind listed: everything else is planned
+        code, out, _ = self.run_seed("--purge", "--yes")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.deletes(), [])
+        self.assertIn("未删除任何资源", out)
+
+    def test_never_deletes_the_admin_running_it(self) -> None:
+        boss = self.fake._user("demo-viewer", "演示管理员", "ADMIN", ADMIN_PW)
+        self.fake.users.append(boss)
+        self.fake.users.append(self.fake._user("demo-editor2", "x", "EDITOR", "Other-Passw0rd"))
+        code, out, err = self.run_seed("--purge", "--yes",
+                                       environ=dict(self.environ, BI_ADMIN_USERNAME="demo-viewer"))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(boss, self.fake.users)
+        self.assertEqual(self.statuses(out, "demo-viewer"), ["未删除"])
+        self.assertIn("U0", self.notes_of(out, "demo-viewer", "未删除"))
+        self.assertEqual(self.statuses(out, "demo-editor2"), ["已删除"])
+
+    def test_editor_items_never_match_without_demo_editor(self) -> None:
+        """No demo-editor → no expected owner for the editor's items: nothing with those names is deleted,
+        not even an item the API returned without an owner."""
+        own = self.own_dataset()
+        self.add("charts", "admin", name="演示-商品清单", chartType="TABLE", datasetId=own["id"])  # C15 (editor)
+        self.fake.charts.append({"id": self.fake.new_id(), "name": "演示-品类销售占比（环图）",  # C12 (editor)
+                                 "chartType": "PIE", "datasetId": own["id"], "version": 0})  # no ownerId
+        code, out, err = self.run_seed("--purge", "--yes")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.deletes(), [])
+        self.assertEqual(self.statuses(out, "演示-商品清单"), ["未删除"])
+        self.assertEqual(self.statuses(out, "演示-品类销售占比（环图）"), ["未删除"])
+        self.assertIn("清单为 demo-editor", self.notes_of(out, "演示-品类销售占比（环图）", "未删除"))
+
+    def test_options(self) -> None:
+        env = {"BI_ADMIN_USERNAME": "admin", "BI_ADMIN_PASSWORD": ADMIN_PW, "DEMO_USER_PASSWORD": "change-me-x"}
+        code, out, err = self.run_seed("--purge", environ=env)  # no data source or (valid) demo password needed
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("将删除 0，未删除 0", out)
+        for argv, needle in ((["--yes"], "--yes"), (["--purge", "--yes", "--reset-demo-passwords"], "--reset"),
+                             (["--purge", "--yes"], "BI_ADMIN_USERNAME")):
+            self.fake.log.clear()
+            environ = {"BI_ADMIN_PASSWORD": ADMIN_PW} if needle == "BI_ADMIN_USERNAME" else self.environ
+            code, _, err = self.run_seed(*argv, environ=environ)
+            self.assertEqual(code, 2, argv)
+            self.assertIn(needle, err)
+            self.assertEqual(self.fake.log, [], argv)
 
 
 if __name__ == "__main__":
