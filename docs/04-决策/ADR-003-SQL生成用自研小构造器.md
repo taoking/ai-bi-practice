@@ -1,7 +1,7 @@
 # ADR-003 SQL 生成用自研小构造器
 
 - 状态：已接受（G2，2026-11-30，见[关口记录](../07-工作流/关口记录.md)）
-- 日期：2026-11-30（第 2 版：按 PR #13 第 1 轮评审补 `ValidatedSql` 的方言绑定与占位符规则、明细投影）；2026-12-04 第 3 版（#104：按 Sprint 2 的实现回写结构表、规则 5～7，新增规则 10、11；决策不变）
+- 日期：2026-11-30（第 2 版：按 PR #13 第 1 轮评审补 `ValidatedSql` 的方言绑定与占位符规则、明细投影）；2026-12-04 第 3 版（#104：按 Sprint 2 的实现回写结构表、规则 5～7，新增规则 10、11；决策不变）；2026-12-07 第 4 版（#191：根据 #181、#182 同步 SQL 子查询和候选值搜索实现）
 - 关联：issue #11；G1 第 8 题（已选"自研小构造器，jOOQ 备选"）；[方案选项对比](../01-方案探索/方案选项对比.md) §6.3；[PRD](../03-设计/PRD.md) US-21、US-22、US-23、US-33；功能 QE-02、QE-03、QE-04
 
 ## 背景
@@ -23,11 +23,11 @@ v1 要生成的 SQL 形态有限：SELECT 投影和聚合、WHERE（等于、比
 
 **选 D，jOOQ 作为备选。** 结构和规则如下。
 
-### 结构（包名以[架构](../03-设计/架构.md) §2.2 为准，下表按 Sprint 2 的实现更新）
+### 结构（包名以[架构](../03-设计/架构.md) §2.2 为准，下表按已合入实现更新）
 
 | 部分 | 职责 |
 |---|---|
-| `query.sql.ast` | 不可变的 AST 节点：`Select`（投影、来源、过滤、分组、排序、limit；投影可以是聚合，也可以是不分组的明细列，对应 ADR-002 第 4 条）、来源 `FromItem`（sealed）：`TableSource`（schema + 表）/ `SubquerySource`（`ValidatedSql` + 别名，Sprint 4 才加）、表达式 `Expr`：`Column`、`Aggregate`、`TimeBucket`、`Param`（绑定值）、谓词 `Predicate`：`Compare`、`In`（含 NOT IN）、`Between`、`Contains`、`IsNull`、`And`、`Or`、`Not`、排序 `OrderItem`（方向 + 空值在后） |
+| `query.sql.ast` | 不可变的 AST 节点：`Select`（投影、来源、过滤、分组、排序、limit；投影可以是聚合，也可以是不分组的明细列，对应 ADR-002 第 4 条）、来源 `FromItem`（sealed）：`TableSource`（schema + 表）/ `SubquerySource`（`ValidatedSql` + 别名）、表达式 `Expr`：`Column`、`Aggregate`、`TimeBucket`、`AllColumns`、`AsText`、`Param`（绑定值）、谓词 `Predicate`：`Compare`、`In`（含 NOT IN）、`Between`、`Contains`、`IsNull`、`And`、`Or`、`Not`、排序 `OrderItem`（方向 + 空值在后） |
 | `query.sql.dialect.Dialect` | 方言接口：`kind()`、`quoteIdentifier`、`renderLimit`、`renderTimeBucket(expr, grain)`、`likeEscape()`、`renderContainsIgnoreCase` 与 `containsPattern`（接口默认方法，规则 5）、`renderNullsLast`、`renderGroupedNullsLast`（接口默认方法，规则 6）、`renderBoolean`、`mapError(SQLException)`、`capabilities()`；`Dialect.forKind(DatabaseKind)` 取实现 |
 | `query.sql.dialect.PostgresDialect`、`MysqlDialect` | 两个实现 |
 | `query.sql.render.SqlRenderer` | AST + 方言 → `RenderedSql { String sql; List<Object> params }` |
@@ -40,7 +40,7 @@ v1 要生成的 SQL 形态有限：SELECT 投影和聚合、WHERE（等于、比
 2. **标识符只来自元数据**：`Column`、`TableSource` 的名字来自元数据库里同步来的元数据（ADR-002 第 5 条），由 `Dialect.quoteIdentifier` 加引号并转义（PG 双引号内的 `"` 写成 `""`，MySQL 反引号内的 `` ` `` 写成 ``` `` ```）。
 3. **SQL 数据集是唯一的原始 SQL 入口**：`SubquerySource` 只接受 `ValidatedSql` 类型；`ValidatedSql` 的构造器是包私有的，只有 SQL 校验器（[ADR-006](ADR-006-只读检测与查询安全护栏.md)）能产生它。用 ArchUnit 规则保证没有别的地方能 new 它。`ValidatedSql` 带方言，渲染时方言不一致直接抛错；它不会被持久化，每次查询都从元数据库读出原文重新校验得到（ADR-006 第四节第 9 条）。校验器保证用户 SQL 里没有 `?`（ADR-006 第四节第 2 条），所以子查询原文放进外层 SQL 后，`RenderedSql.params` 与 `?` 的位置一一对应；渲染器在输出前再断言一次"`?` 的个数 = 参数个数"。
 4. **方言类里允许出现固定的 SQL 片段**（如 `date_trunc('month', ...)`），但片段里不能拼接任何来自 IR 的字符串，只能拼接已渲染的子表达式。时间粒度这类枚举值在方言里用 `switch` 映射成固定写法。
-5. **"包含"运算**：`Contains` 的值在绑定前转义 `%`、`_` 和转义符，渲染时带 `ESCAPE` 子句；两种方言都写成 `LOWER(列) LIKE LOWER(?) ESCAPE '!'`。**转义符由方言的 `likeEscape()` 定**（现在两种方言都是 `!`）；`renderContainsIgnoreCase`（渲染）和 `containsPattern`（转义绑定值）是接口默认方法，都从 `likeEscape()` 取转义符，所以两者必然配对，方言不能各写一套（#95）。转义符不能是 `'`、`\`、`%`、`_`、NUL 或有大小写之分的字符（两边都套了 `LOWER`），否则抛错。`DialectContainsTest` 按方言从渲染出的 `ESCAPE '…'` 读回转义符、按 LIKE 语义解释绑定值，断言每个文本只匹配它自己。
+5. **"包含"运算**：`Contains` 的值在绑定前转义 `%`、`_` 和转义符，渲染时带 `ESCAPE` 子句；两种方言都写成 `LOWER(列) LIKE LOWER(?) ESCAPE '!'`。**转义符由方言的 `likeEscape()` 定**（现在两种方言都是 `!`）；`renderContainsIgnoreCase`（渲染）和 `containsPattern`（转义绑定值）是接口默认方法，都从 `likeEscape()` 取转义符，所以两者必然配对，方言不能各写一套（#95）。转义符不能是 `'`、`\`、`%`、`_`、NUL 或有大小写之分的字符（两边都套了 `LOWER`），否则抛错。候选值搜索沿用同一套包含匹配和转义，非字符串字段由 `AsText` 按方言转为文本后匹配，返回值仍保留原字段类型（PR #203）。`DialectContainsTest` 按方言从渲染出的 `ESCAPE '…'` 读回转义符、按 LIKE 语义解释绑定值，断言每个文本只匹配它自己。
 6. **空值排序**：PG 用 `NULLS LAST`；MySQL 用 `列 IS NULL, 列`（升序）和 `列 IS NULL, 列 DESC`（降序），保证两种库都是空值在最后。
    - **排序键是 GROUP BY 里的表达式、又不是普通列时**（现在只有时间桶），MySQL 改写成 `ANY_VALUE(表达式) IS NULL, 表达式 ASC|DESC`（#97）：`sql_mode` 含 `ONLY_FULL_GROUP_BY`（ADR-006 第二节第 3 条固定开着），`ORDER BY DATE(x) IS NULL` 里的 `x` 没有分组，会报 1055；`ANY_VALUE` 只跳过这项检查，不做聚合（`mysql:8.4.13` 实测）。方言方法是 `Dialect.renderGroupedNullsLast`，PG 的实现与 `renderNullsLast` 相同；`SqlRenderer` 只在上述情况调用它，普通列的写法和 golden 文件不变。
    - **限制**（PR #128 评审）：判断"是不是 GROUP BY 里的表达式"靠 `Expr` 的结构相等。分组表达式一旦带绑定参数 `?`（以后的计算字段等），`ONLY_FULL_GROUP_BY` 本来就认不出两处 `?` 是同一个表达式，参数还要在 SELECT、GROUP BY、ORDER BY 里重复绑定 3 次；到时改成按输出列别名或序号排序（要改渲染器"重复表达式、不用别名"的约定，规则 11），不要沿用 `ANY_VALUE`。
@@ -58,7 +58,7 @@ v1 要生成的 SQL 形态有限：SELECT 投影和聚合、WHERE（等于、比
 ### 测试要求
 
 - 每个 AST 节点、每个方言方法有单测。
-- 快照测试：一组代表性 IR（每种图表、每种过滤运算、每个时间粒度、SQL 数据集子查询），在两种方言下的 SQL 文本和参数列表存成 golden 文件，提交进仓库。位置：样例 IR `backend/src/test/resources/ir-samples/<用例>.json`（两种方言共用），golden `backend/src/test/resources/sql-golden/<方言>/<用例>.sql` 和同名 `.params.json`（参数带 Java 类型）。改生成逻辑后用 `cd backend && ./mvnw -B test -Dtest=GoldenSqlTest -Dgolden.update=true` 重新生成，评审看 golden 的 diff（#94）。SQL 数据集子查询的样例 Sprint 4 补。
+- 快照测试：一组代表性 IR（每种图表、每种过滤运算、每个时间粒度、SQL 数据集子查询），在两种方言下的 SQL 文本和参数列表存成 golden 文件，提交进仓库。位置：样例 IR `backend/src/test/resources/ir-samples/<用例>.json`（两种方言共用），golden `backend/src/test/resources/sql-golden/<方言>/<用例>.sql` 和同名 `.params.json`（参数带 Java 类型）。改生成逻辑后用 `cd backend && ./mvnw -B test -Dtest=GoldenSqlTest -Dgolden.update=true` 重新生成，评审看 golden 的 diff（#94）。PR #202 已增加 `sql-dataset-subquery`、`sql-dataset-preview`、`sql-dataset-dry-run` 的双库快照。
 - Testcontainers 集成测试：同一组 IR 在 `sample-pg`、`sample-mysql` 上执行，结果与期望值文件一致（PRD US-22）。
 - 注入测试：PRD US-21 列出的恶意取值和字段名。
 
