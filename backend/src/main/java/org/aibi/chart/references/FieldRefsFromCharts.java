@@ -3,8 +3,7 @@ package org.aibi.chart.references;
 import java.util.List;
 import java.util.Map;
 
-import org.aibi.common.reference.ReferenceProvider;
-import org.aibi.common.reference.ReferencedType;
+import org.aibi.common.reference.DatasetFieldReferenceProvider;
 import org.aibi.common.reference.References;
 import org.aibi.common.reference.ResourceRef;
 import org.aibi.common.reference.ResourceType;
@@ -17,7 +16,7 @@ import org.springframework.stereotype.Component;
  * {@code chart_field_usage.field_id}).
  */
 @Component
-class FieldRefsFromCharts implements ReferenceProvider {
+class FieldRefsFromCharts implements DatasetFieldReferenceProvider {
 
     private final JdbcClient jdbc;
     private final UserDirectory users;
@@ -28,8 +27,9 @@ class FieldRefsFromCharts implements ReferenceProvider {
     }
 
     @Override
-    public ReferencedType referencedType() {
-        return ReferencedType.DATASET_FIELD;
+    public long countDistinctReferrers(List<Long> fieldIds) {
+        return jdbc.sql("SELECT count(DISTINCT chart_id) FROM chart_field_usage WHERE field_id IN (:fieldIds)")
+                .param("fieldIds", fieldIds).query(Long.class).single();
     }
 
     @Override

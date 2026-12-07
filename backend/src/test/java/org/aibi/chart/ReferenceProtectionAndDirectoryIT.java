@@ -181,8 +181,11 @@ class ReferenceProtectionAndDirectoryIT {
         JsonNode sqlDs = createSqlDataset(dsId, "55引用SQL数据集",
                 "SELECT region_code, region_name FROM \"sample\".\"regions\"");
         long sqlDsId = sqlDs.get("id").asLong();
+        long regionCodeFieldId = fieldId(sqlDs, "region_code");
         long regionNameFieldId = fieldId(sqlDs, "region_name");
-        String specJson = JSON.writeValueAsString(pieCountSpec(sqlDsId, regionNameFieldId));
+        Map<String, Object> spec = new HashMap<>(pieCountSpec(sqlDsId, regionNameFieldId));
+        spec.put("measures", List.of(Map.of("fieldId", regionCodeFieldId, "aggregation", "COUNT")));
+        String specJson = JSON.writeValueAsString(spec);
 
         List<Long> chartIds = new ArrayList<>();
         for (int i = 0; i < 55; i++) {
@@ -191,8 +194,8 @@ class ReferenceProtectionAndDirectoryIT {
                     VALUES (?, 'PIE', ?, 1, CAST(? AS jsonb), ?, now(), now())
                     RETURNING id""")
                     .params("批量图表-" + i, sqlDsId, specJson, adminId).query(Long.class).single();
-            jdbc.sql("INSERT INTO chart_field_usage (chart_id, field_id) VALUES (?, ?)")
-                    .params(chartId, regionNameFieldId).update();
+            jdbc.sql("INSERT INTO chart_field_usage (chart_id, field_id) VALUES (?, ?), (?, ?)")
+                    .params(chartId, regionCodeFieldId, chartId, regionNameFieldId).update();
             chartIds.add(chartId);
         }
 
@@ -215,6 +218,34 @@ class ReferenceProtectionAndDirectoryIT {
         List<Long> fieldChartIds = new ArrayList<>();
         fieldDetails.get("references").forEach(r -> fieldChartIds.add(r.get("id").asLong()));
         assertThat(fieldChartIds).containsExactlyElementsOf(chartIds.subList(0, ReferenceRegistry.LIMIT));
+
+        // The same 55 charts and one dashboard reference both fields. The dashboard binds one field twice.
+        HttpResponse<String> dashboard = admin.send(postJson("/api/dashboards", Map.of(
+                "name", "批量引用看板",
+                "filters", List.of(
+                        selectFilter("code-1", sqlDsId, regionCodeFieldId),
+                        selectFilter("code-2", sqlDsId, regionCodeFieldId),
+                        selectFilter("name", sqlDsId, regionNameFieldId)))));
+        assertThat(dashboard.statusCode()).as(dashboard.body()).isEqualTo(201);
+
+        HttpResponse<String> dropBoth = admin.send(putJson("/api/datasets/" + sqlDsId + "/sql", Map.of(
+                "sql", "SELECT region_name AS renamed FROM \"sample\".\"regions\"",
+                "version", 0)));
+        assertError(dropBoth, 422, "DATASET_FIELD_IN_USE");
+        JsonNode bothDetails = JSON.readTree(dropBoth.body()).get("details");
+        assertThat(bothDetails.get("total").asLong()).isEqualTo(56L);
+        assertThat(bothDetails.get("fields")).hasSize(2);
+        assertThat(bothDetails.at("/fields/0/fieldId").asLong()).isEqualTo(regionCodeFieldId);
+        assertThat(bothDetails.at("/fields/1/fieldId").asLong()).isEqualTo(regionNameFieldId);
+        assertThat(bothDetails.get("references")).isEqualTo(fieldDetails.get("references"));
+
+        HttpResponse<String> readDataset = admin.send(HttpRequest.newBuilder(
+                URI.create("http://localhost:" + port + "/api/datasets/" + sqlDsId)).GET());
+        assertThat(readDataset.statusCode()).as(readDataset.body()).isEqualTo(200);
+        JsonNode stored = JSON.readTree(readDataset.body());
+        assertThat(stored.get("version")).isEqualTo(sqlDs.get("version"));
+        assertThat(stored.get("sql")).isEqualTo(sqlDs.get("sql"));
+        assertThat(stored.get("fields")).isEqualTo(sqlDs.get("fields"));
     }
 
     @Test
@@ -257,6 +288,11 @@ class ReferenceProtectionAndDirectoryIT {
                 "datasetId", datasetId,
                 "dimensions", List.of(Map.of("fieldId", fieldId)),
                 "measures", List.of(Map.of("fieldId", fieldId, "aggregation", "COUNT")));
+    }
+
+    private static Map<String, Object> selectFilter(String id, long datasetId, long fieldId) {
+        return Map.of("id", id, "name", id, "type", "SELECT", "multiple", false, "datasetId", datasetId,
+                "fieldId", fieldId, "excludedChartIds", List.of(), "defaultValues", List.of());
     }
 
     private long saveDatasourceOwnedBy(long ownerId) {

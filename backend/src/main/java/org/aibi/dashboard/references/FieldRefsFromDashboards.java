@@ -3,8 +3,7 @@ package org.aibi.dashboard.references;
 import java.util.List;
 import java.util.Map;
 
-import org.aibi.common.reference.ReferenceProvider;
-import org.aibi.common.reference.ReferencedType;
+import org.aibi.common.reference.DatasetFieldReferenceProvider;
 import org.aibi.common.reference.References;
 import org.aibi.common.reference.ResourceRef;
 import org.aibi.common.reference.ResourceType;
@@ -18,7 +17,7 @@ import org.springframework.stereotype.Component;
  * may bind more than one filter to the same field.
  */
 @Component
-class FieldRefsFromDashboards implements ReferenceProvider {
+class FieldRefsFromDashboards implements DatasetFieldReferenceProvider {
 
     private final JdbcClient jdbc;
     private final UserDirectory users;
@@ -29,8 +28,9 @@ class FieldRefsFromDashboards implements ReferenceProvider {
     }
 
     @Override
-    public ReferencedType referencedType() {
-        return ReferencedType.DATASET_FIELD;
+    public long countDistinctReferrers(List<Long> fieldIds) {
+        return jdbc.sql("SELECT count(DISTINCT dashboard_id) FROM dashboard_filter_usage WHERE field_id IN (:fieldIds)")
+                .param("fieldIds", fieldIds).query(Long.class).single();
     }
 
     @Override

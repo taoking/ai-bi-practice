@@ -52,6 +52,8 @@ import org.aibi.query.sqlguard.SqlGuard;
 import org.aibi.user.api.UserDirectory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.postgresql.util.PSQLException;
 import org.postgresql.util.ServerErrorMessage;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -207,10 +209,13 @@ class SqlDatasetServiceTest {
                 });
         verify(repository, never()).save(any());
         verifyNoInteractions(fieldWriter);
+        verify(references, never()).countDistinctFieldReferrers(anyList());
     }
 
-    @Test
-    void updateSqlDeduplicatesAndTruncatesRegistryReferencesAcrossDisappearingFields() {
+    @ParameterizedTest
+    @CsvSource({"50, 0, 50", "51, 51, 51", "51, 49, 50"})
+    void updateSqlCountsSharedReferrersOnceAcrossDisappearingFields(
+            long perFieldTotal, long distinctTotal, long expectedTotal) {
         Dataset sqlDs = new Dataset(DATASET_ID, "SQL", null, DatasetKind.SQL, DS_ID, null, null,
                 "SELECT region, amount FROM \"sample\".\"sales_orders\"", 1L, 0L, NOW, NOW);
         when(repository.findById(DATASET_ID)).thenReturn(Optional.of(sqlDs));
@@ -223,15 +228,17 @@ class SqlDatasetServiceTest {
                 "SELECT 1 AS x", DatabaseKind.POSTGRESQL,
                 List.of(new InferredColumn("x", 1, "int4", DataType.INTEGER, false))));
 
-        // Same chart references both fields; also add overflow above ReferenceRegistry.LIMIT (50).
+        // Both fields share their complete referrer set, including anything beyond the limit.
         List<ResourceRef> fiftyCharts = LongStream.rangeClosed(1, 50)
                 .mapToObj(i -> new ResourceRef(ResourceType.CHART, i, "图表" + i, 2L, "编辑者"))
                 .toList();
-        ResourceRef dashRef = new ResourceRef(ResourceType.DASHBOARD, 77L, "看板B", 1L, "管理员");
-        when(references.find(ReferencedType.DATASET_FIELD, 101L))
-                .thenReturn(new References(fiftyCharts, 55L));
-        when(references.find(ReferencedType.DATASET_FIELD, 102L))
-                .thenReturn(new References(List.of(fiftyCharts.getFirst(), dashRef), 2L));
+        References shared = new References(fiftyCharts, perFieldTotal);
+        when(references.find(ReferencedType.DATASET_FIELD, 101L)).thenReturn(shared);
+        when(references.find(ReferencedType.DATASET_FIELD, 102L)).thenReturn(shared);
+        List<Long> fieldIds = List.of(101L, 102L);
+        if (perFieldTotal > ReferenceRegistry.LIMIT) {
+            when(references.countDistinctFieldReferrers(fieldIds)).thenReturn(distinctTotal);
+        }
 
         assertThatThrownBy(() -> service.updateSql(DATASET_ID,
                 new DatasetRequests.UpdateSql("SELECT 1 AS x", 0L), ADMIN))
@@ -241,12 +248,17 @@ class SqlDatasetServiceTest {
                         assertThat(details.fields()).containsExactly(
                                 new DatasetFieldInUseDetails.FieldRef(101L, "region"),
                                 new DatasetFieldInUseDetails.FieldRef(102L, "amount"));
-                        assertThat(details.references()).hasSize(ReferenceRegistry.LIMIT);
                         assertThat(details.references()).containsExactlyElementsOf(fiftyCharts);
-                        // 51 distinct in-memory refs (50 charts + 1 dashboard) + 5 overflow = 56
-                        assertThat(details.total()).isEqualTo(56L);
+                        assertThat(details.total()).isEqualTo(expectedTotal);
                     });
                 });
+        if (perFieldTotal > ReferenceRegistry.LIMIT) {
+            verify(references).countDistinctFieldReferrers(fieldIds);
+        } else {
+            verify(references, never()).countDistinctFieldReferrers(anyList());
+        }
+        verify(repository, never()).save(any());
+        verifyNoInteractions(fieldWriter);
     }
 
     @Test
