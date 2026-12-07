@@ -81,7 +81,7 @@ describe('SqlWorkbench: schema insertion and dialect switching (US-34)', () => {
     await clickTreeNode(wrapper, 'table', 'products')
     // Clicking table expands columns and inserts schema.table at cursor (start of doc by default;
     // move cursor after inserting or verify content).
-    expect(sql.value).toContain('sample.products')
+    expect(sql.value).toContain('"sample".products')
 
     await clickTreeNode(wrapper, 'column', 'unit_price')
     await clickTreeNode(wrapper, 'column', '备注 note')

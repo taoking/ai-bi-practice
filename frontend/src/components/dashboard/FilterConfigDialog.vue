@@ -114,8 +114,10 @@ function resetCandidates(): void {
 function cancelAllRequests(): void {
   datasetListController?.abort()
   datasetListController = null
+  datasetsLoading.value = false
   for (const c of datasetDetailControllers.values()) c.abort()
   datasetDetailControllers.clear()
+  datasetLoadingIds.clear()
   cancelCandidates()
 }
 
@@ -469,11 +471,11 @@ function coerceSelectedDefault(raw: ScalarValue): CellValue | null {
   return null
 }
 
-function onSelectDefaultChange(raw: ScalarValue | ScalarValue[] | undefined | ''): void {
+function onSelectDefaultChange(raw: ScalarValue | ScalarValue[] | null | undefined): void {
   const f = activeFilter.value
   if (!f) return
   defaultInputWarning.value = null
-  const items = Array.isArray(raw) ? raw : raw === undefined || raw === '' ? [] : [raw]
+  const items = Array.isArray(raw) ? raw : raw === undefined || raw === null ? [] : [raw]
   const parsed: CellValue[] = []
   let hadInvalid = false
   for (const item of items) {
@@ -776,6 +778,8 @@ function handleSave(): void {
                 class="filter-config__full"
                 size="small"
                 clearable
+                :empty-values="[null, undefined]"
+                :value-on-clear="() => undefined"
                 filterable
                 allow-create
                 default-first-option

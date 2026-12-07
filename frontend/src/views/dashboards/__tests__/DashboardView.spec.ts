@@ -8,11 +8,14 @@ import { reactive } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ElDatePicker, ElSelect } from 'element-plus'
 import { ApiError } from '../../../api/errors'
+import { FilterConfigDialog } from '../../../components/dashboard'
 import type { CurrentUser, Dashboard, DashboardLayoutItem } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
 import { chartPage, savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
 import {
+  orderDateFilter,
+  regionFilter,
   regionFilterValues,
   salesDashboard,
   savedCustomersKpiChart,
@@ -207,6 +210,16 @@ describe('DashboardView', () => {
     expect(card7.text()).toContain('查询超时')
     expect(card8.attributes('data-render-state')).toBe('ready')
     expect(card9.attributes('data-render-state')).toBe('ready')
+  })
+
+  it('leaves the login redirect to the global handler if loading the dashboard returns 401', async () => {
+    api.getDashboard.mockRejectedValueOnce(new ApiError(401, {
+      code: 'UNAUTHENTICATED',
+      message: '请重新登录',
+    }))
+    await mountView()
+    expect(ui.replace).not.toHaveBeenCalled()
+    expect(ui.handleApiError).not.toHaveBeenCalled()
   })
 
   it('rejects ?mode=edit for VIEWER and non-owner EDITOR and falls back to view mode (AC-01)', async () => {
@@ -407,6 +420,120 @@ describe('DashboardView', () => {
     await flushPromises()
     const queriedAfterReset = api.getDashboardChartData.mock.calls.map((c) => c[1])
     expect(queriedAfterReset.sort()).toEqual([7, 8])
+  })
+
+  it('uses saved filter definitions for chart requests until the dashboard is saved', async () => {
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+
+    const reboundFilter = {
+      ...orderDateFilter,
+      name: '仅表格的渠道',
+      type: 'SELECT' as const,
+      fieldId: 103,
+      excludedChartIds: [7],
+      defaultValues: ['线上'],
+    }
+    const newFilter = {
+      ...regionFilter,
+      id: 'f_new',
+      excludedChartIds: [8],
+      defaultValues: ['华北'],
+    }
+    api.getDashboardChartData.mockClear()
+    wrapper.getComponent(FilterConfigDialog).vm.$emit('save', [regionFilter, reboundFilter, newFilter])
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="draft-filter-notice"]').text()).toContain('保存仪表盘后生效')
+    expect(wrapper.find('[data-test="filter-select-f_new"]').exists()).toBe(false)
+    expect(api.getDashboardChartData).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-test="card-refresh-7"]').trigger('click')
+    await wrapper.get('[data-test="card-refresh-8"]').trigger('click')
+    await flushPromises()
+    expect(api.getDashboardChartData).toHaveBeenCalledWith(
+      10, 7, { filterValues: [{ filterId: orderDateFilter.id, values: orderDateFilter.defaultValues }] }, expect.any(AbortSignal),
+    )
+    expect(api.getDashboardChartData).toHaveBeenCalledWith(10, 8, { filterValues: [] }, expect.any(AbortSignal))
+
+    api.getDashboardChartData.mockClear()
+    await wrapper.get('[data-test="save-dashboard"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="draft-filter-notice"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="filter-select-f_new"]').exists()).toBe(true)
+    expect(api.getDashboardChartData).toHaveBeenCalledWith(
+      10, 7, { filterValues: [{ filterId: newFilter.id, values: newFilter.defaultValues }] }, expect.any(AbortSignal),
+    )
+    expect(api.getDashboardChartData).toHaveBeenCalledWith(
+      10, 8, { filterValues: [{ filterId: reboundFilter.id, values: reboundFilter.defaultValues }] }, expect.any(AbortSignal),
+    )
+  })
+
+  it('preserves a new edit draft when a stale-filter reload finishes and allows a later retry', async () => {
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+
+    let finishReload!: (dashboard: Dashboard) => void
+    const pendingReload = new Promise<Dashboard>((resolve) => { finishReload = resolve })
+    api.getDashboard.mockReturnValueOnce(pendingReload)
+    const staleResult = { ...barRegionAmount, ignoredFilterIds: ['f_order_date'] }
+    api.getDashboardChartData.mockResolvedValueOnce(staleResult)
+    await wrapper.get('[data-test="card-refresh-7"]').trigger('click')
+    await flushPromises()
+    expect(api.getDashboard).toHaveBeenCalledTimes(2)
+
+    await wrapper.get('[data-test="edit-name-input"]').setValue('慢请求期间的编辑')
+    const latest = { ...salesDashboard, name: '服务端标题', version: 5 }
+    finishReload(latest)
+    await flushPromises()
+    expect((wrapper.get('[data-test="edit-name-input"]').element as HTMLInputElement).value).toBe('慢请求期间的编辑')
+
+    await wrapper.get('[data-test="exit-edit"]').trigger('click')
+    await flushPromises()
+    api.getDashboard.mockResolvedValueOnce(latest)
+    api.getDashboardChartData.mockResolvedValueOnce(staleResult)
+    await wrapper.get('[data-test="card-refresh-7"]').trigger('click')
+    await flushPromises()
+    expect(api.getDashboard).toHaveBeenCalledTimes(3)
+    expect(wrapper.get('[data-test="title"]').text()).toBe('服务端标题')
+  })
+
+  it('discards a stale-filter response after a newer save has succeeded', async () => {
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+
+    let finishReload!: (dashboard: Dashboard) => void
+    const pendingReload = new Promise<Dashboard>((resolve) => { finishReload = resolve })
+    api.getDashboard.mockReturnValueOnce(pendingReload)
+    api.getDashboardChartData.mockResolvedValueOnce({ ...barRegionAmount, ignoredFilterIds: ['f_order_date'] })
+    await wrapper.get('[data-test="card-refresh-7"]').trigger('click')
+    await flushPromises()
+    const signal = api.getDashboard.mock.calls[1][1] as AbortSignal
+
+    await wrapper.get('[data-test="edit-name-input"]').setValue('已保存的新标题')
+    await wrapper.get('[data-test="save-dashboard"]').trigger('click')
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    finishReload({ ...salesDashboard, name: '旧标题', version: 4 })
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="title"]').text()).toBe('已保存的新标题')
+  })
+
+  it('allows another refresh to recover if the previous stale-filter reload failed', async () => {
+    const staleResult = { ...barRegionAmount, ignoredFilterIds: ['f_order_date'] }
+    const unavailable = new ApiError(503, { code: 'QUERY_BUSY', message: '服务暂不可用' })
+    await mountView(currentUsers.VIEWER)
+    api.getDashboard.mockRejectedValueOnce(unavailable)
+    api.getDashboardChartData.mockResolvedValueOnce(staleResult)
+    await wrapper.get('[data-test="card-refresh-7"]').trigger('click')
+    await flushPromises()
+    expect(ui.handleApiError).toHaveBeenCalledWith(unavailable)
+
+    const latest = { ...salesDashboard, name: '重新加载后的标题', version: 5 }
+    api.getDashboard.mockResolvedValueOnce(latest)
+    api.getDashboardChartData.mockResolvedValueOnce(staleResult)
+    await wrapper.get('[data-test="card-refresh-7"]').trigger('click')
+    await flushPromises()
+    expect(api.getDashboard).toHaveBeenCalledTimes(3)
+    expect(wrapper.get('[data-test="title"]').text()).toBe('重新加载后的标题')
   })
 
   it('auto-reloads dashboard on ignoredFilterIds / stale 400 and stops looping if version stays unchanged', async () => {

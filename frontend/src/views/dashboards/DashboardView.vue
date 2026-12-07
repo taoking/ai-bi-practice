@@ -98,7 +98,7 @@ let loadController: AbortController | null = null
 let disposed = false
 
 // Anti-infinite-loop state for stale-filter auto-reload.
-let staleReloadInFlight = false
+let staleReloadController: AbortController | null = null
 let staleReloadedVersion: number | null = null
 
 const canEdit = computed(() => dashboard.value !== null && auth.can('dashboard.edit', dashboard.value))
@@ -108,26 +108,9 @@ const activeLayout = computed<DashboardLayoutItem[]>(() =>
   isEditing.value ? draftLayout.value : (dashboard.value?.layout ?? []),
 )
 
-const activeFilters = computed<DashboardFilter[]>(() =>
-  isEditing.value ? draftFilters.value : (dashboard.value?.filters ?? []),
-)
-
 const persistedChartIds = computed<ReadonlySet<Id>>(
   () => new Set((dashboard.value?.layout ?? []).map((item) => item.chartId)),
 )
-
-const persistedFilterIds = computed<ReadonlySet<DashboardFilterId>>(() => {
-  const persisted = dashboard.value?.filters ?? []
-  const byId = new Map(persisted.map((f) => [f.id, f]))
-  const valid = new Set<DashboardFilterId>()
-  for (const f of activeFilters.value) {
-    const saved = byId.get(f.id)
-    if (saved && saved.datasetId === f.datasetId && saved.fieldId === f.fieldId && saved.type === f.type) {
-      valid.add(f.id)
-    }
-  }
-  return valid
-})
 
 const chartSummaryMap = computed<Map<Id, DashboardChartSummary>>(() => {
   const map = new Map<Id, DashboardChartSummary>()
@@ -156,6 +139,10 @@ const activeLayoutChartIds = computed<ReadonlySet<Id>>(
   () => new Set(activeLayout.value.map((i) => i.chartId)),
 )
 
+const hasDraftFilterChanges = computed(() =>
+  isEditing.value && dashboard.value !== null && !areFiltersEqual(draftFilters.value, dashboard.value.filters),
+)
+
 const isDirty = computed(() => {
   if (!isEditing.value || !dashboard.value) return false
   const saved = dashboard.value
@@ -164,8 +151,7 @@ const isDirty = computed(() => {
   const savedDesc = saved.description ?? null
   if (draftDesc !== savedDesc) return true
   if (!areLayoutsEqual(draftLayout.value, saved.layout)) return true
-  if (!areFiltersEqual(draftFilters.value, saved.filters)) return true
-  return false
+  return hasDraftFilterChanges.value
 })
 
 const localNameError = computed(() => (isEditing.value ? checkName(draftName.value) : null))
@@ -241,7 +227,8 @@ function bumpChartRefresh(chartId: Id): void {
 function filterValuesForChart(chartId: Id): FilterValueInput[] {
   const summary = chartSummaryMap.value.get(chartId)
   if (!summary) return []
-  return chartFilterValuesForChart(activeFilters.value, filterValues.value, summary)
+  // The data endpoint resolves values against the saved dashboard, even in edit mode.
+  return chartFilterValuesForChart(dashboard.value?.filters ?? [], filterValues.value, summary)
 }
 
 async function stripEditQuery(keepEditMode: boolean): Promise<void> {
@@ -273,7 +260,7 @@ async function handleAppendNewChart(loaded: Dashboard, chartId: Id): Promise<voi
       version: loaded.version,
     })
     if (disposed || props.dashboardId !== loaded.id) return
-    staleReloadedVersion = null
+    cancelStaleFilterReload()
     applyDashboard(saved)
     ElMessage.success('已创建图表并添加到仪表盘')
   } catch (e) {
@@ -292,6 +279,7 @@ async function handleAppendNewChart(loaded: Dashboard, chartId: Id): Promise<voi
 
 async function load(options: { resetFilterValues?: boolean; bumpRefresh?: boolean } = {}): Promise<void> {
   loadController?.abort()
+  cancelStaleFilterReload()
   const c = new AbortController()
   loadController = c
   loading.value = true
@@ -306,7 +294,6 @@ async function load(options: { resetFilterValues?: boolean; bumpRefresh?: boolea
     const loaded = await getDashboard(id, c.signal)
     if (disposed || loadController !== c) return
 
-    staleReloadedVersion = null
     const mayEdit = auth.can('dashboard.edit', loaded)
 
     if (wantsEdit || appendChartId !== undefined) {
@@ -341,6 +328,7 @@ async function load(options: { resetFilterValues?: boolean; bumpRefresh?: boolea
     }
   } catch (e) {
     if (disposed || loadController !== c || isAbortError(e)) return
+    if (isApiError(e) && e.code === 'UNAUTHENTICATED') return
     handleApiError(e)
     void unsavedGuard.runWithoutGuard(() => router.replace(LIST_ROUTE))
   } finally {
@@ -361,7 +349,6 @@ watch(
     dashboard.value = null
     isEditing.value = false
     draftChartMap.clear()
-    staleReloadedVersion = null
     void load({ resetFilterValues: true })
   },
   { immediate: true },
@@ -394,6 +381,7 @@ onBeforeUnmount(() => {
   disposed = true
   loadController?.abort()
   loadController = null
+  cancelStaleFilterReload()
 })
 
 // ---- Edit mode actions ----
@@ -413,13 +401,6 @@ async function exitEdit(): Promise<void> {
   draftChartMap.clear()
   clearFieldErrors()
   saveError.value = null
-  if (dashboard.value) {
-    filterValues.value = reconcileFilterValueMap(
-      draftFilters.value,
-      dashboard.value.filters,
-      filterValues.value,
-    )
-  }
   await stripEditQuery(false)
 }
 
@@ -462,9 +443,7 @@ function openCreateChart(): void {
 }
 
 function onSaveFilters(nextFilters: DashboardFilter[]): void {
-  const prev = draftFilters.value
   draftFilters.value = cloneFilters(nextFilters)
-  filterValues.value = reconcileFilterValueMap(prev, draftFilters.value, filterValues.value)
   filterConfigOpen.value = false
 }
 
@@ -481,6 +460,7 @@ async function save(): Promise<void> {
 
   const name = draftName.value.trim()
   const description = draftDescription.value.trim()
+  const filtersChanged = hasDraftFilterChanges.value
   const sanitizedFilters = pruneExcludedChartIds(
     draftFilters.value,
     new Set(draftLayout.value.map((i) => i.chartId)),
@@ -498,10 +478,10 @@ async function save(): Promise<void> {
       version: current.version,
     })
     if (disposed || props.dashboardId !== current.id) return
-    staleReloadedVersion = null
+    cancelStaleFilterReload()
     isEditing.value = false
     draftChartMap.clear()
-    applyDashboard(saved, { resetFilterValues: false, bumpRefresh: false })
+    applyDashboard(saved, { bumpRefresh: filtersChanged })
     await stripEditQuery(false)
     ElMessage.success('已保存')
   } catch (e) {
@@ -535,10 +515,16 @@ async function removeDashboard(): Promise<void> {
 
 // ---- Stale filter auto-recovery (ignoredFilterIds / 400 VALIDATION_FAILED / 404 DASHBOARD_FILTER) ----
 
+function cancelStaleFilterReload(): void {
+  staleReloadController?.abort()
+  staleReloadController = null
+  staleReloadedVersion = null
+}
+
 async function recoverStaleFilters(_event?: StaleFiltersEvent | DashboardFilterId): Promise<void> {
   void _event
   const current = dashboard.value
-  if (!current || staleReloadInFlight) return
+  if (!current || staleReloadController || saving.value) return
 
   if (isEditing.value && isDirty.value) {
     ElMessage.warning('筛选配置已在服务端变化，请保存或重新加载仪表盘')
@@ -550,21 +536,27 @@ async function recoverStaleFilters(_event?: StaleFiltersEvent | DashboardFilterI
     return
   }
 
-  staleReloadInFlight = true
+  const c = new AbortController()
+  staleReloadController = c
   staleReloadedVersion = current.version
   ElMessage.info('筛选配置已变化，正在刷新仪表盘')
   try {
-    const loaded = await getDashboard(current.id)
-    if (disposed || props.dashboardId !== current.id) return
+    const loaded = await getDashboard(current.id, c.signal)
+    if (disposed || staleReloadController !== c || dashboard.value !== current) return
+    if (isDirty.value || saving.value) {
+      staleReloadedVersion = null
+      return
+    }
     if (loaded.version !== current.version) {
       staleReloadedVersion = null
     }
-    applyDashboard(loaded, { resetFilterValues: false, bumpRefresh: true })
+    applyDashboard(loaded, { bumpRefresh: true })
   } catch (e) {
-    if (disposed || isAbortError(e)) return
+    if (disposed || staleReloadController !== c || dashboard.value !== current || isAbortError(e)) return
+    staleReloadedVersion = null
     handleApiError(e)
   } finally {
-    staleReloadInFlight = false
+    if (staleReloadController === c) staleReloadController = null
   }
 }
 
@@ -766,12 +758,19 @@ function openChartDetail(chartId: Id): void {
         </dl>
       </template>
 
+      <el-alert
+        v-if="hasDraftFilterChanges"
+        type="info"
+        :closable="false"
+        show-icon
+        title="筛选配置将在保存仪表盘后生效"
+        data-test="draft-filter-notice"
+      />
       <filter-bar
         v-model="filterValues"
         :dashboard-id="dashboard.id"
-        :filters="activeFilters"
+        :filters="dashboard.filters"
         :editable="isEditing"
-        :persisted-filter-ids="persistedFilterIds"
         @stale-filter="recoverStaleFilters"
         @configure="filterConfigOpen = true"
       />

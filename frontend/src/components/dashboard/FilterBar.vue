@@ -34,13 +34,8 @@ const props = withDefaults(
     filters: DashboardFilter[]
     modelValue: Record<DashboardFilterId, CellValue[]>
     editable?: boolean
-    /**
-     * Filter IDs that exist on the backend with the same dataset/field binding.
-     * In view mode omit or pass all IDs; in edit mode unsaved draft filters skip remote calls.
-     */
-    persistedFilterIds?: ReadonlySet<DashboardFilterId>
   }>(),
-  { editable: false, persistedFilterIds: undefined },
+  { editable: false },
 )
 
 const emit = defineEmits<{
@@ -55,10 +50,6 @@ const dateRangeErrors = reactive<Record<DashboardFilterId, string | null>>({})
 const dateDrafts = reactive<Record<DashboardFilterId, { start: string; end: string }>>({})
 const controllers = new Map<DashboardFilterId, AbortController>()
 const timers = new Map<DashboardFilterId, ReturnType<typeof setTimeout>>()
-
-function isFilterPersisted(filterId: DashboardFilterId): boolean {
-  return props.persistedFilterIds === undefined || props.persistedFilterIds.has(filterId)
-}
 
 function ensureState(filterId: DashboardFilterId): CandidateState {
   if (!candidateStates[filterId]) {
@@ -98,15 +89,15 @@ onBeforeUnmount(() => clearAllFetches())
 // Sync DATE_RANGE local drafts whenever filters or modelValue change externally (e.g. reset / reload).
 watch(
   () => [props.filters, props.modelValue] as const,
-  ([filters, valMap]) => {
-    const activeIds = new Set(filters.map((f) => f.id))
-    for (const id of Object.keys(candidateStates)) {
-      if (!activeIds.has(id)) {
-        cancelFetch(id)
-        delete candidateStates[id]
-        delete dateRangeErrors[id]
-        delete dateDrafts[id]
-      }
+  ([filters, valMap], previous) => {
+    const filtersById = new Map(filters.map((filter) => [filter.id, filter]))
+    for (const oldFilter of previous?.[0] ?? []) {
+      const next = filtersById.get(oldFilter.id)
+      if (next?.datasetId === oldFilter.datasetId && next.fieldId === oldFilter.fieldId && next.type === oldFilter.type) continue
+      cancelFetch(oldFilter.id)
+      delete candidateStates[oldFilter.id]
+      delete dateRangeErrors[oldFilter.id]
+      delete dateDrafts[oldFilter.id]
     }
     for (const f of filters) {
       if (f.type === 'DATE_RANGE') {
@@ -125,7 +116,7 @@ watch(
 )
 
 async function fetchCandidates(filter: DashboardFilter, q: string): Promise<void> {
-  if (filter.type !== 'SELECT' || !isFilterPersisted(filter.id)) return
+  if (filter.type !== 'SELECT') return
   cancelFetch(filter.id)
   const state = ensureState(filter.id)
   const c = new AbortController()
@@ -168,7 +159,7 @@ async function fetchCandidates(filter: DashboardFilter, q: string): Promise<void
 }
 
 function onDropdownVisibleChange(filter: DashboardFilter, visible: boolean): void {
-  if (!visible || !isFilterPersisted(filter.id)) return
+  if (!visible) return
   const state = ensureState(filter.id)
   if (!state.loaded || state.lastQuery !== '') {
     void fetchCandidates(filter, '')
@@ -176,7 +167,6 @@ function onDropdownVisibleChange(filter: DashboardFilter, visible: boolean): voi
 }
 
 function onCandidateSearch(filter: DashboardFilter, raw: string): void {
-  if (!isFilterPersisted(filter.id)) return
   const existing = timers.get(filter.id)
   if (existing !== undefined) clearTimeout(existing)
   const q = raw.trim().slice(0, MAX_VALUES_Q)
@@ -222,13 +212,13 @@ function updateOne(filter: DashboardFilter, rawValues: CellValue[]): void {
   emit('change', [filter.id])
 }
 
-function onSelectChange(filter: DashboardFilter, val: ScalarValue | ScalarValue[] | undefined | ''): void {
+function onSelectChange(filter: DashboardFilter, val: ScalarValue | ScalarValue[] | null | undefined): void {
   if (filter.multiple) {
     updateOne(filter, Array.isArray(val) ? val : [])
   } else if (Array.isArray(val)) {
     updateOne(filter, val.slice(0, 1))
   } else {
-    updateOne(filter, val === undefined || val === '' ? [] : [val])
+    updateOne(filter, val === undefined || val === null ? [] : [val])
   }
 }
 
@@ -254,10 +244,10 @@ function onDateChange(filter: DashboardFilter, which: 'start' | 'end', value: st
   }
 }
 
-const hasNonDefaultValues = computed(() => {
+const canReset = computed(() => {
   const defaults = initialFilterValueMap(props.filters)
   return props.filters.some(
-    (f) => !areFilterValuesEqual(props.modelValue[f.id] ?? [], defaults[f.id] ?? []),
+    (f) => Boolean(dateRangeErrors[f.id]) || !areFilterValuesEqual(props.modelValue[f.id] ?? [], defaults[f.id] ?? []),
   )
 })
 
@@ -310,23 +300,24 @@ function resetAll(): void {
             class="filter-bar__select"
             size="small"
             clearable
+            :empty-values="[null, undefined]"
+            :value-on-clear="() => undefined"
             filterable
             :multiple="Boolean(filter.multiple)"
             :collapse-tags="Boolean(filter.multiple)"
             :collapse-tags-tooltip="Boolean(filter.multiple)"
-            :remote="isFilterPersisted(filter.id)"
-            :remote-method="isFilterPersisted(filter.id) ? (q: string) => onCandidateSearch(filter, q) : undefined"
+            remote
+            :remote-method="(q: string) => onCandidateSearch(filter, q)"
             remote-show-suffix
             :loading="candidateStates[filter.id]?.loading ?? false"
-            :disabled="!isFilterPersisted(filter.id)"
             :model-value="selectModelValue(filter)"
-            :placeholder="isFilterPersisted(filter.id) ? (filter.multiple ? '全部（可多选）' : '全部') : '保存后加载候选值'"
+            :placeholder="filter.multiple ? '全部（可多选）' : '全部'"
             no-data-text="暂无候选值"
             no-match-text="无匹配候选值"
             :aria-label="filter.name"
             :data-test="`filter-select-${filter.id}`"
             @visible-change="(visible: boolean) => onDropdownVisibleChange(filter, visible)"
-            @update:model-value="(val: ScalarValue | ScalarValue[] | undefined | '') => onSelectChange(filter, val)"
+            @update:model-value="(val: ScalarValue | ScalarValue[] | null | undefined) => onSelectChange(filter, val)"
           >
             <el-option
               v-for="opt in optionsFor(filter)"
@@ -407,7 +398,7 @@ function resetAll(): void {
       <el-button
         v-if="filters.length > 0"
         size="small"
-        :disabled="!hasNonDefaultValues"
+        :disabled="!canReset"
         data-test="filter-bar-reset"
         @click="resetAll"
       >

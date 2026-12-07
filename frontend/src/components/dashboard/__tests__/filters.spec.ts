@@ -91,6 +91,7 @@ describe('dashboard/filters', () => {
     expect(normalizeFilterValues({ type: 'SELECT', multiple: false }, ['华东', '华北'])).toEqual(['华东'])
     expect(normalizeFilterValues({ type: 'SELECT', multiple: true }, ['华东', '', null, '华东', '华北'])).toEqual([
       '华东',
+      '',
       '华北',
     ])
     expect(normalizeFilterValues({ type: 'DATE_RANGE', multiple: false }, [null, null])).toEqual([])
@@ -198,6 +199,8 @@ describe('dashboard/filters', () => {
   })
 
   it('parses manual values according to field dataType', () => {
+    expect(parseSelectValueForType(' 华东 ', 'STRING')).toBe(' 华东 ')
+    expect(parseSelectValueForType('', 'STRING')).toBe('')
     expect(parseSelectValueForType('42', 'INTEGER')).toBe(42)
     expect(parseSelectValueForType('3.14', 'INTEGER')).toBeNull()
     expect(parseSelectValueForType('3.14', 'DECIMAL')).toBe(3.14)

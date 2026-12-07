@@ -69,6 +69,7 @@ const RESERVED_KEYWORDS = new Set([
   'primary',
   'references',
   'right',
+  'sample', // JSqlParser 5.4 reserves SAMPLE, including in qualified table references.
   'select',
   'set',
   'some',

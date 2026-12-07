@@ -108,6 +108,26 @@ describe('FilterBar', () => {
     expect(wrapper.emitted('change')?.[2]?.[0]).toEqual(['f_order_date'])
   })
 
+  it('emits an empty string as a SELECT value and undefined as clear', async () => {
+    const filter = { ...regionFilter, multiple: false }
+    wrapper = mount(FilterBar, {
+      props: { dashboardId: 10, filters: [filter], modelValue: { f_region: [] } },
+      attachTo: document.body,
+    })
+    const select = wrapper.getComponent(ElSelect)
+    expect(select.props('emptyValues')).toEqual([null, undefined])
+    select.vm.$emit('update:modelValue', '')
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toEqual({ f_region: [''] })
+
+    await wrapper.setProps({ modelValue: { f_region: [''] } })
+    expect(select.text()).toContain('（空字符串）')
+    await select.trigger('mouseenter')
+    await wrapper.get('.el-select__clear').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')?.[1]?.[0]).toEqual({ f_region: [] })
+  })
+
   it('reset button restores each filter defaultValues and emits only changed filterIds', async () => {
     wrapper = mount(FilterBar, {
       props: {
@@ -133,6 +153,31 @@ describe('FilterBar', () => {
     expect(wrapper.emitted('change')?.[0]?.[0]).toEqual(['f_region'])
   })
 
+  it('lets the user reset an invalid date draft even if query values still match defaults', async () => {
+    wrapper = mount(FilterBar, {
+      props: {
+        dashboardId: 10,
+        filters: [orderDateFilter],
+        modelValue: { f_order_date: orderDateFilter.defaultValues! },
+      },
+      attachTo: document.body,
+    })
+
+    const [start, end] = wrapper.findAllComponents(ElDatePicker)
+    end.vm.$emit('update:modelValue', '2025-01-01')
+    await flushPromises()
+    const reset = wrapper.get('[data-test="filter-bar-reset"]')
+    expect(wrapper.get('[data-test="filter-date-error-f_order_date"]').text()).toContain('开始日期不能晚于结束日期')
+    expect(reset.attributes('disabled')).toBeUndefined()
+    await reset.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="filter-date-error-f_order_date"]').exists()).toBe(false)
+    expect(start.props('modelValue')).toBe('2026-01-01')
+    expect(end.props('modelValue')).toBe('2026-12-31')
+    expect(wrapper.emitted('change')).toBeUndefined()
+  })
+
   it('emits stale-filter when listDashboardFilterValues returns 404 DASHBOARD_FILTER', async () => {
     api.listDashboardFilterValues.mockRejectedValueOnce(
       new ApiError(404, {
@@ -156,21 +201,27 @@ describe('FilterBar', () => {
     expect(wrapper.emitted('stale-filter')?.[0]).toEqual(['f_region'])
   })
 
-  it('skips remote fetch for unsaved draft filters not in persistedFilterIds', async () => {
+  it('refreshes remote candidates when a saved filter ID is rebound to a different field', async () => {
     wrapper = mount(FilterBar, {
       props: {
         dashboardId: 10,
         filters: [regionFilter],
         modelValue: { f_region: [] },
-        editable: true,
-        persistedFilterIds: new Set<string>(),
       },
       attachTo: document.body,
     })
 
-    wrapper.findComponent(ElSelect).vm.$emit('visible-change', true)
+    const select = wrapper.findComponent(ElSelect)
+    select.vm.$emit('visible-change', true)
     await flushPromises()
-    expect(api.listDashboardFilterValues).not.toHaveBeenCalled()
-    expect(wrapper.findComponent(ElSelect).props('disabled')).toBe(true)
+    expect(api.listDashboardFilterValues).toHaveBeenCalledTimes(1)
+
+    api.listDashboardFilterValues.mockResolvedValueOnce({ values: ['线上'], truncated: false })
+    await wrapper.setProps({ filters: [{ ...regionFilter, fieldId: 103 }] })
+    select.vm.$emit('visible-change', true)
+    await flushPromises()
+
+    expect(api.listDashboardFilterValues).toHaveBeenCalledTimes(2)
+    expect(api.listDashboardFilterValues).toHaveBeenLastCalledWith(10, 'f_region', {}, expect.any(AbortSignal))
   })
 })

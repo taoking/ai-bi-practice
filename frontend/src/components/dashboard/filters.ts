@@ -104,7 +104,6 @@ export function normalizeFilterValues(
   const out: CellValue[] = []
   for (const v of rawValues) {
     if (v === null || v === undefined) continue
-    if (typeof v === 'string' && v === '') continue
     if (seen.has(v)) continue
     seen.add(v)
     out.push(v)
@@ -254,14 +253,16 @@ export function areFiltersEqual(a: readonly DashboardFilter[], b: readonly Dashb
 export function formatFilterOptionLabel(value: CellValue): string {
   if (typeof value === 'boolean') return value ? '是' : '否'
   if (value === null || value === undefined) return ''
+  if (value === '') return '（空字符串）'
+  if (typeof value === 'string' && value.trim() !== value) return `“${value}”`
   return String(value)
 }
 
 /** Parses a manually entered string value for a SELECT filter according to field `dataType`. */
 export function parseSelectValueForType(raw: string, dataType: DataType): CellValue | null {
+  if (dataType === 'STRING') return raw
   const trimmed = raw.trim()
   if (trimmed === '') return null
-  if (dataType === 'STRING') return trimmed
   if (dataType === 'INTEGER') {
     if (!/^-?\d+$/.test(trimmed)) return null
     const n = Number(trimmed)
@@ -283,7 +284,7 @@ export function parseSelectValueForType(raw: string, dataType: DataType): CellVa
 /** Checks whether a single `defaultValues` item matches `dataType` for a `SELECT` filter. */
 export function isSelectValueValidForType(value: CellValue, dataType: DataType): boolean {
   if (value === null) return false
-  if (dataType === 'STRING') return typeof value === 'string' && value.length > 0
+  if (dataType === 'STRING') return typeof value === 'string'
   if (dataType === 'INTEGER') return typeof value === 'number' && Number.isSafeInteger(value)
   if (dataType === 'DECIMAL') return typeof value === 'number' && Number.isFinite(value)
   if (dataType === 'BOOLEAN') return typeof value === 'boolean'

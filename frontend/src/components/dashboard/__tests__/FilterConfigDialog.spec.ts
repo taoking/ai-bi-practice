@@ -66,6 +66,37 @@ describe('FilterConfigDialog', () => {
     expect(saved[0].excludedChartIds).toEqual([])
   })
 
+  it('saves STRING defaults including an empty string and significant spaces', async () => {
+    await mountDialog([{ ...regionFilter, multiple: true }])
+    const defaultSelect = wrapper.findAllComponents(ElSelect)
+      .find((select) => select.attributes('data-test') === 'filter-default-select')!
+    defaultSelect.vm.$emit('update:modelValue', [' 华东 ', ''])
+    await flushPromises()
+    await wrapper.get('[data-test="filter-config-confirm"]').trigger('click')
+
+    const saved = wrapper.emitted('save')?.[0]?.[0] as DashboardFilter[]
+    expect(saved[0].defaultValues).toEqual([' 华东 ', ''])
+  })
+
+  it('retries loading the same dataset after the dialog closes during its fetch', async () => {
+    let finishFirstRequest!: (dataset: typeof ordersDataset) => void
+    api.getDataset.mockReturnValueOnce(new Promise((resolve) => { finishFirstRequest = resolve }))
+    await mountDialog([regionFilter])
+    const firstSignal = api.getDataset.mock.calls.find(([id]) => id === regionFilter.datasetId)![1] as AbortSignal
+
+    await wrapper.setProps({ visible: false })
+    expect(firstSignal.aborted).toBe(true)
+    await wrapper.setProps({ visible: true })
+    await flushPromises()
+
+    expect(api.getDataset.mock.calls.filter(([id]) => id === regionFilter.datasetId)).toHaveLength(2)
+    const fieldSelect = wrapper.findAllComponents(ElSelect)
+      .find((select) => select.attributes('data-test') === 'filter-field-select')!
+    expect(fieldSelect.props('disabled')).toBe(false)
+    finishFirstRequest(ordersDataset)
+    await flushPromises()
+  })
+
   it('enforces max 10 filters and disables add button at limit', async () => {
     const tenFilters: DashboardFilter[] = Array.from({ length: 10 }, (_, idx) => ({
       ...regionFilter,
