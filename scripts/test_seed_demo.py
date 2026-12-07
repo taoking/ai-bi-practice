@@ -1301,6 +1301,20 @@ class PurgeTest(SeedCase):
         self.assertIn("U0", self.notes_of(out, "demo-viewer", "未删除"))
         self.assertEqual(self.statuses(out, "demo-editor2"), ["已删除"])
 
+    def test_editor_items_never_match_without_demo_editor(self) -> None:
+        """No demo-editor → no expected owner for the editor's items: nothing with those names is deleted,
+        not even an item the API returned without an owner."""
+        own = self.own_dataset()
+        self.add("charts", "admin", name="演示-商品清单", chartType="TABLE", datasetId=own["id"])  # C15 (editor)
+        self.fake.charts.append({"id": self.fake.new_id(), "name": "演示-品类销售占比（环图）",  # C12 (editor)
+                                 "chartType": "PIE", "datasetId": own["id"], "version": 0})  # no ownerId
+        code, out, err = self.run_seed("--purge", "--yes")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.deletes(), [])
+        self.assertEqual(self.statuses(out, "演示-商品清单"), ["未删除"])
+        self.assertEqual(self.statuses(out, "演示-品类销售占比（环图）"), ["未删除"])
+        self.assertIn("清单为 demo-editor", self.notes_of(out, "演示-品类销售占比（环图）", "未删除"))
+
     def test_options(self) -> None:
         env = {"BI_ADMIN_USERNAME": "admin", "BI_ADMIN_PASSWORD": ADMIN_PW, "DEMO_USER_PASSWORD": "change-me-x"}
         code, out, err = self.run_seed("--purge", environ=env)  # no data source or (valid) demo password needed
