@@ -201,6 +201,9 @@ class DashboardValidator {
                 if (scalar == null || !SpecValidator.valueMatchesType(dataType, scalar)) {
                     errors.add(new FieldErrorItem(prefix + ".defaultValues[" + j + "]", FieldErrorItem.TYPE_MISMATCH,
                             "默认值类型与字段不匹配"));
+                } else if (dataType == DataType.STRING && ((String) scalar).indexOf('\0') >= 0) {
+                    errors.add(new FieldErrorItem(prefix + ".defaultValues[" + j + "]", FieldErrorItem.INVALID_VALUE,
+                            "默认值不能包含 NUL 字符"));
                 } else if (dataType == DataType.STRING
                         && ((String) scalar).length() > SpecValidator.MAX_STRING_VALUE_LENGTH) {
                     errors.add(new FieldErrorItem(prefix + ".defaultValues[" + j + "]", FieldErrorItem.SIZE,

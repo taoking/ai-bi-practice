@@ -188,6 +188,12 @@ class DashboardValidatorTest {
                         nodes("[null]")))),
                 "filters[0].defaultValues[0]", FieldErrorItem.TYPE_MISMATCH);
 
+        // STRING SELECT with NUL character -> INVALID_VALUE (prevents PG jsonb 22P05 500)
+        assertFieldError(() -> validator.validate(layout, List.of(
+                new DashboardRequests.FilterInput("f1", "A", DashboardFilterType.SELECT, true, 10L, 101L, null,
+                        nodes("[\"华东\", \"bad\\u0000val\"]")))),
+                "filters[0].defaultValues[1]", FieldErrorItem.INVALID_VALUE);
+
         // INTEGER SELECT with decimal default -> TYPE_MISMATCH
         assertFieldError(() -> validator.validate(layout, List.of(
                 new DashboardRequests.FilterInput("f1", "A", DashboardFilterType.SELECT, false, 10L, 102L, null,

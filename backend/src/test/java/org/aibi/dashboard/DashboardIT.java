@@ -25,6 +25,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.aibi.TestcontainersConfig;
 import org.aibi.common.crypto.CredentialCipher;
+import org.aibi.common.reference.ReferenceProvider;
+import org.aibi.common.reference.ReferencedType;
+import org.aibi.common.reference.References;
+import org.aibi.common.reference.ResourceType;
 import org.aibi.datasource.metadata.MetadataSyncService;
 import org.aibi.support.ApiClient;
 import org.aibi.support.SampleMysql;
@@ -101,6 +105,9 @@ class DashboardIT {
 
     @Autowired
     MetadataSyncService sync;
+
+    @Autowired
+    List<ReferenceProvider> referenceProviders;
 
     ApiClient admin;
     long adminId;
@@ -353,6 +360,14 @@ class DashboardIT {
                 "filters", List.of(selectFilter("f-ex", "区域", false, pgOrders.id(), pgOrders.field("region"),
                         List.of(chartId), List.of()))))),
                 "filters[0].excludedChartIds[0]", "NOT_FOUND");
+
+        // NUL character in string defaultValues -> 400 INVALID_VALUE (never PG jsonb 22P05 500)
+        assertValidationError(admin.send(postJson("/api/dashboards", Map.of(
+                "name", "含空字符默认值",
+                "layout", List.of(),
+                "filters", List.of(selectFilter("f-nul", "区域", false, pgOrders.id(), pgOrders.field("region"),
+                        List.of(), List.of("bad\u0000value")))))),
+                "filters[0].defaultValues[0]", "INVALID_VALUE");
     }
 
     // ---- 4. US-70 pagination, sort, search & wildcard escaping ---------------------------------
@@ -656,6 +671,54 @@ class DashboardIT {
         assertThat(editorA.send(delete("/api/charts/" + chartOnSql)).statusCode()).isEqualTo(204);
         assertThat(admin.send(delete("/api/datasets/" + sqlDs.id())).statusCode()).isEqualTo(204);
         assertThat(admin.send(delete("/api/users/" + ownerBId)).statusCode()).isEqualTo(204);
+    }
+
+    @Test
+    void allFourDashboardReferenceProvidersTruncateAtLimitOneAndCountDistinct() throws Exception {
+        long ownerId = createUser("EDITOR", "截断测试所有者");
+        ApiClient owner = loginAs(ownerId);
+        DatasetFixture ds = createTableDataset(admin, pgDatasourceId, "t183-trunc-ds", "sales_orders");
+        long regionFieldId = ds.field("region");
+        long chartId = createChart(admin, "t183-trunc-chart", kpiSumSpec(ds.id(), ds.field("amount"))).get("id").asLong();
+
+        // Create 2 dashboards owned by ownerId, each placing chartId and binding 2 filters to (ds, regionFieldId)
+        // (4 dashboard_filter_usage rows across 2 distinct dashboards).
+        List<Map<String, Object>> twoFiltersSameField = List.of(
+                selectFilter("f1", "区域1", false, ds.id(), regionFieldId, List.of(), List.of()),
+                selectFilter("f2", "区域2", true, ds.id(), regionFieldId, List.of(), List.of()));
+        long d1 = okStatus(owner.send(postJson("/api/dashboards", Map.of(
+                "name", "截断看板1",
+                "layout", List.of(layoutItem(chartId, 0, 0, 6, 4)),
+                "filters", twoFiltersSameField))), 201).get("id").asLong();
+        okStatus(owner.send(postJson("/api/dashboards", Map.of(
+                "name", "截断看板2",
+                "layout", List.of(layoutItem(chartId, 0, 0, 6, 4)),
+                "filters", twoFiltersSameField))), 201);
+
+        Map<ReferencedType, ReferenceProvider> dashboardProviders = new HashMap<>();
+        for (ReferenceProvider provider : referenceProviders) {
+            if (provider.getClass().getPackageName().equals("org.aibi.dashboard.references")) {
+                dashboardProviders.put(provider.referencedType(), provider);
+            }
+        }
+        assertThat(dashboardProviders).containsOnlyKeys(
+                ReferencedType.CHART, ReferencedType.DATASET, ReferencedType.DATASET_FIELD, ReferencedType.USER);
+
+        // limit = 1 triggers the count(*) / count(DISTINCT dashboard_id) fallback on every provider.
+        Map<ReferencedType, Long> targets = Map.of(
+                ReferencedType.CHART, chartId,
+                ReferencedType.DATASET, ds.id(),
+                ReferencedType.DATASET_FIELD, regionFieldId,
+                ReferencedType.USER, ownerId);
+        for (Map.Entry<ReferencedType, Long> entry : targets.entrySet()) {
+            References refs = dashboardProviders.get(entry.getKey()).find(entry.getValue(), 1);
+            assertThat(refs.total()).as("distinct total for %s", entry.getKey()).isEqualTo(2L);
+            assertThat(refs.references()).as("truncated list for %s", entry.getKey()).hasSize(1);
+            assertThat(refs.references().getFirst().type()).isEqualTo(ResourceType.DASHBOARD);
+            assertThat(refs.references().getFirst().id()).isEqualTo(d1);
+            assertThat(refs.references().getFirst().ownerId()).isEqualTo(ownerId);
+            assertThat(refs.references().getFirst().ownerName()).isEqualTo("截断测试所有者");
+        }
     }
 
     // ---- 8. PRD §2.3 full authorization, ownership, CSRF & VIEWER filter-injection matrix ------
