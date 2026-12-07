@@ -3,12 +3,14 @@
 新会话接手：在本目录启动，先读本文件和 [CLAUDE.md](CLAUDE.md)，再 `gh issue list` / `gh pr list` 看看板。
 
 ## 当前状态
-- 阶段：**v1.0 已发布（G4 2026-12-07）**，下一阶段 F「变更与演进」待启动。Sprint 4 记录见 [Sprint-4.md](docs/05-迭代/Sprint-4.md)，关口决策见 [关口记录](docs/07-工作流/关口记录.md)。
-- **G3（Sprint 4，2026-12-07）**：通过。计划 17.75 当量全部完成，v1.0 累计 73.25 / 73.25，R = 1.0。标准版 63 项全部交付，用了 4 个 Sprint（上限 6）。#216（P2 bug）豁免「0 未决产品 bug」。
-- **G4（2026-12-07）**：发布 v1.0。打 git tag `v1.0.0` 并建 GitHub Release（附 CHANGELOG）。镜像不推 GHCR，由使用者按 `docker-compose.release.yml` 本地构建。
-- **遗留**：9 个 P2 小项转入 Milestone `v1.1`，包括 `#155`、`#131`、`#126`、`#9`、`#8`、`#89`、`#85`、`#216`、`#217`。
-- **演示环境**：本机 `aibi`（`http://localhost:18100`）已按 main 重建，元数据库卷从 v5 自动升到 v6。不用时 `docker compose stop`，**不要** `down -v`。
-- **本机镜像**：`aibi-backend:v1.0.0`、`aibi-frontend:v1.0.0` 构建自 `c39396f`。
+- 阶段：**F 变更与演进**。v1.0 已发布（G4 2026-12-07）。CR-001「内置演示数据」已完成（2026-12-08）。
+- **CR-001**：`scripts/seed_demo.py` 通过 REST API 一键建立演示数据：4 个用户、2 个数据源、5 个数据集、22 张图表、3 个仪表盘、9 个全局筛选器。可以重复执行、中断后补齐，`--purge --yes` 只清理清单内的资源。说明见[用户手册](docs/08-用户手册.md) §10，变更单见 [CR-001](docs/06-变更/CR-001-演示数据.md)（PR #226），PRD 为 US-92。拆成 4 单：#227 / PR #231、#228 / PR #233、#229 / PR #232、#230 / PR #236，设计回写为 PR #234。
+- **演示环境**：本机 `aibi`（`http://localhost:18100`）已按 main 重建，并灌入了演示数据（36 项，3 个仪表盘 23 张图全部能渲染）。演示用户的密码在本机 `.env` 的 `DEMO_USER_PASSWORD`，管理员账号不变。不用时 `docker compose stop`，**不要** `down -v`。
+- **本机镜像**：`aibi-backend:v1.0.0`、`aibi-frontend:v1.0.0`，构建自 `c39396f`。
+- **v1.1 待办**（Milestone `v1.1`，共 11 项）：
+  - P2 遗留：`#155`、`#131`、`#126`、`#9`、`#8`、`#89`、`#85`、`#216`、`#217`；
+  - CR-001 评审带出：`#235`（seed_demo 删除映射写全、列举固定排序）；
+  - CI 偶发失败：`#237`（`DatasourceFormView.spec` 收尾时报 Unhandled Rejection）。
 
 ## 阶段进度
 | 阶段 | 内容 | 状态 |
@@ -20,13 +22,12 @@
 | G2 | 设计评审 | ✅ 2026-11-30（通过，遗留 #19） |
 | D Sprint | 见 docs/05-迭代/ | Sprint 1 ✅（G3 2026-12-02）；Sprint 2 ✅（G3 2026-12-04）；Sprint 3 ✅（G3 2026-12-06）；Sprint 4 ✅（G3 2026-12-07） |
 | G4 / E | 发布 v1.0 | ✅ 2026-12-07（tag `v1.0.0` + GitHub Release，不推镜像） |
-| F | 变更与演进 | ⬜ |
+| F | 变更与演进 | 🔄 CR-001 演示数据 ✅（2026-12-08） |
 
-## 下一步：F 变更与演进
-0. **先确认 v1.0 已发布**：用 `git ls-remote --tags origin v1.0.0` 和 `gh release view v1.0.0` 检查。tag 和 Release 应在收尾 PR #224 合入后，打在它的合并提交上。如果还没有，先补上：`git tag -a v1.0.0 <合并提交> -m "v1.0.0"`，`git push origin v1.0.0`，再 `gh release create v1.0.0 --notes-file <CHANGELOG 中 1.0.0 一节>`。
-1. 产品负责人确定 F 阶段的目标，比如演练一次需求变更，或者排 v1.1 的 Milestone。
-2. v1.1 的候选项是 Milestone `v1.1` 里的 9 个 P2，以及 PRD 中标为 v1.1 的功能（如 AC-08 审计日志）。
-3. 需求变更先交 architect 做影响分析，经 CR 关口拍板后再拆单。
+## 下一步
+1. 产品负责人决定 v1.1 怎么排：开 v1.1 Sprint 1，消化 Milestone `v1.1` 的 11 项；或者先提新的变更（CR-002）。
+2. 新需求一律按章程 §9 走：先开 `type:cr` issue，architect 写变更单，reviewer 评审，CR 关口拍板，再拆单。
+3. #237 会让 CI 偶发变红，排期时优先处理。遇到时先 `gh run rerun <id> --failed`，不要推空提交。
 
 ## 未决与遗留
 - **#89**（后端 P2，Milestone `v1.1`）：累计评审建议含 MariaDB `@@version_comment`、MySQL 错误原文清洗客户端 IP、PG NaN/Infinity 与超范围年份、PG DATE 截断 Pacific/Apia 偏移、负偏移时区用例、Jackson `USE_BIG_DECIMAL_FOR_FLOATS`、`SpecToIr` `fieldsById()` O(1)、`listSourceColumns` / `previewSourceTable` 注解校验与单语句 `LEFT JOIN`。
