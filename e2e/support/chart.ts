@@ -344,7 +344,8 @@ export async function addFieldToZone(
 /**
  * Verifies the rendered ECharts pie / donut canvas displays every expected region name, formatted
  * amount, and percentage from `expected.json` by sweeping clockwise around the slice ring
- * (`center: ['50%', '55%']`, sampling radius `57.5%` inside both pie `0..70%` and donut `45..70%`).
+ * (`center: ['50%', '55%']`, sampling radius `45%` inside both pie `0..55%` and donut `35..55%`;
+ * keep in sync with `PIE_RADIUS` / `DONUT_RADIUS` in `frontend/src/charts/pie/render.ts`).
  * Waits only for `data-render-state="ready"`, with zero fixed sleeps.
  */
 export async function expectPieChartRenderedRegions(
@@ -367,7 +368,8 @@ export async function expectPieChartRenderedRegions(
   const observed = new Map<string, { formatted: string; percent: number }>()
   const cx = box!.x + box!.width * 0.5
   const cy = box!.y + box!.height * 0.55
-  const ringRadius = (Math.min(box!.width, box!.height) / 2) * 0.575
+  // Mid-ring of the donut (PIE_RADIUS '55%', DONUT_RADIUS ['35%', '55%'] in frontend render.ts).
+  const ringRadius = (Math.min(box!.width, box!.height) / 2) * 0.45
 
   // Sweep clockwise starting just past 12 o'clock (-85 deg) to match ECharts' slice order.
   for (let deg = -85; deg <= 265; deg += 10) {

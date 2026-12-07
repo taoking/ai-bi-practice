@@ -11,6 +11,7 @@ exports[`pie module (US-46) > render snapshot 1`] = `
     },
     "series": [
       {
+        "avoidLabelOverlap": true,
         "center": [
           "50%",
           "55%",
@@ -35,13 +36,17 @@ exports[`pie module (US-46) > render snapshot 1`] = `
         ],
         "label": {
           "formatter": [Function],
+          "minMargin": 2,
+          "overflow": "break",
           "show": true,
         },
         "labelLine": {
+          "length": 8,
+          "length2": 8,
           "show": true,
         },
         "name": "数量（求和）",
-        "radius": "70%",
+        "radius": "55%",
         "type": "pie",
       },
     ],
