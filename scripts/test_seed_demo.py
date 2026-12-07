@@ -11,7 +11,9 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import sys
 import threading
+import tokenize
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -70,6 +72,9 @@ class FakeBI:
         self.faults: Dict[str, int] = {}  # "METHOD /regex" -> how many times to answer 500
         self.csrf_reject_once: set = set()  # "METHOD path" -> answer CSRF_INVALID once
         self.sync_result = "SUCCEEDED"
+        self.reject_login: set = set()  # usernames answered with 401 BAD_CREDENTIALS
+        self.no_session_cookie = False  # login 200 without a usable session (BI_COOKIE_SECURE over http)
+        self.sync_sequence: List[str] = []  # sync statuses served by successive datasource detail GETs
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -155,11 +160,13 @@ class FakeBI:
                 return self.error(403, "CSRF_INVALID")
         if path == "/api/auth/login":
             user = next((u for u in self.users if u["username"].lower() == body["username"].lower()), None)
-            if user is None or user["password"] != body["password"]:
+            if user is None or user["password"] != body["password"] or user["username"] in self.reject_login:
                 return self.error(401, "BAD_CREDENTIALS")
             if not user["enabled"]:
                 return self.error(403, "ACCOUNT_DISABLED")
             token = secrets.token_hex(8)
+            if self.no_session_cookie:
+                return 200, self.public_user(user), []
             self.sessions[token] = user["id"]
             return 200, self.public_user(user), [f"BI_SESSION={token}; Path=/; HttpOnly"]
         me = next((u for u in self.users if u["id"] == self.sessions.get(jar.get("BI_SESSION", ""))), None)
@@ -236,6 +243,8 @@ class FakeBI:
             if action == "sync":
                 ds["sync"] = {"status": self.sync_result, "truncated": False}
                 return 200, ds["sync"], []
+            if self.sync_sequence:
+                ds["sync"] = {"status": self.sync_sequence.pop(0), "truncated": False}
             return 200, ds, []
         if kind == "datasets":
             return self.dataset(method, rid, action, action2, query, body, me)
@@ -471,11 +480,69 @@ class ManifestTest(unittest.TestCase):
             self.assertTrue(ok, "some manifest chart spec fails the ChartSpec schema (see output above)")
 
 
+def pep701_problems(source: str) -> List[str]:
+    """f-string syntax that only Python 3.12+ accepts (PEP 701) and `feature_version` does not catch:
+    a quote inside a replacement field equal to the enclosing (non-triple) quote, a backslash or a
+    comment inside a replacement field. Needs the 3.12+ tokenizer (FSTRING_START tokens); on older
+    interpreters such source does not parse at all, so `ast.parse` already fails there."""
+    if not hasattr(tokenize, "FSTRING_START"):
+        return []
+    problems: List[str] = []
+    open_quotes: List[str] = []  # quote of every enclosing f-string, innermost last
+    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+        where = f"line {tok.start[0]}"
+        if tok.type == tokenize.FSTRING_START:
+            quote = tok.string.lstrip("fFrRbB")
+            if any(len(q) == 1 and q == quote[0] for q in open_quotes):
+                problems.append(f"{where}: nested f-string reuses the enclosing quote")
+            open_quotes.append(quote)
+        elif tok.type == tokenize.FSTRING_END:
+            open_quotes.pop()
+        elif open_quotes and tok.type != tokenize.FSTRING_MIDDLE:
+            if tok.type == tokenize.STRING:
+                quote = tok.string.lstrip("fFrRbBuU")[:1]
+                if any(len(q) == 1 and q == quote for q in open_quotes):
+                    problems.append(f"{where}: string in a replacement field reuses the enclosing quote")
+            if "\\" in tok.string:
+                problems.append(f"{where}: backslash in a replacement field")
+            if tok.type == tokenize.COMMENT:
+                problems.append(f"{where}: comment in a replacement field")
+    return problems
+
+
+PEP701_BAD = [
+    'x = f"{d["a"]}"\n',
+    "x = f'{f'{a}'}'\n",
+    "x = f\"{'\\n'.join(a)}\"\n",
+    'x = f"{a  # c\n}"\n',
+]
+PEP701_GOOD = [
+    "x = f\"{d['a']}\"\n",
+    'x = f"""{d["a"]}"""\n',
+    'x = f"{a!r:>{w}}"\n',
+]
+
+
 class CompatTest(unittest.TestCase):
+    """Python 3.9 compatibility (CR-001 §3.5). Limits: CI runs 3.12, and `feature_version=(3, 9)` only
+    applies the 3.9 grammar rules the running parser still knows, so PEP 701 f-strings are checked
+    separately with the tokenizer (`pep701_problems`) and post-3.9 stdlib APIs with a deny-list. A
+    manual run on Python 3.9 (macOS /usr/bin/python3) stays on the review checklist."""
+
     SOURCE = (Path(__file__).resolve().parent / "seed_demo.py").read_text(encoding="utf-8")
 
     def test_parses_as_python_39(self) -> None:
         ast.parse(self.SOURCE, feature_version=(3, 9))
+
+    def test_no_pep701_fstrings(self) -> None:
+        self.assertEqual(pep701_problems(self.SOURCE), [])
+
+    @unittest.skipIf(sys.version_info < (3, 12), "PEP 701 samples only tokenize on 3.12+")
+    def test_pep701_checker_catches_312_only_fstrings(self) -> None:
+        for bad in PEP701_BAD:
+            self.assertTrue(pep701_problems(bad), bad)
+        for good in PEP701_GOOD:
+            self.assertEqual(pep701_problems(good), [], good)
 
     def test_future_annotations_first(self) -> None:
         body = ast.parse(self.SOURCE).body
@@ -512,6 +579,11 @@ class EnvParseTest(unittest.TestCase):
         ])
         self.assertEqual(sd.parse_env_text(text), {"BI_ADMIN_USERNAME": "admin",
                                                    "DEMO_USER_PASSWORD": "Demo-Passw0rd", "BI_HTTP_PORT": "18100"})
+
+    def test_comment_only_value_is_empty(self) -> None:
+        text = "DEMO_USER_PASSWORD= # 注释\nBI_ADMIN_PASSWORD=\t#x\nBI_ADMIN_USERNAME=#admin\n"
+        self.assertEqual(sd.parse_env_text(text), {"DEMO_USER_PASSWORD": "", "BI_ADMIN_PASSWORD": "",
+                                                   "BI_ADMIN_USERNAME": "#admin"})
 
     def test_value_problems(self) -> None:
         self.assertIsNone(sd.env_value_problem("plain-Value1#notacomment"))
@@ -566,6 +638,22 @@ class PreflightTest(SeedCase):
             self.assertIn(f".env 中 {key}", err)
         self.assertIn("进程环境变量", err)
         self.assertEqual(self.fake.log, [])
+
+    def test_comment_only_env_value_counts_as_missing(self) -> None:
+        env = dict(self.environ)
+        del env["DEMO_USER_PASSWORD"]
+        self.env_file.write_text("DEMO_USER_PASSWORD= # 演示密码\n", encoding="utf-8")
+        code, _, err = self.run_seed(environ=env)
+        self.assertEqual(code, 2)
+        self.assertIn("缺少 DEMO_USER_PASSWORD", err)
+        self.assertEqual(self.fake.log, [])
+
+    def test_no_session_cookie_suggests_https(self) -> None:
+        self.fake.no_session_cookie = True
+        code, _, err = self.run_seed()
+        self.assertEqual(code, 2)
+        self.assertIn("改用 https", err)
+        self.assertEqual(self.fake.writes(), [("POST", "/api/auth/login")])
 
     def test_process_env_wins_over_env_file(self) -> None:
         self.env_file.write_text("DEMO_USER_PASSWORD='bad $ value'\nBI_ADMIN_PASSWORD=Wrong-Passw0rd\n",
@@ -679,6 +767,115 @@ class EngineTest(SeedCase):
         self.assertIn(("POST", "/api/datasets/sql/dry-run"), self.fake.writes())
         self.assertTrue({p for _, p in self.fake.writes()} <= DRY_RUN_WHITELIST)
 
+    def test_dry_run_does_not_execute_repairs(self) -> None:
+        """Every repair branch (field PUT, disable, sync, password reset) only reports in --dry-run."""
+        self.seed_full()
+        d1 = next(d for d in self.fake.datasets if d["name"] == "演示-销售订单（PG）")
+        for f in d1["fields"]:
+            f.update(sd.default_field(f))
+        d1_before = json.dumps(d1, sort_keys=True)
+        self.fake.user_by_name("demo-disabled")["enabled"] = True
+        s1 = next(d for d in self.fake.datasources if d["name"] == "演示-示例库（PG）")
+        s1["sync"] = {"status": "FAILED", "truncated": False, "errorMessage": "fake"}
+        for name in ("demo-editor2", "demo-viewer"):
+            self.fake.user_by_name(name)["password"] = "Older-Passw0rd"
+        passwords = {u["username"]: u["password"] for u in self.fake.users}
+
+        code, out, err = self.run_seed("--dry-run", "--reset-demo-passwords")
+        self.assertEqual(code, 0, out + err)
+        writes = {p for _, p in self.fake.writes()}
+        self.assertTrue(writes <= DRY_RUN_WHITELIST, writes)
+        self.assertEqual(json.dumps(d1, sort_keys=True), d1_before)
+        self.assertTrue(self.fake.user_by_name("demo-disabled")["enabled"])
+        self.assertEqual(s1["sync"]["status"], "FAILED")
+        self.assertEqual({u["username"]: u["password"] for u in self.fake.users}, passwords)
+        for name in ("演示-销售订单（PG）", "演示-示例库（PG）", "demo-disabled", "demo-editor", "demo-viewer"):
+            self.assertEqual(self.status_of(out, name), "将补做", name)
+        self.assertEqual(self.status_of(out, "演示-销售订单（MySQL）"), "已做完")
+
+        self.fake.log.clear()
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sd.field_edit_diffs(d1, sd.SALES_FIELD_EDITS), [])
+        self.assertFalse(self.fake.user_by_name("demo-disabled")["enabled"])
+        self.assertEqual(s1["sync"]["status"], "SUCCEEDED")
+
+    def test_running_sync_that_fails_is_not_retriggered_in_dry_run(self) -> None:
+        self.seed_full()
+        s1 = next(d for d in self.fake.datasources if d["name"] == "演示-示例库（PG）")
+        s1["sync"] = {"status": "RUNNING", "truncated": False}
+        self.fake.sync_sequence = ["RUNNING", "FAILED"]
+        code, out, _ = self.run_seed("--dry-run")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "演示-示例库（PG）"), "失败")
+        self.assertTrue({p for _, p in self.fake.writes()} <= DRY_RUN_WHITELIST, self.fake.writes())
+        self.assertEqual(s1["sync"]["status"], "FAILED")
+
+        self.fake.log.clear()
+        s1["sync"] = {"status": "RUNNING", "truncated": False}
+        self.fake.sync_sequence = ["RUNNING", "FAILED"]
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.status_of(out, "演示-示例库（PG）"), "补做")
+        self.assertIn(("POST", f"/api/datasources/{s1['id']}/sync"), self.fake.writes())
+
+    def test_user_lookup_pages_and_ignores_case(self) -> None:
+        self.seed_full()
+        editor = self.fake.user_by_name("demo-editor")
+        self.fake.users.remove(editor)
+        for i in range(150):  # contains-matches for q=demo-editor; the real one ends up on page 2
+            self.fake.users.append(self.fake._user(f"demo-editor-x{i}", "x", "VIEWER", "Filler-Passw0rd"))
+        editor["username"] = "DEMO-Editor"
+        self.fake.users.append(editor)
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.status_of(out, "demo-editor"), "已做完")
+        self.assertNotIn(("POST", "/api/users"), self.fake.writes())
+
+    def test_changed_role_is_deviation(self) -> None:
+        self.seed_full()
+        self.fake.user_by_name("demo-viewer")["role"] = "EDITOR"
+        self.fake.user_by_name("demo-editor2")["role"] = "VIEWER"
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "demo-viewer"), "偏离清单")
+        self.assertEqual(self.status_of(out, "demo-editor2"), "偏离清单")
+        self.assertIn("角色为 EDITOR", out)
+        self.assertEqual({p for _, p in self.fake.writes()}, {"/api/auth/login", "/api/auth/logout"})
+
+    def test_dashboard_missing_chart_is_deviation(self) -> None:
+        self.seed_full()
+        c05 = next(c for c in self.fake.charts if c["name"] == "演示-渠道销售占比")
+        db1 = next(d for d in self.fake.dashboards if d["name"] == "演示-销售总览")
+        db1["layout"] = [i for i in db1["layout"] if i["chartId"] != c05["id"]]
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "演示-销售总览"), "偏离清单")
+        self.assertIn("缺少图表 C05", out)
+        self.assertEqual(self.status_of(out, "演示-区域与品类分析"), "已做完")
+
+    def test_sql_dataset_missing_column_is_deviation(self) -> None:
+        self.seed_full()
+        d4 = next(d for d in self.fake.datasets if d["name"] == "演示-订单与区域经理（SQL·PG）")
+        d4["fields"] = [f for f in d4["fields"] if f["columnName"] != "manager"]
+        self.fake.charts = [c for c in self.fake.charts if c["name"] != "演示-区域经理业绩（SQL）"]
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "演示-订单与区域经理（SQL·PG）"), "偏离清单")
+        self.assertIn("缺少列 manager", out)
+        self.assertEqual(self.status_of(out, "演示-区域经理业绩（SQL）"), "跳过：依赖失败")
+        self.assertNotIn(("POST", "/api/charts"), self.fake.writes())
+
+    def test_editor_login_failure_skips_editor_items_exit_1(self) -> None:
+        self.fake.reject_login.add("demo-editor")
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertIn("[失败] 以 demo-editor 登录", out)
+        self.assertEqual(self.status_of(out, "演示-商品（编辑者）"), "跳过：依赖失败")
+        self.assertEqual(self.status_of(out, "演示-区域与品类分析"), "跳过：依赖失败")
+        self.assertEqual(self.status_of(out, "演示-销售总览"), "新建")
+        self.assertEqual(self.status_of(out, "demo-editor"), "新建")
+
     def test_dataset_field_put_failure_is_completed_on_rerun(self) -> None:
         self.fake.faults[r"PUT /api/datasets/\d+"] = 1
         code, out, _ = self.run_seed()
@@ -728,9 +925,22 @@ class EngineTest(SeedCase):
         self.assertEqual(self.status_of(out, "演示-销售订单（PG）"), "跳过：依赖失败")
         self.assertEqual(self.status_of(out, "演示-销售总览"), "跳过：依赖失败")
         self.fake.sync_result = "SUCCEEDED"
+        timeouts: List[Tuple[str, float]] = []
+        original = sd.Session._send
+
+        def spy(session: Any, method: str, path: str, body: Any, timeout: float = 0) -> Any:
+            timeouts.append((path, timeout))
+            return original(session, method, path, body, timeout)
+
+        sd.Session._send = spy
+        self.addCleanup(setattr, sd.Session, "_send", original)
         code, out, _ = self.run_seed()
         self.assertEqual(code, 0, out)
         self.assertEqual(self.status_of(out, "演示-示例库（PG）"), "补做")
+        sync_timeouts = [t for p, t in timeouts if p.endswith("/sync")]
+        self.assertTrue(sync_timeouts)
+        # the sync POST runs synchronously for up to 120 s on the server (openapi syncDatasourceMetadata)
+        self.assertTrue(all(t > 120 for t in sync_timeouts), sync_timeouts)
         self.assertEqual(self.status_of(out, "演示-销售订单（PG）"), "新建")
 
     def test_deleted_chart_is_recreated_alone(self) -> None:

@@ -40,6 +40,8 @@ DEFAULT_ENV_FILE = ROOT / ".env"
 REQUEST_TIMEOUT_SECONDS = 30
 SYNC_TIMEOUT_SECONDS = 120
 SYNC_POLL_SECONDS = 1.0
+# POST /api/datasources/{id}/sync runs synchronously for up to BI_SYNC_TIMEOUT_SECONDS (120) on the server
+SYNC_REQUEST_TIMEOUT_SECONDS = 150
 PAGE_SIZE = 100
 
 # ====================================================================================================
@@ -357,6 +359,9 @@ class ConfigError(Exception):
 def parse_env_text(text: str) -> Dict[str, str]:
     """Strict subset of Compose `.env`: `KEY=VALUE` lines, `#` comment lines; no quotes, no `$`.
 
+    `KEY= # note` (only a comment after the `=`) reads as an empty value, as in Compose. Values with
+    quotes, `$` or a trailing inline comment are returned as-is and rejected by `env_value_problem`.
+
     Only the keys in ENV_KEYS are returned; anything else is ignored unchecked.
     """
     out: Dict[str, str] = {}
@@ -364,10 +369,12 @@ def parse_env_text(text: str) -> Dict[str, str]:
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
-        key, value = line.split("=", 1)
+        key, raw = line.split("=", 1)
         key = key.strip()
+        # Compose: whitespace + `#` starts an inline comment, so `KEY= # note` is an empty value
+        value = "" if re.match(r"\s+#", raw) else raw.strip()
         if ENV_KEY_RE.match(key) and key in ENV_KEYS:
-            out[key] = value.strip()
+            out[key] = value
     return out
 
 
@@ -497,7 +504,7 @@ class Session:
                 return c.value
         return None
 
-    def _send(self, method: str, path: str, body: Any) -> Tuple[int, Any]:
+    def _send(self, method: str, path: str, body: Any, timeout: float = 0) -> Tuple[int, Any]:
         headers = {"Accept": "application/json"}
         data = None
         if body is not None:
@@ -512,20 +519,24 @@ class Session:
                 headers["X-XSRF-TOKEN"] = token
         req = urllib.request.Request(self.base_url + path, data=data, method=method, headers=headers)
         try:
-            with self.opener.open(req, timeout=REQUEST_TIMEOUT_SECONDS) as res:
+            with self.opener.open(req, timeout=timeout or REQUEST_TIMEOUT_SECONDS) as res:
                 return res.status, _json(res.read())
         except urllib.error.HTTPError as exc:
-            return exc.code, _json(exc.read())
+            try:
+                return exc.code, _json(exc.read())
+            finally:
+                exc.close()
         except (urllib.error.URLError, OSError) as exc:
             reason = getattr(exc, "reason", exc)
             raise ApiError(0, {"code": "NETWORK_ERROR", "message": str(reason)}, method, path)
 
-    def call(self, method: str, path: str, body: Any = None, ok: Tuple[int, ...] = (200,)) -> Any:
-        status, payload = self._send(method, path, body)
+    def call(self, method: str, path: str, body: Any = None, ok: Tuple[int, ...] = (200,),
+             timeout: float = 0) -> Any:
+        status, payload = self._send(method, path, body, timeout)
         if (method != "GET" and status == 403 and isinstance(payload, dict)
                 and payload.get("code") == "CSRF_INVALID"):
             self.refresh_csrf()
-            status, payload = self._send(method, path, body)
+            status, payload = self._send(method, path, body, timeout)
         if status not in ok:
             raise ApiError(status, payload, method, path)
         return payload
@@ -533,8 +544,8 @@ class Session:
     def get(self, path: str) -> Any:
         return self.call("GET", path)
 
-    def post(self, path: str, body: Any = None, ok: Tuple[int, ...] = (200, 201)) -> Any:
-        return self.call("POST", path, body, ok)
+    def post(self, path: str, body: Any = None, ok: Tuple[int, ...] = (200, 201), timeout: float = 0) -> Any:
+        return self.call("POST", path, body, ok, timeout)
 
     def put(self, path: str, body: Any) -> Any:
         return self.call("PUT", path, body)
@@ -618,7 +629,6 @@ class Seeder:
         self.editor: Optional[Session] = None
         self.records: Dict[str, Record] = {}
         self.demo_password = config.get("DEMO_USER_PASSWORD") or ""
-        self.login_failed = False
 
     # ---------- output ----------
 
@@ -639,28 +649,26 @@ class Seeder:
 
     # ---------- lookup ----------
 
-    def find(self, path: str, name: str, owner_id: Optional[int]) -> List[Dict[str, Any]]:
-        """All pages of `?q=name`, then exact (case-sensitive) name + expected owner on the client."""
+    def all_pages(self, path: str, term: str, match: Callable[[Dict[str, Any]], bool]) -> List[Dict[str, Any]]:
+        """Every page of `path?q=term` (until page × size >= total), filtered on the client."""
         found: List[Dict[str, Any]] = []
         page = 1
         while True:
-            data = self.admin.get(f"{path}?q={q(name)}&size={PAGE_SIZE}&page={page}")
+            data = self.admin.get(f"{path}?q={q(term)}&size={PAGE_SIZE}&page={page}")
             items = data.get("items") or []
-            found.extend(i for i in items if i.get("name") == name and i.get("ownerId") == owner_id)
+            found.extend(i for i in items if match(i))
             if not items or page * PAGE_SIZE >= int(data.get("total", 0)):
                 return found
             page += 1
 
+    def find(self, path: str, name: str, owner_id: Optional[int]) -> List[Dict[str, Any]]:
+        """Exact (case-sensitive) name + expected owner; the server's `q` is a contains match."""
+        return self.all_pages(path, name, lambda i: i.get("name") == name and i.get("ownerId") == owner_id)
+
     def find_user(self, username: str) -> List[Dict[str, Any]]:
-        found: List[Dict[str, Any]] = []
-        page = 1
-        while True:
-            data = self.admin.get(f"/api/users?q={q(username)}&size={PAGE_SIZE}&page={page}")
-            items = data.get("items") or []
-            found.extend(i for i in items if str(i.get("username", "")).lower() == username.lower())
-            if not items or page * PAGE_SIZE >= int(data.get("total", 0)):
-                return found
-            page += 1
+        """Usernames are unique case-insensitively (US-05)."""
+        return self.all_pages("/api/users", username,
+                              lambda i: str(i.get("username", "")).lower() == username.lower())
 
     def owner(self, owner: str) -> Tuple[Optional[Session], Optional[int], Optional[Record]]:
         """Session and user ID for a manifest owner; for EDITOR also the U1 record (dependency)."""
@@ -783,9 +791,7 @@ class Seeder:
             u1.usable = False
             detail = exc.describe() if isinstance(exc, ApiError) else str(exc)
             self.out.write(f"[{FAILED}] 以 {EDITOR_USERNAME} 登录：{detail}；编辑者名下的资源将跳过\n")
-            u1.notes.append("登录失败")
-            self.login_failed = True
-            return
+            return  # every editor-owned item is then skipped, so the run ends with exit code 1
         self.editor = session
 
     # ---------- datasources ----------
@@ -814,7 +820,8 @@ class Seeder:
                 time.sleep(SYNC_POLL_SECONDS)
                 continue
             if trigger and not triggered and status != "RUNNING":
-                self.admin.post(f"/api/datasources/{ds_id}/sync", None, ok=(200,))
+                self.admin.post(f"/api/datasources/{ds_id}/sync", None, ok=(200,),
+                                timeout=SYNC_REQUEST_TIMEOUT_SECONDS)
                 triggered = True
                 deadline = time.monotonic() + SYNC_TIMEOUT_SECONDS
                 continue
@@ -1106,7 +1113,7 @@ class Seeder:
         self.out.write(f"\n{title}：共 {len(self.records)} 项；" + "，".join(parts) + "\n")
         names = "、".join(u["username"] + ("" if u["enabled"] else "（已禁用）") for u in USERS)
         self.out.write(f"演示账号：{names}；密码为 DEMO_USER_PASSWORD 的值\n")
-        bad = self.login_failed or any(r.status not in OK_STATUSES for r in self.records.values())
+        bad = any(r.status not in OK_STATUSES for r in self.records.values())
         return 1 if bad else 0
 
 
@@ -1273,7 +1280,7 @@ def main(argv: Optional[List[str]] = None, environ: Optional[Dict[str, str]] = N
             except ApiError as exc:
                 raise ConfigError(f"查询用户失败：{exc.describe()}")
             return seeder.run()
-        except ApiError as exc:  # lookup (GET) failures abort the run
+        except ApiError as exc:  # safety net: every seed_* step already records its own API errors
             err.write(f"[{FAILED}] {exc.method} {exc.path}：{exc.describe()}\n")
             return 1
         finally:
