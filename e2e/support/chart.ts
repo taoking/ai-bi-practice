@@ -1,4 +1,4 @@
-// Shared dataset / chart API helpers and bar-chart assertions for Sprint 3 specs (#149).
+// Shared dataset / chart API helpers and chart assertions for Sprint 3–4 specs (#149, #190).
 import { expect, type Page } from '@playwright/test'
 import type { Api } from './api'
 import { waitForSyncSettled } from './datasource'
@@ -20,17 +20,31 @@ export interface DatasetDto {
   id: number
   name: string
   description: string | null
+  kind: 'TABLE' | 'SQL'
   datasourceId: number
   datasourceName: string
-  sourceType: 'TABLE' | 'SQL'
-  schemaName: string | null
-  tableName: string | null
+  datasourceType: 'POSTGRESQL' | 'MYSQL'
+  source: { schema: string; table: string } | null
+  sql?: string
   ownerId: number
   ownerName: string
   version: number
   updatedAt: string
   fields: DatasetFieldDto[]
   [k: string]: unknown
+}
+
+export interface FieldValuesDto {
+  values: (string | number | boolean)[]
+  truncated: boolean
+}
+
+export interface ResourceRefDto {
+  type: 'DATASOURCE' | 'DATASET' | 'CHART' | 'DASHBOARD'
+  id: number
+  name: string
+  ownerId: number
+  ownerName: string
 }
 
 export interface ChartDto {
@@ -223,4 +237,139 @@ export async function expectBarChartRenderedRegions(page: Page, context: string)
   expect([...observed.entries()], `${context}: rendered ECharts tooltip values`).toEqual(
     expected.map(({ region, formatted }) => [region, formatted]),
   )
+}
+
+/**
+ * Dialect-safe table reference for SQL datasets (JSqlParser 5.4 treats unquoted `sample` as a
+ * keyword, and ADR-006 requires schema-qualified table names on PG).
+ */
+export function sampleTableSqlRef(db: SampleDb, table: string): string {
+  return db === 'pg' ? `"${EXPECTED.schema.pg}"."${table}"` : `\`${table}\``
+}
+
+/** Creates a SQL dataset via API (`POST /api/datasets/sql`, ADMIN only) and returns its full detail. */
+export async function createSqlDatasetApi(
+  api: Api,
+  datasourceId: number,
+  sql: string,
+  name = uniq('e2e-sql-dset-'),
+): Promise<DatasetDto> {
+  const res = await api.post('/api/datasets/sql', { name, datasourceId, sql })
+  expect(res.status(), await res.text()).toBe(201)
+  return (await res.json()) as DatasetDto
+}
+
+/** Builds a valid PIE ChartSpec on `sales_orders`: dimension = `region`, measure = `SUM(amount)`. */
+export function buildRegionAmountPieSpec(
+  dataset: DatasetDto,
+  options: { donut?: boolean; showPercent?: boolean } = {},
+): Record<string, unknown> {
+  const region = dataset.fields.find((f) => f.columnName === 'region')
+  const amount = dataset.fields.find((f) => f.columnName === 'amount')
+  expect(region, 'dataset has region field').toBeTruthy()
+  expect(amount, 'dataset has amount field').toBeTruthy()
+  return {
+    specVersion: 1,
+    datasetId: dataset.id,
+    chartType: 'PIE',
+    dimensions: [{ fieldId: region!.id }],
+    measures: [{ fieldId: amount!.id, aggregation: 'SUM' }],
+    filters: [],
+    options: {
+      donut: options.donut ?? false,
+      showPercent: options.showPercent ?? true,
+    },
+  }
+}
+
+/** Waits for ChartContainer to enter `data-render-state="error"` (US-47). Never uses fixed sleeps. */
+export async function waitForChartError(page: Page): Promise<void> {
+  const container = page.locator('[data-testid="chart-container"]')
+  await expect(container).toBeVisible()
+  await expect(container).toHaveAttribute('data-render-state', 'error')
+}
+
+/** Picks an option from a filterable remote Element Plus el-select by exact name. */
+export async function pickRemoteSelect(page: Page, selectTestId: string, name: string): Promise<void> {
+  const select = page.locator(`[data-test="${selectTestId}"]`)
+  await expect(select).toBeVisible()
+  await select.click()
+  const input = select.locator('input')
+  await input.fill(name)
+  const option = page.locator('.el-select-dropdown__item:visible').filter({ hasText: name }).first()
+  await expect(option).toBeVisible()
+  await option.click()
+}
+
+/** Adds a dataset field to a chart editor channel/filter via its field-panel dropdown menu (US-48). */
+export async function addFieldToZone(
+  page: Page,
+  fieldName: string,
+  zoneKey: 'dimensions' | 'measures' | 'filters',
+): Promise<void> {
+  const fieldItem = page
+    .locator('[data-test="field-item"]')
+    .filter({ has: page.locator('[data-test="field-name"]', { hasText: new RegExp(`^${fieldName}$`) }) })
+  await expect(fieldItem).toHaveCount(1)
+  const fieldId = await fieldItem.getAttribute('data-field-id')
+  expect(fieldId, `field ${fieldName} has data-field-id`).toBeTruthy()
+  await fieldItem.locator('[data-test="field-menu"]').click()
+  const menuItem = page.locator(`[data-test="add-to-${zoneKey}"][data-field-id="${fieldId}"]:visible`)
+  await expect(menuItem).toBeVisible()
+  await menuItem.click()
+}
+
+/**
+ * Verifies the rendered ECharts pie / donut canvas displays every expected region name, formatted
+ * amount, and percentage from `expected.json` by sweeping clockwise around the slice ring
+ * (`center: ['50%', '55%']`, sampling radius `57.5%` inside both pie `0..70%` and donut `45..70%`).
+ * Waits only for `data-render-state="ready"`, with zero fixed sleeps.
+ */
+export async function expectPieChartRenderedRegions(
+  page: Page,
+  context: string,
+  expectedRows: readonly { region: string; amount: number; formatted: string }[] = expectedRegionAmounts(),
+): Promise<void> {
+  await waitForChartReady(page)
+  const echart = page.locator('[data-testid="chart-container"] [data-testid="echart"]')
+  const canvas = echart.locator('canvas').first()
+  await expect(canvas).toBeVisible()
+  const box = await canvas.boundingBox()
+  expect(box, `${context}: canvas bounding box`).not.toBeNull()
+  expect(box!.width, `${context}: canvas width`).toBeGreaterThan(100)
+  expect(box!.height, `${context}: canvas height`).toBeGreaterThan(100)
+
+  const tooltip = echart.locator(':scope > div').last()
+  const observed = new Map<string, { formatted: string; percent: number }>()
+  const cx = box!.x + box!.width * 0.5
+  const cy = box!.y + box!.height * 0.55
+  const ringRadius = (Math.min(box!.width, box!.height) / 2) * 0.575
+
+  // Sweep clockwise starting just past 12 o'clock (-85 deg) to match ECharts' slice order.
+  for (let deg = -85; deg <= 265; deg += 10) {
+    const rad = (deg * Math.PI) / 180
+    const x = cx + Math.cos(rad) * ringRadius
+    const y = cy + Math.sin(rad) * ringRadius
+    await page.mouse.move(x, y)
+    const text = (await tooltip.textContent().catch(() => ''))?.trim() ?? ''
+    if (!text) continue
+    // pieTooltip format: `amount（求和）<br/><marker><region>：<number> (<percent>%)`
+    const match = /^amount（求和）(.+?)：([0-9.]+)\(([0-9.]+)%\)$/.exec(text.replace(/\s+/g, ''))
+    if (match) {
+      observed.set(match[1], { formatted: match[2], percent: Number(match[3]) })
+    }
+  }
+
+  expect(
+    [...observed.entries()].map(([region, v]) => [region, v.formatted]),
+    `${context}: rendered pie/donut ECharts tooltip values`,
+  ).toEqual(expectedRows.map(({ region, formatted }) => [region, formatted]))
+
+  const totalAmount = expectedRows.reduce((sum, r) => sum + r.amount, 0)
+  for (const row of expectedRows) {
+    const got = observed.get(row.region)
+    expect(got, `${context}: missing slice ${row.region}`).toBeTruthy()
+    const expectedPct = (row.amount / totalAmount) * 100
+    expect(Math.abs(got!.percent - expectedPct), `${context}: ${row.region} percent`).toBeLessThanOrEqual(0.05)
+  }
 }
