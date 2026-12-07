@@ -36,6 +36,8 @@ E2E_PROJECT=aibi-e2e-qa190v1 E2E_HTTP_PORT=18190 E2E_PULL=never \
 
 `E2E_MANUAL_SCREENSHOTS` 必须是绝对路径；不设时用例照常跑，不出图。用例通过后目录里有 `01-login.png` 到 `07-dashboard-filter.png` 和 `metadata.json`（生成时的提交、用例名与每张图对应的步骤）。截图来自真实示例库和已保存的仪表盘，视口 1280 × 960；截图名固定，手册直接引用，改名要同步改手册。
 
+截图模式下数据源、数据集、图表、仪表盘用固定名字（不加随机后缀），只能在刚重置的环境上跑。要用上面的 `npm test`（先重置环境），不要用 `test:only` 在已有数据的环境上生成截图。
+
 ## 安全规则（`scripts/env.sh`）
 
 - 项目名不匹配上面的正则 → 退出码 2，不执行任何 docker 命令。

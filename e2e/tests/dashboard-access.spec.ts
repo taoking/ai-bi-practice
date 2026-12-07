@@ -84,7 +84,7 @@ test.describe('#190 仪表盘权限与 CSRF', () => {
     }
   })
 
-  test('#190 非所有者 EDITOR 改删仪表盘 → 403，允许查看与使用别人的图表建自己的仪表盘', async () => {
+  test('#190 非所有者 EDITOR 改删仪表盘 → 403，允许列表与详情查看、使用别人的图表建自己的仪表盘', async () => {
     const f = await fixture(admin)
     const user = await seedUser(admin, 'EDITOR', 'e2e-dash-acl-')
     const editor = await Api.login(user.username, user.password)
@@ -95,6 +95,11 @@ test.describe('#190 仪表盘权限与 CSRF', () => {
         })
       }
       await expectUnchanged(admin, f)
+      const listed = await editor.get(`${DASHBOARDS}?q=${encodeURIComponent(f.dashboard.name)}`)
+      expect(listed.status(), await listed.text()).toBe(200)
+      expect(await listed.json()).toMatchObject({
+        total: 1, items: [{ id: f.dashboard.id, ownerId: f.dashboard.ownerId, chartCount: 1 }],
+      })
       expect(await getDashboard(editor, f.dashboard.id)).toEqual(f.dashboard)
       const own = await createDashboardApi(editor, f.dashboard.layout, [])
       expect(own.ownerId).toBe(user.id)

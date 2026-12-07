@@ -100,9 +100,10 @@ test('#190 US-33 / US-72 仪表盘筛选引用的数据集与 SQL 字段受保�
 
 test('#190 US-72 只拥有仪表盘的用户删除失败，弹窗列出仪表盘并跳转', async ({ page }) => {
   const admin = await Api.admin()
-  const owner = await seedUser(admin, 'EDITOR', 'e2e-dash-ref-')
-  const editor = await Api.login(owner.username, owner.password)
+  let editor: Api | undefined
   try {
+    const owner = await seedUser(admin, 'EDITOR', 'e2e-dash-ref-')
+    editor = await Api.login(owner.username, owner.password)
     const dashboard = await createDashboardApi(editor, [], [])
     await uiLogin(page, ADMIN.username, ADMIN.password)
     await page.goto('/users')
@@ -120,7 +121,7 @@ test('#190 US-72 只拥有仪表盘的用户删除失败，弹窗列出仪表盘
       username: owner.username, displayName: owner.displayName, role: 'EDITOR', enabled: true, version: owner.version,
     })
   } finally {
-    await editor.dispose()
+    await editor?.dispose()
     await admin.dispose()
   }
 })

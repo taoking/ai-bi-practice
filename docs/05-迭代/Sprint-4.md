@@ -107,6 +107,8 @@ architect：                                                 #191 设计回写�
 
 #190，2026-12-07，基线 `main` `6d9d7eb`（Sprint 4 计划内后端 #180～#183、前端 #184～#189 全部合入，另含 bug 修复 #207（PR #209）、#210（PR #211））。分两批：第一批 PR #204（SQL 数据集、安全对抗、饼/环图、删除引用保护、SQL 数据集越权），第二批即本 PR（两库主链路、栅格持久化、全局筛选器、仪表盘越权、截图、本报告）。本机：Docker 29.4.2，JDK 21.0.10，Node 26.10.0（项目要求 24，CI 用 24），Python 3.14.6。
 
+**#218 跟进（2026-12-07，基线 `main` `f4677cc`，含 #213 修复 PR #215）**：按 PR #214 评审建议补了非所有者 EDITOR 调 `GET /api/dashboards` 列表的断言、`dashboard-references.spec.ts` 用户删除用例的会话释放；重新生成了全部手册截图；本节 §7.1、§7.4、§7.7～§7.9 随之更新。
+
 ### 7.1 结果总览
 
 | 项 | 命令 / 方式 | 结果 |
@@ -119,6 +121,8 @@ architect：                                                 #191 设计回写�
 | 期望值核对 | `python3 sample-data/generate.py --check` + `python3 sample-data/verify.py` | 生成文件无漂移；独立核对 93 / 93（27 秒） |
 | 文档链接检查 | `python3 scripts/check_links.py` | 通过（202 条相对链接） |
 | CI（对照） | `main` `6d9d7eb` 的 CI 运行 [47810250611](https://github.com/taoking/ai-bi-practice/actions/runs/47810250611)（Node 24，`CONTRACT_SPRINT=4`） | `backend`、`frontend`、`e2e`、`contract`、`docs` 全绿 |
+
+**#215 合入后回归（#218）**：`main` `f4677cc` 上 `E2E_PROJECT=aibi-e2e-qa218 E2E_HTTP_PORT=18218 E2E_PULL=never npm test` 全量 **163 条，通过 163，失败 0，跳过 0，无 fixme / flaky**（3.3 分钟，含本次补的断言）；`main` `f4677cc` 的 CI 运行 [47817132474](https://github.com/taoking/ai-bi-practice/actions/runs/47817132474) 全绿；截图模式（`E2E_MANUAL_SCREENSHOTS`，PG 主链路）单独跑 1 / 1 通过，重新生成的 `06-dashboard.png` 中饼图 5 个外侧标签（区域名 + 百分比）完整显示，无省略号。
 
 同一套用例在 `47e9169`（#211 合入前）上也跑过一轮全量 162 / 162 通过；新增的 #210 回归用例在 `47e9169` 上失败（卡片刷新不重新读取图表规格），在 `6d9d7eb` 上通过，说明它能拦住这个缺陷。
 
@@ -155,7 +159,7 @@ architect：                                                 #191 设计回写�
 | `POST /api/dashboards/{id}/charts/{chartId}/data` | 有 | 有 | — | — | VIEWER 200 且结果对齐 `expected.json`；传另一仪表盘的 `filterId` → 400 `VALIDATION_FAILED`（`NOT_FOUND`） |
 | `GET /api/dashboards/{id}/filters/{filterId}/values` | 有 | 不适用 | — | — | VIEWER 200，候选值为 5 个区域；别的仪表盘的 `filterId` → 404 |
 
-SQL 数据集与字段取值在 `access-control.spec.ts`（第一批 +9 条），仪表盘在 `dashboard-access.spec.ts`（本批 5 条）。
+SQL 数据集与字段取值在 `access-control.spec.ts`（第一批 +9 条），仪表盘在 `dashboard-access.spec.ts`（本批 5 条）。非所有者 EDITOR 调 `GET /api/dashboards` 列表 200 的断言由 #218 补进「非所有者 EDITOR 改删仪表盘」用例（按名字搜索，`total = 1`，返回别人的仪表盘），用例条数不变。
 
 ### 7.5 期望值核对
 
@@ -177,7 +181,7 @@ SQL 数据集与字段取值在 `access-control.spec.ts`（第一批 +9 条）�
 
 ### 7.7 用户手册截图（供 #192）
 
-`docs/08-用户手册-img/` 下 7 张 PNG（1280 × 960，单张 13～165 KB）：`01-login`、`02-datasource`、`03-table-dataset`、`04-sql-dataset`、`05-chart`、`06-dashboard`、`07-dashboard-filter`，另有 `metadata.json` 记录生成时的提交（`6d9d7eb`）和每张图对应的步骤。全部由 PG 主链路用例在真实示例库上生成，截图前确认无消息提示与多余 tooltip（07 保留饼图 tooltip，显示华东金额）；未出现密码等敏感信息。重新生成方法见 [e2e/README.md](../../e2e/README.md)「用户手册截图」。
+`docs/08-用户手册-img/` 下 7 张 PNG（1280 × 960，单张 13～164 KB）：`01-login`、`02-datasource`、`03-table-dataset`、`04-sql-dataset`、`05-chart`、`06-dashboard`、`07-dashboard-filter`，另有 `metadata.json` 记录生成时的提交和每张图对应的步骤。#213 修复后由 #218 在 `f4677cc` 上全部重新生成（`metadata.json` 提交号随之更新）；06 的饼图标签已完整显示。全部由 PG 主链路用例在真实示例库上生成，截图前确认无消息提示与多余 tooltip（07 保留饼图 tooltip，显示华东金额）；未出现密码等敏感信息。重新生成方法见 [e2e/README.md](../../e2e/README.md)「用户手册截图」。
 
 ### 7.8 发现的问题
 
@@ -185,17 +189,19 @@ SQL 数据集与字段取值在 `access-control.spec.ts`（第一批 +9 条）�
 |---|---|---|---|
 | #210 | P2 | 仪表盘手动刷新时没有同步已保存的图表规格（#208 评审提出） | PR #211 已修复，本轮 E2E 回归通过 |
 | #207 | P2 | SQL 数据集同时移除多个字段时引用总数重复计入 | PR #209 已修复，本轮全量回归通过 |
-| [#213](https://github.com/taoking/ai-bi-practice/issues/213) | P2 | 仪表盘中半宽饼图的百分比标签被截成省略号（1280 宽时 5 个标签有 3 个只剩 `华...` / `...`） | 新开，未修；只影响显示，数值与 tooltip 正确 |
+| [#213](https://github.com/taoking/ai-bi-practice/issues/213) | P2 | 仪表盘中半宽饼图的百分比标签被截成省略号（1280 宽时 5 个标签有 3 个只剩 `华...` / `...`） | PR #215 已修复；#218 在 `f4677cc` 上全量回归通过，手册截图已重新生成 |
+| [#216](https://github.com/taoking/ai-bi-practice/issues/216) | P2 | 饼图扇区标签对维度值多做了一次 HTML 转义，含 `<`、`&` 时显示为 `&lt;`、`&amp;`（tooltip 正常；#215 开发时发现） | 未修；v1.0 之后的后续项，不阻塞发布 |
+| [#217](https://github.com/taoking/ai-bi-practice/issues/217) | P2（feature） | 饼 / 环图按容器宽度切换半径（宽容器 70%、窄容器 55%） | 未做；v1.0 之后的后续项，不阻塞发布 |
 
-无 P0 / P1 未决 bug。
+无 P0 / P1 未决 bug；未决的只有 #216、#217 两个 P2 后续项。
 
 ### 7.9 未覆盖 / 人工与 G3 / G4 结论
 
 - 本机 Node 为 26.10.0；CI 用 Node 24 跑全量（运行 47810250611 全绿）。
 - 未覆盖：拖动 / 缩放只验了一张卡片向右上移动与右边缘缩窄，未覆盖下边缘 / 角缩放、碰撞挤压和最小 2×2 限制（这些在前端组件测试里有）；全局筛选器只验了单选「华东」，多选与默认值走接口层和前端单测；只在 Chromium 上跑。
-- **G3 结论建议**：#190 六条验收标准均满足（主链路两库、SQL 安全对抗、删除引用保护、11 个端点越权、截图产出、全量跑通并出报告）；§1 中 E2E、SQL 安全、US-72、越权、契约（CI `contract` 绿）各项达成。唯一未决 bug #213 为 P2 显示问题。**建议通过 G3**，#213 可在 G4 前修，或作为已知问题写入 `CHANGELOG.md`。
+- **G3 结论建议**：#190 前五条验收标准满足（主链路两库、SQL 安全对抗、删除引用保护、11 个端点越权、截图产出）。第六条（全量跑通、出报告、0 未决产品 bug）：全量跑通、报告已出；本 Sprint 发现的产品 bug #207、#210、#213 均已修复（#213 由 PR #215 修复，#218 回归通过）；剩余 #216（P2 bug）、#217（P2 feature）由统筹定为 v1.0 之后的后续项，不阻塞，待 G3 确认。§1 中 E2E、SQL 安全、US-72、越权、契约（CI `contract` 绿）各项达成。**建议通过 G3**，#216、#217 作为已知问题写入 `CHANGELOG.md`。
 - **G4 发布风险**：
-  1. #213 若不修，用户手册截图 `06-dashboard.png` 会带着被截断的饼图标签，手册与 `CHANGELOG.md` 需说明；修后要重新生成截图。
+  1. #213 已修复，手册截图已在 `f4677cc` 上重新生成。#216（维度值含 `<`、`&` 时饼图扇区标签显示 `&lt;`、`&amp;`）只在维度值含这类字符时出现，示例数据不受影响，需写入 `CHANGELOG.md` 已知问题。
   2. #192（用户手册）、#193（发布制品）尚未完成；#193 的 `v1.0.0` 镜像需在发布前用 `E2E_PULL=never` 对发布镜像再跑一次全量 E2E。
   3. Sprint 3 遗留 7 个 P2 小项（#155、#131、#126、#89、#85、#9、#8）都是 CI / 测试收尾，不影响功能，建议列入已知问题或下个版本。
 
