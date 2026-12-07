@@ -1,0 +1,290 @@
+package org.aibi.dashboard;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.aibi.chart.api.ChartDirectory;
+import org.aibi.chart.api.ChartSnapshot;
+import org.aibi.chart.api.ChartSummary;
+import org.aibi.common.error.ApiException;
+import org.aibi.common.error.ErrorCode;
+import org.aibi.common.error.FieldErrorItem;
+import org.aibi.common.error.NotFoundDetails;
+import org.aibi.common.error.ValidationFailedException;
+import org.aibi.common.persistence.IntegrityViolations;
+import org.aibi.common.persistence.OptimisticLocks;
+import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.OwnershipGuard;
+import org.aibi.common.web.PageQuery;
+import org.aibi.common.web.PageResult;
+import org.aibi.query.QueryService;
+import org.aibi.query.request.ChartQuery;
+import org.aibi.query.request.ExtraFilterException;
+import org.aibi.query.request.FieldValuesQuery;
+import org.aibi.query.request.QueryContext;
+import org.aibi.query.request.QueryEntry;
+import org.aibi.query.result.FieldValues;
+import org.aibi.query.result.QueryResult;
+import org.aibi.user.api.UserDirectory;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Dashboard CRUD, chart data execution with global filters, and filter candidate value enumeration (PRD US-60～US-63,
+ * US-35, US-70, US-72, US-73; openapi tag {@code dashboards}).
+ *
+ * <p>Writes follow 数据模型 §1.1: validate layout and filters after role / 404 / ownership / version checks, write the
+ * {@code dashboard} aggregate root first, then rewrite {@code dashboard_chart} and {@code dashboard_filter_usage} in
+ * the same transaction. Data endpoints ({@link #getChartData}, {@link #listFilterValues}) intentionally run without an
+ * outer metadata transaction so slow user queries never hold a metadata DB connection (架构 §2.6.1).
+ */
+@Service
+public class DashboardService {
+
+    private static final Logger log = LoggerFactory.getLogger(DashboardService.class);
+
+    static final String DATE_RANGE_VALUES_UNSUPPORTED_MESSAGE = "日期范围筛选器不支持查询候选值";
+    private static final String OWNER_FOREIGN_KEY = "fk_dashboard_owner_id";
+    private static final String CHART_FOREIGN_KEY = "fk_dashboard_chart_chart_id";
+    private static final Set<String> FILTER_USAGE_FOREIGN_KEYS = Set.of(
+            "fk_dashboard_filter_usage_dataset_id", "fk_dashboard_filter_usage_field");
+
+    private final DashboardRepository repository;
+    private final DashboardQueries queries;
+    private final DashboardUsageWriter usageWriter;
+    private final DashboardValidator validator;
+    private final FilterValueResolver filterValueResolver;
+    private final ChartDirectory charts;
+    private final UserDirectory users;
+    private final QueryService queryService;
+    private final OwnershipGuard ownership;
+    private final Clock clock;
+
+    DashboardService(DashboardRepository repository, DashboardQueries queries, DashboardUsageWriter usageWriter,
+            DashboardValidator validator, FilterValueResolver filterValueResolver, ChartDirectory charts,
+            UserDirectory users, QueryService queryService, OwnershipGuard ownership, Clock clock) {
+        this.repository = repository;
+        this.queries = queries;
+        this.usageWriter = usageWriter;
+        this.validator = validator;
+        this.filterValueResolver = filterValueResolver;
+        this.charts = charts;
+        this.users = users;
+        this.queryService = queryService;
+        this.ownership = ownership;
+        this.clock = clock;
+    }
+
+    /** PRD §2.6, US-60, US-70; {@code ownerName} costs one extra query per page (ADR-005 rule 10). */
+    @Transactional(readOnly = true)
+    public PageResult<DashboardResponse.Summary> list(PageQuery query) {
+        PageResult<DashboardQueries.SummaryRow> page = queries.list(query);
+        List<DashboardQueries.SummaryRow> rows = page.items();
+        Map<Long, String> owners = users.findDisplayNames(
+                rows.stream().map(DashboardQueries.SummaryRow::ownerId).distinct().toList());
+        return page.map(row -> DashboardResponse.Summary.from(row, owners.get(row.ownerId())));
+    }
+
+    /**
+     * openapi {@code createDashboard}: validates layout and filters (400 {@code VALIDATION_FAILED}), inserts
+     * {@code dashboard} root, and writes {@code dashboard_chart} and {@code dashboard_filter_usage} in one transaction.
+     */
+    @Transactional
+    public DashboardResponse create(DashboardRequests.Create request, CurrentUser actor) {
+        DashboardValidator.Validated validated = validator.validate(request.layout(), request.filters());
+        Instant now = now();
+        Dashboard toSave = Dashboard.create(
+                request.name().strip(),
+                request.description(),
+                new DashboardLayoutJson(validated.layout()),
+                new DashboardFiltersJson(validated.filters()),
+                actor.id(),
+                now);
+        Dashboard saved = saveRoot(toSave);
+        replaceUsages(saved.id(), validated.layout(), validated.filters());
+        log.info("dashboard created id={} charts={} filters={}", saved.id(), validated.layout().size(),
+                validated.filters().size());
+        return response(saved, validated.chartSummaries());
+    }
+
+    /** openapi {@code getDashboard}: visible to all roles, includes layout, filters and ordered chart summaries. */
+    @Transactional(readOnly = true)
+    public DashboardResponse get(long id) {
+        Dashboard dashboard = load(id);
+        List<Long> chartIds = dashboard.layout().items().stream().map(DashboardLayoutItem::chartId).toList();
+        Map<Long, ChartSummary> chartSummaries = chartIds.isEmpty() ? Map.of() : charts.findSummaries(chartIds);
+        return response(dashboard, chartSummaries);
+    }
+
+    /**
+     * openapi {@code updateDashboard}: 404 → 403 not the owner → 409 {@code VERSION_CONFLICT} → 400 business
+     * validation ({@code DashboardWriteFields}) → versioned root update, then rewrite derived index tables.
+     */
+    @Transactional
+    public DashboardResponse update(long id, DashboardRequests.Update request, CurrentUser actor) {
+        Dashboard current = load(id);
+        ownership.requireCanModify(current, actor);
+        OptimisticLocks.requireVersion(request.version(), current.version());
+        DashboardValidator.Validated validated = validator.validate(request.layout(), request.filters());
+        Dashboard changed = current.withChanges(
+                request.name().strip(),
+                request.description(),
+                new DashboardLayoutJson(validated.layout()),
+                new DashboardFiltersJson(validated.filters()),
+                request.version(),
+                now());
+        Dashboard saved = OptimisticLocks.save(() -> saveRoot(changed), () -> queries.findVersion(id),
+                NotFoundDetails.ResourceType.DASHBOARD);
+        replaceUsages(saved.id(), validated.layout(), validated.filters());
+        log.info("dashboard updated id={} charts={} filters={}", id, validated.layout().size(),
+                validated.filters().size());
+        return response(saved, validated.chartSummaries());
+    }
+
+    /**
+     * openapi {@code deleteDashboard}: 404 → 403 not the owner → delete (dashboards have no referrers;
+     * {@code dashboard_chart} and {@code dashboard_filter_usage} cascade automatically, charts themselves stay).
+     */
+    @Transactional
+    public void delete(long id, CurrentUser actor) {
+        Dashboard dashboard = load(id);
+        ownership.requireCanModify(dashboard, actor);
+        repository.deleteById(id);
+        log.info("dashboard deleted id={}", id);
+    }
+
+    /**
+     * openapi {@code getDashboardChartData} (PRD US-60, US-63): verifies the chart belongs to the dashboard via
+     * {@code dashboard_chart}, resolves submitted {@code filterValues} via {@link FilterValueResolver}, executes the
+     * saved chart spec with {@code ExtraFilter}s through {@link QueryService}, and attaches {@code ignoredFilterIds}.
+     * No outer {@code @Transactional} so external query execution never holds a metadata DB connection.
+     */
+    public QueryResult getChartData(long dashboardId, long chartId, DashboardRequests.ChartData request,
+            CurrentUser reader) {
+        Dashboard dashboard = load(dashboardId);
+        if (!queries.containsChart(dashboardId, chartId)) {
+            throw chartNotFound();
+        }
+        ChartSnapshot chart = charts.find(chartId).orElseThrow(DashboardService::chartNotFound);
+        FilterValueResolver.Resolved resolved = filterValueResolver.resolve(dashboard, chart,
+                request == null ? List.of() : request.filterValues());
+        QueryResult raw;
+        try {
+            raw = queryService.run(ChartQuery.dashboardData(chart.spec(), resolved.extraFilters()),
+                    new QueryContext(reader.id(), reader.role(), QueryEntry.DASHBOARD_CHART_DATA));
+        } catch (ExtraFilterException e) {
+            throw filterValueResolver.translate(e, resolved);
+        }
+        return new QueryResult(raw.columns(), raw.rows(), raw.truncated(), raw.limit(), resolved.ignoredFilterIds());
+    }
+
+    /**
+     * openapi {@code listDashboardFilterValues} (PRD US-35, US-63): enumerates distinct non-null values of the field
+     * bound to a dashboard's {@code SELECT} filter. {@code DATE_RANGE} filters are rejected with 400
+     * {@code VALIDATION_FAILED} ({@code field = filterId}, {@code code = TYPE_MISMATCH}). No outer
+     * {@code @Transactional} so external query execution never holds a metadata DB connection.
+     */
+    public FieldValues listFilterValues(long dashboardId, String filterId, String q, CurrentUser reader) {
+        Dashboard dashboard = load(dashboardId);
+        DashboardFilter filter = dashboard.filters().items().stream()
+                .filter(f -> f.id().equals(filterId))
+                .findFirst()
+                .orElseThrow(DashboardService::filterNotFound);
+        if (filter.type() == DashboardFilterType.DATE_RANGE) {
+            throw new ValidationFailedException(List.of(new FieldErrorItem(
+                    "filterId", FieldErrorItem.TYPE_MISMATCH, DATE_RANGE_VALUES_UNSUPPORTED_MESSAGE)));
+        }
+        return queryService.listFieldValues(
+                FieldValuesQuery.dashboardFilter(filter.datasetId(), filter.fieldId(), q),
+                new QueryContext(reader.id(), reader.role(), QueryEntry.DASHBOARD_FILTER_VALUES));
+    }
+
+    // ---- helpers ---------------------------------------------------------------------------------
+
+    private Dashboard saveRoot(Dashboard dashboard) {
+        try {
+            return repository.save(dashboard);
+        } catch (DataIntegrityViolationException e) {
+            if (IntegrityViolations.isForeignKeyViolation(e, OWNER_FOREIGN_KEY)) {
+                throw new ApiException(ErrorCode.UNAUTHENTICATED, null, null, Map.of(), e);
+            }
+            throw e;
+        }
+    }
+
+    private void replaceUsages(long dashboardId, List<DashboardLayoutItem> layout, List<DashboardFilter> filters) {
+        List<Long> chartIds = layout.stream().map(DashboardLayoutItem::chartId).toList();
+        List<DashboardUsageWriter.FilterUsage> filterUsages = filters.stream()
+                .map(f -> new DashboardUsageWriter.FilterUsage(f.id(), f.datasetId(), f.fieldId()))
+                .toList();
+        try {
+            usageWriter.replaceCharts(dashboardId, chartIds);
+        } catch (DataIntegrityViolationException e) {
+            if (IntegrityViolations.isForeignKeyViolation(e, CHART_FOREIGN_KEY)) {
+                throw new ValidationFailedException(List.of(
+                        new FieldErrorItem("layout", DashboardValidator.NOT_FOUND, "引用的图表不存在")));
+            }
+            throw e;
+        }
+        try {
+            usageWriter.replaceFilterUsages(dashboardId, filterUsages);
+        } catch (DataIntegrityViolationException e) {
+            if (IntegrityViolations.isForeignKeyViolation(e, FILTER_USAGE_FOREIGN_KEYS)) {
+                throw new ValidationFailedException(List.of(
+                        new FieldErrorItem("filters", DashboardValidator.NOT_FOUND, "引用的数据集或字段不存在")));
+            }
+            throw e;
+        }
+    }
+
+    private DashboardResponse response(Dashboard dashboard, Map<Long, ChartSummary> chartSummaries) {
+        Set<Long> userIds = new LinkedHashSet<>();
+        userIds.add(dashboard.ownerId());
+        for (DashboardLayoutItem item : dashboard.layout().items()) {
+            ChartSummary summary = chartSummaries.get(item.chartId());
+            if (summary != null) {
+                userIds.add(summary.ownerId());
+            }
+        }
+        Map<Long, String> displayNames = users.findDisplayNames(userIds);
+
+        List<DashboardResponse.ChartSummaryItem> orderedCharts = new ArrayList<>(dashboard.layout().items().size());
+        for (DashboardLayoutItem item : dashboard.layout().items()) {
+            ChartSummary summary = chartSummaries.get(item.chartId());
+            if (summary != null) {
+                orderedCharts.add(DashboardResponse.ChartSummaryItem.from(summary, displayNames.get(summary.ownerId())));
+            }
+        }
+        return DashboardResponse.from(dashboard, orderedCharts, displayNames.get(dashboard.ownerId()));
+    }
+
+    private Dashboard load(long id) {
+        return repository.findById(id).orElseThrow(DashboardService::notFound);
+    }
+
+    private Instant now() {
+        return clock.instant().truncatedTo(ChronoUnit.MICROS);
+    }
+
+    static ApiException notFound() {
+        return new ApiException(ErrorCode.NOT_FOUND, null, new NotFoundDetails(NotFoundDetails.ResourceType.DASHBOARD));
+    }
+
+    static ApiException chartNotFound() {
+        return new ApiException(ErrorCode.NOT_FOUND, null, new NotFoundDetails(NotFoundDetails.ResourceType.CHART));
+    }
+
+    static ApiException filterNotFound() {
+        return new ApiException(ErrorCode.NOT_FOUND, null,
+                new NotFoundDetails(NotFoundDetails.ResourceType.DASHBOARD_FILTER));
+    }
+}
