@@ -209,14 +209,15 @@ public class SqlDatasetService {
         record RefKey(ResourceType type, long id) {
         }
 
-        Map<Long, DatasetField> inUseFields = new LinkedHashMap<>();
+        List<DatasetFieldInUseDetails.FieldRef> fieldRefs = new ArrayList<>();
         Map<RefKey, ResourceRef> mergedRefs = new LinkedHashMap<>();
         long registryOverflow = 0;
 
         for (DatasetField field : removed) {
             References found = references.find(ReferencedType.DATASET_FIELD, field.id());
             if (!found.isEmpty()) {
-                inUseFields.put(field.id(), field);
+                // The removed fields are already in their original ordinal order.
+                fieldRefs.add(new DatasetFieldInUseDetails.FieldRef(field.id(), field.columnName()));
                 for (ResourceRef ref : found.references()) {
                     mergedRefs.putIfAbsent(new RefKey(ref.type(), ref.id()), ref);
                 }
@@ -224,19 +225,20 @@ public class SqlDatasetService {
             }
         }
 
-        if (inUseFields.isEmpty()) {
+        if (fieldRefs.isEmpty()) {
             return;
         }
-
-        // Preserve the original ordinal order of disappearing fields.
-        List<DatasetFieldInUseDetails.FieldRef> fieldRefs = removed.stream()
-                .filter(f -> inUseFields.containsKey(f.id()))
-                .map(f -> new DatasetFieldInUseDetails.FieldRef(f.id(), f.columnName()))
-                .toList();
 
         List<ResourceRef> sortedRefs = new ArrayList<>(mergedRefs.values());
         sortedRefs.sort(Comparator.comparing(ResourceRef::type).thenComparingLong(ResourceRef::id));
         long total = mergedRefs.size() + registryOverflow;
+        if (registryOverflow > 0 && fieldRefs.size() > 1) {
+            // Per-field totals cannot tell whether an omitted referrer also uses another field.
+            long distinctTotal = references.countDistinctFieldReferrers(
+                    fieldRefs.stream().map(DatasetFieldInUseDetails.FieldRef::fieldId).toList());
+            // A concurrent removal may make a later count smaller than the refs already observed.
+            total = Math.max(mergedRefs.size(), distinctTotal);
+        }
         List<ResourceRef> limitedRefs = sortedRefs.size() > ReferenceRegistry.LIMIT
                 ? sortedRefs.subList(0, ReferenceRegistry.LIMIT)
                 : sortedRefs;

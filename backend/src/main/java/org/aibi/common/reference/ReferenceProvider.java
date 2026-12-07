@@ -3,6 +3,7 @@ package org.aibi.common.reference;
 /**
  * Implemented by a referring module: "which of my resources reference this one?" (架构 §2.3, ADR-005 rule 10).
  * The referenced module asks through {@link ReferenceRegistry}, so it never depends on the referrer.
+ * Providers of dataset field references implement {@link DatasetFieldReferenceProvider} for multi-field counts.
  */
 public interface ReferenceProvider {
 

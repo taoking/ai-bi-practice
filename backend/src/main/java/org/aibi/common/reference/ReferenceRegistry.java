@@ -39,6 +39,20 @@ public class ReferenceRegistry {
         return new References(all.size() > LIMIT ? all.subList(0, LIMIT) : all, total);
     }
 
+    /** Counts each referrer once across the fields. Dataset field providers cover disjoint resource types. */
+    public long countDistinctFieldReferrers(List<Long> fieldIds) {
+        if (fieldIds.isEmpty()) {
+            return 0;
+        }
+        long total = 0;
+        for (ReferenceProvider provider : providers) {
+            if (provider instanceof DatasetFieldReferenceProvider fieldProvider) {
+                total += fieldProvider.countDistinctReferrers(fieldIds);
+            }
+        }
+        return total;
+    }
+
     /**
      * 409 {@code RESOURCE_IN_USE} with {@code details.references} and {@code details.total} when anything still
      * references the resource.
