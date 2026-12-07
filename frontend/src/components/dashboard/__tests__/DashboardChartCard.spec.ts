@@ -6,7 +6,8 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ApiError } from '../../../api/errors'
 import type { QueryResult } from '../../../api/types'
 import { savedBarChart } from '../../../test/fixtures/charts'
-import { barRegionAmount } from '../../../test/fixtures/queryResults'
+import { savedCustomersKpiChart } from '../../../test/fixtures/dashboards'
+import { barRegionAmount, kpiTarget } from '../../../test/fixtures/queryResults'
 import DashboardChartCard from '../DashboardChartCard.vue'
 
 interface FakeChart {
@@ -45,6 +46,20 @@ vi.mock('../../../api/endpoints/charts', () => ({
 vi.mock('../../../api/endpoints/dashboards', () => ({
   getDashboardChartData: api.getDashboardChartData,
 }))
+
+function kpiChart(target: number) {
+  return { ...savedCustomersKpiChart, spec: { ...savedCustomersKpiChart.spec, options: { target } } }
+}
+
+function kpiResult(value: number): QueryResult {
+  return { ...kpiTarget, rows: [[value]] }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((finish) => { resolve = finish })
+  return { promise, resolve }
+}
 
 let wrapper: VueWrapper
 
@@ -89,6 +104,33 @@ describe('DashboardChartCard', () => {
     expect(wrapper.get('[data-testid="chart-container"]').attributes('data-render-state')).toBe('ready')
   })
 
+  it('refreshes a changed KPI target and publishes it with data from the same refresh', async () => {
+    const refreshed = deferred<QueryResult>()
+    api.getChart.mockResolvedValueOnce(kpiChart(100)).mockResolvedValueOnce(kpiChart(200))
+    api.getDashboardChartData.mockResolvedValueOnce(kpiResult(50)).mockReturnValueOnce(refreshed.promise)
+
+    wrapper = mount(DashboardChartCard, {
+      props: { dashboardId: 10, chartId: savedCustomersKpiChart.id, filterValues: [] },
+      attachTo: document.body,
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="kpi-target"]').text()).toBe('100')
+
+    await wrapper.setProps({ refreshKey: 1 })
+    await flushPromises()
+    expect(api.getChart).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="chart-container"]').attributes('data-render-state')).toBe('loading')
+    expect(wrapper.get('[data-testid="kpi-target"]').text()).toBe('100')
+    expect(wrapper.get('[data-testid="kpi-value"]').text()).toBe('50')
+
+    refreshed.resolve(kpiResult(180))
+    await flushPromises()
+    expect(wrapper.get('[data-testid="chart-container"]').attributes('data-render-state')).toBe('ready')
+    expect(wrapper.get('[data-testid="kpi-target"]').text()).toBe('200')
+    expect(wrapper.get('[data-testid="kpi-value"]').text()).toBe('180')
+    expect(wrapper.get('[data-testid="kpi-rate"]').text()).toBe('90.0%')
+  })
+
   it('aborts in-flight data request when filterValues change', async () => {
     const signals: AbortSignal[] = []
     let resolveFirst!: (val: QueryResult) => void
@@ -118,11 +160,80 @@ describe('DashboardChartCard', () => {
     await wrapper.setProps({ filterValues: [{ filterId: 'f_region', values: ['华北'] }] })
     await flushPromises()
     expect(signals[0]?.aborted).toBe(true)
+    expect(api.getChart).toHaveBeenCalledTimes(1)
 
     // Resolving the aborted first request must not overwrite state
     resolveFirst({ ...barRegionAmount, rows: [], rowCount: 0 })
     await flushPromises()
     expect(wrapper.get('[data-testid="chart-container"]').attributes('data-render-state')).not.toBe('empty')
+  })
+
+  it('keeps the newest manual refresh when both responses from an earlier refresh arrive late', async () => {
+    const priorSpec = deferred<ReturnType<typeof kpiChart>>()
+    const priorData = deferred<QueryResult>()
+    const latestSpec = deferred<ReturnType<typeof kpiChart>>()
+    api.getChart.mockResolvedValueOnce(kpiChart(100))
+      .mockReturnValueOnce(priorSpec.promise)
+      .mockReturnValueOnce(latestSpec.promise)
+    api.getDashboardChartData.mockResolvedValueOnce(kpiResult(50))
+      .mockReturnValueOnce(priorData.promise)
+      .mockResolvedValueOnce(kpiResult(270))
+
+    wrapper = mount(DashboardChartCard, {
+      props: { dashboardId: 10, chartId: savedCustomersKpiChart.id, filterValues: [] },
+    })
+    await flushPromises()
+    await wrapper.setProps({ refreshKey: 1 })
+    await wrapper.setProps({ refreshKey: 2 })
+    await flushPromises()
+
+    expect(api.getChart.mock.calls[1][1].aborted).toBe(true)
+    expect(api.getDashboardChartData.mock.calls[1][3].aborted).toBe(true)
+    expect(wrapper.get('[data-testid="kpi-value"]').text()).toBe('50')
+    latestSpec.resolve(kpiChart(300))
+    await flushPromises()
+    expect(wrapper.get('[data-testid="kpi-target"]').text()).toBe('300')
+    expect(wrapper.get('[data-testid="kpi-value"]').text()).toBe('270')
+
+    priorData.resolve({ ...kpiResult(120), ignoredFilterIds: ['f_region'] })
+    priorSpec.resolve(kpiChart(200))
+    await flushPromises()
+    expect(wrapper.get('[data-testid="kpi-target"]').text()).toBe('300')
+    expect(wrapper.get('[data-testid="kpi-value"]').text()).toBe('270')
+    expect(wrapper.emitted('stale-filters')).toBeUndefined()
+  })
+
+  it('reuses a pending spec read when changing filters replaces refresh data', async () => {
+    const refreshed = deferred<ReturnType<typeof kpiChart>>()
+    const unfiltered = deferred<QueryResult>()
+    api.getChart.mockResolvedValueOnce(kpiChart(100)).mockReturnValueOnce(refreshed.promise)
+    api.getDashboardChartData.mockResolvedValueOnce(kpiResult(50))
+      .mockReturnValueOnce(unfiltered.promise)
+      .mockResolvedValueOnce(kpiResult(160))
+
+    wrapper = mount(DashboardChartCard, {
+      props: { dashboardId: 10, chartId: savedCustomersKpiChart.id, filterValues: [] },
+    })
+    await flushPromises()
+    await wrapper.setProps({ refreshKey: 1 })
+    const filterValues = [{ filterId: 'f_region', values: ['华东'] }]
+    await wrapper.setProps({ filterValues })
+    await flushPromises()
+
+    expect(api.getChart).toHaveBeenCalledTimes(2)
+    expect(api.getChart.mock.calls[1][1].aborted).toBe(false)
+    expect(api.getDashboardChartData.mock.calls[1][3].aborted).toBe(true)
+    expect(api.getDashboardChartData).toHaveBeenLastCalledWith(
+      10, savedCustomersKpiChart.id, { filterValues }, expect.any(AbortSignal),
+    )
+    expect(wrapper.get('[data-testid="kpi-target"]').text()).toBe('100')
+    expect(wrapper.get('[data-testid="kpi-value"]').text()).toBe('50')
+
+    refreshed.resolve(kpiChart(200))
+    unfiltered.resolve(kpiResult(180))
+    await flushPromises()
+    expect(wrapper.get('[data-testid="kpi-target"]').text()).toBe('200')
+    expect(wrapper.get('[data-testid="kpi-value"]').text()).toBe('160')
   })
 
   it('emits stale-filters on non-empty ignoredFilterIds and on 400 stale filterId', async () => {
