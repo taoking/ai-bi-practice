@@ -91,6 +91,69 @@ class NormalizeTest(unittest.TestCase):
         out = cs.strip_schema(s)
         self.assertEqual(out["discriminator"], {"propertyName": "kind"})
 
+    def test_pure_object_allof_flattens_properties_and_required(self):
+        s = {
+            "allOf": [
+                {"type": "object", "properties": {"name": {"type": "string", "maxLength": 64},
+                                                  "layout": {"type": "array", "items": {"type": "integer"}}}},
+                {"type": "object", "required": ["name", "version"],
+                 "properties": {"version": {"type": "integer", "minimum": 0}}},
+            ]
+        }
+        self.assertEqual(cs.strip_schema(s), {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "layout": {"type": "array", "items": {"type": "integer"}},
+                "version": {"type": "integer"},
+            },
+            "required": ["name", "version"],
+        })
+        self.assertNotIn("required", cs.strip_schema(s, cs.RESPONSE_DROP))
+
+    def test_conflicting_or_non_object_allof_is_not_flattened(self):
+        conflict = {
+            "allOf": [
+                {"type": "object", "properties": {"x": {"type": "string"}}},
+                {"type": "object", "properties": {"x": {"type": "integer"}}},
+            ]
+        }
+        self.assertIn("allOf", cs.strip_schema(conflict))
+        non_obj = {"allOf": [{"type": "string"}, {"enum": ["A", "B"]}]}
+        self.assertIn("allOf", cs.strip_schema(non_obj))
+        addl = {
+            "allOf": [
+                {"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": False},
+                {"type": "object", "properties": {"b": {"type": "string"}}},
+            ]
+        }
+        self.assertIn("allOf", cs.strip_schema(addl))
+        validation_only = {"allOf": [{"minLength": 1}, {"maxLength": 10}]}
+        self.assertEqual(cs.strip_schema(validation_only), {"allOf": [{}, {}]})
+
+    def test_nested_sibling_and_duplicate_required_allof_flattens_cleanly(self):
+        s = {
+            "allOf": [
+                {"allOf": [
+                    {"type": "object", "required": ["a", "b"], "properties": {"a": {"type": "string"}}},
+                    {"required": ["b", "c"], "properties": {"b": {"type": "integer"}}},
+                ]},
+                {"properties": {"c": {"type": "boolean"}}},
+            ],
+            "required": ["a", "d"],
+            "properties": {"d": {"type": "string"}},
+        }
+        self.assertEqual(cs.strip_schema(s), {
+            "type": "object",
+            "properties": {
+                "a": {"type": "string"},
+                "b": {"type": "integer"},
+                "c": {"type": "boolean"},
+                "d": {"type": "string"},
+            },
+            "required": ["a", "b", "c", "d"],
+        })
+
 
 class AlignEnumsTest(unittest.TestCase):
     @staticmethod
@@ -214,6 +277,29 @@ class OasdiffTest(unittest.TestCase):
         self.assertEqual(cs.check(base, actual, 3, 0, os.environ.get("OASDIFF", "oasdiff"))["diff"], [])
         actual["components"]["schemas"]["B"]["properties"]["y"]["type"] = "integer"
         self.assertEqual(len(cs.check(base, actual, 3, 0, os.environ.get("OASDIFF", "oasdiff"))["diff"]), 1)
+
+    def test_object_allof_matches_flat_export_and_catches_missing_required(self):
+        req_ref = {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/UpdateReq"}}}}
+        contract = spec({"/api/dashboards/{id}": {"put": op(4, requestBody=req_ref)}})
+        contract["components"] = {"schemas": {
+            "WriteFields": {"type": "object", "properties": {
+                "name": {"type": "string"}, "description": {"type": "string"},
+            }},
+            "UpdateReq": {"allOf": [
+                {"$ref": "#/components/schemas/WriteFields"},
+                {"type": "object", "required": ["name", "version"],
+                 "properties": {"version": {"type": "integer"}}},
+            ]},
+        }}
+        flat_schema = {"type": "object", "required": ["name", "version"], "properties": {
+            "name": {"type": "string"}, "description": {"type": "string"}, "version": {"type": "integer"},
+        }}
+        actual = spec({"/api/dashboards/{id}": {"put": op(4, requestBody={
+            "content": {"application/json": {"schema": flat_schema}}})}})
+        self.assertEqual(cs.check(contract, actual, 4, 0, os.environ.get("OASDIFF", "oasdiff"))["diff"], [])
+        actual_bad = copy.deepcopy(actual)
+        actual_bad["paths"]["/api/dashboards/{id}"]["put"]["requestBody"]["content"]["application/json"]["schema"]["required"] = ["name"]
+        self.assertEqual(len(cs.check(contract, actual_bad, 4, 0, os.environ.get("OASDIFF", "oasdiff"))["diff"]), 1)
 
 
 if __name__ == "__main__":
