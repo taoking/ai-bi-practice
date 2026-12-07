@@ -98,8 +98,65 @@ def inline_refs(node, spec: dict, seen: tuple = ()):
     return {k: inline_refs(v, spec, seen) for k, v in node.items()}
 
 
+_FLAT_OBJECT_KEYS = {"type", "properties", "required", "additionalProperties"}
+
+
+def _flatten_object_allof(out: dict) -> dict:
+    """Flatten `allOf` when every branch (and sibling keys) is a pure object schema without conflicts.
+
+    Springdoc always exports a flat `type: object` for Java records/DTOs, whereas hand-written OpenAPI
+    composes shared fields with `allOf` (e.g. DashboardCreateRequest / DashboardUpdateRequest). Non-object
+    branches or conflicting property / `additionalProperties` definitions are left untouched so real
+    differences are never hidden.
+    """
+    branches = out.get("allOf")
+    if not isinstance(branches, list) or not branches:
+        return out
+    outer = {k: v for k, v in out.items() if k != "allOf"}
+    parts = [*branches, outer] if outer else list(branches)
+    if not all(isinstance(p, dict) and set(p.keys()) <= _FLAT_OBJECT_KEYS for p in parts):
+        return out
+    if any("type" in p and p["type"] != "object" for p in parts):
+        return out
+    props: dict = {}
+    required: list = []
+    seen_req: set = set()
+    addl_set = False
+    addl_val = None
+    for part in parts:
+        p_props = part.get("properties")
+        if p_props is not None:
+            if not isinstance(p_props, dict):
+                return out
+            for name, schema in p_props.items():
+                if name in props and props[name] != schema:
+                    return out
+                props[name] = schema
+        p_req = part.get("required")
+        if p_req is not None:
+            if not isinstance(p_req, list):
+                return out
+            for name in p_req:
+                if name not in seen_req:
+                    seen_req.add(name)
+                    required.append(name)
+        if "additionalProperties" in part:
+            if addl_set and part["additionalProperties"] != addl_val:
+                return out
+            addl_set = True
+            addl_val = part["additionalProperties"]
+    merged: dict = {"type": "object"}
+    if props:
+        merged["properties"] = props
+    if required:
+        merged["required"] = required
+    if addl_set:
+        merged["additionalProperties"] = addl_val
+    return merged
+
+
 def strip_schema(node, drop=SCHEMA_DROP):
-    """Drop the given keywords recursively; collapse `type: [T, "null"]` and `oneOf: [X, null]` to the non-null part.
+    """Drop the given keywords recursively; collapse `type: [T, "null"]`, `oneOf: [X, null]`, and pure object `allOf`.
 
     "properties" maps property names to schemas, so its keys are never treated as keywords.
     `discriminator.mapping` is dropped because `inline_refs` inlines every `$ref` and `normalize` omits
@@ -132,7 +189,7 @@ def strip_schema(node, drop=SCHEMA_DROP):
             out[k] = types[0] if len(types) == 1 else types
         else:
             out[k] = strip_schema(v, drop)
-    return out
+    return _flatten_object_allof(out)
 
 
 def normalize(spec: dict, keep: set) -> dict:
