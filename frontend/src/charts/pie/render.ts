@@ -18,6 +18,13 @@ export const PIE_DEFAULTS: Required<PieOptions> = {
   showPercent: true,
 }
 
+/**
+ * Pie / donut outer radius. Smaller than ECharts' usual 70% so that outside labels
+ * ("华东 30.21%") have room in a half-width dashboard card (~400 px, #213).
+ */
+export const PIE_RADIUS = '55%'
+export const DONUT_RADIUS: [string, string] = ['35%', PIE_RADIUS]
+
 /** Shown when any slice has a negative measure value (PRD US-46). */
 export const PIE_NEGATIVE_VALUE_MESSAGE = '饼图不支持负值'
 
@@ -85,15 +92,22 @@ export function renderPie(spec: PieChartSpec, result: QueryResult): ChartRenderO
   const series: PieSeriesOption = {
     type: 'pie',
     name: columnLabel(measureColumn),
-    radius: options.donut ? ['45%', '70%'] : '70%',
+    radius: options.donut ? DONUT_RADIUS : PIE_RADIUS,
     center: ['50%', '55%'],
     data: slices.map((s) => (s.value === null ? { name: s.name } : { name: s.name, value: s.value })),
+    // Keep outside labels readable in narrow cards (#213): wrap instead of the default
+    // `truncate` (which left only "华..."), short label lines leave more width for text.
+    avoidLabelOverlap: true,
     label: {
       show: options.showPercent,
       formatter: pieLabel,
+      overflow: 'break',
+      minMargin: 2,
     },
     labelLine: {
       show: options.showPercent,
+      length: 8,
+      length2: 8,
     },
   }
 
