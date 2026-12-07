@@ -1,0 +1,98 @@
+package org.aibi.dashboard;
+
+import org.aibi.common.security.AnyRole;
+import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.EditorOrAdmin;
+import org.aibi.common.validation.TrimmedLength;
+import org.aibi.common.web.PageQuery;
+import org.aibi.common.web.PageResult;
+import org.aibi.common.web.SortWhitelist;
+import org.aibi.query.result.FieldValues;
+import org.aibi.query.result.QueryResult;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+import jakarta.validation.Valid;
+
+/**
+ * {@code /api/dashboards/**} (openapi tag {@code dashboards}, PRD US-60～US-63, US-35): all 7 dashboard CRUD,
+ * chart data, and filter value endpoints.
+ */
+@RestController
+class DashboardController {
+
+    private final DashboardService service;
+
+    DashboardController(DashboardService service) {
+        this.service = service;
+    }
+
+    /** {@code listDashboards}: all roles. */
+    @AnyRole
+    @GetMapping("/api/dashboards")
+    PageResult<DashboardResponse.Summary> list(@SortWhitelist(DashboardSort.class) PageQuery query) {
+        return service.list(query);
+    }
+
+    /** {@code createDashboard}: ADMIN and EDITOR; 201. */
+    @EditorOrAdmin
+    @PostMapping(path = "/api/dashboards", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    ResponseEntity<DashboardResponse> create(@Valid @RequestBody DashboardRequests.Create body,
+            @AuthenticationPrincipal CurrentUser user) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.create(body, user));
+    }
+
+    /** {@code getDashboard}: all roles. */
+    @AnyRole
+    @GetMapping("/api/dashboards/{id}")
+    DashboardResponse get(@PathVariable("id") long id) {
+        return service.get(id);
+    }
+
+    /** {@code updateDashboard}: ADMIN and EDITOR ({@code x-owner-check: true} enforced in {@link DashboardService}). */
+    @EditorOrAdmin
+    @PutMapping(path = "/api/dashboards/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
+    DashboardResponse update(@PathVariable("id") long id, @Valid @RequestBody DashboardRequests.Update body,
+            @AuthenticationPrincipal CurrentUser user) {
+        return service.update(id, body, user);
+    }
+
+    /** {@code deleteDashboard}: ADMIN and EDITOR ({@code x-owner-check: true} enforced in {@link DashboardService}); 204. */
+    @EditorOrAdmin
+    @DeleteMapping("/api/dashboards/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    ResponseEntity<Void> delete(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
+        service.delete(id, user);
+        return ResponseEntity.noContent().build();
+    }
+
+    /** {@code getDashboardChartData}: all roles; executes saved chart spec with resolved dashboard filter values. */
+    @AnyRole
+    @PostMapping(path = "/api/dashboards/{id}/charts/{chartId}/data", consumes = MediaType.APPLICATION_JSON_VALUE)
+    QueryResult chartData(@PathVariable("id") long id, @PathVariable("chartId") long chartId,
+            @Valid @RequestBody DashboardRequests.ChartData body, @AuthenticationPrincipal CurrentUser user) {
+        return service.getChartData(id, chartId, body, user);
+    }
+
+    /** {@code listDashboardFilterValues}: all roles; distinct non-null values of a dashboard's {@code SELECT} filter. */
+    @AnyRole
+    @GetMapping("/api/dashboards/{id}/filters/{filterId}/values")
+    FieldValues filterValues(@PathVariable("id") long id, @PathVariable("filterId") String filterId,
+            @RequestParam(name = "q", required = false)
+            @TrimmedLength(min = 0, max = 64, message = "最长 64 个字符") String q,
+            @AuthenticationPrincipal CurrentUser user) {
+        return service.listFilterValues(id, filterId, q, user);
+    }
+}

@@ -1,0 +1,97 @@
+package org.aibi.dashboard;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+
+import org.junit.jupiter.api.Test;
+
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.Validation;
+import jakarta.validation.Validator;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Unit tests for dashboard JSONB wrappers ({@link DashboardLayoutJson}, {@link DashboardFiltersJson}),
+ * {@link DashboardSort}, and Bean Validation constraints on {@link DashboardRequests}.
+ */
+class DashboardModelAndValidationTest {
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final Validator VALIDATOR = Validation.buildDefaultValidatorFactory().getValidator();
+
+    @Test
+    void jsonbWrappersRoundTripLayoutAndFiltersIncludingNullDateBounds() {
+        DashboardLayoutJson layout = new DashboardLayoutJson(List.of(
+                new DashboardLayoutItem(12L, 0, 0, 6, 4),
+                new DashboardLayoutItem(15L, 6, 0, 6, 8)));
+        String layoutJson = JSON.writeValueAsString(layout);
+        assertThat(JSON.readTree(layoutJson).isArray()).isTrue();
+        assertThat(JSON.readValue(layoutJson, DashboardLayoutJson.class)).isEqualTo(layout);
+
+        List<Object> openEnd = Arrays.asList("2025-12-29", null);
+        DashboardFiltersJson filters = new DashboardFiltersJson(List.of(
+                new DashboardFilter("f-region", "区域", DashboardFilterType.SELECT, true, 5L, 41L,
+                        List.of(15L), List.of("华东")),
+                new DashboardFilter("f-date", "日期", DashboardFilterType.DATE_RANGE, false, 5L, 42L,
+                        List.of(), openEnd)));
+        String filtersJson = JSON.writeValueAsString(filters);
+        assertThat(JSON.readTree(filtersJson).isArray()).isTrue();
+        DashboardFiltersJson roundTripped = JSON.readValue(filtersJson, DashboardFiltersJson.class);
+        assertThat(roundTripped).isEqualTo(filters);
+        assertThat(roundTripped.items().get(1).defaultValues()).containsExactly("2025-12-29", null);
+    }
+
+    @Test
+    void sortWhitelistMatchesOpenApiContract() {
+        assertThat(Arrays.stream(DashboardSort.values()).map(DashboardSort::apiName).toList())
+                .containsExactly("name", "createdAt", "updatedAt");
+        assertThat(Arrays.stream(DashboardSort.values()).map(DashboardSort::column).toList())
+                .containsExactly("name", "created_at", "updated_at");
+    }
+
+    @Test
+    void requestBeanValidationEnforcesGridBoundsListLimitsAndRequiredFields() {
+        // Create allows omitted layout & filters
+        assertThat(VALIDATOR.validate(new DashboardRequests.Create("看板", null, null, null))).isEmpty();
+
+        // Update requires layout, filters, version
+        Set<ConstraintViolation<DashboardRequests.Update>> missing = VALIDATOR.validate(
+                new DashboardRequests.Update("看板", null, null, null, null));
+        assertThat(missing).extracting(v -> v.getPropertyPath().toString())
+                .containsExactlyInAnyOrder("layout", "filters", "version");
+
+        // LayoutItem bounds: x in 0..10, y in 0..1000, w in 2..12, h in 2..24
+        Set<ConstraintViolation<DashboardRequests.LayoutItemInput>> badGrid = VALIDATOR.validate(
+                new DashboardRequests.LayoutItemInput(0L, 11, 1001, 1, 25));
+        assertThat(badGrid).extracting(v -> v.getPropertyPath().toString())
+                .containsExactlyInAnyOrder("chartId", "x", "y", "w", "h");
+
+        // At most 50 layout items and 10 filters
+        DashboardRequests.LayoutItemInput validCard = new DashboardRequests.LayoutItemInput(1L, 0, 0, 6, 4);
+        DashboardRequests.FilterInput validFilter = new DashboardRequests.FilterInput(
+                "f_1-a", "区域", DashboardFilterType.SELECT, false, 1L, 1L, List.of(), List.of());
+        assertThat(VALIDATOR.validate(new DashboardRequests.Create(
+                "大看板", null, Collections.nCopies(51, validCard), Collections.nCopies(11, validFilter))))
+                .extracting(v -> v.getPropertyPath().toString())
+                .containsExactlyInAnyOrder("layout", "filters");
+
+        // Filter ID pattern rejects invalid characters and blank strings
+        DashboardRequests.FilterInput badFilterId = new DashboardRequests.FilterInput(
+                "bad id!", "区域", DashboardFilterType.SELECT, false, 1L, 1L, null, null);
+        assertThat(VALIDATOR.validate(badFilterId))
+                .extracting(v -> v.getPropertyPath().toString())
+                .containsExactly("id");
+
+        // ChartData allows omitted filterValues; FilterValueInput requires filterId and values
+        assertThat(VALIDATOR.validate(new DashboardRequests.ChartData(null))).isEmpty();
+        assertThat(VALIDATOR.validate(new DashboardRequests.FilterValueInput("f-1", List.<JsonNode>of()))).isEmpty();
+        assertThat(VALIDATOR.validate(new DashboardRequests.FilterValueInput("bad!", null)))
+                .extracting(v -> v.getPropertyPath().toString())
+                .containsExactlyInAnyOrder("filterId", "values");
+    }
+}

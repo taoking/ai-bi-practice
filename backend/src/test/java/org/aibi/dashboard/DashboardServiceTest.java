@@ -1,0 +1,247 @@
+package org.aibi.dashboard;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import org.aibi.chart.api.ChartDirectory;
+import org.aibi.chart.api.ChartSnapshot;
+import org.aibi.chart.api.ChartSummary;
+import org.aibi.common.error.ApiException;
+import org.aibi.common.error.ErrorCode;
+import org.aibi.common.error.FieldErrorItem;
+import org.aibi.common.error.NotFoundDetails;
+import org.aibi.common.error.ValidationFailedException;
+import org.aibi.common.error.VersionConflictException;
+import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.OwnershipGuard;
+import org.aibi.common.security.Role;
+import org.aibi.query.QueryService;
+import org.aibi.query.request.ChartQuery;
+import org.aibi.query.request.ExtraFilter;
+import org.aibi.query.request.ExtraFilterException;
+import org.aibi.query.request.FieldValuesQuery;
+import org.aibi.query.request.QueryContext;
+import org.aibi.query.request.QueryEntry;
+import org.aibi.query.result.FieldValues;
+import org.aibi.query.result.QueryResult;
+import org.aibi.query.spec.ChartSpecErrorReason;
+import org.aibi.query.spec.ChartType;
+import org.aibi.query.spec.FilterOperator;
+import org.aibi.user.api.UserDirectory;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.postgresql.util.PSQLException;
+import org.postgresql.util.ServerErrorMessage;
+import org.springframework.dao.DataIntegrityViolationException;
+
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Unit tests for {@link DashboardService}: CRUD order, ownership &amp; version checks, concurrent FK violation
+ * translations (架构 §2.5.4), chart data execution with {@code ExtraFilterException} mapping and
+ * {@code ignoredFilterIds}, and filter value enumeration including {@code DATE_RANGE} 400 rejection.
+ */
+class DashboardServiceTest {
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final Instant NOW = Instant.parse("2026-12-07T00:00:00Z");
+
+    private DashboardRepository repository;
+    private DashboardQueries queries;
+    private DashboardUsageWriter usageWriter;
+    private DashboardValidator validator;
+    private FilterValueResolver filterValueResolver;
+    private ChartDirectory charts;
+    private UserDirectory users;
+    private QueryService queryService;
+    private DashboardService service;
+
+    private final CurrentUser editorA = new CurrentUser(10L, Role.EDITOR);
+    private final CurrentUser editorB = new CurrentUser(20L, Role.EDITOR);
+    private final CurrentUser viewer = new CurrentUser(30L, Role.VIEWER);
+
+    @BeforeEach
+    void setUp() {
+        repository = mock(DashboardRepository.class);
+        queries = mock(DashboardQueries.class);
+        usageWriter = mock(DashboardUsageWriter.class);
+        validator = mock(DashboardValidator.class);
+        filterValueResolver = new FilterValueResolver();
+        charts = mock(ChartDirectory.class);
+        users = mock(UserDirectory.class);
+        queryService = mock(QueryService.class);
+        service = new DashboardService(repository, queries, usageWriter, validator, filterValueResolver, charts, users,
+                queryService, new OwnershipGuard(), Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    @Test
+    void createTranslatesConcurrentFkViolationsPerArchitectureSpec() {
+        when(validator.validate(any(), any())).thenReturn(new DashboardValidator.Validated(
+                List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4)),
+                List.of(new DashboardFilter("f1", "区域", DashboardFilterType.SELECT, false, 5L, 50L, List.of(), List.of())),
+                Map.of(1L, new ChartSummary(1L, "图1", ChartType.BAR, 5L, 10L))));
+
+        // fk_dashboard_owner_id -> 401 UNAUTHENTICATED
+        when(repository.save(any())).thenThrow(fkViolation("fk_dashboard_owner_id"));
+        assertThatThrownBy(() -> service.create(new DashboardRequests.Create("看板", null, List.of(), List.of()), editorA))
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> assertThat(((ApiException) e).code()).isEqualTo(ErrorCode.UNAUTHENTICATED));
+
+        // fk_dashboard_chart_chart_id -> 400 VALIDATION_FAILED (field=layout, code=NOT_FOUND)
+        Dashboard persisted = new Dashboard(1L, "看板", null,
+                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4))),
+                new DashboardFiltersJson(List.of()), 10L, 0L, NOW, NOW);
+        org.mockito.Mockito.reset(repository);
+        when(repository.save(any())).thenReturn(persisted);
+        doThrow(fkViolation("fk_dashboard_chart_chart_id")).when(usageWriter).replaceCharts(anyLong(), anyCollection());
+
+        assertThatThrownBy(() -> service.create(new DashboardRequests.Create("看板", null, List.of(), List.of()), editorA))
+                .isInstanceOf(ValidationFailedException.class)
+                .satisfies(e -> assertThat(((ValidationFailedException) e).fieldErrors())
+                        .containsExactly(new FieldErrorItem("layout", "NOT_FOUND", "引用的图表不存在")));
+
+        // fk_dashboard_filter_usage_field -> 400 VALIDATION_FAILED (field=filters, code=NOT_FOUND)
+        org.mockito.Mockito.reset(usageWriter);
+        doThrow(fkViolation("fk_dashboard_filter_usage_field")).when(usageWriter)
+                .replaceFilterUsages(anyLong(), anyCollection());
+
+        assertThatThrownBy(() -> service.create(new DashboardRequests.Create("看板", null, List.of(), List.of()), editorA))
+                .isInstanceOf(ValidationFailedException.class)
+                .satisfies(e -> assertThat(((ValidationFailedException) e).fieldErrors())
+                        .containsExactly(new FieldErrorItem("filters", "NOT_FOUND", "引用的数据集或字段不存在")));
+    }
+
+    @Test
+    void updateEnforcesNotFoundOwnershipAndVersionOrder() {
+        Dashboard existing = new Dashboard(5L, "旧名", null, new DashboardLayoutJson(List.of()),
+                new DashboardFiltersJson(List.of()), 10L, 2L, NOW, NOW);
+        when(repository.findById(5L)).thenReturn(Optional.of(existing));
+
+        DashboardRequests.Update req = new DashboardRequests.Update("新名", null, List.of(), List.of(), 1L);
+
+        // Non-owner EDITOR -> 403 FORBIDDEN (before version check!)
+        assertThatThrownBy(() -> service.update(5L, req, editorB))
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> assertThat(((ApiException) e).code()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        // Owner with stale version -> 409 VERSION_CONFLICT (currentVersion=2)
+        assertThatThrownBy(() -> service.update(5L, req, editorA))
+                .isInstanceOf(VersionConflictException.class);
+
+        // Missing dashboard -> 404 DASHBOARD
+        when(repository.findById(99L)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.update(99L, req, editorA))
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> {
+                    ApiException api = (ApiException) e;
+                    assertThat(api.code()).isEqualTo(ErrorCode.NOT_FOUND);
+                    assertThat(api.details()).isEqualTo(new NotFoundDetails(NotFoundDetails.ResourceType.DASHBOARD));
+                });
+    }
+
+    @Test
+    void getChartDataValidatesMembershipWiresExtraFilterAndMapsExtraFilterException() {
+        Dashboard dashboard = new Dashboard(5L, "看板", null,
+                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4))),
+                new DashboardFiltersJson(List.of(
+                        new DashboardFilter("f-region", "区域", DashboardFilterType.SELECT, false, 10L, 101L, List.of(), List.of()),
+                        new DashboardFilter("f-other", "其他", DashboardFilterType.SELECT, false, 20L, 201L, List.of(), List.of()))),
+                10L, 0L, NOW, NOW);
+        when(repository.findById(5L)).thenReturn(Optional.of(dashboard));
+
+        // Chart not in dashboard_chart -> 404 CHART
+        when(queries.containsChart(5L, 99L)).thenReturn(false);
+        assertThatThrownBy(() -> service.getChartData(5L, 99L, new DashboardRequests.ChartData(List.of()), viewer))
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> {
+                    ApiException api = (ApiException) e;
+                    assertThat(api.code()).isEqualTo(ErrorCode.NOT_FOUND);
+                    assertThat(api.details()).isEqualTo(new NotFoundDetails(NotFoundDetails.ResourceType.CHART));
+                });
+
+        // Chart on dashboard -> calls QueryService with ExtraFilter and attaches ignoredFilterIds
+        when(queries.containsChart(5L, 1L)).thenReturn(true);
+        ChartSnapshot snap = new ChartSnapshot(1L, "图1", ChartType.KPI, 10L, 10L,
+                JSON.readTree("{\"specVersion\":1,\"chartType\":\"KPI\",\"datasetId\":10}"));
+        when(charts.find(1L)).thenReturn(Optional.of(snap));
+        when(queryService.run(any(), any())).thenReturn(new QueryResult(List.of(), List.of(), false, 1));
+
+        DashboardRequests.ChartData req = new DashboardRequests.ChartData(List.of(
+                new DashboardRequests.FilterValueInput("f-region", List.of(JSON.readTree("\"华东\""))),
+                new DashboardRequests.FilterValueInput("f-other", List.of(JSON.readTree("\"X\"")))));
+        QueryResult result = service.getChartData(5L, 1L, req, viewer);
+
+        assertThat(result.ignoredFilterIds()).containsExactly("f-other");
+        ArgumentCaptor<ChartQuery> queryCaptor = ArgumentCaptor.forClass(ChartQuery.class);
+        ArgumentCaptor<QueryContext> ctxCaptor = ArgumentCaptor.forClass(QueryContext.class);
+        verify(queryService).run(queryCaptor.capture(), ctxCaptor.capture());
+        assertThat(queryCaptor.getValue().entry()).isEqualTo(QueryEntry.DASHBOARD_CHART_DATA);
+        assertThat(queryCaptor.getValue().extraFilters())
+                .containsExactly(new ExtraFilter(101L, FilterOperator.EQ, List.of("华东"), 0));
+        assertThat(ctxCaptor.getValue()).isEqualTo(new QueryContext(30L, Role.VIEWER, QueryEntry.DASHBOARD_CHART_DATA));
+
+        // ExtraFilterException from QueryService -> 400 VALIDATION_FAILED with exact field path
+        when(queryService.run(any(), any())).thenThrow(
+                new ExtraFilterException(0, 0, ChartSpecErrorReason.VALUE_TYPE_MISMATCH, "值应为字符串"));
+        assertThatThrownBy(() -> service.getChartData(5L, 1L, req, viewer))
+                .isInstanceOf(ValidationFailedException.class)
+                .satisfies(e -> assertThat(((ValidationFailedException) e).fieldErrors())
+                        .containsExactly(new FieldErrorItem("filterValues[0].values[0]",
+                                FieldErrorItem.TYPE_MISMATCH, "值应为字符串")));
+    }
+
+    @Test
+    void listFilterValuesRejectsMissingAndDateRangeAndDelegatesSelect() {
+        Dashboard dashboard = new Dashboard(5L, "看板", null,
+                new DashboardLayoutJson(List.of()),
+                new DashboardFiltersJson(List.of(
+                        new DashboardFilter("f-sel", "区域", DashboardFilterType.SELECT, true, 10L, 101L, List.of(), List.of()),
+                        new DashboardFilter("f-date", "日期", DashboardFilterType.DATE_RANGE, false, 10L, 105L, List.of(), List.of()))),
+                10L, 0L, NOW, NOW);
+        when(repository.findById(5L)).thenReturn(Optional.of(dashboard));
+
+        // Unknown filterId -> 404 DASHBOARD_FILTER
+        assertThatThrownBy(() -> service.listFilterValues(5L, "missing", null, viewer))
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> {
+                    ApiException api = (ApiException) e;
+                    assertThat(api.code()).isEqualTo(ErrorCode.NOT_FOUND);
+                    assertThat(api.details()).isEqualTo(new NotFoundDetails(NotFoundDetails.ResourceType.DASHBOARD_FILTER));
+                });
+
+        // DATE_RANGE -> 400 VALIDATION_FAILED (field=filterId, code=TYPE_MISMATCH)
+        assertThatThrownBy(() -> service.listFilterValues(5L, "f-date", null, viewer))
+                .isInstanceOf(ValidationFailedException.class)
+                .satisfies(e -> assertThat(((ValidationFailedException) e).fieldErrors())
+                        .containsExactly(new FieldErrorItem("filterId", FieldErrorItem.TYPE_MISMATCH,
+                                DashboardService.DATE_RANGE_VALUES_UNSUPPORTED_MESSAGE)));
+
+        // SELECT -> delegates to QueryService.listFieldValues with DASHBOARD_FILTER_VALUES
+        FieldValues expected = new FieldValues(List.of("华东", "华北"), false);
+        when(queryService.listFieldValues(
+                FieldValuesQuery.dashboardFilter(10L, 101L, "华"),
+                new QueryContext(30L, Role.VIEWER, QueryEntry.DASHBOARD_FILTER_VALUES)))
+                .thenReturn(expected);
+        assertThat(service.listFilterValues(5L, "f-sel", "华", viewer)).isEqualTo(expected);
+    }
+
+    private static DataIntegrityViolationException fkViolation(String constraint) {
+        ServerErrorMessage msg = new ServerErrorMessage("ERROR\0C23503\0n" + constraint + "\0");
+        return new DataIntegrityViolationException("fk", new PSQLException(msg));
+    }
+}
