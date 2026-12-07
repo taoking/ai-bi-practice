@@ -1,0 +1,1024 @@
+"""Unit tests for seed_demo.py (CR-001 §4.4): manifest checks, .env parsing, pre-flight checks and the
+engine against an in-process fake BI API (http.server in a thread)."""
+from __future__ import annotations
+
+import ast
+import http.cookies
+import io
+import json
+import re
+import secrets
+import shutil
+import subprocess
+import tempfile
+import sys
+import threading
+import tokenize
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlsplit
+
+import seed_demo as sd
+
+ROOT = Path(__file__).resolve().parent.parent
+EXPECTED = json.loads((ROOT / "sample-data" / "expected" / "expected.json").read_text(encoding="utf-8"))
+
+ADMIN_PW = "Fake-Admin-Passw0rd"
+DEMO_PW = "Fake-Demo-Passw0rd"
+PG_PW = "fake-pg-reader-secret"
+MYSQL_PW = "fake-mysql-reader-secret"
+SECRETS = (ADMIN_PW, DEMO_PW, PG_PW, MYSQL_PW)
+DRY_RUN_WHITELIST = {"/api/auth/login", "/api/auth/logout", "/api/charts/preview", "/api/datasets/sql/dry-run"}
+
+
+def table_columns(table: str) -> List[Tuple[str, str]]:
+    return [(c["name"], c["systemType"]) for c in EXPECTED["tables"][table]["columns"]]
+
+
+SQL_COLUMNS = {
+    "D4": [("order_date", "DATE"), ("region", "STRING"), ("manager", "STRING"), ("category", "STRING"),
+           ("amount", "DECIMAL"), ("order_size", "STRING")],
+    "D5": [("ym", "STRING"), ("channel", "STRING"), ("orders", "INTEGER"), ("amount", "DECIMAL")],
+}
+
+
+def dataset_columns(spec: Dict[str, Any]) -> List[str]:
+    if spec["kind"] == "TABLE":
+        return [c for c, _ in table_columns(spec["table"])]
+    return list(spec["columns"])
+
+
+# ====================================================================================================
+# Fake BI API
+# ====================================================================================================
+
+
+class FakeBI:
+    """Just enough of openapi.yaml for the seeder: sessions, CSRF, users, datasources, datasets, charts,
+    dashboards; every request is logged as (method, path)."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.log: List[Tuple[str, str]] = []
+        self.next_id = 100
+        self.users: List[Dict[str, Any]] = [self._user("admin", "管理员", "ADMIN", ADMIN_PW)]
+        self.sessions: Dict[str, int] = {}
+        self.datasources: List[Dict[str, Any]] = []
+        self.datasets: List[Dict[str, Any]] = []
+        self.charts: List[Dict[str, Any]] = []
+        self.dashboards: List[Dict[str, Any]] = []
+        self.faults: Dict[str, int] = {}  # "METHOD /regex" -> how many times to answer 500
+        self.csrf_reject_once: set = set()  # "METHOD path" -> answer CSRF_INVALID once
+        self.sync_result = "SUCCEEDED"
+        self.reject_login: set = set()  # usernames answered with 401 BAD_CREDENTIALS
+        self.no_session_cookie = False  # login 200 without a usable session (BI_COOKIE_SECURE over http)
+        self.sync_sequence: List[str] = []  # sync statuses served by successive datasource detail GETs
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    def new_id(self) -> int:
+        self.next_id += 1
+        return self.next_id
+
+    def _user(self, username: str, display: str, role: str, password: str) -> Dict[str, Any]:
+        self.next_id = getattr(self, "next_id", 100) + 1
+        return {"id": self.next_id, "username": username, "displayName": display, "role": role, "enabled": True,
+                "version": 0, "password": password}
+
+    def writes(self) -> List[Tuple[str, str]]:
+        return [(m, p) for m, p in self.log if m != "GET"]
+
+    def user_by_name(self, username: str) -> Dict[str, Any]:
+        return next(u for u in self.users if u["username"] == username)
+
+    # ---------- HTTP plumbing ----------
+
+    def _handler(self) -> Any:
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args: Any) -> None:
+                pass
+
+            def _do(self) -> None:
+                parts = urlsplit(self.path)
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                body = json.loads(raw.decode("utf-8")) if raw else None
+                cookies = http.cookies.SimpleCookie(self.headers.get("Cookie") or "")
+                jar = {k: v.value for k, v in cookies.items()}
+                with fake.lock:
+                    fake.log.append((self.command, parts.path))
+                    status, payload, set_cookies = fake.route(
+                        self.command, parts.path, parse_qs(parts.query), body, jar, self.headers)
+                data = b"" if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(status)
+                for c in set_cookies:
+                    self.send_header("Set-Cookie", c)
+                if data:
+                    self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = do_PUT = do_DELETE = _do
+
+        return Handler
+
+    @staticmethod
+    def error(status: int, code: str, **extra: Any) -> Tuple[int, Any, List[str]]:
+        return status, {"code": code, "message": code.lower(), "requestId": "req-1", **extra}, []
+
+    def route(self, method: str, path: str, query: Dict[str, List[str]], body: Any, jar: Dict[str, str],
+              headers: Any) -> Tuple[int, Any, List[str]]:
+        for pattern, left in list(self.faults.items()):
+            m, rx = pattern.split(" ", 1)
+            if left > 0 and m == method and re.fullmatch(rx, path):
+                self.faults[pattern] = left - 1
+                return self.error(500, "INTERNAL_ERROR")
+        if path == "/api/health":
+            return 200, {"status": "UP"}, []
+        if path == "/api/auth/csrf":
+            return 204, None, [f"XSRF-TOKEN={secrets.token_hex(8)}; Path=/"]
+        if method != "GET":
+            if headers.get("X-XSRF-TOKEN") != jar.get("XSRF-TOKEN") or not jar.get("XSRF-TOKEN"):
+                return self.error(403, "CSRF_INVALID")
+            key = f"{method} {path}"
+            if key in self.csrf_reject_once:
+                self.csrf_reject_once.discard(key)
+                return self.error(403, "CSRF_INVALID")
+        if path == "/api/auth/login":
+            user = next((u for u in self.users if u["username"].lower() == body["username"].lower()), None)
+            if user is None or user["password"] != body["password"] or user["username"] in self.reject_login:
+                return self.error(401, "BAD_CREDENTIALS")
+            if not user["enabled"]:
+                return self.error(403, "ACCOUNT_DISABLED")
+            token = secrets.token_hex(8)
+            if self.no_session_cookie:
+                return 200, self.public_user(user), []
+            self.sessions[token] = user["id"]
+            return 200, self.public_user(user), [f"BI_SESSION={token}; Path=/; HttpOnly"]
+        me = next((u for u in self.users if u["id"] == self.sessions.get(jar.get("BI_SESSION", ""))), None)
+        if me is None:
+            return self.error(401, "UNAUTHENTICATED")
+        if path == "/api/auth/logout":
+            self.sessions.pop(jar.get("BI_SESSION", ""), None)
+            return 204, None, []
+        if path == "/api/auth/me":
+            return 200, self.public_user(me), []
+        return self.resource(method, path, query, body, me)
+
+    @staticmethod
+    def public_user(u: Dict[str, Any]) -> Dict[str, Any]:
+        return {k: v for k, v in u.items() if k != "password"}
+
+    @staticmethod
+    def page(items: List[Dict[str, Any]], query: Dict[str, List[str]], key: str = "name") -> Dict[str, Any]:
+        needle = (query.get("q") or [""])[0].strip().lower()
+        hits = [i for i in items if needle in str(i[key]).lower()]
+        page = int((query.get("page") or ["1"])[0])
+        size = int((query.get("size") or ["20"])[0])
+        assert 1 <= size <= 100, size
+        return {"items": hits[(page - 1) * size: page * size], "page": page, "size": size, "total": len(hits)}
+
+    def find(self, items: List[Dict[str, Any]], rid: str) -> Optional[Dict[str, Any]]:
+        return next((i for i in items if i["id"] == int(rid)), None)
+
+    # ---------- resources ----------
+
+    def resource(self, method: str, path: str, query: Dict[str, List[str]], body: Any,
+                 me: Dict[str, Any]) -> Tuple[int, Any, List[str]]:
+        m = re.fullmatch(r"/api/(\w+)(?:/(\d+))?(?:/([\w-]+))?(?:/([\w-]+))?", path)
+        if not m:
+            return self.error(404, "NOT_FOUND")
+        kind, rid, action, action2 = m.groups()
+        if kind == "users":
+            if method == "GET" and rid is None:
+                return 200, self.page([self.public_user(u) for u in self.users], query, "username"), []
+            if method == "POST" and rid is None:
+                if any(u["username"].lower() == body["username"].lower() for u in self.users):
+                    return self.error(409, "DUPLICATE_NAME")
+                user = self._user(body["username"], body["displayName"], body["role"], body["password"])
+                self.users.append(user)
+                return 201, self.public_user(user), []
+            user = self.find(self.users, rid)
+            if user is None:
+                return self.error(404, "NOT_FOUND")
+            if action == "disable":
+                user["enabled"] = False
+            elif action == "enable":
+                user["enabled"] = True
+            elif action == "reset-password":
+                user["password"] = body["newPassword"]
+            user["version"] += 1
+            return 200, self.public_user(user), []
+        if kind == "datasources":
+            if method == "GET" and rid is None:
+                return 200, self.page(self.datasources, query), []
+            if method == "POST" and rid is None:
+                if any(d["name"].lower() == body["name"].lower() for d in self.datasources):
+                    return self.error(409, "DUPLICATE_NAME")
+                ds = {k: v for k, v in body.items() if k != "password"}
+                ds.update(id=self.new_id(), ownerId=me["id"], ownerName=me["displayName"], version=0,
+                          privilege={"level": "READ_ONLY", "findings": []},
+                          sync={"status": self.sync_result, "truncated": False})
+                if self.sync_result == "FAILED":
+                    ds["sync"]["errorMessage"] = "fake failure"
+                self.datasources.append(ds)
+                return 201, ds, []
+            ds = self.find(self.datasources, rid)
+            if ds is None:
+                return self.error(404, "NOT_FOUND")
+            if action == "sync":
+                ds["sync"] = {"status": self.sync_result, "truncated": False}
+                return 200, ds["sync"], []
+            if self.sync_sequence:
+                ds["sync"] = {"status": self.sync_sequence.pop(0), "truncated": False}
+            return 200, ds, []
+        if kind == "datasets":
+            return self.dataset(method, rid, action, action2, query, body, me)
+        if kind == "charts":
+            if rid is None and action is None and method == "GET":
+                return 200, self.page(self.charts, query), []
+            if path == "/api/charts/preview":
+                return 200, {"columns": [], "rows": [], "rowCount": 0, "truncated": False, "limit": 1000}, []
+            if method == "POST" and rid is None:
+                spec = body["spec"]
+                if self.find(self.datasets, str(spec["datasetId"])) is None:
+                    return self.error(422, "CHART_SPEC_INVALID", details={"path": "datasetId",
+                                                                          "reason": "DATASET_NOT_FOUND"})
+                chart = {"id": self.new_id(), "name": body["name"], "description": body.get("description"),
+                         "chartType": spec["chartType"], "datasetId": spec["datasetId"], "spec": spec,
+                         "ownerId": me["id"], "ownerName": me["displayName"], "version": 0}
+                self.charts.append(chart)
+                return 201, chart, []
+            chart = self.find(self.charts, rid)
+            return (200, chart, []) if chart else self.error(404, "NOT_FOUND")
+        if kind == "dashboards":
+            if method == "GET" and rid is None:
+                return 200, self.page(self.dashboards, query), []
+            if method == "POST" and rid is None:
+                for item in body["layout"]:
+                    if self.find(self.charts, str(item["chartId"])) is None:
+                        return self.error(400, "VALIDATION_FAILED")
+                dash = dict(body, id=self.new_id(), ownerId=me["id"], ownerName=me["displayName"], version=0)
+                self.dashboards.append(dash)
+                return 201, dash, []
+            dash = self.find(self.dashboards, rid)
+            return (200, dash, []) if dash else self.error(404, "NOT_FOUND")
+        return self.error(404, "NOT_FOUND")
+
+    def make_fields(self, columns: List[Tuple[str, str]]) -> List[Dict[str, Any]]:
+        fields = []
+        for i, (name, dtype) in enumerate(columns, 1):
+            numeric = dtype in ("INTEGER", "DECIMAL")
+            fields.append({"id": self.new_id(), "columnName": name, "ordinal": i, "dataType": dtype,
+                           "displayName": name, "role": "MEASURE" if numeric else "DIMENSION",
+                           "defaultAggregation": "SUM" if numeric else None, "hidden": dtype == "UNKNOWN",
+                           "description": None})
+        return fields
+
+    def dataset(self, method: str, rid: Optional[str], action: Optional[str], action2: Optional[str],
+                query: Dict[str, List[str]],
+                body: Any, me: Dict[str, Any]) -> Tuple[int, Any, List[str]]:
+        if rid is None and action is None:
+            if method == "GET":
+                summaries = [{k: v for k, v in d.items() if k != "fields"} for d in self.datasets]
+                return 200, self.page(summaries, query), []
+            columns = table_columns(body["table"])
+            return self.add_dataset(body, me, "TABLE", columns)
+        if rid is None and action == "sql" and action2 == "dry-run":
+            return 200, {"columns": [], "rows": []}, []
+        if rid is None and action == "sql":
+            return self.add_dataset(body, me, "SQL", SQL_COLUMNS["D4" if "regions" in body["sql"] else "D5"])
+        ds = self.find(self.datasets, rid)
+        if ds is None:
+            return self.error(404, "NOT_FOUND")
+        if method == "PUT":
+            if body["version"] != ds["version"]:
+                return self.error(409, "VERSION_CONFLICT")
+            by_id = {f["id"]: f for f in ds["fields"]}
+            assert sorted(by_id) == sorted(f["id"] for f in body["fields"])
+            for f in body["fields"]:
+                by_id[f["id"]].update({k: f.get(k) for k in ("displayName", "role", "defaultAggregation", "hidden",
+                                                              "description")})
+            ds["name"], ds["description"] = body["name"], body.get("description")
+            ds["version"] += 1
+        return 200, ds, []
+
+    def add_dataset(self, body: Any, me: Dict[str, Any], kind: str,
+                    columns: List[Tuple[str, str]]) -> Tuple[int, Any, List[str]]:
+        ds = {"id": self.new_id(), "name": body["name"], "description": body.get("description"), "kind": kind,
+              "datasourceId": body["datasourceId"], "ownerId": me["id"], "ownerName": me["displayName"],
+              "version": 0, "fields": self.make_fields(columns)}
+        self.datasets.append(ds)
+        return 201, ds, []
+
+
+# ====================================================================================================
+# helpers
+# ====================================================================================================
+
+
+class SeedCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fake = FakeBI()
+        self.addCleanup(self.fake.close)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.env_file = Path(tmp.name) / ".env"
+        self.env_file.write_text("", encoding="utf-8")
+        self.environ = {"BI_ADMIN_USERNAME": "admin", "BI_ADMIN_PASSWORD": ADMIN_PW,
+                        "SAMPLE_PG_READER_PASSWORD": PG_PW, "SAMPLE_MYSQL_READER_PASSWORD": MYSQL_PW,
+                        "DEMO_USER_PASSWORD": DEMO_PW}
+        self.outputs: List[str] = []
+        old = sd.SYNC_POLL_SECONDS, sd.SYNC_TIMEOUT_SECONDS
+        sd.SYNC_POLL_SECONDS, sd.SYNC_TIMEOUT_SECONDS = 0.001, 0.2
+        self.addCleanup(lambda: setattr(sd, "SYNC_POLL_SECONDS", old[0]) or setattr(sd, "SYNC_TIMEOUT_SECONDS", old[1]))
+        self.addCleanup(self.assert_no_secret_printed)
+
+    def run_seed(self, *extra: str, environ: Optional[Dict[str, str]] = None, base_url: Optional[str] = None,
+                 tty: bool = False) -> Tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["--base-url", base_url or self.fake.base_url, "--env-file", str(self.env_file), *extra]
+        code = sd.main(argv, environ=self.environ if environ is None else environ, out=out, err=err,
+                       stdin_isatty=lambda: tty)
+        self.outputs += [out.getvalue(), err.getvalue()]
+        return code, out.getvalue(), err.getvalue()
+
+    def assert_no_secret_printed(self) -> None:
+        for text in self.outputs:
+            for secret in SECRETS:
+                self.assertNotIn(secret, text)
+
+    def line(self, out: str, name: str) -> str:
+        return next(l for l in out.splitlines() if re.search(rf"\] \S+ {re.escape(name)}( \(#\d+\))?$", l))
+
+    def status_of(self, out: str, name: str) -> str:
+        return re.match(r"^\[([^\]]+)\]", self.line(out, name)).group(1)
+
+    def seed_full(self) -> None:
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.fake.log.clear()
+
+
+def chart_by_name(name: str) -> Dict[str, Any]:
+    return next(c for c in sd.CHARTS if c["name"] == name)
+
+
+# ====================================================================================================
+# manifest (static)
+# ====================================================================================================
+
+
+class ManifestTest(unittest.TestCase):
+    def test_counts_match_cr(self) -> None:
+        self.assertEqual((len(sd.USERS), len(sd.DATASOURCES), len(sd.DATASETS), len(sd.CHARTS), len(sd.DASHBOARDS)),
+                         (4, 2, 5, 22, 3))
+        self.assertEqual(sum(len(d["filters"]) for d in sd.DASHBOARDS), 9)
+        self.assertEqual({c["type"] for c in sd.CHARTS}, {"TABLE", "BAR", "LINE", "KPI", "PIE"})
+
+    def test_names_prefix_length_unique(self) -> None:
+        for kind, items in (("datasource", sd.DATASOURCES), ("dataset", sd.DATASETS), ("chart", sd.CHARTS),
+                            ("dashboard", sd.DASHBOARDS)):
+            names = [i["name"] for i in items]
+            self.assertEqual(len(names), len(set(names)), kind)
+            for name in names:
+                self.assertTrue(name.startswith(sd.PREFIX), name)
+                self.assertTrue(1 <= len(name) <= 64 and name == name.strip(), name)
+            for i in items:
+                desc = i.get("description") or ""
+                self.assertTrue(desc.startswith("本资源展示：") and len(desc) <= 500, i["name"])
+        usernames = [u["username"] for u in sd.USERS]
+        self.assertEqual(len({u.lower() for u in usernames}), len(usernames))
+        for u in usernames:
+            self.assertRegex(u, r"^demo-[A-Za-z0-9_.-]{1,27}$")
+        self.assertEqual(sd.EDITOR_USERNAME, sd.USERS[0]["username"])
+
+    def test_cross_references_resolve(self) -> None:
+        ds_keys = {d["key"] for d in sd.DATASOURCES}
+        datasets = {d["key"]: d for d in sd.DATASETS}
+        charts = {c["key"]: c for c in sd.CHARTS}
+        for d in sd.DATASETS:
+            self.assertIn(d["datasource"], ds_keys)
+            self.assertIn(d["owner"], (sd.ADMIN, sd.EDITOR))
+            if d["kind"] == "SQL":
+                self.assertEqual(d["owner"], sd.ADMIN, "SQL datasets are ADMIN only")
+        for c in sd.CHARTS:
+            self.assertIn(c["dataset"], datasets, c["key"])
+            cols = set(dataset_columns(datasets[c["dataset"]]))
+            missing = set(sd.spec_columns(c["spec"])) - cols
+            self.assertFalse(missing, f"{c['key']} uses unknown columns {missing}")
+        for edit_col in sd.SALES_FIELD_EDITS:
+            self.assertIn(edit_col, [n for n, _ in table_columns("sales_orders")])
+        for db in sd.DASHBOARDS:
+            layout_keys = [i["chart"] for i in db["layout"]]
+            self.assertEqual(len(layout_keys), len(set(layout_keys)), db["key"])
+            for key in layout_keys:
+                self.assertIn(key, charts)
+                if db["owner"] == sd.EDITOR:
+                    pass  # editors may place other people's charts (US-62)
+            filter_ids = [f["id"] for f in db["filters"]]
+            self.assertEqual(len(filter_ids), len(set(filter_ids)), db["key"])
+            for f in db["filters"]:
+                self.assertRegex(f["id"], r"^[A-Za-z0-9_-]{1,64}$")
+                self.assertTrue(1 <= len(f["name"]) <= 64)
+                self.assertIn(f["dataset"], datasets)
+                self.assertIn(f["column"], dataset_columns(datasets[f["dataset"]]))
+                for ex in f["excluded"]:
+                    self.assertIn(ex, layout_keys, f"{db['key']}.{f['id']} excludes a chart not on the layout")
+
+    def test_every_chart_is_on_a_dashboard_except_c21(self) -> None:
+        placed = {i["chart"] for db in sd.DASHBOARDS for i in db["layout"]}
+        self.assertEqual({c["key"] for c in sd.CHARTS} - placed, {"C21"})
+
+    def test_layout_bounds(self) -> None:
+        for db in sd.DASHBOARDS:
+            for i in db["layout"]:
+                self.assertLessEqual(i["x"] + i["w"], 12, (db["key"], i))
+                self.assertGreaterEqual(i["w"], 2)
+                self.assertGreaterEqual(i["h"], 2)
+                self.assertTrue(0 <= i["x"] <= 10 and 0 <= i["y"] <= 1000 and i["h"] <= 24)
+
+    def test_chart_specs_match_chart_schema_ajv(self) -> None:
+        """R2 (structure) through the same Ajv + Redocly setup as check_spec_samples.py, fake field IDs."""
+        if shutil.which("npx") is None:
+            self.skipTest("npx not available")
+        import check_spec_samples
+        import contract_scope
+        try:
+            contract = contract_scope.load_contract(contract_scope.DEFAULT_CONTRACT)
+        except (subprocess.CalledProcessError, OSError) as exc:
+            self.skipTest(f"Redocly not available: {exc}")
+        with tempfile.TemporaryDirectory() as tmp:
+            schema_file = Path(tmp) / "schema.json"
+            schema_file.write_text(json.dumps(check_spec_samples.wrapper_schema(contract), ensure_ascii=False),
+                                   encoding="utf-8")
+            files = []
+            for i, c in enumerate(sd.CHARTS):
+                fields = {name: 1000 + n for n, name in enumerate(dict.fromkeys(sd.spec_columns(c["spec"])))}
+                path = Path(tmp) / f"{c['key']}.json"
+                path.write_text(json.dumps({"spec": sd.build_spec(c, 1 + i, fields)}, ensure_ascii=False),
+                                encoding="utf-8")
+                files.append(path)
+            try:
+                ok = check_spec_samples.ajv_test(schema_file, files, True)
+            except check_spec_samples.ToolError as exc:
+                self.skipTest(f"ajv-cli not available: {exc}")
+            self.assertTrue(ok, "some manifest chart spec fails the ChartSpec schema (see output above)")
+
+
+def pep701_problems(source: str) -> List[str]:
+    """f-string syntax that only Python 3.12+ accepts (PEP 701) and `feature_version` does not catch:
+    a quote inside a replacement field equal to the enclosing (non-triple) quote, a backslash or a
+    comment inside a replacement field. Needs the 3.12+ tokenizer (FSTRING_START tokens); on older
+    interpreters such source does not parse at all, so `ast.parse` already fails there."""
+    if not hasattr(tokenize, "FSTRING_START"):
+        return []
+    problems: List[str] = []
+    open_quotes: List[str] = []  # quote of every enclosing f-string, innermost last
+    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+        where = f"line {tok.start[0]}"
+        if tok.type == tokenize.FSTRING_START:
+            quote = tok.string.lstrip("fFrRbB")
+            if any(len(q) == 1 and q == quote[0] for q in open_quotes):
+                problems.append(f"{where}: nested f-string reuses the enclosing quote")
+            open_quotes.append(quote)
+        elif tok.type == tokenize.FSTRING_END:
+            open_quotes.pop()
+        elif open_quotes and tok.type != tokenize.FSTRING_MIDDLE:
+            if tok.type == tokenize.STRING:
+                quote = tok.string.lstrip("fFrRbBuU")[:1]
+                if any(len(q) == 1 and q == quote for q in open_quotes):
+                    problems.append(f"{where}: string in a replacement field reuses the enclosing quote")
+            if "\\" in tok.string:
+                problems.append(f"{where}: backslash in a replacement field")
+            if tok.type == tokenize.COMMENT:
+                problems.append(f"{where}: comment in a replacement field")
+    return problems
+
+
+PEP701_BAD = [
+    'x = f"{d["a"]}"\n',
+    "x = f'{f'{a}'}'\n",
+    "x = f\"{'\\n'.join(a)}\"\n",
+    'x = f"{a  # c\n}"\n',
+]
+PEP701_GOOD = [
+    "x = f\"{d['a']}\"\n",
+    'x = f"""{d["a"]}"""\n',
+    'x = f"{a!r:>{w}}"\n',
+]
+
+
+class CompatTest(unittest.TestCase):
+    """Python 3.9 compatibility (CR-001 §3.5). Limits: CI runs 3.12, and `feature_version=(3, 9)` only
+    applies the 3.9 grammar rules the running parser still knows, so PEP 701 f-strings are checked
+    separately with the tokenizer (`pep701_problems`) and post-3.9 stdlib APIs with a deny-list. A
+    manual run on Python 3.9 (macOS /usr/bin/python3) stays on the review checklist."""
+
+    SOURCE = (Path(__file__).resolve().parent / "seed_demo.py").read_text(encoding="utf-8")
+
+    def test_parses_as_python_39(self) -> None:
+        ast.parse(self.SOURCE, feature_version=(3, 9))
+
+    def test_no_pep701_fstrings(self) -> None:
+        self.assertEqual(pep701_problems(self.SOURCE), [])
+
+    @unittest.skipIf(sys.version_info < (3, 12), "PEP 701 samples only tokenize on 3.12+")
+    def test_pep701_checker_catches_312_only_fstrings(self) -> None:
+        for bad in PEP701_BAD:
+            self.assertTrue(pep701_problems(bad), bad)
+        for good in PEP701_GOOD:
+            self.assertEqual(pep701_problems(good), [], good)
+
+    def test_future_annotations_first(self) -> None:
+        body = ast.parse(self.SOURCE).body
+        first = body[1] if isinstance(body[0], ast.Expr) else body[0]  # after the docstring
+        self.assertIsInstance(first, ast.ImportFrom)
+        self.assertEqual((first.module, [a.name for a in first.names]), ("__future__", ["annotations"]))
+
+    def test_no_post_39_stdlib_api(self) -> None:
+        for banned in ("datetime.UTC", "tomllib", "strict=", ".bit_count(", "match ", "ExceptionGroup"):
+            self.assertNotIn(banned, self.SOURCE)
+
+    def test_no_password_argument(self) -> None:
+        options = [a.option_strings for a in sd.build_parser()._actions]
+        self.assertFalse([o for opts in options for o in opts if "password" in o and "reset" not in o])
+
+
+# ====================================================================================================
+# configuration
+# ====================================================================================================
+
+
+class EnvParseTest(unittest.TestCase):
+    def test_subset_rules(self) -> None:
+        text = "\n".join([
+            "# comment",
+            "   # indented comment",
+            "",
+            "BI_ADMIN_USERNAME = admin  ",
+            "  DEMO_USER_PASSWORD=Demo-Passw0rd",
+            "OTHER_KEY='ignored $ # value'",
+            "not a key line",
+            "1BAD=x",
+            "BI_HTTP_PORT=18100",
+        ])
+        self.assertEqual(sd.parse_env_text(text), {"BI_ADMIN_USERNAME": "admin",
+                                                   "DEMO_USER_PASSWORD": "Demo-Passw0rd", "BI_HTTP_PORT": "18100"})
+
+    def test_comment_only_value_is_empty(self) -> None:
+        text = "DEMO_USER_PASSWORD= # 注释\nBI_ADMIN_PASSWORD=\t#x\nBI_ADMIN_USERNAME=#admin\n"
+        self.assertEqual(sd.parse_env_text(text), {"DEMO_USER_PASSWORD": "", "BI_ADMIN_PASSWORD": "",
+                                                   "BI_ADMIN_USERNAME": "#admin"})
+
+    def test_value_problems(self) -> None:
+        self.assertIsNone(sd.env_value_problem("plain-Value1#notacomment"))
+        for bad in ("'quoted'", '"quoted"', "a$b", "value #comment", "value\t#c"):
+            self.assertIsNotNone(sd.env_value_problem(bad), bad)
+
+    def test_demo_password_rules(self) -> None:
+        self.assertIsNone(sd.demo_password_problem("Demo-Passw0rd"))
+        for bad in ("change-me-Demo1", "short1A", "a" * 65 + "1", "lettersonly", "12345678", "密码" * 23 + "a1"):
+            self.assertIsNotNone(sd.demo_password_problem(bad), bad)
+
+    def test_local_target(self) -> None:
+        for url in ("http://localhost:8080", "http://127.0.0.1:1", "http://[::1]:8080", "https://LOCALHOST"):
+            sd.check_target(url, False, False)
+        for url in ("http://localhost.example.com", "http://127.0.0.1.nip.io:80", "http://10.0.0.1"):
+            with self.assertRaises(sd.ConfigError, msg=url):
+                sd.check_target(url, False, False)
+        sd.check_target("https://bi.example.com", True, False)
+        with self.assertRaises(sd.ConfigError):
+            sd.check_target("http://bi.example.com", True, False)
+        sd.check_target("http://bi.example.com", True, True)
+        for bad in ("ftp://localhost", "localhost:8080", "http://user:pw@localhost", "http://localhost/?a=1"):
+            with self.assertRaises(sd.ConfigError, msg=bad):
+                sd.check_target(bad, True, True)
+
+
+class PreflightTest(SeedCase):
+    def assert_rejected(self, code: int, err: str, needle: str) -> None:
+        self.assertEqual(code, 2, err)
+        self.assertIn(needle, err)
+        self.assertEqual(self.fake.writes(), [], "no write request (not even login) before config is valid")
+
+    def test_missing_demo_password(self) -> None:
+        env = dict(self.environ)
+        del env["DEMO_USER_PASSWORD"]
+        code, _, err = self.run_seed(environ=env)
+        self.assert_rejected(code, err, "DEMO_USER_PASSWORD")
+        self.assertEqual(self.fake.log, [])
+
+    def test_change_me_demo_password(self) -> None:
+        code, _, err = self.run_seed(environ=dict(self.environ, DEMO_USER_PASSWORD="change-me-Demo1"))
+        self.assert_rejected(code, err, "change-me")
+
+    def test_env_file_values_rejected(self) -> None:
+        env = dict(self.environ)
+        del env["DEMO_USER_PASSWORD"], env["SAMPLE_PG_READER_PASSWORD"], env["BI_ADMIN_PASSWORD"]
+        self.env_file.write_text("DEMO_USER_PASSWORD='Demo-Passw0rd'\nSAMPLE_PG_READER_PASSWORD=pa$$\n"
+                                 "BI_ADMIN_PASSWORD=Admin-Passw0rd # old\n", encoding="utf-8")
+        code, _, err = self.run_seed(environ=env)
+        self.assertEqual(code, 2)
+        for key in ("DEMO_USER_PASSWORD", "SAMPLE_PG_READER_PASSWORD", "BI_ADMIN_PASSWORD"):
+            self.assertIn(f".env 中 {key}", err)
+        self.assertIn("进程环境变量", err)
+        self.assertEqual(self.fake.log, [])
+
+    def test_comment_only_env_value_counts_as_missing(self) -> None:
+        env = dict(self.environ)
+        del env["DEMO_USER_PASSWORD"]
+        self.env_file.write_text("DEMO_USER_PASSWORD= # 演示密码\n", encoding="utf-8")
+        code, _, err = self.run_seed(environ=env)
+        self.assertEqual(code, 2)
+        self.assertIn("缺少 DEMO_USER_PASSWORD", err)
+        self.assertEqual(self.fake.log, [])
+
+    def test_no_session_cookie_suggests_https(self) -> None:
+        self.fake.no_session_cookie = True
+        code, _, err = self.run_seed()
+        self.assertEqual(code, 2)
+        self.assertIn("改用 https", err)
+        self.assertEqual(self.fake.writes(), [("POST", "/api/auth/login")])
+
+    def test_process_env_wins_over_env_file(self) -> None:
+        self.env_file.write_text("DEMO_USER_PASSWORD='bad $ value'\nBI_ADMIN_PASSWORD=Wrong-Passw0rd\n",
+                                 encoding="utf-8")
+        code, out, err = self.run_seed("--dry-run")
+        self.assertEqual(code, 0, out + err)
+
+    def test_env_file_is_read(self) -> None:
+        self.env_file.write_text("\n".join(f"{k} = {v}" for k, v in self.environ.items()), encoding="utf-8")
+        code, out, err = self.run_seed("--dry-run", environ={})
+        self.assertEqual(code, 0, out + err)
+
+    def test_missing_env_file_given_explicitly(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        code = sd.main(["--base-url", self.fake.base_url, "--env-file", "/nonexistent/.env"], environ=self.environ,
+                       out=out, err=err, stdin_isatty=lambda: False)
+        self.assertEqual(code, 2)
+        self.assertIn("找不到", err.getvalue())
+
+    def test_remote_without_allow_remote(self) -> None:
+        code, _, err = self.run_seed(base_url="http://localhost.example.com:8080")
+        self.assert_rejected(code, err, "--allow-remote")
+
+    def test_remote_http_without_insecure_flag(self) -> None:
+        code, _, err = self.run_seed("--allow-remote", base_url="http://127.0.0.1.nip.io:8080")
+        self.assert_rejected(code, err, "https")
+
+    def test_admin_login_failure_is_not_retried(self) -> None:
+        code, _, err = self.run_seed(environ=dict(self.environ, BI_ADMIN_PASSWORD="Wrong-Passw0rd1"))
+        self.assertEqual(code, 2)
+        self.assertIn("BAD_CREDENTIALS", err)
+        self.assertIn("BI_ADMIN_PASSWORD=...", err)
+        self.assertEqual(self.fake.writes(), [("POST", "/api/auth/login")])
+
+    def test_admin_password_prompt_on_tty(self) -> None:
+        env = dict(self.environ)
+        del env["BI_ADMIN_PASSWORD"]
+        code, _, err = self.run_seed(environ=env)
+        self.assertEqual(code, 2)
+        self.assertIn("BI_ADMIN_PASSWORD", err)
+        original = sd.prompt_password
+        sd.prompt_password = lambda prompt: ADMIN_PW
+        self.addCleanup(setattr, sd, "prompt_password", original)
+        code, out, err = self.run_seed("--dry-run", environ=env, tty=True)
+        self.assertEqual(code, 0, out + err)
+
+    def test_health_down(self) -> None:
+        code, _, err = self.run_seed(base_url="http://127.0.0.1:9")
+        self.assertEqual(code, 2)
+        self.assertIn("/api/health", err)
+
+    def test_existing_editor_with_other_password_stops_before_writes(self) -> None:
+        self.fake.users.append(self.fake._user("demo-editor", "x", "EDITOR", "Other-Passw0rd"))
+        code, _, err = self.run_seed()
+        self.assertEqual(code, 2)
+        self.assertIn("--reset-demo-passwords", err)
+        self.assertEqual([w for w in self.fake.writes() if w[1] not in ("/api/auth/login", "/api/auth/logout")], [])
+
+    def test_reset_demo_passwords(self) -> None:
+        self.fake.users.append(self.fake._user("demo-editor", "x", "EDITOR", "Other-Passw0rd"))
+        code, out, err = self.run_seed("--reset-demo-passwords")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.status_of(out, "demo-editor"), "补做")
+        self.assertEqual(self.fake.user_by_name("demo-editor")["password"], DEMO_PW)
+
+
+# ====================================================================================================
+# engine
+# ====================================================================================================
+
+
+class EngineTest(SeedCase):
+    def test_first_run_creates_everything_second_run_writes_nothing(self) -> None:
+        code, out, err = self.run_seed()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("新建 36", out)
+        self.assertEqual(len(self.fake.charts), 22)
+        self.assertEqual(len(self.fake.dashboards), 3)
+        self.assertFalse(self.fake.user_by_name("demo-disabled")["enabled"])
+        editor_id = self.fake.user_by_name("demo-editor")["id"]
+        owners = {c["name"]: c["ownerId"] for c in self.fake.charts}
+        for c in sd.CHARTS:
+            self.assertEqual(owners[c["name"]] == editor_id, c["owner"] == sd.EDITOR, c["name"])
+        db2 = next(d for d in self.fake.dashboards if d["name"] == "演示-区域与品类分析")
+        self.assertEqual(db2["ownerId"], editor_id)
+        d1 = next(d for d in self.fake.datasets if d["name"] == "演示-销售订单（PG）")
+        self.assertEqual(sd.field_edit_diffs(d1, sd.SALES_FIELD_EDITS), [])
+        self.assertIn("演示账号：demo-editor", out)
+
+        self.fake.log.clear()
+        code, out, err = self.run_seed()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("已做完 36", out)
+        self.assertEqual({p for _, p in self.fake.writes()}, {"/api/auth/login", "/api/auth/logout"})
+
+    def test_dry_run_only_whitelisted_writes(self) -> None:
+        for _ in range(2):  # on an empty environment, then on a complete one
+            self.fake.log.clear()
+            code, out, err = self.run_seed("--dry-run")
+            self.assertEqual(code, 0, out + err)
+            self.assertTrue({p for _, p in self.fake.writes()} <= DRY_RUN_WHITELIST, self.fake.writes())
+            self.seed_full()
+        self.fake.log.clear()
+        self.fake.datasets = [d for d in self.fake.datasets if d["kind"] != "SQL"]
+        self.fake.charts = [c for c in self.fake.charts if c["name"] != "演示-订单数"]
+        code, out, _ = self.run_seed("--dry-run")
+        self.assertEqual(self.status_of(out, "演示-订单与区域经理（SQL·PG）"), "将新建")
+        self.assertIn("SQL 试运行通过", out)
+        self.assertEqual(self.status_of(out, "演示-订单数"), "将新建")
+        self.assertIn(("POST", "/api/charts/preview"), self.fake.writes())
+        self.assertIn(("POST", "/api/datasets/sql/dry-run"), self.fake.writes())
+        self.assertTrue({p for _, p in self.fake.writes()} <= DRY_RUN_WHITELIST)
+
+    def test_dry_run_does_not_execute_repairs(self) -> None:
+        """Every repair branch (field PUT, disable, sync, password reset) only reports in --dry-run."""
+        self.seed_full()
+        d1 = next(d for d in self.fake.datasets if d["name"] == "演示-销售订单（PG）")
+        for f in d1["fields"]:
+            f.update(sd.default_field(f))
+        d1_before = json.dumps(d1, sort_keys=True)
+        self.fake.user_by_name("demo-disabled")["enabled"] = True
+        s1 = next(d for d in self.fake.datasources if d["name"] == "演示-示例库（PG）")
+        s1["sync"] = {"status": "FAILED", "truncated": False, "errorMessage": "fake"}
+        for name in ("demo-editor2", "demo-viewer"):
+            self.fake.user_by_name(name)["password"] = "Older-Passw0rd"
+        passwords = {u["username"]: u["password"] for u in self.fake.users}
+
+        code, out, err = self.run_seed("--dry-run", "--reset-demo-passwords")
+        self.assertEqual(code, 0, out + err)
+        writes = {p for _, p in self.fake.writes()}
+        self.assertTrue(writes <= DRY_RUN_WHITELIST, writes)
+        self.assertEqual(json.dumps(d1, sort_keys=True), d1_before)
+        self.assertTrue(self.fake.user_by_name("demo-disabled")["enabled"])
+        self.assertEqual(s1["sync"]["status"], "FAILED")
+        self.assertEqual({u["username"]: u["password"] for u in self.fake.users}, passwords)
+        for name in ("演示-销售订单（PG）", "演示-示例库（PG）", "demo-disabled", "demo-editor", "demo-viewer"):
+            self.assertEqual(self.status_of(out, name), "将补做", name)
+        self.assertEqual(self.status_of(out, "演示-销售订单（MySQL）"), "已做完")
+
+        self.fake.log.clear()
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sd.field_edit_diffs(d1, sd.SALES_FIELD_EDITS), [])
+        self.assertFalse(self.fake.user_by_name("demo-disabled")["enabled"])
+        self.assertEqual(s1["sync"]["status"], "SUCCEEDED")
+
+    def test_running_sync_that_fails_is_not_retriggered_in_dry_run(self) -> None:
+        self.seed_full()
+        s1 = next(d for d in self.fake.datasources if d["name"] == "演示-示例库（PG）")
+        s1["sync"] = {"status": "RUNNING", "truncated": False}
+        self.fake.sync_sequence = ["RUNNING", "FAILED"]
+        code, out, _ = self.run_seed("--dry-run")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "演示-示例库（PG）"), "失败")
+        self.assertTrue({p for _, p in self.fake.writes()} <= DRY_RUN_WHITELIST, self.fake.writes())
+        self.assertEqual(s1["sync"]["status"], "FAILED")
+
+        self.fake.log.clear()
+        s1["sync"] = {"status": "RUNNING", "truncated": False}
+        self.fake.sync_sequence = ["RUNNING", "FAILED"]
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.status_of(out, "演示-示例库（PG）"), "补做")
+        self.assertIn(("POST", f"/api/datasources/{s1['id']}/sync"), self.fake.writes())
+
+    def test_user_lookup_pages_and_ignores_case(self) -> None:
+        self.seed_full()
+        editor = self.fake.user_by_name("demo-editor")
+        self.fake.users.remove(editor)
+        for i in range(150):  # contains-matches for q=demo-editor; the real one ends up on page 2
+            self.fake.users.append(self.fake._user(f"demo-editor-x{i}", "x", "VIEWER", "Filler-Passw0rd"))
+        editor["username"] = "DEMO-Editor"
+        self.fake.users.append(editor)
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.status_of(out, "demo-editor"), "已做完")
+        self.assertNotIn(("POST", "/api/users"), self.fake.writes())
+
+    def test_changed_role_is_deviation(self) -> None:
+        self.seed_full()
+        self.fake.user_by_name("demo-viewer")["role"] = "EDITOR"
+        self.fake.user_by_name("demo-editor2")["role"] = "VIEWER"
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "demo-viewer"), "偏离清单")
+        self.assertEqual(self.status_of(out, "demo-editor2"), "偏离清单")
+        self.assertIn("角色为 EDITOR", out)
+        self.assertEqual({p for _, p in self.fake.writes()}, {"/api/auth/login", "/api/auth/logout"})
+
+    def test_dashboard_missing_chart_is_deviation(self) -> None:
+        self.seed_full()
+        c05 = next(c for c in self.fake.charts if c["name"] == "演示-渠道销售占比")
+        db1 = next(d for d in self.fake.dashboards if d["name"] == "演示-销售总览")
+        db1["layout"] = [i for i in db1["layout"] if i["chartId"] != c05["id"]]
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "演示-销售总览"), "偏离清单")
+        self.assertIn("缺少图表 C05", out)
+        self.assertEqual(self.status_of(out, "演示-区域与品类分析"), "已做完")
+
+    def test_sql_dataset_missing_column_is_deviation(self) -> None:
+        self.seed_full()
+        d4 = next(d for d in self.fake.datasets if d["name"] == "演示-订单与区域经理（SQL·PG）")
+        d4["fields"] = [f for f in d4["fields"] if f["columnName"] != "manager"]
+        self.fake.charts = [c for c in self.fake.charts if c["name"] != "演示-区域经理业绩（SQL）"]
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "演示-订单与区域经理（SQL·PG）"), "偏离清单")
+        self.assertIn("缺少列 manager", out)
+        self.assertEqual(self.status_of(out, "演示-区域经理业绩（SQL）"), "跳过：依赖失败")
+        self.assertNotIn(("POST", "/api/charts"), self.fake.writes())
+
+    def test_editor_login_failure_skips_editor_items_exit_1(self) -> None:
+        self.fake.reject_login.add("demo-editor")
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertIn("[失败] 以 demo-editor 登录", out)
+        self.assertEqual(self.status_of(out, "演示-商品（编辑者）"), "跳过：依赖失败")
+        self.assertEqual(self.status_of(out, "演示-区域与品类分析"), "跳过：依赖失败")
+        self.assertEqual(self.status_of(out, "演示-销售总览"), "新建")
+        self.assertEqual(self.status_of(out, "demo-editor"), "新建")
+
+    def test_dataset_field_put_failure_is_completed_on_rerun(self) -> None:
+        self.fake.faults[r"PUT /api/datasets/\d+"] = 1
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "演示-销售订单（PG）"), "失败")
+        self.assertEqual(len(self.fake.charts), 22, "charts still build on the created dataset")
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.status_of(out, "演示-销售订单（PG）"), "补做")
+        self.assertEqual(self.status_of(out, "演示-销售订单（MySQL）"), "已做完")
+
+    def test_disable_failure_is_completed_on_rerun(self) -> None:
+        self.fake.faults[r"POST /api/users/\d+/disable"] = 1
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "demo-disabled"), "失败")
+        self.assertTrue(self.fake.user_by_name("demo-disabled")["enabled"])
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.status_of(out, "demo-disabled"), "补做")
+        self.assertFalse(self.fake.user_by_name("demo-disabled")["enabled"])
+
+    def test_partially_edited_dataset_is_not_overwritten(self) -> None:
+        self.seed_full()
+        d1 = next(d for d in self.fake.datasets if d["name"] == "演示-销售订单（PG）")
+        next(f for f in d1["fields"] if f["columnName"] == "region")["displayName"] = "Region"
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "演示-销售订单（PG）"), "偏离清单")
+        self.assertIn("region", out)
+        self.assertNotIn("PUT", {m for m, _ in self.fake.writes()})
+
+    def test_datasource_timezone_changed_is_reported_not_fixed(self) -> None:
+        self.seed_full()
+        next(d for d in self.fake.datasources if d["name"] == "演示-示例库（MySQL）")["timezone"] = "UTC"
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "演示-示例库（MySQL）"), "偏离清单")
+        self.assertIn("timezone", out)
+        self.assertEqual({p for _, p in self.fake.writes()}, {"/api/auth/login", "/api/auth/logout"})
+
+    def test_datasource_sync_failure_skips_dependents_and_is_retriggered(self) -> None:
+        self.fake.sync_result = "FAILED"
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "演示-示例库（PG）"), "失败")
+        self.assertEqual(self.status_of(out, "演示-销售订单（PG）"), "跳过：依赖失败")
+        self.assertEqual(self.status_of(out, "演示-销售总览"), "跳过：依赖失败")
+        self.fake.sync_result = "SUCCEEDED"
+        timeouts: List[Tuple[str, float]] = []
+        original = sd.Session._send
+
+        def spy(session: Any, method: str, path: str, body: Any, timeout: float = 0) -> Any:
+            timeouts.append((path, timeout))
+            return original(session, method, path, body, timeout)
+
+        sd.Session._send = spy
+        self.addCleanup(setattr, sd.Session, "_send", original)
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.status_of(out, "演示-示例库（PG）"), "补做")
+        sync_timeouts = [t for p, t in timeouts if p.endswith("/sync")]
+        self.assertTrue(sync_timeouts)
+        # the sync POST runs synchronously for up to 120 s on the server (openapi syncDatasourceMetadata)
+        self.assertTrue(all(t > 120 for t in sync_timeouts), sync_timeouts)
+        self.assertEqual(self.status_of(out, "演示-销售订单（PG）"), "新建")
+
+    def test_deleted_chart_is_recreated_alone(self) -> None:
+        self.seed_full()
+        self.fake.charts = [c for c in self.fake.charts if c["name"] != "演示-未付款订单数（可删除）"]
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertIn("新建 1", out)
+        self.assertEqual([p for _, p in self.fake.writes() if p not in ("/api/auth/login", "/api/auth/logout")],
+                         ["/api/charts"])
+
+    def test_exact_name_and_owner_with_paging(self) -> None:
+        self.seed_full()
+        admin_id = self.fake.user_by_name("admin")["id"]
+        target = next(c for c in self.fake.charts if c["name"] == "演示-各区域销售额")
+        self.fake.charts.remove(target)
+        for i in range(150):  # contains-matches only; the real one ends up on page 2
+            self.fake.charts.append(dict(target, id=self.fake.new_id(), name=f"我的演示-各区域销售额 {i}"))
+        self.fake.charts.append(dict(target, id=self.fake.new_id(), name="演示-各区域销售额",
+                                     ownerId=self.fake.user_by_name("demo-editor")["id"]))  # other owner
+        self.fake.charts.append(target)
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.status_of(out, "演示-各区域销售额"), "已做完")
+        self.assertIn(f"(#{target['id']})", self.line(out, "演示-各区域销售额"))
+        self.assertEqual(target["ownerId"], admin_id)
+        pages = [p for m, p in self.fake.log if p == "/api/charts" and m == "GET"]
+        self.assertGreater(len(pages), len(sd.CHARTS))
+
+    def test_duplicate_skips_dependents(self) -> None:
+        self.seed_full()
+        d1 = next(d for d in self.fake.datasets if d["name"] == "演示-销售订单（PG）")
+        self.fake.datasets.append(dict(d1, id=self.fake.new_id()))
+        self.fake.charts = [c for c in self.fake.charts if c["name"] != "演示-订单数"]
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "演示-销售订单（PG）"), "重名")
+        self.assertEqual(self.status_of(out, "演示-订单数"), "跳过：依赖失败")
+        self.assertEqual(self.status_of(out, "演示-销售订单（MySQL）"), "已做完")
+
+    def test_chart_type_changed_is_deviation(self) -> None:
+        self.seed_full()
+        next(c for c in self.fake.charts if c["name"] == "演示-渠道销售占比")["chartType"] = "BAR"
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "演示-渠道销售占比"), "偏离清单")
+
+    def test_dashboard_missing_filter_is_deviation(self) -> None:
+        self.seed_full()
+        db1 = next(d for d in self.fake.dashboards if d["name"] == "演示-销售总览")
+        db1["filters"] = [f for f in db1["filters"] if f["id"] != "demo-channel"]
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "演示-销售总览"), "偏离清单")
+        self.assertIn("demo-channel", out)
+
+    def test_disabled_editor_is_deviation_and_skips_editor_items(self) -> None:
+        self.seed_full()
+        self.fake.user_by_name("demo-editor")["enabled"] = False
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "demo-editor"), "偏离清单")
+        self.assertEqual({p for _, p in self.fake.writes()}, {"/api/auth/login", "/api/auth/logout"})
+
+    def test_csrf_invalid_is_retried_once(self) -> None:
+        self.fake.csrf_reject_once.add("POST /api/users")
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len([w for w in self.fake.writes() if w == ("POST", "/api/users")]), 5)
+
+    def test_spec_resolution(self) -> None:
+        chart = chart_by_name("演示-华东华南已付款大单")
+        fields = {c: i for i, c in enumerate(sd.spec_columns(chart["spec"]), 1)}
+        spec = sd.build_spec(chart, 7, fields)
+        self.assertEqual((spec["specVersion"], spec["chartType"], spec["datasetId"]), (1, "BAR", 7))
+        self.assertNotIn("Col(", json.dumps(spec))
+        self.assertEqual(spec["filters"][1], {"fieldId": fields["is_paid"], "operator": "EQ", "values": [True]})
+
+
+if __name__ == "__main__":
+    unittest.main()
