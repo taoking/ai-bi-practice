@@ -23,6 +23,7 @@
 | F | 变更与演进 | ⬜ |
 
 ## 下一步：F 变更与演进
+0. **先确认 v1.0 已发布**：用 `git ls-remote --tags origin v1.0.0` 和 `gh release view v1.0.0` 检查。tag 和 Release 应在收尾 PR #224 合入后，打在它的合并提交上。如果还没有，先补上：`git tag -a v1.0.0 <合并提交> -m "v1.0.0"`，`git push origin v1.0.0`，再 `gh release create v1.0.0 --notes-file <CHANGELOG 中 1.0.0 一节>`。
 1. 产品负责人确定 F 阶段的目标，比如演练一次需求变更，或者排 v1.1 的 Milestone。
 2. v1.1 的候选项是 Milestone `v1.1` 里的 9 个 P2，以及 PRD 中标为 v1.1 的功能（如 AC-08 审计日志）。
 3. 需求变更先交 architect 做影响分析，经 CR 关口拍板后再拆单。
