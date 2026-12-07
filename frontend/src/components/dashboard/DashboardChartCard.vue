@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // Independent chart fetcher & renderer inside a dashboard grid card (PRD US-60, US-47, US-63).
-// - Fetches `Chart.spec` via `GET /api/charts/{chartId}` and data independently via
-//   `POST /api/dashboards/{id}/charts/{chartId}/data` (with `AbortController` to avoid stale
-//   overwrites). Newly added unsaved cards in edit mode preview via `GET /api/charts/{chartId}/data`.
+// - Initial load and refresh read the saved spec and data, then publish one render snapshot.
+//   Filter changes only replace the data request, keeping any spec read already in progress.
+//   Newly added unsaved cards preview via `GET /api/charts/{chartId}/data`.
 // - Single-card errors never affect sibling cards.
 // - Root sets `data-no-drag` so interacting with ECharts / DataTable never triggers GridStack drag.
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
@@ -36,17 +36,12 @@ const emit = defineEmits<{
   'stale-filters': [event: StaleFiltersEvent]
 }>()
 
-const spec = shallowRef<ChartSpec | null>(null)
-const specError = ref<ChartError | null>(null)
-const loadingSpec = ref(false)
+const rendered = shallowRef<{ spec: ChartSpec; result: QueryResult } | null>(null)
+const error = ref<ChartError | null>(null)
+const loading = ref(false)
 
-const result = shallowRef<QueryResult | null>(null)
-const dataError = ref<ChartError | null>(null)
-const loadingData = ref(false)
-
-let specController: AbortController | null = null
+let pendingSpec: { controller: AbortController; result: Promise<ChartSpec> } | null = null
 let dataController: AbortController | null = null
-let disposed = false
 
 const filterPayloadKey = computed(() => JSON.stringify(props.filterValues))
 
@@ -60,91 +55,69 @@ function toChartError(e: unknown, fallbackMessage: string): ChartError | null {
   return { message: fallbackMessage }
 }
 
-async function fetchSpec(chartId: Id): Promise<void> {
-  specController?.abort()
-  const c = new AbortController()
-  specController = c
-  loadingSpec.value = true
-  specError.value = null
-  try {
-    const loaded = await getChart(chartId, c.signal)
-    if (disposed || specController !== c) return
-    spec.value = loaded.spec
-  } catch (e) {
-    if (disposed || specController !== c) return
-    const err = toChartError(e, '图表配置加载失败')
-    if (err) specError.value = err
-  } finally {
-    if (specController === c) {
-      loadingSpec.value = false
-      specController = null
-    }
-  }
+function fetchSpec(chartId: Id): Promise<ChartSpec> {
+  pendingSpec?.controller.abort()
+  const controller = new AbortController()
+  const result = getChart(chartId, controller.signal).then((chart) => chart.spec)
+  pendingSpec = { controller, result }
+  return result
 }
 
-async function fetchData(): Promise<void> {
+async function fetchFrame(reloadSpec: boolean): Promise<void> {
   dataController?.abort()
   const c = new AbortController()
   dataController = c
-  loadingData.value = true
-  dataError.value = null
-  try {
-    const data = props.persisted
-      ? await getDashboardChartData(
-          props.dashboardId,
-          props.chartId,
-          { filterValues: props.filterValues },
-          c.signal,
-        )
-      : await getChartData(props.chartId, c.signal)
-    if (disposed || dataController !== c) return
-    result.value = data
-    if (props.persisted && data.ignoredFilterIds && data.ignoredFilterIds.length > 0) {
-      emit('stale-filters', { reason: 'ignored', filterIds: data.ignoredFilterIds })
-    }
-  } catch (e) {
-    if (disposed || dataController !== c) return
-    if (props.persisted && isStaleFilterIdError(e)) {
+  loading.value = true
+  error.value = null
+
+  const { chartId, dashboardId, persisted, filterValues } = props
+  const currentSpec = reloadSpec ? undefined : pendingSpec?.result ?? rendered.value?.spec
+  const [spec, data] = await Promise.allSettled([
+    currentSpec ?? fetchSpec(chartId),
+    persisted
+      ? getDashboardChartData(dashboardId, chartId, { filterValues }, c.signal)
+      : getChartData(chartId, c.signal),
+  ])
+  if (dataController !== c) return
+  dataController = null
+  loading.value = false
+
+  if (persisted) {
+    if (data.status === 'fulfilled' && data.value.ignoredFilterIds?.length) {
+      emit('stale-filters', { reason: 'ignored', filterIds: data.value.ignoredFilterIds })
+    } else if (data.status === 'rejected' && isStaleFilterIdError(data.reason)) {
       emit('stale-filters', { reason: 'deleted' })
     }
-    const err = toChartError(e, '图表数据加载失败')
-    if (err) dataError.value = err
-  } finally {
-    if (dataController === c) {
-      loadingData.value = false
-      dataController = null
-    }
   }
+  if (spec.status === 'rejected') {
+    pendingSpec = null
+    rendered.value = null
+    error.value = toChartError(spec.reason, '图表配置加载失败')
+    return
+  }
+  if (data.status === 'rejected') {
+    error.value = toChartError(data.reason, '图表数据加载失败')
+    return
+  }
+
+  pendingSpec = null
+  rendered.value = { spec: spec.value, result: data.value }
 }
 
 watch(
-  () => props.chartId,
-  (chartId) => {
-    spec.value = null
-    specError.value = null
-    result.value = null
-    dataError.value = null
-    void fetchSpec(chartId)
-  },
-  { immediate: true },
-)
-
-watch(
   () => [props.dashboardId, props.chartId, props.persisted, filterPayloadKey.value, props.refreshKey] as const,
-  ([, chartId]) => {
-    if (spec.value === null && !loadingSpec.value) {
-      void fetchSpec(chartId)
-    }
-    void fetchData()
+  ([, chartId, , , refreshKey], previous) => {
+    const chartChanged = chartId !== previous?.[1]
+    if (chartChanged) rendered.value = null
+    void fetchFrame(chartChanged || refreshKey !== previous?.[4])
   },
   { immediate: true },
 )
 
 onBeforeUnmount(() => {
-  disposed = true
-  specController?.abort()
+  pendingSpec?.controller.abort()
   dataController?.abort()
-  specController = null
+  pendingSpec = null
   dataController = null
 })
 </script>
@@ -156,22 +129,22 @@ onBeforeUnmount(() => {
     :data-test="`dashboard-chart-card-${chartId}`"
   >
     <ChartContainer
-      v-if="spec"
-      :spec="spec"
-      :result="result"
-      :loading="loadingData"
-      :error="dataError"
+      v-if="rendered"
+      :spec="rendered.spec"
+      :result="rendered.result"
+      :loading="loading"
+      :error="error"
       table-sort-mode="client"
     />
     <div
-      v-else-if="specError"
+      v-else-if="error"
       class="dashboard-chart-card__fallback"
       data-render-state="error"
       data-testid="chart-container"
     >
       <ErrorNotice
-        :message="specError.message"
-        :request-id="specError.requestId"
+        :message="error.message"
+        :request-id="error.requestId"
       />
     </div>
     <div
