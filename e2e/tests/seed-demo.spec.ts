@@ -5,13 +5,14 @@
 // must run on a stack that has no demo content yet. It lives in its own Playwright project
 // `seed-demo` (after `chromium`, before `rate-limit`) and is ignored by `chromium`; otherwise the
 // first run would find everything "already done" and the create path would go untested.
-// The tests share state and run in order: dry-run → first run → data → browser → re-run → re-create.
+// The tests share state and run in order: dry-run → first run → data → browser → re-run → re-create
+// → purge (#228: list only → delete → seed again; the stack ends with the full demo content).
 import { expect, test } from '@playwright/test'
 import { Api } from '../support/api'
 import type { ChartDto, DatasetDto, QueryResultDto } from '../support/chart'
 import { chartDataPath, dashboardCard, EAST, type DashboardDto } from '../support/dashboard'
-import { getDatasource } from '../support/datasource'
-import { EXPECTED } from '../support/env'
+import { getDatasource, waitForSyncSettled } from '../support/datasource'
+import { EXPECTED, samplePg, uniq } from '../support/env'
 import {
   DEMO_PASSWORD, describeRun, KIND, killSeedDemo, loadManifest, resolveCols, runSeedDemo, SECRETS,
   SEED_TEST_TIMEOUT_MS, type Kind, type Manifest, type Owner, type SeedRun,
@@ -346,4 +347,87 @@ test('#229 CR-001 §4.7-6 删除 C21 后重跑：只补建 C21，退出码 0', a
   const recreated = await findOne<Record<string, unknown>>('chart', c21.name, c21.owner)
   expect(recreated.id, 'C21 is a new chart').not.toBe(ids.C21)
   await getJson<QueryResultDto>(admin, `${PATH.chart}/${recreated.id}/data`)
+})
+
+// ---------- #228 CR-001 I-2: --purge (after every #229 check above; the last test seeds again) ----------
+
+/** The kept, prefixed resource that is not in the manifest (created by the --purge --yes test). */
+let stray: { id: number; name: string } | undefined
+
+/** Every manifest item has exactly one output line `[status] kind name`; no password in the output. */
+function expectPurgeRun(run: SeedRun, code: number, status: string): void {
+  for (const secret of SECRETS) {
+    expect(run.stdout.includes(secret) || run.stderr.includes(secret), 'a password appears in the output').toBe(false)
+  }
+  const context = describeRun(run)
+  expect(run.code, context).toBe(code)
+  const manifestLines = run.lines.filter((l) => ITEMS.some((i) => KIND[i.kind] === l.kind && i.name === l.name))
+  expect(manifestLines.map((l) => `[${l.status}] ${l.kind} ${l.name}`).sort(), context)
+    .toEqual(ITEMS.map((i) => `[${status}] ${KIND[i.kind]} ${i.name}`).sort())
+}
+
+test('#228 CR-001 §4.7-7 --dry-run --purge 只列出：退出码 0，36 项"将删除"，没有任何写入', async () => {
+  test.setTimeout(SEED_TEST_TIMEOUT_MS)
+  // C21 was re-created by the previous test: refresh its ID for the snapshot.
+  const c21 = M.charts.find((c) => c.key === 'C21')!
+  ids.C21 = (await findOne<Record<string, unknown>>('chart', c21.name, c21.owner)).id as number
+  const beforeTotals = await totals()
+  const before = await snapshot()
+
+  for (const args of [['--dry-run', '--purge'], ['--dry-run', '--purge', '--yes'], ['--purge']]) {
+    const run = await runSeedDemo(args)
+    expectPurgeRun(run, 0, '将删除')
+    expect(run.lines, `${args.join(' ')}: only manifest items are listed`).toHaveLength(CR_TOTAL)
+    expect(run.stdout, args.join(' ')).toContain(`将删除 ${CR_TOTAL}，未删除 0`)
+    expect(await totals(), args.join(' ')).toEqual(beforeTotals)
+    expect(await snapshot(), args.join(' ')).toEqual(before)
+  }
+})
+
+test('#228 CR-001 §4.7-7 --purge --yes 删除全部清单资源，带「演示-」前缀但不在清单里的资源保留，退出码 0', async () => {
+  test.setTimeout(SEED_TEST_TIMEOUT_MS)
+  // A prefixed datasource that references nothing of the manifest, so no 409 is involved.
+  const { expected: _e, ...conn } = samplePg('reader')
+  const name = uniq(`${DEMO_PREFIX}手工数据源-`)
+  const res = await admin.post(PATH.datasource, { name, ...conn, timezone: 'UTC' })
+  expect(res.status(), await res.text()).toBe(201)
+  stray = { id: ((await res.json()) as { id: number }).id, name }
+  await waitForSyncSettled(admin, stray.id)
+  const others = await totals()
+
+  const run = await runSeedDemo(['--purge', '--yes'])
+  expectPurgeRun(run, 0, '已删除')
+  expect(run.lines.find((l) => l.name === name), describeRun(run))
+    .toEqual({ status: '未删除', kind: KIND.datasource, name, id: stray.id })
+  expect(run.stdout).toContain(`已删除 ${CR_TOTAL}，删除失败 0，未删除 1`)
+
+  // Independent of the script: only the stray resource is left of the demo-named content ...
+  const left = await demoResources()
+  // (datasources have a `username` too: the connection account, so pick the field by kind)
+  expect(Object.fromEntries(Object.entries(left).map(([k, v]) => [k, v.map((i) => (k === 'user' ? i.username : i.name))])))
+    .toEqual({ user: [], datasource: [name], dataset: [], chart: [], dashboard: [] })
+  expect((await getDatasource(admin, stray.id)).name).toBe(name)
+  // ... and nothing else on the stack was deleted.
+  const after = await totals()
+  for (const kind of Object.keys(PATH) as Kind[]) {
+    expect(after[kind], KIND[kind]).toBe(others[kind] - CR_COUNTS[kind])
+  }
+})
+
+test('#228 CR-001 §4.7-7 purge 后重跑脚本：退出码 0，36 项重新新建', async () => {
+  test.setTimeout(SEED_TEST_TIMEOUT_MS)
+  expect(stray, 'the --purge --yes test ran').toBeDefined()
+  const run = await runSeedDemo()
+  expectRun(run, 0, () => '新建')
+  const counts = Object.fromEntries(Object.entries(await demoResources()).map(([k, v]) => [k, v.length]))
+  expect(counts).toEqual({ ...CR_COUNTS, datasource: CR_COUNTS.datasource + 1 })
+  // demo-editor was deleted and created again: owner checks need its new ID.
+  const editor = await findOne<Record<string, unknown>>('user', M.editorUsername)
+  expect(editor.id, 'demo-editor is a new user').not.toBe(editorId)
+  editorId = editor.id as number
+  for (const c of M.charts) await findOne<Record<string, unknown>>('chart', c.name, c.owner)
+
+  // The stray datasource was not adopted by the script; remove it so the stack holds exactly the demo content.
+  const del = await admin.delete(`${PATH.datasource}/${stray!.id}`)
+  expect(del.status(), await del.text()).toBe(204)
 })
