@@ -364,15 +364,15 @@ class DashboardIT {
                 kpiSumSpec(pgOrders.id(), pgOrders.field("amount"))).get("id").asLong();
 
         long d1 = okStatus(admin.send(postJson("/api/dashboards", Map.of(
-                "name", tag + " 50% 折扣看板",
+                "name", "a-" + tag + " 50% 折扣看板",
                 "layout", List.of(layoutItem(chartId, 0, 0, 6, 4)),
                 "filters", List.of()))), 201).get("id").asLong();
         long d2 = okStatus(admin.send(postJson("/api/dashboards", Map.of(
-                "name", tag + " 500 销售看板",
+                "name", "b-" + tag + " 500 销售看板",
                 "layout", List.of(),
                 "filters", List.of()))), 201).get("id").asLong();
         long d3 = okStatus(admin.send(postJson("/api/dashboards", Map.of(
-                "name", tag + " snake_case 看板",
+                "name", "c-" + tag + " snake_case 看板",
                 "layout", List.of(),
                 "filters", List.of()))), 201).get("id").asLong();
 
@@ -388,7 +388,7 @@ class DashboardIT {
         assertThat(underscore.at("/items/0/id").asLong()).isEqualTo(d3);
         assertThat(underscore.at("/items/0/chartCount").asInt()).isZero();
 
-        // Sort by name ascending + pagination.
+        // Sort by name ascending (a- < b- < c-, locale-independent) + pagination.
         JsonNode page1 = okStatus(admin.send(get("/api/dashboards?q=" + encode(tag) + "&sort=name,asc&page=1&size=2")), 200);
         assertThat(page1.get("total").asLong()).isEqualTo(3L);
         assertThat(page1.get("items")).hasSize(2);
@@ -669,7 +669,6 @@ class DashboardIT {
         ApiClient editorB = loginAs(editorBId);
         ApiClient viewer = loginAs(viewerId);
         ApiClient anonWithCsrf = new ApiClient(port).withCsrf();
-        ApiClient anonNoCsrf = new ApiClient(port);
 
         long chartId = createChart(editorA, "权限测试图",
                 kpiSumSpec(pgOrders.id(), pgOrders.field("amount"))).get("id").asLong();
@@ -690,9 +689,14 @@ class DashboardIT {
         Map<String, Object> validCreate = Map.of("name", "越权新建", "layout", List.of(), "filters", List.of());
         Map<String, Object> validUpdate = Map.of("name", "越权修改", "layout", List.of(), "filters", List.of(), "version", 0);
 
-        // Missing CSRF -> 403 CSRF_INVALID on non-GET endpoints (even unauthenticated or VIEWER)
-        assertError(anonNoCsrf.send(postJson("/api/dashboards", validCreate)), 403, "CSRF_INVALID");
-        assertError(anonNoCsrf.send(postChartData(dash1, chartId, List.of())), 403, "CSRF_INVALID");
+        // Missing CSRF header -> 403 CSRF_INVALID on all 4 non-GET endpoints (unauthenticated & authenticated)
+        assertError(new ApiClient(port).sendRaw(postJson("/api/dashboards", validCreate)), 403, "CSRF_INVALID");
+        assertError(new ApiClient(port).sendRaw(postChartData(dash1, chartId, List.of())), 403, "CSRF_INVALID");
+        assertError(editorA.sendRaw(postJson("/api/dashboards", validCreate)), 403, "CSRF_INVALID");
+        assertError(editorA.sendRaw(putJson("/api/dashboards/" + dash1, validUpdate)), 403, "CSRF_INVALID");
+        assertError(editorA.sendRaw(delete("/api/dashboards/" + dash1)), 403, "CSRF_INVALID");
+        assertError(editorA.sendRaw(postChartData(dash1, chartId, List.of())), 403, "CSRF_INVALID");
+        assertError(viewer.sendRaw(postChartData(dash1, chartId, List.of())), 403, "CSRF_INVALID");
 
         // Unauthenticated (with valid CSRF) -> 401 UNAUTHENTICATED on all 7 endpoints
         assertError(anonWithCsrf.send(get("/api/dashboards")), 401, "UNAUTHENTICATED");
