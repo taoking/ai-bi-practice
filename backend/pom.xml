@@ -14,7 +14,7 @@
 
     <groupId>org.aibi</groupId>
     <artifactId>bi-backend</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>1.0.0</version>
     <name>bi-backend</name>
 
     <properties>
