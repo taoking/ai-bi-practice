@@ -931,7 +931,7 @@ L2 权限：登录 + 三种内置角色 + 资源所有者（G1 第 6 题）。�
   - `--purge --yes` 之后重跑脚本，清单恢复（新建 36 项，退出码 0）。
 - [ ] **不泄漏密码**：任何输出（标准输出、标准错误）都不出现任何密码；不打印请求体；失败时只打印错误体的 `code`、`message`、`requestId`，以及 422 的 `details.path` / `details.reason`、`fieldErrors`，`--purge` 遇到 409 时另打印引用方。脚本没有接收密码的命令行参数。
 - [ ] **兼容性**：只用 Python 3.9 及以上的标准库；单测用 `ast.parse(..., feature_version=(3, 9))` 解析脚本，并检查开头有 `from __future__ import annotations`。在 macOS 自带的 Python 3.9.6 上实际运行过〔人工〕。
-- [ ] **防腐化**：单测 `scripts/test_seed_demo.py` 在 docs job 中运行（不改 workflow），覆盖清单静态检查、`.env` 解析、写入前检查和上面各条的引擎行为。E2E `e2e/tests/seed-demo.spec.ts` 属于必过检查 `e2e`，在空卷的 E2E 栈上实跑脚本，覆盖首次运行、再运行一次、`--dry-run`、取数与渲染、删一项只补一项；Playwright 执行顺序为 `chromium` → `seed-demo` → `rate-limit`。
+- [ ] **防腐化**：单测 `scripts/test_seed_demo.py` 在 docs job 中运行（不改 workflow），覆盖清单静态检查、`.env` 解析、写入前检查和上面各条的引擎行为。E2E `e2e/tests/seed-demo.spec.ts` 属于必过检查 `e2e`，在空卷的 E2E 栈上实跑脚本，覆盖首次运行、再运行一次、`--dry-run`、取数与渲染、删一项只补一项，以及 `--purge`（只列出不写入、删除清单资源并保留带前缀的非清单资源、purge 后重跑恢复）；Playwright 执行顺序为 `chromium` → `seed-demo` → `rate-limit`。
 - [ ] **文档**（#230）：用户手册"演示数据"小节（前置条件、`.env` 取值限制、命令与常用参数、资源一览、演示路线、v1.0.x 用哪个提交的脚本、安全提示）、README、CHANGELOG、`.env.example` 已更新，`python3 scripts/check_links.py` 通过〔人工〕。
 
 ## 11. 功能编号覆盖表
