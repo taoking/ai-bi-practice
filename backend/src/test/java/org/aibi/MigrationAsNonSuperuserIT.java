@@ -90,6 +90,50 @@ class MigrationAsNonSuperuserIT {
                 assertThat(migration.getState().isFailed()).isFalse());
     }
 
+    /** 数据模型 §1.1, §2 rule 8, §7.1: all 12 domain tables and named unique indexes exist after V1～V6. */
+    @Test
+    void allTwelveTablesAndUniqueIndexesExistAfterV6() {
+        java.util.List<String> tables = jdbc.queryForList("""
+                SELECT tablename FROM pg_tables
+                 WHERE schemaname = 'public' AND tablename <> 'flyway_schema_history'
+                 ORDER BY tablename""", String.class);
+        assertThat(tables).containsExactly(
+                "app_user",
+                "chart",
+                "chart_field_usage",
+                "dashboard",
+                "dashboard_chart",
+                "dashboard_filter_usage",
+                "dataset",
+                "dataset_field",
+                "datasource",
+                "datasource_sync",
+                "source_column",
+                "source_table");
+
+        java.util.List<String> uniqueIndexes = jdbc.queryForList("""
+                SELECT indexname FROM pg_indexes
+                 WHERE schemaname = 'public' AND indexdef LIKE 'CREATE UNIQUE INDEX%'
+                 ORDER BY indexname""", String.class);
+        assertThat(uniqueIndexes).contains(
+                "uq_app_user_username_lower",
+                "uq_datasource_name_lower",
+                "uq_source_table_name",
+                "uq_source_column_name",
+                "uq_dataset_field_column",
+                "uq_dataset_field_dataset_id_id");
+
+        java.util.List<String> dashboardIndexes = jdbc.queryForList("""
+                SELECT indexname FROM pg_indexes
+                 WHERE schemaname = 'public'
+                   AND tablename IN ('dashboard', 'dashboard_chart', 'dashboard_filter_usage')
+                 ORDER BY indexname""", String.class);
+        assertThat(dashboardIndexes)
+                .contains("ix_dashboard_owner_id", "ix_dashboard_chart_chart_id",
+                        "ix_dashboard_filter_usage_field", "ix_dashboard_filter_usage_field_id")
+                .doesNotContain("ix_dashboard_filter_usage_dataset_id");
+    }
+
     @Test
     void migrationThatNeedsSuperuserRightsFails() {
         Flyway probe = Flyway.configure()

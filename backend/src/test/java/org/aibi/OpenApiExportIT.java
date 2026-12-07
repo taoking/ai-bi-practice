@@ -17,6 +17,7 @@ import java.util.Map;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.web.PageQuery;
 import org.aibi.query.result.Aggregation;
+import org.aibi.query.result.FieldValues;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.query.spec.ChartSpec;
@@ -97,6 +98,10 @@ class OpenApiExportIT {
         assertThat(api.at("/paths/~1api~1auth~1login/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1auth~1logout/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1auth~1me/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1datasets~1sql/post").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1datasets~1sql~1dry-run/post").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1datasets~1{id}~1sql/put").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1datasets~1{id}~1fields~1{fieldId}~1values/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts~1preview/post").isMissingNode()).isFalse();
@@ -104,10 +109,39 @@ class OpenApiExportIT {
         assertThat(api.at("/paths/~1api~1charts~1{id}/put").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts~1{id}/delete").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts~1{id}~1data/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1dashboards/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1dashboards/post").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1dashboards~1{id}/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1dashboards~1{id}/put").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1dashboards~1{id}/delete").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1dashboards~1{id}~1charts~1{chartId}~1data/post").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1dashboards~1{id}~1filters~1{filterId}~1values/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1error").isMissingNode()).isTrue();
+        int operationCount = 0;
+        for (JsonNode pathItem : api.get("paths")) {
+            for (String method : List.of("get", "post", "put", "patch", "delete")) {
+                if (pathItem.has(method)) {
+                    operationCount++;
+                }
+            }
+        }
+        assertThat(operationCount).isEqualTo(47);
         JsonNode cell = api.at("/components/schemas/" + QueryResult.class.getName() + "/properties/rows/items/items/type");
         assertThat(cell.isArray()).as("QueryResult cell type: %s", cell).isTrue();
         assertThat(cell.values().stream().map(JsonNode::asString).toList()).containsExactlyElementsOf(CELL_TYPES);
+        JsonNode scalar = api.at("/components/schemas/" + FieldValues.class.getName() + "/properties/values/items/type");
+        assertThat(scalar.isArray()).as("FieldValues scalar type: %s", scalar).isTrue();
+        assertThat(scalar.values().stream().map(JsonNode::asString).toList()).containsExactlyElementsOf(SCALAR_TYPES);
+        for (String[] cellArray : List.of(
+                new String[]{"org.aibi.dashboard.DashboardFilter", "defaultValues"},
+                new String[]{"org.aibi.dashboard.DashboardRequests.FilterInput", "defaultValues"},
+                new String[]{"org.aibi.dashboard.DashboardRequests.FilterValueInput", "values"})) {
+            JsonNode itemTypes = api.at("/components/schemas/" + cellArray[0] + "/properties/" + cellArray[1]
+                    + "/items/type");
+            assertThat(itemTypes.isArray()).as("%s.%s cell type: %s", cellArray[0], cellArray[1], itemTypes).isTrue();
+            assertThat(itemTypes.values().stream().map(JsonNode::asString).toList())
+                    .containsExactlyElementsOf(CELL_TYPES);
+        }
         assertThat(api.at("/components/schemas/ChartSpec/oneOf")).hasSize(5);
 
         Files.createDirectories(EXPORT.getParent());
@@ -146,11 +180,26 @@ class OpenApiExportIT {
         OpenApiCustomizer queryResultCells() {
             return api -> {
                 Schema<?> result = api.getComponents().getSchemas().get(QueryResult.class.getName());
-                if (result == null) {
-                    return; // no endpoint returns a QueryResult yet; the assertion in the test reports it
+                if (result != null) {
+                    Schema<?> row = result.getProperties().get("rows").getItems();
+                    row.setItems(new JsonSchema().types(new LinkedHashSet<>(CELL_TYPES)));
                 }
-                Schema<?> row = result.getProperties().get("rows").getItems();
-                row.setItems(new JsonSchema().types(new LinkedHashSet<>(CELL_TYPES)));
+                Schema<?> fieldValues = api.getComponents().getSchemas().get(FieldValues.class.getName());
+                if (fieldValues != null) {
+                    fieldValues.getProperties().get("values")
+                            .setItems(new JsonSchema().types(new LinkedHashSet<>(SCALAR_TYPES)));
+                }
+                for (String[] cellArray : List.of(
+                        new String[]{"org.aibi.dashboard.DashboardFilter", "defaultValues"},
+                        new String[]{"org.aibi.dashboard.DashboardRequests.FilterInput", "defaultValues"},
+                        new String[]{"org.aibi.dashboard.DashboardRequests.FilterValueInput", "values"})) {
+                    Schema<?> schema = api.getComponents().getSchemas().get(cellArray[0]);
+                    if (schema != null && schema.getProperties() != null
+                            && schema.getProperties().containsKey(cellArray[1])) {
+                        schema.getProperties().get(cellArray[1])
+                                .setItems(new JsonSchema().types(new LinkedHashSet<>(CELL_TYPES)));
+                    }
+                }
             };
         }
 

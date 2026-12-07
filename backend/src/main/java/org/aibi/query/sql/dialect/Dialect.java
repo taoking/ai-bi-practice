@@ -3,6 +3,7 @@ package org.aibi.query.sql.dialect;
 import java.sql.SQLException;
 
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.query.sql.ast.OrderItem;
@@ -43,6 +44,14 @@ public interface Dialect {
      * start on Monday).
      */
     String renderTimeBucket(String expression, TimeGrain grain);
+
+    /**
+     * Converts a non-{@code UNKNOWN} column expression to its text representation matching US-24 JSON formatting for
+     * field value search (PRD US-35): {@code STRING} unchanged, {@code INTEGER}/{@code DECIMAL}/{@code DATE} cast to
+     * text, {@code DATETIME} formatted as {@code YYYY-MM-DDTHH:mm:ss} in the session time zone, and {@code BOOLEAN} as
+     * {@code 'true'} / {@code 'false'}.
+     */
+    String renderAsText(String expression, DataType dataType);
 
     /**
      * The LIKE escape character of {@link #renderContainsIgnoreCase} and {@link #containsPattern} (ADR-003 rule 5).

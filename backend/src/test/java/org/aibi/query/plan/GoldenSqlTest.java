@@ -54,8 +54,9 @@ class GoldenSqlTest {
     @ParameterizedTest(name = "{0}/{1}")
     @MethodSource("cases")
     void sqlAndParamsMatchTheGoldenFiles(String dialect, String name) throws IOException {
-        QueryIr ir = IrSamples.load(name, 1);
-        RenderedSql rendered = generator.generate(ir, DIALECTS.get(dialect));
+        DatabaseKind kind = DIALECTS.get(dialect);
+        QueryIr ir = IrSamples.load(name, 1, kind);
+        RenderedSql rendered = generator.generate(ir, kind);
         String sql = rendered.sql() + "\n";
         String params = describe(rendered.params());
         Path sqlFile = GOLDEN.resolve(dialect).resolve(name + ".sql");

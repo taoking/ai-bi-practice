@@ -1,0 +1,17 @@
+{
+  "description": "SQL dataset wrapped as an aliased subquery with filter, aggregation, sort and limit (US-21, US-33)",
+  "columns": {"region": "STRING", "channel": "STRING", "amount": "DECIMAL", "quantity": "INTEGER", "order_date": "DATE"},
+  "source": {
+    "sql": {
+      "postgres": "SELECT region, channel, amount, quantity, order_date FROM \"sample\".\"sales_orders\" WHERE amount > 0",
+      "mysql": "SELECT region, channel, amount, quantity, order_date FROM `sample`.`sales_orders` WHERE amount > 0"
+    }
+  },
+  "projection": {
+    "dimensions": [{"column": "region"}],
+    "measures": [{"column": "amount", "aggregation": "SUM"}, {"column": "quantity", "aggregation": "AVG"}]
+  },
+  "filter": {"op": "EQ", "column": "channel", "value": "线上"},
+  "sorts": [{"output": 1, "direction": "DESC"}],
+  "limit": 100
+}

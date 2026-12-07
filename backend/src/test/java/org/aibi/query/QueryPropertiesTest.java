@@ -11,7 +11,7 @@ import org.springframework.boot.validation.autoconfigure.ValidationAutoConfigura
 
 /**
  * 架构 §4.1: {@code BI_QUERY_TIMEOUT_SECONDS} default 30, 1 to 300; {@code BI_QUERY_MAX_ROWS} default 10000, 1 to
- * 100000. Out of range stops startup naming the variable.
+ * 100000; {@code BI_FIELD_VALUES_LIMIT} default 1000, 1 to 100000. Out of range stops startup naming the variable.
  */
 class QueryPropertiesTest {
 
@@ -20,25 +20,30 @@ class QueryPropertiesTest {
             .withUserConfiguration(QueryConfig.class);
 
     @Test
-    void defaultsToThirtySecondsAndTenThousandRows() {
+    void defaultsToThirtySecondsTenThousandRowsAndOneThousandFieldValues() {
         runner.run(context -> {
             QueryProperties properties = context.getBean(QueryProperties.class);
             assertThat(properties.timeout()).isEqualTo(Duration.ofSeconds(30));
             assertThat(properties.maxRows()).isEqualTo(10000);
+            assertThat(properties.fieldValuesLimit()).isEqualTo(1000);
         });
     }
 
     @Test
     void acceptsTheRange() {
-        runner.withPropertyValues("bi.query.timeout-seconds=300", "bi.query.max-rows=100000")
+        runner.withPropertyValues("bi.query.timeout-seconds=300", "bi.query.max-rows=100000",
+                        "bi.query.field-values-limit=100000")
                 .run(context -> {
                     assertThat(context.getBean(QueryProperties.class).timeoutSeconds()).isEqualTo(300);
                     assertThat(context.getBean(QueryProperties.class).maxRows()).isEqualTo(100000);
+                    assertThat(context.getBean(QueryProperties.class).fieldValuesLimit()).isEqualTo(100000);
                 });
-        runner.withPropertyValues("bi.query.timeout-seconds=1", "bi.query.max-rows=1")
+        runner.withPropertyValues("bi.query.timeout-seconds=1", "bi.query.max-rows=1",
+                        "bi.query.field-values-limit=1")
                 .run(context -> {
                     assertThat(context.getBean(QueryProperties.class).timeoutSeconds()).isEqualTo(1);
                     assertThat(context.getBean(QueryProperties.class).maxRows()).isEqualTo(1);
+                    assertThat(context.getBean(QueryProperties.class).fieldValuesLimit()).isEqualTo(1);
                 });
     }
 
@@ -58,6 +63,16 @@ class QueryPropertiesTest {
             runner.withPropertyValues("bi.query.max-rows=" + value).run(context -> {
                 assertThat(context).hasFailed();
                 assertThat(context.getStartupFailure()).rootCause().hasMessageContaining("BI_QUERY_MAX_ROWS");
+            });
+        }
+    }
+
+    @Test
+    void fieldValuesLimitOutOfRangeStopsStartupNamingTheVariable() {
+        for (String value : new String[] {"0", "100001"}) {
+            runner.withPropertyValues("bi.query.field-values-limit=" + value).run(context -> {
+                assertThat(context).hasFailed();
+                assertThat(context.getStartupFailure()).rootCause().hasMessageContaining("BI_FIELD_VALUES_LIMIT");
             });
         }
     }

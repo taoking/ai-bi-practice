@@ -143,4 +143,21 @@ class QueryResultJsonTest {
                     .hasRootCauseInstanceOf(IllegalStateException.class);
         }
     }
+
+    /** openapi.yaml {@code FieldValues} + {@code ScalarValue} (PRD US-35, US-24). */
+    @Test
+    void fieldValuesWritesUs24ScalarsAndRejectsNulls() {
+        FieldValues fv = new FieldValues(List.of("华东", 42L, new BigInteger("18446744073709551615"),
+                new BigDecimal("0.0000001234"), true, LocalDate.of(2025, 12, 31),
+                LocalDateTime.of(2026, 1, 1, 8, 5, 0, 500_000_000)), true);
+
+        for (JsonMapper mapper : List.of(DEFAULT, OTHER)) {
+            assertThat(mapper.writeValueAsString(fv)).isEqualTo(
+                    "{\"values\":[\"华东\",42,18446744073709551615,0.0000001234,true,\"2025-12-31\",\"2026-01-01T08:05:00\"],\"truncated\":true}");
+        }
+        assertThat(DEFAULT.writeValueAsString(new FieldValues(List.of(), false)))
+                .isEqualTo("{\"values\":[],\"truncated\":false}");
+        assertThatThrownBy(() -> new FieldValues(Arrays.asList("a", null), false))
+                .isInstanceOf(NullPointerException.class);
+    }
 }

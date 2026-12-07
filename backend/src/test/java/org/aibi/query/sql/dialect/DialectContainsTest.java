@@ -11,6 +11,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.query.sql.ast.OrderItem;
@@ -115,6 +116,11 @@ class DialectContainsTest {
 
         @Override
         public String renderTimeBucket(String expression, TimeGrain grain) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public String renderAsText(String expression, DataType dataType) {
             throw new UnsupportedOperationException();
         }
 

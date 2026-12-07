@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.OptionalInt;
 
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.TimeGrain;
@@ -24,6 +25,8 @@ import org.aibi.query.sql.dialect.Dialect;
 import org.aibi.query.sql.dialect.DialectCapabilities;
 import org.aibi.query.sql.dialect.MysqlDialect;
 import org.aibi.query.sql.dialect.PostgresDialect;
+import org.aibi.query.sqlguard.SqlGuard;
+import org.aibi.query.sqlguard.ValidatedSql;
 import org.junit.jupiter.api.Test;
 
 /** Each AST node rendered on its own (ADR-003 "测试要求"); whole statements are in the golden files. */
@@ -199,6 +202,36 @@ class SqlRendererTest {
         assertThat(SqlRenderer.render(select, PG).sql()).isEqualTo("SELECT \"region\" FROM \"a.b\".\"c\"\"d\"");
     }
 
+    @Test
+    void subquerySourceRendersWithQuotedAliasAndEnforcesMatchingDialect() {
+        SqlGuard guard = new SqlGuard();
+        ValidatedSql pgSql = guard.validate("SELECT region, amount FROM \"sample\".\"sales_orders\";", DatabaseKind.POSTGRESQL);
+        ValidatedSql mysqlSql = guard.validate("SELECT region, amount FROM sales_orders;", DatabaseKind.MYSQL);
+
+        Select pgSelect = new Select(List.of(REGION), new FromItem.SubquerySource(pgSql, "t"),
+                new Predicate.Compare(REGION, Predicate.Comparison.EQ, new Param("华东")),
+                List.of(), List.of(), OptionalInt.of(101));
+        RenderedSql pgRendered = SqlRenderer.render(pgSelect, PG);
+        assertThat(pgRendered.sql()).isEqualTo(
+                "SELECT \"region\" FROM (SELECT region, amount FROM \"sample\".\"sales_orders\") AS \"t\" WHERE \"region\" = ? LIMIT 101");
+        assertThat(pgRendered.params()).containsExactly("华东");
+
+        Select mysqlSelect = new Select(List.of(Expr.AllColumns.INSTANCE), new FromItem.SubquerySource(mysqlSql, "t"),
+                NONE, List.of(), List.of(), OptionalInt.of(0));
+        RenderedSql mysqlRendered = SqlRenderer.render(mysqlSelect, MysqlDialect.INSTANCE);
+        assertThat(mysqlRendered.sql()).isEqualTo(
+                "SELECT * FROM (SELECT region, amount FROM sales_orders) AS `t` LIMIT 0");
+        assertThat(mysqlRendered.params()).isEmpty();
+
+        // ADR-003 rule 3: rendering a ValidatedSql under a different dialect must throw.
+        assertThatThrownBy(() -> SqlRenderer.render(pgSelect, MysqlDialect.INSTANCE))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("POSTGRESQL").hasMessageContaining("MYSQL");
+        assertThatThrownBy(() -> SqlRenderer.render(mysqlSelect, PG))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("MYSQL").hasMessageContaining("POSTGRESQL");
+    }
+
     /** ADR-003 rules 3 and 9, checked on the output even if a dialect gets them wrong. */
     @Test
     void outputWithASemicolonOrAStrayPlaceholderIsRejected() {
@@ -246,6 +279,11 @@ class SqlRendererTest {
         @Override
         public String renderTimeBucket(String expression, TimeGrain grain) {
             return PG.renderTimeBucket(expression, grain);
+        }
+
+        @Override
+        public String renderAsText(String expression, DataType dataType) {
+            return PG.renderAsText(expression, dataType);
         }
 
         @Override

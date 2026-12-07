@@ -118,6 +118,19 @@ public sealed interface Condition {
         }
     }
 
+    /**
+     * Case-insensitive substring match on the text representation of any non-{@code UNKNOWN} column (PRD US-35 field
+     * value search {@code q}); {@code %} and {@code _} match literally. {@code STRING} columns match directly without a
+     * cast; non-string columns are formatted as text by the dialect ({@code Expr.AsText}).
+     */
+    record TextContains(ColumnRef column, String text) implements Condition {
+
+        public TextContains {
+            checkFilterable(column);
+            Objects.requireNonNull(text, "text");
+        }
+    }
+
     /** {@code column IS NULL}, or {@code IS NOT NULL} when {@code negated}. */
     record IsNull(ColumnRef column, boolean negated) implements Condition {
 

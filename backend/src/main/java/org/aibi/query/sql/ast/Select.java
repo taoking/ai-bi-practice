@@ -26,6 +26,10 @@ public record Select(List<Expr> projections, FromItem from, Predicate where, Lis
         if (projections.isEmpty()) {
             throw new IllegalArgumentException("SELECT needs at least one projection");
         }
+        boolean hasAllColumns = projections.stream().anyMatch(Expr.AllColumns.class::isInstance);
+        if (hasAllColumns && (projections.size() > 1 || !groupBy.isEmpty() || !orderBy.isEmpty())) {
+            throw new IllegalArgumentException("SELECT * cannot be combined with other projections, GROUP BY or ORDER BY");
+        }
         if (!projections.containsAll(groupBy)) {
             throw new IllegalArgumentException("every GROUP BY expression must be selected");
         }

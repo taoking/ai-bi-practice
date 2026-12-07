@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalInt;
 
+import org.aibi.common.type.DataType;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.Projection;
@@ -27,11 +28,14 @@ import org.aibi.query.sql.ast.Select;
  */
 public final class IrToAst {
 
+    /** Fixed alias for SQL dataset subqueries (ADR-003 rule 8, PRD US-33). */
+    public static final String SUBQUERY_ALIAS = "t";
+
     private IrToAst() {
     }
 
     /**
-     * @throws UnsupportedOperationException for a v2 metric reference, or a SQL dataset source before Sprint 4
+     * @throws UnsupportedOperationException for a v2 metric reference
      */
     public static Select convert(QueryIr ir) {
         if (ir.metric() != null) {
@@ -41,6 +45,7 @@ public final class IrToAst {
         List<Expr> groupBy = new ArrayList<>();
         switch (ir.projection()) {
             case Projection.Detail detail -> detail.columns().forEach(c -> projections.add(column(c)));
+            case Projection.AllColumns ignored -> projections.add(Expr.AllColumns.INSTANCE);
             case Projection.Aggregated aggregated -> {
                 for (Projection.Dimension d : aggregated.dimensions()) {
                     Expr.Column column = column(d.column());
@@ -60,15 +65,16 @@ public final class IrToAst {
                 case DESC -> OrderItem.Direction.DESC;
             }));
         }
+        // Field inference (AllColumns with limit 0) emits LIMIT 0 so the DB returns only column metadata (PRD US-33).
+        int sqlLimit = ir.projection() instanceof Projection.AllColumns && ir.limit() == 0 ? 0 : ir.limit() + 1;
         return new Select(projections, from(ir.source()), predicate(ir.filter()), groupBy, orderBy,
-                OptionalInt.of(ir.limit() + 1));
+                OptionalInt.of(sqlLimit));
     }
 
     private static FromItem from(Source source) {
         return switch (source) {
             case Source.Table table -> new FromItem.TableSource(table.schema(), table.table());
-            // Sprint 4 (DT-02): SqlGuard.validate(SQL text, dialect) → SubquerySource(ValidatedSql, alias).
-            case Source.SqlDataset ignored -> throw new UnsupportedOperationException("SQL datasets arrive in Sprint 4");
+            case Source.SqlDataset sqlDataset -> new FromItem.SubquerySource(sqlDataset.sql(), SUBQUERY_ALIAS);
         };
     }
 
@@ -81,6 +87,12 @@ public final class IrToAst {
             case Condition.In in ->
                     new Predicate.In(column(in.column()), in.values().stream().map(Param::new).toList(), in.negated());
             case Condition.Contains contains -> new Predicate.Contains(column(contains.column()), new Param(contains.text()));
+            case Condition.TextContains contains -> {
+                Expr target = contains.column().type() == DataType.STRING
+                        ? column(contains.column())
+                        : new Expr.AsText(column(contains.column()), contains.column().type());
+                yield new Predicate.Contains(target, new Param(contains.text()));
+            }
             case Condition.IsNull isNull -> new Predicate.IsNull(column(isNull.column()), isNull.negated());
             case Condition.And and -> new Predicate.And(and.conditions().stream().map(IrToAst::predicate).toList());
             case Condition.Or or -> new Predicate.Or(or.conditions().stream().map(IrToAst::predicate).toList());

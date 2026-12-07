@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Optional;
 
 import org.aibi.common.type.DataType;
+import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.request.ExtraFilter;
 import org.aibi.query.request.ExtraFilterException;
 import org.aibi.query.request.RowLimits;
@@ -21,6 +22,8 @@ import org.aibi.query.spec.SpecValidator;
 import org.aibi.query.spi.DatasetKind;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.query.spi.FieldRole;
+import org.aibi.query.sqlguard.SqlGuard;
+import org.aibi.query.sqlguard.ValidatedSql;
 import org.junit.jupiter.api.Test;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -217,9 +220,9 @@ class SpecToIrTest {
     }
 
     @Test
-    void sqlDatasetIsUnsupportedUntilSprint4() {
-        DatasetLookup.Dataset sqlDs = new DatasetLookup.Dataset(2L, 42L, DatasetKind.SQL, null, null, "SELECT 1",
-                DATASET.fields());
+    void sqlDatasetUsesValidatedSqlSourceAndRejectsUnvalidatedOverload() {
+        DatasetLookup.Dataset sqlDs = new DatasetLookup.Dataset(2L, 42L, DatasetKind.SQL, null, null,
+                "SELECT amount FROM \"sample\".\"sales_orders\"", DATASET.fields());
         ChartSpec parsed = ChartSpecParser.parse(JSON.readTree("""
                 {"specVersion": 1, "datasetId": 2, "chartType": "KPI",
                  "measures": [{"fieldId": 104, "aggregation": "SUM"}]}
@@ -227,6 +230,11 @@ class SpecToIrTest {
         ResolvedSpec resolved = SpecValidator.validate(parsed, id -> id == 2L ? Optional.of(sqlDs) : Optional.empty(), MAX_ROWS);
 
         assertThatThrownBy(() -> SpecToIr.toIr(resolved, MAX_ROWS))
-                .isInstanceOf(UnsupportedOperationException.class);
+                .isInstanceOf(IllegalArgumentException.class);
+
+        ValidatedSql validated = new SqlGuard().validate(sqlDs.sql(), DatabaseKind.POSTGRESQL);
+        QueryIr ir = SpecToIr.toIr(resolved, List.of(), MAX_ROWS, new Source.SqlDataset(validated));
+        assertThat(ir.source()).isEqualTo(new Source.SqlDataset(validated));
+        assertThat(ir.datasourceId()).isEqualTo(42L);
     }
 }
