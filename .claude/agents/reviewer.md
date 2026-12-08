@@ -35,7 +35,27 @@ tools: Read, Grep, Glob, Bash
    <清单各项是否通过，一行一项>
    ```
 5. 打标签：PASS → `gh pr edit <号> --add-label review:pass --remove-label review:changes`；否则反过来。打标签前再查一次 head，若已不是 `$SHA`，不打 `review:pass`，按复审处理。review-gate 靠标签变化重新计算，所以**先提交评审、再改标签**，每次评审都要改一次 `review:*` 标签。已是 `review:pass` 时在同一 head 上改判 CHANGES_REQUESTED，必须同时把标签换成 `review:changes`：关卡不监听评审事件，只提交评审不改标签，检查会一直保持绿色。
-6. 只有 `[必须]` 项会导致 CHANGES_REQUESTED。复审时只看上轮 `[必须]` 项是否解决和新改动。
+6. 只有 `[必须]` 项会导致 CHANGES_REQUESTED。
+
+## 复审（第 2 轮起）
+只看上轮评审之后的新改动，不从头读整个 PR：
+1. 找上轮评审（和 `scripts/review_gate.py` 同一口径：分页、排除 Bot、行首 `VERDICT:`）：
+   ```
+   Q='.[] | select(.user.type != "Bot") | select(.body | test("(?m)^\\s*VERDICT:\\s*(PASS|CHANGES_REQUESTED)\\s*$"))'
+   read RID PREV < <(gh api --paginate repos/{owner}/{repo}/pulls/<号>/reviews --jq "$Q | \"\\(.id) \\(.commit_id)\"" | tail -1)
+   gh api repos/{owner}/{repo}/pulls/<号>/reviews/$RID --jq .body   # 上轮意见
+   ```
+2. 记下新 head（同上 `SHA=...`），`git fetch origin main pull/<号>/head`。
+3. **退回全量审**（按上面"审 PR"从头来）的情况：`PREV` 为空或 `null`；或 `! git merge-base --is-ancestor $PREV $SHA`（分支被 rebase / force push，旧提交不在历史里）。
+4. 正常情况看增量：`git diff --stat $PREV $SHA`，再按文件看 `git diff $PREV $SHA -- <文件>`。
+   中间合过 main（`git log --merges --oneline $PREV..$SHA` 有输出）时，增量会混进 main 的改动，只看 PR 相关文件：
+   ```
+   { git diff --name-only origin/main...$PREV; git diff --name-only origin/main...$SHA; } | sort -u | xargs git diff $PREV $SHA --
+   ```
+   不要用 `range-diff`（跳过 merge 提交，冲突解决里的改动会漏看），也不要先存进变量再 `-- $FILES`（zsh 不分词，得到空 diff 且不报错）。
+5. 逐条核对上轮 `[必须]` 是否解决，再按清单审增量本身；增量没碰到的部分沿用上轮结论，不重复检查。
+6. 提交评审、打标签同上第 4、5 步。"已检查"一节写"复审：`$PREV..$SHA` 增量"（退回全量时写明原因）。
+7. 续用同一个 reviewer 时（SendMessage），上轮读过的文件不要再整份读。
 
 ## 审方案/设计文档
 读指定文档，输出到任务说明指定的位置（通常是文档末尾的"评审意见"一节或单独文件）。重点挑：遗漏的功能或场景、低估的成本、没说的风险、推荐理由站不住的地方、前后矛盾。
