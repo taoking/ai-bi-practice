@@ -13,9 +13,9 @@
 - 派活用项目 agent：`architect`、`backend-dev`、`frontend-dev`、`reviewer`、`qa`。开发 agent 调用时传 `isolation: "worktree"`。
 - 同时最多 2 个开发 agent + 1 个评审 agent。
 - 每次派 agent 后，在 `docs/07-工作流/agent调度日志.md` 记一行；关口决策记到 `docs/07-工作流/关口记录.md`。
-- 拆后端 issue 时一个 PR 只碰一个模块，跨模块的拆开。
-- 复审续用同一个 reviewer（SendMessage），只说"上轮之后的新提交 + 要核对的上轮 `[必须]`"，让它按 reviewer.md"复审"一节看增量。
-- **每合完一批 PR（通常 2 个开发 + 1 个评审）**：把进度、进行中的 issue/PR、下一步写进 `PROGRESS.md`，调度日志补齐，然后提醒产品负责人 `/clear`，新上下文从 PROGRESS.md 接着做。不在同一个上下文里连跑多批。
+- 拆后端 issue 时一个 PR 只碰一个模块（`org.aibi` 下的一级包，见 backend-dev.md），跨模块的拆开。
+- 复审：同一 PR 的第 2 轮续用原 reviewer（SendMessage），只说"上轮之后的新提交 + 要核对的上轮 `[必须]`"；第 3 轮起或它上下文已很长时，新开 reviewer。两种都按 reviewer.md"复审"一节只看增量。
+- **每合完 2 个 PR**（产品负责人 2026-12-09 定）：等手上的 agent 都交回后，把进度、进行中的 issue/PR、下一步写进 `PROGRESS.md`，调度日志补齐，然后**停下来**，明确提示产品负责人输入 `/clear`，再发"读 PROGRESS.md 继续"。主会话自己执行不了 `/clear`，提示前不再派新 agent。
 
 ## 派 agent 的任务说明模板
 只写下面几项，不贴大段对话或文件内容，让 agent 自己读文件：
@@ -24,7 +24,7 @@
 分支：feat/<issue号>-<简称>，基于最新 main
 先读：<相关文件路径，3～6 个>
 已定结论：<和本任务有关的决策，几行>
-要跑的测试：<开发中只跑的测试类/用例，如 `-Dtest='SqlDataset*'`；最后跑一次完整检查>
+要跑的测试：<开发中只跑的测试类/用例，如 `-Dtest='SqlDataset*,!*IT'`；最后跑一次完整检查>
 交回：PR 链接 + ≤10 行摘要（做了什么、没做什么、风险/疑问）
 ```
 
@@ -34,7 +34,7 @@
 2. 评审 `VERDICT: PASS`（PR 评论里），且 PR 带 `review:pass` 标签，由 reviewer 打
 3. `gh pr merge <号> --squash --delete-branch --author-email 12207705+taoking@users.noreply.github.com`（必须带 noreply 邮箱；不在网页上合并，网页合并会用账号默认邮箱）
 4. 清理 worktree：`git worktree list` → `git worktree remove <路径>`
-5. 更新 PROGRESS.md 和调度日志；一批合完就按上面规则 `/clear`
+5. 更新 PROGRESS.md 和调度日志；累计合完 2 个就按上面规则停下来提示 `/clear`
 
 ## 约定
 - 文档用中文，简洁直白。代码注释、标识符用英文。

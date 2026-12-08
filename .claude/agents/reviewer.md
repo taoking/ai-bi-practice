@@ -39,12 +39,24 @@ tools: Read, Grep, Glob, Bash
 
 ## 复审（第 2 轮起）
 只看上轮评审之后的新改动，不从头读整个 PR：
-1. 找上轮评审的提交：`PREV=$(gh api repos/{owner}/{repo}/pulls/<号>/reviews --jq '[.[] | select(.body | contains("VERDICT:"))] | last | .commit_id')`；读上轮意见：`gh api repos/{owner}/{repo}/pulls/<号>/reviews --jq '[.[] | select(.body | contains("VERDICT:"))] | last | .body'`。
-2. 记下新 head（同上 `SHA=...`），`git fetch origin main pull/<号>/head`，只看增量：`git diff $PREV $SHA`（先 `--stat`，再按文件看）。
-3. 中间合过 main（`git log --merges $PREV..$SHA` 有输出）时，增量里会混进 main 的改动：改看 `git range-diff origin/main...$PREV origin/main...$SHA`，或只看 PR 自己文件的 `git diff $PREV $SHA -- <PR 改过的文件>`。
-4. 逐条核对上轮 `[必须]` 是否解决，再按清单审增量本身；增量没碰到的部分沿用上轮结论，不重复检查。
-5. 提交评审、打标签同上第 4、5 步。"已检查"一节写"复审：$PREV..$SHA 增量"。
-6. 续用同一个 reviewer 时（SendMessage），上轮读过的文件不要再整份读。
+1. 找上轮评审（和 `scripts/review_gate.py` 同一口径：分页、排除 Bot、行首 `VERDICT:`）：
+   ```
+   Q='.[] | select(.user.type != "Bot") | select(.body | test("(?m)^\\s*VERDICT:\\s*(PASS|CHANGES_REQUESTED)\\s*$"))'
+   read RID PREV < <(gh api --paginate repos/{owner}/{repo}/pulls/<号>/reviews --jq "$Q | \"\\(.id) \\(.commit_id)\"" | tail -1)
+   gh api repos/{owner}/{repo}/pulls/<号>/reviews/$RID --jq .body   # 上轮意见
+   ```
+2. 记下新 head（同上 `SHA=...`），`git fetch origin main pull/<号>/head`。
+3. **退回全量审**（按上面"审 PR"从头来）的情况：`PREV` 为空或 `null`；或 `! git merge-base --is-ancestor $PREV $SHA`（分支被 rebase / force push，旧提交不在历史里）。
+4. 正常情况看增量：`git diff --stat $PREV $SHA`，再按文件看 `git diff $PREV $SHA -- <文件>`。
+   中间合过 main（`git log --merges --oneline $PREV..$SHA` 有输出）时，增量会混进 main 的改动，只看 PR 相关文件：
+   ```
+   FILES=$( { git diff --name-only origin/main...$PREV; git diff --name-only origin/main...$SHA; } | sort -u )
+   git diff $PREV $SHA -- $FILES
+   ```
+   不要用 `range-diff`：它跳过 merge 提交，冲突解决里的改动会漏看。
+5. 逐条核对上轮 `[必须]` 是否解决，再按清单审增量本身；增量没碰到的部分沿用上轮结论，不重复检查。
+6. 提交评审、打标签同上第 4、5 步。"已检查"一节写"复审：`$PREV..$SHA` 增量"（退回全量时写明原因）。
+7. 续用同一个 reviewer 时（SendMessage），上轮读过的文件不要再整份读。
 
 ## 审方案/设计文档
 读指定文档，输出到任务说明指定的位置（通常是文档末尾的"评审意见"一节或单独文件）。重点挑：遗漏的功能或场景、低估的成本、没说的风险、推荐理由站不住的地方、前后矛盾。

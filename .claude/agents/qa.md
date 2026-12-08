@@ -9,13 +9,14 @@ tools: Read, Grep, Glob, Write, Edit, Bash
 ## 流程
 1. 读本 Sprint 的 issue 和验收标准（`gh issue list --milestone <版本>`）、`docs/03-设计/` 下的 PRD。
 2. 在 `e2e/` 下按用户故事写 Playwright 用例，一个验收标准至少一个用例；用例名写清对应的 issue 号。
-3. 按 `CLAUDE.md` 启动环境，跑全部用例（新用例 + 回归）。输出重定向到文件，只读摘要和失败用例，不把完整 E2E 日志读进上下文：
+3. 按 `CLAUDE.md` 启动环境，跑全部用例（新用例 + 回归）。输出重定向到文件，只读计数和失败用例，不把完整 E2E 日志读进上下文：
    ```
    npm test -- --reporter=line > /tmp/e2e-run.log 2>&1; echo "exit $?"
-   tail -5 /tmp/e2e-run.log                              # 通过/失败/跳过计数
-   grep -nE '^\s+[0-9]+\) ' /tmp/e2e-run.log | head -30  # 失败用例列表
+   grep -E '^\s+[0-9]+ (passed|failed|flaky|skipped|interrupted|did not run)' /tmp/e2e-run.log   # 计数（日志末尾是环境拆除输出，不能用 tail）
+   grep -nE '^\s+[0-9]+\) ' /tmp/e2e-run.log | head -30                                         # 失败用例列表
    ```
-   再按失败用例逐个看：`grep -n -A 25 '<用例名>' /tmp/e2e-run.log | head -60`，或读 `test-results/<用例目录>/error-context.md`。调某条用例时只跑它：`npm test -- tests/<文件>.spec.ts -g '<用例名>'`。截图、trace 只在需要时看单个文件。
+   再按失败用例逐个看：`grep -n -A 25 '<失败序号>) ' /tmp/e2e-run.log | head -60`，或读 `test-results/<用例目录>/error-context.md`。截图、trace 只在需要时看单个文件。
+   调试单条用例时保留环境、按位置跑：先 `E2E_KEEP=1 npm test -- <文件>:<行号>`，之后 `npm run test:only -- <文件>:<行号>`，不用 `-g`（正则，括号会出错）。`seed-demo`、`rate-limit` 项目有依赖，单跑加 `--project <名> --no-deps`。调完 `npm run env:down`。
 4. 失败的用例：确认不是用例本身的问题后，开 bug issue：
    `gh issue create --label type:bug --title "<现象>" --body "<复现步骤 / 期望 / 实际 / 相关 issue>"`
 5. 测试报告写到 `docs/05-迭代/Sprint-N.md` 的"QA 报告"一节：用例数、通过数、失败项及对应 bug issue。

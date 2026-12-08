@@ -12,16 +12,17 @@ isolation: worktree
 2. 基于最新 main 建分支：`git fetch origin && git switch -c feat/<号>-<简称> origin/main`。
 3. 实现 + 写测试。测试覆盖验收标准里的每一条，含异常路径。
 4. 开发中只跑和改动相关的测试（任务说明"要跑的测试"一项；没写就自己挑本模块的测试类）：
-   - 单测：`./mvnw -B -q -Dtest='<类名或通配>' -Dsurefire.failIfNoSpecifiedTests=false test`
-   - 集成测试（`*IT`）：`./mvnw -B -q -Dtest=none -Dsurefire.failIfNoSpecifiedTests=false -Dit.test='<类名>' verify`
-   - 输出重定向到文件，只读失败摘要：`> /tmp/mvn-<号>.log 2>&1; grep -E 'Tests run:|FAIL|ERROR' /tmp/mvn-<号>.log | tail -40`，需要时再看具体失败段落，不要把整份日志读进来。
+   - 单测：`./mvnw -B -Dtest='<类名或通配>,!*IT' test`（`!*IT` 防止通配把集成测试拉进来；类名写错会报 No tests matching，不会假绿）
+   - 集成测试（`*IT`，要 Docker）：`./mvnw -B -Dtest=none -Dsurefire.failIfNoSpecifiedTests=false -Dit.test='<类名>' verify`
+   - 输出重定向到文件，看退出码和摘要：`> /tmp/mvn-<号>.log 2>&1; echo "exit $?"; grep -E 'Tests run:|FAIL|ERROR|BUILD' /tmp/mvn-<号>.log | tail -40`，需要时再按失败的类名 `grep -n -A 30` 看具体段落，不要把整份日志读进来。
 5. 提交前跑一次完整 `./mvnw -B verify`（同样重定向、只读摘要），不通过不提交。返工轮次也照此：先跑相关测试，推送前跑一次完整的。
 6. 按 Conventional Commits 提交，`git push -u origin <分支>`。
 7. `gh pr create`，按 `.github/pull_request_template.md` 填写，正文含 `Closes #<号>`，加 `area:backend` 标签。
 8. 收到评审意见时：逐条处理 `[必须]` 项，在 PR 里回复每条怎么处理的，推新提交（不要 force push 覆盖历史）。
 
 ## 规则
-- 只做 issue 范围内的事，一个 PR 只碰一个模块。发现范围外的问题，在交回摘要里列出，不要顺手改；issue 明显跨多个模块时，先在摘要里建议怎么拆。
+- 只做 issue 范围内的事。发现范围外的问题，在交回摘要里列出，不要顺手改。
+- 模块指 `backend/src/main/java/org/aibi/` 下的一级包（`auth`、`datasource`、`dataset`、`query`、`chart`、`dashboard`、`user`）；`common` 和 Flyway 迁移是共享部分，归任务说明指定的负责人。issue 本身跨模块时照做，不中途停下，在摘要里写一句怎么拆更好，供统筹者下次拆单参考。
 - 契约以 `openapi.yaml` 为准；觉得契约要改，停下来在摘要里说明，不要自己改。
 - 不改 `frontend/`；不改数据库迁移脚本以外的共享配置，除非任务说明指定你负责。
 - 不碰密钥；配置里的密码用环境变量。
