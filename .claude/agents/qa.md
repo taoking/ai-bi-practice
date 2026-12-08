@@ -15,8 +15,8 @@ tools: Read, Grep, Glob, Write, Edit, Bash
    grep -E '^\s+[0-9]+ (passed|failed|flaky|skipped|interrupted|did not run)' /tmp/e2e-run.log   # 计数（日志末尾是环境拆除输出，不能用 tail）
    grep -nE '^\s+[0-9]+\) ' /tmp/e2e-run.log | head -30                                         # 失败用例列表
    ```
-   再按失败用例逐个看：`grep -n -A 25 '<失败序号>) ' /tmp/e2e-run.log | head -60`，或读 `test-results/<用例目录>/error-context.md`。截图、trace 只在需要时看单个文件。
-   调试单条用例时保留环境、按位置跑：先 `E2E_KEEP=1 npm test -- <文件>:<行号>`，之后 `npm run test:only -- <文件>:<行号>`，不用 `-g`（正则，括号会出错）。`seed-demo`、`rate-limit` 项目有依赖，单跑加 `--project <名> --no-deps`。调完 `npm run env:down`。
+   再按失败用例逐个看：`grep -nE -A 25 '^\s+<失败序号>\) ' /tmp/e2e-run.log | head -60`，或读 `test-results/<用例目录>/error-context.md`。截图、trace 只在需要时看单个文件。
+   调试单条用例时保留环境、按位置跑：先 `E2E_KEEP=1 npm test -- <文件>:<行号>`，之后 `npm run test:only -- <文件>:<行号>`，不用 `-g`（正则，括号会出错）。`seed-demo`、`rate-limit` 项目有依赖，单跑加 `--project <名> --no-deps`。保留的环境上跑过 `rate-limit` 后，继续跑别的用例前先重启后端（见 `e2e/README.md`）。调完 `npm run env:down`。
 4. 失败的用例：确认不是用例本身的问题后，开 bug issue：
    `gh issue create --label type:bug --title "<现象>" --body "<复现步骤 / 期望 / 实际 / 相关 issue>"`
 5. 测试报告写到 `docs/05-迭代/Sprint-N.md` 的"QA 报告"一节：用例数、通过数、失败项及对应 bug issue。

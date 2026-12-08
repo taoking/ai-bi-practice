@@ -50,10 +50,9 @@ tools: Read, Grep, Glob, Bash
 4. 正常情况看增量：`git diff --stat $PREV $SHA`，再按文件看 `git diff $PREV $SHA -- <文件>`。
    中间合过 main（`git log --merges --oneline $PREV..$SHA` 有输出）时，增量会混进 main 的改动，只看 PR 相关文件：
    ```
-   FILES=$( { git diff --name-only origin/main...$PREV; git diff --name-only origin/main...$SHA; } | sort -u )
-   git diff $PREV $SHA -- $FILES
+   { git diff --name-only origin/main...$PREV; git diff --name-only origin/main...$SHA; } | sort -u | xargs git diff $PREV $SHA --
    ```
-   不要用 `range-diff`：它跳过 merge 提交，冲突解决里的改动会漏看。
+   不要用 `range-diff`（跳过 merge 提交，冲突解决里的改动会漏看），也不要先存进变量再 `-- $FILES`（zsh 不分词，得到空 diff 且不报错）。
 5. 逐条核对上轮 `[必须]` 是否解决，再按清单审增量本身；增量没碰到的部分沿用上轮结论，不重复检查。
 6. 提交评审、打标签同上第 4、5 步。"已检查"一节写"复审：`$PREV..$SHA` 增量"（退回全量时写明原因）。
 7. 续用同一个 reviewer 时（SendMessage），上轮读过的文件不要再整份读。

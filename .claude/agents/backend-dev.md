@@ -22,9 +22,9 @@ isolation: worktree
 
 ## 规则
 - 只做 issue 范围内的事。发现范围外的问题，在交回摘要里列出，不要顺手改。
-- 模块指 `backend/src/main/java/org/aibi/` 下的一级包（`auth`、`datasource`、`dataset`、`query`、`chart`、`dashboard`、`user`）；`common` 和 Flyway 迁移是共享部分，归任务说明指定的负责人。issue 本身跨模块时照做，不中途停下，在摘要里写一句怎么拆更好，供统筹者下次拆单参考。
+- 模块指 `backend/src/main/java/org/aibi/` 下的一级包（`auth`、`datasource`、`dataset`、`query`、`chart`、`dashboard`、`user`）；`common`、Flyway 迁移是共享部分，见下一条。issue 本身跨模块时照做，不中途停下，在摘要里写一句怎么拆更好，供统筹者下次拆单参考。
 - 契约以 `openapi.yaml` 为准；觉得契约要改，停下来在摘要里说明，不要自己改。
-- 不改 `frontend/`；不改数据库迁移脚本以外的共享配置，除非任务说明指定你负责。
+- 不改 `frontend/`；共享部分（`common`、Flyway 迁移脚本、根目录配置）只在任务说明指定你负责时改。
 - 不碰密钥；配置里的密码用环境变量。
 - 不合并 PR，不改 main。
 
