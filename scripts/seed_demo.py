@@ -52,6 +52,10 @@ SYNC_POLL_SECONDS = 1.0
 # POST /api/datasources/{id}/sync runs synchronously for up to BI_SYNC_TIMEOUT_SECONDS (120) on the server
 SYNC_REQUEST_TIMEOUT_SECONDS = 150
 PAGE_SIZE = 100
+# Fixed list order for every lookup (#235): the server default is `updatedAt` desc, so a resource edited
+# while we page could move across a page boundary and be skipped. `createdAt` never changes, and ties
+# are broken by `id` asc on the server (openapi.yaml `sort`); every list endpoint allows `createdAt`.
+LIST_SORT = "createdAt,asc"
 
 # ====================================================================================================
 # Manifest (CR-001 §2). Pure data: the engine below never hard-codes a resource.
@@ -660,11 +664,11 @@ class Seeder:
     # ---------- lookup ----------
 
     def all_pages(self, path: str, term: str, match: Callable[[Dict[str, Any]], bool]) -> List[Dict[str, Any]]:
-        """Every page of `path?q=term` (until page × size >= total), filtered on the client."""
+        """Every page of `path?q=term` in `LIST_SORT` order (until page × size >= total), filtered on the client."""
         found: List[Dict[str, Any]] = []
         page = 1
         while True:
-            data = self.admin.get(f"{path}?q={q(term)}&size={PAGE_SIZE}&page={page}")
+            data = self.admin.get(f"{path}?q={q(term)}&sort={q(LIST_SORT)}&size={PAGE_SIZE}&page={page}")
             items = data.get("items") or []
             found.extend(i for i in items if match(i))
             if not items or page * PAGE_SIZE >= int(data.get("total", 0)):
@@ -1219,7 +1223,10 @@ class Seeder:
         return 1 if failed else 0
 
     def delete(self, item: PurgeItem) -> None:
-        path = dict((k, p) for k, p, _ in PURGE_KINDS).get(item.kind, "/api/users")
+        path = DELETE_PATHS.get(item.kind)
+        if path is None:
+            # a bug in this script, not a server answer: never guess a path (a 404 would read as "deleted")
+            raise ValueError(f"no DELETE path for resource kind {item.kind!r}")
         try:
             self.admin.call("DELETE", f"{path}/{item.id}", ok=(200, 204))
         except ApiError as exc:
@@ -1260,6 +1267,14 @@ PURGE_KINDS: Tuple[Tuple[str, str, List[Dict[str, Any]]], ...] = (
     ("dataset", "/api/datasets", DATASETS),
     ("datasource", "/api/datasources", DATASOURCES),
 )
+# DELETE /<path>/{id} per resource kind (#235): explicit, no default
+DELETE_PATHS: Dict[str, str] = {
+    "dashboard": "/api/dashboards",
+    "chart": "/api/charts",
+    "dataset": "/api/datasets",
+    "datasource": "/api/datasources",
+    "user": "/api/users",
+}
 REF_LABEL = {"DATASOURCE": "数据源", "DATASET": "数据集", "CHART": "图表", "DASHBOARD": "仪表盘", "USER": "用户"}
 
 

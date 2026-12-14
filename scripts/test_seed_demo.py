@@ -14,6 +14,7 @@ import tempfile
 import sys
 import threading
 import tokenize
+import types
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -41,6 +42,16 @@ SQL_COLUMNS = {
     "D4": [("order_date", "DATE"), ("region", "STRING"), ("manager", "STRING"), ("category", "STRING"),
            ("amount", "DECIMAL"), ("order_size", "STRING")],
     "D5": [("ym", "STRING"), ("channel", "STRING"), ("orders", "INTEGER"), ("amount", "DECIMAL")],
+}
+
+
+# list endpoint -> allowed `sort` fields (openapi.yaml `x-sort-fields`)
+SORT_FIELDS = {
+    "users": {"username", "displayName", "role", "createdAt", "updatedAt"},
+    "datasources": {"name", "type", "createdAt", "updatedAt"},
+    "datasets": {"name", "createdAt", "updatedAt"},
+    "charts": {"name", "chartType", "createdAt", "updatedAt"},
+    "dashboards": {"name", "createdAt", "updatedAt"},
 }
 
 
@@ -76,6 +87,7 @@ class FakeBI:
         self.no_session_cookie = False  # login 200 without a usable session (BI_COOKIE_SECURE over http)
         self.sync_sequence: List[str] = []  # sync statuses served by successive datasource detail GETs
         self.fk_fallback = False  # 409 RESOURCE_IN_USE without `references` (foreign-key fallback, US-72)
+        self.list_queries: List[Tuple[str, Dict[str, List[str]]]] = []  # (path, query) of every list GET
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -188,6 +200,12 @@ class FakeBI:
     def page(items: List[Dict[str, Any]], query: Dict[str, List[str]], key: str = "name") -> Dict[str, Any]:
         needle = (query.get("q") or [""])[0].strip().lower()
         hits = [i for i in items if needle in str(i[key]).lower()]
+        if query.get("sort"):  # validated in `resource`; the fake's list order is creation order
+            field, direction = query["sort"][0].split(",")
+            if field != "createdAt":
+                hits.sort(key=lambda i: str(i.get(field)))
+            if direction == "desc":
+                hits.reverse()
         page = int((query.get("page") or ["1"])[0])
         size = int((query.get("size") or ["20"])[0])
         assert 1 <= size <= 100, size
@@ -204,6 +222,13 @@ class FakeBI:
         if not m:
             return self.error(404, "NOT_FOUND")
         kind, rid, action, action2 = m.groups()
+        if method == "GET" and rid is None and action is None and kind in SORT_FIELDS:
+            self.list_queries.append((path, query))
+            sort = query.get("sort")
+            if sort is not None:
+                field, _, direction = sort[0].partition(",")
+                if len(sort) != 1 or field not in SORT_FIELDS[kind] or direction not in ("asc", "desc"):
+                    return self.error(400, "VALIDATION_FAILED")
         if method == "DELETE" and rid is not None and action is None:
             return self.delete(kind, rid, me)
         if kind == "users":
@@ -878,6 +903,21 @@ class EngineTest(SeedCase):
         self.assertEqual(self.status_of(out, "demo-editor"), "已做完")
         self.assertNotIn(("POST", "/api/users"), self.fake.writes())
 
+    def test_every_lookup_lists_in_fixed_order(self) -> None:
+        """#235: the server default (`updatedAt` desc) moves a resource edited mid-listing; ask for
+        `createdAt,asc` on every page of every list endpoint, seeding and re-running alike."""
+        self.fake.list_queries.clear()
+        self.seed_full()
+        for i in range(150):  # so the user lookup pages
+            self.fake.users.append(self.fake._user(f"demo-editor-x{i}", "x", "VIEWER", "Filler-Passw0rd"))
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        paths = {p for p, _ in self.fake.list_queries}
+        self.assertEqual(paths, {f"/api/{k}" for k in SORT_FIELDS})
+        self.assertIn(("/api/users", "2"), {(p, q["page"][0]) for p, q in self.fake.list_queries})
+        for path, query in self.fake.list_queries:
+            self.assertEqual(query.get("sort"), ["createdAt,asc"], (path, query))
+
     def test_changed_role_is_deviation(self) -> None:
         self.seed_full()
         self.fake.user_by_name("demo-viewer")["role"] = "EDITOR"
@@ -1280,6 +1320,54 @@ class PurgeTest(SeedCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.left(), [])
         self.assertIn("已删除 36，删除失败 0，未删除 300", out)
+
+    def test_purge_lists_in_fixed_order(self) -> None:
+        """#235: purge listing pages in `createdAt,asc` order too (every page, every kind)."""
+        self.seed_full()
+        own = self.own_dataset()
+        self.fake.charts[:0] = [dict(name=f"演示-填充 {i}", chartType="KPI", datasetId=own["id"], id=self.fake.new_id(),
+                                     ownerId=1, ownerName="x", version=0) for i in range(150)]
+        self.fake.list_queries.clear()
+        code, out, _ = self.run_seed("--purge")
+        self.assertEqual(code, 0, out)
+        seen = {(p, q["page"][0]) for p, q in self.fake.list_queries}
+        self.assertEqual({p for p, _ in seen}, {f"/api/{k}" for k in SORT_FIELDS})
+        self.assertIn(("/api/charts", "2"), seen)
+        for path, query in self.fake.list_queries:
+            self.assertEqual(query.get("sort"), ["createdAt,asc"], (path, query))
+
+    def test_fixed_sort_is_allowed_by_every_list_endpoint(self) -> None:
+        """LIST_SORT against openapi.yaml itself (the fake's SORT_FIELDS is a copy of it)."""
+        field, direction = sd.LIST_SORT.split(",")
+        self.assertEqual(direction, "asc")
+        spec = (ROOT / "docs" / "03-设计" / "openapi.yaml").read_text(encoding="utf-8")
+        for kind, fields in SORT_FIELDS.items():
+            m = re.search(rf"^  /api/{kind}:\n(?:(?!^  /).*\n)*?\s+x-sort-fields: \[([^\]]*)\]", spec, re.M)
+            self.assertIsNotNone(m, kind)
+            listed = {f.strip() for f in m.group(1).split(",")}
+            self.assertEqual(listed, fields, kind)
+            self.assertIn(field, listed, kind)
+
+    def test_delete_paths_are_explicit(self) -> None:
+        self.assertEqual(set(sd.DELETE_PATHS), set(sd.KIND_LABEL))
+        for kind, path, _ in sd.PURGE_KINDS:
+            self.assertEqual(sd.DELETE_PATHS[kind], path)
+        self.assertEqual(sd.DELETE_PATHS["user"], "/api/users")
+
+    def test_unknown_kind_raises_without_request(self) -> None:
+        """#235: no default path; a wrong one would answer 404, which reads as "already deleted"."""
+        calls: List[Tuple[str, str]] = []
+        stub = types.SimpleNamespace(admin=types.SimpleNamespace(
+            call=lambda method, path, **kw: calls.append((method, path))))
+        item = sd.PurgeItem("widget", 7, "演示-x", "admin")
+        with self.assertRaisesRegex(ValueError, "widget"):
+            sd.Seeder.delete(stub, item)  # type: ignore[arg-type]
+        self.assertEqual(calls, [])
+        self.assertEqual((item.status, item.notes), ("", []))
+        for kind in sd.DELETE_PATHS:  # every known kind still goes to its own path
+            calls.clear()
+            sd.Seeder.delete(stub, sd.PurgeItem(kind, 7, "演示-x", "admin"))  # type: ignore[arg-type]
+            self.assertEqual(calls, [("DELETE", f"{sd.DELETE_PATHS[kind]}/7")])
 
     def test_listing_failure_deletes_nothing(self) -> None:
         self.seed_full()
