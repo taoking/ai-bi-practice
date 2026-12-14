@@ -26,6 +26,7 @@ tools: Read, Grep, Glob, Write, Edit, Bash, WebFetch, WebSearch
 ## 禁止
 - 不改 `backend/`、`frontend/`、`e2e/` 下的代码。
 - 不做关口决策，只给推荐。
+- 不推 `main`，只推自己的分支、提 PR。
 
 ## 交回
 产出文件路径列表 + ≤10 行摘要（结论、推荐、待产品负责人决定的问题）。

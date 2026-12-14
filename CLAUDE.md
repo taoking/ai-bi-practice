@@ -28,8 +28,11 @@
 交回：PR 链接 + ≤10 行摘要（做了什么、没做什么、风险/疑问）
 ```
 
+## 规则文件直推（产品负责人 2026-12-14 定）
+只改 `CLAUDE.md`、`.claude/`、`docs/00-项目章程.md`、`docs/07-工作流/` 的提交，统筹者直接推 `main`：不开 issue、不走 PR 和评审。混了其他文件就整体走 PR；`.github/`、`scripts/` 不算规则文件。推前 `git fetch && git rebase origin/main`，提交信息结尾写 `(direct)`，推完看一眼 main 的 CI。分支保护已不对管理员生效，只为这一条；其余照常走 PR，**不用 `--admin` 合并**。agent 一律不推 main。细则见章程 §5。
+
 ## 合并流程（统筹者）
-`main` 有分支保护，下面 1、2 不满足时 GitHub 会直接拒绝合并。但统筹者仍要逐项确认，**禁止自己给 PR 打 `review:pass`**。
+`main` 有分支保护，下面 1、2 不满足时 GitHub 会拒绝普通合并（管理员能绕过，但禁止用 `--admin`）。但统筹者仍要逐项确认，**禁止自己给 PR 打 `review:pass`**。
 1. 全部检查绿：`gh pr checks <号>`（`review-gate` 红 = 还没评审通过，或评审后又有新提交）
 2. 评审 `VERDICT: PASS`（PR 评论里），且 PR 带 `review:pass` 标签，由 reviewer 打
 3. `gh pr merge <号> --squash --delete-branch --author-email 12207705+taoking@users.noreply.github.com`（必须带 noreply 邮箱；不在网页上合并，网页合并会用账号默认邮箱）
