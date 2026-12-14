@@ -28,6 +28,16 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('../../../api/endpoints/datasources', () => api)
 
+// Toasts are mocked like in the other view specs (#237): a real ElMessage keeps a 3 s / 8 s
+// close timer running after the test file ends; when it fires after jsdom is torn down, its
+// leave transition calls requestAnimationFrame, which is gone by then (Unhandled Rejection).
+// handleError.ts gets the same mock, so error toasts land in `toast.error`.
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }))
+vi.mock('element-plus', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('element-plus')>()),
+  ElMessage: toast,
+}))
+
 const push = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-router')>()),
@@ -83,6 +93,7 @@ async function tickAck(wrapper: VueWrapper): Promise<void> {
 
 beforeEach(() => {
   for (const fn of Object.values(api)) fn.mockReset()
+  for (const fn of Object.values(toast)) fn.mockReset()
   push.mockReset()
   document.body.innerHTML = ''
 })
@@ -107,6 +118,7 @@ describe('DatasourceFormView: create', () => {
       timezone: 'UTC',
       acknowledgeWriteRisk: false,
     })
+    expect(toast.success).toHaveBeenCalledWith('已新建数据源「示例库」')
     expect(push).toHaveBeenCalledWith({ name: 'datasources' })
   })
 
@@ -421,6 +433,7 @@ describe('DatasourceFormView: edit', () => {
       acknowledgeWriteRisk: false,
       version: writerDatasource.version,
     })
+    expect(toast.success).toHaveBeenCalledWith('已保存「改名」')
     expect(push).toHaveBeenCalledWith({ name: 'datasources' })
   })
 
@@ -626,6 +639,7 @@ describe('DatasourceFormView: edit', () => {
         expect(call).toHaveBeenCalledTimes(1)
         await vi.waitFor(() => expect(errorUnder(wrapper, 'password')).toBe('类型、主机、端口、库名或用户名已改变，请重新输入密码'))
         expect(document.body.textContent).not.toContain('请求参数不合法')
+        expect(toast.error).not.toHaveBeenCalled()
       },
     )
   })
@@ -657,6 +671,7 @@ describe('DatasourceFormView: edit', () => {
     )
     mountForm(99)
     await flushPromises()
+    expect(toast.error).toHaveBeenCalledOnce()
     expect(push).toHaveBeenCalledWith({ name: 'datasources' })
   })
 })
