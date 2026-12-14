@@ -10,7 +10,9 @@
 - **本机镜像**：`aibi-backend:v1.0.0`、`aibi-frontend:v1.0.0`，构建自 `c39396f`。
 - **工作流调整**（#239 / PR #240、#241 / PR #242，2026-12-09）：按 2026-12-08 用量报告压上下文。后端 issue 一个 PR 只碰一个模块，开发中只跑相关测试；复审只看上轮之后的增量（第 2 轮续用 reviewer，第 3 轮起或上下文很长时新开，不跨 PR 续用）；qa 只读失败摘要；**主会话每合完 2 个 PR，写好本文件后停下来，提示产品负责人 `/clear`**。细则见 CLAUDE.md 与各 agent 定义。
 - **v1.1 Sprint 1**：Milestone `v1.1` 的 11 项全部处理，#89 拆成 #245～#251、#256（见计划 §2.1），另有 #257（设计回写）、#258（Sprint 末回归）。计划当量 11.75（后端 8.75、前端 3.0）。
-  - 第一批（2026-12-14 派出）：#237（frontend）、#85（backend）、#245（architect）、#235（qa）。
+  - 已合并：PR #252（计划 #244）、PR #253（#235 seed_demo）。
+  - **待评审（agent 都已交回，按顺序派 reviewer，一次一个）**：PR #259（#237 CI 偶发失败，优先）、PR #254（#85）、PR #255（#245 契约与架构；特殊值一律输出 null）。
+  - 新登记：#260（另 3 个 spec 有 #237 同类隐患，P2，计划外，排在前端线 #246 之后）。
   - 开工决定：#131 只改文档（review-gate 早已绑定来源）；#8 跑绿后加入必过检查；#9 只警告。
 
 ## 阶段进度
@@ -26,9 +28,13 @@
 | F | 变更与演进 | 🔄 CR-001 演示数据 ✅（2026-12-08）；v1.1 Sprint 1 进行中（2026-12-14 起） |
 
 ## 下一步
-1. 按计划 §4 的顺序推进 v1.1 Sprint 1。每合完 2 个 PR 停下来 `/clear`。
-2. 新需求一律按章程 §9 走：先开 `type:cr` issue，architect 写变更单，reviewer 评审，CR 关口拍板，再拆单。
-3. #237 会让 CI 偶发变红，排期时优先处理。遇到时先 `gh run rerun <id> --failed`，不要推空提交。
+1. 本会话（2026-12-14）合完 PR #252、#253 后 `/clear`。本交接 PR 的评审行在下次记录时补进调度日志。
+   - 本地 main 有 2 个直推提交（开工记录、调度日志）等产品负责人 `! git push origin main`；接手时先 `git log origin/main..main` 确认是否已推。
+2. 先审上面 3 个待评审 PR。名额：#259 合入后前端接 #246 → #216 → #217；后端接 #247（#251 在前端线做完、名额空出时再并行）；#245 合入后才能派 #248。
+3. 计划 §4 图里 #251 借调要注明"名额空出时"（PR #252 第 2 轮建议），下次改计划时顺手改。
+4. 按计划 §4 的顺序推进 v1.1 Sprint 1。每合完 2 个 PR 停下来 `/clear`。
+5. 新需求一律按章程 §9 走：先开 `type:cr` issue，architect 写变更单，reviewer 评审，CR 关口拍板，再拆单。
+6. #237 会让 CI 偶发变红（修复在 PR #259，合入前仍可能出现）。遇到时先 `gh run rerun <id> --failed`，不要推空提交。
 
 ## 未决与遗留
 - **#89**（后端 P2，Milestone `v1.1`）：累计评审建议含 MariaDB `@@version_comment`、MySQL 错误原文清洗客户端 IP、PG NaN/Infinity 与超范围年份、PG DATE 截断 Pacific/Apia 偏移、负偏移时区用例、Jackson `USE_BIG_DECIMAL_FOR_FLOATS`、`SpecToIr` `fieldsById()` O(1)、`listSourceColumns` / `previewSourceTable` 注解校验与单语句 `LEFT JOIN`。
