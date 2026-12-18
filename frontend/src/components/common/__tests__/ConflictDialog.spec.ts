@@ -9,6 +9,13 @@ import { useUiStore } from '../../../stores/ui'
 import { handleApiError } from '../../../utils/handleError'
 import ConflictDialog from '../ConflictDialog.vue'
 
+// Avoid real toast timers after jsdom teardown (#260). Keep the dialog and error handler real.
+const toast = vi.hoisted(() => ({ error: vi.fn() }))
+vi.mock('element-plus', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('element-plus')>()),
+  ElMessage: toast,
+}))
+
 const conflict = () =>
   new ApiError(409, { code: 'VERSION_CONFLICT', message: '版本冲突', details: { currentVersion: 5 } })
 
@@ -29,6 +36,7 @@ function mountDialog(): void {
 }
 
 beforeEach(() => {
+  toast.error.mockClear()
   document.body.innerHTML = ''
 })
 
@@ -115,7 +123,7 @@ describe('ConflictDialog', () => {
     await flushPromises()
 
     expect(dialogVisible()).toBe(false)
-    expect(document.body.textContent).toContain('服务器错误')
+    expect(toast.error.mock.lastCall?.[0]).toMatchObject({ message: { props: { message: '服务器错误' } } })
   })
 
   it('useConflictReload registers for the lifetime of the component', async () => {
@@ -159,6 +167,6 @@ describe('ConflictDialog', () => {
     await flushPromises()
 
     expect(useUiStore().conflict).toBeNull()
-    expect(document.body.textContent).toContain('版本冲突')
+    expect(toast.error.mock.lastCall?.[0]).toMatchObject({ message: { props: { message: '版本冲突' } } })
   })
 })

@@ -9,6 +9,13 @@ import { useUiStore } from '../../../stores/ui'
 import { handleApiError } from '../../../utils/handleError'
 import ReferencesDialog from '../ReferencesDialog.vue'
 
+// Avoid real toast timers after jsdom teardown (#260). Keep the dialog and error handler real.
+const toast = vi.hoisted(() => ({ error: vi.fn() }))
+vi.mock('element-plus', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('element-plus')>()),
+  ElMessage: toast,
+}))
+
 let wrapper: VueWrapper | undefined
 let router: Router
 
@@ -35,6 +42,7 @@ async function mountDialog(): Promise<void> {
 const dialogVisible = () => useUiStore().references !== null
 
 beforeEach(() => {
+  toast.error.mockClear()
   document.body.innerHTML = ''
 })
 
@@ -154,6 +162,6 @@ describe('ReferencesDialog (US-72)', () => {
     await flushPromises()
 
     expect(useUiStore().references).toBeNull()
-    expect(document.body.textContent).toContain('资源正在使用中')
+    expect(toast.error.mock.lastCall?.[0]).toMatchObject({ message: { props: { message: '资源正在使用中' } } })
   })
 })
