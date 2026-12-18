@@ -7,6 +7,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.aibi.common.error.ApiException;
+import org.aibi.common.error.CauseChain;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.Role;
 import org.aibi.datasource.api.DatabaseKind;
@@ -126,63 +127,36 @@ final class ExecutionErrors {
     }
 
     private static int pgErrorPosition(Throwable e) {
-        for (Throwable t = e; t != null; t = t.getCause()) {
-            if (t instanceof PSQLException pg) {
-                ServerErrorMessage server = pg.getServerErrorMessage();
-                if (server != null && server.getPosition() > 0) {
-                    return server.getPosition();
-                }
-            }
-            if (t.getCause() == t) {
-                break;
-            }
-        }
-        return 0;
+        return CauseChain.first(e, t -> {
+            ServerErrorMessage server = t instanceof PSQLException pg ? pg.getServerErrorMessage() : null;
+            return server != null && server.getPosition() > 0 ? server.getPosition() : null;
+        }).orElse(0);
     }
 
     private static Integer mysqlErrorLine(Throwable e) {
-        for (Throwable t = e; t != null; t = t.getCause()) {
-            if (t instanceof SQLException sql && sql.getMessage() != null) {
-                Matcher matcher = MYSQL_AT_LINE.matcher(sql.getMessage());
-                if (matcher.find()) {
-                    try {
-                        int line = Integer.parseInt(matcher.group(1));
-                        if (line >= 1) {
-                            return line;
-                        }
-                    } catch (NumberFormatException ignored) {
-                        // fall through
-                    }
-                }
-            }
-            if (t.getCause() == t) {
-                break;
-            }
+        return CauseChain.first(e, t -> t instanceof SQLException sql && sql.getMessage() != null
+                ? parseMysqlErrorLine(sql.getMessage()) : null).orElse(null);
+    }
+
+    private static Integer parseMysqlErrorLine(String message) {
+        Matcher matcher = MYSQL_AT_LINE.matcher(message);
+        if (!matcher.find()) {
+            return null;
         }
-        return null;
+        try {
+            int line = Integer.parseInt(matcher.group(1));
+            return line >= 1 ? line : null;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 
     private static String firstSqlState(Throwable e) {
-        for (Throwable t = e; t != null; t = t.getCause()) {
-            if (t instanceof SQLException sql && sql.getSQLState() != null) {
-                return sql.getSQLState();
-            }
-            if (t.getCause() == t) {
-                break;
-            }
-        }
-        return null;
+        return CauseChain.first(e, t -> t instanceof SQLException sql ? sql.getSQLState() : null).orElse(null);
     }
 
     private static int firstErrorCode(Throwable e) {
-        for (Throwable t = e; t != null; t = t.getCause()) {
-            if (t instanceof SQLException sql && sql.getErrorCode() != 0) {
-                return sql.getErrorCode();
-            }
-            if (t.getCause() == t) {
-                break;
-            }
-        }
-        return 0;
+        return CauseChain.first(e, t -> t instanceof SQLException sql && sql.getErrorCode() != 0
+                ? sql.getErrorCode() : null).orElse(0);
     }
 }
