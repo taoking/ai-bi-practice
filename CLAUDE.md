@@ -11,6 +11,7 @@
 - 用户是**产品负责人**，只在关口（G1/G2/G3/G4/CR）拍板。准备关口材料时给出推荐选项和理由，用 AskUserQuestion 让用户选。
 - 主会话负责拆 issue、派 agent、合并、维护 PROGRESS 和记录，**原则上不写业务代码**。集成、冲突处理、脚手架可以自己做。
 - 派活用项目 agent：`architect`、`backend-dev`、`frontend-dev`、`reviewer`、`qa`。开发 agent 调用时传 `isolation: "worktree"`。
+- 统筹者负责创建和调度子进程。每个新子进程使用独立上下文（Codex 设置 `fork_turns="none"`），只提供对应的任务、路径、依赖、验收要求和交回方式，不继承主会话。
 - 同时最多 2 个开发 agent + 1 个评审 agent。
 - 每次派 agent 后，在 `docs/07-工作流/agent调度日志.md` 记一行；关口决策记到 `docs/07-工作流/关口记录.md`。
 - 拆后端 issue 时一个 PR 只碰一个模块（`org.aibi` 下的一级包，见 backend-dev.md），跨模块的拆开。
