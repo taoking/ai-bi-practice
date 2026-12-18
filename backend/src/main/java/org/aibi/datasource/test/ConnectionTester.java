@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -34,9 +35,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * Tests a connection on a temporary connection that never enters a pool (US-11, 架构 §2.7.1): connect with
- * the session setup, then read the server version and run the read-only check inside
- * {@link ReadOnlySession}, then close.
+ * Tests a connection on a temporary connection that never enters a pool (US-11, 架构 §2.7.1): probe the
+ * MySQL vendor before session setup, then run the privilege queries inside {@link ReadOnlySession}.
  */
 @Component
 public class ConnectionTester {
@@ -106,18 +106,26 @@ public class ConnectionTester {
      * success carries no version or report; only {@link #checkTimeZone} uses that.
      */
     private ConnectionTestResult connectAndRun(ConnectionSpec spec, boolean inspect) {
-        DataSource dataSource = new SessionInitializingDataSource(
-                factory.create(spec, timeout, timeout.plus(SOCKET_TIMEOUT_MARGIN)), spec.kind());
+        DataSource driver = factory.create(spec, timeout, timeout.plus(SOCKET_TIMEOUT_MARGIN));
+        var dataSource = new SessionInitializingDataSource(driver, spec.kind());
+        boolean probeMysql = inspect && spec.kind() == DatabaseKind.MYSQL;
         long started = System.nanoTime();
         Connection connection;
         try {
-            connection = dataSource.getConnection();
+            connection = probeMysql ? driver.getConnection() : dataSource.getConnection();
         } catch (SQLException e) {
             boolean deadlineReached = Duration.ofNanos(System.nanoTime() - started).compareTo(timeout.minus(DEADLINE_SLACK)) >= 0;
             ConnectionFailureReason reason = ConnectionErrors.classifyConnect(e, spec.kind(), deadlineReached);
             return failed(reason, e, spec);
         }
         try (connection) {
+            ServerVersion mysql = probeMysql ? probeMysqlVersion(connection) : null;
+            if (probeMysql) {
+                if (MysqlPrivilegeInspector.isMariaDb(mysql.text())) {
+                    return inspectVersion(connection, spec.kind(), mysql);
+                }
+                dataSource.initialize(connection);
+            }
             // Same state as a pooled connection (架构 §2.7.1).
             connection.setAutoCommit(false);
             connection.setReadOnly(true);
@@ -132,11 +140,8 @@ public class ConnectionTester {
             if (!inspect) {
                 return CHECKED;
             }
-            return ReadOnlySession.withReadOnly(connection, spec.kind(), timeout, spec.timezone(), c -> {
-                ServerVersion version = serverVersion(c, spec.kind());
-                PrivilegeReport privilege = inspector(spec.kind()).inspect(c, version.text(), version.number());
-                return ConnectionTestResult.succeeded(version.display(), privilege);
-            });
+            return ReadOnlySession.withReadOnly(connection, spec.kind(), timeout, spec.timezone(),
+                    c -> inspectVersion(c, spec.kind(), mysql != null ? mysql : postgresVersion(c)));
         } catch (SQLException e) {
             Optional<ErrorCode> code = ConnectionErrors.classifyExecution(e, spec.kind());
             ConnectionFailureReason reason = code.filter(c -> c == ErrorCode.QUERY_TIMEOUT).isPresent()
@@ -167,14 +172,31 @@ public class ConnectionTester {
         return inspector;
     }
 
-    private static ServerVersion serverVersion(Connection connection, DatabaseKind kind) throws SQLException {
-        if (kind == DatabaseKind.MYSQL) {
-            try (PreparedStatement statement = connection.prepareStatement("SELECT VERSION(), @@version_comment");
+    private ConnectionTestResult inspectVersion(Connection connection, DatabaseKind kind, ServerVersion version) {
+        PrivilegeReport privilege = inspector(kind).inspect(connection, version.text(), version.number());
+        return ConnectionTestResult.succeeded(version.display(), privilege);
+    }
+
+    /** MariaDB may reject MySQL session variables. Use a MySQL timeout hint and a JDBC timeout on both. */
+    private ServerVersion probeMysqlVersion(Connection connection) throws SQLException {
+        connection.setAutoCommit(false);
+        try {
+            try (Statement start = connection.createStatement()) {
+                start.setQueryTimeout(Math.toIntExact(timeout.toSeconds()));
+                start.execute("START TRANSACTION READ ONLY");
+            }
+            String sql = "SELECT /*+ MAX_EXECUTION_TIME(" + timeout.toMillis() + ") */ VERSION(), @@version_comment";
+            try (PreparedStatement statement = ReadOnlySession.prepare(connection, sql, timeout);
                     ResultSet rs = statement.executeQuery()) {
                 rs.next();
                 return mysqlVersion(rs.getString(1), rs.getString(2));
             }
+        } finally {
+            connection.rollback();
         }
+    }
+
+    private static ServerVersion postgresVersion(Connection connection) throws SQLException {
         String sql = "SELECT current_setting('server_version'), current_setting('server_version_num')::int";
         try (PreparedStatement statement = connection.prepareStatement(sql);
                 ResultSet rs = statement.executeQuery()) {
@@ -246,7 +268,6 @@ public class ConnectionTester {
         return "连接失败" + state + "：" + detail;
     }
 
-    /** @param text the server's version text as read, passed to the inspector */
     static ServerVersion mysqlVersion(String version, String comment) {
         boolean maria = MysqlPrivilegeInspector.isMariaDb(version) || MysqlPrivilegeInspector.isMariaDb(comment);
         String display = (maria ? "MariaDB " : "MySQL ") + version;
@@ -254,6 +275,7 @@ public class ConnectionTester {
         return new ServerVersion(display, maria ? display : version, mysqlVersionNumber(version));
     }
 
+    /** @param text version passed to the inspector, prefixed with MariaDB when detected by either field */
     record ServerVersion(String display, String text, int number) {
     }
 }

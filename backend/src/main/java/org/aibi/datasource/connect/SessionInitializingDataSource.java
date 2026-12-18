@@ -79,7 +79,8 @@ public final class SessionInitializingDataSource implements DataSource {
         throw new SQLFeatureNotSupportedException("credentials are fixed by the datasource definition");
     }
 
-    private void initialize(Connection connection) throws SQLException {
+    /** Also used after a temporary MySQL connection passes the vendor probe. */
+    public void initialize(Connection connection) throws SQLException {
         if (!connection.getAutoCommit()) {
             connection.setAutoCommit(true);
         }
