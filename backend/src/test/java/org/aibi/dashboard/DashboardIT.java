@@ -43,6 +43,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -69,7 +70,9 @@ import tools.jackson.databind.json.JsonMapper;
 @Import(TestcontainersConfig.class)
 class DashboardIT {
 
-    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .build();
     private static final JsonNode EXPECTED = JSON.readTree(
             Path.of("..", "sample-data", "expected", "expected.json").toFile());
     private static final AtomicInteger SEQUENCE = new AtomicInteger();
@@ -453,6 +456,49 @@ class DashboardIT {
     }
 
     // ---- 6. Dual-DB (PG & MySQL) chart data, global filters, expected.json & filter values -----
+
+    @Test
+    void savedDecimalChartFilterMatchesThroughRepositoryAndDashboardSnapshot() throws Exception {
+        BigDecimal exact = new BigDecimal("9007199254740992.1");
+        DatasetFixture ds = createSqlDataset(pgDatasourceId, "精确图表数据",
+                "SELECT DISTINCT 9007199254740992.1 AS amount FROM \"sample\".\"products\"");
+        long amount = ds.field("amount");
+        Map<String, Object> spec = new HashMap<>(kpiCountSpec(ds.id(), amount));
+        spec.put("filters", List.of(Map.of("fieldId", amount, "operator", "EQ", "values", List.of(exact))));
+        long chart = createChart(admin, "精确图表", spec).get("id").asLong();
+        String path = "/api/charts/" + chart;
+        JsonNode saved = okStatus(admin.send(get(path)), 200);
+        assertThat(saved.at("/spec/filters/0/values/0").decimalValue()).isEqualByComparingTo(exact);
+        assertThat(okStatus(admin.send(get(path + "/data")), 200).at("/rows/0/0").asLong()).isOne();
+
+        long dash = okStatus(admin.send(postJson("/api/dashboards", Map.of(
+                "name", "精确快照", "layout", List.of(layoutItem(chart, 0, 0, 4, 4)), "filters", List.of()))), 201)
+                .get("id").asLong();
+        JsonNode result = okStatus(admin.send(postChartData(dash, chart, List.of())), 200);
+        assertThat(result.at("/rows/0/0").asLong()).isOne();
+    }
+
+    @Test
+    void dashboardPreservesDecimalDefaultsAndDistinguishesAdjacentFilterValues() throws Exception {
+        BigDecimal exact = new BigDecimal("9007199254740992.1");
+        DatasetFixture ds = createSqlDataset(pgDatasourceId, "精确筛选数据",
+                "SELECT DISTINCT 9007199254740992.1 AS amount FROM \"sample\".\"products\"");
+        long amount = ds.field("amount");
+        long chart = createChart(admin, "精确筛选", kpiCountSpec(ds.id(), amount)).get("id").asLong();
+        long dash = okStatus(admin.send(postJson("/api/dashboards", Map.of(
+                "name", "精确默认值", "layout", List.of(layoutItem(chart, 0, 0, 4, 4)),
+                "filters", List.of(selectFilter("price", "金额", false, ds.id(), amount, List.of(), List.of(exact)))))),
+                201).get("id").asLong();
+        JsonNode saved = okStatus(admin.send(get("/api/dashboards/" + dash)), 200);
+        assertThat(saved.at("/filters/0/defaultValues/0").decimalValue()).isEqualByComparingTo(exact);
+
+        JsonNode match = okStatus(admin.send(postChartData(dash, chart,
+                List.of(filterVal("price", List.of(exact))))), 200);
+        JsonNode miss = okStatus(admin.send(postChartData(dash, chart,
+                List.of(filterVal("price", List.of(new BigDecimal("9007199254740992.2")))))), 200);
+        assertThat(match.at("/rows/0/0").asLong()).isOne();
+        assertThat(miss.at("/rows/0/0").asLong()).isZero();
+    }
 
     @ParameterizedTest
     @EnumSource(Db.class)
