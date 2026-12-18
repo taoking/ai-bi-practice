@@ -9,7 +9,7 @@ import { pieRegionQuantity } from '../../../test/fixtures/queryResults'
 import { chartTypes } from '../../index'
 import type { ChartRenderOutput } from '../../types'
 import { pieModule } from '../index'
-import { DONUT_RADIUS, PIE_NEGATIVE_VALUE_MESSAGE, PIE_RADIUS } from '../render'
+import { PIE_NEGATIVE_VALUE_MESSAGE } from '../render'
 
 const spec: PieChartSpec = {
   specVersion: 1,
@@ -53,7 +53,7 @@ describe('pie module (US-46)', () => {
     expect(drawn.series as PieSeriesOption[]).toHaveLength(1)
     expect(only.type).toBe('pie')
     expect(only.name).toBe('数量（求和）')
-    expect(only.radius).toBe(PIE_RADIUS)
+    expect(only.radius).toBe('70%')
     expect(only.data).toEqual([
       { name: '华东', value: 520 },
       { name: '华北', value: 310 },
@@ -91,12 +91,11 @@ describe('pie module (US-46)', () => {
   it('supports donut mode and showPercent toggle', () => {
     const donut = option(pieModule.render({ ...spec, options: { donut: true, showPercent: false } }, pieRegionQuantity))
     const [only] = series(donut)
-    expect(only.radius).toEqual(DONUT_RADIUS)
     expect(only.label).toMatchObject({ show: false })
     expect(only.labelLine).toMatchObject({ show: false })
 
     const drawn = draw(donut).getOption() as EChartsOption
-    expect((drawn.series as PieSeriesOption[])[0].radius).toEqual(DONUT_RADIUS)
+    expect((drawn.series as PieSeriesOption[])[0].radius).toEqual(['35%', '70%'])
   })
 
   it('wraps outside labels instead of truncating them (#213)', () => {
@@ -104,8 +103,6 @@ describe('pie module (US-46)', () => {
     expect(only.avoidLabelOverlap).toBe(true)
     expect(only.label).toMatchObject({ show: true, overflow: 'break' })
     expect(only.labelLine).toMatchObject({ show: true, length: 8, length2: 8 })
-    expect(PIE_RADIUS).toBe('55%')
-    expect(DONUT_RADIUS).toEqual(['35%', '55%'])
   })
 
   // #213: 5 regions in a half-width dashboard card (~400 x 380 px) used to render "华..." / "...".
@@ -122,6 +119,24 @@ describe('pie module (US-46)', () => {
   }
   const labelTexts = (svg: string) =>
     [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]).filter((t) => /%|\.\.\./.test(t))
+
+  it.each([
+    { kind: 'pie', donut: false, narrow: '55%', wide: '70%' },
+    { kind: 'donut', donut: true, narrow: ['35%', '55%'], wide: ['35%', '70%'] },
+  ])('switches $kind radius in both directions on resize (#217)', ({ donut, narrow, wide }) => {
+    const o = option(pieModule.render({ ...spec, options: { donut, showPercent: true } }, fiveRegions))
+    const instance = draw(o, 396, 380)
+    const radius = () => (instance.getOption().series as PieSeriesOption[])[0].radius
+    expect(radius()).toEqual(narrow)
+    instance.resize({ width: 600, height: 380 })
+    expect(radius()).toEqual(wide)
+    instance.resize({ width: 599, height: 380 })
+    expect(radius()).toEqual(narrow)
+    instance.resize({ width: 396, height: 380 })
+    expect(labelTexts(instance.renderToSVGString())).toEqual([
+      '华东 30.21%', '华北 24.45%', '华南 20.98%', '华中 14.04%', '西部 10.32%',
+    ])
+  })
 
   it.each([
     { kind: 'pie', donut: false, width: 396 },

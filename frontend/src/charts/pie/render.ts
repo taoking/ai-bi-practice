@@ -18,12 +18,13 @@ export const PIE_DEFAULTS: Required<PieOptions> = {
   showPercent: true,
 }
 
-/**
- * Pie / donut outer radius. Smaller than ECharts' usual 70% so that outside labels
- * ("华东 30.21%") have room in a half-width dashboard card (~400 px, #213).
- */
-export const PIE_RADIUS = '55%'
-export const DONUT_RADIUS: [string, string] = ['35%', PIE_RADIUS]
+// Reserve space for outside labels in half-width dashboard cards (#213).
+const WIDE_MIN_WIDTH = 600
+
+function radiusOption(donut: boolean, outer: string) {
+  const radius: PieSeriesOption['radius'] = donut ? ['35%', outer] : outer
+  return { series: [{ type: 'pie' as const, radius }] }
+}
 
 /** Shown when any slice has a negative measure value (PRD US-46). */
 export const PIE_NEGATIVE_VALUE_MESSAGE = '饼图不支持负值'
@@ -91,7 +92,6 @@ export function renderPie(spec: PieChartSpec, result: QueryResult): ChartRenderO
   const series: PieSeriesOption = {
     type: 'pie',
     name: columnLabel(measureColumn),
-    radius: options.donut ? DONUT_RADIUS : PIE_RADIUS,
     center: ['50%', '55%'],
     data: slices.map((s) => (s.value === null ? { name: s.name } : { name: s.name, value: s.value })),
     // Keep outside labels readable in narrow cards (#213): wrap instead of the default
@@ -116,6 +116,11 @@ export function renderPie(spec: PieChartSpec, result: QueryResult): ChartRenderO
       legend: { show: true, type: 'scroll', top: 0 },
       tooltip: { trigger: 'item', confine: true, formatter: pieTooltip },
       series: [series],
+      // ECharts merges media options on resize. Explicitly restore the narrow radius on shrink.
+      media: [
+        { query: { minWidth: WIDE_MIN_WIDTH }, option: radiusOption(options.donut, '70%') },
+        { option: radiusOption(options.donut, '55%') },
+      ],
     },
   }
 }

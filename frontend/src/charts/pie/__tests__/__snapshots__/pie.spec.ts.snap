@@ -9,6 +9,31 @@ exports[`pie module (US-46) > render snapshot 1`] = `
       "top": 0,
       "type": "scroll",
     },
+    "media": [
+      {
+        "option": {
+          "series": [
+            {
+              "radius": "70%",
+              "type": "pie",
+            },
+          ],
+        },
+        "query": {
+          "minWidth": 600,
+        },
+      },
+      {
+        "option": {
+          "series": [
+            {
+              "radius": "55%",
+              "type": "pie",
+            },
+          ],
+        },
+      },
+    ],
     "series": [
       {
         "avoidLabelOverlap": true,
@@ -46,7 +71,6 @@ exports[`pie module (US-46) > render snapshot 1`] = `
           "show": true,
         },
         "name": "数量（求和）",
-        "radius": "55%",
         "type": "pie",
       },
     ],
