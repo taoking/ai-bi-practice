@@ -10,6 +10,13 @@ import { useAuthStore } from '../../../stores/auth'
 import { currentUsers, userPage } from '../../../test/fixtures/users'
 import UserFormDialog from '../UserFormDialog.vue'
 
+// Avoid real toast timers after jsdom teardown (#260). Keep the dialog and error handler real.
+const toast = vi.hoisted(() => ({ error: vi.fn() }))
+vi.mock('element-plus', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('element-plus')>()),
+  ElMessage: toast,
+}))
+
 const api = vi.hoisted(() => ({
   listUsers: vi.fn(),
   createUser: vi.fn(),
@@ -64,6 +71,7 @@ function errorUnder(wrapper: VueWrapper, name: string): string {
 }
 
 beforeEach(() => {
+  toast.error.mockClear()
   for (const fn of Object.values(api)) fn.mockReset()
   document.body.innerHTML = ''
 })
@@ -211,6 +219,7 @@ describe('UserFormDialog: edit', () => {
     const wrapper = mountForm(99)
     await flushPromises()
     expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(toast.error.mock.lastCall?.[0]).toMatchObject({ message: { props: { message: '用户不存在' } } })
   })
 })
 
