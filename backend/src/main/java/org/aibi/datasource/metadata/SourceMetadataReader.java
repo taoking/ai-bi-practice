@@ -116,7 +116,7 @@ public class SourceMetadataReader {
     MetadataSnapshot read(DatasourceHandle datasource, int maxTables, Deadline deadline) throws SQLException {
         deadline.require();
         try (Connection connection = pools.borrow(datasource.id())) {
-            return ReadOnlySession.withReadOnly(connection, datasource.kind(), deadline.require(),
+            return ReadOnlySession.withMetadataSnapshot(connection, datasource.kind(), deadline.require(),
                     datasource.timezone(), c -> datasource.kind() == DatabaseKind.MYSQL
                             ? readMysql(c, datasource.identity().database(), maxTables, deadline)
                             : readPostgres(c, maxTables, deadline));

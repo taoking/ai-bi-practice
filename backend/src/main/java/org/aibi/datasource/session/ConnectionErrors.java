@@ -40,6 +40,8 @@ public final class ConnectionErrors {
     /** ER_QUERY_TIMEOUT ({@code max_execution_time}), ER_QUERY_INTERRUPTED ({@code KILL QUERY}). */
     private static final Set<Integer> MYSQL_TIMEOUT_CODES = Set.of(3024, 1317);
 
+    // MySQL reports the client address as 'user'@'host', independently of the configured server.
+    private static final Pattern MYSQL_ACCOUNT = Pattern.compile("'[^']*'@'[^']*'");
     private static final Pattern JDBC_URL = Pattern.compile("jdbc:[^\\s'\"]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern SECRET_PAIR = Pattern.compile(
             "\\b(password|passwd|pwd|secret)(\\s*[=:]\\s*)(\"[^\"]*\"|'[^']*'|[^\\s,;&)]+)", Pattern.CASE_INSENSITIVE);
@@ -120,7 +122,8 @@ public final class ConnectionErrors {
         if (message == null || message.isBlank()) {
             return "";
         }
-        String result = JDBC_URL.matcher(message).replaceAll(REDACTED);
+        String result = MYSQL_ACCOUNT.matcher(message).replaceAll("'***'@'***'");
+        result = JDBC_URL.matcher(result).replaceAll(REDACTED);
         result = SECRET_PAIR.matcher(result).replaceAll(m -> Matcher.quoteReplacement(m.group(1) + m.group(2) + REDACTED));
         if (identity != null) {
             result = replaceToken(result, identity.host(), true);

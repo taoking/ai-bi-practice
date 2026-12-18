@@ -710,9 +710,22 @@ class MetadataSyncIT {
                 "VALIDATION_FAILED");
         assertError(admin.send(get("/api/datasources/" + id + "/columns?schema=sample")), 400, "BAD_REQUEST");
         assertError(admin.send(get("/api/datasources/" + id + "/columns?table=regions")), 400, "BAD_REQUEST");
-        assertError(admin.send(get("/api/datasources/" + id + "/columns?schema=&table=regions")), 400, "BAD_REQUEST");
-        assertError(admin.send(get(columnsPath(id, "sample", "t".repeat(256)))), 400, "BAD_REQUEST");
+        ApiClient viewer = loginAs(createUser("VIEWER"));
+        for (String invalid : List.of("", "t".repeat(256), "a\0b")) {
+            assertError(admin.send(get(columnsPath(id, invalid, "regions"))), 400, "VALIDATION_FAILED");
+            assertError(viewer.send(get(columnsPath(id, "sample", invalid))), 400, "VALIDATION_FAILED");
+        }
+        assertError(viewer.send(get(columnsPath(id, "sample", "😀".repeat(255)))), 403, "FORBIDDEN");
         assertError(admin.send(get("/api/datasources/abc/tables")), 400, "BAD_REQUEST");
+    }
+
+    @Test
+    void existingTableWithNoColumnsReturnsAnEmptyArray() throws Exception {
+        long id = savePg();
+        insertSourceTable(id, "sample", "empty");
+        JsonNode columns = ok(admin.send(get(columnsPath(id, "sample", "empty"))));
+        assertThat(columns.isArray()).isTrue();
+        assertThat(columns.size()).isZero();
     }
 
     @Test

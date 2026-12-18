@@ -22,6 +22,14 @@ class ConnectionErrorsTest {
     private static final DatabaseKind PG = DatabaseKind.POSTGRESQL;
 
     @Test
+    void sanitizeRemovesMysqlClientAddressesEvenWithoutServerIdentity() {
+        for (String address : java.util.List.of("192.168.65.1", "2001:db8::1", "client.internal")) {
+            assertThat(ConnectionErrors.sanitize("Access denied for user 'reader'@'" + address + "'", null))
+                    .isEqualTo("Access denied for user '***'@'***'");
+        }
+    }
+
+    @Test
     void classifiesConnectFailuresBySqlState() {
         assertThat(ConnectionErrors.classifyConnect(new SQLException("x", "28P01"), PG))
                 .isEqualTo(ConnectionFailureReason.AUTH_FAILED);

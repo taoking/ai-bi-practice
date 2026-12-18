@@ -131,8 +131,8 @@ public class MysqlPrivilegeInspector implements PrivilegeInspector {
         return List.copyOf(roles);
     }
 
-    /** MariaDB's {@code VERSION()} always contains {@code MariaDB} (e.g. {@code 11.4.2-MariaDB-ubu2404}). */
-    static boolean isMariaDb(String serverVersion) {
+    /** Check either VERSION() or @@version_comment, including custom distribution builds. */
+    public static boolean isMariaDb(String serverVersion) {
         return serverVersion != null && serverVersion.toLowerCase(Locale.ROOT).contains("mariadb");
     }
 

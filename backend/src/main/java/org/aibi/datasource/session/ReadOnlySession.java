@@ -52,6 +52,17 @@ public final class ReadOnlySession {
      */
     public static <T> T withReadOnly(Connection connection, DatabaseKind kind, Duration timeout, ZoneId zone,
             SqlWork<T> work) throws SQLException {
+        return run(connection, kind, timeout, zone, false, work);
+    }
+
+    /** Keep the table and column reads in the same PostgreSQL snapshot. MySQL setup is unchanged. */
+    public static <T> T withMetadataSnapshot(Connection connection, DatabaseKind kind, Duration timeout, ZoneId zone,
+            SqlWork<T> work) throws SQLException {
+        return run(connection, kind, timeout, zone, true, work);
+    }
+
+    private static <T> T run(Connection connection, DatabaseKind kind, Duration timeout, ZoneId zone,
+            boolean snapshot, SqlWork<T> work) throws SQLException {
         Objects.requireNonNull(work, "work");
         Objects.requireNonNull(kind, "kind");
         if (connection.getAutoCommit()) {
@@ -62,7 +73,7 @@ public final class ReadOnlySession {
             if (kind == DatabaseKind.MYSQL) {
                 beginMysql(connection, timeoutMillis, zone);
             } else {
-                beginPostgres(connection, timeoutMillis, zone);
+                beginPostgres(connection, timeoutMillis, zone, snapshot);
             }
             return work.run(connection);
         } finally {
@@ -83,9 +94,11 @@ public final class ReadOnlySession {
         return zone.equals(ZoneOffset.UTC) || "UTC".equals(zone.getId());
     }
 
-    private static void beginPostgres(Connection connection, long timeoutMillis, ZoneId zone) throws SQLException {
+    private static void beginPostgres(Connection connection, long timeoutMillis, ZoneId zone, boolean snapshot)
+            throws SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("SET TRANSACTION READ ONLY");
+            statement.execute(snapshot ? "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+                    : "SET TRANSACTION READ ONLY");
             // A number from configuration: SET does not take bind parameters.
             statement.execute("SET LOCAL statement_timeout = " + timeoutMillis);
             statement.execute("SET LOCAL lock_timeout = '5s'");

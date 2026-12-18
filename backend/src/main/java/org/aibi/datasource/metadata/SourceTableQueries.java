@@ -174,25 +174,35 @@ class SourceTableQueries {
                 .list();
     }
 
-    /** {@code source_table.id} of a table by its exact schema and name. */
-    OptionalLong findTableId(long datasourceId, String schema, String table) {
-        return jdbc.sql("SELECT id FROM source_table WHERE datasource_id = ? AND schema_name = ? AND table_name = ?")
-                .params(datasourceId, schema, table)
-                .query(Long.class)
-                .optional()
-                .map(OptionalLong::of)
-                .orElseGet(OptionalLong::empty);
+    record ColumnLookup(boolean tableFound, List<SourceTables.Column> columns) {
     }
 
-    List<SourceTables.Column> listColumns(long tableId) {
+    /** One snapshot even during metadata replacement. No rows means the datasource itself is absent. */
+    Optional<ColumnLookup> lookupColumns(long datasourceId, String schema, String table) {
         return jdbc.sql("""
-                SELECT column_name, ordinal_position, db_type, data_type, nullable
-                  FROM source_column WHERE table_id = ? ORDER BY ordinal_position""")
-                .param(tableId)
-                .query((rs, n) -> new SourceTables.Column(rs.getString("column_name"), rs.getInt("ordinal_position"),
-                        rs.getString("db_type"), DataType.valueOf(rs.getString("data_type")),
-                        rs.getBoolean("nullable")))
-                .list();
+                SELECT t.id AS table_id, c.column_name, c.ordinal_position, c.db_type, c.data_type, c.nullable
+                  FROM datasource d
+                  LEFT JOIN source_table t ON t.datasource_id = d.id AND t.schema_name = ? AND t.table_name = ?
+                  LEFT JOIN source_column c ON c.table_id = t.id
+                 WHERE d.id = ?
+                 ORDER BY c.ordinal_position""")
+                .params(schema, table, datasourceId)
+                .query(rs -> {
+                    if (!rs.next()) {
+                        return Optional.<ColumnLookup>empty();
+                    }
+                    boolean found = rs.getObject("table_id") != null;
+                    List<SourceTables.Column> columns = new ArrayList<>();
+                    do {
+                        String name = rs.getString("column_name");
+                        if (name != null) {
+                            columns.add(new SourceTables.Column(name, rs.getInt("ordinal_position"),
+                                    rs.getString("db_type"), DataType.valueOf(rs.getString("data_type")),
+                                    rs.getBoolean("nullable")));
+                        }
+                    } while (rs.next());
+                    return Optional.of(new ColumnLookup(found, columns));
+                });
     }
 
     /**

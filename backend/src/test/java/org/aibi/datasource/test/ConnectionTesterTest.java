@@ -1,18 +1,34 @@
 package org.aibi.datasource.test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
 import java.time.ZoneId;
 import java.util.List;
+
+import javax.sql.DataSource;
 
 import org.aibi.datasource.api.ConnectionFailureReason;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.connect.ConnectionSpec;
 import org.aibi.datasource.connect.DatasourceProperties;
 import org.aibi.datasource.connect.DriverDataSourceFactory;
+import org.aibi.datasource.privilege.MysqlPrivilegeInspector;
+import org.aibi.datasource.privilege.PrivilegeFinding;
+import org.aibi.datasource.privilege.PrivilegeLevel;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /** The MySQL helpers of {@link ConnectionTester}; the real connections are covered by MysqlConnectionIT. */
 class ConnectionTesterTest {
@@ -22,6 +38,54 @@ class ConnectionTesterTest {
 
     private static ConnectionSpec spec(DatabaseKind kind, String password) {
         return new ConnectionSpec(kind, "db.example", 3306, "no_such_db", "bi_reader", password, ZoneId.of("UTC"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"UTC,11.4.2-MariaDB,Server", "Asia/Shanghai,11.4.2,mArIaDb Server"})
+    void detectsMariaDbBeforeMysqlSetup(String zone, String version, String comment) throws SQLException {
+        var spec = new ConnectionSpec(DatabaseKind.MYSQL, "db.example", 3306, "db", "reader", "pw", ZoneId.of(zone));
+        var factory = mock(DriverDataSourceFactory.class);
+        var driver = mock(DataSource.class);
+        var connection = mock(Connection.class);
+        var setup = mock(Statement.class);
+        var query = mock(PreparedStatement.class);
+        var rows = mock(ResultSet.class);
+        when(factory.create(spec, Duration.ofSeconds(5), Duration.ofSeconds(10))).thenReturn(driver);
+        when(driver.getConnection()).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(setup);
+        when(setup.execute(startsWith("SET SESSION"))).thenThrow(new SQLException("Unknown system variable"));
+        when(connection.prepareStatement("SELECT /*+ MAX_EXECUTION_TIME(5000) */ VERSION(), @@version_comment"))
+                .thenReturn(query);
+        when(query.executeQuery()).thenReturn(rows);
+        when(rows.next()).thenReturn(true);
+        when(rows.getString(1)).thenReturn(version);
+        when(rows.getString(2)).thenReturn(comment);
+        var tester = new ConnectionTester(factory, List.of(new MysqlPrivilegeInspector()),
+                new DatasourceProperties(5, List.of(), new DatasourceProperties.Pool(5, 5000, 600000)));
+
+        var result = tester.test(spec);
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.serverVersion()).isEqualTo("MariaDB " + version);
+        assertThat(result.privilege().level()).isEqualTo(PrivilegeLevel.UNKNOWN);
+        assertThat(result.privilege().findings()).extracting(PrivilegeFinding::code)
+                .containsExactly(PrivilegeFinding.Code.VERSION_UNSUPPORTED);
+        verify(setup).execute("START TRANSACTION READ ONLY");
+        verify(query).setQueryTimeout(7);
+        verify(connection).rollback();
+        verify(connection).close();
+        verify(setup, never()).execute(startsWith("SET SESSION"));
+        verify(connection, never()).prepareStatement(startsWith("SELECT CONVERT_TZ"));
+    }
+
+    @Test
+    void recognizesMariaDbByEitherVersionOrComment() {
+        var maria = ConnectionTester.mysqlVersion("11.4.2", "mArIaDb Server");
+        assertThat(maria.display()).isEqualTo("MariaDB 11.4.2");
+        assertThat(maria.text()).contains("MariaDB");
+        assertThat(ConnectionTester.mysqlVersion("11.4.2-MariaDB", null).display()).startsWith("MariaDB ");
+        assertThat(ConnectionTester.mysqlVersion("8.4.13", "MySQL Community Server").display())
+                .isEqualTo("MySQL 8.4.13");
     }
 
     @Test
