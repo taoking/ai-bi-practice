@@ -177,21 +177,24 @@ describe('pie module (US-46)', () => {
     expect(o.legend).toMatchObject({ show: true, top: 0 })
   })
 
-  it('escapes database values in tooltip and label formatters', () => {
+  it('escapes database values in the HTML tooltip', () => {
     const o = option(pieModule.render(spec, pieRegionQuantity))
     const tooltip = (o.tooltip as TooltipComponentOption).formatter as (p: unknown) => string
     const html = tooltip({
       seriesName: '<b>金额</b>',
-      name: '<img src=x onerror=alert(1)>',
+      name: '<img src=x onerror=alert(1)> & 华东',
       value: 120.5,
       percent: 42.35,
       marker: '<span class="dot"></span>',
     })
-    expect(html).toBe('&lt;b&gt;金额&lt;/b&gt;<br/><span class="dot"></span>&lt;img src=x onerror=alert(1)&gt;：120.5 (42.35%)')
+    expect(html).toBe('&lt;b&gt;金额&lt;/b&gt;<br/><span class="dot"></span>&lt;img src=x onerror=alert(1)&gt; &amp; 华东：120.5 (42.35%)')
+  })
 
+  it('keeps dimension values as plain text in slice labels (#216)', () => {
+    const o = option(pieModule.render(spec, pieRegionQuantity))
     const label = series(o)[0].label?.formatter as (p: unknown) => string
-    expect(label({ name: '<script>', percent: 25 })).toBe('&lt;script&gt; 25%')
-    expect(label({ name: '华东', percent: undefined })).toBe('华东')
+    expect(label({ name: '<华东> & 华南', percent: 25 })).toBe('<华东> & 华南 25%')
+    expect(label({ name: '<华东> & 华南', percent: undefined })).toBe('<华东> & 华南')
   })
 
   it('throws on a result without a dimension or measure column', () => {
