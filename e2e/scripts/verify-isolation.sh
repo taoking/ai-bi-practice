@@ -113,6 +113,10 @@ rc=$?
 result "1. full E2E run (npm test, with reset) on $B passed" "$([[ $rc == 0 ]] && echo 1)" "rc=$rc"
 grep -E '^ +[0-9]+ (passed|failed|skipped|flaky)' "$WORK/b.out" | sed 's/^ */      /'
 result "1. $B removed after the run" "$([[ -z $(docker ps -aq --filter label=com.docker.compose.project=$B) ]] && echo 1)" ""
+for service in frontend backend; do
+  result "1. $B $service image removed" "$(images=$(docker image ls -q "$B-$service:latest") && [[ -z "$images" ]] && echo 1)" ""
+  result "1. $A $service image preserved" "$(docker image inspect "$A-$service:latest" >/dev/null && echo 1)" ""
+done
 code="$(login_a "$marker" "$marker_pw")"
 result "1. marker user still logs in on $A" "$([[ $code == 200 ]] && echo 1)" "login=$code"
 E2E_PROJECT=$A bash "$ENV_SH" down >/dev/null 2>&1
