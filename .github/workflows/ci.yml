@@ -33,7 +33,7 @@ jobs:
       - name: 图表规格样例结构校验（Ajv，版本见 ADR-001）
         run: python3 scripts/check_spec_samples.py
 
-  # 后端、前端在 G1 定技术栈后补全；目录不存在时跳过，保证空项目也是绿的
+  # 必过检查缺少工程文件时失败。保留检测条件，避免在缺少工程时执行 E2E 收尾。
   backend:
     runs-on: ubuntu-latest
     steps:
@@ -59,7 +59,9 @@ jobs:
           overwrite: true
           retention-days: 7
       - if: steps.detect.outputs.exists != 'true'
-        run: echo "backend 尚未创建，跳过"
+        run: |
+          echo "::error file=backend/pom.xml::缺少必需的工程文件 backend/pom.xml"
+          exit 1
 
   # 契约差异检查（PRD US-85，《架构》§5.2）：不是必过检查（分支保护里没有它）。报告写在本次运行的 Summary 里。
   contract:
@@ -122,7 +124,9 @@ jobs:
         working-directory: frontend
         run: npm ci && npm run gen:api && { test -z "$(git status --porcelain -- src/api/generated)" || { git status --porcelain -- src/api/generated; echo "::error::生成的类型与 openapi.yaml 不一致，请运行 npm run gen:api 并提交"; exit 1; }; } && npm run typecheck && npm run lint && npm run build && npm run check:dist && npm test
       - if: steps.detect.outputs.exists != 'true'
-        run: echo "frontend 尚未创建，跳过"
+        run: |
+          echo "::error file=frontend/package.json::缺少必需的工程文件 frontend/package.json"
+          exit 1
 
   # E2E（PRD US-84）：Sprint 1、2 不是必过检查；Sprint 3 起是分支保护里的必过检查（#137）。
   # 用独立的 compose 项目和一次性卷，见《架构》§1.2"E2E 环境隔离"和 e2e/README.md。
@@ -167,4 +171,6 @@ jobs:
             e2e/test-results/
           retention-days: 7
       - if: steps.detect.outputs.exists != 'true'
-        run: echo "e2e 尚未创建，跳过"
+        run: |
+          echo "::error file=e2e/package.json::缺少必需的工程文件 e2e/package.json"
+          exit 1
