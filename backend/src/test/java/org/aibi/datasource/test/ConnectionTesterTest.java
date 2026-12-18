@@ -25,6 +25,16 @@ class ConnectionTesterTest {
     }
 
     @Test
+    void recognizesMariaDbByEitherVersionOrComment() {
+        var maria = ConnectionTester.mysqlVersion("11.4.2", "mArIaDb Server");
+        assertThat(maria.display()).isEqualTo("MariaDB 11.4.2");
+        assertThat(maria.text()).contains("MariaDB");
+        assertThat(ConnectionTester.mysqlVersion("11.4.2-MariaDB", null).display()).startsWith("MariaDB ");
+        assertThat(ConnectionTester.mysqlVersion("8.4.13", "MySQL Community Server").display())
+                .isEqualTo("MySQL 8.4.13");
+    }
+
+    @Test
     void mysqlVersionNumbers() {
         assertThat(ConnectionTester.mysqlVersionNumber("8.4.13")).isEqualTo(80413);
         assertThat(ConnectionTester.mysqlVersionNumber("8.0.46-log")).isEqualTo(80046);

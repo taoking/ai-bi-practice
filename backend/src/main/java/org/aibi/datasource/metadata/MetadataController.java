@@ -2,8 +2,8 @@ package org.aibi.datasource.metadata;
 
 import java.util.List;
 
-import org.aibi.common.error.ApiException;
-import org.aibi.common.error.ErrorCode;
+import jakarta.validation.constraints.Pattern;
+
 import org.aibi.common.security.AdminOnly;
 import org.aibi.common.security.EditorOrAdmin;
 import org.aibi.common.validation.CodePointLength;
@@ -51,23 +51,14 @@ class MetadataController {
         return service.tables(id, q, schema);
     }
 
-    /**
-     * {@code listSourceColumns}. {@code schema} and {@code table} are required, 1..255 characters; otherwise 400
-     * {@code BAD_REQUEST} (the operation lists no {@code VALIDATION_FAILED}).
-     */
+    /** Missing names are BAD_REQUEST. Invalid names fail validation before the role check. */
     @EditorOrAdmin
     @GetMapping("/api/datasources/{id}/columns")
-    List<SourceTables.Column> columns(@PathVariable("id") long id, @RequestParam("schema") String schema,
-            @RequestParam("table") String table) {
-        requireName(schema);
-        requireName(table);
+    List<SourceTables.Column> columns(@PathVariable("id") long id,
+            @RequestParam("schema") @CodePointLength(min = 1, max = MAX_NAME_LENGTH)
+            @Pattern(regexp = "[^\\x00]*", message = "不能包含空字符") String schema,
+            @RequestParam("table") @CodePointLength(min = 1, max = MAX_NAME_LENGTH)
+            @Pattern(regexp = "[^\\x00]*", message = "不能包含空字符") String table) {
         return service.columns(id, schema, table);
-    }
-
-    private static void requireName(String name) {
-        int length = name.codePointCount(0, name.length());
-        if (length < 1 || length > MAX_NAME_LENGTH || name.indexOf('\u0000') >= 0) {
-            throw new ApiException(ErrorCode.BAD_REQUEST);
-        }
     }
 }

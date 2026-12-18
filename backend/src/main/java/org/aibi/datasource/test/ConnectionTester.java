@@ -23,6 +23,7 @@ import org.aibi.datasource.connect.ConnectionSpec;
 import org.aibi.datasource.connect.DatasourceProperties;
 import org.aibi.datasource.connect.DriverDataSourceFactory;
 import org.aibi.datasource.connect.SessionInitializingDataSource;
+import org.aibi.datasource.privilege.MysqlPrivilegeInspector;
 import org.aibi.datasource.privilege.PrivilegeInspector;
 import org.aibi.datasource.privilege.PrivilegeLevel;
 import org.aibi.datasource.privilege.PrivilegeReport;
@@ -168,11 +169,10 @@ public class ConnectionTester {
 
     private static ServerVersion serverVersion(Connection connection, DatabaseKind kind) throws SQLException {
         if (kind == DatabaseKind.MYSQL) {
-            try (PreparedStatement statement = connection.prepareStatement("SELECT VERSION()");
+            try (PreparedStatement statement = connection.prepareStatement("SELECT VERSION(), @@version_comment");
                     ResultSet rs = statement.executeQuery()) {
                 rs.next();
-                String version = rs.getString(1);
-                return new ServerVersion("MySQL " + version, version, mysqlVersionNumber(version));
+                return mysqlVersion(rs.getString(1), rs.getString(2));
             }
         }
         String sql = "SELECT current_setting('server_version'), current_setting('server_version_num')::int";
@@ -247,6 +247,13 @@ public class ConnectionTester {
     }
 
     /** @param text the server's version text as read, passed to the inspector */
-    private record ServerVersion(String display, String text, int number) {
+    static ServerVersion mysqlVersion(String version, String comment) {
+        boolean maria = MysqlPrivilegeInspector.isMariaDb(version) || MysqlPrivilegeInspector.isMariaDb(comment);
+        String display = (maria ? "MariaDB " : "MySQL ") + version;
+        // Pass the vendor marker to the inspector without exposing the raw server comment.
+        return new ServerVersion(display, maria ? display : version, mysqlVersionNumber(version));
+    }
+
+    record ServerVersion(String display, String text, int number) {
     }
 }

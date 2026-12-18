@@ -224,13 +224,13 @@ public class MetadataSyncService {
      * (case-sensitive). 404 {@code DATASOURCE} before 404 {@code TABLE}.
      */
     public List<SourceTables.Column> columns(long datasourceId, String schema, String table) {
-        requireDatasource(datasourceId);
-        OptionalLong tableId = queries.findTableId(datasourceId, schema, table);
-        if (tableId.isEmpty()) {
+        SourceTableQueries.ColumnLookup result = queries.lookupColumns(datasourceId, schema, table)
+                .orElseThrow(MetadataSyncService::datasourceNotFound);
+        if (!result.tableFound()) {
             throw new ApiException(ErrorCode.NOT_FOUND, "表不在元数据里，请先同步元数据",
                     new NotFoundDetails(NotFoundDetails.ResourceType.TABLE));
         }
-        return queries.listColumns(tableId.getAsLong());
+        return result.columns();
     }
 
     private void requireDatasource(long datasourceId) {

@@ -39,6 +39,17 @@ class ReadOnlySessionTest {
     }
 
     @Test
+    void metadataUsesRepeatableReadBeforeTheFirstSelect() throws SQLException {
+        ReadOnlySession.withMetadataSnapshot(connection, DatabaseKind.POSTGRESQL, Duration.ofSeconds(5), SHANGHAI,
+                c -> c.nativeSQL("tables and columns"));
+        InOrder order = inOrder(connection, statement, timezone);
+        order.verify(statement).execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+        order.verify(timezone).execute();
+        order.verify(connection).nativeSQL("tables and columns");
+        order.verify(connection).rollback();
+    }
+
+    @Test
     void setsUpTheTransactionRunsTheWorkAndRollsBack() throws SQLException {
         String result = ReadOnlySession.withReadOnly(connection, DatabaseKind.POSTGRESQL, Duration.ofSeconds(30), SHANGHAI,
                 c -> {
