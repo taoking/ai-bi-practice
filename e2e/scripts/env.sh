@@ -2,7 +2,7 @@
 # Throwaway E2E stack (docs/03-设计/架构.md §1.2 "E2E 环境隔离", PRD US-84).
 #
 #   e2e/scripts/env.sh up      check → down -v → up --build --wait (fresh metadb = initial state)
-#   e2e/scripts/env.sh down    check → down -v (skipped when E2E_KEEP=1)
+#   e2e/scripts/env.sh down    check → down -v --rmi local (skipped when E2E_KEEP=1)
 #   e2e/scripts/env.sh check   only the checks below
 #   e2e/scripts/env.sh compose <args>   checks, then `docker compose <args>` on the E2E project
 #                                       (used by specs: restart backend, psql into metadb)
@@ -120,7 +120,7 @@ case "$cmd" in
       echo "env.sh: E2E_KEEP=1, leaving '$project' running at http://localhost:$port"
       exit 0
     fi
-    compose down -v --remove-orphans
+    compose down -v --remove-orphans --rmi local
     echo "env.sh: '$project' removed"
     ;;
 esac

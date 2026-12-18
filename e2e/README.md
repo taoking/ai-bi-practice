@@ -13,13 +13,13 @@ npx playwright install --only-shell chromium   # 首次；网络慢时加 PLAYWR
 npm test                                       # 重置环境 → 跑全部用例 → 删掉环境
 ```
 
-`npm test` 做三件事（`scripts/run.sh`）：`scripts/env.sh up` 用空卷起一套独立的 compose 项目 → `playwright test` → `scripts/env.sh down` 删掉它。元数据库是空卷，后端首次启动只建初始管理员，正好是 US-84 要的初始状态。示例库只读，随项目一起重建。
+`npm test` 做三件事（`scripts/run.sh`）：`scripts/env.sh up` 用空卷起一套独立的 compose 项目 → `playwright test` → `scripts/env.sh down` 删除该测试项目的容器、卷和临时构建的前后端镜像（`--rmi local`）。开发项目和共享的 PostgreSQL、MySQL 镜像保留。元数据库是空卷，后端首次启动只建初始管理员，正好是 US-84 要的初始状态。示例库只读，随项目一起重建。
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `E2E_PROJECT` | `aibi-e2e-local` | compose 项目名，必须匹配 `^aibi-e2e-[a-z0-9-]{1,40}$`；CI 用 `aibi-e2e-ci-<run id>` |
 | `E2E_HTTP_PORT` | `18080` | Nginx 发布到宿主机的端口，和开发环境的 8080 错开 |
-| `E2E_KEEP=1` | — | 跑完不删环境，方便排查；之后 `npm run env:down` 删 |
+| `E2E_KEEP=1` | — | 跑完不删环境，方便排查；调试完取消该变量，再运行 `npm run env:down` 清理环境和镜像 |
 | `E2E_PULL` | `missing` | `up --pull` 策略；镜像都在本地、网络慢时用 `never` |
 
 环境已经起着时只跑用例：`npm run test:only -- tests/users.spec.ts`。
