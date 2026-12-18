@@ -303,11 +303,11 @@ export interface paths {
         get: operations["getDatasource"];
         /**
          * 修改数据源
-         * @description 整体替换，`port`、`timezone` 必填；`password` 留空 = 保持原密码；`description` 不填 = 清空。`type` 不能改（不同 → 400）。
+         * @description 整体替换，`port`、`timezone` 必填；`password` 留空 = 保持原密码；`description` 不填 = 清空。`type` 不能改（不同 → 400 `IMMUTABLE`，在 404 之后判断，见下面的顺序）。
          *     - 只改名称、描述、时区：不重新做只读检测（改时区时，MySQL 非 UTC 仍要检查时区表）。
          *     - 改了连接信息（主机、端口、库名、用户名、密码）：重新连接测试和只读检测，规则同新建的第 3～6 步，之前的确认不沿用；成功后旧连接池在事务提交后关闭（US-14）。
          *     - **连接目标改了必须重新填写密码**（US-10，#73）：`host`、`port`、`database`、`username` 任一与已存的值不同，而 `password` 为空（不填、`null` 或空串）→ 400 `VALIDATION_FAILED`（`fieldErrors: [{field: password, code: REENTRY_REQUIRED, message: "类型、主机、端口、库名或用户名已改变，请重新输入密码"}]`），不解密、不连库。按原样逐字符比较，不做大小写、DNS 等归一化；改回原值后不再要求。
-         *     顺序：400（字段格式）→ 403 → 404 → 409 `VERSION_CONFLICT` → 400 `REENTRY_REQUIRED` → 409 `DUPLICATE_NAME` → 422 系列。`type` 与原值不同时在第一步就是 400 `IMMUTABLE`，不再比较连接目标。系统写入的同步状态不影响 `version`（PRD §2.7）。
+         *     顺序：400（字段格式）→ 403 → 404 → 400 `IMMUTABLE` → 409 `VERSION_CONFLICT` → 400 `REENTRY_REQUIRED` → 409 `DUPLICATE_NAME` → 422 系列。`IMMUTABLE`（`type` 与原值不同，`fieldErrors: [{field: type, code: IMMUTABLE}]`）要先读出原值才能判断，所以在 404 之后、版本检查之前（数据源不存在时先得到 404）；得到它时不再比较连接目标。系统写入的同步状态不影响 `version`（PRD §2.7）。
          */
         put: operations["updateDatasource"];
         post?: never;
@@ -1063,7 +1063,7 @@ export interface components {
         /** @description 整体替换（见 info 里"PUT 的语义"）：`port`、`timezone` 必填，避免漏传时被重置成默认值、或被误判为"改了连接信息"；`description` 不填或为 null 时清空；`password` 例外，不填 = 保持原密码，但连接目标（`host`、`port`、`database`、`username`）改了时必须重新填写。 */
         DatasourceUpdateRequest: {
             name: components["schemas"]["Name"];
-            /** @description 必须与原值相同；不同 → 400 `VALIDATION_FAILED`（`fieldErrors[].code = IMMUTABLE`）。 */
+            /** @description 必须与原值相同；不同 → 400 `VALIDATION_FAILED`（`fieldErrors[].code = IMMUTABLE`），在 404 之后判断（顺序见 `updateDatasource`）。 */
             type: components["schemas"]["DatasourceType"];
             host: components["schemas"]["Host"];
             /** @description 修改时必填（前端回填详情里的值）。 */
@@ -1316,7 +1316,7 @@ export interface components {
             fields?: components["schemas"]["DatasetFieldUpdate"][];
             version: components["schemas"]["Version"];
         };
-        /** @description 字段的去重非空值，升序（US-35）。 */
+        /** @description 字段的去重非空值，升序（US-35）。按 `CellValue` 的规则输出为 null 的值（如 PG 的 `NaN`、`infinity`）不出现在列表里；`truncated` 仍按数据库返回的值判断，所以可能 `values` 不足上限而 `truncated = true`。 */
         FieldValues: {
             values: components["schemas"]["ScalarValue"][];
             /** @description 超过上限（默认 1000）时为 true。 */
@@ -1324,7 +1324,7 @@ export interface components {
         };
         /** @description 一个取值。日期 `YYYY-MM-DD`，日期时间 `YYYY-MM-DDTHH:mm:ss`（数据源时区，不带偏移），见 US-24。 */
         ScalarValue: string | number | boolean;
-        /** @description 结果里的一个单元格，序列化规则见 US-24；`UNKNOWN` 类型的列一律为 null。 */
+        /** @description 结果里的一个单元格，序列化规则见 US-24；`UNKNOWN` 类型的列一律为 null。数据库里有、但按这里的格式写不出来的值也输出 null，查询照常成功：PG 数值 `NaN`、`Infinity`、`-Infinity`，日期和日期时间 `infinity`、`-infinity`，年份不在 0001～9999 的日期和日期时间（日期时间按数据源时区换算后判断）。这样的 null 与数据库里的 NULL 分不出来。 */
         CellValue: string | number | boolean | null;
         ResultColumn: {
             /**
