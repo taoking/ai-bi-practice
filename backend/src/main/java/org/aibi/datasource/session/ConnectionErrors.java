@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.aibi.common.error.CauseChain;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.datasource.api.ConnectionFailureReason;
 import org.aibi.datasource.api.ConnectionIdentity;
@@ -147,15 +148,7 @@ public final class ConnectionErrors {
     }
 
     private static String sqlState(SQLException e) {
-        for (Throwable t = e; t != null; t = t.getCause()) {
-            if (t instanceof SQLException sql && sql.getSQLState() != null) {
-                return sql.getSQLState();
-            }
-            if (t.getCause() == t) {
-                break;
-            }
-        }
-        return null;
+        return CauseChain.first(e, t -> t instanceof SQLException sql ? sql.getSQLState() : null).orElse(null);
     }
 
     private static SQLException driverCause(SQLException e) {
@@ -166,15 +159,7 @@ public final class ConnectionErrors {
     }
 
     private static boolean hasCause(Throwable e, Class<? extends Throwable> type) {
-        for (Throwable t = e; t != null; t = t.getCause()) {
-            if (type.isInstance(t)) {
-                return true;
-            }
-            if (t.getCause() == t) {
-                break;
-            }
-        }
-        return false;
+        return CauseChain.first(e, t -> type.isInstance(t) ? t : null).isPresent();
     }
 
     /**
@@ -225,14 +210,7 @@ public final class ConnectionErrors {
 
     /** First non-zero vendor error number in the cause chain; 0 if none. */
     private static int errorCode(SQLException e) {
-        for (Throwable t = e; t != null; t = t.getCause()) {
-            if (t instanceof SQLException sql && sql.getErrorCode() != 0) {
-                return sql.getErrorCode();
-            }
-            if (t.getCause() == t) {
-                break;
-            }
-        }
-        return 0;
+        return CauseChain.first(e, t -> t instanceof SQLException sql && sql.getErrorCode() != 0
+                ? sql.getErrorCode() : null).orElse(0);
     }
 }

@@ -11,6 +11,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.aibi.common.error.ApiException;
+import org.aibi.common.error.CauseChain;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.NotFoundDetails;
@@ -566,11 +567,7 @@ public class QueryService {
 
     /** SQLSTATE of the database error, if any; the message is left out because it may hold values. */
     private static String sqlState(Throwable e) {
-        for (Throwable t = e; t != null && t.getCause() != t; t = t.getCause()) {
-            if (t instanceof SQLException sql && sql.getSQLState() != null) {
-                return sql.getSQLState();
-            }
-        }
-        return "";
+        return CauseChain.first(e, t -> t.getCause() != t && t instanceof SQLException sql
+                ? sql.getSQLState() : null).orElse("");
     }
 }
