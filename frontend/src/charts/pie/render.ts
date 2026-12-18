@@ -52,11 +52,10 @@ export function pieTooltip(params: TooltipComponentFormatterCallbackParams): str
   return header ? `${header}<br/>${line}` : line
 }
 
-/** Slice label showing name and percentage (`showPercent: true`). */
+/** Plain-text slice label showing name and percentage (`showPercent: true`). */
 export function pieLabel(params: DefaultLabelFormatterCallbackParams): string {
   const percent = percentText(params.percent)
-  const name = escapeHtml(params.name)
-  return percent === null ? name : `${name} ${escapeHtml(percent)}`
+  return percent === null ? params.name : `${params.name} ${percent}`
 }
 
 export function renderPie(spec: PieChartSpec, result: QueryResult): ChartRenderOutput {
