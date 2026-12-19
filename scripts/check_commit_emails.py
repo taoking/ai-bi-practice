@@ -1,4 +1,5 @@
-"""Check raw identities in commits reachable from PR head but not base."""
+"""Check raw identities in commits in a PR or main push range."""
+import argparse
 import re
 import subprocess
 import sys
@@ -7,10 +8,10 @@ ALLOWED = re.compile(rb"[^@<>\s]+@users\.noreply\.github\.com|noreply@anthropic\
 COAUTHOR = re.compile(rb"^[ \t]*Co-authored-by[ \t]*:", re.I)
 
 
-def violations(author, committer, message):
+def violations(author, committer, message, *, push=False):
     if not ALLOWED.fullmatch(author):
         yield "author"
-    if not ALLOWED.fullmatch(committer):
+    if not ALLOWED.fullmatch(committer) and not (push and committer == b"noreply@github.com"):
         yield "committer"
     lines = message.splitlines()
     for index, line in enumerate(lines):
@@ -25,7 +26,7 @@ def violations(author, committer, message):
                 yield "co-author"
 
 
-def main(base, head):
+def main(base, head, *, push=False):
     # Avoid mailmap substitutions, GitHub's synthetic merge and log output of raw identities.
     data = subprocess.check_output([
         "git", "log", "--no-show-signature", "-z", "--format=%H%x00%ae%x00%ce%x00%B",
@@ -38,7 +39,7 @@ def main(base, head):
     failed = False
     for index in range(0, len(fields), 4):
         sha, author, committer, message = fields[index:index + 4]
-        for role in violations(author, committer, message):
+        for role in violations(author, committer, message, push=push):
             print(f"{sha[:12].decode('ascii')}: invalid {role} email, use a noreply address")
             failed = True
     print(f"Checked {len(fields) // 4} commits")
@@ -46,4 +47,8 @@ def main(base, head):
 
 
 if __name__ == "__main__":
-    sys.exit(main(*sys.argv[1:]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("base")
+    parser.add_argument("head")
+    parser.add_argument("--push", action="store_true", help="allow GitHub as committer on main")
+    sys.exit(main(**vars(parser.parse_args())))

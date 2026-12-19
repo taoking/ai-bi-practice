@@ -27,13 +27,15 @@
       "Bash(npm test:*)",
       "Bash(npm ci:*)",
       "Bash(npx playwright:*)",
-      "Bash(docker compose:*)",
+      "Bash(docker compose ps:*)",
+      "Bash(docker compose logs:*)",
       "Bash(python3 scripts/check_links.py:*)"
     ],
     "deny": [
       "Bash(git push --force:*)",
       "Bash(git push -f:*)",
       "Bash(git push origin main:*)",
+      "Bash(docker compose down:*)",
       "Bash(gh repo delete:*)"
     ]
   }

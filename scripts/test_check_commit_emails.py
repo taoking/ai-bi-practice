@@ -20,6 +20,14 @@ class CommitEmailsTest(unittest.TestCase):
         message = b"subject\n\nCo-authored-by: Example <" + USER + b">\nCo-authored-by: Bot <" + BOT + b">"
         self.assertEqual(list(violations(USER, BOT, message)), [])
 
+    def test_push_exception_only_for_github_committer(self):
+        github = b"noreply@github.com"
+        self.assertEqual(list(violations(USER, github, b"")), ["committer"])
+        self.assertEqual(list(violations(USER, github, b"", push=True)), [])
+        trailer = b"Co-authored-by: Example <" + github + b">"
+        self.assertEqual(list(violations(github, PRIVATE, trailer, push=True)),
+                         ["author", "committer", "co-author"])
+
     def test_exact_allowlist(self):
         for email in (b"", b"@users.noreply.github.com", USER + b".example.org",
                       b"other@anthropic.com", b"bad@" + USER, b"noreply@github.com"):
