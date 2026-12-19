@@ -606,7 +606,7 @@ describe('live preview and editor table sorting (#147, US-49, US-42)', () => {
     expect(ui.push).toHaveBeenCalledWith({ path: '/dashboards/10', query: { mode: 'edit' } })
   })
 
-  it('from dashboard with datasetId: saving a new chart redirects to /dashboards/:id?mode=edit&appendChartId= (US-62)', async () => {
+  it('from dashboard with datasetId: saving a new chart redirects to /dashboards/:id?mode=edit with a navigation token (US-62)', async () => {
     await mountEditor({ datasetId: 1, dashboardId: 10 })
     await wrapper.get('[data-test="chart-name-input"]').setValue('新销售柱图')
     await addByMenu(101, 'dimensions')
@@ -619,7 +619,8 @@ describe('live preview and editor table sorting (#147, US-49, US-42)', () => {
     expect(api.createChart).toHaveBeenCalledTimes(1)
     expect(ui.replace).toHaveBeenCalledWith({
       path: '/dashboards/10',
-      query: { mode: 'edit', appendChartId: String(savedBarChart.id) },
+      query: { mode: 'edit' },
+      state: { chartReturn: expect.any(String) },
     })
   })
 })

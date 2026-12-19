@@ -9,6 +9,7 @@
 // - Save: POST /api/charts (new) or PUT /api/charts/{id} with `version` (edit); 409 opens the
 //   shared ConflictDialog (useConflictReload). Non-owner EDITOR sees read-only mode without save.
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
+import { returnWithChart } from '../../router/chartReturn'
 import { useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElInput, ElMessage, ElOption, ElSelect } from 'element-plus'
 import { createChart, getChart, updateChart } from '../../api/endpoints/charts'
@@ -300,19 +301,17 @@ async function save(): Promise<void> {
       applyChart(saved)
       ElMessage.success('已保存')
     } else {
+      const dashboardId = props.dashboardId
       const saved = await createChart({
         name,
         ...(description === '' ? {} : { description }),
         spec: currentSpec,
       })
-      if (disposed) return
+      if (disposed || dashboardId !== props.dashboardId) return
       applyChart(saved)
-      if (props.dashboardId !== undefined) {
+      if (dashboardId !== undefined) {
         ElMessage.success('已保存图表，正在返回仪表盘')
-        void router.replace({
-          path: `/dashboards/${props.dashboardId}`,
-          query: { mode: 'edit', appendChartId: String(saved.id) },
-        })
+        await returnWithChart(router, dashboardId, saved.id)
       } else {
         ElMessage.success('已保存')
         void router.replace(`/charts/${saved.id}/edit`)
