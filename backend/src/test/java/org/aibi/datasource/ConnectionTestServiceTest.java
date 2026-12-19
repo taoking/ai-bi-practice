@@ -101,8 +101,18 @@ class ConnectionTestServiceTest {
     }
 
     @Test
+    void resolutionFailureStopsBeforeDriverConnection() {
+        when(targetGuard.failure(any(ConnectionIdentity.class))).thenReturn(Optional.of(ConnectionFailureReason.HOST_UNREACHABLE));
+
+        ConnectionTestResult result = service.test(request("db.example", null, "sample", "bi_reader", "pw", null, null));
+
+        assertThat(result.failure().reason()).isEqualTo(ConnectionFailureReason.HOST_UNREACHABLE);
+        verify(tester, never()).test(any());
+    }
+
+    @Test
     void theMetadataDatabaseIsRefusedWithoutConnecting() {
-        when(targetGuard.forbids(any(ConnectionIdentity.class))).thenReturn(true);
+        when(targetGuard.failure(any(ConnectionIdentity.class))).thenReturn(Optional.of(ConnectionFailureReason.TARGET_FORBIDDEN));
 
         ConnectionTestResult result = service.test(request("db.example", null, "sample", "bi_reader", "pw", null, null));
 
@@ -159,7 +169,7 @@ class ConnectionTestServiceTest {
         });
         verify(cipher, never()).decrypt(anyString());
         verify(tester, never()).test(any());
-        verify(targetGuard, never()).forbids(any(ConnectionIdentity.class));
+        verify(targetGuard, never()).failure(any(ConnectionIdentity.class));
     }
 
     @Test
@@ -174,7 +184,7 @@ class ConnectionTestServiceTest {
 
     @Test
     void theMetadataDatabaseGuardRunsBeforeDecrypting() {
-        when(targetGuard.forbids(any(ConnectionIdentity.class))).thenReturn(true);
+        when(targetGuard.failure(any(ConnectionIdentity.class))).thenReturn(Optional.of(ConnectionFailureReason.TARGET_FORBIDDEN));
 
         ConnectionTestResult result = service.test(request("db", STORED_PORT, "sample", "bi_reader", "", null, STORED_ID));
 

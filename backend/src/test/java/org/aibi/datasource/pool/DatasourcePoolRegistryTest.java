@@ -27,6 +27,7 @@ import org.aibi.common.crypto.CredentialDecryptException;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.NotFoundDetails;
+import org.aibi.datasource.api.ConnectionFailureReason;
 import org.aibi.datasource.api.ConnectionIdentity;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.connect.ConnectionSpec;
@@ -34,6 +35,7 @@ import org.aibi.datasource.connect.ConnectionSpecLookup;
 import org.aibi.datasource.connect.DatasourceProperties;
 import org.aibi.datasource.connect.StoredPasswords;
 import org.aibi.datasource.connect.StoredTarget;
+import org.aibi.datasource.connect.TargetGuard;
 import org.aibi.datasource.session.ConnectionErrors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -52,11 +54,13 @@ class DatasourcePoolRegistryTest {
     final ConnectionSpecLookup lookup = id -> Optional.ofNullable(stored.get(id));
     final List<ConnectionSpec> driversBuilt = new ArrayList<>();
     final StoredPasswords passwords = new StoredPasswords(CIPHER);
+    final TargetGuard guard = mock(TargetGuard.class);
+    final AtomicInteger attempts = new AtomicInteger();
     final AtomicInteger decryptions = new AtomicInteger();
     final DatasourcePoolRegistry registry = new DatasourcePoolRegistry(lookup, target -> {
         decryptions.incrementAndGet();
         return passwords.specOf(target);
-    }, SETTINGS, this::fakeDriver);
+    }, SETTINGS, guard, this::fakeDriver);
     SQLException connectFailure;
 
     @AfterEach
@@ -184,6 +188,18 @@ class DatasourcePoolRegistryTest {
     }
 
     @Test
+    void rejectedPoolTargetNeverReachesDriver() {
+        StoredTarget target = spec("pw");
+        stored.put(1L, target);
+        when(guard.failure(target.identity())).thenReturn(Optional.of(ConnectionFailureReason.TARGET_FORBIDDEN));
+
+        SQLException failure = catchSql(() -> registry.borrow(1));
+
+        assertThat(attempts.get()).isZero();
+        assertThat(ConnectionErrors.classifyExecution(failure, DatabaseKind.POSTGRESQL)).contains(ErrorCode.DATASOURCE_UNAVAILABLE);
+    }
+
+    @Test
     void aDatasourceThatCannotBeReachedIsUnavailable() {
         stored.put(1L, spec("pw"));
         connectFailure = new SQLException("Connection refused", "08001");
@@ -252,6 +268,7 @@ class DatasourcePoolRegistryTest {
         DataSource driver = mock(DataSource.class);
         try {
             when(driver.getConnection()).thenAnswer(invocation -> {
+                attempts.incrementAndGet();
                 if (connectFailure != null) {
                     throw connectFailure;
                 }

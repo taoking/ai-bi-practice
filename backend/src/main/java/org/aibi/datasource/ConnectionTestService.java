@@ -55,7 +55,11 @@ public class ConnectionTestService {
             // Compare before anything else touches the stored password (#73).
             passwords.requireSameTargetOrPassword(stored, request.type(), target, request.password());
         }
-        if (targetGuard.forbids(target)) {
+        var failure = targetGuard.failure(target);
+        if (failure.isPresent()) {
+            if (failure.get() == ConnectionFailureReason.HOST_UNREACHABLE) {
+                return ConnectionTestResult.failed(failure.get(), ConnectionTester.HOST_UNREACHABLE_MESSAGE);
+            }
             return ConnectionTestResult.failed(ConnectionFailureReason.TARGET_FORBIDDEN, ConnectionTester.targetForbiddenMessage());
         }
         String password = stored == null

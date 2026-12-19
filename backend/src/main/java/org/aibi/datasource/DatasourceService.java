@@ -221,11 +221,19 @@ public class DatasourceService {
 
     // ---- connecting (架构 §2.7.5) ---------------------------------------------------------------
 
+    private void checkTarget(ConnectionSpec spec) {
+        targetGuard.failure(spec.identity()).ifPresent(reason -> {
+            if (reason == ConnectionFailureReason.HOST_UNREACHABLE) {
+                throw new ApiException(ErrorCode.DATASOURCE_CONNECTION_FAILED, ConnectionTester.HOST_UNREACHABLE_MESSAGE,
+                        new ConnectionFailedDetails(reason));
+            }
+            throw new ApiException(ErrorCode.DATASOURCE_TARGET_FORBIDDEN, ConnectionTester.targetForbiddenMessage());
+        });
+    }
+
     /** Target guard, connection, read-only check and the acknowledgement rule of US-12. */
     private Check checkConnection(ConnectionSpec spec, boolean acknowledged, CurrentUser actor) {
-        if (targetGuard.forbids(spec)) {
-            throw new ApiException(ErrorCode.DATASOURCE_TARGET_FORBIDDEN);
-        }
+        checkTarget(spec);
         ConnectionTestResult result = tester.test(spec);
         if (!result.success()) {
             ConnectionTestResult.Failure failure = result.failure();
@@ -250,9 +258,7 @@ public class DatasourceService {
 
     /** Target guard and the time zone check alone, on the stored target (架构 §2.7.5, PRD US-10 exception). */
     private void checkTimeZone(ConnectionSpec spec) {
-        if (targetGuard.forbids(spec)) {
-            throw new ApiException(ErrorCode.DATASOURCE_TARGET_FORBIDDEN);
-        }
+        checkTarget(spec);
         tester.checkTimeZone(spec).ifPresent(failure -> {
             throw new ApiException(ErrorCode.DATASOURCE_CONNECTION_FAILED, failure.message(),
                     new ConnectionFailedDetails(failure.reason()));

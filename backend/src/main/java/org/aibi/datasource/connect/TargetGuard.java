@@ -1,19 +1,24 @@
 package org.aibi.datasource.connect;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Properties;
 import java.util.Set;
 import java.util.function.ToLongFunction;
 
 import org.aibi.common.config.MetadbProperties;
+import org.aibi.datasource.api.ConnectionFailureReason;
 import org.aibi.datasource.api.ConnectionIdentity;
 import org.postgresql.Driver;
 import org.postgresql.PGProperty;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -26,7 +31,7 @@ import org.springframework.stereotype.Component;
  * {@code inet_aton}), and loopback: {@code localhost}, {@code *.localhost}, {@code 127.0.0.0/8} and
  * {@code 0.0.0.0} all count as the same host.
  *
- * <p>This still only catches misconfiguration; another DNS name for the same server gets through. Real
+ * <p>Reject link-local destinations and compare all resolved addresses. DNS can still change. Real
  * isolation comes from separate instances and accounts (架构 §1.2).
  */
 @Component
@@ -34,28 +39,73 @@ public class TargetGuard {
 
     static final String LOOPBACK = "<loopback>";
 
+    private static final String LINK_LOCAL = "<link-local>";
+
     private final Set<String> forbiddenHosts;
     private final List<Endpoint> metadb;
 
+    @FunctionalInterface
+    interface Resolver {
+        InetAddress[] resolve(String host) throws UnknownHostException;
+    }
+
+    private final Resolver resolver;
+
+    @Autowired
     public TargetGuard(MetadbProperties metadb, DatasourceProperties properties) {
+        this(metadb, properties, InetAddress::getAllByName);
+    }
+
+    TargetGuard(MetadbProperties metadb, DatasourceProperties properties, Resolver resolver) {
+        this.resolver = resolver;
         Set<String> names = new LinkedHashSet<>();
         properties.forbiddenHosts().forEach(h -> names.add(normalizeName(h)));
         this.forbiddenHosts = Collections.unmodifiableSet(names);
         this.metadb = endpoints(metadb.url());
     }
 
-    public boolean forbids(ConnectionSpec spec) {
-        return forbids(spec.identity());
+    /** Run without credentials, before decrypting a stored password. */
+    public Optional<ConnectionFailureReason> failure(ConnectionIdentity target) {
+        Set<String> names = aliases(target.host());
+        List<Endpoint> matching = metadb.stream()
+                .filter(e -> e.port() == target.port() && e.database().equals(target.database())).toList();
+        if (forbiddenHosts.contains(normalizeName(target.host())) || names.contains(LINK_LOCAL)
+                || matching.stream().anyMatch(e -> !Collections.disjoint(e.aliases(), names))) {
+            return Optional.of(ConnectionFailureReason.TARGET_FORBIDDEN);
+        }
+        try {
+            addAddresses(target.host(), names);
+            if (names.contains(LINK_LOCAL)) {
+                return Optional.of(ConnectionFailureReason.TARGET_FORBIDDEN);
+            }
+            for (Endpoint endpoint : matching) {
+                Set<String> metadata = new LinkedHashSet<>(endpoint.aliases());
+                addAddresses(endpoint.host(), metadata);
+                if (!Collections.disjoint(metadata, names)) {
+                    return Optional.of(ConnectionFailureReason.TARGET_FORBIDDEN);
+                }
+            }
+            return Optional.empty();
+        } catch (UnknownHostException e) {
+            // No second, unchecked attempt by the driver when the addresses could not be compared.
+            return Optional.of(ConnectionFailureReason.HOST_UNREACHABLE);
+        }
     }
 
-    /** Same check on a target without a password, so it can run before a stored password is decrypted (架构 §2.7.6). */
-    public boolean forbids(ConnectionIdentity target) {
-        if (forbiddenHosts.contains(normalizeName(target.host()))) {
-            return true;
+    private void addAddresses(String host, Set<String> names) throws UnknownHostException {
+        InetAddress[] addresses = resolver.resolve(host);
+        if (addresses.length == 0) {
+            throw new UnknownHostException();
         }
-        Set<String> aliases = aliases(target.host());
-        return metadb.stream().anyMatch(e -> e.port() == target.port() && e.database().equals(target.database())
-                && !Collections.disjoint(e.aliases(), aliases));
+        for (InetAddress address : addresses) {
+            names.add(address.getHostAddress());
+            if (address.isLoopbackAddress() || address.isAnyLocalAddress()) {
+                names.add(LOOPBACK);
+            }
+            if (address.isLinkLocalAddress()) {
+                names.add(LINK_LOCAL);
+            }
+        }
     }
 
     /** Lower case without trailing dots. */
@@ -79,6 +129,9 @@ public class TargetGuard {
             if (address.isPresent()) {
                 long value = address.getAsLong();
                 aliases.add(dotted(value));
+                if ((value >>> 16) == 0xa9fe) {
+                    aliases.add(LINK_LOCAL);
+                }
                 loopback |= (value >>> 24) == 127 || value == 0;
             }
         }
@@ -150,7 +203,7 @@ public class TargetGuard {
         for (int i = 0; i < hosts.length; i++) {
             String port = i < ports.length ? ports[i] : "5432";
             try {
-                endpoints.add(new Endpoint(aliases(hosts[i]), Integer.parseInt(port.trim()), database));
+                endpoints.add(new Endpoint(hosts[i], aliases(hosts[i]), Integer.parseInt(port.trim()), database));
             } catch (NumberFormatException e) {
                 // a host without a usable port cannot be compared; the host-name list still applies
             }
@@ -158,6 +211,6 @@ public class TargetGuard {
         return List.copyOf(endpoints);
     }
 
-    record Endpoint(Set<String> aliases, int port, String database) {
+    record Endpoint(String host, Set<String> aliases, int port, String database) {
     }
 }

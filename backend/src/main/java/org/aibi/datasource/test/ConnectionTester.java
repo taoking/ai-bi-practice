@@ -237,7 +237,7 @@ public class ConnectionTester {
      */
     String message(ConnectionFailureReason reason, SQLException e, ConnectionSpec spec) {
         return switch (reason) {
-            case HOST_UNREACHABLE -> "无法连接到主机或端口被拒绝，请检查主机名、端口和网络";
+            case HOST_UNREACHABLE -> HOST_UNREACHABLE_MESSAGE;
             case AUTH_FAILED -> "认证失败，请检查用户名和密码";
             case DATABASE_NOT_FOUND -> "数据库不存在，请检查数据库名";
             case TIMEOUT -> "连接超时（" + timeout.toSeconds() + " 秒），请检查主机、端口和防火墙";
@@ -247,8 +247,10 @@ public class ConnectionTester {
         };
     }
 
+    public static final String HOST_UNREACHABLE_MESSAGE = "无法连接到主机或端口被拒绝，请检查主机名、端口和网络";
+
     public static String targetForbiddenMessage() {
-        return "数据源不能指向系统元数据库";
+        return "不允许连接此数据源目标";
     }
 
     private static String otherMessage(SQLException e, ConnectionSpec spec) {
