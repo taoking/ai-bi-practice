@@ -197,14 +197,24 @@ class TablePreviewIT {
     }
 
     @Test
-    void parameterErrorsAreBadRequest() throws Exception {
+    void missingNamesAndMalformedIdAreBadRequest() throws Exception {
         assertError(admin.send(get("/api/datasources/" + pg + "/table-preview?schema=sample")), 400, "BAD_REQUEST");
         assertError(admin.send(get("/api/datasources/" + pg + "/table-preview?table=regions")), 400, "BAD_REQUEST");
-        assertError(admin.send(get("/api/datasources/" + pg + "/table-preview?schema=&table=regions")), 400,
-                "BAD_REQUEST");
-        assertError(admin.send(get(previewPath(pg, "sample", "t".repeat(256)))), 400, "BAD_REQUEST");
         assertError(admin.send(get("/api/datasources/abc/table-preview?schema=sample&table=regions")), 400,
                 "BAD_REQUEST");
+    }
+
+    @Test
+    void nameLengthsAreValidatedBeforeTheRoleCheck() throws Exception {
+        ApiClient viewer = loginAs(createUser("VIEWER"));
+        String max = "a".repeat(254) + "😀";
+        for (ApiClient client : List.of(admin, viewer)) {
+            for (String invalid : List.of("", max + "x")) {
+                assertError(client.send(get(previewPath(pg, invalid, "regions"))), 400, "VALIDATION_FAILED");
+                assertError(client.send(get(previewPath(pg, "sample", invalid))), 400, "VALIDATION_FAILED");
+            }
+        }
+        assertError(viewer.send(get(previewPath(pg, max, max))), 403, "FORBIDDEN");
     }
 
     // ---- roles (PRD §1, §2.3: a role-restricted read endpoint) --------------------------------------

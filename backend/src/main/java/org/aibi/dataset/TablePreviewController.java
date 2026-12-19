@@ -1,9 +1,8 @@
 package org.aibi.dataset;
 
-import org.aibi.common.error.ApiException;
-import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.EditorOrAdmin;
+import org.aibi.common.validation.CodePointLength;
 import org.aibi.query.QueryService;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
@@ -32,25 +31,14 @@ class TablePreviewController {
         this.queries = queries;
     }
 
-    /**
-     * {@code schema} and {@code table} are required, 1..255 characters; otherwise 400 {@code BAD_REQUEST} (the
-     * operation lists no {@code VALIDATION_FAILED}). A missing one fails in parameter binding, before the role; an
-     * empty or too long one is checked here, after the role, as {@code listSourceColumns} does.
-     */
+    /** Missing names are BAD_REQUEST. Invalid lengths fail validation before the role check. */
     @EditorOrAdmin
     @GetMapping("/api/datasources/{id}/table-preview")
-    QueryResult preview(@PathVariable("id") long id, @RequestParam("schema") String schema,
-            @RequestParam("table") String table, @AuthenticationPrincipal CurrentUser user) {
-        requireName(schema);
-        requireName(table);
+    QueryResult preview(@PathVariable("id") long id,
+            @RequestParam("schema") @CodePointLength(min = 1, max = MAX_NAME_LENGTH) String schema,
+            @RequestParam("table") @CodePointLength(min = 1, max = MAX_NAME_LENGTH) String table,
+            @AuthenticationPrincipal CurrentUser user) {
         return queries.run(new TablePreviewQuery(id, schema, table),
                 new QueryContext(user.id(), user.role(), QueryEntry.TABLE_PREVIEW));
-    }
-
-    private static void requireName(String name) {
-        int length = name.codePointCount(0, name.length());
-        if (length < 1 || length > MAX_NAME_LENGTH) {
-            throw new ApiException(ErrorCode.BAD_REQUEST);
-        }
     }
 }
