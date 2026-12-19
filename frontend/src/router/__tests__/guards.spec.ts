@@ -107,6 +107,31 @@ describe('login guard (PRD §2.1, US-03)', () => {
     expect(meCalls()).toBe(1)
   })
 
+  it('retries after a network error on the next navigation, not the login redirect', async () => {
+    const router = setup('EDITOR')
+    fetchMock.mockRejectedValueOnce(new TypeError('offline'))
+
+    await router.push('/charts/7?tab=2#data')
+    expect(router.currentRoute.value.query.redirect).toBe('/charts/7?tab=2#data')
+    expect(document.title).toBe('登录')
+    expect(meCalls()).toBe(1)
+
+    await router.push('/charts/7?tab=2#data')
+    expect(router.currentRoute.value.fullPath).toBe('/charts/7?tab=2#data')
+    expect(document.title).toBe('查看图表')
+    expect(meCalls()).toBe(2)
+    expect(handleApiError).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the last successful title when a navigation is aborted', async () => {
+    const router = setup('VIEWER')
+    await router.push('/users')
+    expect(document.title).toBe('无权访问')
+    router.beforeEach(() => false)
+    await router.push('/charts')
+    expect(document.title).toBe('无权访问')
+  })
+
   it('backend down on /me: shows the error once and goes to login with the target kept', async () => {
     const router = setup('down')
 
