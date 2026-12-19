@@ -7,6 +7,7 @@ import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import java.util.logging.Logger;
 
 import javax.sql.DataSource;
@@ -48,8 +49,14 @@ public final class SessionInitializingDataSource implements DataSource {
 
     private final DataSource delegate;
     private final List<String> init;
+    private final BooleanSupplier allowed;
 
     public SessionInitializingDataSource(DataSource delegate, DatabaseKind kind) {
+        this(delegate, kind, () -> true);
+    }
+
+    public SessionInitializingDataSource(DataSource delegate, DatabaseKind kind, BooleanSupplier allowed) {
+        this.allowed = allowed;
         this.delegate = Objects.requireNonNull(delegate, "delegate");
         this.init = switch (Objects.requireNonNull(kind, "kind")) {
             case POSTGRESQL -> POSTGRES_INIT;
@@ -59,6 +66,9 @@ public final class SessionInitializingDataSource implements DataSource {
 
     @Override
     public Connection getConnection() throws SQLException {
+        if (!allowed.getAsBoolean()) {
+            throw new SQLException("Datasource target unavailable", "08001");
+        }
         Connection connection = delegate.getConnection();
         try {
             initialize(connection);

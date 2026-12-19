@@ -1,6 +1,8 @@
 package org.aibi.datasource.test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -29,6 +31,7 @@ import org.aibi.datasource.privilege.PrivilegeLevel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
 
 /** The MySQL helpers of {@link ConnectionTester}; the real connections are covered by MysqlConnectionIT. */
 class ConnectionTesterTest {
@@ -76,6 +79,29 @@ class ConnectionTesterTest {
         verify(connection).close();
         verify(setup, never()).execute(startsWith("SET SESSION"));
         verify(connection, never()).prepareStatement(startsWith("SELECT CONVERT_TZ"));
+    }
+
+    @Test
+    void earlierGuardWorkReducesLoginBudgetAndExpiredTestsSkipTheDriver() throws SQLException {
+        var spec = spec(DatabaseKind.POSTGRESQL, "pw");
+        var factory = mock(DriverDataSourceFactory.class);
+        var driver = mock(DataSource.class);
+        when(factory.create(eq(spec), any(), any())).thenReturn(driver);
+        when(driver.getConnection()).thenThrow(new SQLException("unavailable"));
+        var tester = new ConnectionTester(factory, List.of(),
+                new DatasourceProperties(5, List.of(), new DatasourceProperties.Pool(5, 5000, 600000)));
+        try {
+            var expired = tester.test(spec, System.nanoTime() - Duration.ofSeconds(6).toNanos());
+            assertThat(expired.failure().reason()).isEqualTo(ConnectionFailureReason.TIMEOUT);
+            verify(factory, never()).create(any(), any(), any());
+
+            tester.test(spec, System.nanoTime() - Duration.ofSeconds(2).toNanos());
+            var budget = ArgumentCaptor.forClass(Duration.class);
+            verify(factory).create(eq(spec), budget.capture(), any());
+            assertThat(budget.getValue()).isPositive().isLessThanOrEqualTo(Duration.ofSeconds(3));
+        } finally {
+            tester.shutdown();
+        }
     }
 
     @Test

@@ -26,6 +26,7 @@ import org.aibi.datasource.connect.DatasourceProperties;
 import org.aibi.datasource.connect.DriverDataSourceFactory;
 import org.aibi.datasource.connect.StoredPasswords;
 import org.aibi.datasource.connect.StoredTarget;
+import org.aibi.datasource.connect.TargetGuard;
 import org.aibi.datasource.metadata.MetadataSyncProperties;
 import org.aibi.datasource.session.ConnectionErrors;
 import org.aibi.datasource.session.ReadOnlySession;
@@ -88,7 +89,8 @@ class ExecutionGuardIT {
         DatasourceProperties properties = new DatasourceProperties(10, List.of(),
                 new DatasourceProperties.Pool(maxSize, connectionTimeoutMs, 600000));
         registry = new DatasourcePoolRegistry(id -> Optional.ofNullable(stored.get(id)), new StoredPasswords(CIPHER),
-                properties, new DriverDataSourceFactory(), new MetadataSyncProperties(1, 5000), 1);
+                properties, new DriverDataSourceFactory(), new MetadataSyncProperties(1, 5000),
+                org.mockito.Mockito.mock(TargetGuard.class), 1);
         return registry;
     }
 

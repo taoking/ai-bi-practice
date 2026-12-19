@@ -27,6 +27,7 @@ import org.aibi.datasource.connect.DriverDataSourceFactory;
 import org.aibi.datasource.connect.SessionInitializingDataSource;
 import org.aibi.datasource.connect.StoredPasswords;
 import org.aibi.datasource.connect.StoredTarget;
+import org.aibi.datasource.connect.TargetGuard;
 import org.aibi.datasource.metadata.MetadataSyncProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,6 +53,7 @@ public class DatasourcePoolRegistry implements DisposableBean {
     private static final Logger log = LoggerFactory.getLogger(DatasourcePoolRegistry.class);
     static final String POOL_NAME_PREFIX = "ds-";
 
+    private final TargetGuard guard;
     private final ConnectionSpecLookup lookup;
     private final Function<StoredTarget, ConnectionSpec> specs;
     private final DatasourceProperties.Pool settings;
@@ -60,9 +62,9 @@ public class DatasourcePoolRegistry implements DisposableBean {
 
     @Autowired
     public DatasourcePoolRegistry(ConnectionSpecLookup lookup, StoredPasswords passwords, DatasourceProperties properties,
-            DriverDataSourceFactory factory, MetadataSyncProperties sync,
+            DriverDataSourceFactory factory, MetadataSyncProperties sync, TargetGuard guard,
             @Value("${bi.query.timeout-seconds}") int queryTimeoutSeconds) {
-        this(lookup, passwords::specOf, properties.pool(), spec -> factory.create(spec,
+        this(lookup, passwords::specOf, properties.pool(), guard, spec -> factory.create(spec,
                 Duration.ofMillis(properties.pool().connectionTimeoutMs()),
                 socketTimeout(queryTimeoutSeconds, sync.timeoutSeconds())));
     }
@@ -77,7 +79,8 @@ public class DatasourcePoolRegistry implements DisposableBean {
      * @param driverDataSources builds the driver's data source for a spec; tests pass a fake
      */
     DatasourcePoolRegistry(ConnectionSpecLookup lookup, Function<StoredTarget, ConnectionSpec> specs,
-            DatasourceProperties.Pool settings, Function<ConnectionSpec, DataSource> driverDataSources) {
+            DatasourceProperties.Pool settings, TargetGuard guard, Function<ConnectionSpec, DataSource> driverDataSources) {
+        this.guard = guard;
         this.lookup = lookup;
         this.specs = specs;
         this.settings = settings;
@@ -161,7 +164,9 @@ public class DatasourcePoolRegistry implements DisposableBean {
         config.setPoolName(POOL_NAME_PREFIX + datasourceId);
         // Only setDataSource: a JDBC URL or driver class would let Hikari bypass the session setup.
         // Never setSchema(): Hikari would reset it on return and undo search_path (架构 §2.7.1).
-        config.setDataSource(new SessionInitializingDataSource(driverDataSources.apply(spec), spec.kind()));
+        ConnectionIdentity identity = spec.identity();
+        config.setDataSource(new SessionInitializingDataSource(driverDataSources.apply(spec), spec.kind(),
+                () -> guard.failure(identity).isEmpty()));
         config.setAutoCommit(false);
         config.setReadOnly(true);
         config.setMaximumPoolSize(settings.maxSize());

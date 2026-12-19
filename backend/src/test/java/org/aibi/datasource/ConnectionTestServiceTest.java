@@ -3,6 +3,7 @@ package org.aibi.datasource;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -65,7 +66,7 @@ class ConnectionTestServiceTest {
 
     @BeforeEach
     void tester() {
-        when(tester.test(any())).thenReturn(ConnectionTestResult.succeeded("PostgreSQL 18.7",
+        when(tester.test(any(), anyLong())).thenReturn(ConnectionTestResult.succeeded("PostgreSQL 18.7",
                 new PrivilegeReport(PrivilegeLevel.READ_ONLY, List.of())));
     }
 
@@ -101,14 +102,24 @@ class ConnectionTestServiceTest {
     }
 
     @Test
+    void resolutionFailureStopsBeforeDriverConnection() {
+        when(targetGuard.failure(any(ConnectionIdentity.class))).thenReturn(Optional.of(ConnectionFailureReason.HOST_UNREACHABLE));
+
+        ConnectionTestResult result = service.test(request("db.example", null, "sample", "bi_reader", "pw", null, null));
+
+        assertThat(result.failure().reason()).isEqualTo(ConnectionFailureReason.HOST_UNREACHABLE);
+        verify(tester, never()).test(any(), anyLong());
+    }
+
+    @Test
     void theMetadataDatabaseIsRefusedWithoutConnecting() {
-        when(targetGuard.forbids(any(ConnectionIdentity.class))).thenReturn(true);
+        when(targetGuard.failure(any(ConnectionIdentity.class))).thenReturn(Optional.of(ConnectionFailureReason.TARGET_FORBIDDEN));
 
         ConnectionTestResult result = service.test(request("db.example", null, "sample", "bi_reader", "pw", null, null));
 
         assertThat(result.success()).isFalse();
         assertThat(result.failure().reason()).isEqualTo(ConnectionFailureReason.TARGET_FORBIDDEN);
-        verify(tester, never()).test(any());
+        verify(tester, never()).test(any(), anyLong());
     }
 
     // ---- the stored password (架构 §2.7.6) ------------------------------------------------------
@@ -158,8 +169,8 @@ class ConnectionTestServiceTest {
             });
         });
         verify(cipher, never()).decrypt(anyString());
-        verify(tester, never()).test(any());
-        verify(targetGuard, never()).forbids(any(ConnectionIdentity.class));
+        verify(tester, never()).test(any(), anyLong());
+        verify(targetGuard, never()).failure(any(ConnectionIdentity.class));
     }
 
     @Test
@@ -173,8 +184,20 @@ class ConnectionTestServiceTest {
     }
 
     @Test
+    void resolutionTimeoutDoesNotDecryptOrConnect() {
+        when(targetGuard.failure(any(ConnectionIdentity.class))).thenReturn(Optional.of(ConnectionFailureReason.TIMEOUT));
+        when(tester.timeoutMessage()).thenReturn("连接超时");
+
+        var result = service.test(request("db", STORED_PORT, "sample", "bi_reader", "", null, STORED_ID));
+
+        assertThat(result.failure().reason()).isEqualTo(ConnectionFailureReason.TIMEOUT);
+        verify(cipher, never()).decrypt(anyString());
+        verify(tester, never()).test(any(), anyLong());
+    }
+
+    @Test
     void theMetadataDatabaseGuardRunsBeforeDecrypting() {
-        when(targetGuard.forbids(any(ConnectionIdentity.class))).thenReturn(true);
+        when(targetGuard.failure(any(ConnectionIdentity.class))).thenReturn(Optional.of(ConnectionFailureReason.TARGET_FORBIDDEN));
 
         ConnectionTestResult result = service.test(request("db", STORED_PORT, "sample", "bi_reader", "", null, STORED_ID));
 
@@ -189,14 +212,14 @@ class ConnectionTestServiceTest {
 
         assertThatThrownBy(() -> service.test(request("db", STORED_PORT, "sample", "bi_reader", "", null, STORED_ID)))
                 .isInstanceOf(CredentialDecryptException.class);
-        verify(tester, never()).test(any());
+        verify(tester, never()).test(any(), anyLong());
     }
 
     @Test
     void unknownDatasourceIdIsNotFoundEvenWithAPassword() {
         assertThatThrownBy(() -> service.test(request("db", null, "sample", "bi_reader", "pw", null, 99L)))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.NOT_FOUND));
-        verify(tester, never()).test(any());
+        verify(tester, never()).test(any(), anyLong());
     }
 
     @Test
@@ -204,7 +227,7 @@ class ConnectionTestServiceTest {
         assertFieldErrors(request("db.example", null, "sample", "bi_reader", null, null, null), "password");
         assertFieldErrors(request("db.example", null, "sample", "bi_reader", "", null, null), "password");
         assertFieldErrors(request("db.example", null, "sample", "bi_reader", "pw", "Mars/Olympus", null), "timezone");
-        verify(tester, never()).test(any());
+        verify(tester, never()).test(any(), anyLong());
     }
 
     private static ConnectionTestRequest request(String host, Integer port, String database, String username,
@@ -215,7 +238,7 @@ class ConnectionTestServiceTest {
 
     private ConnectionSpec tested() {
         ArgumentCaptor<ConnectionSpec> spec = ArgumentCaptor.forClass(ConnectionSpec.class);
-        verify(tester).test(spec.capture());
+        verify(tester).test(spec.capture(), anyLong());
         return spec.getValue();
     }
 

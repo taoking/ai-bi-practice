@@ -17,9 +17,12 @@ import java.util.regex.Pattern;
 
 import javax.sql.DataSource;
 
+import jakarta.annotation.PreDestroy;
+
 import org.aibi.common.error.ErrorCode;
 import org.aibi.datasource.api.ConnectionFailureReason;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.connect.BoundedCalls;
 import org.aibi.datasource.connect.ConnectionSpec;
 import org.aibi.datasource.connect.DatasourceProperties;
 import org.aibi.datasource.connect.DriverDataSourceFactory;
@@ -58,6 +61,12 @@ public class ConnectionTester {
     private final DriverDataSourceFactory factory;
     private final Map<DatabaseKind, PrivilegeInspector> inspectors = new EnumMap<>(DatabaseKind.class);
     private final Duration timeout;
+    private final BoundedCalls tests = new BoundedCalls("datasource-test-", 16);
+
+    @PreDestroy
+    void shutdown() {
+        tests.shutdown();
+    }
 
     public ConnectionTester(DriverDataSourceFactory factory, List<PrivilegeInspector> inspectors,
             DatasourceProperties properties) {
@@ -67,7 +76,21 @@ public class ConnectionTester {
     }
 
     public ConnectionTestResult test(ConnectionSpec spec) {
-        ConnectionTestResult result = run(spec);
+        return logResult(spec, connectAndRun(spec, true, timeout));
+    }
+
+    /** US-11: guard, decryption, driver login and inspection share one caller deadline. */
+    public ConnectionTestResult test(ConnectionSpec spec, long startedNanos) {
+        long deadline = startedNanos + timeout.toNanos();
+        ConnectionTestResult expired = ConnectionTestResult.failed(ConnectionFailureReason.TIMEOUT, timeoutMessage());
+        ConnectionTestResult result = tests.call(deadline, () -> {
+            long remaining = deadline - System.nanoTime();
+            return remaining <= 0 ? expired : connectAndRun(spec, true, Duration.ofNanos(remaining));
+        }, expired);
+        return logResult(spec, result);
+    }
+
+    private ConnectionTestResult logResult(ConnectionSpec spec, ConnectionTestResult result) {
         if (result.success()) {
             log.info("datasource.connection_test success=true host={} port={} database={} username={} level={}",
                     spec.host(), spec.port(), spec.database(), spec.username(), result.privilege().level());
@@ -85,7 +108,7 @@ public class ConnectionTester {
      * @return the failure (connection or {@code TIMEZONE_UNSUPPORTED}); empty if the zone can be used
      */
     public Optional<ConnectionTestResult.Failure> checkTimeZone(ConnectionSpec spec) {
-        ConnectionTestResult result = connectAndRun(spec, false);
+        ConnectionTestResult result = connectAndRun(spec, false, timeout);
         log.info("datasource.timezone_check success={} host={} port={} database={} username={} timezone={}{}",
                 result.success(), spec.host(), spec.port(), spec.database(), spec.username(), spec.timezone().getId(),
                 result.success() ? "" : " reason=" + result.failure().reason());
@@ -97,16 +120,12 @@ public class ConnectionTester {
         return kind == DatabaseKind.MYSQL && !ReadOnlySession.isUtc(zone);
     }
 
-    private ConnectionTestResult run(ConnectionSpec spec) {
-        return connectAndRun(spec, true);
-    }
-
     /**
      * Connect → time zone check (MySQL, not UTC) → [read-only check] (架构 §2.7.5). With {@code inspect = false} a
      * success carries no version or report; only {@link #checkTimeZone} uses that.
      */
-    private ConnectionTestResult connectAndRun(ConnectionSpec spec, boolean inspect) {
-        DataSource driver = factory.create(spec, timeout, timeout.plus(SOCKET_TIMEOUT_MARGIN));
+    private ConnectionTestResult connectAndRun(ConnectionSpec spec, boolean inspect, Duration loginBudget) {
+        DataSource driver = factory.create(spec, loginBudget, loginBudget.plus(SOCKET_TIMEOUT_MARGIN));
         var dataSource = new SessionInitializingDataSource(driver, spec.kind());
         boolean probeMysql = inspect && spec.kind() == DatabaseKind.MYSQL;
         long started = System.nanoTime();
@@ -114,7 +133,7 @@ public class ConnectionTester {
         try {
             connection = probeMysql ? driver.getConnection() : dataSource.getConnection();
         } catch (SQLException e) {
-            boolean deadlineReached = Duration.ofNanos(System.nanoTime() - started).compareTo(timeout.minus(DEADLINE_SLACK)) >= 0;
+            boolean deadlineReached = Duration.ofNanos(System.nanoTime() - started).compareTo(loginBudget.minus(DEADLINE_SLACK)) >= 0;
             ConnectionFailureReason reason = ConnectionErrors.classifyConnect(e, spec.kind(), deadlineReached);
             return failed(reason, e, spec);
         }
@@ -237,18 +256,24 @@ public class ConnectionTester {
      */
     String message(ConnectionFailureReason reason, SQLException e, ConnectionSpec spec) {
         return switch (reason) {
-            case HOST_UNREACHABLE -> "无法连接到主机或端口被拒绝，请检查主机名、端口和网络";
+            case HOST_UNREACHABLE -> HOST_UNREACHABLE_MESSAGE;
             case AUTH_FAILED -> "认证失败，请检查用户名和密码";
             case DATABASE_NOT_FOUND -> "数据库不存在，请检查数据库名";
-            case TIMEOUT -> "连接超时（" + timeout.toSeconds() + " 秒），请检查主机、端口和防火墙";
+            case TIMEOUT -> timeoutMessage();
             case TARGET_FORBIDDEN -> targetForbiddenMessage();
             case TIMEZONE_UNSUPPORTED -> TIMEZONE_UNSUPPORTED_MESSAGE;
             case OTHER -> otherMessage(e, spec);
         };
     }
 
+    public static final String HOST_UNREACHABLE_MESSAGE = "无法连接到主机或端口被拒绝，请检查主机名、端口和网络";
+
+    public String timeoutMessage() {
+        return "连接超时（" + timeout.toSeconds() + " 秒），请检查主机、端口和防火墙";
+    }
+
     public static String targetForbiddenMessage() {
-        return "数据源不能指向系统元数据库";
+        return "不允许连接此数据源目标";
     }
 
     private static String otherMessage(SQLException e, ConnectionSpec spec) {
