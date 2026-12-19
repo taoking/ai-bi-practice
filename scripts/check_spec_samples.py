@@ -13,6 +13,7 @@ docs/03-设计/spec-samples/README.md says what the JSON Schema alone must decid
 Uses ajv-cli (JSON Schema 2020-12, version in ADR-001) through npx, and Redocly to resolve the
 contract into JSON. Exit codes: 0 all as expected, 1 some sample is not, 2 tool error (contract
 not readable, ajv-cli not downloadable, schema not compilable: ajv-cli then reports no per-file result).
+Malformed sample JSON or glob characters in filenames can also cause missing results and exit 2.
 """
 import json
 import subprocess
@@ -63,9 +64,10 @@ def ajv_test(schema_file: Path, files: list, expect_valid: bool) -> bool:
     res = subprocess.run(cmd, capture_output=True, text=True)
     out = (res.stdout + res.stderr).strip()
     # ajv-cli prints "<file> passed test" or "<file> failed test" for every data file it judged.
-    judged = sum(1 for f in files if f"{f} passed test" in out or f"{f} failed test" in out)
-    if judged != len(files):
-        raise ToolError(f"ajv-cli judged {judged} of {len(files)} samples (exit {res.returncode}): {out[-500:]}")
+    missing = [str(f) for f in files if f"{f} passed test" not in out and f"{f} failed test" not in out]
+    if missing:
+        raise ToolError(f"ajv-cli judged {len(files) - len(missing)} of {len(files)} samples "
+                        f"(exit {res.returncode}), missing: {', '.join(missing)}; {out[-500:]}")
     if res.returncode != 0:
         print(out)
     return res.returncode == 0

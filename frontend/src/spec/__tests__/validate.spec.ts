@@ -72,6 +72,7 @@ describe('spec samples', () => {
     const issues = validateSpec(sample.spec, ctx)
     expect(issues.length).toBeGreaterThanOrEqual(2)
     expect({ path: issues[0].path, reason: issues[0].reason }).toEqual(sample.expect)
+    expect(issues[0].message).not.toBe('')
   })
 
   it('every invalid sample has exactly one issue (README: one problem per file)', () => {
