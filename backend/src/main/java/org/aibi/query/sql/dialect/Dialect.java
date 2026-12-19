@@ -42,6 +42,9 @@ public interface Dialect {
     /**
      * {@code expression} truncated to the first day of its {@code grain}, as a date (US-23, ADR-003 rule 7; weeks
      * start on Monday).
+     *
+     * @param expression only a rendered column reference ({@code Expr.TimeBucket.column()}). Dialects may
+     *                   repeat it, so bind parameters and arbitrary SQL expressions are unsupported.
      */
     String renderTimeBucket(String expression, TimeGrain grain);
 

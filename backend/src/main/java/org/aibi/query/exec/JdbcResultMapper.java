@@ -45,12 +45,7 @@ public class JdbcResultMapper implements ResultMapper {
         return switch (column.type()) {
             case STRING -> rs.getString(index);
             case INTEGER -> integer(rs, index);
-            // PgJDBC cannot read non-finite numbers as BigDecimal. Preserve scale and propagate real driver errors.
-            case DECIMAL -> switch (rs.getString(index)) {
-                case null -> null;
-                case "NaN", "Infinity", "-Infinity" -> null;
-                default -> rs.getBigDecimal(index);
-            };
+            case DECIMAL -> decimal(rs, index, kind);
             case BOOLEAN -> {
                 boolean value = rs.getBoolean(index);
                 yield rs.wasNull() ? null : value;
@@ -75,6 +70,17 @@ public class JdbcResultMapper implements ResultMapper {
             }
             case UNKNOWN -> null;
         };
+    }
+
+    private static BigDecimal decimal(ResultSet rs, int index, DatabaseKind kind) throws SQLException {
+        if (kind == DatabaseKind.POSTGRESQL) {
+            // PgJDBC cannot read non-finite numbers as BigDecimal.
+            String value = rs.getString(index);
+            if (value == null || "NaN".equals(value) || "Infinity".equals(value) || "-Infinity".equals(value)) {
+                return null;
+            }
+        }
+        return rs.getBigDecimal(index);
     }
 
     private static boolean validYear(int year) {
