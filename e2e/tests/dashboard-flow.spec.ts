@@ -118,9 +118,13 @@ async function createSqlDataset(
   return dataset
 }
 
-async function createChart(page: Page, dataset: DatasetDto, type: 'BAR' | 'PIE', name: string) {
-  await page.goto('/charts')
-  await tag(page, 'chart-create').click()
+async function createChart(page: Page, dataset: DatasetDto, type: 'BAR' | 'PIE', name: string, fromDashboard = false) {
+  if (fromDashboard) {
+    await tag(page, 'new-chart').click()
+  } else {
+    await page.goto('/charts')
+    await tag(page, 'chart-create').click()
+  }
   await pickRemoteSelect(page, 'dataset-select', dataset.name)
   await expect(tag(page, 'editor-dataset')).toContainText(dataset.name)
   await tag(page, `type-${type}`).click()
@@ -133,7 +137,7 @@ async function createChart(page: Page, dataset: DatasetDto, type: 'BAR' | 'PIE',
   await page.locator('[data-test="config-panel"] [data-test="save"]').click()
   const chart = await browserJson<ChartDto>(createdResponse, 201)
   expect(chart).toMatchObject({ name, datasetId: dataset.id, chartType: type })
-  await expect(page).toHaveURL(new RegExp(`/charts/${chart.id}/edit$`))
+  if (!fromDashboard) await expect(page).toHaveURL(new RegExp(`/charts/${chart.id}/edit$`))
   return chart
 }
 
@@ -241,6 +245,15 @@ for (const db of ['pg', 'mysql'] as const) {
       const dashboard = await browserJson<DashboardDto>(createdResponse, 201)
       const dashboardPath = `/dashboards/${dashboard.id}`
       await expect(page).toHaveURL(new RegExp(`${dashboardPath}\\?mode=edit$`))
+      let writes = 0
+      page.on('request', (request) => {
+        if (request.method() === 'PUT' && new URL(request.url()).pathname === `${DASHBOARDS}/${dashboard.id}`) writes++
+      })
+      await page.goto(`${dashboardPath}?mode=edit&appendChartId=${bar.id}`)
+      await expect(tag(page, 'new-chart')).toBeEnabled()
+      await page.reload()
+      await expect(tag(page, 'new-chart')).toBeEnabled()
+      expect(writes).toBe(0)
       await tag(page, 'add-chart').click()
       const duplicate = await addDashboardChart(page, bar)
       await duplicate.click()
@@ -294,6 +307,17 @@ for (const db of ['pg', 'mysql'] as const) {
       await tag(page, 'filter-bar-reset').click()
       await assertDashboardCharts(resetResponses, [], '重置全部区域')
       await expect(tag(page, 'filter-bar-reset')).toBeDisabled()
+
+      await page.goto(`${dashboardPath}?mode=edit`)
+      const appendResponse = waitForResponse(page, 'PUT', `${DASHBOARDS}/${dashboard.id}`)
+      const added = await createChart(page, dataset, 'BAR', name('回跳新增柱图'), true)
+      const appended = await browserJson<DashboardDto>(appendResponse, 200)
+      expect(appended.layout.map(({ chartId }) => chartId)).toEqual([bar.id, pie.id, added.id])
+      await expect(page.getByTestId('dashboard-grid-item')).toHaveCount(3)
+      await page.goBack()
+      await page.goForward()
+      await expect(page.getByTestId('dashboard-grid-item')).toHaveCount(3)
+      expect(writes).toBe(2) // manual save plus the single automatic append
 
       if (screenshots) {
         const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim()

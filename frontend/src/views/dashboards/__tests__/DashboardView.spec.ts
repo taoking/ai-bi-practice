@@ -3,6 +3,8 @@
 // DashboardGrid layout save + 409 VERSION_CONFLICT + useUnsavedGuard, add/duplicate/remove/create
 // chart flows (US-62), selective filter re-query, reset without URL mutation, and stale filter recovery.
 import { createPinia, setActivePinia } from 'pinia'
+import { returnWithChart } from '../../../router/chartReturn'
+import type { Router } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
@@ -183,6 +185,14 @@ afterEach(() => {
   wrapper?.unmount()
   document.body.innerHTML = ''
 })
+
+async function mountReturn(user = currentUsers.EDITOR, dashboardId = 10) {
+  const replace = async ({ state }: { state: unknown }) => {
+    history.replaceState(state, '')
+    await mountView(user, { mode: 'edit' })
+  }
+  await returnWithChart({ replace } as unknown as Router, dashboardId, 30)
+}
 
 describe('DashboardView', () => {
   it('renders charts independently in view mode and isolates single-chart errors (US-60, US-47)', async () => {
@@ -393,16 +403,39 @@ describe('DashboardView', () => {
     expect(dateFilterPayload.excludedChartIds).toEqual([])
   })
 
-  it('navigates to /charts/new?dashboardId= and auto-appends + saves on return with ?appendChartId= (US-62)', async () => {
+  it('ignores arbitrary append links and mismatched dashboard returns', async () => {
+    await mountView(currentUsers.EDITOR, { mode: 'edit', appendChartId: '30' })
+    wrapper.unmount()
+    await mountReturn(currentUsers.EDITOR, 11)
+    expect(api.updateDashboard).not.toHaveBeenCalled()
+  })
+
+  it('consumes a return without writing when edit permission was lost', async () => {
+    await mountReturn({ ...currentUsers.EDITOR, id: 99 })
+    expect(api.updateDashboard).not.toHaveBeenCalled()
+    expect(ui.warning).toHaveBeenCalledWith('无权编辑该仪表盘，图表已保存至图表列表')
+  })
+
+  it('rolls back the appended draft after a failed write and does not retry on remount', async () => {
+    const error = new Error('network error')
+    api.updateDashboard.mockRejectedValueOnce(error)
+    await mountReturn()
+    expect(ui.handleApiError).toHaveBeenCalledWith(error)
+    expect(wrapper.getComponent(DashboardGrid).props('modelValue')).toEqual(salesDashboard.layout)
+    wrapper.unmount()
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    expect(api.updateDashboard).toHaveBeenCalledTimes(1)
+  })
+
+  it('navigates to /charts/new?dashboardId= and auto-appends once on save (US-62)', async () => {
     await mountView(currentUsers.EDITOR, { mode: 'edit' })
     await wrapper.get('[data-test="new-chart"]').trigger('click')
     expect(ui.push).toHaveBeenCalledWith({ path: '/charts/new', query: { dashboardId: '10' } })
     wrapper.unmount()
 
-    // Simulate returning from /charts/new?dashboardId=10 with appendChartId=30
     vi.clearAllMocks()
     setupDefaultMocks()
-    await mountView(currentUsers.EDITOR, { mode: 'edit', appendChartId: '30' })
+    await mountReturn()
 
     expect(api.updateDashboard).toHaveBeenCalledTimes(1)
     expect(api.updateDashboard).toHaveBeenCalledWith(
@@ -412,9 +445,13 @@ describe('DashboardView', () => {
         layout: expect.arrayContaining([{ chartId: 30, x: 0, y: 7, w: 6, h: 4 }]),
       }),
     )
-    // appendChartId is stripped from URL so refresh won't repeat
+    // Replaying the same history entry cannot append again.
     expect(routeState.query).toEqual({ mode: 'edit' })
     expect(ui.success).toHaveBeenCalledWith('已创建图表并添加到仪表盘')
+    wrapper.unmount()
+
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    expect(api.updateDashboard).toHaveBeenCalledTimes(1)
     wrapper.unmount()
 
     // 409 VERSION_CONFLICT during append auto-save triggers conflict handler cleanly without looping
@@ -426,8 +463,11 @@ describe('DashboardView', () => {
       details: { currentVersion: 5 },
     })
     api.updateDashboard.mockRejectedValueOnce(conflictErr)
-    await mountView(currentUsers.EDITOR, { mode: 'edit', appendChartId: '30' })
+    await mountReturn()
     expect(ui.handleApiError).toHaveBeenCalledWith(conflictErr)
+    expect(wrapper.getComponent(DashboardGrid).props('modelValue')).toContainEqual(
+      expect.objectContaining({ chartId: 30 }),
+    )
     expect(routeState.query).toEqual({ mode: 'edit' })
   })
 

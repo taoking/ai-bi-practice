@@ -4,7 +4,7 @@
 // - Independent per-chart fetching via DashboardChartCard (AbortController + ChartContainer).
 // - Edit mode reuses DashboardGrid (12-col drag/resize), AddChartDialog, FilterConfigDialog,
 //   useUnsavedGuard ("有未保存的修改"), and useConflictReload (409 VERSION_CONFLICT).
-// - Supports `?appendChartId=<chartId>` return from `/charts/new?dashboardId=<id>` (US-62).
+// - Consumes a one-time return from `/charts/new?dashboardId=<id>` (US-62).
 // - Auto-recovers when chart data returns `ignoredFilterIds` or stale-filterId 400 (with loop guard).
 import { computed, getCurrentInstance, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
@@ -45,7 +45,7 @@ import {
 import { useUnsavedGuard } from '../../components/sql/useUnsavedGuard'
 import { useConflictReload } from '../../composables/useConflictReload'
 import { useFieldErrors } from '../../composables/useFieldErrors'
-import { queryId } from '../../router/routes'
+import { takeReturnedChart } from '../../router/chartReturn'
 import { useAuthStore } from '../../stores/auth'
 import { formatDateTime } from '../../utils/format'
 import { handleApiError } from '../../utils/handleError'
@@ -232,10 +232,9 @@ function filterValuesForChart(chartId: Id): FilterValueInput[] {
   return chartFilterValuesForChart(dashboard.value?.filters ?? [], filterValues.value, summary)
 }
 
-async function stripEditQuery(keepEditMode: boolean): Promise<void> {
-  const nextQuery: Record<string, string> = keepEditMode ? { mode: 'edit' } : {}
+async function stripEditQuery(): Promise<void> {
   await unsavedGuard.runWithoutGuard(() =>
-    router.replace({ path: `/dashboards/${props.dashboardId}`, query: nextQuery }),
+    router.replace({ path: `/dashboards/${props.dashboardId}`, query: {} }),
   )
 }
 
@@ -244,7 +243,6 @@ async function stripEditQuery(keepEditMode: boolean): Promise<void> {
  * at the bottom and auto-saves the dashboard once with its current `version`.
  */
 async function handleAppendNewChart(loaded: Dashboard, chartId: Id): Promise<void> {
-  await stripEditQuery(true)
   const appended = appendChartToLayout(loaded.layout, chartId)
   if (!appended.ok) {
     ElMessage.warning(appended.message)
@@ -289,7 +287,7 @@ async function load(options: { resetFilterValues?: boolean; bumpRefresh?: boolea
 
   const id = props.dashboardId
   const wantsEdit = route.query.mode === 'edit'
-  const appendChartId = queryId(route.query.appendChartId)
+  const appendChartId = wantsEdit ? takeReturnedChart(id) : undefined
 
   try {
     const loaded = await getDashboard(id, c.signal)
@@ -297,14 +295,14 @@ async function load(options: { resetFilterValues?: boolean; bumpRefresh?: boolea
 
     const mayEdit = auth.can('dashboard.edit', loaded)
 
-    if (wantsEdit || appendChartId !== undefined) {
+    if (wantsEdit) {
       if (mayEdit) {
         isEditing.value = true
         applyDashboard(loaded, {
           resetFilterValues: options.resetFilterValues ?? true,
           bumpRefresh: options.bumpRefresh,
         })
-        if (appendChartId !== undefined) {
+        if (appendChartId !== undefined && loaded.id === id && route.query.mode === 'edit') {
           await handleAppendNewChart(loaded, appendChartId)
         }
       } else {
@@ -313,7 +311,7 @@ async function load(options: { resetFilterValues?: boolean; bumpRefresh?: boolea
           resetFilterValues: options.resetFilterValues ?? true,
           bumpRefresh: options.bumpRefresh,
         })
-        await stripEditQuery(false)
+        await stripEditQuery()
         ElMessage.warning(
           appendChartId !== undefined
             ? '无权编辑该仪表盘，图表已保存至图表列表'
@@ -363,7 +361,7 @@ watch(
     if (!current || loading.value) return
     if (mode === 'edit') {
       if (!auth.can('dashboard.edit', current)) {
-        void stripEditQuery(false)
+        void stripEditQuery()
         ElMessage.warning('无权编辑该仪表盘，已切换为查看模式')
         return
       }
@@ -402,7 +400,7 @@ async function exitEdit(): Promise<void> {
   draftChartMap.clear()
   clearFieldErrors()
   saveError.value = null
-  await stripEditQuery(false)
+  await stripEditQuery()
 }
 
 function onLayoutUpdate(next: DashboardLayoutItem[]): void {
@@ -494,7 +492,7 @@ async function save(): Promise<void> {
     isEditing.value = false
     draftChartMap.clear()
     applyDashboard(saved, { bumpRefresh: filtersChanged })
-    await stripEditQuery(false)
+    await stripEditQuery()
     ElMessage.success('已保存')
   } catch (e) {
     if (disposed) return
