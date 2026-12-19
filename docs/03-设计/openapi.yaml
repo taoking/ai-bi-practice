@@ -550,10 +550,10 @@ paths:
       tags: [datasources]
       description: |-
         保存前后端自己做连接测试和只读检测，不信任前端传来的测试结果（US-12）。顺序：
-        1. 400（字段格式；Sprint 2 之前 `type = MYSQL` 也是 400）→ 403。
+        1. 400（字段格式）→ 403。
         2. 名称冲突（不区分大小写）→ 409 `DUPLICATE_NAME`（`details.field = name`）。
         3. 目标受限 → 422 `DATASOURCE_TARGET_FORBIDDEN`。拒绝配置的元数据库服务名和 IPv4 / IPv6 链路本地地址。若端口和库名与元数据库一致，规范化主机名相同或解析地址有交集也拒绝。
-        4. 连不上 → 422 `DATASOURCE_CONNECTION_FAILED`（`details.reason`）；MySQL 且时区不是 `UTC` 而服务器没装时区表 → 同一错误码，`reason = TIMEZONE_UNSUPPORTED`。
+        4. 连不上 → 422 `DATASOURCE_CONNECTION_FAILED`（`details.reason`）；MySQL / MariaDB 在会话初始化前探测版本，检测到目标厂商与所选 `type` 不匹配（`MYSQL` 连 MariaDB 或 `MARIADB` 连 MySQL）→ `reason = VENDOR_MISMATCH`；MySQL / MariaDB 且时区不是 `UTC` 而服务器没装时区表 → 同一错误码，`reason = TIMEZONE_UNSUPPORTED`。
         5. 检测为 `SUPERUSER` → 422 `DATASOURCE_SUPERUSER_FORBIDDEN`（`details` 为 `PrivilegeDetails`）。
         6. 检测为 `WRITABLE` / `UNKNOWN` 且 `acknowledgeWriteRisk` 不为 true → 422 `DATASOURCE_WRITE_RISK_UNACKNOWLEDGED`（`details.findings`）；为 true 时保存，并记录确认人和确认时间。
         7. 成功：密码加密保存；Sprint 3 起自动触发一次元数据同步（异步，不影响本次响应和 `version`）。
@@ -604,6 +604,7 @@ paths:
         - 编辑已有数据源时传 `datasourceId`，`password` 留空则用已存的密码（数据源不存在 → 404；已存的密码无法解密 → 500 `CREDENTIAL_DECRYPT_FAILED`）。
         - **连接目标改了不沿用已存密码**（US-10、US-11，#73）：带 `datasourceId`、`password` 为空，而 `type`、`host`、`port`（不传时按类型取默认值）、`database`、`username` 任一与已存的值不同 → 400 `VALIDATION_FAILED`（`fieldErrors: [{field: password, code: REENTRY_REQUIRED, message: "类型、主机、端口、库名或用户名已改变，请重新输入密码"}]`），不解密、不连接。按原样逐字符比较，不做大小写、DNS 等归一化。`password` 非空时照常用请求里的密码，不比较。
         - 目标受限（与新建数据源第 3 步相同）时返回 `success = false`，`failure.reason = TARGET_FORBIDDEN`，不去连接。
+        - MySQL / MariaDB 建连后在会话初始化前探测版本，检测到目标数据库厂商与所选 `type` 不匹配（`MYSQL` 连 MariaDB 或 `MARIADB` 连 MySQL）时返回 `success = false`，`failure.reason = VENDOR_MISMATCH`。
         - 成功时带数据库版本和只读检测结果（等级、最多 20 条发现项）。
         - 失败说明里不包含密码。
         顺序：400（字段格式；没有 `datasourceId` 且 `password` 为空）→ 403 → 404（`datasourceId` 不存在）→ 400 `REENTRY_REQUIRED` → 目标受限（200，`TARGET_FORBIDDEN`）→ 500 `CREDENTIAL_DECRYPT_FAILED`（要用已存密码且解密失败）→ 连接与只读检测（200）。
@@ -679,7 +680,7 @@ paths:
       tags: [datasources]
       description: |-
         整体替换，`port`、`timezone` 必填；`password` 留空 = 保持原密码；`description` 不填 = 清空。`type` 不能改（不同 → 400 `IMMUTABLE`，在 404 之后判断，见下面的顺序）。
-        - 只改名称、描述、时区：不重新做只读检测（改时区时，MySQL 非 UTC 仍要检查时区表，连接前按新建第 3 步检查目标）。
+        - 只改名称、描述、时区：不重新做只读检测（改时区时，MySQL / MariaDB 非 UTC 仍要连库检查目标、前置探测厂商匹配并检查时区表；厂商不匹配返回 422 `DATASOURCE_CONNECTION_FAILED`，`reason = VENDOR_MISMATCH`）。
         - 改了连接信息（主机、端口、库名、用户名、密码）：重新连接测试和只读检测，规则同新建的第 3～6 步，之前的确认不沿用；成功后旧连接池在事务提交后关闭（US-14）。
         - **连接目标改了必须重新填写密码**（US-10，#73）：`host`、`port`、`database`、`username` 任一与已存的值不同，而 `password` 为空（不填、`null` 或空串）→ 400 `VALIDATION_FAILED`（`fieldErrors: [{field: password, code: REENTRY_REQUIRED, message: "类型、主机、端口、库名或用户名已改变，请重新输入密码"}]`），不解密、不连库。按原样逐字符比较，不做大小写、DNS 等归一化；改回原值后不再要求。
         顺序：400（字段格式）→ 403 → 404 → 400 `IMMUTABLE` → 409 `VERSION_CONFLICT` → 400 `REENTRY_REQUIRED` → 409 `DUPLICATE_NAME` → 422 系列。`IMMUTABLE`（`type` 与原值不同，`fieldErrors: [{field: type, code: IMMUTABLE}]`）要先读出原值才能判断，所以在 404 之后、版本检查之前（数据源不存在时先得到 404）；得到它时不再比较连接目标。系统写入的同步状态不影响 `version`（PRD §2.7）。
@@ -762,7 +763,7 @@ paths:
       tags: [datasources]
       description: |-
         同步执行，最长 120 秒（`BI_SYNC_TIMEOUT_SECONDS`），完成后返回同步状态。
-        - 同步范围：PG 为该库下所有非系统 schema，MySQL 为配置的库；均只含当前账号有 `SELECT` 权限的表和视图（PG 还要求对所属 schema 有 `USAGE` 权限），PG 分区表只列父表、不列子分区（US-16）。
+        - 同步范围：PG 为该库下所有非系统 schema，MySQL / MariaDB 为配置的库；均只含当前账号有 `SELECT` 权限的表和视图（PG 还要求对所属 schema 有 `USAGE` 权限），PG 分区表只列父表、不列子分区（US-16）。
         - 已经在同步中 → 不重复执行，直接返回当前状态（`RUNNING`）。返回 `RUNNING` 时（或新建数据源后自动异步同步尚未结束时），客户端可轮询 `GET /api/datasources/{id}` 查看 `sync` 字段直至 `SUCCEEDED` 或 `FAILED`（僵死 `RUNNING` 超过时限会被后端直接展示为 `FAILED`，见《数据模型》§3.3，轮询保证终止）。
         - 同步失败（连不上、超时、权限不够）也返回 200，`status = FAILED`、`errorMessage` 写原因，旧的表结构保留。
         - 密码无法解密 → 500 `CREDENTIAL_DECRYPT_FAILED`。
@@ -2002,7 +2003,7 @@ components:
       name: schema
       in: query
       required: true
-      description: schema 名（MySQL 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 个 Unicode 码点 → 400 `VALIDATION_FAILED`（见各操作说明）。
+      description: schema 名（MySQL / MariaDB 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 个 Unicode 码点 → 400 `VALIDATION_FAILED`（见各操作说明）。
       schema:
         type: string
         minLength: 1
@@ -2351,9 +2352,9 @@ components:
           enum: [username, name]
     ConnectionFailureReason:
       type: string
-      enum: [HOST_UNREACHABLE, AUTH_FAILED, DATABASE_NOT_FOUND, TIMEOUT, TARGET_FORBIDDEN, TIMEZONE_UNSUPPORTED, OTHER]
+      enum: [HOST_UNREACHABLE, AUTH_FAILED, DATABASE_NOT_FOUND, TIMEOUT, TARGET_FORBIDDEN, TIMEZONE_UNSUPPORTED, VENDOR_MISMATCH, OTHER]
       description: |-
-        连接失败的原因分类（US-11）。`HOST_UNREACHABLE`：主机不可达或端口拒绝；`AUTH_FAILED`：认证失败；`DATABASE_NOT_FOUND`：库不存在；`TIMEOUT`：超过 10 秒；`TARGET_FORBIDDEN`：目标受限（元数据库或链路本地地址，只在连接测试结果里出现，保存时用 `DATASOURCE_TARGET_FORBIDDEN`）；`TIMEZONE_UNSUPPORTED`：MySQL 未安装时区表而时区不是 `UTC`；`OTHER`：其他。
+        连接失败的原因分类（US-11）。`HOST_UNREACHABLE`：主机不可达或端口拒绝；`AUTH_FAILED`：认证失败；`DATABASE_NOT_FOUND`：库不存在；`TIMEOUT`：超过 10 秒；`TARGET_FORBIDDEN`：目标受限（元数据库或链路本地地址，只在连接测试结果里出现，保存时用 `DATASOURCE_TARGET_FORBIDDEN`）；`TIMEZONE_UNSUPPORTED`：MySQL / MariaDB 未安装时区表而时区不是 `UTC`；`VENDOR_MISMATCH`：所选数据源类型与目标数据库厂商不匹配（如 `MYSQL` 连接 MariaDB 或 `MARIADB` 连接 MySQL）；`OTHER`：其他。
     ConnectionFailedDetails:
       type: object
       required: [reason]
@@ -2416,7 +2417,7 @@ components:
       type: string
       enum: [TOO_LONG, MULTIPLE_STATEMENTS, NOT_SELECT, FORBIDDEN_CLAUSE, UNSUPPORTED_SYNTAX, FORBIDDEN_NODE, FUNCTION_NOT_ALLOWED, TABLE_SCHEMA_REQUIRED, SYSTEM_SCHEMA_FORBIDDEN]
       description: |-
-        SQL 被拒绝的原因（ADR-006 第四节）。`TOO_LONG`：超过 20000 字符；`MULTIPLE_STATEMENTS`：不止一条语句；`NOT_SELECT`：不是 SELECT；`FORBIDDEN_CLAUSE`：`INTO`、加锁子句等；`UNSUPPORTED_SYNTAX`：词法白名单之外的写法（注释、反斜杠、`$`、`?`、带前缀的字符串等），`details.line` / `details.column` 给位置；`FORBIDDEN_NODE`：语法树节点不在白名单；`FUNCTION_NOT_ALLOWED`：函数不在白名单，`details.function` 给函数名；`TABLE_SCHEMA_REQUIRED`：PG 的表名没带 schema；`SYSTEM_SCHEMA_FORBIDDEN`：引用了系统 schema 下的表（PG `pg_catalog`、`information_schema` 及其他 `pg_` 开头的 schema，MySQL `mysql`、`information_schema`、`performance_schema`、`sys`）。
+        SQL 被拒绝的原因（ADR-006 第四节）。`TOO_LONG`：超过 20000 字符；`MULTIPLE_STATEMENTS`：不止一条语句；`NOT_SELECT`：不是 SELECT；`FORBIDDEN_CLAUSE`：`INTO`、加锁子句等；`UNSUPPORTED_SYNTAX`：词法白名单之外的写法（注释、反斜杠、`$`、`?`、带前缀的字符串等），`details.line` / `details.column` 给位置；`FORBIDDEN_NODE`：语法树节点不在白名单；`FUNCTION_NOT_ALLOWED`：函数不在白名单，`details.function` 给函数名；`TABLE_SCHEMA_REQUIRED`：PG 的表名没带 schema；`SYSTEM_SCHEMA_FORBIDDEN`：引用了系统 schema 下的表（PG `pg_catalog`、`information_schema` 及其他 `pg_` 开头的 schema，MySQL / MariaDB `mysql`、`information_schema`、`performance_schema`、`sys`）。
     SqlNotAllowedDetails:
       type: object
       required: [reason]
@@ -2460,7 +2461,7 @@ components:
       properties:
         dbCode:
           type: string
-          description: 数据库原始错误代码（PG SQLSTATE、MySQL 错误号）。对 VIEWER 不返回。
+          description: 数据库原始错误代码（PG SQLSTATE、MySQL / MariaDB 错误号；无错误号时用 SQLSTATE）。对 VIEWER 不返回。
         line:
           type: integer
           minimum: 1
@@ -2601,8 +2602,8 @@ components:
     # ---------- 数据源 ----------
     DatasourceType:
       type: string
-      enum: [POSTGRESQL, MYSQL]
-      description: '`MYSQL` 从 Sprint 2 起可用；之前提交 `MYSQL` → 400 `VALIDATION_FAILED`。'
+      enum: [POSTGRESQL, MYSQL, MARIADB]
+      description: 支持 PostgreSQL（13+）、MySQL（8.0+）与 MariaDB（10.6+，CR-003 新增）。
     PrivilegeLevel:
       type: string
       enum: [READ_ONLY, WRITABLE, SUPERUSER, UNKNOWN]
@@ -2614,7 +2615,7 @@ components:
         code:
           type: string
           description: |-
-            发现项类别，取值：`ROLE_ATTRIBUTE`、`PREDEFINED_ROLE`、`FUNCTION_EXECUTE`、`DATABASE_CREATE`、`SCHEMA_CREATE`、`TABLE_WRITE`、`COLUMN_WRITE`、`SEQUENCE_UPDATE`（PG）；`GLOBAL_PRIVILEGE`、`DATABASE_PRIVILEGE`、`TABLE_PRIVILEGE`、`ROLE_EXPANSION_FAILED`、`GRANT_UNPARSEABLE`（MySQL）；`CHECK_FAILED`、`VERSION_UNSUPPORTED`（两种）。前端只显示 `message`。
+            发现项类别，取值：`ROLE_ATTRIBUTE`、`PREDEFINED_ROLE`、`FUNCTION_EXECUTE`、`DATABASE_CREATE`、`SCHEMA_CREATE`、`TABLE_WRITE`、`COLUMN_WRITE`、`SEQUENCE_UPDATE`（PG）；`GLOBAL_PRIVILEGE`、`DATABASE_PRIVILEGE`、`TABLE_PRIVILEGE`、`ROLE_EXPANSION_FAILED`、`GRANT_UNPARSEABLE`（MySQL / MariaDB）；`CHECK_FAILED`、`VERSION_UNSUPPORTED`（通用）。前端只显示 `message`。
         message:
           type: string
           examples:
@@ -2658,7 +2659,7 @@ components:
           type: integer
           minimum: 1
           maximum: 65535
-          description: 不填时按类型取默认值：PG 5432，MySQL 3306。
+          description: 不填时按类型取默认值：PG 5432，MySQL 3306，MariaDB 3306。
         database:
           $ref: '#/components/schemas/DbIdentifier'
         username:
@@ -2729,6 +2730,7 @@ components:
           type: integer
           minimum: 1
           maximum: 65535
+          description: 不填时按类型取默认值：PG 5432，MySQL 3306，MariaDB 3306。
         database:
           $ref: '#/components/schemas/DbIdentifier'
         username:
@@ -3297,7 +3299,7 @@ components:
         - `DATE`：`YYYY-MM-DD`（不接受日期时间）；
         - `DATETIME`：`YYYY-MM-DD`（表示一整天）或 `YYYY-MM-DDTHH:mm:ss`（视为数据源时区）。只给日期时：`EQ d` → `[d 00:00, d+1 00:00)`；`GT d` → `>= d+1 00:00`；`GTE d` → `>= d 00:00`；`LT d` → `< d 00:00`；`LTE d` → `< d+1 00:00`；`BETWEEN [a, b]` → `>= a 00:00 AND < b+1 00:00`（US-24）。给日期时间时按字面比较，`BETWEEN` 两端都包含。`BETWEEN` 的两个值必须同为日期或同为日期时间。
 
-        日期和日期时间都必须真实存在（`2026-02-30`、`25:00:00` 不合法），年份 0001～9999，不带小数秒和时区偏移。`9999-12-31` 没有"次日"：上面的 `< d+1 00:00` 按 `<= 9999-12-31 23:59:59.999999`、`>= d+1 00:00` 按 `> 9999-12-31 23:59:59.999999` 处理，两种库都只存到微秒，筛出的行与"次日"写法相同。
+        日期和日期时间都必须真实存在（`2026-02-30`、`25:00:00` 不合法），年份 0001～9999，不带小数秒和时区偏移。`9999-12-31` 没有"次日"：上面的 `< d+1 00:00` 按 `<= 9999-12-31 23:59:59.999999`、`>= d+1 00:00` 按 `> 9999-12-31 23:59:59.999999` 处理，三种库都只存到微秒，筛出的行与"次日"写法相同。
       properties:
         fieldId:
           $ref: '#/components/schemas/Id'

@@ -1,8 +1,8 @@
 # ADR-007 MySQL 的 AVG 与除法精度
 
-- 状态：已接受（2026-12-01，PR #65 评审通过）。不改 PRD 的验收标准（US-24 仍是相对误差 1e-9），只改 MySQL 连接初始化和测试要求
-- 日期：2026-12-01（2026-12-02 #64 回写：状态改为已接受；按 PR #65 评审的建议改 T1 的验证方法、注明 T3 的 MONTH 一组依赖 US-23、规则 4 补结果数值按 plain 输出；MySQL 8.0 能否设置该变量已由评审在 8.0.46 实测）；2026-12-04 #104 回写："验证方法"补 T1～T6 的实际落点和"去掉初始化后必然失败"的本地结果（#93、#95、#97 已全部做完）
-- 关联：issue #47（qa 在 #25 / PR #46 发现）；[PRD](../03-设计/PRD.md) US-22、US-24；[ADR-003](ADR-003-SQL生成用自研小构造器.md)；[ADR-006](ADR-006-只读检测与查询安全护栏.md) 第二节第 3 条；[架构](../03-设计/架构.md) §2.7.1、§2.8.4；功能 QE-03、QE-19
+- 状态：已接受（2026-12-01，PR #65 评审通过；2026-12-20 #325 / CR-003 扩展覆盖 MariaDB）。不改 PRD 的验收标准（US-24 仍是相对误差 1e-9），只改 MySQL / MariaDB 连接初始化和测试要求
+- 日期：2026-12-01（2026-12-02 #64 回写：状态改为已接受；按 PR #65 评审的建议改 T1 的验证方法、注明 T3 的 MONTH 一组依赖 US-23、规则 4 补结果数值按 plain 输出；MySQL 8.0 能否设置该变量已由评审在 8.0.46 实测）；2026-12-04 #104 回写："验证方法"补 T1～T6 的实际落点和"去掉初始化后必然失败"的本地结果（#93、#95、#97 已全部做完）；2026-12-20 #325 回写（CR-003）：将连接初始化规则与验证方法同步扩展至 MariaDB（`>= 10.6.0`，CI 锚定 `11.4.14`），三库跨库对比沿用 1e-9 口径
+- 关联：issue #47（qa 在 #25 / PR #46 发现）、#325；[CR-003](../06-变更/CR-003-正式支持MariaDB.md)；[PRD](../03-设计/PRD.md) US-22、US-24；[ADR-003](ADR-003-SQL生成用自研小构造器.md)；[ADR-006](ADR-006-只读检测与查询安全护栏.md) 第二节第 3 条；[架构](../03-设计/架构.md) §2.7.1、§2.8.4；功能 QE-03、QE-19
 
 ## 背景
 
@@ -50,23 +50,30 @@ MySQL 对精确数值（整数、`DECIMAL`）做 `/` 和 `AVG` 时，结果的�
 
 ### 具体规则
 
-1. **连接初始化**：ADR-006 第二节第 3 条的 MySQL 初始化语句改为（仍是一条语句，在 `SessionInitializingDataSource` 里、连接还处于自动提交模式时执行，[架构](../03-设计/架构.md) §2.7.1）：
-   ```sql
-   SET SESSION transaction_read_only = ON,
-       SESSION sql_mode = '<ADR-006 的固定值>',
-       SESSION div_precision_increment = 30
-   ```
+1. **连接初始化**：ADR-006 第二节第 3 条的 MySQL / MariaDB 初始化语句均在 `SessionInitializingDataSource` 里、连接还处于自动提交模式时执行（[架构](../03-设计/架构.md) §2.7.1）：
+   - MySQL（一条语句）：
+     ```sql
+     SET SESSION transaction_read_only = ON,
+         SESSION sql_mode = '<ADR-006 的固定值>',
+         SESSION div_precision_increment = 30
+     ```
+   - MariaDB（CR-003，两条独立语句，已在 `mariadb:10.6.27` 上以 `bi_reader` 实测 `AVG(q)` 与 `7/2` 输出 30 位小数）：
+     ```sql
+     SET SESSION TRANSACTION READ ONLY;
+     SET SESSION sql_mode = '<ADR-006 的固定值>',
+         SESSION div_precision_increment = 30;
+     ```
    池化连接、连接测试和只读检测用的临时连接都执行。值 30 是常量，写在代码里，不可配置。
-2. **不在每次查询里重设**：用户 SQL 只能是 SELECT，注释（含 `/*+ SET_VAR(...) */` 优化器提示）被 ADR-006 第四节的词法白名单拒绝，`SET` 语句进不来，所以会话里没有能改它的途径；`ROLLBACK` 不会撤销 `SET SESSION`（实测）。HikariCP 不重置这个变量，Connector/J 不开 `autoReconnect`（默认关闭），不会出现"重连后没执行初始化"的连接。
+2. **不在每次查询里重设**：用户 SQL 只能是 SELECT，注释（含 `/*+ SET_VAR(...) */` 优化器提示）被 ADR-006 第四节的词法白名单拒绝，`SET` 语句进不来，所以会话里没有能改它的途径；`ROLLBACK` 不会撤销 `SET SESSION`（实测）。HikariCP 不重置这个变量，MySQL Connector/J 不开 `autoReconnect`（默认关闭），MariaDB Connector/J 显式锁定 `transactionReplay=false`，均不会出现"重连后没执行初始化"的连接。
 3. **PG 不用改**：`avg` 和 `numeric` 除法本来就有至少 16 位有效数字。
-4. **结果输出不改**：`DECIMAL` 仍按 `BigDecimal` 原样输出（[数据模型](../03-设计/数据模型.md) §4.3），不去掉末尾的 0，不改小数位。MySQL 的 AVG 会输出 30 位小数（如 `3.320352905384849406753878916946`），PG 输出约 16～20 位有效数字（如 `3.3203529053848494`），两者按 US-24 的口径相等。不做 `stripTrailingZeros`：它会把 `100` 变成 `1E+2`，Jackson 默认按科学计数法输出。
+4. **结果输出不改**：`DECIMAL` 仍按 `BigDecimal` 原样输出（[数据模型](../03-设计/数据模型.md) §4.3），不去掉末尾的 0，不改小数位。MySQL 与 MariaDB 的 AVG 均输出 30 位小数（如 `3.320352905384849406753878916946`），PG 输出约 16～20 位有效数字（如 `3.3203529053848494`），三库按 US-24 的口径相等。不做 `stripTrailingZeros`：它会把 `100` 变成 `1E+2`，Jackson 默认按科学计数法输出。
    **按 plain 输出**（PR #65 评审）：Jackson 默认用 `BigDecimal.toString()`，调整后的指数小于 -6 时输出科学计数法。MySQL 的 AVG 带 30 位小数后，均值很小的列（如 `0.0000001234…`）会输出成 `1.234…E-7`。所以结果数值一律按 plain 写出（`toPlainString()` 的形式；只对取数结果的序列化生效，用 `JsonGenerator` 的 `WRITE_BIGDECIMAL_AS_PLAIN` 或在 `ResultMapper` 里转，由 US-24 的实现定），US-22 / US-24 的测试加一个很小的值作样例，断言输出里没有 `E`。
 5. **大数不报错**：参数整数位很多时，MySQL 会减少结果的小数位，保证总位数不超过 65，不报错也不给警告（实测：对一个 65 位、一个 64 位整数的 `DECIMAL(65,0)` 求 AVG，结果正确，小数部分为 0）。
 
 ### 跨库比较的口径（US-24，写给测试）
 
 PRD US-24 的口径是"整数精确相等，小数相对误差 1e-9"。测试按列选比较方式，只在两库确实会有舍入差异的地方用容差，其余比 US-24 更严：
-- **相对误差**：`AVG` 度量列，以及来源是浮点列（PG `float4`/`float8`、MySQL `float`/`double`）的 `SUM`。两值都用 `BigDecimal` 表示，都为 0 时相等；否则要求 `|a − b| ≤ 1e-9 × max(|a|, |b|)`（用 `MathContext.DECIMAL128` 计算）。
+- **相对误差**：`AVG` 度量列，以及来源是浮点列（PG `float4`/`float8`、MySQL / MariaDB `float`/`double`）的 `SUM`。两值都用 `BigDecimal` 表示，都为 0 时相等；否则要求 `|a − b| ≤ 1e-9 × max(|a|, |b|)`（用 `MathContext.DECIMAL128` 计算）。
 - **数值相等**（`compareTo == 0`，忽略小数位数不同，如 `7.50` 与 `7.5`）：其他 `DECIMAL` 列（精确小数列的 `SUM`、`MIN`、`MAX`、明细列）。这些两库都是精确计算，用容差反而会漏掉错误：总额在千万以上时，1e-9 的相对误差已经大于 1 分钱。
 - **精确相等**：`INTEGER` 列（含 `COUNT`、`COUNT_DISTINCT`、整数列的 `SUM`、`MIN`、`MAX`）、日期、字符串、布尔、`null`。
 - 行按维度键配对（不依赖数据库的返回顺序，除非用例本身断言排序）。
@@ -86,14 +93,14 @@ US-22 的跨库集成测试（Testcontainers 起 `sample-pg` 和 `sample-mysql`�
 | T5 | 按 AVG 排序 | 规格：按 `region` 分组，度量 `AVG(quantity)`，`sorts` 按该度量降序，`limit 3`。示例库 5 个区域的均值互不相等，排序结果是确定的 | 两库的 3 行维度值和顺序完全相同。说明：示例库里没有"只在第 5 位小数才分得开"的两组，T5 只保证排序路径两库一致，不专门构造并列；那种情况由 T1 + T3 间接保证 |
 | T6 | 比较器能抓住这个缺陷 | `CrossDbAssert` 的单测。相对误差模式：`3.3204` 对 `3.3203529053848494` 不等；`701.3158823529411765` 对 `701.315882352941176470588235294118` 相等；`0` 对 `0` 相等。数值相等模式：`7.50` 对 `7.5` 相等，`7802233.50` 对 `7802233.51` 不等。各模式下 `null` 对 `null` 相等，`null` 对 `0` 不等 | 符合预期 |
 
-实际落点（Sprint 2 已全部完成，#104 回写）：
-- T1、T2：`MysqlExecutionGuardIT`（池化连接，`ROLLBACK` 后仍是 30，`7/2` 有 30 位小数）和 `MysqlConnectionIT`（临时连接），#93。
-- T3、T4、T5：`CrossDbQueryIT`（`backend/src/test/java/org/aibi/query/`，sample-pg + sample-mysql，`bi_reader`，经 `QueryService`），#95；T3 的 `MONTH` 一组在 `TimeGrainQueryIT`，#97。
+实际落点（Sprint 2 已全部完成，#104 回写；MariaDB 扩展由 CR-003 在 v1.1 Sprint 2 补齐）：
+- T1、T2：`MysqlExecutionGuardIT`（池化连接，`ROLLBACK` 后仍是 30，`7/2` 有 30 位小数）和 `MysqlConnectionIT`（临时连接），#93；MariaDB 对应 `MariaDbExecutionGuardIT` 与 `MariaDbConnectionIT`（`mariadb:11.4.14`），#328。
+- T3、T4、T5：`CrossDbQueryIT`（`backend/src/test/java/org/aibi/query/`，sample-pg + sample-mysql，`bi_reader`，经 `QueryService`），#95；T3 的 `MONTH` 一组在 `TimeGrainQueryIT`，#97；CR-003 在 #330 将两者扩展至三库（新增 `sample-mariadb` `11.4.14`），沿用同一 `CrossDbAssert` 与 `expected.json`。
 - T6：比较器 `CrossDbAssert` 在同一测试目录（包 `org.aibi.query`），模式 `EXACT` / `NUMERIC`（`compareTo`，无容差）/ `RELATIVE`（1e-9，DECIMAL128），按维度键配对或按序比较，列出全部差异；单测 `CrossDbAssertTest` 含上表全部样例，#95。
 
 另外：
 - T3 如果去掉初始化里的 `div_precision_increment`，`AVG(quantity)` 必然失败（相对误差 1.4e-5），开发 agent 本地验证一次即可，不需要写成常驻测试。**已验证**（PR #123）：把常量临时改成 MySQL 默认值 4，`CrossDbQueryIT` 的 3 个 AVG 用例全部失败，`AVG(quantity)`、`AVG(unit_price)`、`AVG(discount)` 超出 1e-9，`AVG(amount)` 勉强过线，与本篇背景里的实测一致。
-- MySQL 方言的 golden 文件不受影响；如果 Sprint 2 的 SQL 快照里出现 `CAST(... AS DOUBLE)` 或 `DECIMAL(65,30)`，说明实现偏离了本决策，评审打回。
+- MySQL 与 MariaDB 方言的 golden 文件不受影响；如果 `sql-golden/{mysql,mariadb}/` 里出现 `CAST(... AS DOUBLE)` 或 `DECIMAL(65,30)`，说明实现偏离了本决策，评审打回。
 
 ## 后果
 
