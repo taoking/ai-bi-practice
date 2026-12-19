@@ -23,6 +23,7 @@ import org.aibi.query.sql.ast.OrderItem;
 import org.aibi.query.sql.ast.Param;
 import org.aibi.query.sql.ast.Predicate;
 import org.aibi.query.sql.ast.Select;
+import org.aibi.query.sql.dialect.PostgresDialect;
 import org.aibi.query.sqlguard.SqlGuard;
 import org.aibi.query.sqlguard.ValidatedSql;
 import org.junit.jupiter.api.Test;
@@ -170,9 +171,9 @@ class IrToAstTest {
                 .isEqualTo("SELECT \"region\" FROM \"sample\".\"sales_orders\" LIMIT 11");
         assertThat(generator.generate(detail, DatabaseKind.MYSQL).sql())
                 .isEqualTo("SELECT `region` FROM `sample`.`sales_orders` LIMIT 11");
+        String bucket = PostgresDialect.INSTANCE.renderTimeBucket("\"order_date\"", TimeGrain.WEEK);
         assertThat(generator.generate(weekly, DatabaseKind.POSTGRESQL).sql()).isEqualTo(
-                "SELECT date_trunc('week', CAST(\"order_date\" AS timestamp))::date FROM \"sample\".\"sales_orders\""
-                        + " GROUP BY date_trunc('week', CAST(\"order_date\" AS timestamp))::date LIMIT 11");
+                "SELECT " + bucket + " FROM \"sample\".\"sales_orders\" GROUP BY " + bucket + " LIMIT 11");
         assertThat(generator.generate(weekly, DatabaseKind.MYSQL).sql()).isEqualTo(
                 "SELECT DATE_SUB(DATE(`order_date`), INTERVAL WEEKDAY(`order_date`) DAY) FROM `sample`.`sales_orders`"
                         + " GROUP BY DATE_SUB(DATE(`order_date`), INTERVAL WEEKDAY(`order_date`) DAY) LIMIT 11");

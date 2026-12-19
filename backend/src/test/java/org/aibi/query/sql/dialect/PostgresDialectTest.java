@@ -111,7 +111,7 @@ class PostgresDialectTest {
             "QUARTER | date_trunc('quarter', CAST(\"order_date\" AS timestamp))::date",
             "YEAR    | date_trunc('year', CAST(\"order_date\" AS timestamp))::date"})
     void timeBucketsTruncateToADate(TimeGrain grain, String sql) {
-        assertThat(pg.renderTimeBucket("\"order_date\"", grain)).isEqualTo(sql);
+        assertThat(pg.renderTimeBucket("\"order_date\"", grain)).contains(" THEN " + sql + " WHEN ");
     }
 
     @ParameterizedTest

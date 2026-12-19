@@ -72,12 +72,23 @@ class PgSpecialValuesIT {
                     (4, NULL, NULL, '0001-01-01 BC', '0001-01-01 BC', '10000-01-01 00:30:00+00'),
                     (5, 1.20, 2.5, '0001-01-01', '0001-01-01', NULL),
                     (6, NULL, NULL, '9999-12-31', '9999-12-31 23:59:59', NULL)
+                """, """
+                CREATE TABLE sample.bounds_248 (id int, d date, t timestamp, z timestamptz)
+                """, "GRANT SELECT ON sample.bounds_248 TO bi_reader", """
+                INSERT INTO sample.bounds_248 VALUES
+                    (1, '4714-11-24 BC', '4714-11-24 BC', '4714-11-24 00:00:00+00 BC'),
+                    (2, '0001-01-01 BC', '0001-01-01 BC', '0001-01-01 12:00:00+00 BC'),
+                    (3, '2024-01-01', '2024-01-01', '2024-01-01 12:00:00+00'),
+                    (4, '300000-01-01', '294276-12-31 23:59:59', '294276-12-31 23:59:59+00'),
+                    (5, '300000-01-01', NULL, NULL),
+                    (6, '300000-04-01', NULL, NULL),
+                    (7, '5874897-12-31', NULL, NULL)
                 """);
     }
 
     @AfterAll
     static void dropFixture() throws SQLException {
-        SamplePg.asSuperuser("DROP TABLE IF EXISTS sample.special_248");
+        SamplePg.asSuperuser("DROP TABLE IF EXISTS sample.special_248, sample.bounds_248");
     }
 
     long datasource(String zone) {
@@ -118,6 +129,41 @@ class PgSpecialValuesIT {
         QueryResult result = run(datasource("UTC"), projection, new Condition.Compare(ID, Condition.Operator.EQ, 1L),
                 List.of());
         assertThat(result.rows()).containsExactly(row(null, null, null));
+    }
+
+    @Test
+    void extremeDatesKeepDistinctGroupsAlongsideOrdinaryDates() {
+        long source = datasource("Europe/London");
+        var ordinary = row(LocalDate.of(2024, 1, 1), 1L); // Monday, also the start of every larger interval.
+        for (TimeGrain grain : TimeGrain.values()) {
+            var rows = buckets(source, D, grain);
+            if (grain == TimeGrain.YEAR) {
+                assertThat(rows).containsExactly(row(null, 1L), row(null, 1L), ordinary, row(null, 3L), row(null, 1L));
+            } else {
+                assertThat(rows).containsExactly(row(null, 1L), row(null, 1L), ordinary,
+                        row(null, 2L), row(null, 1L), row(null, 1L));
+            }
+        }
+    }
+
+    @Test
+    void timestampExtremesCanCrossTheLocalTimestampRangeInEitherDirection() {
+        long west = datasource("America/Los_Angeles");
+        long east = datasource("Asia/Singapore");
+        for (TimeGrain grain : TimeGrain.values()) {
+            for (var rows : List.of(buckets(west, T, grain), buckets(west, Z, grain), buckets(east, Z, grain))) {
+                assertThat(rows).containsExactly(row(null, 1L), row(null, 1L), row(LocalDate.of(2024, 1, 1), 1L),
+                        row(null, 1L));
+            }
+        }
+    }
+
+    List<List<Object>> buckets(long datasource, ColumnRef column, TimeGrain grain) {
+        Projection projection = new Projection.Aggregated(List.of(new Projection.Dimension(column, grain)),
+                List.of(new Projection.Measure(ID, Aggregation.COUNT)));
+        QueryIr ir = new QueryIr(datasource, new Source.Table("sample", "bounds_248"), projection,
+                new Condition.IsNull(column, true), List.of(SortKey.asc(0)), 10);
+        return queries.run(ir, new QueryContext(1, Role.EDITOR, QueryEntry.CHART_DATA)).rows();
     }
 
     @Test
