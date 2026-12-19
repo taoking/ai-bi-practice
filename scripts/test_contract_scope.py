@@ -187,6 +187,19 @@ class MainTest(unittest.TestCase):
                 mock.patch.object(cs.Path, "read_text", return_value="{}"):
             self.assertEqual(cs.main(["--sprint", "2", "--contract", "x.json", "--actual", "y.json"]), 2)
 
+    def test_report_errors_exit_2(self):
+        for stage in ("render", "write"):
+            with self.subTest(stage=stage), \
+                    mock.patch.object(cs, "load_contract"), \
+                    mock.patch.object(cs.Path, "read_text", return_value="{}"), \
+                    mock.patch.object(cs, "check", return_value={"diff": []}), \
+                    mock.patch.object(cs, "render", return_value="report") as render, \
+                    mock.patch.object(cs.Path, "write_text") as write:
+                failing = render if stage == "render" else write
+                failing.side_effect = OSError(stage)
+                self.assertEqual(cs.main(["--sprint", "2", "--report", "report.md"]), 2)
+                failing.assert_called_once()
+
 
 class ScopeTest(unittest.TestCase):
     """The four acceptance steps of 架构 §5.2, with oasdiff stubbed out."""
