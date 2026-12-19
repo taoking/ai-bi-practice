@@ -81,9 +81,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   /**
    * Restores the session after a page load via GET /api/auth/me (US-03). Called by the
-   * router guard before every navigation; only the first call hits the backend, and
-   * concurrent calls share it. 401 means "not logged in". Other errors (backend down)
-   * also leave the user logged out, but are rethrown once so the caller can show them.
+   * router guard before navigation. Concurrent calls share a request. Cache a user or
+   * a confirmed 401, but surface temporary failures and retry on the next navigation.
    */
   function ensureLoaded(): Promise<void> {
     if (loaded.value) return Promise.resolve()
@@ -92,13 +91,13 @@ export const useAuthStore = defineStore('auth', () => {
         .getCurrentUser()
         .then((me) => {
           user.value = me
+          loaded.value = true
         })
         .catch((e: unknown) => {
-          user.value = null
-          if (!isApiError(e) || e.code !== 'UNAUTHENTICATED') throw e
+          if (!isApiError(e) || e.status !== 401) throw e
+          clear()
         })
         .finally(() => {
-          loaded.value = true
           loading = null
         })
     }

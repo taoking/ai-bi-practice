@@ -58,7 +58,8 @@ export function installGuards(router: Router): InstalledGuards {
     pending = to
     const auth = useAuthStore()
     try {
-      await auth.ensureLoaded()
+      // The redirect to login belongs to the same navigation. Avoid a second /me and toast.
+      if (to.name !== LOGIN_ROUTE || !to.redirectedFrom) await auth.ensureLoaded()
     } catch (e) {
       // Backend unreachable: say so, then carry on as logged out.
       handleApiError(e)
@@ -79,7 +80,8 @@ export function installGuards(router: Router): InstalledGuards {
   })
 
   // Called for completed, aborted and cancelled navigations, not for ones that threw.
-  router.afterEach((to) => {
+  router.afterEach((to, _from, failure) => {
+    if (!failure) document.title = to.meta.title ?? 'BI'
     if (pending !== to) return
     pending = null
     settle(to)

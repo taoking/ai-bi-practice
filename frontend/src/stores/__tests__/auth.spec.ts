@@ -117,14 +117,20 @@ describe('ensureLoaded (US-03: restore after refresh)', () => {
     expect(auth.loaded).toBe(true)
   })
 
-  it('rethrows other errors once, then stays logged out', async () => {
-    api.getCurrentUser.mockRejectedValue(backendUnavailable())
+  it('shares the failed request and retries once for concurrent callers', async () => {
+    const error = backendUnavailable()
+    api.getCurrentUser.mockRejectedValueOnce(error).mockResolvedValue(currentUsers.EDITOR)
     const auth = useAuthStore()
 
-    await expect(auth.ensureLoaded()).rejects.toMatchObject({ code: 'BACKEND_UNAVAILABLE' })
-    await expect(auth.ensureLoaded()).resolves.toBeUndefined()
-    expect(auth.isLoggedIn).toBe(false)
+    const results = await Promise.allSettled([auth.ensureLoaded(), auth.ensureLoaded()])
+    expect(results).toEqual(Array(2).fill({ status: 'rejected', reason: error }))
+    expect(auth.loaded).toBe(false)
     expect(api.getCurrentUser).toHaveBeenCalledOnce()
+
+    await Promise.all([auth.ensureLoaded(), auth.ensureLoaded()])
+    expect(auth.user).toEqual(currentUsers.EDITOR)
+    expect(auth.loaded).toBe(true)
+    expect(api.getCurrentUser).toHaveBeenCalledTimes(2)
   })
 })
 
