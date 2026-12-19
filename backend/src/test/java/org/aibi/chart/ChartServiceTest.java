@@ -89,7 +89,7 @@ class ChartServiceTest {
         datasets = mock(DatasetDirectory.class);
         users = mock(UserDirectory.class);
         service = new ChartService(repository, queries, fieldUsageWriter, queryService, datasets, users,
-                new OwnershipGuard(), new ReferenceRegistry(List.of()), Clock.fixed(NOW, ZoneOffset.UTC));
+                new OwnershipGuard(), new ReferenceRegistry(List.of()), Clock.fixed(NOW, ZoneOffset.UTC), JSON);
     }
 
     @Test

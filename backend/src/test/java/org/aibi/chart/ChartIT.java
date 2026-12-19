@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.aibi.TestcontainersConfig;
+import org.aibi.chart.api.ChartDirectory;
 import org.aibi.common.crypto.CredentialCipher;
 import org.aibi.common.persistence.IntegrityViolations;
 import org.aibi.dataset.api.DatasetDirectory;
@@ -44,6 +45,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -56,7 +58,9 @@ import tools.jackson.databind.json.JsonMapper;
 @Import({TestcontainersConfig.class, ChartIT.SaveHooks.class})
 class ChartIT {
 
-    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .build();
     private static final AtomicInteger SEQUENCE = new AtomicInteger();
     private static final String USER_PASSWORD = "Pass-word-1";
 
@@ -80,6 +84,9 @@ class ChartIT {
 
     @Autowired
     DatasetDirectory datasetDirectory;
+
+    @Autowired
+    ChartDirectory chartDirectory;
 
     @Autowired
     SaveHooks hooks;
@@ -157,6 +164,41 @@ class ChartIT {
     }
 
     // ---- US-51: CRUD, spec normalization, DatasetDirectory -------------------------------------
+
+    @Test
+    void createAndUpdatePreserveDecimalTargetAndFilterInJsonbDetailAndSnapshot() throws Exception {
+        DatasetFixture orders = createDataset(admin, pgDatasourceId, "精确金额数据集", "sales_orders");
+        long amount = orders.field("amount");
+        // Adjacent decimals that would collapse to the same double.
+        BigDecimal first = new BigDecimal("123.456789012345678901");
+        BigDecimal second = new BigDecimal("123.456789012345678902");
+        Map<String, Object> spec = new LinkedHashMap<>(kpiSpec(orders.id(), amount));
+        spec.put("options", Map.of("target", first));
+        spec.put("filters", List.of(Map.of("fieldId", amount, "operator", "EQ", "values", List.of(second))));
+        JsonNode created = createChart(admin, "精确金额", spec);
+        long id = created.get("id").asLong();
+        assertSavedDecimals(id, created, first, second);
+
+        spec.put("options", Map.of("target", second));
+        spec.put("filters", List.of(Map.of("fieldId", amount, "operator", "EQ", "values", List.of(first))));
+        JsonNode updated = ok(admin.send(putJson("/api/charts/" + id, Map.of(
+                "name", "修改精确金额", "spec", spec, "version", created.get("version").asLong()))));
+        assertSavedDecimals(id, updated, second, first);
+    }
+
+    private void assertSavedDecimals(long id, JsonNode response, BigDecimal target, BigDecimal filter) throws Exception {
+        JsonNode stored = JSON.readTree(jdbc.sql("SELECT spec::text FROM chart WHERE id = ?")
+                .param(id).query(String.class).single());
+        JsonNode detail = ok(admin.send(get("/api/charts/" + id)));
+        JsonNode snapshot = chartDirectory.find(id).orElseThrow().spec();
+        Map.of("response", response.get("spec"), "jsonb", stored, "detail", detail.get("spec"), "snapshot", snapshot)
+                .forEach((source, spec) -> {
+                    assertThat(spec.at("/options/target").decimalValue()).as("%s target", source)
+                            .isEqualByComparingTo(target);
+                    assertThat(spec.at("/filters/0/values/0").decimalValue()).as("%s filter", source)
+                            .isEqualByComparingTo(filter);
+                });
+    }
 
     @Test
     void crudCreatesNormalizesGetsUpdatesAcrossDatasetsAndDeletesCharts() throws Exception {
