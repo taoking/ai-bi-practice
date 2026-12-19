@@ -14,6 +14,7 @@ import org.aibi.chart.api.ChartSummary;
 import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.ValidationFailedException;
 import org.aibi.common.type.DataType;
+import org.aibi.common.type.JsonNumbers;
 import org.aibi.query.spec.SpecValidator;
 import org.aibi.query.spi.DatasetLookup;
 import org.springframework.stereotype.Component;
@@ -253,7 +254,7 @@ class DashboardValidator {
     /**
      * Parses a JSON scalar node into {@code String}, {@code Long}, {@code BigDecimal}, or {@code Boolean} (matching
      * {@code ChartSpecParser.parseScalar} so {@code SpecValidator.valueMatchesType} accepts it directly). Returns
-     * {@code null} for JSON {@code null}, objects, arrays, or non-finite numbers.
+     * {@code null} for JSON {@code null}, objects, arrays, or numbers outside the supported range.
      */
     static Object parseScalar(JsonNode node) {
         if (node == null || node.isNull()) {
@@ -266,7 +267,7 @@ class DashboardValidator {
             return node.booleanValue();
         }
         if (node.isNumber()) {
-            if (node.isFloatingPointNumber() && !Double.isFinite(node.doubleValue())) {
+            if (!JsonNumbers.fitsJsonb(node)) {
                 return null;
             }
             if (node.isIntegralNumber() && node.canConvertToLong()) {

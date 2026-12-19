@@ -37,6 +37,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -458,16 +459,47 @@ class DashboardIT {
     // ---- 6. Dual-DB (PG & MySQL) chart data, global filters, expected.json & filter values -----
 
     @Test
-    void savedDecimalChartFilterMatchesThroughRepositoryAndDashboardSnapshot() throws Exception {
-        BigDecimal exact = new BigDecimal("9007199254740992.1");
+    void rejectsDecimalExpansionBeforeSavingChartOrDashboard() throws Exception {
+        DatasetFixture ds = createSqlDataset(pgDatasourceId, "指数边界数据",
+                "SELECT DISTINCT 1.1 AS amount FROM \"sample\".\"products\"");
+        long amount = ds.field("amount");
+        for (String input : List.of("1e-1001", "1e-1100", "1e-16384", "1e-2147483647", "1e309", "1e131072")) {
+            BigDecimal value = new BigDecimal(input);
+            Map<String, Object> spec = new HashMap<>(kpiCountSpec(ds.id(), amount));
+            spec.put("filters", List.of(Map.of("fieldId", amount, "operator", "EQ", "values", List.of(value))));
+            assertInvalidDecimal(spec, "filters[0].values[0]");
+            spec.remove("filters");
+            spec.put("options", Map.of("target", value));
+            assertInvalidDecimal(spec, "options.target");
+            assertValidationError(admin.send(postJson("/api/dashboards", Map.of(
+                    "name", "指数默认值", "layout", List.of(), "filters", List.of(
+                            selectFilter("price", "金额", false, ds.id(), amount, List.of(), List.of(value)))))),
+                    "filters[0].defaultValues[0]", "TYPE_MISMATCH");
+        }
+    }
+
+    private void assertInvalidDecimal(Map<String, Object> spec, String path) throws Exception {
+        HttpResponse<String> response = admin.send(postJson("/api/charts", Map.of("name", "指数图表", "spec", spec)));
+        assertError(response, 422, "CHART_SPEC_INVALID");
+        JsonNode details = JSON.readTree(response.body()).get("details");
+        assertThat(details.get("path").asString()).isEqualTo(path);
+        assertThat(details.get("reason").asString()).isEqualTo("INVALID_STRUCTURE");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"9007199254740992.1", "-1e-1000"})
+    void savedDecimalChartFilterMatchesThroughRepositoryAndDashboardSnapshot(String input) throws Exception {
+        BigDecimal exact = new BigDecimal(input);
         DatasetFixture ds = createSqlDataset(pgDatasourceId, "精确图表数据",
-                "SELECT DISTINCT 9007199254740992.1 AS amount FROM \"sample\".\"products\"");
+                "SELECT DISTINCT " + exact + " AS amount FROM \"sample\".\"products\"");
         long amount = ds.field("amount");
         Map<String, Object> spec = new HashMap<>(kpiCountSpec(ds.id(), amount));
         spec.put("filters", List.of(Map.of("fieldId", amount, "operator", "EQ", "values", List.of(exact))));
+        spec.put("options", Map.of("target", exact));
         long chart = createChart(admin, "精确图表", spec).get("id").asLong();
         String path = "/api/charts/" + chart;
         JsonNode saved = okStatus(admin.send(get(path)), 200);
+        assertThat(saved.at("/spec/options/target").decimalValue()).isEqualByComparingTo(exact);
         assertThat(saved.at("/spec/filters/0/values/0").decimalValue()).isEqualByComparingTo(exact);
         assertThat(okStatus(admin.send(get(path + "/data")), 200).at("/rows/0/0").asLong()).isOne();
 
@@ -496,6 +528,9 @@ class DashboardIT {
                 List.of(filterVal("price", List.of(exact))))), 200);
         JsonNode miss = okStatus(admin.send(postChartData(dash, chart,
                 List.of(filterVal("price", List.of(new BigDecimal("9007199254740992.2")))))), 200);
+        assertValidationError(admin.send(postChartData(dash, chart,
+                List.of(filterVal("price", List.of(new BigDecimal("1e-1100")))))),
+                "filterValues[0].values[0]", "TYPE_MISMATCH");
         assertThat(match.at("/rows/0/0").asLong()).isOne();
         assertThat(miss.at("/rows/0/0").asLong()).isZero();
     }
