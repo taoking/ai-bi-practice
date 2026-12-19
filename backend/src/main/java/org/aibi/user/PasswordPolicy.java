@@ -18,6 +18,10 @@ public final class PasswordPolicy {
     private PasswordPolicy() {
     }
 
+    static boolean exceedsByteLimit(String password) {
+        return password.getBytes(StandardCharsets.UTF_8).length > MAX_UTF8_BYTES;
+    }
+
     /**
      * Empty when the password follows the rule, otherwise the reason in Chinese. The reason never contains
      * the password. Length counts characters (code points), not UTF-16 units.
@@ -30,7 +34,7 @@ public final class PasswordPolicy {
         if (length < MIN_LENGTH || length > MAX_LENGTH) {
             return Optional.of(MESSAGE);
         }
-        if (password.getBytes(StandardCharsets.UTF_8).length > MAX_UTF8_BYTES) {
+        if (exceedsByteLimit(password)) {
             return Optional.of(MESSAGE);
         }
         boolean letter = password.chars().anyMatch(c -> (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'));

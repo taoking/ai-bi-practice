@@ -59,6 +59,11 @@ class DefaultUserDirectory implements UserDirectory {
         Optional<User> found = username != null && User.USERNAME.matcher(username).matches()
                 ? users.findByUsernameIgnoreCase(username)
                 : Optional.empty();
+        // Keep one comparison even when the input is outside BCrypt's supported range.
+        if (PasswordPolicy.exceedsByteLimit(rawPassword)) {
+            passwords.matches("dummy", unknownUserHash);
+            return LoginCheck.BAD_CREDENTIALS;
+        }
         boolean matches = passwords.matches(rawPassword, found.map(User::passwordHash).orElse(unknownUserHash));
         if (found.isEmpty() || !matches) {
             return LoginCheck.BAD_CREDENTIALS;

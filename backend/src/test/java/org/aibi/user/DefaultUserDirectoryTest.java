@@ -60,6 +60,32 @@ class DefaultUserDirectoryTest {
                 accepted -> assertThat(accepted.sessionEpoch()).isEqualTo(2));
     }
 
+    @Test
+    void acceptsMatchingPasswordAtUtf8ByteLimit() {
+        String password = "密".repeat(22) + "Abc123";
+        when(users.findByUsernameIgnoreCase("admin")).thenReturn(Optional.of(new User(1L, "admin", "Admin",
+                Role.ADMIN, true, "{bcrypt}admin", null, 2, 0L, null, null)));
+        when(passwords.matches(password, "{bcrypt}admin")).thenReturn(true);
+        DefaultUserDirectory directory = new DefaultUserDirectory(users, queries, passwords);
+
+        assertThat(directory.checkLogin("admin", password)).isInstanceOf(LoginCheck.Accepted.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"active", "disabled", "unknown"})
+    void overByteLimitAlwaysFailsAfterOneComparison(String username) {
+        if (!username.equals("unknown")) {
+            when(users.findByUsernameIgnoreCase(username)).thenReturn(Optional.of(new User(1L, username, "User",
+                    Role.ADMIN, username.equals("active"), "{bcrypt}user", null, 2, 0L, null, null)));
+        }
+        when(passwords.encode(anyString())).thenReturn("{bcrypt}unknown");
+        when(passwords.matches(anyString(), anyString())).thenReturn(true);
+        DefaultUserDirectory directory = new DefaultUserDirectory(users, queries, passwords);
+
+        assertThat(directory.checkLogin(username, "密".repeat(22) + "Abc1234")).isEqualTo(LoginCheck.BAD_CREDENTIALS);
+        verify(passwords, times(1)).matches(anyString(), anyString());
+    }
+
     /** PR #80 review: display names come from a two-column query, the aggregate (with password_hash) is not read. */
     @Test
     void displayNamesDoNotLoadTheAggregate() {
