@@ -32,6 +32,16 @@ class CommitEmailsTest(unittest.TestCase):
             self.assertEqual(list(violations(USER, USER, message)), ["co-author"])
 
     @patch("subprocess.check_output")
+    def test_indented_continuations_do_not_leak(self, log):
+        for indent in (b" ", b"\t"):
+            message = b"Co-authored-by: Bot <" + BOT + b">\n" + indent + b"X <" + PRIVATE + b">"
+            log.return_value = b"\0".join([b"a"*40, USER, USER, message, b""])
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main("base", "head"), 1)
+            self.assertIn("invalid co-author", output.getvalue())
+            self.assertNotIn("secret", output.getvalue())
+
+    @patch("subprocess.check_output")
     def test_entire_range_without_disclosure(self, log):
         log.return_value = b"\0".join([
             b"a"*40, PRIVATE, USER, b"msg", b"b"*40, USER, PRIVATE,

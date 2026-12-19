@@ -12,12 +12,16 @@ def violations(author, committer, message):
         yield "author"
     if not ALLOWED.fullmatch(committer):
         yield "committer"
-    for line in message.splitlines():
+    lines = message.splitlines()
+    for index, line in enumerate(lines):
         marker = COAUTHOR.match(line)
         if marker:
             value = line[marker.end():].strip()
             match = re.fullmatch(rb"[^<>@]*<([^<>]+)>", value)
-            if not match or not ALLOWED.fullmatch(match[1]):
+            # Git treats indented lines as part of the preceding trailer.
+            following = lines[index + 1] if index + 1 < len(lines) else b""
+            continued = following.startswith((b" ", b"\t")) and following.strip()
+            if continued or not match or not ALLOWED.fullmatch(match[1]):
                 yield "co-author"
 
 
