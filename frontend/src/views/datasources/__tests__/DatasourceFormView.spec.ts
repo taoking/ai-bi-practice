@@ -240,6 +240,24 @@ describe('DatasourceFormView: connection test (US-11)', () => {
     expect(result.text()).not.toContain('wrong')
   })
 
+  it.each(['test-connection', 'datasource-submit'])('shows the same restricted target warning for %s', async (action) => {
+    const message = '不允许连接此数据源目标'
+    if (action === 'test-connection') {
+      api.testDatasourceConnection.mockResolvedValue({ success: false, failure: { reason: 'TARGET_FORBIDDEN', message } })
+    } else {
+      api.createDatasource.mockRejectedValue(new ApiError(422, { code: 'DATASOURCE_TARGET_FORBIDDEN', message }))
+    }
+    const wrapper = mountForm()
+    await flushPromises()
+    await fill(wrapper, { ...VALID, host: '169.254.169.254' })
+    await click(wrapper, action)
+
+    const result = wrapper.get('[data-test="check-failed"]')
+    expect(result.text()).toContain('连接失败：数据源目标受限')
+    expect(result.get('[data-test="check-message"]').text()).toBe(message)
+    expect(push).not.toHaveBeenCalled()
+  })
+
   it('checks only the connection fields first, and does not call the backend when they are invalid', async () => {
     const wrapper = mountForm()
     await flushPromises()
@@ -375,11 +393,6 @@ describe('DatasourceFormView: read-only check (US-12)', () => {
       new ApiError(422, { code: 'DATASOURCE_CONNECTION_FAILED', message: '无法连接到主机', details: { reason: 'HOST_UNREACHABLE' } }),
       'check-failed',
       '主机不可达或端口拒绝连接',
-    ],
-    [
-      new ApiError(422, { code: 'DATASOURCE_TARGET_FORBIDDEN', message: '不能把系统元数据库接为数据源' }),
-      'check-failed',
-      '不能接入系统元数据库',
     ],
   ])('save rejected with %s shows it in the result area', async (error, test, text) => {
     api.createDatasource.mockRejectedValue(error)
