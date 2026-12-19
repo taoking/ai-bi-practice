@@ -1,7 +1,7 @@
 # ADR-003 SQL 生成用自研小构造器
 
 - 状态：已接受（G2，2026-11-30，见[关口记录](../07-工作流/关口记录.md)）
-- 日期：2026-11-30（第 2 版：按 PR #13 第 1 轮评审补 `ValidatedSql` 的方言绑定与占位符规则、明细投影）；2026-12-04 第 3 版（#104：按 Sprint 2 的实现回写结构表、规则 5～7，新增规则 10、11；决策不变）；2026-12-07 第 4 版（#191：根据 #181、#182 同步 SQL 子查询和候选值搜索实现）
+- 日期：2026-11-30（第 2 版：按 PR #13 第 1 轮评审补 `ValidatedSql` 的方言绑定与占位符规则、明细投影）；2026-12-04 第 3 版（#104：按 Sprint 2 的实现回写结构表、规则 5～7，新增规则 10、11；决策不变）；2026-12-07 第 4 版（#191：根据 #181、#182 同步 SQL 子查询和候选值搜索实现）；2026-12-19 第 5 版（#248：同步规则 7 的 PG 时间截断实现）
 - 关联：issue #11；G1 第 8 题（已选"自研小构造器，jOOQ 备选"）；[方案选项对比](../01-方案探索/方案选项对比.md) §6.3；[PRD](../03-设计/PRD.md) US-21、US-22、US-23、US-33；功能 QE-02、QE-03、QE-04
 
 ## 背景
@@ -45,11 +45,11 @@ v1 要生成的 SQL 形态有限：SELECT 投影和聚合、WHERE（等于、比
    - **排序键是 GROUP BY 里的表达式、又不是普通列时**（现在只有时间桶），MySQL 改写成 `ANY_VALUE(表达式) IS NULL, 表达式 ASC|DESC`（#97）：`sql_mode` 含 `ONLY_FULL_GROUP_BY`（ADR-006 第二节第 3 条固定开着），`ORDER BY DATE(x) IS NULL` 里的 `x` 没有分组，会报 1055；`ANY_VALUE` 只跳过这项检查，不做聚合（`mysql:8.4.13` 实测）。方言方法是 `Dialect.renderGroupedNullsLast`，PG 的实现与 `renderNullsLast` 相同；`SqlRenderer` 只在上述情况调用它，普通列的写法和 golden 文件不变。
    - **限制**（PR #128 评审）：判断"是不是 GROUP BY 里的表达式"靠 `Expr` 的结构相等。分组表达式一旦带绑定参数 `?`（以后的计算字段等），`ONLY_FULL_GROUP_BY` 本来就认不出两处 `?` 是同一个表达式，参数还要在 SELECT、GROUP BY、ORDER BY 里重复绑定 3 次；到时改成按输出列别名或序号排序（要改渲染器"重复表达式、不用别名"的约定，规则 11），不要沿用 `ANY_VALUE`。
 7. **时间截断**（周一为一周开始，返回区间第一天）：
-   - PG：`date_trunc('week' | 'month' | 'quarter' | 'year' | 'day', 列)::date`，ISO 周本身就从周一开始。
+   - PG：`date_trunc('week' | 'month' | 'quarter' | 'year' | 'day', CAST(列 AS timestamp))::date`，ISO 周本身就从周一开始。
    - MySQL：日 `DATE(列)`；周 `DATE_SUB(DATE(列), INTERVAL WEEKDAY(列) DAY)`；月 `CAST(DATE_FORMAT(列, '%Y-%m-01') AS DATE)`；季 `DATE_ADD(MAKEDATE(YEAR(列), 1), INTERVAL (QUARTER(列) - 1) QUARTER)`（`MAKEDATE(...) + INTERVAL ...` 的函数写法，放进排序键这类更大的表达式里不会有优先级问题，#97）；年 `MAKEDATE(YEAR(列), 1)`。
    - 带时区的时间戳先按 PRD US-24 换算到数据源时区再截断。做法：每次查询把会话时区设成数据源时区（PG `set_config('TimeZone', ?, true)`，MySQL `SET time_zone = ?`，非 UTC 要求时区表、保存数据源时检查，见[架构](../03-设计/架构.md) §2.7.2、§2.8），SQL 里不做时区换算。`TimeGrainQueryIT` 已验证 `paid_at`（PG `timestamptz` / MySQL `TIMESTAMP`）在 `UTC`、`Asia/Shanghai` 下按天、按月截断两库一致（#97）。
    - 以上写法已用 PRD US-23 的边界日期在 `postgres:18.7`、`mysql:8.4.13` 上测过（`TimeGrainQueryIT`，#97）。
-   - **已知问题（修复在 #89）**：PG 对 `date` 列用 `date_trunc` 时选的是 `date_trunc(text, timestamptz)`，会先按会话时区把 `date` 转成 `timestamptz`，在跳过一整天的时区里会偏移一天（`Pacific/Apia` 下 `date_trunc('day', DATE '2011-12-30')::date` 得到 `2011-12-31`，PR #128 评审实测）。常见时区（含 `Asia/Shanghai`）不受影响；负偏移时区还没专门测。
+   - **PG 边界（#248）**：显式转换避免 DATE 经会话时区隐式转换后跳日，已验证 `Pacific/Apia` 的 2011-12-30 和 `America/Los_Angeles` 的边界日期。超出 timestamp 上限的日期直接用日期运算分组。最早可表示日期所在月、季度和年的起点越界，使用该最早日期作为分组键。无穷日期保留原分组。
 8. **子查询一律带别名**（PG 15 及以前要求子查询有别名）。
 9. **不生成多条语句**，渲染结果里不含分号（渲染器输出前断言引号外没有 `;`）。
 10. **`LIMIT` 用整数字面量**（如 `LIMIT 101`），不用 `?`：它来自 IR 的 `int`，不是用户字符串，方言的 `renderLimit(int)` 只拼整数（#94）。实际取 `limit + 1` 行，多出的一行只用来判断 `truncated`；执行器另设 `setMaxRows(limit + 1)` 兜底（ADR-006 第三节）。
