@@ -24,9 +24,9 @@ import org.aibi.common.type.DataType;
  *   <tr><td>{@code BOOLEAN}</td><td>{@code Boolean}</td></tr>
  * </table>
  *
- * {@code UNKNOWN} columns cannot be filtered. Comparisons are literal: turning a date-only value on a
- * {@code DATETIME} field into a half-open range (openapi.yaml {@code Filter}) is done before the IR, so the
- * IR holds {@code >= d 00:00 AND < d+1 00:00}.
+ * {@code UNKNOWN} columns cannot be filtered. {@code SpecToIr} calls {@link TemporalFilters} to expand date-only
+ * values on {@code DATETIME} fields before building the IR. Equality normally becomes
+ * {@code >= d 00:00 AND < d+1 00:00}; for 9999-12-31 the upper bound is inclusive at 23:59:59.999999.
  */
 public sealed interface Condition {
 

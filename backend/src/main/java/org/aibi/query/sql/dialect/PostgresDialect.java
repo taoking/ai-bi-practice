@@ -1,6 +1,7 @@
 package org.aibi.query.sql.dialect;
 
 import java.sql.SQLException;
+import java.util.Locale;
 import java.util.Objects;
 
 import org.aibi.common.error.ErrorCode;
@@ -54,22 +55,47 @@ public final class PostgresDialect implements Dialect {
     }
 
     /**
-     * {@code date_trunc('<grain>', expression)::date} (ADR-003 rule 7). PG's {@code week} is the ISO week, which
-     * starts on Monday. A {@code timestamptz} is truncated in the session time zone, which is the datasource zone
-     * (架构 §2.8.1); a {@code date} argument goes through {@code timestamptz} in that same zone and comes back as
-     * the same date, so DATE columns do not move with the zone. {@code NULL} stays {@code NULL}.
+     * PG weeks start on Monday (ADR-003 rule 7). Cast to timestamp without time zone to keep DATE
+     * independent of the session zone, even on skipped days (Pacific/Apia, 2011-12-30). Otherwise PG
+     * implicitly converts DATE to timestamptz. The cast preserves timestamp and converts timestamptz
+     * to the datasource's local time via the session zone (架构 §2.8.1). NULL stays NULL.
      */
     @Override
     public String renderTimeBucket(String expression, TimeGrain grain) {
         Objects.requireNonNull(expression, "expression");
-        String field = switch (grain) {
-            case DAY -> "day";
-            case WEEK -> "week";
-            case MONTH -> "month";
-            case QUARTER -> "quarter";
-            case YEAR -> "year";
+        String date = "CAST(" + expression + " AS date)";
+        String field = grain.name().toLowerCase(Locale.ROOT);
+        String bucket = "date_trunc('" + field + "', CAST(" + expression + " AS timestamp))::date";
+
+        // DATE reaches 5874897 AD. Even a timestamptz can cross the timestamp limits in local time.
+        // Compare as dates first, so the CASE never evaluates a failing cast for those rows.
+        // PG's first day (Julian day 0) is a Monday. Its month, quarter and year start before
+        // PG's date range: use that first day as their group key. No other bucket shares it.
+        String lowerBound = switch (grain) {
+            case DAY, WEEK -> "DATE '4714-11-24 BC'";
+            case MONTH -> "DATE '4714-12-01 BC'";
+            case QUARTER, YEAR -> "DATE '4713-01-01 BC'";
         };
-        return "date_trunc('" + field + "', " + expression + ")::date";
+        String firstBucket = switch (grain) {
+            case DAY, WEEK -> date; // Only possible for a local date just before Julian day 0.
+            case MONTH, QUARTER, YEAR -> "DATE '4714-11-24 BC'";
+        };
+        return "(CASE WHEN " + date + " BETWEEN " + lowerBound + " AND DATE '294276-12-31' THEN " + bucket
+                + " WHEN NOT isfinite(" + date + ") THEN " + date
+                + " WHEN " + date + " < " + lowerBound + " THEN " + firstBucket
+                + " ELSE " + lateDateBucket(date, grain) + " END)";
+    }
+
+    /** Keep distinct group keys above the timestamp range using only DATE operations. */
+    private static String lateDateBucket(String date, TimeGrain grain) {
+        return switch (grain) {
+            case DAY -> date;
+            case WEEK -> date + " - (EXTRACT(ISODOW FROM " + date + ")::int - 1)";
+            case MONTH -> date + " - (EXTRACT(DAY FROM " + date + ")::int - 1)";
+            case QUARTER -> "make_date(EXTRACT(YEAR FROM " + date + ")::int, (EXTRACT(MONTH FROM " + date
+                    + ")::int - 1) / 3 * 3 + 1, 1)";
+            case YEAR -> date + " - (EXTRACT(DOY FROM " + date + ")::int - 1)";
+        };
     }
 
     @Override

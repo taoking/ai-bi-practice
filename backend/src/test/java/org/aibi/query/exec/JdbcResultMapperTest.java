@@ -101,9 +101,19 @@ class JdbcResultMapperTest {
     @Test
     void decimalsKeepTheirScale() throws SQLException {
         BigDecimal avg = new BigDecimal("0.000000123400000000000000000000");
+        when(rs.getString(1)).thenReturn(avg.toPlainString());
         when(rs.getBigDecimal(1)).thenReturn(avg);
 
         assertThat(read(DataType.DECIMAL, DatabaseKind.MYSQL)).isSameAs(avg);
+    }
+
+    @Test
+    void finiteDecimalReadErrorsPropagate() throws SQLException {
+        when(rs.getString(1)).thenReturn("1.20");
+        SQLException failure = new SQLException("read failed");
+        when(rs.getBigDecimal(1)).thenThrow(failure);
+
+        assertThatThrownBy(() -> read(DataType.DECIMAL, DatabaseKind.POSTGRESQL)).isSameAs(failure);
     }
 
     @Test

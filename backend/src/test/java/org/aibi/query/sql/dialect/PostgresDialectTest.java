@@ -69,8 +69,8 @@ class PostgresDialectTest {
     void nullsSortLastInBothDirections() {
         assertThat(pg.renderNullsLast("\"a\"", OrderItem.Direction.ASC)).isEqualTo("\"a\" ASC NULLS LAST");
         assertThat(pg.renderNullsLast("SUM(\"a\")", OrderItem.Direction.DESC)).isEqualTo("SUM(\"a\") DESC NULLS LAST");
-        assertThat(pg.renderGroupedNullsLast("date_trunc('week', \"a\")::date", OrderItem.Direction.ASC))
-                .isEqualTo("date_trunc('week', \"a\")::date ASC NULLS LAST");
+        assertThat(pg.renderGroupedNullsLast("date_trunc('week', CAST(\"a\" AS timestamp))::date", OrderItem.Direction.ASC))
+                .isEqualTo("date_trunc('week', CAST(\"a\" AS timestamp))::date ASC NULLS LAST");
     }
 
     @Test
@@ -105,13 +105,13 @@ class PostgresDialectTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
-            "DAY     | date_trunc('day', \"order_date\")::date",
-            "WEEK    | date_trunc('week', \"order_date\")::date",
-            "MONTH   | date_trunc('month', \"order_date\")::date",
-            "QUARTER | date_trunc('quarter', \"order_date\")::date",
-            "YEAR    | date_trunc('year', \"order_date\")::date"})
+            "DAY     | date_trunc('day', CAST(\"order_date\" AS timestamp))::date",
+            "WEEK    | date_trunc('week', CAST(\"order_date\" AS timestamp))::date",
+            "MONTH   | date_trunc('month', CAST(\"order_date\" AS timestamp))::date",
+            "QUARTER | date_trunc('quarter', CAST(\"order_date\" AS timestamp))::date",
+            "YEAR    | date_trunc('year', CAST(\"order_date\" AS timestamp))::date"})
     void timeBucketsTruncateToADate(TimeGrain grain, String sql) {
-        assertThat(pg.renderTimeBucket("\"order_date\"", grain)).isEqualTo(sql);
+        assertThat(pg.renderTimeBucket("\"order_date\"", grain)).contains(" THEN " + sql + " WHEN ");
     }
 
     @ParameterizedTest
@@ -119,7 +119,7 @@ class PostgresDialectTest {
     void timeBucketsOnlyWrapTheRenderedExpression(TimeGrain grain) {
         String sql = pg.renderTimeBucket("\"a\"\"b\"", grain);
 
-        assertThat(sql).contains(", \"a\"\"b\")").doesNotContain("?").doesNotContain(";");
+        assertThat(sql).contains(", CAST(\"a\"\"b\" AS timestamp))").doesNotContain("?").doesNotContain(";");
         assertThatThrownBy(() -> pg.renderTimeBucket(null, grain)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> pg.renderTimeBucket("\"x\"", null)).isInstanceOf(NullPointerException.class);
     }

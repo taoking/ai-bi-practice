@@ -126,9 +126,19 @@ class TimeGrainQueryIT {
     @Autowired
     JsonMapper json;
 
+    static long pgApia;
+    static long pgLosAngeles;
+    static long mysqlLosAngeles;
+
     @BeforeEach
     void datasources() {
         if (ids == null) {
+            pgApia = save("q248-pg-apia", "POSTGRESQL", SamplePg.host(), SamplePg.port(), SamplePg.DATABASE,
+                    SamplePg.READER, SamplePg.READER_PASSWORD, "Pacific/Apia");
+            pgLosAngeles = save("q248-pg-la", "POSTGRESQL", SamplePg.host(), SamplePg.port(), SamplePg.DATABASE,
+                    SamplePg.READER, SamplePg.READER_PASSWORD, "America/Los_Angeles");
+            mysqlLosAngeles = save("q248-mysql-la", "MYSQL", SampleMysql.host(), SampleMysql.port(), SampleMysql.DATABASE,
+                    SampleMysql.READER, SampleMysql.READER_PASSWORD, "America/Los_Angeles");
             ids = new long[] {
                 save("q97-pg-utc", "POSTGRESQL", SamplePg.host(), SamplePg.port(), SamplePg.DATABASE, SamplePg.READER,
                         SamplePg.READER_PASSWORD, UTC),
@@ -260,10 +270,20 @@ class TimeGrainQueryIT {
             "MYSQL | TIMESTAMP '2026-01-01 00:00:00' | WEEK    | 2025-12-29",
             "MYSQL | TIMESTAMP '2026-01-04 23:59:59' | WEEK    | 2025-12-29"})
     void literalValuesFallOnTheFirstDayOfTheirInterval(Db db, String literal, TimeGrain grain, String bucket) {
+        assertLiteral(db, id(db, SHANGHAI), literal, grain, bucket);
+        assertLiteral(db, db == Db.PG ? pgLosAngeles : mysqlLosAngeles, literal, grain, bucket);
+    }
+
+    @Test
+    void dateSurvivesSkippedDayInApia() {
+        assertLiteral(Db.PG, pgApia, "DATE '2011-12-30'", TimeGrain.DAY, "2011-12-30");
+    }
+
+    void assertLiteral(Db db, long datasource, String literal, TimeGrain grain, String bucket) {
         Dialect dialect = Dialect.forKind(db == Db.PG ? DatabaseKind.POSTGRESQL : DatabaseKind.MYSQL);
         String sql = "SELECT " + dialect.renderTimeBucket(literal, grain) + " AS b, "
                 + dialect.renderTimeBucket("CAST(NULL AS DATE)", grain) + " AS n";
-        DatasourceHandle handle = catalog.find(id(db, SHANGHAI)).orElseThrow();
+        DatasourceHandle handle = catalog.find(datasource).orElseThrow();
         List<Projection.Output> outputs = new Projection.Detail(List.of(ColumnRef.of("b", DataType.DATE),
                 ColumnRef.of("n", DataType.DATE))).outputs();
 

@@ -70,7 +70,7 @@ class SqlRendererTest {
         };
 
         assertThat(SqlRenderer.expression(bucket, truncating)).isEqualTo("trunc_month(\"order_date\")");
-        assertThat(SqlRenderer.expression(bucket, PG)).isEqualTo("date_trunc('month', \"order_date\")::date");
+        assertThat(SqlRenderer.expression(bucket, PG)).isEqualTo(PG.renderTimeBucket("\"order_date\"", TimeGrain.MONTH));
     }
 
     // ---- predicates: values only as ? (ADR-003 rule 1) -----------------------------------------
@@ -178,7 +178,7 @@ class SqlRendererTest {
         Select ungrouped = new Select(List.of(bucket), ORDERS, NONE, List.of(), List.of(orderBy.getFirst()),
                 OptionalInt.empty());
 
-        String month = "date_trunc('month', \"order_date\")::date";
+        String month = PG.renderTimeBucket("\"order_date\"", TimeGrain.MONTH);
         assertThat(SqlRenderer.render(grouped, marking).sql()).endsWith(
                 " ORDER BY grouped(" + month + "), plain(\"region\"), plain(SUM(\"amount\"))");
         assertThat(SqlRenderer.render(ungrouped, marking).sql()).endsWith(" ORDER BY plain(" + month + ")");
