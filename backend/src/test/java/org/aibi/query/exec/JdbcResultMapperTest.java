@@ -24,6 +24,9 @@ import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Projection;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Reading cells by system type (数据模型 §4.3, 架构 §2.8.2); the real drivers are in {@code TimeZoneQueryIT}. */
 class JdbcResultMapperTest {
@@ -90,7 +93,9 @@ class JdbcResultMapperTest {
         when(rs.getBoolean(1)).thenReturn(false);
         when(rs.wasNull()).thenReturn(true);
         assertThat(read(DataType.BOOLEAN, DatabaseKind.POSTGRESQL)).isNull();
-        assertThat(read(DataType.DECIMAL, DatabaseKind.POSTGRESQL)).isNull();
+        assertThat(read(DataType.DECIMAL, DatabaseKind.MYSQL)).isNull();
+        verify(rs).getBigDecimal(1);
+        verify(rs, never()).getString(1);
         assertThat(read(DataType.DATE, DatabaseKind.POSTGRESQL)).isNull();
         assertThat(mapper.read(rs, 1, output(DataType.DATETIME, true), DatabaseKind.POSTGRESQL, SHANGHAI)).isNull();
         assertThat(mapper.read(rs, 1, output(DataType.DATETIME, true), DatabaseKind.MYSQL, SHANGHAI)).isNull();
@@ -101,10 +106,24 @@ class JdbcResultMapperTest {
     @Test
     void decimalsKeepTheirScale() throws SQLException {
         BigDecimal avg = new BigDecimal("0.000000123400000000000000000000");
-        when(rs.getString(1)).thenReturn(avg.toPlainString());
         when(rs.getBigDecimal(1)).thenReturn(avg);
 
         assertThat(read(DataType.DECIMAL, DatabaseKind.MYSQL)).isSameAs(avg);
+        verify(rs).getBigDecimal(1);
+        verify(rs, never()).getString(1);
+
+        when(rs.getString(1)).thenReturn(avg.toPlainString());
+        assertThat(read(DataType.DECIMAL, DatabaseKind.POSTGRESQL)).isSameAs(avg);
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"NaN", "Infinity", "-Infinity"})
+    void postgresSkipsDecimalConversionForNullAndNonFiniteValues(String value) throws SQLException {
+        when(rs.getString(1)).thenReturn(value);
+
+        assertThat(read(DataType.DECIMAL, DatabaseKind.POSTGRESQL)).isNull();
+        verify(rs, never()).getBigDecimal(1);
     }
 
     @Test
@@ -113,6 +132,7 @@ class JdbcResultMapperTest {
         SQLException failure = new SQLException("read failed");
         when(rs.getBigDecimal(1)).thenThrow(failure);
 
+        assertThatThrownBy(() -> read(DataType.DECIMAL, DatabaseKind.MYSQL)).isSameAs(failure);
         assertThatThrownBy(() -> read(DataType.DECIMAL, DatabaseKind.POSTGRESQL)).isSameAs(failure);
     }
 

@@ -567,7 +567,8 @@ public class QueryService {
 
     /** SQLSTATE of the database error, if any; the message is left out because it may hold values. */
     private static String sqlState(Throwable e) {
-        return CauseChain.first(e, t -> t.getCause() != t && t instanceof SQLException sql
+        // CauseChain prevents cycles but still visits a self-cause. Keep omitting its SQLSTATE from logs.
+        return CauseChain.first(e, t -> t instanceof SQLException sql && sql.getCause() != sql
                 ? sql.getSQLState() : null).orElse("");
     }
 }

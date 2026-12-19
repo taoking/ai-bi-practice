@@ -260,6 +260,19 @@ class QueryServiceTest {
     }
 
     @Test
+    void selfReferencingSqlExceptionDoesNotContributeSqlState(CapturedOutput output) {
+        SQLException cause = mock(SQLException.class);
+        when(cause.getCause()).thenReturn(cause);
+        when(cause.getSQLState()).thenReturn("22P02");
+        ApiException failed = new ApiException(ErrorCode.QUERY_FAILED, null, null, Map.of(), cause);
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenThrow(failed);
+
+        assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.FIELD_VALUES))).isSameAs(failed);
+
+        assertThat(output.getAll()).contains("query.failed", "sqlState=").doesNotContain("22P02");
+    }
+
+    @Test
     void unsupportedIrShapesFailBeforeExecution(CapturedOutput output) {
         when(generator.generate(any(), any())).thenThrow(new UnsupportedOperationException("SQL datasets arrive in Sprint 4"));
 
