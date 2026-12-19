@@ -2,6 +2,9 @@
 # Required variables default to "" on purpose: an unresolvable ${VAR} would be kept as literal text,
 # while "" fails validation at startup with the variable's name (org.aibi.common.config).
 spring:
+  jackson:
+    deserialization:
+      use-big-decimal-for-floats: true
   application:
     name: bi-backend
   autoconfigure:

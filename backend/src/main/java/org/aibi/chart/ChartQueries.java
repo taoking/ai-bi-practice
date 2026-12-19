@@ -27,13 +27,14 @@ import tools.jackson.databind.json.JsonMapper;
 @Repository
 class ChartQueries {
 
-    private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String LIST_COLUMNS = """
             id, name, description, chart_type, dataset_id, owner_id, version, created_at, updated_at""";
 
     private final JdbcClient jdbc;
+    private final JsonMapper json;
 
-    ChartQueries(JdbcClient jdbc) {
+    ChartQueries(JdbcClient jdbc, JsonMapper json) {
+        this.json = json;
         this.jdbc = jdbc;
     }
 
@@ -111,7 +112,7 @@ class ChartQueries {
                         ChartType.valueOf(rs.getString("chart_type")),
                         rs.getLong("dataset_id"),
                         rs.getLong("owner_id"),
-                        JSON.readTree(rs.getString("spec"))))
+                        json.readTree(rs.getString("spec"))))
                 .list()
                 .forEach(s -> snapshots.put(s.id(), s));
         return snapshots;

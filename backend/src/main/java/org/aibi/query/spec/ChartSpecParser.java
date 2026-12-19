@@ -8,6 +8,7 @@ import java.util.Objects;
 import java.util.Set;
 
 import org.aibi.common.error.ApiException;
+import org.aibi.common.type.JsonNumbers;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.TimeGrain;
 
@@ -341,7 +342,7 @@ public final class ChartSpecParser {
         if (options.has("target")) {
             JsonNode v = options.get("target");
             if (!v.isNull()) {
-                if (!isFiniteNumber(v)) {
+                if (!JsonNumbers.fitsJsonb(v)) {
                     throw invalidStructure("options.target", "options.target 的取值不对");
                 }
                 target = v.decimalValue();
@@ -420,7 +421,7 @@ public final class ChartSpecParser {
         if (node.isIntegralNumber()) {
             return node.canConvertToInt() && node.intValue() == ChartSpec.SPEC_VERSION;
         }
-        if (!isFiniteNumber(node)) {
+        if (!JsonNumbers.fitsJsonb(node)) {
             return false;
         }
         try {
@@ -441,7 +442,7 @@ public final class ChartSpecParser {
             long v = node.longValue();
             return v >= 1 ? v : null;
         }
-        if (!isFiniteNumber(node)) {
+        if (!JsonNumbers.fitsJsonb(node)) {
             return null;
         }
         try {
@@ -463,7 +464,7 @@ public final class ChartSpecParser {
             return node.booleanValue();
         }
         if (node.isNumber()) {
-            if (!isFiniteNumber(node)) {
+            if (!JsonNumbers.fitsJsonb(node)) {
                 return null;
             }
             if (node.isIntegralNumber() && node.canConvertToLong()) {
@@ -472,13 +473,6 @@ public final class ChartSpecParser {
             return node.decimalValue();
         }
         return null;
-    }
-
-    private static boolean isFiniteNumber(JsonNode node) {
-        if (node == null || !node.isNumber()) {
-            return false;
-        }
-        return !node.isFloatingPointNumber() || Double.isFinite(node.doubleValue());
     }
 
     private static <E extends Enum<E>> E parseEnum(JsonNode node, Class<E> enumType) {
