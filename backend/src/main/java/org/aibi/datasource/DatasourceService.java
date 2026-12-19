@@ -223,6 +223,10 @@ public class DatasourceService {
 
     private void checkTarget(ConnectionSpec spec) {
         targetGuard.failure(spec.identity()).ifPresent(reason -> {
+            if (reason == ConnectionFailureReason.TIMEOUT) {
+                throw new ApiException(ErrorCode.DATASOURCE_CONNECTION_FAILED, tester.timeoutMessage(),
+                        new ConnectionFailedDetails(reason));
+            }
             if (reason == ConnectionFailureReason.HOST_UNREACHABLE) {
                 throw new ApiException(ErrorCode.DATASOURCE_CONNECTION_FAILED, ConnectionTester.HOST_UNREACHABLE_MESSAGE,
                         new ConnectionFailedDetails(reason));

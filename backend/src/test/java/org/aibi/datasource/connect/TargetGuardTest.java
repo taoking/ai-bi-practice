@@ -4,8 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.aibi.common.config.MetadbProperties;
 import org.aibi.datasource.api.ConnectionFailureReason;
@@ -149,6 +152,54 @@ class TargetGuardTest {
         assertThat(guard.failure(target)).contains(ConnectionFailureReason.TARGET_FORBIDDEN);
         answers[1] = InetAddress.getByAddress(new byte[] {(byte) 169, (byte) 254, 2, 42});
         assertThat(guard.failure(target)).contains(ConnectionFailureReason.TARGET_FORBIDDEN);
+    }
+
+    @Test
+    void slowMetadataResolutionSharesTheTargetDeadline() {
+        var properties = new DatasourceProperties(1, PROPERTIES.forbiddenHosts(), PROPERTIES.pool());
+        var release = new CountDownLatch(1);
+        var guard = new TargetGuard(new MetadbProperties("jdbc:postgresql://db.example/bi", "bi", "pw"),
+                properties, host -> {
+                    try {
+                        if (host.equals("db.example")) {
+                            release.await(5, TimeUnit.SECONDS);
+                        } else {
+                            Thread.sleep(600);
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new UnknownHostException();
+                    }
+                    return new InetAddress[] {InetAddress.getLoopbackAddress()};
+                });
+        try {
+            long start = System.nanoTime();
+            assertThat(guard.failure(spec("alias.example", 5432, "bi"))).contains(ConnectionFailureReason.TIMEOUT);
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isBetween(Duration.ofMillis(900), Duration.ofMillis(1500));
+        } finally {
+            release.countDown();
+            guard.shutdown();
+        }
+    }
+
+    @Test
+    void saturatedWorkersNeverQueueOrRunLookupsOnTheCaller() throws Exception {
+        var workers = new BoundedCalls("test-dns-", 1);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        Thread pending = Thread.startVirtualThread(() -> workers.call(System.nanoTime() + TimeUnit.SECONDS.toNanos(5),
+                () -> {
+                    entered.countDown();
+                    return release.await(5, TimeUnit.SECONDS);
+                }, false));
+        try {
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(workers.call(System.nanoTime() + TimeUnit.SECONDS.toNanos(5), () -> true, false)).isFalse();
+        } finally {
+            release.countDown();
+            pending.join();
+            workers.shutdown();
+        }
     }
 
     @Test

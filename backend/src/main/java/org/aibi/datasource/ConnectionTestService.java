@@ -55,8 +55,12 @@ public class ConnectionTestService {
             // Compare before anything else touches the stored password (#73).
             passwords.requireSameTargetOrPassword(stored, request.type(), target, request.password());
         }
+        long started = System.nanoTime();
         var failure = targetGuard.failure(target);
         if (failure.isPresent()) {
+            if (failure.get() == ConnectionFailureReason.TIMEOUT) {
+                return ConnectionTestResult.failed(failure.get(), tester.timeoutMessage());
+            }
             if (failure.get() == ConnectionFailureReason.HOST_UNREACHABLE) {
                 return ConnectionTestResult.failed(failure.get(), ConnectionTester.HOST_UNREACHABLE_MESSAGE);
             }
@@ -67,7 +71,7 @@ public class ConnectionTestService {
                 : passwords.resolvePassword(stored, request.type(), target, request.password());
         ConnectionSpec spec = new ConnectionSpec(request.type(), target.host(), target.port(), target.database(),
                 target.username(), password, zone);
-        return tester.test(spec);
+        return tester.test(spec, started);
     }
 
     /** Checks Bean Validation cannot express; returns the session time zone. */

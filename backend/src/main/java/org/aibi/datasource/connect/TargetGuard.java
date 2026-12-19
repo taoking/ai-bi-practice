@@ -13,6 +13,8 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.function.ToLongFunction;
 
+import jakarta.annotation.PreDestroy;
+
 import org.aibi.common.config.MetadbProperties;
 import org.aibi.datasource.api.ConnectionFailureReason;
 import org.aibi.datasource.api.ConnectionIdentity;
@@ -50,6 +52,13 @@ public class TargetGuard {
     }
 
     private final Resolver resolver;
+    private final long timeoutNanos;
+    private final BoundedCalls lookups = new BoundedCalls("datasource-dns-", 8);
+
+    @PreDestroy
+    void shutdown() {
+        lookups.shutdown();
+    }
 
     @Autowired
     public TargetGuard(MetadbProperties metadb, DatasourceProperties properties) {
@@ -58,6 +67,7 @@ public class TargetGuard {
 
     TargetGuard(MetadbProperties metadb, DatasourceProperties properties, Resolver resolver) {
         this.resolver = resolver;
+        this.timeoutNanos = properties.connectionTestTimeout().toNanos();
         Set<String> names = new LinkedHashSet<>();
         properties.forbiddenHosts().forEach(h -> names.add(normalizeName(h)));
         this.forbiddenHosts = Collections.unmodifiableSet(names);
@@ -66,6 +76,7 @@ public class TargetGuard {
 
     /** Run without credentials, before decrypting a stored password. */
     public Optional<ConnectionFailureReason> failure(ConnectionIdentity target) {
+        long deadline = System.nanoTime() + timeoutNanos;
         Set<String> names = aliases(target.host());
         List<Endpoint> matching = metadb.stream()
                 .filter(e -> e.port() == target.port() && e.database().equals(target.database())).toList();
@@ -73,12 +84,21 @@ public class TargetGuard {
                 || matching.stream().anyMatch(e -> !Collections.disjoint(e.aliases(), names))) {
             return Optional.of(ConnectionFailureReason.TARGET_FORBIDDEN);
         }
+        return lookups.call(deadline, () -> resolvedFailure(target.host(), names, matching, deadline),
+                Optional.of(ConnectionFailureReason.TIMEOUT));
+    }
+
+    private Optional<ConnectionFailureReason> resolvedFailure(String host, Set<String> names, List<Endpoint> matching,
+            long deadline) {
         try {
-            addAddresses(target.host(), names);
+            addAddresses(host, names);
             if (names.contains(LINK_LOCAL)) {
                 return Optional.of(ConnectionFailureReason.TARGET_FORBIDDEN);
             }
             for (Endpoint endpoint : matching) {
+                if (Thread.currentThread().isInterrupted() || deadline - System.nanoTime() <= 0) {
+                    return Optional.of(ConnectionFailureReason.TIMEOUT);
+                }
                 Set<String> metadata = new LinkedHashSet<>(endpoint.aliases());
                 addAddresses(endpoint.host(), metadata);
                 if (!Collections.disjoint(metadata, names)) {
