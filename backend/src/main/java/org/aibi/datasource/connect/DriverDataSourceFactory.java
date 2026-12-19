@@ -32,7 +32,7 @@ public class DriverDataSourceFactory {
     /**
      * @param connectTimeout socket connect and login timeout, rounded up to whole seconds (at least 1)
      * @param socketTimeout  read timeout of the socket; {@link Duration#ZERO} means none. Pooled
-     *                       connections use none and rely on statement timeouts (架构 §2.7.1)
+     *                       connections allow time for statement cancellation (架构 §2.7.1)
      */
     public DataSource create(ConnectionSpec spec, Duration connectTimeout, Duration socketTimeout) {
         return switch (spec.kind()) {

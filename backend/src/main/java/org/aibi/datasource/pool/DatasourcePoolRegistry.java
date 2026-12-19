@@ -27,10 +27,12 @@ import org.aibi.datasource.connect.DriverDataSourceFactory;
 import org.aibi.datasource.connect.SessionInitializingDataSource;
 import org.aibi.datasource.connect.StoredPasswords;
 import org.aibi.datasource.connect.StoredTarget;
+import org.aibi.datasource.metadata.MetadataSyncProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
@@ -58,9 +60,16 @@ public class DatasourcePoolRegistry implements DisposableBean {
 
     @Autowired
     public DatasourcePoolRegistry(ConnectionSpecLookup lookup, StoredPasswords passwords, DatasourceProperties properties,
-            DriverDataSourceFactory factory) {
+            DriverDataSourceFactory factory, MetadataSyncProperties sync,
+            @Value("${bi.query.timeout-seconds}") int queryTimeoutSeconds) {
         this(lookup, passwords::specOf, properties.pool(), spec -> factory.create(spec,
-                Duration.ofMillis(properties.pool().connectionTimeoutMs()), Duration.ZERO));
+                Duration.ofMillis(properties.pool().connectionTimeoutMs()),
+                socketTimeout(queryTimeoutSeconds, sync.timeoutSeconds())));
+    }
+
+    // The same pool serves both workloads. Let JDBC cancellation (+2s) run before breaking the socket.
+    static Duration socketTimeout(int querySeconds, int syncSeconds) {
+        return Duration.ofSeconds(Math.max(querySeconds, syncSeconds)).plusSeconds(5);
     }
 
     /**
