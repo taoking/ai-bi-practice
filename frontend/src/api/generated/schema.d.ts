@@ -377,7 +377,7 @@ export interface paths {
         /**
          * 表结构树：字段列表
          * @description 返回一张表在最近一次同步时的字段，按列序。表不在元数据里 → 404（`resourceType = TABLE`）。
-         *     缺少必需参数 `schema` / `table` → 400 `BAD_REQUEST`；为空或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（在角色校验之前，与 `listSourceTables` 和 PRD §2.5 统一；Sprint 3 实现暂在角色校验之后返回 400 `BAD_REQUEST`，待 P2 清理 issue 改用注解校验统一，见 #150）。
+         *     缺少必需参数 `schema` / `table` → 400 `BAD_REQUEST`；空串、超过 255 个 Unicode 码点或含 NUL 字符 → 400 `VALIDATION_FAILED`（注解校验先于角色校验，见 PRD §2.5）。
          */
         get: operations["listSourceColumns"];
         put?: never;
@@ -402,7 +402,7 @@ export interface paths {
          *     - 源表没有任何列（PG 允许无列表）→ 直接返回 200 空 `columns` / `rows`，不查源库（《架构》§2.6.1）。
          *     - 表在元数据里但源库已删除 → 502 `QUERY_FAILED`，提示重新同步元数据。
          *     - `UNKNOWN` 类型的列值为 null，前端显示"[不支持的类型]"。
-         *     - `schema` / `table` 缺失 → 400 `BAD_REQUEST`；为空或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（在角色校验之前，与 `listSourceTables` 和 PRD §2.5 统一；Sprint 3 实现暂在角色校验之后返回 400 `BAD_REQUEST`，待 P2 清理 issue 改用注解校验统一，见 #150）。
+         *     - `schema` / `table` 缺失 → 400 `BAD_REQUEST`；空串或超过 255 个 Unicode 码点 → 400 `VALIDATION_FAILED`（注解校验先于角色校验，见 PRD §2.5）。
          *     实现位置：dataset 模块的 `TablePreviewController`（《架构》§2.6.1）。
          */
         get: operations["previewSourceTable"];
@@ -1924,9 +1924,9 @@ export interface components {
         FieldIdPath: components["schemas"]["Id"];
         /** @description 仪表盘筛选器 ID。 */
         FilterIdPath: components["schemas"]["DashboardFilterId"];
-        /** @description schema 名（MySQL 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（见各操作说明）。 */
+        /** @description schema 名（MySQL 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 个 Unicode 码点 → 400 `VALIDATION_FAILED`（见各操作说明）。 */
         SchemaName: string;
-        /** @description 表名或视图名，必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（见各操作说明）。 */
+        /** @description 表名或视图名，必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 个 Unicode 码点 → 400 `VALIDATION_FAILED`（见各操作说明）。 */
         TableName: string;
     };
     requestBodies: never;
@@ -2562,9 +2562,9 @@ export interface operations {
     listSourceColumns: {
         parameters: {
             query: {
-                /** @description schema 名（MySQL 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（见各操作说明）。 */
+                /** @description schema 名（MySQL 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 个 Unicode 码点 → 400 `VALIDATION_FAILED`（见各操作说明）。 */
                 schema: components["parameters"]["SchemaName"];
-                /** @description 表名或视图名，必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（见各操作说明）。 */
+                /** @description 表名或视图名，必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 个 Unicode 码点 → 400 `VALIDATION_FAILED`（见各操作说明）。 */
                 table: components["parameters"]["TableName"];
             };
             header?: never;
@@ -2595,9 +2595,9 @@ export interface operations {
     previewSourceTable: {
         parameters: {
             query: {
-                /** @description schema 名（MySQL 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（见各操作说明）。 */
+                /** @description schema 名（MySQL 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 个 Unicode 码点 → 400 `VALIDATION_FAILED`（见各操作说明）。 */
                 schema: components["parameters"]["SchemaName"];
-                /** @description 表名或视图名，必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 字符的目标口径为 400 `VALIDATION_FAILED`（见各操作说明）。 */
+                /** @description 表名或视图名，必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 个 Unicode 码点 → 400 `VALIDATION_FAILED`（见各操作说明）。 */
                 table: components["parameters"]["TableName"];
             };
             header?: never;
