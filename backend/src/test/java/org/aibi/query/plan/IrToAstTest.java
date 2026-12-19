@@ -171,8 +171,8 @@ class IrToAstTest {
         assertThat(generator.generate(detail, DatabaseKind.MYSQL).sql())
                 .isEqualTo("SELECT `region` FROM `sample`.`sales_orders` LIMIT 11");
         assertThat(generator.generate(weekly, DatabaseKind.POSTGRESQL).sql()).isEqualTo(
-                "SELECT date_trunc('week', \"order_date\")::date FROM \"sample\".\"sales_orders\""
-                        + " GROUP BY date_trunc('week', \"order_date\")::date LIMIT 11");
+                "SELECT date_trunc('week', CAST(\"order_date\" AS timestamp))::date FROM \"sample\".\"sales_orders\""
+                        + " GROUP BY date_trunc('week', CAST(\"order_date\" AS timestamp))::date LIMIT 11");
         assertThat(generator.generate(weekly, DatabaseKind.MYSQL).sql()).isEqualTo(
                 "SELECT DATE_SUB(DATE(`order_date`), INTERVAL WEEKDAY(`order_date`) DAY) FROM `sample`.`sales_orders`"
                         + " GROUP BY DATE_SUB(DATE(`order_date`), INTERVAL WEEKDAY(`order_date`) DAY) LIMIT 11");

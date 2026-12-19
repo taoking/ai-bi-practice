@@ -29,6 +29,7 @@ import org.springframework.stereotype.Component;
  *       {@code ReadOnlySession} set, so its {@code LocalDateTime} is taken as is;</li>
  *   <li>{@code UNKNOWN} → {@code null}, the column is not read.</li>
  * </ul>
+ * Non-finite numbers and dates outside years 0001–9999 map to null (架构 §2.8.5).
  * Never {@code java.sql.Timestamp} or {@code java.util.Date}: the driver and the JVM must not shift time zones
  * (架构 §2.8.2). The JSON form of these values is {@code QueryResult}'s.
  */
@@ -44,24 +45,40 @@ public class JdbcResultMapper implements ResultMapper {
         return switch (column.type()) {
             case STRING -> rs.getString(index);
             case INTEGER -> integer(rs, index);
-            case DECIMAL -> rs.getBigDecimal(index);
+            // PgJDBC cannot read non-finite numbers as BigDecimal. Preserve scale and propagate real driver errors.
+            case DECIMAL -> switch (rs.getString(index)) {
+                case null -> null;
+                case "NaN", "Infinity", "-Infinity" -> null;
+                default -> rs.getBigDecimal(index);
+            };
             case BOOLEAN -> {
                 boolean value = rs.getBoolean(index);
                 yield rs.wasNull() ? null : value;
             }
-            case DATE -> rs.getObject(index, LocalDate.class);
+            case DATE -> {
+                LocalDate date = rs.getObject(index, LocalDate.class);
+                yield date != null && validYear(date.getYear()) ? date : null;
+            }
             case DATETIME -> {
                 LocalDateTime value;
                 if (column.tzAware() && kind == DatabaseKind.POSTGRESQL) {
                     OffsetDateTime instant = rs.getObject(index, OffsetDateTime.class);
-                    value = instant == null ? null : instant.atZoneSameInstant(zone).toLocalDateTime();
+                    // PgJDBC infinity sentinels can overflow on zone conversion. Check finite years locally.
+                    if (instant == null || instant.equals(OffsetDateTime.MAX) || instant.equals(OffsetDateTime.MIN)) {
+                        yield null;
+                    }
+                    value = instant.atZoneSameInstant(zone).toLocalDateTime();
                 } else {
                     value = rs.getObject(index, LocalDateTime.class);
                 }
-                yield value == null ? null : value.truncatedTo(ChronoUnit.SECONDS);
+                yield value != null && validYear(value.getYear()) ? value.truncatedTo(ChronoUnit.SECONDS) : null;
             }
             case UNKNOWN -> null;
         };
+    }
+
+    private static boolean validYear(int year) {
+        return year >= 1 && year <= 9999;
     }
 
     /**

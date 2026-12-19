@@ -54,10 +54,10 @@ public final class PostgresDialect implements Dialect {
     }
 
     /**
-     * {@code date_trunc('<grain>', expression)::date} (ADR-003 rule 7). PG's {@code week} is the ISO week, which
-     * starts on Monday. A {@code timestamptz} is truncated in the session time zone, which is the datasource zone
-     * (架构 §2.8.1); a {@code date} argument goes through {@code timestamptz} in that same zone and comes back as
-     * the same date, so DATE columns do not move with the zone. {@code NULL} stays {@code NULL}.
+     * PG weeks start on Monday (ADR-003 rule 7). Cast to timestamp without time zone to keep DATE
+     * independent of the session zone, even on skipped days (Pacific/Apia, 2011-12-30). Otherwise PG
+     * implicitly converts DATE to timestamptz. The cast preserves timestamp and converts timestamptz
+     * to the datasource's local time via the session zone (架构 §2.8.1). NULL stays NULL.
      */
     @Override
     public String renderTimeBucket(String expression, TimeGrain grain) {
@@ -69,7 +69,7 @@ public final class PostgresDialect implements Dialect {
             case QUARTER -> "quarter";
             case YEAR -> "year";
         };
-        return "date_trunc('" + field + "', " + expression + ")::date";
+        return "date_trunc('" + field + "', CAST(" + expression + " AS timestamp))::date";
     }
 
     @Override

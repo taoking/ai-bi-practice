@@ -1,1 +1,1 @@
-SELECT date_trunc('year', "order_date")::date, COUNT("order_id"), SUM("amount") FROM "sample"."sales_orders" GROUP BY date_trunc('year', "order_date")::date ORDER BY date_trunc('year', "order_date")::date DESC NULLS LAST, SUM("amount") ASC NULLS LAST LIMIT 11
+SELECT date_trunc('year', CAST("order_date" AS timestamp))::date, COUNT("order_id"), SUM("amount") FROM "sample"."sales_orders" GROUP BY date_trunc('year', CAST("order_date" AS timestamp))::date ORDER BY date_trunc('year', CAST("order_date" AS timestamp))::date DESC NULLS LAST, SUM("amount") ASC NULLS LAST LIMIT 11
