@@ -2,7 +2,7 @@
 """Check that relative links in Markdown files point to existing files.
 
 Links that leave the repository (e.g. ../01-产品/... into the parent knowledge base)
-are skipped, because CI only has this repository checked out.
+only produce warnings, because CI only has this repository checked out.
 """
 import re
 import sys
@@ -22,8 +22,9 @@ def main() -> int:
             continue
         text = md.read_text(encoding="utf-8")
         # ignore fenced code blocks
-        text = re.sub(r"```.*?```", "", text, flags=re.S)
-        for target in LINK.findall(text):
+        text = re.sub(r"```.*?```", lambda m: "\n" * m[0].count("\n"), text, flags=re.S)
+        for match in LINK.finditer(text):
+            target = match[1]
             if re.match(r"^[a-z]+:", target) or target.startswith("#"):
                 continue
             path = unquote(target.split("#", 1)[0])
@@ -31,6 +32,9 @@ def main() -> int:
                 continue
             resolved = (md.parent / path).resolve()
             if not resolved.is_relative_to(ROOT):
+                if not path.startswith("/"):
+                    line = text.count("\n", 0, match.start()) + 1
+                    print(f"WARNING: {md.relative_to(ROOT)}:{line} -> {target} (outside repository)")
                 continue
             checked += 1
             if not resolved.exists():
