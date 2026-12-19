@@ -53,8 +53,8 @@ describe('fromSaveError (US-10～12)', () => {
   })
 
   it('DATASOURCE_TARGET_FORBIDDEN → failed TARGET_FORBIDDEN', () => {
-    const e = new ApiError(422, { code: 'DATASOURCE_TARGET_FORBIDDEN', message: '不能接入元数据库' })
-    expect(fromSaveError(e)).toMatchObject({ kind: 'failed', reason: 'TARGET_FORBIDDEN', message: '不能接入元数据库' })
+    const e = new ApiError(422, { code: 'DATASOURCE_TARGET_FORBIDDEN', message: '不允许连接此数据源目标' })
+    expect(fromSaveError(e)).toMatchObject({ kind: 'failed', reason: 'TARGET_FORBIDDEN', message: '不允许连接此数据源目标' })
   })
 
   it('SUPERUSER and WRITE_RISK → connected with the details as privilege', () => {

@@ -46,7 +46,7 @@ export const FAILURE_REASON_LABELS: Record<ConnectionFailureReason, string> = {
   AUTH_FAILED: '认证失败',
   DATABASE_NOT_FOUND: '数据库不存在',
   TIMEOUT: '连接超时',
-  TARGET_FORBIDDEN: '不能接入系统元数据库',
+  TARGET_FORBIDDEN: '数据源目标受限',
   TIMEZONE_UNSUPPORTED: '数据库服务器不支持该时区',
   OTHER: '其他错误',
 }

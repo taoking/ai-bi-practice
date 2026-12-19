@@ -105,7 +105,7 @@ L2 权限：登录 + 三种内置角色 + 资源所有者（G1 第 6 题）。�
   | 422 | `DATASOURCE_CONNECTION_FAILED` | 保存数据源时连不上，`details.reason` |
   | 422 | `DATASOURCE_SUPERUSER_FORBIDDEN` | 账号是超级用户或同等权限，拒绝保存 |
   | 422 | `DATASOURCE_WRITE_RISK_UNACKNOWLEDGED` | 账号有写权限或无法判定，未勾选"已确认风险" |
-  | 422 | `DATASOURCE_TARGET_FORBIDDEN` | 数据源指向元数据库 |
+  | 422 | `DATASOURCE_TARGET_FORBIDDEN` | 数据源目标受限（元数据库或链路本地地址） |
   | 422 | `CHART_SPEC_INVALID` | 图表规格不合法，`details.path`、`details.reason` |
   | 422 | `SQL_PARSE_ERROR` | SQL 解析失败，`details.line`、`details.column`（能拿到时） |
   | 422 | `SQL_NOT_ALLOWED` | SQL 不是单条只读 SELECT 或用了被禁的函数，`details.reason`、`details.function` |
@@ -297,7 +297,7 @@ L2 权限：登录 + 三种内置角色 + 资源所有者（G1 第 6 题）。�
 - [ ] Given 已保存的数据源，When 把主机改成另一个地址、密码留空，点"测试连接"或"保存"，Then 密码框下提示"连接目标已改变，请重新输入密码"，不发请求。后端集成测试另测：绕过前端直接调 `PUT /api/datasources/{id}` 和 `POST /api/datasources/connection-test`（带 `datasourceId`），各改一次主机、端口、库名、用户名，都返回 400（`field = password`，`code = REENTRY_REQUIRED`），且没有向新地址发起连接；改回原值或填了密码则正常往下走。
 - [ ] 类型创建后不能改，请求里改了 → 400。
 - [ ] 详情和列表**不返回密码**，只返回 `passwordSet: true`；前端密码框显示占位符"已设置，留空则不修改"。主机、端口、库名、用户名任一与详情里的值不同时，密码框变为必填，占位符改为"连接目标已改变，请重新输入密码"，前端先拦住，不发请求。
-- [ ] 数据源指向元数据库（主机 + 端口 + 库名与后端配置的元数据库连接一致，或主机名是 compose 里元数据库的服务名）→ 422 `DATASOURCE_TARGET_FORBIDDEN`。
+- [ ] 保存需要连库时，拒绝配置的元数据库服务名和 IPv4 / IPv6 链路本地地址。若端口和库名与元数据库一致，主机名规范化后相同或解析地址有交集就拒绝。拒绝时不连库，返回 422 `DATASOURCE_TARGET_FORBIDDEN`。其他业务私网地址仍可使用。
 - [ ] 列表显示名称、类型、主机、库名、权限检查结果（"只读" / "有写权限，已确认风险"）、元数据同步状态、所有者、更新时间。
 - [ ] 删除：被数据集引用时按 US-72 处理；删除后连接池关闭（US-14）。
 - [ ] 创建成功后自动触发一次元数据同步（Sprint 3 起，US-16）。
@@ -308,6 +308,7 @@ L2 权限：登录 + 三种内置角色 + 资源所有者（G1 第 6 题）。�
 作为管理员，我想在保存前测试连接，并看到可读的失败原因，以便自己排查配置。
 
 - [ ] 表单上有"测试连接"按钮，对未保存的表单内容测试；编辑已有数据源时，密码框留空则用已存的密码。例外：类型、主机、端口、库名、用户名任一与已存的值不同时不沿用，密码留空 → 400 `VALIDATION_FAILED`（`field = password`，`code = REENTRY_REQUIRED`），规则同 US-10。
+- [ ] 目标受限（US-10）时不连库，返回 200、`success = false`、`failure.reason = TARGET_FORBIDDEN`。测试和保存都显示“连接失败：数据源目标受限”和“不允许连接此数据源目标”。
 - [ ] 测试超时 10 秒。
 - [ ] 成功时返回：数据库版本、权限检查结果（US-12 的等级和发现项）。
 - [ ] 失败时返回原因分类和中文说明，至少区分：主机不可达或端口拒绝、认证失败、数据库不存在、超时、其他。说明里不包含密码。

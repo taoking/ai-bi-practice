@@ -250,7 +250,7 @@ export interface paths {
          * @description 保存前后端自己做连接测试和只读检测，不信任前端传来的测试结果（US-12）。顺序：
          *     1. 400（字段格式；Sprint 2 之前 `type = MYSQL` 也是 400）→ 403。
          *     2. 名称冲突（不区分大小写）→ 409 `DUPLICATE_NAME`（`details.field = name`）。
-         *     3. 指向元数据库 → 422 `DATASOURCE_TARGET_FORBIDDEN`。
+         *     3. 目标受限 → 422 `DATASOURCE_TARGET_FORBIDDEN`。拒绝配置的元数据库服务名和 IPv4 / IPv6 链路本地地址。若端口和库名与元数据库一致，规范化主机名相同或解析地址有交集也拒绝。
          *     4. 连不上 → 422 `DATASOURCE_CONNECTION_FAILED`（`details.reason`）；MySQL 且时区不是 `UTC` 而服务器没装时区表 → 同一错误码，`reason = TIMEZONE_UNSUPPORTED`。
          *     5. 检测为 `SUPERUSER` → 422 `DATASOURCE_SUPERUSER_FORBIDDEN`（`details` 为 `PrivilegeDetails`）。
          *     6. 检测为 `WRITABLE` / `UNKNOWN` 且 `acknowledgeWriteRisk` 不为 true → 422 `DATASOURCE_WRITE_RISK_UNACKNOWLEDGED`（`details.findings`）；为 true 时保存，并记录确认人和确认时间。
@@ -277,10 +277,10 @@ export interface paths {
          * @description 对未保存的表单内容测试连接，超时 10 秒。**测试本身返回 200**，成功与否和原因都在响应体里；只有请求参数不合法才返回 400。
          *     - 编辑已有数据源时传 `datasourceId`，`password` 留空则用已存的密码（数据源不存在 → 404；已存的密码无法解密 → 500 `CREDENTIAL_DECRYPT_FAILED`）。
          *     - **连接目标改了不沿用已存密码**（US-10、US-11，#73）：带 `datasourceId`、`password` 为空，而 `type`、`host`、`port`（不传时按类型取默认值）、`database`、`username` 任一与已存的值不同 → 400 `VALIDATION_FAILED`（`fieldErrors: [{field: password, code: REENTRY_REQUIRED, message: "类型、主机、端口、库名或用户名已改变，请重新输入密码"}]`），不解密、不连接。按原样逐字符比较，不做大小写、DNS 等归一化。`password` 非空时照常用请求里的密码，不比较。
-         *     - 指向元数据库时返回 `success = false`，`failure.reason = TARGET_FORBIDDEN`，不去连接。
+         *     - 目标受限（与新建数据源第 3 步相同）时返回 `success = false`，`failure.reason = TARGET_FORBIDDEN`，不去连接。
          *     - 成功时带数据库版本和只读检测结果（等级、最多 20 条发现项）。
          *     - 失败说明里不包含密码。
-         *     顺序：400（字段格式；没有 `datasourceId` 且 `password` 为空）→ 403 → 404（`datasourceId` 不存在）→ 400 `REENTRY_REQUIRED` → 指向元数据库（200，`TARGET_FORBIDDEN`）→ 500 `CREDENTIAL_DECRYPT_FAILED`（要用已存密码且解密失败）→ 连接与只读检测（200）。
+         *     顺序：400（字段格式；没有 `datasourceId` 且 `password` 为空）→ 403 → 404（`datasourceId` 不存在）→ 400 `REENTRY_REQUIRED` → 目标受限（200，`TARGET_FORBIDDEN`）→ 500 `CREDENTIAL_DECRYPT_FAILED`（要用已存密码且解密失败）→ 连接与只读检测（200）。
          */
         post: operations["testDatasourceConnection"];
         delete?: never;
@@ -304,7 +304,7 @@ export interface paths {
         /**
          * 修改数据源
          * @description 整体替换，`port`、`timezone` 必填；`password` 留空 = 保持原密码；`description` 不填 = 清空。`type` 不能改（不同 → 400 `IMMUTABLE`，在 404 之后判断，见下面的顺序）。
-         *     - 只改名称、描述、时区：不重新做只读检测（改时区时，MySQL 非 UTC 仍要检查时区表）。
+         *     - 只改名称、描述、时区：不重新做只读检测（改时区时，MySQL 非 UTC 仍要检查时区表，连接前按新建第 3 步检查目标）。
          *     - 改了连接信息（主机、端口、库名、用户名、密码）：重新连接测试和只读检测，规则同新建的第 3～6 步，之前的确认不沿用；成功后旧连接池在事务提交后关闭（US-14）。
          *     - **连接目标改了必须重新填写密码**（US-10，#73）：`host`、`port`、`database`、`username` 任一与已存的值不同，而 `password` 为空（不填、`null` 或空串）→ 400 `VALIDATION_FAILED`（`fieldErrors: [{field: password, code: REENTRY_REQUIRED, message: "类型、主机、端口、库名或用户名已改变，请重新输入密码"}]`），不解密、不连库。按原样逐字符比较，不做大小写、DNS 等归一化；改回原值后不再要求。
          *     顺序：400（字段格式）→ 403 → 404 → 400 `IMMUTABLE` → 409 `VERSION_CONFLICT` → 400 `REENTRY_REQUIRED` → 409 `DUPLICATE_NAME` → 422 系列。`IMMUTABLE`（`type` 与原值不同，`fieldErrors: [{field: type, code: IMMUTABLE}]`）要先读出原值才能判断，所以在 404 之后、版本检查之前（数据源不存在时先得到 404）；得到它时不再比较连接目标。系统写入的同步状态不影响 `version`（PRD §2.7）。
@@ -895,7 +895,7 @@ export interface components {
             field: "username" | "name";
         };
         /**
-         * @description 连接失败的原因分类（US-11）。`HOST_UNREACHABLE`：主机不可达或端口拒绝；`AUTH_FAILED`：认证失败；`DATABASE_NOT_FOUND`：库不存在；`TIMEOUT`：超过 10 秒；`TARGET_FORBIDDEN`：指向元数据库（只在连接测试结果里出现，保存时用 `DATASOURCE_TARGET_FORBIDDEN`）；`TIMEZONE_UNSUPPORTED`：MySQL 未安装时区表而时区不是 `UTC`；`OTHER`：其他。
+         * @description 连接失败的原因分类（US-11）。`HOST_UNREACHABLE`：主机不可达或端口拒绝；`AUTH_FAILED`：认证失败；`DATABASE_NOT_FOUND`：库不存在；`TIMEOUT`：超过 10 秒；`TARGET_FORBIDDEN`：目标受限（元数据库或链路本地地址，只在连接测试结果里出现，保存时用 `DATASOURCE_TARGET_FORBIDDEN`）；`TIMEZONE_UNSUPPORTED`：MySQL 未安装时区表而时区不是 `UTC`；`OTHER`：其他。
          * @enum {string}
          */
         ConnectionFailureReason: "HOST_UNREACHABLE" | "AUTH_FAILED" | "DATABASE_NOT_FOUND" | "TIMEOUT" | "TARGET_FORBIDDEN" | "TIMEZONE_UNSUPPORTED" | "OTHER";
