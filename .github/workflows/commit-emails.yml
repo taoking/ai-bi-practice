@@ -25,7 +25,10 @@ jobs:
         run: |
           git show "$BASE:scripts/check_commit_emails.py" > "$RUNNER_TEMP/check_commit_emails.py"
           python3 -I "$RUNNER_TEMP/check_commit_emails.py" "$BASE" "$HEAD_SHA"
-      # GitHub creates squash commits with its own committer. Exercise the checker on fixtures.
-      - name: 在 main 上用临时 Git 仓库验证邮箱检查
+      # Post-push audit only. The PR step above still uses the base checker without exemptions.
+      - name: 核对 main 本次推送的全部提交
         if: github.event_name == 'push'
-        run: python3 -m unittest discover -s scripts -p 'test_check_commit_emails.py'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: python3 -I scripts/check_commit_emails.py "$BEFORE" "$AFTER" --push

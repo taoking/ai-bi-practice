@@ -35,6 +35,8 @@ A 立项 → B 方案探索 →【G1 取舍定版本】→ C 设计 →【G2 设
 ## 怎么开始
 在本目录启动 Claude Code（这样项目 agent 和 CLAUDE.md 才会加载），让它读 PROGRESS.md 接着做。
 
+本机运行后端测试前请确认 `locale charmap` 为 UTF-8。测试会读取中文文件名，请在启动 Maven 前选择系统已安装的 UTF-8 locale。
+
 ## 本地运行（Docker Compose）
 只需要 Docker。
 ```sh
