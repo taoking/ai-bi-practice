@@ -1,6 +1,7 @@
 package org.aibi;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.Comparator;
 import java.util.List;
@@ -18,9 +19,8 @@ import org.aibi.ArchitectureTest.Rules;
 import org.junit.jupiter.api.Test;
 
 /**
- * Proves each rule of {@link ArchitectureTest} catches what it should. Most modules are still empty,
- * so against the real code the rules pass vacuously; here they run against {@code archfixture}, a
- * miniature of the package layout with known violations, and must report exactly those classes.
+ * Checks the architecture rules against {@code archfixture}, a miniature of the package layout
+ * with known violations. Each rule must report exactly the expected violators.
  */
 class ArchitectureRulesTest {
 
@@ -39,7 +39,16 @@ class ArchitectureRulesTest {
         assertViolators(Rules.query(ROOT));
         assertViolators(Rules.dataset(ROOT), "dataset.BadBorrower");
         assertViolators(Rules.chart(ROOT), "chart.BadChartQueryUser");
-        assertViolators(Rules.dashboard(ROOT));
+        // Only this fixture deliberately omits the dashboard module.
+        assertViolators(Rules.dashboard(ROOT).allowEmptyShould(true));
+    }
+
+    @Test
+    void missingModuleFailsDependencyCheck() {
+        assertThatThrownBy(() -> Rules.dashboard(ROOT).check(FIXTURES))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("archfixture.dashboard..")
+                .hasMessageContaining("failed to check any classes");
     }
 
     @Test

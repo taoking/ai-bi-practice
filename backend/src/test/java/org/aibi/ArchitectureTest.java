@@ -36,10 +36,8 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * Architecture rules of 架构 §2.4 (module dependencies of §2.3 and the extra access rules).
  *
- * <p>Owned by the Sprint 1 skeleton issues; changing a rule requires changing 架构 §2.4 first (§5.4).
- * Most modules are still empty, so rules on them allow an empty selection. The rule definitions are
- * parameterized by the root package so {@code ArchitectureRulesTest} can prove each one catches a
- * violation in fixture classes.
+ * <p>Changing a rule requires changing 架构 §2.4 first (§5.4). Each module dependency rule must
+ * select production classes. The root package is parameterized for {@link ArchitectureRulesTest}.
  */
 @AnalyzeClasses(packages = ArchitectureTest.ROOT, importOptions = ImportOption.DoNotIncludeTests.class)
 class ArchitectureTest {
@@ -114,6 +112,7 @@ class ArchitectureTest {
             return classes().that().resideInAPackage(root + ".common..")
                     .should().onlyDependOnClassesThat(resideOutsideOfPackage(root + "..")
                             .or(resideInAPackage(root + ".common..")))
+                    .allowEmptyShould(false)
                     .because("common is the shared kernel and depends on no business module (架构 §2.3)");
         }
 
@@ -263,7 +262,7 @@ class ArchitectureTest {
             }
             return classes().that().resideInAPackage(root + "." + module + "..")
                     .should().onlyDependOnClassesThat(target.as(description + " or non-" + root + " classes"))
-                    .allowEmptyShould(true)
+                    .allowEmptyShould(false)
                     .because("module dependencies follow 架构 §2.3");
         }
 
