@@ -147,7 +147,9 @@ class DatasetPreviewIT {
         ok(admin.send(putJson("/api/datasets/" + datasetId, Map.of(
                 "name", ds.get("name").asString(), "fields", edits, "version", 0))));
 
-        JsonNode preview = ok(admin.send(get("/api/datasets/" + datasetId + "/preview")));
+        HttpResponse<String> response = admin.send(get("/api/datasets/" + datasetId + "/preview"));
+        JsonNode preview = ok(response);
+        String requestId = response.headers().firstValue("X-Request-Id").orElseThrow();
 
         assertThat(preview.get("columns")).hasSize(expectedFieldIds.size());
         for (int i = 0; i < expectedFieldIds.size(); i++) {
@@ -162,9 +164,17 @@ class DatasetPreviewIT {
         preview.get("rows").forEach(row -> assertThat(row).hasSize(expectedFieldIds.size()));
         assertThat(preview.get("truncated").asBoolean()).isFalse();
         assertThat(preview.get("limit").asInt()).isEqualTo(100);
-        String executed = output.getAll().lines().filter(l -> l.contains("query.executed") && l.contains("DATASET_PREVIEW"))
-                .reduce("", (a, b) -> b);
-        assertThat(executed).contains("entry=DATASET_PREVIEW").doesNotContain("ORDER BY");
+        // CR-004: match by requestId and structured fields (dual-compatible before and after sql= is removed in #321;
+        // unsorted preview IR is verified by QueryServiceTest).
+        List<String> executedLines = output.getAll().lines()
+                .filter(l -> l.contains("query.executed") && l.contains(requestId))
+                .toList();
+        assertThat(executedLines).hasSize(1);
+        assertThat(executedLines.getFirst())
+                .contains("entry=DATASET_PREVIEW")
+                .contains("datasourceId=" + id(db))
+                .contains("rowCount=5")
+                .contains("truncated=false");
     }
 
     @ParameterizedTest

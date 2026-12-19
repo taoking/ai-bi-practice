@@ -81,6 +81,13 @@ final class DatasetRequests {
             @NotNull(message = "请选择数据源") @Positive(message = "必须是正整数") Long datasourceId,
             @NotNull(message = "请输入 SQL")
             @CodePointLength(min = 1, max = MAX_SQL_LENGTH, message = SQL_LENGTH_MESSAGE) String sql) {
+
+        @Override
+        public String toString() {
+            return "DatasetRequests.CreateSql[name=" + name + ", description=" + description
+                    + ", datasourceId=" + datasourceId
+                    + ", sqlLength=" + (sql == null ? "null" : sql.length()) + "]";
+        }
     }
 
     /** openapi {@code SqlDryRunRequest}: ADMIN only (US-33, US-34). */
@@ -88,6 +95,12 @@ final class DatasetRequests {
             @NotNull(message = "请选择数据源") @Positive(message = "必须是正整数") Long datasourceId,
             @NotNull(message = "请输入 SQL")
             @CodePointLength(min = 1, max = MAX_SQL_LENGTH, message = SQL_LENGTH_MESSAGE) String sql) {
+
+        @Override
+        public String toString() {
+            return "DatasetRequests.SqlDryRun[datasourceId=" + datasourceId
+                    + ", sqlLength=" + (sql == null ? "null" : sql.length()) + "]";
+        }
     }
 
     /** openapi {@code SqlUpdateRequest}: ADMIN only, versioned (US-33). */
@@ -95,5 +108,11 @@ final class DatasetRequests {
             @NotNull(message = "请输入 SQL")
             @CodePointLength(min = 1, max = MAX_SQL_LENGTH, message = SQL_LENGTH_MESSAGE) String sql,
             @NotNull(message = "缺少版本号") @PositiveOrZero(message = "版本号不能为负数") Long version) {
+
+        @Override
+        public String toString() {
+            return "DatasetRequests.UpdateSql[sqlLength=" + (sql == null ? "null" : sql.length())
+                    + ", version=" + version + "]";
+        }
     }
 }

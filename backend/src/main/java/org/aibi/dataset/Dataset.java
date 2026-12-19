@@ -58,4 +58,14 @@ record Dataset(
         return new Dataset(id, name, description, kind, datasourceId, sourceSchema, sourceTable, newSqlText, ownerId,
                 requestVersion, createdAt, now);
     }
+
+    @Override
+    public String toString() {
+        // Keeps stored SQL text out of logs and exception messages (CR-004).
+        return "Dataset[id=" + id + ", name=" + name + ", description=" + description + ", kind=" + kind
+                + ", datasourceId=" + datasourceId + ", sourceSchema=" + sourceSchema + ", sourceTable=" + sourceTable
+                + ", sqlLength=" + (sqlText == null ? "null" : sqlText.length())
+                + ", ownerId=" + ownerId + ", version=" + version + ", createdAt=" + createdAt
+                + ", updatedAt=" + updatedAt + "]";
+    }
 }
