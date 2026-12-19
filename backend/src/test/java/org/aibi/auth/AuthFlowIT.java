@@ -416,6 +416,23 @@ class AuthFlowIT {
     }
 
     @Test
+    void wrongPasswordOver72BytesCountsForKnownAndUnknownUsers() throws Exception {
+        String username = "longpass" + SEQUENCE.incrementAndGet();
+        createUser(username, "Long password", "VIEWER", true);
+        String wrong = "😀".repeat(64); // 64 code points, 256 UTF-8 bytes.
+
+        for (String name : List.of(username, "ghost" + SEQUENCE.incrementAndGet())) {
+            String ip = newIp();
+            for (int i = 0; i < 3; i++) {
+                assertError(login(new ApiClient(port), ip, name, wrong), 401, "BAD_CREDENTIALS");
+            }
+            HttpResponse<String> locked = login(new ApiClient(port), ip, name, PASSWORD);
+            assertError(locked, 429, "LOGIN_RATE_LIMITED");
+            assertThat(locked.headers().firstValue("Retry-After")).hasValue("600");
+        }
+    }
+
+    @Test
     void unknownUsernamesAreCountedLikeKnownOnes() throws Exception {
         String unknown = "ghost" + SEQUENCE.incrementAndGet();
         String ip = newIp();

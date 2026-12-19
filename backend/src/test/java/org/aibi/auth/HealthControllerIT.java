@@ -15,7 +15,7 @@ import org.springframework.context.annotation.Import;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(TestcontainersConfig.class)
-class HealthControllerIntegrationTest {
+class HealthControllerIT {
 
     @LocalServerPort
     int port;
