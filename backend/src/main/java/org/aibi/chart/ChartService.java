@@ -53,7 +53,6 @@ import tools.jackson.databind.json.JsonMapper;
 public class ChartService {
 
     private static final Logger log = LoggerFactory.getLogger(ChartService.class);
-    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     static final String IN_USE_MESSAGE = "该图表正在被仪表盘引用，不能删除";
     private static final String OWNER_FOREIGN_KEY = "fk_chart_owner_id";
@@ -71,10 +70,11 @@ public class ChartService {
     private final OwnershipGuard ownership;
     private final ReferenceRegistry references;
     private final Clock clock;
+    private final JsonMapper json;
 
     ChartService(ChartRepository repository, ChartQueries queries, ChartFieldUsageWriter fieldUsageWriter,
             QueryService queryService, DatasetDirectory datasets, UserDirectory users, OwnershipGuard ownership,
-            ReferenceRegistry references, Clock clock) {
+            ReferenceRegistry references, Clock clock, JsonMapper json) {
         this.repository = repository;
         this.queries = queries;
         this.fieldUsageWriter = fieldUsageWriter;
@@ -84,6 +84,7 @@ public class ChartService {
         this.ownership = ownership;
         this.references = references;
         this.clock = clock;
+        this.json = json;
     }
 
     /**
@@ -195,8 +196,8 @@ public class ChartService {
 
     // ---- helpers ---------------------------------------------------------------------------------
 
-    private static ChartSpecJson normalizedSpecJson(ResolvedSpec resolved) {
-        return new ChartSpecJson(JSON.valueToTree(resolved.spec()));
+    private ChartSpecJson normalizedSpecJson(ResolvedSpec resolved) {
+        return new ChartSpecJson(json.valueToTree(resolved.spec()));
     }
 
     private Chart saveRoot(Chart chart) {
