@@ -1,0 +1,31 @@
+name: Commit emails
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  commit-emails:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Both parents of the PR merge are available. Run only the base script on PR commits.
+      - name: 核对 PR 所有提交的邮箱
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git show "$BASE:scripts/check_commit_emails.py" > "$RUNNER_TEMP/check_commit_emails.py"
+          python3 -I "$RUNNER_TEMP/check_commit_emails.py" "$BASE" "$HEAD_SHA"
+      # GitHub creates squash commits with its own committer. Exercise the checker on fixtures.
+      - name: 在 main 上用临时 Git 仓库验证邮箱检查
+        if: github.event_name == 'push'
+        run: python3 -m unittest discover -s scripts -p 'test_check_commit_emails.py'

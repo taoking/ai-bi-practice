@@ -18,9 +18,9 @@ tools: Read, Grep, Glob, Bash
    - **测试质量**：是否真的断言了行为，而不是只跑一遍
    - **范围**：有没有 issue 之外的改动
    - **关卡**：改动 `.github/workflows/` 或 `scripts/review_gate.py` 时，逐项核对以下风险。削弱必过检查一律标为 `[必须]`。
-     - 检查所有工作流的 job ID 和显示名（含 `name:` 及矩阵展开结果），防止同名 job 冒充 `docs`、`backend`、`frontend`、`e2e` 或 `review-gate`。
+     - 检查所有工作流的 job ID 和显示名（含 `name:` 及矩阵展开结果），防止同名 job 冒充 `docs`、`backend`、`frontend`、`e2e`、`commit-emails` 或 `review-gate`。
      - 核对 job 级 `if:` 是否会让必过 job 跳过却满足保护条件。检查 job 和步骤的 `continue-on-error`、步骤条件及提前成功退出，防止跳过实际检查或吞掉失败。
-     - 确认关卡 checkout 的 `ref` 仍为 PR 的 `base.sha`，没有改回 PR head 或在后续步骤加载 PR 中的关卡脚本。
+     - 确认关卡 checkout 的 `ref` 仍为 PR 的 `base.sha`，没有改回 PR head 或在后续步骤加载 PR 中的关卡脚本。确认 `commit-emails` 从基线读取脚本，检查完整的 `base..head`，不在日志打印邮箱。
      - 检查工作流和 job 的权限，防止借 `statuses: write` 或 `checks: write` 直接写入同名成功状态或检查结果。
    - **可维护性**：命名、重复代码、是否符合已有写法
 4. **开审时先记下 head**：`SHA=$(gh pr view <号> --json headRefOid -q .headRefOid)`，只审这个提交：先 `git fetch origin main pull/<号>/head`，再 `git diff origin/main...$SHA`。提交评审时把它钉在这个提交上：
