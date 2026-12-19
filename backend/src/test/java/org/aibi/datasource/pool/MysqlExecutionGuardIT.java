@@ -27,6 +27,7 @@ import org.aibi.datasource.connect.DatasourceProperties;
 import org.aibi.datasource.connect.DriverDataSourceFactory;
 import org.aibi.datasource.connect.StoredPasswords;
 import org.aibi.datasource.connect.StoredTarget;
+import org.aibi.datasource.metadata.MetadataSyncProperties;
 import org.aibi.datasource.session.ConnectionErrors;
 import org.aibi.datasource.session.ReadOnlySession;
 import org.aibi.support.SampleMysql;
@@ -70,7 +71,7 @@ class MysqlExecutionGuardIT {
         DatasourceProperties properties = new DatasourceProperties(10, List.of(),
                 new DatasourceProperties.Pool(maxSize, connectionTimeoutMs, 600000));
         registry = new DatasourcePoolRegistry(id -> Optional.ofNullable(stored.get(id)), new StoredPasswords(CIPHER),
-                properties, new DriverDataSourceFactory());
+                properties, new DriverDataSourceFactory(), new MetadataSyncProperties(1, 5000), 1);
         return registry;
     }
 
@@ -147,6 +148,21 @@ class MysqlExecutionGuardIT {
     }
 
     // ---- ADR-006 §3: timeouts and the pool's limits ---------------------------------------------
+
+    @Test
+    void pooledSocketStopsWaitingEvenWithoutStatementCancellation() throws SQLException {
+        // No statement timer here: the server sends no result until well past the socket deadline.
+        try (Connection connection = registry(1, 5000).borrow(READER);
+                Statement statement = connection.createStatement()) {
+            assertThat(connection.getNetworkTimeout()).isEqualTo(6000);
+            long start = System.nanoTime();
+            SQLException failure = catchSql(() -> statement.execute("SELECT SLEEP(25)"));
+            assertThat((Throwable) failure).hasRootCauseInstanceOf(java.net.SocketTimeoutException.class);
+            // Connector/J can take two read intervals to report the failure (observed ~12s).
+            assertThat(Duration.ofNanos(System.nanoTime() - start))
+                    .isBetween(Duration.ofSeconds(5), Duration.ofSeconds(18));
+        }
+    }
 
     @Test
     void maxExecutionTimeCancelsTheQuery() throws SQLException {

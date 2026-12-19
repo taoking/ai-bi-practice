@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -61,6 +62,14 @@ class DatasourcePoolRegistryTest {
     @AfterEach
     void closePools() {
         registry.destroy();
+    }
+
+    @Test
+    void socketOutlastsBothStatementBudgetsEvenAtConfigurationLimits() {
+        assertThat(DatasourcePoolRegistry.socketTimeout(1, 1)).isEqualTo(Duration.ofSeconds(6));
+        assertThat(DatasourcePoolRegistry.socketTimeout(30, 120)).isEqualTo(Duration.ofSeconds(125));
+        assertThat(DatasourcePoolRegistry.socketTimeout(300, 1)).isEqualTo(Duration.ofSeconds(305));
+        assertThat(DatasourcePoolRegistry.socketTimeout(300, 600)).isEqualTo(Duration.ofSeconds(605));
     }
 
     @Test
