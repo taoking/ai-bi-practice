@@ -192,6 +192,7 @@ class SpecToIrTest {
         assertThatThrownBy(() -> SpecToIr.toIr(resolved,
                 List.of(new ExtraFilter(999, FilterOperator.EQ, List.of("x"), 2)), MAX_ROWS))
                 .isInstanceOfSatisfying(ExtraFilterException.class, e -> {
+                    assertThat(e).hasMessage("字段不属于该数据集");
                     assertThat(e.requestIndex()).isEqualTo(2);
                     assertThat(e.valueIndex()).isNull();
                     assertThat(e.reason()).isEqualTo(ChartSpecErrorReason.FIELD_NOT_FOUND);

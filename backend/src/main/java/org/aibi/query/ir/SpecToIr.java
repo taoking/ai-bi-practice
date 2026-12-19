@@ -106,9 +106,11 @@ public final class SpecToIr {
             conditions.add(toCondition(field, filter.operator(), filter.values()));
         }
         for (ExtraFilter extra : extraFilters) {
-            DatasetLookup.Field field = resolved.dataset().field(extra.fieldId())
-                    .orElseThrow(() -> new ExtraFilterException(extra.requestIndex(), null,
-                            ChartSpecErrorReason.FIELD_NOT_FOUND, "字段不属于该数据集"));
+            DatasetLookup.Field field = resolved.fieldsById().get(extra.fieldId());
+            if (field == null) {
+                throw new ExtraFilterException(extra.requestIndex(), null,
+                        ChartSpecErrorReason.FIELD_NOT_FOUND, "字段不属于该数据集");
+            }
             SpecValidator.checkSingleFilter(field.dataType(), extra.operator(), extra.values())
                     .ifPresent(v -> {
                         throw new ExtraFilterException(extra.requestIndex(), v.valueIndex(), v.reason(), v.message());
