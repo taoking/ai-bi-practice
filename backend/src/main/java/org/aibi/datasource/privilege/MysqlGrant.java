@@ -113,7 +113,7 @@ sealed interface MysqlGrant {
     }
 
     /** Reads {@link #parse}'s input; every method skips the blanks before what it reads. */
-    final class Cursor {
+    class Cursor {
 
         private final String text;
         private int pos;
@@ -154,7 +154,8 @@ sealed interface MysqlGrant {
         }
 
         void expectEnd() {
-            if (peek() != '\0') {
+            skipBlanks();
+            if (pos != text.length()) {
                 throw fail("unexpected text");
             }
         }
@@ -241,15 +242,19 @@ sealed interface MysqlGrant {
 
         /** A back-quoted identifier, unquoted ({@code ``} is one back quote). */
         String identifier() {
-            if (!symbol('`')) {
-                throw fail("expected `");
+            return quoted('`');
+        }
+
+        String quoted(char quote) {
+            if (!symbol(quote)) {
+                throw fail("expected quoted value");
             }
             StringBuilder name = new StringBuilder();
             while (pos < text.length()) {
                 char c = text.charAt(pos++);
-                if (c == '`') {
-                    if (pos < text.length() && text.charAt(pos) == '`') {
-                        name.append('`');
+                if (c == quote) {
+                    if (pos < text.length() && text.charAt(pos) == quote) {
+                        name.append(quote);
                         pos++;
                     } else {
                         return name.toString();
@@ -258,7 +263,19 @@ sealed interface MysqlGrant {
                     name.append(c);
                 }
             }
-            throw fail("unterminated `");
+            throw fail("unterminated value");
+        }
+
+        String word() {
+            skipBlanks();
+            int start = pos;
+            while (pos < text.length() && isWordChar(text.charAt(pos))) {
+                pos++;
+            }
+            if (start == pos) {
+                throw fail("expected word");
+            }
+            return text.substring(start, pos);
         }
 
         private void skipBlanks() {

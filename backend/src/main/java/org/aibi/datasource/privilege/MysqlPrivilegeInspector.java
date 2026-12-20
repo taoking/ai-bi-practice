@@ -150,13 +150,13 @@ public class MysqlPrivilegeInspector implements PrivilegeInspector {
             return;
         }
         if (grant instanceof Privileges privileges) {
-            classify(privileges, findings);
+            classify(privileges, findings, DatabaseKind.MYSQL);
         }
         // Roles are expanded with USING; a partial REVOKE only removes privileges.
     }
 
     /** ADR-006 §1, MySQL rule 3. One finding per level and grant row. */
-    private static void classify(Privileges grant, List<Finding> findings) {
+    static void classify(Privileges grant, List<Finding> findings, DatabaseKind kind) {
         Scope scope = grant.scope();
         boolean global = scope.kind() == ScopeKind.GLOBAL;
         List<String> superuser = new ArrayList<>();
@@ -164,7 +164,9 @@ public class MysqlPrivilegeInspector implements PrivilegeInspector {
         for (Privilege privilege : grant.privileges()) {
             String name = privilege.name();
             String shown = privilege.columns() ? name + "（部分列）" : name;
-            if (SUPERUSER_PRIVILEGES.contains(name) || name.endsWith("_ADMIN") || (global && ALL_PRIVILEGES.contains(name))) {
+            if (SUPERUSER_PRIVILEGES.contains(name) || name.endsWith("_ADMIN")
+                    || (kind == DatabaseKind.MARIADB && (name.equals("SET USER") || name.endsWith(" ADMIN")))
+                    || (global && ALL_PRIVILEGES.contains(name))) {
                 superuser.add(shown);
             } else if (!READ_ONLY_PRIVILEGES.contains(name)) {
                 writable.add(shown);

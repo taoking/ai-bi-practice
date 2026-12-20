@@ -41,7 +41,7 @@ class MariaDbConnectionIT {
         var result = TESTER.test(reader);
         assertThat(result.failure()).isNull();
         assertThat(result.serverVersion()).startsWith("MariaDB 11.4.14");
-        assertThat(result.privilege().level()).isEqualTo(PrivilegeLevel.UNKNOWN);
+        assertThat(result.privilege().level()).isEqualTo(PrivilegeLevel.READ_ONLY);
         assertThat(TESTER.checkTimeZone(reader)).isEmpty();
         assertThat(TESTER.test(SampleMariaDb.spec("bi_reader", "wrong")).failure().reason())
                 .isEqualTo(ConnectionFailureReason.AUTH_FAILED);

@@ -165,13 +165,15 @@ class ConnectionTesterTest {
     }
 
     @Test
-    void mariaDbRequiresVersionAndVendorMarker() {
+    void mariaDbRequiresVersionAndVendorMarker() throws SQLException {
         var inspector = new MariaDbPrivilegeInspector();
         assertThat(inspector.inspect(null, "10.5.99-MariaDB", 100599).findings().getFirst().code())
                 .isEqualTo(PrivilegeFinding.Code.VERSION_UNSUPPORTED);
         assertThat(inspector.inspect(null, "10.6.0", 100600).findings().getFirst().code())
                 .isEqualTo(PrivilegeFinding.Code.VERSION_UNSUPPORTED);
-        assertThat(inspector.inspect(null, "10.6.0-MariaDB", 100600).findings().getFirst().code())
+        var connection = mock(Connection.class);
+        when(connection.createStatement()).thenThrow(new SQLException());
+        assertThat(inspector.inspect(connection, "10.6.0-MariaDB", 100600).findings().getFirst().code())
                 .isEqualTo(PrivilegeFinding.Code.CHECK_FAILED);
     }
 }
