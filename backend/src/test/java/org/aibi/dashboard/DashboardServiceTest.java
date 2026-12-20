@@ -193,7 +193,8 @@ class DashboardServiceTest {
         assertThat(queryCaptor.getValue().entry()).isEqualTo(QueryEntry.DASHBOARD_CHART_DATA);
         assertThat(queryCaptor.getValue().extraFilters())
                 .containsExactly(new ExtraFilter(101L, FilterOperator.EQ, List.of("华东"), 0));
-        assertThat(ctxCaptor.getValue()).isEqualTo(new QueryContext(30L, Role.VIEWER, QueryEntry.DASHBOARD_CHART_DATA));
+        assertThat(ctxCaptor.getValue())
+                .isEqualTo(new QueryContext(30L, Role.VIEWER, QueryEntry.DASHBOARD_CHART_DATA, 1L, 5L));
 
         // ExtraFilterException from QueryService -> 400 VALIDATION_FAILED with exact field path
         when(queryService.run(any(), any())).thenThrow(
@@ -235,7 +236,7 @@ class DashboardServiceTest {
         FieldValues expected = new FieldValues(List.of("华东", "华北"), false);
         when(queryService.listFieldValues(
                 FieldValuesQuery.dashboardFilter(10L, 101L, "华"),
-                new QueryContext(30L, Role.VIEWER, QueryEntry.DASHBOARD_FILTER_VALUES)))
+                new QueryContext(30L, Role.VIEWER, QueryEntry.DASHBOARD_FILTER_VALUES, null, 5L)))
                 .thenReturn(expected);
         assertThat(service.listFilterValues(5L, "f-sel", "华", viewer)).isEqualTo(expected);
     }

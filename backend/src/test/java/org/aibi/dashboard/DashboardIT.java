@@ -35,11 +35,14 @@ import org.aibi.support.SampleMysql;
 import org.aibi.support.SamplePg;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -537,7 +540,9 @@ class DashboardIT {
 
     @ParameterizedTest
     @EnumSource(Db.class)
-    void dualDbDashboardFiltersMatchExpectedJsonAndReportIgnoredFiltersAndValues(Db db) throws Exception {
+    @ExtendWith(OutputCaptureExtension.class)
+    void dualDbDashboardFiltersMatchExpectedJsonAndReportIgnoredFiltersAndValues(Db db, CapturedOutput output)
+            throws Exception {
         DatasetFixture ord = orders(db);
         DatasetFixture prod = products(db);
         long viewerId = createUser("VIEWER", "看板查看者-" + db);
@@ -588,6 +593,10 @@ class DashboardIT {
         JsonNode eastExpected = expectedFilter("filters", "region_eq_east");
         List<Map<String, Object>> eastReq = List.of(filterVal("f-region", List.of("华东")));
         JsonNode kpiEast = okStatus(viewer.send(postChartData(dashId, kpiAmount, eastReq)), 200);
+        assertThat(output.getAll().lines())
+                .filteredOn(line -> line.contains("query.executed entry=DASHBOARD_CHART_DATA "))
+                .singleElement()
+                .asString().contains(" chartId=" + kpiAmount + " dashboardId=" + dashId + " ");
         JsonNode aggEast = okStatus(viewer.send(postChartData(dashId, aggOrders, eastReq)), 200);
         assertThat(kpiEast.get("ignoredFilterIds")).isEmpty();
         assertThat(aggEast.get("ignoredFilterIds")).isEmpty();
@@ -664,6 +673,10 @@ class DashboardIT {
         // (h) Filter candidate values (US-35): SELECT returns sorted distinct non-null values, q searches,
         //     DATE_RANGE -> 400 TYPE_MISMATCH, unknown filterId -> 404 DASHBOARD_FILTER
         JsonNode regionVals = okStatus(viewer.send(get("/api/dashboards/" + dashId + "/filters/f-region/values")), 200);
+        assertThat(output.getAll().lines())
+                .filteredOn(line -> line.contains("query.executed entry=DASHBOARD_FILTER_VALUES "))
+                .singleElement()
+                .asString().contains(" chartId=- dashboardId=" + dashId + " ");
         assertThat(regionVals.get("truncated").asBoolean()).isFalse();
         assertThat(asStrings(regionVals.get("values"))).containsExactlyInAnyOrder("华东", "华中", "华北", "华南", "西部");
 
