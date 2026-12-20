@@ -94,8 +94,7 @@ final class FunctionWhitelist {
     static Set<String> allowedFunctions(DatabaseKind kind) {
         return switch (Objects.requireNonNull(kind, "kind")) {
             case POSTGRESQL -> POSTGRES_ALLOWED;
-            case MYSQL -> MYSQL_ALLOWED;
-            case MARIADB -> throw new UnsupportedOperationException("MariaDB support pending");
+            case MYSQL, MARIADB -> MYSQL_ALLOWED;
         };
     }
 
@@ -126,7 +125,7 @@ final class FunctionWhitelist {
 
         if (nameParts.size() == 2) {
             String rawSchema = nameParts.get(0);
-            if (kind == DatabaseKind.MYSQL) {
+            if (kind.isMysqlFamily()) {
                 throw functionNotAllowed(normalizedName);
             }
             // PostgreSQL: only pg_catalog (unquoted case-insensitive or exact double-quoted "pg_catalog")

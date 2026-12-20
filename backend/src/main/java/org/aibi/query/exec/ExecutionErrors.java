@@ -89,7 +89,7 @@ final class ExecutionErrors {
                     line = mapped[0];
                     position = mapped[1];
                 }
-            } else if (datasource.kind() == DatabaseKind.MYSQL) {
+            } else if (datasource.kind().isMysqlFamily()) {
                 Integer rawLine = mysqlErrorLine(e);
                 if (rawLine != null) {
                     line = location.mapMysqlLine(rawLine);
@@ -111,14 +111,13 @@ final class ExecutionErrors {
     private static boolean isReadOnlyViolation(SQLException e, DatabaseKind kind) {
         return switch (kind) {
             case POSTGRESQL -> PG_READ_ONLY_TRANSACTION.equals(firstSqlState(e));
-            case MYSQL -> firstErrorCode(e) == MYSQL_READ_ONLY_TRANSACTION;
-            case MARIADB -> throw new UnsupportedOperationException("MariaDB support pending");
+            case MYSQL, MARIADB -> firstErrorCode(e) == MYSQL_READ_ONLY_TRANSACTION;
         };
     }
 
     /** PG: the SQLSTATE; MySQL: the error number, or the SQLSTATE when there is none (driver-side errors). */
     static String dbCode(SQLException e, DatabaseKind kind) {
-        if (kind == DatabaseKind.MYSQL) {
+        if (kind.isMysqlFamily()) {
             int number = firstErrorCode(e);
             if (number != 0) {
                 return Integer.toString(number);

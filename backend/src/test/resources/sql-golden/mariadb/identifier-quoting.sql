@@ -1,0 +1,1 @@
+SELECT `备注 note`, `a"b`, SUM(`x; DROP TABLE y; --`) FROM `my "schema"`.`order`` table` WHERE (`why?` = ? AND `select` IS NOT NULL AND `c``d` <> ?) GROUP BY `备注 note`, `a"b` ORDER BY SUM(`x; DROP TABLE y; --`) IS NULL, SUM(`x; DROP TABLE y; --`) DESC LIMIT 11

@@ -1,0 +1,8 @@
+[
+  {"type":"String","value":"华东"},
+  {"type":"Long","value":"0"},
+  {"type":"BigDecimal","value":"99.50"},
+  {"type":"LocalDate","value":"2025-01-01"},
+  {"type":"LocalDateTime","value":"2026-01-05T00:00"},
+  {"type":"Long","value":"5000"}
+]

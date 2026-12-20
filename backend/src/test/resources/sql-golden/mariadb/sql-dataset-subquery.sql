@@ -1,0 +1,1 @@
+SELECT `region`, SUM(`amount`), AVG(`quantity`) FROM (SELECT region, channel, amount, quantity, order_date FROM `sample`.`sales_orders` WHERE amount > 0) AS `t` WHERE `channel` = ? GROUP BY `region` ORDER BY SUM(`amount`) IS NULL, SUM(`amount`) DESC LIMIT 101

@@ -48,6 +48,7 @@ import org.aibi.query.request.QueryEntry;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.sql.render.RenderedSql;
+import org.aibi.datasource.SampleMariaDb;
 import org.aibi.support.SampleMysql;
 import org.aibi.support.SamplePg;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,8 +62,8 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 /**
- * PRD US-22 / US-24, ADR-007 T3～T5: the same IR through {@link QueryService} on {@code sample-pg} and
- * {@code sample-mysql} (US-18, account {@code bi_reader}) gives the same result, and both agree with
+ * PRD US-22 / US-24, ADR-007 T3～T5: the same IR through {@link QueryService} on {@code sample-pg},
+ * {@code sample-mysql} and {@code sample-mariadb} (US-18, account {@code bi_reader}) gives the same result, and all agree with
  * {@code sample-data/expected/expected.json}. Values are compared with {@link CrossDbAssert}, the mode of each
  * column given here.
  *
@@ -95,15 +96,16 @@ class CrossDbQueryIT {
     static final List<Mode> AVERAGES_MODES = List.of(RELATIVE, RELATIVE, RELATIVE, RELATIVE);
     static final List<String> AVERAGE_KEYS = List.of("avg_quantity", "avg_unit_price", "avg_discount", "avg_amount");
 
-    /** Datasource of IRs built once for both databases; {@link #run} puts the real one in. */
+    /** Datasource of IRs built once for all three databases; {@link #run} puts the real one in. */
     static final long PLACEHOLDER = Long.MAX_VALUE;
 
     enum Db {
-        PG, MYSQL
+        PG, MYSQL, MARIADB
     }
 
     static Long pg;
     static Long mysql;
+    static Long maria;
 
     @Autowired
     QueryService queries;
@@ -127,6 +129,9 @@ class CrossDbQueryIT {
                     SamplePg.READER_PASSWORD);
             mysql = save("q95-mysql", "MYSQL", SampleMysql.host(), SampleMysql.port(), SampleMysql.DATABASE,
                     SampleMysql.READER, SampleMysql.READER_PASSWORD);
+            var spec = SampleMariaDb.reader();
+            maria = save("q95-maria", "MARIADB", spec.host(), spec.port(), spec.database(), spec.username(),
+                    spec.password());
         }
     }
 
@@ -143,7 +148,11 @@ class CrossDbQueryIT {
     }
 
     static long id(Db db) {
-        return db == Db.PG ? pg : mysql;
+        return switch (db) {
+            case PG -> pg;
+            case MYSQL -> mysql;
+            case MARIADB -> maria;
+        };
     }
 
     QueryResult run(Db db, QueryIr ir) {
@@ -155,9 +164,9 @@ class CrossDbQueryIT {
         return queries.run(onDb, new QueryContext(1, role, QueryEntry.CHART_DATA));
     }
 
-    /** Rows of {@code ir} on both databases: {@code [pg, mysql]}. */
-    List<List<List<Object>>> onBoth(QueryIr ir) {
-        return List.of(run(Db.PG, ir).rows(), run(Db.MYSQL, ir).rows());
+    /** Rows of {@code ir} on all three databases: {@code [pg, mysql, mariadb]}. */
+    List<List<List<Object>>> onAll(QueryIr ir) {
+        return List.of(run(Db.PG, ir).rows(), run(Db.MYSQL, ir).rows(), run(Db.MARIADB, ir).rows());
     }
 
     static QueryIr aggregated(List<ColumnRef> dimensions, List<Projection.Measure> measures, Condition filter,
@@ -174,12 +183,14 @@ class CrossDbQueryIT {
         return Stream.of(keys, a, b).flatMap(List::stream).toList();
     }
 
-    /** Asserts both databases against each other and against {@code expected}. */
-    static void assertBoth(String what, List<List<List<Object>>> both, List<List<Object>> expected, int keys,
+    /** Asserts all three databases against each other and against {@code expected}. */
+    static void assertAllDatabases(String what, List<List<List<Object>>> results, List<List<Object>> expected, int keys,
             List<Mode> modes) {
-        CrossDbAssert.assertSameRows(what + ": PG vs MySQL", both.get(0), both.get(1), keys, modes);
-        CrossDbAssert.assertSameRows(what + ": PG vs expected.json", expected, both.get(0), keys, modes);
-        CrossDbAssert.assertSameRows(what + ": MySQL vs expected.json", expected, both.get(1), keys, modes);
+        CrossDbAssert.assertSameRows(what + ": PG vs MySQL", results.get(0), results.get(1), keys, modes);
+        CrossDbAssert.assertSameRows(what + ": PG vs MariaDB", results.get(0), results.get(2), keys, modes);
+        CrossDbAssert.assertSameRows(what + ": PG vs expected.json", expected, results.get(0), keys, modes);
+        CrossDbAssert.assertSameRows(what + ": MySQL vs expected.json", expected, results.get(1), keys, modes);
+        CrossDbAssert.assertSameRows(what + ": MariaDB vs expected.json", expected, results.get(2), keys, modes);
     }
 
     /** An expected.json group as {@code [key..., orders, quantity, amount, (avg_*...)]}. */
@@ -208,7 +219,7 @@ class CrossDbQueryIT {
         QueryIr ir = aggregated(List.of(), concat(SUMS, AVERAGES), Condition.none(), List.of(), 1);
 
         List<Object> expected = expectedRow(SampleExpected.salesOrders().get("totals"), List.of(), true);
-        assertBoth("totals", onBoth(ir), List.of(expected), 0, modes(List.of(), SUMS_MODES, AVERAGES_MODES));
+        assertAllDatabases("totals", onAll(ir), List.of(expected), 0, modes(List.of(), SUMS_MODES, AVERAGES_MODES));
     }
 
     // ---- grouped (T3, T4 by region; the other dimensions without averages) -------------------------
@@ -217,7 +228,7 @@ class CrossDbQueryIT {
     void byRegionWithAverages() {
         QueryIr ir = aggregated(List.of(REGION), concat(SUMS, AVERAGES), Condition.none(), List.of(), 100);
 
-        assertBoth("by_region", onBoth(ir), expectedGroups("by_region", "region", true), 1,
+        assertAllDatabases("by_region", onAll(ir), expectedGroups("by_region", "region", true), 1,
                 modes(List.of(EXACT), SUMS_MODES, AVERAGES_MODES));
     }
 
@@ -231,7 +242,7 @@ class CrossDbQueryIT {
     void byOtherDimensions(String key, String column) {
         QueryIr ir = aggregated(List.of(SampleExpected.column(column)), SUMS, Condition.none(), List.of(), 100);
 
-        assertBoth(key, onBoth(ir), expectedGroups(key, column, false), 1, modes(List.of(EXACT), SUMS_MODES, List.of()));
+        assertAllDatabases(key, onAll(ir), expectedGroups(key, column, false), 1, modes(List.of(EXACT), SUMS_MODES, List.of()));
     }
 
     // ---- NULL counts --------------------------------------------------------------------------------
@@ -246,7 +257,7 @@ class CrossDbQueryIT {
         for (String column : columns) {
             QueryIr ir = aggregated(List.of(), List.of(new Projection.Measure(ORDER_ID, Aggregation.COUNT)),
                     new Condition.IsNull(SampleExpected.column(column), false), List.of(), 1);
-            assertBoth("null count of " + column, onBoth(ir), List.of(row(nullCounts.get(column).asLong())), 0,
+            assertAllDatabases("null count of " + column, onAll(ir), List.of(row(nullCounts.get(column).asLong())), 0,
                     List.of(EXACT));
         }
     }
@@ -262,7 +273,7 @@ class CrossDbQueryIT {
     void filtersMatchOnBothDatabases(JsonNode filter) {
         QueryIr ir = aggregated(List.of(), SUMS, SampleExpected.condition(filter), List.of(), 1);
 
-        assertBoth(filter.get("name").asString(), onBoth(ir), List.of(expectedRow(filter, List.of(), false)), 0,
+        assertAllDatabases(filter.get("name").asString(), onAll(ir), List.of(expectedRow(filter, List.of(), false)), 0,
                 SUMS_MODES);
     }
 
@@ -277,13 +288,17 @@ class CrossDbQueryIT {
                 row(g.get("region").asString(), SampleExpected.decimal(g.get("avg_quantity")))));
         expected.sort(Comparator.comparing((List<Object> r) -> (BigDecimal) r.get(1)).reversed());
 
-        List<List<List<Object>>> both = onBoth(ir);
+        List<List<List<Object>>> results = onAll(ir);
 
         List<Mode> modes = List.of(EXACT, RELATIVE);
-        CrossDbAssert.assertSameRowsInOrder("top 3 by AVG(quantity): PG vs MySQL", both.get(0), both.get(1), modes);
+        CrossDbAssert.assertSameRowsInOrder("top 3 by AVG(quantity): PG vs MySQL", results.get(0), results.get(1), modes);
+        CrossDbAssert.assertSameRowsInOrder("top 3 by AVG(quantity): PG vs MariaDB", results.get(0), results.get(2), modes);
         CrossDbAssert.assertSameRowsInOrder("top 3 by AVG(quantity): vs expected.json", expected.subList(0, 3),
-                both.get(1), modes);
+                results.get(1), modes);
+        CrossDbAssert.assertSameRowsInOrder("top 3 by AVG(quantity): vs expected.json", expected.subList(0, 3),
+                results.get(2), modes);
         assertThat(run(Db.MYSQL, ir).truncated()).isTrue();
+        assertThat(run(Db.MARIADB, ir).truncated()).isTrue();
     }
 
     // ---- nulls last in both directions (US-22, PR #105 review) -------------------------------------
@@ -297,10 +312,11 @@ class CrossDbQueryIT {
         QueryIr ir = new QueryIr(PLACEHOLDER, ORDERS, new Projection.Detail(List.of(DISCOUNT, ORDER_ID)), Condition.none(),
                 List.of(new SortKey(0, direction), SortKey.asc(1)), nonNull + 7);
 
-        List<List<List<Object>>> both = onBoth(ir);
+        List<List<List<Object>>> results = onAll(ir);
 
-        CrossDbAssert.assertSameRowsInOrder("discount " + direction, both.get(0), both.get(1), List.of(NUMERIC, EXACT));
-        for (List<List<Object>> rows : both) {
+        CrossDbAssert.assertSameRowsInOrder("discount " + direction, results.get(0), results.get(1), List.of(NUMERIC, EXACT));
+        CrossDbAssert.assertSameRowsInOrder("discount " + direction, results.get(0), results.get(2), List.of(NUMERIC, EXACT));
+        for (List<List<Object>> rows : results) {
             assertThat(rows).hasSize(nonNull + 7);
             assertThat(rows.subList(0, nonNull)).allSatisfy(r -> assertThat(r.get(0)).isNotNull());
             assertThat(rows.subList(nonNull, rows.size())).allSatisfy(r -> assertThat(r.get(0)).isNull());
@@ -308,20 +324,21 @@ class CrossDbQueryIT {
     }
 
     /**
-     * Chinese strings do not sort the same on both (sample-data/README.md "已知差异"), so for {@code city} only the
+     * Chinese strings do not sort the same across databases (sample-data/README.md "已知差异"), so for {@code city} only the
      * place of the nulls and the groups themselves are compared, not the order of the other rows.
      */
     @ParameterizedTest
     @EnumSource(SortKey.Direction.class)
-    void nullStringsSortLastOnBoth(SortKey.Direction direction) {
+    void nullStringsSortLastOnAll(SortKey.Direction direction) {
         QueryIr ir = aggregated(List.of(CITY), List.of(new Projection.Measure(ORDER_ID, Aggregation.COUNT)),
                 Condition.none(), List.of(new SortKey(0, direction)), 1000);
         long nulls = SampleExpected.salesOrders().get("null_counts").get("city").asLong();
 
-        List<List<List<Object>>> both = onBoth(ir);
+        List<List<List<Object>>> results = onAll(ir);
 
-        CrossDbAssert.assertSameRows("city " + direction, both.get(0), both.get(1), 1, List.of(EXACT, EXACT));
-        for (List<List<Object>> rows : both) {
+        CrossDbAssert.assertSameRows("city " + direction, results.get(0), results.get(1), 1, List.of(EXACT, EXACT));
+        CrossDbAssert.assertSameRows("city " + direction, results.get(0), results.get(2), 1, List.of(EXACT, EXACT));
+        for (List<List<Object>> rows : results) {
             assertThat(rows.getLast()).isEqualTo(row(null, nulls));
             assertThat(rows.subList(0, rows.size() - 1)).allSatisfy(r -> assertThat(r.get(0)).isNotNull());
         }
@@ -335,8 +352,12 @@ class CrossDbQueryIT {
 
     @ParameterizedTest
     @MethodSource("samplesOnTheSampleSchema")
-    void everySampleIrRunsOnMysql(String name) {
-        QueryIr ir = IrSamples.load(name, mysql, DatabaseKind.MYSQL);
+    void everySampleIrRunsOnMysqlFamily(String name) {
+        assertSample(IrSamples.load(name, mysql, DatabaseKind.MYSQL));
+        assertSample(IrSamples.load(name, maria, DatabaseKind.MARIADB));
+    }
+
+    void assertSample(QueryIr ir) {
 
         QueryResult result = queries.run(ir, new QueryContext(1, Role.EDITOR, QueryEntry.CHART_DATA));
 
@@ -410,7 +431,8 @@ class CrossDbQueryIT {
     void aMissingTableIsQueryFailedWithTheDatabaseTextForEditorsAndTheFixedTextForViewers(Db db) {
         Source.Table missing = new Source.Table("sample", "no_such_table_95");
         QueryIr ir = new QueryIr(PLACEHOLDER, missing, new Projection.Detail(List.of(ORDER_ID)), Condition.none(), List.of(), 1);
-        String host = db == Db.PG ? SamplePg.host() : SampleMysql.host();
+        String host = db == Db.PG ? SamplePg.host()
+                : db == Db.MARIADB ? SampleMariaDb.reader().host() : SampleMysql.host();
 
         assertThatThrownBy(() -> run(db, ir, Role.EDITOR)).isInstanceOfSatisfying(ApiException.class, e -> {
             assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
@@ -481,6 +503,7 @@ class CrossDbQueryIT {
                 : "SELECT count(*) FROM information_schema.PROCESSLIST WHERE COMMAND = 'Query' AND ID <> CONNECTION_ID()"
                         + " AND INFO LIKE '%" + marker + "%'";
         try (Connection c = db == Db.PG ? SamplePg.raw(SamplePg.SUPERUSER, SamplePg.SUPERUSER_PASSWORD)
+                : db == Db.MARIADB ? SampleMariaDb.admin()
                 : SampleMysql.raw(SampleMysql.SUPERUSER, SampleMysql.SUPERUSER_PASSWORD);
                 Statement s = c.createStatement(); ResultSet rs = s.executeQuery(probe)) {
             rs.next();

@@ -1,0 +1,1 @@
+SELECT MAKEDATE(YEAR(`order_date`), 1), COUNT(`order_id`), SUM(`amount`) FROM `sample`.`sales_orders` GROUP BY MAKEDATE(YEAR(`order_date`), 1) ORDER BY MAKEDATE(YEAR(`order_date`), 1) IS NULL, MAKEDATE(YEAR(`order_date`), 1) DESC, SUM(`amount`) IS NULL, SUM(`amount`) ASC LIMIT 11

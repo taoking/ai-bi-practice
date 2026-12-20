@@ -1,0 +1,1 @@
+SELECT `product_name`, COUNT(`order_id`) FROM `sample`.`sales_orders` WHERE (LOWER(`product_name`) LIKE LOWER(?) ESCAPE '!' OR LOWER(`product_name`) LIKE LOWER(?) ESCAPE '!' OR LOWER(`product_name`) LIKE LOWER(?) ESCAPE '!') GROUP BY `product_name` ORDER BY `product_name` IS NULL, `product_name` ASC LIMIT 1001

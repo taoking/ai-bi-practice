@@ -102,7 +102,7 @@ final class SqlLexer {
             // 3. Quoted identifier: "..." for PG, `...` for MySQL, no escaping
             if (ch == '"' || ch == '`') {
                 boolean allowedQuote = (kind == DatabaseKind.POSTGRESQL && ch == '"')
-                        || (kind == DatabaseKind.MYSQL && ch == '`');
+                        || (kind.isMysqlFamily() && ch == '`');
                 if (!allowedQuote) {
                     throw unsupportedSyntax(line, col);
                 }

@@ -25,7 +25,7 @@ import org.springframework.stereotype.Component;
  *   <li>{@code DATE} → {@code LocalDate};</li>
  *   <li>{@code DATETIME} → {@code LocalDateTime} without fractions of a second. Without time zone: the stored
  *       value. Time-zone aware: in the datasource's zone; PG returns an instant ({@code OffsetDateTime}) that is
- *       converted here, MySQL already converts {@code TIMESTAMP} to the session time zone that
+ *       converted here, MySQL/MariaDB already convert {@code TIMESTAMP} to the session time zone that
  *       {@code ReadOnlySession} set, so its {@code LocalDateTime} is taken as is;</li>
  *   <li>{@code UNKNOWN} → {@code null}, the column is not read.</li>
  * </ul>
@@ -90,7 +90,8 @@ public class JdbcResultMapper implements ResultMapper {
     /**
      * An integer as {@code Long} when it fits, else {@code BigInteger}. Drivers return integers as several types:
      * {@code Integer}, {@code Long}, {@code BigInteger} (MySQL {@code bigint unsigned}), {@code BigDecimal} with
-     * scale 0 (PG {@code SUM(int8)}, MySQL {@code SUM}); anything else (MySQL {@code YEAR} comes as a date) is
+     * scale 0 (PG {@code SUM(int8)}, MySQL {@code SUM}); anything else (MySQL/MariaDB {@code YEAR} comes as a date and
+     * MariaDB {@code TINYINT(1) UNSIGNED} as a boolean, even for 255) is
      * read with {@code getLong}.
      */
     private static Object integer(ResultSet rs, int index) throws SQLException {

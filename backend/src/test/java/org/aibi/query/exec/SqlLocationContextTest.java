@@ -45,7 +45,25 @@ class SqlLocationContextTest {
     }
 
     @Test
+    void mariaDbReadOnlyAndTimeout() {
+        var maria = new DatasourceHandle(3, DatabaseKind.MARIADB, ZoneId.of("UTC"), MYSQL.identity());
+        var timeout = Duration.ofSeconds(5);
+        var denied = ExecutionErrors.of(new SQLException("write", "25006", 1792), maria, Role.EDITOR, timeout, null);
+        assertThat(denied.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+        assertThat(denied.getMessage()).isEqualTo(ExecutionErrors.READ_ONLY_MESSAGE);
+        assertThat(denied.details()).isEqualTo(new QueryFailedDetails("1792"));
+        var expired = ExecutionErrors.of(new SQLException("timeout", "70100", 1969), maria, Role.EDITOR, timeout, null);
+        assertThat(expired.code()).isEqualTo(ErrorCode.QUERY_TIMEOUT);
+        assertThat(expired.details()).isEqualTo(new QueryTimeoutDetails(5));
+    }
+
+    @Test
     void mapsMysqlLineNumberAndExtractsFromSqlException() {
+        assertLineMapped(MYSQL);
+        assertLineMapped(new DatasourceHandle(3, DatabaseKind.MARIADB, ZoneId.of("UTC"), MYSQL.identity()));
+    }
+
+    void assertLineMapped(DatasourceHandle handle) {
         String raw = "\n\nSELECT bad_col\nFROM sales_orders";
         String trimmed = "SELECT bad_col\nFROM sales_orders";
         String wrapped = "SELECT * FROM (" + trimmed + ") AS `t` LIMIT 101";
@@ -54,14 +72,14 @@ class SqlLocationContextTest {
         assertThat(ctx).isNotNull();
 
         SQLException ex = new SQLException("You have an error in your SQL syntax near 'FROM' at line 2", "42000", 1064);
-        ApiException api = ExecutionErrors.of(ex, MYSQL, Role.ADMIN, Duration.ofSeconds(10), ctx);
+        ApiException api = ExecutionErrors.of(ex, handle, Role.ADMIN, Duration.ofSeconds(10), ctx);
 
         assertThat(api.code()).isEqualTo(ErrorCode.QUERY_FAILED);
         // 2 leading newlines + line 2 in trimmed = line 4 in raw
         assertThat(api.details()).isEqualTo(new QueryFailedDetails("1064", 4, null));
 
         // VIEWER never sees details
-        ApiException viewer = ExecutionErrors.of(ex, MYSQL, Role.VIEWER, Duration.ofSeconds(10), ctx);
+        ApiException viewer = ExecutionErrors.of(ex, handle, Role.VIEWER, Duration.ofSeconds(10), ctx);
         assertThat(viewer.details()).isNull();
     }
 
