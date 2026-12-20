@@ -38,6 +38,7 @@ public class DriverDataSourceFactory {
         return switch (spec.kind()) {
             case POSTGRESQL -> postgres(spec, connectTimeout, socketTimeout);
             case MYSQL -> mysql(spec, connectTimeout, socketTimeout);
+            case MARIADB -> throw new UnsupportedOperationException("MariaDB support pending");
         };
     }
 
