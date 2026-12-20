@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
-"""Start the sample PG and MySQL with `docker run` and verify them.
+"""Start the sample PG, MySQL and MariaDB with `docker run` and verify them.
 
 Checks (issue #25 / PRD US-18):
-  - the init scripts run on postgres:18.7 and mysql:8.4.13;
+  - the init scripts run on postgres:18.7, mysql:8.4.13 and mariadb:11.4.14;
   - superuser, bi_reader and bi_writer can log in over the network with the
     configured passwords (wrong password is rejected);
   - bi_reader only has SELECT, bi_writer additionally has INSERT on exactly
     sample.feedback (checked the way ADR-006 section 1 does, plus real writes);
-  - MySQL time zone tables are loaded;
+  - MySQL and MariaDB time zone tables are loaded;
   - table/column lists and system types match expected/expected.json;
-  - the same queries give the same results on both databases, and those
+  - the same queries give the same results on all three databases, and those
     results equal expected/expected.json;
   - the slow view takes about 5 seconds.
 
-Needs only Python 3.10+ and Docker. Two database containers, a client
+Needs only Python 3.10+ and Docker. Three database containers, a client
 container per database and a network are created and removed (keep them with
 --keep). Their names carry a random run ID (bi-sample-verify-<run>-*) and a
 label bi-sample-verify=<run>, so concurrent runs and leftovers of an
 interrupted run do not collide.
 
 Usage:
-  python3 sample-data/verify.py [--keep] [--pg-image IMG] [--mysql-image IMG]
+  python3 sample-data/verify.py [--keep] [--pg-image IMG] [--mysql-image IMG] [--mariadb-image IMG]
 """
 from __future__ import annotations
 
@@ -32,20 +32,21 @@ import subprocess
 import sys
 import time
 from decimal import Decimal, InvalidOperation, localcontext
+from itertools import combinations
 from pathlib import Path
 
 import generate as gen
 
-IMAGES = {"pg": "postgres:18.7", "mysql": "mysql:8.4.13"}  # ADR-001
+IMAGES = {"pg": "postgres:18.7", "mysql": "mysql:8.4.13", "mariadb": "mariadb:11.4.14"}  # ADR-001
 # Unique per run: concurrent runs and leftovers of an interrupted run never
 # share a name. The label lets leftovers be found and removed by hand (README).
 RUN_ID = secrets.token_hex(4)
 LABEL = f"bi-sample-verify={RUN_ID}"
 NET = f"bi-sample-verify-{RUN_ID}"
 PG = f"{NET}-pg"
-MY = f"{NET}-mysql"
+MY_SERVERS = {db: f"{NET}-{db}" for db in ("mysql", "mariadb")}
 PG_CLI = f"{NET}-pg-client"
-MY_CLI = f"{NET}-mysql-client"
+MY_CLIENTS = {db: f"{server}-client" for db, server in MY_SERVERS.items()}
 
 # Throwaway passwords with characters that need quoting, to test the scripts.
 PW = {
@@ -79,7 +80,7 @@ def record(name: str, ok: bool, detail: str = "") -> None:
 # ---------------------------------------------------------------------------
 
 def cleanup() -> None:
-    for c in (PG, MY, PG_CLI, MY_CLI):
+    for c in (PG, PG_CLI, *MY_SERVERS.values(), *MY_CLIENTS.values()):
         sh(["docker", "rm", "-f", "-v", c])
     sh(["docker", "network", "rm", NET])
 
@@ -91,14 +92,16 @@ def start() -> None:
         "-e", f"SAMPLE_PG_READER_PASSWORD={PW['pg_reader']}",
         "-e", f"SAMPLE_PG_WRITER_PASSWORD={PW['pg_writer']}",
         "-v", f"{ROOT / 'pg'}:/docker-entrypoint-initdb.d:ro", IMAGES["pg"]], check=True)
-    sh(["docker", "run", "-d", "--name", MY, "--label", LABEL, "--network", NET,
-        "-e", f"MYSQL_ROOT_PASSWORD={PW['my_root']}",
-        "-e", f"SAMPLE_MYSQL_READER_PASSWORD={PW['my_reader']}",
-        "-e", f"SAMPLE_MYSQL_WRITER_PASSWORD={PW['my_writer']}",
-        "-v", f"{ROOT / 'mysql'}:/docker-entrypoint-initdb.d:ro", IMAGES["mysql"]], check=True)
-    for name, image in ((PG_CLI, IMAGES["pg"]), (MY_CLI, IMAGES["mysql"])):
+    for db, server in MY_SERVERS.items():
+        prefix = db.upper()
+        sh(["docker", "run", "-d", "--name", server, "--label", LABEL, "--network", NET,
+            "-e", f"{prefix}_ROOT_PASSWORD={PW['my_root']}",
+            "-e", f"SAMPLE_{prefix}_READER_PASSWORD={PW['my_reader']}",
+            "-e", f"SAMPLE_{prefix}_WRITER_PASSWORD={PW['my_writer']}",
+            "-v", f"{ROOT / db}:/docker-entrypoint-initdb.d:ro", IMAGES[db]], check=True)
+    for db, name in {"pg": PG_CLI, **MY_CLIENTS}.items():
         sh(["docker", "run", "-d", "--name", name, "--label", LABEL, "--network", NET,
-            "--entrypoint", "sleep", image, "infinity"], check=True)
+            "--entrypoint", "sleep", IMAGES[db], "infinity"], check=True)
 
 
 def running(name: str) -> bool:
@@ -107,7 +110,7 @@ def running(name: str) -> bool:
 
 def wait_ready(timeout: int = 240) -> None:
     deadline = time.time() + timeout
-    ready = {PG: False, MY: False}
+    ready = dict.fromkeys([PG, *MY_SERVERS.values()], False)
     while time.time() < deadline and not all(ready.values()):
         for c in ready:
             if not running(c):
@@ -115,10 +118,10 @@ def wait_ready(timeout: int = 240) -> None:
                 raise RuntimeError(f"{c} exited during init:\n{logs.stdout}{logs.stderr}")
         if not ready[PG]:
             ready[PG] = sh(["docker", "exec", PG_CLI, "pg_isready", "-q", "-h", PG]).returncode == 0
-        if not ready[MY]:
-            # the init server listens on the socket only, so TCP works only after init
-            ready[MY] = sh(["docker", "exec", MY_CLI, "mysqladmin", "ping", "-h", MY, "--silent",
-                            "-uroot", f"--password={PW['my_root']}"]).returncode == 0
+        for db, server in MY_SERVERS.items():
+            if not ready[server]:
+                # The init server listens on the socket only.
+                ready[server] = my_run(db, "root", PW["my_root"], "SELECT 1;").returncode == 0
         time.sleep(1)
     if not all(ready.values()):
         raise RuntimeError(f"not ready after {timeout}s: {ready}")
@@ -134,8 +137,9 @@ def pg_run(user: str, pw: str, sql: str) -> subprocess.CompletedProcess:
                "-F", "\t", "-P", "null=\\N", "-v", "ON_ERROR_STOP=1", "-f", "-"], stdin=sql)
 
 
-def my_run(user: str, pw: str, sql: str) -> subprocess.CompletedProcess:
-    return sh(["docker", "exec", "-i", MY_CLI, "mysql", "-h", MY, "-u", user, f"--password={pw}",
+def my_run(db: str, user: str, pw: str, sql: str) -> subprocess.CompletedProcess:
+    return sh(["docker", "exec", "-i", "-e", f"MYSQL_PWD={pw}", MY_CLIENTS[db], db,
+               "-h", MY_SERVERS[db], "-u", user,
                "--default-character-set=utf8mb4", "-N", "-B", "-r", "sample"], stdin=sql)
 
 
@@ -154,8 +158,8 @@ def pg_rows(sql: str, user: str = "bi_reader", pw: str | None = None) -> list[tu
     return rows(pg_run(user, pw or PW["pg_reader"], sql), "\\N")
 
 
-def my_rows(sql: str, user: str = "bi_reader", pw: str | None = None) -> list[tuple]:
-    return rows(my_run(user, pw or PW["my_reader"], sql), "NULL")
+def my_rows(db: str, sql: str, user: str = "bi_reader", pw: str | None = None) -> list[tuple]:
+    return rows(my_run(db, user, pw or PW["my_reader"], sql), "NULL")
 
 
 def norm_cell(c):
@@ -177,14 +181,17 @@ def norm(rs) -> list[tuple]:
 
 def compare(name: str, pg_sql: str, my_sql: str, expected: list[tuple]) -> None:
     try:
-        a, b = norm(pg_rows(pg_sql)), norm(my_rows(my_sql))
+        a = norm(pg_rows(pg_sql))
+        for db in MY_SERVERS:
+            b = norm(my_rows(db, my_sql))
+            if a != b:
+                record(name, False, f"PG != {db}: first diff {first_diff(a, b)}")
+                return
     except RuntimeError as e:
         record(name, False, str(e))
         return
     e = norm([tuple(None if v is None else str(v) for v in r) for r in expected])
-    if a != b:
-        record(name, False, f"PG != MySQL: first diff {first_diff(a, b)}")
-    elif a != e:
+    if a != e:
         record(name, False, f"DB != expected: first diff {first_diff(a, e)}")
     else:
         record(name, True)
@@ -257,15 +264,18 @@ def check_accounts_pg() -> None:
            r.stderr.strip())
 
 
-def check_accounts_mysql() -> None:
-    r = my_run("root", PW["my_root"], "SHOW GRANTS;")
+def check_accounts_mysql(db: str) -> None:
+    r = my_run(db, "root", PW["my_root"], "SHOW GRANTS;")
     # MySQL 8 lists the static privileges one by one instead of ALL PRIVILEGES
     root_ok = any(ln.startswith("GRANT ") and " SUPER," in ln and ln.endswith(" ON *.* TO `root`@`%` WITH GRANT OPTION")
                   for ln in r.stdout.splitlines())
-    record("mysql: root logs in with SUPER ... ON *.* WITH GRANT OPTION", r.returncode == 0 and root_ok,
-           r.stdout[:300] or r.stderr.strip())
-    bad = my_run("bi_reader", "wrong-password", "SELECT 1;")
-    record("mysql: wrong password is rejected", bad.returncode != 0 and "1045" in bad.stderr, bad.stderr.strip())
+    if db == "mariadb":
+        root_ok = any(ln.startswith("GRANT ALL PRIVILEGES ON *.* TO `root`@`%` ")
+                      and ln.endswith(" WITH GRANT OPTION") for ln in r.stdout.splitlines())
+    record(f"{db}: root logs in with SUPER ... ON *.* WITH GRANT OPTION", r.returncode == 0 and root_ok,
+           r.stderr.strip())
+    bad = my_run(db, "bi_reader", "wrong-password", "SELECT 1;")
+    record(f"{db}: wrong password is rejected", bad.returncode != 0 and "1045" in bad.stderr, bad.stderr.strip())
     want = {
         "bi_reader": ["GRANT USAGE ON *.* TO `bi_reader`@`%`",
                       "GRANT SELECT ON `sample`.* TO `bi_reader`@`%`"],
@@ -274,32 +284,34 @@ def check_accounts_mysql() -> None:
                       "GRANT INSERT ON `sample`.`feedback` TO `bi_writer`@`%`"],
     }
     for user, pw in (("bi_reader", PW["my_reader"]), ("bi_writer", PW["my_writer"])):
-        r = my_run(user, pw, "SHOW GRANTS;")
-        record(f"mysql: {user} logs in", r.returncode == 0, r.stderr.strip())
-        got = sorted(r.stdout.strip().splitlines())
-        record(f"mysql: {user} SHOW GRANTS", got == sorted(want[user]), f"got {got}")
-    r = my_run("bi_reader", PW["my_reader"], "INSERT INTO feedback VALUES (99, '2026-01-01', 'x');")
-    record("mysql: bi_reader cannot INSERT", r.returncode != 0 and "1142" in r.stderr, r.stderr.strip())
-    r = my_run("bi_writer", PW["my_writer"],
+        r = my_run(db, user, pw, "SHOW GRANTS;")
+        record(f"{db}: {user} logs in", r.returncode == 0, r.stderr.strip())
+        # MariaDB includes the password hash in its USAGE grant.
+        got = sorted(ln.partition(" IDENTIFIED BY PASSWORD ")[0] if db == "mariadb" else ln
+                     for ln in r.stdout.strip().splitlines())
+        record(f"{db}: {user} SHOW GRANTS", got == sorted(want[user]), f"got {got}")
+    r = my_run(db, "bi_reader", PW["my_reader"], "INSERT INTO feedback VALUES (99, '2026-01-01', 'x');")
+    record(f"{db}: bi_reader cannot INSERT", r.returncode != 0 and "1142" in r.stderr, r.stderr.strip())
+    r = my_run(db, "bi_writer", PW["my_writer"],
                "START TRANSACTION; INSERT INTO feedback VALUES (99, '2026-01-01', 'x'); ROLLBACK;")
-    record("mysql: bi_writer can INSERT into sample.feedback", r.returncode == 0, r.stderr.strip())
-    r = my_run("bi_writer", PW["my_writer"], "UPDATE feedback SET content = 'y';")
-    record("mysql: bi_writer cannot UPDATE sample.feedback", r.returncode != 0 and "1142" in r.stderr,
+    record(f"{db}: bi_writer can INSERT into sample.feedback", r.returncode == 0, r.stderr.strip())
+    r = my_run(db, "bi_writer", PW["my_writer"], "UPDATE feedback SET content = 'y';")
+    record(f"{db}: bi_writer cannot UPDATE sample.feedback", r.returncode != 0 and "1142" in r.stderr,
            r.stderr.strip())
-    r = my_run("bi_writer", PW["my_writer"], "INSERT INTO regions VALUES ('X', 'X', NULL, '2026-01-01');")
-    record("mysql: bi_writer cannot INSERT into other tables", r.returncode != 0 and "1142" in r.stderr,
+    r = my_run(db, "bi_writer", PW["my_writer"], "INSERT INTO regions VALUES ('X', 'X', NULL, '2026-01-01');")
+    record(f"{db}: bi_writer cannot INSERT into other tables", r.returncode != 0 and "1142" in r.stderr,
            r.stderr.strip())
 
 
-def check_timezone_mysql() -> None:
-    r = my_run("root", PW["my_root"], "SELECT COUNT(*) FROM mysql.time_zone_name;")
+def check_timezone_mysql(db: str) -> None:
+    r = my_run(db, "root", PW["my_root"], "SELECT COUNT(*) FROM mysql.time_zone_name;")
     count = int(r.stdout.strip() or 0) if r.returncode == 0 else 0
-    record("mysql: time zone tables loaded", count > 0, f"count={count} {r.stderr.strip()}")
-    logs = sh(["docker", "logs", MY])
+    record(f"{db}: time zone tables loaded", count > 0, f"count={count} {r.stderr.strip()}")
+    logs = sh(["docker", "logs", MY_SERVERS[db]])
     line = next((ln for ln in (logs.stdout + logs.stderr).splitlines() if "sample-data: time zone" in ln), "")
     print(f"       init log: {line.strip()}")
-    r = my_rows("SET time_zone = 'Asia/Shanghai'; SELECT @@session.time_zone;")
-    record("mysql: bi_reader can SET time_zone = 'Asia/Shanghai'", r == [("Asia/Shanghai",)], str(r))
+    r = my_rows(db, "SET time_zone = 'Asia/Shanghai'; SELECT @@session.time_zone;")
+    record(f"{db}: bi_reader can SET time_zone = 'Asia/Shanghai'", r == [("Asia/Shanghai",)], str(r))
 
 
 # --- data -------------------------------------------------------------------
@@ -307,21 +319,25 @@ def check_timezone_mysql() -> None:
 PG_TYPE = {"text": "STRING", "varchar": "STRING", "bpchar": "STRING", "int2": "INTEGER", "int4": "INTEGER",
            "int8": "INTEGER", "numeric": "DECIMAL", "float4": "DECIMAL", "float8": "DECIMAL", "date": "DATE",
            "timestamp": "DATETIME", "timestamptz": "DATETIME", "bool": "BOOLEAN"}
-MY_TYPE = {"char": "STRING", "varchar": "STRING", "text": "STRING", "smallint": "INTEGER", "int": "INTEGER",
+MY_TYPE = {"longtext": "STRING", "char": "STRING", "varchar": "STRING", "text": "STRING",
+           "smallint": "INTEGER", "int": "INTEGER",
            "bigint": "INTEGER", "decimal": "DECIMAL", "double": "DECIMAL", "date": "DATE",
            "datetime": "DATETIME", "timestamp": "DATETIME"}
 
 
 def check_columns() -> None:
-    """Column order, names and the system type (数据模型 §4) on both databases."""
+    """Column order, names and the system type (数据模型 §4) on all three databases."""
     pg = pg_rows("SELECT c.relname, a.attname, t.typname FROM pg_attribute a "
                  "JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
                  "JOIN pg_type t ON t.oid = a.atttypid "
                  "WHERE n.nspname = 'sample' AND a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r', 'v') "
                  "ORDER BY c.relname, a.attnum;")
-    my = my_rows("SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLUMN_TYPE FROM information_schema.COLUMNS "
-                 "WHERE TABLE_SCHEMA = 'sample' ORDER BY TABLE_NAME, ORDINAL_POSITION;")
-    want = {t: [(c["name"], c["systemType"]) for c in v["columns"]] for t, v in EXPECTED["tables"].items()}
+    column_sql = ("SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLUMN_TYPE FROM information_schema.COLUMNS "
+                  "WHERE TABLE_SCHEMA = 'sample' ORDER BY TABLE_NAME, ORDINAL_POSITION;")
+
+    def expected_columns(db):
+        return {t: [(c["name"], c.get("systemTypeByEngine", {}).get(db, c["systemType"])) for c in v["columns"]]
+                for t, v in EXPECTED["tables"].items()}
 
     def to_sys_my(dt, ct):
         if dt == "tinyint":
@@ -331,11 +347,15 @@ def check_columns() -> None:
     got_pg: dict[str, list] = {}
     for t, col, typ in pg:
         got_pg.setdefault(t, []).append((col, PG_TYPE.get(typ, "UNKNOWN")))
-    got_my: dict[str, list] = {}
-    for t, col, dt, ct in my:
-        got_my.setdefault(t, []).append((col, to_sys_my(dt, ct)))
-    record("pg: tables, columns and system types match expected.json", got_pg == want, f"got {got_pg}")
-    record("mysql: tables, columns and system types match expected.json", got_my == want, f"got {got_my}")
+    record("pg: tables, columns and system types match expected.json", got_pg == expected_columns("pg"), f"got {got_pg}")
+    for db in MY_SERVERS:
+        got_my: dict[str, list] = {}
+        for t, col, dt, ct in my_rows(db, column_sql):
+            if db == "mariadb" and (t, col) == ("products", "spec_json"):
+                record("mariadb: JSON alias reported as longtext", dt == "longtext", dt)
+            got_my.setdefault(t, []).append((col, to_sys_my(dt, ct)))
+        record(f"{db}: tables, columns and system types match expected.json",
+               got_my == expected_columns(db), f"got {got_my}")
 
 
 def check_row_counts() -> None:
@@ -479,7 +499,7 @@ def check_filters() -> None:
 def temporal_condition(col: str, date_column: bool, op: str, value) -> str:
     """SQL for a DATE / DATETIME filter of expected.json, written independently of generate.py.
 
-    Same text for both databases: only literal comparisons. On a DATETIME a date-only value means
+    Same text for all three databases: only literal comparisons. On a DATETIME a date-only value means
     whole days (openapi.yaml Filter); literals are read in the session time zone.
     """
     vals = value if isinstance(value, list) else [value]
@@ -519,7 +539,7 @@ def check_date_filters() -> None:
 
 AVG_COLUMNS = ("quantity", "unit_price", "discount", "amount")
 REL_TOL = Decimal("1e-9")  # PRD US-24
-# ADR-007: the backend sets this on every MySQL connection; without it MySQL
+# ADR-007: the backend sets this on every MySQL/MariaDB connection; without it MySQL
 # keeps only 4 extra decimals for AVG and `/` on exact numbers.
 MY_AVG_INIT = "SET SESSION div_precision_increment = 30; "
 
@@ -535,9 +555,9 @@ def rel_diff(a: Decimal | None, b: Decimal | None) -> Decimal:
         return abs(a - b) / max(abs(a), abs(b))
 
 
-def avg_rows(sql: str, mysql: bool, init: str = MY_AVG_INIT) -> dict:
+def avg_rows(sql: str, db: str, init: str = MY_AVG_INIT) -> dict:
     """Run `sql` (key, AVG(...) x 4) and return {key: (avg, ...)}."""
-    rs = my_rows(init + sql) if mysql else pg_rows(sql)
+    rs = pg_rows(sql) if db == "pg" else my_rows(db, init + sql)
     return {r[0]: tuple(None if c is None else Decimal(c) for c in r[1:]) for r in rs}
 
 
@@ -555,9 +575,10 @@ def worst(got: dict, want: dict) -> tuple[Decimal, str]:
 
 
 def check_avg() -> None:
-    """AVG on both databases, relative error 1e-9 (PRD US-24, ADR-007)."""
-    r = my_rows("SET SESSION div_precision_increment = 30; SELECT @@SESSION.div_precision_increment;")
-    record("mysql: bi_reader can SET SESSION div_precision_increment = 30 (ADR-007)", r == [("30",)], str(r))
+    """AVG on all three databases, relative error 1e-9 (PRD US-24, ADR-007)."""
+    for db in MY_SERVERS:
+        r = my_rows(db, "SET SESSION div_precision_increment = 30; SELECT @@SESSION.div_precision_increment;")
+        record(f"{db}: bi_reader can SET SESSION div_precision_increment = 30 (ADR-007)", r == [("30",)], str(r))
 
     so = EXPECTED["sales_orders"]
     measures = ", ".join(f"AVG({c})" for c in AVG_COLUMNS)
@@ -582,35 +603,35 @@ def check_avg() -> None:
     cols = ", ".join(AVG_COLUMNS)
     for name, pg_sql, my_sql, want in cases:
         try:
-            a, b = avg_rows(pg_sql, mysql=False), avg_rows(my_sql or pg_sql, mysql=True)
+            results = {"pg": avg_rows(pg_sql, "pg")}
+            results.update({db: avg_rows(my_sql or pg_sql, db) for db in MY_SERVERS})
         except RuntimeError as e:
             record(f"AVG {name}: query", False, str(e))
             continue
-        d, where = worst(a, b)
-        record(f"AVG({cols}) {name}: PG vs MySQL within 1e-9 relative", d <= REL_TOL,
-               f"worst {d:.3e} at {where}")
-        print(f"       info: worst PG vs MySQL {d:.3e}")
-        for db, got in (("PG", a), ("MySQL", b)):
-            d, where = worst(got, want)
-            record(f"AVG({cols}) {name}: {db} vs expected.json within 1e-9 relative", d <= REL_TOL,
+        results["expected.json"] = want
+        for left, right in combinations(results, 2):
+            d, where = worst(results[left], results[right])
+            record(f"AVG({cols}) {name}: {left} vs {right} within 1e-9 relative", d <= REL_TOL,
                    f"worst {d:.3e} at {where}")
+            print(f"       info: worst {left} vs {right} {d:.3e}")
 
-    # Negative control: the 1e-9 check must catch MySQL's default precision.
+    # Negative control: the 1e-9 check must catch default precision on both engines.
     sql = f"SELECT region, {measures} FROM sample.sales_orders GROUP BY region;"
-    try:
-        d, where = worst(avg_rows(sql, mysql=False), avg_rows(sql, mysql=True, init=""))
-    except RuntimeError as e:
-        d, where = Decimal(0), str(e)
-    record("AVG by region: MySQL with default div_precision_increment differs from PG by > 1e-9 "
-           "(the check above is not vacuous)", d > REL_TOL, f"worst {d:.3e} at {where}")
-    print(f"       info: default precision worst {d:.3e} at {where}")
+    for db in MY_SERVERS:
+        try:
+            d, where = worst(avg_rows(sql, "pg"), avg_rows(sql, db, init=""))
+        except RuntimeError as e:
+            d, where = Decimal(0), str(e)
+        record(f"AVG by region: {db} with default div_precision_increment differs from PG by > 1e-9 "
+               "(the check above is not vacuous)", d > REL_TOL, f"worst {d:.3e} at {where}")
+        print(f"       info: default precision worst {d:.3e} at {where}")
 
 
 def check_slow_view() -> None:
-    for name, run in (("pg", lambda: pg_rows("SELECT id, label FROM sample.slow_view;")),
-                      ("mysql", lambda: my_rows("SELECT id, label FROM sample.slow_view;"))):
+    sql = "SELECT id, label FROM sample.slow_view;"
+    for name in ("pg", *MY_SERVERS):
         t0 = time.monotonic()
-        r = run()
+        r = pg_rows(sql) if name == "pg" else my_rows(name, sql)
         dt = time.monotonic() - t0
         record(f"{name}: slow_view returns 1 row after about 5 s", r == [("1", "slow")] and 4.8 <= dt <= 8.0,
                f"rows={r}, {dt:.1f}s")
@@ -619,19 +640,21 @@ def check_slow_view() -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--keep", action="store_true", help="keep the containers running afterwards")
-    ap.add_argument("--pg-image", default=IMAGES["pg"], help=f"default {IMAGES['pg']}")
-    ap.add_argument("--mysql-image", default=IMAGES["mysql"], help=f"default {IMAGES['mysql']}")
+    for db, image in IMAGES.items():
+        ap.add_argument(f"--{db}-image", default=image, help=f"default {image}")
     args = ap.parse_args()
-    IMAGES.update(pg=args.pg_image, mysql=args.mysql_image)
-    print(f"images: {IMAGES['pg']}, {IMAGES['mysql']}; run {RUN_ID}")
+    for db in IMAGES:
+        IMAGES[db] = getattr(args, f"{db}_image")
+    print(f"images: {', '.join(IMAGES.values())}; run {RUN_ID}")
     t0 = time.monotonic()
     try:
         start()
         wait_ready()
         print(f"databases ready after {time.monotonic() - t0:.0f}s")
         check_accounts_pg()
-        check_accounts_mysql()
-        check_timezone_mysql()
+        for db in MY_SERVERS:
+            check_accounts_mysql(db)
+            check_timezone_mysql(db)
         check_columns()
         check_row_counts()
         check_strings()
@@ -644,7 +667,7 @@ def main() -> int:
         record("verification aborted", False, str(e))
     finally:
         if args.keep:
-            print(f"containers kept: {PG}, {MY}, {PG_CLI}, {MY_CLI} on network {NET}; remove them with\n"
+            print(f"containers kept: {PG}, {PG_CLI}, {MY_SERVERS}, {MY_CLIENTS} on network {NET}; remove them with\n"
                   f"  docker rm -f -v $(docker ps -aq --filter label={LABEL}) && docker network rm {NET}")
         else:
             cleanup()

@@ -6,7 +6,8 @@
   },
   "schema": {
     "pg": "sample",
-    "mysql": "sample"
+    "mysql": "sample",
+    "mariadb": "sample"
   },
   "accounts": {
     "pg": {
@@ -29,6 +30,25 @@
       }
     },
     "mysql": {
+      "reader": {
+        "username": "bi_reader",
+        "level": "READ_ONLY",
+        "findingCount": 0
+      },
+      "writer": {
+        "username": "bi_writer",
+        "level": "WRITABLE",
+        "findingCount": 1,
+        "writableTables": [
+          "sample.feedback"
+        ]
+      },
+      "superuser": {
+        "username": "root",
+        "level": "SUPERUSER"
+      }
+    },
+    "mariadb": {
       "reader": {
         "username": "bi_reader",
         "level": "READ_ONLY",
@@ -115,7 +135,10 @@
         {
           "name": "spec_json",
           "systemType": "UNKNOWN",
-          "tzAware": false
+          "tzAware": false,
+          "systemTypeByEngine": {
+            "mariadb": "STRING"
+          }
         }
       ]
     },

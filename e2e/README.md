@@ -13,7 +13,7 @@ npx playwright install --only-shell chromium   # 首次；网络慢时加 PLAYWR
 npm test                                       # 重置环境 → 跑全部用例 → 删掉环境
 ```
 
-`npm test` 做三件事（`scripts/run.sh`）：`scripts/env.sh up` 用空卷起一套独立的 compose 项目 → `playwright test` → `scripts/env.sh down` 删除该测试项目的容器、卷和临时构建的前后端镜像（`--rmi local`）。开发项目和共享的 PostgreSQL、MySQL 镜像保留。元数据库是空卷，后端首次启动只建初始管理员，正好是 US-84 要的初始状态。示例库只读，随项目一起重建。
+`npm test` 做三件事（`scripts/run.sh`）：`scripts/env.sh up` 用空卷起一套独立的 compose 项目 → `playwright test` → `scripts/env.sh down` 删除该测试项目的容器、卷和临时构建的前后端镜像（`--rmi local`）。开发项目和共享的 PostgreSQL、MySQL、MariaDB 镜像保留。元数据库是空卷，后端首次启动只建初始管理员，正好是 US-84 要的初始状态。示例库随项目一起重建。E2E 额外启动 `sample-mariadb:3306`（库名 `sample`），账号和字段差异见[示例库文档](../sample-data/README.md)。
 
 | 变量 | 默认 | 说明 |
 |---|---|---|

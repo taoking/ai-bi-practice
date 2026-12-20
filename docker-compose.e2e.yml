@@ -12,6 +12,21 @@ services:
     labels: { org.aibi.env: e2e }
   sample-mysql:
     labels: { org.aibi.env: e2e }
+  sample-mariadb:
+    labels: { org.aibi.env: e2e }
+    image: mariadb:11.4.14
+    networks: [data]
+    environment:
+      MARIADB_ROOT_PASSWORD: ${SAMPLE_MARIADB_ROOT_PASSWORD:?SAMPLE_MARIADB_ROOT_PASSWORD is required}
+      SAMPLE_MARIADB_READER_PASSWORD: ${SAMPLE_MARIADB_READER_PASSWORD:?SAMPLE_MARIADB_READER_PASSWORD is required}
+      SAMPLE_MARIADB_WRITER_PASSWORD: ${SAMPLE_MARIADB_WRITER_PASSWORD:?SAMPLE_MARIADB_WRITER_PASSWORD is required}
+    volumes:
+      - ./sample-data/mariadb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mariadb-admin ping -h 127.0.0.1 --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
 
 volumes:
   metadb-data:
