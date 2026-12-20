@@ -112,6 +112,7 @@ final class ExecutionErrors {
         return switch (kind) {
             case POSTGRESQL -> PG_READ_ONLY_TRANSACTION.equals(firstSqlState(e));
             case MYSQL -> firstErrorCode(e) == MYSQL_READ_ONLY_TRANSACTION;
+            case MARIADB -> throw new UnsupportedOperationException("MariaDB support pending");
         };
     }
 

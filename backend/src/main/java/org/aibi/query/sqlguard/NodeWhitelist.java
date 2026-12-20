@@ -464,6 +464,7 @@ final class NodeWhitelist {
                     || normalizedSchema.equals("information_schema")
                     || normalizedSchema.startsWith("pg_");
             case MYSQL -> MYSQL_SYSTEM_SCHEMAS.contains(normalizedSchema);
+            case MARIADB -> throw new UnsupportedOperationException("MariaDB support pending");
         };
     }
 

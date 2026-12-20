@@ -23,6 +23,7 @@ public interface Dialect {
         return switch (kind) {
             case POSTGRESQL -> PostgresDialect.INSTANCE;
             case MYSQL -> MysqlDialect.INSTANCE;
+            case MARIADB -> MariaDbDialectStub.INSTANCE;
         };
     }
 
