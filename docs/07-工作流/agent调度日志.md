@@ -394,3 +394,18 @@
 | 2026-12-20 | v1.1 Sprint 2 | backend-dev（独立上下文） | CR-004 query 核心日志收窄与 toString 脱敏 | #321 | 已提 PR #338 | 1 | 无 | 仅改 org.aibi.query 模块 |
 | 2026-12-20 | v1.1 Sprint 2 | reviewer（独立上下文） | 审 PR #337 | #325 / PR #337 | PASS（0 / 3 / 0），已合并 | 1 | 无 | CR-003 单 1 契约、设计文档与前端最小同步初审 |
 | 2026-12-20 | v1.1 Sprint 2 | reviewer（独立上下文） | 审 PR #338 | #321 / PR #338 | PASS（0 / 2 / 0），已合并 | 1 | 无 | CR-004 单 3 query 核心日志收窄初审 |
+| 2026-12-20 | v1.1 Sprint 2 | qa（独立上下文） | MariaDB 示例数据和 E2E 基建 | #326 | 已提 PR #341 | 1 | 无 | 独立 worktree |
+| 2026-12-20 | v1.1 Sprint 2 | frontend-dev（独立上下文） | MariaDB 数据源表单和工作区 | #332 | 已提 PR #339 | 1 | 无 | 独立 worktree |
+| 2026-12-20 | v1.1 Sprint 2 | backend-dev（独立上下文） | dataset 日志回归 | #322 | 已提 PR #342 | 1 | 无 | 吸收 PR #336 建议 |
+| 2026-12-20 | v1.1 Sprint 2 | reviewer（独立上下文） | 审 PR #339 | #332 / PR #339 | PASS（0 / 0 / 0） | 1 | 无 | 初审 |
+| 2026-12-20 | v1.1 Sprint 2 | backend-dev（独立上下文） | 图表查询透传 chartId | #323 | 已提 PR #343 | 1 | 无 | 独立 worktree |
+| 2026-12-20 | v1.1 Sprint 2 | reviewer（独立上下文） | 审 PR #340 | #327 / PR #340 | PASS（0 / 1 / 0） | 1 | 无 | 初审 |
+| 2026-12-20 | v1.1 Sprint 2 | backend-dev（独立上下文） | 仪表盘透传 chartId 和 dashboardId | #324 | 已提 PR #344 | 1 | 无 | 独立 worktree |
+| 2026-12-20 | v1.1 Sprint 2 | reviewer（独立上下文） | 审 PR #341 | #326 / PR #341 | PASS（0 / 0 / 0） | 1 | 无 | 初审 |
+| 2026-12-20 | v1.1 Sprint 2 | reviewer（独立上下文续用） | 复审 PR #341 | #326 / PR #341 | PASS（0 / 0 / 0） | 2 | 无 | 合入 #340 修复旧基线契约差异 |
+| 2026-12-20 | v1.1 Sprint 2 | reviewer（独立上下文续用） | 复审 PR #339 | #332 / PR #339 | PASS（0 / 0 / 0） | 2 | 无 | 合入 #340 修复旧基线契约差异 |
+| 2026-12-20 | v1.1 Sprint 2 | reviewer（独立上下文） | 审 PR #342 | #322 / PR #342 | PASS（0 / 0 / 0） | 1 | 无 | 初审 |
+| 2026-12-20 | v1.1 Sprint 2 | reviewer（独立上下文） | 审 PR #343 | #323 / PR #343 | PASS（0 / 0 / 0） | 1 | 无 | 初审 |
+| 2026-12-20 | v1.1 Sprint 2 | reviewer（独立上下文续用） | 核对复审标签 | #326 / PR #341 | 恢复标签，门禁通过 | 2 | 无 | 旧同步工作流延迟撤标 |
+| 2026-12-20 | v1.1 Sprint 2 | reviewer（独立上下文） | 审 PR #344 | #324 / PR #344 | PASS（0 / 0 / 0） | 1 | 无 | 初审 |
+| 2026-12-20 | v1.1 Sprint 2 | backend-dev（独立上下文） | MariaDB 连接驱动、会话与元数据 | #328 | 开发中 | 1 | 无 | 独立 worktree |
