@@ -7,7 +7,7 @@
 - **v1.1 Sprint 2 已合入（回归基线 `a596c83`）**：
   - 计划：PR #334（#318 `v1.1-Sprint-2.md` 与 `PROGRESS.md`）。
   - CR-004（已完成 2.0 / 2.0，待 G3）：PR #335（#319 PRD §2.9 / 架构 §2.6.2 更新）、PR #336（#320 `dataset` 预览测试解耦与 `toString()` 收紧）、PR #338（#321 `query` 核心 9 出口移除 `sql=` 原文、预留 `chartId`/`dashboardId`、去 `SqlGuard` 解析 cause、6 类对象 `toString()` 脱敏，单测 1449 + 集成 808 全绿）、PR #342（#322 数据集与 DEBUG 异常栈日志脱敏回归）、PR #343（#323 图表查询透传 chartId）、PR #344（#324 仪表盘透传 chartId 和 dashboardId）。
-  - CR-003（已完成 12.5 / 12.5，待 G3）：PR #337（#325 OpenAPI `MARIADB` + `VENDOR_MISMATCH`、8 份设计/ADR/CR 文档、以及 `schema.d.ts` 与前端 3 处穷举 `Record` 最小同步）、PR #340（#327 V7、枚举与方言占位，契约检查恢复通过）、PR #341（#326 MariaDB 示例库和 E2E，三库 119 项校验通过）、PR #339（#332 数据源表单、存量错配提示和 SQL 工作区）、PR #345（#328 驱动、会话超时、TLS 受控回退、双向错配检测和元数据同步）、PR #346（#329 只读权限检测与角色展开）、PR #347（#330 方言、类型映射、SQL 校验与三库一致性回归）、PR #348（#331 SQL 数据集字段对齐和权限回归）、#333（MariaDB E2E、用户手册与 CHANGELOG，回归结果见迭代计划 §6）。
+  - CR-003（已完成 12.5 / 12.5，待 G3）：PR #337（#325 OpenAPI `MARIADB` + `VENDOR_MISMATCH`、8 份设计/ADR/CR 文档、以及 `schema.d.ts` 与前端 3 处穷举 `Record` 最小同步）、PR #340（#327 V7、枚举与方言占位，契约检查恢复通过）、PR #341（#326 MariaDB 示例库和 E2E，三库 119 项校验通过）、PR #339（#332 数据源表单、存量错配提示和 SQL 工作区）、PR #345（#328 驱动、会话超时、TLS 受控回退、双向错配检测和元数据同步）、PR #346（#329 只读权限检测与角色展开）、PR #347（#330 方言、类型映射、SQL 校验与三库一致性回归）、PR #348（#331 SQL 数据集字段对齐和权限回归）、PR #349（#333 MariaDB E2E、用户手册与 CHANGELOG，回归结果见迭代计划 §6）。
 - **规则文件直推**（2026-12-14）：`CLAUDE.md`、`.claude/`、章程、`docs/07-工作流/` 由统筹者直接提交到 main，不走 PR。`.claude/settings.json` 仍禁止 agent 执行 `git push origin main`，所以由产品负责人在会话里执行 `! git push origin main`。推之前先看 `git log origin/main..main`。
 - **CR-001**：`scripts/seed_demo.py` 通过 REST API 一键建立演示数据：4 个用户、2 个数据源、5 个数据集、22 张图表、3 个仪表盘、9 个全局筛选器。可以重复执行、中断后补齐，`--purge --yes` 只清理清单内的资源。说明见[用户手册](docs/08-用户手册.md) §10，变更单见 [CR-001](docs/06-变更/CR-001-演示数据.md)（PR #226），PRD 为 US-92。拆成 4 单：#227 / PR #231、#228 / PR #233、#229 / PR #232、#230 / PR #236，设计回写为 PR #234。
 - **演示环境**：本机 `aibi`（`http://localhost:18100`）已按 main 重建，并灌入了演示数据（36 项，3 个仪表盘 23 张图全部能渲染）。演示用户的密码在本机 `.env` 的 `DEMO_USER_PASSWORD`，管理员账号不变。不用时 `docker compose stop`，**不要** `down -v`。
@@ -35,7 +35,7 @@
 | F | 变更与演进 | 🔄 CR-001 ✅；v1.1 Sprint 1 G3 ✅ + 审查修复 15 PR ✅；**v1.1 Sprint 2 待 G3 验收**（CR-003 #314 + CR-004 #315，计划 #318） |
 
 ## 下一步
-1. 核对 #333 合入状态和主干 CI，依据 [Sprint 2 计划与 QA 报告](docs/05-迭代/v1.1-Sprint-2.md) 请产品负责人做 G3 验收。
+1. 核对 PR #349 和主干 CI，依据 [Sprint 2 计划与 QA 报告](docs/05-迭代/v1.1-Sprint-2.md) 请产品负责人做 G3 验收。
 2. G3 通过后记录结论、关闭 #314 和 #315，再由产品负责人决定 G4 发布或下一轮迭代。
 3. 核对 `git log origin/main..main` 中待产品负责人推送的调度日志。
 
