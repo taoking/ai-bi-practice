@@ -191,7 +191,7 @@ public class ChartService {
     public QueryResult getData(long id, CurrentUser reader) {
         Chart chart = load(id);
         return queryService.run(ChartQuery.data(chart.spec().value()),
-                new QueryContext(reader.id(), reader.role(), QueryEntry.CHART_DATA));
+                new QueryContext(reader.id(), reader.role(), QueryEntry.CHART_DATA, id, null));
     }
 
     // ---- helpers ---------------------------------------------------------------------------------

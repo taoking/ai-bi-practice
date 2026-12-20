@@ -267,7 +267,7 @@ class ChartServiceTest {
 
         verify(queryService).run(
                 ChartQuery.data(saved.spec().value()),
-                new QueryContext(VIEWER.id(), VIEWER.role(), QueryEntry.CHART_DATA));
+                new QueryContext(VIEWER.id(), VIEWER.role(), QueryEntry.CHART_DATA, 50L, null));
     }
 
     private static ResolvedSpec resolvedKpi(long datasetId, long fieldId) {
