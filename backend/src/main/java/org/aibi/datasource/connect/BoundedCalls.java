@@ -8,6 +8,8 @@ import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 /** Bound caller wait and worker count independently. A native resolver or driver can ignore interruption. */
 public final class BoundedCalls {
@@ -19,14 +21,27 @@ public final class BoundedCalls {
                 Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false).name(name, 1).factory());
     }
 
-    /** A saturated executor cannot accept work before the deadline. Never queue or run on the caller. */
+    @FunctionalInterface
+    public interface Retryable<T> {
+        T run(BooleanSupplier mayRetry) throws Exception;
+    }
+
     public <T> T call(long deadlineNanos, Callable<T> task, T timeout) {
+        return call(deadlineNanos, ignored -> task.call(), timeout);
+    }
+
+    /** A saturated executor cannot accept work before the deadline. Never queue or run on the caller. */
+    public <T> T call(long deadlineNanos, Retryable<T> task, T timeout) {
         if (deadlineNanos - System.nanoTime() <= 0) {
             return timeout;
         }
+        // Close the retry window before interrupting: a driver may clear the interrupt flag.
+        var active = new AtomicBoolean(true);
+        BooleanSupplier mayRetry = () -> active.get() && !workers.isShutdown()
+                && deadlineNanos - System.nanoTime() > 0;
         Future<T> future;
         try {
-            future = workers.submit(task);
+            future = workers.submit(() -> task.run(mayRetry));
         } catch (RejectedExecutionException e) {
             return timeout;
         }
@@ -47,6 +62,7 @@ public final class BoundedCalls {
             }
             throw new IllegalStateException(e.getCause());
         } finally {
+            active.set(false);
             future.cancel(true);
         }
     }

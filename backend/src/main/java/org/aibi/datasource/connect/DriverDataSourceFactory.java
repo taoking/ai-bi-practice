@@ -2,6 +2,7 @@ package org.aibi.datasource.connect;
 
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.function.BooleanSupplier;
 
 import javax.sql.DataSource;
 
@@ -36,13 +37,19 @@ public class DriverDataSourceFactory {
      *                       connections allow time for statement cancellation (架构 §2.7.1)
      */
     public DataSource create(ConnectionSpec spec, Duration connectTimeout, Duration socketTimeout) {
+        return create(spec, connectTimeout, socketTimeout, () -> true);
+    }
+
+    /** Temporary connections also respect the caller's overall deadline and cancellation. */
+    public DataSource create(ConnectionSpec spec, Duration connectTimeout, Duration socketTimeout,
+            BooleanSupplier mayRetry) {
         return switch (spec.kind()) {
             case POSTGRESQL -> postgres(spec, connectTimeout, socketTimeout);
             case MYSQL -> mysql(spec, connectTimeout, socketTimeout);
             case MARIADB -> {
                 String url = mariaDbUrl(spec, connectTimeout, socketTimeout);
                 yield new MariaDbTlsDataSource(mariaDb(spec, url + "&sslMode=trust"),
-                        mariaDb(spec, url + "&sslMode=disable"));
+                        mariaDb(spec, url + "&sslMode=disable"), connectTimeout, mayRetry, System::nanoTime);
             }
         };
     }

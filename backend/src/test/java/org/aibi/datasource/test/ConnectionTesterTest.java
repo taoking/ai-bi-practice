@@ -53,7 +53,7 @@ class ConnectionTesterTest {
         var setup = mock(Statement.class);
         var query = mock(PreparedStatement.class);
         var rows = mock(ResultSet.class);
-        when(factory.create(spec, Duration.ofSeconds(5), Duration.ofSeconds(10))).thenReturn(driver);
+        when(factory.create(eq(spec), any(), any(), any())).thenReturn(driver);
         when(driver.getConnection()).thenReturn(connection);
         when(connection.createStatement()).thenReturn(setup);
         when(setup.execute(startsWith("SET SESSION"))).thenThrow(new SQLException("Unknown system variable"));
@@ -83,18 +83,18 @@ class ConnectionTesterTest {
         var spec = spec(DatabaseKind.POSTGRESQL, "pw");
         var factory = mock(DriverDataSourceFactory.class);
         var driver = mock(DataSource.class);
-        when(factory.create(eq(spec), any(), any())).thenReturn(driver);
+        when(factory.create(eq(spec), any(), any(), any())).thenReturn(driver);
         when(driver.getConnection()).thenThrow(new SQLException("unavailable"));
         var tester = new ConnectionTester(factory, List.of(),
                 new DatasourceProperties(5, List.of(), new DatasourceProperties.Pool(5, 5000, 600000)));
         try {
             var expired = tester.test(spec, System.nanoTime() - Duration.ofSeconds(6).toNanos());
             assertThat(expired.failure().reason()).isEqualTo(ConnectionFailureReason.TIMEOUT);
-            verify(factory, never()).create(any(), any(), any());
+            verify(factory, never()).create(any(), any(), any(), any());
 
             tester.test(spec, System.nanoTime() - Duration.ofSeconds(2).toNanos());
             var budget = ArgumentCaptor.forClass(Duration.class);
-            verify(factory).create(eq(spec), budget.capture(), any());
+            verify(factory).create(eq(spec), budget.capture(), any(), any());
             assertThat(budget.getValue()).isPositive().isLessThanOrEqualTo(Duration.ofSeconds(3));
         } finally {
             tester.shutdown();

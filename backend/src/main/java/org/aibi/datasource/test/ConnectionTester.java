@@ -12,6 +12,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -76,18 +77,12 @@ public class ConnectionTester {
     }
 
     public ConnectionTestResult test(ConnectionSpec spec) {
-        return logResult(spec, connectAndRun(spec, true, timeout));
+        return test(spec, System.nanoTime());
     }
 
     /** US-11: guard, decryption, driver login and inspection share one caller deadline. */
     public ConnectionTestResult test(ConnectionSpec spec, long startedNanos) {
-        long deadline = startedNanos + timeout.toNanos();
-        ConnectionTestResult expired = ConnectionTestResult.failed(ConnectionFailureReason.TIMEOUT, timeoutMessage());
-        ConnectionTestResult result = tests.call(deadline, () -> {
-            long remaining = deadline - System.nanoTime();
-            return remaining <= 0 ? expired : runProbe(spec, true, Duration.ofNanos(remaining));
-        }, expired);
-        return logResult(spec, result);
+        return logResult(spec, connectAndRun(spec, true, startedNanos));
     }
 
     private ConnectionTestResult logResult(ConnectionSpec spec, ConnectionTestResult result) {
@@ -108,7 +103,7 @@ public class ConnectionTester {
      * @return the failure (connection or {@code TIMEZONE_UNSUPPORTED}); empty if the zone can be used
      */
     public Optional<ConnectionTestResult.Failure> checkTimeZone(ConnectionSpec spec) {
-        ConnectionTestResult result = connectAndRun(spec, false, timeout);
+        ConnectionTestResult result = connectAndRun(spec, false, System.nanoTime());
         log.info("datasource.timezone_check success={} host={} port={} database={} username={} timezone={}{}",
                 result.success(), spec.host(), spec.port(), spec.database(), spec.username(), spec.timezone().getId(),
                 result.success() ? "" : " reason=" + result.failure().reason());
@@ -124,14 +119,18 @@ public class ConnectionTester {
      * Connect → time zone check (MySQL, not UTC) → [read-only check] (架构 §2.7.5). With {@code inspect = false} a
      * success carries no version or report; only {@link #checkTimeZone} uses that.
      */
-    private ConnectionTestResult connectAndRun(ConnectionSpec spec, boolean inspect, Duration loginBudget) {
-        long deadline = System.nanoTime() + loginBudget.toNanos();
-        return tests.call(deadline, () -> runProbe(spec, inspect, loginBudget),
-                ConnectionTestResult.failed(ConnectionFailureReason.TIMEOUT, timeoutMessage()));
+    private ConnectionTestResult connectAndRun(ConnectionSpec spec, boolean inspect, long startedNanos) {
+        long deadline = startedNanos + timeout.toNanos();
+        ConnectionTestResult expired = ConnectionTestResult.failed(ConnectionFailureReason.TIMEOUT, timeoutMessage());
+        return tests.call(deadline, mayRetry -> {
+            long remaining = deadline - System.nanoTime();
+            return remaining <= 0 ? expired : runProbe(spec, inspect, Duration.ofNanos(remaining), mayRetry);
+        }, expired);
     }
 
-    private ConnectionTestResult runProbe(ConnectionSpec spec, boolean inspect, Duration loginBudget) {
-        DataSource driver = factory.create(spec, loginBudget, loginBudget.plus(SOCKET_TIMEOUT_MARGIN));
+    private ConnectionTestResult runProbe(ConnectionSpec spec, boolean inspect, Duration loginBudget,
+            BooleanSupplier mayRetry) {
+        DataSource driver = factory.create(spec, loginBudget, loginBudget.plus(SOCKET_TIMEOUT_MARGIN), mayRetry);
         var dataSource = new SessionInitializingDataSource(driver, spec.kind());
         boolean probeMysql = spec.kind().isMysqlFamily();
         long started = System.nanoTime();
