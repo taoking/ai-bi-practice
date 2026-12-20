@@ -20,6 +20,7 @@ import { formatColumnRef, formatTableRef } from './sqlInsert'
 const DIALECT_LABELS: Readonly<Record<Datasource['type'], string>> = {
   POSTGRESQL: 'PostgreSQL',
   MYSQL: 'MySQL',
+  MARIADB: 'MariaDB',
 }
 
 const props = withDefaults(
