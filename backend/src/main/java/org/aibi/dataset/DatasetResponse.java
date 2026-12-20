@@ -65,6 +65,17 @@ record DatasetResponse(
                 d.createdAt(), d.updatedAt());
     }
 
+    @Override
+    public String toString() {
+        // Keeps SQL text out of logs and exception messages (CR-004); Jackson still serializes sql() for ADMIN.
+        return "DatasetResponse[id=" + id + ", name=" + name + ", description=" + description + ", kind=" + kind
+                + ", datasourceId=" + datasourceId + ", datasourceName=" + datasourceName
+                + ", datasourceType=" + datasourceType + ", source=" + source
+                + ", sqlLength=" + (sql == null ? "null" : sql.length())
+                + ", fields=" + fields + ", ownerId=" + ownerId + ", ownerName=" + ownerName
+                + ", version=" + version + ", createdAt=" + createdAt + ", updatedAt=" + updatedAt + "]";
+    }
+
     /** openapi {@code DatasetSummary}: a list item, without fields. */
     record Summary(long id, String name, String description, DatasetKind kind, long datasourceId,
             String datasourceName, Source source, long fieldCount, long ownerId, String ownerName, long version,
