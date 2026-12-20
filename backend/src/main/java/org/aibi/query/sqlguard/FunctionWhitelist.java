@@ -95,6 +95,7 @@ final class FunctionWhitelist {
         return switch (Objects.requireNonNull(kind, "kind")) {
             case POSTGRESQL -> POSTGRES_ALLOWED;
             case MYSQL -> MYSQL_ALLOWED;
+            case MARIADB -> throw new UnsupportedOperationException("MariaDB support pending");
         };
     }
 
