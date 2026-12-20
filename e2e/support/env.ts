@@ -62,6 +62,7 @@ export type SystemDataType = 'STRING' | 'INTEGER' | 'DECIMAL' | 'DATE' | 'DATETI
 export interface ExpectedColumn {
   name: string
   systemType: SystemDataType
+  systemTypeByEngine?: Partial<Record<SampleDb, SystemDataType>>
   tzAware: boolean
 }
 export interface ExpectedTable {
@@ -71,8 +72,8 @@ export interface ExpectedTable {
   columns: ExpectedColumn[]
 }
 interface Expected {
-  schema: { pg: string; mysql: string }
-  accounts: Record<'pg' | 'mysql', Record<'reader' | 'writer' | 'superuser', AccountExpectation>>
+  schema: Record<SampleDb, string>
+  accounts: Record<SampleDb, Record<'reader' | 'writer' | 'superuser', AccountExpectation>>
   tables: Record<string, ExpectedTable>
   sales_orders: {
     null_counts: Record<string, number>
@@ -131,11 +132,31 @@ export function sampleMysql(account: 'reader' | 'writer' | 'superuser') {
   }
 }
 
-export type SampleDb = 'pg' | 'mysql'
+const MARIADB_PASSWORDS: Record<'reader' | 'writer' | 'superuser', string> = {
+  reader: required('SAMPLE_MARIADB_READER_PASSWORD'),
+  writer: required('SAMPLE_MARIADB_WRITER_PASSWORD'),
+  superuser: required('SAMPLE_MARIADB_ROOT_PASSWORD'),
+}
 
-/** samplePg / sampleMysql by name, for specs that run the same matrix on both databases. */
+/** Connection fields for the sample-mariadb service (compose service name, database `sample`). */
+export function sampleMariadb(account: 'reader' | 'writer' | 'superuser') {
+  const a = EXPECTED.accounts.mariadb[account]
+  return {
+    type: 'MARIADB' as const,
+    host: 'sample-mariadb',
+    port: 3306,
+    database: EXPECTED.schema.mariadb,
+    username: a.username,
+    password: MARIADB_PASSWORDS[account],
+    expected: a,
+  }
+}
+
+export type SampleDb = 'pg' | 'mysql' | 'mariadb'
+
+/** Sample connection by name for specs that run the same matrix across engines. */
 export function sampleDb(db: SampleDb, account: 'reader' | 'writer' | 'superuser') {
-  return db === 'pg' ? samplePg(account) : sampleMysql(account)
+  return { pg: samplePg, mysql: sampleMysql, mariadb: sampleMariadb }[db](account)
 }
 
 // ---------- docker (through env.sh, never directly) ----------

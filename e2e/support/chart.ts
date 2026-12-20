@@ -23,7 +23,7 @@ export interface DatasetDto {
   kind: 'TABLE' | 'SQL'
   datasourceId: number
   datasourceName: string
-  datasourceType: 'POSTGRESQL' | 'MYSQL'
+  datasourceType: 'POSTGRESQL' | 'MYSQL' | 'MARIADB'
   source: { schema: string; table: string } | null
   sql?: string
   ownerId: number
@@ -102,10 +102,11 @@ export async function createSyncedSampleDatasource(
   admin: Api,
   db: SampleDb,
   prefix = 'e2e-ds-',
+  timezone = 'UTC',
 ): Promise<{ id: number; name: string; schema: string }> {
   const { expected: _e, ...conn } = sampleDb(db, 'reader')
   const name = uniq(`${prefix}${db}-`)
-  const res = await admin.post('/api/datasources', { name, ...conn, timezone: 'UTC' })
+  const res = await admin.post('/api/datasources', { name, ...conn, timezone })
   expect(res.status(), await res.text()).toBe(201)
   const ds = (await res.json()) as { id: number; name: string }
   const settled = await waitForSyncSettled(admin, ds.id)

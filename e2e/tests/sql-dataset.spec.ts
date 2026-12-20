@@ -22,6 +22,7 @@ import { uiLogin } from '../support/ui'
 const DBS: readonly { db: SampleDb; label: string; dialectBadge: string }[] = [
   { db: 'pg', label: 'sample-pg', dialectBadge: 'PostgreSQL' },
   { db: 'mysql', label: 'sample-mysql', dialectBadge: 'MySQL' },
+  { db: 'mariadb', label: 'sample-mariadb', dialectBadge: 'MariaDB' },
 ]
 
 const DS_NAME_INPUT = 'input[data-test="name-input"], [data-test="name-input"] input'
@@ -149,7 +150,7 @@ for (const { db, label, dialectBadge } of DBS) {
   const salesTable = sampleTableSqlRef(db, 'sales_orders')
 
   test.describe(`SQL 数据集与安全对抗：${label} (#190)`, () => {
-    test(`#190 US-33 / US-34 ${label}：新建 SQL 数据集（聚合/明细试运行 → 保存 → 详情页编辑 SQL 与乐观锁 → 建图验证 expected.json → 删除引用字段触发 422 弹窗跳转）`, async ({
+    test(`${db === 'mariadb' ? '#333' : '#190'} US-33 / US-34 ${label}：新建 SQL 数据集（聚合/明细试运行 → 保存 → 详情页编辑 SQL 与乐观锁 → 建图验证 expected.json → 删除引用字段触发 422 弹窗跳转）`, async ({
       page,
     }) => {
       const admin = await Api.admin()
@@ -371,7 +372,7 @@ for (const { db, label, dialectBadge } of DBS) {
       await admin.dispose()
     })
 
-    test(`#190 US-19 / ADR-006 ${label}：SQL 安全对抗（多语句/写操作/注释/系统 schema/黑名单函数/PG 缺 schema）均返回 422 SQL_NOT_ALLOWED 且前端明确提示`, async ({
+    test(`${db === 'mariadb' ? '#333' : '#190'} US-19 / ADR-006 ${label}：SQL 安全对抗（多语句/写操作/注释/系统 schema/黑名单函数/PG 缺 schema）均返回 422 SQL_NOT_ALLOWED 且前端明确提示`, async ({
       page,
     }) => {
       const admin = await Api.admin()
@@ -431,17 +432,17 @@ for (const { db, label, dialectBadge } of DBS) {
   })
 }
 
-test.describe('SQL 数据集权限隔离：EDITOR 会话 (#190)', () => {
-  test('#190 US-33 EDITOR 列表页无「新建 SQL 数据集」、直访 /datasets/new-sql 见 403、详情页不显示 SQL 标签与 SQL 文本', async ({
+for (const db of ['pg', 'mariadb'] as const) {
+  test(`${db === 'pg' ? '#190' : '#333'} US-33 ${db} EDITOR 列表页无「新建 SQL 数据集」、直访 /datasets/new-sql 见 403、详情页不显示 SQL 标签与 SQL 文本`, async ({
     page,
   }) => {
     const admin = await Api.admin()
     const editorUser = await seedUser(admin, 'EDITOR', 'e2e-sql-iso-')
     const editorApi = await Api.login(editorUser.username, editorUser.password)
-    const ds = await createSyncedSampleDatasource(admin, 'pg', 'e2e-sql-iso-')
+    const ds = await createSyncedSampleDatasource(admin, db, 'e2e-sql-iso-')
 
     const secretFilterPredicate = 'WHERE amount >= 0'
-    const sqlText = `SELECT order_id, region, amount FROM "sample"."sales_orders" ${secretFilterPredicate}`
+    const sqlText = `SELECT order_id, region, amount FROM ${sampleTableSqlRef(db, 'sales_orders')} ${secretFilterPredicate}`
     const sqlDataset = await createSqlDatasetApi(admin, ds.id, sqlText, uniq('SQL隔离测试-'))
 
     // API level: ADMIN receives `sql`, EDITOR receives fields without any `sql` field.
@@ -454,6 +455,10 @@ test.describe('SQL 数据集权限隔离：EDITOR 会话 (#190)', () => {
     const editorDetail = (await editorDetailRes.json()) as Record<string, unknown>
     expect(editorDetail.kind).toBe('SQL')
     expect('sql' in editorDetail).toBe(false)
+
+    for (const endpoint of ['/api/datasets/sql', '/api/datasets/sql/dry-run']) {
+      await expectError(await editorApi.post(endpoint, { datasourceId: ds.id, name: uniq('denied-'), sql: sqlText }), 403, 'FORBIDDEN')
+    }
 
     // UI level: EDITOR logs in.
     await uiLogin(page, editorUser.username, editorUser.password)
@@ -480,7 +485,7 @@ test.describe('SQL 数据集权限隔离：EDITOR 会话 (#190)', () => {
     await expect(page.locator('[data-test="sql-tab-panel"]')).toHaveCount(0)
     await expect(page.locator('[data-testid="sql-editor"]')).toHaveCount(0)
     await expect(page.locator('body')).not.toContainText(secretFilterPredicate)
-    await expect(page.locator('body')).not.toContainText('"sample"."sales_orders"')
+    await expect(page.locator('body')).not.toContainText(sampleTableSqlRef(db, 'sales_orders'))
 
     // Preview tab works for EDITOR on the SQL dataset.
     const previewRes = page.waitForResponse(
@@ -497,4 +502,4 @@ test.describe('SQL 数据集权限隔离：EDITOR 会话 (#190)', () => {
     await editorApi.dispose()
     await admin.dispose()
   })
-})
+}
