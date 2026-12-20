@@ -25,9 +25,9 @@ import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.connect.ConnectionSpec;
 import org.aibi.datasource.connect.DatasourceProperties;
 import org.aibi.datasource.connect.DriverDataSourceFactory;
+import org.aibi.datasource.privilege.MariaDbPrivilegeInspector;
 import org.aibi.datasource.privilege.MysqlPrivilegeInspector;
 import org.aibi.datasource.privilege.PrivilegeFinding;
-import org.aibi.datasource.privilege.PrivilegeLevel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -57,7 +57,7 @@ class ConnectionTesterTest {
         when(driver.getConnection()).thenReturn(connection);
         when(connection.createStatement()).thenReturn(setup);
         when(setup.execute(startsWith("SET SESSION"))).thenThrow(new SQLException("Unknown system variable"));
-        when(connection.prepareStatement("SELECT /*+ MAX_EXECUTION_TIME(5000) */ VERSION(), @@version_comment"))
+        when(connection.prepareStatement("SELECT VERSION(), @@version_comment"))
                 .thenReturn(query);
         when(query.executeQuery()).thenReturn(rows);
         when(rows.next()).thenReturn(true);
@@ -68,11 +68,8 @@ class ConnectionTesterTest {
 
         var result = tester.test(spec);
 
-        assertThat(result.success()).isTrue();
-        assertThat(result.serverVersion()).isEqualTo("MariaDB " + version);
-        assertThat(result.privilege().level()).isEqualTo(PrivilegeLevel.UNKNOWN);
-        assertThat(result.privilege().findings()).extracting(PrivilegeFinding::code)
-                .containsExactly(PrivilegeFinding.Code.VERSION_UNSUPPORTED);
+        assertThat(result.success()).isFalse();
+        assertThat(result.failure().reason()).isEqualTo(ConnectionFailureReason.VENDOR_MISMATCH);
         verify(setup).execute("START TRANSACTION READ ONLY");
         verify(query).setQueryTimeout(7);
         verify(connection).rollback();
@@ -165,5 +162,16 @@ class ConnectionTesterTest {
         assertThat(ConnectionTester.needsTimeZoneTables(DatabaseKind.MYSQL, ZoneId.of("Etc/UTC"))).isTrue();
         assertThat(ConnectionTester.needsTimeZoneTables(DatabaseKind.MYSQL, ZoneId.of("UTC"))).isFalse();
         assertThat(ConnectionTester.needsTimeZoneTables(DatabaseKind.POSTGRESQL, ZoneId.of("Asia/Shanghai"))).isFalse();
+    }
+
+    @Test
+    void mariaDbRequiresVersionAndVendorMarker() {
+        var inspector = new MariaDbPrivilegeInspector();
+        assertThat(inspector.inspect(null, "10.5.99-MariaDB", 100599).findings().getFirst().code())
+                .isEqualTo(PrivilegeFinding.Code.VERSION_UNSUPPORTED);
+        assertThat(inspector.inspect(null, "10.6.0", 100600).findings().getFirst().code())
+                .isEqualTo(PrivilegeFinding.Code.VERSION_UNSUPPORTED);
+        assertThat(inspector.inspect(null, "10.6.0-MariaDB", 100600).findings().getFirst().code())
+                .isEqualTo(PrivilegeFinding.Code.CHECK_FAILED);
     }
 }

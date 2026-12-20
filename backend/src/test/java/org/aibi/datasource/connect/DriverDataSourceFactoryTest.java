@@ -1,16 +1,28 @@
 package org.aibi.datasource.connect;
 
-import com.mysql.cj.jdbc.MysqlDataSource;
-import com.mysql.cj.conf.PropertyKey;
-import java.util.Arrays;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
+import java.net.SocketTimeoutException;
+import java.sql.SQLException;
+import java.sql.SQLNonTransientConnectionException;
 import java.time.Duration;
 import java.time.ZoneId;
+import java.util.Arrays;
+import java.util.List;
+
+import javax.sql.DataSource;
+
+import com.mysql.cj.conf.PropertyKey;
+import com.mysql.cj.jdbc.MysqlDataSource;
 
 import org.aibi.datasource.api.DatabaseKind;
 import org.junit.jupiter.api.Test;
+import org.mariadb.jdbc.Configuration;
 import org.postgresql.ds.PGSimpleDataSource;
 
 /** ADR-006 §2 rules 1-2: the PG data source is built field by field with fixed read-only settings. */
@@ -119,5 +131,55 @@ class DriverDataSourceFactoryTest {
                 "u", "p", ZoneId.of("UTC"))).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("database");
         assertThatThrownBy(() -> new ConnectionSpec(DatabaseKind.MYSQL, "db:1/x", 3306, "sales", "u", "p",
                 ZoneId.of("UTC"))).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("host");
+    }
+
+    @Test
+    void mariaDbOptionsCannotBeOverriddenByCredentials() throws SQLException {
+        var spec = new ConnectionSpec(DatabaseKind.MARIADB, "db.example", 6543, "sales",
+                "bi_reader", "@;?&=/#&permitRedirect=true", ZoneId.of("UTC"));
+        String url = DriverDataSourceFactory.mariaDbUrl(spec, Duration.ofMillis(1500), Duration.ofSeconds(15));
+        assertThat(url).startsWith("jdbc:mariadb://db.example:6543/sales?")
+                .doesNotContain(spec.username(), spec.password(), "user=", "password=")
+                .contains("permitRedirect=false", "allowMultiQueries=false", "allowLocalInfile=false",
+                        "transactionReplay=false", "canUseServerTimeout=false");
+        var config = Configuration.parse(url);
+        assertThat(config.permitRedirect()).isFalse();
+        assertThat(config.allowLocalInfile()).isFalse();
+        assertThat(config.allowMultiQueries()).isFalse();
+        assertThat(config.transactionReplay()).isFalse();
+        assertThat(config.connectTimeout()).isEqualTo(1500);
+        assertThat(config.socketTimeout()).isEqualTo(15000);
+        assertThat(config.connectionAttributes()).isEqualTo("program_name:bi");
+        assertThat(config.localSocket()).isNull();
+        assertThat(config.pipe()).isNull();
+        assertThat(config.initSql()).isNull();
+        assertThat(config.sessionVariables()).isNull();
+        assertThat(config.connectionTimeZone()).isEqualToIgnoringCase("SERVER");
+        assertThat(config.forceConnectionTimeZoneToSession()).isFalse();
+        assertThat(config.preserveInstants()).isFalse();
+        assertThat(config.pureLocalDateTime()).isTrue();
+    }
+
+    @Test
+    void onlyMissingSslCapabilityCanTriggerOnePlainAttempt() throws SQLException {
+        String message = "(conn=3) Trying to connect with ssl, but ssl not enabled in the server";
+        var tls = mock(DataSource.class);
+        var plain = mock(DataSource.class);
+        var retry = new MariaDbTlsDataSource(tls, plain);
+        var missing = new SQLNonTransientConnectionException(message, "08000", -1);
+        var failures = List.of(new SQLNonTransientConnectionException("certificate error", "08000", -1),
+                new SQLNonTransientConnectionException(message, "08000", -1, new SocketTimeoutException()),
+                new SQLNonTransientConnectionException(message, "28000", 1045),
+                new SQLNonTransientConnectionException("Datasource target unavailable", "08001"),
+                new SQLNonTransientConnectionException(message, "08000", 1234));
+        for (var failure : failures) {
+            doThrow(failure).when(tls).getConnection();
+            assertThatThrownBy(retry::getConnection).isSameAs(failure);
+        }
+        verifyNoInteractions(plain);
+        doThrow(missing).when(tls).getConnection();
+        doThrow(missing).when(plain).getConnection();
+        assertThatThrownBy(retry::getConnection).isSameAs(missing);
+        verify(plain).getConnection();
     }
 }

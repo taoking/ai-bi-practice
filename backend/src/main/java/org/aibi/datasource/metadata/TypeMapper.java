@@ -15,6 +15,11 @@ public final class TypeMapper {
     /** {@code pg_type.typcategory} of arrays. */
     static final char PG_ARRAY_CATEGORY = 'A';
 
+    /** MariaDB JSON is a LONGTEXT alias. UUID, INET4 and INET6 remain UNKNOWN. */
+    public static MappedType mariaDb(String dataType, String columnType) {
+        return "json".equalsIgnoreCase(dataType) ? MappedType.of(DataType.STRING) : mysql(dataType, columnType);
+    }
+
     private TypeMapper() {
     }
 

@@ -39,11 +39,11 @@ public final class ConnectionErrors {
     /** ER_DBACCESS_DENIED_ERROR: the database is missing or the account may not use it. */
     private static final int MYSQL_DATABASE_ACCESS_DENIED = 1044;
     /** ER_QUERY_TIMEOUT ({@code max_execution_time}), ER_QUERY_INTERRUPTED ({@code KILL QUERY}). */
-    private static final Set<Integer> MYSQL_TIMEOUT_CODES = Set.of(3024, 1317);
+    private static final Set<Integer> MYSQL_TIMEOUT_CODES = Set.of(3024, 1317, 1969);
 
     // MySQL reports the client address as 'user'@'host', independently of the configured server.
-    private static final Pattern MYSQL_ACCOUNT = Pattern.compile("'[^']*'@'[^']*'");
-    private static final Pattern JDBC_URL = Pattern.compile("jdbc:[^\\s'\"]+", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MYSQL_ACCOUNT = Pattern.compile("'[^']*'@'[^']*'|`[^`]*`@`[^`]*`");
+    private static final Pattern JDBC_URL = Pattern.compile("(?:jdbc:|mariadb://)[^\\s'\"]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern SECRET_PAIR = Pattern.compile(
             "\\b(password|passwd|pwd|secret)(\\s*[=:]\\s*)(\"[^\"]*\"|'[^']*'|[^\\s,;&)]+)", Pattern.CASE_INSENSITIVE);
 
@@ -66,7 +66,7 @@ public final class ConnectionErrors {
         if (deadlineReached || hasCause(e, SocketTimeoutException.class)) {
             return ConnectionFailureReason.TIMEOUT;
         }
-        if (kind == DatabaseKind.MYSQL) {
+        if (kind.isMysqlFamily()) {
             return classifyMysqlConnect(e);
         }
         String state = sqlState(e);
@@ -97,7 +97,7 @@ public final class ConnectionErrors {
             // connect at all; without one every connection was busy for the whole wait.
             return Optional.of(driverCause(e) != null ? ErrorCode.DATASOURCE_UNAVAILABLE : ErrorCode.QUERY_BUSY);
         }
-        if (kind == DatabaseKind.MYSQL) {
+        if (kind.isMysqlFamily()) {
             return classifyMysqlExecution(e);
         }
         String state = sqlState(e);
@@ -188,7 +188,7 @@ public final class ConnectionErrors {
      * which. Stays {@code OTHER} (see {@link #classifyMysqlConnect}); the caller only adds a hint to the message.
      */
     public static boolean isDatabaseAccessDenied(SQLException e, DatabaseKind kind) {
-        return kind == DatabaseKind.MYSQL && errorCode(e) == MYSQL_DATABASE_ACCESS_DENIED;
+        return kind.isMysqlFamily() && errorCode(e) == MYSQL_DATABASE_ACCESS_DENIED;
     }
 
     /**

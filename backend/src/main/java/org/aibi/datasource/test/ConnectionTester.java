@@ -50,7 +50,7 @@ public class ConnectionTester {
     /** Read timeout of the temporary socket: the statement timeout plus a margin, so nothing hangs forever. */
     private static final Duration SOCKET_TIMEOUT_MARGIN = Duration.ofSeconds(5);
     /** 架构 §2.8.3. */
-    static final String TIMEZONE_UNSUPPORTED_MESSAGE = "该 MySQL 实例未安装时区表，请安装或改用 UTC";
+    static final String TIMEZONE_UNSUPPORTED_MESSAGE = "该数据库实例未安装时区表，请安装或改用 UTC";
     /** MySQL 1044 stays {@code OTHER} (架构 §2.7.3); this says what it means (#115). */
     static final String DATABASE_ACCESS_DENIED_HINT = "库不存在或账号无权访问，请检查数据库名和账号授权";
     private static final Pattern MYSQL_VERSION = Pattern.compile("(\\d{1,4})\\.(\\d{1,3})\\.(\\d{1,3})");
@@ -85,7 +85,7 @@ public class ConnectionTester {
         ConnectionTestResult expired = ConnectionTestResult.failed(ConnectionFailureReason.TIMEOUT, timeoutMessage());
         ConnectionTestResult result = tests.call(deadline, () -> {
             long remaining = deadline - System.nanoTime();
-            return remaining <= 0 ? expired : connectAndRun(spec, true, Duration.ofNanos(remaining));
+            return remaining <= 0 ? expired : runProbe(spec, true, Duration.ofNanos(remaining));
         }, expired);
         return logResult(spec, result);
     }
@@ -117,7 +117,7 @@ public class ConnectionTester {
 
     /** MySQL with any zone but UTC needs the server's time zone tables (架构 §2.8.3). */
     public static boolean needsTimeZoneTables(DatabaseKind kind, ZoneId zone) {
-        return kind == DatabaseKind.MYSQL && !ReadOnlySession.isUtc(zone);
+        return kind.isMysqlFamily() && !ReadOnlySession.isUtc(zone);
     }
 
     /**
@@ -125,9 +125,15 @@ public class ConnectionTester {
      * success carries no version or report; only {@link #checkTimeZone} uses that.
      */
     private ConnectionTestResult connectAndRun(ConnectionSpec spec, boolean inspect, Duration loginBudget) {
+        long deadline = System.nanoTime() + loginBudget.toNanos();
+        return tests.call(deadline, () -> runProbe(spec, inspect, loginBudget),
+                ConnectionTestResult.failed(ConnectionFailureReason.TIMEOUT, timeoutMessage()));
+    }
+
+    private ConnectionTestResult runProbe(ConnectionSpec spec, boolean inspect, Duration loginBudget) {
         DataSource driver = factory.create(spec, loginBudget, loginBudget.plus(SOCKET_TIMEOUT_MARGIN));
         var dataSource = new SessionInitializingDataSource(driver, spec.kind());
-        boolean probeMysql = inspect && spec.kind() == DatabaseKind.MYSQL;
+        boolean probeMysql = spec.kind().isMysqlFamily();
         long started = System.nanoTime();
         Connection connection;
         try {
@@ -140,8 +146,8 @@ public class ConnectionTester {
         try (connection) {
             ServerVersion mysql = probeMysql ? probeMysqlVersion(connection) : null;
             if (probeMysql) {
-                if (MysqlPrivilegeInspector.isMariaDb(mysql.text())) {
-                    return inspectVersion(connection, spec.kind(), mysql);
+                if (MysqlPrivilegeInspector.isMariaDb(mysql.text()) != (spec.kind() == DatabaseKind.MARIADB)) {
+                    return failed(ConnectionFailureReason.VENDOR_MISMATCH, null, spec);
                 }
                 dataSource.initialize(connection);
             }
@@ -196,7 +202,7 @@ public class ConnectionTester {
         return ConnectionTestResult.succeeded(version.display(), privilege);
     }
 
-    /** MariaDB may reject MySQL session variables. Use a MySQL timeout hint and a JDBC timeout on both. */
+    /** MariaDB may reject MySQL session variables. Probe both vendors with portable SQL. */
     private ServerVersion probeMysqlVersion(Connection connection) throws SQLException {
         connection.setAutoCommit(false);
         try {
@@ -204,7 +210,7 @@ public class ConnectionTester {
                 start.setQueryTimeout(Math.toIntExact(timeout.toSeconds()));
                 start.execute("START TRANSACTION READ ONLY");
             }
-            String sql = "SELECT /*+ MAX_EXECUTION_TIME(" + timeout.toMillis() + ") */ VERSION(), @@version_comment";
+            String sql = "SELECT VERSION(), @@version_comment";
             try (PreparedStatement statement = ReadOnlySession.prepare(connection, sql, timeout);
                     ResultSet rs = statement.executeQuery()) {
                 rs.next();
@@ -262,7 +268,9 @@ public class ConnectionTester {
             case TIMEOUT -> timeoutMessage();
             case TARGET_FORBIDDEN -> targetForbiddenMessage();
             case TIMEZONE_UNSUPPORTED -> TIMEZONE_UNSUPPORTED_MESSAGE;
-            case VENDOR_MISMATCH -> "数据库类型与实际服务不匹配，请按实际类型新建数据源";
+            case VENDOR_MISMATCH -> spec.kind() == DatabaseKind.MYSQL
+                    ? "检测到目标数据库为 MariaDB，请改选 MariaDB 类型"
+                    : "检测到目标数据库为 MySQL，请改选 MySQL 类型";
             case OTHER -> otherMessage(e, spec);
         };
     }

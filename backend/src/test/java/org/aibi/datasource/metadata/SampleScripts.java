@@ -59,9 +59,16 @@ final class SampleScripts {
 
     /** {@code expected.json} {@code tables.<table>.columns[].systemType}, in order. */
     static List<String> systemTypes(String table) {
+        return systemTypes(table, "");
+    }
+
+    static List<String> systemTypes(String table, String engine) {
         JsonNode root = JsonMapper.builder().build().readTree(SAMPLE.resolve("expected/expected.json").toFile());
         List<String> types = new ArrayList<>();
-        root.get("tables").get(table).get("columns").forEach(c -> types.add(c.get("systemType").asString()));
+        root.get("tables").get(table).get("columns").forEach(c -> {
+            JsonNode override = c.path("systemTypeByEngine").path(engine);
+            types.add((override.isMissingNode() ? c.get("systemType") : override).asString());
+        });
         return types;
     }
 

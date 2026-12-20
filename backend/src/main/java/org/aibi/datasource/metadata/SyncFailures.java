@@ -57,6 +57,7 @@ final class SyncFailures {
             case HOST_UNREACHABLE -> "无法连接到数据源：主机不可达或端口被拒绝";
             case AUTH_FAILED -> "无法连接到数据源：认证失败，请检查用户名和密码";
             case DATABASE_NOT_FOUND -> "无法连接到数据源：数据库不存在";
+            case VENDOR_MISMATCH -> "无法连接到数据源：数据库类型与实际服务不匹配";
             case TIMEOUT -> "无法连接到数据源：连接超时";
             default -> limit("无法连接到数据源" + detail(e, datasource));
         };
