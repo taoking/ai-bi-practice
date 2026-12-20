@@ -12,5 +12,6 @@ public enum ConnectionFailureReason {
     TARGET_FORBIDDEN,
     /** MySQL without time zone tables and a non-UTC time zone (Sprint 2). */
     TIMEZONE_UNSUPPORTED,
+    VENDOR_MISMATCH,
     OTHER
 }

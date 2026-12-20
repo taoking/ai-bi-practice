@@ -47,6 +47,7 @@ public final class ResultSetTypeMapper {
             MappedType mapped = switch (kind) {
                 case POSTGRESQL -> postgres(rawType);
                 case MYSQL -> mysql(rawType, precision, jdbcType);
+                case MARIADB -> throw new UnsupportedOperationException("MariaDB support pending");
             };
             columns.add(new InferredColumn(label, i, dbType, mapped.dataType(), mapped.tzAware()));
         }
