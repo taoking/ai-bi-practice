@@ -463,8 +463,7 @@ final class NodeWhitelist {
             case POSTGRESQL -> normalizedSchema.equals("pg_catalog")
                     || normalizedSchema.equals("information_schema")
                     || normalizedSchema.startsWith("pg_");
-            case MYSQL -> MYSQL_SYSTEM_SCHEMAS.contains(normalizedSchema);
-            case MARIADB -> throw new UnsupportedOperationException("MariaDB support pending");
+            case MYSQL, MARIADB -> MYSQL_SYSTEM_SCHEMAS.contains(normalizedSchema);
         };
     }
 
@@ -666,7 +665,7 @@ final class NodeWhitelist {
             }
             validateExpression(notExpr.getExpression(), kind, ctes);
         } else if (expr instanceof Concat concat) {
-            if (kind == DatabaseKind.MYSQL) {
+            if (kind.isMysqlFamily()) {
                 throw forbiddenNode();
             }
             validateBinary(concat, kind, ctes);
@@ -751,7 +750,7 @@ final class NodeWhitelist {
                 if (!"CAST".equalsIgnoreCase(cast.keyword)) {
                     throw forbiddenNode();
                 }
-            } else if (kind == DatabaseKind.MYSQL) {
+            } else if (kind.isMysqlFamily()) {
                 throw forbiddenNode();
             }
             validateColDataType(cast.getColDataType());
@@ -808,7 +807,7 @@ final class NodeWhitelist {
             // Only MySQL group_concat(... SEPARATOR '<literal>') is permitted to carry KeywordArguments.
             // Other forms (e.g. BINARY sleep(5), VARIADIC pg_sleep(5)) are parsed as KeywordArgument(keyword=<fn>)
             // and would bypass FunctionWhitelist if allowed.
-            if (kind != DatabaseKind.MYSQL
+            if (!kind.isMysqlFamily()
                     || !"group_concat".equals(normalizedName)
                     || fn.getKeywordArguments().size() != 1) {
                 throw forbiddenNode();

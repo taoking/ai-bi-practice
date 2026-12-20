@@ -47,7 +47,7 @@ public final class ResultSetTypeMapper {
             MappedType mapped = switch (kind) {
                 case POSTGRESQL -> postgres(rawType);
                 case MYSQL -> mysql(rawType, precision, jdbcType);
-                case MARIADB -> throw new UnsupportedOperationException("MariaDB support pending");
+                case MARIADB -> mariaDb(rawType, precision, jdbcType, meta.isSigned(i));
             };
             columns.add(new InferredColumn(label, i, dbType, mapped.dataType(), mapped.tzAware()));
         }
@@ -103,6 +103,24 @@ public final class ResultSetTypeMapper {
             case "TIMESTAMP" -> new MappedType(DataType.DATETIME, true);
             case "BIT" -> precision == 1 ? MappedType.of(DataType.BOOLEAN) : MappedType.UNKNOWN;
             default -> MappedType.UNKNOWN;
+        };
+    }
+
+    /**
+     * MariaDB Connector/J 3.5.11 reports both TINYINT(1) variants as BOOLEAN. Its signed flag also distinguishes
+     * native INET4/6 from real CHAR columns of the same width (see MariaDbResultIT).
+     */
+    static MappedType mariaDb(String rawType, int precision, int jdbcType, boolean signed) {
+        if (rawType == null) {
+            return MappedType.UNKNOWN;
+        }
+        return switch (rawType.strip().toUpperCase(Locale.ROOT)) {
+            case "BOOLEAN", "TINYINT" -> signed ? mysql(rawType, precision, jdbcType) : MappedType.of(DataType.INTEGER);
+            case "INTEGER", "INTEGER UNSIGNED" -> MappedType.of(DataType.INTEGER);
+            case "JSON" -> MappedType.of(DataType.STRING);
+            case "CHAR" -> !signed && (precision == 15 || precision == 39)
+                    ? MappedType.UNKNOWN : MappedType.of(DataType.STRING);
+            default -> mysql(rawType, precision, jdbcType);
         };
     }
 

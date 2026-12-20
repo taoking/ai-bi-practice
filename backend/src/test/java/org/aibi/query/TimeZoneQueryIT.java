@@ -38,6 +38,7 @@ import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.result.ResultColumn;
 import org.aibi.query.sql.render.RenderedSql;
+import org.aibi.datasource.SampleMariaDb;
 import org.aibi.support.SampleMysql;
 import org.aibi.support.SamplePg;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,7 +53,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 /**
- * PRD US-24 on {@code sample-pg} and {@code sample-mysql} (US-18, account {@code bi_reader}), each saved twice, with
+ * PRD US-24 on {@code sample-pg}, {@code sample-mysql} and {@code sample-mariadb} (US-18, account {@code bi_reader}), each saved twice, with
  * the datasource time zone {@code UTC} and {@code Asia/Shanghai}:
  * <ul>
  *   <li>every query runs with the session time zone of its datasource (MySQL's UTC as {@code +00:00});</li>
@@ -83,10 +84,10 @@ class TimeZoneQueryIT {
     static final List<Mode> SUMS_MODES = List.of(EXACT, EXACT, NUMERIC);
 
     enum Db {
-        PG, MYSQL
+        PG, MYSQL, MARIADB
     }
 
-    /** Datasource ids: {@code [PG UTC, PG Shanghai, MySQL UTC, MySQL Shanghai]}. */
+    /** Datasource ids: {@code [PG UTC, PG Shanghai, MySQL UTC, MySQL Shanghai, MariaDB UTC, MariaDB Shanghai]}. */
     static long[] ids;
 
     @Autowired
@@ -110,6 +111,7 @@ class TimeZoneQueryIT {
     @BeforeEach
     void datasources() {
         if (ids == null) {
+            var spec = SampleMariaDb.reader();
             ids = new long[] {
                 save("q96-pg-utc", "POSTGRESQL", SamplePg.host(), SamplePg.port(), SamplePg.DATABASE, SamplePg.READER,
                         SamplePg.READER_PASSWORD, UTC),
@@ -118,7 +120,11 @@ class TimeZoneQueryIT {
                 save("q96-mysql-utc", "MYSQL", SampleMysql.host(), SampleMysql.port(), SampleMysql.DATABASE,
                         SampleMysql.READER, SampleMysql.READER_PASSWORD, UTC),
                 save("q96-mysql-shanghai", "MYSQL", SampleMysql.host(), SampleMysql.port(), SampleMysql.DATABASE,
-                        SampleMysql.READER, SampleMysql.READER_PASSWORD, SHANGHAI)};
+                        SampleMysql.READER, SampleMysql.READER_PASSWORD, SHANGHAI),
+                save("q96-maria-utc", "MARIADB", spec.host(), spec.port(), spec.database(), spec.username(),
+                        spec.password(), UTC),
+                save("q96-maria-shanghai", "MARIADB", spec.host(), spec.port(), spec.database(), spec.username(),
+                        spec.password(), SHANGHAI)};
         }
     }
 
@@ -136,7 +142,7 @@ class TimeZoneQueryIT {
     }
 
     static long id(Db db, String zone) {
-        return ids[(db == Db.PG ? 0 : 2) + (zone.equals(UTC) ? 0 : 1)];
+        return ids[db.ordinal() * 2 + (zone.equals(UTC) ? 0 : 1)];
     }
 
     QueryResult run(Db db, String zone, Projection projection, Condition filter, List<SortKey> sorts, int limit) {
@@ -160,7 +166,7 @@ class TimeZoneQueryIT {
         ExecutionResult result = executor.execute(handle, new RenderedSql(sql, List.of()), one, 1, Duration.ofSeconds(5),
                 Role.EDITOR);
 
-        String expected = db == Db.MYSQL && zone.equals(UTC) ? "+00:00" : zone;
+        String expected = db != Db.PG && zone.equals(UTC) ? "+00:00" : zone;
         assertThat(result.rows()).containsExactly(List.of(expected));
     }
 
@@ -235,12 +241,14 @@ class TimeZoneQueryIT {
     }
 
     @Test
-    void bothDatabasesReadTheSameValuesInEachZone() {
+    void allDatabasesReadTheSameValuesInEachZone() {
         Projection detail = new Projection.Detail(List.of(ORDER_ID, ORDER_DATE, ORDER_TIME, PAID_AT));
         for (String zone : List.of(UTC, SHANGHAI)) {
             List<List<Object>> pg = run(Db.PG, zone, detail, Condition.none(), List.of(SortKey.asc(0)), 500).rows();
             List<List<Object>> mysql = run(Db.MYSQL, zone, detail, Condition.none(), List.of(SortKey.asc(0)), 500).rows();
 
+            var maria = run(Db.MARIADB, zone, detail, Condition.none(), List.of(SortKey.asc(0)), 500).rows();
+            CrossDbAssert.assertSameRowsInOrder("PG vs MariaDB in " + zone, pg, maria, List.of(EXACT, EXACT, EXACT, EXACT));
             CrossDbAssert.assertSameRowsInOrder("PG vs MySQL in " + zone, pg, mysql, List.of(EXACT, EXACT, EXACT, EXACT));
         }
     }
@@ -299,7 +307,7 @@ class TimeZoneQueryIT {
     /**
      * {@code 9999-12-31} on a {@code DATETIME} becomes {@code <= 9999-12-31 23:59:59.999999} (or {@code >} it; there
      * is no day after it to write {@code < d+1} with, {@code TemporalFilters}) and {@code 0001-01-01} the other end;
-     * both databases take these bound values (no error) and compare them as dates.
+     * all three databases take these bound values (no error) and compare them as dates.
      */
     @ParameterizedTest(name = "{0} {1}")
     @MethodSource("extremeDates")

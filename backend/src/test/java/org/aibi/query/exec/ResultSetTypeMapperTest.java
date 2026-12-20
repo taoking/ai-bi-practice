@@ -143,4 +143,25 @@ class ResultSetTypeMapperTest {
                 new InferredColumn("total", 2, "numeric", DataType.DECIMAL, false),
                 new InferredColumn("", 3, "unknown", DataType.UNKNOWN, false));
     }
+
+    @ParameterizedTest
+    @CsvSource({
+            "BOOLEAN, 1, 16, true, BOOLEAN",
+            "BOOLEAN, 1, 16, false, INTEGER",
+            "BIT, 1, 16, false, BOOLEAN",
+            "BIT, 8, -7, false, UNKNOWN",
+            "BIGINT UNSIGNED, 20, -5, false, INTEGER",
+            "YEAR, 4, 91, false, INTEGER",
+            "JSON, 0, -1, true, STRING",
+            "LONGTEXT, 0, -1, true, STRING",
+            "uuid, 36, 1111, false, UNKNOWN",
+            "CHAR, 15, 1, false, UNKNOWN",
+            "CHAR, 39, 1, false, UNKNOWN",
+            "CHAR, 15, 1, true, STRING",
+            "CHAR, 39, 1, true, STRING"
+    })
+    void mariaDbDriverTypes(String name, int precision, int jdbcType, boolean signed, DataType expected) {
+        assertThat(ResultSetTypeMapper.mariaDb(name, precision, jdbcType, signed))
+                .isEqualTo(new MappedType(expected, false));
+    }
 }

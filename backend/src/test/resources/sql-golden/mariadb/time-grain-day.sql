@@ -1,0 +1,1 @@
+SELECT DATE(`paid_at`), COUNT(`order_id`), SUM(`amount`) FROM `sample`.`sales_orders` WHERE (`paid_at` IS NULL OR (`paid_at` >= ? AND `paid_at` < ?)) GROUP BY DATE(`paid_at`) ORDER BY DATE(`paid_at`) IS NULL, DATE(`paid_at`) ASC LIMIT 101

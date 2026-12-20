@@ -41,6 +41,7 @@ import org.aibi.query.result.ResultColumn;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.query.sql.dialect.Dialect;
 import org.aibi.query.sql.render.RenderedSql;
+import org.aibi.datasource.SampleMariaDb;
 import org.aibi.support.SampleMysql;
 import org.aibi.support.SamplePg;
 import org.junit.jupiter.api.BeforeEach;
@@ -56,14 +57,14 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 /**
- * PRD US-23 (time grains) on {@code sample-pg} and {@code sample-mysql} (US-18, account {@code bi_reader}), each saved
+ * PRD US-23 (time grains) on {@code sample-pg}, {@code sample-mysql} and {@code sample-mariadb} (US-18, account {@code bi_reader}), each saved
  * with the datasource time zone {@code UTC} and {@code Asia/Shanghai}:
  * <ul>
  *   <li>the US-23 boundary dates on literal values and on {@code boundary_rows}: weeks start on Monday, every bucket
  *       is the first day of its interval, as a DATE (ADR-003 rule 7);</li>
  *   <li>{@code order_date} and {@code order_time} by year / quarter / month / week / day agree with
  *       {@code by_year}, {@code by_quarter}, {@code by_month}, {@code by_week}, {@code by_day_focus_week} of
- *       {@code expected.json} on both databases, in both zones (they have no time zone);</li>
+ *       {@code expected.json} on all three databases, in both zones (they have no time zone);</li>
  *   <li>the {@code MONTH} group of ADR-007 T3: the four averages by month;</li>
  *   <li>{@code paid_at} (time-zone aware) truncated by day and month in the datasource zone agrees with
  *       {@code paid_at.by_day} / {@code by_month} (架构 §2.8.2 last item);</li>
@@ -102,10 +103,10 @@ class TimeGrainQueryIT {
     static final List<String> FOCUS_WEEK = List.of("2025-12-29", "2026-01-04");
 
     enum Db {
-        PG, MYSQL
+        PG, MYSQL, MARIADB
     }
 
-    /** Datasource ids: {@code [PG UTC, PG Shanghai, MySQL UTC, MySQL Shanghai]}. */
+    /** Datasource ids: {@code [PG UTC, PG Shanghai, MySQL UTC, MySQL Shanghai, MariaDB UTC, MariaDB Shanghai]}. */
     static long[] ids;
 
     @Autowired
@@ -139,6 +140,7 @@ class TimeGrainQueryIT {
                     SamplePg.READER, SamplePg.READER_PASSWORD, "America/Los_Angeles");
             mysqlLosAngeles = save("q248-mysql-la", "MYSQL", SampleMysql.host(), SampleMysql.port(), SampleMysql.DATABASE,
                     SampleMysql.READER, SampleMysql.READER_PASSWORD, "America/Los_Angeles");
+            var spec = SampleMariaDb.reader();
             ids = new long[] {
                 save("q97-pg-utc", "POSTGRESQL", SamplePg.host(), SamplePg.port(), SamplePg.DATABASE, SamplePg.READER,
                         SamplePg.READER_PASSWORD, UTC),
@@ -147,7 +149,11 @@ class TimeGrainQueryIT {
                 save("q97-mysql-utc", "MYSQL", SampleMysql.host(), SampleMysql.port(), SampleMysql.DATABASE,
                         SampleMysql.READER, SampleMysql.READER_PASSWORD, UTC),
                 save("q97-mysql-shanghai", "MYSQL", SampleMysql.host(), SampleMysql.port(), SampleMysql.DATABASE,
-                        SampleMysql.READER, SampleMysql.READER_PASSWORD, SHANGHAI)};
+                        SampleMysql.READER, SampleMysql.READER_PASSWORD, SHANGHAI),
+                save("q97-maria-utc", "MARIADB", spec.host(), spec.port(), spec.database(), spec.username(),
+                        spec.password(), UTC),
+                save("q97-maria-shanghai", "MARIADB", spec.host(), spec.port(), spec.database(), spec.username(),
+                        spec.password(), SHANGHAI)};
         }
     }
 
@@ -165,7 +171,7 @@ class TimeGrainQueryIT {
     }
 
     static long id(Db db, String zone) {
-        return ids[(db == Db.PG ? 0 : 2) + (zone.equals(UTC) ? 0 : 1)];
+        return ids[db.ordinal() * 2 + (zone.equals(UTC) ? 0 : 1)];
     }
 
     QueryResult run(Db db, String zone, Projection projection, Condition filter, List<SortKey> sorts, int limit) {
@@ -173,19 +179,22 @@ class TimeGrainQueryIT {
         return queries.run(ir, new QueryContext(1, Role.EDITOR, QueryEntry.CHART_DATA));
     }
 
-    /** Rows of the same IR on both databases in {@code zone}: {@code [pg, mysql]}. */
-    List<List<List<Object>>> onBoth(String zone, Projection projection, Condition filter, List<SortKey> sorts,
+    /** Rows of the same IR on all three databases in {@code zone}: {@code [pg, mysql, mariadb]}. */
+    List<List<List<Object>>> onAll(String zone, Projection projection, Condition filter, List<SortKey> sorts,
             int limit) {
         return List.of(run(Db.PG, zone, projection, filter, sorts, limit).rows(),
-                run(Db.MYSQL, zone, projection, filter, sorts, limit).rows());
+                run(Db.MYSQL, zone, projection, filter, sorts, limit).rows(),
+                run(Db.MARIADB, zone, projection, filter, sorts, limit).rows());
     }
 
     /** Both databases against each other (same rows in the same order) and against {@code expected} (by key). */
-    static void assertBoth(String what, List<List<List<Object>>> both, List<List<Object>> expected, int keys,
+    static void assertAllDatabases(String what, List<List<List<Object>>> results, List<List<Object>> expected, int keys,
             List<Mode> modes) {
-        CrossDbAssert.assertSameRowsInOrder(what + ": PG vs MySQL", both.get(0), both.get(1), modes);
-        CrossDbAssert.assertSameRows(what + ": PG vs expected.json", expected, both.get(0), keys, modes);
-        CrossDbAssert.assertSameRows(what + ": MySQL vs expected.json", expected, both.get(1), keys, modes);
+        CrossDbAssert.assertSameRowsInOrder(what + ": PG vs MySQL", results.get(0), results.get(1), modes);
+        CrossDbAssert.assertSameRowsInOrder(what + ": PG vs MariaDB", results.get(0), results.get(2), modes);
+        CrossDbAssert.assertSameRows(what + ": PG vs expected.json", expected, results.get(0), keys, modes);
+        CrossDbAssert.assertSameRows(what + ": MySQL vs expected.json", expected, results.get(1), keys, modes);
+        CrossDbAssert.assertSameRows(what + ": MariaDB vs expected.json", expected, results.get(2), keys, modes);
     }
 
     static Projection byBucket(ColumnRef column, TimeGrain grain, List<Projection.Measure> measures) {
@@ -221,7 +230,7 @@ class TimeGrainQueryIT {
 
     /**
      * The dialect's expression on a literal, executed on the real database (ADR-003 rule 7: "要用 US-23 的边界日期在
-     * 真实数据库上测过"). {@code DATE '...'} and {@code TIMESTAMP '...'} are standard literals both databases read.
+     * 真实数据库上测过"). {@code DATE '...'} and {@code TIMESTAMP '...'} are standard literals all three databases read.
      */
     @ParameterizedTest(name = "{0}: {1} {2} -> {3}")
     @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
@@ -350,12 +359,12 @@ class TimeGrainQueryIT {
                 : Condition.none();
         List<List<Object>> expected = expectedGroups(SampleExpected.salesOrders().get(key), keyName, false);
 
-        List<List<List<Object>>> both = onBoth(zone, byBucket(SampleExpected.column(column), grain, SUMS), filter,
+        List<List<List<Object>>> results = onAll(zone, byBucket(SampleExpected.column(column), grain, SUMS), filter,
                 List.of(SortKey.asc(0)), 1000);
 
         assertThat(expected).isNotEmpty();
-        assertBoth(key + " on " + column + " in " + zone, both, expected, 1, SUMS_MODES);
-        assertChronological(key, both.get(0));
+        assertAllDatabases(key + " on " + column + " in " + zone, results, expected, 1, SUMS_MODES);
+        assertChronological(key, results.get(0));
     }
 
     @Test
@@ -376,10 +385,10 @@ class TimeGrainQueryIT {
         List<Projection.Measure> measures = Stream.concat(SUMS.stream(), AVERAGES.stream()).toList();
         List<Mode> modes = Stream.concat(SUMS_MODES.stream(), Stream.of(RELATIVE, RELATIVE, RELATIVE, RELATIVE)).toList();
 
-        List<List<List<Object>>> both = onBoth(UTC, byBucket(ORDER_DATE, TimeGrain.MONTH, measures), Condition.none(),
+        List<List<List<Object>>> results = onAll(UTC, byBucket(ORDER_DATE, TimeGrain.MONTH, measures), Condition.none(),
                 List.of(SortKey.asc(0)), 100);
 
-        assertBoth("T3 by_month", both, expectedGroups(SampleExpected.salesOrders().get("by_month"), "month", true), 1,
+        assertAllDatabases("T3 by_month", results, expectedGroups(SampleExpected.salesOrders().get("by_month"), "month", true), 1,
                 modes);
     }
 
@@ -397,12 +406,12 @@ class TimeGrainQueryIT {
         List<String> window = List.of(paidAt.get("window").get(0).asString(), paidAt.get("window").get(1).asString());
         Condition inWindow = TemporalFilters.condition(PAID_AT, TemporalFilters.Operator.BETWEEN, window);
 
-        List<List<List<Object>>> both = onBoth(zone, byBucket(PAID_AT, TimeGrain.DAY, SUMS), inWindow,
+        List<List<List<Object>>> results = onAll(zone, byBucket(PAID_AT, TimeGrain.DAY, SUMS), inWindow,
                 List.of(SortKey.asc(0)), 100);
 
-        assertBoth("paid_at.by_day " + zone, both, expectedGroups(paidAt.get("by_day").get(zone), "day", false), 1,
+        assertAllDatabases("paid_at.by_day " + zone, results, expectedGroups(paidAt.get("by_day").get(zone), "day", false), 1,
                 SUMS_MODES);
-        assertChronological("paid_at.by_day " + zone, both.get(0));
+        assertChronological("paid_at.by_day " + zone, results.get(0));
     }
 
     /** {@code paid_at.by_month}: every paid order, by month in the datasource zone. */
@@ -411,10 +420,10 @@ class TimeGrainQueryIT {
     void paidAtByMonthInTheDatasourceZone(String zone) {
         JsonNode paidAt = SampleExpected.salesOrders().get("paid_at");
 
-        List<List<List<Object>>> both = onBoth(zone, byBucket(PAID_AT, TimeGrain.MONTH, SUMS),
+        List<List<List<Object>>> results = onAll(zone, byBucket(PAID_AT, TimeGrain.MONTH, SUMS),
                 new Condition.IsNull(PAID_AT, true), List.of(SortKey.asc(0)), 100);
 
-        assertBoth("paid_at.by_month " + zone, both, expectedGroups(paidAt.get("by_month").get(zone), "month", false),
+        assertAllDatabases("paid_at.by_month " + zone, results, expectedGroups(paidAt.get("by_month").get(zone), "month", false),
                 1, SUMS_MODES);
     }
 
@@ -425,20 +434,27 @@ class TimeGrainQueryIT {
         assertThat(paidAt.get("by_month").get(UTC).equals(paidAt.get("by_month").get(SHANGHAI))).isFalse();
     }
 
-    /** Unpaid orders form one {@code null} bucket, last in both directions (US-22) and the same on both databases. */
+    static Stream<Arguments> nullBucketCases() {
+        return Stream.of(TimeGrain.values()).flatMap(grain -> Stream.of(SortKey.Direction.values())
+                .map(direction -> Arguments.of(grain, direction)));
+    }
+
+    /** Unpaid orders form one {@code null} bucket, last in both directions (US-22) and the same on all three databases. */
     @ParameterizedTest
-    @EnumSource(SortKey.Direction.class)
-    void theNullBucketIsOneGroupSortedLast(SortKey.Direction direction) {
+    @MethodSource("nullBucketCases")
+    void theNullBucketIsOneGroupSortedLast(TimeGrain grain, SortKey.Direction direction) {
         JsonNode so = SampleExpected.salesOrders();
         long unpaid = so.get("null_counts").get("paid_at").asLong();
-        Projection projection = byBucket(PAID_AT, TimeGrain.YEAR, List.of(new Projection.Measure(ORDER_ID, Aggregation.COUNT)));
+        Projection projection = byBucket(PAID_AT, grain, List.of(new Projection.Measure(ORDER_ID, Aggregation.COUNT)));
 
-        List<List<List<Object>>> both = onBoth(SHANGHAI, projection, Condition.none(), List.of(new SortKey(0, direction)),
-                100);
+        List<List<List<Object>>> results = onAll(SHANGHAI, projection, Condition.none(), List.of(new SortKey(0, direction)),
+                1000);
 
-        CrossDbAssert.assertSameRowsInOrder("paid_at by year " + direction, both.get(0), both.get(1),
+        CrossDbAssert.assertSameRowsInOrder("paid_at by " + grain + " " + direction, results.get(0), results.get(1),
                 List.of(EXACT, EXACT));
-        for (List<List<Object>> rows : both) {
+        CrossDbAssert.assertSameRowsInOrder("paid_at by " + grain + " " + direction, results.get(0), results.get(2),
+                List.of(EXACT, EXACT));
+        for (List<List<Object>> rows : results) {
             assertThat(rows.getLast()).isEqualTo(row(null, unpaid));
             assertThat(rows.subList(0, rows.size() - 1)).allSatisfy(r -> assertThat(r.get(0)).isInstanceOf(LocalDate.class));
             assertThat(rows.stream().mapToLong(r -> (Long) r.get(1)).sum()).isEqualTo(so.get("totals").get("orders").asLong());
