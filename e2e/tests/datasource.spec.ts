@@ -1,10 +1,10 @@
 // US-84 基线用例 + US-10 增删改查与列表 + US-11 连接测试 + US-12 写账号的风险确认
 // （#36；后端 #33/#34，前端 #35/#76）；US-15 MySQL 上同一矩阵再跑一遍（#103；后端 #93，前端 #98）。
-// Levels and finding counts come from sample-data/expected/expected.json (`accounts.pg`, `accounts.mysql`).
+// Levels and finding counts come from sample-data/expected/expected.json (`accounts.pg`, `accounts.mysql`, `accounts.mariadb`).
 import { expect, test, type Page } from '@playwright/test'
 import { Api, expectError, seedUser } from '../support/api'
 import { fillNewDatasource } from '../support/datasource'
-import { ADMIN, sampleMysql, samplePg, uniq } from '../support/env'
+import { ADMIN, sampleMariadb, sampleMysql, samplePg, uniq } from '../support/env'
 import { SEARCH, uiLogin } from '../support/ui'
 
 function dsRow(page: Page, name: string) {
@@ -317,166 +317,171 @@ async function createMysqlDatasource(api: Api, name = uniq('e2e-my-'), timezone 
   return (await res.json()) as SavedDatasource
 }
 
-test.describe('US-15 MySQL：US-11 连接测试 (#103)', () => {
-  test('#103 US-15 / US-11-6 MySQL 只读账号：类型可选、端口默认 3306，测试显示"连接成功，账号只读"', async ({ page }) => {
-    const reader = sampleMysql('reader')
-    await uiLogin(page, ADMIN.username, ADMIN.password)
-    await fillNewDatasource(page, 'reader', uniq('e2e-my-'), undefined, 'mysql')
-    await testConnection(page)
-    const result = page.locator(`[data-test="check-${reader.expected.level}"]`)
-    await expect(result).toBeVisible()
-    await expect(result).toContainText('连接成功，账号只读')
-    await expect(result.locator('[data-test="check-version"]')).toContainText('MySQL')
-    await expect(result.locator('[data-test="check-finding"]')).toHaveCount(reader.expected.findingCount ?? 0)
-    await expect(page.locator('[data-test="risk-ack"]')).toHaveCount(0)
-    await expect(page.locator('[data-test="datasource-submit"]')).toBeEnabled()
-  })
-
-  test('#103 US-15 / US-11-7 MySQL 错误的密码显示"认证失败"，说明里不含密码', async ({ page }) => {
-    const wrong = 'e2e-Wrong-Passw0rd'
-    await uiLogin(page, ADMIN.username, ADMIN.password)
-    await fillNewDatasource(page, 'reader', uniq('e2e-my-'), wrong, 'mysql')
-    await testConnection(page)
-    const result = page.locator('[data-test="check-failed"]')
-    await expect(result).toContainText('连接失败：认证失败')
-    await expect(result).not.toContainText(wrong)
-  })
-
-  test('#103 US-15 / US-11-5 接口：MySQL 连接测试返回 200，三个账号的等级与发现项符合期望值', async () => {
-    const admin = await Api.admin()
-    for (const account of ['reader', 'writer', 'superuser'] as const) {
-      const { expected, ...conn } = sampleMysql(account)
-      const res = await admin.post('/api/datasources/connection-test', conn)
-      expect(res.status(), await res.text()).toBe(200)
-      const body = await res.json()
-      expect(body, account).toMatchObject({ success: true, privilege: { level: expected.level } })
-      expect(body.serverVersion).toContain('MySQL')
-      if (expected.findingCount !== undefined) expect(body.privilege.findings, account).toHaveLength(expected.findingCount)
-      for (const table of expected.writableTables ?? []) {
-        expect(JSON.stringify(body.privilege.findings), account).toContain(table)
-      }
-    }
-    const { expected: _e, ...conn } = sampleMysql('reader')
-    const bad = await admin.post('/api/datasources/connection-test', { ...conn, password: 'e2e-Wrong-Passw0rd' })
-    expect(bad.status()).toBe(200)
-    const badBody = await bad.json()
-    expect(badBody).toMatchObject({ success: false, failure: { reason: 'AUTH_FAILED' } })
-    expect(JSON.stringify(badBody)).not.toContain('e2e-Wrong-Passw0rd')
-    await admin.dispose()
-  })
-})
-
-test.describe('US-15 MySQL：US-12 只读检查矩阵 (#103)', () => {
-  test('#103 US-15 / US-12-7 MySQL 只读账号保存成功，列表显示"只读"和"MySQL"，不返回密码', async ({ page }) => {
-    const name = uniq('e2e-my-')
-    const reader = sampleMysql('reader')
-    await uiLogin(page, ADMIN.username, ADMIN.password)
-    await fillNewDatasource(page, 'reader', name, undefined, 'mysql')
-    await testConnection(page)
-    await expect(page.locator('[data-test="check-READ_ONLY"]')).toContainText('连接成功，账号只读')
-    await page.locator('[data-test="datasource-submit"]').click()
-    await expect(page.getByText(`已新建数据源「${name}」`)).toBeVisible()
-    await expect(page).toHaveURL(/\/datasources$/)
-    await page.locator(SEARCH).fill(name)
-    const row = dsRow(page, name)
-    await expect(row.locator('[data-test="privilege"]')).toHaveText('只读')
-    await expect(row).toContainText('MySQL')
-    await expect(row).toContainText(reader.host)
-    await expect(row).toContainText(reader.database)
-
-    const admin = await Api.admin()
-    const list = await (await admin.get(`/api/datasources?q=${encodeURIComponent(name)}`)).json()
-    expect(list.total).toBe(1)
-    expect(list.items[0]).toMatchObject({
-      name,
-      type: 'MYSQL',
-      port: reader.port,
-      username: reader.username,
-      passwordSet: true,
-      privilege: { level: reader.expected.level },
+for (const { db, type, label, story, sample } of [
+  { db: 'mysql', type: 'MYSQL', label: 'MySQL', story: '#103 US-15', sample: sampleMysql },
+  { db: 'mariadb', type: 'MARIADB', label: 'MariaDB', story: '#333 US-15a', sample: sampleMariadb },
+] as const) {
+  test.describe(`${story} ${label}：US-11 连接测试`, () => {
+    test(`${story} / US-11-6 ${label} 只读账号：类型可选、端口默认 3306，测试显示"连接成功，账号只读"`, async ({ page }) => {
+      const reader = sample('reader')
+      await uiLogin(page, ADMIN.username, ADMIN.password)
+      await fillNewDatasource(page, 'reader', uniq('e2e-my-'), undefined, db)
+      await testConnection(page)
+      const result = page.locator(`[data-test="check-${reader.expected.level}"]`)
+      await expect(result).toBeVisible()
+      await expect(result).toContainText('连接成功，账号只读')
+      await expect(result.locator('[data-test="check-version"]')).toContainText(label)
+      await expect(result.locator('[data-test="check-finding"]')).toHaveCount(reader.expected.findingCount ?? 0)
+      await expect(page.locator('[data-test="risk-ack"]')).toHaveCount(0)
+      await expect(page.locator('[data-test="datasource-submit"]')).toBeEnabled()
     })
-    expect(JSON.stringify(list)).not.toContain(reader.password)
-    await admin.dispose()
+
+    test(`${story} / US-11-7 ${label} 错误的密码显示"认证失败"，说明里不含密码`, async ({ page }) => {
+      const wrong = 'e2e-Wrong-Passw0rd'
+      await uiLogin(page, ADMIN.username, ADMIN.password)
+      await fillNewDatasource(page, 'reader', uniq('e2e-my-'), wrong, db)
+      await testConnection(page)
+      const result = page.locator('[data-test="check-failed"]')
+      await expect(result).toContainText('连接失败：认证失败')
+      await expect(result).not.toContainText(wrong)
+    })
+
+    test(`${story} / US-11-5 接口：${label} 连接测试返回 200，三个账号的等级与发现项符合期望值`, async () => {
+      const admin = await Api.admin()
+      for (const account of ['reader', 'writer', 'superuser'] as const) {
+        const { expected, ...conn } = sample(account)
+        const res = await admin.post('/api/datasources/connection-test', conn)
+        expect(res.status(), await res.text()).toBe(200)
+        const body = await res.json()
+        expect(body, account).toMatchObject({ success: true, privilege: { level: expected.level } })
+        expect(body.serverVersion).toContain(label)
+        if (expected.findingCount !== undefined) expect(body.privilege.findings, account).toHaveLength(expected.findingCount)
+        for (const table of expected.writableTables ?? []) {
+          expect(JSON.stringify(body.privilege.findings), account).toContain(table)
+        }
+      }
+      const { expected: _e, ...conn } = sample('reader')
+      const bad = await admin.post('/api/datasources/connection-test', { ...conn, password: 'e2e-Wrong-Passw0rd' })
+      expect(bad.status()).toBe(200)
+      const badBody = await bad.json()
+      expect(badBody).toMatchObject({ success: false, failure: { reason: 'AUTH_FAILED' } })
+      expect(JSON.stringify(badBody)).not.toContain('e2e-Wrong-Passw0rd')
+      await admin.dispose()
+    })
   })
 
-  test('#103 US-15 / US-12-3 MySQL 写账号：显示发现项和"我已了解风险"复选框，勾选前不能保存', async ({ page }) => {
-    const writer = sampleMysql('writer')
-    await uiLogin(page, ADMIN.username, ADMIN.password)
-    await fillNewDatasource(page, 'writer', uniq('e2e-myw-'), undefined, 'mysql')
-    await testConnection(page)
-    const result = page.locator(`[data-test="check-${writer.expected.level}"]`)
-    await expect(result).toContainText('连接成功，但该账号有写权限')
-    const findings = result.locator('[data-test="check-finding"]')
-    await expect(findings).toHaveCount(writer.expected.findingCount!)
-    for (const table of writer.expected.writableTables ?? []) {
-      await expect(findings.filter({ hasText: table })).toHaveCount(1)
-    }
-    const submit = page.locator('[data-test="datasource-submit"]')
-    await expect(submit).toBeDisabled()
-    await expect(page.locator('[data-test="save-blocked-hint"]')).toHaveText('勾选「我已了解风险，仍然保存」后才能保存')
-    await page.locator('[data-test="risk-ack"]').click()
-    await expect(submit).toBeEnabled()
-  })
+  test.describe(`${story} ${label}：US-12 只读检查矩阵`, () => {
+    test(`${story} / US-12-7 ${label} 只读账号保存成功，列表显示"只读"和"${label}"，不返回密码`, async ({ page }) => {
+      const name = uniq('e2e-my-')
+      const reader = sample('reader')
+      await uiLogin(page, ADMIN.username, ADMIN.password)
+      await fillNewDatasource(page, 'reader', name, undefined, db)
+      await testConnection(page)
+      await expect(page.locator('[data-test="check-READ_ONLY"]')).toContainText('连接成功，账号只读')
+      await page.locator('[data-test="datasource-submit"]').click()
+      await expect(page.getByText(`已新建数据源「${name}」`)).toBeVisible()
+      await expect(page).toHaveURL(/\/datasources$/)
+      await page.locator(SEARCH).fill(name)
+      const row = dsRow(page, name)
+      await expect(row.locator('[data-test="privilege"]')).toHaveText('只读')
+      await expect(row).toContainText(label)
+      await expect(row).toContainText(reader.host)
+      await expect(row).toContainText(reader.database)
 
-  test('#103 US-15 / US-12-3/4 MySQL 写账号勾选风险确认后保存，列表显示"有写权限，已确认风险"', async ({ page }) => {
-    const name = uniq('e2e-myw-')
-    const writer = sampleMysql('writer')
-    await uiLogin(page, ADMIN.username, ADMIN.password)
-    await fillNewDatasource(page, 'writer', name, undefined, 'mysql')
-    await testConnection(page)
-    await page.locator('[data-test="risk-ack"]').click()
-    await page.locator('[data-test="datasource-submit"]').click()
-    await expect(page.getByText(`已新建数据源「${name}」`)).toBeVisible()
-    await page.locator(SEARCH).fill(name)
-    const row = dsRow(page, name)
-    await expect(row).toContainText('有写权限，已确认风险')
-    await expect(row).toContainText('MySQL')
+      const admin = await Api.admin()
+      const list = await (await admin.get(`/api/datasources?q=${encodeURIComponent(name)}`)).json()
+      expect(list.total).toBe(1)
+      expect(list.items[0]).toMatchObject({
+        name,
+        type,
+        port: reader.port,
+        username: reader.username,
+        passwordSet: true,
+        privilege: { level: reader.expected.level },
+      })
+      expect(JSON.stringify(list)).not.toContain(reader.password)
+      await admin.dispose()
+    })
 
-    const admin = await Api.admin()
-    const ds = (await (await admin.get(`/api/datasources?q=${encodeURIComponent(name)}`)).json()).items[0]
-    expect(ds.type).toBe('MYSQL')
-    expect(ds.privilege.level).toBe(writer.expected.level)
-    expect(ds.privilege.findings).toHaveLength(writer.expected.findingCount!)
-    expect(ds.writeRiskAcknowledgement).toMatchObject({ userName: ADMIN.username })
-    await admin.dispose()
-  })
+    test(`${story} / US-12-3 ${label} 写账号：显示发现项和"我已了解风险"复选框，勾选前不能保存`, async ({ page }) => {
+      const writer = sample('writer')
+      await uiLogin(page, ADMIN.username, ADMIN.password)
+      await fillNewDatasource(page, 'writer', uniq('e2e-myw-'), undefined, db)
+      await testConnection(page)
+      const result = page.locator(`[data-test="check-${writer.expected.level}"]`)
+      await expect(result).toContainText('连接成功，但该账号有写权限')
+      const findings = result.locator('[data-test="check-finding"]')
+      await expect(findings).toHaveCount(writer.expected.findingCount!)
+      for (const table of writer.expected.writableTables ?? []) {
+        await expect(findings.filter({ hasText: table })).toHaveCount(1)
+      }
+      const submit = page.locator('[data-test="datasource-submit"]')
+      await expect(submit).toBeDisabled()
+      await expect(page.locator('[data-test="save-blocked-hint"]')).toHaveText('勾选「我已了解风险，仍然保存」后才能保存')
+      await page.locator('[data-test="risk-ack"]').click()
+      await expect(submit).toBeEnabled()
+    })
 
-  test('#103 US-15 / US-12-2 MySQL 超级用户（root）：提示改用只读账号，不能保存', async ({ page }) => {
-    const su = sampleMysql('superuser')
-    await uiLogin(page, ADMIN.username, ADMIN.password)
-    await fillNewDatasource(page, 'superuser', uniq('e2e-mysu-'), undefined, 'mysql')
-    await testConnection(page)
-    const result = page.locator(`[data-test="check-${su.expected.level}"]`)
-    await expect(result).toContainText('该账号是超级用户或有同等危险的权限，不能接入')
-    await expect(result.locator('[data-test="check-hint"]')).toHaveText('请改用只读账号。')
-    await expect(page.locator('[data-test="risk-ack"]')).toHaveCount(0)
-    await expect(page.locator('[data-test="datasource-submit"]')).toBeDisabled()
-    await expect(page.locator('[data-test="save-blocked-hint"]')).toHaveText('请改用只读账号后再保存')
-  })
+    test(`${story} / US-12-3/4 ${label} 写账号勾选风险确认后保存，列表显示"有写权限，已确认风险"`, async ({ page }) => {
+      const name = uniq('e2e-myw-')
+      const writer = sample('writer')
+      await uiLogin(page, ADMIN.username, ADMIN.password)
+      await fillNewDatasource(page, 'writer', name, undefined, db)
+      await testConnection(page)
+      await page.locator('[data-test="risk-ack"]').click()
+      await page.locator('[data-test="datasource-submit"]').click()
+      await expect(page.getByText(`已新建数据源「${name}」`)).toBeVisible()
+      await page.locator(SEARCH).fill(name)
+      const row = dsRow(page, name)
+      await expect(row).toContainText('有写权限，已确认风险')
+      await expect(row).toContainText(label)
 
-  test('#103 US-15 / US-12-3 接口：MySQL 写账号未确认 → 422 WRITE_RISK_UNACKNOWLEDGED；root → 422 SUPERUSER_FORBIDDEN；都未保存', async () => {
-    const admin = await Api.admin()
-    const { expected: we, ...writer } = sampleMysql('writer')
-    const wName = uniq('e2e-myw-')
-    const body = await expectError(
-      await admin.post('/api/datasources', { name: wName, ...writer, timezone: 'UTC' }),
-      422,
-      'DATASOURCE_WRITE_RISK_UNACKNOWLEDGED',
-    )
-    expect((body.details as { findings: unknown[] }).findings).toHaveLength(we.findingCount!)
-    const { expected: _s, ...su } = sampleMysql('superuser')
-    const suName = uniq('e2e-mysu-')
-    await expectError(
-      await admin.post('/api/datasources', { name: suName, ...su, timezone: 'UTC', acknowledgeWriteRisk: true }),
-      422,
-      'DATASOURCE_SUPERUSER_FORBIDDEN',
-    )
-    for (const n of [wName, suName]) {
-      expect((await (await admin.get(`/api/datasources?q=${encodeURIComponent(n)}`)).json()).total).toBe(0)
-    }
-    await admin.dispose()
+      const admin = await Api.admin()
+      const ds = (await (await admin.get(`/api/datasources?q=${encodeURIComponent(name)}`)).json()).items[0]
+      expect(ds.type).toBe(type)
+      expect(ds.privilege.level).toBe(writer.expected.level)
+      expect(ds.privilege.findings).toHaveLength(writer.expected.findingCount!)
+      expect(ds.writeRiskAcknowledgement).toMatchObject({ userName: ADMIN.username })
+      await admin.dispose()
+    })
+
+    test(`${story} / US-12-2 ${label} 超级用户（root）：提示改用只读账号，不能保存`, async ({ page }) => {
+      const su = sample('superuser')
+      await uiLogin(page, ADMIN.username, ADMIN.password)
+      await fillNewDatasource(page, 'superuser', uniq('e2e-mysu-'), undefined, db)
+      await testConnection(page)
+      const result = page.locator(`[data-test="check-${su.expected.level}"]`)
+      await expect(result).toContainText('该账号是超级用户或有同等危险的权限，不能接入')
+      await expect(result.locator('[data-test="check-hint"]')).toHaveText('请改用只读账号。')
+      await expect(page.locator('[data-test="risk-ack"]')).toHaveCount(0)
+      await expect(page.locator('[data-test="datasource-submit"]')).toBeDisabled()
+      await expect(page.locator('[data-test="save-blocked-hint"]')).toHaveText('请改用只读账号后再保存')
+    })
+
+    test(`${story} / US-12-3 接口：${label} 写账号未确认 → 422 WRITE_RISK_UNACKNOWLEDGED；root → 422 SUPERUSER_FORBIDDEN；都未保存`, async () => {
+      const admin = await Api.admin()
+      const { expected: we, ...writer } = sample('writer')
+      const wName = uniq('e2e-myw-')
+      const body = await expectError(
+        await admin.post('/api/datasources', { name: wName, ...writer, timezone: 'UTC' }),
+        422,
+        'DATASOURCE_WRITE_RISK_UNACKNOWLEDGED',
+      )
+      expect((body.details as { findings: unknown[] }).findings).toHaveLength(we.findingCount!)
+      const { expected: _s, ...su } = sample('superuser')
+      const suName = uniq('e2e-mysu-')
+      await expectError(
+        await admin.post('/api/datasources', { name: suName, ...su, timezone: 'UTC', acknowledgeWriteRisk: true }),
+        422,
+        'DATASOURCE_SUPERUSER_FORBIDDEN',
+      )
+      for (const n of [wName, suName]) {
+        expect((await (await admin.get(`/api/datasources?q=${encodeURIComponent(n)}`)).json()).total).toBe(0)
+      }
+      await admin.dispose()
+    })
   })
-})
+}
 
 test.describe('US-15 MySQL：US-10 增删改查与时区 (#103)', () => {
   test('#103 US-15 / US-10 界面新建 MySQL 数据源，时区设 Asia/Shanghai 能保存', async ({ page }) => {

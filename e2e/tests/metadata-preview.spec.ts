@@ -27,6 +27,7 @@ const EXPECTED_COLUMN_COUNT = EXPECTED_TABLE_NAMES.reduce((n, name) => n + EXPEC
 const DBS: readonly { db: SampleDb; label: string; typeLabel: string }[] = [
   { db: 'pg', label: 'sample-pg', typeLabel: 'PostgreSQL' },
   { db: 'mysql', label: 'sample-mysql', typeLabel: 'MySQL' },
+  { db: 'mariadb', label: 'sample-mariadb', typeLabel: 'MariaDB' },
 ]
 
 function tableKey(schema: string, table: string): string {
@@ -53,7 +54,7 @@ for (const { db, label, typeLabel } of DBS) {
   const schema = EXPECTED.schema[db]
 
   test.describe(`US-16 / US-17 元数据同步与表预览：${label} (#149)`, () => {
-    test(`#149 US-16 ${label}：ADMIN 同步元数据，表结构树显示示例表与字段类型，不改 version/updatedAt`, async ({ page }) => {
+    test(`${db === 'mariadb' ? '#333' : '#149'} US-16 ${label}：ADMIN 同步元数据，表结构树显示示例表与字段类型，不改 version/updatedAt`, async ({ page }) => {
       const admin = await Api.admin()
       const ds = await createSampleDatasource(admin, db)
       // US-16: creating a datasource triggers an automatic metadata sync without bumping version/updatedAt (PRD §2.7).
@@ -133,7 +134,7 @@ for (const { db, label, typeLabel } of DBS) {
       await expect(colNodes).toHaveCount(productCols.length)
       await expect(colNodes.locator('.schema-tree__label')).toHaveText(productCols.map((c) => c.name))
       await expect(colNodes.locator('[data-test="column-type"]')).toHaveText(
-        productCols.map((c) => DATA_TYPE_LABELS[c.systemType]),
+        productCols.map((c) => DATA_TYPE_LABELS[c.systemTypeByEngine?.[db] ?? c.systemType]),
       )
 
       // US-16: search tables by name (case-insensitive substring) and no-match feedback.
@@ -170,13 +171,13 @@ for (const { db, label, typeLabel } of DBS) {
         expect(
           cols.map((c) => ({ name: c.name, ordinal: c.ordinal, dataType: c.dataType })),
           `${label}.${name}`,
-        ).toEqual(expectedCols.map((c, i) => ({ name: c.name, ordinal: i + 1, dataType: c.systemType })))
+        ).toEqual(expectedCols.map((c, i) => ({ name: c.name, ordinal: i + 1, dataType: c.systemTypeByEngine?.[db] ?? c.systemType })))
       }
 
       await admin.dispose()
     })
 
-    test(`#149 US-17 ${label}：表数据预览显示前 100 行、截断提示、真实数据与 UNKNOWN 列「[不支持的类型]」`, async ({ page }) => {
+    test(`${db === 'mariadb' ? '#333' : '#149'} US-17 ${label}：表数据预览显示前 100 行、截断提示、真实数据与 JSON 列映射`, async ({ page }) => {
       const admin = await Api.admin()
       const ds = await createSampleDatasource(admin, db)
       const settled = await waitForSyncSettled(admin, ds.id)
@@ -198,7 +199,7 @@ for (const { db, label, typeLabel } of DBS) {
       await expect(salesHeaders).toHaveCount(salesCols.length)
       await expect(salesHeaders.locator('.preview-table__name')).toHaveText(salesCols.map((c) => c.name))
       await expect(salesHeaders.locator('[data-testid="preview-header-type"]')).toHaveText(
-        salesCols.map((c) => DATA_TYPE_LABELS[c.systemType]),
+        salesCols.map((c) => DATA_TYPE_LABELS[c.systemTypeByEngine?.[db] ?? c.systemType]),
       )
 
       const salesRows = preview.locator('.el-table__body tbody tr')
@@ -209,7 +210,7 @@ for (const { db, label, typeLabel } of DBS) {
       await expect(firstRowCells.nth(0)).toHaveText(/^\d+$/)
       await expect(firstRowCells.nth(1)).toHaveText(/^\d{4}-\d{2}-\d{2}$/)
 
-      // 2. `products` (12 rows <= 100): no truncation notice, Chinese+space column, UNKNOWN column renders "[不支持的类型]".
+      // 2. `products` (12 rows <= 100): no truncation notice, Chinese+space column, engine-specific JSON rendering.
       await tableNode(page, schema, 'products').click()
       await expect(page.locator('[data-testid="table-preview-title"]')).toHaveText(`${schema}.products`)
       const productCols = EXPECTED.tables.products.columns
@@ -217,7 +218,7 @@ for (const { db, label, typeLabel } of DBS) {
       await expect(productHeaders).toHaveCount(productCols.length)
       await expect(productHeaders.locator('.preview-table__name')).toHaveText(productCols.map((c) => c.name))
       await expect(productHeaders.locator('[data-testid="preview-header-type"]')).toHaveText(
-        productCols.map((c) => DATA_TYPE_LABELS[c.systemType]),
+        productCols.map((c) => DATA_TYPE_LABELS[c.systemTypeByEngine?.[db] ?? c.systemType]),
       )
 
       const productRows = preview.locator('.el-table__body tbody tr')
@@ -230,14 +231,15 @@ for (const { db, label, typeLabel } of DBS) {
       ).sort()
       expect(renderedProductCodes).toEqual(EXPECTED.sales_orders.by_product.map((p) => p.product_code).sort())
 
-      // Every cell of `spec_json` (UNKNOWN) must display "[不支持的类型]" (US-17).
-      const unknownIdx = productCols.findIndex((c) => c.systemType === 'UNKNOWN')
-      expect(unknownIdx).toBeGreaterThanOrEqual(0)
-      const unknownCells = await productRows.evaluateAll(
+      const jsonIdx = productCols.findIndex((c) => c.name === 'spec_json')
+      expect(jsonIdx).toBeGreaterThanOrEqual(0)
+      const jsonCells = await productRows.evaluateAll(
         (trs, idx) => trs.map((tr) => tr.querySelectorAll('td')[idx]?.textContent?.trim() ?? ''),
-        unknownIdx,
+        jsonIdx,
       )
-      expect(unknownCells).toEqual(Array(EXPECTED.tables.products.rows).fill('[不支持的类型]'))
+      if (db !== 'mariadb') {
+        expect(jsonCells).toEqual(Array(EXPECTED.tables.products.rows).fill('[不支持的类型]'))
+      }
 
       // 3. `regions` (5 rows <= 100): all expected regions rendered, no truncation.
       await tableNode(page, schema, 'regions').click()
@@ -267,7 +269,7 @@ for (const { db, label, typeLabel } of DBS) {
       expect(salesApi.truncated).toBe(true)
       expect(salesApi.limit).toBe(PREVIEW_LIMIT)
       expect(salesApi.columns.map((c) => ({ name: c.label, dataType: c.dataType }))).toEqual(
-        salesCols.map((c) => ({ name: c.name, dataType: c.systemType })),
+        salesCols.map((c) => ({ name: c.name, dataType: c.systemTypeByEngine?.[db] ?? c.systemType })),
       )
 
       const productsApiRes = await admin.get(
@@ -285,8 +287,20 @@ for (const { db, label, typeLabel } of DBS) {
       expect(productsApi.rows).toHaveLength(EXPECTED.tables.products.rows)
       expect(productsApi.truncated).toBe(false)
       expect(productsApi.limit).toBe(PREVIEW_LIMIT)
-      expect(productsApi.columns[unknownIdx].dataType).toBe('UNKNOWN')
-      expect(productsApi.rows.every((row) => row[unknownIdx] === null)).toBe(true)
+      const values = productsApi.rows.map((row) => row[jsonIdx])
+      if (db === 'mariadb') {
+        expect(productsApi.columns[jsonIdx].dataType).toBe('STRING')
+        const texts = values.filter((v) => v !== null)
+        expect(texts.length).toBeGreaterThan(0)
+        for (const value of texts) {
+          expect(typeof value).toBe('string')
+          expect(JSON.parse(value as string)).toEqual(expect.any(Object))
+          expect(jsonCells).toContain(value)
+        }
+      } else {
+        expect(productsApi.columns[jsonIdx].dataType).toBe('UNKNOWN')
+        expect(values.every((v) => v === null)).toBe(true)
+      }
 
       await admin.dispose()
     })
