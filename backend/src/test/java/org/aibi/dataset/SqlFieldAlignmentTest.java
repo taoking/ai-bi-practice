@@ -36,10 +36,11 @@ class SqlFieldAlignmentTest {
         assertColumnInvalid(() -> SqlFieldAlignment.validateColumns(List.of(
                 new InferredColumn("amount", 1, "numeric", DataType.DECIMAL, false),
                 new InferredColumn("amount", 2, "numeric", DataType.DECIMAL, false)), DatabaseKind.POSTGRESQL));
-        // Duplicate case-insensitive name on MySQL
-        assertColumnInvalid(() -> SqlFieldAlignment.validateColumns(List.of(
+        List<InferredColumn> mixedCase = List.of(
                 new InferredColumn("Amount", 1, "DECIMAL", DataType.DECIMAL, false),
-                new InferredColumn("amount", 2, "DECIMAL", DataType.DECIMAL, false)), DatabaseKind.MYSQL));
+                new InferredColumn("amount", 2, "DECIMAL", DataType.DECIMAL, false));
+        assertColumnInvalid(() -> SqlFieldAlignment.validateColumns(mixedCase, DatabaseKind.MYSQL));
+        assertColumnInvalid(() -> SqlFieldAlignment.validateColumns(mixedCase, DatabaseKind.MARIADB));
         // Over 255 characters
         assertColumnInvalid(() -> SqlFieldAlignment.validateColumns(
                 List.of(new InferredColumn("a".repeat(256), 1, "varchar", DataType.STRING, false)),
