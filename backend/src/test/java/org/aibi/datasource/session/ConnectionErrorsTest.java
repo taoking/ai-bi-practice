@@ -161,4 +161,10 @@ class ConnectionErrorsTest {
         assertThat(ConnectionErrors.classifyExecution(new SQLException("read only transaction", "25006", 1792), MY)).isEmpty();
         assertThat(ConnectionErrors.classifyExecution(new SQLException("syntax", "42000", 1064), MY)).isEmpty();
     }
+
+    @Test
+    void cleansMariaDbAccountsAndUrls() {
+        String text = "(conn=4) Access denied for `report`@`client.local` mariadb://host:3306/db?password=hidden";
+        assertThat(ConnectionErrors.sanitize(text, null)).isEqualTo("(conn=4) Access denied for '***'@'***' ***");
+    }
 }

@@ -2,17 +2,19 @@ package org.aibi.datasource.connect;
 
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.function.BooleanSupplier;
 
 import javax.sql.DataSource;
 
 import com.mysql.cj.conf.PropertyKey;
 import com.mysql.cj.jdbc.MysqlDataSource;
 
+import org.mariadb.jdbc.MariaDbDataSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.springframework.stereotype.Component;
 
 /**
- * Builds the driver's {@link DataSource} field by field, never from a JDBC URL string, so no user input
+ * Builds the driver's {@link DataSource} from validated fields and fixed options, so no user input
  * can add connection parameters (ADR-006 §2 rules 1-2, 架构 §2.7.1).
  *
  * <p>Do not set {@code currentSchema} here: it rewrites {@code search_path} when the connection opens and
@@ -35,10 +37,20 @@ public class DriverDataSourceFactory {
      *                       connections allow time for statement cancellation (架构 §2.7.1)
      */
     public DataSource create(ConnectionSpec spec, Duration connectTimeout, Duration socketTimeout) {
+        return create(spec, connectTimeout, socketTimeout, () -> true);
+    }
+
+    /** Temporary connections also respect the caller's overall deadline and cancellation. */
+    public DataSource create(ConnectionSpec spec, Duration connectTimeout, Duration socketTimeout,
+            BooleanSupplier mayRetry) {
         return switch (spec.kind()) {
             case POSTGRESQL -> postgres(spec, connectTimeout, socketTimeout);
             case MYSQL -> mysql(spec, connectTimeout, socketTimeout);
-            case MARIADB -> throw new UnsupportedOperationException("MariaDB support pending");
+            case MARIADB -> {
+                String url = mariaDbUrl(spec, connectTimeout, socketTimeout);
+                yield new MariaDbTlsDataSource(mariaDb(spec, url + "&sslMode=trust"),
+                        mariaDb(spec, url + "&sslMode=disable"), connectTimeout, mayRetry, System::nanoTime);
+            }
         };
     }
 
@@ -101,6 +113,30 @@ public class DriverDataSourceFactory {
             throw new IllegalStateException("MySQL driver does not accept a fixed connection property", e);
         }
         return ds;
+    }
+
+    // ConnectionSpec whitelists all three address fields. Never put credentials in this URL.
+    static String mariaDbUrl(ConnectionSpec spec, Duration connectTimeout, Duration socketTimeout) {
+        return "jdbc:mariadb://" + spec.host() + ":" + spec.port() + "/" + spec.database()
+                + "?permitRedirect=false&allowLocalInfile=false&allowMultiQueries=false&transactionReplay=false"
+                + "&connectTimeout=" + millis(connectTimeout)
+                + "&socketTimeout=" + (socketTimeout.isZero() ? 0 : millis(socketTimeout))
+                + "&connectionAttributes=program_name:" + APPLICATION_NAME
+                + "&connectionTimeZone=SERVER&forceConnectionTimeZoneToSession=false"
+                + "&preserveInstants=false&pureLocalDateTime=true"
+                // Otherwise 3.5.11 rewrites setQueryTimeout as SET STATEMENT, overriding the shorter session limit.
+                + "&canUseServerTimeout=false";
+    }
+
+    private static MariaDbDataSource mariaDb(ConnectionSpec spec, String url) {
+        try {
+            var driver = new MariaDbDataSource(url);
+            driver.setUser(spec.username());
+            driver.setPassword(spec.password());
+            return driver;
+        } catch (SQLException e) {
+            throw new IllegalStateException("MariaDB driver rejected fixed options", e);
+        }
     }
 
     private static int millis(Duration duration) {

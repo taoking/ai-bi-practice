@@ -61,7 +61,9 @@ public final class SessionInitializingDataSource implements DataSource {
         this.init = switch (Objects.requireNonNull(kind, "kind")) {
             case POSTGRESQL -> POSTGRES_INIT;
             case MYSQL -> MYSQL_INIT;
-            case MARIADB -> throw new UnsupportedOperationException("MariaDB support pending");
+            case MARIADB -> List.of("SET SESSION TRANSACTION READ ONLY",
+                    "SET SESSION sql_mode = '" + MYSQL_SQL_MODE
+                            + "', SESSION div_precision_increment = " + MYSQL_DIV_PRECISION_INCREMENT);
         };
     }
 

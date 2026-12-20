@@ -25,9 +25,9 @@ import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.connect.ConnectionSpec;
 import org.aibi.datasource.connect.DatasourceProperties;
 import org.aibi.datasource.connect.DriverDataSourceFactory;
+import org.aibi.datasource.privilege.MariaDbPrivilegeInspector;
 import org.aibi.datasource.privilege.MysqlPrivilegeInspector;
 import org.aibi.datasource.privilege.PrivilegeFinding;
-import org.aibi.datasource.privilege.PrivilegeLevel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -53,11 +53,11 @@ class ConnectionTesterTest {
         var setup = mock(Statement.class);
         var query = mock(PreparedStatement.class);
         var rows = mock(ResultSet.class);
-        when(factory.create(spec, Duration.ofSeconds(5), Duration.ofSeconds(10))).thenReturn(driver);
+        when(factory.create(eq(spec), any(), any(), any())).thenReturn(driver);
         when(driver.getConnection()).thenReturn(connection);
         when(connection.createStatement()).thenReturn(setup);
         when(setup.execute(startsWith("SET SESSION"))).thenThrow(new SQLException("Unknown system variable"));
-        when(connection.prepareStatement("SELECT /*+ MAX_EXECUTION_TIME(5000) */ VERSION(), @@version_comment"))
+        when(connection.prepareStatement("SELECT VERSION(), @@version_comment"))
                 .thenReturn(query);
         when(query.executeQuery()).thenReturn(rows);
         when(rows.next()).thenReturn(true);
@@ -68,11 +68,8 @@ class ConnectionTesterTest {
 
         var result = tester.test(spec);
 
-        assertThat(result.success()).isTrue();
-        assertThat(result.serverVersion()).isEqualTo("MariaDB " + version);
-        assertThat(result.privilege().level()).isEqualTo(PrivilegeLevel.UNKNOWN);
-        assertThat(result.privilege().findings()).extracting(PrivilegeFinding::code)
-                .containsExactly(PrivilegeFinding.Code.VERSION_UNSUPPORTED);
+        assertThat(result.success()).isFalse();
+        assertThat(result.failure().reason()).isEqualTo(ConnectionFailureReason.VENDOR_MISMATCH);
         verify(setup).execute("START TRANSACTION READ ONLY");
         verify(query).setQueryTimeout(7);
         verify(connection).rollback();
@@ -86,18 +83,18 @@ class ConnectionTesterTest {
         var spec = spec(DatabaseKind.POSTGRESQL, "pw");
         var factory = mock(DriverDataSourceFactory.class);
         var driver = mock(DataSource.class);
-        when(factory.create(eq(spec), any(), any())).thenReturn(driver);
+        when(factory.create(eq(spec), any(), any(), any())).thenReturn(driver);
         when(driver.getConnection()).thenThrow(new SQLException("unavailable"));
         var tester = new ConnectionTester(factory, List.of(),
                 new DatasourceProperties(5, List.of(), new DatasourceProperties.Pool(5, 5000, 600000)));
         try {
             var expired = tester.test(spec, System.nanoTime() - Duration.ofSeconds(6).toNanos());
             assertThat(expired.failure().reason()).isEqualTo(ConnectionFailureReason.TIMEOUT);
-            verify(factory, never()).create(any(), any(), any());
+            verify(factory, never()).create(any(), any(), any(), any());
 
             tester.test(spec, System.nanoTime() - Duration.ofSeconds(2).toNanos());
             var budget = ArgumentCaptor.forClass(Duration.class);
-            verify(factory).create(eq(spec), budget.capture(), any());
+            verify(factory).create(eq(spec), budget.capture(), any(), any());
             assertThat(budget.getValue()).isPositive().isLessThanOrEqualTo(Duration.ofSeconds(3));
         } finally {
             tester.shutdown();
@@ -165,5 +162,16 @@ class ConnectionTesterTest {
         assertThat(ConnectionTester.needsTimeZoneTables(DatabaseKind.MYSQL, ZoneId.of("Etc/UTC"))).isTrue();
         assertThat(ConnectionTester.needsTimeZoneTables(DatabaseKind.MYSQL, ZoneId.of("UTC"))).isFalse();
         assertThat(ConnectionTester.needsTimeZoneTables(DatabaseKind.POSTGRESQL, ZoneId.of("Asia/Shanghai"))).isFalse();
+    }
+
+    @Test
+    void mariaDbRequiresVersionAndVendorMarker() {
+        var inspector = new MariaDbPrivilegeInspector();
+        assertThat(inspector.inspect(null, "10.5.99-MariaDB", 100599).findings().getFirst().code())
+                .isEqualTo(PrivilegeFinding.Code.VERSION_UNSUPPORTED);
+        assertThat(inspector.inspect(null, "10.6.0", 100600).findings().getFirst().code())
+                .isEqualTo(PrivilegeFinding.Code.VERSION_UNSUPPORTED);
+        assertThat(inspector.inspect(null, "10.6.0-MariaDB", 100600).findings().getFirst().code())
+                .isEqualTo(PrivilegeFinding.Code.CHECK_FAILED);
     }
 }

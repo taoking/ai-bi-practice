@@ -15,6 +15,10 @@ public enum DatabaseKind {
         this.defaultPort = defaultPort;
     }
 
+    public boolean isMysqlFamily() {
+        return this == MYSQL || this == MARIADB;
+    }
+
     /** Port used when a request leaves it out (US-10). */
     public int defaultPort() {
         return defaultPort;

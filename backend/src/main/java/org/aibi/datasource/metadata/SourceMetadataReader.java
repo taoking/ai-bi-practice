@@ -117,8 +117,8 @@ public class SourceMetadataReader {
         deadline.require();
         try (Connection connection = pools.borrow(datasource.id())) {
             return ReadOnlySession.withMetadataSnapshot(connection, datasource.kind(), deadline.require(),
-                    datasource.timezone(), c -> datasource.kind() == DatabaseKind.MYSQL
-                            ? readMysql(c, datasource.identity().database(), maxTables, deadline)
+                    datasource.timezone(), c -> datasource.kind().isMysqlFamily()
+                            ? readMysql(c, datasource.kind(), datasource.identity().database(), maxTables, deadline)
                             : readPostgres(c, maxTables, deadline));
         }
     }
@@ -161,7 +161,7 @@ public class SourceMetadataReader {
         return snapshot(tables, truncated);
     }
 
-    private static MetadataSnapshot readMysql(Connection connection, String database, int maxTables,
+    private static MetadataSnapshot readMysql(Connection connection, DatabaseKind kind, String database, int maxTables,
             Deadline deadline) throws SQLException {
         Map<Key, TableBuilder> tables = new LinkedHashMap<>();
         boolean truncated = false;
@@ -191,7 +191,9 @@ public class SourceMetadataReader {
                         continue; // created between the two statements
                     }
                     String columnType = rs.getString("COLUMN_TYPE");
-                    TypeMapper.MappedType mapped = TypeMapper.mysql(rs.getString("DATA_TYPE"), columnType);
+                    String dataType = rs.getString("DATA_TYPE");
+                    TypeMapper.MappedType mapped = kind == DatabaseKind.MARIADB
+                            ? TypeMapper.mariaDb(dataType, columnType) : TypeMapper.mysql(dataType, columnType);
                     table.columns.add(new MetadataSnapshot.Column(rs.getString("COLUMN_NAME"),
                             rs.getInt("ORDINAL_POSITION"), columnType, mapped.dataType(), mapped.tzAware(),
                             "YES".equals(rs.getString("IS_NULLABLE"))));

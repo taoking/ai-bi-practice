@@ -1,5 +1,6 @@
 package org.aibi.datasource.session;
 
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -70,8 +71,8 @@ public final class ReadOnlySession {
         }
         long timeoutMillis = Math.max(1, timeout.toMillis());
         try {
-            if (kind == DatabaseKind.MYSQL) {
-                beginMysql(connection, timeoutMillis, zone);
+            if (kind.isMysqlFamily()) {
+                beginMysql(connection, kind, timeoutMillis, zone);
             } else {
                 beginPostgres(connection, timeoutMillis, zone, snapshot);
             }
@@ -115,10 +116,12 @@ public final class ReadOnlySession {
      * part of the transaction, so they are set again before every transaction; then the read-only transaction
      * starts. {@code max_execution_time} only limits {@code SELECT}, which is all a read-only transaction runs.
      */
-    private static void beginMysql(Connection connection, long timeoutMillis, ZoneId zone) throws SQLException {
+    private static void beginMysql(Connection connection, DatabaseKind kind, long timeoutMillis, ZoneId zone) throws SQLException {
         try (Statement statement = connection.createStatement()) {
             // A number from configuration: SET does not take bind parameters.
-            statement.execute("SET SESSION max_execution_time = " + timeoutMillis);
+            statement.execute(kind == DatabaseKind.MARIADB
+                    ? "SET SESSION max_statement_time = " + BigDecimal.valueOf(timeoutMillis, 3).toPlainString()
+                    : "SET SESSION max_execution_time = " + timeoutMillis);
         }
         try (PreparedStatement statement = connection.prepareStatement("SET time_zone = ?")) {
             statement.setString(1, mysqlTimeZone(zone));
