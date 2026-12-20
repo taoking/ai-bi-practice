@@ -61,6 +61,7 @@ public final class SessionInitializingDataSource implements DataSource {
         this.init = switch (Objects.requireNonNull(kind, "kind")) {
             case POSTGRESQL -> POSTGRES_INIT;
             case MYSQL -> MYSQL_INIT;
+            case MARIADB -> throw new UnsupportedOperationException("MariaDB support pending");
         };
     }
 
