@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.aibi.TestcontainersConfig;
 import org.aibi.common.crypto.CredentialCipher;
+import org.aibi.common.error.GlobalExceptionHandler;
 import org.aibi.datasource.metadata.MetadataSyncService;
 import org.aibi.support.ApiClient;
 import org.aibi.support.SampleMysql;
@@ -26,15 +27,21 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -56,6 +63,7 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(TestcontainersConfig.class)
+@ExtendWith(OutputCaptureExtension.class)
 class SqlDatasetIT {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -175,6 +183,30 @@ class SqlDatasetIT {
 
     // ---- PG & MySQL: dry-run (US-33, US-34) ----------------------------------------------------
 
+    @Test
+    void parseFailureDoesNotExposeSqlAtDebugLevel(CapturedOutput output) throws Exception {
+        Logger handler = (Logger) LoggerFactory.getLogger(GlobalExceptionHandler.class);
+        Level previous = handler.getLevel();
+        HttpResponse<String> response;
+        try {
+            handler.setLevel(Level.DEBUG);
+            response = admin.send(postJson("/api/datasets/sql/dry-run", Map.of(
+                    "datasourceId", pgReaderDs, "sql", "SELECT 'parse_secret_322' + FROM public.orders")));
+        } finally {
+            handler.setLevel(previous);
+        }
+        assertError(response, 422, "SQL_PARSE_ERROR");
+        assertThat(QueryLogAssertions.requestLogs(output, response))
+                .filteredOn(line -> GlobalExceptionHandler.class.getName().equals(line.at("/log/logger").asString()))
+                .singleElement().satisfies(line -> {
+                    assertThat(line.at("/log/level").asString()).isEqualTo("DEBUG");
+                    assertThat(line.path("message").asString()).contains("SQL_PARSE_ERROR");
+                    assertThat(line.at("/error/stack_trace").asString()).contains("ApiException")
+                            .doesNotContain("JSQLParserException", "ParseException");
+                });
+        assertThat(output.getAll()).doesNotContain("parse_secret_322", "FROM public.orders");
+    }
+
     @ParameterizedTest
     @EnumSource(Db.class)
     void dryRunReturnsUpTo100RowsWithoutSavingAnything(Db db) throws Exception {
@@ -202,7 +234,8 @@ class SqlDatasetIT {
 
     @ParameterizedTest
     @EnumSource(Db.class)
-    void dryRunRejectsDisallowedSqlParseErrorMissingDatasourceAndReportsQueryFailed(Db db) throws Exception {
+    void dryRunRejectsDisallowedSqlParseErrorMissingDatasourceAndReportsQueryFailed(Db db,
+            CapturedOutput output) throws Exception {
         // Missing datasource -> 404 DATASOURCE
         HttpResponse<String> missing = admin.send(postJson("/api/datasets/sql/dry-run", Map.of(
                 "datasourceId", pgReaderDs + 999_999, "sql", "SELECT 1 AS a")));
@@ -223,10 +256,13 @@ class SqlDatasetIT {
                 "datasourceId", readerDs(db), "sql", "SELECT FROM WHERE"))), 422, "SQL_PARSE_ERROR");
 
         // Runtime DB error (unknown column) -> 502 QUERY_FAILED with dbCode (and line/position on PG)
-        String badColSql = "SELECT region,\n  no_such_col_181\nFROM " + tbl(db, "sales_orders");
+        String badColSql = "SELECT 'runtime_secret_322' AS region,\n  no_such_col_181\nFROM " + tbl(db, "sales_orders");
         HttpResponse<String> failed = admin.send(postJson("/api/datasets/sql/dry-run", Map.of(
                 "datasourceId", readerDs(db), "sql", badColSql)));
         assertError(failed, 502, "QUERY_FAILED");
+        QueryLogAssertions.assertQuery(output, failed, "SQL_DRY_RUN", readerDs(db), "SQL", null,
+                "error=QUERY_FAILED");
+        assertThat(output.getAll()).doesNotContain("runtime_secret_322", "no_such_col_181");
         JsonNode details = JSON.readTree(failed.body()).get("details");
         assertThat(details.get("dbCode").asString()).isEqualTo(db == Db.PG ? "42703" : "1054");
         if (db == Db.PG) {
@@ -440,10 +476,29 @@ class SqlDatasetIT {
 
     @ParameterizedTest
     @EnumSource(Db.class)
-    void sqlDatasetWorksForPreviewChartPreviewChartDataAndRevalidatesStoredSql(Db db) throws Exception {
-        JsonNode ds = createSqlDataset(readerDs(db),
-                "SELECT region, channel, amount, order_date FROM " + tbl(db, "sales_orders") + " WHERE amount > 0");
-        long datasetId = ds.get("id").asLong();
+    void sqlDatasetWorksForPreviewChartPreviewChartDataAndRevalidatesStoredSql(Db db,
+            CapturedOutput output) throws Exception {
+        long datasourceId = readerDs(db);
+        String sql = "SELECT region, channel, amount, order_date FROM " + tbl(db, "sales_orders")
+                + " WHERE amount > 0 AND region <> 'create_secret_322'";
+        HttpResponse<String> dryRun = admin.send(postJson("/api/datasets/sql/dry-run",
+                Map.of("datasourceId", datasourceId, "sql", sql)));
+        ok(dryRun);
+        QueryLogAssertions.assertQuery(output, dryRun, "SQL_DRY_RUN", datasourceId, "SQL", null,
+                "rowCount=100");
+
+        HttpResponse<String> created = admin.send(postJson("/api/datasets/sql", Map.of(
+                "name", "sql-" + SEQUENCE.incrementAndGet(), "datasourceId", datasourceId, "sql", sql)));
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+        QueryLogAssertions.assertQuery(output, created, "SQL_FIELD_INFERENCE", datasourceId, "SQL", null,
+                "rowCount=0");
+        long datasetId = JSON.readTree(created.body()).get("id").asLong();
+
+        HttpResponse<String> updated = admin.send(putJson("/api/datasets/" + datasetId + "/sql",
+                Map.of("version", 0, "sql", sql.replace("create_secret_322", "update_secret_322"))));
+        JsonNode ds = ok(updated);
+        QueryLogAssertions.assertQuery(output, updated, "SQL_FIELD_INFERENCE", datasourceId, "SQL", null,
+                "rowCount=0");
         Map<String, JsonNode> fields = indexFields(ds.get("fields"));
         long regionId = fields.get("region").get("id").asLong();
         long channelId = fields.get("channel").get("id").asLong();
@@ -451,7 +506,10 @@ class SqlDatasetIT {
         long orderDateId = fields.get("order_date").get("id").asLong();
 
         // 1. Dataset preview (US-32)
-        JsonNode preview = ok(admin.send(get("/api/datasets/" + datasetId + "/preview")));
+        HttpResponse<String> previewResponse = admin.send(get("/api/datasets/" + datasetId + "/preview"));
+        JsonNode preview = ok(previewResponse);
+        QueryLogAssertions.assertQuery(output, previewResponse, "DATASET_PREVIEW", datasourceId, "SQL", datasetId,
+                "rowCount=100");
         assertThat(preview.get("columns")).hasSize(4);
         assertThat(preview.get("rowCount").asInt()).isEqualTo(100);
         assertThat(preview.get("truncated").asBoolean()).isTrue();
@@ -465,7 +523,10 @@ class SqlDatasetIT {
                 "dimensions", List.of(Map.of("fieldId", regionId)),
                 "measures", List.of(Map.of("fieldId", amountId, "aggregation", "SUM")),
                 "filters", List.of(Map.of("fieldId", channelId, "operator", "EQ", "values", List.of("线上"))));
-        JsonNode chartPreview = ok(admin.send(postJson("/api/charts/preview", Map.of("spec", spec))));
+        HttpResponse<String> chartPreviewResponse = admin.send(postJson("/api/charts/preview", Map.of("spec", spec)));
+        JsonNode chartPreview = ok(chartPreviewResponse);
+        QueryLogAssertions.assertQuery(output, chartPreviewResponse, "CHART_PREVIEW", datasourceId, "SQL", datasetId,
+                "rowCount=5");
         assertThat(chartPreview.get("columns")).hasSize(2);
         assertThat(chartPreview.get("rowCount").asInt()).isEqualTo(5);
         BigDecimal previewSum = sumColumn(chartPreview.get("rows"), 1);
@@ -474,7 +535,10 @@ class SqlDatasetIT {
         JsonNode savedChart = createChart(admin, "SQL图表取数-" + db, spec);
         long chartId = savedChart.get("id").asLong();
         ApiClient viewer = loginAs(createUser("VIEWER"));
-        JsonNode chartData = ok(viewer.send(get("/api/charts/" + chartId + "/data")));
+        HttpResponse<String> chartDataResponse = viewer.send(get("/api/charts/" + chartId + "/data"));
+        JsonNode chartData = ok(chartDataResponse);
+        QueryLogAssertions.assertQuery(output, chartDataResponse, "CHART_DATA", datasourceId, "SQL", datasetId,
+                "rowCount=5");
         assertThat(sumColumn(chartData.get("rows"), 1)).isEqualByComparingTo(previewSum);
 
         // Time grain dimension on SQL dataset subquery
@@ -486,6 +550,8 @@ class SqlDatasetIT {
                 "measures", List.of(Map.of("fieldId", amountId, "aggregation", "SUM")));
         JsonNode lineResult = ok(admin.send(postJson("/api/charts/preview", Map.of("spec", lineSpec))));
         assertThat(lineResult.get("rowCount").asInt()).isGreaterThan(1);
+
+        assertThat(output.getAll()).doesNotContain("create_secret_322", "update_secret_322");
 
         // 3. Re-validation on every query (ADR-006 §4 rule 9): simulate rule tightening by writing disallowed SQL in DB
         String badSql = db == Db.PG ? "SELECT pg_sleep(1) AS region" : "SELECT sleep(1) AS region";

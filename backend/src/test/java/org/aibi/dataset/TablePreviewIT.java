@@ -155,7 +155,6 @@ class TablePreviewIT {
     void unknownColumnsAreNullAndThePreviewIsNotSorted(Db db, CapturedOutput output) throws Exception {
         HttpResponse<String> response = admin.send(get(previewPath(id(db), "sample", UNKNOWN_FIRST)));
         JsonNode result = ok(response);
-        String requestId = response.headers().firstValue("X-Request-Id").orElseThrow();
 
         assertThat(texts(result.get("columns"), "dataType")).containsExactly("UNKNOWN", "INTEGER");
         assertThat(result.get("rowCount").asInt()).isEqualTo(2);
@@ -165,17 +164,8 @@ class TablePreviewIT {
             ids.add(row.get(1).asLong());
         });
         assertThat(ids).containsExactlyInAnyOrder(1L, 2L);
-        // CR-004: match by requestId and structured fields (dual-compatible before and after sql= is removed in #321;
-        // unsorted preview IR is verified by QueryServiceTest).
-        List<String> executedLines = output.getAll().lines()
-                .filter(l -> l.contains("query.executed") && l.contains(requestId))
-                .toList();
-        assertThat(executedLines).hasSize(1);
-        assertThat(executedLines.getFirst())
-                .contains("entry=TABLE_PREVIEW")
-                .contains("datasourceId=" + id(db))
-                .contains("rowCount=2")
-                .contains("truncated=false");
+        QueryLogAssertions.assertQuery(output, response, "TABLE_PREVIEW", id(db), "TABLE", null,
+                "rowCount=2", "truncated=false");
     }
 
     // ---- errors ------------------------------------------------------------------------------------

@@ -149,7 +149,6 @@ class DatasetPreviewIT {
 
         HttpResponse<String> response = admin.send(get("/api/datasets/" + datasetId + "/preview"));
         JsonNode preview = ok(response);
-        String requestId = response.headers().firstValue("X-Request-Id").orElseThrow();
 
         assertThat(preview.get("columns")).hasSize(expectedFieldIds.size());
         for (int i = 0; i < expectedFieldIds.size(); i++) {
@@ -164,17 +163,8 @@ class DatasetPreviewIT {
         preview.get("rows").forEach(row -> assertThat(row).hasSize(expectedFieldIds.size()));
         assertThat(preview.get("truncated").asBoolean()).isFalse();
         assertThat(preview.get("limit").asInt()).isEqualTo(100);
-        // CR-004: match by requestId and structured fields (dual-compatible before and after sql= is removed in #321;
-        // unsorted preview IR is verified by QueryServiceTest).
-        List<String> executedLines = output.getAll().lines()
-                .filter(l -> l.contains("query.executed") && l.contains(requestId))
-                .toList();
-        assertThat(executedLines).hasSize(1);
-        assertThat(executedLines.getFirst())
-                .contains("entry=DATASET_PREVIEW")
-                .contains("datasourceId=" + id(db))
-                .contains("rowCount=5")
-                .contains("truncated=false");
+        QueryLogAssertions.assertQuery(output, response, "DATASET_PREVIEW", id(db), "TABLE", datasetId,
+                "rowCount=5", "truncated=false");
     }
 
     @ParameterizedTest
