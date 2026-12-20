@@ -34,7 +34,7 @@ final class SqlFieldAlignment {
      * <ul>
      *   <li>at least one column;</li>
      *   <li>every column name is non-blank, not PG's {@code ?column?}, has no NUL, and fits in 255 chars;</li>
-     *   <li>no duplicate column names (case-sensitive on PG, case-insensitive on MySQL).</li>
+     *   <li>no duplicate column names (case-sensitive on PG, case-insensitive on MySQL and MariaDB).</li>
      * </ul>
      *
      * @throws ValidationFailedException 400 {@code VALIDATION_FAILED} with {@code field = "sql"},
@@ -56,7 +56,10 @@ final class SqlFieldAlignment {
             if (name.codePointCount(0, name.length()) > MAX_COLUMN_NAME) {
                 throw columnNameInvalid("列「" + name.substring(0, 32) + "…」名称超过 255 个字符，请使用 AS 指定较短别名");
             }
-            String key = kind == DatabaseKind.MYSQL ? name.toLowerCase(Locale.ROOT) : name;
+            String key = switch (kind) {
+                case POSTGRESQL -> name;
+                case MYSQL, MARIADB -> name.toLowerCase(Locale.ROOT);
+            };
             if (!seen.add(key)) {
                 throw columnNameInvalid("查询结果存在重复的列名「" + name + "」，请使用 AS 为列添加唯一别名");
             }

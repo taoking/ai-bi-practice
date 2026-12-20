@@ -10,6 +10,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,6 +20,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.aibi.TestcontainersConfig;
 import org.aibi.common.crypto.CredentialCipher;
 import org.aibi.common.error.GlobalExceptionHandler;
+import org.aibi.datasource.SampleMariaDb;
+import org.aibi.datasource.connect.DriverDataSourceFactory;
 import org.aibi.datasource.metadata.MetadataSyncService;
 import org.aibi.support.ApiClient;
 import org.aibi.support.SampleMysql;
@@ -49,15 +52,15 @@ import tools.jackson.databind.json.JsonMapper;
  * End-to-end integration tests for SQL datasets (PRD US-33, US-34, US-32, US-21, US-19, US-14, §2.3;
  * ADR-006 §5; openapi {@code createSqlDataset}, {@code dryRunSql}, {@code updateDatasetSql}):
  * <ul>
- *   <li>PG &amp; MySQL dry-run, create, field type inference, empty/duplicate column rejection;</li>
- *   <li>PG &amp; MySQL SQL update with field alignment (retained IDs &amp; settings, incompatible role reset,
+ *   <li>PG, MySQL and MariaDB dry-run, create, field type inference, empty/duplicate column rejection;</li>
+ *   <li>PG, MySQL and MariaDB SQL update with field alignment (retained IDs &amp; settings, incompatible role reset,
  *       added columns, removed unused columns, 422 {@code DATASET_FIELD_IN_USE} with chart references,
  *       optimistic locking, table-dataset 400 {@code INVALID_VALUE});</li>
  *   <li>SQL dataset preview &amp; chart preview/data queries + re-validation of stored SQL on every run;</li>
  *   <li>PRD §2.3 role/auth/CSRF matrix on all 3 endpoints + {@code GET /api/datasets/{id}} hiding {@code sql}
  *       from EDITOR while returning it to ADMIN;</li>
  *   <li>US-14 write-capable account ({@code bi_writer}) blocked by read-only transaction via SQL dataset
- *       (PG {@code 25006}, MySQL {@code 1792});</li>
+ *       (PG {@code 25006}, MySQL/MariaDB {@code 1792});</li>
  *   <li>ADR-006 §5 PG same-name function {@code public.lower(varchar)} scenario (b) &amp; (c).</li>
  * </ul>
  */
@@ -78,14 +81,18 @@ class SqlDatasetIT {
     private static final String PROBE_PASSWORD = "probe-pw-181";
 
     enum Db {
-        PG, MYSQL
+        PG, MYSQL, MARIADB
     }
 
     static Long pgReaderDs;
     static Long mysqlReaderDs;
     static Long pgWriterDs;
     static Long mysqlWriterDs;
+    static Long mariaReaderDs;
+    static Long mariaWriterDs;
     static Long pgProbeDs;
+    private static final String MARIA_WRITER = "bi_writer";
+    private static final String MARIA_WRITER_PASSWORD = "writer-pw";
 
     @LocalServerPort
     int port;
@@ -127,17 +134,30 @@ class SqlDatasetIT {
                 "ALTER ROLE " + PROBE_ROLE + " SET search_path = public, pg_catalog",
                 "CREATE FUNCTION public.lower(varchar) RETURNS text LANGUAGE sql AS $$ SELECT 'hijacked'::text $$");
 
-        SampleMysql.asSuperuser(
+        SampleMysql.asSuperuser(writerObjects(SampleMysql.WRITER));
+        mariaAsSuperuser(writerObjects(MARIA_WRITER));
+    }
+
+    private static void mariaAsSuperuser(String... statements) throws SQLException {
+        try (Connection connection = SampleMariaDb.admin(); Statement statement = connection.createStatement()) {
+            for (String sql : statements) {
+                statement.execute(sql);
+            }
+        }
+    }
+
+    private static String[] writerObjects(String writer) {
+        return new String[] {
                 "DROP VIEW IF EXISTS sample." + MYSQL_WRITE_VIEW,
                 "DROP FUNCTION IF EXISTS sample." + MYSQL_WRITE_FN,
                 "CREATE FUNCTION sample." + MYSQL_WRITE_FN
                         + "() RETURNS INT DETERMINISTIC MODIFIES SQL DATA SQL SECURITY INVOKER "
                         + "BEGIN INSERT INTO sample.feedback (id, created_at, content) "
                         + "VALUES (181001, NOW(), 'from-sql-dataset'); RETURN 1; END",
-                "GRANT EXECUTE ON FUNCTION sample." + MYSQL_WRITE_FN + " TO '" + SampleMysql.WRITER + "'@'%'",
+                "GRANT EXECUTE ON FUNCTION sample." + MYSQL_WRITE_FN + " TO '" + writer + "'@'%'",
                 "CREATE SQL SECURITY INVOKER VIEW sample." + MYSQL_WRITE_VIEW
                         + " AS SELECT sample." + MYSQL_WRITE_FN + "() AS inserted",
-                "GRANT SELECT ON sample." + MYSQL_WRITE_VIEW + " TO '" + SampleMysql.WRITER + "'@'%'");
+                "GRANT SELECT ON sample." + MYSQL_WRITE_VIEW + " TO '" + writer + "'@'%'" };
     }
 
     @BeforeEach
@@ -152,10 +172,16 @@ class SqlDatasetIT {
                     SamplePg.WRITER, SamplePg.WRITER_PASSWORD, "WRITABLE");
             mysqlWriterDs = saveDatasource("MYSQL", SampleMysql.host(), SampleMysql.port(), SampleMysql.DATABASE,
                     SampleMysql.WRITER, SampleMysql.WRITER_PASSWORD, "WRITABLE");
+            var maria = SampleMariaDb.reader();
+            mariaReaderDs = saveDatasource("MARIADB", maria.host(), maria.port(), maria.database(),
+                    maria.username(), maria.password(), "READ_ONLY");
+            mariaWriterDs = saveDatasource("MARIADB", maria.host(), maria.port(), maria.database(),
+                    MARIA_WRITER, MARIA_WRITER_PASSWORD, "WRITABLE");
             pgProbeDs = saveDatasource("POSTGRESQL", SamplePg.host(), SamplePg.port(), SamplePg.DATABASE,
                     PROBE_ROLE, PROBE_PASSWORD, "READ_ONLY");
             sync.sync(pgReaderDs);
             sync.sync(mysqlReaderDs);
+            sync.sync(mariaReaderDs);
         }
     }
 
@@ -167,21 +193,27 @@ class SqlDatasetIT {
                 "DELETE FROM sample.feedback WHERE id = 181001",
                 "DROP FUNCTION IF EXISTS public.lower(varchar)",
                 DROP_PG_PROBE_ROLE);
-        SampleMysql.asSuperuser(
+        String[] cleanup = {
                 "DROP VIEW IF EXISTS sample." + MYSQL_WRITE_VIEW,
                 "DROP FUNCTION IF EXISTS sample." + MYSQL_WRITE_FN,
-                "DELETE FROM sample.feedback WHERE id = 181001");
+                "DELETE FROM sample.feedback WHERE id = 181001" };
+        SampleMysql.asSuperuser(cleanup);
+        mariaAsSuperuser(cleanup);
     }
 
     private static long readerDs(Db db) {
-        return db == Db.PG ? pgReaderDs : mysqlReaderDs;
+        return switch (db) {
+            case PG -> pgReaderDs;
+            case MYSQL -> mysqlReaderDs;
+            case MARIADB -> mariaReaderDs;
+        };
     }
 
     private static String tbl(Db db, String table) {
         return db == Db.PG ? "\"sample\".\"" + table + "\"" : "`sample`.`" + table + "`";
     }
 
-    // ---- PG & MySQL: dry-run (US-33, US-34) ----------------------------------------------------
+    // ---- PG, MySQL and MariaDB: dry-run (US-33, US-34) ----------------------------------------------------
 
     @Test
     void parseFailureDoesNotExposeSqlAtDebugLevel(CapturedOutput output) throws Exception {
@@ -271,7 +303,7 @@ class SqlDatasetIT {
         }
     }
 
-    // ---- PG & MySQL: create SQL dataset + type inference + column validation -------------------
+    // ---- PG, MySQL and MariaDB: create SQL dataset + type inference + column validation -------------------
 
     @ParameterizedTest
     @EnumSource(Db.class)
@@ -282,7 +314,7 @@ class SqlDatasetIT {
                 + "JOIN " + tbl(db, "sales_orders") + " o ON p.product_code = o.product_code;  ";
 
         HttpResponse<String> created = admin.send(postJson("/api/datasets/sql", Map.of(
-                "name", "  双库 SQL 数据集 " + db + "  ",
+                "name", "  三库 SQL 数据集 " + db + "  ",
                 "description", "跨表联查",
                 "datasourceId", readerDs(db),
                 "sql", sql)));
@@ -290,7 +322,7 @@ class SqlDatasetIT {
         JsonNode ds = JSON.readTree(created.body());
         long datasetId = ds.get("id").asLong();
 
-        assertThat(ds.get("name").asString()).isEqualTo("双库 SQL 数据集 " + db);
+        assertThat(ds.get("name").asString()).isEqualTo("三库 SQL 数据集 " + db);
         assertThat(ds.get("kind").asString()).isEqualTo("SQL");
         assertThat(ds.get("source").isNull()).isTrue();
         // Normalized SQL stored without leading/trailing whitespace or trailing semicolon
@@ -303,7 +335,8 @@ class SqlDatasetIT {
         assertField(fields.get(1), "unit_price", 2, "DECIMAL", "MEASURE", "SUM", false);
         assertField(fields.get(2), "is_active", 3, "BOOLEAN", "DIMENSION", null, false);
         assertField(fields.get(3), "launched_on", 4, "DATE", "DIMENSION", null, false);
-        assertField(fields.get(4), "spec_json", 5, "UNKNOWN", "DIMENSION", null, true);
+        boolean jsonAsText = db == Db.MARIADB;
+        assertField(fields.get(4), "spec_json", 5, jsonAsText ? "STRING" : "UNKNOWN", "DIMENSION", null, !jsonAsText);
         assertField(fields.get(5), "order_id", 6, "INTEGER", "MEASURE", "SUM", false);
         assertField(fields.get(6), "order_time", 7, "DATETIME", "DIMENSION", null, false);
         assertField(fields.get(7), "paid_at", 8, "DATETIME", "DIMENSION", null, false);
@@ -336,12 +369,19 @@ class SqlDatasetIT {
     @ParameterizedTest
     @EnumSource(Db.class)
     void createSqlDatasetRejectsDuplicateAndUnnamedColumnsWith400ColumnNameInvalid(Db db) throws Exception {
-        // Duplicate column names -> 400 VALIDATION_FAILED (field=sql, code=COLUMN_NAME_INVALID) on both PG and MySQL
+        // Duplicate column names -> 400 VALIDATION_FAILED (field=sql, code=COLUMN_NAME_INVALID)
         HttpResponse<String> dup = admin.send(postJson("/api/datasets/sql", Map.of(
                 "name", "dup-col-" + db,
                 "datasourceId", readerDs(db),
                 "sql", "SELECT region AS x, channel AS x FROM " + tbl(db, "sales_orders"))));
         assertColumnNameInvalid(dup);
+
+        if (db != Db.PG) {
+            assertColumnNameInvalid(admin.send(postJson("/api/datasets/sql", Map.of(
+                    "name", "dup-case-" + db,
+                    "datasourceId", readerDs(db),
+                    "sql", "SELECT region AS X, channel AS x FROM " + tbl(db, "sales_orders")))));
+        }
 
         // Blank column alias -> 400 COLUMN_NAME_INVALID
         String blankAlias = db == Db.PG
@@ -361,7 +401,7 @@ class SqlDatasetIT {
         }
     }
 
-    // ---- PG & MySQL: update SQL + alignment + DATASET_FIELD_IN_USE + optimistic lock -----------
+    // ---- PG, MySQL and MariaDB: update SQL + alignment + DATASET_FIELD_IN_USE + optimistic lock -----------
 
     @ParameterizedTest
     @EnumSource(Db.class)
@@ -472,7 +512,7 @@ class SqlDatasetIT {
         assertThat(fieldErrors.get(0).get("code").asString()).isEqualTo("INVALID_VALUE");
     }
 
-    // ---- PG & MySQL: preview + chart query + re-validation of stored SQL -----------------------
+    // ---- PG, MySQL and MariaDB: preview + chart query + re-validation of stored SQL -----------------------
 
     @ParameterizedTest
     @EnumSource(Db.class)
@@ -563,9 +603,10 @@ class SqlDatasetIT {
 
     // ---- PRD §2.3 & 章程 §6 第 4 条: role, auth & CSRF matrix on all 3 endpoints ----------------
 
-    @Test
-    void roleAuthAndCsrfMatrixOnAllThreeSqlDatasetEndpoints() throws Exception {
-        JsonNode existing = createSqlDataset(pgReaderDs, "SELECT region_name FROM \"sample\".\"regions\"");
+    @ParameterizedTest
+    @EnumSource(Db.class)
+    void roleAuthAndCsrfMatrixOnAllThreeSqlDatasetEndpoints(Db db) throws Exception {
+        JsonNode existing = createSqlDataset(readerDs(db), "SELECT region_name FROM " + tbl(db, "regions"));
         long existingId = existing.get("id").asLong();
         String originalSql = existing.get("sql").asString();
         long originalVersion = existing.get("version").asLong();
@@ -575,11 +616,11 @@ class SqlDatasetIT {
         ApiClient anonWithCsrf = new ApiClient(port).withCsrf();
 
         Map<String, Object> createBody = Map.of(
-                "name", "越权测试", "datasourceId", pgReaderDs, "sql", "SELECT region_name FROM \"sample\".\"regions\"");
+                "name", "越权测试", "datasourceId", readerDs(db), "sql", "SELECT region_name FROM " + tbl(db, "regions"));
         Map<String, Object> dryRunBody = Map.of(
-                "datasourceId", pgReaderDs, "sql", "SELECT region_name FROM \"sample\".\"regions\"");
+                "datasourceId", readerDs(db), "sql", "SELECT region_name FROM " + tbl(db, "regions"));
         Map<String, Object> updateBody = Map.of(
-                "sql", "SELECT region_code FROM \"sample\".\"regions\"", "version", originalVersion);
+                "sql", "SELECT region_code FROM " + tbl(db, "regions"), "version", originalVersion);
 
         long beforeCount = countDatasets();
 
@@ -618,14 +659,21 @@ class SqlDatasetIT {
     @ParameterizedTest
     @EnumSource(Db.class)
     void writerAccountCannotWriteViaSqlDatasetBecauseReadOnlyTransactionBlocksIt(Db db) throws Exception {
-        long writerDs = db == Db.PG ? pgWriterDs : mysqlWriterDs;
+        long writerDs = switch (db) {
+            case PG -> pgWriterDs;
+            case MYSQL -> mysqlWriterDs;
+            case MARIADB -> mariaWriterDs;
+        };
         String view = db == Db.PG ? "\"sample\".\"" + PG_WRITE_VIEW + "\"" : "`sample`.`" + MYSQL_WRITE_VIEW + "`";
         long beforeRows = feedbackCount(db);
 
         // Control: without our read-only transaction guard, bi_writer CAN trigger the write via the view
-        try (Connection raw = db == Db.PG
-                ? SamplePg.raw(SamplePg.WRITER, SamplePg.WRITER_PASSWORD)
-                : SampleMysql.raw(SampleMysql.WRITER, SampleMysql.WRITER_PASSWORD)) {
+        try (Connection raw = switch (db) {
+            case PG -> SamplePg.raw(SamplePg.WRITER, SamplePg.WRITER_PASSWORD);
+            case MYSQL -> SampleMysql.raw(SampleMysql.WRITER, SampleMysql.WRITER_PASSWORD);
+            case MARIADB -> new DriverDataSourceFactory().create(SampleMariaDb.spec(MARIA_WRITER, MARIA_WRITER_PASSWORD),
+                    Duration.ofSeconds(5), Duration.ofSeconds(10)).getConnection();
+        }) {
             raw.setAutoCommit(false);
             try (Statement s = raw.createStatement();
                     ResultSet rs = s.executeQuery("SELECT inserted FROM " + view)) {
@@ -776,9 +824,11 @@ class SqlDatasetIT {
     }
 
     private static long feedbackCount(Db db) throws SQLException {
-        try (Connection c = db == Db.PG
-                ? SamplePg.raw(SamplePg.SUPERUSER, SamplePg.SUPERUSER_PASSWORD)
-                : SampleMysql.raw(SampleMysql.SUPERUSER, SampleMysql.SUPERUSER_PASSWORD);
+        try (Connection c = switch (db) {
+            case PG -> SamplePg.raw(SamplePg.SUPERUSER, SamplePg.SUPERUSER_PASSWORD);
+            case MYSQL -> SampleMysql.raw(SampleMysql.SUPERUSER, SampleMysql.SUPERUSER_PASSWORD);
+            case MARIADB -> SampleMariaDb.admin();
+        };
                 Statement s = c.createStatement();
                 ResultSet rs = s.executeQuery("SELECT count(*) FROM sample.feedback")) {
             rs.next();
