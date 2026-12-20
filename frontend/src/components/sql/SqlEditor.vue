@@ -1,13 +1,13 @@
 <script setup lang="ts">
 // CodeMirror 6 SQL editor wrapper (PRD US-34, ADR-001: codemirror@6.0.2 + @codemirror/lang-sql@6.10.0).
-// - Dynamically switches PostgreSQL / MySQL dialect via Compartment without losing document text,
+// - Dynamically switches PostgreSQL / MySQL / MariaDB dialect via Compartment without losing document text,
 //   cursor selection, or undo history.
 // - Highlights the failing SQL line with `Decoration.line` and clears stale highlights as soon as
 //   the document changes.
 // - Binds Ctrl/Cmd + Enter with highest precedence to trigger dry-run without inserting a blank line.
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { basicSetup, EditorView } from 'codemirror'
-import { MySQL, PostgreSQL, sql } from '@codemirror/lang-sql'
+import { MariaSQL, MySQL, PostgreSQL, sql } from '@codemirror/lang-sql'
 import { Compartment, EditorState, Prec, StateEffect, StateField, type Extension } from '@codemirror/state'
 import { Decoration, keymap, placeholder as cmPlaceholder, type DecorationSet } from '@codemirror/view'
 import type { DatasourceType } from '../../api/types'
@@ -16,7 +16,7 @@ import { computeInsertionText } from './sqlInsert'
 const props = withDefaults(
   defineProps<{
     modelValue: string
-    /** Datasource SQL dialect (`POSTGRESQL` | `MYSQL`). */
+    /** Datasource SQL dialect. */
     dialect?: DatasourceType
     /** 1-based line number to highlight when a SQL error occurs. */
     errorLine?: number | null
@@ -82,7 +82,7 @@ const errorLineField = StateField.define<DecorationSet>({
 
 function sqlDialectExtension(dialect: DatasourceType): Extension {
   return sql({
-    dialect: dialect === 'MYSQL' ? MySQL : PostgreSQL,
+    dialect: { POSTGRESQL: PostgreSQL, MYSQL: MySQL, MARIADB: MariaSQL }[dialect],
     upperCaseKeywords: true,
   })
 }

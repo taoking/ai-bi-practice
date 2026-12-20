@@ -43,6 +43,15 @@ describe('fromSaveError (US-10～12)', () => {
     expect(fromSaveError(e)).toEqual({ kind: 'failed', source: 'save', reason: 'TIMEOUT', message: '超时' })
   })
 
+  it('keeps VENDOR_MISMATCH on rejected saves', () => {
+    const e = new ApiError(422, {
+      code: 'DATASOURCE_CONNECTION_FAILED',
+      message: '类型不匹配',
+      details: { reason: 'VENDOR_MISMATCH' },
+    })
+    expect(fromSaveError(e)).toMatchObject({ kind: 'failed', source: 'save', reason: 'VENDOR_MISMATCH' })
+  })
+
   it('an unknown reason falls back to OTHER', () => {
     const e = new ApiError(422, {
       code: 'DATASOURCE_CONNECTION_FAILED',
@@ -89,5 +98,6 @@ describe('labels', () => {
   it('default ports by type', () => {
     expect(defaultPort('POSTGRESQL')).toBe(5432)
     expect(defaultPort('MYSQL')).toBe(3306)
+    expect(defaultPort('MARIADB')).toBe(3306)
   })
 })

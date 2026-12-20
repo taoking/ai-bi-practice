@@ -76,6 +76,26 @@ afterEach(() => {
 })
 
 describe('DatasourceDetailView: page', () => {
+  it('warns only for legacy MySQL records reporting a MariaDB server', async () => {
+    api.getDatasource.mockResolvedValueOnce({ ...syncedDatasource, type: 'MYSQL', serverVersion: '11.4.14-mArIaDb' })
+    const w = await mountView()
+    const alert = w.get('[data-test="vendor-mismatch"]')
+    expect(alert.text()).toContain('按 MariaDB 类型重建')
+    expect(alert.text()).toContain('更换为 MySQL')
+    w.unmount()
+  })
+
+  it.each([
+    ['MYSQL', undefined],
+    ['MYSQL', '8.4.0'],
+    ['MARIADB', '11.4.14-MariaDB'],
+  ])('skips the warning for %s with version %s', async (type, serverVersion) => {
+    api.getDatasource.mockResolvedValueOnce({ ...syncedDatasource, type, serverVersion })
+    const w = await mountView()
+    expect(w.find('[data-test="vendor-mismatch"]').exists()).toBe(false)
+    w.unmount()
+  })
+
   it('shows the datasource, its sync status, the schema tree and a hint to pick a table', async () => {
     const w = await mountView()
 
