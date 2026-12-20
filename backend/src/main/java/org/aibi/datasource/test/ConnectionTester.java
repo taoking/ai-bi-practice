@@ -262,6 +262,7 @@ public class ConnectionTester {
             case TIMEOUT -> timeoutMessage();
             case TARGET_FORBIDDEN -> targetForbiddenMessage();
             case TIMEZONE_UNSUPPORTED -> TIMEZONE_UNSUPPORTED_MESSAGE;
+            case VENDOR_MISMATCH -> "数据库类型与实际服务不匹配，请按实际类型新建数据源";
             case OTHER -> otherMessage(e, spec);
         };
     }

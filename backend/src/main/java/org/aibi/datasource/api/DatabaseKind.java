@@ -6,7 +6,8 @@ package org.aibi.datasource.api;
  */
 public enum DatabaseKind {
     POSTGRESQL(5432),
-    MYSQL(3306);
+    MYSQL(3306),
+    MARIADB(3306);
 
     private final int defaultPort;
 
