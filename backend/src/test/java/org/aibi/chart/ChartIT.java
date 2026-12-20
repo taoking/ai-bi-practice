@@ -36,9 +36,12 @@ import org.aibi.support.SamplePg;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -473,7 +476,9 @@ class ChartIT {
     // ---- US-49 & US-51: PG and MySQL end-to-end /preview and /data -----------------------------
 
     @Test
-    void previewAndSavedChartDataMatchAcrossPostgresAndMysqlAndPreviewDoesNotPersist() throws Exception {
+    @ExtendWith(OutputCaptureExtension.class)
+    void previewAndSavedChartDataMatchAcrossPostgresAndMysqlAndPreviewDoesNotPersist(CapturedOutput output)
+            throws Exception {
         ApiClient editor = loginAs(createUser("EDITOR"));
         ApiClient viewer = loginAs(createUser("VIEWER"));
 
@@ -508,6 +513,14 @@ class ChartIT {
         JsonNode mysqlData = ok(viewer.send(get("/api/charts/" + mysqlChartId + "/data")));
         assertThat(pgData).isEqualTo(pgPreview);
         assertThat(mysqlData).isEqualTo(mysqlPreview);
+
+        assertThat(output.getAll().lines().filter(line -> line.contains("query.executed entry=CHART_PREVIEW ")))
+                .hasSize(2)
+                .allSatisfy(line -> assertThat(line).contains(" chartId=- dashboardId=- "));
+        assertThat(output.getAll().lines().filter(line -> line.contains("query.executed entry=CHART_DATA ")))
+                .satisfiesExactly(
+                        line -> assertThat(line).contains(" chartId=" + pgChartId + " dashboardId=- "),
+                        line -> assertThat(line).contains(" chartId=" + mysqlChartId + " dashboardId=- "));
 
         // Preview rejects invalid spec with 422 CHART_SPEC_INVALID and missing spec with 400 VALIDATION_FAILED
         assertSpecInvalid(editor.send(postJson("/api/charts/preview", Map.of("spec", Map.of(
