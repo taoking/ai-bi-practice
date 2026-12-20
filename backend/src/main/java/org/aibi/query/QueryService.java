@@ -1,8 +1,12 @@
 package org.aibi.query;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -81,6 +85,8 @@ import tools.jackson.databind.JsonNode;
 public class QueryService {
 
     private static final Logger log = LoggerFactory.getLogger(QueryService.class);
+    private static final HexFormat LOWER_HEX = HexFormat.of();
+    private static final int SQL_SHA256_PREFIX_BYTES = 8;
 
     static final String TABLE_NOT_SYNCED_MESSAGE = "表不在元数据里，请先同步元数据";
     static final String RESYNC_MESSAGE = "表 %s.%s 在数据源里已不存在或结构已变化，请重新同步元数据";
@@ -192,7 +198,7 @@ public class QueryService {
         int limit = RowLimits.capped(RowLimits.defaultFor(QueryEntry.SQL_FIELD_INFERENCE), properties.maxRows());
         QueryIr ir = new QueryIr(datasource.id(), new Source.SqlDataset(validated), Projection.AllColumns.INSTANCE,
                 Condition.none(), List.of(), limit);
-        DynamicExecutionResult result = runDynamic(ir, ctx, () -> datasource, request.sql(), validated.sql());
+        DynamicExecutionResult result = runDynamic(ir, ctx, null, () -> datasource, request.sql(), validated.sql());
         return new InferredSql(validated.sql(), datasource.kind(), result.columns());
     }
 
@@ -210,11 +216,11 @@ public class QueryService {
             ValidatedSql validated = sqlGuard.validate(dataset.sql(), datasource.kind());
             QueryIr ir = SpecToIr.toIr(resolved, request.extraFilters(), properties.maxRows(),
                     new Source.SqlDataset(validated));
-            return run(ir, ctx, () -> datasource, outputs -> chartColumns(outputs, resolved));
+            return run(ir, ctx, dataset.id(), () -> datasource, outputs -> chartColumns(outputs, resolved));
         }
         QueryIr ir = SpecToIr.toIr(resolved, request.extraFilters(), properties.maxRows());
         try {
-            return run(ir, ctx,
+            return run(ir, ctx, dataset.id(),
                     () -> datasources.find(dataset.datasourceId()).orElseThrow(QueryService::datasourceNotFound),
                     outputs -> chartColumns(outputs, resolved));
         } catch (ApiException e) {
@@ -246,7 +252,7 @@ public class QueryService {
         QueryIr ir = new QueryIr(request.datasourceId(), new Source.Table(table.schema(), table.name()),
                 new Projection.Detail(columns), Condition.none(), List.of(), limit);
         try {
-            return run(ir, ctx, () -> datasource, QueryService::columns);
+            return run(ir, ctx, null, () -> datasource, QueryService::columns);
         } catch (ApiException e) {
             throw resyncHint(e, table.schema(), table.name());
         }
@@ -275,12 +281,12 @@ public class QueryService {
             ValidatedSql validated = sqlGuard.validate(dataset.sql(), datasource.kind());
             QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.SqlDataset(validated),
                     new Projection.Detail(columns), Condition.none(), List.of(), limit);
-            return run(ir, ctx, () -> datasource, outputs -> datasetColumns(outputs, visible));
+            return run(ir, ctx, request.datasetId(), () -> datasource, outputs -> datasetColumns(outputs, visible));
         }
         QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.Table(dataset.schema(), dataset.table()),
                 new Projection.Detail(columns), Condition.none(), List.of(), limit);
         try {
-            return run(ir, ctx,
+            return run(ir, ctx, request.datasetId(),
                     () -> datasources.find(dataset.datasourceId()).orElseThrow(QueryService::datasourceNotFound),
                     outputs -> datasetColumns(outputs, visible));
         } catch (ApiException e) {
@@ -319,12 +325,12 @@ public class QueryService {
             ValidatedSql validated = sqlGuard.validate(dataset.sql(), datasource.kind());
             QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.SqlDataset(validated), projection, filter, sorts,
                     limit);
-            return run(ir, ctx, () -> datasource, outputs -> datasetColumns(outputs, List.of(field)));
+            return run(ir, ctx, request.datasetId(), () -> datasource, outputs -> datasetColumns(outputs, List.of(field)));
         }
         QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.Table(dataset.schema(), dataset.table()), projection,
                 filter, sorts, limit);
         try {
-            return run(ir, ctx,
+            return run(ir, ctx, request.datasetId(),
                     () -> datasources.find(dataset.datasourceId()).orElseThrow(QueryService::datasourceNotFound),
                     outputs -> datasetColumns(outputs, List.of(field)));
         } catch (ApiException e) {
@@ -344,7 +350,7 @@ public class QueryService {
         int limit = RowLimits.capped(RowLimits.defaultFor(QueryEntry.SQL_DRY_RUN), properties.maxRows());
         QueryIr ir = new QueryIr(datasource.id(), new Source.SqlDataset(validated), Projection.AllColumns.INSTANCE,
                 Condition.none(), List.of(), limit);
-        DynamicExecutionResult dynamic = runDynamic(ir, ctx, () -> datasource, request.sql(), validated.sql());
+        DynamicExecutionResult dynamic = runDynamic(ir, ctx, null, () -> datasource, request.sql(), validated.sql());
         return new QueryResult(inferredColumns(dynamic.columns()), dynamic.rows(), dynamic.truncated(), limit);
     }
 
@@ -393,19 +399,21 @@ public class QueryService {
                 .orElseThrow(QueryService::datasourceNotFound);
         if (ir.projection() instanceof Projection.AllColumns) {
             String trimmed = ir.source() instanceof Source.SqlDataset s ? s.sql().sql() : null;
-            DynamicExecutionResult dynamic = runDynamic(ir, ctx, lookup, trimmed, trimmed);
+            DynamicExecutionResult dynamic = runDynamic(ir, ctx, null, lookup, trimmed, trimmed);
             return new QueryResult(inferredColumns(dynamic.columns()), dynamic.rows(), dynamic.truncated(), ir.limit());
         }
-        return run(ir, ctx, lookup, QueryService::columns);
+        return run(ir, ctx, null, lookup, QueryService::columns);
     }
 
     /**
+     * @param datasetId    saved dataset ID when the query targets a dataset, or {@code null} for table preview,
+     *                     ad-hoc SQL dry-run/inference, or direct IR calls
      * @param lookup       the IR's datasource, asked for after the policy (step 3); a request that has already looked
      *                     it up (table preview) passes it on instead of reading it again
      * @param columnMapper turns the IR outputs into {@link ResultColumn}s (with field IDs and display names when the
      *                     query is on a dataset)
      */
-    private QueryResult run(QueryIr ir, QueryContext ctx, Supplier<DatasourceHandle> lookup,
+    private QueryResult run(QueryIr ir, QueryContext ctx, Long datasetId, Supplier<DatasourceHandle> lookup,
             Function<List<Projection.Output>, List<ResultColumn>> columnMapper) {
         long started = System.nanoTime();
         QueryIr policed = applyPolicy(ir, ctx);
@@ -419,21 +427,17 @@ public class QueryService {
                     ctx.role());
             QueryResult result = new QueryResult(columnMapper.apply(outputs), rows.rows(), rows.truncated(),
                     policed.limit());
-            // PRD §2.9: SQL text and the number of parameters, never their values.
-            log.info("query.executed entry={} datasourceId={} durationMs={} rowCount={} truncated={} paramCount={} sql={}",
-                    ctx.entry(), datasource.id(), elapsedMillis(started), result.rowCount(), result.truncated(),
-                    sql.params().size(), sql.sql());
+            logExecuted(ctx, datasource.id(), policed.source(), datasetId, started, result.rowCount(),
+                    result.truncated(), sql);
             return result;
         } catch (RuntimeException e) {
-            log.warn("query.failed entry={} datasourceId={} durationMs={} error={} sqlState={} paramCount={} sql={}",
-                    ctx.entry(), datasource.id(), elapsedMillis(started), errorName(e), sqlState(e),
-                    sql == null ? 0 : sql.params().size(), sql == null ? "" : sql.sql());
+            logFailed(ctx, datasource.id(), policed.source(), datasetId, started, e, sql);
             throw e;
         }
     }
 
-    private DynamicExecutionResult runDynamic(QueryIr ir, QueryContext ctx, Supplier<DatasourceHandle> lookup,
-            String rawSql, String trimmedSql) {
+    private DynamicExecutionResult runDynamic(QueryIr ir, QueryContext ctx, Long datasetId,
+            Supplier<DatasourceHandle> lookup, String rawSql, String trimmedSql) {
         long started = System.nanoTime();
         QueryIr policed = applyPolicy(ir, ctx);
         DatasourceHandle datasource = lookup.get();
@@ -445,14 +449,11 @@ public class QueryService {
                     : null;
             DynamicExecutionResult result = executor.executeDynamic(datasource, sql, policed.limit(),
                     properties.timeout(), ctx.role(), location);
-            log.info("query.executed entry={} datasourceId={} durationMs={} rowCount={} truncated={} paramCount={} sql={}",
-                    ctx.entry(), datasource.id(), elapsedMillis(started), result.rows().size(), result.truncated(),
-                    sql.params().size(), sql.sql());
+            logExecuted(ctx, datasource.id(), policed.source(), datasetId, started, result.rows().size(),
+                    result.truncated(), sql);
             return result;
         } catch (RuntimeException e) {
-            log.warn("query.failed entry={} datasourceId={} durationMs={} error={} sqlState={} paramCount={} sql={}",
-                    ctx.entry(), datasource.id(), elapsedMillis(started), errorName(e), sqlState(e),
-                    sql == null ? 0 : sql.params().size(), sql == null ? "" : sql.sql());
+            logFailed(ctx, datasource.id(), policed.source(), datasetId, started, e, sql);
             throw e;
         }
     }
@@ -555,6 +556,50 @@ public class QueryService {
                     o.aggregation(), null));
         }
         return result;
+    }
+
+    /** PRD §2.9, 架构 §2.6.2 step 7, CR-004: structured metrics and unsalted 16-hex SHA-256 fingerprint only. */
+    private static void logExecuted(QueryContext ctx, long datasourceId, Source source, Long datasetId,
+            long started, int rowCount, boolean truncated, RenderedSql sql) {
+        String text = sql.sql();
+        log.info("query.executed entry={} datasourceId={} sourceKind={} datasetId={} chartId={} dashboardId={}"
+                        + " durationMs={} rowCount={} truncated={} paramCount={} sqlLength={} sqlSha256={}",
+                ctx.entry(), datasourceId, sourceKind(source), formatOptionalId(datasetId),
+                formatOptionalId(ctx.chartId()), formatOptionalId(ctx.dashboardId()), elapsedMillis(started),
+                rowCount, truncated, sql.params().size(), text.length(), sqlSha256(text));
+    }
+
+    private static void logFailed(QueryContext ctx, long datasourceId, Source source, Long datasetId,
+            long started, RuntimeException e, RenderedSql sql) {
+        int paramCount = sql == null ? 0 : sql.params().size();
+        int sqlLength = sql == null ? 0 : sql.sql().length();
+        String fingerprint = sql == null ? "-" : sqlSha256(sql.sql());
+        log.warn("query.failed entry={} datasourceId={} sourceKind={} datasetId={} chartId={} dashboardId={}"
+                        + " durationMs={} error={} sqlState={} paramCount={} sqlLength={} sqlSha256={}",
+                ctx.entry(), datasourceId, sourceKind(source), formatOptionalId(datasetId),
+                formatOptionalId(ctx.chartId()), formatOptionalId(ctx.dashboardId()), elapsedMillis(started),
+                errorName(e), sqlState(e), paramCount, sqlLength, fingerprint);
+    }
+
+    private static String sourceKind(Source source) {
+        return switch (source) {
+            case Source.Table ignored -> "TABLE";
+            case Source.SqlDataset ignored -> "SQL";
+        };
+    }
+
+    private static String formatOptionalId(Long id) {
+        return id == null ? "-" : Long.toString(id);
+    }
+
+    /** First 8 bytes (16 lowercase hex chars) of unsalted SHA-256 over UTF-8 bytes of rendered SQL (CR-004 §4.1). */
+    static String sqlSha256(String sql) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(sql.getBytes(StandardCharsets.UTF_8));
+            return LOWER_HEX.formatHex(digest, 0, SQL_SHA256_PREFIX_BYTES);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
     }
 
     private static long elapsedMillis(long started) {

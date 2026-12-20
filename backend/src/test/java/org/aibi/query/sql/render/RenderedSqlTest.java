@@ -37,8 +37,10 @@ class RenderedSqlTest {
     }
 
     @Test
-    void toStringLeavesTheValuesOut() {
-        assertThat(new RenderedSql("SELECT ?", List.of("secret-1")).toString())
-                .contains("SELECT ?", "params=1").doesNotContain("secret-1");
+    void toStringLeavesSqlTextAndValuesOut() {
+        String sql = "SELECT 'SECRET_LITERAL_42' WHERE a = ?";
+        assertThat(new RenderedSql(sql, List.of("secret-1")).toString())
+                .isEqualTo("RenderedSql[length=" + sql.length() + ", params=1]")
+                .doesNotContain("SELECT", "SECRET_LITERAL_42", "secret-1");
     }
 }

@@ -16,4 +16,10 @@ public record SqlDryRunQuery(long datasourceId, String sql) implements QueryRequ
     public QueryEntry entry() {
         return QueryEntry.SQL_DRY_RUN;
     }
+
+    /** Leaves SQL text out: it must not reach logs or exception messages (CR-004 §4.3). */
+    @Override
+    public String toString() {
+        return "SqlDryRunQuery[datasourceId=" + datasourceId + ", sqlLength=" + sql.length() + "]";
+    }
 }

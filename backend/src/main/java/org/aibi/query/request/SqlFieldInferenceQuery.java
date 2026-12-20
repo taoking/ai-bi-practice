@@ -16,4 +16,10 @@ public record SqlFieldInferenceQuery(long datasourceId, String sql) implements Q
     public QueryEntry entry() {
         return QueryEntry.SQL_FIELD_INFERENCE;
     }
+
+    /** Leaves SQL text out: it must not reach logs or exception messages (CR-004 §4.3). */
+    @Override
+    public String toString() {
+        return "SqlFieldInferenceQuery[datasourceId=" + datasourceId + ", sqlLength=" + sql.length() + "]";
+    }
 }

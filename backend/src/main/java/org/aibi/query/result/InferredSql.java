@@ -17,4 +17,11 @@ public record InferredSql(String normalizedSql, DatabaseKind kind, List<Inferred
         Objects.requireNonNull(kind, "kind");
         columns = List.copyOf(columns);
     }
+
+    /** Leaves SQL text out: it must not reach logs or exception messages (CR-004 §4.3). */
+    @Override
+    public String toString() {
+        return "InferredSql[kind=" + kind + ", sqlLength=" + normalizedSql.length()
+                + ", columns=" + columns.size() + "]";
+    }
 }
