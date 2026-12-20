@@ -27,6 +27,7 @@ export const DATASOURCE_TYPES: readonly DatasourceTypeOption[] = [
 export const DATASOURCE_TYPE_LABELS: Record<DatasourceType, string> = {
   POSTGRESQL: 'PostgreSQL',
   MYSQL: 'MySQL',
+  MARIADB: 'MariaDB',
 }
 
 export function defaultPort(type: DatasourceType): number {
@@ -48,6 +49,7 @@ export const FAILURE_REASON_LABELS: Record<ConnectionFailureReason, string> = {
   TIMEOUT: '连接超时',
   TARGET_FORBIDDEN: '数据源目标受限',
   TIMEZONE_UNSUPPORTED: '数据库服务器不支持该时区',
+  VENDOR_MISMATCH: '数据源类型与目标数据库不匹配',
   OTHER: '其他错误',
 }
 

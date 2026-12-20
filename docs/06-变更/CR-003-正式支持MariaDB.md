@@ -4,8 +4,8 @@
 |---|---|
 | issue | #314（type:cr，P1，v1.1） |
 | 来源 | [CR-002](CR-002-MariaDB连接测试与保存.md)（#288）关口决策：2026-12-19 产品负责人拒绝方案 A（识别后拒绝），选定方案 C 另立项评估正式支持 MariaDB 并立即推进，完成后再统一决定发布或下一轮 v1.1 需求（统筹者按章程 §10 记入[关口记录](../07-工作流/关口记录.md)） |
-| 起草 | architect，2026-12-19，基于 main `1be0b99` |
-| 状态 | **待产品负责人决定**，本单仅做影响分析与方案设计 |
+| 起草 | architect，2026-12-19，基于 main `1be0b99`；2026-12-20 #325 回写状态与 §7 核实结论 |
+| 状态 | **已接受（2026-12-19 CR-003 关口，排入 v1.1 Sprint 2，子单 #325～#333）**；采纳方案 **1A + 2A + 3A + M1 + T3（受控回退）+ E1**，见[关口记录](../07-工作流/关口记录.md)与 [v1.1 Sprint 2 计划](../05-迭代/v1.1-Sprint-2.md) |
 | 结论先看 | 推荐新增独立数据源类型 `MARIADB` + 引入 Spring Boot 4.1.3 BOM 托管的 `mariadb-java-client 3.5.11`（凭据独立 setter 不入 URL，显式锁 `permitRedirect=false` 防 SSRF）；会话初始化用全版本通用的 `SET SESSION TRANSACTION READ ONLY`，超时改用 `SET SESSION max_statement_time`（错误号 `1969`）；新增 `MariaDbDialect` 规避 MariaDB 无 `ANY_VALUE()` 缺陷；角色展开改用反引号转义后的 `SET ROLE` + `SHOW GRANTS` 并剥离多插件凭据；不自动改写存量误按 `MYSQL` 保存的记录。总计约 **12.5 当量**（`size:L`），拆分为 9 张 `size:S/M` 单项，保证每单独立过全量必过 CI 且后端业务单严格一 PR 一模块，建议排入 1 个完整 Sprint（如 v1.1 Sprint 2） |
 
 ## 1. 背景与目标
@@ -264,19 +264,33 @@ MariaDB 的 `SHOW GRANTS` 与 MySQL 8 存在**结构性差异**（§2.2 已实�
 | MariaDB `JSON` 映射为 `STRING` 与 MySQL 映射为 `UNKNOWN` 不一致 | 跨库对比 `products.spec_json` 时类型不同 | 明确写入《数据模型》§4 与用户手册；示例库及跨库一致性测试将该列作为预期差异项显式处理，不混淆其他分析列 |
 | `DatasourceType` 与 `ConnectionFailureReason` 新增枚举影响必过 CI 与既有客户端 | 契约单单独改 `openapi.yaml` 会打红 `frontend` CI；第三方调用方穷举匹配可能报错 | 单 1 同步 `schema.d.ts` 与前端 3 处穷举 `Record` 保证必过 CI 绿灯；单 3 补齐后端全部 8 处穷举 `switch` 与 `Dialect` 最小占位使 `contract` 与 `verify` 绿灯；发布说明提示第三方容忍未知枚举 |
 
-## 6. 需产品负责人决定的问题
+## 6. 需产品负责人决定的问题（2026-12-19 关口已拍板）
+
+> **关口决议（2026-12-19，记入[关口记录](../07-工作流/关口记录.md)）**：产品负责人全部采纳推荐方案——**1A + 2A + 3A + M1 + T3（受控回退）+ E1**，排入 [v1.1 Sprint 2](../05-迭代/v1.1-Sprint-2.md)（子单 `#325`～`#333`，合计 12.5 当量）。经 2026-12-20 开工前 JAR 核实，驱动与测试镜像分别锁定 `org.mariadb.jdbc:mariadb-java-client:3.5.11`、`org.testcontainers:testcontainers-mariadb:2.0.5`（`org.testcontainers.mariadb.MariaDBContainer`）与 `mariadb:11.4.14`；TLS 采纳 T3 受控回退（默认 `sslMode=trust`，仅服务端明确报不支持 SSL 时回退一次 `sslMode=disable`）。以下保留原关口提交问题与选项作为历史依据：
 
 1. **数据源类型与驱动选型**：采用 **1A + 2A（推荐）**——新增独立数据源类型 `MARIADB` 并引入 Spring Boot 托管的 `mariadb-java-client 3.5.11`（凭据不入 URL、显式锁 `permitRedirect=false`）；还是尝试 1B / 2B 复用 `MYSQL` 类型或 Connector/J？
 2. **支持版本下限与默认 TLS 策略**：采用 **3A（推荐）**——运行时兼容 **MariaDB 10.6+**（兼顾 CR-002 实测环境与存量 10.6），CI 与示例库锚定 **11.4.x LTS**（维护至 2029-05）；还是 **3B** 仅支持维护期 **10.11+**（或 3C 仅 11.4+）？同时，若单 1 前轻量核实确认 `mariadb-java-client 3.5.11` 无类似 MySQL `PREFERRED` 的自动协商模式，倾向 **T3（推荐，兼容 10.6 无 TLS 与 11.4+ 零配置 TLS：采用受控回退或表单可选 TLS 开关）**、**T1（强制 `TRUST`，要求 10.6 用户自行开启 TLS）** 还是 **T2（默认 `DISABLE` 明文）**？
 3. **存量误按 `MYSQL` 保存的 MariaDB 记录与错配策略**：采用 **M1（推荐）**——保持 `type` 创建后不可改（`IMMUTABLE`），不自动改写存量数据，MySQL↔MariaDB 双向错配（含仅改非 UTC 时区）统一在初始化前探测并拒绝（新增 `ConnectionFailureReason.VENDOR_MISMATCH`），详情页引导管理员重建或更换目标；还是 **M2** 例外允许编辑接口将 `MYSQL` 原地转为 `MARIADB`？
 4. **E2E 示例库策略与排期**：采用 **E1（推荐）**——仅在 `docker-compose.e2e.yml`（及可选 profile）加入 `sample-mariadb` 跑核心端到端 E2E（基础设施单 2 约 1.5 + E2E 与手册单 9 约 1.5），不拖慢默认本地开发栈，并将全部 9 张拆单（约 12.5 当量）排入独立 Sprint（v1.1 Sprint 2），完成后再做 G4 发布决策；还是 **E2** 直接把 `sample-mariadb` 加入默认 `docker-compose.yml` 与全量演示栈（+0.5 当量）？
 
-## 7. 待核实清单（落地单 1 / 单 4 / 单 5 / 单 6 开工前闭环）
+## 7. 核实追踪清单（已闭环 vs 转后续子单实测）
 
-1. **单 1 开工前轻量核实**：`mariadb-java-client 3.5.11` JAR 中 `SslMode` 的全部枚举值（确认是否存在等效 `PREFERRED` 的自动协商回退模式）、`MariaDbDataSource` / `Configuration` 的确切安全属性名（含 `permitRedirect`、`transactionReplay`、`allowLocalInfile`、`allowMultiQueries`、`connectionAttributes`）与时区属性名（`timezone` vs `connectionTimeZone`/`preserveInstants`/`forceConnectionTimeZoneToSession`）。
-2. **单 1 开工前核实**：`mariadb:11.4.x` 在 Docker Hub 的最新精确补丁号，以及该镜像内客户端二进制名（`mariadb` / `mysql`）与 `mariadb-tzinfo-to-sql` 路径。
-3. `org.testcontainers:testcontainers-mariadb:2.0.5` 的精确容器类名与包名（预计 `org.testcontainers.mariadb.MariaDBContainer`）。
-4. `mariadb-java-client 3.5.11` 在非 UTC JVM 下的时区实测矩阵、`setQueryTimeout` 与 `SET SESSION max_statement_time` 叠加时的取消行为与 `PROCESSLIST` 清理、以及驱动异常文本的账号/URL 格式（用于 `ConnectionErrors.sanitize` 复核）。
-5. MariaDB 11.4 下 `SET SESSION TRANSACTION READ ONLY`、`SET ROLE`（含默认角色、`PUBLIC` 隐式授权）、全部细粒度 `ADMIN` 权限名清单，以及 `ONLY_FULL_GROUP_BY` 下 5 种时间粒度分组空值排序（无 `ANY_VALUE`）的实测表现。
-6. `mariadb-java-client 3.5.11` 的 `ResultSetMetaData.getColumnTypeName()` 与 `getPrecision()` 对 `TINYINT(1)`、`TINYINT(1) UNSIGNED`、`BIT(1)`、`BIGINT UNSIGNED`、`YEAR`、`JSON`/`LONGTEXT`、`UUID`、`INET4`/`INET6` 的确切返回值。
-7. 前端 `@codemirror/lang-sql@6.10.0` 是否导出 `MariaSQL` 方言对象（未导出则复用 `MySQL` 高亮方言）。
+> 2026-12-20（#325）按开工前 JAR / Docker Hub 核实结果及 PR #334 评审建议拆分为“已闭环核实项”与“转后续子单实测核实项”，清晰区分第 1、3 项整条闭环、第 2 项仅精确补丁号闭环（镜像内工具路径转 `#326` 实测）以及其余待实测项的责任子单。
+
+### 7.1 已闭环核实项（2026-12-20 开工前核实，#325 回写）
+
+| 原序号 | 核实项 | 结论（实证来源） | 落地文档 |
+|---|---|---|---|
+| 1 | `mariadb-java-client 3.5.11` 的 `SslMode` 枚举、`MariaDbDataSource` / `Configuration` 安全属性名与时区属性名 | **已闭环**（`javap` 核对本地 `mariadb-java-client-3.5.11.jar`）：<br>• `SslMode` 共 5 枚举：`DISABLE`、`TRUST`、`VERIFY_CA`、`VERIFY_FULL`、`ALLOW`；`DefaultTlsSocketPlugin.buildTrust` 仅对 `TRUST` 放行自签证书，`ALLOW` 遇自签证书仍校验 CA → 确认采纳 **T3 受控回退**（默认 `sslMode=trust`，仅服务端明确报不支持 SSL 时回退一次 `sslMode=disable`，绝不对证书/超时/认证/目标错误降级）；<br>• `MariaDbDataSource` 提供 `setUrl` / `setUser` / `setPassword`；<br>• `Configuration.Builder` 精确属性名确认：`permitRedirect`、`allowLocalInfile`、`allowMultiQueries`、`transactionReplay`、`connectTimeout`、`socketTimeout`、`connectionAttributes`、`localSocket`、`pipe`、`sessionVariables`、`initSql`、`connectionTimeZone`、`forceConnectionTimeZoneToSession`、`preserveInstants`、`pureLocalDateTime`（`permitMysqlScheme` 仅属 JDBC `DriverManager` 协议前缀参数，经 `MariaDbDataSource` + `jdbc:mariadb://` 天然隔离）。 | [ADR-001](../04-决策/ADR-001-组件版本锁定.md)、[ADR-006](../04-决策/ADR-006-只读检测与查询安全护栏.md)、[架构](../03-设计/架构.md) §2.7.1 |
+| 2（前半段） | `mariadb:11.4.x` 在 Docker Hub 的最新精确补丁号 | **已闭环**（2026-12-20 Docker Hub 核对）：精确补丁标签锁定为 **`mariadb:11.4.14`**。注：原第 2 项后半段（镜像内客户端二进制与 `mariadb-tzinfo-to-sql` 路径）转 `#326` 拉镜实测，不视为已闭环。 | [ADR-001](../04-决策/ADR-001-组件版本锁定.md)、[架构](../03-设计/架构.md) §1.2 |
+| 3 | `org.testcontainers:testcontainers-mariadb:2.0.5` 的精确容器类名与包名 | **已闭环**（`javap` 核对本地 `testcontainers-mariadb-2.0.5.jar`）：主容器类确认为 **`org.testcontainers.mariadb.MariaDBContainer`**。 | [ADR-001](../04-决策/ADR-001-组件版本锁定.md)、[架构](../03-设计/架构.md) §2.1 |
+
+### 7.2 转后续子单实测核实项（待各实现子单闭环）
+
+| 归属子单 | 原序号 | 待核实内容 | 验收 / 回写要求 |
+|---|---|---|---|
+| **#326**（示例数据与 E2E 基础设施） | 2（后半段） | `mariadb:11.4.14` 镜像内客户端二进制名（`mariadb` / `mysql`）与 `mariadb-tzinfo-to-sql` 路径 | 拉取 `mariadb:11.4.14` 实测确认，落地 `sample-data/mariadb/` 初始化与时区表校验脚本、`docker-compose.e2e.yml` 健康检查 |
+| **#328**（后端 `datasource` 上） | 4 & 5（会话/超时部分） | 1. `mariadb-java-client 3.5.11` 在非 UTC JVM 下的时区实测矩阵（复核 `connectionTimeZone=SERVER`、`forceConnectionTimeZoneToSession=false`、`preserveInstants=false`、`pureLocalDateTime=true`）；<br>2. `setQueryTimeout` 与 `SET SESSION max_statement_time` 叠加时的取消行为与 `PROCESSLIST` 清理；<br>3. 3.5.11 异常文本中的账号/URL 格式（用于 `ConnectionErrors.sanitize` 复核）；<br>4. `mariadb:11.4.14` 下 `SET SESSION TRANSACTION READ ONLY` 与 `max_statement_time`（`1969`）及 `bi_writer` 写拒绝（`1792`）实测。 | 固化在 `DriverDataSourceFactoryTest`、`ConnectionErrorsTest`、`MariaDbConnectionIT`、`MariaDbExecutionGuardIT` 中 |
+| **#329**（后端 `datasource` 下） | 5（权限部分） | MariaDB `11.4.14` 下 `SET ROLE` 在 `START TRANSACTION READ ONLY` 内的行为（含默认激活角色、`PUBLIC` 隐式授权）及 10.6 / 11.4 全部细粒度 `ADMIN` 权限名清单核对 | 固化在 `MariaDbGrantTest` 与 `MariaDbPrivilegeMatrixIT` 中 |
+| **#330**（后端 `query`） | 5（方言部分）& 6 | 1. MariaDB `11.4.14` 在 `ONLY_FULL_GROUP_BY` 下全部 5 种时间粒度分组空值排序（无 `ANY_VALUE()`）的实测表现；<br>2. `mariadb-java-client 3.5.11` 的 `ResultSetMetaData.getColumnTypeName()` 与 `getPrecision()` 对 `TINYINT(1)`、`TINYINT(1) UNSIGNED`、`BIT(1)`、`BIGINT UNSIGNED`、`YEAR`、`JSON`/`LONGTEXT`、`UUID`、`INET4`/`INET6` 的确切返回值。 | 固化在 `ResultSetTypeMapper` 单测、`sql-golden/mariadb/`、`CrossDbQueryIT`、`TimeGrainQueryIT`、`TimeZoneQueryIT` 中 |
+| **#332**（前端适配） | 7 | `@codemirror/lang-sql@6.10.0` 是否导出 `MariaSQL` 方言对象（导出则优先使用，否则复用 `MySQL` 高亮方言） | 落地 `SqlEditor.vue` 并在 `SqlEditor.spec.ts` 固化断言 |
