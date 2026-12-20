@@ -180,7 +180,7 @@ public class DashboardService {
         QueryResult raw;
         try {
             raw = queryService.run(ChartQuery.dashboardData(chart.spec(), resolved.extraFilters()),
-                    new QueryContext(reader.id(), reader.role(), QueryEntry.DASHBOARD_CHART_DATA));
+                    new QueryContext(reader.id(), reader.role(), QueryEntry.DASHBOARD_CHART_DATA, chartId, dashboardId));
         } catch (ExtraFilterException e) {
             throw filterValueResolver.translate(e, resolved);
         }
@@ -205,7 +205,7 @@ public class DashboardService {
         }
         return queryService.listFieldValues(
                 FieldValuesQuery.dashboardFilter(filter.datasetId(), filter.fieldId(), q),
-                new QueryContext(reader.id(), reader.role(), QueryEntry.DASHBOARD_FILTER_VALUES));
+                new QueryContext(reader.id(), reader.role(), QueryEntry.DASHBOARD_FILTER_VALUES, null, dashboardId));
     }
 
     // ---- helpers ---------------------------------------------------------------------------------
