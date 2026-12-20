@@ -157,6 +157,34 @@ describe('DatasourceFormView: create', () => {
     expect(push).toHaveBeenCalledWith({ name: 'datasources' })
   })
 
+  it('switches MariaDB default ports, preserves custom ports and explains a vendor mismatch', async () => {
+    const message = '目标服务器为 MySQL'
+    api.testDatasourceConnection.mockResolvedValue({ success: false, failure: { reason: 'VENDOR_MISMATCH', message } })
+    const wrapper = mountForm()
+    await flushPromises()
+    const maria = wrapper.get('[data-test="type-MARIADB"] input')
+    const pg = wrapper.get('[data-test="type-POSTGRESQL"] input')
+    const port = wrapper.get<HTMLInputElement>('input[name="port"]')
+    await maria.setValue(true)
+    await flushPromises()
+    expect(port.element.value).toBe('3306')
+    await pg.setValue(true)
+    await flushPromises()
+    expect(port.element.value).toBe('5432')
+    await port.setValue('3307')
+    await port.trigger('change')
+    await maria.setValue(true)
+    await fill(wrapper, VALID)
+    await click(wrapper, 'test-connection')
+    expect(api.testDatasourceConnection).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'MARIADB', port: 3307 }),
+      expect.any(AbortSignal),
+    )
+    const result = wrapper.get('[data-test="check-failed"]')
+    expect(result.text()).toContain('数据源类型与目标数据库不匹配')
+    expect(result.text()).toContain(message)
+  })
+
   // PR #67 review: el-input must pass `list` through to the native input, or the suggestions
   // vanish silently after an Element Plus upgrade.
   it('suggests time zones through a datalist on the native input, UTC first', async () => {

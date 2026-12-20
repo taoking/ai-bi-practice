@@ -3,7 +3,7 @@ import type { DatasourceType, SourceColumn, SourceTable } from '../../api/types'
 
 /**
  * Common SQL reserved keywords that should be quoted when inserted as identifiers so the resulting
- * SQL remains valid across PostgreSQL and MySQL.
+ * SQL remains valid across PostgreSQL, MySQL and MariaDB.
  */
 const RESERVED_KEYWORDS = new Set([
   'all',
@@ -92,13 +92,13 @@ const RESERVED_KEYWORDS = new Set([
 
 /** PostgreSQL folds unquoted uppercase letters to lowercase, so only lowercase ASCII stays unquoted. */
 const PG_PLAIN_IDENT = /^[a-z_][a-z0-9_]*$/
-/** MySQL allows ASCII letters/digits/underscore when unquoted (ADR-006 §四.2). */
+/** MySQL and MariaDB allow ASCII letters/digits/underscore when unquoted (ADR-006 §四.2). */
 const MYSQL_PLAIN_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 /** Returns true when `name` can be written without quotes for `dialect`. */
 export function isPlainIdentifier(name: string, dialect: DatasourceType): boolean {
   if (!name) return false
-  const pattern = dialect === 'MYSQL' ? MYSQL_PLAIN_IDENT : PG_PLAIN_IDENT
+  const pattern = dialect === 'POSTGRESQL' ? PG_PLAIN_IDENT : MYSQL_PLAIN_IDENT
   return pattern.test(name) && !RESERVED_KEYWORDS.has(name.toLowerCase())
 }
 
@@ -106,11 +106,11 @@ export function isPlainIdentifier(name: string, dialect: DatasourceType): boolea
  * Formats a single identifier (schema, table, or column) for `dialect`:
  * - Safe unquoted identifiers stay clean (`unit_price`, `sales_orders`).
  * - Identifiers with non-ASCII characters, spaces, symbols, uppercase (PG), or reserved keywords
- *   are quoted (`"备注 note"` for PostgreSQL, `` `备注 note` `` for MySQL).
+ *   are quoted (`"备注 note"` for PostgreSQL, `` `备注 note` `` for MySQL and MariaDB).
  */
 export function formatIdentifier(name: string, dialect: DatasourceType): string {
   if (isPlainIdentifier(name, dialect)) return name
-  if (dialect === 'MYSQL') {
+  if (dialect !== 'POSTGRESQL') {
     return `\`${name.replaceAll('`', '``')}\``
   }
   return `"${name.replaceAll('"', '""')}"`
@@ -120,7 +120,7 @@ export function formatIdentifier(name: string, dialect: DatasourceType): string 
  * Formats a table reference for insertion into the SQL editor:
  * - PostgreSQL always includes the schema prefix (`schema.table`, required by ADR-006 §四.5 because
  *   `search_path` is fixed to `pg_catalog`).
- * - MySQL inserts the table identifier directly (defaults to the datasource's configured database).
+ * - MySQL and MariaDB insert the table identifier directly (defaults to the datasource's configured database).
  */
 export function formatTableRef(table: Pick<SourceTable, 'schema' | 'name'>, dialect: DatasourceType): string {
   if (dialect === 'POSTGRESQL' && table.schema) {

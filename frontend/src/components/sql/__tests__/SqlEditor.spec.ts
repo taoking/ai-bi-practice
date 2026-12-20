@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { mount } from '@vue/test-utils'
+import { MariaSQL } from '@codemirror/lang-sql'
 import type { EditorView } from 'codemirror'
 import SqlEditor from '../SqlEditor.vue'
 
@@ -58,7 +59,7 @@ describe('SqlEditor (CodeMirror 6, US-34)', () => {
     expect(vm.getView()).toBeNull()
   })
 
-  it('switches PostgreSQL / MySQL dialect via Compartment without losing content or selection', async () => {
+  it('switches PostgreSQL / MySQL / MariaDB dialect via Compartment without losing content or selection', async () => {
     const sql = 'SELECT unit_price\nFROM sample.products'
     const wrapper = mount(SqlEditor, {
       props: { modelValue: sql, dialect: 'POSTGRESQL' },
@@ -70,6 +71,11 @@ describe('SqlEditor (CodeMirror 6, US-34)', () => {
 
     await wrapper.setProps({ dialect: 'MYSQL' })
     expect(wrapper.get('[data-testid="sql-editor"]').attributes('data-dialect')).toBe('MYSQL')
+    expect(vm.getView()!.state.doc.toString()).toBe(sql)
+    expect(vm.getSelection()).toEqual({ from: 7, to: 17 })
+
+    await wrapper.setProps({ dialect: 'MARIADB' })
+    expect(MariaSQL.language.isActiveAt(vm.getView()!.state, 0)).toBe(true)
     expect(vm.getView()!.state.doc.toString()).toBe(sql)
     expect(vm.getSelection()).toEqual({ from: 7, to: 17 })
 

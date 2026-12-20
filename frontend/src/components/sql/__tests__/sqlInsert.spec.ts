@@ -33,6 +33,12 @@ describe('sqlInsert: identifier formatting', () => {
     expect(formatIdentifier('order', 'MYSQL')).toBe('`order`')
   })
 
+  it('inserts MariaDB names without a database prefix and escapes embedded backticks', () => {
+    expect(formatTableRef({ schema: 'sample', name: 'OrderTotal' }, 'MARIADB')).toBe('OrderTotal')
+    expect(formatTableRef({ schema: 'sample', name: 'order' }, 'MARIADB')).toBe('`order`')
+    expect(formatColumnRef({ name: '备注`列' }, 'MARIADB')).toBe('`备注``列`')
+  })
+
   it('formats table references with schema prefix for PG and table name for MySQL', () => {
     expect(formatTableRef({ schema: 'analytics', name: 'products' }, 'POSTGRESQL')).toBe('analytics.products')
     expect(formatTableRef({ schema: 'My Schema', name: '备注表' }, 'POSTGRESQL')).toBe('"My Schema"."备注表"')

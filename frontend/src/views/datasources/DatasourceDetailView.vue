@@ -10,7 +10,7 @@
 // sync button again, so a network hiccup cannot lock it (PR #156 review).
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElButton, ElMessage, ElTag } from 'element-plus'
+import { ElAlert, ElButton, ElMessage, ElTag } from 'element-plus'
 import { getDatasource, syncDatasourceMetadata } from '../../api/endpoints/datasources'
 import { isApiError } from '../../api/errors'
 import type { Datasource, DatasourceSync, SourceTable } from '../../api/types'
@@ -236,6 +236,15 @@ onBeforeUnmount(() => {
       加载中…
     </div>
     <template v-else>
+      <el-alert
+        v-if="datasource.type === 'MYSQL' && /mariadb/i.test(datasource.serverVersion ?? '')"
+        data-test="vendor-mismatch"
+        type="warning"
+        show-icon
+        :closable="false"
+        title="此数据源已保存为 MySQL，但服务器版本显示为 MariaDB"
+        description="已保存的数据源不能修改类型。请按 MariaDB 类型重建数据源，或编辑连接信息，将目标更换为 MySQL 服务器。"
+      />
       <div
         class="datasource-detail-view__info"
         data-test="info"
