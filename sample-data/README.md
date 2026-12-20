@@ -1,6 +1,6 @@
 # 示例库（sample-data）
 
-PRD US-18 的内置示例数据源：`sample-pg`（`postgres:18.7`）和 `sample-mysql`（`mysql:8.4.13`）两个实例，表结构和数据完全一样，外加一份期望值文件。E2E 和后端集成测试的断言值从期望值文件读，不在测试里手写数字。维护人：qa（[架构](../docs/03-设计/架构.md) §5.4）。
+PRD US-18 的内置示例数据源：`sample-pg`（`postgres:18.7`）和 `sample-mysql`（`mysql:8.4.13`）随默认环境启动。E2E 通过 [Compose 覆盖文件](../docker-compose.e2e.yml) 额外启动 `sample-mariadb`（`mariadb:11.4.14`），仅接入内部数据网络。三库共享数据和期望值。E2E 和后端集成测试的断言值从期望值文件读，不在测试里手写数字。维护人：qa（[架构](../docs/03-设计/架构.md) §5.4）。
 
 ## 目录
 
@@ -12,41 +12,44 @@ PRD US-18 的内置示例数据源：`sample-pg`（`postgres:18.7`）和 `sample
 | `mysql/00-timezone.sh` | MySQL：断言时区表已加载，没有就用 `mysql_tzinfo_to_sql` 加载 | 手写 |
 | `mysql/10-schema-and-data.sql` | MySQL：库 `sample`、表、数据、慢视图 | 生成 |
 | `mysql/20-accounts.sh` | MySQL：建 `bi_reader`、`bi_writer` | 手写 |
+| `mariadb/00-timezone.sh` | MariaDB 时区表为空时用 `mariadb-tzinfo-to-sql` 加载，并核对上海时区换算 | 手写 |
+| `mariadb/10-schema-and-data.sql` | MariaDB 的库 `sample`、表、数据、慢视图 | 生成 |
+| `mariadb/20-accounts.sh` | MariaDB 建 `bi_reader`、`bi_writer` | 手写 |
 | `expected/expected.json` | 期望值 | 生成 |
-| `verify.py` | 用 `docker run` 起两个库并逐项核对 | — |
+| `verify.py` | 用 `docker run` 起三个库并逐项核对 | — |
 
-**生成产物提交进仓库。** compose 和 Testcontainers 直接挂载 `pg/`、`mysql/`，起库不需要宿主机装 Python 或任何别的东西；只有改数据时才需要 Python 3.10+。改数据的流程：改 `generate.py` → `python3 sample-data/generate.py` → `python3 sample-data/verify.py` → 三个生成文件和 `generate.py` 一起提交。`python3 sample-data/generate.py --check` 在生成文件过期时返回 1，可以放进 CI。
+**生成产物提交进仓库。** compose 和 Testcontainers 直接挂载 `pg/`、`mysql/`、`mariadb/`，起库不需要宿主机装 Python 或任何别的东西；只有改数据时才需要 Python 3.10+。改数据的流程：改 `generate.py` → `python3 sample-data/generate.py` → `python3 sample-data/verify.py` → 四个生成文件和 `generate.py` 一起提交。`python3 sample-data/generate.py --check` 在生成文件过期时返回 1，可以放进 CI。
 
 生成结果只取决于 `generate.py` 里的种子和数据定义：不读当前日期、环境变量，不用 Python 的 `random`（它除 `random()` 以外的方法在不同版本间可能变），用的是脚本里自带的 SplitMix64。
 
 ## 表
 
-PG 在库（`POSTGRES_DB`，compose 建议 `sample`）里的 schema `sample` 下；MySQL 在库 `sample` 里。两边表名、列名、列顺序相同。
+PG 在库（`POSTGRES_DB`，compose 建议 `sample`）里的 schema `sample` 下；MySQL 和 MariaDB 在库 `sample` 里。三库表名、列名、列顺序相同。
 
 | 表 | 行数 | 说明 |
 |---|---|---|
 | `regions` | 5 | 区域维表 |
-| `products` | 12 | 商品维表；`spec_json`（PG `jsonb` / MySQL `json`）两边都映射成 `UNKNOWN`，用来测"[不支持的类型]"（US-17），不参与分析 |
+| `products` | 12 | 商品维表；`spec_json`（PG `jsonb` / MySQL `json`）两边都映射成 `UNKNOWN`，用来测"[不支持的类型]"（US-17）。MariaDB 的 JSON 别名在元数据中为 `longtext`，按 `systemTypeByEngine.mariadb` 期望 `STRING` |
 | `sales_orders` | 10952 | 事实表，2024-07-01～2026-06-30 每天 10～20 单 |
 | `feedback` | 2 | `bi_writer` 唯一能 INSERT 的表 |
-| `slow_view` | 1 | 慢视图，固定睡约 5 秒（US-26）；PG 用 `pg_sleep`，MySQL 用 `SLEEP` |
+| `slow_view` | 1 | 慢视图，固定睡约 5 秒（US-26）；PG 用 `pg_sleep`，MySQL 和 MariaDB 用 `SLEEP` |
 
-`sales_orders` 的列：`order_id`、`order_date`（DATE）、`order_time`（不带时区的 DATETIME）、`paid_at`（带时区：PG `timestamptz` / MySQL `TIMESTAMP`，按 UTC 存储）、`region`、`city`、`channel`、`customer_name`、`product_code`、`product_name`、`category`、`quantity`、`unit_price`、`discount`、`amount`、`is_paid`、`备注 note`。完整列表和系统类型见 `expected.json` 的 `tables`。
+`sales_orders` 的列：`order_id`、`order_date`（DATE）、`order_time`（不带时区的 DATETIME）、`paid_at`（带时区：PG `timestamptz` / MySQL 和 MariaDB `TIMESTAMP`，按 UTC 存储）、`region`、`city`、`channel`、`customer_name`、`product_code`、`product_name`、`category`、`quantity`、`unit_price`、`discount`、`amount`、`is_paid`、`备注 note`。完整列表和系统类型见 `expected.json` 的 `tables`。
 
 覆盖 US-18 的要求：
 - 日期跨周、跨月、跨季、跨年，2025-12-29～2026-01-04 这一周每天都有订单；每月 1 日有一单在 `00:00:00`，每月最后一天有一单在 `23:59:59`。
 - `NULL`：`paid_at`（未付款）、`city`、`channel`、`discount`、`备注 note`、`regions.manager`、`products.launched_on`。
 - 字符串含中文、空格、连续空格、单引号、双引号、`%`、`_`、反斜杠。为"包含"转义准备了对照值：`50% 折扣券` 和 `500G 移动硬盘`、`snake_case 贴纸` 和 `snake-case 胶带`。
 - 列名含空格和中文：`备注 note`（`products`、`sales_orders`）。
-- 分析用的列只用 `varchar`、`integer`、`numeric`/`decimal`、`date`、`timestamp`/`datetime`、`timestamptz`/`TIMESTAMP`、`boolean`，两库映射成同一系统类型（[数据模型](../docs/03-设计/数据模型.md) §4）。不用枚举、`uuid`、`time`、`json`（`spec_json` 例外，只在明细里看）。
+- 分析用的列只用 `varchar`、`integer`、`numeric`/`decimal`、`date`、`timestamp`/`datetime`、`timestamptz`/`TIMESTAMP`、`boolean`，三库映射成同一系统类型（[数据模型](../docs/03-设计/数据模型.md) §4）。不用枚举、`uuid`、`time`、`json`（`spec_json` 例外，只在明细里看）。
 - 同一列里没有只差大小写或重音的值，也没有首尾空格（MySQL 默认排序规则 `utf8mb4_0900_ai_ci` 不区分大小写和重音，PG 区分；US-22）。生成脚本会检查。
 - `paid_at` 的业务含义：下单后 0～3 小时付款，按北京时间算再转成 UTC 存，所以按 UTC 和按 `Asia/Shanghai` 截断到天的结果不同，期望值两种都给。
 
-已知差异（测试里不要断言）：中文字符串的排序两库不保证一致（PG 用库的 locale，MySQL 用 `utf8mb4_0900_ai_ci`）。需要断言顺序时按日期或 ASCII 编码列（`product_code` 等）排。
+已知差异（测试里不要断言）：中文字符串的排序三库不保证一致（PG 用库的 locale，MySQL 用 `utf8mb4_0900_ai_ci`，MariaDB 用 `utf8mb4_unicode_ci`）。需要断言顺序时按日期或 ASCII 编码列（`product_code` 等）排。
 
 ## 账号
 
-| 账号 | PG | MySQL | 权限 | 只读检测应得（ADR-006） |
+| 账号 | PG | MySQL / MariaDB | 权限 | 只读检测应得（ADR-006） |
 |---|---|---|---|---|
 | 超级用户 | `$POSTGRES_USER`（compose 用 `postgres`） | `root` | 全部 | `SUPERUSER` |
 | `bi_reader` | ✓ | ✓（`'bi_reader'@'%'`） | schema/库 `sample` 下所有表和视图的 SELECT | `READ_ONLY` |
@@ -64,12 +67,15 @@ PG 在库（`POSTGRES_DB`，compose 建议 `sample`）里的 schema `sample` 下
 | `sample-mysql` | `MYSQL_ROOT_PASSWORD` | `SAMPLE_MYSQL_ROOT_PASSWORD` |
 | | `SAMPLE_MYSQL_READER_PASSWORD` | 同名 |
 | | `SAMPLE_MYSQL_WRITER_PASSWORD` | 同名 |
+| `sample-mariadb` | `MARIADB_ROOT_PASSWORD` | `SAMPLE_MARIADB_ROOT_PASSWORD`（仅 E2E） |
+| | `SAMPLE_MARIADB_READER_PASSWORD` | 同名 |
+| | `SAMPLE_MARIADB_WRITER_PASSWORD` | 同名 |
 
 缺任何一个，初始化脚本报错退出，容器起不来。密码里可以有引号、反斜杠、`$`、空格（`verify.py` 就用这类密码测），不能有换行。
 
-初始化时密码不进命令行参数（`ps`、`/proc/<pid>/cmdline` 看不到）：PG 脚本里 psql 用 `\getenv` 从环境变量读密码；MySQL 脚本把密码写进经标准输入喂给 `mysql` 的 SQL，root 密码走 `MYSQL_PWD`。
+初始化时密码不进命令行参数（`ps`、`/proc/<pid>/cmdline` 看不到）：PG 脚本里 psql 用 `\getenv` 从环境变量读密码；MySQL 和 MariaDB 脚本通过标准输入将建账号 SQL 传给各自的客户端，root 密码走 `MYSQL_PWD`。
 
-`*.sh`、`*.sql` 由根目录 `.gitattributes` 固定为 LF（Windows 检出也不会变 CRLF，否则容器里脚本跑不起来）；两个 `10-schema-and-data.sql` 标了 `linguist-generated`，GitHub 的 diff 里默认折叠。
+`*.sh`、`*.sql` 由根目录 `.gitattributes` 固定为 LF（Windows 检出也不会变 CRLF，否则容器里脚本跑不起来）；三个 `10-schema-and-data.sql` 标了 `linguist-generated`，GitHub 的 diff 里默认折叠。
 
 ## compose 怎么挂（给 #26）
 
@@ -133,7 +139,7 @@ static final MySQLContainer SAMPLE_MYSQL = new MySQLContainer("mysql:8.4.13")
 
 | 键 | 含义 |
 |---|---|
-| `accounts.<pg\|mysql>.<reader\|writer\|superuser>` | 账号名和只读检测（US-12）应得的等级；`findingCount` 是发现项条数，`writableTables` 是写账号能写的表。E2E 连接测试、风险确认用例用（#36） |
+| `accounts.<pg\|mysql\|mariadb>.<reader\|writer\|superuser>` | 账号名和只读检测（US-12）应得的等级；`findingCount` 是发现项条数，`writableTables` 是写账号能写的表。E2E 连接测试、风险确认用例用（#36） |
 | `tables.<表>.rows` / `.columns[]` | 行数；列名（按列顺序）、系统类型、`tzAware`。元数据同步测试（US-16）用 |
 | `sales_orders.totals` | 总单数、总数量、总金额，以及 4 个平均值（见下面 `avg_*`） |
 | `sales_orders.null_counts` | 各可空列的 NULL 行数 |
@@ -153,15 +159,15 @@ static final MySQLContainer SAMPLE_MYSQL = new MySQLContainer("mysql:8.4.13")
 
 ```sh
 python3 sample-data/generate.py --check   # 生成文件没过期
-python3 sample-data/verify.py             # 起两个库并核对，约 1 分钟；--keep 保留容器
+python3 sample-data/verify.py             # 起三个库并核对，约 1 分钟；--keep 保留容器
 ```
 
-`verify.py` 只需要 Python 和 Docker。它建一个网络，起两个数据库容器和两个客户端容器，客户端**经网络**用密码登录（与后端一样走 TCP 和密码认证；容器内本机连接在官方镜像里是 trust，测不出密码），核对：
+`verify.py` 只需要 Python 和 Docker。它建一个网络，起三个数据库容器和三个客户端容器，客户端**经网络**用密码登录（与后端一样走 TCP 和密码认证；容器内本机连接在官方镜像里是 trust，测不出密码），核对：
 1. 三个账号能登录、错误密码被拒；`bi_reader` 按 ADR-006 第一节的各项检查都为空，`bi_writer` 只有 `sample.feedback` 一项；真实写入：reader 不能 INSERT / 建表，writer 能 INSERT `feedback`（事务里做完回滚），不能 UPDATE、不能写别的表。
-2. MySQL 时区表已加载，`bi_reader` 能 `SET time_zone = 'Asia/Shanghai'`。
-3. 两库的表、列、系统类型与 `expected.json` 一致。
-4. 两库跑同一组查询（行数、特殊字符串、合计、NULL 数、按维度分组、年/季/月/周/天截断、`paid_at` 两种时区、全部过滤用例和日期过滤用例（`paid_at` 的两种时区各跑一次）、边界行及其截断和 `paid_at` 取值），两库结果相同且等于 `expected.json`。
-5. 平均值：`AVG(quantity)`、`AVG(unit_price)`、`AVG(discount)`、`AVG(amount)` 按无分组、`region`、`order_date` 的月分别查，两库之间、各库与 `expected.json` 之间相对误差 ≤ 1e-9。MySQL 一侧先 `SET SESSION div_precision_increment = 30`（与后端连接初始化一致，ADR-007），并检查 `bi_reader` 能设置；另有一项反向检查：不设时 MySQL 与 PG 的差异 > 1e-9（MySQL 默认只多保留 4 位小数，实测约 1.4e-5），保证这个比较能抓住该缺陷。
+2. MySQL 和 MariaDB 时区表已加载，`bi_reader` 能 `SET time_zone = 'Asia/Shanghai'`。
+3. 三库的表、列、系统类型与 `expected.json` 一致。
+4. 三库跑同一组查询（行数、特殊字符串、合计、NULL 数、按维度分组、年/季/月/周/天截断、`paid_at` 两种时区、全部过滤用例和日期过滤用例（`paid_at` 的两种时区各跑一次）、边界行及其截断和 `paid_at` 取值），三库结果相同且等于 `expected.json`。
+5. 平均值：`AVG(quantity)`、`AVG(unit_price)`、`AVG(discount)`、`AVG(amount)` 按无分组、`region`、`order_date` 的月分别查，三库之间、各库与 `expected.json` 之间相对误差 ≤ 1e-9。MySQL 和 MariaDB 先 `SET SESSION div_precision_increment = 30`（与后端连接初始化一致，ADR-007），并检查 `bi_reader` 能设置；另有一项反向检查：不设时 MySQL 和 MariaDB 分别与 PG 的差异 > 1e-9（MySQL 默认只多保留 4 位小数，实测约 1.4e-5），保证这个比较能抓住该缺陷。
 6. 慢视图约 5 秒返回 1 行。
 
 结束时删掉容器和网络。网络和容器名带每次随机的运行 ID（`bi-sample-verify-<运行ID>-pg` 等），并打标签 `bi-sample-verify=<运行ID>`，所以同时跑两份、或上次被强杀留下残留，都不会撞名。残留要手动清：
@@ -171,9 +177,11 @@ docker rm -f -v $(docker ps -aq --filter label=bi-sample-verify)
 docker network rm $(docker network ls -q --filter label=bi-sample-verify)
 ```
 
-（这两条会连同正在跑的其他运行一起删，确认没有别的 `verify.py` 在跑再执行。）`--pg-image`、`--mysql-image` 可以换镜像（如以后加 MySQL 9.7 矩阵）。
+（这两条会连同正在跑的其他运行一起删，确认没有别的 `verify.py` 在跑再执行。）`--pg-image`、`--mysql-image`、`--mariadb-image` 可以换镜像（如以后加 MySQL 9.7 矩阵）。
 
-最近一次（2026-12-04，`postgres:18.7` + `mysql:8.4.13`，#103）：93/93 通过，全程约 27 秒；AVG 两库最大相对误差约 1.5e-17。此前（61 项时）两份同时跑、以及上一份 `--keep` 的容器还在时再跑，也都全部通过。
+## MariaDB 时区表与客户端
+
+在 `mariadb:11.4.14` 容器内实测，客户端是 `/usr/bin/mariadb`，时区工具是 `/usr/bin/mariadb-tzinfo-to-sql`。镜像默认会加载时区表。设 `MARIADB_INITDB_SKIP_TZINFO=1` 跳过镜像加载时，`00-timezone.sh` 也能补齐并通过上海时区换算检查。
 
 ## MySQL 时区表（[架构](../docs/03-设计/架构.md) §7 待核实项）
 
