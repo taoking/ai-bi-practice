@@ -12,9 +12,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.ZoneId;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -116,6 +119,15 @@ class QueryServiceTest {
 
     static QueryContext ctx(QueryEntry entry) {
         return new QueryContext(7, Role.VIEWER, entry);
+    }
+
+    static String expectedSha256(String sql) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(sql.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest, 0, 8);
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
     }
 
     // ---- the permission rewrite point (ADR-002 rule 3) -----------------------------------------
@@ -227,22 +239,26 @@ class QueryServiceTest {
         verifyNoInteractions(generator, executor);
     }
 
-    // ---- step 7: the log line (PRD §2.9) -------------------------------------------------------
+    // ---- step 7: the log line (PRD §2.9, CR-004) ------------------------------------------------
 
     @Test
-    void logsOneQueryExecutedLineWithoutParameterValues(CapturedOutput output) {
+    void logsOneQueryExecutedLineWithoutSqlTextOrParameterValues(CapturedOutput output) {
         service.run(IR, ctx(QueryEntry.DASHBOARD_CHART_DATA));
 
         List<String> lines = output.getAll().lines().filter(l -> l.contains("query.executed")).toList();
         assertThat(lines).hasSize(1);
-        // Plain text when run alone, ECS JSON (quotes escaped) once a Spring context has set up logging.
-        assertThat(lines.getFirst().replace("\\\"", "\"")).contains("entry=DASHBOARD_CHART_DATA", "datasourceId=42", "durationMs=",
-                "rowCount=2", "truncated=true", "paramCount=1", "sql=" + SQL.sql());
-        assertThat(output.getAll()).doesNotContain(SECRET_VALUE);
+        String line = lines.getFirst();
+        String expectedFp = expectedSha256(SQL.sql());
+        assertThat(line).containsPattern(
+                "query\\.executed entry=DASHBOARD_CHART_DATA datasourceId=42 sourceKind=TABLE"
+                        + " datasetId=- chartId=- dashboardId=- durationMs=\\d+ rowCount=2 truncated=true"
+                        + " paramCount=1 sqlLength=" + SQL.sql().length() + " sqlSha256=" + expectedFp);
+        assertThat(line).contains("INFO").doesNotContain("WARN");
+        assertThat(output.getAll()).doesNotContain("sql=", "SELECT", "sales_orders", "WHERE", SECRET_VALUE);
     }
 
     @Test
-    void aFailedQueryLogsTheCodeAndSqlStateButNoValues(CapturedOutput output) {
+    void aFailedQueryLogsTheCodeAndSqlStateWithoutSqlTextOrValues(CapturedOutput output) {
         SQLException cause = new SQLException("value \"" + SECRET_VALUE + "\" is wrong", "22P02");
         ApiException failed = new ApiException(ErrorCode.QUERY_FAILED, null, null, Map.of(), cause);
         when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenThrow(failed);
@@ -252,11 +268,15 @@ class QueryServiceTest {
         assertThat(output.getAll()).doesNotContain("query.executed");
         List<String> lines = output.getAll().lines().filter(l -> l.contains("query.failed")).toList();
         assertThat(lines).hasSize(1);
-        assertThat(lines.getFirst()).contains("entry=FIELD_VALUES", "datasourceId=42", "error=QUERY_FAILED",
-                "sqlState=22P02", "paramCount=1");
+        String line = lines.getFirst();
+        String expectedFp = expectedSha256(SQL.sql());
+        assertThat(line).containsPattern(
+                "query\\.failed entry=FIELD_VALUES datasourceId=42 sourceKind=TABLE"
+                        + " datasetId=- chartId=- dashboardId=- durationMs=\\d+ error=QUERY_FAILED"
+                        + " sqlState=22P02 paramCount=1 sqlLength=" + SQL.sql().length() + " sqlSha256=" + expectedFp);
         // PR #111 review: a failed query is a warning, in plain text and in ECS JSON alike.
-        assertThat(lines.getFirst()).contains("WARN").doesNotContain("INFO");
-        assertThat(output.getAll()).doesNotContain(SECRET_VALUE);
+        assertThat(line).contains("WARN").doesNotContain("INFO");
+        assertThat(output.getAll()).doesNotContain("sql=", "SELECT", "sales_orders", "WHERE", SECRET_VALUE);
     }
 
     @Test
@@ -269,17 +289,178 @@ class QueryServiceTest {
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.FIELD_VALUES))).isSameAs(failed);
 
-        assertThat(output.getAll()).contains("query.failed", "sqlState=").doesNotContain("22P02");
+        String line = output.getAll().lines().filter(l -> l.contains("query.failed")).findFirst().orElseThrow();
+        assertThat(line).contains("sourceKind=TABLE", "datasetId=-", "chartId=-", "dashboardId=-",
+                        "error=QUERY_FAILED", "sqlState= paramCount=1",
+                        "sqlLength=" + SQL.sql().length(), "sqlSha256=" + expectedSha256(SQL.sql()))
+                .doesNotContain("22P02", "sql=");
     }
 
     @Test
-    void unsupportedIrShapesFailBeforeExecution(CapturedOutput output) {
+    void unsupportedIrShapesFailBeforeExecutionWithNullSqlPlaceholders(CapturedOutput output) {
         when(generator.generate(any(), any())).thenThrow(new UnsupportedOperationException("SQL datasets arrive in Sprint 4"));
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA)))
                 .isInstanceOf(UnsupportedOperationException.class);
         verifyNoInteractions(executor);
-        assertThat(output.getAll()).contains("query.failed", "error=UnsupportedOperationException");
+        String line = output.getAll().lines().filter(l -> l.contains("query.failed")).findFirst().orElseThrow();
+        assertThat(line).containsPattern(
+                "query\\.failed entry=CHART_DATA datasourceId=42 sourceKind=TABLE"
+                        + " datasetId=- chartId=- dashboardId=- durationMs=\\d+"
+                        + " error=UnsupportedOperationException sqlState= paramCount=0 sqlLength=0 sqlSha256=-");
+        assertThat(output.getAll()).doesNotContain("sql=");
+    }
+
+    @Test
+    void logsStructuredIdentifiersAndRedactsSqlAcrossChartDatasetTableAndFieldEntries(CapturedOutput output) {
+        String sentinel = "SECRET_SQL_PHONE_13900139000";
+        String userSql = "SELECT region, amount FROM \"sample\".\"sales_orders\" WHERE phone = '" + sentinel + "'";
+        RenderedSql renderedSql = new RenderedSql("SELECT \"region\", SUM(\"amount\") FROM (" + userSql
+                + ") AS \"t\" GROUP BY \"region\"", List.of());
+        DatasetLookup.Dataset sqlDataset = new DatasetLookup.Dataset(DATASET, DATASOURCE, DatasetKind.SQL,
+                null, null, userSql, List.of(
+                        new DatasetLookup.Field(102, "region", 1, DataType.STRING, false, "大区",
+                                FieldRole.DIMENSION, null, false),
+                        new DatasetLookup.Field(103, "amount", 2, DataType.DECIMAL, false, "销售额",
+                                FieldRole.MEASURE, Aggregation.SUM, false)));
+        when(datasets.find(DATASET)).thenReturn(Optional.of(sqlDataset));
+        when(metadata.findTable(DATASOURCE, "sample", "docs")).thenReturn(Optional.of(DOCS));
+        when(generator.generate(any(), any())).thenReturn(renderedSql);
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+                .thenReturn(new ExecutionResult(List.of(List.of("华东", "100.00")), false));
+
+        JsonNode barSpec = JSON.readTree("""
+                {"specVersion": 1, "datasetId": %d, "chartType": "BAR",
+                 "dimensions": [{"fieldId": 102}],
+                 "measures": [{"fieldId": 103, "aggregation": "SUM"}]}
+                """.formatted(DATASET));
+
+        service.run(ChartQuery.preview(barSpec), new QueryContext(7, Role.EDITOR, QueryEntry.CHART_PREVIEW));
+        service.run(ChartQuery.data(barSpec), new QueryContext(7, Role.VIEWER, QueryEntry.CHART_DATA, 301L, null));
+        service.run(ChartQuery.dashboardData(barSpec, List.of()),
+                new QueryContext(7, Role.VIEWER, QueryEntry.DASHBOARD_CHART_DATA, 301L, 401L));
+        service.run(DATASET_PREVIEW, new QueryContext(7, Role.EDITOR, QueryEntry.DATASET_PREVIEW));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+                .thenReturn(new ExecutionResult(List.of(java.util.Arrays.asList(null, 1L, null)), false));
+        service.run(PREVIEW, new QueryContext(7, Role.EDITOR, QueryEntry.TABLE_PREVIEW));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+                .thenReturn(new ExecutionResult(List.of(List.of("华东")), false));
+        service.listFieldValues(FieldValuesQuery.dataset(DATASET, 102L, null),
+                new QueryContext(7, Role.EDITOR, QueryEntry.FIELD_VALUES));
+        service.listFieldValues(FieldValuesQuery.dashboardFilter(DATASET, 102L, null),
+                new QueryContext(7, Role.VIEWER, QueryEntry.DASHBOARD_FILTER_VALUES, null, 401L));
+
+        List<String> executed = output.getAll().lines().filter(l -> l.contains("query.executed")).toList();
+        assertThat(executed).hasSize(7);
+        String tail = "paramCount=0 sqlLength=" + renderedSql.sql().length()
+                + " sqlSha256=" + expectedSha256(renderedSql.sql());
+        assertThat(executed.get(0)).contains("entry=CHART_PREVIEW datasourceId=42 sourceKind=SQL"
+                + " datasetId=99 chartId=- dashboardId=-", tail);
+        assertThat(executed.get(1)).contains("entry=CHART_DATA datasourceId=42 sourceKind=SQL"
+                + " datasetId=99 chartId=301 dashboardId=-", tail);
+        assertThat(executed.get(2)).contains("entry=DASHBOARD_CHART_DATA datasourceId=42 sourceKind=SQL"
+                + " datasetId=99 chartId=301 dashboardId=401", tail);
+        assertThat(executed.get(3)).contains("entry=DATASET_PREVIEW datasourceId=42 sourceKind=SQL"
+                + " datasetId=99 chartId=- dashboardId=-", tail);
+        assertThat(executed.get(4)).contains("entry=TABLE_PREVIEW datasourceId=42 sourceKind=TABLE"
+                + " datasetId=- chartId=- dashboardId=-", tail);
+        assertThat(executed.get(5)).contains("entry=FIELD_VALUES datasourceId=42 sourceKind=SQL"
+                + " datasetId=99 chartId=- dashboardId=-", tail);
+        assertThat(executed.get(6)).contains("entry=DASHBOARD_FILTER_VALUES datasourceId=42 sourceKind=SQL"
+                + " datasetId=99 chartId=- dashboardId=401", tail);
+        assertThat(output.getAll()).doesNotContain("sql=", "SELECT", "sales_orders", sentinel);
+    }
+
+    @Test
+    void runDynamicLogsStructuredMetricsAndRedactsSqlOnSuccessAndFailure(CapturedOutput output) {
+        String sentinel = "SECRET_DRYRUN_LITERAL_9981";
+        String rawSql = "SELECT region FROM \"sample\".\"sales_orders\" WHERE phone = '" + sentinel + "';";
+        String wrappedSql = "SELECT * FROM (SELECT region FROM \"sample\".\"sales_orders\" WHERE phone = '"
+                + sentinel + "') AS \"t\" LIMIT 101";
+        RenderedSql rendered = new RenderedSql(wrappedSql, List.of());
+        when(generator.generate(any(), any())).thenReturn(rendered);
+
+        List<InferredColumn> cols = List.of(new InferredColumn("region", 1, "varchar", DataType.STRING, false));
+        when(executor.executeDynamic(any(), any(), eq(100), any(), any(), any()))
+                .thenReturn(new DynamicExecutionResult(cols, List.of(List.of("华东")), true));
+        when(executor.executeDynamic(any(), any(), eq(0), any(), any(), any()))
+                .thenReturn(new DynamicExecutionResult(cols, List.of(), false));
+
+        // 1. SQL_DRY_RUN success
+        service.run(new SqlDryRunQuery(DATASOURCE, rawSql), new QueryContext(1, Role.ADMIN, QueryEntry.SQL_DRY_RUN));
+        // 2. SQL_FIELD_INFERENCE success (rowCount is always 0)
+        service.inferSqlColumns(new SqlFieldInferenceQuery(DATASOURCE, rawSql),
+                new QueryContext(1, Role.ADMIN, QueryEntry.SQL_FIELD_INFERENCE));
+
+        // 3. SQL_DRY_RUN execution failure
+        ApiException dbFail = new ApiException(ErrorCode.QUERY_FAILED, "bad col", new QueryFailedDetails("42703"),
+                Map.of(), new SQLException("column bad_col does not exist: " + sentinel, "42703"));
+        when(executor.executeDynamic(any(), any(), eq(100), any(), any(), any())).thenThrow(dbFail);
+        assertThatThrownBy(() -> service.run(new SqlDryRunQuery(DATASOURCE, rawSql),
+                new QueryContext(1, Role.ADMIN, QueryEntry.SQL_DRY_RUN))).isSameAs(dbFail);
+
+        // 4. SQL_FIELD_INFERENCE generation failure (sql == null boundary)
+        when(generator.generate(any(), any())).thenThrow(new IllegalStateException("render failure"));
+        assertThatThrownBy(() -> service.inferSqlColumns(new SqlFieldInferenceQuery(DATASOURCE, rawSql),
+                new QueryContext(1, Role.ADMIN, QueryEntry.SQL_FIELD_INFERENCE)))
+                .isInstanceOf(IllegalStateException.class);
+
+        String expectedFp = expectedSha256(wrappedSql);
+        List<String> executed = output.getAll().lines().filter(l -> l.contains("query.executed")).toList();
+        assertThat(executed).hasSize(2);
+        assertThat(executed.get(0)).containsPattern(
+                "query\\.executed entry=SQL_DRY_RUN datasourceId=42 sourceKind=SQL"
+                        + " datasetId=- chartId=- dashboardId=- durationMs=\\d+ rowCount=1 truncated=true"
+                        + " paramCount=0 sqlLength=" + wrappedSql.length() + " sqlSha256=" + expectedFp);
+        assertThat(executed.get(1)).containsPattern(
+                "query\\.executed entry=SQL_FIELD_INFERENCE datasourceId=42 sourceKind=SQL"
+                        + " datasetId=- chartId=- dashboardId=- durationMs=\\d+ rowCount=0 truncated=false"
+                        + " paramCount=0 sqlLength=" + wrappedSql.length() + " sqlSha256=" + expectedFp);
+
+        List<String> failed = output.getAll().lines().filter(l -> l.contains("query.failed")).toList();
+        assertThat(failed).hasSize(2);
+        assertThat(failed.get(0)).contains("WARN").doesNotContain("INFO").containsPattern(
+                "query\\.failed entry=SQL_DRY_RUN datasourceId=42 sourceKind=SQL"
+                        + " datasetId=- chartId=- dashboardId=- durationMs=\\d+ error=QUERY_FAILED"
+                        + " sqlState=42703 paramCount=0 sqlLength=" + wrappedSql.length() + " sqlSha256=" + expectedFp);
+        assertThat(failed.get(1)).contains("WARN").doesNotContain("INFO").containsPattern(
+                "query\\.failed entry=SQL_FIELD_INFERENCE datasourceId=42 sourceKind=SQL"
+                        + " datasetId=- chartId=- dashboardId=- durationMs=\\d+ error=IllegalStateException"
+                        + " sqlState= paramCount=0 sqlLength=0 sqlSha256=-");
+
+        assertThat(output.getAll()).doesNotContain("sql=", "SELECT", "sales_orders", sentinel);
+    }
+
+    @Test
+    void sqlSha256MatchesUnsalted16LowerHexAndIsDeterministic() {
+        String sqlAscii = "SELECT \"region\" FROM \"sample\".\"sales_orders\" LIMIT 101";
+        String sqlUtf8 = "SELECT \"region\" FROM \"sample\".\"sales_orders\" WHERE \"region\" = '华东'";
+
+        String fp1 = QueryService.sqlSha256(sqlAscii);
+        String fp2 = QueryService.sqlSha256(sqlAscii);
+        String fpUtf8 = QueryService.sqlSha256(sqlUtf8);
+
+        assertThat(fp1).matches("[0-9a-f]{16}").isEqualTo(fp2).isEqualTo(expectedSha256(sqlAscii));
+        assertThat(fpUtf8).matches("[0-9a-f]{16}").isEqualTo(expectedSha256(sqlUtf8)).isNotEqualTo(fp1);
+    }
+
+    @Test
+    void queryContextSupportsOptionalResourceIdsAndBackwardCompatibleConstructor() {
+        QueryContext compat = new QueryContext(7, Role.VIEWER, QueryEntry.CHART_PREVIEW);
+        assertThat(compat.chartId()).isNull();
+        assertThat(compat.dashboardId()).isNull();
+
+        QueryContext full = new QueryContext(7, Role.VIEWER, QueryEntry.DASHBOARD_CHART_DATA, 11L, 22L);
+        assertThat(full.userId()).isEqualTo(7);
+        assertThat(full.role()).isEqualTo(Role.VIEWER);
+        assertThat(full.entry()).isEqualTo(QueryEntry.DASHBOARD_CHART_DATA);
+        assertThat(full.chartId()).isEqualTo(11L);
+        assertThat(full.dashboardId()).isEqualTo(22L);
+
+        assertThatThrownBy(() -> new QueryContext(7, null, QueryEntry.CHART_DATA, 1L, null))
+                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new QueryContext(7, Role.VIEWER, null, 1L, null))
+                .isInstanceOf(NullPointerException.class);
     }
 
     // ---- table preview (US-17): run(QueryRequest, ...) -----------------------------------------------

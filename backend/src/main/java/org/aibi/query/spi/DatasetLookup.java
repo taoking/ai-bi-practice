@@ -38,6 +38,15 @@ public interface DatasetLookup {
         public Optional<Field> field(long fieldId) {
             return fields.stream().filter(f -> f.id() == fieldId).findFirst();
         }
+
+        /** Leaves stored SQL text out: it must not reach logs or exception messages (CR-004 §4.3). */
+        @Override
+        public String toString() {
+            return "Dataset[id=" + id + ", datasourceId=" + datasourceId + ", kind=" + kind
+                    + ", schema=" + schema + ", table=" + table
+                    + ", sqlLength=" + (sql == null ? "null" : sql.length())
+                    + ", fields=" + fields + "]";
+        }
     }
 
     /**

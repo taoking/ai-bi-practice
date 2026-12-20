@@ -1,7 +1,6 @@
 package org.aibi.query.sqlguard;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -137,7 +136,8 @@ public class SqlGuard {
             String message = details != null && details.line() != null && details.column() != null
                     ? "SQL 解析失败（第 " + details.line() + " 行第 " + details.column() + " 列）"
                     : ErrorCode.SQL_PARSE_ERROR.defaultMessage();
-            throw new ApiException(ErrorCode.SQL_PARSE_ERROR, message, details, Map.of(), ex);
+            // CR-004: omit JSQLParserException cause so DEBUG logs never leak SQL tokens/literals from ParseException.
+            throw new ApiException(ErrorCode.SQL_PARSE_ERROR, message, details);
         }
     }
 

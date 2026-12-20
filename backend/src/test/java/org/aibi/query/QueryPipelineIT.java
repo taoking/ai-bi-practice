@@ -214,9 +214,12 @@ class QueryPipelineIT {
 
         assertThat(result.rows()).containsExactly(List.of(0L));
         String executed = output.getAll().lines().filter(l -> l.contains("query.executed")).reduce("", (a, b) -> b);
-        assertThat(executed).contains("entry=FIELD_VALUES", "datasourceId=" + utcDatasource, "rowCount=1",
-                "truncated=false", "paramCount=1", "WHERE");
-        // PRD §2.9: no parameter values in the log.
+        assertThat(executed).containsPattern(
+                "query\\.executed entry=FIELD_VALUES datasourceId=" + utcDatasource
+                        + " sourceKind=TABLE datasetId=- chartId=- dashboardId=- durationMs=\\d+"
+                        + " rowCount=1 truncated=false paramCount=1 sqlLength=[1-9]\\d* sqlSha256=[0-9a-f]{16}");
+        // PRD §2.9, CR-004: no SQL text or parameter values in the log.
+        assertThat(executed).doesNotContain("sql=", "WHERE", "SELECT", "sales_orders");
         assertThat(output.getAll()).doesNotContain("OR '1'='1", "OR \\u00271\\u0027");
     }
 

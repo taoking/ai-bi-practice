@@ -21,10 +21,10 @@ public record RenderedSql(String sql, List<Object> params) {
         params = Collections.unmodifiableList(copy);
     }
 
-    /** Leaves the values out: they must not reach logs or exception messages. */
+    /** Leaves SQL text and bind values out: neither may reach logs or exception messages (PRD §2.9, CR-004). */
     @Override
     public String toString() {
-        return "RenderedSql[sql=" + sql + ", params=" + params.size() + "]";
+        return "RenderedSql[length=" + sql.length() + ", params=" + params.size() + "]";
     }
 
     /**

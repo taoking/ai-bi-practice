@@ -127,6 +127,30 @@ class SqlGuardTest {
         SqlParseErrorDetails details = (SqlParseErrorDetails) ex.details();
         assertThat(details.line()).isEqualTo(4);
         assertThat(details.column()).isEqualTo(3);
+        assertThat(ex.getCause()).isNull();
+    }
+
+    @Test
+    void parseErrorOmitsParserCauseAndNeverLeaksSqlLiteralsInMessage() {
+        String sentinel = "SECRET_CUSTOMER_PHONE_13800138000";
+        String sql = "SELECT '" + sentinel + "' + FROM public.orders";
+
+        ApiException ex = catchThrowableOfType(ApiException.class,
+                () -> guard.validate(sql, DatabaseKind.POSTGRESQL));
+
+        assertThat(ex).isNotNull();
+        assertThat(ex.code()).isEqualTo(ErrorCode.SQL_PARSE_ERROR);
+        // CR-004: JSQLParserException must not be attached as cause, preventing SQL token/literal leaks at DEBUG level.
+        assertThat(ex.getCause()).isNull();
+        assertThat(ex.getMessage())
+                .startsWith("SQL 解析失败")
+                .doesNotContain(sentinel)
+                .doesNotContain("SELECT")
+                .doesNotContain("public.orders");
+        assertThat(ex.details()).isInstanceOf(SqlParseErrorDetails.class);
+        SqlParseErrorDetails details = (SqlParseErrorDetails) ex.details();
+        assertThat(details.line()).isEqualTo(1);
+        assertThat(details.column()).isGreaterThan(0);
     }
 
     @Test

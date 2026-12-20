@@ -79,4 +79,12 @@ public record SqlLocationContext(String rawSql, String trimmedSql, int subqueryS
         }
         return leadingNewlines() + wrappedLine;
     }
+
+    /** Leaves raw and trimmed SQL text out: neither may reach logs or exception messages (CR-004 §4.3). */
+    @Override
+    public String toString() {
+        return "SqlLocationContext[rawSqlLength=" + rawSql.length()
+                + ", trimmedSqlLength=" + trimmedSql.length()
+                + ", subqueryStartInWrapped=" + subqueryStartInWrapped + "]";
+    }
 }
