@@ -7,6 +7,8 @@ import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -29,6 +31,8 @@ import org.aibi.common.error.VersionConflictException;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.security.Role;
+import org.aibi.common.type.DataType;
+import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.QueryService;
 import org.aibi.query.request.ChartQuery;
 import org.aibi.query.request.ExtraFilter;
@@ -37,6 +41,8 @@ import org.aibi.query.request.FieldValuesQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.result.FieldValues;
+import org.aibi.query.result.GeneratedSql;
+import org.aibi.query.result.GeneratedSqlParam;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.spec.ChartSpecErrorReason;
 import org.aibi.query.spec.ChartType;
@@ -53,8 +59,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Unit tests for {@link DashboardService}: CRUD order, ownership &amp; version checks, concurrent FK violation
- * translations (架构 §2.5.4), chart data execution with {@code ExtraFilterException} mapping and
- * {@code ignoredFilterIds}, and filter value enumeration including {@code DATE_RANGE} 400 rejection.
+ * translations (架构 §2.5.4), chart data execution and its SQL with {@code ExtraFilterException}
+ * mapping and {@code ignoredFilterIds}, and filter value enumeration including {@code DATE_RANGE} 400 rejection.
  */
 class DashboardServiceTest {
 
@@ -204,6 +210,63 @@ class DashboardServiceTest {
                 .satisfies(e -> assertThat(((ValidationFailedException) e).fieldErrors())
                         .containsExactly(new FieldErrorItem("filterValues[0].values[0]",
                                 FieldErrorItem.TYPE_MISMATCH, "值应为字符串")));
+    }
+
+    @Test
+    void getChartSqlGeneratesTheVeryQueryGetChartDataRunsAndNeverRunsIt() {
+        Dashboard dashboard = new Dashboard(5L, "看板", null,
+                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4))),
+                new DashboardFiltersJson(List.of(
+                        new DashboardFilter("f-region", "区域", DashboardFilterType.SELECT, false, 10L, 101L, List.of(), List.of()),
+                        new DashboardFilter("f-date", "日期", DashboardFilterType.DATE_RANGE, false, 10L, 105L, List.of(), List.of()),
+                        new DashboardFilter("f-other", "其他", DashboardFilterType.SELECT, false, 20L, 201L, List.of(), List.of()))),
+                10L, 0L, NOW, NOW);
+        when(repository.findById(5L)).thenReturn(Optional.of(dashboard));
+        when(repository.findById(99L)).thenReturn(Optional.empty());
+        when(queries.containsChart(5L, 1L)).thenReturn(true);
+        when(charts.find(1L)).thenReturn(Optional.of(new ChartSnapshot(1L, "图1", ChartType.KPI, 10L, 10L,
+                JSON.readTree("{\"specVersion\":1,\"chartType\":\"KPI\",\"datasetId\":10}"))));
+        GeneratedSql generated = new GeneratedSql("SELECT ?", List.of(new GeneratedSqlParam(1, DataType.STRING, "华东")),
+                DatabaseKind.MYSQL, "Asia/Shanghai", 7, "0123456789abcdef");
+        when(queryService.generateSql(any(), any())).thenReturn(generated);
+
+        DashboardRequests.ChartData request = new DashboardRequests.ChartData(List.of(
+                new DashboardRequests.FilterValueInput("f-other", List.of(JSON.readTree("\"X\""))),
+                new DashboardRequests.FilterValueInput("f-region", List.of(JSON.readTree("\"华东\""))),
+                new DashboardRequests.FilterValueInput("f-date",
+                        List.of(JSON.readTree("null"), JSON.readTree("\"2026-01-31\"")))));
+
+        // No owner check: editorB does not own the dashboard.
+        assertThat(service.getChartSql(5L, 1L, request, editorB)).isEqualTo(new GeneratedSql("SELECT ?",
+                generated.params(), DatabaseKind.MYSQL, "Asia/Shanghai", 7, "0123456789abcdef", List.of("f-other")));
+        assertThat(service.getChartSql(5L, 1L, new DashboardRequests.ChartData(null), editorB).ignoredFilterIds())
+                .isEmpty();
+        verify(queryService, never()).run(any(), any());
+
+        ArgumentCaptor<ChartQuery> sqlQuery = ArgumentCaptor.forClass(ChartQuery.class);
+        ArgumentCaptor<QueryContext> sqlContext = ArgumentCaptor.forClass(QueryContext.class);
+        verify(queryService, times(2)).generateSql(sqlQuery.capture(), sqlContext.capture());
+        when(queryService.run(any(), any())).thenReturn(new QueryResult(List.of(), List.of(), false, 7));
+        service.getChartData(5L, 1L, request, editorB);
+        verify(queryService).run(sqlQuery.getAllValues().getFirst(), sqlContext.getAllValues().getFirst());
+        assertThat(sqlQuery.getAllValues().getFirst().extraFilters()).containsExactly(
+                new ExtraFilter(101L, FilterOperator.EQ, List.of("华东"), 1),
+                new ExtraFilter(105L, FilterOperator.LTE, List.of("2026-01-31"), 2));
+
+        // The single bound came from position 1 of the submitted values.
+        when(queryService.generateSql(any(), any())).thenThrow(
+                new ExtraFilterException(2, 0, ChartSpecErrorReason.VALUE_TYPE_MISMATCH, "值类型不符"));
+        assertThatThrownBy(() -> service.getChartSql(5L, 1L, request, editorB))
+                .isInstanceOfSatisfying(ValidationFailedException.class, e -> assertThat(e.fieldErrors())
+                        .containsExactly(new FieldErrorItem("filterValues[2].values[1]",
+                                FieldErrorItem.TYPE_MISMATCH, "值类型不符")));
+
+        for (long[] missing : new long[][]{{99L, 1L}, {5L, 2L}}) {
+            assertThatThrownBy(() -> service.getChartSql(missing[0], missing[1], request, editorB))
+                    .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.details())
+                            .isEqualTo(new NotFoundDetails(missing[0] == 99L
+                                    ? NotFoundDetails.ResourceType.DASHBOARD : NotFoundDetails.ResourceType.CHART)));
+        }
     }
 
     @Test

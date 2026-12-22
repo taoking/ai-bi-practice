@@ -194,7 +194,7 @@ class ChartSqlIT {
         long missing = 999_999_999L;
         for (ApiClient client : List.of(admin, viewer)) {
             assertError(client.send(post(PREVIEW_SQL, Map.of())), 400, "VALIDATION_FAILED");
-            assertThat(client.send(get("/api/charts/abc/sql")).statusCode()).isEqualTo(400);
+            assertError(client.send(get("/api/charts/abc/sql")), 400, "BAD_REQUEST");
         }
         assertError(admin.send(new ApiClient(port).request(PREVIEW_SQL).header("Content-Type", "text/plain")
                 .POST(HttpRequest.BodyPublishers.ofString("{}"))), 415, "UNSUPPORTED_MEDIA_TYPE");

@@ -117,6 +117,7 @@ class OpenApiExportIT {
         assertThat(api.at("/paths/~1api~1dashboards~1{id}/put").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1dashboards~1{id}/delete").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1dashboards~1{id}~1charts~1{chartId}~1data/post").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1dashboards~1{id}~1charts~1{chartId}~1sql/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1dashboards~1{id}~1filters~1{filterId}~1values/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1error").isMissingNode()).isTrue();
         int operationCount = 0;
@@ -127,7 +128,7 @@ class OpenApiExportIT {
                 }
             }
         }
-        assertThat(operationCount).isEqualTo(49);
+        assertThat(operationCount).isEqualTo(50);
         JsonNode cell = api.at("/components/schemas/" + QueryResult.class.getName() + "/properties/rows/items/items/type");
         assertThat(cell.isArray()).as("QueryResult cell type: %s", cell).isTrue();
         assertThat(cell.values().stream().map(JsonNode::asString).toList()).containsExactlyElementsOf(CELL_TYPES);
