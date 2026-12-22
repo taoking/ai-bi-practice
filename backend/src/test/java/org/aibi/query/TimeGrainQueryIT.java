@@ -297,7 +297,7 @@ class TimeGrainQueryIT {
                 ColumnRef.of("n", DataType.DATE))).outputs();
 
         List<List<Object>> rows = executor.execute(handle, new RenderedSql(sql, List.of()), outputs, 1,
-                Duration.ofSeconds(5), Role.EDITOR).rows();
+                Duration.ofSeconds(5), Role.EDITOR, null).rows();
 
         assertThat(rows).containsExactly(row(LocalDate.parse(bucket), null));
     }

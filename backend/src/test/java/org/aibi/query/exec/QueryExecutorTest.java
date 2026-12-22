@@ -21,7 +21,9 @@ import java.sql.Statement;
 import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.time.ZoneId;
+import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
@@ -34,8 +36,13 @@ import org.aibi.datasource.pool.DatasourcePoolRegistry;
 import org.aibi.datasource.session.ReadOnlySession;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Projection;
+import org.aibi.query.ir.Source;
 import org.aibi.query.sql.render.RenderedSql;
+import org.aibi.query.sqlguard.SqlGuard;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.InOrder;
 
 /** What the executor decides before and around the database; the database side is in {@code QueryPipelineIT}. */
@@ -46,6 +53,9 @@ class QueryExecutorTest {
     static final List<Projection.Output> ONE_COLUMN =
             new Projection.Detail(List.of(ColumnRef.of("region", DataType.STRING))).outputs();
     static final Duration TIMEOUT = Duration.ofSeconds(5);
+    static final Source TABLE = new Source.Table("sample", "regions");
+    static final Source SQL_DATASET = new Source.SqlDataset(
+            new SqlGuard().validate("SELECT region FROM \"sample\".\"regions\"", DatabaseKind.POSTGRESQL));
 
     DatasourcePoolRegistry pools = mock(DatasourcePoolRegistry.class);
     QueryExecutor executor = new QueryExecutor(pools, new JdbcResultMapper());
@@ -55,9 +65,9 @@ class QueryExecutorTest {
         RenderedSql tooFewParams = new RenderedSql("SELECT \"region\" FROM t WHERE a = ? AND b = ?", List.of("x"));
         RenderedSql tooManyParams = new RenderedSql("SELECT \"region?\" FROM t", List.of("x"));
 
-        assertThatThrownBy(() -> executor.execute(HANDLE, tooFewParams, ONE_COLUMN, 10, TIMEOUT, Role.EDITOR))
+        assertThatThrownBy(() -> executor.execute(HANDLE, tooFewParams, ONE_COLUMN, 10, TIMEOUT, Role.EDITOR, TABLE))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("2 placeholders but 1 parameters");
-        assertThatThrownBy(() -> executor.execute(HANDLE, tooManyParams, ONE_COLUMN, 10, TIMEOUT, Role.EDITOR))
+        assertThatThrownBy(() -> executor.execute(HANDLE, tooManyParams, ONE_COLUMN, 10, TIMEOUT, Role.EDITOR, TABLE))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("0 placeholders but 1 parameters");
         verifyNoInteractions(pools);
     }
@@ -66,9 +76,9 @@ class QueryExecutorTest {
     void anOutOfRangeLimitIsRejectedBeforeBorrowing() {
         RenderedSql sql = new RenderedSql("SELECT \"region\" FROM t", List.of());
 
-        assertThatThrownBy(() -> executor.execute(HANDLE, sql, ONE_COLUMN, -1, TIMEOUT, Role.EDITOR))
+        assertThatThrownBy(() -> executor.execute(HANDLE, sql, ONE_COLUMN, -1, TIMEOUT, Role.EDITOR, TABLE))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> executor.execute(HANDLE, sql, ONE_COLUMN, Integer.MAX_VALUE, TIMEOUT, Role.EDITOR))
+        assertThatThrownBy(() -> executor.execute(HANDLE, sql, ONE_COLUMN, Integer.MAX_VALUE, TIMEOUT, Role.EDITOR, TABLE))
                 .isInstanceOf(IllegalArgumentException.class);
         verifyNoInteractions(pools);
     }
@@ -77,20 +87,27 @@ class QueryExecutorTest {
     void noFreeConnectionIsQueryBusy() throws SQLException {
         when(pools.borrow(3)).thenThrow(new SQLTransientConnectionException("ds-3 - Connection is not available"));
 
-        assertThatThrownBy(() -> executor.execute(HANDLE, new RenderedSql("SELECT 1", List.of()), ONE_COLUMN, 1, TIMEOUT, Role.EDITOR))
+        assertThatThrownBy(() -> executor.execute(HANDLE, new RenderedSql("SELECT 1", List.of()), ONE_COLUMN, 1, TIMEOUT, Role.EDITOR, TABLE))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.QUERY_BUSY));
     }
 
-    // ---- error mapping (架构 §2.6.3, ADR-006 §3): the dialect's mapError, message by role ---------
+    // ---- error mapping (架构 §2.6.3, ADR-006 §3): the dialect's mapError, message by role and source ---
 
     static final DatasourceHandle MYSQL_HANDLE = new DatasourceHandle(4, DatabaseKind.MYSQL, ZoneId.of("UTC"),
             new ConnectionIdentity("mysql.example", 3306, "sample", "bi_reader"));
 
+    static final DatasourceHandle MARIADB_HANDLE = new DatasourceHandle(5, DatabaseKind.MARIADB, ZoneId.of("UTC"),
+            new ConnectionIdentity("maria.example", 3306, "sample", "bi_reader"));
+
     ApiException failure(DatasourceHandle handle, SQLException cause, Role role) throws SQLException {
+        return failure(handle, cause, role, TABLE);
+    }
+
+    ApiException failure(DatasourceHandle handle, SQLException cause, Role role, Source source) throws SQLException {
         // doThrow: re-stubbing with when(...) would call the previous stub, which throws.
         doThrow(cause).when(pools).borrow(handle.id());
         try {
-            executor.execute(handle, new RenderedSql("SELECT 1", List.of()), ONE_COLUMN, 1, TIMEOUT, role);
+            executor.execute(handle, new RenderedSql("SELECT 1", List.of()), ONE_COLUMN, 1, TIMEOUT, role, source);
         } catch (ApiException e) {
             assertThat(e.getCause()).isSameAs(cause);
             return e;
@@ -156,6 +173,82 @@ class QueryExecutorTest {
 
         assertThat(e.getMessage()).isEqualTo(ErrorCode.QUERY_FAILED.defaultMessage());
         assertThat(e.details()).isEqualTo(new QueryFailedDetails("XX000"));
+    }
+
+    // ---- SQL datasets: the text may quote the SQL, which only an ADMIN may see (#355) ------------
+
+    static Stream<Arguments> sqlDatasetErrors() {
+        return Stream.of(
+                Arguments.of(HANDLE, new SQLException("ERROR: invalid input syntax for type integer: \"leak\"", "22P02"),
+                        "22P02"),
+                Arguments.of(HANDLE, new SQLException("ERROR: column \"leak\" does not exist", "42703"), "42703"),
+                Arguments.of(HANDLE, new SQLException("ERROR: cannot execute leak in a read-only transaction", "25006"),
+                        "25006"),
+                Arguments.of(HANDLE, new SQLException(null, "XX000"), "XX000"),
+                Arguments.of(MYSQL_HANDLE, new SQLException("DOUBLE value is out of range in 'leak'", "22003", 1690),
+                        "1690"),
+                Arguments.of(MYSQL_HANDLE, new SQLException("Cannot execute leak in a READ ONLY transaction.", "25006",
+                        1792), "1792"),
+                Arguments.of(MARIADB_HANDLE, new SQLException("(conn=5) Unknown column 'leak' in 'SELECT'", "42S22",
+                        1054), "1054"),
+                // A driver-side error has no number.
+                Arguments.of(MARIADB_HANDLE, new SQLException("cannot convert 'leak'", "22018", 0), "22018"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("sqlDatasetErrors")
+    void anEditorGetsOnlyTheCodeOfASqlDatasetsError(DatasourceHandle handle, SQLException cause, String dbCode)
+            throws SQLException {
+        // An unknown source counts as a SQL dataset.
+        for (Source source : Arrays.asList(SQL_DATASET, null)) {
+            ApiException e = failure(handle, cause, Role.EDITOR, source);
+
+            assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+            assertThat(e.getMessage()).isEqualTo("SQL 数据集查询失败（数据库错误码 " + dbCode + "），请联系管理员处理");
+            assertThat(e.details()).isEqualTo(new QueryFailedDetails(dbCode));
+        }
+    }
+
+    @Test
+    void aSqlDatasetsErrorWithoutCodeHasNoDetailsForAnEditor() throws SQLException {
+        ApiException e = failure(HANDLE, new SQLException("something about 'leak'"), Role.EDITOR, SQL_DATASET);
+
+        assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+        assertThat(e.getMessage()).isEqualTo("SQL 数据集查询失败，请联系管理员处理");
+        assertThat(e.details()).isNull();
+    }
+
+    @Test
+    void aSqlDatasetsErrorIsUnchangedForAdminsAndViewers() throws SQLException {
+        SQLException cause = new SQLException("DOUBLE value is out of range in 'exp(leak)'", "22003", 1690);
+        ApiException admin = failure(MYSQL_HANDLE, cause, Role.ADMIN, SQL_DATASET);
+        ApiException readOnly = failure(MYSQL_HANDLE, new SQLException("READ ONLY", "25006", 1792), Role.ADMIN,
+                SQL_DATASET);
+        ApiException viewer = failure(MYSQL_HANDLE, cause, Role.VIEWER, SQL_DATASET);
+
+        assertThat(admin.getMessage()).isEqualTo("DOUBLE value is out of range in 'exp(leak)'");
+        assertThat(admin.details()).isEqualTo(new QueryFailedDetails("1690"));
+        assertThat(readOnly.getMessage()).isEqualTo("只读模式下不允许写操作");
+        assertThat(viewer.getMessage()).isEqualTo("图表取数失败，请联系图表所有者");
+        assertThat(viewer.details()).isNull();
+    }
+
+    /** Only ADMIN endpoints pass a location today; an EDITOR must not get the line even if another one starts to. */
+    @Test
+    void theErrorsLineIsForAdminsOnly() throws SQLException {
+        String userSql = "SELECT region\nFROM sample.regions";
+        RenderedSql sql = new RenderedSql("SELECT * FROM (" + userSql + ") AS `t` LIMIT 101", List.of());
+        SqlLocationContext location = SqlLocationContext.forWrapped(userSql, userSql, sql.sql());
+        doThrow(new SQLException("error near 'leak' at line 2", "42000", 1064)).when(pools).borrow(4);
+
+        assertThatThrownBy(() -> executor.executeDynamic(MYSQL_HANDLE, sql, 100, TIMEOUT, Role.ADMIN, SQL_DATASET, location))
+                .isInstanceOfSatisfying(ApiException.class,
+                        e -> assertThat(e.details()).isEqualTo(new QueryFailedDetails("1064", 2, null)));
+        assertThatThrownBy(() -> executor.executeDynamic(MYSQL_HANDLE, sql, 100, TIMEOUT, Role.EDITOR, SQL_DATASET, location))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.getMessage()).isEqualTo("SQL 数据集查询失败（数据库错误码 1064），请联系管理员处理");
+                    assertThat(e.details()).isEqualTo(new QueryFailedDetails("1064"));
+                });
     }
 
     @Test
@@ -238,7 +331,7 @@ class QueryExecutorTest {
         when(mapper.read(any(), anyInt(), any(), any(), any())).thenReturn("华东");
         QueryExecutor withFakeRows = new QueryExecutor(pools, mapper);
 
-        ExecutionResult result = withFakeRows.execute(HANDLE, sql, ONE_COLUMN, 2, TIMEOUT, Role.EDITOR);
+        ExecutionResult result = withFakeRows.execute(HANDLE, sql, ONE_COLUMN, 2, TIMEOUT, Role.EDITOR, TABLE);
 
         assertThat(result.rows()).hasSize(2);
         assertThat(result.truncated()).isTrue();
@@ -260,7 +353,7 @@ class QueryExecutorTest {
         FakeConnection fake = new FakeConnection(sql.sql(), 1);
         when(pools.borrow(3)).thenReturn(fake.connection);
 
-        ExecutionResult result = executor.execute(HANDLE, sql, ONE_COLUMN, 0, TIMEOUT, Role.EDITOR);
+        ExecutionResult result = executor.execute(HANDLE, sql, ONE_COLUMN, 0, TIMEOUT, Role.EDITOR, TABLE);
 
         assertThat(result.rows()).isEmpty();
         assertThat(result.truncated()).isTrue();
@@ -274,7 +367,7 @@ class QueryExecutorTest {
         ApiException notFound = new ApiException(ErrorCode.NOT_FOUND);
         when(pools.borrow(3)).thenThrow(notFound);
 
-        assertThatThrownBy(() -> executor.execute(HANDLE, new RenderedSql("SELECT 1", List.of()), ONE_COLUMN, 1, TIMEOUT, Role.EDITOR))
+        assertThatThrownBy(() -> executor.execute(HANDLE, new RenderedSql("SELECT 1", List.of()), ONE_COLUMN, 1, TIMEOUT, Role.EDITOR, TABLE))
                 .isSameAs(notFound);
     }
 
@@ -289,7 +382,7 @@ class QueryExecutorTest {
         when(pools.borrow(3)).thenReturn(fake.connection);
 
         // limit = 0 (field inference): reads no rows, sets maxRows = 1 (never 0 = unlimited), truncated = false
-        DynamicExecutionResult inferred = executor.executeDynamic(HANDLE, sql, 0, TIMEOUT, Role.ADMIN, null);
+        DynamicExecutionResult inferred = executor.executeDynamic(HANDLE, sql, 0, TIMEOUT, Role.ADMIN, SQL_DATASET, null);
         assertThat(inferred.columns()).hasSize(1);
         assertThat(inferred.columns().getFirst().columnName()).isEqualTo("region");
         assertThat(inferred.columns().getFirst().dataType()).isEqualTo(DataType.STRING);
@@ -305,7 +398,7 @@ class QueryExecutorTest {
         when(fakeDry.rs.getString(1)).thenReturn("华东", "华北");
         when(pools.borrow(3)).thenReturn(fakeDry.connection);
 
-        DynamicExecutionResult dry = executor.executeDynamic(HANDLE, sql, 2, TIMEOUT, Role.ADMIN, null);
+        DynamicExecutionResult dry = executor.executeDynamic(HANDLE, sql, 2, TIMEOUT, Role.ADMIN, SQL_DATASET, null);
         assertThat(dry.columns()).hasSize(1);
         assertThat(dry.rows()).containsExactly(List.of("华东"), List.of("华北"));
         assertThat(dry.truncated()).isTrue();

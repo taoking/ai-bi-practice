@@ -96,7 +96,7 @@ class QueryServiceGenerateSqlTest {
         when(datasets.find(TABLE_DATASET)).thenReturn(Optional.of(new DatasetLookup.Dataset(TABLE_DATASET, DATASOURCE,
                 DatasetKind.TABLE, "sample", "orders", null, fields())));
         useSqlDataset(USER_SQL);
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(), false));
     }
 
@@ -215,7 +215,7 @@ class QueryServiceGenerateSqlTest {
         service().run(request, ctx);
 
         ArgumentCaptor<RenderedSql> executed = ArgumentCaptor.forClass(RenderedSql.class);
-        verify(executor).execute(any(), executed.capture(), any(), eq(generated.limit()), any(), any());
+        verify(executor).execute(any(), executed.capture(), any(), eq(generated.limit()), any(), any(), any());
         assertThat(generated.sql()).isEqualTo(executed.getValue().sql());
         List<GeneratedSqlParam> bound = new ArrayList<>();
         for (Object value : executed.getValue().params()) {

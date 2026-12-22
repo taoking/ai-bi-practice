@@ -233,7 +233,7 @@ class QueryPipelineIT {
 
         ExecutionResult result = executor.execute(handle,
                 new RenderedSql("SELECT current_setting('transaction_read_only'), current_setting('statement_timeout')",
-                        List.of()), twoStrings, 1, Duration.ofSeconds(17), Role.EDITOR);
+                        List.of()), twoStrings, 1, Duration.ofSeconds(17), Role.EDITOR, null);
 
         assertThat(result.rows()).containsExactly(List.of("on", "17s"));
     }
@@ -244,7 +244,7 @@ class QueryPipelineIT {
         List<Projection.Output> count = new Projection.Detail(List.of(ColumnRef.of("n", DataType.INTEGER))).outputs();
 
         assertThatThrownBy(() -> executor.execute(handle, new RenderedSql("SELECT count(*) FROM pg_sleep(?)", List.of(3L)),
-                count, 1, Duration.ofMillis(300), Role.EDITOR))
+                count, 1, Duration.ofMillis(300), Role.EDITOR, null))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.QUERY_TIMEOUT));
     }
 
@@ -254,13 +254,13 @@ class QueryPipelineIT {
         List<Projection.Output> one = new Projection.Detail(List.of(ColumnRef.of("n", DataType.INTEGER))).outputs();
         RenderedSql missing = new RenderedSql("SELECT count(*) FROM sample.no_such_table", List.of());
 
-        assertThatThrownBy(() -> executor.execute(handle, missing, one, 1, Duration.ofSeconds(5), Role.EDITOR))
+        assertThatThrownBy(() -> executor.execute(handle, missing, one, 1, Duration.ofSeconds(5), Role.EDITOR, REGIONS))
                 .isInstanceOfSatisfying(ApiException.class, e -> {
                     assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
                     assertThat(e.getMessage()).contains("no_such_table").doesNotContain(SamplePg.host() + ":");
                     assertThat(e.details()).isEqualTo(new QueryFailedDetails("42P01"));
                 });
-        assertThatThrownBy(() -> executor.execute(handle, missing, one, 1, Duration.ofSeconds(5), Role.VIEWER))
+        assertThatThrownBy(() -> executor.execute(handle, missing, one, 1, Duration.ofSeconds(5), Role.VIEWER, REGIONS))
                 .isInstanceOfSatisfying(ApiException.class, e -> {
                     assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
                     assertThat(e.getMessage()).isEqualTo("图表取数失败，请联系图表所有者");

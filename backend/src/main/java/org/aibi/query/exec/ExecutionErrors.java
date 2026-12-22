@@ -13,19 +13,22 @@ import org.aibi.common.security.Role;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.session.ConnectionErrors;
+import org.aibi.query.ir.Source;
 import org.aibi.query.sql.dialect.Dialect;
 import org.postgresql.util.PSQLException;
 import org.postgresql.util.ServerErrorMessage;
 
 /**
  * A database error during execution as the client sees it (架构 §2.6.3, ADR-006 §3, PRD §2.4): the code from
- * {@link Dialect#mapError}, then message and details by code and role.
+ * {@link Dialect#mapError}, then message and details by code, role and source.
  * <ul>
- *   <li>{@code QUERY_FAILED}: VIEWER gets {@value #VIEWER_MESSAGE} and no details. Others get the database's text
- *       through {@link ConnectionErrors#sanitize} (no JDBC URL, host, port, user name) and
+ *   <li>{@code QUERY_FAILED}: VIEWER gets {@value #VIEWER_MESSAGE} and no details. ADMIN, and EDITOR on a table, get
+ *       the database's text through {@link ConnectionErrors#sanitize} (no JDBC URL, host, port, user name) and
  *       {@code details.dbCode} (plus {@code line} / {@code position} when available for SQL dry-run / inference);
  *       a write rejected by the read-only transaction (PG {@code 25006}, MySQL {@code 1792}) gets
- *       {@value #READ_ONLY_MESSAGE} instead of the text.</li>
+ *       {@value #READ_ONLY_MESSAGE} instead of the text. EDITOR on anything else gets a fixed message with the code
+ *       and only {@code details.dbCode}: the text may quote the SQL dataset's SQL, which an EDITOR must not see
+ *       (PRD US-33, #355).</li>
  *   <li>{@code QUERY_TIMEOUT}: the configured timeout in the message and in {@code details.timeoutSeconds}.</li>
  *   <li>{@code QUERY_BUSY}, {@code DATASOURCE_UNAVAILABLE}: the default message; the driver's text may name the
  *       host or hold the password and is not shown to anyone.</li>
@@ -35,6 +38,8 @@ import org.postgresql.util.ServerErrorMessage;
 final class ExecutionErrors {
 
     static final String VIEWER_MESSAGE = "图表取数失败，请联系图表所有者";
+    static final String SQL_DATASET_MESSAGE = "SQL 数据集查询失败（数据库错误码 %s），请联系管理员处理";
+    static final String SQL_DATASET_MESSAGE_WITHOUT_CODE = "SQL 数据集查询失败，请联系管理员处理";
     static final String READ_ONLY_MESSAGE = "只读模式下不允许写操作";
     static final String TIMEOUT_MESSAGE = "查询超时（%d 秒），请缩小范围";
 
@@ -45,16 +50,17 @@ final class ExecutionErrors {
     private ExecutionErrors() {
     }
 
-    static ApiException of(SQLException e, DatasourceHandle datasource, Role role, Duration timeout) {
-        return of(e, datasource, role, timeout, null);
-    }
-
-    static ApiException of(SQLException e, DatasourceHandle datasource, Role role, Duration timeout,
+    /**
+     * @param source   what the query reads; anything but a {@link Source.Table}, {@code null} included, counts as a
+     *                 SQL dataset
+     * @param location maps error positions to the SQL the user wrote, or {@code null}
+     */
+    static ApiException of(SQLException e, DatasourceHandle datasource, Source source, Role role, Duration timeout,
             SqlLocationContext location) {
         Dialect dialect = Dialect.forKind(datasource.kind());
         ErrorCode code = dialect.mapError(e);
         return switch (code) {
-            case QUERY_FAILED -> queryFailed(e, datasource, role, location);
+            case QUERY_FAILED -> queryFailed(e, datasource, source, role, location);
             case QUERY_TIMEOUT -> {
                 int seconds = timeoutSeconds(timeout);
                 yield new ApiException(code, TIMEOUT_MESSAGE.formatted(seconds), new QueryTimeoutDetails(seconds),
@@ -64,10 +70,17 @@ final class ExecutionErrors {
         };
     }
 
-    private static ApiException queryFailed(SQLException e, DatasourceHandle datasource, Role role,
+    private static ApiException queryFailed(SQLException e, DatasourceHandle datasource, Source source, Role role,
             SqlLocationContext location) {
         if (role == Role.VIEWER) {
             return new ApiException(ErrorCode.QUERY_FAILED, VIEWER_MESSAGE, null, Map.of(), e);
+        }
+        String dbCode = dbCode(e, datasource.kind());
+        if (!maySeeDatabaseText(role, source)) {
+            return dbCode == null
+                    ? new ApiException(ErrorCode.QUERY_FAILED, SQL_DATASET_MESSAGE_WITHOUT_CODE, null, Map.of(), e)
+                    : new ApiException(ErrorCode.QUERY_FAILED, SQL_DATASET_MESSAGE.formatted(dbCode),
+                            new QueryFailedDetails(dbCode), Map.of(), e);
         }
         String message;
         if (isReadOnlyViolation(e, datasource.kind())) {
@@ -78,7 +91,6 @@ final class ExecutionErrors {
                 message = null;
             }
         }
-        String dbCode = dbCode(e, datasource.kind());
         Integer line = null;
         Integer position = null;
         if (location != null) {
@@ -100,6 +112,11 @@ final class ExecutionErrors {
                 ? null
                 : new QueryFailedDetails(dbCode, line, position);
         return new ApiException(ErrorCode.QUERY_FAILED, message, details, Map.of(), e);
+    }
+
+    /** Denies by default (架构 §2.6.3): only ADMIN, or EDITOR on what is known to be a table. */
+    private static boolean maySeeDatabaseText(Role role, Source source) {
+        return role == Role.ADMIN || (role == Role.EDITOR && source instanceof Source.Table);
     }
 
     /** Whole seconds, rounded up, at least 1 (openapi.yaml {@code QueryTimeoutDetails}). */

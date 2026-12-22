@@ -19,8 +19,9 @@ import org.aibi.common.type.DataType;
 public record GeneratedSqlParam(int index, DataType type, String value) {
 
     /**
-     * Most digits PG {@code numeric} holds before the decimal point; MySQL and MariaDB hold fewer. The spec does not
-     * bound exponents, and {@code 1e999999999} written out in full would exhaust the heap.
+     * Most digits PG {@code numeric} holds before the decimal point; MySQL and MariaDB hold fewer. Only a backstop:
+     * specs and dashboard filters already reject such numbers ({@code JsonNumbers.fitsJsonb}, #256), but
+     * {@code 1e999999999} written out in full would exhaust the heap.
      */
     private static final int MAX_DECIMAL_SCALE = 131_072;
 

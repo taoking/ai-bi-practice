@@ -16,6 +16,7 @@ import org.aibi.datasource.pool.DatasourcePoolRegistry;
 import org.aibi.datasource.session.ReadOnlySession;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Projection;
+import org.aibi.query.ir.Source;
 import org.aibi.query.result.ColumnKind;
 import org.aibi.query.result.InferredColumn;
 import org.aibi.query.sql.render.RenderedSql;
@@ -44,6 +45,8 @@ public class QueryExecutor {
      * @param limit   rows to return; one more is fetched to set {@code truncated}
      * @param timeout statement timeout from configuration ({@code BI_QUERY_TIMEOUT_SECONDS}), never from the user
      * @param role    who runs the query: a VIEWER never sees the database's error text (架构 §2.6.3)
+     * @param source  what the query reads, after the policy: an EDITOR sees the error text only for a
+     *                {@link Source.Table} (架构 §2.6.3, #355)
      * @throws IllegalStateException when the SQL's placeholders do not match its parameters (checked before a
      *                               connection is borrowed) or the statement returns other columns: a bug, 500
      * @throws ApiException          {@code QUERY_BUSY}, {@code QUERY_TIMEOUT}, {@code DATASOURCE_UNAVAILABLE} or
@@ -52,7 +55,7 @@ public class QueryExecutor {
      *                               {@code CREDENTIAL_DECRYPT_FAILED} come from the pool unchanged
      */
     public ExecutionResult execute(DatasourceHandle datasource, RenderedSql sql, List<Projection.Output> columns,
-            int limit, Duration timeout, Role role) {
+            int limit, Duration timeout, Role role, Source source) {
         Objects.requireNonNull(timeout, "timeout");
         Objects.requireNonNull(role, "role");
         int placeholders = RenderedSql.placeholderCount(sql.sql());
@@ -67,7 +70,7 @@ public class QueryExecutor {
             return ReadOnlySession.withReadOnly(connection, datasource.kind(), timeout, datasource.timezone(),
                     c -> run(c, datasource, sql, columns, limit, timeout));
         } catch (SQLException e) {
-            throw ExecutionErrors.of(e, datasource, role, timeout);
+            throw ExecutionErrors.of(e, datasource, source, role, timeout, null);
         }
     }
 
@@ -77,7 +80,7 @@ public class QueryExecutor {
      * {@code ResultSetMetaData}, then reads up to {@code limit} rows using {@link ResultMapper}.
      */
     public DynamicExecutionResult executeDynamic(DatasourceHandle datasource, RenderedSql sql, int limit,
-            Duration timeout, Role role, SqlLocationContext location) {
+            Duration timeout, Role role, Source source, SqlLocationContext location) {
         Objects.requireNonNull(timeout, "timeout");
         Objects.requireNonNull(role, "role");
         int placeholders = RenderedSql.placeholderCount(sql.sql());
@@ -92,7 +95,7 @@ public class QueryExecutor {
             return ReadOnlySession.withReadOnly(connection, datasource.kind(), timeout, datasource.timezone(),
                     c -> runDynamic(c, datasource, sql, limit, timeout));
         } catch (SQLException e) {
-            throw ExecutionErrors.of(e, datasource, role, timeout, location);
+            throw ExecutionErrors.of(e, datasource, source, role, timeout, location);
         }
     }
 

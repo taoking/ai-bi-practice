@@ -464,7 +464,7 @@ class CrossDbQueryIT {
 
         CompletableFuture<Throwable> outcome = CompletableFuture.supplyAsync(() -> {
             try {
-                executor.execute(handle, sql, count, 1, Duration.ofSeconds(2), Role.EDITOR);
+                executor.execute(handle, sql, count, 1, Duration.ofSeconds(2), Role.EDITOR, null);
                 return null;
             } catch (Throwable t) {
                 return t;
