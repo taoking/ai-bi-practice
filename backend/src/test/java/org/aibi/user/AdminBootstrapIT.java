@@ -5,10 +5,12 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.aibi.BiApplication;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.SpringApplication;
@@ -18,6 +20,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -25,7 +28,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * PRD US-01 across real application starts on one database (架构 §2.11): a missing or invalid
  * {@code BI_ADMIN_*} variable stops startup when there are no users; the first good start creates the admin;
- * later starts ignore the variables, whatever they say.
+ * later starts ignore the variables, whatever they say. Each test starts with a database that has no tables yet.
  */
 @ExtendWith(OutputCaptureExtension.class)
 class AdminBootstrapIT {
@@ -34,12 +37,22 @@ class AdminBootstrapIT {
     static final String TOMCAT_STARTED = "Tomcat started on port";
 
     static final PostgreSQLContainer DB = new PostgreSQLContainer("postgres:18.7");
-    static JdbcClient jdbc;
+    private static final AtomicInteger DATABASES = new AtomicInteger();
+
+    private String url;
+    private JdbcClient jdbc;
 
     @BeforeAll
     static void start() {
         DB.start();
-        jdbc = JdbcClient.create(new DriverManagerDataSource(DB.getJdbcUrl(), DB.getUsername(), DB.getPassword()));
+    }
+
+    @BeforeEach
+    void emptyDatabase() {
+        String name = "metadb" + DATABASES.incrementAndGet();
+        client(DB.getJdbcUrl()).sql("CREATE DATABASE " + name).update();
+        url = "jdbc:postgresql://" + DB.getHost() + ":" + DB.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT) + "/" + name;
+        jdbc = client(url);
     }
 
     @AfterAll
@@ -80,14 +93,72 @@ class AdminBootstrapIT {
                         .containsEntry("role", "ADMIN").containsEntry("version", 0L));
     }
 
-    private static long userCount() {
+    /**
+     * CR-005 §3.5: the admin and its audit row are one transaction. The recorder needs a transaction, so without one
+     * a new installation would not start at all.
+     */
+    @Test
+    void firstStartOnAnEmptyDatabaseAuditsTheAdmin(CapturedOutput output) {
+        run(variables("Admin", "First-pass-1"));
+
+        long id = jdbc.sql("SELECT id FROM app_user WHERE username = 'Admin' AND role = 'ADMIN' AND enabled")
+                .query(Long.class).single();
+        assertThat(jdbc.sql("SELECT * FROM audit_log").query().singleRow())
+                .containsEntry("action", "USER_CREATED")
+                .containsEntry("actor_type", "SYSTEM").containsEntry("actor_id", null)
+                .containsEntry("actor_username", null).containsEntry("actor_role", null)
+                .containsEntry("target_type", "USER").containsEntry("target_id", id).containsEntry("target_name", "Admin")
+                .containsEntry("client_ip", null).containsEntry("request_id", null);
+        assertThat(jdbc.sql("SELECT details = '{\"role\": \"ADMIN\", \"bootstrap\": true}'::jsonb FROM audit_log")
+                .query(Boolean.class).single()).isTrue();
+        String hash = jdbc.sql("SELECT password_hash FROM app_user").query(String.class).single();
+        assertThat(jdbc.sql("SELECT row_to_json(a)::text FROM audit_log a").query(String.class).single())
+                .doesNotContain("First-pass-1", hash, "bcrypt");
+        assertThat(output.getAll()).contains("initial admin created id=" + id + " username=Admin")
+                .doesNotContain("First-pass-1", hash);
+
+        // Nothing is created on a later start, so nothing is audited.
+        run(variables("Admin", "First-pass-1"));
+        assertThat(auditCount()).isEqualTo(1);
+    }
+
+    /** The audit row cannot be written: no admin either, startup fails, and the next start tries again. */
+    @Test
+    void failedAuditInsertStopsTheStartAndLeavesNoAdmin(CapturedOutput output) {
+        // Creates the tables; the bootstrap fails on the missing variables.
+        assertThat(catchThrowable(() -> run(variables(null, null)))).isNotNull();
+        jdbc.sql("ALTER TABLE audit_log ADD CONSTRAINT ck_test_reject CHECK (action <> 'USER_CREATED')").update();
+
+        Throwable failure = catchThrowable(() -> run(variables("admin", "First-pass-1")));
+
+        assertThat(failure).hasStackTraceContaining(DataIntegrityViolationException.class.getName())
+                .hasStackTraceContaining("ck_test_reject");
+        assertThat(userCount()).isZero();
+        assertThat(auditCount()).isZero();
+        assertThat(output.getAll()).doesNotContain("initial admin created", TOMCAT_STARTED, "First-pass-1", "{bcrypt}");
+
+        jdbc.sql("ALTER TABLE audit_log DROP CONSTRAINT ck_test_reject").update();
+        run(variables("admin", "First-pass-1"));
+        assertThat(userCount()).isEqualTo(1);
+        assertThat(auditCount()).isEqualTo(1);
+    }
+
+    private static JdbcClient client(String url) {
+        return JdbcClient.create(new DriverManagerDataSource(url, DB.getUsername(), DB.getPassword()));
+    }
+
+    private long auditCount() {
+        return jdbc.sql("SELECT count(*) FROM audit_log").query(Long.class).single();
+    }
+
+    private long userCount() {
         Boolean exists = jdbc.sql("SELECT to_regclass('public.app_user') IS NOT NULL").query(Boolean.class).single();
         return exists ? jdbc.sql("SELECT count(*) FROM app_user").query(Long.class).single() : 0;
     }
 
-    private static Map<String, Object> variables(String adminUsername, String adminPassword) {
+    private Map<String, Object> variables(String adminUsername, String adminPassword) {
         Map<String, Object> variables = new HashMap<>();
-        variables.put("BI_DB_URL", DB.getJdbcUrl());
+        variables.put("BI_DB_URL", url);
         variables.put("BI_DB_USERNAME", DB.getUsername());
         variables.put("BI_DB_PASSWORD", DB.getPassword());
         variables.put("BI_ENCRYPTION_KEY", org.aibi.TestcontainersConfig.ENCRYPTION_KEY);

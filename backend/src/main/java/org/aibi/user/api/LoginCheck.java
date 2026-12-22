@@ -2,14 +2,20 @@ package org.aibi.user.api;
 
 import java.util.Objects;
 
-/** Result of {@link UserDirectory#checkLogin} (PRD US-02). */
+/**
+ * Result of {@link UserDirectory#checkLogin} (PRD US-02).
+ *
+ * <p>The user in {@link BadCredentials} and {@link Disabled} is only for the audit log (CR-005 §3.3). It must not
+ * reach the client, the application log or the timing of the response: that would tell whether a username exists
+ * (US-04).
+ */
 public sealed interface LoginCheck {
 
-    /** Unknown username or wrong password; the two are deliberately not told apart. */
-    LoginCheck BAD_CREDENTIALS = new BadCredentials();
+    /** Unknown username or wrong password, without saying which. */
+    LoginCheck BAD_CREDENTIALS = new BadCredentials(null);
 
-    /** Right password, but the account is disabled. */
-    LoginCheck DISABLED = new Disabled();
+    /** Right password, but the account is disabled; without the user. */
+    LoginCheck DISABLED = new Disabled(null);
 
     /**
      * Username and password are right and the account is enabled.
@@ -24,9 +30,19 @@ public sealed interface LoginCheck {
         }
     }
 
-    record BadCredentials() implements LoginCheck {
+    /**
+     * Unknown username or wrong password; callers must answer both the same way.
+     *
+     * @param user the user the username belongs to, {@code null} when there is none; for the audit log only
+     */
+    record BadCredentials(UserProfile user) implements LoginCheck {
     }
 
-    record Disabled() implements LoginCheck {
+    /**
+     * Right password, but the account is disabled.
+     *
+     * @param user the disabled user; for the audit log only, {@code null} only in {@link LoginCheck#DISABLED}
+     */
+    record Disabled(UserProfile user) implements LoginCheck {
     }
 }

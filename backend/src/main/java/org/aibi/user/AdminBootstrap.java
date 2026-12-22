@@ -5,13 +5,19 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
+import org.aibi.common.audit.AuditAction;
+import org.aibi.common.audit.AuditEvent;
+import org.aibi.common.audit.AuditRecorder;
+import org.aibi.common.audit.AuditTargetType;
 import org.aibi.common.security.Role;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * First start (PRD US-01, 架构 §2.11): when {@code app_user} is empty, creates an ADMIN from
@@ -22,6 +28,9 @@ import org.springframework.stereotype.Component;
  * depends on it), and before the web server starts listening, so no request arrives before the admin exists
  * and a failed start never opens the port. Not an {@code ApplicationRunner}: those run after the server
  * started. The display name is the username; the admin can change it later (#31).
+ *
+ * <p>The admin and its audit row are written in one transaction (架构 §2.13.2): when the audit insert fails, startup
+ * fails, the table stays empty and the next start tries again.
  */
 @Component
 class AdminBootstrap implements SmartInitializingSingleton {
@@ -35,12 +44,17 @@ class AdminBootstrap implements SmartInitializingSingleton {
     private final PasswordEncoder passwords;
     private final AdminBootstrapProperties properties;
     private final Clock clock;
+    private final AuditRecorder audit;
+    private final TransactionTemplate transactions;
 
-    AdminBootstrap(UserRepository users, PasswordEncoder passwords, AdminBootstrapProperties properties, Clock clock) {
+    AdminBootstrap(UserRepository users, PasswordEncoder passwords, AdminBootstrapProperties properties, Clock clock,
+            AuditRecorder audit, TransactionTemplate transactions) {
         this.users = users;
         this.passwords = passwords;
         this.properties = properties;
         this.clock = clock;
+        this.audit = audit;
+        this.transactions = transactions;
     }
 
     @Override
@@ -68,7 +82,13 @@ class AdminBootstrap implements SmartInitializingSingleton {
             throw new AdminBootstrapException(message);
         }
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-        User admin = users.save(User.create(username, username, Role.ADMIN, passwords.encode(password), now));
+        User created = User.create(username, username, Role.ADMIN, passwords.encode(password), now);
+        User admin = transactions.execute(status -> {
+            User saved = users.save(created);
+            audit.record(AuditEvent.of(AuditAction.USER_CREATED, AuditTargetType.USER, saved.id(), saved.username(),
+                    Map.of("role", saved.role().name(), "bootstrap", true)));
+            return saved;
+        });
         log.info("initial admin created id={} username={}", admin.id(), admin.username());
     }
 
