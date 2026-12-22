@@ -21,8 +21,8 @@ import org.springframework.stereotype.Repository;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * {@code chart} statements outside the aggregate repository (ADR-005 rule 8): the list (omitting {@code spec} JSONB)
- * and the current version. Every value is a bound parameter (PRD §2.10).
+ * {@code chart} statements outside the aggregate repository (ADR-005 rule 8): the list (omitting {@code spec} JSONB),
+ * the current version and the row lock. Every value is a bound parameter (PRD §2.10).
  */
 @Repository
 class ChartQueries {
@@ -71,6 +71,11 @@ class ChartQueries {
     /** The current version, empty when the chart is gone (for {@code OptimisticLocks}). */
     Optional<Long> findVersion(long id) {
         return jdbc.sql("SELECT version FROM chart WHERE id = ?").param(id).query(Long.class).optional();
+    }
+
+    /** Locks the row until the transaction ends; does nothing when the chart is gone. */
+    void lock(long id) {
+        jdbc.sql("SELECT id FROM chart WHERE id = ? FOR UPDATE").param(id).query(Long.class).optional();
     }
 
     /** Batch summary lookup without {@code spec} JSONB, one query for all IDs (ADR-005 rule 10). */

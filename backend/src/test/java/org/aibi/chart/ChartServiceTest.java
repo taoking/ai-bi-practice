@@ -11,6 +11,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
@@ -21,6 +22,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import org.aibi.common.audit.AuditAction;
+import org.aibi.common.audit.AuditEvent;
+import org.aibi.common.audit.AuditRecorder;
+import org.aibi.common.audit.AuditTargetType;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.NotFoundDetails;
@@ -81,6 +86,7 @@ class ChartServiceTest {
     private QueryService queryService;
     private DatasetDirectory datasets;
     private UserDirectory users;
+    private AuditRecorder audit;
     private ChartService service;
 
     @BeforeEach
@@ -91,8 +97,10 @@ class ChartServiceTest {
         queryService = mock(QueryService.class);
         datasets = mock(DatasetDirectory.class);
         users = mock(UserDirectory.class);
+        audit = mock(AuditRecorder.class);
         service = new ChartService(repository, queries, fieldUsageWriter, queryService, datasets, users,
-                new OwnershipGuard(), new ReferenceRegistry(List.of()), Clock.fixed(NOW, ZoneOffset.UTC), JSON);
+                new OwnershipGuard(), new ReferenceRegistry(List.of()), Clock.fixed(NOW, ZoneOffset.UTC), JSON,
+                audit);
     }
 
     @Test
@@ -232,6 +240,43 @@ class ChartServiceTest {
         DataIntegrityViolationException other = fkViolation("23503", "fk_unrelated");
         doThrow(other).when(repository).deleteById(50L);
         assertThatThrownBy(() -> service.delete(50L, OWNER)).isSameAs(other);
+        verifyNoInteractions(audit);
+    }
+
+    /** A constraint violation of the audit insert must not be reported as a problem of the request (架构 §2.13.2). */
+    @Test
+    void integrityViolationsOfTheAuditInsertAreNotTranslated() {
+        JsonNode raw = kpiSpec(10L, 101L);
+        Chart existing = existingChart(50L, OWNER.id(), 0L);
+        when(queryService.validateSpec(raw)).thenReturn(resolvedKpi(10L, 101L));
+        when(repository.findById(50L)).thenReturn(Optional.of(existing));
+        when(repository.save(any())).thenReturn(existing);
+
+        for (String constraint : List.of("fk_chart_dataset_id", "fk_chart_owner_id", "fk_chart_field_usage_field_id",
+                "fk_dashboard_chart_chart_id")) {
+            DataIntegrityViolationException violation = fkViolation("23503", constraint);
+            doThrow(violation).when(audit).record(any());
+
+            assertThatThrownBy(() -> service.create(new ChartRequests.Create("c", null, raw), OWNER))
+                    .isSameAs(violation);
+            assertThatThrownBy(() -> service.update(50L, new ChartRequests.Update("c", null, raw, 0L), OWNER))
+                    .isSameAs(violation);
+            assertThatThrownBy(() -> service.delete(50L, OWNER)).isSameAs(violation);
+        }
+    }
+
+    @Test
+    void deleteLocksTheRowBeforeReadingAndAuditsAfterDeleting() {
+        when(repository.findById(50L)).thenReturn(Optional.of(existingChart(50L, OWNER.id(), 0L)));
+
+        service.delete(50L, ADMIN);
+
+        InOrder order = inOrder(queries, repository, audit);
+        order.verify(queries).lock(50L);
+        order.verify(repository).findById(50L);
+        order.verify(repository).deleteById(50L);
+        order.verify(audit).record(AuditEvent.of(AuditAction.CHART_DELETED, AuditTargetType.CHART, 50L, "旧图表",
+                Map.of("chartType", "KPI", "datasetId", 10L)));
     }
 
     @Test
