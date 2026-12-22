@@ -38,8 +38,10 @@ class LoginConcurrencyTest {
 
     private final BlockingDirectory users = new BlockingDirectory();
     private final MutableClock clock = new MutableClock(Instant.parse("2026-12-01T08:00:00Z"));
-    private final AuthService auth = new AuthService(users, new LoginRateLimiter(new LoginProperties(3, 4, 15), clock),
-            SecurityConfig.csrfTokenRepository(false), clock, "BI_SESSION", false);
+    private final LoginProperties limits = new LoginProperties(3, 4, 15);
+    private final AuthService auth = new AuthService(users, new LoginRateLimiter(limits, clock),
+            new LoginAudit(new RecordingAuditRecorder(), limits, clock), SecurityConfig.csrfTokenRepository(false), clock,
+            "BI_SESSION", false);
     private final ExecutorService pool = Executors.newFixedThreadPool(REQUESTS);
 
     @AfterEach

@@ -3,16 +3,19 @@ package org.aibi.auth;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
+import org.aibi.common.audit.AuditEvent;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.user.api.LoginCheck;
 import org.aibi.user.api.UserDirectory;
+import org.aibi.user.api.UserProfile;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -58,6 +61,7 @@ class AuthService {
 
     private final UserDirectory users;
     private final LoginRateLimiter rateLimiter;
+    private final LoginAudit audit;
     private final Clock clock;
     private final AuthenticationManager authenticationManager;
     private final SessionAuthenticationStrategy sessionStrategy;
@@ -65,11 +69,12 @@ class AuthService {
     private final SecurityContextHolderStrategy contexts = SecurityContextHolder.getContextHolderStrategy();
     private final List<LogoutHandler> logoutHandlers;
 
-    AuthService(UserDirectory users, LoginRateLimiter rateLimiter, CsrfTokenRepository csrfTokens, Clock clock,
-            @Value("${server.servlet.session.cookie.name}") String sessionCookieName,
+    AuthService(UserDirectory users, LoginRateLimiter rateLimiter, LoginAudit audit, CsrfTokenRepository csrfTokens,
+            Clock clock, @Value("${server.servlet.session.cookie.name}") String sessionCookieName,
             @Value("${server.servlet.session.cookie.secure:false}") boolean secureCookies) {
         this.users = users;
         this.rateLimiter = rateLimiter;
+        this.audit = audit;
         this.clock = clock;
         this.authenticationManager = new ProviderManager(new DirectoryAuthenticationProvider(users));
         this.sessionStrategy = new CompositeSessionAuthenticationStrategy(List.of(
@@ -106,14 +111,16 @@ class AuthService {
                     UsernamePasswordAuthenticationToken.unauthenticated(body.username(), body.password()));
             accepted = (LoginCheck.Accepted) result.getPrincipal();
             rateLimiter.succeeded(attempt);
-        } catch (DisabledException e) {
+        } catch (AccountDisabledException e) {
             // The password was right: not a guess, so not counted.
             rateLimiter.abandoned(attempt);
             log.info("auth.login_failed reason=account_disabled ip={}", ip);
+            audit.disabled(e.user, ip);
             throw new ApiException(ErrorCode.ACCOUNT_DISABLED, ACCOUNT_DISABLED_MESSAGE);
         } catch (AuthenticationException e) {
             rateLimiter.failed(attempt);
             log.info("auth.login_failed reason=bad_credentials ip={}", ip);
+            audit.badCredentials(e instanceof WrongCredentialsException wrong ? wrong.user : null);
             throw new ApiException(ErrorCode.BAD_CREDENTIALS);
         } finally {
             // Any other outcome (database error): give the slots back. No-op after one of the calls above.
@@ -130,6 +137,7 @@ class AuthService {
         contexts.setContext(context);
         contextRepository.saveContext(context, request, response);
         log.info("auth.login_succeeded userId={} ip={}", principal.userId(), ip);
+        audit.succeeded(accepted.user());
         return CurrentUserResponse.of(accepted.user());
     }
 
@@ -138,8 +146,11 @@ class AuthService {
         Authentication authentication = contexts.getContext().getAuthentication();
         String userId = authentication != null && authentication.getPrincipal() instanceof CurrentUser user
                 ? Long.toString(user.id()) : "-";
+        // Before the handlers: they clear the security context.
+        Optional<AuditEvent> auditEvent = audit.beforeLogout();
         logoutHandlers.forEach(handler -> handler.logout(request, response, authentication));
         log.info("auth.logout userId={}", userId);
+        auditEvent.ifPresent(audit::loggedOut);
     }
 
     /** {@code GET /api/auth/me}: the profile with the role from the database. */
@@ -160,6 +171,28 @@ class AuthService {
         return cookie;
     }
 
+    /** Carries the user of {@link LoginCheck.Disabled} to the audit log, and nowhere else. */
+    private static final class AccountDisabledException extends DisabledException {
+
+        private final transient UserProfile user;
+
+        AccountDisabledException(UserProfile user) {
+            super("account disabled");
+            this.user = user;
+        }
+    }
+
+    /** Carries the user of {@link LoginCheck.BadCredentials}, {@code null} when unknown, to the audit log only. */
+    private static final class WrongCredentialsException extends BadCredentialsException {
+
+        private final transient UserProfile user;
+
+        WrongCredentialsException(UserProfile user) {
+            super("bad credentials");
+            this.user = user;
+        }
+    }
+
     /** Adapts {@link UserDirectory#checkLogin} to Spring Security's {@link AuthenticationManager}. */
     static final class DirectoryAuthenticationProvider implements AuthenticationProvider {
 
@@ -174,8 +207,8 @@ class AuthService {
             LoginCheck check = users.checkLogin(authentication.getName(), String.valueOf(authentication.getCredentials()));
             return switch (check) {
                 case LoginCheck.Accepted accepted -> UsernamePasswordAuthenticationToken.authenticated(accepted, null, List.of());
-                case LoginCheck.Disabled disabled -> throw new DisabledException("account disabled");
-                case LoginCheck.BadCredentials bad -> throw new BadCredentialsException("bad credentials");
+                case LoginCheck.Disabled disabled -> throw new AccountDisabledException(disabled.user());
+                case LoginCheck.BadCredentials bad -> throw new WrongCredentialsException(bad.user());
             };
         }
 

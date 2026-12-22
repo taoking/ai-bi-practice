@@ -75,9 +75,11 @@ class DirectorySessionUserResolverTest {
         when(users.checkLogin(anyString(), anyString())).thenReturn(new LoginCheck.Accepted(profile, 0));
         // What any later read sees: the disable has committed.
         when(users.findAuthInfo(7)).thenReturn(Optional.of(new AuthInfo(7, Role.EDITOR, false, 1)));
-        AuthService auth = new AuthService(users, new LoginRateLimiter(new LoginProperties(5, 20, 15),
-                new MutableClock(Instant.EPOCH)), SecurityConfig.csrfTokenRepository(false),
-                new MutableClock(Instant.parse("2026-12-01T08:00:00Z")), "BI_SESSION", false);
+        LoginProperties limits = new LoginProperties(5, 20, 15);
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-01T08:00:00Z"));
+        AuthService auth = new AuthService(users, new LoginRateLimiter(limits, clock),
+                new LoginAudit(new RecordingAuditRecorder(), limits, clock), SecurityConfig.csrfTokenRepository(false),
+                clock, "BI_SESSION", false);
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/auth/login");
 
         CurrentUserResponse response = auth.login(new LoginRequest("alice", "Alice-pass-1"), request, new MockHttpServletResponse());

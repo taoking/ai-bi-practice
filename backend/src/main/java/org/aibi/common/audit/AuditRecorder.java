@@ -11,6 +11,9 @@ public interface AuditRecorder {
      * logout in {@code auth}, and for the row that ends a failed sync in {@code datasource.metadata}; the start and
      * the successful end of a sync, and every other write, use {@link #record}.
      *
+     * <p>Call it outside a transaction. Inside one it needs a second metadata database connection while the caller
+     * holds the first; when the pool is exhausted, it waits until the connection timeout and the row is lost.
+     *
      * <p>Only this call is protected. Exceptions from {@link #captureOrigin} or from building the {@link AuditEvent}
      * are thrown in the caller, which must handle them itself if they must not affect the operation.
      */
