@@ -180,6 +180,12 @@ export function metadbSql(sql: string): string[] {
   return out.split('\n').filter((l) => l.length > 0)
 }
 
+/** Runs SQL in sample-pg as the superuser, for specs that need an account of their own there. */
+export function samplePgSql(sql: string): string[] {
+  const out = compose(['exec', '-T', 'sample-pg', 'psql', '-U', 'postgres', '-d', 'sample', '-v', 'ON_ERROR_STOP=1', '-qAtc', sql])
+  return out.split('\n').filter((l) => l.length > 0)
+}
+
 /** Unique suffix so repeated runs against a kept stack (E2E_KEEP=1) do not collide. */
 export function uniq(prefix: string): string {
   return `${prefix}${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`

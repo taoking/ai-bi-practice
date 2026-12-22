@@ -17,6 +17,7 @@ import {
   type ResourceRefDto,
 } from '../support/chart'
 import { ADMIN, uniq, type SampleDb } from '../support/env'
+import { queryLog } from '../support/querylog'
 import { uiLogin } from '../support/ui'
 
 const DBS: readonly { db: SampleDb; label: string; dialectBadge: string }[] = [
@@ -503,3 +504,63 @@ for (const db of ['pg', 'mariadb'] as const) {
     await admin.dispose()
   })
 }
+
+test('#377 #355 / PRD §2.4 SQL 数据集取数报错：EDITOR 只看到通用提示、错误码和请求 ID，ADMIN 看到原文，凭请求 ID 能在日志里定位', async ({
+  page, browser,
+}) => {
+  const admin = await Api.admin()
+  const ds = await createSyncedSampleDatasource(admin, 'pg', 'e2e-err-')
+  // Saves fine (checked on 0 rows) and fails once it reads a row; PG then quotes the literal.
+  const literal = uniq('leak_literal_')
+  const dataset = await createSqlDatasetApi(
+    admin, ds.id,
+    `SELECT region, CAST(CAST(CONCAT('${literal}', region) AS integer) AS varchar) AS bad FROM ${sampleTableSqlRef('pg', 'sales_orders')}`,
+  )
+  const fieldId = (name: string) => dataset.fields.find((f) => f.columnName === name)!.id
+  const created = await admin.post('/api/charts', {
+    name: uniq('报错图表-'),
+    spec: {
+      specVersion: 1,
+      datasetId: dataset.id,
+      chartType: 'BAR',
+      dimensions: [{ fieldId: fieldId('region') }],
+      measures: [{ fieldId: fieldId('bad'), aggregation: 'COUNT' }],
+      series: [],
+      filters: [],
+      sorts: [],
+      options: { orientation: 'VERTICAL', stacking: 'GROUPED', showLegend: true, showLabels: false },
+    },
+  })
+  expect(created.status(), await created.text()).toBe(201)
+  const { id: chartId } = (await created.json()) as { id: number }
+  const editor = await seedUser(admin, 'EDITOR', 'e2e-err-')
+  await admin.dispose()
+
+  await uiLogin(page, editor.username, editor.password)
+  const response = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/charts/${chartId}/data`)
+  await page.goto(`/charts/${chartId}`)
+  const res = await response
+  const text = await res.text()
+  const body = JSON.parse(text) as { requestId: string }
+  const message = 'SQL 数据集查询失败（数据库错误码 22P02），请联系管理员处理'
+  expect(body).toMatchObject({ code: 'QUERY_FAILED', message, details: { dbCode: '22P02' } })
+  expect(text).not.toContain(literal)
+  const error = page.getByTestId('chart-error')
+  await expect(error).toContainText(message)
+  await expect(error.getByTestId('request-id')).toHaveText(body.requestId)
+  await expect(page.locator('body')).not.toContainText(literal)
+
+  // What the user manual tells the administrator to do with the request ID.
+  await expect.poll(() => queryLog('query.failed', { chartId }).length).toBe(1)
+  const [logged] = queryLog('query.failed', { chartId })
+  expect(logged).toMatchObject({ datasetId: String(dataset.id), sqlState: '22P02' })
+  expect(logged.raw).toContain(body.requestId)
+  expect(logged.raw).not.toContain(literal)
+
+  const context = await browser.newContext()
+  const adminPage = await context.newPage()
+  await uiLogin(adminPage, ADMIN.username, ADMIN.password)
+  await adminPage.goto(`/charts/${chartId}`)
+  await expect(adminPage.getByTestId('chart-error')).toContainText(literal)
+  await context.close()
+})
