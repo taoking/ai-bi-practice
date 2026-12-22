@@ -1993,7 +1993,7 @@ export interface components {
              *     | `DATASOURCE_WRITE_RISK_ACKNOWLEDGED` | 保存数据源时确认了写权限风险（另加一行） | `privilegeLevel`、`findingCount` |
              *     | `DATASOURCE_DELETED` | 删除数据源 | `type` |
              *     | `DATASOURCE_SYNC_STARTED` | 元数据同步真正开始 | `trigger`（`MANUAL` 调接口 / `AUTO` 新建后首次同步）、`runId` |
-             *     | `DATASOURCE_SYNC_FINISHED` | 元数据同步结束 | `trigger`、`runId`、`result`（`SUCCEEDED` / `FAILED`）；成功时另有 `tableCount`、`columnCount`、`truncated`；失败时另有 `cause`，与应用日志 `metadata.sync failed` 的 `cause` 相同，不含数据库报错原文：读源库报错为 `SQLSTATE ` 加代码（如 `SQLSTATE 08001`，超出同步时间预算等没有代码时为 `SQLSTATE null`）；密码解密失败为固定值 `credential`；业务错误为错误码（如 `NOT_FOUND`）；其他（含结果写回失败）为异常类名 |
+             *     | `DATASOURCE_SYNC_FINISHED` | 元数据同步结束 | `trigger`、`runId`、`result`（`SUCCEEDED` / `FAILED`）；成功时另有 `tableCount`、`columnCount`、`truncated`；失败时另有 `cause`，与应用日志 `metadata.sync failed` 的 `cause` 相同，不含数据库报错原文：读源库报错为 `SQLSTATE ` 加代码（如 `SQLSTATE 08001`，超出同步时间预算等没有代码时为 `SQLSTATE null`）；密码解密失败为固定值 `credential`；其他（含结果写回失败）为异常类名 |
              *     | `DATASET_CREATED` | 新建数据集 | `kind`、`datasourceId`；单表另有 `schema`、`table`；SQL 另有 `sqlLength`、`datasetSqlSha256` |
              *     | `DATASET_UPDATED` | 修改名称、描述、字段元数据 | `changedFields`（`name`、`description`、`fields`）、`changedFieldCount`（元数据有变化的字段个数） |
              *     | `DATASET_SQL_UPDATED` | 修改 SQL 数据集的 SQL | `sqlLengthFrom`、`sqlLengthTo`、`datasetSqlSha256From`、`datasetSqlSha256To`、`fieldsAdded`、`fieldsRemoved`（个数） |
