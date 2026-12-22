@@ -23,7 +23,7 @@
 ## 下一步
 1. **请产品负责人定下一个版本的主题**，候选见[版本规划](docs/02-规划/版本规划.md)（行级权限、资源级授权、CSV 上传、透视表、图表联动）。已定要排进下个版本的是 #380；#386、#411、#413、#416、#423 可一起排。
 2. 主题定下后按章程走：变更单由 architect 做影响分析，评审通过后上 CR 关口，接受后再拆单。
-3. 顺带小事：`AuditRecorder.recordBestEffort` 的 Javadoc 补 3 秒上限（PR #422 评审建议，后移），下次改 `audit` 模块时做。
+3. 顺带小事：`recordBestEffort` 的 Javadoc 补 3 秒上限（PR #422 评审建议，后移）。它在 `backend/src/main/java/org/aibi/common/audit/AuditRecorder.java`，下次改 `common` 模块时做。
 4. 带进度的 PR 的评审发生在提交之后，评审行容易漏记，合并后按 GitHub 评审记录补到调度日志。
 5. 派后端单时，按包过滤单测写 `-Dtest='org/aibi/<模块>/**/*Test,!*IT'`，原因见 `backend-dev.md`。
 
