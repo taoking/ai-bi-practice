@@ -22,7 +22,7 @@ import org.springframework.stereotype.Repository;
 
 /**
  * {@code dataset} / {@code dataset_field} statements outside the root repository (ADR-005 rule 8): the list, the
- * fields of a dataset, the current version. Every value is a bound parameter (PRD §2.10).
+ * fields of a dataset, the current version, the row lock. Every value is a bound parameter (PRD §2.10).
  */
 @Repository
 class DatasetQueries {
@@ -68,6 +68,11 @@ class DatasetQueries {
     /** The current version, empty when the dataset is gone (for {@code OptimisticLocks}). */
     Optional<Long> findVersion(long id) {
         return jdbc.sql("SELECT version FROM dataset WHERE id = ?").param(id).query(Long.class).optional();
+    }
+
+    /** Locks the row until the transaction ends; nothing to lock when the dataset is gone. */
+    void lock(long id) {
+        jdbc.sql("SELECT id FROM dataset WHERE id = ? FOR UPDATE").param(id).query(Long.class).optional();
     }
 
     /** Names by ID; one statement for all IDs (ADR-005 rule 10). */

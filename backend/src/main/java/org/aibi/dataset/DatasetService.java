@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.aibi.common.audit.AuditRecorder;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.NotFoundDetails;
@@ -36,6 +37,10 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>Writes follow 数据模型 §1.1: the root first (a versioned {@code UPDATE} for changes, so a conflict stops there),
  * then the fields by primary key, in one transaction. Integrity violations are translated where they happen, by
  * constraint name (架构 §2.5.4).
+ *
+ * <p>Every successful write adds exactly one audit row in the same transaction (架构 §2.13.2). It is recorded after the
+ * business statements and outside the blocks that translate their constraint violations: a failing audit insert rolls
+ * the write back and stays a 500.
  */
 @Service
 public class DatasetService {
@@ -62,10 +67,11 @@ public class DatasetService {
     private final OwnershipGuard ownership;
     private final ReferenceRegistry references;
     private final Clock clock;
+    private final AuditRecorder audit;
 
     DatasetService(DatasetRepository repository, DatasetQueries queries, DatasetFieldWriter fieldWriter,
             DatasourceCatalog datasources, SourceMetadata metadata, UserDirectory users, OwnershipGuard ownership,
-            ReferenceRegistry references, Clock clock) {
+            ReferenceRegistry references, Clock clock, AuditRecorder audit) {
         this.repository = repository;
         this.queries = queries;
         this.fieldWriter = fieldWriter;
@@ -75,6 +81,7 @@ public class DatasetService {
         this.ownership = ownership;
         this.references = references;
         this.clock = clock;
+        this.audit = audit;
     }
 
     /**
@@ -118,6 +125,7 @@ public class DatasetService {
             fieldWriter.insert(saved.id(), initialFields);
         }
         List<DatasetField> savedFields = initialFields.isEmpty() ? List.of() : queries.fields(saved.id());
+        audit.record(DatasetAudit.created(saved));
         log.info("dataset created id={} datasourceId={} fields={}", saved.id(), source.id(), savedFields.size());
         String ownerName = users.findDisplayNames(List.of(saved.ownerId())).get(saved.ownerId());
         return DatasetResponse.from(saved, savedFields, source.name(), source.kind(), ownerName, actor.role());
@@ -149,8 +157,10 @@ public class DatasetService {
         if (changedFields != null) {
             fieldWriter.updateSettings(id, changedFields);
         }
+        List<DatasetField> savedFields = changedFields != null ? changedFields : fields;
+        audit.record(DatasetAudit.updated(current, saved, fields, savedFields));
         log.info("dataset updated id={} fieldsChanged={}", id, changedFields != null);
-        return response(saved, changedFields != null ? changedFields : fields, actor);
+        return response(saved, savedFields, actor);
     }
 
     /**
@@ -160,6 +170,9 @@ public class DatasetService {
      */
     @Transactional
     public void delete(long id, CurrentUser actor) {
+        // Lock before reading: of two concurrent deletes only one deletes and leaves an audit row, and the audited name
+        // is the last one. It is the lock DELETE takes first anyway, so the order (root, then fields) stays.
+        queries.lock(id);
         Dataset dataset = load(id);
         ownership.requireCanModify(dataset, actor);
         references.requireUnreferenced(ReferencedType.DATASET, id, IN_USE_MESSAGE);
@@ -172,6 +185,7 @@ public class DatasetService {
             }
             throw e;
         }
+        audit.record(DatasetAudit.deleted(dataset));
         log.info("dataset deleted id={}", id);
     }
 
