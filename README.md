@@ -6,7 +6,7 @@
 - 规则：[项目章程](docs/00-项目章程.md)
 - 进度与交接：[PROGRESS.md](PROGRESS.md)
 - AI 协作约定：[CLAUDE.md](CLAUDE.md)
-- [v1.0 用户手册](docs/08-用户手册.md)
+- [用户手册](docs/08-用户手册.md)
 
 ## 角色
 | 角色 | 担任 |
