@@ -15,8 +15,13 @@
 - 同时最多 2 个开发 agent + 1 个评审 agent。
 - 每次派 agent 后，在 `docs/07-工作流/agent调度日志.md` 记一行；关口决策记到 `docs/07-工作流/关口记录.md`。
 - 拆后端 issue 时一个 PR 只碰一个模块（`org.aibi` 下的一级包，见 backend-dev.md），跨模块的拆开。
-- 复审：同一 PR 的第 2 轮续用原 reviewer（SendMessage），只说"上轮之后的新提交 + 要核对的上轮 `[必须]`"；第 3 轮起或它上下文已很长时，新开 reviewer。两种都按 reviewer.md"复审"一节只看增量。reviewer 只在同一 PR 内续用，审新的 PR 一律新开。
-- **每合完 3 个 PR**（产品负责人 2026-12-22 定，此前为 2 个）：等手上的 agent 都交回后，把进度、进行中的 issue/PR、下一步写进 `PROGRESS.md`，调度日志补齐，然后**停下来**，明确提示产品负责人输入 `/clear`，再发"读 PROGRESS.md 继续"。主会话自己执行不了 `/clear`，提示前不再派新 agent。
+- 复审：同一 PR 的第 2 轮续用原 reviewer（SendMessage），只说"上轮之后的新提交 + 要核对的上轮 `[必须]` 和要在本 PR 修的 `[建议]`"；第 3 轮起或它上下文已很长时，新开 reviewer。两种都按 reviewer.md"复审"一节只看增量。reviewer 只在同一 PR 内续用，审新的 PR 一律新开。
+- **每合完一个 PR**：马上更新本地 `PROGRESS.md` 和调度日志（不等批末），再运行 `python3 scripts/context_size.py` 查主会话上下文。
+- **什么时候停**（产品负责人 2026-12-22 定，取代“每 3 个 PR”）：迭代计划里的一个批次做完（该批子单全部合并），或上下文达到 25 万 token。本批没做完不派下一批的子单，免得批次重叠、停不下来。达到上限后不再派新任务，等手上的 agent 都交回、当前 PR 走完，把进行中的 issue/PR 和下一步写进 `PROGRESS.md`，然后**停下来**，明确提示产品负责人输入 `/clear`，再发“读 PROGRESS.md 继续”。主会话自己执行不了 `/clear`。
+- **中途被自动压缩**：不用停，但先重读 `PROGRESS.md` 和本文件，用 `gh issue list`、`gh pr list` 核对实际状态，再继续派活。
+- **评审的 `[建议]`**：涉及行为、安全或测试缺口的，在当前 PR 修完再复审，不转到后续 issue；确实超出本 issue 范围的另开 issue，并在 PR 里写明。纯措辞、纯重构的可以后移。为此做的复审里又新提的 `[建议]`，由统筹者决定当场修还是另开 issue，避免无限循环。
+- **文档、计划、规则类 PR 送审前自查**：写进去的命令实际跑过；数字和状态对过来源（`gh`、代码、原始记录）；相关文档之间说法一致。在 PR 的“测试”一节写明查了什么。
+- **Sprint 整体评审**：全部子单合并后、提交 G3 材料前，新派一个 reviewer 审整个 Sprint 的合并差异（见 reviewer.md“Sprint 整体评审”）。起点提交在写迭代计划时记下。`[必须]` 修完并复审通过才能进 G3；修复改了 `backend/`、`frontend/` 或部署配置的，进 G3 前重跑一次全量 E2E。
 
 ## 派 agent 的任务说明模板
 只写下面几项，不贴大段对话或文件内容，让 agent 自己读文件：
@@ -30,7 +35,7 @@
 ```
 
 ## 不直推 main（产品负责人 2026-12-22 定）
-所有改动一律走 PR：分支 → CI 全绿 → 评审通过 → squash 合并，统筹者可以合并。`CLAUDE.md`、`.claude/`、章程、`docs/07-工作流/` 也一样，2026-12-14 的“规则文件直推”已取消。任何人不直接推 `main`，不 force push `main`，**不用 `--admin` 合并**。`.claude/settings.json` 里禁止 `git push origin main` 的规则保留。调度日志和 PROGRESS 平时先在本地改，随本批最后一个 PR 提交，内容按“该 PR 合并后”的状态写；合并后还有要补的，另开一个文档 PR（章程 §5 例外，写 `(no issue)`，不计入 3 个）。细则见章程 §5。
+所有改动一律走 PR：分支 → CI 全绿 → 评审通过 → squash 合并，统筹者可以合并。`CLAUDE.md`、`.claude/`、章程、`docs/07-工作流/` 也一样，2026-12-14 的“规则文件直推”已取消。任何人不直接推 `main`，不 force push `main`，**不用 `--admin` 合并**。`.claude/settings.json` 里禁止 `git push origin main` 的规则保留。调度日志和 PROGRESS 平时先在本地改，随本批最后一个 PR 提交（中途因上下文上限停下时，留在本地工作区，新会话接着用），内容按“该 PR 合并后”的状态写；合并后还有要补的，另开一个文档 PR（章程 §5 例外，写 `(no issue)`）。细则见章程 §5。
 
 ## 合并流程（统筹者）
 `main` 有分支保护，下面 1、2 不满足时 GitHub 会拒绝普通合并（管理员能绕过，但禁止用 `--admin`）。但统筹者仍要逐项确认，**禁止自己给 PR 打 `review:pass`**。
@@ -38,7 +43,7 @@
 2. 评审 `VERDICT: PASS`（PR 评论里），且 PR 带 `review:pass` 标签，由 reviewer 打
 3. `gh pr merge <号> --squash --delete-branch --author-email 12207705+taoking@users.noreply.github.com`（必须带 noreply 邮箱；不在网页上合并，网页合并会用账号默认邮箱）
 4. 清理 worktree：`git worktree list` → `git worktree remove <路径>`
-5. 更新 PROGRESS.md 和调度日志；累计合完 3 个就按上面规则停下来提示 `/clear`
+5. 更新 PROGRESS.md 和调度日志；再按上面“什么时候停”判断要不要停
 
 ## 约定
 - 文档用中文，简洁直白。代码注释、标识符用英文。
