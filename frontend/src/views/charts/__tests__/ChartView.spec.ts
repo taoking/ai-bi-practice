@@ -238,6 +238,11 @@ describe('ChartView (US-51, US-42, US-47, AC-01)', () => {
 
 describe('ChartView: view SQL (#374, US-94)', () => {
   const inDialog = (name: string) => document.body.querySelector<HTMLElement>(`[data-test="${name}"]`)
+  /** Closing only hides the dialog (v-show on the overlay); its DOM stays. */
+  const dialogOpen = () => {
+    const overlay = inDialog('view-sql-dialog')?.closest<HTMLElement>('.el-overlay')
+    return overlay != null && overlay.style.display !== 'none'
+  }
 
   it('is hidden from VIEWER', async () => {
     await mountView(7, currentUsers.VIEWER)
@@ -267,5 +272,34 @@ describe('ChartView: view SQL (#374, US-94)', () => {
     await flushPromises()
     expect(inDialog('view-sql-error')?.textContent).toContain('SQL 数据集的查询语句只有管理员能查看')
     expect(ui.handleApiError).not.toHaveBeenCalled()
+  })
+
+  it('closes the dialog and requests the SQL again when reopened', async () => {
+    await mountView(7, currentUsers.EDITOR)
+    await wrapper.get('[data-test="view-sql"]').trigger('click')
+    await flushPromises()
+    expect(dialogOpen()).toBe(true)
+
+    inDialog('view-sql-close')?.click()
+    await flushPromises()
+    expect(dialogOpen()).toBe(false)
+
+    await wrapper.get('[data-test="view-sql"]').trigger('click')
+    await flushPromises()
+    expect(dialogOpen()).toBe(true)
+    expect(api.getChartSql).toHaveBeenCalledTimes(2)
+  })
+
+  it('closes the dialog when switching to another chart', async () => {
+    await mountView(7, currentUsers.EDITOR)
+    await wrapper.get('[data-test="view-sql"]').trigger('click')
+    await flushPromises()
+    expect(dialogOpen()).toBe(true)
+
+    api.getChart.mockResolvedValue(savedTableChart)
+    await wrapper.setProps({ chartId: savedTableChart.id })
+    await flushPromises()
+    expect(wrapper.text()).toContain(savedTableChart.name)
+    expect(dialogOpen()).toBe(false)
   })
 })

@@ -657,6 +657,11 @@ describe('DashboardView', () => {
 
 describe('DashboardView: view SQL (#374, US-94, 架构 §3.4)', () => {
   const inDialog = (name: string) => document.body.querySelector<HTMLElement>(`[data-test="${name}"]`)
+  /** Closing only hides the dialog (v-show on the overlay); its DOM stays. */
+  const dialogOpen = () => {
+    const overlay = inDialog('view-sql-dialog')?.closest<HTMLElement>('.el-overlay')
+    return overlay != null && overlay.style.display !== 'none'
+  }
   const viewSql = async (chartId: number) => {
     await wrapper.get(`[data-test="card-view-sql-${chartId}"]`).trigger('click')
     await flushPromises()
@@ -745,5 +750,32 @@ describe('DashboardView: view SQL (#374, US-94, 架构 §3.4)', () => {
     expect(api.getDashboardChartSql).toHaveBeenCalledWith(
       10, 7, { filterValues: allValues }, expect.any(AbortSignal),
     )
+  })
+
+  it('closes the dialog and requests the SQL again when reopened', async () => {
+    await mountView()
+    await viewSql(7)
+    expect(dialogOpen()).toBe(true)
+
+    inDialog('view-sql-close')?.click()
+    await flushPromises()
+    expect(dialogOpen()).toBe(false)
+
+    await viewSql(7)
+    expect(dialogOpen()).toBe(true)
+    expect(api.getDashboardChartSql).toHaveBeenCalledTimes(2)
+  })
+
+  it('closes the dialog when switching to another dashboard', async () => {
+    await mountView()
+    await viewSql(7)
+    expect(dialogOpen()).toBe(true)
+
+    api.getDashboard.mockResolvedValue({ ...salesDashboard, id: 11, name: '另一个仪表盘' })
+    await wrapper.setProps({ dashboardId: 11 })
+    await flushPromises()
+    // The dialog is rendered with the dashboard, so check after the new one has loaded.
+    expect(wrapper.text()).toContain('另一个仪表盘')
+    expect(dialogOpen()).toBe(false)
   })
 })

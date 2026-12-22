@@ -631,6 +631,12 @@ describe('live preview and editor table sorting (#147, US-49, US-42)', () => {
 
 describe('view SQL (#374, US-94)', () => {
   const button = () => wrapper.get('[data-test="view-sql"]')
+  const inDialog = (name: string) => document.body.querySelector<HTMLElement>(`[data-test="${name}"]`)
+  /** Closing only hides the dialog (v-show on the overlay); its DOM stays. */
+  const dialogOpen = () => {
+    const overlay = inDialog('view-sql-dialog')?.closest<HTMLElement>('.el-overlay')
+    return overlay != null && overlay.style.display !== 'none'
+  }
 
   it('sends the current unsaved spec', async () => {
     await mountEditor({ datasetId: 1 })
@@ -691,5 +697,34 @@ describe('view SQL (#374, US-94)', () => {
     wrapper.unmount()
     await mountEditor({}, currentUsers.ADMIN)
     expect(wrapper.find('[data-test="view-sql"]').exists()).toBe(false)
+  })
+
+  it('closes the dialog and requests the SQL again when reopened', async () => {
+    await mountEditor({ chartId: 7 })
+    await button().trigger('click')
+    await flushPromises()
+    expect(dialogOpen()).toBe(true)
+
+    inDialog('view-sql-close')?.click()
+    await flushPromises()
+    expect(dialogOpen()).toBe(false)
+
+    await button().trigger('click')
+    await flushPromises()
+    expect(dialogOpen()).toBe(true)
+    expect(api.previewChartSql).toHaveBeenCalledTimes(2)
+  })
+
+  it('closes the dialog when switching to another chart', async () => {
+    await mountEditor({ chartId: 7 })
+    await button().trigger('click')
+    await flushPromises()
+    expect(dialogOpen()).toBe(true)
+
+    api.getChart.mockResolvedValue(savedTableChart)
+    await wrapper.setProps({ chartId: savedTableChart.id })
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('[data-test="chart-name-input"]').element.value).toBe(savedTableChart.name)
+    expect(dialogOpen()).toBe(false)
   })
 })
