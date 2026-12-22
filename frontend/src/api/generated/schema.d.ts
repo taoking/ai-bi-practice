@@ -812,7 +812,9 @@ export interface paths {
         put?: never;
         /**
          * 查看仪表盘上的图表生成的 SQL
-         * @description 返回仪表盘上的图表带着当前筛选值会生成的 SQL 和绑定的参数值（US-94），只生成、不执行，不连接数据源。请求体和筛选值的处理规则与取数接口（`getDashboardChartData`）相同，忽略的筛选器同样放进 `ignoredFilterIds`。POST 是因为筛选值放在请求体里；它不产生写操作，但同样要带 CSRF Token。
+         * @description 返回仪表盘上的图表带着当前筛选值会生成的 SQL 和绑定的参数值（US-94），只生成、不执行，不连接数据源。请求体和后端处理筛选值的规则与取数接口（`getDashboardChartData`）相同。POST 是因为筛选值放在请求体里；它不产生写操作，但同样要带 CSRF Token。
+         *     - **前端传法与取数不同**：取数只传作用于这张图表的筛选器；查看 SQL 要传仪表盘上**全部**有值的筛选器，不作用于这张图表的由后端放进 `ignoredFilterIds`，弹窗据此说明"这些筛选器不作用于本图表"。它们不进入 SQL，不影响 `sql`、`params` 和 `sqlSha256`。
+         *     - 查看 SQL 的响应不触发仪表盘重新拉取：`ignoredFilterIds` 非空是正常情况；筛选器已被删除而返回 400 时，只在弹窗里显示错误。
          *     - 仪表盘不存在 → 404（`DASHBOARD`）；图表不在这个仪表盘上 → 404（`CHART`）。
          *     - VIEWER 能取数但不能看 SQL → 403。EDITOR 只能看单表数据集的图表；SQL 数据集的图表 → 403 `FORBIDDEN`，`message` 为"SQL 数据集的查询语句只有管理员能查看"。
          *     - 校验顺序、返回内容见 `GeneratedSql`。
@@ -1504,7 +1506,10 @@ export interface components {
             limit: number;
             /** @description SQL 指纹，算法与 `query.executed` / `query.failed` 日志里的 `sqlSha256` 相同。只对语句计算，**不含参数值**：指纹相同只说明语句相同，不能确认是同一次查询。 */
             sqlSha256: string;
-            /** @description 只在 `getDashboardChartSql` 的响应里出现，含义同 `QueryResult.ignoredFilterIds`；没有被忽略的筛选器时为空数组。 */
+            /**
+             * @description 只在 `getDashboardChartSql` 的响应里出现：请求里传了、但不作用于这张图表（数据集不同或被排除）的筛选器 ID，没有时为空数组。弹窗用它说明哪些筛选器不作用于本图表。
+             *     与 `QueryResult.ignoredFilterIds` 的用途不同：这里非空是正常情况，**不表示**筛选配置已变化，前端不重新拉取仪表盘。
+             */
             ignoredFilterIds?: components["schemas"]["DashboardFilterId"][];
         };
         /**
@@ -1911,7 +1916,7 @@ export interface components {
         };
         DashboardChartDataRequest: {
             /**
-             * @description 当前的筛选值。前端可以只传作用于这张图表的筛选器，也可以把当前所有筛选值都传上来。每项按顺序处理：
+             * @description 当前的筛选值。可以只传作用于这张图表的筛选器（取数时前端这样传），也可以把当前所有筛选值都传上来（查看 SQL 时前端这样传）。下面第 1 步里的"重新拉取仪表盘"只用于取数。每项按顺序处理：
              *     1. `filterId` 不属于该仪表盘 → 400 `VALIDATION_FAILED`（`field = filterValues[i].filterId`，`code = NOT_FOUND`；PRD US-63 的越权测试）。前端收到这个错误时重新拉取仪表盘（筛选器可能已被所有者删除）。
              *     2. 同一个 `filterId` 出现两次 → 400（`code = DUPLICATE`）。
              *     3. 筛选器属于该仪表盘，但不作用于这张图表（数据集不同或被排除）→ **不报错**，忽略这一项，并把它的 ID 放进响应的 `ignoredFilterIds`。这样所有者改了作用范围后，查看者没刷新的页面不会一直报错；仍然安全，因为只有已配置且适用的筛选器才会进入查询。
@@ -1953,7 +1958,7 @@ export interface components {
             type: string;
             /** @description 对象 ID。对象可能已被删除，页面不做跳转。 */
             id: components["schemas"]["Id"];
-            /** @description 操作当时的名称：用户为用户名，其他为资源名称；改名时为改后的名称，删除时为删除前的名称。 */
+            /** @description 操作当时的名称，一定有值：用户为用户名，其他为资源名称；改名时为改后的名称，删除时为删除前的名称。 */
             name: string;
         };
         AuditLog: {
@@ -1988,7 +1993,7 @@ export interface components {
              *     | `DATASOURCE_WRITE_RISK_ACKNOWLEDGED` | 保存数据源时确认了写权限风险（另加一行） | `privilegeLevel`、`findingCount` |
              *     | `DATASOURCE_DELETED` | 删除数据源 | `type` |
              *     | `DATASOURCE_SYNC_STARTED` | 元数据同步真正开始 | `trigger`（`MANUAL` 调接口 / `AUTO` 新建后首次同步）、`runId` |
-             *     | `DATASOURCE_SYNC_FINISHED` | 元数据同步结束 | `trigger`、`runId`、`result`（`SUCCEEDED` / `FAILED`）；成功时另有 `tableCount`、`columnCount`、`truncated`；失败时另有 `cause`（SQLSTATE、错误码或异常类名，不含数据库报错原文） |
+             *     | `DATASOURCE_SYNC_FINISHED` | 元数据同步结束 | `trigger`、`runId`、`result`（`SUCCEEDED` / `FAILED`）；成功时另有 `tableCount`、`columnCount`、`truncated`；失败时另有 `cause`，与应用日志 `metadata.sync failed` 的 `cause` 相同，不含数据库报错原文：读源库报错为 `SQLSTATE ` 加代码（如 `SQLSTATE 08001`，超出同步时间预算等没有代码时为 `SQLSTATE null`）；密码解密失败为固定值 `credential`；业务错误为错误码（如 `NOT_FOUND`）；其他（含结果写回失败）为异常类名 |
              *     | `DATASET_CREATED` | 新建数据集 | `kind`、`datasourceId`；单表另有 `schema`、`table`；SQL 另有 `sqlLength`、`datasetSqlSha256` |
              *     | `DATASET_UPDATED` | 修改名称、描述、字段元数据 | `changedFields`（`name`、`description`、`fields`）、`changedFieldCount`（元数据有变化的字段个数） |
              *     | `DATASET_SQL_UPDATED` | 修改 SQL 数据集的 SQL | `sqlLengthFrom`、`sqlLengthTo`、`datasetSqlSha256From`、`datasetSqlSha256To`、`fieldsAdded`、`fieldsRemoved`（个数） |
