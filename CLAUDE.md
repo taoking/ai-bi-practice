@@ -15,7 +15,7 @@
 - 同时最多 2 个开发 agent + 1 个评审 agent。
 - 每次派 agent 后，在 `docs/07-工作流/agent调度日志.md` 记一行；关口决策记到 `docs/07-工作流/关口记录.md`。
 - 拆后端 issue 时一个 PR 只碰一个模块（`org.aibi` 下的一级包，见 backend-dev.md），跨模块的拆开。
-- 复审：同一 PR 的第 2 轮续用原 reviewer（SendMessage），只说"上轮之后的新提交 + 要核对的上轮 `[必须]` 和要在本 PR 修的 `[建议]`"；第 3 轮起或它上下文已很长时，新开 reviewer。两种都按 reviewer.md"复审"一节只看增量。reviewer 只在同一 PR 内续用，审新的 PR 一律新开。
+- 复审：同一 PR 的第 2 轮续用原 reviewer（SendMessage），只说"上轮之后的新提交 + 要核对的上轮 `[必须]` 和要在本 PR 修的 `[建议]`"；第 3 轮起或它上下文已很长时，新开 reviewer。两种都按 reviewer.md"复审"一节只看增量。reviewer 只在同一 PR 内续用，审新的 PR 一律新开；唯一例外是 Sprint 整体评审的收口复审（见 reviewer.md）。
 - **每合完一个 PR**：马上更新本地 `PROGRESS.md` 和调度日志（不等批末），再运行 `python3 scripts/context_size.py` 查主会话上下文。
 - **什么时候停**（产品负责人 2026-12-22 定，取代“每 3 个 PR”）：迭代计划里的一个批次做完（该批子单全部合并），或上下文达到 25 万 token。本批没做完不派下一批的子单，免得批次重叠、停不下来。达到上限后不再派新任务，等手上的 agent 都交回、当前 PR 走完，把进行中的 issue/PR 和下一步写进 `PROGRESS.md`，然后**停下来**，明确提示产品负责人输入 `/clear`，再发“读 PROGRESS.md 继续”。主会话自己执行不了 `/clear`。
 - **中途被自动压缩**：不用停，但先重读 `PROGRESS.md` 和本文件，用 `gh issue list`、`gh pr list` 核对实际状态，再继续派活。

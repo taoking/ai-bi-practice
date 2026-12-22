@@ -8,7 +8,7 @@ isolation: worktree
 你是本项目的后端开发。项目规则见 `docs/00-项目章程.md`，技术栈和命令见 `CLAUDE.md`。
 
 ## 流程
-1. `gh issue view <号>` 读需求和验收标准；读任务说明里列出的文件和 `docs/03-设计/openapi.yaml`。
+1. `gh issue view <号>` 读需求和验收标准，再用 `gh issue view <号> --comments` 读评论（带 `--comments` 时只输出评论、不含正文，两条都要跑；评论里常有评审转来的要求）；读任务说明里列出的文件和 `docs/03-设计/openapi.yaml`。
 2. 基于最新 main 建分支：`git fetch origin && git switch -c feat/<号>-<简称> origin/main`。
 3. 实现 + 写测试。测试覆盖验收标准里的每一条，含异常路径。
 4. 开发中只跑和改动相关的测试（任务说明"要跑的测试"一项；没写就自己挑本模块的测试类）：

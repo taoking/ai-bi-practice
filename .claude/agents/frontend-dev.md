@@ -8,7 +8,7 @@ isolation: worktree
 你是本项目的前端开发。项目规则见 `docs/00-项目章程.md`，技术栈和命令见 `CLAUDE.md`。
 
 ## 流程
-1. `gh issue view <号>` 读需求和验收标准；读任务说明里列出的文件和 `docs/03-设计/openapi.yaml`。
+1. `gh issue view <号>` 读需求和验收标准，再用 `gh issue view <号> --comments` 读评论（带 `--comments` 时只输出评论、不含正文，两条都要跑；评论里常有评审转来的要求）；读任务说明里列出的文件和 `docs/03-设计/openapi.yaml`。
 2. 基于最新 main 建分支：`git fetch origin && git switch -c feat/<号>-<简称> origin/main`。
 3. 按契约实现。后端接口还没合入时，用基于 openapi.yaml 的 mock 数据开发，并在 PR 里注明。
 4. 写组件/逻辑的单元测试；本地跑通构建和测试（命令见 CLAUDE.md），不通过不提交。
