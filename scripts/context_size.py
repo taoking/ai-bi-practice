@@ -10,7 +10,7 @@ import os
 import sys
 from pathlib import Path
 
-LIMIT = 250_000
+LIMIT = 280_000
 PROJECTS = Path.home() / ".claude" / "projects"
 USAGE_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
@@ -62,7 +62,7 @@ def main(argv=None) -> int:
         print("no usage recorded yet", file=sys.stderr)
         return 1
     over = tokens >= args.limit
-    print(f"context: {tokens:,} tokens, limit {args.limit:,}: {'STOP' if over else 'continue'}")
+    print(f"context: {tokens:,} tokens, limit {args.limit:,}: {'WRAP UP' if over else 'continue'}")
     return 3 if over else 0
 
 
