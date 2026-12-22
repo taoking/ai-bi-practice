@@ -33,14 +33,21 @@ class ArchitectureRulesTest {
     @Test
     void moduleDependencyTable() {
         assertViolators(Rules.common(ROOT), "common.BadCommon");
-        assertViolators(Rules.user(ROOT));
+        assertViolators(Rules.user(ROOT), "user.BadAuditCaller");
         assertViolators(Rules.auth(ROOT), "auth.BadAuth");
         assertViolators(Rules.datasource(ROOT), "datasource.QueryCaller");
         assertViolators(Rules.query(ROOT));
         assertViolators(Rules.dataset(ROOT), "dataset.BadBorrower");
         assertViolators(Rules.chart(ROOT), "chart.BadChartQueryUser");
+        assertViolators(Rules.audit(ROOT), "audit.BadAudit");
         // Only this fixture deliberately omits the dashboard module.
         assertViolators(Rules.dashboard(ROOT).allowEmptyShould(true));
+    }
+
+    @Test
+    void noModuleDependsOnAudit() {
+        // user.GoodAuditCaller uses common.audit, which must not be mistaken for the audit module.
+        assertViolators(Rules.auditUsers(ROOT), "user.BadAuditCaller", "RootAuditCaller");
     }
 
     @Test

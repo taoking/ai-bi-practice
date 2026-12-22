@@ -7,8 +7,12 @@ public interface AuditRecorder {
     void record(AuditEvent event);
 
     /**
-     * Own transaction (REQUIRES_NEW); a failure is logged as audit.write_failed and swallowed. Only for
-     * {@code auth} and {@code datasource.metadata}; every other write uses {@link #record}.
+     * Own transaction (REQUIRES_NEW); a failure is logged as audit.write_failed and swallowed. Only for login and
+     * logout in {@code auth}, and for the row that ends a failed sync in {@code datasource.metadata}; the start and
+     * the successful end of a sync, and every other write, use {@link #record}.
+     *
+     * <p>Only this call is protected. Exceptions from {@link #captureOrigin} or from building the {@link AuditEvent}
+     * are thrown in the caller, which must handle them itself if they must not affect the operation.
      */
     void recordBestEffort(AuditEvent event);
 
