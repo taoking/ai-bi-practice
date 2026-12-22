@@ -1,12 +1,8 @@
 package org.aibi.query;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.EnumSet;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -14,6 +10,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.aibi.common.audit.SqlFingerprint;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.CauseChain;
 import org.aibi.common.error.ErrorCode;
@@ -89,8 +86,6 @@ import tools.jackson.databind.JsonNode;
 public class QueryService {
 
     private static final Logger log = LoggerFactory.getLogger(QueryService.class);
-    private static final HexFormat LOWER_HEX = HexFormat.of();
-    private static final int SQL_SHA256_PREFIX_BYTES = 8;
 
     static final String TABLE_NOT_SYNCED_MESSAGE = "表不在元数据里，请先同步元数据";
     static final String RESYNC_MESSAGE = "表 %s.%s 在数据源里已不存在或结构已变化，请重新同步元数据";
@@ -242,7 +237,7 @@ public class QueryService {
         }
         DatasourceHandle datasource = query.datasource();
         GeneratedSql generated = new GeneratedSql(sql.sql(), params, datasource.kind(), datasource.timezone().getId(),
-                query.ir().limit(), sqlSha256(sql.sql()));
+                query.ir().limit(), SqlFingerprint.of(sql.sql()).sha256());
         logSqlViewed(ctx, datasource.id(), query.ir().source(), dataset.id(), generated);
         return generated;
     }
@@ -487,7 +482,7 @@ public class QueryService {
             sql = render(query);
             List<Projection.Output> outputs = policed.projection().outputs();
             ExecutionResult rows = executor.execute(datasource, sql, outputs, policed.limit(), properties.timeout(),
-                    ctx.role());
+                    ctx.role(), policed.source());
             QueryResult result = new QueryResult(columnMapper.apply(outputs), rows.rows(), rows.truncated(),
                     policed.limit());
             logExecuted(ctx, datasource.id(), policed.source(), datasetId, started, result.rowCount(),
@@ -512,7 +507,7 @@ public class QueryService {
                     ? SqlLocationContext.forWrapped(rawSql, trimmedSql, sql.sql())
                     : null;
             DynamicExecutionResult result = executor.executeDynamic(datasource, sql, policed.limit(),
-                    properties.timeout(), ctx.role(), location);
+                    properties.timeout(), ctx.role(), policed.source(), location);
             logExecuted(ctx, datasource.id(), policed.source(), datasetId, started, result.rows().size(),
                     result.truncated(), sql);
             return result;
@@ -636,24 +631,23 @@ public class QueryService {
     /** PRD §2.9, 架构 §2.6.2 step 7, CR-004: structured metrics and unsalted 16-hex SHA-256 fingerprint only. */
     private static void logExecuted(QueryContext ctx, long datasourceId, Source source, Long datasetId,
             long started, int rowCount, boolean truncated, RenderedSql sql) {
-        String text = sql.sql();
+        SqlFingerprint fingerprint = SqlFingerprint.of(sql.sql());
         log.info("query.executed entry={} datasourceId={} sourceKind={} datasetId={} chartId={} dashboardId={}"
                         + " durationMs={} rowCount={} truncated={} paramCount={} sqlLength={} sqlSha256={}",
                 ctx.entry(), datasourceId, sourceKind(source), formatOptionalId(datasetId),
                 formatOptionalId(ctx.chartId()), formatOptionalId(ctx.dashboardId()), elapsedMillis(started),
-                rowCount, truncated, sql.params().size(), text.length(), sqlSha256(text));
+                rowCount, truncated, sql.params().size(), fingerprint.length(), fingerprint.sha256());
     }
 
     private static void logFailed(QueryContext ctx, long datasourceId, Source source, Long datasetId,
             long started, RuntimeException e, RenderedSql sql) {
         int paramCount = sql == null ? 0 : sql.params().size();
-        int sqlLength = sql == null ? 0 : sql.sql().length();
-        String fingerprint = sql == null ? "-" : sqlSha256(sql.sql());
+        SqlFingerprint fingerprint = sql == null ? new SqlFingerprint(0, "-") : SqlFingerprint.of(sql.sql());
         log.warn("query.failed entry={} datasourceId={} sourceKind={} datasetId={} chartId={} dashboardId={}"
                         + " durationMs={} error={} sqlState={} paramCount={} sqlLength={} sqlSha256={}",
                 ctx.entry(), datasourceId, sourceKind(source), formatOptionalId(datasetId),
                 formatOptionalId(ctx.chartId()), formatOptionalId(ctx.dashboardId()), elapsedMillis(started),
-                errorName(e), sqlState(e), paramCount, sqlLength, fingerprint);
+                errorName(e), sqlState(e), paramCount, fingerprint.length(), fingerprint.sha256());
     }
 
     /** 架构 §2.6.4 step 7: who looked at which statement, without SQL text or bind values. */
@@ -675,16 +669,6 @@ public class QueryService {
 
     private static String formatOptionalId(Long id) {
         return id == null ? "-" : Long.toString(id);
-    }
-
-    /** First 8 bytes (16 lowercase hex chars) of unsalted SHA-256 over UTF-8 bytes of rendered SQL (CR-004 §4.1). */
-    static String sqlSha256(String sql) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(sql.getBytes(StandardCharsets.UTF_8));
-            return LOWER_HEX.formatHex(digest, 0, SQL_SHA256_PREFIX_BYTES);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
     }
 
     private static long elapsedMillis(long started) {

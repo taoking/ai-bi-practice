@@ -164,7 +164,7 @@ class TimeZoneQueryIT {
         List<Projection.Output> one = new Projection.Detail(List.of(ColumnRef.of("tz", DataType.STRING))).outputs();
 
         ExecutionResult result = executor.execute(handle, new RenderedSql(sql, List.of()), one, 1, Duration.ofSeconds(5),
-                Role.EDITOR);
+                Role.EDITOR, null);
 
         String expected = db != Db.PG && zone.equals(UTC) ? "+00:00" : zone;
         assertThat(result.rows()).containsExactly(List.of(expected));
@@ -345,7 +345,7 @@ class TimeZoneQueryIT {
         Projection projection = new Projection.Detail(List.of(ColumnRef.of("a", DataType.DECIMAL)));
 
         ExecutionResult rows = executor.execute(handle, new RenderedSql(sql, List.of()), projection.outputs(), 1,
-                Duration.ofSeconds(5), Role.EDITOR);
+                Duration.ofSeconds(5), Role.EDITOR, null);
         BigDecimal value = (BigDecimal) rows.rows().getFirst().getFirst();
         QueryResult result = new QueryResult(List.of(new ResultColumn("c0", projection.outputs().getFirst().kind(), null,
                 "a", DataType.DECIMAL, null, null)), rows.rows(), rows.truncated(), 1);

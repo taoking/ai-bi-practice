@@ -21,6 +21,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
@@ -57,6 +58,7 @@ import org.aibi.query.request.TablePreviewQuery;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.ColumnKind;
 import org.aibi.query.result.FieldValues;
+import org.aibi.query.result.GeneratedSql;
 import org.aibi.query.result.InferredColumn;
 import org.aibi.query.result.InferredSql;
 import org.aibi.query.result.QueryResult;
@@ -71,11 +73,15 @@ import org.aibi.query.spi.DatasetLookup;
 import org.aibi.query.spi.FieldRole;
 import org.aibi.query.sql.SqlGenerator;
 import org.aibi.query.sql.render.RenderedSql;
+import org.aibi.query.sqlguard.SqlGuard;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
@@ -112,7 +118,7 @@ class QueryServiceTest {
     void setUp() {
         when(catalog.find(DATASOURCE)).thenReturn(Optional.of(HANDLE));
         when(generator.generate(any(), any())).thenReturn(SQL);
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(List.of("华东", 10914L), java.util.Arrays.asList(null, 3L)), true));
         service = new QueryService(catalog, policy, generator, executor, PROPERTIES, metadata, datasets);
     }
@@ -152,6 +158,20 @@ class QueryServiceTest {
         verify(generator).generate(eq(IR.withAddedFilter(onlyEast)), eq(DatabaseKind.POSTGRESQL));
     }
 
+    /** The error text an EDITOR gets depends on the source that really runs (#355). */
+    @Test
+    void theExecutorIsToldTheRewrittenSource() {
+        Source rewritten = new Source.SqlDataset(new SqlGuard().validate(
+                "SELECT region, quantity FROM \"sample\".\"sales_orders\"", DatabaseKind.POSTGRESQL));
+        QueryPolicy replacing = (ir, ctx) -> new QueryIr(ir.datasourceId(), rewritten, ir.projection(), ir.filter(),
+                ir.sorts(), ir.limit());
+        service = new QueryService(catalog, replacing, generator, executor, PROPERTIES, metadata, datasets);
+
+        service.run(IR, ctx(QueryEntry.CHART_DATA));
+
+        verify(executor).execute(any(), any(), any(), anyInt(), any(), any(), eq(rewritten));
+    }
+
     @Test
     void aPolicyReturningNothingStopsTheQuery() {
         service = new QueryService(catalog, (ir, ctx) -> null, generator, executor, PROPERTIES, metadata, datasets);
@@ -187,7 +207,8 @@ class QueryServiceTest {
     void executesTheGeneratedSqlWithTheLimitAndTheConfiguredTimeout() {
         QueryResult result = service.run(IR, ctx(QueryEntry.CHART_PREVIEW));
 
-        verify(executor).execute(HANDLE, SQL, IR.projection().outputs(), 100, Duration.ofSeconds(17), Role.VIEWER);
+        verify(executor).execute(HANDLE, SQL, IR.projection().outputs(), 100, Duration.ofSeconds(17), Role.VIEWER,
+                IR.source());
         assertThat(result.columns()).containsExactly(
                 new ResultColumn("d0", ColumnKind.DIMENSION, null, "region", DataType.STRING, null, null),
                 new ResultColumn("m0", ColumnKind.MEASURE, null, "quantity", DataType.INTEGER, Aggregation.SUM, null));
@@ -209,7 +230,8 @@ class QueryServiceTest {
 
         service.run(IR, ctx(QueryEntry.CHART_DATA));
 
-        verify(executor).execute(HANDLE, SQL, IR.projection().outputs(), 100, Duration.ofSeconds(17), Role.VIEWER);
+        verify(executor).execute(HANDLE, SQL, IR.projection().outputs(), 100, Duration.ofSeconds(17), Role.VIEWER,
+                IR.source());
     }
 
     @Test
@@ -261,7 +283,7 @@ class QueryServiceTest {
     void aFailedQueryLogsTheCodeAndSqlStateWithoutSqlTextOrValues(CapturedOutput output) {
         SQLException cause = new SQLException("value \"" + SECRET_VALUE + "\" is wrong", "22P02");
         ApiException failed = new ApiException(ErrorCode.QUERY_FAILED, null, null, Map.of(), cause);
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenThrow(failed);
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any())).thenThrow(failed);
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.FIELD_VALUES))).isSameAs(failed);
 
@@ -285,7 +307,7 @@ class QueryServiceTest {
         when(cause.getCause()).thenReturn(cause);
         when(cause.getSQLState()).thenReturn("22P02");
         ApiException failed = new ApiException(ErrorCode.QUERY_FAILED, null, null, Map.of(), cause);
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenThrow(failed);
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any())).thenThrow(failed);
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.FIELD_VALUES))).isSameAs(failed);
 
@@ -326,7 +348,7 @@ class QueryServiceTest {
         when(datasets.find(DATASET)).thenReturn(Optional.of(sqlDataset));
         when(metadata.findTable(DATASOURCE, "sample", "docs")).thenReturn(Optional.of(DOCS));
         when(generator.generate(any(), any())).thenReturn(renderedSql);
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(List.of("华东", "100.00")), false));
 
         JsonNode barSpec = JSON.readTree("""
@@ -340,10 +362,10 @@ class QueryServiceTest {
         service.run(ChartQuery.dashboardData(barSpec, List.of()),
                 new QueryContext(7, Role.VIEWER, QueryEntry.DASHBOARD_CHART_DATA, 301L, 401L));
         service.run(DATASET_PREVIEW, new QueryContext(7, Role.EDITOR, QueryEntry.DATASET_PREVIEW));
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(java.util.Arrays.asList(null, 1L, null)), false));
         service.run(PREVIEW, new QueryContext(7, Role.EDITOR, QueryEntry.TABLE_PREVIEW));
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(List.of("华东")), false));
         service.listFieldValues(FieldValuesQuery.dataset(DATASET, 102L, null),
                 new QueryContext(7, Role.EDITOR, QueryEntry.FIELD_VALUES));
@@ -381,9 +403,9 @@ class QueryServiceTest {
         when(generator.generate(any(), any())).thenReturn(rendered);
 
         List<InferredColumn> cols = List.of(new InferredColumn("region", 1, "varchar", DataType.STRING, false));
-        when(executor.executeDynamic(any(), any(), eq(100), any(), any(), any()))
+        when(executor.executeDynamic(any(), any(), eq(100), any(), any(), any(), any()))
                 .thenReturn(new DynamicExecutionResult(cols, List.of(List.of("华东")), true));
-        when(executor.executeDynamic(any(), any(), eq(0), any(), any(), any()))
+        when(executor.executeDynamic(any(), any(), eq(0), any(), any(), any(), any()))
                 .thenReturn(new DynamicExecutionResult(cols, List.of(), false));
 
         // 1. SQL_DRY_RUN success
@@ -395,7 +417,7 @@ class QueryServiceTest {
         // 3. SQL_DRY_RUN execution failure
         ApiException dbFail = new ApiException(ErrorCode.QUERY_FAILED, "bad col", new QueryFailedDetails("42703"),
                 Map.of(), new SQLException("column bad_col does not exist: " + sentinel, "42703"));
-        when(executor.executeDynamic(any(), any(), eq(100), any(), any(), any())).thenThrow(dbFail);
+        when(executor.executeDynamic(any(), any(), eq(100), any(), any(), any(), any())).thenThrow(dbFail);
         assertThatThrownBy(() -> service.run(new SqlDryRunQuery(DATASOURCE, rawSql),
                 new QueryContext(1, Role.ADMIN, QueryEntry.SQL_DRY_RUN))).isSameAs(dbFail);
 
@@ -431,17 +453,32 @@ class QueryServiceTest {
         assertThat(output.getAll()).doesNotContain("sql=", "SELECT", "sales_orders", sentinel);
     }
 
-    @Test
-    void sqlSha256MatchesUnsalted16LowerHexAndIsDeterministic() {
-        String sqlAscii = "SELECT \"region\" FROM \"sample\".\"sales_orders\" LIMIT 101";
-        String sqlUtf8 = "SELECT \"region\" FROM \"sample\".\"sales_orders\" WHERE \"region\" = '华东'";
+    /**
+     * Fixed vectors computed outside Java ({@code printf '%s' "$sql" | shasum -a 256 | cut -c1-16}), so that log lines
+     * written by different versions stay comparable (#355).
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            SELECT 1                          | 8  | e004ebd5b5532a4b
+            SELECT '华东' AS region           | 21 | bd7bc1dda0ff38b6
+            """)
+    void theLoggedFingerprintIsStable(String sql, int length, String sha256, CapturedOutput output) {
+        String expected = "sqlLength=" + length + " sqlSha256=" + sha256;
+        when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
+        when(generator.generate(any(), any())).thenReturn(new RenderedSql(sql, List.of()));
 
-        String fp1 = QueryService.sqlSha256(sqlAscii);
-        String fp2 = QueryService.sqlSha256(sqlAscii);
-        String fpUtf8 = QueryService.sqlSha256(sqlUtf8);
+        service.run(IR, ctx(QueryEntry.CHART_DATA));
+        GeneratedSql generated = service.generateSql(ChartQuery.preview(lineSeriesSpec(null)),
+                editor(QueryEntry.CHART_PREVIEW));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
+                .thenThrow(new ApiException(ErrorCode.QUERY_FAILED));
+        assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA))).isInstanceOf(ApiException.class);
 
-        assertThat(fp1).matches("[0-9a-f]{16}").isEqualTo(fp2).isEqualTo(expectedSha256(sqlAscii));
-        assertThat(fpUtf8).matches("[0-9a-f]{16}").isEqualTo(expectedSha256(sqlUtf8)).isNotEqualTo(fp1);
+        for (String event : List.of("query.executed", "query.sql_viewed", "query.failed")) {
+            assertThat(output.getAll().lines().filter(l -> l.contains(event))).as(event).singleElement().asString()
+                    .contains(expected);
+        }
+        assertThat(generated.sqlSha256()).isEqualTo(sha256);
     }
 
     @Test
@@ -479,7 +516,7 @@ class QueryServiceTest {
     @Test
     void aTablePreviewSelectsEverySyncedColumnUnsortedWithOneHundredRows() {
         when(metadata.findTable(DATASOURCE, "sample", "docs")).thenReturn(Optional.of(DOCS));
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(java.util.Arrays.asList(null, 1L, null)), false));
 
         QueryResult result = service.run(PREVIEW, editor(QueryEntry.TABLE_PREVIEW));
@@ -491,7 +528,7 @@ class QueryServiceTest {
         verify(generator).generate(expected, DatabaseKind.POSTGRESQL);
         // PR #161 review: the datasource looked up for the 404 is the one the query runs on, read once.
         verify(catalog, times(1)).find(DATASOURCE);
-        verify(executor).execute(eq(HANDLE), eq(SQL), any(), eq(100), any(), eq(Role.EDITOR));
+        verify(executor).execute(eq(HANDLE), eq(SQL), any(), eq(100), any(), eq(Role.EDITOR), any(Source.Table.class));
         assertThat(result.columns()).containsExactly(
                 new ResultColumn("c0", ColumnKind.COLUMN, null, "payload", DataType.UNKNOWN, null, null),
                 new ResultColumn("c1", ColumnKind.COLUMN, null, "id", DataType.INTEGER, null, null),
@@ -505,7 +542,7 @@ class QueryServiceTest {
         // An implementation may match more loosely than the request; the SQL still gets the stored names.
         when(metadata.findTable(DATASOURCE, "sample", "docs"))
                 .thenReturn(Optional.of(new SourceMetadata.Table("Sample", "Docs", DOCS.columns())));
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
 
         service.run(PREVIEW, editor(QueryEntry.TABLE_PREVIEW));
 
@@ -517,11 +554,11 @@ class QueryServiceTest {
     void aPreviewAboveTheMaximumRowsIsLoweredToIt() {
         service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 20, 1000), metadata, datasets);
         when(metadata.findTable(DATASOURCE, "sample", "docs")).thenReturn(Optional.of(DOCS));
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
 
         QueryResult result = service.run(PREVIEW, editor(QueryEntry.TABLE_PREVIEW));
 
-        verify(executor).execute(any(), any(), any(), eq(20), any(), any());
+        verify(executor).execute(any(), any(), any(), eq(20), any(), any(), any());
         assertThat(result.limit()).isEqualTo(20);
     }
 
@@ -573,7 +610,7 @@ class QueryServiceTest {
     void aTableOrColumnGoneSinceTheSyncSaysToSyncAgain(String dbCode) {
         when(metadata.findTable(DATASOURCE, "sample", "docs")).thenReturn(Optional.of(DOCS));
         SQLException cause = new SQLException("relation \"sample.docs\" does not exist", "42P01");
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenThrow(new ApiException(
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any())).thenThrow(new ApiException(
                 ErrorCode.QUERY_FAILED, "relation does not exist", new QueryFailedDetails(dbCode), Map.of(), cause));
 
         assertThatThrownBy(() -> service.run(PREVIEW, editor(QueryEntry.TABLE_PREVIEW)))
@@ -591,7 +628,7 @@ class QueryServiceTest {
         ApiException denied = new ApiException(ErrorCode.QUERY_FAILED, "permission denied",
                 new QueryFailedDetails("42501"), Map.of(), new SQLException("permission denied", "42501"));
         ApiException timeout = new ApiException(ErrorCode.QUERY_TIMEOUT);
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenThrow(denied, timeout);
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any())).thenThrow(denied, timeout);
 
         assertThatThrownBy(() -> service.run(PREVIEW, editor(QueryEntry.TABLE_PREVIEW))).isSameAs(denied);
         assertThatThrownBy(() -> service.run(PREVIEW, editor(QueryEntry.TABLE_PREVIEW))).isSameAs(timeout);
@@ -624,7 +661,7 @@ class QueryServiceTest {
     @Test
     void aDatasetPreviewSelectsOnlyVisibleFieldsLabelledByDisplayNameAndFieldId() {
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(java.util.Arrays.asList("华东", "12.5", null)), false));
 
         QueryResult result = service.run(DATASET_PREVIEW, editor(QueryEntry.DATASET_PREVIEW));
@@ -634,7 +671,7 @@ class QueryServiceTest {
                 new ColumnRef("created_at", DataType.DATETIME, true))), Condition.none(), List.of(), 100);
         verify(policy, times(1)).apply(expected, editor(QueryEntry.DATASET_PREVIEW));
         verify(generator).generate(expected, DatabaseKind.POSTGRESQL);
-        verify(executor).execute(eq(HANDLE), eq(SQL), any(), eq(100), any(), eq(Role.EDITOR));
+        verify(executor).execute(eq(HANDLE), eq(SQL), any(), eq(100), any(), eq(Role.EDITOR), any(Source.Table.class));
         assertThat(result.columns()).containsExactly(
                 new ResultColumn("c0", ColumnKind.COLUMN, 102L, "大区", DataType.STRING, null, null),
                 new ResultColumn("c1", ColumnKind.COLUMN, 103L, "销售额", DataType.DECIMAL, null, null),
@@ -647,11 +684,11 @@ class QueryServiceTest {
     void aDatasetPreviewIsCappedByMaxRows() {
         service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 25, 1000), metadata, datasets);
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
 
         QueryResult result = service.run(DATASET_PREVIEW, editor(QueryEntry.DATASET_PREVIEW));
 
-        verify(executor).execute(any(), any(), any(), eq(25), any(), any());
+        verify(executor).execute(any(), any(), any(), eq(25), any(), any(), any());
         assertThat(result.limit()).isEqualTo(25);
     }
 
@@ -692,7 +729,7 @@ class QueryServiceTest {
     void aDatasetWhoseTableOrColumnDisappearedSaysToSyncAgain(String dbCode) {
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
         SQLException cause = new SQLException("column \"region\" does not exist", "42703");
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenThrow(new ApiException(
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any())).thenThrow(new ApiException(
                 ErrorCode.QUERY_FAILED, "column does not exist", new QueryFailedDetails(dbCode), Map.of(), cause));
 
         assertThatThrownBy(() -> service.run(DATASET_PREVIEW, editor(QueryEntry.DATASET_PREVIEW)))
@@ -713,7 +750,7 @@ class QueryServiceTest {
                         new DatasetLookup.Field(102, "amount", 2, DataType.DECIMAL, false, "销售额",
                                 FieldRole.MEASURE, Aggregation.SUM, true)));
         when(datasets.find(DATASET)).thenReturn(Optional.of(sqlDataset));
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(List.of("华东")), false));
 
         QueryResult result = service.run(DATASET_PREVIEW, editor(QueryEntry.DATASET_PREVIEW));
@@ -751,9 +788,9 @@ class QueryServiceTest {
         List<InferredColumn> inferredCols = List.of(
                 new InferredColumn("region", 1, "varchar", DataType.STRING, false),
                 new InferredColumn("total", 2, "numeric", DataType.DECIMAL, false));
-        when(executor.executeDynamic(any(), any(), eq(100), any(), any(), any()))
+        when(executor.executeDynamic(any(), any(), eq(100), any(), any(), any(), any()))
                 .thenReturn(new DynamicExecutionResult(inferredCols, List.of(List.of("华东", "10.50")), true));
-        when(executor.executeDynamic(any(), any(), eq(0), any(), any(), any()))
+        when(executor.executeDynamic(any(), any(), eq(0), any(), any(), any(), any()))
                 .thenReturn(new DynamicExecutionResult(inferredCols, List.of(), false));
 
         QueryContext dryCtx = new QueryContext(1, Role.ADMIN, QueryEntry.SQL_DRY_RUN);
@@ -789,7 +826,7 @@ class QueryServiceTest {
                 ir.limit());
         service = new QueryService(catalog, droppingColumn, generator, executor, PROPERTIES, metadata, datasets);
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
 
         assertThatThrownBy(() -> service.run(DATASET_PREVIEW, editor(QueryEntry.DATASET_PREVIEW)))
                 .isInstanceOf(IllegalStateException.class)
@@ -829,7 +866,7 @@ class QueryServiceTest {
     @org.junit.jupiter.params.provider.EnumSource(value = QueryEntry.class, names = {"CHART_PREVIEW", "CHART_DATA", "DASHBOARD_CHART_DATA"})
     void chartQueryPassesPolicyOnceAndRenamesSeriesColumnToS0(QueryEntry entry) {
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(List.of("2026-01-01", "华东", "100.00")), false));
 
         ChartQuery request = new ChartQuery(entry, lineSeriesSpec(null), List.of());
@@ -843,6 +880,45 @@ class QueryServiceTest {
         assertThat(result.limit()).isEqualTo(1000);
     }
 
+    static Stream<Arguments> chartEntriesAndMissingObjectCodes() {
+        return Stream.of(QueryEntry.CHART_PREVIEW, QueryEntry.CHART_DATA, QueryEntry.DASHBOARD_CHART_DATA)
+                .flatMap(entry -> Stream.of("42P01", "42703", "1146", "1054").map(code -> Arguments.of(entry, code)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("chartEntriesAndMissingObjectCodes")
+    void aChartWhoseTableOrColumnDisappearedSaysToSyncAgain(QueryEntry entry, String dbCode) {
+        when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
+        ApiException failed = missingObject(dbCode);
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any())).thenThrow(failed);
+
+        assertThatThrownBy(() -> service.run(new ChartQuery(entry, lineSeriesSpec(null), List.of()), editor(entry)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+                    assertThat(e.getMessage()).isEqualTo("表 sample.orders 在数据源里已不存在或结构已变化，请重新同步元数据");
+                    assertThat(e.details()).isEqualTo(failed.details());
+                    assertThat(e.getCause()).isSameAs(failed.getCause());
+                });
+    }
+
+    /** Syncing again does not repair a SQL dataset, and it has no table to name. */
+    @ParameterizedTest
+    @MethodSource("chartEntriesAndMissingObjectCodes")
+    void aChartOnASqlDatasetIsNotToldToSyncAgain(QueryEntry entry, String dbCode) {
+        when(datasets.find(DATASET)).thenReturn(Optional.of(new DatasetLookup.Dataset(DATASET, DATASOURCE,
+                DatasetKind.SQL, null, null, "SELECT * FROM \"sample\".\"orders\"", ORDERS_DATASET.fields())));
+        ApiException failed = missingObject(dbCode);
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any())).thenThrow(failed);
+
+        assertThatThrownBy(() -> service.run(new ChartQuery(entry, lineSeriesSpec(null), List.of()), editor(entry)))
+                .isSameAs(failed);
+    }
+
+    private static ApiException missingObject(String dbCode) {
+        return new ApiException(ErrorCode.QUERY_FAILED, "does not exist", new QueryFailedDetails(dbCode), Map.of(),
+                new SQLException("does not exist", "42703"));
+    }
+
     @Test
     void chartQueryRejectsMismatchedProjectionOutputs() {
         QueryPolicy droppingColumn = (ir, ctx) -> new QueryIr(ir.datasourceId(), ir.source(),
@@ -851,7 +927,7 @@ class QueryServiceTest {
                 ir.filter(), List.of(), ir.limit());
         service = new QueryService(catalog, droppingColumn, generator, executor, PROPERTIES, metadata, datasets);
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
 
         assertThatThrownBy(() -> service.run(ChartQuery.preview(lineSeriesSpec(null)), editor(QueryEntry.CHART_PREVIEW)))
                 .isInstanceOf(IllegalStateException.class)
@@ -912,7 +988,7 @@ class QueryServiceTest {
     @Test
     void pieChartIsEnabledInSprint4AndRunsWithLimit50AndMeasureDescSort() {
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(List.of("华东", 10914L)), false));
         JsonNode pie = JSON.readTree("""
                 {"specVersion": 1, "datasetId": %d, "chartType": "PIE",
@@ -941,7 +1017,7 @@ class QueryServiceTest {
     @Test
     void fieldValuesEnumeratesDistinctNonNullAscendingWithOptionalSearchAndSupportsBothEntries() {
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(List.of("华东"), List.of("华北")), true));
 
         FieldValues values = service.listFieldValues(
@@ -958,7 +1034,7 @@ class QueryServiceTest {
         verify(generator).generate(expected, DatabaseKind.POSTGRESQL);
 
         // Blank q produces IS NOT NULL only; DASHBOARD_FILTER_VALUES entry is also accepted for VIEWER.
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(List.of(10L)), false));
         FieldValues dashValues = service.listFieldValues(
                 FieldValuesQuery.dashboardFilter(DATASET, 103L, "   "), ctx(QueryEntry.DASHBOARD_FILTER_VALUES));
@@ -978,7 +1054,7 @@ class QueryServiceTest {
                 List.of(new DatasetLookup.Field(102, "region", 1, DataType.STRING, false, "大区", FieldRole.DIMENSION,
                         null, false)));
         when(datasets.find(DATASET)).thenReturn(Optional.of(sqlDataset));
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(List.of("华东")), false));
 
         FieldValues values = service.listFieldValues(
@@ -1039,15 +1115,15 @@ class QueryServiceTest {
         service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 50, 200),
                 metadata, datasets);
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
-        when(executor.execute(any(), any(), any(), anyInt(), any(), any()))
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(), false));
 
         service.listFieldValues(FieldValuesQuery.dataset(DATASET, 102L, null), editor(QueryEntry.FIELD_VALUES));
-        verify(executor).execute(any(), any(), any(), eq(50), any(), any());
+        verify(executor).execute(any(), any(), any(), eq(50), any(), any(), any());
 
         service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 10000, 15),
                 metadata, datasets);
         service.listFieldValues(FieldValuesQuery.dataset(DATASET, 102L, null), editor(QueryEntry.FIELD_VALUES));
-        verify(executor).execute(any(), any(), any(), eq(15), any(), any());
+        verify(executor).execute(any(), any(), any(), eq(15), any(), any(), any());
     }
 }
