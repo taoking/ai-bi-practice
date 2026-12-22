@@ -168,6 +168,8 @@ export function compose(args: string[], input?: string): string {
     encoding: 'utf8',
     input,
     stdio: ['pipe', 'pipe', 'pipe'],
+    // `logs backend` of a full run can exceed Node's 1 MiB default.
+    maxBuffer: 64 * 1024 * 1024,
     env: { ...process.env, E2E_PROJECT, E2E_HTTP_PORT: HTTP_PORT },
   })
 }
