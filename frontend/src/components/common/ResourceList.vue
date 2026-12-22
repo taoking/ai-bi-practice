@@ -16,9 +16,11 @@ const props = withDefaults(
     canCreate?: boolean
     /** Empty-state button text; default "去新建". */
     createText?: string
+    /** The page has its own filters on (besides the search box): an empty list means "no match". */
+    filtered?: boolean
     rowKey?: string
   }>(),
-  { searchPlaceholder: '按名称搜索', canCreate: false, createText: '去新建', rowKey: 'id' },
+  { searchPlaceholder: '按名称搜索', canCreate: false, createText: '去新建', filtered: false, rowKey: 'id' },
 )
 
 const emit = defineEmits<{ create: [] }>()
@@ -38,7 +40,9 @@ const { items, total, page, size, search, appliedSearch, loading, loaded } = pro
 const emptyText = computed(() =>
   appliedSearch.value
     ? `没有与「${appliedSearch.value}」匹配的${props.resourceName}`
-    : `还没有${props.resourceName}`,
+    : props.filtered
+      ? `没有符合筛选条件的${props.resourceName}`
+      : `还没有${props.resourceName}`,
 )
 
 const defaultSort = computed(() => {

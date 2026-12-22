@@ -36,6 +36,7 @@ export type Action =
   | 'dashboard.create'
   | 'dashboard.edit' // incl. layout and filter config (owner rule)
   | 'dashboard.delete' // (owner rule)
+  | 'audit.view' // audit log list (US-93)
 
 interface Rule {
   roles: readonly Role[]
@@ -67,6 +68,7 @@ const RULES: Record<Action, Rule> = {
   'dashboard.create': { roles: WRITERS },
   'dashboard.edit': { roles: WRITERS, ownerOnlyForEditor: true },
   'dashboard.delete': { roles: WRITERS, ownerOnlyForEditor: true },
+  'audit.view': { roles: ADMIN_ONLY },
 }
 
 /** Anything with an owner: Dataset, Chart, Dashboard and their summaries. */
