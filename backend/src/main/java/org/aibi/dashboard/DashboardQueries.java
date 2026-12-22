@@ -15,7 +15,7 @@ import org.springframework.stereotype.Repository;
 /**
  * {@code dashboard} statements outside the aggregate repository (ADR-005 rule 8): paginated list (computing
  * {@code chartCount} from {@code layout} without loading JSONB payloads), current version lookup for optimistic
- * locking, and {@code dashboard_chart} membership verification for chart data execution.
+ * locking, the row lock, and {@code dashboard_chart} membership verification for chart data execution.
  */
 @Repository
 class DashboardQueries {
@@ -52,6 +52,11 @@ class DashboardQueries {
     /** The current version, empty when the dashboard is gone (for {@code OptimisticLocks}). */
     Optional<Long> findVersion(long id) {
         return jdbc.sql("SELECT version FROM dashboard WHERE id = ?").param(id).query(Long.class).optional();
+    }
+
+    /** Locks the row until the transaction ends; does nothing when the dashboard is gone. */
+    void lock(long id) {
+        jdbc.sql("SELECT id FROM dashboard WHERE id = ? FOR UPDATE").param(id).query(Long.class).optional();
     }
 
     /** Whether {@code chartId} is placed on {@code dashboardId} (via {@code dashboard_chart}, 数据模型 §3.11). */

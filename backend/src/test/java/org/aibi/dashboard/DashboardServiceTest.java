@@ -6,10 +6,12 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
@@ -22,6 +24,10 @@ import java.util.Optional;
 import org.aibi.chart.api.ChartDirectory;
 import org.aibi.chart.api.ChartSnapshot;
 import org.aibi.chart.api.ChartSummary;
+import org.aibi.common.audit.AuditAction;
+import org.aibi.common.audit.AuditEvent;
+import org.aibi.common.audit.AuditRecorder;
+import org.aibi.common.audit.AuditTargetType;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.FieldErrorItem;
@@ -51,6 +57,7 @@ import org.aibi.user.api.UserDirectory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.postgresql.util.PSQLException;
 import org.postgresql.util.ServerErrorMessage;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -75,6 +82,7 @@ class DashboardServiceTest {
     private ChartDirectory charts;
     private UserDirectory users;
     private QueryService queryService;
+    private AuditRecorder audit;
     private DashboardService service;
 
     private final CurrentUser editorA = new CurrentUser(10L, Role.EDITOR);
@@ -91,8 +99,9 @@ class DashboardServiceTest {
         charts = mock(ChartDirectory.class);
         users = mock(UserDirectory.class);
         queryService = mock(QueryService.class);
+        audit = mock(AuditRecorder.class);
         service = new DashboardService(repository, queries, usageWriter, validator, filterValueResolver, charts, users,
-                queryService, new OwnershipGuard(), Clock.fixed(NOW, ZoneOffset.UTC));
+                queryService, new OwnershipGuard(), Clock.fixed(NOW, ZoneOffset.UTC), audit);
     }
 
     @Test
@@ -130,6 +139,46 @@ class DashboardServiceTest {
                 .isInstanceOf(ValidationFailedException.class)
                 .satisfies(e -> assertThat(((ValidationFailedException) e).fieldErrors())
                         .containsExactly(new FieldErrorItem("filters", "NOT_FOUND", "引用的数据集或字段不存在")));
+        verifyNoInteractions(audit);
+    }
+
+    /** A constraint violation of the audit insert must not be reported as a problem of the request (架构 §2.13.2). */
+    @Test
+    void integrityViolationsOfTheAuditInsertAreNotTranslated() {
+        Dashboard existing = new Dashboard(5L, "看板", null, new DashboardLayoutJson(List.of()),
+                new DashboardFiltersJson(List.of()), 10L, 0L, NOW, NOW);
+        when(validator.validate(any(), any())).thenReturn(
+                new DashboardValidator.Validated(List.of(), List.of(), Map.of()));
+        when(repository.findById(5L)).thenReturn(Optional.of(existing));
+        when(repository.save(any())).thenReturn(existing);
+
+        for (String constraint : List.of("fk_dashboard_owner_id", "fk_dashboard_chart_chart_id",
+                "fk_dashboard_filter_usage_dataset_id", "fk_dashboard_filter_usage_field")) {
+            DataIntegrityViolationException violation = fkViolation(constraint);
+            doThrow(violation).when(audit).record(any());
+
+            assertThatThrownBy(() -> service.create(
+                    new DashboardRequests.Create("看板", null, List.of(), List.of()), editorA)).isSameAs(violation);
+            assertThatThrownBy(() -> service.update(5L,
+                    new DashboardRequests.Update("看板", null, List.of(), List.of(), 0L), editorA)).isSameAs(violation);
+            assertThatThrownBy(() -> service.delete(5L, editorA)).isSameAs(violation);
+        }
+    }
+
+    @Test
+    void deleteLocksTheRowBeforeReadingAndAuditsAfterDeleting() {
+        when(repository.findById(5L)).thenReturn(Optional.of(new Dashboard(5L, "看板", null,
+                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4))),
+                new DashboardFiltersJson(List.of()), 10L, 0L, NOW, NOW)));
+
+        service.delete(5L, editorA);
+
+        InOrder order = inOrder(queries, repository, audit);
+        order.verify(queries).lock(5L);
+        order.verify(repository).findById(5L);
+        order.verify(repository).deleteById(5L);
+        order.verify(audit).record(AuditEvent.of(AuditAction.DASHBOARD_DELETED, AuditTargetType.DASHBOARD, 5L, "看板",
+                Map.of("chartCount", 1, "filterCount", 0)));
     }
 
     @Test
