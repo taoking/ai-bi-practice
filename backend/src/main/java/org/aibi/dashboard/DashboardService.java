@@ -4,14 +4,20 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import org.aibi.chart.api.ChartDirectory;
 import org.aibi.chart.api.ChartSnapshot;
 import org.aibi.chart.api.ChartSummary;
+import org.aibi.common.audit.AuditAction;
+import org.aibi.common.audit.AuditEvent;
+import org.aibi.common.audit.AuditRecorder;
+import org.aibi.common.audit.AuditTargetType;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.FieldErrorItem;
@@ -48,6 +54,9 @@ import org.springframework.transaction.annotation.Transactional;
  * the same transaction. Data endpoints ({@link #getChartData}, {@link #listFilterValues}) and {@link #getChartSql}
  * intentionally run without an outer metadata transaction so slow user queries never hold a metadata DB connection
  * (架构 §2.6.1, §2.6.4).
+ *
+ * <p>Every write also records its audit row in that transaction, so neither exists without the other (架构 §2.13.2).
+ * The calls stay outside the {@code try} blocks that translate violations of the dashboard's own constraints.
  */
 @Service
 public class DashboardService {
@@ -70,10 +79,12 @@ public class DashboardService {
     private final QueryService queryService;
     private final OwnershipGuard ownership;
     private final Clock clock;
+    private final AuditRecorder audit;
 
     DashboardService(DashboardRepository repository, DashboardQueries queries, DashboardUsageWriter usageWriter,
             DashboardValidator validator, FilterValueResolver filterValueResolver, ChartDirectory charts,
-            UserDirectory users, QueryService queryService, OwnershipGuard ownership, Clock clock) {
+            UserDirectory users, QueryService queryService, OwnershipGuard ownership, Clock clock,
+            AuditRecorder audit) {
         this.repository = repository;
         this.queries = queries;
         this.usageWriter = usageWriter;
@@ -84,6 +95,7 @@ public class DashboardService {
         this.queryService = queryService;
         this.ownership = ownership;
         this.clock = clock;
+        this.audit = audit;
     }
 
     /** PRD §2.6, US-60, US-70; {@code ownerName} costs one extra query per page (ADR-005 rule 10). */
@@ -113,6 +125,7 @@ public class DashboardService {
                 now);
         Dashboard saved = saveRoot(toSave);
         replaceUsages(saved.id(), validated.layout(), validated.filters());
+        recordAudit(AuditAction.DASHBOARD_CREATED, saved, Map.of());
         log.info("dashboard created id={} charts={} filters={}", saved.id(), validated.layout().size(),
                 validated.filters().size());
         return response(saved, validated.chartSummaries());
@@ -147,6 +160,7 @@ public class DashboardService {
         Dashboard saved = OptimisticLocks.save(() -> saveRoot(changed), () -> queries.findVersion(id),
                 NotFoundDetails.ResourceType.DASHBOARD);
         replaceUsages(saved.id(), validated.layout(), validated.filters());
+        recordAudit(AuditAction.DASHBOARD_UPDATED, saved, Map.of("changedFields", changedFields(current, saved)));
         log.info("dashboard updated id={} charts={} filters={}", id, validated.layout().size(),
                 validated.filters().size());
         return response(saved, validated.chartSummaries());
@@ -158,9 +172,13 @@ public class DashboardService {
      */
     @Transactional
     public void delete(long id, CurrentUser actor) {
+        // Lock before reading: delete has no version. Without it, two concurrent deletes would both succeed and leave
+        // two audit rows, and the row could hold the name and counts from before a concurrent update.
+        queries.lock(id);
         Dashboard dashboard = load(id);
         ownership.requireCanModify(dashboard, actor);
         repository.deleteById(id);
+        recordAudit(AuditAction.DASHBOARD_DELETED, dashboard, Map.of());
         log.info("dashboard deleted id={}", id);
     }
 
@@ -239,6 +257,32 @@ public class DashboardService {
         } catch (ExtraFilterException e) {
             throw filterValueResolver.translate(e, resolved);
         }
+    }
+
+    /** Only the keys listed for the action in openapi {@code AuditLog.details}; never filter default values. */
+    private void recordAudit(AuditAction action, Dashboard dashboard, Map<String, Object> extraDetails) {
+        Map<String, Object> details = new HashMap<>(extraDetails);
+        details.put("chartCount", dashboard.layout().items().size());
+        details.put("filterCount", dashboard.filters().items().size());
+        audit.record(AuditEvent.of(action, AuditTargetType.DASHBOARD, dashboard.id(), dashboard.name(), details));
+    }
+
+    /** Request field names whose stored value changed; empty when the dashboard was saved as it was. */
+    private static List<String> changedFields(Dashboard before, Dashboard after) {
+        List<String> changed = new ArrayList<>();
+        if (!before.name().equals(after.name())) {
+            changed.add("name");
+        }
+        if (!Objects.equals(before.description(), after.description())) {
+            changed.add("description");
+        }
+        if (!before.layout().equals(after.layout())) {
+            changed.add("layout");
+        }
+        if (!before.filters().hasSameContentAs(after.filters())) {
+            changed.add("filters");
+        }
+        return changed;
     }
 
     private Dashboard saveRoot(Dashboard dashboard) {
