@@ -3,9 +3,15 @@ package org.aibi.user;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
+import org.aibi.common.audit.AuditAction;
+import org.aibi.common.audit.AuditEvent;
+import org.aibi.common.audit.AuditRecorder;
+import org.aibi.common.audit.AuditTargetType;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.DuplicateNameDetails;
 import org.aibi.common.error.ErrorCode;
@@ -37,6 +43,10 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>Changes reach the affected user on its next request: {@code auth.UserReloadFilter} reads role, enabled
  * and {@code session_epoch} every time (ADR-004 rule 7). Disable and password reset raise
  * {@code session_epoch}, which revokes all earlier sessions of the user.
+ *
+ * <p>Every successful write adds exactly one audit row in the same transaction (架构 §2.13.2). It is recorded after
+ * the business statements and outside the blocks that translate their constraint violations: a failing audit insert
+ * rolls the write back and stays a 500.
  */
 @Service
 @Transactional
@@ -56,14 +66,16 @@ class UserService {
     private final PasswordEncoder passwords;
     private final Clock clock;
     private final ReferenceRegistry references;
+    private final AuditRecorder audit;
 
     UserService(UserRepository users, UserQueries queries, PasswordEncoder passwords, Clock clock,
-            ReferenceRegistry references) {
+            ReferenceRegistry references, AuditRecorder audit) {
         this.users = users;
         this.queries = queries;
         this.passwords = passwords;
         this.clock = clock;
         this.references = references;
+        this.audit = audit;
     }
 
     @Transactional(readOnly = true)
@@ -93,6 +105,7 @@ class UserService {
             }
             throw e;
         }
+        recordAudit(AuditAction.USER_CREATED, saved, Map.of("role", saved.role().name()));
         log.info("user created id={} role={}", saved.id(), saved.role());
         return UserResponse.from(saved);
     }
@@ -114,6 +127,7 @@ class UserService {
         User changed = user.withProfile(request.displayName().strip(), role, now());
         User saved = OptimisticLocks.save(() -> users.save(changed), () -> queries.findVersion(id),
                 NotFoundDetails.ResourceType.USER);
+        recordUpdate(user, saved);
         if (user.role() != saved.role()) {
             log.info("user role changed id={} from={} to={}", id, user.role(), saved.role());
         }
@@ -142,26 +156,29 @@ class UserService {
             // stops the delete. Without the list, as US-72's fallback (架构 §2.5.4, delete direction).
             if (IntegrityViolations.isForeignKeyViolation(e, OWNER_FOREIGN_KEYS)) {
                 throw new ApiException(ErrorCode.RESOURCE_IN_USE, IN_USE_MESSAGE, ResourceInUseDetails.UNKNOWN,
-                        java.util.Map.of(), e);
+                        Map.of(), e);
             }
             throw e;
         }
+        recordAudit(AuditAction.USER_DELETED, user, Map.of());
         log.info("user deleted id={}", id);
     }
 
     /** Action: no version needed, version + 1; every session of the user ends, the caller's own included. */
     public UserResponse resetPassword(long id, UserRequests.PasswordReset request) {
-        load(id);
+        User user = load(id);
         String hash = passwords.encode(request.newPassword());
         requireUpdated(queries.resetPassword(id, hash, now()));
+        recordAudit(AuditAction.USER_PASSWORD_RESET, user, Map.of());
         log.info("password reset id={}", id);
         return UserResponse.from(load(id));
     }
 
     /** Action: version + 1 even when already enabled; earlier sessions stay revoked (session_epoch unchanged). */
     public UserResponse enable(long id) {
-        load(id);
+        User user = load(id);
         requireUpdated(queries.enable(id, now()));
+        recordAudit(AuditAction.USER_ENABLED, user, Map.of());
         log.info("user enabled id={}", id);
         return UserResponse.from(load(id));
     }
@@ -180,8 +197,29 @@ class UserService {
             requireAnotherEnabledAdmin(id);
         }
         requireUpdated(queries.disable(id, now()));
+        recordAudit(AuditAction.USER_DISABLED, user, Map.of());
         log.info("user disabled id={}", id);
         return UserResponse.from(load(id));
+    }
+
+    /** One row per save: a role change is {@code USER_ROLE_CHANGED} even when the display name changed as well. */
+    private void recordUpdate(User before, User after) {
+        List<String> changedFields = new ArrayList<>();
+        if (!before.displayName().equals(after.displayName())) {
+            changedFields.add("displayName");
+        }
+        if (before.role() == after.role()) {
+            recordAudit(AuditAction.USER_UPDATED, after, Map.of("changedFields", changedFields));
+            return;
+        }
+        changedFields.add("role");
+        recordAudit(AuditAction.USER_ROLE_CHANGED, after, Map.of("changedFields", changedFields,
+                "roleFrom", before.role().name(), "roleTo", after.role().name()));
+    }
+
+    /** The target name is the username, which never changes (openapi {@code AuditTarget.name}). */
+    private void recordAudit(AuditAction action, User target, Map<String, Object> details) {
+        audit.record(AuditEvent.of(action, AuditTargetType.USER, target.id(), target.username(), details));
     }
 
     private User load(long id) {
@@ -217,7 +255,7 @@ class UserService {
 
     private static ApiException duplicateUsername(Throwable cause) {
         return new ApiException(ErrorCode.DUPLICATE_NAME, "用户名已存在", DuplicateNameDetails.USERNAME,
-                java.util.Map.of(), cause);
+                Map.of(), cause);
     }
 
     private static ValidationFailedException selfOperation(String field) {

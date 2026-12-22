@@ -62,17 +62,21 @@ class DefaultUserDirectory implements UserDirectory {
         // Keep one comparison even when the input is outside BCrypt's supported range.
         if (PasswordPolicy.exceedsByteLimit(rawPassword)) {
             passwords.matches("dummy", unknownUserHash);
-            return LoginCheck.BAD_CREDENTIALS;
+            return badCredentials(found);
         }
         boolean matches = passwords.matches(rawPassword, found.map(User::passwordHash).orElse(unknownUserHash));
         if (found.isEmpty() || !matches) {
-            return LoginCheck.BAD_CREDENTIALS;
+            return badCredentials(found);
         }
         User user = found.get();
         if (!user.enabled()) {
-            return LoginCheck.DISABLED;
+            return new LoginCheck.Disabled(profile(user));
         }
         return new LoginCheck.Accepted(profile(user), user.sessionEpoch());
+    }
+
+    private static LoginCheck badCredentials(Optional<User> found) {
+        return new LoginCheck.BadCredentials(found.map(DefaultUserDirectory::profile).orElse(null));
     }
 
     private static UserProfile profile(User user) {

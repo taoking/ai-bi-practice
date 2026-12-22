@@ -16,6 +16,7 @@ import java.util.Optional;
 
 import org.aibi.common.security.Role;
 import org.aibi.user.api.LoginCheck;
+import org.aibi.user.api.UserProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -82,8 +83,31 @@ class DefaultUserDirectoryTest {
         when(passwords.matches(anyString(), anyString())).thenReturn(true);
         DefaultUserDirectory directory = new DefaultUserDirectory(users, queries, passwords);
 
-        assertThat(directory.checkLogin(username, "密".repeat(22) + "Abc1234")).isEqualTo(LoginCheck.BAD_CREDENTIALS);
+        // The user is for the audit log only; the result is the same kind for all three.
+        assertThat(directory.checkLogin(username, "密".repeat(22) + "Abc1234")).isEqualTo(username.equals("unknown")
+                ? LoginCheck.BAD_CREDENTIALS
+                : new LoginCheck.BadCredentials(new UserProfile(1, username, "User", Role.ADMIN)));
         verify(passwords, times(1)).matches(anyString(), anyString());
+    }
+
+    /** CR-005 §3.3: a failed login says which user it was for, as stored, and nothing when there is none. */
+    @Test
+    void failedLoginCarriesTheKnownUserForTheAuditLog() {
+        when(passwords.encode(anyString())).thenReturn("{bcrypt}unknown");
+        when(passwords.matches("Right-pass-1", "{bcrypt}hash")).thenReturn(true);
+        when(users.findByUsernameIgnoreCase("ALICE")).thenReturn(Optional.of(new User(3L, "alice", "Alice",
+                Role.EDITOR, true, "{bcrypt}hash", null, 2, 0L, null, null)));
+        when(users.findByUsernameIgnoreCase("bob")).thenReturn(Optional.of(new User(4L, "bob", "Bob",
+                Role.VIEWER, false, "{bcrypt}hash", null, 2, 0L, null, null)));
+        DefaultUserDirectory directory = new DefaultUserDirectory(users, queries, passwords);
+        UserProfile alice = new UserProfile(3, "alice", "Alice", Role.EDITOR);
+        UserProfile bob = new UserProfile(4, "bob", "Bob", Role.VIEWER);
+
+        assertThat(directory.checkLogin("ALICE", "Wrong-pass-1")).isEqualTo(new LoginCheck.BadCredentials(alice));
+        assertThat(directory.checkLogin("bob", "Wrong-pass-1")).isEqualTo(new LoginCheck.BadCredentials(bob));
+        assertThat(directory.checkLogin("bob", "Right-pass-1")).isEqualTo(new LoginCheck.Disabled(bob));
+        assertThat(directory.checkLogin("nobody", "Right-pass-1")).isEqualTo(LoginCheck.BAD_CREDENTIALS);
+        assertThat(((LoginCheck.BadCredentials) LoginCheck.BAD_CREDENTIALS).user()).isNull();
     }
 
     /** PR #80 review: display names come from a two-column query, the aggregate (with password_hash) is not read. */

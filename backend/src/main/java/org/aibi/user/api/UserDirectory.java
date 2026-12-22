@@ -28,6 +28,7 @@ public interface UserDirectory {
      * Checks a username (case-insensitive) and password with a single lookup (架构 §2.5.2 login step 2).
      * Always runs one password hash comparison, also for unknown usernames, so the response time does not
      * tell whether a username exists. A disabled account is only reported when the password is right.
+     * The user in a failed result is for the audit log only, see {@link LoginCheck}.
      */
     LoginCheck checkLogin(String username, String rawPassword);
 }

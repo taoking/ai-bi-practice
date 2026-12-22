@@ -3,8 +3,11 @@ package org.aibi.user;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
@@ -12,6 +15,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
+import org.aibi.common.audit.AuditRecorder;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.reference.ReferenceRegistry;
@@ -22,6 +26,7 @@ import org.aibi.support.Violations;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 /**
@@ -36,12 +41,13 @@ class UserServiceTest {
 
     private final UserRepository users = mock(UserRepository.class);
     private final UserQueries queries = mock(UserQueries.class);
+    private final AuditRecorder audit = mock(AuditRecorder.class);
     private UserService service;
 
     @BeforeEach
     void setUp() {
         service = new UserService(users, queries, mock(PasswordEncoder.class), Clock.systemUTC(),
-                new ReferenceRegistry(List.of()));
+                new ReferenceRegistry(List.of()), audit);
         when(users.findById(TARGET)).thenReturn(Optional.of(new User(TARGET, "viewer7", "Viewer", Role.VIEWER, true,
                 "{bcrypt}x", Instant.EPOCH, 0, 3L, Instant.EPOCH, Instant.EPOCH)));
     }
@@ -57,6 +63,7 @@ class UserServiceTest {
         assertThat(ex.getMessage()).isEqualTo(UserService.IN_USE_MESSAGE);
         assertThat(ex.details()).isSameAs(ResourceInUseDetails.UNKNOWN);
         assertThat(ex.getCause()).isSameAs(fk);
+        verifyNoInteractions(audit);
     }
 
     @Test
@@ -65,5 +72,26 @@ class UserServiceTest {
         doThrow(check).when(users).deleteById(TARGET);
 
         assertThatThrownBy(() -> service.delete(TARGET, ADMIN)).isSameAs(check);
+    }
+
+    /** A constraint violation of the audit insert must not be reported as a problem of the request (架构 §2.13.2). */
+    @Test
+    void foreignKeyViolationOfTheAuditInsertIsNotResourceInUse() {
+        DataIntegrityViolationException fk = Violations.foreignKey("fk_dataset_owner_id");
+        doThrow(fk).when(audit).record(any());
+
+        assertThatThrownBy(() -> service.delete(TARGET, ADMIN)).isSameAs(fk);
+        verify(users).deleteById(TARGET);
+    }
+
+    @Test
+    void duplicateKeyOfTheAuditInsertIsNotDuplicateName() {
+        DuplicateKeyException duplicate = new DuplicateKeyException("audit");
+        User saved = users.findById(TARGET).orElseThrow();
+        when(users.save(any())).thenReturn(saved);
+        doThrow(duplicate).when(audit).record(any());
+
+        assertThatThrownBy(() -> service.create(new UserRequests.Create("viewer7", "Viewer", Role.VIEWER, "Pass-word-1")))
+                .isSameAs(duplicate);
     }
 }
