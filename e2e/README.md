@@ -24,6 +24,8 @@ npm test                                       # 重置环境 → 跑全部用�
 
 环境已经起着时只跑用例：`npm run test:only -- tests/users.spec.ts`。
 
+同一个工作目录里不要同时跑两次 Playwright，即使 `E2E_PROJECT` 不同：它们共用 `test-results/`，后启动的会清掉前一个的 trace，用例会报 `ENOENT ... .playwright-artifacts`。
+
 ## 用户手册截图
 
 用户手册（#192 / OP-14）引用的 7 张图存放在仓库的 `docs/08-用户手册-img/`，由 PG 仪表盘主链用例在独立栈里重新生成：
@@ -71,5 +73,6 @@ E2E_PROJECT=aibi-e2e-qa190v1 E2E_HTTP_PORT=18190 E2E_PULL=never \
 - 所有用例的失败登录都累计在同一个宿主机 IP 上（成功登录不清零 IP 计数），上限是 `BI_LOGIN_MAX_FAILURES_PER_IP`（20）。现在整套用例在限流 spec 之前只有几次失败登录，以后加失败登录的用例时要算一下总数。
 - 等图表只用 `data-render-state`（US-47，Sprint 3 起）。
 - 要核对查询日志时用 `support/querylog.ts` 的 `queryLog()`：它读后端容器的 JSON 日志，按事件名和字段（图表 ID、数据集 ID 等）取行。
+- 核对审计用 `support/audit.ts`（#377）：`targetLogs()` 按对象、`auditLogs()` 按条件从接口取行；`actionsOfRequest()` 按请求 ID 查元数据库，用来断言"没有记"；`auditRowsContaining()` 在整张 `audit_log` 里搜一段文本，用来断言没有敏感内容，所以其他用例的资源名称里不要出现密码或 `SELECT`。
 - 新建数据源后会异步自动同步一次元数据（Sprint 3 起，`createDatasource` 第 7 条），`sync.status` 会从 `NEVER` 经 `RUNNING` 变成 `SUCCEEDED` / `FAILED`。要比对数据源详情前后快照的用例，先用 `support/datasource.ts` 的 `waitForSyncSettled()` 等这次同步结束再取"之前"的快照，`sync` 留在快照里一起比对。
 - 依赖还没合入的接口的用例写成 `test.fixme`，标题写明等哪个 issue。

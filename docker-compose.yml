@@ -50,6 +50,7 @@ services:
       BI_SYNC_TIMEOUT_SECONDS: ${BI_SYNC_TIMEOUT_SECONDS:-120}
       BI_SYNC_MAX_TABLES: ${BI_SYNC_MAX_TABLES:-5000}
       BI_METADB_SERVICE_HOSTS: ${BI_METADB_SERVICE_HOSTS:-metadb}
+      BI_AUDIT_RETENTION_DAYS: ${BI_AUDIT_RETENTION_DAYS:-365}
       BI_LOG_LEVEL: ${BI_LOG_LEVEL:-INFO}
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/health || exit 1"]
