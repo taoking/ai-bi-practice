@@ -17,7 +17,7 @@ info:
     - **CSRF**：所有非 GET 请求（含登录、登出）带请求头 `X-XSRF-TOKEN`，值取自 Cookie `XSRF-TOKEN`；缺失或不匹配 → 403 `CSRF_INVALID`。GET 请求不产生写操作。
     - **请求体**：`Content-Type: application/json`（否则 415），不超过 1 MB（否则 413）。未知字段和只读字段（`id`、`ownerId`、`createdAt` 等）忽略。
     - **错误**：所有 4xx / 5xx 都是 `ErrorBody`；错误码见 `ErrorCode`。每个响应都带 `X-Request-Id`。另外两个错误码由 Nginx 对任何接口返回，不在各操作里重复列出：502 `BACKEND_UNAVAILABLE`、504 `GATEWAY_TIMEOUT`（以及请求体超过 2 MB 时 Nginx 返回的 413）。路径存在但方法不对 → 405 `METHOD_NOT_ALLOWED`；路径不存在 → 404 `NOT_FOUND`（`resourceType = API`，未登录时先得到 401）。
-    - **校验顺序**（PRD §2.5）：403 `CSRF_INVALID` → 401 → 400（请求体、参数）→ 403 `FORBIDDEN`（角色）→ 404 → 403 `FORBIDDEN`（所有者）→ 409 `VERSION_CONFLICT` → 其他业务校验（409 / 422 / 需要先读出资源才能判断的 400）。
+    - **校验顺序**（PRD §2.5）：403 `CSRF_INVALID` → 401 → 400（请求体、参数）→ 403 `FORBIDDEN`（角色）→ 404 → 403 `FORBIDDEN`（所有者）→ 409 `VERSION_CONFLICT` → 其他业务校验（409 / 422 / 需要先读出资源才能判断的 400）。两处例外：三个查看 SQL 的接口，顺序写在 `GeneratedSql` 的说明里；审计日志列表的组合参数错误（400）排在角色校验之后，见 `listAuditLogs`。
     - **分页**：列表接口用 `page`、`size`、`sort`、`q`，响应 `{items, page, size, total}`（PRD §2.6）。允许排序的字段见各操作的 `x-sort-fields`。
     - **乐观锁**：用户、数据源、数据集、图表、仪表盘都有 `version`。修改接口必须带读到的 `version`，不一致 → 409 `VERSION_CONFLICT`（`details.currentVersion`）。动作接口（重置密码、启用、禁用）和删除接口不要求 `version`（PRD §2.7）。
     - **PUT 的语义**：修改接口（`PUT`）是整体替换：可写字段不填或为 null 时，按"清空"（可空字段，如 `description`）处理，必填字段缺失 → 400。例外写在各请求体的说明里：数据源的 `password` 不填 = 保持原密码（连接目标改了时除外，见 `updateDatasource`）；数据集的 `fields` 不填 = 字段不变。前端修改时先读详情，把没改的字段原样带回。
@@ -30,7 +30,7 @@ info:
     |---|---|
     | `x-roles` | 允许的角色：`PUBLIC`（不需要登录），或 `ADMIN`、`EDITOR`、`VIEWER` 的子集。不在其中的角色 → 403 `FORBIDDEN` |
     | `x-owner-check` | `true`：EDITOR 只能操作自己的资源（否则 403），ADMIN 可以操作任何人的；测试覆盖 PRD §2.3 用例 3、4。`false`：没有所有者校验 |
-    | `x-sprint` | 接口落地的 Sprint（1～4） |
+    | `x-sprint` | 接口落地的 Sprint（1～4）。v1.1 起新增的接口一律填 4，不按小迭代重新编号（《架构》§5.1） |
     | `x-cut-tier` | 属于砍线第几档（1 或 2）；没有这个字段的在砍线以上 |
     | `x-stories` | 对应的用户故事 |
     | `x-error-codes` | 这个操作可能返回的全部错误码（不含上面说的 Nginx 错误码）；越权测试和前端错误处理按它对照 |
@@ -57,6 +57,8 @@ tags:
     description: 图表与取数
   - name: dashboards
     description: 仪表盘、布局、全局筛选器
+  - name: audit
+    description: 审计日志（仅 ADMIN，只读）
 paths:
   /api/health:
     get:
@@ -1277,6 +1279,7 @@ paths:
       tags: [datasets]
       description: |-
         返回前 100 行，列为未隐藏的字段（列头用显示名）。不排序，按数据库返回的顺序（同表预览）。所有字段均隐藏（或来源表无列）时，直接返回 200 空 `columns` / `rows`，不查源库（《架构》§2.6.1）。SQL 数据集就是子查询的前 100 行，SQL 每次重新校验（不再通过 → 422 `SQL_NOT_ALLOWED`）。
+        `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
       x-roles: [ADMIN, EDITOR]
       x-owner-check: false
       x-sprint: 3
@@ -1318,6 +1321,7 @@ paths:
         返回字段的去重非空值，升序，最多 1000 个（`BI_FIELD_VALUES_LIMIT`），超过时 `truncated = true`。用于图表编辑器的筛选设置。VIEWER → 403（VIEWER 用仪表盘筛选器取值接口）。
         - 字段不属于该数据集 → 404（`resourceType = DATASET_FIELD`）。
         - `UNKNOWN` 类型的字段 → 400 `VALIDATION_FAILED`（`field = fieldId`，`code = TYPE_MISMATCH`）。
+        - `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
       x-roles: [ADMIN, EDITOR]
       x-owner-check: false
       x-sprint: 4
@@ -1443,6 +1447,7 @@ paths:
       description: |-
         对未保存的规格取数（US-49）。只对 ADMIN、EDITOR 开放；VIEWER 只能取已保存图表的数据。POST 是因为规格放在请求体里；它不产生写操作。
         规格不合法 → 422 `CHART_SPEC_INVALID`；SQL 数据集的 SQL 每次重新校验。
+        `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
       x-roles: [ADMIN, EDITOR]
       x-owner-check: false
       x-sprint: 3
@@ -1484,6 +1489,50 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/charts/preview/sql:
+    post:
+      operationId: previewChartSql
+      summary: 查看未保存规格生成的 SQL
+      tags: [charts]
+      description: |-
+        返回图表编辑器当前规格会生成的 SQL 和绑定的参数值（US-94），**只生成、不执行**，不连接数据源。POST 是因为规格放在请求体里；它不产生写操作，但同样要带 CSRF Token。
+        - EDITOR 只能看单表数据集的；规格用的是 SQL 数据集 → 403 `FORBIDDEN`，`message` 为"SQL 数据集的查询语句只有管理员能查看"。
+        - 校验顺序、返回内容见 `GeneratedSql`。
+      x-roles: [ADMIN, EDITOR]
+      x-owner-check: false
+      x-sprint: 4
+      x-stories: [US-94]
+      x-error-codes: [BAD_REQUEST, VALIDATION_FAILED, UNAUTHENTICATED, CSRF_INVALID, FORBIDDEN, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, CHART_SPEC_INVALID, SQL_PARSE_ERROR, SQL_NOT_ALLOWED, INTERNAL_ERROR]
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChartPreviewRequest'
+      responses:
+        '200':
+          description: 生成的 SQL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GeneratedSql'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /api/charts/{id}:
     get:
       operationId: getChart
@@ -1598,7 +1647,7 @@ paths:
       tags: [charts]
       description: |-
         按已保存的规格取数，所有角色可用。规格每次执行都重新跑 R1～R19 校验（含按当前 `BI_QUERY_MAX_ROWS` 检查 R11，以及 SQL 数据集改 SQL 后字段类型变化等）：不再合法 → 422 `CHART_SPEC_INVALID`。
-        `QUERY_FAILED` 对 VIEWER 只返回通用提示"图表取数失败，请联系图表所有者"（PRD §2.4）。
+        `QUERY_FAILED` 对 VIEWER 只返回通用提示"图表取数失败，请联系图表所有者"（PRD §2.4）；SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
       x-roles: [ADMIN, EDITOR, VIEWER]
       x-owner-check: false
       x-sprint: 3
@@ -1629,6 +1678,42 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/charts/{id}/sql:
+    get:
+      operationId: getChartSql
+      summary: 查看已保存图表生成的 SQL
+      tags: [charts]
+      description: |-
+        返回已保存规格**按当前配置会生成**的 SQL 和绑定的参数值（US-94），只生成、不执行，不连接数据源。不是某次历史查询的 SQL。
+        - EDITOR 可以看别人图表的 SQL（没有所有者校验），但只能看单表数据集的；SQL 数据集的图表 → 403 `FORBIDDEN`，`message` 为"SQL 数据集的查询语句只有管理员能查看"。
+        - 规格每次都重新跑 R1～R19 校验，不再合法 → 422 `CHART_SPEC_INVALID`。
+        - 校验顺序、返回内容见 `GeneratedSql`。
+      x-roles: [ADMIN, EDITOR]
+      x-owner-check: false
+      x-sprint: 4
+      x-stories: [US-94]
+      x-error-codes: [BAD_REQUEST, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, CHART_SPEC_INVALID, SQL_PARSE_ERROR, SQL_NOT_ALLOWED, INTERNAL_ERROR]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: 生成的 SQL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GeneratedSql'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /api/dashboards:
     get:
       operationId: listDashboards
@@ -1814,6 +1899,7 @@ paths:
         - 仪表盘不存在 → 404（`DASHBOARD`）；图表不在这个仪表盘上 → 404（`CHART`）。
         - 筛选值的处理见 `DashboardChartDataRequest`：不属于该仪表盘的筛选器 → 400；属于但不作用于这张图表的 → 忽略，ID 放进响应的 `ignoredFilterIds`。VIEWER 只能通过已配置的筛选器影响结果，不能传任意过滤条件。
         - 筛选条件与图表自身的过滤条件 AND 合并后，经同一条查询链路执行。
+        - `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`，VIEWER 只有通用提示（见 `QueryFailedDetails`，#355）。
       x-roles: [ADMIN, EDITOR, VIEWER]
       x-owner-check: false
       x-sprint: 4
@@ -1860,6 +1946,58 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/dashboards/{id}/charts/{chartId}/sql:
+    post:
+      operationId: getDashboardChartSql
+      summary: 查看仪表盘上的图表生成的 SQL
+      tags: [dashboards]
+      description: |-
+        返回仪表盘上的图表带着当前筛选值会生成的 SQL 和绑定的参数值（US-94），只生成、不执行，不连接数据源。请求体和后端处理筛选值的规则与取数接口（`getDashboardChartData`）相同。POST 是因为筛选值放在请求体里；它不产生写操作，但同样要带 CSRF Token。
+        - **前端传法与取数不同**：取数只传作用于这张图表的筛选器；查看 SQL 要传仪表盘上**全部**有值的筛选器，不作用于这张图表的由后端放进 `ignoredFilterIds`，弹窗据此说明"这些筛选器不作用于本图表"。它们不进入 SQL，不影响 `sql`、`params` 和 `sqlSha256`。
+        - 查看 SQL 的响应不触发仪表盘重新拉取：`ignoredFilterIds` 非空是正常情况；筛选器已被删除而返回 400 时，只在弹窗里显示错误。
+        - 仪表盘不存在 → 404（`DASHBOARD`）；图表不在这个仪表盘上 → 404（`CHART`）。
+        - VIEWER 能取数但不能看 SQL → 403。EDITOR 只能看单表数据集的图表；SQL 数据集的图表 → 403 `FORBIDDEN`，`message` 为"SQL 数据集的查询语句只有管理员能查看"。
+        - 校验顺序、返回内容见 `GeneratedSql`。
+      x-roles: [ADMIN, EDITOR]
+      x-owner-check: false
+      x-sprint: 4
+      x-stories: [US-94]
+      x-error-codes: [BAD_REQUEST, VALIDATION_FAILED, UNAUTHENTICATED, CSRF_INVALID, FORBIDDEN, NOT_FOUND, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, CHART_SPEC_INVALID, SQL_PARSE_ERROR, SQL_NOT_ALLOWED, INTERNAL_ERROR]
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/ChartIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardChartDataRequest'
+      responses:
+        '200':
+          description: 生成的 SQL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GeneratedSql'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /api/dashboards/{id}/filters/{filterId}/values:
     get:
       operationId: listDashboardFilterValues
@@ -1869,6 +2007,7 @@ paths:
         返回筛选器绑定字段的去重非空值，规则同字段取值接口。所有能看仪表盘的角色可用，只能取该仪表盘已配置的筛选器。
         - 筛选器不在这个仪表盘上 → 404（`DASHBOARD_FILTER`）。
         - `DATE_RANGE` 类型的筛选器 → 400 `VALIDATION_FAILED`（`field = filterId`，`code = TYPE_MISMATCH`）。
+        - `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`，VIEWER 只有通用提示（见 `QueryFailedDetails`，#355）。
       x-roles: [ADMIN, EDITOR, VIEWER]
       x-owner-check: false
       x-sprint: 4
@@ -1902,6 +2041,80 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/audit-logs:
+    get:
+      operationId: listAuditLogs
+      summary: 审计日志列表
+      tags: [audit]
+      description: |-
+        只有 ADMIN 能调用（EDITOR、VIEWER → 403）。按时间倒序分页返回审计记录（US-93）。只读：没有修改、删除审计记录的接口，查看本身也不产生审计记录。
+        - 筛选条件之间是 AND；不传或传空串 = 不限。
+        - 单个参数的错误（400）在角色校验之前返回；两个参数的组合错误（`targetId` 没配 `targetType`、`from` 不早于 `to`）在角色校验之后返回，所以无权的角色看到 403。
+      x-roles: [ADMIN]
+      x-owner-check: false
+      x-sprint: 4
+      x-stories: [US-93]
+      x-sort-fields: [occurredAt]
+      x-error-codes: [BAD_REQUEST, VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, INTERNAL_ERROR]
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - name: sort
+          in: query
+          description: 排序，只支持 `occurredAt,desc`（默认）和 `occurredAt,asc`，其他 → 400 `VALIDATION_FAILED`。时间相同的记录按 `id` 升序。
+          schema:
+            type: string
+            pattern: '^[A-Za-z]+,(asc|desc)$'
+            default: occurredAt,desc
+        - name: q
+          in: query
+          description: |-
+            匹配操作者用户名**或**对象名称（都是操作当时的值）。规则同其他列表：去掉首尾空白，最长 64 字符（超出 → 400），不区分大小写的包含匹配；`%`、`_`、`\` 按普通字符处理；空串视为不搜索。
+          schema:
+            type: string
+            maxLength: 64
+        - name: action
+          in: query
+          description: 只返回这个动作（单值）。不认识的值 → 400 `BAD_REQUEST`。
+          schema:
+            $ref: '#/components/schemas/AuditAction'
+        - name: targetType
+          in: query
+          description: 只返回这类对象的记录（单值）。不认识的值 → 400 `BAD_REQUEST`。
+          schema:
+            $ref: '#/components/schemas/AuditTargetType'
+        - name: targetId
+          in: query
+          description: 只返回这个对象的记录，必须同时传 `targetType`，否则 400 `VALIDATION_FAILED`（`field = targetType`，`code = REQUIRED`）。不是整数 → 400 `BAD_REQUEST`；小于 1 → 400 `VALIDATION_FAILED`。对象已被删除也能查。
+          schema:
+            $ref: '#/components/schemas/Id'
+        - name: from
+          in: query
+          description: 开始时间（含），ISO 8601 UTC，如 `2026-12-22T00:00:00Z`。只传 `from` 或只传 `to` 也可以。格式错 → 400 `BAD_REQUEST`。
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: 结束时间（**不含**），格式同 `from`。`from` 等于或晚于 `to` → 400 `VALIDATION_FAILED`（`field = to`，`code = INVALID_VALUE`）。
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: 一页审计记录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditLogPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
 components:
   securitySchemes:
     sessionCookie:
@@ -2116,7 +2329,7 @@ components:
             $ref: '#/components/schemas/ErrorBody'
     BadGateway:
       description: |-
-        502。`DATASOURCE_UNAVAILABLE`：查询时连不上数据源。`QUERY_FAILED`：数据源执行报错（`details`：`QueryFailedDetails`）。`BACKEND_UNAVAILABLE`：由 Nginx 返回，后端没有响应。
+        502。`DATASOURCE_UNAVAILABLE`：查询时连不上数据源。`QUERY_FAILED`：数据源执行报错（`details`：`QueryFailedDetails`，`message` 和 `details` 随角色和数据来源变化）。`BACKEND_UNAVAILABLE`：由 Nginx 返回，后端没有响应。
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
@@ -2458,6 +2671,16 @@ components:
           minimum: 0
     QueryFailedDetails:
       type: object
+      description: |-
+        `QUERY_FAILED` 的附加信息。`message` 和 `details` 由后端按角色和数据来源决定（PRD §2.4，#355）：
+
+        | 数据来源 | ADMIN | EDITOR | VIEWER |
+        |---|---|---|---|
+        | 单表数据集、表预览 | 数据库报错原文（去掉连接串和账号）+ `dbCode` | 同 ADMIN | 固定提示，没有 `details` |
+        | SQL 数据集 | 数据库报错原文（同上）+ `dbCode`；新建、修改 SQL 和试运行另有 `line`、`position` | 固定提示 + `dbCode`，**没有** `line`、`position` | 固定提示，没有 `details` |
+
+        SQL 数据集对 EDITOR 的 `message`：有 `dbCode` 时为"SQL 数据集查询失败（数据库错误码 <dbCode>），请联系管理员处理"，没有时为"SQL 数据集查询失败，请联系管理员处理"。不看图表或数据集的所有者是谁。
+        不给 EDITOR 行号和位置：只有新建、修改 SQL 和试运行会提供，这些接口只有 ADMIN 能调用；EDITOR 看不到 SQL，拿到也没法用，却会透露 SQL 的行数和出错位置。
       properties:
         dbCode:
           type: string
@@ -2465,11 +2688,11 @@ components:
         line:
           type: integer
           minimum: 1
-          description: 能拿到时才有（SQL 数据集试运行）。
+          description: 能拿到时才有，只在新建、修改 SQL 数据集和 SQL 试运行（都只有 ADMIN 能调用）的响应里出现。
         position:
           type: integer
           minimum: 1
-          description: 出错的字符位置（PG），能拿到时才有。
+          description: 出错的字符位置（PG），能拿到时才有，出现的范围同 `line`。
     QueryTimeoutDetails:
       type: object
       required: [timeoutSeconds]
@@ -3242,6 +3465,71 @@ components:
           items:
             $ref: '#/components/schemas/DashboardFilterId'
 
+    GeneratedSqlParam:
+      type: object
+      required: [index, type, value]
+      properties:
+        index:
+          type: integer
+          minimum: 1
+          description: 第几个 `?`，从 1 开始。
+        type:
+          $ref: '#/components/schemas/DataType'
+          description: 绑定值的类型，不会是 `UNKNOWN`。"包含"筛选的匹配串为 `STRING`。
+        value:
+          type: string
+          description: |-
+            实际绑定的值，一律写成字符串（大整数和高精度小数按 JSON 数字传给浏览器会丢精度）：`INTEGER`、`DECIMAL` 为十进制写法，不用科学计数法；`BOOLEAN` 为 `true` / `false`；`DATE` 为 `YYYY-MM-DD`；`DATETIME` 为 `YYYY-MM-DDTHH:mm:ss`（数据源时区，不带偏移；秒以下不为 0 时带小数，如 `9999-12-31T23:59:59.999999`）；`STRING` 为原文。"包含 50%"显示的是转义后的 `%50!%%`。
+          examples:
+            - 华东
+    GeneratedSql:
+      type: object
+      description: |-
+        按当前配置会生成的参数化 SQL（US-94）。三个查看 SQL 的接口都返回它：`previewChartSql`、`getChartSql`、`getDashboardChartSql`。只生成、不执行，所以不会出现 502、503、504 和 `CREDENTIAL_DECRYPT_FAILED`，数据源连不上时也能用。
+
+        校验顺序（在通用的 403 `CSRF_INVALID`、401 之后；没有筛选值的接口跳过第 4、8 步）：
+        1. 400：路径参数、请求体格式
+        2. 403 `FORBIDDEN`：角色（VIEWER）
+        3. 404：图表或仪表盘不存在、图表不在仪表盘上
+        4. 400：筛选器不属于该仪表盘、重复传值，或作用于本图表的筛选值个数、JSON 形态不对
+        5. 422 `CHART_SPEC_INVALID`
+        6. 403 `FORBIDDEN`：EDITOR 且规格用的是 SQL 数据集，`message` 为"SQL 数据集的查询语句只有管理员能查看"，没有 `details`
+        7. 422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`（SQL 数据集的 SQL 重新校验不通过）
+        8. 400：筛选值与字段类型不匹配
+
+        第 6 步的 403 排在 422 之后，与通用顺序不同：要先解析规格才知道用的是哪种数据集。它排在第 7 步之前，所以 EDITOR 被拒绝时得不到 SQL 的长度、指纹或解析错误。
+      required: [sql, params, datasourceType, timezone, limit, sqlSha256]
+      properties:
+        sql:
+          type: string
+          description: 参数化 SQL，取值处都是 `?`，与执行取数时发给数据库的语句相同。SQL 数据集的 SQL 作为子查询出现在里面（只有 ADMIN 能看到）。
+        params:
+          type: array
+          description: 绑定的参数，按 `?` 的顺序；没有参数时为空数组。
+          items:
+            $ref: '#/components/schemas/GeneratedSqlParam'
+        datasourceType:
+          $ref: '#/components/schemas/DatasourceType'
+          description: 决定 SQL 方言。
+        timezone:
+          type: string
+          description: 数据源时区（IANA 名称）。执行取数时会话时区设为它，在其他客户端执行这条 SQL 时会话时区不同，日期结果可能不同。
+        limit:
+          type: integer
+          minimum: 1
+          description: 本次使用的行数上限。SQL 里的 `LIMIT` 是它加 1，用来判断结果是否截断（US-25）。
+        sqlSha256:
+          type: string
+          pattern: '^[0-9a-f]{16}$'
+          description: SQL 指纹，算法与 `query.executed` / `query.failed` 日志里的 `sqlSha256` 相同。只对语句计算，**不含参数值**：指纹相同只说明语句相同，不能确认是同一次查询。
+        ignoredFilterIds:
+          type: array
+          description: |-
+            只在 `getDashboardChartSql` 的响应里出现：请求里传了、但不作用于这张图表（数据集不同或被排除）的筛选器 ID，没有时为空数组。弹窗用它说明哪些筛选器不作用于本图表。
+            与 `QueryResult.ignoredFilterIds` 的用途不同：这里非空是正常情况，**不表示**筛选配置已变化，前端不重新拉取仪表盘。
+          items:
+            $ref: '#/components/schemas/DashboardFilterId'
+
     # ---------- 图表规格 ----------
     ChartType:
       type: string
@@ -3936,7 +4224,7 @@ components:
           maxItems: 10
           default: []
           description: |-
-            当前的筛选值。前端可以只传作用于这张图表的筛选器，也可以把当前所有筛选值都传上来。每项按顺序处理：
+            当前的筛选值。可以只传作用于这张图表的筛选器（取数时前端这样传），也可以把当前所有筛选值都传上来（查看 SQL 时前端这样传）。下面第 1 步里的"重新拉取仪表盘"只用于取数。每项按顺序处理：
             1. `filterId` 不属于该仪表盘 → 400 `VALIDATION_FAILED`（`field = filterValues[i].filterId`，`code = NOT_FOUND`；PRD US-63 的越权测试）。前端收到这个错误时重新拉取仪表盘（筛选器可能已被所有者删除）。
             2. 同一个 `filterId` 出现两次 → 400（`code = DUPLICATE`）。
             3. 筛选器属于该仪表盘，但不作用于这张图表（数据集不同或被排除）→ **不报错**，忽略这一项，并把它的 ID 放进响应的 `ignoredFilterIds`。这样所有者改了作用范围后，查看者没刷新的页面不会一直报错；仍然安全，因为只有已配置且适用的筛选器才会进入查询。
@@ -3944,3 +4232,157 @@ components:
             筛选条件与图表自身的过滤条件是 AND 关系；筛选值生成的条件同样受 R8～R10 约束。
           items:
             $ref: '#/components/schemas/FilterValueInput'
+
+    # ---------- 审计日志 ----------
+    AuditAction:
+      type: string
+      description: |-
+        审计动作（US-93），共 27 个，每个动作的触发条件和 `details` 见 `AuditLog.details`。会随功能增加，只能新增，不能改已有动作的含义。
+      enum:
+        - LOGIN_SUCCEEDED
+        - LOGIN_FAILED
+        - LOGOUT
+        - USER_CREATED
+        - USER_UPDATED
+        - USER_ROLE_CHANGED
+        - USER_PASSWORD_RESET
+        - USER_ENABLED
+        - USER_DISABLED
+        - USER_DELETED
+        - DATASOURCE_CREATED
+        - DATASOURCE_UPDATED
+        - DATASOURCE_WRITE_RISK_ACKNOWLEDGED
+        - DATASOURCE_DELETED
+        - DATASOURCE_SYNC_STARTED
+        - DATASOURCE_SYNC_FINISHED
+        - DATASET_CREATED
+        - DATASET_UPDATED
+        - DATASET_SQL_UPDATED
+        - DATASET_DELETED
+        - CHART_CREATED
+        - CHART_UPDATED
+        - CHART_DELETED
+        - DASHBOARD_CREATED
+        - DASHBOARD_UPDATED
+        - DASHBOARD_DELETED
+        - AUDIT_PURGED
+    AuditTargetType:
+      type: string
+      enum: [USER, DATASOURCE, DATASET, CHART, DASHBOARD]
+      description: 审计对象的类型。
+    AuditActorType:
+      type: string
+      enum: [USER, SYSTEM, ANONYMOUS]
+      description: '`USER`：已登录的用户。`SYSTEM`：没有操作者的系统动作（首次启动建管理员、到期清理、没有登录用户时触发的同步）。`ANONYMOUS`：未登录的请求，只用于 `LOGIN_FAILED`。'
+    AuditActor:
+      type: object
+      required: [type, id, username, role]
+      properties:
+        type:
+          $ref: '#/components/schemas/AuditActorType'
+        id:
+          description: 用户 ID，`type = USER` 时一定有，其他为 null。用户可能已被删除。
+          oneOf:
+            - $ref: '#/components/schemas/Id'
+            - type: 'null'
+        username:
+          type: [string, 'null']
+          description: 操作当时的用户名。`type` 不是 `USER`，或操作时用户恰好被删除而查不到，则为 null。
+        role:
+          description: 操作当时的角色；`type` 不是 `USER` 时为 null。
+          oneOf:
+            - $ref: '#/components/schemas/Role'
+            - type: 'null'
+    AuditTarget:
+      type: object
+      required: [type, id, name]
+      properties:
+        type:
+          type: string
+          description: 取值见 `AuditTargetType`。声明为普通字符串，原因同 `AuditLog.action`。
+          examples:
+            - DATASET
+        id:
+          $ref: '#/components/schemas/Id'
+          description: 对象 ID。对象可能已被删除，页面不做跳转。
+        name:
+          type: string
+          description: 操作当时的名称，一定有值：用户为用户名，其他为资源名称；改名时为改后的名称，删除时为删除前的名称。
+    AuditLog:
+      type: object
+      required: [id, occurredAt, action, actor, target, clientIp, requestId, details]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        occurredAt:
+          $ref: '#/components/schemas/Timestamp'
+        action:
+          type: string
+          description: 动作，取值见 `AuditAction`。响应里声明为普通字符串：回退到旧版本后，库里可能有旧版本不认识的动作，后端照库里的值原样返回，前端遇到不认识的值原样显示。
+          examples:
+            - DATASET_UPDATED
+        actor:
+          $ref: '#/components/schemas/AuditActor'
+        target:
+          description: 操作对象。登录成功、登出、到期清理、用户名不存在的登录失败为 null。
+          oneOf:
+            - $ref: '#/components/schemas/AuditTarget'
+            - type: 'null'
+        clientIp:
+          type: [string, 'null']
+          description: 客户端 IP，与登录限流同一来源；系统动作为 null。
+        requestId:
+          type: [string, 'null']
+          description: 触发请求的 ID，与响应头 `X-Request-Id` 相同，可用来对照应用日志；系统动作为 null。新建数据源触发的首次同步沿用新建请求的 ID。
+        details:
+          type: object
+          additionalProperties: true
+          description: |-
+            动作的附加信息，只有下表列出的键；没有附加信息时为空对象。前端遇到不认识的键原样显示。`changedFields` 是请求字段名的数组，没改任何内容的保存为空数组。
+
+            | 动作 | 触发 | `details` 的键 |
+            |---|---|---|
+            | `LOGIN_SUCCEEDED` | 登录成功 | — |
+            | `LOGIN_FAILED` | 密码错误、用户不存在、账号已禁用 | `reason`（`BAD_CREDENTIALS` / `ACCOUNT_DISABLED`）；`userKnown`（布尔） |
+            | `LOGOUT` | 主动登出 | — |
+            | `USER_CREATED` | 新建用户；首次启动建管理员 | `role`；首次启动时另有 `bootstrap: true` |
+            | `USER_UPDATED` | 修改用户，角色没变 | `changedFields`（`displayName`） |
+            | `USER_ROLE_CHANGED` | 修改用户，角色变了（同时改显示名也只记这一行） | `changedFields`（`displayName`、`role`）、`roleFrom`、`roleTo` |
+            | `USER_PASSWORD_RESET`、`USER_ENABLED`、`USER_DISABLED`、`USER_DELETED` | 对应操作 | — |
+            | `DATASOURCE_CREATED` | 新建数据源 | `type`、`host`、`port`、`database`、`username`、`privilegeLevel` |
+            | `DATASOURCE_UPDATED` | 修改数据源 | `changedFields`（`name`、`description`、`host`、`port`、`database`、`username`、`password`、`timezone`）；`changes`：对象，键为 `host`、`port`、`database`、`username`、`timezone` 中变了的字段，值为 `{from, to}`，都没变时没有这个键。重新填了密码只在 `changedFields` 里出现 `password`，不记值 |
+            | `DATASOURCE_WRITE_RISK_ACKNOWLEDGED` | 保存数据源时确认了写权限风险（另加一行） | `privilegeLevel`、`findingCount` |
+            | `DATASOURCE_DELETED` | 删除数据源 | `type` |
+            | `DATASOURCE_SYNC_STARTED` | 元数据同步真正开始 | `trigger`（`MANUAL` 调接口 / `AUTO` 新建后首次同步）、`runId` |
+            | `DATASOURCE_SYNC_FINISHED` | 元数据同步结束 | `trigger`、`runId`、`result`（`SUCCEEDED` / `FAILED`）；成功时另有 `tableCount`、`columnCount`、`truncated`；失败时另有 `cause`，与应用日志 `metadata.sync failed` 的 `cause` 相同，不含数据库报错原文：读源库报错为 `SQLSTATE ` 加代码（如 `SQLSTATE 08001`，超出同步时间预算等没有代码时为 `SQLSTATE null`）；密码解密失败为固定值 `credential`；业务错误为错误码（如 `NOT_FOUND`）；其他（含结果写回失败）为异常类名 |
+            | `DATASET_CREATED` | 新建数据集 | `kind`、`datasourceId`；单表另有 `schema`、`table`；SQL 另有 `sqlLength`、`datasetSqlSha256` |
+            | `DATASET_UPDATED` | 修改名称、描述、字段元数据 | `changedFields`（`name`、`description`、`fields`）、`changedFieldCount`（元数据有变化的字段个数） |
+            | `DATASET_SQL_UPDATED` | 修改 SQL 数据集的 SQL | `sqlLengthFrom`、`sqlLengthTo`、`datasetSqlSha256From`、`datasetSqlSha256To`、`fieldsAdded`、`fieldsRemoved`（个数） |
+            | `DATASET_DELETED` | 删除数据集 | `kind`、`datasourceId` |
+            | `CHART_CREATED`、`CHART_DELETED` | 新建、删除图表 | `chartType`、`datasetId` |
+            | `CHART_UPDATED` | 修改图表 | `chartType`、`datasetId`（改后的值）、`changedFields`（`name`、`description`、`spec`） |
+            | `DASHBOARD_CREATED`、`DASHBOARD_DELETED` | 新建、删除仪表盘 | `chartCount`、`filterCount` |
+            | `DASHBOARD_UPDATED` | 修改仪表盘 | `chartCount`、`filterCount`（改后的值）、`changedFields`（`name`、`description`、`layout`、`filters`） |
+            | `AUDIT_PURGED` | 到期清理确实有数据要删 | `retentionDays`、`cutoff`（时间，早于它的记录被删）、`rowCount`（开始清理时到期的行数） |
+
+            `datasetSqlSha256` 对保存的 SQL 数据集 SQL 计算（算法同 `GeneratedSql.sqlSha256`），查询日志里的 `sqlSha256` 对外层包装后的完整语句计算，两者不能直接比对。
+          examples:
+            - changedFields: [name, fields]
+              changedFieldCount: 2
+    AuditLogPage:
+      type: object
+      required: [items, page, size, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditLog'
+        page:
+          type: integer
+          minimum: 1
+        size:
+          type: integer
+          minimum: 1
+        total:
+          type: integer
+          minimum: 0
