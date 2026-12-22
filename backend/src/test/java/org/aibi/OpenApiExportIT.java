@@ -105,10 +105,12 @@ class OpenApiExportIT {
         assertThat(api.at("/paths/~1api~1charts/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts~1preview/post").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1charts~1preview~1sql/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts~1{id}/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts~1{id}/put").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts~1{id}/delete").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1charts~1{id}~1data/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1charts~1{id}~1sql/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1dashboards/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1dashboards/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1dashboards~1{id}/get").isMissingNode()).isFalse();
@@ -125,7 +127,7 @@ class OpenApiExportIT {
                 }
             }
         }
-        assertThat(operationCount).isEqualTo(47);
+        assertThat(operationCount).isEqualTo(49);
         JsonNode cell = api.at("/components/schemas/" + QueryResult.class.getName() + "/properties/rows/items/items/type");
         assertThat(cell.isArray()).as("QueryResult cell type: %s", cell).isTrue();
         assertThat(cell.values().stream().map(JsonNode::asString).toList()).containsExactlyElementsOf(CELL_TYPES);

@@ -25,6 +25,7 @@ import org.aibi.query.QueryService;
 import org.aibi.query.request.ChartQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
+import org.aibi.query.result.GeneratedSql;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.spec.ChartSpecErrorReason;
 import org.aibi.query.spec.ChartType;
@@ -40,9 +41,9 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Charts CRUD and data endpoints (PRD US-49, US-51, US-70, US-72, US-73; openapi tag {@code charts}). Roles are
- * enforced on the controller (all roles for list/get/data; ADMIN and EDITOR for create/update/delete/preview); update
- * and delete enforce ownership here (EDITOR only its own, PRD §1, 架构 §2.5.3).
+ * Charts CRUD and data endpoints (PRD US-49, US-51, US-70, US-72, US-73, US-94; openapi tag {@code charts}). Roles
+ * are enforced on the controller (all roles for list/get/data; ADMIN and EDITOR for the rest); update and delete
+ * enforce ownership here (EDITOR only its own, PRD §1, 架构 §2.5.3).
  *
  * <p>Writes follow 数据模型 §1.1: validate the spec through {@link QueryService#validateSpec}, write the {@code chart}
  * aggregate root first (a versioned {@code UPDATE} on modify so conflicts stop before touching the derived table), then
@@ -191,6 +192,25 @@ public class ChartService {
     public QueryResult getData(long id, CurrentUser reader) {
         Chart chart = load(id);
         return queryService.run(ChartQuery.data(chart.spec().value()),
+                new QueryContext(reader.id(), reader.role(), QueryEntry.CHART_DATA, id, null));
+    }
+
+    /**
+     * openapi {@code previewChartSql} (PRD US-94): the SQL {@link #preview} would execute. Who may see it is decided in
+     * {@link QueryService#generateSql}, which neither connects to the datasource nor writes anything.
+     */
+    public GeneratedSql previewSql(ChartRequests.Preview request, CurrentUser actor) {
+        return queryService.generateSql(ChartQuery.preview(request.spec()),
+                new QueryContext(actor.id(), actor.role(), QueryEntry.CHART_PREVIEW));
+    }
+
+    /**
+     * openapi {@code getChartSql} (PRD US-94): the SQL {@link #getData} would execute now, also for charts of other
+     * users. 404 comes before the spec and dataset-kind checks of {@link QueryService#generateSql}.
+     */
+    public GeneratedSql getSql(long id, CurrentUser reader) {
+        Chart chart = load(id);
+        return queryService.generateSql(ChartQuery.data(chart.spec().value()),
                 new QueryContext(reader.id(), reader.role(), QueryEntry.CHART_DATA, id, null));
     }
 
