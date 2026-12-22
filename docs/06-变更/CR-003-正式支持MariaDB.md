@@ -5,7 +5,7 @@
 | issue | #314（type:cr，P1，v1.1） |
 | 来源 | [CR-002](CR-002-MariaDB连接测试与保存.md)（#288）关口决策：2026-12-19 产品负责人拒绝方案 A（识别后拒绝），选定方案 C 另立项评估正式支持 MariaDB 并立即推进，完成后再统一决定发布或下一轮 v1.1 需求（统筹者按章程 §10 记入[关口记录](../07-工作流/关口记录.md)） |
 | 起草 | architect，2026-12-19，基于 main `1be0b99`；2026-12-20 #325 回写状态与 §7 核实结论 |
-| 状态 | **已接受（2026-12-19 CR-003 关口，排入 v1.1 Sprint 2，子单 #325～#333）**；采纳方案 **1A + 2A + 3A + M1 + T3（受控回退）+ E1**，见[关口记录](../07-工作流/关口记录.md)与 [v1.1 Sprint 2 计划](../05-迭代/v1.1-Sprint-2.md) |
+| 状态 | **已完成（2026-12-19 CR-003 关口接受，排入 v1.1 Sprint 2，子单 #325～#333 全部合入，2026-12-22 G3 验收通过）**；采纳方案 **1A + 2A + 3A + M1 + T3（受控回退）+ E1**，见[关口记录](../07-工作流/关口记录.md)与 [v1.1 Sprint 2 计划](../05-迭代/v1.1-Sprint-2.md) |
 | 结论先看 | 推荐新增独立数据源类型 `MARIADB` + 引入 Spring Boot 4.1.3 BOM 托管的 `mariadb-java-client 3.5.11`（凭据独立 setter 不入 URL，显式锁 `permitRedirect=false` 防 SSRF）；会话初始化用全版本通用的 `SET SESSION TRANSACTION READ ONLY`，超时改用 `SET SESSION max_statement_time`（错误号 `1969`）；新增 `MariaDbDialect` 规避 MariaDB 无 `ANY_VALUE()` 缺陷；角色展开改用反引号转义后的 `SET ROLE` + `SHOW GRANTS` 并剥离多插件凭据；不自动改写存量误按 `MYSQL` 保存的记录。总计约 **12.5 当量**（`size:L`），拆分为 9 张 `size:S/M` 单项，保证每单独立过全量必过 CI 且后端业务单严格一 PR 一模块，建议排入 1 个完整 Sprint（如 v1.1 Sprint 2） |
 
 ## 1. 背景与目标

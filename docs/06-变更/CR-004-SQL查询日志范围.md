@@ -5,7 +5,7 @@
 | issue | #315（`type:cr`，`P1`，`v1.1`） |
 | 提出 | 2026-12-19 审查项 L4 指出 SQL 数据集内嵌字面量会随 SQL 文本进入应用日志；产品负责人按[项目章程](../00-项目章程.md) §9 决定开 CR 做影响分析 |
 | 起草 | architect，2026-12-19，基于 main `1be0b99` |
-| 状态 | **已接受**（2026-12-19 CR-004 关口：方案 A + 透传 `chartId`/`dashboardId` + 无盐 16 位 `sqlSha256`，排入 v1.1 Sprint 2，子单 #319～#324） |
+| 状态 | **已完成**，2026-12-22 G3 验收通过（2026-12-19 CR-004 关口接受：方案 A + 透传 `chartId`/`dashboardId` + 无盐 16 位 `sqlSha256`，排入 v1.1 Sprint 2，子单 #319～#324） |
 | 结论先看 | **已采纳方案 A + 透传 `chartId`/`dashboardId`**：全部 9 个查询出口的 `query.executed` / `query.failed` 统一停止记录 SQL 原文（不设运行时开关），保留结构化指标、错误码/SQLSTATE、`sourceKind`、`datasetId`、`chartId`、`dashboardId`、`sqlLength` 与无盐 16 位 `sqlSha256`；同步消除 `SqlGuard` 解析失败挂带 `JSQLParserException` cause 的 DEBUG 泄露面与 9 类持有 SQL 原文对象的 `toString()` 明文输出。不改契约、前端与元数据库结构，合计约 **2.0 当量**，拆 6 单（#319～#324，后端严格一 PR 一模块） |
 
 ## 1. 背景与诉求

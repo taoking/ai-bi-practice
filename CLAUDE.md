@@ -16,7 +16,7 @@
 - 每次派 agent 后，在 `docs/07-工作流/agent调度日志.md` 记一行；关口决策记到 `docs/07-工作流/关口记录.md`。
 - 拆后端 issue 时一个 PR 只碰一个模块（`org.aibi` 下的一级包，见 backend-dev.md），跨模块的拆开。
 - 复审：同一 PR 的第 2 轮续用原 reviewer（SendMessage），只说"上轮之后的新提交 + 要核对的上轮 `[必须]`"；第 3 轮起或它上下文已很长时，新开 reviewer。两种都按 reviewer.md"复审"一节只看增量。reviewer 只在同一 PR 内续用，审新的 PR 一律新开。
-- **每合完 2 个 PR**（产品负责人 2026-12-09 定）：等手上的 agent 都交回后，把进度、进行中的 issue/PR、下一步写进 `PROGRESS.md`，调度日志补齐，然后**停下来**，明确提示产品负责人输入 `/clear`，再发"读 PROGRESS.md 继续"。主会话自己执行不了 `/clear`，提示前不再派新 agent。
+- **每合完 3 个 PR**（产品负责人 2026-12-22 定，此前为 2 个）：等手上的 agent 都交回后，把进度、进行中的 issue/PR、下一步写进 `PROGRESS.md`，调度日志补齐，然后**停下来**，明确提示产品负责人输入 `/clear`，再发"读 PROGRESS.md 继续"。主会话自己执行不了 `/clear`，提示前不再派新 agent。
 
 ## 派 agent 的任务说明模板
 只写下面几项，不贴大段对话或文件内容，让 agent 自己读文件：
@@ -29,8 +29,8 @@
 交回：PR 链接 + ≤10 行摘要（做了什么、没做什么、风险/疑问）
 ```
 
-## 规则文件直推（产品负责人 2026-12-14 定）
-只改 `CLAUDE.md`、`.claude/`、`docs/00-项目章程.md`、`docs/07-工作流/` 的提交，统筹者直接推 `main`：不开 issue、不走 PR 和评审。混了其他文件就整体走 PR；`.github/`、`scripts/` 不算规则文件。推前 `git fetch && git rebase origin/main`，提交信息结尾写 `(direct)`，推完看一眼 main 的 CI。分支保护已不对管理员生效，只为这一条；其余照常走 PR，**不用 `--admin` 合并**。agent 一律不推 main。细则见章程 §5。
+## 不直推 main（产品负责人 2026-12-22 定）
+所有改动一律走 PR：分支 → CI 全绿 → 评审通过 → squash 合并，统筹者可以合并。`CLAUDE.md`、`.claude/`、章程、`docs/07-工作流/` 也一样，2026-12-14 的“规则文件直推”已取消。任何人不直接推 `main`，不 force push `main`，**不用 `--admin` 合并**。`.claude/settings.json` 里禁止 `git push origin main` 的规则保留。调度日志和 PROGRESS 平时先在本地改，随本批最后一个 PR 提交，内容按“该 PR 合并后”的状态写；合并后还有要补的，另开一个文档 PR（章程 §5 例外，写 `(no issue)`，不计入 3 个）。细则见章程 §5。
 
 ## 合并流程（统筹者）
 `main` 有分支保护，下面 1、2 不满足时 GitHub 会拒绝普通合并（管理员能绕过，但禁止用 `--admin`）。但统筹者仍要逐项确认，**禁止自己给 PR 打 `review:pass`**。
@@ -38,7 +38,7 @@
 2. 评审 `VERDICT: PASS`（PR 评论里），且 PR 带 `review:pass` 标签，由 reviewer 打
 3. `gh pr merge <号> --squash --delete-branch --author-email 12207705+taoking@users.noreply.github.com`（必须带 noreply 邮箱；不在网页上合并，网页合并会用账号默认邮箱）
 4. 清理 worktree：`git worktree list` → `git worktree remove <路径>`
-5. 更新 PROGRESS.md 和调度日志；累计合完 2 个就按上面规则停下来提示 `/clear`
+5. 更新 PROGRESS.md 和调度日志；累计合完 3 个就按上面规则停下来提示 `/clear`
 
 ## 约定
 - 文档用中文，简洁直白。代码注释、标识符用英文。
