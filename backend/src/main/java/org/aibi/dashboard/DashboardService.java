@@ -30,6 +30,7 @@ import org.aibi.query.request.FieldValuesQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.result.FieldValues;
+import org.aibi.query.result.GeneratedSql;
 import org.aibi.query.result.QueryResult;
 import org.aibi.user.api.UserDirectory;
 import org.slf4j.Logger;
@@ -39,13 +40,14 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Dashboard CRUD, chart data execution with global filters, and filter candidate value enumeration (PRD US-60～US-63,
- * US-35, US-70, US-72, US-73; openapi tag {@code dashboards}).
+ * Dashboard CRUD, chart data execution with global filters, its SQL, and filter candidate value enumeration
+ * (PRD US-60～US-63, US-35, US-70, US-72, US-73, US-94; openapi tag {@code dashboards}).
  *
  * <p>Writes follow 数据模型 §1.1: validate layout and filters after role / 404 / ownership / version checks, write the
  * {@code dashboard} aggregate root first, then rewrite {@code dashboard_chart} and {@code dashboard_filter_usage} in
- * the same transaction. Data endpoints ({@link #getChartData}, {@link #listFilterValues}) intentionally run without an
- * outer metadata transaction so slow user queries never hold a metadata DB connection (架构 §2.6.1).
+ * the same transaction. Data endpoints ({@link #getChartData}, {@link #listFilterValues}) and {@link #getChartSql}
+ * intentionally run without an outer metadata transaction so slow user queries never hold a metadata DB connection
+ * (架构 §2.6.1, §2.6.4).
  */
 @Service
 public class DashboardService {
@@ -170,21 +172,24 @@ public class DashboardService {
      */
     public QueryResult getChartData(long dashboardId, long chartId, DashboardRequests.ChartData request,
             CurrentUser reader) {
-        Dashboard dashboard = load(dashboardId);
-        if (!queries.containsChart(dashboardId, chartId)) {
-            throw chartNotFound();
-        }
-        ChartSnapshot chart = charts.find(chartId).orElseThrow(DashboardService::chartNotFound);
-        FilterValueResolver.Resolved resolved = filterValueResolver.resolve(dashboard, chart,
-                request == null ? List.of() : request.filterValues());
-        QueryResult raw;
-        try {
-            raw = queryService.run(ChartQuery.dashboardData(chart.spec(), resolved.extraFilters()),
-                    new QueryContext(reader.id(), reader.role(), QueryEntry.DASHBOARD_CHART_DATA, chartId, dashboardId));
-        } catch (ExtraFilterException e) {
-            throw filterValueResolver.translate(e, resolved);
-        }
-        return new QueryResult(raw.columns(), raw.rows(), raw.truncated(), raw.limit(), resolved.ignoredFilterIds());
+        return withFilterValues(dashboardId, chartId, request, reader, (query, ctx, ignoredFilterIds) -> {
+            QueryResult raw = queryService.run(query, ctx);
+            return new QueryResult(raw.columns(), raw.rows(), raw.truncated(), raw.limit(), ignoredFilterIds);
+        });
+    }
+
+    /**
+     * openapi {@code getDashboardChartSql} (PRD US-94): the SQL {@link #getChartData} would execute for the same
+     * request, with the same 404 and filter value checks. Who may see it is decided in
+     * {@link QueryService#generateSql}, which neither connects to the datasource nor writes anything.
+     */
+    public GeneratedSql getChartSql(long dashboardId, long chartId, DashboardRequests.ChartData request,
+            CurrentUser reader) {
+        return withFilterValues(dashboardId, chartId, request, reader, (query, ctx, ignoredFilterIds) -> {
+            GeneratedSql raw = queryService.generateSql(query, ctx);
+            return new GeneratedSql(raw.sql(), raw.params(), raw.datasourceType(), raw.timezone(), raw.limit(),
+                    raw.sqlSha256(), ignoredFilterIds);
+        });
     }
 
     /**
@@ -209,6 +214,32 @@ public class DashboardService {
     }
 
     // ---- helpers ---------------------------------------------------------------------------------
+
+    /** What to do with the query of a chart on a dashboard once the filter values are merged into it. */
+    @FunctionalInterface
+    private interface FilteredChartCall<T> {
+
+        T apply(ChartQuery query, QueryContext ctx, List<String> ignoredFilterIds);
+    }
+
+    /** Shared by chart data and "view SQL", so that the SQL shown is the SQL executed. */
+    private <T> T withFilterValues(long dashboardId, long chartId, DashboardRequests.ChartData request,
+            CurrentUser reader, FilteredChartCall<T> call) {
+        Dashboard dashboard = load(dashboardId);
+        if (!queries.containsChart(dashboardId, chartId)) {
+            throw chartNotFound();
+        }
+        ChartSnapshot chart = charts.find(chartId).orElseThrow(DashboardService::chartNotFound);
+        FilterValueResolver.Resolved resolved = filterValueResolver.resolve(dashboard, chart,
+                request == null ? List.of() : request.filterValues());
+        try {
+            return call.apply(ChartQuery.dashboardData(chart.spec(), resolved.extraFilters()),
+                    new QueryContext(reader.id(), reader.role(), QueryEntry.DASHBOARD_CHART_DATA, chartId, dashboardId),
+                    resolved.ignoredFilterIds());
+        } catch (ExtraFilterException e) {
+            throw filterValueResolver.translate(e, resolved);
+        }
+    }
 
     private Dashboard saveRoot(Dashboard dashboard) {
         try {

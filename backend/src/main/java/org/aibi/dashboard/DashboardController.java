@@ -8,6 +8,7 @@ import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.common.web.SortWhitelist;
 import org.aibi.query.result.FieldValues;
+import org.aibi.query.result.GeneratedSql;
 import org.aibi.query.result.QueryResult;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -26,8 +27,8 @@ import org.springframework.web.bind.annotation.RestController;
 import jakarta.validation.Valid;
 
 /**
- * {@code /api/dashboards/**} (openapi tag {@code dashboards}, PRD US-60～US-63, US-35): all 7 dashboard CRUD,
- * chart data, and filter value endpoints.
+ * {@code /api/dashboards/**} (openapi tag {@code dashboards}, PRD US-60～US-63, US-35, US-94): the 8
+ * dashboard CRUD, chart data, "view SQL" and filter value endpoints.
  */
 @RestController
 class DashboardController {
@@ -84,6 +85,17 @@ class DashboardController {
     QueryResult chartData(@PathVariable("id") long id, @PathVariable("chartId") long chartId,
             @Valid @RequestBody DashboardRequests.ChartData body, @AuthenticationPrincipal CurrentUser user) {
         return service.getChartData(id, chartId, body, user);
+    }
+
+    /**
+     * {@code getDashboardChartSql}: ADMIN and EDITOR, no owner check; the SQL {@link #chartData} would run for the same
+     * body, generated but not executed.
+     */
+    @EditorOrAdmin
+    @PostMapping(path = "/api/dashboards/{id}/charts/{chartId}/sql", consumes = MediaType.APPLICATION_JSON_VALUE)
+    GeneratedSql chartSql(@PathVariable("id") long id, @PathVariable("chartId") long chartId,
+            @Valid @RequestBody DashboardRequests.ChartData body, @AuthenticationPrincipal CurrentUser user) {
+        return service.getChartSql(id, chartId, body, user);
     }
 
     /** {@code listDashboardFilterValues}: all roles; distinct non-null values of a dashboard's {@code SELECT} filter. */
