@@ -22,6 +22,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -35,6 +37,7 @@ import org.aibi.support.SamplePg;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -63,8 +66,13 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>The background sync after a create runs on a thread of its own, without the MDC copy of the real
  * {@link MetadataSyncExecutor}, and the create waits for it: who and which request must come from the origin handed
  * over, not from the thread.
+ *
+ * <p>A regression here can mean waiting for a lock that is never released. The lock timeout ends that on the server, so
+ * it does not hold up the next tests either; the JUnit timeout covers every other wait.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "spring.datasource.hikari.connection-init-sql=SET lock_timeout = '20s'")
+@Timeout(value = 2, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 @ExtendWith(OutputCaptureExtension.class)
 @Import(TestcontainersConfig.class)
 class MetadataSyncAuditIT {
@@ -103,13 +111,20 @@ class MetadataSyncAuditIT {
     @MockitoBean
     MetadataSyncExecutor executor;
 
+    /**
+     * A thread for every task that may block. Never the common pool: with few CPUs the blocked tasks take all of its
+     * threads, and the request that would release them is not sent any more.
+     */
+    private final ExecutorService threads = Executors.newCachedThreadPool();
+
     private ApiClient admin;
     private long adminId;
 
     @BeforeEach
+    @Timeout(value = 2, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void signIn() throws Exception {
         when(executor.submit(any())).thenAnswer(invocation -> {
-            CompletableFuture.runAsync(invocation.getArgument(0)).get(WAIT_SECONDS, TimeUnit.SECONDS);
+            CompletableFuture.runAsync(invocation.getArgument(0), threads).get(WAIT_SECONDS, TimeUnit.SECONDS);
             return true;
         });
         admin = login();
@@ -118,7 +133,15 @@ class MetadataSyncAuditIT {
     }
 
     @AfterEach
-    void acceptAuditRows() {
+    @Timeout(value = 2, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void cleanUp() throws Exception {
+        threads.shutdownNow();
+        boolean ended = threads.awaitTermination(WAIT_SECONDS, TimeUnit.SECONDS);
+        acceptAuditRows();
+        assertThat(ended).as("every task of the test has ended").isTrue();
+    }
+
+    private void acceptAuditRows() {
         jdbc.sql("ALTER TABLE audit_log DROP CONSTRAINT IF EXISTS ck_test_reject").update();
     }
 
@@ -201,7 +224,8 @@ class MetadataSyncAuditIT {
             boolean inTransaction = TransactionSynchronizationManager.isActualTransactionActive();
             // Another thread has another connection: it only sees what is committed.
             seen.set(CompletableFuture.supplyAsync(() -> List.<Object>of(inTransaction, openTransactions(),
-                    actions(id), jdbc.sql("UPDATE datasource SET name = ? WHERE id = ?").params(uniqueName(), id).update()))
+                    actions(id), jdbc.sql("UPDATE datasource SET name = ? WHERE id = ?").params(uniqueName(), id).update()),
+                    threads)
                     .get(WAIT_SECONDS, TimeUnit.SECONDS));
             return invocation.callRealMethod();
         }).when(reader).read(any(), anyInt(), any());
@@ -476,7 +500,7 @@ class MetadataSyncAuditIT {
         AtomicReference<CompletableFuture<HttpResponse<String>>> delete = new AtomicReference<>();
         doAnswer(invocation -> {
             invocation.callRealMethod();
-            delete.set(CompletableFuture.supplyAsync(() -> delete(id)));
+            delete.set(CompletableFuture.supplyAsync(() -> delete(id), threads));
             awaitBlockedSessions(1);
             return null;
         }).when(recorder).record(argThat(event -> event != null && event.action() == AuditAction.DATASOURCE_SYNC_STARTED));
@@ -507,14 +531,14 @@ class MetadataSyncAuditIT {
             jdbc.sql("SELECT id FROM source_table WHERE datasource_id = ? FOR UPDATE").param(id).query(Long.class).list();
             locked.countDown();
             await(release);
-        }));
+        }), threads);
         CompletableFuture<HttpResponse<String>> sync;
         CompletableFuture<HttpResponse<String>> delete;
         try {
             await(locked);
-            sync = CompletableFuture.supplyAsync(() -> sync(id));
+            sync = CompletableFuture.supplyAsync(() -> sync(id), threads);
             awaitBlockedSessions(1);
-            delete = CompletableFuture.supplyAsync(() -> delete(id));
+            delete = CompletableFuture.supplyAsync(() -> delete(id), threads);
             awaitBlockedSessions(2);
         } finally {
             release.countDown();
@@ -620,7 +644,8 @@ class MetadataSyncAuditIT {
             // Statistics are cached per transaction, so this runs on a connection of its own.
             int blocked = CompletableFuture.supplyAsync(() -> jdbc.sql("""
                     SELECT count(*) FROM pg_stat_activity
-                     WHERE datname = current_database() AND wait_event_type = 'Lock'""").query(Integer.class).single()).join();
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'""").query(Integer.class).single(),
+                    threads).join();
             if (blocked >= count) {
                 return;
             }
