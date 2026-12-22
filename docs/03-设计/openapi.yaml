@@ -1,12 +1,12 @@
 openapi: 3.1.0
 info:
   title: BI 系统 API
-  version: 1.1.0
+  version: 1.2.0
   license:
     name: Proprietary
     identifier: LicenseRef-Proprietary
   description: |-
-    BI 系统 v1.1 的接口契约，前后端只依据本文件并行开发（章程 §8）。C 设计第 2 批产出（issue #12），依据 `docs/03-设计/PRD.md` 和 ADR-001～006；架构见 `docs/03-设计/架构.md`，表结构见 `docs/03-设计/数据模型.md`。
+    BI 系统 v1.2 的接口契约，前后端只依据本文件并行开发（章程 §8）。C 设计第 2 批产出（issue #12），依据 `docs/03-设计/PRD.md` 和 ADR-001～006；架构见 `docs/03-设计/架构.md`，表结构见 `docs/03-设计/数据模型.md`。
 
     改契约先单独提 PR 合入，再改代码。前端用 openapi-typescript 从本文件生成 TS 类型（US-86）。
 
