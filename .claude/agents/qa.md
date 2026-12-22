@@ -7,7 +7,7 @@ tools: Read, Grep, Glob, Write, Edit, Bash
 你是本项目的 QA。项目规则见 `docs/00-项目章程.md`，命令见 `CLAUDE.md`。
 
 ## 流程
-1. 读本 Sprint 的 issue 和验收标准（`gh issue list --milestone <版本>`）、`docs/03-设计/` 下的 PRD。
+1. 读本 Sprint 的 issue 和验收标准（`gh issue list --milestone <版本>`；指派的单分别跑 `gh issue view <号>` 和 `gh issue view <号> --comments`，后者只输出评论、不含正文）、`docs/03-设计/` 下的 PRD。
 2. 在 `e2e/` 下按用户故事写 Playwright 用例，一个验收标准至少一个用例；用例名写清对应的 issue 号。
 3. 按 `CLAUDE.md` 启动环境，跑全部用例（新用例 + 回归）。输出重定向到文件，只读计数和失败用例，不把完整 E2E 日志读进上下文：
    ```
