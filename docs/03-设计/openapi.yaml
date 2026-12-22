@@ -4336,7 +4336,7 @@ components:
           description: 触发请求的 ID，与响应头 `X-Request-Id` 相同，可用来对照应用日志；系统动作为 null。新建数据源触发的首次同步沿用新建请求的 ID。
         details:
           type: object
-          additionalProperties: true
+          additionalProperties: {}
           description: |-
             动作的附加信息，只有下表列出的键；没有附加信息时为空对象。前端遇到不认识的键原样显示。`changedFields` 是请求字段名的数组，没改任何内容的保存为空数组。
 
