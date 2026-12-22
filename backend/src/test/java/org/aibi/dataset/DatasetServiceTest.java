@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -21,6 +22,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import org.aibi.common.audit.AuditAction;
+import org.aibi.common.audit.AuditEvent;
+import org.aibi.common.audit.AuditRecorder;
+import org.aibi.common.audit.AuditTargetType;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.NotFoundDetails;
@@ -44,6 +49,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 
@@ -68,12 +74,13 @@ class DatasetServiceTest {
     DatasourceCatalog datasources = mock(DatasourceCatalog.class);
     SourceMetadata metadata = mock(SourceMetadata.class);
     UserDirectory users = mock(UserDirectory.class);
+    AuditRecorder audit = mock(AuditRecorder.class);
     DatasetService service;
 
     @BeforeEach
     void setUp() {
         service = new DatasetService(repository, queries, fieldWriter, datasources, metadata, users,
-                new OwnershipGuard(), new ReferenceRegistry(List.of()), Clock.fixed(NOW, ZoneOffset.UTC));
+                new OwnershipGuard(), new ReferenceRegistry(List.of()), Clock.fixed(NOW, ZoneOffset.UTC), audit);
         when(datasources.findSummaries(anyCollection())).thenReturn(Map.of(DATASOURCE_ID, SOURCE));
         when(users.findDisplayNames(anyCollection())).thenReturn(Map.of(OWNER_ID, "编辑者", 1L, "管理员"));
     }
@@ -217,6 +224,7 @@ class DatasetServiceTest {
         assertThat(ex.getMessage()).isEqualTo(DatasetService.IN_USE_MESSAGE);
         assertThat(ex.details()).isSameAs(ResourceInUseDetails.UNKNOWN);
         assertThat(ex.getCause()).isSameAs(fk);
+        verifyNoInteractions(audit);
     }
 
     @Test
@@ -228,5 +236,45 @@ class DatasetServiceTest {
         doThrow(unrelated).when(repository).deleteById(DATASET_ID);
 
         assertThatThrownBy(() -> service.delete(DATASET_ID, OWNER)).isSameAs(unrelated);
+        verifyNoInteractions(audit);
+    }
+
+    // ---- audit (US-93, 架构 §2.13.2) -------------------------------------------------------------
+
+    @Test
+    void deleteLocksTheRowBeforeReadingAndAuditsAfterDeleting() {
+        Dataset stored = new Dataset(DATASET_ID, "订单", null, DatasetKind.TABLE, DATASOURCE_ID, "sample", "orders", null,
+                OWNER_ID, 0L, NOW, NOW);
+        when(repository.findById(DATASET_ID)).thenReturn(Optional.of(stored));
+
+        service.delete(DATASET_ID, ADMIN);
+
+        InOrder order = inOrder(queries, repository, audit);
+        order.verify(queries).lock(DATASET_ID);
+        order.verify(repository).findById(DATASET_ID);
+        order.verify(repository).deleteById(DATASET_ID);
+        order.verify(audit).record(AuditEvent.of(AuditAction.DATASET_DELETED, AuditTargetType.DATASET, DATASET_ID, "订单",
+                Map.of("kind", "TABLE", "datasourceId", DATASOURCE_ID)));
+    }
+
+    /** A constraint violation of the audit insert must not be reported as a problem of the request. */
+    @ParameterizedTest
+    @ValueSource(strings = {"fk_dataset_owner_id", "fk_dataset_datasource_id", "fk_chart_dataset_id"})
+    void integrityViolationsOfTheAuditInsertAreNotTranslated(String constraint) {
+        Dataset stored = new Dataset(DATASET_ID, "订单", null, DatasetKind.TABLE, DATASOURCE_ID, "sample", "orders", null,
+                OWNER_ID, 0L, NOW, NOW);
+        when(metadata.findTable(DATASOURCE_ID, "sample", "orders"))
+                .thenReturn(Optional.of(new SourceMetadata.Table("sample", "orders", List.of())));
+        when(repository.findById(DATASET_ID)).thenReturn(Optional.of(stored));
+        when(repository.save(any())).thenReturn(stored);
+        DataIntegrityViolationException violation = Violations.foreignKey(constraint);
+        doThrow(violation).when(audit).record(any());
+
+        assertThatThrownBy(() -> service.createTable(
+                new DatasetRequests.CreateTable("订单", null, DATASOURCE_ID, "sample", "orders"), OWNER))
+                .isSameAs(violation);
+        assertThatThrownBy(() -> service.update(DATASET_ID, new DatasetRequests.Update("新名", null, null, 0L), OWNER))
+                .isSameAs(violation);
+        assertThatThrownBy(() -> service.delete(DATASET_ID, OWNER)).isSameAs(violation);
     }
 }

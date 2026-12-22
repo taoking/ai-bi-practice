@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.aibi.common.audit.AuditRecorder;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.FieldErrorItem;
@@ -47,7 +48,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>External datasource queries (dry-run and field inference) run outside any metadata DB transaction so slow user
  * queries never hold a metadata connection (架构 §2.6.1). Metadata persistence runs inside a short
- * {@link TransactionTemplate} transaction following 数据模型 §1.1 (root first, then fields).
+ * {@link TransactionTemplate} transaction following 数据模型 §1.1 (root first, then fields), which also adds the audit
+ * row, as described in {@link DatasetService}.
  */
 @Service
 public class SqlDatasetService {
@@ -72,10 +74,12 @@ public class SqlDatasetService {
     private final ReferenceRegistry references;
     private final TransactionTemplate transactions;
     private final Clock clock;
+    private final AuditRecorder audit;
 
     SqlDatasetService(DatasetRepository repository, DatasetQueries queries, DatasetFieldWriter fieldWriter,
             DatasourceCatalog datasources, UserDirectory users, QueryService queryService,
-            ReferenceRegistry references, TransactionTemplate transactions, Clock clock) {
+            ReferenceRegistry references, TransactionTemplate transactions, Clock clock,
+            AuditRecorder audit) {
         this.repository = repository;
         this.queries = queries;
         this.fieldWriter = fieldWriter;
@@ -85,6 +89,7 @@ public class SqlDatasetService {
         this.references = references;
         this.transactions = transactions;
         this.clock = clock;
+        this.audit = audit;
     }
 
     /** openapi {@code dryRunSql}: validates SQL and returns up to 100 rows without saving anything. */
@@ -113,6 +118,7 @@ public class SqlDatasetService {
                     .toList();
             fieldWriter.insert(saved.id(), initialFields);
             List<DatasetField> savedFields = queries.fields(saved.id());
+            audit.record(DatasetAudit.created(saved));
             log.info("sql dataset created id={} datasourceId={} fields={}", saved.id(), source.id(),
                     savedFields.size());
             String ownerName = users.findDisplayNames(List.of(saved.ownerId())).get(saved.ownerId());
@@ -178,6 +184,7 @@ public class SqlDatasetService {
             }
 
             List<DatasetField> updatedFields = queries.fields(id);
+            audit.record(DatasetAudit.sqlUpdated(current, saved, plan.added().size(), plan.removed().size()));
             log.info("sql dataset updated id={} retained={} added={} removed={}", id, plan.retained().size(),
                     plan.added().size(), plan.removed().size());
             String ownerName = users.findDisplayNames(List.of(saved.ownerId())).get(saved.ownerId());

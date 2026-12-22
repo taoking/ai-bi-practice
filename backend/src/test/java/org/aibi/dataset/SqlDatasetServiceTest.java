@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.stream.LongStream;
 
+import org.aibi.common.audit.AuditRecorder;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.FieldErrorItem;
@@ -49,11 +50,13 @@ import org.aibi.query.result.QueryResult;
 import org.aibi.query.spi.DatasetKind;
 import org.aibi.query.spi.FieldRole;
 import org.aibi.query.sqlguard.SqlGuard;
+import org.aibi.support.Violations;
 import org.aibi.user.api.UserDirectory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.util.PSQLException;
 import org.postgresql.util.ServerErrorMessage;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -88,6 +91,7 @@ class SqlDatasetServiceTest {
             return action.doInTransaction(mock(TransactionStatus.class));
         }
     };
+    AuditRecorder audit = mock(AuditRecorder.class);
     SqlDatasetService service;
 
     @BeforeEach
@@ -96,7 +100,7 @@ class SqlDatasetServiceTest {
         when(users.findDisplayNames(any())).thenReturn(Map.of(1L, "管理员", 2L, "编辑者"));
         when(references.find(eq(ReferencedType.DATASET_FIELD), any(Long.class))).thenReturn(References.NONE);
         service = new SqlDatasetService(repository, queries, fieldWriter, datasources, users, queryService, references,
-                transactions, Clock.fixed(NOW, ZoneOffset.UTC));
+                transactions, Clock.fixed(NOW, ZoneOffset.UTC), audit);
     }
 
     @Test
@@ -288,6 +292,30 @@ class SqlDatasetServiceTest {
                     assertThat(e.details()).isEqualTo(new DatasetFieldInUseDetails(
                             List.of(new DatasetFieldInUseDetails.FieldRef(102L, "amount")), List.of(), 0L));
                 });
+        verifyNoInteractions(audit);
+    }
+
+    /** A constraint violation of the audit insert must not be reported as a problem of the request (架构 §2.13.2). */
+    @ParameterizedTest
+    @ValueSource(strings = {"fk_dataset_owner_id", "fk_dataset_datasource_id", "fk_chart_field_usage_field_id"})
+    void integrityViolationsOfTheAuditInsertAreNotTranslated(String constraint) {
+        Dataset stored = new Dataset(DATASET_ID, "SQL", null, DatasetKind.SQL, DS_ID, null, null, "SELECT 1 AS a", 1L,
+                0L, NOW, NOW);
+        when(repository.findById(DATASET_ID)).thenReturn(Optional.of(stored));
+        when(repository.save(any())).thenReturn(stored);
+        // "a" disappears, so the block that translates violations of the field delete is passed as well.
+        when(queries.fields(DATASET_ID)).thenReturn(List.of(new DatasetField(101L, DATASET_ID, "a", 1, "int4",
+                DataType.INTEGER, false, "a", FieldRole.MEASURE, Aggregation.SUM, false, null)));
+        when(queryService.inferSqlColumns(any(), any())).thenReturn(new InferredSql("SELECT 2 AS b",
+                DatabaseKind.POSTGRESQL, List.of(new InferredColumn("b", 1, "int4", DataType.INTEGER, false))));
+        DataIntegrityViolationException violation = Violations.foreignKey(constraint);
+        doThrow(violation).when(audit).record(any());
+
+        assertThatThrownBy(() -> service.create(
+                new DatasetRequests.CreateSql("SQL", null, DS_ID, "SELECT 2 AS b"), ADMIN)).isSameAs(violation);
+        assertThatThrownBy(() -> service.updateSql(DATASET_ID,
+                new DatasetRequests.UpdateSql("SELECT 2 AS b", 0L), ADMIN)).isSameAs(violation);
+        verify(fieldWriter).deleteByIds(DATASET_ID, List.of(101L));
     }
 
     @Test
