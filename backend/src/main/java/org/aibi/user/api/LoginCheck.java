@@ -11,10 +11,16 @@ import java.util.Objects;
  */
 public sealed interface LoginCheck {
 
-    /** Unknown username or wrong password, without saying which. */
+    /**
+     * Unknown username or wrong password, without saying which. Equal only to a result without a user: match results by
+     * type ({@link BadCredentials}), never compare them with this constant.
+     */
     LoginCheck BAD_CREDENTIALS = new BadCredentials(null);
 
-    /** Right password, but the account is disabled; without the user. */
+    /**
+     * Right password, but the account is disabled; without the user. Equal only to a result without a user: match
+     * results by type ({@link Disabled}), never compare them with this constant.
+     */
     LoginCheck DISABLED = new Disabled(null);
 
     /**
