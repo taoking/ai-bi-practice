@@ -98,7 +98,7 @@
 | `DATASOURCE_WRITE_RISK_ACKNOWLEDGED` | 保存时确认写权限风险 | `privilegeLevel`、`findingCount` |
 | `DATASOURCE_DELETED` | 删除数据源 | `type` |
 | `DATASOURCE_SYNC_STARTED` | 同步真正开始（抢占成功） | `trigger`：`MANUAL`（调接口）/ `AUTO`（新建后首次同步）；`runId` |
-| `DATASOURCE_SYNC_FINISHED` | 同步结束，成功或失败 | `trigger`、`runId`、`result`：`SUCCEEDED` / `FAILED`；成功时加 `tableCount`、`columnCount`、`truncated`；失败时加 `cause`，取值与现有日志 `metadata.sync failed` 的 `cause` 相同（SQLSTATE、错误码或异常类名），**不写数据库报错原文** |
+| `DATASOURCE_SYNC_FINISHED` | 同步结束，成功或失败 | `trigger`、`runId`、`result`：`SUCCEEDED` / `FAILED`；成功时加 `tableCount`、`columnCount`、`truncated`；失败时加 `cause`，取值与现有日志 `metadata.sync failed` 的 `cause` 相同（SQLSTATE、固定值 `credential` 或异常类名，以 `openapi.yaml` 为准），**不写数据库报错原文** |
 | `DATASET_CREATED` | 新建单表或 SQL 数据集 | `kind`、`datasourceId`；单表加 `schema`、`table`；SQL 加 `sqlLength`、`datasetSqlSha256` |
 | `DATASET_UPDATED` | 改名、描述、字段元数据 | `changedFields`、`changedFieldCount` |
 | `DATASET_SQL_UPDATED` | 改 SQL | `sqlLengthFrom` / `To`、`datasetSqlSha256From` / `To`、`fieldsAdded`、`fieldsRemoved`（个数） |
