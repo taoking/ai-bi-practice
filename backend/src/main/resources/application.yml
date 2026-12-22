@@ -90,6 +90,10 @@ bi:
     timeout-seconds: ${BI_QUERY_TIMEOUT_SECONDS:30}
     max-rows: ${BI_QUERY_MAX_ROWS:10000}
     field-values-limit: ${BI_FIELD_VALUES_LIMIT:1000}
+  # Audit log (US-93): 0 keeps it forever, otherwise 30 to 3650 days, checked at startup (audit.AuditProperties).
+  # Lowering it permanently deletes older rows about 10 minutes after the restart.
+  audit:
+    retention-days: ${BI_AUDIT_RETENTION_DAYS:365}
 
 logging:
   # One JSON object per line; MDC entries such as requestId become top-level fields (架构 §2.10).
