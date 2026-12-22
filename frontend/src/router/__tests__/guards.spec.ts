@@ -183,6 +183,7 @@ describe('role guard (US-06)', () => {
   it.each([
     ['VIEWER', '/datasources'],
     ['VIEWER', '/users'],
+    ['VIEWER', '/audit-logs'],
     ['VIEWER', '/datasets/4'],
     ['VIEWER', '/datasets/new-sql'],
     ['VIEWER', '/charts/new'],
@@ -191,6 +192,7 @@ describe('role guard (US-06)', () => {
     ['EDITOR', '/datasources/1/edit'],
     ['EDITOR', '/datasets/new-sql'],
     ['EDITOR', '/users'],
+    ['EDITOR', '/audit-logs'],
   ] as Array<[Role, string]>)('%s typing %s sees the 403 page, URL unchanged', async (role, path) => {
     const router = setup(role)
     await router.push(`${path}?q=1#x`)
@@ -201,6 +203,7 @@ describe('role guard (US-06)', () => {
   it.each([
     ['ADMIN', '/datasets/new-sql'],
     ['ADMIN', '/users'],
+    ['ADMIN', '/audit-logs'],
     ['EDITOR', '/datasets/new'],
     ['EDITOR', '/charts/7/edit'],
     ['VIEWER', '/charts/7'],

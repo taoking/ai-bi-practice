@@ -57,6 +57,7 @@ describe('route table meta.roles', () => {
     ['/dashboards', ['ADMIN', 'EDITOR', 'VIEWER']],
     ['/dashboards/:id(\\d+)', ['ADMIN', 'EDITOR', 'VIEWER']],
     ['/users', ['ADMIN']],
+    ['/audit-logs', ['ADMIN']],
   ])('%s → %j (PRD §1, 架构 §3.2)', (path, roles) => {
     const route = pages.find((r) => r.path === path)
     expect(route, path).toBeDefined()

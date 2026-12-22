@@ -51,6 +51,7 @@ const ChartView = () => import('../views/charts/ChartView.vue')
 const ChartEditorView = () => import('../views/charts/ChartEditorView.vue')
 const DashboardListView = () => import('../views/dashboards/DashboardListView.vue')
 const DashboardView = () => import('../views/dashboards/DashboardView.vue')
+const AuditLogView = () => import('../views/audit/AuditLogView.vue')
 const Empty = { render: () => null }
 
 const ID = ':id(\\d+)'
@@ -71,7 +72,7 @@ export const routes: RouteRecordRaw[] = [
       // The guard replaces this with HOME_PATHS[role]; the component is never shown.
       { path: '', name: HOME_ROUTE, component: Empty, meta: { roles: ALL } },
 
-      // Menu order follows US-06: 数据源、数据集、图表、仪表盘、用户管理.
+      // Menu order follows US-06: 数据源、数据集、图表、仪表盘、用户管理、审计日志.
       // EDITOR may read datasources (PRD §1) but browses them from the dataset pages, not here (US-06).
       { path: 'datasources', name: 'datasources', component: DatasourceListView, meta: { roles: ADMIN, title: '数据源', menu: true } },
       { path: 'datasources/new', name: 'datasource-new', component: DatasourceFormView, meta: { roles: ADMIN, title: '新建数据源' } },
@@ -140,6 +141,7 @@ export const routes: RouteRecordRaw[] = [
       },
 
       { path: 'users', name: 'users', component: UserListView, meta: { roles: ADMIN, title: '用户管理', menu: true } },
+      { path: 'audit-logs', name: 'audit-logs', component: AuditLogView, meta: { roles: ADMIN, title: '审计日志', menu: true } },
 
       { path: '403', component: ForbiddenView, meta: { public: true, title: '无权访问' } },
       // Unknown paths match this one (first of the two identical patterns).

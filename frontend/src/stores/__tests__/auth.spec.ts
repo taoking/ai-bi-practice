@@ -63,6 +63,8 @@ describe('can(): PRD §1 matrix', () => {
     'dashboard.edit': [Y, Y, N, N],
     'dashboard.delete': [Y, Y, N, N],
     'dashboard.view': [Y, Y, Y, Y],
+    // 审计日志：查看
+    'audit.view': [Y, N, N, N],
   }
   const rows = Object.entries(matrix).map(([a, r]) => [a as Action, ...r] as const)
 

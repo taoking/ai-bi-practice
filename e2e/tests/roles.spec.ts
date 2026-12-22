@@ -5,19 +5,19 @@ import { ADMIN } from '../support/env'
 import { menuItems, uiLogin } from '../support/ui'
 
 const MENUS: Record<Role, string[]> = {
-  ADMIN: ['数据源', '数据集', '图表', '仪表盘', '用户管理'],
+  ADMIN: ['数据源', '数据集', '图表', '仪表盘', '用户管理', '审计日志'],
   EDITOR: ['数据集', '图表', '仪表盘'],
   VIEWER: ['图表', '仪表盘'],
 }
 
 /** Pages a role may not open (PRD §1 / US-06). */
 const FORBIDDEN: Record<Exclude<Role, 'ADMIN'>, string[]> = {
-  EDITOR: ['/users', '/datasources', '/datasources/new', '/datasets/new-sql'],
-  VIEWER: ['/users', '/datasources', '/datasources/new', '/datasets', '/charts/new'],
+  EDITOR: ['/users', '/audit-logs', '/datasources', '/datasources/new', '/datasets/new-sql'],
+  VIEWER: ['/users', '/audit-logs', '/datasources', '/datasources/new', '/datasets', '/charts/new'],
 }
 
 test.describe('US-06 角色与菜单 (#36)', () => {
-  test('#36 US-06-2 ADMIN 菜单：数据源、数据集、图表、仪表盘、用户管理', async ({ page }) => {
+  test('#36 US-06-2 ADMIN 菜单：数据源、数据集、图表、仪表盘、用户管理、审计日志', async ({ page }) => {
     await uiLogin(page, ADMIN.username, ADMIN.password)
     expect(await menuItems(page)).toEqual(MENUS.ADMIN)
   })

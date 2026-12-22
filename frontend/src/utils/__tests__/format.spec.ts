@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { columnLabel, formatCell, formatDateTime, formatNumber, formatTimeGrain, UNSUPPORTED_CELL } from '../format'
+import { columnLabel, formatCell, formatDateTime, formatDateTimeSeconds, formatNumber, formatTimeGrain, UNSUPPORTED_CELL } from '../format'
 
 describe('formatDateTime', () => {
   it('shows an API timestamp as local YYYY-MM-DD HH:mm', () => {
@@ -14,6 +14,14 @@ describe('formatDateTime', () => {
 
   it('returns unparsable input unchanged', () => {
     expect(formatDateTime('not a date')).toBe('not a date')
+  })
+})
+
+describe('formatDateTimeSeconds', () => {
+  it('adds the seconds, and returns unparsable input unchanged', () => {
+    const iso = '2026-11-30T09:12:07.123Z'
+    expect(formatDateTimeSeconds(iso)).toBe(`${formatDateTime(iso)}:07`)
+    expect(formatDateTimeSeconds('not a date')).toBe('not a date')
   })
 })
 

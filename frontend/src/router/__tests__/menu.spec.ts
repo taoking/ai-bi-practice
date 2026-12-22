@@ -3,7 +3,7 @@ import { menuFor } from '../routes'
 
 describe('menuFor (US-06)', () => {
   it.each([
-    ['ADMIN', ['数据源', '数据集', '图表', '仪表盘', '用户管理']],
+    ['ADMIN', ['数据源', '数据集', '图表', '仪表盘', '用户管理', '审计日志']],
     ['EDITOR', ['数据集', '图表', '仪表盘']],
     ['VIEWER', ['图表', '仪表盘']],
   ] as const)('%s sees %j', (role, titles) => {
@@ -17,6 +17,7 @@ describe('menuFor (US-06)', () => {
       '/charts',
       '/dashboards',
       '/users',
+      '/audit-logs',
     ])
   })
 })

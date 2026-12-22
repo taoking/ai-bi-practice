@@ -12,6 +12,12 @@ export function formatDateTime(iso: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+/** Like `formatDateTime`, with seconds (`YYYY-MM-DD HH:mm:ss`), for records that can be close together. */
+export function formatDateTimeSeconds(iso: string): string {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : `${formatDateTime(iso)}:${pad(d.getSeconds())}`
+}
+
 // ---- Query result values (PRD US-23, US-24) ----
 
 /** Plain digits (no grouping, no exponent), at most two decimals. */
