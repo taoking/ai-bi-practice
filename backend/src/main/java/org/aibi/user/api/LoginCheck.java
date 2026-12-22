@@ -7,7 +7,8 @@ import java.util.Objects;
  *
  * <p>The user in {@link BadCredentials} and {@link Disabled} is only for the audit log (CR-005 §3.3). It must not
  * reach the client, the application log or the timing of the response: that would tell whether a username exists
- * (US-04).
+ * (US-04). The one exception in the application log is the ID, never the username, as {@code targetId} of
+ * {@code audit.write_failed} (架构 §2.10).
  */
 public sealed interface LoginCheck {
 

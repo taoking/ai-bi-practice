@@ -71,7 +71,8 @@ class LoginAudit {
 
     /**
      * Right password, disabled account. The rate limit does not count these, so only the first one per user and IP in
-     * a rate limit window is written; otherwise repeating it would fill the table.
+     * a rate limit window is written; otherwise repeating it would fill the table. The window is taken before the row
+     * is written: when that write fails, the row is not made up for within the same window.
      */
     void disabled(UserProfile user, String ip) {
         failed("ACCOUNT_DISABLED", user)
