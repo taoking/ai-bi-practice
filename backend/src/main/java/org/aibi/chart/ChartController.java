@@ -6,6 +6,7 @@ import org.aibi.common.security.EditorOrAdmin;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.common.web.SortWhitelist;
+import org.aibi.query.result.GeneratedSql;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.spec.ChartType;
 import org.springframework.http.HttpStatus;
@@ -26,7 +27,8 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
 
 /**
- * {@code /api/charts/**} (openapi tag {@code charts}, PRD US-49, US-51): all 7 chart CRUD and data endpoints.
+ * {@code /api/charts/**} (openapi tag {@code charts}, PRD US-49, US-51, US-94): the 9 chart CRUD, data and "view SQL"
+ * endpoints.
  */
 @RestController
 class ChartController {
@@ -63,6 +65,14 @@ class ChartController {
         return service.preview(body, user);
     }
 
+    /** {@code previewChartSql}: ADMIN and EDITOR; the SQL of an unsaved spec, generated but not executed. */
+    @EditorOrAdmin
+    @PostMapping(path = "/api/charts/preview/sql", consumes = MediaType.APPLICATION_JSON_VALUE)
+    GeneratedSql previewSql(@Valid @RequestBody ChartRequests.Preview body,
+            @AuthenticationPrincipal CurrentUser user) {
+        return service.previewSql(body, user);
+    }
+
     /** {@code getChart}: all roles. */
     @AnyRole
     @GetMapping("/api/charts/{id}")
@@ -92,5 +102,12 @@ class ChartController {
     @GetMapping("/api/charts/{id}/data")
     QueryResult data(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
         return service.getData(id, user);
+    }
+
+    /** {@code getChartSql}: ADMIN and EDITOR, no owner check; the SQL of the saved spec, generated but not executed. */
+    @EditorOrAdmin
+    @GetMapping("/api/charts/{id}/sql")
+    GeneratedSql sql(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
+        return service.getSql(id, user);
     }
 }

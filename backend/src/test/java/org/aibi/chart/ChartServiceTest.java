@@ -11,6 +11,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
@@ -31,11 +32,13 @@ import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
 import org.aibi.dataset.api.DatasetDirectory;
+import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.QueryService;
 import org.aibi.query.request.ChartQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.result.Aggregation;
+import org.aibi.query.result.GeneratedSql;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.spec.ChartSpec;
 import org.aibi.query.spec.ChartSpecErrorReason;
@@ -61,7 +64,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Unit tests for {@link ChartService}: ordering of checks (404 → 403 → 409 → 422), write order (root before
  * {@code chart_field_usage}), spec normalization, constraint-name FK translation (架构 §2.5.4), and {@code preview} /
- * {@code getData} delegation to {@link QueryService}.
+ * {@code getData} / {@code previewSql} / {@code getSql} delegation to {@link QueryService}.
  */
 class ChartServiceTest {
 
@@ -268,6 +271,32 @@ class ChartServiceTest {
         verify(queryService).run(
                 ChartQuery.data(saved.spec().value()),
                 new QueryContext(VIEWER.id(), VIEWER.role(), QueryEntry.CHART_DATA, 50L, null));
+    }
+
+    @Test
+    void previewSqlAndGetSqlOnlyGenerateWithTheEntriesOfTheirDataCounterparts() {
+        JsonNode adHocSpec = kpiSpec(10L, 101L);
+        GeneratedSql expected = new GeneratedSql("SELECT 1", List.of(), DatabaseKind.POSTGRESQL, "UTC", 1000,
+                "0123456789abcdef");
+        when(queryService.generateSql(any(), any())).thenReturn(expected);
+        when(repository.findById(50L)).thenReturn(Optional.of(existingChart(50L, OWNER.id(), 0L)));
+        when(repository.findById(999L)).thenReturn(Optional.empty());
+
+        assertThat(service.previewSql(new ChartRequests.Preview(adHocSpec), OWNER)).isSameAs(expected);
+        verify(queryService).generateSql(ChartQuery.preview(adHocSpec),
+                new QueryContext(OWNER.id(), OWNER.role(), QueryEntry.CHART_PREVIEW));
+
+        // No owner check: another EDITOR may look.
+        assertThat(service.getSql(50L, OTHER_EDITOR)).isSameAs(expected);
+        verify(queryService).generateSql(ChartQuery.data(kpiSpec(10L, 101L)),
+                new QueryContext(OTHER_EDITOR.id(), OTHER_EDITOR.role(), QueryEntry.CHART_DATA, 50L, null));
+
+        assertThatThrownBy(() -> service.getSql(999L, ADMIN)).isInstanceOfSatisfying(ApiException.class, e -> {
+            assertThat(e.code()).isEqualTo(ErrorCode.NOT_FOUND);
+            assertThat(e.details()).isEqualTo(new NotFoundDetails(NotFoundDetails.ResourceType.CHART));
+        });
+        verifyNoMoreInteractions(queryService);
+        verify(repository, never()).save(any());
     }
 
     private static ResolvedSpec resolvedKpi(long datasetId, long fieldId) {
