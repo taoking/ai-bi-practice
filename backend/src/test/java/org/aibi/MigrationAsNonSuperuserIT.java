@@ -90,15 +90,16 @@ class MigrationAsNonSuperuserIT {
                 assertThat(migration.getState().isFailed()).isFalse());
     }
 
-    /** 数据模型 §1.1, §2 rule 8, §7.1: all 12 domain tables and named unique indexes exist after V1～V6. */
+    /** 数据模型 §1.1, §2 rule 8, §7.1: all 13 domain tables and named indexes exist after V1～V8. */
     @Test
-    void allTwelveTablesAndUniqueIndexesExistAfterV6() {
+    void allThirteenTablesAndUniqueIndexesExistAfterV8() {
         java.util.List<String> tables = jdbc.queryForList("""
                 SELECT tablename FROM pg_tables
                  WHERE schemaname = 'public' AND tablename <> 'flyway_schema_history'
                  ORDER BY tablename""", String.class);
         assertThat(tables).containsExactly(
                 "app_user",
+                "audit_log",
                 "chart",
                 "chart_field_usage",
                 "dashboard",
@@ -132,6 +133,19 @@ class MigrationAsNonSuperuserIT {
                 .contains("ix_dashboard_owner_id", "ix_dashboard_chart_chart_id",
                         "ix_dashboard_filter_usage_field", "ix_dashboard_filter_usage_field_id")
                 .doesNotContain("ix_dashboard_filter_usage_dataset_id");
+
+        assertThat(jdbc.queryForList("""
+                SELECT indexname FROM pg_indexes
+                 WHERE schemaname = 'public' AND tablename = 'audit_log'
+                 ORDER BY indexname""", String.class))
+                .containsExactly("ix_audit_log_occurred_at", "ix_audit_log_target", "pk_audit_log");
+        // No foreign key: audit rows outlive the users and resources they name (数据模型 §3.13).
+        assertThat(jdbc.queryForList("""
+                SELECT conname FROM pg_constraint
+                 WHERE conrelid = 'audit_log'::regclass AND contype IN ('c', 'f', 'p', 'u')
+                 ORDER BY conname""", String.class))
+                .containsExactly("ck_audit_log_action", "ck_audit_log_actor", "ck_audit_log_actor_type",
+                        "ck_audit_log_target", "pk_audit_log");
     }
 
     @Test

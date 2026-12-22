@@ -62,6 +62,10 @@ class ArchitectureTest {
     static final ArchRule chartDependencies = Rules.chart(ROOT);
     @ArchTest
     static final ArchRule dashboardDependencies = Rules.dashboard(ROOT);
+    @ArchTest
+    static final ArchRule auditDependencies = Rules.audit(ROOT);
+    @ArchTest
+    static final ArchRule noModuleDependsOnAudit = Rules.auditUsers(ROOT);
 
     // ---- rule 2: connection access (ADR-002 §6) ------------------------------------------------
 
@@ -142,6 +146,17 @@ class ArchitectureTest {
 
         static ArchRule dashboard(String root) {
             return module(root, "dashboard", queryPublicPart(root), "user.api..", "dataset.api..", "chart.api..");
+        }
+
+        static ArchRule audit(String root) {
+            return module(root, "audit", "user.api..");
+        }
+
+        /** Also covers classes outside the module table, e.g. in the root package. */
+        static ArchRule auditUsers(String root) {
+            return noClasses().that().resideOutsideOfPackage(root + ".audit..")
+                    .should().dependOnClassesThat().resideInAPackage(root + ".audit..")
+                    .because("modules write the audit log through common.audit.AuditRecorder (架构 §2.3, §2.13)");
         }
 
         /*
