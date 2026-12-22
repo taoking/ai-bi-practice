@@ -32,6 +32,7 @@ import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.ColumnKind;
+import org.aibi.query.result.GeneratedSql;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.result.ResultColumn;
 import org.aibi.query.result.TimeGrain;
@@ -340,6 +341,45 @@ class ChartSpecQueryIT {
         CrossDbAssert.assertSameRowsInOrder("pie-region: PG vs MySQL", pg.rows(), mysql.rows(), modes);
         CrossDbAssert.assertSameRowsInOrder("pie-region: PG vs expected.json (by_region)", expected, pg.rows(), modes);
         CrossDbAssert.assertSameRowsInOrder("pie-region: MySQL vs expected.json (by_region)", expected, mysql.rows(), modes);
+    }
+
+    // ---- US-94: generate SQL without executing it ------------------------------------------------
+
+    @Test
+    void generatedSqlHasTheFingerprintOfTheExecutedQueryAndNeedsNoReachableDatasource(CapturedOutput output) {
+        for (DatasetFixture target : List.of(pgDataset, mysqlDataset)) {
+            ChartQuery request = ChartQuery.preview(loadMappedSpec("line-month-series.json", target));
+            QueryContext ctx = new QueryContext(adminId, Role.EDITOR, QueryEntry.CHART_PREVIEW);
+
+            GeneratedSql generated = queries.generateSql(request, ctx);
+            assertThat(output.getAll()).contains("query.sql_viewed").doesNotContain(generated.sql());
+            queries.run(request, ctx);
+            assertThat(output.getAll().lines().filter(l -> l.contains("query.executed")
+                    && l.contains("datasetId=" + target.datasetId())
+                    && l.contains("sqlSha256=" + generated.sqlSha256()))).hasSize(1);
+
+            // A datasource nobody can connect to: running fails, generating gives the same statement.
+            String type = generated.datasourceType().name();
+            long dead = jdbc.sql("""
+                    INSERT INTO datasource (name, type, host, port, database_name, username, password_ciphertext,
+                                            timezone, privilege_level, privilege_checked_at, owner_id, created_at,
+                                            updated_at)
+                    VALUES (?, ?, '127.0.0.1', 1, 'none', 'none', ?, 'UTC', 'READ_ONLY', now(), ?, now(), now())
+                    RETURNING id""")
+                    .params("t370-dead-" + type, type, cipher.encrypt("none"), adminId).query(Long.class).single();
+            long original = jdbc.sql("SELECT datasource_id FROM dataset WHERE id = ?").param(target.datasetId())
+                    .query(Long.class).single();
+            try {
+                jdbc.sql("UPDATE dataset SET datasource_id = ? WHERE id = ?").params(dead, target.datasetId()).update();
+                assertThat(queries.generateSql(request, ctx)).isEqualTo(generated);
+                assertThatThrownBy(() -> queries.run(request, ctx)).isInstanceOfSatisfying(ApiException.class,
+                        e -> assertThat(e.code()).isEqualTo(ErrorCode.DATASOURCE_UNAVAILABLE));
+            } finally {
+                jdbc.sql("UPDATE dataset SET datasource_id = ? WHERE id = ?").params(original, target.datasetId())
+                        .update();
+                jdbc.sql("DELETE FROM datasource WHERE id = ?").param(dead).update();
+            }
+        }
     }
 
     // ---- US-21 security: unknown or injected field never enters SQL -----------------------------

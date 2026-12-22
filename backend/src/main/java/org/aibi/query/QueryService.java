@@ -20,6 +20,7 @@ import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.NotFoundDetails;
 import org.aibi.common.error.ValidationFailedException;
+import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceHandle;
@@ -39,6 +40,7 @@ import org.aibi.query.ir.SpecToIr;
 import org.aibi.query.policy.QueryPolicy;
 import org.aibi.query.request.ChartQuery;
 import org.aibi.query.request.DatasetPreviewQuery;
+import org.aibi.query.request.ExtraFilter;
 import org.aibi.query.request.FieldValuesQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
@@ -49,6 +51,8 @@ import org.aibi.query.request.SqlFieldInferenceQuery;
 import org.aibi.query.request.TablePreviewQuery;
 import org.aibi.query.result.ColumnKind;
 import org.aibi.query.result.FieldValues;
+import org.aibi.query.result.GeneratedSql;
+import org.aibi.query.result.GeneratedSqlParam;
 import org.aibi.query.result.InferredColumn;
 import org.aibi.query.result.InferredSql;
 import org.aibi.query.result.QueryResult;
@@ -79,7 +83,7 @@ import tools.jackson.databind.JsonNode;
  * <p>{@link #run(QueryRequest, QueryContext)} is the public entry: it builds the IR from the request (架构 §2.6.2 steps
  * 1-2) and hands it to the package-private {@link #run(QueryIr, QueryContext)}, which does policy (3) → SQL
  * generation (4) → execution in the read-only session (5) → result mapping (6) → the {@code query.executed} log
- * line (7). The IR stays internal (ADR-002 rule 1).
+ * line (7). The IR stays internal (ADR-002 rule 1). {@link #generateSql} shares steps 1 to 4 and stops there.
  */
 @Service
 public class QueryService {
@@ -91,6 +95,7 @@ public class QueryService {
     static final String TABLE_NOT_SYNCED_MESSAGE = "表不在元数据里，请先同步元数据";
     static final String RESYNC_MESSAGE = "表 %s.%s 在数据源里已不存在或结构已变化，请重新同步元数据";
     static final String UNSUPPORTED_FIELD_VALUES_TYPE_MESSAGE = "不支持查询该字段的取值";
+    static final String SQL_DATASET_SQL_FORBIDDEN_MESSAGE = "SQL 数据集的查询语句只有管理员能查看";
     /** Undefined table / column: PG SQLSTATE 42P01 / 42703, MySQL error 1146 / 1054. */
     private static final Set<String> MISSING_OBJECT_CODES = Set.of("42P01", "42703", "1146", "1054");
     /** All 5 chart types are enabled from Sprint 4 (openapi.yaml {@code ChartType}, PRD US-46). */
@@ -203,6 +208,51 @@ public class QueryService {
     }
 
     /**
+     * The SQL and bind values {@link #run(QueryRequest, QueryContext)} would execute for the same request, without
+     * executing it (PRD US-94, 架构 §2.6.4): no datasource connection is borrowed.
+     *
+     * <p>Order matters: the dataset-kind check needs the resolved spec, so it follows the 422 of the spec, but it comes
+     * before {@link SqlGuard}, so that a refused EDITOR learns nothing about the SQL (length, fingerprint, parse error).
+     * Failures are not logged as {@code query.failed}.
+     *
+     * @throws ApiException             403 {@code FORBIDDEN} (VIEWER; EDITOR on anything but a single-table dataset), 422
+     *                                  {@code CHART_SPEC_INVALID} / {@code SQL_PARSE_ERROR} / {@code SQL_NOT_ALLOWED},
+     *                                  404 {@code NOT_FOUND} ({@code DATASOURCE})
+     * @throws org.aibi.query.request.ExtraFilterException when an extra filter does not fit its field
+     * @throws IllegalArgumentException when {@code ctx} names another entry than the request
+     */
+    public GeneratedSql generateSql(ChartQuery request, QueryContext ctx) {
+        if (request.entry() != ctx.entry()) {
+            throw new IllegalArgumentException("request of " + request.entry() + " run as " + ctx.entry());
+        }
+        if (ctx.role() != Role.ADMIN && ctx.role() != Role.EDITOR) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        ResolvedSpec resolved = validateSpec(request.spec());
+        DatasetLookup.Dataset dataset = resolved.dataset();
+        if (!mayViewSql(ctx.role(), dataset.kind())) {
+            throw new ApiException(ErrorCode.FORBIDDEN, SQL_DATASET_SQL_FORBIDDEN_MESSAGE);
+        }
+        ChartPlan plan = planChart(resolved, request.extraFilters());
+        PolicedQuery query = applyPolicy(plan.ir(), ctx, plan.lookup());
+        RenderedSql sql = render(query);
+        List<GeneratedSqlParam> params = new ArrayList<>(sql.params().size());
+        for (Object value : sql.params()) {
+            params.add(GeneratedSqlParam.of(params.size() + 1, value));
+        }
+        DatasourceHandle datasource = query.datasource();
+        GeneratedSql generated = new GeneratedSql(sql.sql(), params, datasource.kind(), datasource.timezone().getId(),
+                query.ir().limit(), sqlSha256(sql.sql()));
+        logSqlViewed(ctx, datasource.id(), query.ir().source(), dataset.id(), generated);
+        return generated;
+    }
+
+    /** Denies by default (PRD US-94): only ADMIN, or EDITOR on what is known to be a single-table dataset. */
+    private static boolean mayViewSql(Role role, DatasetKind kind) {
+        return role == Role.ADMIN || (role == Role.EDITOR && kind == DatasetKind.TABLE);
+    }
+
+    /**
      * Chart preview / saved chart data / dashboard chart data (PRD US-20, US-40, US-49, US-52; 架构 §2.6.1).
      * Every run re-validates R1～R19 (including R11 against the live {@code BI_QUERY_MAX_ROWS}) and, for SQL
      * datasets, re-validates the stored SQL through {@link SqlGuard} (ADR-006 §4 rule 9).
@@ -210,22 +260,35 @@ public class QueryService {
     private QueryResult runChart(ChartQuery request, QueryContext ctx) {
         ResolvedSpec resolved = validateSpec(request.spec());
         DatasetLookup.Dataset dataset = resolved.dataset();
+        ChartPlan plan = planChart(resolved, request.extraFilters());
+        try {
+            return run(plan.ir(), ctx, dataset.id(), plan.lookup(), outputs -> chartColumns(outputs, resolved));
+        } catch (ApiException e) {
+            throw dataset.kind() == DatasetKind.TABLE ? resyncHint(e, dataset.schema(), dataset.table()) : e;
+        }
+    }
+
+    /**
+     * A chart query ready for the policy.
+     *
+     * @param lookup the datasource, see {@link #run(QueryIr, QueryContext, Long, Supplier, Function)}
+     */
+    private record ChartPlan(QueryIr ir, Supplier<DatasourceHandle> lookup) {
+    }
+
+    /** Step 2 of 架构 §2.6.2 for a chart, shared by {@link #runChart} and {@link #generateSql}. */
+    private ChartPlan planChart(ResolvedSpec resolved, List<ExtraFilter> extraFilters) {
+        DatasetLookup.Dataset dataset = resolved.dataset();
         if (dataset.kind() == DatasetKind.SQL) {
             DatasourceHandle datasource = datasources.find(dataset.datasourceId())
                     .orElseThrow(QueryService::datasourceNotFound);
             ValidatedSql validated = sqlGuard.validate(dataset.sql(), datasource.kind());
-            QueryIr ir = SpecToIr.toIr(resolved, request.extraFilters(), properties.maxRows(),
-                    new Source.SqlDataset(validated));
-            return run(ir, ctx, dataset.id(), () -> datasource, outputs -> chartColumns(outputs, resolved));
+            QueryIr ir = SpecToIr.toIr(resolved, extraFilters, properties.maxRows(), new Source.SqlDataset(validated));
+            return new ChartPlan(ir, () -> datasource);
         }
-        QueryIr ir = SpecToIr.toIr(resolved, request.extraFilters(), properties.maxRows());
-        try {
-            return run(ir, ctx, dataset.id(),
-                    () -> datasources.find(dataset.datasourceId()).orElseThrow(QueryService::datasourceNotFound),
-                    outputs -> chartColumns(outputs, resolved));
-        } catch (ApiException e) {
-            throw resyncHint(e, dataset.schema(), dataset.table());
-        }
+        QueryIr ir = SpecToIr.toIr(resolved, extraFilters, properties.maxRows());
+        return new ChartPlan(ir,
+                () -> datasources.find(dataset.datasourceId()).orElseThrow(QueryService::datasourceNotFound));
     }
 
     /**
@@ -416,12 +479,12 @@ public class QueryService {
     private QueryResult run(QueryIr ir, QueryContext ctx, Long datasetId, Supplier<DatasourceHandle> lookup,
             Function<List<Projection.Output>, List<ResultColumn>> columnMapper) {
         long started = System.nanoTime();
-        QueryIr policed = applyPolicy(ir, ctx);
-        // The policy cannot change the datasource (checked in applyPolicy), so the IR's datasource is the policed one's.
-        DatasourceHandle datasource = lookup.get();
+        PolicedQuery query = applyPolicy(ir, ctx, lookup);
+        QueryIr policed = query.ir();
+        DatasourceHandle datasource = query.datasource();
         RenderedSql sql = null;
         try {
-            sql = sqlGenerator.generate(policed, datasource.kind());
+            sql = render(query);
             List<Projection.Output> outputs = policed.projection().outputs();
             ExecutionResult rows = executor.execute(datasource, sql, outputs, policed.limit(), properties.timeout(),
                     ctx.role());
@@ -439,11 +502,12 @@ public class QueryService {
     private DynamicExecutionResult runDynamic(QueryIr ir, QueryContext ctx, Long datasetId,
             Supplier<DatasourceHandle> lookup, String rawSql, String trimmedSql) {
         long started = System.nanoTime();
-        QueryIr policed = applyPolicy(ir, ctx);
-        DatasourceHandle datasource = lookup.get();
+        PolicedQuery query = applyPolicy(ir, ctx, lookup);
+        QueryIr policed = query.ir();
+        DatasourceHandle datasource = query.datasource();
         RenderedSql sql = null;
         try {
-            sql = sqlGenerator.generate(policed, datasource.kind());
+            sql = render(query);
             SqlLocationContext location = (rawSql != null && trimmedSql != null)
                     ? SqlLocationContext.forWrapped(rawSql, trimmedSql, sql.sql())
                     : null;
@@ -458,7 +522,12 @@ public class QueryService {
         }
     }
 
-    private QueryIr applyPolicy(QueryIr ir, QueryContext ctx) {
+    /** What the policy let through, and the datasource it runs on. */
+    private record PolicedQuery(QueryIr ir, DatasourceHandle datasource) {
+    }
+
+    /** Step 3 of 架构 §2.6.2: the policy, exactly once, its checks, then the datasource. */
+    private PolicedQuery applyPolicy(QueryIr ir, QueryContext ctx, Supplier<DatasourceHandle> lookup) {
         QueryIr policed = policy.apply(ir, ctx);
         if (policed == null) {
             throw new IllegalStateException("QueryPolicy returned no IR");
@@ -471,7 +540,13 @@ public class QueryService {
             throw new IllegalStateException(
                     "limit " + policed.limit() + " above BI_QUERY_MAX_ROWS " + properties.maxRows());
         }
-        return policed;
+        // The policy cannot change the datasource (checked above), so the IR's datasource is the policed one's.
+        return new PolicedQuery(policed, lookup.get());
+    }
+
+    /** Step 4 of 架构 §2.6.2. */
+    private RenderedSql render(PolicedQuery query) {
+        return sqlGenerator.generate(query.ir(), query.datasource().kind());
     }
 
     /** Column descriptions of an IR-built query: no dataset field, the column name as label. */
@@ -579,6 +654,16 @@ public class QueryService {
                 ctx.entry(), datasourceId, sourceKind(source), formatOptionalId(datasetId),
                 formatOptionalId(ctx.chartId()), formatOptionalId(ctx.dashboardId()), elapsedMillis(started),
                 errorName(e), sqlState(e), paramCount, sqlLength, fingerprint);
+    }
+
+    /** 架构 §2.6.4 step 7: who looked at which statement, without SQL text or bind values. */
+    private static void logSqlViewed(QueryContext ctx, long datasourceId, Source source, long datasetId,
+            GeneratedSql generated) {
+        log.info("query.sql_viewed entry={} datasourceId={} sourceKind={} datasetId={} chartId={} dashboardId={}"
+                        + " paramCount={} sqlLength={} sqlSha256={}",
+                ctx.entry(), datasourceId, sourceKind(source), datasetId, formatOptionalId(ctx.chartId()),
+                formatOptionalId(ctx.dashboardId()), generated.params().size(), generated.sql().length(),
+                generated.sqlSha256());
     }
 
     private static String sourceKind(Source source) {
