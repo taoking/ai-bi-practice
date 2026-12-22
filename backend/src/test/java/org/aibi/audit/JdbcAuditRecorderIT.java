@@ -6,15 +6,20 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoField;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+
+import javax.sql.DataSource;
 
 import org.aibi.TestcontainersConfig;
 import org.aibi.common.audit.AuditAction;
@@ -49,11 +54,15 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.zaxxer.hikari.HikariDataSource;
+
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /** Writing {@code audit_log} on postgres:18.7: transactions, columns, and the origin of a real request (架构 §2.13). */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+// The timeout is how long a test with an exhausted pool takes; Hikari picks up a change at run time only after 30 s.
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "spring.datasource.hikari.connection-timeout=2000")
 @ExtendWith(OutputCaptureExtension.class)
 @Import({TestcontainersConfig.class, JdbcAuditRecorderIT.ProbeConfig.class})
 class JdbcAuditRecorderIT {
@@ -76,6 +85,9 @@ class JdbcAuditRecorderIT {
 
     @Autowired
     MutableClock clock;
+
+    @Autowired
+    DataSource dataSource;
 
     @BeforeEach
     void reset() {
@@ -219,6 +231,58 @@ class JdbcAuditRecorderIT {
         assertThat(line).contains("SQLState 22001").doesNotContain("detail-value", TOO_LONG, "too long");
     }
 
+    /** The caller's transaction holds a connection and there is no other one: the row is lost, the operation is not. */
+    @Test
+    void bestEffortWithoutAFreeConnectionDoesNotAffectTheCaller(CapturedOutput output) throws Exception {
+        HikariDataSource pool = dataSource.unwrap(HikariDataSource.class);
+        List<Connection> others = new ArrayList<>();
+        try {
+            assertThatCode(() -> inTransaction(() -> {
+                renameAdmin();
+                while (others.size() < pool.getMaximumPoolSize() - 1) {
+                    others.add(connect(pool));
+                }
+                recorder.recordBestEffort(logout());
+            })).doesNotThrowAnyException();
+        } finally {
+            for (Connection connection : others) {
+                connection.close();
+            }
+        }
+
+        assertThat(adminName()).isEqualTo("after");
+        assertThat(rowCount()).isZero();
+        assertThat(output.getAll()).contains("audit.write_failed action=LOGOUT actorId=42 targetId=-"
+                + " error=CannotCreateTransactionException");
+    }
+
+    /** The insert succeeds and only the commit of the row's own transaction fails. */
+    @Test
+    void failedCommitOfBestEffortDoesNotAffectTheCaller(CapturedOutput output) {
+        jdbc.sql("""
+                CREATE FUNCTION test_reject_at_commit() RETURNS trigger LANGUAGE plpgsql AS
+                $$ BEGIN RAISE EXCEPTION 'rejected at commit' USING ERRCODE = 'check_violation'; END $$""").update();
+        try {
+            jdbc.sql("""
+                    CREATE CONSTRAINT TRIGGER test_reject_at_commit AFTER INSERT ON audit_log
+                    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION test_reject_at_commit()""").update();
+
+            assertThatCode(() -> inTransaction(() -> {
+                renameAdmin();
+                recorder.recordBestEffort(logout());
+                // The caller's transaction is back in place and usable.
+                assertThat(adminName()).isEqualTo("after");
+            })).doesNotThrowAnyException();
+        } finally {
+            jdbc.sql("DROP FUNCTION test_reject_at_commit() CASCADE").update();
+        }
+
+        assertThat(adminName()).isEqualTo("after");
+        assertThat(rowCount()).isZero();
+        assertThat(output.getAll()).contains("audit.write_failed action=LOGOUT actorId=42 targetId=- error=")
+                .contains("SQLState 23514").doesNotContain("rejected at commit");
+    }
+
     // ---- captureOrigin in a real request -----------------------------------------------------------
 
     @Test
@@ -261,6 +325,14 @@ class JdbcAuditRecorderIT {
 
     private void inTransaction(Runnable work) {
         transactions.executeWithoutResult(status -> work.run());
+    }
+
+    private static Connection connect(DataSource source) {
+        try {
+            return source.getConnection();
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private void renameAdmin() {
