@@ -8,6 +8,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoField;
@@ -18,6 +20,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import javax.sql.DataSource;
 
@@ -70,6 +77,8 @@ class JdbcAuditRecorderIT {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final AuditOrigin EDITOR = AuditOrigin.user(42, "alice", Role.EDITOR, "203.0.113.9", "req-1");
     private static final String TOO_LONG = "x".repeat(65);
+    /** Well above the 3 s limit of a best-effort write; without that limit the request ends here, not never. */
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(20);
 
     @LocalServerPort
     int port;
@@ -283,15 +292,70 @@ class JdbcAuditRecorderIT {
                 .contains("SQLState 23514").doesNotContain("rejected at commit");
     }
 
+    // ---- a locked table: the write waits instead of failing (#419) ----------------------------------
+
+    @Test
+    void loginAndLogoutDoNotWaitForALockedTable(CapturedOutput output) throws Exception {
+        ApiClient client = new ApiClient(port).withCsrf();
+        try (Connection locker = dataSource.getConnection()) {
+            lockAuditLog(locker);
+            try {
+                assertThat(login(client).statusCode()).isEqualTo(200);
+                assertThat(client.send(client.request("/api/auth/me").timeout(REQUEST_TIMEOUT).GET()).statusCode())
+                        .isEqualTo(200);
+                client.withCsrf();
+                assertThat(client.send(client.request("/api/auth/logout").timeout(REQUEST_TIMEOUT)
+                        .POST(HttpRequest.BodyPublishers.noBody())).statusCode()).isEqualTo(204);
+            } finally {
+                locker.rollback();
+            }
+        }
+
+        assertThat(rowCount()).isZero();
+        long adminId = adminId();
+        // QueryTimeoutException: the INSERT itself was cancelled, not just the transaction marked as expired.
+        assertThat(output.getAll().lines().filter(line -> line.contains("audit.write_failed"))
+                .map(line -> JSON.readTree(line).get("message").asString())).containsExactly(
+                        "audit.write_failed action=LOGIN_SUCCEEDED actorId=" + adminId
+                                + " targetId=- error=QueryTimeoutException",
+                        "audit.write_failed action=LOGOUT actorId=" + adminId
+                                + " targetId=- error=QueryTimeoutException");
+    }
+
+    /** {@code record} has no limit of its own: it waits for the lock and is committed with the operation. */
+    @Test
+    void recordWaitsForALockedTable(CapturedOutput output) throws Exception {
+        ApiClient client = new ApiClient(port).withCsrf();
+        assertThat(login(client).statusCode()).isEqualTo(200);
+        client.withCsrf();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (Connection locker = dataSource.getConnection()) {
+            Future<HttpResponse<String>> response;
+            lockAuditLog(locker);
+            try {
+                response = executor.submit(() -> client.send(client.request("/api/audit-probe").timeout(REQUEST_TIMEOUT)
+                        .POST(HttpRequest.BodyPublishers.noBody())));
+                // Longer than the limit of a best-effort write.
+                assertThatThrownBy(() -> response.get(5, TimeUnit.SECONDS)).isInstanceOf(TimeoutException.class);
+            } finally {
+                locker.rollback();
+            }
+            assertThat(response.get(REQUEST_TIMEOUT.toSeconds(), TimeUnit.SECONDS).statusCode()).isEqualTo(200);
+        } finally {
+            executor.shutdownNow();
+        }
+
+        assertThat(jdbc.sql("SELECT action FROM audit_log ORDER BY id").query(String.class).list())
+                .containsExactly("LOGIN_SUCCEEDED", "CHART_CREATED", "CHART_DELETED");
+        assertThat(output.getAll()).doesNotContain("audit.write_failed");
+    }
+
     // ---- captureOrigin in a real request -----------------------------------------------------------
 
     @Test
     void originOfARealRequest() throws Exception {
         ApiClient client = new ApiClient(port).withCsrf();
-        String login = "{\"username\":\"" + TestcontainersConfig.ADMIN_USERNAME + "\",\"password\":\""
-                + TestcontainersConfig.ADMIN_PASSWORD + "\"}";
-        assertThat(client.send(client.request("/api/auth/login").header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(login))).statusCode()).isEqualTo(200);
+        assertThat(login(client).statusCode()).isEqualTo(200);
         client.withCsrf();
 
         // Localhost is a trusted proxy, so this is the client IP the login rate limit would use as well.
@@ -300,9 +364,8 @@ class JdbcAuditRecorderIT {
                 .POST(HttpRequest.BodyPublishers.noBody()));
 
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
-        long adminId = jdbc.sql("SELECT id FROM app_user WHERE username = 'admin'").query(Long.class).single();
         assertThat(jdbc.sql("SELECT * FROM audit_log WHERE action = 'CHART_CREATED'").query().singleRow())
-                .containsEntry("actor_type", "USER").containsEntry("actor_id", adminId)
+                .containsEntry("actor_type", "USER").containsEntry("actor_id", adminId())
                 .containsEntry("actor_username", "admin").containsEntry("actor_role", "ADMIN")
                 .containsEntry("client_ip", "203.0.113.77").containsEntry("request_id", "audit-req-1");
         // Captured on another thread during the same request.
@@ -333,6 +396,26 @@ class JdbcAuditRecorderIT {
         } catch (SQLException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** The lock a manual CREATE INDEX takes: inserts wait, reads do not. Held until {@code locker} rolls back. */
+    private static void lockAuditLog(Connection locker) throws SQLException {
+        locker.setAutoCommit(false);
+        try (Statement statement = locker.createStatement()) {
+            statement.setQueryTimeout(10);
+            statement.execute("LOCK TABLE audit_log IN SHARE MODE");
+        }
+    }
+
+    private static HttpResponse<String> login(ApiClient client) throws Exception {
+        String body = "{\"username\":\"" + TestcontainersConfig.ADMIN_USERNAME + "\",\"password\":\""
+                + TestcontainersConfig.ADMIN_PASSWORD + "\"}";
+        return client.send(client.request("/api/auth/login").timeout(REQUEST_TIMEOUT)
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)));
+    }
+
+    private long adminId() {
+        return jdbc.sql("SELECT id FROM app_user WHERE username = 'admin'").query(Long.class).single();
     }
 
     private void renameAdmin() {

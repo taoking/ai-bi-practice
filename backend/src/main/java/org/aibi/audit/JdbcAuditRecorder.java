@@ -28,6 +28,13 @@ class JdbcAuditRecorder implements AuditRecorder {
 
     private static final Logger log = LoggerFactory.getLogger(JdbcAuditRecorder.class);
 
+    /**
+     * Upper bound of a best-effort write, so that a locked {@code audit_log} does not block login and logout. Spring
+     * passes what is left of it to every statement of the transaction as its query timeout. Waiting for a connection
+     * comes before it and has the pool's own limit.
+     */
+    private static final int BEST_EFFORT_TIMEOUT_SECONDS = 3;
+
     private final AuditQueries queries;
     private final UserDirectory users;
     private final Clock clock;
@@ -42,6 +49,7 @@ class JdbcAuditRecorder implements AuditRecorder {
         this.callersTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_MANDATORY);
         this.ownTransaction = new TransactionTemplate(transactions);
         this.ownTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.ownTransaction.setTimeout(BEST_EFFORT_TIMEOUT_SECONDS);
     }
 
     @Override
