@@ -28,6 +28,8 @@ export type Action =
   | 'chart.view' // list, view, data of a saved chart
   | 'chart.create'
   | 'chart.preview' // editor live query of an unsaved spec
+  | 'chart.viewSql' // generated SQL, any owner's chart (US-94)
+  | 'chart.viewSqlOfSqlDataset' // same, when the chart is on a SQL dataset (US-33)
   | 'chart.edit' // (owner rule)
   | 'chart.delete' // (owner rule)
   | 'dashboard.view' // list, view, data with filter values, filter candidates
@@ -57,6 +59,8 @@ const RULES: Record<Action, Rule> = {
   'chart.view': { roles: ALL },
   'chart.create': { roles: WRITERS },
   'chart.preview': { roles: WRITERS },
+  'chart.viewSql': { roles: WRITERS },
+  'chart.viewSqlOfSqlDataset': { roles: ADMIN_ONLY },
   'chart.edit': { roles: WRITERS, ownerOnlyForEditor: true },
   'chart.delete': { roles: WRITERS, ownerOnlyForEditor: true },
   'dashboard.view': { roles: ALL },

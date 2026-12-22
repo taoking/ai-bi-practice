@@ -8,16 +8,18 @@
 // - Right: config panel (type, mode, sort editor, row limit, style options, save).
 // - Save: POST /api/charts (new) or PUT /api/charts/{id} with `version` (edit); 409 opens the
 //   shared ConflictDialog (useConflictReload). Non-owner EDITOR sees read-only mode without save.
+// - "查看 SQL" (US-94): SQL of the current unsaved spec; disabled with the reason next to it.
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { returnWithChart } from '../../router/chartReturn'
 import { useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElInput, ElMessage, ElOption, ElSelect } from 'element-plus'
-import { createChart, getChart, updateChart } from '../../api/endpoints/charts'
+import { createChart, getChart, previewChartSql, updateChart } from '../../api/endpoints/charts'
 import { getDataset, listDatasets } from '../../api/endpoints/datasets'
 import { isApiError } from '../../api/errors'
 import type { Chart, ChartSpec, Dataset, DatasetSummary, Sort } from '../../api/types'
 import { chartTypes } from '../../charts/index'
 import ChartContainer from '../../components/chart/ChartContainer.vue'
+import ViewSqlDialog, { type ViewSqlRequest } from '../../components/chart/ViewSqlDialog.vue'
 import { ConfigPanel, FieldZone, type FieldZoneValue } from '../../components/editor'
 import type { DroppedNotice } from '../../components/editor/ConfigPanel.vue'
 import {
@@ -68,6 +70,7 @@ const droppedNotice = ref<DroppedNotice | null>(null)
 const saveError = ref<string | null>(null)
 const loading = ref(false)
 const saving = ref(false)
+const viewSqlRequest = shallowRef<ViewSqlRequest | null>(null)
 let loadController: AbortController | null = null
 let disposed = false
 
@@ -97,6 +100,7 @@ async function load(): Promise<void> {
   form.description = ''
   droppedNotice.value = null
   saveError.value = null
+  viewSqlRequest.value = null
   clearFieldErrors()
 
   if (chartId === undefined && datasetId === undefined) {
@@ -236,6 +240,28 @@ const preview = useChartData(
   () => spec.value,
   () => canPreview.value,
 )
+
+// ---- View SQL (US-94) ----
+
+const canViewSql = computed(() => auth.can('chart.viewSql'))
+/** Why "查看 SQL" is disabled; null when it can be used. */
+const viewSqlBlocked = computed<string | null>(() => {
+  // Anything not known to be a single-table dataset counts as a SQL dataset, as in the backend.
+  if (dataset.value?.kind !== 'TABLE' && !auth.can('chart.viewSqlOfSqlDataset')) {
+    return 'SQL 数据集的查询语句只有管理员能查看'
+  }
+  return canPreview.value ? null : '完成图表配置后可查看 SQL'
+})
+
+function openViewSql(): void {
+  const current = spec.value
+  if (!current || !canViewSql.value || viewSqlBlocked.value !== null) return
+  viewSqlRequest.value = {
+    chartName: chart.value?.name,
+    load: (signal) => previewChartSql({ spec: current }, signal),
+  }
+}
+
 const previewSpec = computed(() => preview.fetchedSpec.value ?? spec.value)
 const zones = computed(() => (spec.value ? zonesOf(spec.value) : []))
 const zoneValue = computed(() => (spec.value ? zoneValueOf(spec.value) : null))
@@ -366,6 +392,23 @@ function openView(): void {
         data-test="editor-dataset"
       >数据集：{{ dataset.name }}</span>
       <span class="chart-editor__spacer" />
+      <template v-if="canViewSql && spec && dataset">
+        <span
+          v-if="viewSqlBlocked"
+          id="chart-editor-view-sql-reason"
+          class="chart-editor__view-sql-reason"
+          data-test="view-sql-reason"
+        >{{ viewSqlBlocked }}</span>
+        <el-button
+          size="small"
+          :disabled="viewSqlBlocked !== null"
+          :aria-describedby="viewSqlBlocked ? 'chart-editor-view-sql-reason' : undefined"
+          data-test="view-sql"
+          @click="openViewSql"
+        >
+          查看 SQL
+        </el-button>
+      </template>
       <el-button
         v-if="chart"
         size="small"
@@ -562,6 +605,11 @@ function openView(): void {
         />
       </div>
     </template>
+
+    <view-sql-dialog
+      :request="viewSqlRequest"
+      @close="viewSqlRequest = null"
+    />
   </div>
 </template>
 
@@ -588,6 +636,7 @@ function openView(): void {
 }
 
 .chart-editor__dataset,
+.chart-editor__view-sql-reason,
 .chart-editor__more,
 .chart-editor__option-source {
   font-size: 12px;

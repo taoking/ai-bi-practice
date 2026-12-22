@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../../api/errors'
 import type { DashboardChartSummary, DashboardFilter } from '../../../api/types'
 import {
+  activeFilterValues,
   affectedChartIds,
   areFiltersEqual,
   canFilterBeMultiple,
@@ -115,6 +116,29 @@ describe('dashboard/filters', () => {
       { filterId: 'f_date', values: ['2026-01-01', '2026-06-30'] },
     ])
     expect(chartFilterValuesForChart([regionFilter, dateFilter], map, charts[2])).toEqual([])
+  })
+
+  it('activeFilterValues keeps every filter with a value, normalized like the data request (#374)', () => {
+    const otherDataset: DashboardFilter = { ...regionFilter, id: 'f_customer', datasetId: 2 }
+    const empty: DashboardFilter = { ...regionFilter, id: 'f_empty' }
+    const reversed: DashboardFilter = { ...dateFilter, id: 'f_reversed' }
+    const filters = [regionFilter, dateFilter, otherDataset, empty, reversed]
+    const values = new Map([
+      ['f_region', ['华东', null, '华东', '华北']],
+      ['f_date', ['2026-01-01', null]],
+      ['f_customer', ['华南']],
+      ['f_empty', []],
+      ['f_reversed', ['2026-06-30', '2026-01-01']],
+    ])
+    const all = activeFilterValues(filters, values)
+    expect(all).toEqual([
+      { filterId: 'f_region', values: ['华东', '华北'] },
+      { filterId: 'f_date', values: ['2026-01-01', null] },
+      { filterId: 'f_customer', values: ['华南'] },
+    ])
+    // The data request sends exactly the applicable part of it.
+    expect(chartFilterValuesForChart(filters, values, charts[0])).toEqual(all.slice(0, 2))
+    expect(chartFilterValuesForChart(filters, values, charts[2])).toEqual(all.slice(2))
   })
 
   it('keeps a saved filter ID as a data key through initialization, reconciliation and querying', () => {

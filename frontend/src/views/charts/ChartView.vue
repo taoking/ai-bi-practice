@@ -2,14 +2,17 @@
 // Chart view page (PRD US-51, US-42 client table sort, US-47, AC-01; all roles, 架构 §3.2):
 // `/charts/:id`. Renders the saved chart ONLY (no editor) using `GET /api/charts/{id}` and
 // `GET /api/charts/{id}/data` so VIEWER can read without touching dataset or preview endpoints.
+// "查看 SQL" (US-94) is offered to ADMIN and EDITOR; the page does not know the dataset kind, so an
+// EDITOR's 403 on a SQL dataset is shown inside the dialog.
 // Table charts keep client-side header sorting on the fetched rows (`table-sort-mode="client"`).
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElButton, ElMessage, ElTag } from 'element-plus'
-import { deleteChart, getChart, getChartData } from '../../api/endpoints/charts'
+import { deleteChart, getChart, getChartData, getChartSql } from '../../api/endpoints/charts'
 import { isAbortError, isApiError } from '../../api/errors'
 import type { Chart, QueryResult } from '../../api/types'
 import ChartContainer, { type ChartError } from '../../components/chart/ChartContainer.vue'
+import ViewSqlDialog, { type ViewSqlRequest } from '../../components/chart/ViewSqlDialog.vue'
 import { useAuthStore } from '../../stores/auth'
 import { formatDateTime } from '../../utils/format'
 import { handleApiError } from '../../utils/handleError'
@@ -28,12 +31,14 @@ const loadingMeta = ref(false)
 const loadingData = ref(false)
 const dataError = ref<ChartError | null>(null)
 const deleting = ref(false)
+const viewSqlRequest = shallowRef<ViewSqlRequest | null>(null)
 
 let metaController: AbortController | null = null
 let dataController: AbortController | null = null
 let disposed = false
 
 const canEdit = computed(() => chart.value !== null && auth.can('chart.edit', chart.value))
+const canViewSql = computed(() => auth.can('chart.viewSql'))
 const canDelete = computed(() => chart.value !== null && auth.can('chart.delete', chart.value))
 
 function abortData(): void {
@@ -73,6 +78,7 @@ async function load(): Promise<void> {
   chart.value = null
   result.value = null
   dataError.value = null
+  viewSqlRequest.value = null
 
   const id = props.chartId
   const c = new AbortController()
@@ -107,6 +113,12 @@ onBeforeUnmount(() => {
 
 function refresh(): void {
   if (chart.value) void fetchData(chart.value.id)
+}
+
+function openViewSql(): void {
+  const current = chart.value
+  if (!current || !canViewSql.value) return
+  viewSqlRequest.value = { chartName: current.name, load: (signal) => getChartSql(current.id, signal) }
 }
 
 function back(): void {
@@ -168,6 +180,14 @@ async function remove(): Promise<void> {
           @click="refresh"
         >
           刷新
+        </el-button>
+        <el-button
+          v-if="canViewSql"
+          size="small"
+          data-test="view-sql"
+          @click="openViewSql"
+        >
+          查看 SQL
         </el-button>
         <el-button
           v-if="canEdit"
@@ -237,6 +257,11 @@ async function remove(): Promise<void> {
         />
       </div>
     </template>
+
+    <view-sql-dialog
+      :request="viewSqlRequest"
+      @close="viewSqlRequest = null"
+    />
   </section>
 </template>
 

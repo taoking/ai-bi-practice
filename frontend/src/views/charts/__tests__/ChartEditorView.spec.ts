@@ -12,7 +12,8 @@ import type { ChartPreviewRequest, CurrentUser, QueryResult } from '../../../api
 import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
 import { savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
-import { datasetPage, ordersDataset } from '../../../test/fixtures/datasets'
+import { datasetPage, ordersDataset, sqlOrdersDataset, sqlOrdersDatasetForEditor } from '../../../test/fixtures/datasets'
+import { generatedSql } from '../../../test/fixtures/generatedSql'
 import { barRegionAmount, tableAggregate, tableDetailTruncated } from '../../../test/fixtures/queryResults'
 import { currentUsers } from '../../../test/fixtures/users'
 import ChartEditorView from '../ChartEditorView.vue'
@@ -49,6 +50,7 @@ const api = vi.hoisted(() => ({
   createChart: vi.fn(),
   updateChart: vi.fn(),
   previewChart: vi.fn(),
+  previewChartSql: vi.fn(),
 }))
 vi.mock('../../../api/endpoints/datasets', () => ({
   getDataset: api.getDataset,
@@ -60,6 +62,7 @@ vi.mock('../../../api/endpoints/charts', () => ({
   createChart: api.createChart,
   updateChart: api.updateChart,
   previewChart: api.previewChart,
+  previewChartSql: api.previewChartSql,
 }))
 
 const ui = vi.hoisted(() => ({
@@ -108,6 +111,7 @@ beforeEach(() => {
   api.createChart.mockResolvedValue(savedBarChart)
   api.updateChart.mockResolvedValue({ ...savedBarChart, version: savedBarChart.version + 1 })
   api.previewChart.mockResolvedValue(barRegionAmount)
+  api.previewChartSql.mockResolvedValue(generatedSql)
 })
 
 afterEach(() => {
@@ -622,5 +626,70 @@ describe('live preview and editor table sorting (#147, US-49, US-42)', () => {
       query: { mode: 'edit' },
       state: { chartReturn: expect.any(String) },
     })
+  })
+})
+
+describe('view SQL (#374, US-94)', () => {
+  const button = () => wrapper.get('[data-test="view-sql"]')
+
+  it('sends the current unsaved spec', async () => {
+    await mountEditor({ datasetId: 1 })
+    // Incomplete spec: nothing to generate yet.
+    expect(button().attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-test="view-sql-reason"]').text()).toBe('完成图表配置后可查看 SQL')
+
+    await addByMenu(101, 'dimensions')
+    await addByMenu(104, 'measures')
+    expect(button().attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-test="view-sql-reason"]').exists()).toBe(false)
+
+    await button().trigger('click')
+    await flushPromises()
+    expect(api.previewChartSql).toHaveBeenCalledTimes(1)
+    const [body, signal] = api.previewChartSql.mock.calls[0]
+    expect((body as ChartPreviewRequest).spec).toMatchObject({
+      datasetId: 1,
+      chartType: 'BAR',
+      dimensions: [{ fieldId: 101 }],
+      measures: [{ fieldId: 104 }],
+    })
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(document.body.querySelector('[data-test="view-sql-text"]')?.textContent).toBe(generatedSql.sql)
+  })
+
+  it('is available to a non-owner EDITOR in read-only mode', async () => {
+    await mountEditor({ chartId: 7 }, { ...currentUsers.EDITOR, id: 99 })
+    expect(wrapper.find('[data-test="readonly-notice"]').exists()).toBe(true)
+    expect(button().attributes('disabled')).toBeUndefined()
+  })
+
+  // The chart fixture's fields belong to dataset 1; keep its ID so the spec stays valid and only `kind` differs.
+  const asOrders = (ds: typeof sqlOrdersDatasetForEditor) => ({ ...ds, id: 1, fields: ordersDataset.fields })
+
+  it('is disabled with the reason for an EDITOR on a SQL dataset', async () => {
+    api.getDataset.mockResolvedValue(asOrders(sqlOrdersDatasetForEditor))
+    await mountEditor({ chartId: 7 }, currentUsers.EDITOR)
+    expect(button().attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-test="view-sql-reason"]').text()).toBe('SQL 数据集的查询语句只有管理员能查看')
+
+    await button().trigger('click')
+    expect(api.previewChartSql).not.toHaveBeenCalled()
+  })
+
+  it('is enabled for an ADMIN on a SQL dataset', async () => {
+    api.getDataset.mockResolvedValue(asOrders(sqlOrdersDataset))
+    await mountEditor({ chartId: 7 }, currentUsers.ADMIN)
+    expect(button().attributes('disabled')).toBeUndefined()
+    await button().trigger('click')
+    await flushPromises()
+    expect(api.previewChartSql).toHaveBeenCalledWith({ spec: savedBarChart.spec }, expect.any(AbortSignal))
+  })
+
+  it('is hidden from VIEWER and before a dataset is chosen', async () => {
+    await mountEditor({ chartId: 7 }, currentUsers.VIEWER)
+    expect(wrapper.find('[data-test="view-sql"]').exists()).toBe(false)
+    wrapper.unmount()
+    await mountEditor({}, currentUsers.ADMIN)
+    expect(wrapper.find('[data-test="view-sql"]').exists()).toBe(false)
   })
 })

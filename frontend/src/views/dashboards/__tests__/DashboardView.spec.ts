@@ -22,6 +22,7 @@ import {
   salesDashboard,
   savedCustomersKpiChart,
 } from '../../../test/fixtures/dashboards'
+import { dashboardGeneratedSql, generatedSql } from '../../../test/fixtures/generatedSql'
 import { barRegionAmount, kpiTarget, tableDetailTruncated } from '../../../test/fixtures/queryResults'
 import { currentUsers } from '../../../test/fixtures/users'
 import DashboardView from '../DashboardView.vue'
@@ -69,9 +70,11 @@ const api = vi.hoisted(() => ({
   updateDashboard: vi.fn(),
   deleteDashboard: vi.fn(),
   getDashboardChartData: vi.fn(),
+  getDashboardChartSql: vi.fn(),
   listDashboardFilterValues: vi.fn(),
   getChart: vi.fn(),
   getChartData: vi.fn(),
+  getChartSql: vi.fn(),
   listCharts: vi.fn(),
   deleteChart: vi.fn(),
 }))
@@ -80,11 +83,13 @@ vi.mock('../../../api/endpoints/dashboards', () => ({
   updateDashboard: api.updateDashboard,
   deleteDashboard: api.deleteDashboard,
   getDashboardChartData: api.getDashboardChartData,
+  getDashboardChartSql: api.getDashboardChartSql,
   listDashboardFilterValues: api.listDashboardFilterValues,
 }))
 vi.mock('../../../api/endpoints/charts', () => ({
   getChart: api.getChart,
   getChartData: api.getChartData,
+  getChartSql: api.getChartSql,
   listCharts: api.listCharts,
   deleteChart: api.deleteChart,
 }))
@@ -147,6 +152,8 @@ function setupDefaultMocks(dash: Dashboard = salesDashboard): void {
     return Promise.resolve(savedCustomersKpiChart)
   })
   api.getChartData.mockResolvedValue(barRegionAmount)
+  api.getChartSql.mockResolvedValue(generatedSql)
+  api.getDashboardChartSql.mockResolvedValue({ ...generatedSql, ignoredFilterIds: [] })
   api.getDashboardChartData.mockImplementation((_dashId: number, chartId: number) => {
     if (chartId === 7) return Promise.resolve(barRegionAmount)
     if (chartId === 8) return Promise.resolve(tableDetailTruncated)
@@ -645,5 +652,98 @@ describe('DashboardView', () => {
     await wrapper.get('[data-test="card-refresh-7"]').trigger('click')
     await flushPromises()
     expect(api.getDashboard).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('DashboardView: view SQL (#374, US-94, 架构 §3.4)', () => {
+  const inDialog = (name: string) => document.body.querySelector<HTMLElement>(`[data-test="${name}"]`)
+  const viewSql = async (chartId: number) => {
+    await wrapper.get(`[data-test="card-view-sql-${chartId}"]`).trigger('click')
+    await flushPromises()
+  }
+  // Region applies to charts 7 and 8, order date to chart 7 only; both have a value.
+  const dash: Dashboard = {
+    ...salesDashboard,
+    filters: [{ ...regionFilter, defaultValues: ['华东'] }, orderDateFilter],
+  }
+  const allValues = [
+    { filterId: 'f_region', values: ['华东'] },
+    { filterId: 'f_order_date', values: ['2026-01-01', '2026-12-31'] },
+  ]
+
+  it('has no button for VIEWER and one per card for ADMIN and any EDITOR', async () => {
+    await mountView(currentUsers.VIEWER)
+    expect(wrapper.findAll('[data-test^="card-view-sql-"]')).toHaveLength(0)
+    wrapper.unmount()
+    await mountView(currentUsers.ADMIN)
+    expect(wrapper.findAll('[data-test^="card-view-sql-"]')).toHaveLength(3)
+    wrapper.unmount()
+    await mountView({ ...currentUsers.EDITOR, id: 99 })
+    expect(wrapper.findAll('[data-test^="card-view-sql-"]')).toHaveLength(3)
+  })
+
+  it('sends all filters with a value, names the ignored ones and does not reload the dashboard', async () => {
+    setupDefaultMocks(dash)
+    api.getDashboardChartSql.mockResolvedValue(dashboardGeneratedSql)
+    await mountView()
+    // Data requests still carry applicable filters only.
+    expect(api.getDashboardChartData).toHaveBeenCalledWith(
+      10, 8, { filterValues: [allValues[0]] }, expect.any(AbortSignal),
+    )
+    const dataRequests = api.getDashboardChartData.mock.calls.length
+
+    await viewSql(8)
+    expect(api.getDashboardChartSql).toHaveBeenCalledTimes(1)
+    expect(api.getDashboardChartSql).toHaveBeenCalledWith(
+      10, 8, { filterValues: allValues }, expect.any(AbortSignal),
+    )
+    expect(inDialog('view-sql-ignored-filters')?.textContent?.trim()).toBe('这些筛选器不作用于本图表：下单日期')
+    expect(api.getDashboard).toHaveBeenCalledTimes(1)
+    expect(api.getDashboardChartData).toHaveBeenCalledTimes(dataRequests)
+    expect(ui.info).not.toHaveBeenCalled()
+  })
+
+  it('shows a deleted filter 400 in the dialog only, without reloading the dashboard', async () => {
+    api.getDashboardChartSql.mockRejectedValue(
+      new ApiError(400, {
+        code: 'VALIDATION_FAILED',
+        message: '请求参数不合法',
+        fieldErrors: [{ field: 'filterValues[0].filterId', code: 'NOT_FOUND', message: '筛选器不属于该仪表盘' }],
+      }),
+    )
+    await mountView()
+    await viewSql(7)
+    expect(inDialog('view-sql-error')?.textContent).toContain('筛选器不属于该仪表盘')
+    expect(api.getDashboard).toHaveBeenCalledTimes(1)
+    expect(ui.info).not.toHaveBeenCalled()
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+  })
+
+  it('explains the 403 of a SQL dataset inside the dialog', async () => {
+    api.getDashboardChartSql.mockRejectedValue(
+      new ApiError(403, { code: 'FORBIDDEN', message: 'SQL 数据集的查询语句只有管理员能查看' }),
+    )
+    await mountView()
+    await viewSql(7)
+    expect(inDialog('view-sql-error')?.textContent).toContain('SQL 数据集的查询语句只有管理员能查看')
+  })
+
+  it('edit mode: unsaved cards use the chart endpoint, saved cards the saved filters', async () => {
+    setupDefaultMocks(dash)
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    wrapper.getComponent(AddChartDialog).vm.$emit('add', { ...chartPage.items[0], id: 20, name: '新加的图表' })
+    wrapper.getComponent(FilterConfigDialog).vm.$emit('save', [])
+    await flushPromises()
+
+    await viewSql(20)
+    expect(api.getChartSql).toHaveBeenCalledWith(20, expect.any(AbortSignal))
+    expect(api.getDashboardChartSql).not.toHaveBeenCalled()
+    expect(inDialog('view-sql-ignored-filters')).toBeNull()
+
+    await viewSql(7)
+    expect(api.getChartSql).toHaveBeenCalledTimes(1)
+    expect(api.getDashboardChartSql).toHaveBeenCalledWith(
+      10, 7, { filterValues: allValues }, expect.any(AbortSignal),
+    )
   })
 })

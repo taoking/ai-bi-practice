@@ -6,10 +6,18 @@
 //   useUnsavedGuard ("有未保存的修改"), and useConflictReload (409 VERSION_CONFLICT).
 // - Consumes a one-time return from `/charts/new?dashboardId=<id>` (US-62).
 // - Auto-recovers when chart data returns `ignoredFilterIds` or stale-filterId 400 (with loop guard).
+// - "查看 SQL" on each card (US-94, 架构 §3.4): sends every filter that has a value, so the dialog can
+//   name those not applying to the chart. Its response or error never triggers the auto-recovery above.
 import { computed, getCurrentInstance, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElInput, ElMessage, ElTag } from 'element-plus'
-import { deleteDashboard, getDashboard, updateDashboard } from '../../api/endpoints/dashboards'
+import { getChartSql } from '../../api/endpoints/charts'
+import {
+  deleteDashboard,
+  getDashboard,
+  getDashboardChartSql,
+  updateDashboard,
+} from '../../api/endpoints/dashboards'
 import { isAbortError, isApiError } from '../../api/errors'
 import type {
   CellValue,
@@ -24,7 +32,9 @@ import type {
   Id,
 } from '../../api/types'
 import { chartTypes } from '../../charts/index'
+import ViewSqlDialog, { type ViewSqlRequest } from '../../components/chart/ViewSqlDialog.vue'
 import {
+  activeFilterValues,
   AddChartDialog,
   appendChartToLayout,
   areFiltersEqual,
@@ -93,6 +103,7 @@ const chartRefreshKeys = reactive<Record<number, number>>({})
 // Modal visibility.
 const addChartOpen = ref(false)
 const filterConfigOpen = ref(false)
+const viewSqlRequest = shallowRef<ViewSqlRequest | null>(null)
 
 let loadController: AbortController | null = null
 let disposed = false
@@ -102,6 +113,7 @@ let staleReloadController: AbortController | null = null
 let staleReloadedVersion: number | null = null
 
 const canEdit = computed(() => dashboard.value !== null && auth.can('dashboard.edit', dashboard.value))
+const canViewSql = computed(() => auth.can('chart.viewSql'))
 const canDelete = computed(() => dashboard.value !== null && auth.can('dashboard.delete', dashboard.value))
 const canChangeDraft = computed(() => isEditing.value && canEdit.value && !saving.value)
 
@@ -346,6 +358,7 @@ watch(
   () => props.dashboardId,
   () => {
     dashboard.value = null
+    viewSqlRequest.value = null
     isEditing.value = false
     draftChartMap.clear()
     void load({ resetFilterValues: true })
@@ -573,6 +586,23 @@ async function recoverStaleFilters(_event?: StaleFiltersEvent | DashboardFilterI
 function backToList(): void {
   if (saving.value) return
   void router.push(LIST_ROUTE)
+}
+
+function openViewSql(chartId: Id): void {
+  const current = dashboard.value
+  if (!current || !canViewSql.value) return
+  const chartName = chartSummaryMap.value.get(chartId)?.name
+  if (!persistedChartIds.value.has(chartId)) {
+    // Not on the saved dashboard yet: same source as the card's data request.
+    viewSqlRequest.value = { chartName, load: (signal) => getChartSql(chartId, signal) }
+    return
+  }
+  const values = activeFilterValues(current.filters, filterValues.value)
+  viewSqlRequest.value = {
+    chartName,
+    filters: current.filters,
+    load: (signal) => getDashboardChartSql(current.id, chartId, { filterValues: values }, signal),
+  }
 }
 
 function openChartDetail(chartId: Id): void {
@@ -851,6 +881,7 @@ function openChartDetail(chartId: Id): void {
             </span>
             <el-tag
               v-if="chartSummaryMap.get(item.chartId)"
+              class="dashboard-view__card-type"
               size="small"
               type="info"
             >
@@ -873,6 +904,15 @@ function openChartDetail(chartId: Id): void {
               @click="bumpChartRefresh(item.chartId)"
             >
               刷新
+            </el-button>
+            <el-button
+              v-if="canViewSql"
+              link
+              size="small"
+              :data-test="`card-view-sql-${item.chartId}`"
+              @click="openViewSql(item.chartId)"
+            >
+              查看 SQL
             </el-button>
             <el-button
               v-if="!isEditing"
@@ -924,6 +964,11 @@ function openChartDetail(chartId: Id): void {
         :layout-chart-ids="activeLayoutChartIds"
         @save="onSaveFilters"
         @close="filterConfigOpen = false"
+      />
+
+      <view-sql-dialog
+        :request="viewSqlRequest"
+        @close="viewSqlRequest = null"
       />
     </template>
   </section>
@@ -1039,9 +1084,18 @@ function openChartDetail(chartId: Id): void {
 
 .dashboard-view__card-title {
   display: flex;
+  flex: 1 1 0;
   align-items: center;
   gap: 6px;
   min-width: 0;
+  container-type: inline-size;
+}
+
+/* Narrow cards: keep room for the chart name rather than its type. */
+@container (max-width: 140px) {
+  .dashboard-view__card-type {
+    display: none;
+  }
 }
 
 .dashboard-view__card-name {
@@ -1056,6 +1110,10 @@ function openChartDetail(chartId: Id): void {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+}
+
+.dashboard-view__card-actions .el-button + .el-button {
+  margin-left: 0;
 }
 </style>
