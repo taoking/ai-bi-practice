@@ -3,11 +3,18 @@ package org.aibi.chart;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
+import org.aibi.common.audit.AuditAction;
+import org.aibi.common.audit.AuditEvent;
+import org.aibi.common.audit.AuditRecorder;
+import org.aibi.common.audit.AuditTargetType;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.NotFoundDetails;
@@ -49,6 +56,9 @@ import tools.jackson.databind.json.JsonMapper;
  * aggregate root first (a versioned {@code UPDATE} on modify so conflicts stop before touching the derived table), then
  * rewrite {@code chart_field_usage} from {@link ResolvedSpec#referencedFieldIds()} in the same transaction. Integrity
  * violations are translated here by constraint name (架构 §2.5.4).
+ *
+ * <p>Every write also records its audit row in that transaction, so neither exists without the other (架构 §2.13.2).
+ * The calls stay outside the {@code try} blocks that translate violations of the chart's own constraints.
  */
 @Service
 public class ChartService {
@@ -72,10 +82,11 @@ public class ChartService {
     private final ReferenceRegistry references;
     private final Clock clock;
     private final JsonMapper json;
+    private final AuditRecorder audit;
 
     ChartService(ChartRepository repository, ChartQueries queries, ChartFieldUsageWriter fieldUsageWriter,
             QueryService queryService, DatasetDirectory datasets, UserDirectory users, OwnershipGuard ownership,
-            ReferenceRegistry references, Clock clock, JsonMapper json) {
+            ReferenceRegistry references, Clock clock, JsonMapper json, AuditRecorder audit) {
         this.repository = repository;
         this.queries = queries;
         this.fieldUsageWriter = fieldUsageWriter;
@@ -86,6 +97,7 @@ public class ChartService {
         this.references = references;
         this.clock = clock;
         this.json = json;
+        this.audit = audit;
     }
 
     /**
@@ -119,6 +131,7 @@ public class ChartService {
                 resolved.datasetId(), resolved.spec().specVersion(), normalizedSpec, actor.id(), now);
         Chart saved = saveRoot(toSave);
         replaceFieldUsage(saved.id(), referencedFields);
+        recordAudit(AuditAction.CHART_CREATED, saved, Map.of());
         log.info("chart created id={} type={} datasetId={} fields={}", saved.id(), saved.chartType(),
                 saved.datasetId(), referencedFields.size());
         return response(saved);
@@ -147,6 +160,7 @@ public class ChartService {
         Chart saved = OptimisticLocks.save(() -> saveRoot(changed), () -> queries.findVersion(id),
                 NotFoundDetails.ResourceType.CHART);
         replaceFieldUsage(saved.id(), referencedFields);
+        recordAudit(AuditAction.CHART_UPDATED, saved, Map.of("changedFields", changedFields(current, saved)));
         log.info("chart updated id={} type={} datasetId={} fields={}", id, saved.chartType(), saved.datasetId(),
                 referencedFields.size());
         return response(saved);
@@ -158,6 +172,9 @@ public class ChartService {
      */
     @Transactional
     public void delete(long id, CurrentUser actor) {
+        // Lock before reading: delete has no version. Without it, two concurrent deletes would both succeed and leave
+        // two audit rows, and the row could hold the name from before a concurrent update.
+        queries.lock(id);
         Chart chart = load(id);
         ownership.requireCanModify(chart, actor);
         references.requireUnreferenced(ReferencedType.CHART, id, IN_USE_MESSAGE);
@@ -170,6 +187,7 @@ public class ChartService {
             }
             throw e;
         }
+        recordAudit(AuditAction.CHART_DELETED, chart, Map.of());
         log.info("chart deleted id={}", id);
     }
 
@@ -215,6 +233,29 @@ public class ChartService {
     }
 
     // ---- helpers ---------------------------------------------------------------------------------
+
+    /** Only the keys listed for the action in openapi {@code AuditLog.details}; never spec content such as filter values. */
+    private void recordAudit(AuditAction action, Chart chart, Map<String, Object> extraDetails) {
+        Map<String, Object> details = new HashMap<>(extraDetails);
+        details.put("chartType", chart.chartType().name());
+        details.put("datasetId", chart.datasetId());
+        audit.record(AuditEvent.of(action, AuditTargetType.CHART, chart.id(), chart.name(), details));
+    }
+
+    /** Request field names whose stored value changed; empty when the chart was saved as it was. */
+    private static List<String> changedFields(Chart before, Chart after) {
+        List<String> changed = new ArrayList<>();
+        if (!before.name().equals(after.name())) {
+            changed.add("name");
+        }
+        if (!Objects.equals(before.description(), after.description())) {
+            changed.add("description");
+        }
+        if (!before.spec().hasSameContentAs(after.spec())) {
+            changed.add("spec");
+        }
+        return changed;
+    }
 
     private ChartSpecJson normalizedSpecJson(ResolvedSpec resolved) {
         return new ChartSpecJson(json.valueToTree(resolved.spec()));
