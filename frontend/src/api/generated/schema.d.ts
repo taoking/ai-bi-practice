@@ -3776,7 +3776,7 @@ export interface operations {
                 targetType?: components["schemas"]["AuditTargetType"];
                 /** @description 只返回这个对象的记录，必须同时传 `targetType`，否则 400 `VALIDATION_FAILED`（`field = targetType`，`code = REQUIRED`）。不是整数 → 400 `BAD_REQUEST`；小于 1 → 400 `VALIDATION_FAILED`。对象已被删除也能查。 */
                 targetId?: components["schemas"]["Id"];
-                /** @description 开始时间（含），ISO 8601 UTC，如 `2026-12-22T00:00:00Z`。只传 `from` 或只传 `to` 也可以。格式错 → 400 `BAD_REQUEST`。 */
+                /** @description 开始时间（含），ISO 8601 UTC，如 `2026-12-22T00:00:00Z`。必须带 `Z` 和秒，不接受其他偏移量（如 `+08:00`）。只传 `from` 或只传 `to` 也可以。格式错 → 400 `BAD_REQUEST`。 */
                 from?: string;
                 /** @description 结束时间（**不含**），格式同 `from`。`from` 等于或晚于 `to` → 400 `VALIDATION_FAILED`（`field = to`，`code = INVALID_VALUE`）。 */
                 to?: string;
