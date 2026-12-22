@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import org.aibi.common.audit.AuditRecorder;
 import org.aibi.common.crypto.CredentialCipher;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.DuplicateNameDetails;
@@ -56,6 +57,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * itself and never trusts an earlier connection test. That talk to the datasource happens outside any metadata
  * database transaction; the final write is a short transaction whose optimistic lock catches concurrent changes,
  * and the pool of a changed or deleted datasource is closed only after it commits (US-14).
+ *
+ * <p>Every successful write adds its audit rows in that same transaction (架构 §2.13.2). They are recorded after the
+ * business statements and outside the blocks that translate their constraint violations: a failing audit insert rolls
+ * the write back and stays a 500.
  */
 @Service
 public class DatasourceService {
@@ -82,11 +87,12 @@ public class DatasourceService {
     private final TransactionTemplate transactions;
     private final MetadataSyncService metadataSync;
     private final Clock clock;
+    private final AuditRecorder audit;
 
     DatasourceService(DatasourceRepository repository, DatasourceQueries queries, StoredPasswords passwords,
             CredentialCipher cipher, TargetGuard targetGuard, ConnectionTester tester, DatasourcePoolRegistry pools,
             UserDirectory users, ReferenceRegistry references, TransactionTemplate transactions,
-            MetadataSyncService metadataSync, Clock clock) {
+            MetadataSyncService metadataSync, Clock clock, AuditRecorder audit) {
         this.repository = repository;
         this.queries = queries;
         this.passwords = passwords;
@@ -99,6 +105,7 @@ public class DatasourceService {
         this.transactions = transactions;
         this.metadataSync = metadataSync;
         this.clock = clock;
+        this.audit = audit;
     }
 
     /** PRD §2.6; {@code ownerName} and the sync state with one extra query each per page (ADR-005 rule 10). */
@@ -129,11 +136,16 @@ public class DatasourceService {
                 request.database(), request.username(), cipher.encrypt(request.password()), request.effectiveTimezone(),
                 request.description(), check.serverVersion(), check.level(), check.findings(), now, check.ackBy(),
                 check.ackByName(), check.ackAt(now), actor.id(), null, now, now);
-        Datasource saved = insert(datasource);
+        Datasource saved = transactions.execute(status -> {
+            Datasource result = insert(datasource);
+            audit.record(DatasourceAudit.created(result));
+            auditAcknowledgement(result, actor);
+            return result;
+        });
         log.info("datasource created id={} level={}", saved.id(), saved.privilegeLevel());
         logAcknowledgement(saved, actor);
         // The response is built first, so it always shows the state before the sync (NEVER) whatever the timing.
-        // repository.save committed already: no surrounding transaction, the background task sees the row.
+        // The transaction above committed already, so the background task sees the row.
         DatasourceResponse response = response(saved);
         metadataSync.syncInBackground(saved.id());
         return response;
@@ -185,7 +197,9 @@ public class DatasourceService {
         }
         Datasource saved = transactions.execute(status -> {
             Datasource result = save(changed);
+            audit.record(DatasourceAudit.updated(current, result, !StoredPasswords.isEmpty(request.password())));
             if (connectionChanged) {
+                auditAcknowledgement(result, actor);
                 evictAfterCommit(id);
             }
             return result;
@@ -200,9 +214,10 @@ public class DatasourceService {
     /** openapi {@code deleteDatasource}: 404 → 409 {@code RESOURCE_IN_USE}; the pool closes after commit (US-14). */
     public void delete(long id) {
         transactions.executeWithoutResult(status -> {
-            if (!repository.existsById(id)) {
-                throw notFound();
-            }
+            // Lock before reading: of two concurrent deletes only one deletes and leaves a row, and the audited name
+            // is the last one.
+            queries.lockForDelete(id);
+            Datasource last = load(id);
             references.requireUnreferenced(ReferencedType.DATASOURCE, id, IN_USE_MESSAGE);
             try {
                 repository.deleteById(id);
@@ -214,6 +229,7 @@ public class DatasourceService {
                 }
                 throw e;
             }
+            audit.record(DatasourceAudit.deleted(last));
             evictAfterCommit(id);
         });
         log.info("datasource deleted id={}", id);
@@ -282,9 +298,20 @@ public class DatasourceService {
     record ConnectionFailedDetails(ConnectionFailureReason reason) {
     }
 
+    /** US-12, US-93: a row of its own, next to the one of the save. Call only when the save ran the check. */
+    private void auditAcknowledgement(Datasource saved, CurrentUser actor) {
+        if (acknowledgedBy(saved, actor)) {
+            audit.record(DatasourceAudit.writeRiskAcknowledged(saved));
+        }
+    }
+
+    private static boolean acknowledgedBy(Datasource saved, CurrentUser actor) {
+        return saved.writeRiskAckAt() != null && Objects.equals(saved.writeRiskAckBy(), actor.id());
+    }
+
     /** US-12: the acknowledgement is recorded on the datasource and as this structured log event. */
     private static void logAcknowledgement(Datasource saved, CurrentUser actor) {
-        if (saved.writeRiskAckAt() != null && Objects.equals(saved.writeRiskAckBy(), actor.id())) {
+        if (acknowledgedBy(saved, actor)) {
             log.atInfo()
                     .addKeyValue("event", "datasource.write_risk_acknowledged")
                     .addKeyValue("datasourceId", saved.id())

@@ -26,8 +26,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * {@code datasource} statements that do not fit the aggregate repository (ADR-005 rule 8): the list, the
- * name check, the stored target of the connection lookup and the owner references. Every value is a bound
- * parameter (PRD §2.10). None of the list columns is the password ciphertext.
+ * name check, the locks of a delete, the stored target of the connection lookup and the owner references. Every
+ * value is a bound parameter (PRD §2.10). None of the list columns is the password ciphertext.
  */
 @Repository
 class DatasourceQueries {
@@ -67,6 +67,17 @@ class DatasourceQueries {
     /** The current version, empty when the datasource is gone (for {@code OptimisticLocks}). */
     Optional<Long> findVersion(long id) {
         return jdbc.sql("SELECT version FROM datasource WHERE id = ?").param(id).query(Long.class).optional();
+    }
+
+    /**
+     * Locks the datasource until the transaction ends; nothing to lock when it is gone. The sync row comes first, as
+     * in the write-back of a sync, which holds it while its foreign keys need the datasource: the other way round (the
+     * order of a plain cascading delete) the two would deadlock.
+     */
+    void lockForDelete(long id) {
+        jdbc.sql("SELECT datasource_id FROM datasource_sync WHERE datasource_id = ? FOR UPDATE").param(id)
+                .query(Long.class).optional();
+        jdbc.sql("SELECT id FROM datasource WHERE id = ? FOR UPDATE").param(id).query(Long.class).optional();
     }
 
     /** Where the datasource points, password still encrypted (架构 §2.7.6). */
