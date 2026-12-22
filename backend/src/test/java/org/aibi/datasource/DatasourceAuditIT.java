@@ -365,6 +365,35 @@ class DatasourceAuditIT {
                 .param(id).query(String.class).list()).containsExactly(lastName);
     }
 
+    /**
+     * The write-back of a sync ({@code SourceTableQueries.replace}) locks the sync row and then, through the foreign
+     * key of {@code source_table}, the datasource. A delete arriving in between takes them in the same order and waits.
+     */
+    @Test
+    void deleteDuringTheWriteBackOfASyncWaitsInsteadOfDeadlocking() {
+        long id = insertReader();
+        jdbc.sql("""
+                INSERT INTO datasource_sync (datasource_id, run_id, status, started_at, truncated)
+                VALUES (?, 1, 'RUNNING', now(), false)""").param(id).update();
+        int rowsBefore = auditCount();
+
+        CompletableFuture<HttpResponse<String>> delete = transactions.execute(status -> {
+            jdbc.sql("SELECT 1 FROM datasource_sync WHERE datasource_id = ? FOR UPDATE").param(id).query(Integer.class).single();
+            CompletableFuture<HttpResponse<String>> started = CompletableFuture.supplyAsync(() -> send(admin, delete(id)));
+            awaitBlockedSessions(1);
+            jdbc.sql("""
+                    INSERT INTO source_table (datasource_id, schema_name, table_name, table_type)
+                    VALUES (?, 'sample', 'regions', 'TABLE')""").param(id).update();
+            return started;
+        });
+
+        HttpResponse<String> response = delete.orTimeout(30, TimeUnit.SECONDS).join();
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(204);
+        assertThat(auditCount()).isEqualTo(rowsBefore + 1);
+        assertThat(jdbc.sql("SELECT count(*) FROM source_table WHERE datasource_id = ?").param(id).query(Integer.class)
+                .single()).isZero();
+    }
+
     @Test
     void refusedWritesLeaveNoRow() throws Exception {
         long target = insertReader();

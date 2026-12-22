@@ -216,7 +216,7 @@ public class DatasourceService {
         transactions.executeWithoutResult(status -> {
             // Lock before reading: of two concurrent deletes only one deletes and leaves a row, and the audited name
             // is the last one.
-            queries.lock(id);
+            queries.lockForDelete(id);
             Datasource last = load(id);
             references.requireUnreferenced(ReferencedType.DATASOURCE, id, IN_USE_MESSAGE);
             try {
