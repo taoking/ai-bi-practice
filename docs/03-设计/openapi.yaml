@@ -2090,7 +2090,7 @@ paths:
             $ref: '#/components/schemas/Id'
         - name: from
           in: query
-          description: 开始时间（含），ISO 8601 UTC，如 `2026-12-22T00:00:00Z`。只传 `from` 或只传 `to` 也可以。格式错 → 400 `BAD_REQUEST`。
+          description: 开始时间（含），ISO 8601 UTC，如 `2026-12-22T00:00:00Z`。必须带 `Z` 和秒，不接受其他偏移量（如 `+08:00`）。只传 `from` 或只传 `to` 也可以。格式错 → 400 `BAD_REQUEST`。
           schema:
             type: string
             format: date-time
