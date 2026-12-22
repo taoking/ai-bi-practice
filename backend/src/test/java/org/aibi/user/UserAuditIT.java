@@ -225,29 +225,32 @@ class UserAuditIT {
                                         privilege_level, privilege_checked_at, owner_id, created_at, updated_at)
                 VALUES (?, 'POSTGRESQL', 'db', 5432, 'd', 'u', 'x', 'UTC', 'READ_ONLY', now(), ?, now(), now())""")
                 .params("user-audit-" + owner, owner).update();
-        List<Map<String, Object>> usersBefore = allUsers();
-        int rowsBefore = auditCount();
-        long missing = 999_999_999L;
+        try {
+            List<Map<String, Object>> usersBefore = allUsers();
+            int rowsBefore = auditCount();
+            long missing = 999_999_999L;
 
-        assertError(admin.send(json("/api/users", Map.of("username", ("audited" + target).toUpperCase(),
-                "displayName", "X", "role", "VIEWER", "password", PASSWORD))), 409, "DUPLICATE_NAME");
-        assertError(admin.send(update(target, "X", "EDITOR", 5)), 409, "VERSION_CONFLICT");
-        assertError(admin.send(update(target, " ", "EDITOR", 0)), 400, "VALIDATION_FAILED");
-        assertError(admin.send(update(adminId, "X", "EDITOR", version(adminId))), 400, "VALIDATION_FAILED");
-        assertError(admin.send(action(adminId, "disable")), 400, "VALIDATION_FAILED");
-        assertError(admin.send(admin.request("/api/users/" + adminId).DELETE()), 400, "VALIDATION_FAILED");
-        assertError(admin.send(admin.request("/api/users/" + owner).DELETE()), 409, "RESOURCE_IN_USE");
-        assertError(admin.send(update(missing, "X", "EDITOR", 0)), 404, "NOT_FOUND");
-        assertError(admin.send(admin.request("/api/users/" + missing).DELETE()), 404, "NOT_FOUND");
-        assertError(admin.send(action(missing, "enable")), 404, "NOT_FOUND");
-        assertError(admin.send(action(missing, "disable")), 404, "NOT_FOUND");
-        assertError(admin.send(json("/api/users/" + missing + "/reset-password", Map.of("newPassword", NEW_PASSWORD))),
-                404, "NOT_FOUND");
+            assertError(admin.send(json("/api/users", Map.of("username", ("audited" + target).toUpperCase(),
+                    "displayName", "X", "role", "VIEWER", "password", PASSWORD))), 409, "DUPLICATE_NAME");
+            assertError(admin.send(update(target, "X", "EDITOR", 5)), 409, "VERSION_CONFLICT");
+            assertError(admin.send(update(target, " ", "EDITOR", 0)), 400, "VALIDATION_FAILED");
+            assertError(admin.send(update(adminId, "X", "EDITOR", version(adminId))), 400, "VALIDATION_FAILED");
+            assertError(admin.send(action(adminId, "disable")), 400, "VALIDATION_FAILED");
+            assertError(admin.send(admin.request("/api/users/" + adminId).DELETE()), 400, "VALIDATION_FAILED");
+            assertError(admin.send(admin.request("/api/users/" + owner).DELETE()), 409, "RESOURCE_IN_USE");
+            assertError(admin.send(update(missing, "X", "EDITOR", 0)), 404, "NOT_FOUND");
+            assertError(admin.send(admin.request("/api/users/" + missing).DELETE()), 404, "NOT_FOUND");
+            assertError(admin.send(action(missing, "enable")), 404, "NOT_FOUND");
+            assertError(admin.send(action(missing, "disable")), 404, "NOT_FOUND");
+            assertError(admin.send(json("/api/users/" + missing + "/reset-password", Map.of("newPassword", NEW_PASSWORD))),
+                    404, "NOT_FOUND");
 
-        assertThat(allUsers()).isEqualTo(usersBefore);
-        assertThat(auditCount()).isEqualTo(rowsBefore);
-        // The database is shared with other tests, which must not find a datasource without a usable password.
-        jdbc.sql("DELETE FROM datasource WHERE owner_id = ?").param(owner).update();
+            assertThat(allUsers()).isEqualTo(usersBefore);
+            assertThat(auditCount()).isEqualTo(rowsBefore);
+        } finally {
+            // The database is shared with other tests, which must not find a datasource without a usable password.
+            jdbc.sql("DELETE FROM datasource WHERE owner_id = ?").param(owner).update();
+        }
     }
 
     /** Only reachable over HTTP when two administrators act at once, so the service is called directly. */
