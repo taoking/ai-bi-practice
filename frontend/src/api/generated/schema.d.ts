@@ -549,6 +549,7 @@ export interface paths {
         /**
          * 数据集预览
          * @description 返回前 100 行，列为未隐藏的字段（列头用显示名）。不排序，按数据库返回的顺序（同表预览）。所有字段均隐藏（或来源表无列）时，直接返回 200 空 `columns` / `rows`，不查源库（《架构》§2.6.1）。SQL 数据集就是子查询的前 100 行，SQL 每次重新校验（不再通过 → 422 `SQL_NOT_ALLOWED`）。
+         *     `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
          */
         get: operations["previewDataset"];
         put?: never;
@@ -571,6 +572,7 @@ export interface paths {
          * @description 返回字段的去重非空值，升序，最多 1000 个（`BI_FIELD_VALUES_LIMIT`），超过时 `truncated = true`。用于图表编辑器的筛选设置。VIEWER → 403（VIEWER 用仪表盘筛选器取值接口）。
          *     - 字段不属于该数据集 → 404（`resourceType = DATASET_FIELD`）。
          *     - `UNKNOWN` 类型的字段 → 400 `VALIDATION_FAILED`（`field = fieldId`，`code = TYPE_MISMATCH`）。
+         *     - `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
          */
         get: operations["listDatasetFieldValues"];
         put?: never;
@@ -618,8 +620,31 @@ export interface paths {
          * 图表编辑器即时取数
          * @description 对未保存的规格取数（US-49）。只对 ADMIN、EDITOR 开放；VIEWER 只能取已保存图表的数据。POST 是因为规格放在请求体里；它不产生写操作。
          *     规格不合法 → 422 `CHART_SPEC_INVALID`；SQL 数据集的 SQL 每次重新校验。
+         *     `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
          */
         post: operations["previewChart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/charts/preview/sql": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 查看未保存规格生成的 SQL
+         * @description 返回图表编辑器当前规格会生成的 SQL 和绑定的参数值（US-94），**只生成、不执行**，不连接数据源。POST 是因为规格放在请求体里；它不产生写操作，但同样要带 CSRF Token。
+         *     - EDITOR 只能看单表数据集的；规格用的是 SQL 数据集 → 403 `FORBIDDEN`，`message` 为"SQL 数据集的查询语句只有管理员能查看"。
+         *     - 校验顺序、返回内容见 `GeneratedSql`。
+         */
+        post: operations["previewChartSql"];
         delete?: never;
         options?: never;
         head?: never;
@@ -664,9 +689,32 @@ export interface paths {
         /**
          * 取已保存图表的数据
          * @description 按已保存的规格取数，所有角色可用。规格每次执行都重新跑 R1～R19 校验（含按当前 `BI_QUERY_MAX_ROWS` 检查 R11，以及 SQL 数据集改 SQL 后字段类型变化等）：不再合法 → 422 `CHART_SPEC_INVALID`。
-         *     `QUERY_FAILED` 对 VIEWER 只返回通用提示"图表取数失败，请联系图表所有者"（PRD §2.4）。
+         *     `QUERY_FAILED` 对 VIEWER 只返回通用提示"图表取数失败，请联系图表所有者"（PRD §2.4）；SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
          */
         get: operations["getChartData"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/charts/{id}/sql": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 查看已保存图表生成的 SQL
+         * @description 返回已保存规格**按当前配置会生成**的 SQL 和绑定的参数值（US-94），只生成、不执行，不连接数据源。不是某次历史查询的 SQL。
+         *     - EDITOR 可以看别人图表的 SQL（没有所有者校验），但只能看单表数据集的；SQL 数据集的图表 → 403 `FORBIDDEN`，`message` 为"SQL 数据集的查询语句只有管理员能查看"。
+         *     - 规格每次都重新跑 R1～R19 校验，不再合法 → 422 `CHART_SPEC_INVALID`。
+         *     - 校验顺序、返回内容见 `GeneratedSql`。
+         */
+        get: operations["getChartSql"];
         put?: never;
         post?: never;
         delete?: never;
@@ -744,8 +792,32 @@ export interface paths {
          *     - 仪表盘不存在 → 404（`DASHBOARD`）；图表不在这个仪表盘上 → 404（`CHART`）。
          *     - 筛选值的处理见 `DashboardChartDataRequest`：不属于该仪表盘的筛选器 → 400；属于但不作用于这张图表的 → 忽略，ID 放进响应的 `ignoredFilterIds`。VIEWER 只能通过已配置的筛选器影响结果，不能传任意过滤条件。
          *     - 筛选条件与图表自身的过滤条件 AND 合并后，经同一条查询链路执行。
+         *     - `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`，VIEWER 只有通用提示（见 `QueryFailedDetails`，#355）。
          */
         post: operations["getDashboardChartData"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dashboards/{id}/charts/{chartId}/sql": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 查看仪表盘上的图表生成的 SQL
+         * @description 返回仪表盘上的图表带着当前筛选值会生成的 SQL 和绑定的参数值（US-94），只生成、不执行，不连接数据源。请求体和筛选值的处理规则与取数接口（`getDashboardChartData`）相同，忽略的筛选器同样放进 `ignoredFilterIds`。POST 是因为筛选值放在请求体里；它不产生写操作，但同样要带 CSRF Token。
+         *     - 仪表盘不存在 → 404（`DASHBOARD`）；图表不在这个仪表盘上 → 404（`CHART`）。
+         *     - VIEWER 能取数但不能看 SQL → 403。EDITOR 只能看单表数据集的图表；SQL 数据集的图表 → 403 `FORBIDDEN`，`message` 为"SQL 数据集的查询语句只有管理员能查看"。
+         *     - 校验顺序、返回内容见 `GeneratedSql`。
+         */
+        post: operations["getDashboardChartSql"];
         delete?: never;
         options?: never;
         head?: never;
@@ -764,8 +836,31 @@ export interface paths {
          * @description 返回筛选器绑定字段的去重非空值，规则同字段取值接口。所有能看仪表盘的角色可用，只能取该仪表盘已配置的筛选器。
          *     - 筛选器不在这个仪表盘上 → 404（`DASHBOARD_FILTER`）。
          *     - `DATE_RANGE` 类型的筛选器 → 400 `VALIDATION_FAILED`（`field = filterId`，`code = TYPE_MISMATCH`）。
+         *     - `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`，VIEWER 只有通用提示（见 `QueryFailedDetails`，#355）。
          */
         get: operations["listDashboardFilterValues"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/audit-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 审计日志列表
+         * @description 只有 ADMIN 能调用（EDITOR、VIEWER → 403）。按时间倒序分页返回审计记录（US-93）。只读：没有修改、删除审计记录的接口，查看本身也不产生审计记录。
+         *     - 筛选条件之间是 AND；不传或传空串 = 不限。
+         *     - 单个参数的错误（400）在角色校验之前返回；两个参数的组合错误（`targetId` 没配 `targetType`、`from` 不早于 `to`）在角色校验之后返回，所以无权的角色看到 403。
+         */
+        get: operations["listAuditLogs"];
         put?: never;
         post?: never;
         delete?: never;
@@ -947,12 +1042,23 @@ export interface components {
             references: components["schemas"]["ResourceRef"][];
             total: number;
         };
+        /**
+         * @description `QUERY_FAILED` 的附加信息。`message` 和 `details` 由后端按角色和数据来源决定（PRD §2.4，#355）：
+         *
+         *     | 数据来源 | ADMIN | EDITOR | VIEWER |
+         *     |---|---|---|---|
+         *     | 单表数据集、表预览 | 数据库报错原文（去掉连接串和账号）+ `dbCode` | 同 ADMIN | 固定提示，没有 `details` |
+         *     | SQL 数据集 | 数据库报错原文（同上）+ `dbCode`；新建、修改 SQL 和试运行另有 `line`、`position` | 固定提示 + `dbCode`，**没有** `line`、`position` | 固定提示，没有 `details` |
+         *
+         *     SQL 数据集对 EDITOR 的 `message`：有 `dbCode` 时为"SQL 数据集查询失败（数据库错误码 <dbCode>），请联系管理员处理"，没有时为"SQL 数据集查询失败，请联系管理员处理"。不看图表或数据集的所有者是谁。
+         *     不给 EDITOR 行号和位置：只有新建、修改 SQL 和试运行会提供，这些接口只有 ADMIN 能调用；EDITOR 看不到 SQL，拿到也没法用，却会透露 SQL 的行数和出错位置。
+         */
         QueryFailedDetails: {
             /** @description 数据库原始错误代码（PG SQLSTATE、MySQL / MariaDB 错误号；无错误号时用 SQLSTATE）。对 VIEWER 不返回。 */
             dbCode?: string;
-            /** @description 能拿到时才有（SQL 数据集试运行）。 */
+            /** @description 能拿到时才有，只在新建、修改 SQL 数据集和 SQL 试运行（都只有 ADMIN 能调用）的响应里出现。 */
             line?: number;
-            /** @description 出错的字符位置（PG），能拿到时才有。 */
+            /** @description 出错的字符位置（PG），能拿到时才有，出现的范围同 `line`。 */
             position?: number;
         };
         QueryTimeoutDetails: {
@@ -1357,6 +1463,48 @@ export interface components {
             /** @description 本次实际使用的行数上限。 */
             limit: number;
             /** @description 只在仪表盘图表取数（`POST /api/dashboards/{id}/charts/{chartId}/data`）的响应里出现：请求里传了、属于该仪表盘、但不作用于这张图表而被忽略的筛选器 ID（例如所有者刚改了作用范围，查看者的页面还没刷新）。非空时前端提示"筛选配置已变化"并重新拉取仪表盘。 */
+            ignoredFilterIds?: components["schemas"]["DashboardFilterId"][];
+        };
+        GeneratedSqlParam: {
+            /** @description 第几个 `?`，从 1 开始。 */
+            index: number;
+            /** @description 绑定值的类型，不会是 `UNKNOWN`。"包含"筛选的匹配串为 `STRING`。 */
+            type: components["schemas"]["DataType"];
+            /**
+             * @description 实际绑定的值，一律写成字符串（大整数和高精度小数按 JSON 数字传给浏览器会丢精度）：`INTEGER`、`DECIMAL` 为十进制写法，不用科学计数法；`BOOLEAN` 为 `true` / `false`；`DATE` 为 `YYYY-MM-DD`；`DATETIME` 为 `YYYY-MM-DDTHH:mm:ss`（数据源时区，不带偏移；秒以下不为 0 时带小数，如 `9999-12-31T23:59:59.999999`）；`STRING` 为原文。"包含 50%"显示的是转义后的 `%50!%%`。
+             * @example 华东
+             */
+            value: string;
+        };
+        /**
+         * @description 按当前配置会生成的参数化 SQL（US-94）。三个查看 SQL 的接口都返回它：`previewChartSql`、`getChartSql`、`getDashboardChartSql`。只生成、不执行，所以不会出现 502、503、504 和 `CREDENTIAL_DECRYPT_FAILED`，数据源连不上时也能用。
+         *
+         *     校验顺序（在通用的 403 `CSRF_INVALID`、401 之后；没有筛选值的接口跳过第 4、8 步）：
+         *     1. 400：路径参数、请求体格式
+         *     2. 403 `FORBIDDEN`：角色（VIEWER）
+         *     3. 404：图表或仪表盘不存在、图表不在仪表盘上
+         *     4. 400：筛选器不属于该仪表盘、重复传值，或作用于本图表的筛选值个数、JSON 形态不对
+         *     5. 422 `CHART_SPEC_INVALID`
+         *     6. 403 `FORBIDDEN`：EDITOR 且规格用的是 SQL 数据集，`message` 为"SQL 数据集的查询语句只有管理员能查看"，没有 `details`
+         *     7. 422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`（SQL 数据集的 SQL 重新校验不通过）
+         *     8. 400：筛选值与字段类型不匹配
+         *
+         *     第 6 步的 403 排在 422 之后，与通用顺序不同：要先解析规格才知道用的是哪种数据集。它排在第 7 步之前，所以 EDITOR 被拒绝时得不到 SQL 的长度、指纹或解析错误。
+         */
+        GeneratedSql: {
+            /** @description 参数化 SQL，取值处都是 `?`，与执行取数时发给数据库的语句相同。SQL 数据集的 SQL 作为子查询出现在里面（只有 ADMIN 能看到）。 */
+            sql: string;
+            /** @description 绑定的参数，按 `?` 的顺序；没有参数时为空数组。 */
+            params: components["schemas"]["GeneratedSqlParam"][];
+            /** @description 决定 SQL 方言。 */
+            datasourceType: components["schemas"]["DatasourceType"];
+            /** @description 数据源时区（IANA 名称）。执行取数时会话时区设为它，在其他客户端执行这条 SQL 时会话时区不同，日期结果可能不同。 */
+            timezone: string;
+            /** @description 本次使用的行数上限。SQL 里的 `LIMIT` 是它加 1，用来判断结果是否截断（US-25）。 */
+            limit: number;
+            /** @description SQL 指纹，算法与 `query.executed` / `query.failed` 日志里的 `sqlSha256` 相同。只对语句计算，**不含参数值**：指纹相同只说明语句相同，不能确认是同一次查询。 */
+            sqlSha256: string;
+            /** @description 只在 `getDashboardChartSql` 的响应里出现，含义同 `QueryResult.ignoredFilterIds`；没有被忽略的筛选器时为空数组。 */
             ignoredFilterIds?: components["schemas"]["DashboardFilterId"][];
         };
         /**
@@ -1773,6 +1921,103 @@ export interface components {
              */
             filterValues?: components["schemas"]["FilterValueInput"][];
         };
+        /**
+         * @description 审计动作（US-93），共 27 个，每个动作的触发条件和 `details` 见 `AuditLog.details`。会随功能增加，只能新增，不能改已有动作的含义。
+         * @enum {string}
+         */
+        AuditAction: "LOGIN_SUCCEEDED" | "LOGIN_FAILED" | "LOGOUT" | "USER_CREATED" | "USER_UPDATED" | "USER_ROLE_CHANGED" | "USER_PASSWORD_RESET" | "USER_ENABLED" | "USER_DISABLED" | "USER_DELETED" | "DATASOURCE_CREATED" | "DATASOURCE_UPDATED" | "DATASOURCE_WRITE_RISK_ACKNOWLEDGED" | "DATASOURCE_DELETED" | "DATASOURCE_SYNC_STARTED" | "DATASOURCE_SYNC_FINISHED" | "DATASET_CREATED" | "DATASET_UPDATED" | "DATASET_SQL_UPDATED" | "DATASET_DELETED" | "CHART_CREATED" | "CHART_UPDATED" | "CHART_DELETED" | "DASHBOARD_CREATED" | "DASHBOARD_UPDATED" | "DASHBOARD_DELETED" | "AUDIT_PURGED";
+        /**
+         * @description 审计对象的类型。
+         * @enum {string}
+         */
+        AuditTargetType: "USER" | "DATASOURCE" | "DATASET" | "CHART" | "DASHBOARD";
+        /**
+         * @description `USER`：已登录的用户。`SYSTEM`：没有操作者的系统动作（首次启动建管理员、到期清理、没有登录用户时触发的同步）。`ANONYMOUS`：未登录的请求，只用于 `LOGIN_FAILED`。
+         * @enum {string}
+         */
+        AuditActorType: "USER" | "SYSTEM" | "ANONYMOUS";
+        AuditActor: {
+            type: components["schemas"]["AuditActorType"];
+            /** @description 用户 ID，`type = USER` 时一定有，其他为 null。用户可能已被删除。 */
+            id: components["schemas"]["Id"] | null;
+            /** @description 操作当时的用户名。`type` 不是 `USER`，或操作时用户恰好被删除而查不到，则为 null。 */
+            username: string | null;
+            /** @description 操作当时的角色；`type` 不是 `USER` 时为 null。 */
+            role: components["schemas"]["Role"] | null;
+        };
+        AuditTarget: {
+            /**
+             * @description 取值见 `AuditTargetType`。声明为普通字符串，原因同 `AuditLog.action`。
+             * @example DATASET
+             */
+            type: string;
+            /** @description 对象 ID。对象可能已被删除，页面不做跳转。 */
+            id: components["schemas"]["Id"];
+            /** @description 操作当时的名称：用户为用户名，其他为资源名称；改名时为改后的名称，删除时为删除前的名称。 */
+            name: string;
+        };
+        AuditLog: {
+            id: components["schemas"]["Id"];
+            occurredAt: components["schemas"]["Timestamp"];
+            /**
+             * @description 动作，取值见 `AuditAction`。响应里声明为普通字符串：回退到旧版本后，库里可能有旧版本不认识的动作，后端照库里的值原样返回，前端遇到不认识的值原样显示。
+             * @example DATASET_UPDATED
+             */
+            action: string;
+            actor: components["schemas"]["AuditActor"];
+            /** @description 操作对象。登录成功、登出、到期清理、用户名不存在的登录失败为 null。 */
+            target: components["schemas"]["AuditTarget"] | null;
+            /** @description 客户端 IP，与登录限流同一来源；系统动作为 null。 */
+            clientIp: string | null;
+            /** @description 触发请求的 ID，与响应头 `X-Request-Id` 相同，可用来对照应用日志；系统动作为 null。新建数据源触发的首次同步沿用新建请求的 ID。 */
+            requestId: string | null;
+            /**
+             * @description 动作的附加信息，只有下表列出的键；没有附加信息时为空对象。前端遇到不认识的键原样显示。`changedFields` 是请求字段名的数组，没改任何内容的保存为空数组。
+             *
+             *     | 动作 | 触发 | `details` 的键 |
+             *     |---|---|---|
+             *     | `LOGIN_SUCCEEDED` | 登录成功 | — |
+             *     | `LOGIN_FAILED` | 密码错误、用户不存在、账号已禁用 | `reason`（`BAD_CREDENTIALS` / `ACCOUNT_DISABLED`）；`userKnown`（布尔） |
+             *     | `LOGOUT` | 主动登出 | — |
+             *     | `USER_CREATED` | 新建用户；首次启动建管理员 | `role`；首次启动时另有 `bootstrap: true` |
+             *     | `USER_UPDATED` | 修改用户，角色没变 | `changedFields`（`displayName`） |
+             *     | `USER_ROLE_CHANGED` | 修改用户，角色变了（同时改显示名也只记这一行） | `changedFields`（`displayName`、`role`）、`roleFrom`、`roleTo` |
+             *     | `USER_PASSWORD_RESET`、`USER_ENABLED`、`USER_DISABLED`、`USER_DELETED` | 对应操作 | — |
+             *     | `DATASOURCE_CREATED` | 新建数据源 | `type`、`host`、`port`、`database`、`username`、`privilegeLevel` |
+             *     | `DATASOURCE_UPDATED` | 修改数据源 | `changedFields`（`name`、`description`、`host`、`port`、`database`、`username`、`password`、`timezone`）；`changes`：对象，键为 `host`、`port`、`database`、`username`、`timezone` 中变了的字段，值为 `{from, to}`，都没变时没有这个键。重新填了密码只在 `changedFields` 里出现 `password`，不记值 |
+             *     | `DATASOURCE_WRITE_RISK_ACKNOWLEDGED` | 保存数据源时确认了写权限风险（另加一行） | `privilegeLevel`、`findingCount` |
+             *     | `DATASOURCE_DELETED` | 删除数据源 | `type` |
+             *     | `DATASOURCE_SYNC_STARTED` | 元数据同步真正开始 | `trigger`（`MANUAL` 调接口 / `AUTO` 新建后首次同步）、`runId` |
+             *     | `DATASOURCE_SYNC_FINISHED` | 元数据同步结束 | `trigger`、`runId`、`result`（`SUCCEEDED` / `FAILED`）；成功时另有 `tableCount`、`columnCount`、`truncated`；失败时另有 `cause`（SQLSTATE、错误码或异常类名，不含数据库报错原文） |
+             *     | `DATASET_CREATED` | 新建数据集 | `kind`、`datasourceId`；单表另有 `schema`、`table`；SQL 另有 `sqlLength`、`datasetSqlSha256` |
+             *     | `DATASET_UPDATED` | 修改名称、描述、字段元数据 | `changedFields`（`name`、`description`、`fields`）、`changedFieldCount`（元数据有变化的字段个数） |
+             *     | `DATASET_SQL_UPDATED` | 修改 SQL 数据集的 SQL | `sqlLengthFrom`、`sqlLengthTo`、`datasetSqlSha256From`、`datasetSqlSha256To`、`fieldsAdded`、`fieldsRemoved`（个数） |
+             *     | `DATASET_DELETED` | 删除数据集 | `kind`、`datasourceId` |
+             *     | `CHART_CREATED`、`CHART_DELETED` | 新建、删除图表 | `chartType`、`datasetId` |
+             *     | `CHART_UPDATED` | 修改图表 | `chartType`、`datasetId`（改后的值）、`changedFields`（`name`、`description`、`spec`） |
+             *     | `DASHBOARD_CREATED`、`DASHBOARD_DELETED` | 新建、删除仪表盘 | `chartCount`、`filterCount` |
+             *     | `DASHBOARD_UPDATED` | 修改仪表盘 | `chartCount`、`filterCount`（改后的值）、`changedFields`（`name`、`description`、`layout`、`filters`） |
+             *     | `AUDIT_PURGED` | 到期清理确实有数据要删 | `retentionDays`、`cutoff`（时间，早于它的记录被删）、`rowCount`（开始清理时到期的行数） |
+             *
+             *     `datasetSqlSha256` 对保存的 SQL 数据集 SQL 计算（算法同 `GeneratedSql.sqlSha256`），查询日志里的 `sqlSha256` 对外层包装后的完整语句计算，两者不能直接比对。
+             * @example {
+             *       "changedFields": [
+             *         "name",
+             *         "fields"
+             *       ],
+             *       "changedFieldCount": 2
+             *     }
+             */
+            details: {
+                [key: string]: unknown;
+            };
+        };
+        AuditLogPage: {
+            items: components["schemas"]["AuditLog"][];
+            page: number;
+            size: number;
+            total: number;
+        };
     };
     responses: {
         /** @description 400。`BAD_REQUEST`：请求体不是合法 JSON、缺少必需的查询参数、路径参数格式不对。`VALIDATION_FAILED`：字段校验不通过，带 `fieldErrors`。 */
@@ -1876,7 +2121,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorBody"];
             };
         };
-        /** @description 502。`DATASOURCE_UNAVAILABLE`：查询时连不上数据源。`QUERY_FAILED`：数据源执行报错（`details`：`QueryFailedDetails`）。`BACKEND_UNAVAILABLE`：由 Nginx 返回，后端没有响应。 */
+        /** @description 502。`DATASOURCE_UNAVAILABLE`：查询时连不上数据源。`QUERY_FAILED`：数据源执行报错（`details`：`QueryFailedDetails`，`message` 和 `details` 随角色和数据来源变化）。`BACKEND_UNAVAILABLE`：由 Nginx 返回，后端没有响应。 */
         BadGateway: {
             headers: {
                 "X-Request-Id": components["headers"]["XRequestId"];
@@ -3065,6 +3310,37 @@ export interface operations {
             504: components["responses"]["GatewayTimeout"];
         };
     };
+    previewChartSql: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChartPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description 生成的 SQL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneratedSql"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+        };
+    };
     getChart: {
         parameters: {
             query?: never;
@@ -3184,6 +3460,35 @@ export interface operations {
             502: components["responses"]["BadGateway"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    getChartSql: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 生成的 SQL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneratedSql"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
         };
     };
     listDashboards: {
@@ -3376,6 +3681,43 @@ export interface operations {
             504: components["responses"]["GatewayTimeout"];
         };
     };
+    getDashboardChartSql: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+                /** @description 图表 ID。非整数 → 400 `BAD_REQUEST`；非正整数按不存在处理 → 404 `NOT_FOUND`（同 `Id`）。 */
+                chartId: components["parameters"]["ChartIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DashboardChartDataRequest"];
+            };
+        };
+        responses: {
+            /** @description 生成的 SQL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneratedSql"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+        };
+    };
     listDashboardFilterValues: {
         parameters: {
             query?: {
@@ -3410,6 +3752,49 @@ export interface operations {
             502: components["responses"]["BadGateway"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    listAuditLogs: {
+        parameters: {
+            query?: {
+                /** @description 页码，从 1 开始。小于 1 → 400 `VALIDATION_FAILED`；超过末页 → 200，`items` 为空。 */
+                page?: components["parameters"]["Page"];
+                /** @description 每页条数，1～100；超出 → 400 `VALIDATION_FAILED`。 */
+                size?: components["parameters"]["Size"];
+                /** @description 排序，只支持 `occurredAt,desc`（默认）和 `occurredAt,asc`，其他 → 400 `VALIDATION_FAILED`。时间相同的记录按 `id` 升序。 */
+                sort?: string;
+                /** @description 匹配操作者用户名**或**对象名称（都是操作当时的值）。规则同其他列表：去掉首尾空白，最长 64 字符（超出 → 400），不区分大小写的包含匹配；`%`、`_`、`\` 按普通字符处理；空串视为不搜索。 */
+                q?: string;
+                /** @description 只返回这个动作（单值）。不认识的值 → 400 `BAD_REQUEST`。 */
+                action?: components["schemas"]["AuditAction"];
+                /** @description 只返回这类对象的记录（单值）。不认识的值 → 400 `BAD_REQUEST`。 */
+                targetType?: components["schemas"]["AuditTargetType"];
+                /** @description 只返回这个对象的记录，必须同时传 `targetType`，否则 400 `VALIDATION_FAILED`（`field = targetType`，`code = REQUIRED`）。不是整数 → 400 `BAD_REQUEST`；小于 1 → 400 `VALIDATION_FAILED`。对象已被删除也能查。 */
+                targetId?: components["schemas"]["Id"];
+                /** @description 开始时间（含），ISO 8601 UTC，如 `2026-12-22T00:00:00Z`。只传 `from` 或只传 `to` 也可以。格式错 → 400 `BAD_REQUEST`。 */
+                from?: string;
+                /** @description 结束时间（**不含**），格式同 `from`。`from` 等于或晚于 `to` → 400 `VALIDATION_FAILED`（`field = to`，`code = INVALID_VALUE`）。 */
+                to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 一页审计记录 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditLogPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
         };
     };
 }
