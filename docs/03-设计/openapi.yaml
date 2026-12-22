@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BI 系统 API
-  version: 1.0.0
+  version: 1.1.0
   license:
     name: Proprietary
     identifier: LicenseRef-Proprietary
