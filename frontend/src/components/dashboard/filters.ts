@@ -159,17 +159,15 @@ export function reconcileFilterValueMap(
 }
 
 /**
- * Builds the `FilterValueInput[]` payload for `POST /api/dashboards/{id}/charts/{chartId}/data`:
- * includes only active (non-empty) filters that apply to `chart`.
+ * Every filter that currently has a usable value, normalized, whichever charts it applies to:
+ * the payload for `POST /api/dashboards/{id}/charts/{chartId}/sql` (架构 §3.4, US-94).
  */
-export function chartFilterValuesForChart(
+export function activeFilterValues(
   filters: readonly DashboardFilter[],
   valuesByFilterId: ReadonlyMap<DashboardFilterId, CellValue[]>,
-  chart: Pick<DashboardChartSummary, 'id' | 'datasetId'>,
 ): FilterValueInput[] {
   const out: FilterValueInput[] = []
   for (const filter of filters) {
-    if (!filterAppliesToChart(filter, chart)) continue
     const normalized = normalizeFilterValues(filter, valuesByFilterId.get(filter.id))
     if (normalized.length === 0) continue
     if (
@@ -183,6 +181,21 @@ export function chartFilterValuesForChart(
     out.push({ filterId: filter.id, values: normalized })
   }
   return out
+}
+
+/**
+ * Builds the `FilterValueInput[]` payload for `POST /api/dashboards/{id}/charts/{chartId}/data`:
+ * includes only active (non-empty) filters that apply to `chart`.
+ */
+export function chartFilterValuesForChart(
+  filters: readonly DashboardFilter[],
+  valuesByFilterId: ReadonlyMap<DashboardFilterId, CellValue[]>,
+  chart: Pick<DashboardChartSummary, 'id' | 'datasetId'>,
+): FilterValueInput[] {
+  return activeFilterValues(
+    filters.filter((filter) => filterAppliesToChart(filter, chart)),
+    valuesByFilterId,
+  )
 }
 
 /**

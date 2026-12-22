@@ -9,6 +9,7 @@ import type { CurrentUser } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
 import { savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
+import { generatedSql } from '../../../test/fixtures/generatedSql'
 import { barRegionAmount, tableDetailTruncated } from '../../../test/fixtures/queryResults'
 import { currentUsers } from '../../../test/fixtures/users'
 import ChartView from '../ChartView.vue'
@@ -42,12 +43,14 @@ const api = vi.hoisted(() => ({
   getChartData: vi.fn(),
   deleteChart: vi.fn(),
   previewChart: vi.fn(),
+  getChartSql: vi.fn(),
 }))
 vi.mock('../../../api/endpoints/charts', () => ({
   getChart: api.getChart,
   getChartData: api.getChartData,
   deleteChart: api.deleteChart,
   previewChart: api.previewChart,
+  getChartSql: api.getChartSql,
 }))
 
 const ui = vi.hoisted(() => ({
@@ -87,6 +90,7 @@ beforeEach(() => {
   api.getChart.mockResolvedValue(savedBarChart)
   api.getChartData.mockResolvedValue(barRegionAmount)
   api.deleteChart.mockResolvedValue(undefined)
+  api.getChartSql.mockResolvedValue(generatedSql)
   ui.confirm.mockResolvedValue('confirm')
   ui.alert.mockResolvedValue('confirm')
 })
@@ -229,5 +233,73 @@ describe('ChartView (US-51, US-42, US-47, AC-01)', () => {
     expect(signals).toHaveLength(2)
     wrapper.unmount()
     expect(signals.every((s) => s.aborted)).toBe(true)
+  })
+})
+
+describe('ChartView: view SQL (#374, US-94)', () => {
+  const inDialog = (name: string) => document.body.querySelector<HTMLElement>(`[data-test="${name}"]`)
+  /** Closing only hides the dialog (v-show on the overlay); its DOM stays. */
+  const dialogOpen = () => {
+    const overlay = inDialog('view-sql-dialog')?.closest<HTMLElement>('.el-overlay')
+    return overlay != null && overlay.style.display !== 'none'
+  }
+
+  it('is hidden from VIEWER', async () => {
+    await mountView(7, currentUsers.VIEWER)
+    expect(wrapper.find('[data-test="view-sql"]').exists()).toBe(false)
+  })
+
+  it.each([
+    ['ADMIN', currentUsers.ADMIN],
+    ['EDITOR who does not own the chart', { ...currentUsers.EDITOR, id: 99 }],
+  ])('shows the saved chart SQL to %s without fetching the data again', async (_who, user) => {
+    await mountView(7, user)
+    expect(api.getChartSql).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-test="view-sql"]').trigger('click')
+    await flushPromises()
+    expect(api.getChartSql).toHaveBeenCalledWith(7, expect.any(AbortSignal))
+    expect(inDialog('view-sql-text')?.textContent).toBe(generatedSql.sql)
+    expect(api.getChartData).toHaveBeenCalledTimes(1)
+  })
+
+  it('explains the 403 of a SQL dataset inside the dialog, not as a toast', async () => {
+    api.getChartSql.mockRejectedValue(
+      new ApiError(403, { code: 'FORBIDDEN', message: 'SQL 数据集的查询语句只有管理员能查看' }),
+    )
+    await mountView(7, currentUsers.EDITOR)
+    await wrapper.get('[data-test="view-sql"]').trigger('click')
+    await flushPromises()
+    expect(inDialog('view-sql-error')?.textContent).toContain('SQL 数据集的查询语句只有管理员能查看')
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+  })
+
+  it('closes the dialog and requests the SQL again when reopened', async () => {
+    await mountView(7, currentUsers.EDITOR)
+    await wrapper.get('[data-test="view-sql"]').trigger('click')
+    await flushPromises()
+    expect(dialogOpen()).toBe(true)
+
+    inDialog('view-sql-close')?.click()
+    await flushPromises()
+    expect(dialogOpen()).toBe(false)
+
+    await wrapper.get('[data-test="view-sql"]').trigger('click')
+    await flushPromises()
+    expect(dialogOpen()).toBe(true)
+    expect(api.getChartSql).toHaveBeenCalledTimes(2)
+  })
+
+  it('closes the dialog when switching to another chart', async () => {
+    await mountView(7, currentUsers.EDITOR)
+    await wrapper.get('[data-test="view-sql"]').trigger('click')
+    await flushPromises()
+    expect(dialogOpen()).toBe(true)
+
+    api.getChart.mockResolvedValue(savedTableChart)
+    await wrapper.setProps({ chartId: savedTableChart.id })
+    await flushPromises()
+    expect(wrapper.text()).toContain(savedTableChart.name)
+    expect(dialogOpen()).toBe(false)
   })
 })

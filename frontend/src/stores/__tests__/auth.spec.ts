@@ -54,6 +54,9 @@ describe('can(): PRD §1 matrix', () => {
     'chart.edit': [Y, Y, N, N],
     'chart.delete': [Y, Y, N, N],
     'chart.preview': [Y, Y, Y, N],
+    // 查看图表生成的 SQL：EDITOR 不论图表是谁的，但只限单表数据集
+    'chart.viewSql': [Y, Y, Y, N],
+    'chart.viewSqlOfSqlDataset': [Y, N, N, N],
     'chart.view': [Y, Y, Y, Y],
     // 仪表盘
     'dashboard.create': [Y, Y, Y, N],

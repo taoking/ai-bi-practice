@@ -1,5 +1,5 @@
-// /api/charts/* (openapi.yaml tag `charts`, PRD US-49～51). One function per operation.
-// list, get, getData: all roles (VIEWER may only read saved charts); create, preview: ADMIN & EDITOR;
+// /api/charts/* (openapi.yaml tag `charts`, PRD US-49～51, US-94). One function per operation.
+// list, get, getData: all roles (VIEWER may only read saved charts); create, preview, view SQL: ADMIN & EDITOR;
 // update, delete: owner or ADMIN (PRD §1).
 import { request } from '../http'
 import type { PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
@@ -48,4 +48,17 @@ export function previewChart(
 /** GET /api/charts/{id}/data (operationId `getChartData`): query data for a saved chart (all roles, US-51). */
 export function getChartData(id: ChartId, signal?: AbortSignal): Promise<SuccessResponse<'getChartData'>> {
   return request<SuccessResponse<'getChartData'>>('GET', `/charts/${id}/data`, { signal })
+}
+
+/** POST /api/charts/preview/sql (operationId `previewChartSql`): SQL an unsaved spec would run; never executed (US-94). */
+export function previewChartSql(
+  body: RequestBody<'previewChartSql'>,
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'previewChartSql'>> {
+  return request<SuccessResponse<'previewChartSql'>>('POST', '/charts/preview/sql', { body, signal })
+}
+
+/** GET /api/charts/{id}/sql (operationId `getChartSql`): SQL a saved chart would run; never executed (US-94). */
+export function getChartSql(id: ChartId, signal?: AbortSignal): Promise<SuccessResponse<'getChartSql'>> {
+  return request<SuccessResponse<'getChartSql'>>('GET', `/charts/${id}/sql`, { signal })
 }

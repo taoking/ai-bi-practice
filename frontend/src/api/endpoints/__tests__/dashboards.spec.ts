@@ -5,6 +5,7 @@ import {
   deleteDashboard,
   getDashboard,
   getDashboardChartData,
+  getDashboardChartSql,
   listDashboards,
   listDashboardFilterValues,
   updateDashboard,
@@ -63,6 +64,16 @@ describe('api/endpoints/dashboards', () => {
     const body = { filterValues: [{ filterId: 'f_region', values: ['华东'] }] }
     await getDashboardChartData(5, 7, body, controller.signal)
     expect(requestMock).toHaveBeenCalledWith('POST', '/dashboards/5/charts/7/data', {
+      body,
+      signal: controller.signal,
+    })
+  })
+
+  it('getDashboardChartSql calls POST /dashboards/{id}/charts/{chartId}/sql with filterValues and signal', async () => {
+    const controller = new AbortController()
+    const body = { filterValues: [{ filterId: 'f_region', values: ['华东'] }] }
+    await getDashboardChartSql(5, 7, body, controller.signal)
+    expect(requestMock).toHaveBeenCalledWith('POST', '/dashboards/5/charts/7/sql', {
       body,
       signal: controller.signal,
     })

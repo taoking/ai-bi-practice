@@ -1,6 +1,6 @@
-// /api/dashboards/* (openapi.yaml tag `dashboards`, PRD US-60～63, US-35). One function per operation.
+// /api/dashboards/* (openapi.yaml tag `dashboards`, PRD US-60～63, US-35, US-94). One function per operation.
 // list, get, getDashboardChartData, listDashboardFilterValues: all roles (VIEWER included);
-// create: ADMIN & EDITOR; update, delete: owner or ADMIN (PRD §1).
+// create, getDashboardChartSql: ADMIN & EDITOR; update, delete: owner or ADMIN (PRD §1).
 import { request } from '../http'
 import type {
   DashboardFilter,
@@ -73,6 +73,23 @@ export function getDashboardChartData(
   signal?: AbortSignal,
 ): Promise<SuccessResponse<'getDashboardChartData'>> {
   return request<SuccessResponse<'getDashboardChartData'>>('POST', `/dashboards/${id}/charts/${chartId}/data`, {
+    body,
+    signal,
+  })
+}
+
+/**
+ * POST /api/dashboards/{id}/charts/{chartId}/sql (operationId `getDashboardChartSql`): SQL the chart would run
+ * with the given filter values; never executed (US-94). Unlike the data request, send every filter that has a
+ * value (`activeFilterValues`): the response lists those not applying to the chart in `ignoredFilterIds`.
+ */
+export function getDashboardChartSql(
+  id: DashboardId,
+  chartId: ChartId,
+  body: RequestBody<'getDashboardChartSql'>,
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'getDashboardChartSql'>> {
+  return request<SuccessResponse<'getDashboardChartSql'>>('POST', `/dashboards/${id}/charts/${chartId}/sql`, {
     body,
     signal,
   })

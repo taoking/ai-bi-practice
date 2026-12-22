@@ -4,6 +4,7 @@ export { default as DashboardGrid } from './DashboardGrid.vue'
 export { default as FilterBar } from './FilterBar.vue'
 export { default as FilterConfigDialog } from './FilterConfigDialog.vue'
 export {
+  activeFilterValues,
   affectedChartIds,
   areFiltersEqual,
   areFilterValuesEqual,

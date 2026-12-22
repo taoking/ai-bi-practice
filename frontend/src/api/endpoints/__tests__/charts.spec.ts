@@ -4,11 +4,14 @@ import {
   deleteChart,
   getChart,
   getChartData,
+  getChartSql,
   listCharts,
   previewChart,
+  previewChartSql,
   updateChart,
 } from '../charts'
 import { chartPage, savedBarChart } from '../../../test/fixtures/charts'
+import { generatedSql } from '../../../test/fixtures/generatedSql'
 import { barRegionAmount } from '../../../test/fixtures/queryResults'
 
 const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
@@ -114,6 +117,34 @@ describe('chart endpoints (#146, #147, #148)', () => {
     expect(await getChartData(7, controller.signal)).toEqual(barRegionAmount)
     const [url, init] = fetchMock.mock.calls[0]
     expect(String(url)).toBe('/api/charts/7/data')
+    expect(init?.method).toBe('GET')
+    expect(init?.signal).toBe(controller.signal)
+  })
+
+  it('previewChartSql POSTs /charts/preview/sql with { spec } and the signal (#374)', async () => {
+    document.cookie = 'XSRF-TOKEN=tok-sql; path=/'
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify(generatedSql), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    )
+    const controller = new AbortController()
+
+    expect(await previewChartSql({ spec: savedBarChart.spec }, controller.signal)).toEqual(generatedSql)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toBe('/api/charts/preview/sql')
+    expect(init?.method).toBe('POST')
+    expect(JSON.parse(String(init?.body))).toEqual({ spec: savedBarChart.spec })
+    expect(init?.signal).toBe(controller.signal)
+  })
+
+  it('getChartSql GETs /charts/{id}/sql with the signal (#374)', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify(generatedSql), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    )
+    const controller = new AbortController()
+
+    expect(await getChartSql(7, controller.signal)).toEqual(generatedSql)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toBe('/api/charts/7/sql')
     expect(init?.method).toBe('GET')
     expect(init?.signal).toBe(controller.signal)
   })
