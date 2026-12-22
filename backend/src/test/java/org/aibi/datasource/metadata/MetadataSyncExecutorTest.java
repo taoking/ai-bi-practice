@@ -10,6 +10,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.aibi.common.audit.AuditRecorder;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -49,7 +50,7 @@ class MetadataSyncExecutorTest {
         CountDownLatch queuedDone = fill();
         DatasourceCatalog catalog = mock(DatasourceCatalog.class);
         MetadataSyncService service = new MetadataSyncService(catalog, null, null, executor,
-                new MetadataSyncProperties(120, 5000), null, Clock.systemUTC());
+                new MetadataSyncProperties(120, 5000), null, Clock.systemUTC(), mock(AuditRecorder.class));
 
         assertThatCode(() -> service.syncInBackground(42)).doesNotThrowAnyException();
 
