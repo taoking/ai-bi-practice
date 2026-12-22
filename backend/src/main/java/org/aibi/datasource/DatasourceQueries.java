@@ -26,7 +26,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * {@code datasource} statements that do not fit the aggregate repository (ADR-005 rule 8): the list, the
- * name check, the stored target of the connection lookup and the owner references. Every value is a bound
+ * name check, the row lock, the stored target of the connection lookup and the owner references. Every value is a bound
  * parameter (PRD §2.10). None of the list columns is the password ciphertext.
  */
 @Repository
@@ -67,6 +67,11 @@ class DatasourceQueries {
     /** The current version, empty when the datasource is gone (for {@code OptimisticLocks}). */
     Optional<Long> findVersion(long id) {
         return jdbc.sql("SELECT version FROM datasource WHERE id = ?").param(id).query(Long.class).optional();
+    }
+
+    /** Locks the row until the transaction ends; nothing to lock when the datasource is gone. */
+    void lock(long id) {
+        jdbc.sql("SELECT id FROM datasource WHERE id = ? FOR UPDATE").param(id).query(Long.class).optional();
     }
 
     /** Where the datasource points, password still encrypted (架构 §2.7.6). */
