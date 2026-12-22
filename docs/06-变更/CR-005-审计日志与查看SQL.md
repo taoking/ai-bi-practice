@@ -267,7 +267,7 @@ public interface AuditRecorder {
 
 - V8 只新建一张空表，不锁、不改现有表，升级时自动执行。
 - 历史操作**不回填**，审计从升级后开始。升级前的写权限确认仍可在数据源详情里看到。
-- 回退到旧版本：Flyway 12.4.0 默认忽略比本地更新的迁移（`ignoreMigrationPatterns = *:future`，已在依赖包中核对默认值），旧版本应能启动，期间的操作没有审计。**实际回退启动待实现时验证。**
+- 回退到旧版本：Flyway 12.4.0 默认忽略比本地更新的迁移（`ignoreMigrationPatterns = *:future`，已在依赖包中核对默认值），旧版本能启动，期间的操作没有审计。已实测，范围见 §5.3。
 - `MigrationAsNonSuperuserIT` 精确断言 12 张表，要改为 13 张。
 - `BI_AUDIT_RETENTION_DAYS` 要同时加进 `application.yml`、`docker-compose.yml` 和 `.env.example`；只加前者，在 compose 部署里设置不会生效。
 - `actor_username` 和 IP 属于个人信息，用户删除后仍会保留到清理为止，要写进用户手册。

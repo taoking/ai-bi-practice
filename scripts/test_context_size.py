@@ -35,26 +35,37 @@ class ContextTokensTest(unittest.TestCase):
 
 
 class MainTest(unittest.TestCase):
-    def run_main(self, lines, env=None):
+    def run_main(self, lines, args=(), env=None, projects=("-some-project",)):
         with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp) / "-some-project"
-            project.mkdir()
-            if lines is not None:
+            for name in projects:
+                project = Path(tmp) / name
+                project.mkdir()
                 (project / "abc.jsonl").write_text("\n".join(lines), encoding="utf-8")
             env = {"CLAUDE_CODE_SESSION_ID": "abc"} if env is None else env
             with patch.object(context_size, "PROJECTS", Path(tmp)), \
                     patch.dict(context_size.os.environ, env, clear=True), \
-                    redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
-                return context_size.main([]), out.getvalue()
+                    redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                return context_size.main(list(args)), out.getvalue(), err.getvalue()
 
-    def test_limit_boundary(self):
+    def test_default_limit_boundary(self):
         self.assertEqual(0, self.run_main([request(249_999)])[0])
-        status, output = self.run_main([request(250_000)])
+        status, output, _ = self.run_main([request(250_000)])
         self.assertEqual(3, status)
         self.assertIn("STOP", output)
 
+    def test_custom_limit(self):
+        self.assertEqual(3, self.run_main([request(100)], args=["--limit", "100"])[0])
+        self.assertEqual(0, self.run_main([request(300_000)], args=["--limit", "300001"])[0])
+
+    def test_missing_and_ambiguous_transcripts(self):
+        status, _, error = self.run_main([], projects=())
+        self.assertEqual(1, status)
+        self.assertIn("no transcript found", error)
+        status, _, error = self.run_main([request(100)], projects=("-a", "-b"))
+        self.assertEqual(1, status)
+        self.assertIn("several transcripts found", error)
+
     def test_unknown_size_is_an_error(self):
-        self.assertEqual(1, self.run_main(None)[0])
         self.assertEqual(1, self.run_main([COMPACTED])[0])
         self.assertEqual(1, self.run_main([request(100)], env={})[0])
 

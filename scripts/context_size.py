@@ -38,9 +38,8 @@ def context_tokens(lines):
     return latest
 
 
-def find_transcript(session_id):
-    matches = list(PROJECTS.glob(f"*/{session_id}.jsonl"))
-    return matches[0] if len(matches) == 1 else None
+def find_transcripts(session_id):
+    return sorted(PROJECTS.glob(f"*/{session_id}.jsonl"))
 
 
 def main(argv=None) -> int:
@@ -52,11 +51,12 @@ def main(argv=None) -> int:
     if not session_id:
         print("CLAUDE_CODE_SESSION_ID is not set; run this inside Claude Code", file=sys.stderr)
         return 1
-    transcript = find_transcript(session_id)
-    if transcript is None:
-        print(f"no transcript found for session {session_id}", file=sys.stderr)
+    transcripts = find_transcripts(session_id)
+    if len(transcripts) != 1:
+        problem = "several transcripts" if transcripts else "no transcript"
+        print(f"{problem} found for session {session_id}", file=sys.stderr)
         return 1
-    with transcript.open(encoding="utf-8", errors="replace") as lines:
+    with transcripts[0].open(encoding="utf-8", errors="replace") as lines:
         tokens = context_tokens(lines)
     if tokens is None:
         print("no usage recorded yet", file=sys.stderr)

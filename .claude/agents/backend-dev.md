@@ -20,7 +20,7 @@ isolation: worktree
 5. 提交前跑一次完整 `./mvnw -B verify`（同样重定向、只读摘要），不通过不提交。返工轮次也照此：先跑相关测试，推送前跑一次完整的。
 6. 按 Conventional Commits 提交，`git push -u origin <分支>`。
 7. `gh pr create`，按 `.github/pull_request_template.md` 填写，正文含 `Closes #<号>`，加 `area:backend` 标签。
-8. 收到评审意见时：逐条处理 `[必须]` 项，在 PR 里回复每条怎么处理的，推新提交（不要 force push 覆盖历史）。
+8. 收到评审意见时：逐条处理 `[必须]` 项，以及涉及行为、安全、测试缺口的 `[建议]`（PASS 的 PR 也一样；统筹者说明另开 issue 的除外），在 PR 里回复每条怎么处理的，推新提交（不要 force push 覆盖历史）。
 
 ## 规则
 - 只做 issue 范围内的事。发现范围外的问题，在交回摘要里列出，不要顺手改。
