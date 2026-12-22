@@ -213,16 +213,37 @@ describe('AuditLogView: filters', () => {
     expect(wrapper.findAll('.el-table__body tr')).toHaveLength(5)
   })
 
-  it('a superseded request does not touch the newer filters', async () => {
+  it('a request aborted while its successor is pending leaves the new filters alone', async () => {
     const wrapper = await mountView()
+    // Like fetch: rejects as soon as the next request aborts it.
+    listAuditLogs.mockImplementationOnce(
+      (_query: unknown, signal: AbortSignal) =>
+        new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
+    )
+    listAuditLogs.mockReturnValueOnce(new Promise(() => {}))
+    await select(wrapper, 0, 'LOGOUT')
+    await select(wrapper, 0, 'LOGIN_FAILED')
+
+    expect(lastQuery()).toEqual({ ...DEFAULTS, action: 'LOGIN_FAILED' })
+    expect(wrapper.findAllComponents(ElSelect)[0].props('modelValue')).toBe('LOGIN_FAILED')
+    expect(handleApiError).not.toHaveBeenCalled()
+  })
+
+  it('a superseded request that still succeeds does not count as shown when the next one fails', async () => {
+    const wrapper = await mountView()
+    await select(wrapper, 0, 'USER_CREATED')
+    let succeed!: (page: AuditLogPage) => void
     let fail!: (e: unknown) => void
+    listAuditLogs.mockReturnValueOnce(new Promise((resolve) => (succeed = resolve)))
     listAuditLogs.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
     await select(wrapper, 0, 'LOGOUT')
     await select(wrapper, 0, 'LOGIN_FAILED')
-    fail(new DOMException('aborted', 'AbortError'))
+    succeed(auditLogPage)
+    await flushPromises()
+    fail(new ApiError(500, { code: 'INTERNAL_ERROR', message: '服务器错误' }))
     await flushPromises()
 
-    expect(wrapper.findAllComponents(ElSelect)[0].props('modelValue')).toBe('LOGIN_FAILED')
-    expect(handleApiError).not.toHaveBeenCalled()
+    expect(handleApiError).toHaveBeenCalledOnce()
+    expect(wrapper.findAllComponents(ElSelect)[0].props('modelValue')).toBe('USER_CREATED')
   })
 })

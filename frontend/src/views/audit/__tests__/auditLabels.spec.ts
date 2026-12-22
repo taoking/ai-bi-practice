@@ -30,6 +30,55 @@ describe('actionLabel, actorLabel, targetLabel', () => {
 })
 
 describe('detailRows', () => {
+  // Every key in the table of openapi.yaml `AuditLog.details`, written out: `details` is an open
+  // object, so typecheck cannot tell when a label is missing or wrong.
+  it.each([
+    ['reason', '原因'],
+    ['userKnown', '用户存在'],
+    ['role', '角色'],
+    ['bootstrap', '首次启动创建'],
+    ['changedFields', '修改的内容'],
+    ['roleFrom', '原角色'],
+    ['roleTo', '新角色'],
+    ['type', '数据源类型'],
+    ['host', '主机'],
+    ['port', '端口'],
+    ['database', '数据库'],
+    ['username', '用户名'],
+    ['privilegeLevel', '权限检查结果'],
+    ['changes', '连接信息变化'],
+    ['findingCount', '写权限项数'],
+    ['trigger', '触发方式'],
+    ['runId', '同步批次'],
+    ['result', '结果'],
+    ['tableCount', '表数'],
+    ['columnCount', '字段数'],
+    ['truncated', '已截断'],
+    ['cause', '失败原因'],
+    ['kind', '数据集类型'],
+    ['datasourceId', '数据源 ID'],
+    ['schema', 'Schema'],
+    ['table', '表'],
+    ['sqlLength', 'SQL 长度'],
+    ['datasetSqlSha256', 'SQL 指纹'],
+    ['changedFieldCount', '元数据有变化的字段数'],
+    ['sqlLengthFrom', '原 SQL 长度'],
+    ['sqlLengthTo', '新 SQL 长度'],
+    ['datasetSqlSha256From', '原 SQL 指纹'],
+    ['datasetSqlSha256To', '新 SQL 指纹'],
+    ['fieldsAdded', '新增字段数'],
+    ['fieldsRemoved', '移除字段数'],
+    ['chartType', '图表类型'],
+    ['datasetId', '数据集 ID'],
+    ['chartCount', '图表数'],
+    ['filterCount', '筛选器数'],
+    ['retentionDays', '保留天数'],
+    ['cutoff', '截止时间（清理早于它的记录）'],
+    ['rowCount', '到期行数'],
+  ])('labels %s as %s', (key, label) => {
+    expect(detailRows({ [key]: 1 })[0].label).toBe(label)
+  })
+
   it('labels known keys and translates their values', () => {
     expect(texts({ reason: 'ACCOUNT_DISABLED', userKnown: true })).toEqual(['原因: 账号已禁用', '用户存在: 是'])
     expect(texts({ changedFields: ['displayName', 'role'], roleFrom: 'VIEWER', roleTo: 'EDITOR' })).toEqual([
