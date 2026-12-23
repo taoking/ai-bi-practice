@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ElDatePicker, ElSelect, ElSwitch } from 'element-plus'
+import { ApiError } from '../../../api/errors'
 import type { DashboardFilter } from '../../../api/types'
 import { datasetPage, ordersDataset } from '../../../test/fixtures/datasets'
 import { regionFilter, regionFilterValues, salesDashboard } from '../../../test/fixtures/dashboards'
@@ -175,5 +176,56 @@ describe('FilterConfigDialog', () => {
     expect(wrapper.emitted('save')?.[0]?.[0]).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'toString', name: '渠道' }),
     ]))
+  })
+
+  describe('default value candidate errors (#416)', () => {
+    const openDefaultSelect = async () => {
+      wrapper.findAllComponents(ElSelect)
+        .find((select) => select.attributes('data-test') === 'filter-default-select')!
+        .vm.$emit('visible-change', true)
+      await flushPromises()
+    }
+    const failOnce = () =>
+      api.listDatasetFieldValues.mockRejectedValueOnce(
+        new ApiError(502, {
+          code: 'QUERY_FAILED',
+          message: 'SQL 数据集查询失败（数据库错误码 22P02），请联系管理员处理',
+          requestId: 'req-416-default',
+        }),
+      )
+
+    it('shows the error code and request ID, and clears them when a retry succeeds', async () => {
+      failOnce()
+      await mountDialog([regionFilter])
+      await openDefaultSelect()
+
+      const error = wrapper.get('[data-test="filter-default-error"]')
+      expect(error.text()).toContain('候选值加载失败：SQL 数据集查询失败（数据库错误码 22P02），请联系管理员处理')
+      expect(error.get('[data-testid="request-id"]').text()).toBe('req-416-default')
+      expect(error.text()).toContain('可直接输入后回车添加')
+
+      await openDefaultSelect()
+      expect(wrapper.find('[data-test="filter-default-error"]').exists()).toBe(false)
+    })
+
+    it('does not carry the error over to another filter', async () => {
+      const other = { ...regionFilter, id: 'f_other', name: '渠道' }
+      failOnce()
+      await mountDialog([regionFilter, other])
+      await openDefaultSelect()
+      await wrapper.get('[data-test="filter-list-item-f_other"]').trigger('click')
+      expect(wrapper.find('[data-test="filter-default-error"]').exists()).toBe(false)
+    })
+
+    it('does not carry the error over when a failed validation switches to another filter', async () => {
+      failOnce()
+      await mountDialog([regionFilter, { ...regionFilter, id: 'f_other', name: '   ' }])
+      await openDefaultSelect()
+      expect(wrapper.find('[data-test="filter-default-error"]').exists()).toBe(true)
+      await wrapper.get('[data-test="filter-config-confirm"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-test="filter-validation-errors"]').text()).toContain('请输入名称')
+      expect(wrapper.find('[data-test="filter-default-error"]').exists()).toBe(false)
+    })
   })
 })

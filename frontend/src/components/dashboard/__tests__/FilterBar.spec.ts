@@ -247,4 +247,53 @@ describe('FilterBar', () => {
     expect(api.listDashboardFilterValues).toHaveBeenCalledTimes(2)
     expect(api.listDashboardFilterValues).toHaveBeenLastCalledWith(10, 'f_region', {}, expect.any(AbortSignal))
   })
+
+  describe('candidate loading errors (#416)', () => {
+    const mountRegion = () => {
+      wrapper = mount(FilterBar, {
+        props: { dashboardId: 10, filters: [regionFilter], modelValue: new Map([['f_region', []]]) },
+        attachTo: document.body,
+      })
+      return wrapper.findComponent(ElSelect)
+    }
+    const queryFailed = () =>
+      new ApiError(502, {
+        code: 'QUERY_FAILED',
+        message: 'SQL 数据集查询失败（数据库错误码 22P02），请联系管理员处理',
+        requestId: 'req-416-bar',
+        details: { dbCode: '22P02' },
+      })
+
+    it('shows the backend message with its error code and a copyable request ID, and clears them on retry', async () => {
+      api.listDashboardFilterValues.mockRejectedValueOnce(queryFailed())
+      const select = mountRegion()
+      select.vm.$emit('visible-change', true)
+      await flushPromises()
+
+      const error = wrapper.get('[data-test="filter-error-f_region"]')
+      expect(error.text()).toContain('候选值加载失败：SQL 数据集查询失败（数据库错误码 22P02），请联系管理员处理')
+      expect(error.get('[data-testid="request-id"]').text()).toBe('req-416-bar')
+      expect(error.find('[data-testid="copy-request-id"]').exists()).toBe(true)
+
+      select.vm.$emit('visible-change', true)
+      await flushPromises()
+      expect(wrapper.find('[data-test="filter-error-f_region"]').exists()).toBe(false)
+    })
+
+    it('shows a failed search even when the previous candidates were truncated', async () => {
+      vi.useFakeTimers()
+      api.listDashboardFilterValues.mockResolvedValueOnce(truncatedFilterValues)
+      const select = mountRegion()
+      select.vm.$emit('visible-change', true)
+      await flushPromises()
+      expect(wrapper.find('[data-test="filter-truncated-f_region"]').exists()).toBe(true)
+
+      api.listDashboardFilterValues.mockRejectedValueOnce(queryFailed())
+      ;(select.props('remoteMethod') as (q: string) => void)('华')
+      await vi.advanceTimersByTimeAsync(250)
+      await flushPromises()
+      expect(wrapper.get('[data-test="filter-error-f_region"]').text()).toContain('req-416-bar')
+      expect(wrapper.find('[data-test="filter-truncated-f_region"]').exists()).toBe(false)
+    })
+  })
 })

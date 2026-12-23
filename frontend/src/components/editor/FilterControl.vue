@@ -9,6 +9,9 @@ import { ElButton, ElDatePicker, ElInput, ElOption, ElSelect } from 'element-plu
 import { listDatasetFieldValues } from '../../api/endpoints/datasets'
 import { isAbortError } from '../../api/errors'
 import type { DatasetField, DataType, Filter, FilterOperator, ScalarValue } from '../../api/types'
+import { describeCandidateError } from '../../utils/candidateError'
+import type { ChartError } from '../chart/ChartContainer.vue'
+import ErrorNotice from '../common/ErrorNotice.vue'
 import { OPERATOR_LABELS, operatorsFor } from './fieldZoneState'
 import {
   filterValueKind,
@@ -58,7 +61,7 @@ const canFetchCandidates = computed(
 const candidates = ref<string[]>([])
 const candidatesLoading = ref(false)
 const candidatesTruncated = ref(false)
-const candidatesError = ref<string | null>(null)
+const candidatesError = ref<ChartError | null>(null)
 const candidatesLoaded = ref(false)
 let lastQuery = ''
 let searchTimer: ReturnType<typeof setTimeout> | null = null
@@ -140,7 +143,7 @@ async function fetchCandidates(q: string): Promise<void> {
     lastQuery = q
   } catch (e) {
     if (candidatesController !== c || isAbortError(e)) return
-    candidatesError.value = '候选值加载失败，可直接输入后回车添加'
+    candidatesError.value = describeCandidateError(e)
   } finally {
     if (candidatesController === c) {
       candidatesLoading.value = false
@@ -456,19 +459,24 @@ const boolValue = computed<boolean | ''>(() => (typeof values.value[0] === 'bool
             data-test="filter-candidate-option"
           />
         </el-select>
+        <!-- Error first: a failed search keeps the previous, possibly truncated, list. -->
+        <div
+          v-if="candidatesError"
+          class="filter-control__hint filter-control__hint--error"
+          data-test="filter-candidates-error"
+        >
+          <ErrorNotice
+            :message="candidatesError.message"
+            :request-id="candidatesError.requestId"
+          />
+          可直接输入后回车添加
+        </div>
         <p
-          v-if="candidatesTruncated"
+          v-else-if="candidatesTruncated"
           class="filter-control__hint"
           data-test="filter-candidates-truncated"
         >
           候选值过多，仅显示前 {{ candidates.length }} 项，可输入关键词搜索或直接输入后回车添加
-        </p>
-        <p
-          v-else-if="candidatesError"
-          class="filter-control__hint filter-control__hint--error"
-          data-test="filter-candidates-error"
-        >
-          {{ candidatesError }}
         </p>
       </div>
 
@@ -540,6 +548,7 @@ const boolValue = computed<boolean | ''>(() => (typeof values.value[0] === 'bool
 }
 
 .filter-control__hint--error {
+  overflow-wrap: anywhere;
   color: var(--el-color-warning);
 }
 
