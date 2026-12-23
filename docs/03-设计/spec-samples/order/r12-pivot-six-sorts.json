@@ -1,0 +1,63 @@
+{
+  "description": "透视表的排序键超过 5 个（R12，报在 sorts）；第 6 个必然与前面重复或不是已选维度（报在 sorts[5]），先报个数",
+  "expect": {
+    "path": "sorts",
+    "reason": "SORT_KEY_INVALID"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "PIVOT",
+    "dimensions": [
+      {
+        "fieldId": 101
+      },
+      {
+        "fieldId": 108
+      },
+      {
+        "fieldId": 106
+      }
+    ],
+    "series": [
+      {
+        "fieldId": 102
+      },
+      {
+        "fieldId": 103
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "sorts": [
+      {
+        "fieldId": 101,
+        "direction": "ASC"
+      },
+      {
+        "fieldId": 108,
+        "direction": "ASC"
+      },
+      {
+        "fieldId": 106,
+        "direction": "ASC"
+      },
+      {
+        "fieldId": 102,
+        "direction": "ASC"
+      },
+      {
+        "fieldId": 103,
+        "direction": "ASC"
+      },
+      {
+        "fieldId": 101,
+        "direction": "DESC"
+      }
+    ]
+  }
+}

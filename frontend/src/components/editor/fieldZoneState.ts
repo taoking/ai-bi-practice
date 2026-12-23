@@ -194,14 +194,28 @@ export type EditResult = { ok: true; value: FieldZoneValue } | { ok: false; reas
  *   does not have yet (R13 forbids the same field + aggregation twice).
  * - Filters: the first operator the type allows, no values yet (filled in by the filter editor,
  *   US-52). The same field may be filtered more than once (e.g. `GTE` and `LTE`).
+ *
+ * `zones` are the zones shown, to name them in the reason as the user sees them.
  */
-export function addField(value: FieldZoneValue, field: DatasetField, zone: ZoneKey, index?: number): EditResult {
-  const item = newItem(value, field, zone)
+export function addField(
+  value: FieldZoneValue,
+  field: DatasetField,
+  zone: ZoneKey,
+  index?: number,
+  zones: readonly ZoneDef[] = DEFAULT_ZONES,
+): EditResult {
+  const labelOf = (key: ZoneKey) => zones.find((z) => z.key === key)?.label ?? ZONE_LABELS[key]
+  const item = newItem(value, field, zone, labelOf)
   if (typeof item === 'string') return { ok: false, reason: item }
   return { ok: true, value: withItems(value, zone, insertAt(itemsOf(value, zone), item, index)) }
 }
 
-function newItem(value: FieldZoneValue, field: DatasetField, zone: ZoneKey): ZoneItem | string {
+function newItem(
+  value: FieldZoneValue,
+  field: DatasetField,
+  zone: ZoneKey,
+  labelOf: (key: ZoneKey) => string,
+): ZoneItem | string {
   const name = `「${field.displayName}」`
   switch (zone) {
     case 'dimensions':
@@ -210,11 +224,11 @@ function newItem(value: FieldZoneValue, field: DatasetField, zone: ZoneKey): Zon
       const taken = (['dimensions', 'series'] as const).find((z) =>
         itemsOf(value, z).some((d) => d.fieldId === field.id),
       )
-      if (taken) return `${name}已在${ZONE_LABELS[taken]}区`
+      if (taken) return `${name}已在${labelOf(taken)}区`
       return { fieldId: field.id }
     }
     case 'columns':
-      if (itemsOf(value, 'columns').some((c) => c.fieldId === field.id)) return `${name}已在${ZONE_LABELS.columns}区`
+      if (itemsOf(value, 'columns').some((c) => c.fieldId === field.id)) return `${name}已在${labelOf('columns')}区`
       return { fieldId: field.id }
     case 'measures': {
       const allowed = aggregationsFor(field)
@@ -269,12 +283,13 @@ export function moveBetweenZones(
   target: ZoneKey,
   before: number | undefined,
   field: DatasetField,
+  zones: readonly ZoneDef[] = DEFAULT_ZONES,
 ): EditResult {
   if (source === target) {
     return { ok: true, value: moveItem(value, source, from, before ?? itemsOf(value, source).length) }
   }
   const removed = removeItem(value, source, from)
-  return addField(removed, field, target, before)
+  return addField(removed, field, target, before, zones)
 }
 
 export function setAggregation(value: FieldZoneValue, index: number, aggregation: Aggregation): FieldZoneValue {

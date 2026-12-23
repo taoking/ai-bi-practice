@@ -1,0 +1,43 @@
+{
+  "description": "透视表的同一个维度写了两个排序键",
+  "expect": {
+    "path": "sorts[2]",
+    "reason": "SORT_KEY_INVALID"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "PIVOT",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "series": [
+      {
+        "fieldId": 102,
+        "timeGrain": "MONTH"
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "sorts": [
+      {
+        "fieldId": 101,
+        "direction": "ASC"
+      },
+      {
+        "fieldId": 102,
+        "direction": "ASC"
+      },
+      {
+        "fieldId": 101,
+        "direction": "DESC"
+      }
+    ]
+  }
+}

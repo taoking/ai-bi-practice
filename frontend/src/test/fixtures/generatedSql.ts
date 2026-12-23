@@ -19,6 +19,24 @@ export const generatedSql = markFixture({
   sqlSha256: '0123456789abcdef',
 } satisfies GeneratedSql, FIXTURE_MARKER)
 
+/** For a pivot table with 2 rows, 1 column dimension and all totals on: 5 more statements. */
+export const pivotGeneratedSql = markFixture({
+  ...generatedSql,
+  sql: 'SELECT finest',
+  additionalStatements: [
+    { rowDimensionCount: 0, bySeries: true, limit: 200 },
+    { rowDimensionCount: 2, bySeries: false, limit: 1000 },
+    { rowDimensionCount: 1, bySeries: true, limit: 1000 },
+    { rowDimensionCount: 1, bySeries: false, limit: 1000 },
+    { rowDimensionCount: 0, bySeries: false, limit: 1000 },
+  ].map((level, i) => ({
+    ...level,
+    sql: `SELECT level ${i + 1}`,
+    params: [{ index: 1, type: 'STRING' as const, value: `value ${i + 1}` }],
+    sqlSha256: String(i + 1).repeat(16),
+  })),
+} satisfies GeneratedSql, FIXTURE_MARKER)
+
 /** As returned by the dashboard endpoint for a chart that `f_order_date` does not apply to. */
 export const dashboardGeneratedSql = markFixture({
   ...generatedSql,

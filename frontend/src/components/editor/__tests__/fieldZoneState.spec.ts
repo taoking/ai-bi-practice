@@ -284,6 +284,11 @@ describe('series and detail columns (#146: zones from the chart type channels)',
   it('keeps dimensions and series one set (R13) and refuses UNKNOWN there (R14)', () => {
     const v = ok(addField(emptyFieldZone(), REGION, 'dimensions'))
     expect(addField(v, REGION, 'series')).toEqual({ ok: false, reason: '「区域」已在维度区' })
+    // Named as the chart type shows them, e.g. the rows of a pivot table.
+    expect(addField(v, REGION, 'series', undefined, [{ key: 'dimensions', label: '行' }])).toEqual({
+      ok: false,
+      reason: '「区域」已在行区',
+    })
     const withSeries = ok(addField(v, ORDER_DATE, 'series'))
     expect(withSeries.series).toEqual([{ fieldId: 102 }])
     expect(addField(withSeries, ORDER_DATE, 'dimensions')).toEqual({ ok: false, reason: '「下单日期」已在系列区' })

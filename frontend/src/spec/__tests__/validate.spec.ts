@@ -49,6 +49,9 @@ const ctx: SpecValidationContext = {
   maxRows: fixture.maxRows,
 }
 
+/** The samples cover every type of the contract, open to users or not (spec-samples/README.md). */
+const allTypes: SpecValidationContext = { ...ctx, isChartTypeAvailable: () => true }
+
 describe('spec samples', () => {
   it('finds the samples', () => {
     expect(fixture.datasets.length).toBeGreaterThan(0)
@@ -58,18 +61,18 @@ describe('spec samples', () => {
   })
 
   it.each(valid)('%s passes', (_name, sample) => {
-    expect(validateSpec(sample.spec, ctx)).toEqual([])
+    expect(validateSpec(sample.spec, allTypes)).toEqual([])
   })
 
   it.each(invalid)('%s reports its path and reason first', (_name, sample) => {
-    const issues = validateSpec(sample.spec, ctx)
+    const issues = validateSpec(sample.spec, allTypes)
     expect(issues.length).toBeGreaterThan(0)
     expect({ path: issues[0].path, reason: issues[0].reason }).toEqual(sample.expect)
     expect(issues[0].message).not.toBe('')
   })
 
   it.each(order)('%s reports at least two issues, its path and reason first', (_name, sample) => {
-    const issues = validateSpec(sample.spec, ctx)
+    const issues = validateSpec(sample.spec, allTypes)
     expect(issues.length).toBeGreaterThanOrEqual(2)
     expect({ path: issues[0].path, reason: issues[0].reason }).toEqual(sample.expect)
     expect(issues[0].message).not.toBe('')
@@ -77,7 +80,7 @@ describe('spec samples', () => {
 
   it('every invalid sample has exactly one issue (README: one problem per file)', () => {
     for (const [name, sample] of invalid) {
-      expect(validateSpec(sample.spec, ctx).map((i) => `${i.path} ${i.reason}`), name).toHaveLength(1)
+      expect(validateSpec(sample.spec, allTypes).map((i) => `${i.path} ${i.reason}`), name).toHaveLength(1)
     }
   })
 })
@@ -173,6 +176,28 @@ describe('validateSpec: structure (R1, R2)', () => {
       path: 'chartType',
       reason: 'INVALID_STRUCTURE',
     })
+  })
+
+  it('names the rows and columns of a pivot table, and says what it can sort by', () => {
+    const pivot = {
+      specVersion: 1,
+      datasetId: 1,
+      chartType: 'PIVOT',
+      dimensions: [],
+      series: [{ fieldId: 101 }, { fieldId: 102 }, { fieldId: 106 }],
+      measures: [{ fieldId: 104, aggregation: 'SUM' }],
+      sorts: [
+        { fieldId: 104, aggregation: 'SUM', direction: 'DESC' },
+        { fieldId: 101, direction: 'ASC' },
+        { fieldId: 101, direction: 'DESC' },
+      ],
+    }
+    expect(validateSpec(pivot, allTypes).map((i) => `${i.path}: ${i.message}`)).toEqual([
+      'dimensions: 行维度应为 1～3 个',
+      'series: 列维度应为 0～2 个',
+      'sorts[0]: 透视表只能按已选的行维度、列维度排序',
+      'sorts[2]: 同一个维度只能设置一次排序',
+    ])
   })
 
   it('PIVOT is in the contract but not open yet (#434)', () => {
