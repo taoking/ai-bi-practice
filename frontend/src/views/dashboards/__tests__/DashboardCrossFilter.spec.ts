@@ -349,19 +349,23 @@ describe('DashboardView: cross filter configuration changed meanwhile (US-64)', 
     expect(find('cross-filter-tag-8').exists()).toBe(false)
   })
 
-  it('drops selections whose source was turned off or removed when the dashboard is reloaded', async () => {
+  // Chart 7 stays a source: with none left the whole bar would be gone, stale selections or not.
+  it.each<[string, (layout: DashboardLayoutItem[]) => DashboardLayoutItem[]]>([
+    ['turned off', (layout) => layout.map((i) => (i.chartId === 8 ? { ...i, crossFilter: null } : i))],
+    ['removed', (layout) => layout.filter((i) => i.chartId !== 8)],
+  ])('drops only the selection whose source was %s when the dashboard is reloaded', async (_name, change) => {
     await mountView()
     await selectOnBar('华北')
     await clickCell('华东')
-    const latest = dashboardWith(null, null, { version: 5 })
-    api.getDashboard.mockResolvedValue({ ...latest, layout: latest.layout.filter((i) => i.chartId !== 8) })
+    const latest = dashboardWith()
+    api.getDashboard.mockResolvedValue({ ...latest, version: 5, layout: change(latest.layout) })
     api.getDashboardChartData.mockResolvedValueOnce({ ...barResult, ignoredFilterIds: ['f_region'] })
     await find('card-refresh-7').trigger('click')
     await flushPromises()
-    expect(wrapper.findAll('[data-test^="cross-filter-tag-"]')).toHaveLength(0)
+    expect(wrapper.findAll('[data-test^="cross-filter-tag-"]').map((t) => t.attributes('data-test'))).toEqual(['cross-filter-tag-7'])
     forgetRequests()
     await find('card-refresh-12').trigger('click')
-    expect(requests()).toEqual({ 12: undefined })
+    expect(requests()).toEqual({ 12: [by(7, '华北')] })
   })
 })
 
