@@ -209,7 +209,7 @@ class SpecToIrTest {
                 SortKey.desc(4));
     }
 
-    /** Both directions put nulls last on every database, so the cut at the limit is the same (US-22). */
+    /** Nulls sort last in both directions on every database (US-22); the order of strings depends on the collation. */
     @Test
     void pivotSortsNullsLastInBothDirections() {
         QueryIr ir = toIr("""

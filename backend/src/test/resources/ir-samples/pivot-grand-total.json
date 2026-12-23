@@ -1,0 +1,9 @@
+{
+  "description": "Pivot table, grand total: no dimension left, so no rank (架构 §2.6.5)",
+  "columns": {"region": "STRING", "channel": "STRING", "order_date": "DATE", "order_time": "DATETIME", "amount": "DECIMAL", "customer_name": "STRING", "is_paid": "BOOLEAN"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"dimensions": [], "measures": [{"column": "amount", "aggregation": "SUM"}, {"column": "amount", "aggregation": "AVG"}, {"column": "customer_name", "aggregation": "COUNT_DISTINCT"}], "ranked": true},
+  "filter": {"op": "EQ", "column": "is_paid", "value": true},
+  "sorts": [],
+  "limit": 100
+}

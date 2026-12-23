@@ -33,6 +33,11 @@ public record Select(List<Expr> projections, FromItem from, Predicate where, Lis
         if (!projections.containsAll(groupBy)) {
             throw new IllegalArgumentException("every GROUP BY expression must be selected");
         }
+        for (Expr projection : projections) {
+            if (projection instanceof Expr.DenseRank rank && !groupBy.contains(rank.key().expr())) {
+                throw new IllegalArgumentException("a rank must order by a GROUP BY expression");
+            }
+        }
         if (limit.isPresent() && limit.getAsInt() < 0) {
             throw new IllegalArgumentException("limit must not be negative");
         }

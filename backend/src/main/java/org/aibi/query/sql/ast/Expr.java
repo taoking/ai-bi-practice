@@ -41,6 +41,20 @@ public sealed interface Expr {
             if (argument instanceof AllColumns) {
                 throw new IllegalArgumentException("aggregates cannot wrap *");
             }
+            if (argument instanceof DenseRank) {
+                throw new IllegalArgumentException("aggregates cannot wrap a window function");
+            }
+        }
+    }
+
+    /**
+     * {@code DENSE_RANK() OVER (ORDER BY key)}: numbers the groups of the statement by one of their GROUP BY keys, which
+     * {@link Select} checks (pivot tables, 架构 §2.6.5). Computed before {@code LIMIT}.
+     */
+    record DenseRank(OrderItem key) implements Expr {
+
+        public DenseRank {
+            Objects.requireNonNull(key, "key");
         }
     }
 

@@ -5,7 +5,7 @@ import type { ChartTypeModule } from '../types'
 import { TABLE_CHANNELS } from './channels'
 import { TableIcon } from './icon'
 import { migrateToTable, switchTableMode } from './migrate'
-import { DEFAULT_PAGE_SIZE, renderTable } from './render'
+import { DEFAULT_PAGE_SIZE, renderTable, tablePicker } from './render'
 
 export const tableModule: ChartTypeModule<TableChartSpec> = {
   type: 'TABLE',
@@ -29,5 +29,6 @@ export const tableModule: ChartTypeModule<TableChartSpec> = {
   // R15 (channel counts per mode) is a contract rule, already checked by spec/validate.ts.
   validate: () => [],
   render: renderTable,
+  crossFilter: (_spec, result) => tablePicker(result),
   migrateFrom: migrateToTable,
 }

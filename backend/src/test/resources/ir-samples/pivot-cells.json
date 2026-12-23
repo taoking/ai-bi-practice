@@ -1,0 +1,9 @@
+{
+  "description": "Pivot table, finest level: 2 row and 2 column dimensions, each with its rank, one sorted descending (架构 §2.6.5)",
+  "columns": {"region": "STRING", "channel": "STRING", "order_date": "DATE", "order_time": "DATETIME", "amount": "DECIMAL", "customer_name": "STRING", "is_paid": "BOOLEAN"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"dimensions": [{"column": "region"}, {"column": "order_date", "timeGrain": "YEAR"}, {"column": "order_time", "timeGrain": "QUARTER"}, {"column": "channel"}], "measures": [{"column": "amount", "aggregation": "SUM"}, {"column": "amount", "aggregation": "AVG"}, {"column": "customer_name", "aggregation": "COUNT_DISTINCT"}], "ranked": true},
+  "filter": {"op": "EQ", "column": "is_paid", "value": true},
+  "sorts": [{"output": 0, "direction": "ASC"}, {"output": 1, "direction": "DESC"}, {"output": 2, "direction": "ASC"}, {"output": 3, "direction": "ASC"}],
+  "limit": 100
+}

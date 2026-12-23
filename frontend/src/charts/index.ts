@@ -16,5 +16,6 @@ const BUILT_IN: readonly AnyChartTypeModule[] = [barModule, lineModule, tableMod
 
 for (const module of BUILT_IN) chartTypes.register(module)
 
+export { sameSelections, selectedPoints, type ChartPicker, type ChartPoint } from './crossFilter'
 export { chartTypes, createChartTypeRegistry, type ChartTypeRegistry } from './registry'
 export type * from './types'
