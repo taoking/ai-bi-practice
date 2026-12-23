@@ -23,8 +23,10 @@ import org.aibi.query.spi.DatasetLookup;
  */
 public final class SpecValidator {
 
-    /** R12: maximum number of sort keys. */
+    /** R12: maximum number of sort keys, except for the pivot table. */
     public static final int MAX_SORTS = 3;
+    /** R12: maximum number of sort keys of a pivot table, one per row or column dimension (US-53). */
+    public static final int MAX_PIVOT_SORTS = 5;
     /** R17: maximum number of filter conditions. */
     public static final int MAX_FILTERS = 20;
     /** R17: maximum number of values in an {@code IN} / {@code NOT_IN} filter. */
@@ -36,6 +38,9 @@ public final class SpecValidator {
     private static final int TABLE_AGGREGATE_MAX_DIMENSIONS = 10;
     private static final int TABLE_AGGREGATE_MAX_MEASURES = 20;
     private static final int CARTESIAN_MAX_MEASURES = 5;
+    private static final int PIVOT_MAX_ROW_DIMENSIONS = 3;
+    private static final int PIVOT_MAX_COLUMN_DIMENSIONS = 2;
+    private static final int PIVOT_MAX_MEASURES = 5;
 
     private SpecValidator() {
     }
@@ -85,7 +90,7 @@ public final class SpecValidator {
             throw fail("limit", ChartSpecErrorReason.LIMIT_EXCEEDED, "limit 不能超过 " + maxRows);
         }
 
-        // R12: at most 3 sort keys, each matching a selected item
+        // R12: at most 3 sort keys, each matching a selected item (pivot table: 5, distinct dimensions only)
         checkR12Sorts(spec);
 
         // R13: no duplicate fields within channels (dimensions + series share a set)
@@ -135,6 +140,11 @@ public final class SpecValidator {
             case ChartSpec.Pie pie -> {
                 checkDimensionFieldIds("dimensions", pie.dimensions(), fieldsById);
                 checkMeasureFieldIds(pie.measures(), fieldsById);
+            }
+            case ChartSpec.Pivot pivot -> {
+                checkDimensionFieldIds("dimensions", pivot.dimensions(), fieldsById);
+                checkMeasureFieldIds(pivot.measures(), fieldsById);
+                checkDimensionFieldIds("series", pivot.series(), fieldsById);
             }
         }
         List<ChartSpec.Filter> filters = spec.filters();
@@ -198,12 +208,21 @@ public final class SpecValidator {
                 checkCount("dimensions", pie.dimensions().size(), 1, 1);
                 checkCount("measures", pie.measures().size(), 1, 1);
             }
+            case ChartSpec.Pivot pivot -> {
+                checkCount("dimensions", "行维度", pivot.dimensions().size(), 1, PIVOT_MAX_ROW_DIMENSIONS);
+                checkCount("measures", pivot.measures().size(), 1, PIVOT_MAX_MEASURES);
+                checkCount("series", "列维度", pivot.series().size(), 0, PIVOT_MAX_COLUMN_DIMENSIONS);
+            }
         }
     }
 
     private static void checkCount(String channel, int actual, int min, int max) {
+        checkCount(channel, channelName(channel), actual, min, max);
+    }
+
+    private static void checkCount(String channel, String name, int actual, int min, int max) {
         if (actual < min || actual > max) {
-            throw fail(channel, ChartSpecErrorReason.CHANNEL_COUNT, countMessage(channel, min, max));
+            throw fail(channel, ChartSpecErrorReason.CHANNEL_COUNT, countMessage(name, min, max));
         }
     }
 
@@ -289,6 +308,10 @@ public final class SpecValidator {
     // ---- R12 ------------------------------------------------------------------------------------
 
     private static void checkR12Sorts(ChartSpec spec) {
+        if (spec instanceof ChartSpec.Pivot pivot) {
+            checkR12PivotSorts(pivot);
+            return;
+        }
         List<ChartSpec.Sort> sorts = spec.allSorts();
         if (sorts.size() > MAX_SORTS) {
             throw fail("sorts", ChartSpecErrorReason.SORT_KEY_INVALID, "排序最多 " + MAX_SORTS + " 个");
@@ -309,6 +332,28 @@ public final class SpecValidator {
             }
             if (!matched) {
                 throw fail("sorts[" + i + "]", ChartSpecErrorReason.SORT_KEY_INVALID, "排序键必须是已选的维度、度量或明细列");
+            }
+        }
+    }
+
+    /** Sort keys of a pivot table only set a direction per dimension (openapi.yaml {@code PivotSorts}). */
+    private static void checkR12PivotSorts(ChartSpec.Pivot pivot) {
+        List<ChartSpec.Sort> sorts = pivot.sorts();
+        if (sorts.size() > MAX_PIVOT_SORTS) {
+            throw fail("sorts", ChartSpecErrorReason.SORT_KEY_INVALID, "透视表的排序最多 " + MAX_PIVOT_SORTS + " 个");
+        }
+        Set<Long> selected = new HashSet<>();
+        pivot.dimensions().forEach(d -> selected.add(d.fieldId()));
+        pivot.series().forEach(s -> selected.add(s.fieldId()));
+        Set<Long> seen = new HashSet<>();
+        for (int i = 0; i < sorts.size(); i++) {
+            ChartSpec.Sort sort = sorts.get(i);
+            String path = "sorts[" + i + "]";
+            if (sort.aggregation() != null || !selected.contains(sort.fieldId())) {
+                throw fail(path, ChartSpecErrorReason.SORT_KEY_INVALID, "透视表只能按已选的行维度、列维度排序");
+            }
+            if (!seen.add(sort.fieldId())) {
+                throw fail(path, ChartSpecErrorReason.SORT_KEY_INVALID, "同一个维度只能设置一次排序");
             }
         }
     }
@@ -339,6 +384,11 @@ public final class SpecValidator {
             case ChartSpec.Pie pie -> {
                 checkDuplicateDimensions("dimensions", pie.dimensions(), seenDimensions);
                 checkDuplicateMeasures(pie.measures(), seenMeasures);
+            }
+            case ChartSpec.Pivot pivot -> {
+                checkDuplicateDimensions("dimensions", pivot.dimensions(), seenDimensions);
+                checkDuplicateMeasures(pivot.measures(), seenMeasures);
+                checkDuplicateDimensions("series", pivot.series(), seenDimensions);
             }
         }
     }
@@ -557,14 +607,17 @@ public final class SpecValidator {
         return new SpecError(path, reason).toException(message);
     }
 
-    private static String countMessage(String channel, int min, int max) {
-        String name = switch (channel) {
+    private static String channelName(String channel) {
+        return switch (channel) {
             case "columns" -> "明细列";
             case "dimensions" -> "维度";
             case "series" -> "系列维度";
             case "measures" -> "度量";
             default -> channel;
         };
+    }
+
+    private static String countMessage(String name, int min, int max) {
         if (max == 0) {
             return "不能有" + name;
         }

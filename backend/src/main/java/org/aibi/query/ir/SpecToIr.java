@@ -2,7 +2,9 @@ package org.aibi.query.ir;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import org.aibi.common.type.DataType;
@@ -189,6 +191,9 @@ public final class SpecToIr {
 
     private static List<SortKey> toSorts(ResolvedSpec resolved) {
         ChartSpec spec = resolved.spec();
+        if (spec instanceof ChartSpec.Pivot pivot) {
+            return pivotSorts(pivot);
+        }
         List<ChartSpec.Sort> explicit = spec.allSorts();
         if (!explicit.isEmpty()) {
             if (explicit.size() > SpecValidator.MAX_SORTS) {
@@ -228,6 +233,26 @@ public final class SpecToIr {
                 throw new IllegalArgumentException("sort key not found in projection: " + sort);
             }
             keys.add(new SortKey(outputIndex, toDirection(sort.direction())));
+        }
+        return keys;
+    }
+
+    /**
+     * Pivot table (openapi.yaml {@code PivotSorts}, 架构 §2.6.5): always every row dimension, then every column
+     * dimension, in channel order. {@code sorts} only sets the direction of the dimensions it names, whatever its own
+     * order; the others are ascending. Matching subtotals to cells relies on this order.
+     */
+    private static List<SortKey> pivotSorts(ChartSpec.Pivot pivot) {
+        Map<Long, SortKey.Direction> directions = new HashMap<>();
+        for (ChartSpec.Sort sort : pivot.sorts()) {
+            directions.put(sort.fieldId(), toDirection(sort.direction()));
+        }
+        List<SortKey> keys = new ArrayList<>(pivot.dimensions().size() + pivot.series().size());
+        for (ChartSpec.Dimension row : pivot.dimensions()) {
+            keys.add(new SortKey(keys.size(), directions.getOrDefault(row.fieldId(), SortKey.Direction.ASC)));
+        }
+        for (ChartSpec.Dimension column : pivot.series()) {
+            keys.add(new SortKey(keys.size(), directions.getOrDefault(column.fieldId(), SortKey.Direction.ASC)));
         }
         return keys;
     }

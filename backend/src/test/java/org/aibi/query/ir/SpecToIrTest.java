@@ -9,6 +9,7 @@ import java.util.Optional;
 
 import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.query.plan.AstSqlGenerator;
 import org.aibi.query.request.ExtraFilter;
 import org.aibi.query.request.ExtraFilterException;
 import org.aibi.query.request.RowLimits;
@@ -154,6 +155,82 @@ class SpecToIrTest {
                 """);
 
         assertThat(ir.sorts()).containsExactly(SortKey.asc(0), SortKey.desc(1), SortKey.desc(2));
+    }
+
+    // ---- pivot table (openapi.yaml PivotSorts, 架构 §2.6.5) --------------------------------------
+
+    private static QueryIr pivot(String sorts) {
+        return toIr("""
+                {"specVersion": 1, "datasetId": 1, "chartType": "PIVOT",
+                 "dimensions": [{"fieldId": 101}, {"fieldId": 105}],
+                 "series": [{"fieldId": 102, "timeGrain": "QUARTER"}, {"fieldId": 103}],
+                 "measures": [{"fieldId": 104, "aggregation": "SUM"}, {"fieldId": 104, "aggregation": "AVG"}],
+                 "sorts": [%s]}
+                """.formatted(sorts));
+    }
+
+    @Test
+    void pivotWithoutSortsOrdersByAllRowsThenAllColumnsAscending() {
+        QueryIr ir = pivot("");
+
+        assertThat(ir.projection().outputs()).extracting(o -> o.column().name())
+                .containsExactly("region", "quantity", "order_date", "paid_at", "amount", "amount");
+        assertThat(ir.sorts()).containsExactly(SortKey.asc(0), SortKey.asc(1), SortKey.asc(2), SortKey.asc(3));
+    }
+
+    @Test
+    void pivotSortsOnlySetDirectionsWhateverTheirOrder() {
+        List<SortKey> expected = List.of(SortKey.asc(0), SortKey.desc(1), SortKey.desc(2), SortKey.asc(3));
+
+        assertThat(pivot("""
+                {"fieldId": 102, "direction": "DESC"}, {"fieldId": 105, "direction": "DESC"}
+                """).sorts()).isEqualTo(expected);
+        assertThat(pivot("""
+                {"fieldId": 105, "direction": "DESC"}, {"fieldId": 101, "direction": "ASC"},
+                {"fieldId": 102, "direction": "DESC"}
+                """).sorts()).isEqualTo(expected);
+    }
+
+    @Test
+    void pivotAcceptsOneSortKeyForEachOfItsFiveDimensions() {
+        QueryIr ir = toIr("""
+                {"specVersion": 1, "datasetId": 1, "chartType": "PIVOT",
+                 "dimensions": [{"fieldId": 101}, {"fieldId": 102}, {"fieldId": 103}],
+                 "series": [{"fieldId": 104}, {"fieldId": 105}],
+                 "measures": [{"fieldId": 104, "aggregation": "SUM"}],
+                 "sorts": [
+                   {"fieldId": 105, "direction": "DESC"}, {"fieldId": 104, "direction": "DESC"},
+                   {"fieldId": 103, "direction": "DESC"}, {"fieldId": 102, "direction": "DESC"},
+                   {"fieldId": 101, "direction": "DESC"}
+                 ]}
+                """);
+
+        assertThat(ir.sorts()).containsExactly(SortKey.desc(0), SortKey.desc(1), SortKey.desc(2), SortKey.desc(3),
+                SortKey.desc(4));
+    }
+
+    /** Both directions put nulls last on every database, so the cut at the limit is the same (US-22). */
+    @Test
+    void pivotSortsNullsLastInBothDirections() {
+        QueryIr ir = toIr("""
+                {"specVersion": 1, "datasetId": 1, "chartType": "PIVOT",
+                 "dimensions": [{"fieldId": 101}], "series": [{"fieldId": 105}],
+                 "measures": [{"fieldId": 104, "aggregation": "SUM"}],
+                 "sorts": [{"fieldId": 105, "direction": "DESC"}]}
+                """);
+
+        AstSqlGenerator generator = new AstSqlGenerator();
+        assertThat(generator.generate(ir, DatabaseKind.POSTGRESQL).sql())
+                .containsSubsequence("ORDER BY", " ASC NULLS LAST", " DESC NULLS LAST", "LIMIT");
+        for (DatabaseKind kind : List.of(DatabaseKind.MYSQL, DatabaseKind.MARIADB)) {
+            assertThat(generator.generate(ir, kind).sql())
+                    .containsSubsequence("ORDER BY", " IS NULL", " ASC", " IS NULL", " DESC", "LIMIT");
+        }
+    }
+
+    @Test
+    void pivotLimitDefaultsToMaxRows() {
+        assertThat(pivot("").limit()).isEqualTo(MAX_ROWS);
     }
 
     // ---- filters (AND + TemporalFilters) and ExtraFilter ----------------------------------------

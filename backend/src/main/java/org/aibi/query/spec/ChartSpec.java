@@ -19,7 +19,8 @@ import org.aibi.query.result.TimeGrain;
  * <p>Produced by {@link ChartSpecParser}: unknown properties are stripped and absent optional arrays are normalized to
  * {@code []}, so serializing any subtype back to JSON yields the normalized spec that the chart service persists.
  */
-public sealed interface ChartSpec permits ChartSpec.Table, ChartSpec.Bar, ChartSpec.Line, ChartSpec.Kpi, ChartSpec.Pie {
+public sealed interface ChartSpec permits ChartSpec.Table, ChartSpec.Bar, ChartSpec.Line, ChartSpec.Kpi, ChartSpec.Pie,
+        ChartSpec.Pivot {
 
     /** The only spec version defined in v1 (openapi.yaml {@code SpecVersion}). */
     int SPEC_VERSION = 1;
@@ -136,7 +137,16 @@ public sealed interface ChartSpec permits ChartSpec.Table, ChartSpec.Bar, ChartS
     record PieOptions(Boolean donut, Boolean showPercent) {
     }
 
-    // ---- the five chart spec shapes -------------------------------------------------------------
+    /**
+     * Pivot table options (openapi.yaml {@code PivotOptions}). {@code null} means not given: every {@code show*} then
+     * defaults to {@code true}. All but {@code pageSize} decide which levels are queried.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record PivotOptions(Boolean showRowTotals, Boolean showColumnTotals, Boolean showGrandTotal,
+            Boolean showSubtotals, Integer pageSize) {
+    }
+
+    // ---- the six chart spec shapes --------------------------------------------------------------
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record Table(
@@ -342,6 +352,59 @@ public sealed interface ChartSpec permits ChartSpec.Table, ChartSpec.Bar, ChartS
         @JsonIgnore
         public List<Measure> allMeasures() {
             return measures;
+        }
+    }
+
+    /**
+     * Pivot table (US-53): {@code dimensions} are the rows and {@code series} the columns, both outermost first.
+     * {@code sorts} is kept as given; it only sets directions, {@code SpecToIr} decides the actual order.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record Pivot(
+            int specVersion,
+            ChartType chartType,
+            long datasetId,
+            List<Dimension> dimensions,
+            List<Measure> measures,
+            List<Dimension> series,
+            List<Filter> filters,
+            List<Sort> sorts,
+            Long limit,
+            PivotOptions options) implements ChartSpec {
+
+        public Pivot {
+            if (chartType != ChartType.PIVOT) {
+                throw new IllegalArgumentException("chartType must be PIVOT");
+            }
+            dimensions = List.copyOf(dimensions);
+            measures = List.copyOf(measures);
+            series = List.copyOf(series);
+            filters = List.copyOf(filters);
+            sorts = List.copyOf(sorts);
+        }
+
+        @Override
+        @JsonIgnore
+        public List<Dimension> allDimensions() {
+            return dimensions;
+        }
+
+        @Override
+        @JsonIgnore
+        public List<Dimension> allSeries() {
+            return series;
+        }
+
+        @Override
+        @JsonIgnore
+        public List<Measure> allMeasures() {
+            return measures;
+        }
+
+        @Override
+        @JsonIgnore
+        public List<Sort> allSorts() {
+            return sorts;
         }
     }
 }
