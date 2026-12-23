@@ -10,11 +10,11 @@ import {
 import { ADMIN, BASE_URL } from '../support/env'
 import { uiLogin } from '../support/ui'
 
-// Manual release check (OP-10 / #424): runs only against the v1.2.0 release stack, started as
+// Manual release check (OP-10 / #482): runs only against the v1.3.0 release stack, started as
 // described in docker-compose.release.yml. The regular E2E run skips it.
 test.skip(!process.env.AIBI_RELEASE_BOOT_STARTED_MS, 'release smoke: set AIBI_RELEASE_BOOT_STARTED_MS')
 
-test('v1.2.0 fresh-volume login and ten concurrent dashboard viewers', async ({ browser, page, request }) => {
+test('v1.3.0 fresh-volume login and ten concurrent dashboard viewers', async ({ browser, page, request }) => {
   test.setTimeout(120_000)
   const health = await request.get('/api/health')
   expect(health.status()).toBe(200)
@@ -43,7 +43,7 @@ test('v1.2.0 fresh-volume login and ten concurrent dashboard viewers', async ({ 
     const dataset = await createTableDatasetApi(admin, source.id, source.schema, 'sales_orders')
     const chart = await createRegionAmountBarChartApi(admin, dataset, '按地区汇总销售额')
     const created = await admin.post('/api/dashboards', {
-      name: 'v1.2 发布验证仪表盘',
+      name: 'v1.3 发布验证仪表盘',
       layout: [{ chartId: chart.id, x: 0, y: 0, w: 8, h: 5 }],
       filters: [],
     })
