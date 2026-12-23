@@ -207,7 +207,7 @@ describe('dashboard layout helpers (US-61 / US-62)', () => {
       expect(cloneLayout([source])[0].crossFilter).toEqual(copy)
       expect(clampLayoutItem({ ...source, x: 99 })).toEqual({ ...makeItem(1, 6), crossFilter: copy })
       expect(normalizeLayout([source])[0].crossFilter).toEqual(copy)
-      expect(removeChartFromLayout([source, other], 2)[0].crossFilter).toEqual(copy)
+      expect(removeChartFromLayout([source, other, makeItem(3)], 3)[0].crossFilter).toEqual(copy)
       const appended = appendChartToLayout([source], 3)
       expect(appended.ok && appended.layout[0].crossFilter).toEqual(copy)
       const stopped = { ...source, crossFilter: { ...fromBackend, stale: true } }
@@ -234,6 +234,13 @@ describe('dashboard layout helpers (US-61 / US-62)', () => {
         areLayoutsEqual([source], withConfig({ ...fromBackend, fields: [{ fieldId: 101 }, { fieldId: 102, timeGrain: 'YEAR' }] })),
       ).toBe(false)
       expect(areLayoutsEqual([source], withConfig({ ...fromBackend, excludedChartIds: [] }))).toBe(false)
+    })
+
+    it('no longer excludes a chart once that is removed, and keeps the rest of the settings', () => {
+      const stopped = { ...source, crossFilter: { ...fromBackend, excludedChartIds: [2, 3], stale: true } }
+      const [left] = removeChartFromLayout([stopped, other, makeItem(3)], 2)
+      expect(left.crossFilter).toStrictEqual({ fields: copy.fields, excludedChartIds: [3], stale: true })
+      expect(stopped.crossFilter.excludedChartIds).toEqual([2, 3])
     })
 
     it('is saved without `stale` and without excluded charts that left the layout', () => {

@@ -92,17 +92,29 @@ export function cloneLayout(items: readonly DashboardLayoutItem[]): DashboardLay
   return items.map(cloneItem)
 }
 
+/** Copies of `items` whose cross filters exclude only charts among them. */
+function cloneWithinLayout(items: readonly DashboardLayoutItem[]): DashboardLayoutItem[] {
+  const chartIds = new Set(items.map((item) => item.chartId))
+  return items.map((item) => {
+    const copy = cloneItem(item)
+    if (!copy.crossFilter) return copy
+    const { excludedChartIds = [] } = copy.crossFilter
+    return {
+      ...copy,
+      crossFilter: { ...copy.crossFilter, excludedChartIds: excludedChartIds.filter((id) => chartIds.has(id)) },
+    }
+  })
+}
+
 /**
  * The layout as `PUT /api/dashboards/{id}` takes it: without the read-only `stale`, and with only
  * charts of this layout in `excludedChartIds` (the backend rejects others).
  */
 export function layoutForSave(items: readonly DashboardLayoutItem[]): DashboardLayoutItem[] {
-  const chartIds = new Set(items.map((item) => item.chartId))
-  return items.map((item) => {
-    const copy = cloneItem(item)
-    if (!copy.crossFilter) return copy
-    const { fields, excludedChartIds = [] } = copy.crossFilter
-    return { ...copy, crossFilter: { fields, excludedChartIds: excludedChartIds.filter((id) => chartIds.has(id)) } }
+  return cloneWithinLayout(items).map((item) => {
+    if (!item.crossFilter) return item
+    const { fields, excludedChartIds } = item.crossFilter
+    return { ...item, crossFilter: { fields, excludedChartIds } }
   })
 }
 
@@ -284,12 +296,15 @@ export function appendChartToLayout(
   }
 }
 
-/** Return a new layout array with `chartId` removed (immutable). */
+/**
+ * Return a new layout array with `chartId` removed (immutable), also from the `excludedChartIds` of the
+ * other charts: added back, it is filtered by them again, as with the dashboard filters.
+ */
 export function removeChartFromLayout(
   items: readonly DashboardLayoutItem[],
   chartId: number,
 ): DashboardLayoutItem[] {
-  return items.filter((item) => item.chartId !== chartId).map(cloneItem)
+  return cloneWithinLayout(items.filter((item) => item.chartId !== chartId))
 }
 
 /** True when two layouts contain the same items in the same order, coordinates and cross filters. */

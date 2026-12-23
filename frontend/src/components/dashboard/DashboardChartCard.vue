@@ -3,6 +3,8 @@
 // - Initial load and refresh read the saved spec and data, then publish one render snapshot.
 //   Filter changes only replace the data request, keeping any spec read already in progress.
 //   Newly added unsaved cards preview via `GET /api/charts/{chartId}/data`.
+// - A busy data source (`QUERY_BUSY`) is retried twice while the card keeps loading; a newer request or
+//   unmounting ends the retries with the request.
 // - Single-card errors never affect sibling cards.
 // - Clicks to filter other charts (US-64): the page keeps the selections; the card passes clicks on,
 //   and reports what it shows (`frame`) so the page can offer fields and label selections.
@@ -23,6 +25,7 @@ import ChartContainer, { type ChartError } from '../chart/ChartContainer.vue'
 import ErrorNotice from '../common/ErrorNotice.vue'
 import { rejectedCrossFilterSources, type ChartFrame } from './crossFilters'
 import { isStaleFilterIdError } from './filters'
+import { retryWhenBusy } from './retryWhenBusy'
 
 export interface StaleFiltersEvent {
   reason: 'ignored' | 'deleted'
@@ -102,16 +105,25 @@ async function fetchFrame(reloadSpec: boolean): Promise<void> {
 
   const { chartId, dashboardId, persisted, filterValues, crossFilters } = props
   const currentSpec = reloadSpec ? undefined : pendingSpec?.result ?? rendered.value?.spec
+  const specRead = Promise.resolve(currentSpec ?? fetchSpec(chartId))
+  // Without a spec there is nothing to draw: its error must not wait for data retries.
+  let specFailed = false
+  specRead.catch(() => (specFailed = true))
   const [spec, data] = await Promise.allSettled([
-    currentSpec ?? fetchSpec(chartId),
-    persisted
-      ? getDashboardChartData(
-          dashboardId,
-          chartId,
-          { filterValues, ...(crossFilters.length > 0 ? { crossFilters } : {}) },
-          c.signal,
-        )
-      : getChartData(chartId, c.signal),
+    specRead,
+    retryWhenBusy(
+      () =>
+        persisted
+          ? getDashboardChartData(
+              dashboardId,
+              chartId,
+              { filterValues, ...(crossFilters.length > 0 ? { crossFilters } : {}) },
+              c.signal,
+            )
+          : getChartData(chartId, c.signal),
+      c.signal,
+      () => !specFailed,
+    ),
   ])
   if (dataController !== c) return
   dataController = null
