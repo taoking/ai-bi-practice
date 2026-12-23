@@ -4,7 +4,7 @@ import { flushPromises, mount, type DOMWrapper, type VueWrapper } from '@vue/tes
 import { createPinia, setActivePinia } from 'pinia'
 import { ElOption, ElSelect } from 'element-plus'
 import { ApiError } from '../../../api/errors'
-import type { Dataset, Role } from '../../../api/types'
+import type { Dataset, ErrorCode, Role } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
 import {
@@ -454,14 +454,36 @@ describe('DatasetDetailView: preview tab (US-32)', () => {
     expect(api.previewDataset).toHaveBeenCalledTimes(2)
   })
 
-  it('502 QUERY_FAILED: says the source table may have changed, with the request ID', async () => {
-    api.previewDataset.mockRejectedValue(new ApiError(502, { code: 'QUERY_FAILED', message: '执行出错', requestId: 'req-9' }))
-    const w = await mountView()
+  /** Opens the preview tab with a failing preview and returns the rendered error. */
+  async function previewError(role: Role, dataset: Dataset, error: ApiError) {
+    api.previewDataset.mockRejectedValue(error)
+    const w = await mountView(role, dataset)
     await w.get('#tab-preview').trigger('click')
     await flushPromises()
-    const error = w.get('[data-testid="dataset-preview-error"]')
-    expect(error.text()).toContain('来源表可能已在数据源里被删除或修改')
-    expect(error.text()).toContain('req-9')
+    return w.get('[data-testid="dataset-preview-error"]')
+  }
+
+  it('table dataset, 502 QUERY_FAILED: says the source table may have changed, with the request ID', async () => {
+    const error = await previewError(
+      'EDITOR',
+      productsDataset,
+      new ApiError(502, { code: 'QUERY_FAILED', message: '执行出错', requestId: 'req-9' }),
+    )
+    expect(error.get('.error-notice__message').text()).toBe(
+      '查询失败，来源表可能已在数据源里被删除或修改。（执行出错）',
+    )
+    expect(error.get('[data-testid="request-id"]').text()).toBe('req-9')
+  })
+
+  // #386: a SQL dataset has no source table; the backend message already fits the role (PRD §2.4).
+  it.each<[string, Role, Dataset, number, ErrorCode, string]>([
+    ['EDITOR, QUERY_FAILED', 'EDITOR', sqlOrdersDatasetForEditor, 502, 'QUERY_FAILED', 'SQL 数据集查询失败（数据库错误码 22P02），请联系管理员处理'],
+    ['ADMIN, QUERY_FAILED', 'ADMIN', sqlOrdersDataset, 502, 'QUERY_FAILED', 'invalid input syntax for type integer: "abc"'],
+    ['EDITOR, SQL_NOT_ALLOWED', 'EDITOR', sqlOrdersDatasetForEditor, 422, 'SQL_NOT_ALLOWED', 'SQL 数据集的查询语句没有通过安全校验，请联系管理员处理'],
+  ])('SQL dataset, %s: only the backend message and the request ID', async (_, role, dataset, status, code, message) => {
+    const error = await previewError(role, dataset, new ApiError(status, { code, message, requestId: 'req-10' }))
+    expect(error.get('.error-notice__message').text()).toBe(message)
+    expect(error.get('[data-testid="request-id"]').text()).toBe('req-10')
   })
 
   it('all fields hidden: says there is nothing to show', async () => {
