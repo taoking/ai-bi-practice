@@ -29,6 +29,8 @@ import org.aibi.query.exec.QueryFailedDetails;
 import org.aibi.query.exec.SqlLocationContext;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
+import org.aibi.query.ir.PivotLevel;
+import org.aibi.query.ir.PivotLevels;
 import org.aibi.query.ir.Projection;
 import org.aibi.query.ir.QueryIr;
 import org.aibi.query.ir.SortKey;
@@ -285,6 +287,35 @@ public class QueryService {
         QueryIr ir = SpecToIr.toIr(resolved, extraFilters, properties.maxRows());
         return new ChartPlan(ir,
                 () -> datasources.find(dataset.datasourceId()).orElseThrow(QueryService::datasourceNotFound));
+    }
+
+    /**
+     * The queries of a pivot table, ready for {@link SqlGenerator}.
+     *
+     * @param levels in execution order, see {@link PivotLevels#of}
+     */
+    record PivotPlan(List<PivotLevel> levels, DatasourceHandle datasource) {
+    }
+
+    /**
+     * Steps 2 and 3 for a pivot table (架构 §2.6.5): the policy sees the finest level only, exactly once, and the other
+     * levels are derived from what it returns. Running a pivot table and showing its SQL both start here; nothing calls
+     * it yet, since {@code PIVOT} is closed ({@link #AVAILABLE_CHART_TYPES}).
+     *
+     * @param resolved a {@link ChartSpec.Pivot}
+     * @throws IllegalStateException as {@link #run(QueryIr, QueryContext)}, and when the policy changes what the finest
+     *                               level selects or how it is sorted: the levels could not be matched any more
+     */
+    PivotPlan planPivot(ResolvedSpec resolved, List<ExtraFilter> extraFilters, QueryContext ctx) {
+        if (!(resolved.spec() instanceof ChartSpec.Pivot pivot)) {
+            throw new IllegalArgumentException("not a pivot table: " + resolved.spec().chartType());
+        }
+        ChartPlan plan = planChart(resolved, extraFilters, ctx);
+        PolicedQuery finest = applyPolicy(plan.ir(), ctx, plan.lookup());
+        if (!finest.ir().projection().equals(plan.ir().projection()) || !finest.ir().sorts().equals(plan.ir().sorts())) {
+            throw new IllegalStateException("QueryPolicy must not change the projection or sorts of a pivot table");
+        }
+        return new PivotPlan(PivotLevels.of(pivot, finest.ir()), finest.datasource());
     }
 
     /**

@@ -1,0 +1,9 @@
+{
+  "description": "Pivot table, column totals: only the column dimensions, limit 200 / 3 measures (架构 §2.6.5)",
+  "columns": {"region": "STRING", "channel": "STRING", "order_date": "DATE", "order_time": "DATETIME", "amount": "DECIMAL", "customer_name": "STRING", "is_paid": "BOOLEAN"},
+  "source": {"schema": "sample", "table": "sales_orders"},
+  "projection": {"dimensions": [{"column": "order_time", "timeGrain": "QUARTER"}, {"column": "channel"}], "measures": [{"column": "amount", "aggregation": "SUM"}, {"column": "amount", "aggregation": "AVG"}, {"column": "customer_name", "aggregation": "COUNT_DISTINCT"}], "ranked": true},
+  "filter": {"op": "EQ", "column": "is_paid", "value": true},
+  "sorts": [{"output": 0, "direction": "ASC"}, {"output": 1, "direction": "ASC"}],
+  "limit": 66
+}

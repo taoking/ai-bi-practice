@@ -60,6 +60,17 @@ class AstTest {
     }
 
     @Test
+    void ranksOnlyOrderByAGroupByExpressionAndAreNotAggregated() {
+        Expr rank = new Expr.DenseRank(new OrderItem(REGION, OrderItem.Direction.ASC));
+
+        assertThat(new Select(List.of(REGION, rank), ORDERS, NONE, List.of(REGION), List.of(), OptionalInt.empty())
+                .projections()).containsExactly(REGION, rank);
+        assertThatThrownBy(() -> new Select(List.of(REGION, rank), ORDERS, NONE, List.of(), List.of(),
+                OptionalInt.empty())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Expr.Aggregate(Aggregation.MAX, rank)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void containsNeedsAStringAndInAtLeastOneValue() {
         assertThatThrownBy(() -> new Predicate.Contains(REGION, new Param(1L))).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new Predicate.In(REGION, List.of(), false)).isInstanceOf(IllegalArgumentException.class);
