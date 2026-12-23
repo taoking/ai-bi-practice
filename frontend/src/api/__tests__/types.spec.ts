@@ -24,10 +24,11 @@ describe('api/types aliases', () => {
     expectTypeOf<CurrentUser>().toEqualTypeOf<components['schemas']['CurrentUser']>()
     expectTypeOf<Role>().toEqualTypeOf<'ADMIN' | 'EDITOR' | 'VIEWER'>()
     expectTypeOf<ChartSpec['chartType']>().toEqualTypeOf<
-      'TABLE' | 'BAR' | 'LINE' | 'KPI' | 'PIE'
+      'TABLE' | 'BAR' | 'LINE' | 'KPI' | 'PIE' | 'PIVOT'
     >()
     expectTypeOf<'VERSION_CONFLICT'>().toExtend<ErrorCode>()
     expectTypeOf<'BACKEND_UNAVAILABLE'>().toExtend<ErrorCode>()
+    expectTypeOf<'PIVOT_TOO_MANY_COLUMNS'>().toExtend<ErrorCode>()
   })
 })
 

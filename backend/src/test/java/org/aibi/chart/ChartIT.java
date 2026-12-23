@@ -326,6 +326,19 @@ class ChartIT {
                 "specVersion", 1, "chartType", "SCATTER", "datasetId", ds.id())))),
                 "chartType", "INVALID_STRUCTURE");
 
+        // PIVOT is known but not available yet (CR-006): same answer when saving and previewing, and the list filter
+        // accepts it
+        Map<String, Object> pivotSpec = Map.of("specVersion", 1, "chartType", "PIVOT", "datasetId", ds.id(),
+                "dimensions", List.of(Map.of("fieldId", ds.field("region"))),
+                "measures", List.of(Map.of("fieldId", ds.field("amount"), "aggregation", "SUM")));
+        assertSpecInvalid(admin.send(postJson("/api/charts", Map.of("name", "pivot", "spec", pivotSpec))),
+                "chartType", "INVALID_STRUCTURE");
+        assertSpecInvalid(admin.send(postJson("/api/charts/preview", Map.of("spec", pivotSpec))),
+                "chartType", "INVALID_STRUCTURE");
+        assertSpecInvalid(admin.send(postJson("/api/charts/preview/sql", Map.of("spec", pivotSpec))),
+                "chartType", "INVALID_STRUCTURE");
+        assertThat(ok(admin.send(get("/api/charts?chartType=PIVOT"))).get("items")).isEmpty();
+
         // PIE is enabled from Sprint 4 (US-46): valid pie spec creates and queries cleanly
         JsonNode pieCreated = createChart(admin, "大区饼图", Map.of(
                 "specVersion", 1, "chartType", "PIE", "datasetId", ds.id(),

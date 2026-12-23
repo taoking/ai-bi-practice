@@ -18,6 +18,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /** Bind values as text, JSON form and redaction of the "view SQL" result (架构 §2.6.4, openapi.yaml GeneratedSql). */
@@ -85,14 +86,31 @@ class GeneratedSqlTest {
                  "sqlSha256": "0123456789abcdef"}
                 """));
 
-        GeneratedSql dashboard = new GeneratedSql(plain.sql(), plain.params(), plain.datasourceType(), plain.timezone(),
-                plain.limit(), plain.sqlSha256(), List.of("f-1"));
-        assertThat(JSON.readTree(JSON.writeValueAsString(dashboard)).get("ignoredFilterIds"))
-                .isEqualTo(JSON.readTree("[\"f-1\"]"));
-        GeneratedSql noneIgnored = new GeneratedSql(plain.sql(), plain.params(), plain.datasourceType(),
-                plain.timezone(), plain.limit(), plain.sqlSha256(), List.of());
+        JsonNode dashboard = JSON.readTree(JSON.writeValueAsString(plain.withIgnored(List.of("f-1"), List.of(3L))));
+        assertThat(dashboard.get("ignoredFilterIds")).isEqualTo(JSON.readTree("[\"f-1\"]"));
+        assertThat(dashboard.get("ignoredCrossFilterChartIds")).isEqualTo(JSON.readTree("[3]"));
+        assertThat(dashboard.has("additionalStatements")).isFalse();
+        GeneratedSql noneIgnored = plain.withIgnored(List.of(), List.of());
         assertThat(JSON.readTree(JSON.writeValueAsString(noneIgnored)).get("ignoredFilterIds"))
                 .isEqualTo(JSON.readTree("[]"));
+        assertThat(JSON.readTree(JSON.writeValueAsString(noneIgnored)).get("ignoredCrossFilterChartIds"))
+                .isEqualTo(JSON.readTree("[]"));
+    }
+
+    @Test
+    void additionalStatementsHaveTheContractFieldsAndSurviveWithIgnored() {
+        GeneratedSqlStatement total = new GeneratedSqlStatement(0, false, "SELECT ?",
+                List.of(GeneratedSqlParam.of(1, "华东")), 1, "fedcba9876543210");
+        GeneratedSql pivot = new GeneratedSql("SELECT 1", List.of(), DatabaseKind.MYSQL, "UTC", 100,
+                "0123456789abcdef", List.of(total), null, null);
+
+        assertThat(JSON.readTree(JSON.writeValueAsString(pivot)).get("additionalStatements"))
+                .isEqualTo(JSON.readTree("""
+                        [{"rowDimensionCount": 0, "bySeries": false, "sql": "SELECT ?",
+                          "params": [{"index": 1, "type": "STRING", "value": "华东"}], "limit": 1,
+                          "sqlSha256": "fedcba9876543210"}]"""));
+        assertThat(pivot.withIgnored(List.of("f-1"), List.of(3L))).isEqualTo(new GeneratedSql("SELECT 1", List.of(),
+                DatabaseKind.MYSQL, "UTC", 100, "0123456789abcdef", List.of(total), List.of("f-1"), List.of(3L)));
     }
 
     @Test
@@ -104,5 +122,7 @@ class GeneratedSqlTest {
 
         assertThat(param).hasToString("GeneratedSqlParam[index=1, type=STRING]");
         assertThat(generated).hasToString("GeneratedSql[length=" + sql.length() + ", params=1]");
+        assertThat(new GeneratedSqlStatement(1, true, sql, List.of(param), 100, "0123456789abcdef"))
+                .hasToString("GeneratedSqlStatement[length=" + sql.length() + ", params=1]");
     }
 }

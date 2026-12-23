@@ -18,6 +18,7 @@ import org.aibi.common.security.CurrentUser;
 import org.aibi.common.web.PageQuery;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.FieldValues;
+import org.aibi.query.result.PivotTotals;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.query.spec.ChartSpec;
@@ -81,6 +82,9 @@ class OpenApiExportIT {
     /** openapi.yaml {@code ScalarValue}: filter values inside {@code ChartSpec}. */
     static final List<String> SCALAR_TYPES = List.of("string", "number", "boolean");
 
+    /** Its {@code value} is a raw {@link JsonNode}, to tell a missing value from {@code null}. */
+    static final String CROSS_FILTER_SELECTION = "org.aibi.dashboard.DashboardRequests.CrossFilterSelectionInput";
+
     @LocalServerPort
     int port;
 
@@ -130,9 +134,14 @@ class OpenApiExportIT {
             }
         }
         assertThat(operationCount).isEqualTo(51);
-        JsonNode cell = api.at("/components/schemas/" + QueryResult.class.getName() + "/properties/rows/items/items/type");
-        assertThat(cell.isArray()).as("QueryResult cell type: %s", cell).isTrue();
-        assertThat(cell.values().stream().map(JsonNode::asString).toList()).containsExactlyElementsOf(CELL_TYPES);
+        for (Class<?> rows : List.of(QueryResult.class, PivotTotals.class)) {
+            JsonNode cell = api.at("/components/schemas/" + rows.getName() + "/properties/rows/items/items/type");
+            assertThat(cell.isArray()).as("%s cell type: %s", rows.getSimpleName(), cell).isTrue();
+            assertThat(cell.values().stream().map(JsonNode::asString).toList()).containsExactlyElementsOf(CELL_TYPES);
+        }
+        JsonNode selected = api.at("/components/schemas/" + CROSS_FILTER_SELECTION + "/properties/value/type");
+        assertThat(selected.isArray()).as("cross filter value type: %s", selected).isTrue();
+        assertThat(selected.values().stream().map(JsonNode::asString).toList()).containsExactlyElementsOf(CELL_TYPES);
         JsonNode scalar = api.at("/components/schemas/" + FieldValues.class.getName() + "/properties/values/items/type");
         assertThat(scalar.isArray()).as("FieldValues scalar type: %s", scalar).isTrue();
         assertThat(scalar.values().stream().map(JsonNode::asString).toList()).containsExactlyElementsOf(SCALAR_TYPES);
@@ -146,7 +155,7 @@ class OpenApiExportIT {
             assertThat(itemTypes.values().stream().map(JsonNode::asString).toList())
                     .containsExactlyElementsOf(CELL_TYPES);
         }
-        assertThat(api.at("/components/schemas/ChartSpec/oneOf")).hasSize(5);
+        assertThat(api.at("/components/schemas/ChartSpec/oneOf")).hasSize(6);
 
         Files.createDirectories(EXPORT.getParent());
         Files.writeString(EXPORT, response.body());
@@ -183,10 +192,16 @@ class OpenApiExportIT {
         @Bean
         OpenApiCustomizer queryResultCells() {
             return api -> {
-                Schema<?> result = api.getComponents().getSchemas().get(QueryResult.class.getName());
-                if (result != null) {
-                    Schema<?> row = result.getProperties().get("rows").getItems();
-                    row.setItems(new JsonSchema().types(new LinkedHashSet<>(CELL_TYPES)));
+                for (Class<?> rows : List.of(QueryResult.class, PivotTotals.class)) {
+                    Schema<?> result = api.getComponents().getSchemas().get(rows.getName());
+                    if (result != null) {
+                        Schema<?> row = result.getProperties().get("rows").getItems();
+                        row.setItems(new JsonSchema().types(new LinkedHashSet<>(CELL_TYPES)));
+                    }
+                }
+                Schema<?> selection = api.getComponents().getSchemas().get(CROSS_FILTER_SELECTION);
+                if (selection != null) {
+                    selection.getProperties().put("value", new JsonSchema().types(new LinkedHashSet<>(CELL_TYPES)));
                 }
                 Schema<?> fieldValues = api.getComponents().getSchemas().get(FieldValues.class.getName());
                 if (fieldValues != null) {
@@ -225,6 +240,7 @@ class OpenApiExportIT {
                 schemas.put("LineChartSpec", lineChartSpec());
                 schemas.put("KpiChartSpec", kpiChartSpec());
                 schemas.put("PieChartSpec", pieChartSpec());
+                schemas.put("PivotChartSpec", pivotChartSpec());
 
                 Map<String, String> mapping = new LinkedHashMap<>();
                 mapping.put("TABLE", "#/components/schemas/TableChartSpec");
@@ -232,6 +248,7 @@ class OpenApiExportIT {
                 mapping.put("LINE", "#/components/schemas/LineChartSpec");
                 mapping.put("KPI", "#/components/schemas/KpiChartSpec");
                 mapping.put("PIE", "#/components/schemas/PieChartSpec");
+                mapping.put("PIVOT", "#/components/schemas/PivotChartSpec");
 
                 Schema<?> chartSpec = new JsonSchema()
                         .oneOf(List.of(
@@ -239,7 +256,8 @@ class OpenApiExportIT {
                                 ref("BarChartSpec"),
                                 ref("LineChartSpec"),
                                 ref("KpiChartSpec"),
-                                ref("PieChartSpec")))
+                                ref("PieChartSpec"),
+                                ref("PivotChartSpec")))
                         .discriminator(new Discriminator().propertyName("chartType").mapping(mapping));
                 schemas.put("ChartSpec", chartSpec);
 
@@ -347,6 +365,28 @@ class OpenApiExportIT {
             props.put("dimensions", arrayOf(dimensionSchema()));
             props.put("measures", arrayOf(measureSchema()));
             props.put("filters", arrayOf(filterSchema()));
+            props.put("limit", intSchema());
+            props.put("options", objectSchema(optProps, List.of()));
+            return objectSchema(props, List.of("specVersion", "chartType", "datasetId", "dimensions", "measures"));
+        }
+
+        /** From the contract, not from a model: {@code ChartSpecParser} still rejects {@code PIVOT} (CR-006). */
+        private static Schema pivotChartSpec() {
+            Map<String, Schema> optProps = new LinkedHashMap<>();
+            optProps.put("showRowTotals", boolSchema());
+            optProps.put("showColumnTotals", boolSchema());
+            optProps.put("showGrandTotal", boolSchema());
+            optProps.put("showSubtotals", boolSchema());
+            optProps.put("pageSize", intEnum(List.of(20, 50, 100)));
+            Map<String, Schema> props = new LinkedHashMap<>();
+            props.put("specVersion", intSchema());
+            props.put("chartType", stringSchema());
+            props.put("datasetId", intSchema());
+            props.put("dimensions", arrayOf(dimensionSchema()));
+            props.put("measures", arrayOf(measureSchema()));
+            props.put("series", arrayOf(dimensionSchema()));
+            props.put("filters", arrayOf(filterSchema()));
+            props.put("sorts", arrayOf(sortSchema()));
             props.put("limit", intSchema());
             props.put("options", objectSchema(optProps, List.of()));
             return objectSchema(props, List.of("specVersion", "chartType", "datasetId", "dimensions", "measures"));

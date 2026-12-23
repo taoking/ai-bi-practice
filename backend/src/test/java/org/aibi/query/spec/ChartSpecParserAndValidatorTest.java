@@ -219,6 +219,16 @@ class ChartSpecParserAndValidatorTest {
                 });
     }
 
+    /** openapi {@code ChartType}: {@code PIVOT} is known but has no parser yet (CR-006), even without a restriction. */
+    @Test
+    void pivotIsRejectedAsInvalidStructure() {
+        assertSpecError("""
+                {"specVersion": 1, "datasetId": 1, "chartType": "PIVOT",
+                 "dimensions": [{"fieldId": 101}],
+                 "measures": [{"fieldId": 104, "aggregation": "SUM"}]}
+                """, "chartType", ChartSpecErrorReason.INVALID_STRUCTURE);
+    }
+
     // ---- R6～R19 semantics ----------------------------------------------------------------------
 
     @Test

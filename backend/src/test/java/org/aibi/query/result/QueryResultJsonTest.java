@@ -107,28 +107,44 @@ class QueryResultJsonTest {
                 .isEqualTo("{\"columns\":[],\"rows\":[],\"rowCount\":0,\"truncated\":false,\"limit\":0}");
     }
 
-    /** openapi.yaml: {@code ignoredFilterIds} appears only in dashboard chart data responses. */
+    /** openapi.yaml: {@code ignored*} appear only in dashboard chart data responses, {@code totals} only for pivots. */
     @Test
     void ignoredFilterIdsAreWrittenOnlyWhenSet() {
         QueryResult plain = new QueryResult(List.of(), List.of(), false, 0);
-        QueryResult none = new QueryResult(List.of(), List.of(), false, 0, List.of());
-        QueryResult some = new QueryResult(List.of(), List.of(), false, 0, List.of("f-region", "f_2"));
+        QueryResult none = new QueryResult(List.of(), List.of(), false, 0, null, List.of(), List.of());
+        QueryResult some = new QueryResult(List.of(), List.of(), false, 0, null,
+                List.of("f-region", "f_2"), List.of(3L));
 
         assertThat(plain.ignoredFilterIds()).isNull();
         assertThat(DEFAULT.readTree(DEFAULT.writeValueAsString(plain)).has("ignoredFilterIds")).isFalse();
         assertThat(DEFAULT.writeValueAsString(none)).isEqualTo(
-                "{\"columns\":[],\"rows\":[],\"rowCount\":0,\"truncated\":false,\"limit\":0,\"ignoredFilterIds\":[]}");
+                "{\"columns\":[],\"rows\":[],\"rowCount\":0,\"truncated\":false,\"limit\":0,\"ignoredFilterIds\":[],"
+                        + "\"ignoredCrossFilterChartIds\":[]}");
         JsonNode tree = DEFAULT.readTree(DEFAULT.writeValueAsString(some));
         assertThat(tree.propertyNames()).containsExactly("columns", "rows", "rowCount", "truncated", "limit",
-                "ignoredFilterIds");
+                "ignoredFilterIds", "ignoredCrossFilterChartIds");
+        assertThat(tree.get("ignoredCrossFilterChartIds").get(0).asLong()).isEqualTo(3L);
         assertThat(tree.get("ignoredFilterIds").get(0).asString()).isEqualTo("f-region");
         assertThat(tree.get("ignoredFilterIds").get(1).asString()).isEqualTo("f_2");
     }
 
     @Test
+    void totalsHaveTheContractFieldsTheCellFormOfRowsAndSurviveWithIgnored() {
+        QueryResult pivot = new QueryResult(List.of(), List.of(), true, 2, List.of(new PivotTotals(1, true, false,
+                List.of(Arrays.asList("华东", null, LocalDate.of(2026, 1, 1), new BigDecimal("1.234E-7"))))), null, null);
+
+        JsonNode tree = DEFAULT.readTree(DEFAULT.writeValueAsString(pivot));
+        assertThat(tree.propertyNames()).containsExactly("columns", "rows", "rowCount", "truncated", "limit", "totals");
+        assertThat(OTHER.writeValueAsString(pivot.totals())).isEqualTo("[{\"rowDimensionCount\":1,\"bySeries\":true,"
+                + "\"truncated\":false,\"rows\":[[\"华东\",null,\"2026-01-01\",0.0000001234]]}]");
+        assertThat(pivot.withIgnored(List.of("f1"), List.of(3L)))
+                .isEqualTo(new QueryResult(List.of(), List.of(), true, 2, pivot.totals(), List.of("f1"), List.of(3L)));
+    }
+
+    @Test
     void ignoredFilterIdsAreCopied() {
         List<String> ids = new ArrayList<>(List.of("f1"));
-        QueryResult result = new QueryResult(List.of(), List.of(), false, 0, ids);
+        QueryResult result = new QueryResult(List.of(), List.of(), false, 0, null, ids, null);
         ids.add("f2");
 
         assertThat(result.ignoredFilterIds()).containsExactly("f1");
