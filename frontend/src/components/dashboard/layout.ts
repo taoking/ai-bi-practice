@@ -1,6 +1,7 @@
 // Pure 12-column dashboard grid layout helpers (PRD US-61, US-62; openapi.yaml DashboardLayoutItem;
 // 数据模型 §5.2). All functions are pure and never mutate caller-owned arrays or items.
 import type { DashboardLayoutItem } from '../../api/types'
+import { areCrossFiltersEqual, cloneCrossFilter } from './crossFilters'
 
 /** Contract bounds from openapi.yaml `DashboardLayoutItem` and `DashboardWriteFields.layout`. */
 export const GRID_COLUMNS = 12
@@ -70,6 +71,11 @@ function isPositiveInt(value: number): boolean {
   return Number.isInteger(value) && value >= 1
 }
 
+/** The `crossFilter` key of a copied item; left out when it is off, which means the same as `null`. */
+function crossFilterOf(item: DashboardLayoutItem): Pick<DashboardLayoutItem, 'crossFilter'> {
+  return item.crossFilter ? { crossFilter: cloneCrossFilter(item.crossFilter) } : {}
+}
+
 function cloneItem(item: DashboardLayoutItem): DashboardLayoutItem {
   return {
     chartId: item.chartId,
@@ -77,20 +83,40 @@ function cloneItem(item: DashboardLayoutItem): DashboardLayoutItem {
     y: item.y,
     w: item.w,
     h: item.h,
+    ...crossFilterOf(item),
   }
+}
+
+/** Deep copy, so draft edits never reach the saved dashboard. */
+export function cloneLayout(items: readonly DashboardLayoutItem[]): DashboardLayoutItem[] {
+  return items.map(cloneItem)
+}
+
+/**
+ * The layout as `PUT /api/dashboards/{id}` takes it: without the read-only `stale`, and with only
+ * charts of this layout in `excludedChartIds` (the backend rejects others).
+ */
+export function layoutForSave(items: readonly DashboardLayoutItem[]): DashboardLayoutItem[] {
+  const chartIds = new Set(items.map((item) => item.chartId))
+  return items.map((item) => {
+    const copy = cloneItem(item)
+    if (!copy.crossFilter) return copy
+    const { fields, excludedChartIds = [] } = copy.crossFilter
+    return { ...copy, crossFilter: { fields, excludedChartIds: excludedChartIds.filter((id) => chartIds.has(id)) } }
+  })
 }
 
 /**
  * Clamp a single layout item into valid `DashboardLayoutItem` integer bounds:
  * `2 <= w <= 12`, `2 <= h <= 24`, `0 <= x <= 12 - w` (implies `0 <= x <= 10` and `x + w <= 12`),
- * and `0 <= y <= 1000`.
+ * and `0 <= y <= 1000`. `crossFilter` is kept as it is.
  */
 export function clampLayoutItem(item: DashboardLayoutItem): DashboardLayoutItem {
   const w = clampInt(item.w, GRID_MIN_W, GRID_MAX_W)
   const h = clampInt(item.h, GRID_MIN_H, GRID_MAX_H)
   const x = clampInt(item.x, GRID_MIN_X, GRID_COLUMNS - w)
   const y = clampInt(item.y, GRID_MIN_Y, GRID_MAX_Y)
-  return { chartId: item.chartId, x, y, w, h }
+  return { chartId: item.chartId, x, y, w, h, ...crossFilterOf(item) }
 }
 
 /**
@@ -266,7 +292,7 @@ export function removeChartFromLayout(
   return items.filter((item) => item.chartId !== chartId).map(cloneItem)
 }
 
-/** True when two layouts contain the same items in the same order with identical coordinates. */
+/** True when two layouts contain the same items in the same order, coordinates and cross filters. */
 export function areLayoutsEqual(
   a: readonly DashboardLayoutItem[],
   b: readonly DashboardLayoutItem[],
@@ -280,7 +306,8 @@ export function areLayoutsEqual(
       left.x !== right.x ||
       left.y !== right.y ||
       left.w !== right.w ||
-      left.h !== right.h
+      left.h !== right.h ||
+      !areCrossFiltersEqual(left.crossFilter, right.crossFilter)
     ) {
       return false
     }

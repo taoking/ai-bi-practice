@@ -8,7 +8,9 @@
 // - Auto-recovers when chart data returns `ignoredFilterIds` or stale-filterId 400 (with loop guard).
 // - "查看 SQL" on each card (US-94, 架构 §3.4): sends every filter that has a value, so the dialog can
 //   name those not applying to the chart. Its response or error never triggers the auto-recovery above.
-import { computed, getCurrentInstance, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
+// - Clicking a chart filters the others (US-64, 架构 §3.4): the selections live here only, one per source
+//   chart. In edit mode they are set aside: nothing can be clicked and no request carries them.
+import { computed, getCurrentInstance, onBeforeUnmount, reactive, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElInput, ElMessage, ElTag } from 'element-plus'
 import { getChartSql } from '../../api/endpoints/charts'
@@ -23,15 +25,18 @@ import type {
   CellValue,
   ChartSummary,
   ChartType,
+  CrossFilterInput,
+  CrossFilterSelection,
   Dashboard,
   DashboardChartSummary,
+  DashboardCrossFilter,
   DashboardFilter,
   DashboardFilterId,
   DashboardLayoutItem,
   FilterValueInput,
   Id,
 } from '../../api/types'
-import { chartTypes } from '../../charts/index'
+import { chartTypes, sameSelections } from '../../charts/index'
 import ViewSqlDialog, { type ViewSqlRequest } from '../../components/chart/ViewSqlDialog.vue'
 import {
   activeFilterValues,
@@ -41,15 +46,28 @@ import {
   areLayoutsEqual,
   chartFilterValuesForChart,
   cloneFilters,
+  cloneLayout,
+  CrossFilterBar,
+  CrossFilterDialog,
+  crossFiltersForChart,
+  crossFiltersForSql,
   DashboardChartCard,
   DashboardGrid,
+  describeSelections,
   FilterBar,
   FilterConfigDialog,
   initialFilterValueMap,
+  isCrossFilterActive,
+  layoutForSave,
+  MAX_CROSS_FILTER_SOURCES,
   pruneExcludedChartIds,
   reconcileFilterValueMap,
+  reconcileSelections,
   removeChartFromLayout,
   validateLayout,
+  type ChartFrame,
+  type ChartSelection,
+  type CrossFilterTag,
   type StaleFiltersEvent,
 } from '../../components/dashboard'
 import { useUnsavedGuard } from '../../components/sql/useUnsavedGuard'
@@ -97,18 +115,26 @@ const draftChartMap = reactive(new Map<Id, DashboardChartSummary>())
 // Runtime filter values (in memory only; never persisted to URL, PRD US-63).
 const filterValues = shallowRef(new Map<DashboardFilterId, CellValue[]>())
 
+// What is selected on each source chart, in the order of the clicks (in memory only, US-64).
+const chartSelections = shallowRef<ReadonlyMap<Id, ChartSelection>>(new Map())
+
+/** What each card shows now. Raw values: chart results can be large. */
+const chartFrames = shallowReactive(new Map<Id, ChartFrame>())
+
 // Per-chart manual refresh counters.
 const chartRefreshKeys = reactive<Record<number, number>>({})
 
 // Modal visibility.
 const addChartOpen = ref(false)
 const filterConfigOpen = ref(false)
+/** The chart whose cross filter dialog is open. */
+const crossFilterChartId = ref<Id | null>(null)
 const viewSqlRequest = shallowRef<ViewSqlRequest | null>(null)
 
 let loadController: AbortController | null = null
 let disposed = false
 
-// Anti-infinite-loop state for stale-filter auto-reload.
+// Anti-infinite-loop state for the auto-reload after the filter or cross filter configuration changed.
 let staleReloadController: AbortController | null = null
 let staleReloadedVersion: number | null = null
 
@@ -194,10 +220,6 @@ if (instance?.appContext.config.globalProperties.$router) {
   })
 }
 
-function cloneLayout(items: readonly DashboardLayoutItem[]): DashboardLayoutItem[] {
-  return items.map((i) => ({ chartId: i.chartId, x: i.x, y: i.y, w: i.w, h: i.h }))
-}
-
 function initDraftsFrom(d: Dashboard): void {
   draftName.value = d.name
   draftDescription.value = d.description ?? ''
@@ -207,6 +229,7 @@ function initDraftsFrom(d: Dashboard): void {
   for (const c of d.charts) {
     draftChartMap.set(c.id, c)
   }
+  crossFilterChartId.value = null
   clearFieldErrors()
   saveError.value = null
 }
@@ -219,6 +242,7 @@ function applyDashboard(loaded: Dashboard, options: { resetFilterValues?: boolea
   } else {
     filterValues.value = reconcileFilterValueMap(prevFilters, loaded.filters, filterValues.value)
   }
+  chartSelections.value = reconcileSelections(chartSelections.value, loaded.layout)
   if (isEditing.value) {
     initDraftsFrom(loaded)
   }
@@ -244,6 +268,95 @@ function filterValuesForChart(chartId: Id): FilterValueInput[] {
   return chartFilterValuesForChart(dashboard.value?.filters ?? [], filterValues.value, summary)
 }
 
+// ---- Cross filtering (US-64) ----
+
+/** The selections in effect: none in edit mode. */
+const activeSelections = computed<ChartSelection[]>(() =>
+  isEditing.value ? [] : [...chartSelections.value.values()],
+)
+
+/** Some chart can be clicked: the bar has its place even before the first click. */
+const showCrossFilterBar = computed(
+  () => !isEditing.value && (dashboard.value?.layout ?? []).some((item) => isCrossFilterActive(item.crossFilter)),
+)
+
+const crossFilterTags = computed<CrossFilterTag[]>(() =>
+  activeSelections.value.map(({ sourceChartId, selections, label }) => {
+    const frame = chartFrames.get(sourceChartId)
+    const name = chartSummaryMap.value.get(sourceChartId)?.name ?? `图表 #${sourceChartId}`
+    return {
+      sourceChartId,
+      text: `${label}（来自：${name}）`,
+      missing:
+        frame !== undefined &&
+        chartTypes.has(frame.spec.chartType) &&
+        !chartTypes.showsSelection(frame.spec, frame.result, selections),
+    }
+  }),
+)
+
+function crossFiltersOf(chartId: Id): CrossFilterInput[] {
+  return crossFiltersForChart(activeSelections.value, dashboard.value?.layout ?? [], chartSummaryMap.value, chartId)
+}
+
+function selectionOf(chartId: Id): CrossFilterSelection[] | null {
+  return isEditing.value ? null : (chartSelections.value.get(chartId)?.selections ?? null)
+}
+
+function onChartFrame(chartId: Id, frame: ChartFrame | null): void {
+  if (frame) chartFrames.set(chartId, frame)
+  else chartFrames.delete(chartId)
+}
+
+/** Selects a part of a chart instead of the one selected before; the same part again cancels it. */
+function onPointSelect(sourceChartId: Id, selections: CrossFilterSelection[]): void {
+  if (isEditing.value) return
+  const current = chartSelections.value.get(sourceChartId)
+  if (current && sameSelections(current.selections, selections)) {
+    clearSelections([sourceChartId])
+    return
+  }
+  if (!current && chartSelections.value.size >= MAX_CROSS_FILTER_SOURCES) {
+    ElMessage.warning(`最多在 ${MAX_CROSS_FILTER_SOURCES} 张图表上同时选择，请先取消一个`)
+    return
+  }
+  const label = describeSelections(selections, chartFrames.get(sourceChartId)?.result.columns ?? [])
+  chartSelections.value = new Map(chartSelections.value).set(sourceChartId, { sourceChartId, selections, label })
+}
+
+/** Whether there was anything to clear. */
+function clearSelections(sourceChartIds: readonly Id[]): boolean {
+  const next = new Map(chartSelections.value)
+  const cleared = sourceChartIds.filter((id) => next.delete(id)).length > 0
+  if (cleared) chartSelections.value = next
+  return cleared
+}
+
+const crossFilterChart = computed<DashboardChartSummary | null>(() =>
+  canChangeDraft.value && crossFilterChartId.value !== null
+    ? (chartSummaryMap.value.get(crossFilterChartId.value) ?? null)
+    : null,
+)
+
+const crossFilterDraft = computed<DashboardCrossFilter | null>(
+  () => draftLayout.value.find((item) => item.chartId === crossFilterChartId.value)?.crossFilter ?? null,
+)
+
+function crossFilterButton(item: DashboardLayoutItem): { text: string; type?: 'primary' | 'warning' } {
+  if (!item.crossFilter) return { text: '联动' }
+  return item.crossFilter.stale ? { text: '联动：已停用', type: 'warning' } : { text: '联动：开', type: 'primary' }
+}
+
+function openCrossFilter(chartId: Id): void {
+  if (canChangeDraft.value) crossFilterChartId.value = chartId
+}
+
+function onCrossFilterUpdate(crossFilter: DashboardCrossFilter | null): void {
+  const chartId = crossFilterChartId.value
+  if (!canChangeDraft.value || chartId === null) return
+  draftLayout.value = draftLayout.value.map((item) => (item.chartId === chartId ? { ...item, crossFilter } : item))
+}
+
 async function stripEditQuery(): Promise<void> {
   await unsavedGuard.runWithoutGuard(() =>
     router.replace({ path: `/dashboards/${props.dashboardId}`, query: {} }),
@@ -266,7 +379,7 @@ async function handleAppendNewChart(loaded: Dashboard, chartId: Id): Promise<voi
     const saved = await updateDashboard(loaded.id, {
       name: loaded.name,
       description: loaded.description ?? null,
-      layout: appended.layout,
+      layout: layoutForSave(appended.layout),
       filters: loaded.filters,
       version: loaded.version,
     })
@@ -359,6 +472,7 @@ watch(
   () => {
     dashboard.value = null
     viewSqlRequest.value = null
+    chartSelections.value = new Map()
     isEditing.value = false
     draftChartMap.clear()
     void load({ resetFilterValues: true })
@@ -490,13 +604,14 @@ async function save(): Promise<void> {
   saving.value = true
   addChartOpen.value = false
   filterConfigOpen.value = false
+  crossFilterChartId.value = null
   saveError.value = null
   clearFieldErrors()
   try {
     const saved = await updateDashboard(current.id, {
       name,
       description: description === '' ? null : description,
-      layout: cloneLayout(draftLayout.value),
+      layout: layoutForSave(draftLayout.value),
       filters: sanitizedFilters,
       version: current.version,
     })
@@ -536,7 +651,8 @@ async function removeDashboard(): Promise<void> {
   }
 }
 
-// ---- Stale filter auto-recovery (ignoredFilterIds / 400 VALIDATION_FAILED / 404 DASHBOARD_FILTER) ----
+// ---- Auto-recovery from a changed configuration: filters (ignoredFilterIds / 400 VALIDATION_FAILED /
+// 404 DASHBOARD_FILTER) and cross filters (ignoredCrossFilterChartIds / 400 VALIDATION_FAILED) ----
 
 function cancelStaleFilterReload(): void {
   staleReloadController?.abort()
@@ -544,8 +660,19 @@ function cancelStaleFilterReload(): void {
   staleReloadedVersion = null
 }
 
-async function recoverStaleFilters(_event?: StaleFiltersEvent | DashboardFilterId): Promise<void> {
+function recoverStaleFilters(_event?: StaleFiltersEvent | DashboardFilterId): void {
   void _event
+  void reloadChangedConfig('筛选配置已变化，正在刷新仪表盘')
+}
+
+function recoverStaleCrossFilters(sourceChartIds: Id[]): void {
+  // A chart's dimensions can change without a new dashboard version, so the version must not block
+  // this reload. It cannot loop: it takes a selection that was still there, and those come from clicks.
+  const cleared = clearSelections(sourceChartIds)
+  void reloadChangedConfig('联动配置已变化，已取消相关的选择，正在刷新仪表盘', cleared)
+}
+
+async function reloadChangedConfig(notice: string, sameVersionAgain = false): Promise<void> {
   const current = dashboard.value
   if (!current || staleReloadController || saving.value) return
 
@@ -555,14 +682,14 @@ async function recoverStaleFilters(_event?: StaleFiltersEvent | DashboardFilterI
   }
 
   // Loop guard: allow at most one automatic reload per dashboard version.
-  if (staleReloadedVersion === current.version) {
+  if (!sameVersionAgain && staleReloadedVersion === current.version) {
     return
   }
 
   const c = new AbortController()
   staleReloadController = c
   staleReloadedVersion = current.version
-  ElMessage.info('筛选配置已变化，正在刷新仪表盘')
+  ElMessage.info(notice)
   try {
     const loaded = await getDashboard(current.id, c.signal)
     if (disposed || staleReloadController !== c || dashboard.value !== current) return
@@ -598,10 +725,13 @@ function openViewSql(chartId: Id): void {
     return
   }
   const values = activeFilterValues(current.filters, filterValues.value)
+  const crossFilters = crossFiltersForSql(activeSelections.value, chartId)
+  const body = { filterValues: values, ...(crossFilters.length > 0 ? { crossFilters } : {}) }
   viewSqlRequest.value = {
     chartName,
     filters: current.filters,
-    load: (signal) => getDashboardChartSql(current.id, chartId, { filterValues: values }, signal),
+    charts: current.charts,
+    load: (signal) => getDashboardChartSql(current.id, chartId, body, signal),
   }
 }
 
@@ -825,6 +955,12 @@ function openChartDetail(chartId: Id): void {
         @configure="openFilterConfig"
       />
 
+      <cross-filter-bar
+        v-if="showCrossFilterBar"
+        :tags="crossFilterTags"
+        @remove="clearSelections([$event])"
+      />
+
       <dashboard-grid
         :model-value="activeLayout"
         :editable="canChangeDraft"
@@ -896,7 +1032,10 @@ function openChartDetail(chartId: Id): void {
               未保存
             </el-tag>
           </div>
-          <div class="dashboard-view__card-actions">
+          <div
+            class="dashboard-view__card-actions"
+            :class="{ 'dashboard-view__card-actions--wrap': isEditing }"
+          >
             <el-button
               link
               size="small"
@@ -928,6 +1067,17 @@ function openChartDetail(chartId: Id): void {
               v-if="isEditing"
               link
               size="small"
+              :type="crossFilterButton(item).type"
+              :disabled="!canChangeDraft"
+              :data-test="`card-cross-filter-${item.chartId}`"
+              @click="openCrossFilter(item.chartId)"
+            >
+              {{ crossFilterButton(item).text }}
+            </el-button>
+            <el-button
+              v-if="isEditing"
+              link
+              size="small"
               type="danger"
               :disabled="!canChangeDraft"
               :data-test="`card-remove-${item.chartId}`"
@@ -943,9 +1093,16 @@ function openChartDetail(chartId: Id): void {
             :dashboard-id="dashboard.id"
             :chart-id="item.chartId"
             :filter-values="filterValuesForChart(item.chartId)"
+            :cross-filters="crossFiltersOf(item.chartId)"
+            :selectable="!isEditing && isCrossFilterActive(item.crossFilter)"
+            :selected="selectionOf(item.chartId)"
+            :cross-filter-stale="Boolean(item.crossFilter?.stale)"
             :persisted="persistedChartIds.has(item.chartId)"
             :refresh-key="chartRefreshKeys[item.chartId] ?? 0"
             @stale-filters="recoverStaleFilters"
+            @stale-cross-filters="recoverStaleCrossFilters"
+            @point-select="onPointSelect(item.chartId, $event)"
+            @frame="onChartFrame(item.chartId, $event)"
           />
         </template>
       </dashboard-grid>
@@ -964,6 +1121,15 @@ function openChartDetail(chartId: Id): void {
         :layout-chart-ids="activeLayoutChartIds"
         @save="onSaveFilters"
         @close="filterConfigOpen = false"
+      />
+
+      <cross-filter-dialog
+        :chart="crossFilterChart"
+        :cross-filter="crossFilterDraft"
+        :frame="crossFilterChart ? (chartFrames.get(crossFilterChart.id) ?? null) : null"
+        :charts="activeCharts"
+        @update="onCrossFilterUpdate"
+        @close="crossFilterChartId = null"
       />
 
       <view-sql-dialog
@@ -1111,6 +1277,14 @@ function openChartDetail(chartId: Id): void {
   flex: none;
   align-items: center;
   gap: 8px;
+}
+
+/* Edit mode has one more button: on cards too narrow for one row, wrap instead of cutting it off. */
+.dashboard-view__card-actions--wrap {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 8px;
 }
 
 .dashboard-view__card-actions .el-button + .el-button {

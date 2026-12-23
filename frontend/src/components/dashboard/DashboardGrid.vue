@@ -78,7 +78,8 @@ function stampItemAttrs(el: HTMLElement, item: DashboardLayoutItem): void {
   el.setAttribute('data-h', String(item.h))
 }
 
-function readNodeItem(chartId: number, node: GridStackNode | undefined, fallback: DashboardLayoutItem): DashboardLayoutItem {
+/** `item` at the position GridStack has it; GridStack knows nothing but the position. */
+function readNodeItem(node: GridStackNode | undefined, item: DashboardLayoutItem): DashboardLayoutItem {
   if (
     !node ||
     node.x === undefined ||
@@ -86,10 +87,10 @@ function readNodeItem(chartId: number, node: GridStackNode | undefined, fallback
     node.w === undefined ||
     node.h === undefined
   ) {
-    return clampLayoutItem(fallback)
+    return clampLayoutItem(item)
   }
   return clampLayoutItem({
-    chartId,
+    ...item,
     x: node.x,
     y: node.y,
     w: node.w,
@@ -116,7 +117,7 @@ function refreshDomAttributesFromGrid(items: readonly DashboardLayoutItem[]): vo
   for (const item of items) {
     const el = itemEls.get(item.chartId)
     if (!el) continue
-    const actual = readNodeItem(item.chartId, el.gridstackNode, item)
+    const actual = readNodeItem(el.gridstackNode, item)
     stampItemAttrs(el, actual)
   }
 }
@@ -213,7 +214,7 @@ function syncLayoutToGrid(items: readonly DashboardLayoutItem[]): void {
 function getLayout(): DashboardLayoutItem[] {
   return normalizedItems.value.map((item) => {
     const el = itemEls.get(item.chartId)
-    return readNodeItem(item.chartId, el?.gridstackNode, item)
+    return readNodeItem(el?.gridstackNode, item)
   })
 }
 
@@ -224,7 +225,7 @@ function handleGridChange(): void {
   const nextLayout = normalizedItems.value.map((item) => {
     const el = itemEls.get(item.chartId)
     const node = el?.gridstackNode
-    const actual = readNodeItem(item.chartId, node, item)
+    const actual = readNodeItem(node, item)
     if (el) {
       stampItemAttrs(el, actual)
       if (

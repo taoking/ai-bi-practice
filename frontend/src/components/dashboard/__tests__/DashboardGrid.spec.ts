@@ -293,6 +293,35 @@ describe('DashboardGrid (US-61 / DB-02)', () => {
     w.unmount()
   })
 
+  it('keeps crossFilter when a card is moved, pushed away or another one is removed (US-64)', async () => {
+    const crossFilter = { fields: [{ fieldId: 101 }], excludedChartIds: [2], stale: true }
+    const w = mount(DashboardGrid, {
+      props: {
+        modelValue: [
+          { chartId: 1, x: 0, y: 0, w: 6, h: 4, crossFilter },
+          { chartId: 2, x: 6, y: 0, w: 6, h: 4 },
+          { chartId: 3, x: 0, y: 4, w: 6, h: 4, crossFilter: { fields: [{ fieldId: 102 }], excludedChartIds: [] } },
+        ],
+        editable: true,
+      },
+      attachTo: document.body,
+    })
+    await flushPromises()
+
+    getGridEl(w.element).gridstack!.update(getItemEl(w.element, 1), { h: 5 })
+    await nextTick()
+    await flushPromises()
+    const [moved] = w.emitted<[DashboardLayoutItem[]]>('update:modelValue')!.at(-1)!
+    expect(moved[0]).toMatchObject({ h: 5, crossFilter })
+    expect(moved[1].crossFilter).toBeUndefined()
+    expect(moved[2]).toMatchObject({ y: 5, crossFilter: { fields: [{ fieldId: 102 }] } })
+
+    w.vm.removeChart(2)
+    const [remaining] = w.emitted<[DashboardLayoutItem[]]>('update:modelValue')!.at(-1)!
+    expect(remaining.map((i) => i.crossFilter?.fields[0].fieldId)).toEqual([101, 102])
+    w.unmount()
+  })
+
   it('removes a card in edit mode via slot remove() and cleanly unmounts its teleported subtree', async () => {
     const unmountedIds: number[] = []
     let currentLayout: DashboardLayoutItem[] = [

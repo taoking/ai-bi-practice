@@ -1,8 +1,20 @@
 export { default as AddChartDialog } from './AddChartDialog.vue'
+export { default as CrossFilterBar, type CrossFilterTag } from './CrossFilterBar.vue'
+export { default as CrossFilterDialog } from './CrossFilterDialog.vue'
 export { default as DashboardChartCard, type StaleFiltersEvent } from './DashboardChartCard.vue'
 export { default as DashboardGrid } from './DashboardGrid.vue'
 export { default as FilterBar } from './FilterBar.vue'
 export { default as FilterConfigDialog } from './FilterConfigDialog.vue'
+export {
+  crossFiltersForChart,
+  crossFiltersForSql,
+  describeSelections,
+  isCrossFilterActive,
+  MAX_CROSS_FILTER_SOURCES,
+  reconcileSelections,
+  type ChartFrame,
+  type ChartSelection,
+} from './crossFilters'
 export {
   activeFilterValues,
   affectedChartIds,
@@ -37,6 +49,7 @@ export {
   areLayoutsEqual,
   appendChartToLayout,
   clampLayoutItem,
+  cloneLayout,
   computeAppendPosition,
   DEFAULT_CELL_HEIGHT,
   DEFAULT_GRID_MARGIN,
@@ -53,6 +66,7 @@ export {
   GRID_MIN_X,
   GRID_MIN_Y,
   isValidLayout,
+  layoutForSave,
   normalizeLayout,
   removeChartFromLayout,
   validateLayout,

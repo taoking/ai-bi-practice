@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import type { DashboardLayoutItem } from '../../../api/types'
+import type { DashboardCrossFilter, DashboardLayoutItem } from '../../../api/types'
 import {
   appendChartToLayout,
   areLayoutsEqual,
   clampLayoutItem,
+  cloneLayout,
   computeAppendPosition,
   DEFAULT_ITEM_H,
   DEFAULT_ITEM_W,
   GRID_MAX_ITEMS,
   isValidLayout,
+  layoutForSave,
   normalizeLayout,
   removeChartFromLayout,
   validateLayout,
@@ -187,6 +189,58 @@ describe('dashboard layout helpers (US-61 / US-62)', () => {
       expect(areLayoutsEqual(a, [makeItem(1, 0, 0, 8, 4), makeItem(2, 6, 0, 6, 4)])).toBe(false)
       expect(areLayoutsEqual(a, [makeItem(2, 6, 0, 6, 4), makeItem(1, 0, 0, 6, 4)])).toBe(false)
       expect(areLayoutsEqual(a, [makeItem(1, 0, 0, 6, 4)])).toBe(false)
+    })
+  })
+
+  describe('crossFilter (US-64)', () => {
+    /** As the backend sends it: `null` for "no grain", `stale` always there. */
+    const fromBackend = {
+      fields: [{ fieldId: 101, timeGrain: null }, { fieldId: 102, timeGrain: 'MONTH' }],
+      excludedChartIds: [2],
+      stale: false,
+    } as unknown as DashboardCrossFilter
+    const copy = { fields: [{ fieldId: 101 }, { fieldId: 102, timeGrain: 'MONTH' }], excludedChartIds: [2] }
+    const source: DashboardLayoutItem = { ...makeItem(1), crossFilter: fromBackend }
+    const other = makeItem(2, 6)
+
+    it('survives every function that copies items', () => {
+      expect(cloneLayout([source])[0].crossFilter).toEqual(copy)
+      expect(clampLayoutItem({ ...source, x: 99 })).toEqual({ ...makeItem(1, 6), crossFilter: copy })
+      expect(normalizeLayout([source])[0].crossFilter).toEqual(copy)
+      expect(removeChartFromLayout([source, other], 2)[0].crossFilter).toEqual(copy)
+      const appended = appendChartToLayout([source], 3)
+      expect(appended.ok && appended.layout[0].crossFilter).toEqual(copy)
+      const stopped = { ...source, crossFilter: { ...fromBackend, stale: true } }
+      expect(cloneLayout([stopped])[0].crossFilter?.stale).toBe(true)
+    })
+
+    it('is copied deeply', () => {
+      const [cloned] = cloneLayout([source])
+      cloned.crossFilter!.fields.pop()
+      cloned.crossFilter!.excludedChartIds!.push(3)
+      expect(fromBackend.fields).toHaveLength(2)
+      expect(fromBackend.excludedChartIds).toEqual([2])
+    })
+
+    it('counts as a change, except for `stale` and the order of fields and charts', () => {
+      const withConfig = (crossFilter: DashboardCrossFilter | null) => [{ ...makeItem(1), crossFilter }]
+      expect(areLayoutsEqual([source], cloneLayout([source]))).toBe(true)
+      expect(areLayoutsEqual(withConfig(null), [makeItem(1)])).toBe(true)
+      expect(areLayoutsEqual([source], withConfig(null))).toBe(false)
+      expect(areLayoutsEqual([source], withConfig({ ...fromBackend, stale: true }))).toBe(true)
+      expect(areLayoutsEqual([source], withConfig({ ...fromBackend, fields: [...fromBackend.fields].reverse() }))).toBe(true)
+      expect(areLayoutsEqual([source], withConfig({ ...fromBackend, fields: [{ fieldId: 101 }] }))).toBe(false)
+      expect(
+        areLayoutsEqual([source], withConfig({ ...fromBackend, fields: [{ fieldId: 101 }, { fieldId: 102, timeGrain: 'YEAR' }] })),
+      ).toBe(false)
+      expect(areLayoutsEqual([source], withConfig({ ...fromBackend, excludedChartIds: [] }))).toBe(false)
+    })
+
+    it('is saved without `stale` and without excluded charts that left the layout', () => {
+      const stopped = { ...source, crossFilter: { ...fromBackend, excludedChartIds: [2, 9], stale: true } }
+      const [saved, savedOther] = layoutForSave([stopped, other])
+      expect(saved.crossFilter).toStrictEqual({ fields: copy.fields, excludedChartIds: [2] })
+      expect(savedOther).toStrictEqual(other)
     })
   })
 })
