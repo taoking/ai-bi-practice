@@ -6,6 +6,8 @@ import { columnLabel, formatCell } from '../../utils/format'
 export interface CartesianSeries {
   /** Legend / tooltip name: the measure header ("金额（求和）") or a series dimension value. */
   name: string
+  /** The raw series dimension value; absent when the series is a measure. */
+  key?: CellValue
   /** One value per category; `null` where the result has no row (a gap, never 0: US-44). */
   data: (number | null)[]
 }
@@ -13,7 +15,12 @@ export interface CartesianSeries {
 export interface CartesianData {
   /** Category labels, formatted like table cells (time grain, "—" for empty). */
   categories: string[]
+  /** The raw X values behind `categories`. */
+  keys: CellValue[]
+  dimColumn: ResultColumn
   series: CartesianSeries[]
+  /** Absent when the series are measures. */
+  seriesColumn?: ResultColumn
 }
 
 const TIME_TYPES: readonly ResultColumn['dataType'][] = ['DATE', 'DATETIME']
@@ -66,7 +73,7 @@ export function pivot(result: QueryResult, { timeOrder }: { timeOrder: boolean }
       const at = position.get(row[dimIndex] ?? null) as number
       measureIndexes.forEach((m, s) => (series[s].data[at] = toValue(row[m])))
     }
-    return { categories, series }
+    return { categories, keys, dimColumn, series }
   }
 
   const seriesColumn = result.columns[seriesIndex]
@@ -76,10 +83,10 @@ export function pivot(result: QueryResult, { timeOrder }: { timeOrder: boolean }
     const value = row[seriesIndex] ?? null
     let series = byValue.get(value)
     if (!series) {
-      series = { name: formatCell(value, seriesColumn), data: empty() }
+      series = { name: formatCell(value, seriesColumn), key: value, data: empty() }
       byValue.set(value, series)
     }
     series.data[position.get(row[dimIndex] ?? null) as number] = toValue(row[measure])
   }
-  return { categories, series: [...byValue.values()] }
+  return { categories, keys, dimColumn, series: [...byValue.values()], seriesColumn }
 }

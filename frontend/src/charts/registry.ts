@@ -2,9 +2,10 @@
 // this registry, imported from charts/index.ts (which registers the built-in modules; importing
 // this file directly could see an empty registry). No `chartType === 'BAR'` branches outside the
 // modules: eslint.config.js enforces both.
-import type { ChartSpec, ChartType, QueryResult } from '../api/types'
+import type { ChartSpec, ChartType, CrossFilterSelection, Dimension, QueryResult } from '../api/types'
 import { TABLE_MODES, type TableMode } from '../spec/rules'
 import { checkSpec, type SpecField, type SpecIssue, type SpecValidationContext } from '../spec/validate'
+import { clickableFields, selectedPoints, type ChartPicker } from './crossFilter'
 import type { AnyChartTypeModule, ChartRenderOutput, ChartSpecOf, ChartTypeModule } from './types'
 
 export interface ChartTypeRegistry {
@@ -18,6 +19,12 @@ export interface ChartTypeRegistry {
   list(): readonly AnyChartTypeModule[]
   /** `render` of the spec's chart type. */
   render(spec: ChartSpec, result: QueryResult): ChartRenderOutput
+  /** `crossFilter` of the spec's type; `null` when the type cannot be clicked (US-64). */
+  picker(spec: ChartSpec, result: QueryResult): ChartPicker | null
+  /** The fields (with grain) a click on this chart can filter by; `[]`: it cannot be a source (US-64). */
+  crossFilterFields(spec: ChartSpec, result: QueryResult): Dimension[]
+  /** Whether the selected part is on the chart with this result (US-64: "当前图上没有这个值" if not). */
+  showsSelection(spec: ChartSpec, result: QueryResult, selections: readonly CrossFilterSelection[]): boolean
   /** `migrateFrom` of the target type: switch `prev` to `to`. */
   migrate<T extends ChartType>(prev: ChartSpec, to: T): { spec: ChartSpecOf<T>; dropped: string[] }
   /** The modes of a type (from its channels' `modes`, in contract order); `[]` when it has none. */
@@ -53,6 +60,14 @@ export function createChartTypeRegistry(): ChartTypeRegistry {
     },
     list: () => [...modules.values()],
     render: (spec, result) => registry.get(spec.chartType).render(spec, result),
+    picker: (spec, result) => registry.get(spec.chartType).crossFilter?.(spec, result) ?? null,
+    crossFilterFields: (spec, result) =>
+      registry.get(spec.chartType).crossFilter ? clickableFields(result.columns) : [],
+    showsSelection(spec, result, selections) {
+      // Modules render (and pick from) a result with rows only.
+      const picker = result.rows.length > 0 ? registry.picker(spec, result) : null
+      return picker !== null && selectedPoints(picker, selections) !== null
+    },
     migrate: (prev, to) => registry.get(to).migrateFrom(prev),
     modes(type) {
       const used = new Set(registry.get(type).channels.flatMap((c) => c.modes ?? []))

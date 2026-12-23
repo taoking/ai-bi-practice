@@ -4,9 +4,10 @@
 // `unsupported` for a kind with no view (none today; kept for kinds a new module may bring).
 import { watch } from 'vue'
 import type { Sort } from '../../api/types'
-import type { ChartRenderOutput } from '../../charts/index'
+import type { ChartPoint, ChartRenderOutput } from '../../charts/index'
 import DataTable from './DataTable.vue'
 import EChart from './EChart.vue'
+import type { ChartInteraction } from './interaction'
 import KpiCard from './KpiCard.vue'
 
 type DrawableOutput = Exclude<ChartRenderOutput, { kind: 'error' }>
@@ -20,14 +21,17 @@ const props = withDefaults(
     tableSortMode?: 'client' | 'server'
     /** Primary spec sort for the table header arrow in `server` mode. */
     activeSort?: Sort | null
+    /** Clicks and highlighting (US-64); `null` (default): the chart takes no clicks. */
+    interaction?: ChartInteraction | null
   }>(),
-  { tableSortMode: 'client', activeSort: null },
+  { tableSortMode: 'client', activeSort: null, interaction: null },
 )
 
 const emit = defineEmits<{
   rendered: []
   unsupported: []
   'table-sort-change': [sort: Sort | null]
+  'point-click': [point: ChartPoint]
 }>()
 
 /** Output kinds this component draws. */
@@ -47,7 +51,9 @@ watch(
   <EChart
     v-if="output.kind === 'echarts'"
     :option="output.option"
+    :interaction="interaction"
     @rendered="emit('rendered')"
+    @point-click="emit('point-click', $event)"
   />
   <DataTable
     v-else-if="output.kind === 'table'"
@@ -57,7 +63,9 @@ watch(
     :truncated="truncated"
     :sort-mode="tableSortMode"
     :active-sort="activeSort"
+    :interaction="interaction"
     @rendered="emit('rendered')"
+    @point-click="emit('point-click', $event)"
     @sort-change="emit('table-sort-change', $event)"
   />
   <KpiCard

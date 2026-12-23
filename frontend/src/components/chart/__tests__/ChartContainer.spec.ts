@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import type { BarChartSpec, ChartSpec, KpiChartSpec, PieChartSpec, QueryResult, TableChartSpec } from '../../../api/types'
+import type { BarChartSpec, ChartSpec, CrossFilterSelection, KpiChartSpec, PieChartSpec, QueryResult, TableChartSpec } from '../../../api/types'
 import { chartTypes, createChartTypeRegistry, type ChartRenderOutput, type ChartTypeModule } from '../../../charts/index'
 import { barRegionAmount, emptyResult, kpiTarget, pieRegionQuantity, tableAggregate, tableDetailTruncated } from '../../../test/fixtures/queryResults'
 import ChartContainer from '../ChartContainer.vue'
@@ -13,19 +13,22 @@ interface FakeChart {
   resize: ReturnType<typeof vi.fn>
   dispose: ReturnType<typeof vi.fn>
   finish(): void
+  click(seriesIndex: number, dataIndex: number): void
 }
 const charts: FakeChart[] = []
 
 vi.mock('../echarts', () => ({
   init: (el: HTMLElement) => {
-    const handlers: Record<string, (() => void)[]> = {}
+    const handlers: Record<string, ((event?: unknown) => void)[]> = {}
     const chart = {
       el,
       setOption: vi.fn(),
       resize: vi.fn(),
       dispose: vi.fn(),
-      on: (event: string, fn: () => void) => (handlers[event] ??= []).push(fn),
+      on: (event: string, fn: (event?: unknown) => void) => (handlers[event] ??= []).push(fn),
       finish: () => handlers.finished?.forEach((fn) => fn()),
+      click: (seriesIndex: number, dataIndex: number) =>
+        handlers.click?.forEach((fn) => fn({ componentType: 'series', seriesIndex, dataIndex })),
     }
     charts.push(chart)
     return chart
@@ -85,6 +88,8 @@ interface Props {
   loading?: boolean
   error?: { message: string; requestId?: string } | null
   tableSortMode?: 'client' | 'server'
+  selectable?: boolean
+  selected?: CrossFilterSelection[] | null
 }
 
 function mountContainer(props: Props) {
@@ -390,5 +395,61 @@ describe('ChartContainer resizing (US-47)', () => {
     window.dispatchEvent(new Event('resize'))
     await nextFrame()
     expect(charts[0].resize).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ChartContainer selecting (US-64)', () => {
+  // The app's registry: the real bar module.
+  const mountReal = (props: Props) => mount(ChartContainer, { props, attachTo: document.body })
+  const east = [{ fieldId: 101, value: '华东' }]
+  const seriesData = (call: unknown[]) => (call[0] as { series: { data: unknown[] }[] }).series[0].data
+
+  it('is off by default: the plain option, no events', async () => {
+    const w = mountReal({ spec: barSpec, result: barRegionAmount, selected: east })
+    expect(seriesData(charts[0].setOption.mock.calls[0])).toEqual([12890.5, 9800, 7650.25, 120])
+    charts[0].click(0, 0)
+    expect(w.emitted('point-select')).toBeUndefined()
+  })
+
+  it('emits the raw values of a clicked bar, the selected one too', async () => {
+    const w = mountReal({ spec: barSpec, result: barRegionAmount, selectable: true, selected: east })
+    charts[0].click(0, 3)
+    charts[0].click(0, 0)
+    expect(w.emitted('point-select')).toEqual([[[{ fieldId: 101, value: null }]], [east]])
+  })
+
+  it('highlights without going back to loading; a selection that is not on the chart highlights nothing', async () => {
+    const w = mountReal({ spec: barSpec, result: barRegionAmount, selectable: true })
+    charts[0].finish()
+    await flushPromises()
+    await w.setProps({ selected: east })
+    const calls = charts[0].setOption.mock.calls
+    expect(seriesData(calls[1])[0]).toBe(12890.5)
+    expect(seriesData(calls[1])[1]).toMatchObject({ value: 9800, itemStyle: { opacity: 0.3 } })
+    expect(w.get('[data-testid="chart-container"]').attributes('data-render-state')).toBe('ready')
+
+    await w.setProps({ selected: [{ fieldId: 101, value: '西北' }] })
+    expect(seriesData(calls[2])).toEqual([12890.5, 9800, 7650.25, 120])
+  })
+
+  it('summary table: emits the cell value and highlights every cell with it', async () => {
+    const w = mountReal({ spec: tableSpec, result: tableAggregate, selectable: true, selected: east })
+    await flushPromises()
+    expect(w.findAll('.data-table__cell--selected').map((c) => c.text())).toEqual(['华东'])
+    await w.findAll('.el-table__body td')[3].trigger('click') // 华北
+    expect(w.emitted('point-select')).toEqual([[[{ fieldId: 101, value: '华北' }]]])
+  })
+
+  it('takes no clicks while loading (the keyboard gets past the loading layer)', async () => {
+    const w = mountReal({ spec: tableSpec, result: tableAggregate, selectable: true, loading: true })
+    await flushPromises()
+    await w.get('td [role="button"]').trigger('keydown', { key: 'Enter' })
+    expect(w.emitted('point-select')).toBeUndefined()
+  })
+
+  it('changes nothing for a type that cannot be clicked', async () => {
+    const w = mountReal({ spec: kpiSpec, result: kpiTarget, selectable: true, selected: east })
+    await flushPromises()
+    expect(w.get('[data-testid="chart-container"]').attributes('data-render-state')).toBe('ready')
   })
 })

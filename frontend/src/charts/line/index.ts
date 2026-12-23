@@ -1,11 +1,12 @@
 // The line / area chart type (US-44): channels as the bar chart; line or area, stacked areas,
 // smooth lines, data points, legend.
 import type { LineChartSpec } from '../../api/types'
+import { cartesianPicker } from '../cartesian/crossFilter'
 import { migrateToCartesian, sameType } from '../cartesian/migrate'
 import { CARTESIAN_CHANNELS } from '../cartesian/option'
 import type { ChartTypeModule } from '../types'
 import { LineIcon } from './icon'
-import { LINE_DEFAULTS, renderLine } from './render'
+import { clickableLines, LINE_DEFAULTS, renderLine } from './render'
 
 export const lineModule: ChartTypeModule<LineChartSpec> = {
   type: 'LINE',
@@ -32,6 +33,8 @@ export const lineModule: ChartTypeModule<LineChartSpec> = {
   // R5 (channel counts) and R16 (series → one measure) are contract rules, checked by spec/validate.ts.
   validate: () => [],
   render: renderLine,
+  crossFilter: (_spec, result) => cartesianPicker(result, { timeOrder: true }),
+  clickableSeries: clickableLines,
   migrateFrom(prev) {
     const same = sameType<LineChartSpec>(prev, 'LINE')
     if (same) return { spec: same, dropped: [] }

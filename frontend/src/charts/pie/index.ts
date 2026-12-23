@@ -4,7 +4,7 @@ import type { PieChartSpec } from '../../api/types'
 import type { ChannelDef, ChartTypeModule } from '../types'
 import { PieIcon } from './icon'
 import { migrateToPie } from './migrate'
-import { PIE_DEFAULTS, renderPie } from './render'
+import { clickableSlices, PIE_DEFAULTS, piePicker, renderPie } from './render'
 
 /** Drop zones of a pie / donut chart (R5). US-48: any field may go to any zone. */
 export const PIE_CHANNELS: readonly ChannelDef[] = [
@@ -33,5 +33,7 @@ export const pieModule: ChartTypeModule<PieChartSpec> = {
   // R5 (1 dimension, 1 measure) is a contract rule, checked by spec/validate.ts.
   validate: () => [],
   render: renderPie,
+  crossFilter: (_spec, result) => piePicker(result),
+  clickableSeries: clickableSlices,
   migrateFrom: migrateToPie,
 }

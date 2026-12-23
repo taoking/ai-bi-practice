@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ElPagination, ElTable } from 'element-plus'
 import type { CellValue, ResultColumn } from '../../../api/types'
 import { tableDetailTruncated } from '../../../test/fixtures/queryResults'
 import DataTable from '../DataTable.vue'
+import type { ChartInteraction } from '../interaction'
 
 const columns: ResultColumn[] = [
   { key: 'c0', kind: 'COLUMN', fieldId: 1, label: '序号', dataType: 'INTEGER' },
@@ -273,5 +274,74 @@ describe('DataTable server sort mode (US-42 editor)', () => {
     await headers[1].trigger('click')
     await flushPromises()
     expect(w.emitted('sort-change')).toBeUndefined()
+  })
+})
+
+describe('DataTable clicks (US-64)', () => {
+  // 名称 (c1) can be clicked except in the first row; "r3" is selected.
+  const interaction: ChartInteraction = {
+    isClickable: (p) => p.kind === 'cell' && p.columnKey === 'c1' && p.row !== 0,
+    isSelected: (p) => p.kind === 'cell' && p.row === 2,
+  }
+  const cellAt = (w: ReturnType<typeof mountTable>, row: number, column: number) => bodyRows(w)[row].findAll('td')[column]
+  const point = (row: number) => ({ kind: 'cell', row, columnKey: 'c1' })
+
+  afterEach(() => vi.restoreAllMocks())
+
+  it('without interaction: no buttons, no classes, no events', async () => {
+    const w = mountTable()
+    await flushPromises()
+    expect(w.find('td [role="button"]').exists()).toBe(false)
+    expect(w.html()).not.toContain('data-table__cell--')
+    await cellAt(w, 1, 1).trigger('click')
+    expect(w.emitted('point-click')).toBeUndefined()
+  })
+
+  it('marks clickable and selected cells, and emits clicks on the clickable ones', async () => {
+    const w = mountTable({ interaction })
+    await flushPromises()
+    expect(cellAt(w, 0, 1).classes()).not.toContain('data-table__cell--clickable')
+    expect(cellAt(w, 1, 0).classes()).not.toContain('data-table__cell--clickable')
+    expect(cellAt(w, 1, 1).classes()).toContain('data-table__cell--clickable')
+    expect(cellAt(w, 1, 1).classes()).not.toContain('data-table__cell--selected')
+    expect(cellAt(w, 2, 1).classes()).toContain('data-table__cell--selected')
+    expect(cellAt(w, 1, 1).get('[role="button"]').attributes('aria-pressed')).toBe('false')
+    expect(cellAt(w, 2, 1).get('[role="button"]').attributes('aria-pressed')).toBe('true')
+
+    for (const [row, column] of [[0, 1], [1, 0], [1, 1]]) await cellAt(w, row, column).trigger('click')
+    expect(w.emitted('point-click')).toEqual([[point(1)]])
+  })
+
+  it('works from the keyboard: Enter and Space, once per key press', async () => {
+    const w = mountTable({ interaction })
+    await flushPromises()
+    const button = cellAt(w, 1, 1).get('[role="button"]')
+    expect(button.attributes('tabindex')).toBe('0')
+    await button.trigger('keydown', { key: 'Enter' })
+    await button.trigger('keydown', { key: ' ' })
+    await button.trigger('keydown', { key: 'Enter', repeat: true })
+    await button.trigger('keydown', { key: 'a' })
+    expect(w.emitted('point-click')).toEqual([[point(1)], [point(1)]])
+  })
+
+  it('reports the row of the result, not of the sorted page', async () => {
+    const w = mountTable({ interaction })
+    await flushPromises()
+    w.findComponent(ElTable).vm.$emit('sort-change', { prop: 'c0', order: 'descending' })
+    await flushPromises()
+    w.findComponent(ElPagination).vm.$emit('update:current-page', 2)
+    await flushPromises()
+    const text = cellAt(w, 0, 1).text()
+    await cellAt(w, 0, 1).trigger('click')
+    expect(w.emitted('point-click')).toEqual([[point(Number(text.slice(1)) - 1)]])
+    expect(text).not.toBe('r1')
+  })
+
+  it('does not take dragging over the text (to copy it) for a click', async () => {
+    const w = mountTable({ interaction })
+    await flushPromises()
+    vi.spyOn(window, 'getSelection').mockReturnValue({ type: 'Range' } as Selection)
+    await cellAt(w, 1, 1).trigger('click')
+    expect(w.emitted('point-click')).toBeUndefined()
   })
 })

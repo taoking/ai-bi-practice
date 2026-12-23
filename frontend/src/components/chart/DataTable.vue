@@ -7,11 +7,15 @@
 //   so the editor updates the spec and re-queries; does not re-sort client-side or show the
 //   client-sort hint.
 // UNKNOWN columns have no header sort (#19): their cells show "[不支持的类型]".
+// With `interaction` (US-64) the clickable cells act as buttons, by mouse (the whole cell) and by
+// keyboard (Tab, then Enter or Space), and emit `point-click`.
 // Emits `rendered` once the current data is in the DOM (US-47 `data-render-state`).
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ElPagination, ElTable, ElTableColumn, type TableInstance } from 'element-plus'
 import type { CellValue, ResultColumn, Sort, SortDirection } from '../../api/types'
+import type { ChartPoint } from '../../charts/index'
 import { formatCell } from '../../utils/format'
+import type { ChartInteraction } from './interaction'
 import { columnToSort, findSortColumn, sortRows } from './tableSort'
 
 const PAGE_SIZES = [20, 50, 100]
@@ -29,14 +33,16 @@ const props = withDefaults(
     sortMode?: 'client' | 'server'
     /** Current primary spec sort (only used in `server` mode to reflect the header arrow). */
     activeSort?: Sort | null
+    interaction?: ChartInteraction | null
   }>(),
-  { sortMode: 'client', activeSort: null },
+  { sortMode: 'client', activeSort: null, interaction: null },
 )
 
 const emit = defineEmits<{
   rendered: []
   /** Emitted in `server` mode when the user clicks a sortable header (`null` clears sort). */
   'sort-change': [sort: Sort | null]
+  'point-click': [point: ChartPoint]
 }>()
 
 const tableRef = ref<TableInstance | null>(null)
@@ -91,11 +97,22 @@ const sortedRows = computed(() => {
   return s && index >= 0 ? sortRows(props.rows, index, s.direction, props.columns[index].dataType) : props.rows
 })
 
+/** Key of a record's row index in `props.rows`; a symbol, so no column key can clash with it. */
+const ROW_INDEX = Symbol('row index')
+type TableRecord = Record<string, CellValue> & { [ROW_INDEX]?: number }
+
+const rowIndexes = computed(() => new Map(props.rows.map((row, i) => [row, i])))
+
 /** The rows of the current page, as el-table records keyed by column key. */
 const pageRows = computed(() =>
   sortedRows.value
     .slice((page.value - 1) * size.value, page.value * size.value)
-    .map((row) => Object.fromEntries(props.columns.map((c, i) => [c.key, row[i] ?? null]))),
+    .map(
+      (row): TableRecord => ({
+        ...Object.fromEntries(props.columns.map((c, i) => [c.key, row[i] ?? null])),
+        [ROW_INDEX]: rowIndexes.value.get(row),
+      }),
+    ),
 )
 
 interface SortChange {
@@ -170,8 +187,45 @@ async function signalRendered(): Promise<void> {
   emit('rendered')
 }
 
-function cell(row: Record<string, CellValue>, column: ResultColumn): string {
+function cell(row: TableRecord, column: ResultColumn): string {
   return formatCell(row[column.key] ?? null, column)
+}
+
+/** The point of a cell, if it can be clicked. */
+function clickablePoint(row: TableRecord, columnKey: string): ChartPoint | null {
+  const index = row[ROW_INDEX]
+  if (!props.interaction || index === undefined) return null
+  const point: ChartPoint = { kind: 'cell', row: index, columnKey }
+  return props.interaction.isClickable(point) ? point : null
+}
+
+function cellClass({ row, column }: { row: TableRecord; column: { property: string } }): string {
+  const point = clickablePoint(row, column.property)
+  if (!point) return ''
+  return props.interaction?.isSelected?.(point) ? 'data-table__cell--clickable data-table__cell--selected' : 'data-table__cell--clickable'
+}
+
+/** Makes the text of a clickable cell a button for the keyboard and screen readers. */
+function buttonAttrs(row: TableRecord, columnKey: string): Record<string, unknown> {
+  const point = clickablePoint(row, columnKey)
+  if (!point) return {}
+  return {
+    role: 'button',
+    tabindex: 0,
+    'aria-pressed': props.interaction?.isSelected?.(point) ?? false,
+    onKeydown: (event: KeyboardEvent) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      event.preventDefault() // Space would scroll the table.
+      if (!event.repeat) emit('point-click', point)
+    },
+  }
+}
+
+function onCellClick(row: TableRecord, column: { property: string }): void {
+  // The end of dragging over the text to copy it, not a click.
+  if (window.getSelection()?.type === 'Range') return
+  const point = clickablePoint(row, column.property)
+  if (point) emit('point-click', point)
 }
 </script>
 
@@ -195,7 +249,9 @@ function cell(row: Record<string, CellValue>, column: ResultColumn): string {
       border
       stripe
       size="small"
+      :cell-class-name="interaction ? cellClass : undefined"
       @sort-change="onSortChange"
+      @cell-click="onCellClick"
     >
       <el-table-column
         v-for="column in columns"
@@ -208,7 +264,10 @@ function cell(row: Record<string, CellValue>, column: ResultColumn): string {
         show-overflow-tooltip
       >
         <template #default="{ row }">
-          <span :class="{ 'data-table__null': row[column.key] === null || column.dataType === 'UNKNOWN' }">{{ cell(row, column) }}</span>
+          <span
+            :class="{ 'data-table__null': row[column.key] === null || column.dataType === 'UNKNOWN' }"
+            v-bind="buttonAttrs(row, column.key)"
+          >{{ cell(row, column) }}</span>
         </template>
       </el-table-column>
     </el-table>
@@ -248,6 +307,16 @@ function cell(row: Record<string, CellValue>, column: ResultColumn): string {
 
 .data-table__null {
   color: var(--el-text-color-placeholder);
+}
+
+.data-table__table :deep(.data-table__cell--clickable) {
+  cursor: pointer;
+}
+
+/* Over the stripe and row hover backgrounds, which el-table sets with more specific selectors. */
+.data-table__table :deep(td.data-table__cell--selected.data-table__cell--selected) {
+  font-weight: 600;
+  background-color: var(--el-color-primary-light-8) !important;
 }
 
 .data-table__pagination {

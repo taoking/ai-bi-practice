@@ -1,9 +1,10 @@
 // Bar spec + query result → ECharts option (US-43). Pure (架构 §3.5).
-import type { BarSeriesOption, XAXisComponentOption, YAXisComponentOption } from 'echarts'
+import type { BarSeriesOption, EChartsOption, XAXisComponentOption, YAXisComponentOption } from 'echarts'
 import type { BarChartSpec, BarOptions, QueryResult } from '../../api/types'
 import { valueLabel } from '../cartesian/formatters'
 import { grid, legend, tooltip } from '../cartesian/option'
-import { pivot } from '../cartesian/pivot'
+import { pivot, type CartesianSeries } from '../cartesian/pivot'
+import { DIMMED_ITEM, type ChartPoint } from '../crossFilter'
 import type { ChartRenderOutput } from '../types'
 
 /** `BarOptions` defaults (openapi.yaml). */
@@ -47,4 +48,16 @@ export function renderBar(spec: BarChartSpec, result: QueryResult): ChartRenderO
       series: bars,
     },
   }
+}
+
+/** The bars while they can be clicked (US-64): the ones that are not selected fade. */
+export function clickableBars(option: EChartsOption, isSelected: ((point: ChartPoint) => boolean) | null): BarSeriesOption[] {
+  const bars = option.series as (Omit<BarSeriesOption, 'data'> & { data: CartesianSeries['data'] })[]
+  if (!isSelected) return bars
+  return bars.map((s, seriesIndex) => ({
+    ...s,
+    data: s.data.map((value, dataIndex) =>
+      isSelected({ kind: 'mark', seriesIndex, dataIndex }) ? value : { value, ...DIMMED_ITEM },
+    ),
+  }))
 }

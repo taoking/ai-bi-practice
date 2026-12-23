@@ -4,12 +4,13 @@
 // screenshots when the chart is drawn: `ready` only after ECharts' `finished` event, or once a
 // table's rows are in the DOM. Fetching is the caller's job (useChartData, Sprint 3).
 import { computed, inject, ref, watch } from 'vue'
-import type { ChartSpec, QueryResult, Sort } from '../../api/types'
-import { chartTypes, type ChartRenderOutput } from '../../charts/index'
+import type { ChartSpec, CrossFilterSelection, QueryResult, Sort } from '../../api/types'
+import { chartTypes, selectedPoints, type ChartPoint, type ChartRenderOutput } from '../../charts/index'
 import ErrorNotice from '../common/ErrorNotice.vue'
 import TruncatedNotice from '../common/TruncatedNotice.vue'
 import ChartRenderer from './ChartRenderer.vue'
 import { chartTypesKey } from './chartTypesKey'
+import type { ChartInteraction } from './interaction'
 
 export type RenderState = 'loading' | 'empty' | 'error' | 'ready'
 
@@ -34,12 +35,21 @@ const props = withDefaults(
     error?: ChartError | null
     /** Table header sorting mode (US-42): `client` (default, view/dashboard) or `server` (editor). */
     tableSortMode?: 'client' | 'server'
+    /**
+     * The chart can be clicked to filter others (US-64); emits `point-select`. Off by default: the
+     * chart then looks and behaves as if this did not exist. No effect on types without clicks.
+     */
+    selectable?: boolean
+    /** The selection to highlight, while `selectable`. Nothing is highlighted when it is not on the chart. */
+    selected?: readonly CrossFilterSelection[] | null
   }>(),
-  { result: null, loading: false, error: null, tableSortMode: 'client' },
+  { result: null, loading: false, error: null, tableSortMode: 'client', selectable: false, selected: null },
 )
 
 const emit = defineEmits<{
   'table-sort-change': [sort: Sort | null]
+  /** A clickable part was clicked, the selected one included: the caller decides what that toggles. */
+  'point-select': [selections: CrossFilterSelection[]]
 }>()
 
 const primarySort = computed<Sort | null>(() => {
@@ -78,6 +88,31 @@ const rendering = computed<{ output: DrawableOutput } | { failure: string } | nu
   }
 })
 const output = computed(() => (rendering.value && 'output' in rendering.value ? rendering.value.output : null))
+
+/** What the points of the drawn result select; `null` when the chart cannot be clicked. */
+const picker = computed(() =>
+  props.selectable && props.result && output.value ? registry.picker(props.spec, props.result) : null,
+)
+const interaction = computed<ChartInteraction | null>(() => {
+  const p = picker.value
+  const drawable = output.value
+  if (!p || !drawable) return null
+  const isSelected = props.selected ? selectedPoints(p, props.selected) : null
+  return {
+    isClickable: (point) => p.pick(point) !== null,
+    isSelected,
+    series:
+      drawable.kind === 'echarts'
+        ? registry.get(props.spec.chartType).clickableSeries?.(drawable.option, isSelected)
+        : undefined,
+  }
+})
+
+function onPointClick(point: ChartPoint): void {
+  // The loading layer stops the mouse, not the keyboard.
+  const selections = props.loading ? null : picker.value?.pick(point)
+  if (selections) emit('point-select', selections)
+}
 
 /** The view finished drawing the current output. */
 const drawn = ref(false)
@@ -149,9 +184,11 @@ watch(showChart, (shown) => {
           :truncated="result?.truncated ?? false"
           :table-sort-mode="tableSortMode"
           :active-sort="primarySort"
+          :interaction="interaction"
           @rendered="drawn = true"
           @unsupported="unsupported = true"
           @table-sort-change="emit('table-sort-change', $event)"
+          @point-click="onPointClick"
         />
       </div>
       <div
