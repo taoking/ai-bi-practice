@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import defaultdict
 from dataclasses import dataclass
@@ -492,6 +493,54 @@ def grouped_json(orders, key, label, with_avg=False):
     return result
 
 
+# Pivot tables (US-53): row dimensions, column dimensions; every one has the measures of `pivot_json`.
+PIVOTS = {
+    # Both kinds of NULL group; every subtotal row covers several rows and columns.
+    "region_city_channel": (
+        [("region", lambda o: o.region), ("city", lambda o: o.city)],
+        [("channel", lambda o: o.channel)],
+    ),
+    # Keys that sort the same on every database (ASCII codes, dates): for row order, paging and `limit`.
+    "product_year_quarter": (
+        [("product_code", lambda o: o.product_code), ("order_date", lambda o: year_start(o.order_date))],
+        [("order_time", lambda o: quarter_start(o.order_date))],
+    ),
+    # Two levels of subtotals and two column dimensions: a value in the wrong column must show.
+    "region_city_year_by_paid_channel": (
+        [("region", lambda o: o.region), ("city", lambda o: o.city), ("order_date", lambda o: year_start(o.order_date))],
+        [("is_paid", lambda o: o.is_paid), ("channel", lambda o: o.channel)],
+    ),
+}
+
+
+def pivot_json(orders, row_dims, column_dims) -> dict:
+    """Every level a pivot table can show, each computed from the orders and never from another level."""
+    def level(row_count: int, by_columns: bool) -> dict:
+        keys = [k for _, k in row_dims[:row_count]] + ([k for _, k in column_dims] if by_columns else [])
+        groups = defaultdict(list)
+        for o in orders:
+            groups[tuple(k(o) for k in keys)].append(o)
+        return {
+            "row_dimensions": row_count,
+            "by_columns": by_columns,
+            "rows": [
+                [*(k.isoformat() if isinstance(k, date) else k for k in key),
+                 money(sum((o.amount for o in groups[key]), Decimal("0"))),
+                 len({o.order_date for o in groups[key]}),
+                 avg(Decimal(sum(o.quantity for o in groups[key])), len(groups[key])),
+                 len({o.customer_name for o in groups[key]})]
+                for key in sorted(groups, key=lambda key: [(k is None, str(k)) for k in key])
+            ],
+        }
+
+    return {
+        "row_dimensions": [name for name, _ in row_dims],
+        "column_dimensions": [name for name, _ in column_dims],
+        "measures": ["sum_amount", "distinct_order_date", "avg_quantity", "distinct_customer_name"],
+        "levels": [level(n, by) for n in range(len(row_dims), -1, -1) for by in (True, False)],
+    }
+
+
 def contains(haystack: str | None, needle: str) -> bool:
     return haystack is not None and needle.lower() in haystack.lower()
 
@@ -742,11 +791,24 @@ def build_expected(orders: list[Order], rows: dict[str, list[tuple]]) -> dict:
             },
             "filters": filters,
             "date_filters": date_filters,
+            "pivots": {name: pivot_json(orders, *dims) for name, dims in PIVOTS.items()},
         },
     }
 
 
 # ---------------------------------------------------------------------------
+
+def dump_expected(expected: dict) -> str:
+    """Indented JSON, with each row of a pivot level on one line."""
+    lines: list[str] = []
+    for pivot in expected["sales_orders"]["pivots"].values():
+        for level in pivot["levels"]:
+            first = len(lines)
+            lines.extend(json.dumps(row, ensure_ascii=False) for row in level["rows"])
+            level["rows"] = [f"@row{i}@" for i in range(first, len(lines))]
+    text = json.dumps(expected, ensure_ascii=False, indent=2) + "\n"
+    return re.sub(r'"@row(\d+)@"', lambda m: lines[int(m[1])], text)
+
 
 def outputs() -> dict[Path, str]:
     check_reference_data()
@@ -765,7 +827,7 @@ def outputs() -> dict[Path, str]:
         PG_OUT: render(Pg(), rows),
         MARIADB_OUT: render(MariaDb(), rows),
         MYSQL_OUT: render(MySql(), rows),
-        EXPECTED_OUT: json.dumps(expected, ensure_ascii=False, indent=2) + "\n",
+        EXPECTED_OUT: dump_expected(expected),
     }
 
 

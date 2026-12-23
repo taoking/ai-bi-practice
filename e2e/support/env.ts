@@ -71,12 +71,22 @@ export interface ExpectedTable {
   sleepSeconds?: number
   columns: ExpectedColumn[]
 }
+/** A pivot table (US-53) with every level of subtotals and totals; see sample-data/README.md. */
+export interface ExpectedPivot {
+  row_dimensions: string[]
+  column_dimensions: string[]
+  measures: string[]
+  /** `rows`: the row dimensions, the column dimensions if `by_columns`, then the measures. */
+  levels: { row_dimensions: number; by_columns: boolean; rows: (string | number | boolean | null)[][] }[]
+}
 interface Expected {
   schema: Record<SampleDb, string>
   accounts: Record<SampleDb, Record<'reader' | 'writer' | 'superuser', AccountExpectation>>
   tables: Record<string, ExpectedTable>
   sales_orders: {
     null_counts: Record<string, number>
+    totals: { orders: number; quantity: number; amount: string; avg_amount: string }
+    pivots: Record<'region_city_channel' | 'product_year_quarter' | 'region_city_year_by_paid_channel', ExpectedPivot>
     by_region: { region: string; orders: number; quantity: number; amount: string }[]
     by_channel: { channel: string | null; orders: number; quantity: number; amount: string }[]
     by_product: { product_code: string; orders: number; quantity: number; amount: string }[]

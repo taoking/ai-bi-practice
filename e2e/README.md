@@ -51,6 +51,18 @@ E2E_PROJECT=aibi-e2e-qa190v1 E2E_HTTP_PORT=18190 E2E_PULL=never \
 - 演示用户的密码是 `.env.e2e` 里的假密码 `DEMO_USER_PASSWORD`，经进程环境变量传给脚本，同时用 `--env-file .env.e2e`，不读开发者的 `.env`。
 - `support/seed-demo.ts` 负责跑脚本（`runSeedDemo`）和从脚本里读出清单（`loadManifest`），用例不另存一份清单。
 
+## 透视表与耗时记录（`pivot`）
+
+`tests/pivot.spec.ts`（#444）在编辑器、图表页和仪表盘上读页面的单元格，和 `expected.json` 的 `sales_orders.pivots` 逐格比对，三种数据库各跑一遍。`support/pivot.ts` 的 `readPivotTable()` 读当前页并展开合并的表头，`expectedPivotTable()` 生成期望的整张表，`filterFirstRow()`、`filterColumn()` 得到筛选后的期望值。
+
+每个数据库另有一条用例记录 8 条查询的透视表从打开图表页到画完的耗时（PRD §12.1），日志里以 `PIVOT-TIMING` 开头。平时每种配置只取 3 个样本，只记录，不判定。要判定 P95 小于 2 秒时单独跑，本机不要有别的负载：
+
+```sh
+E2E_PIVOT_SAMPLES=40 npm test -- --project=chromium tests/pivot.spec.ts --grep "12.1"
+```
+
+设了 `E2E_PIVOT_SAMPLES`，P95 达到 2 秒用例就失败。每种配置先预热 3 次，不计入样本。
+
 ## 安全规则（`scripts/env.sh`）
 
 - 项目名不匹配上面的正则 → 退出码 2，不执行任何 docker 命令。
@@ -71,6 +83,7 @@ E2E_PROJECT=aibi-e2e-qa190v1 E2E_HTTP_PORT=18190 E2E_PULL=never \
 - 每个用例自己建用户、自己登录，名字带随机后缀，不依赖别的用例留下的数据。默认串行（`workers: 1`）只是为了输出好读，正确性不依赖它。例外是 `seed-demo.spec.ts`（见上面"演示数据种子脚本"）；其他用例不要用 `演示-` 前缀或 `demo-` 开头的用户名。
 - `rate-limit.spec.ts` 在单独的 Playwright project `rate-limit` 里，靠 `dependencies`（依赖 `seed-demo`）排在其余所有用例之后。它跑前重启一次后端，清零内存里的失败计数，同时也清掉所有会话；跑完宿主机 IP 会被锁 `BI_LOGIN_WINDOW_MINUTES`。如果用 `E2E_KEEP=1` 保留了环境，继续用之前先 `bash scripts/env.sh compose restart backend`。
 - 所有用例的失败登录都累计在同一个宿主机 IP 上（成功登录不清零 IP 计数），上限是 `BI_LOGIN_MAX_FAILURES_PER_IP`（20）。现在整套用例在限流 spec 之前只有几次失败登录，以后加失败登录的用例时要算一下总数。
+- 每个用例建的数据源各有一个连接池，都连同一组示例库。`.env.e2e` 把空闲连接的保留时间设为 30 秒（默认 10 分钟），否则整套跑到后面会占满 PostgreSQL 的 100 个连接，报 `SQLSTATE 53300`（#444）。
 - 等图表只用 `data-render-state`（US-47，Sprint 3 起）。
 - 要核对查询日志时用 `support/querylog.ts` 的 `queryLog()`：它读后端容器的 JSON 日志，按事件名和字段（图表 ID、数据集 ID 等）取行。
 - 核对审计用 `support/audit.ts`（#377）：`targetLogs()` 按对象、`auditLogs()` 按条件从接口取行；`actionsOfRequest()` 按请求 ID 查元数据库，用来断言"没有记"；`auditRowsContaining()` 在整张 `audit_log` 里搜一段文本，用来断言没有敏感内容，所以其他用例的资源名称里不要出现密码或 `SELECT`。

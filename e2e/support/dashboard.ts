@@ -9,6 +9,8 @@ export interface LayoutItem {
   y: number
   w: number
   h: number
+  /** US-64: the fields a click on this chart filters the others by. */
+  crossFilter?: { fields: { fieldId: number; timeGrain?: string }[]; excludedChartIds: number[] } | null
 }
 
 export interface DashboardFilter {

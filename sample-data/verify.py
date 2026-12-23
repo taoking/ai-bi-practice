@@ -463,6 +463,29 @@ def check_groups() -> None:
                  for r in so["boundary_rows"]])
 
 
+def check_pivots() -> None:
+    """Every level of the pivots of expected.json, one GROUP BY each (US-53)."""
+    grain = {"order_date": "year", "order_time": "quarter"}
+
+    def key(dimension: str, engine: int) -> str:
+        return BUCKET[grain[dimension]][engine].format(c=dimension) if dimension in grain else dimension
+
+    for name, pivot in EXPECTED["sales_orders"]["pivots"].items():
+        for level in pivot["levels"]:
+            dims = pivot["row_dimensions"][:level["row_dimensions"]]
+            if level["by_columns"]:
+                dims = dims + pivot["column_dimensions"]
+            sqls = []
+            for engine in (0, 1):
+                keys = [key(d, engine) for d in dims]
+                select = ", ".join([*keys, "SUM(amount)", "COUNT(DISTINCT order_date)", "ROUND(AVG(quantity), 10)",
+                                    "COUNT(DISTINCT customer_name)"])
+                group_by = f" GROUP BY {', '.join(keys)}" if keys else ""
+                sqls.append(f"SELECT {select} FROM sample.sales_orders{group_by};")
+            compare(f"pivot {name}: {level['row_dimensions']} row dimensions, by columns {level['by_columns']}",
+                    sqls[0], MY_AVG_INIT + sqls[1], [tuple(str(v).lower() if isinstance(v, bool) else v for v in r) for r in level["rows"]])
+
+
 def like_literal(dialect, value: str) -> str:
     esc = value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
     return dialect.string("%" + esc + "%")
@@ -659,6 +682,7 @@ def main() -> int:
         check_row_counts()
         check_strings()
         check_groups()
+        check_pivots()
         check_filters()
         check_date_filters()
         check_avg()

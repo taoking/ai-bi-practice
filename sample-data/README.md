@@ -151,6 +151,7 @@ static final MySQLContainer SAMPLE_MYSQL = new MySQLContainer("mysql:8.4.13")
 | `sales_orders.paid_at.filters[]` | `paid_at` 的过滤用例（#96）：`op`、`value` 同 `date_filters`，取值按数据源时区理解，所以 `UTC`、`Asia/Shanghai` 各给一组 `orders`、`quantity`、`amount`。`generate.py` 断言每条在两种时区下的结果不同；但单数可能碰巧相同（`paid_at_between_focus_week` 两边都是 96 单，`quantity`、`amount` 不同），所以使用方要三项一起比，只比单数分不出会话时区设没设对 |
 | `sales_orders.filters[]` | 过滤用例：`field`、`op`（`CONTAINS`/`EQ`/`IN`/`BETWEEN`/`IS_NULL`/`IS_NOT_NULL`）、`value`，以及命中的 `orders`、`quantity`、`amount`。`BETWEEN` 两端都包含。日期列只有 `BETWEEN`，其余日期比较在 `date_filters` |
 | `sales_orders.date_filters[]` | `order_date`（DATE）、`order_time`（DATETIME，不带时区）的比较（#96）：`op` 为 `EQ`/`GT`/`GTE`/`LT`/`LTE`/`BETWEEN`，结果与会话时区无关。DATETIME 上只给日期的值表示整天（`EQ d` → `[d, d+1)`、`GT d` → `>= d+1`、`LTE d` → `< d+1`、`BETWEEN [a, b]` → `[a, b+1)`），给 `YYYY-MM-DDTHH:mm:ss` 时按字面比较、`BETWEEN` 两端包含（openapi.yaml `Filter`）。和 `filters` 分开放是历史原因：#94 的 `PgSqlGenerationIT` 当时把 `filters` 的值一律按字符串绑定。#96 起两组用例在 `PgSqlGenerationIT`、`CrossDbQueryIT`、`TimeZoneQueryIT` 里走同一个循环，日期值按字段类型绑定 |
+| `sales_orders.pivots.<名称>` | 透视表（US-53，#444）：`row_dimensions`、`column_dimensions` 是行、列维度，日期已截断（`order_date` 按年、`order_time` 按季）。`levels[]` 每级一项，`row_dimensions` 为行维度个数，`by_columns` 为是否按列拆分，含最细一级、小计和总计。`rows` 每行依次为行维度、列维度（`by_columns` 为 true 时）、`SUM(amount)`、`COUNT(DISTINCT order_date)`、`AVG(quantity)`、`COUNT(DISTINCT customer_name)`，**每一级都从订单直接算**，不由别的级加总。`region_city_channel` 有空值分组；`product_year_quarter` 的键在三库排序相同，用来测行的顺序、分页和截断；`region_city_year_by_paid_channel` 有 3 个行维度、2 个列维度，用来测两级小计和每一列是否对得上 |
 | `sales_orders.boundary_rows` | 2025-12-31 23:59:59 和 2026-01-01 00:00:00 两单：`order_id`、`order_time`、`order_date`；`order_date_trunc` 是 `order_date` 按周 / 月 / 季 / 年截断的结果（US-23，#97）；`paid_at` 是两种会话时区下读出的值 `YYYY-MM-DDTHH:mm:ss`（US-24，#96），未付款为 `null` |
 
 金额是字符串形式的两位小数（`"7802233.50"`），避免 JSON 浮点误差；单数和数量是整数。分组数组的顺序不代表数据库的排序，比较时按键匹配。
@@ -166,7 +167,7 @@ python3 sample-data/verify.py             # 起三个库并核对，约 1 分钟
 1. 三个账号能登录、错误密码被拒；`bi_reader` 按 ADR-006 第一节的各项检查都为空，`bi_writer` 只有 `sample.feedback` 一项；真实写入：reader 不能 INSERT / 建表，writer 能 INSERT `feedback`（事务里做完回滚），不能 UPDATE、不能写别的表。
 2. MySQL 和 MariaDB 时区表已加载，`bi_reader` 能 `SET time_zone = 'Asia/Shanghai'`。
 3. 三库的表、列、系统类型与 `expected.json` 一致。
-4. 三库跑同一组查询（行数、特殊字符串、合计、NULL 数、按维度分组、年/季/月/周/天截断、`paid_at` 两种时区、全部过滤用例和日期过滤用例（`paid_at` 的两种时区各跑一次）、边界行及其截断和 `paid_at` 取值），三库结果相同且等于 `expected.json`。
+4. 三库跑同一组查询（行数、特殊字符串、合计、NULL 数、按维度分组、年/季/月/周/天截断、`paid_at` 两种时区、全部过滤用例和日期过滤用例（`paid_at` 的两种时区各跑一次）、边界行及其截断和 `paid_at` 取值、三张透视表的每一级），三库结果相同且等于 `expected.json`。
 5. 平均值：`AVG(quantity)`、`AVG(unit_price)`、`AVG(discount)`、`AVG(amount)` 按无分组、`region`、`order_date` 的月分别查，三库之间、各库与 `expected.json` 之间相对误差 ≤ 1e-9。MySQL 和 MariaDB 先 `SET SESSION div_precision_increment = 30`（与后端连接初始化一致，ADR-007），并检查 `bi_reader` 能设置；另有一项反向检查：不设时 MySQL 和 MariaDB 分别与 PG 的差异 > 1e-9（MySQL 默认只多保留 4 位小数，实测约 1.4e-5），保证这个比较能抓住该缺陷。
 6. 慢视图约 5 秒返回 1 行。
 

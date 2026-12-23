@@ -53,7 +53,7 @@ export interface ChartDto {
   description: string | null
   datasetId: number
   datasetName: string
-  chartType: 'TABLE' | 'BAR' | 'LINE' | 'KPI' | 'PIE'
+  chartType: 'TABLE' | 'BAR' | 'LINE' | 'KPI' | 'PIE' | 'PIVOT'
   spec: Record<string, unknown>
   ownerId: number
   ownerName: string
@@ -328,7 +328,7 @@ export async function pickRemoteSelect(page: Page, selectTestId: string, name: s
 export async function addFieldToZone(
   page: Page,
   fieldName: string,
-  zoneKey: 'dimensions' | 'measures' | 'filters',
+  zoneKey: 'dimensions' | 'series' | 'measures' | 'filters',
 ): Promise<void> {
   const fieldItem = page
     .locator('[data-test="field-item"]')
