@@ -8,6 +8,8 @@ import org.aibi.chart.api.ChartSummary;
 import org.aibi.query.spec.ChartSpec;
 import org.aibi.query.spec.ChartType;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 /**
  * Response bodies of {@code /api/dashboards} (openapi {@code Dashboard}, {@code DashboardSummary},
  * {@code DashboardChartSummary}).
@@ -87,12 +89,26 @@ record DashboardResponse(
         }
     }
 
-    /** openapi {@code DashboardSummary}: one item of {@code GET /api/dashboards}. */
+    /**
+     * openapi {@code DashboardDatasourceUsage}: what a dashboard publishes of the datasource the list was asked for.
+     *
+     * @param crossFilterCount includes the stale ones, which may come back by themselves
+     */
+    record DatasourceUsage(int filterCount, int crossFilterCount, int staleCrossFilterCount) {
+    }
+
+    /**
+     * openapi {@code DashboardSummary}: one item of {@code GET /api/dashboards}.
+     *
+     * @param datasourceUsage only present when the list is filtered by {@code datasourceId}, so always {@code null}
+     *                        until that is implemented (CR-007, #489)
+     */
     record Summary(
             long id,
             String name,
             String description,
             int chartCount,
+            @JsonInclude(JsonInclude.Include.NON_NULL) DatasourceUsage datasourceUsage,
             long ownerId,
             String ownerName,
             long version,
@@ -105,6 +121,7 @@ record DashboardResponse(
                     row.name(),
                     row.description(),
                     row.chartCount(),
+                    null,
                     row.ownerId(),
                     ownerName == null ? "" : ownerName,
                     row.version(),

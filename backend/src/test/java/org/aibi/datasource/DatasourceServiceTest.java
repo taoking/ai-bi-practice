@@ -27,6 +27,7 @@ import org.aibi.common.reference.ResourceInUseDetails;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.Role;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.api.DatasourceAccessMode;
 import org.aibi.datasource.connect.StoredPasswords;
 import org.aibi.datasource.connect.TargetGuard;
 import org.aibi.datasource.metadata.MetadataSyncService;
@@ -57,7 +58,7 @@ class DatasourceServiceTest {
     private static final CurrentUser ADMIN = new CurrentUser(1, Role.ADMIN);
     private static final Datasource STORED = new Datasource(ID, "orders", DatabaseKind.POSTGRESQL, "db", 5432, "shop",
             "reader", "v1:x", "UTC", null, "PostgreSQL 18.7", PrivilegeLevel.READ_ONLY, PrivilegeFindings.NONE,
-            Instant.EPOCH, null, null, null, 1, 3L, Instant.EPOCH, Instant.EPOCH);
+            Instant.EPOCH, null, null, null, DatasourceAccessMode.ALL_EDITORS, 1, 3L, Instant.EPOCH, Instant.EPOCH);
 
     private final DatasourceRepository repository = mock(DatasourceRepository.class);
     private final DatasourcePoolRegistry pools = mock(DatasourcePoolRegistry.class);

@@ -1,5 +1,9 @@
 package org.aibi.chart;
 
+import java.util.List;
+
+import org.aibi.common.error.FieldErrorItem;
+import org.aibi.common.error.ValidationFailedException;
 import org.aibi.common.security.AnyRole;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.EditorOrAdmin;
@@ -39,13 +43,21 @@ class ChartController {
         this.service = service;
     }
 
-    /** {@code listCharts}: all roles; optional {@code datasetId} and {@code chartType} filters. */
+    /**
+     * {@code listCharts}: all roles; optional {@code datasetId} and {@code chartType} filters. {@code datasourceId} is
+     * in the contract but not implemented yet (CR-007, #488): refused for every role, never ignored.
+     */
     @AnyRole
     @GetMapping("/api/charts")
     PageResult<ChartResponse.Summary> list(
             @SortWhitelist(ChartSort.class) PageQuery query,
             @RequestParam(name = "datasetId", required = false) @Positive(message = "必须是正整数") Long datasetId,
-            @RequestParam(name = "chartType", required = false) ChartType chartType) {
+            @RequestParam(name = "chartType", required = false) ChartType chartType,
+            @RequestParam(name = "datasourceId", required = false) @Positive(message = "必须是正整数") Long datasourceId) {
+        if (datasourceId != null) {
+            throw new ValidationFailedException(List.of(new FieldErrorItem("datasourceId", FieldErrorItem.INVALID_VALUE,
+                    "暂不支持按数据源筛选")));
+        }
         return service.list(query, datasetId, chartType);
     }
 

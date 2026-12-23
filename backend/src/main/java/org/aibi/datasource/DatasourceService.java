@@ -28,6 +28,7 @@ import org.aibi.common.web.PageResult;
 import org.aibi.datasource.api.ConnectionFailureReason;
 import org.aibi.datasource.api.ConnectionIdentity;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.api.DatasourceAccessMode;
 import org.aibi.datasource.connect.ConnectionSpec;
 import org.aibi.datasource.connect.StoredPasswords;
 import org.aibi.datasource.connect.TargetGuard;
@@ -74,6 +75,9 @@ public class DatasourceService {
     static final String SUPERUSER_MESSAGE = "数据源账号是超级用户或拥有同等权限，请改用只读账号";
     static final String WRITE_RISK_MESSAGE = "数据源账号有写权限或无法判定是否只读，请确认风险后再保存";
     static final String IN_USE_MESSAGE = "该数据源正在被引用，不能删除";
+
+    /** Becomes {@code GRANTED} once every module enforces grants and the UI can give them (CR-007, #492). */
+    private static final DatasourceAccessMode NEW_ACCESS_MODE = DatasourceAccessMode.ALL_EDITORS;
 
     private final DatasourceRepository repository;
     private final DatasourceQueries queries;
@@ -135,7 +139,7 @@ public class DatasourceService {
         Datasource datasource = new Datasource(null, name, request.type(), request.host(), request.effectivePort(),
                 request.database(), request.username(), cipher.encrypt(request.password()), request.effectiveTimezone(),
                 request.description(), check.serverVersion(), check.level(), check.findings(), now, check.ackBy(),
-                check.ackByName(), check.ackAt(now), actor.id(), null, now, now);
+                check.ackByName(), check.ackAt(now), NEW_ACCESS_MODE, actor.id(), null, now, now);
         Datasource saved = transactions.execute(status -> {
             Datasource result = insert(datasource);
             audit.record(DatasourceAudit.created(result));

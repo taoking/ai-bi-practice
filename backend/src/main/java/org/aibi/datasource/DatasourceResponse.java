@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.api.DatasourceAccessMode;
 import org.aibi.datasource.metadata.DatasourceSync;
 import org.aibi.datasource.privilege.PrivilegeFinding;
 import org.aibi.datasource.privilege.PrivilegeLevel;
@@ -28,6 +29,7 @@ record DatasourceResponse(
         Privilege privilege,
         WriteRiskAcknowledgement writeRiskAcknowledgement,
         DatasourceSync sync,
+        DatasourceAccessMode accessMode,
         long ownerId,
         String ownerName,
         long version,
@@ -49,6 +51,7 @@ record DatasourceResponse(
         return new DatasourceResponse(d.id(), d.name(), d.type(), d.host(), d.port(), d.databaseName(), d.username(),
                 true, d.timezone(), d.description(), d.serverVersion(),
                 new Privilege(d.privilegeLevel(), d.privilegeFindings().items(), d.privilegeCheckedAt()), ack,
-                sync, d.ownerId(), ownerName == null ? "" : ownerName, d.version(), d.createdAt(), d.updatedAt());
+                sync, d.accessMode(), d.ownerId(), ownerName == null ? "" : ownerName, d.version(), d.createdAt(),
+                d.updatedAt());
     }
 }
