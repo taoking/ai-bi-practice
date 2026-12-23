@@ -1077,6 +1077,8 @@ export interface components {
          *     | SQL 数据集 | 数据库报错原文（同上）+ `dbCode`；新建、修改 SQL 和试运行另有 `line`、`position` | 固定提示 + `dbCode`，**没有** `line`、`position` | 固定提示，没有 `details` |
          *
          *     SQL 数据集对 EDITOR 的 `message`：有 `dbCode` 时为"SQL 数据集查询失败（数据库错误码 <dbCode>），请联系管理员处理"，没有时为"SQL 数据集查询失败，请联系管理员处理"。不看图表或数据集的所有者是谁。
+         *     例外：透视表的小计和格子对不上（查询期间数据有变化）时，也返回 `QUERY_FAILED`，但不是数据库报错。所有角色的 `message` 都是"查询期间数据发生了变化，小计对不上，请重试"，没有 `details`。
+         *
          *     不给 EDITOR 行号和位置：只有新建、修改 SQL 和试运行会提供，这些接口只有 ADMIN 能调用；EDITOR 看不到 SQL，拿到也没法用，却会透露 SQL 的行数和出错位置。
          */
         QueryFailedDetails: {
@@ -2142,9 +2144,9 @@ export interface components {
              *     1. 来源图不在该仪表盘上 → 400 `VALIDATION_FAILED`（`field = crossFilters[i].sourceChartId`，`code = NOT_FOUND`）；同一个来源图出现两次 → 400（`DUPLICATE`）；来源图就是这张图表自己 → 400（`INVALID_VALUE`）。
              *     2. 来源图没开联动、联动已停用（`stale`）、这张图表在 `excludedChartIds` 里，或两张图用的不是同一数据集 → **不报错**，忽略这一项，来源图 ID 放进响应的 `ignoredCrossFilterChartIds`。被忽略的项不再做第 3、4 步。
              *     3. （`fieldId`，`timeGrain`）不在来源图保存的 `crossFilter.fields` 里 → 400（`field = crossFilters[i].selections[j].fieldId`，`code = NOT_FOUND`）；同一字段出现两次 → 400（`DUPLICATE`，`field` 同前）。这一条挡住查看者自己挑字段。
-             *     4. 值与字段类型不符 → 400（`field = crossFilters[i].selections[j].value`，`code = TYPE_MISMATCH`）；带时间粒度的值不是真实存在的 `YYYY-MM-DD`，或不是该区间的第一天，也报这个。
+             *     4. 值与字段类型不符 → 400（`field = crossFilters[i].selections[j].value`，`code = TYPE_MISMATCH`）；带时间粒度的值不是真实存在的 `YYYY-MM-DD`，或不是该区间的第一天，以及字符串超过 1000 个字符（规则 R18），也报这个。
              *
-             *     不检查值是否真的出现在来源图上，与筛选器不检查候选值一致。取数时前端收到第 1、3 步的 400，或 `ignoredCrossFilterChartIds` 非空，就清掉对应的选择并重新拉取仪表盘。各来源图、筛选器和图表自身的条件之间都是 AND。
+             *     不检查值是否真的出现在来源图上，与筛选器不检查候选值一致。取数时前端收到 `field` 指向 `crossFilters[i]` 的 400（第 1、3、4 步），或 `ignoredCrossFilterChartIds` 非空，就清掉对应的选择并重新拉取仪表盘。各来源图、筛选器和图表自身的条件之间都是 AND。
              * @default []
              */
             crossFilters?: components["schemas"]["CrossFilterInput"][];
