@@ -276,12 +276,17 @@ class DashboardChartSqlIT {
         assertFieldError(editor.send(post(fixture.sqlPath(), body(value("date", "2024-07-01", "31/07/2024")))),
                 "filterValues[0].values[1]", "TYPE_MISMATCH");
 
-        // Not implemented yet (CR-006): refused rather than leaving the condition out of the SQL.
+        // Cross filters come after the filter values.
         Object crossFilter = Map.of("crossFilters", List.of(Map.of("sourceChartId", chartElsewhere,
                 "selections", List.of(Map.of("fieldId", 1, "value", "x")))));
         assertNotFound(editor.send(post(path(MISSING, fixture.chart(), "sql"), crossFilter)), "DASHBOARD");
-        assertFieldError(editor.send(post(fixture.sqlPath(), crossFilter)), "crossFilters", "INVALID_VALUE");
-        assertFieldError(viewer.send(post(fixture.dataPath(), crossFilter)), "crossFilters", "INVALID_VALUE");
+        assertFieldError(editor.send(post(fixture.sqlPath(), crossFilter)), "crossFilters[0].sourceChartId",
+                "NOT_FOUND");
+        assertFieldError(viewer.send(post(fixture.dataPath(), crossFilter)), "crossFilters[0].sourceChartId",
+                "NOT_FOUND");
+        Map<String, Object> both = new LinkedHashMap<>(body(value("not-here", REGION)));
+        both.put("crossFilters", ((Map<?, ?>) crossFilter).get("crossFilters"));
+        assertFieldError(editor.send(post(fixture.sqlPath(), both)), "filterValues[0].filterId", "NOT_FOUND");
         for (String what : List.of(fixture.sqlPath(), fixture.dataPath())) {
             JsonNode body = ok(editor.send(post(what, Map.of("crossFilters", List.of()))));
             assertThat(body.get("ignoredCrossFilterChartIds")).isEqualTo(JSON.readTree("[]"));

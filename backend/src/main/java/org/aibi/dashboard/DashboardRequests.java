@@ -80,10 +80,7 @@ final class DashboardRequests {
             @Valid LayoutCrossFilterInput crossFilter) {
     }
 
-    /**
-     * openapi {@code DashboardCrossFilter}; not {@code null} is rejected by {@link DashboardValidator} until cross
-     * filtering is implemented (CR-006). {@code stale} is computed for responses and ignored here.
-     */
+    /** openapi {@code DashboardCrossFilter}. {@code stale} is computed for responses and ignored here. */
     record LayoutCrossFilterInput(
             @NotNull(message = "缺少联动字段") @Size(min = 1, max = MAX_CROSS_FILTER_FIELDS, message = "联动字段须为 1～10 个")
             List<@NotNull(message = "联动字段不能为空") @Valid CrossFilterFieldInput> fields,
@@ -118,10 +115,7 @@ final class DashboardRequests {
             List<@NotNull(message = "联动选择项不能为空") @Valid CrossFilterInput> crossFilters) {
     }
 
-    /**
-     * openapi {@code CrossFilterInput}; any item is rejected by {@link DashboardService} until cross filtering is
-     * implemented (CR-006).
-     */
+    /** openapi {@code CrossFilterInput}. */
     record CrossFilterInput(
             @NotNull(message = "缺少来源图表 ID") @Positive(message = "图表 ID 必须是正整数") Long sourceChartId,
             @NotNull(message = "缺少选中的维度值")
