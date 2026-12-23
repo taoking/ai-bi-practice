@@ -550,6 +550,7 @@ export interface paths {
          * 数据集预览
          * @description 返回前 100 行，列为未隐藏的字段（列头用显示名）。不排序，按数据库返回的顺序（同表预览）。所有字段均隐藏（或来源表无列）时，直接返回 200 空 `columns` / `rows`，不查源库（《架构》§2.6.1）。SQL 数据集就是子查询的前 100 行，SQL 每次重新校验（不再通过 → 422 `SQL_NOT_ALLOWED`）。
          *     `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
+         *     SQL 数据集的 SQL 重新校验不通过时（422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`），位置、函数名和原因只有 ADMIN 能看到，其他角色只有通用提示（见 `SqlParseErrorDetails`，#380）。
          */
         get: operations["previewDataset"];
         put?: never;
@@ -573,6 +574,7 @@ export interface paths {
          *     - 字段不属于该数据集 → 404（`resourceType = DATASET_FIELD`）。
          *     - `UNKNOWN` 类型的字段 → 400 `VALIDATION_FAILED`（`field = fieldId`，`code = TYPE_MISMATCH`）。
          *     - `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
+         *     - SQL 数据集的 SQL 重新校验不通过时（422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`），位置、函数名和原因只有 ADMIN 能看到，其他角色只有通用提示（见 `SqlParseErrorDetails`，#380）。
          */
         get: operations["listDatasetFieldValues"];
         put?: never;
@@ -620,7 +622,9 @@ export interface paths {
          * 图表编辑器即时取数
          * @description 对未保存的规格取数（US-49）。只对 ADMIN、EDITOR 开放；VIEWER 只能取已保存图表的数据。POST 是因为规格放在请求体里；它不产生写操作。
          *     规格不合法 → 422 `CHART_SPEC_INVALID`；SQL 数据集的 SQL 每次重新校验。
+         *     透视表的列（含度量）超过 200 → 422 `PIVOT_TOO_MANY_COLUMNS`，要先查一次数据库才知道，规格本身没有错。
          *     `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
+         *     SQL 数据集的 SQL 重新校验不通过时（422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`），位置、函数名和原因只有 ADMIN 能看到，其他角色只有通用提示（见 `SqlParseErrorDetails`，#380）。
          */
         post: operations["previewChart"];
         delete?: never;
@@ -689,7 +693,9 @@ export interface paths {
         /**
          * 取已保存图表的数据
          * @description 按已保存的规格取数，所有角色可用。规格每次执行都重新跑 R1～R19 校验（含按当前 `BI_QUERY_MAX_ROWS` 检查 R11，以及 SQL 数据集改 SQL 后字段类型变化等）：不再合法 → 422 `CHART_SPEC_INVALID`。
+         *     透视表的列（含度量）超过 200 → 422 `PIVOT_TOO_MANY_COLUMNS`。数据变多后，原来能画的透视表也可能变成这样。
          *     `QUERY_FAILED` 对 VIEWER 只返回通用提示"图表取数失败，请联系图表所有者"（PRD §2.4）；SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
+         *     SQL 数据集的 SQL 重新校验不通过时（422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`），位置、函数名和原因只有 ADMIN 能看到，其他角色只有通用提示（见 `SqlParseErrorDetails`，#380）。
          */
         get: operations["getChartData"];
         put?: never;
@@ -756,12 +762,12 @@ export interface paths {
         };
         /**
          * 仪表盘详情
-         * @description 所有角色可见，含布局、筛选器配置和图表摘要。
+         * @description 所有角色可见，含布局（每项带联动配置和它是否已停用，见 `DashboardCrossFilter`）、筛选器配置和图表摘要。
          */
         get: operations["getDashboard"];
         /**
          * 修改仪表盘
-         * @description 所有者或 ADMIN 可改：名称、描述、布局、筛选器配置。整体替换（`layout`、`filters` 必填）。从布局里移除图表块不会删除图表本身。
+         * @description 所有者或 ADMIN 可改：名称、描述、布局（含联动配置）、筛选器配置。整体替换（`layout`、`filters` 必填）。从布局里移除图表块不会删除图表本身。
          *     "从仪表盘新建图表"后，前端用这个接口把新图表加到最下方（US-62）。
          *     顺序：400 → 403 角色 → 404 → 403 所有者 → 409 `VERSION_CONFLICT` → 业务 400（`DashboardWriteFields`）。
          */
@@ -790,9 +796,12 @@ export interface paths {
          * 仪表盘上的图表取数
          * @description 按"仪表盘 + 图表"取数，所有能看仪表盘的角色可用（含 VIEWER）。POST 是因为筛选值放在请求体里；它不产生写操作，但同样要带 CSRF Token。
          *     - 仪表盘不存在 → 404（`DASHBOARD`）；图表不在这个仪表盘上 → 404（`CHART`）。
-         *     - 筛选值的处理见 `DashboardChartDataRequest`：不属于该仪表盘的筛选器 → 400；属于但不作用于这张图表的 → 忽略，ID 放进响应的 `ignoredFilterIds`。VIEWER 只能通过已配置的筛选器影响结果，不能传任意过滤条件。
-         *     - 筛选条件与图表自身的过滤条件 AND 合并后，经同一条查询链路执行。
+         *     - 筛选值的处理见 `DashboardChartDataRequest`：不属于该仪表盘的筛选器 → 400；属于但不作用于这张图表的 → 忽略，ID 放进响应的 `ignoredFilterIds`。VIEWER 只能通过已配置的筛选器和所有者开启了联动的图表影响结果，不能传任意过滤条件。
+         *     - 联动条件（US-64）的处理见 `DashboardChartDataRequest.crossFilters`：来源图不在该仪表盘上、字段不是所有者确认过的 → 400；来源图没开联动、联动已停用、不作用于这张图表 → 忽略，来源图的 ID 放进响应的 `ignoredCrossFilterChartIds`。
+         *     - 筛选条件、联动条件与图表自身的过滤条件 AND 合并后，经同一条查询链路执行。
+         *     - 透视表的列（含度量）超过 200 → 422 `PIVOT_TOO_MANY_COLUMNS`。
          *     - `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`，VIEWER 只有通用提示（见 `QueryFailedDetails`，#355）。
+         *     - SQL 数据集的 SQL 重新校验不通过时（422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`），位置、函数名和原因只有 ADMIN 能看到，其他角色只有通用提示（见 `SqlParseErrorDetails`，#380）。
          */
         post: operations["getDashboardChartData"];
         delete?: never;
@@ -812,9 +821,9 @@ export interface paths {
         put?: never;
         /**
          * 查看仪表盘上的图表生成的 SQL
-         * @description 返回仪表盘上的图表带着当前筛选值会生成的 SQL 和绑定的参数值（US-94），只生成、不执行，不连接数据源。请求体和后端处理筛选值的规则与取数接口（`getDashboardChartData`）相同。POST 是因为筛选值放在请求体里；它不产生写操作，但同样要带 CSRF Token。
-         *     - **前端传法与取数不同**：取数只传作用于这张图表的筛选器；查看 SQL 要传仪表盘上**全部**有值的筛选器，不作用于这张图表的由后端放进 `ignoredFilterIds`，弹窗据此说明"这些筛选器不作用于本图表"。它们不进入 SQL，不影响 `sql`、`params` 和 `sqlSha256`。
-         *     - 查看 SQL 的响应不触发仪表盘重新拉取：`ignoredFilterIds` 非空是正常情况；筛选器已被删除而返回 400 时，只在弹窗里显示错误。
+         * @description 返回仪表盘上的图表带着当前筛选值和联动条件会生成的 SQL 和绑定的参数值（US-94），只生成、不执行，不连接数据源。请求体和后端处理筛选值、联动条件的规则与取数接口（`getDashboardChartData`）相同。POST 是因为筛选值放在请求体里；它不产生写操作，但同样要带 CSRF Token。
+         *     - **前端传法与取数不同**：取数只传作用于这张图表的筛选器；查看 SQL 要传仪表盘上**全部**有值的筛选器，不作用于这张图表的由后端放进 `ignoredFilterIds`，弹窗据此说明"这些筛选器不作用于本图表"。它们不进入 SQL，不影响 `sql`、`params` 和 `sqlSha256`。联动条件同样传**全部**当前的选择，但不传来源图就是这张图表自己的那一项（传了 → 400）；不作用于这张图表的放进 `ignoredCrossFilterChartIds`。
+         *     - 查看 SQL 的响应不触发仪表盘重新拉取：`ignoredFilterIds`、`ignoredCrossFilterChartIds` 非空是正常情况；筛选器已被删除、来源图已被移除等返回 400 时，只在弹窗里显示错误。
          *     - 仪表盘不存在 → 404（`DASHBOARD`）；图表不在这个仪表盘上 → 404（`CHART`）。
          *     - VIEWER 能取数但不能看 SQL → 403。EDITOR 只能看单表数据集的图表；SQL 数据集的图表 → 403 `FORBIDDEN`，`message` 为"SQL 数据集的查询语句只有管理员能查看"。
          *     - 校验顺序、返回内容见 `GeneratedSql`。
@@ -839,6 +848,7 @@ export interface paths {
          *     - 筛选器不在这个仪表盘上 → 404（`DASHBOARD_FILTER`）。
          *     - `DATE_RANGE` 类型的筛选器 → 400 `VALIDATION_FAILED`（`field = filterId`，`code = TYPE_MISMATCH`）。
          *     - `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`，VIEWER 只有通用提示（见 `QueryFailedDetails`，#355）。
+         *     - SQL 数据集的 SQL 重新校验不通过时（422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`），位置、函数名和原因只有 ADMIN 能看到，其他角色只有通用提示（见 `SqlParseErrorDetails`，#380）。
          */
         get: operations["listDashboardFilterValues"];
         put?: never;
@@ -901,7 +911,7 @@ export interface components {
          */
         Role: "ADMIN" | "EDITOR" | "VIEWER";
         /**
-         * @description 错误码（PRD §2.4，共 32 个）。只能新增，不能改已有错误码的含义和 HTTP 状态码。各错误码的 `details` 结构：
+         * @description 错误码（PRD §2.4，共 33 个）。只能新增，不能改已有错误码的含义和 HTTP 状态码。各错误码的 `details` 结构：
          *
          *     | HTTP | code | details |
          *     |---|---|---|
@@ -925,8 +935,9 @@ export interface components {
          *     | 422 | `DATASOURCE_WRITE_RISK_UNACKNOWLEDGED` | `PrivilegeDetails` |
          *     | 422 | `DATASOURCE_TARGET_FORBIDDEN` | — |
          *     | 422 | `CHART_SPEC_INVALID` | `ChartSpecInvalidDetails` |
-         *     | 422 | `SQL_PARSE_ERROR` | `SqlParseErrorDetails` |
-         *     | 422 | `SQL_NOT_ALLOWED` | `SqlNotAllowedDetails` |
+         *     | 422 | `PIVOT_TOO_MANY_COLUMNS` | `PivotTooManyColumnsDetails` |
+         *     | 422 | `SQL_PARSE_ERROR` | `SqlParseErrorDetails`（只给 ADMIN） |
+         *     | 422 | `SQL_NOT_ALLOWED` | `SqlNotAllowedDetails`（只给 ADMIN） |
          *     | 422 | `DATASET_FIELD_IN_USE` | `DatasetFieldInUseDetails` |
          *     | 429 | `LOGIN_RATE_LIMITED` | `RateLimitedDetails`（另有 `Retry-After` 头） |
          *     | 502 | `DATASOURCE_UNAVAILABLE` | — |
@@ -939,7 +950,7 @@ export interface components {
          *     | 504 | `GATEWAY_TIMEOUT` | —（由 Nginx 返回） |
          * @enum {string}
          */
-        ErrorCode: "BAD_REQUEST" | "VALIDATION_FAILED" | "UNAUTHENTICATED" | "BAD_CREDENTIALS" | "ACCOUNT_DISABLED" | "CSRF_INVALID" | "FORBIDDEN" | "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "VERSION_CONFLICT" | "RESOURCE_IN_USE" | "DUPLICATE_NAME" | "LAST_ADMIN" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE" | "DATASOURCE_CONNECTION_FAILED" | "DATASOURCE_SUPERUSER_FORBIDDEN" | "DATASOURCE_WRITE_RISK_UNACKNOWLEDGED" | "DATASOURCE_TARGET_FORBIDDEN" | "CHART_SPEC_INVALID" | "SQL_PARSE_ERROR" | "SQL_NOT_ALLOWED" | "DATASET_FIELD_IN_USE" | "LOGIN_RATE_LIMITED" | "DATASOURCE_UNAVAILABLE" | "QUERY_FAILED" | "QUERY_BUSY" | "QUERY_TIMEOUT" | "CREDENTIAL_DECRYPT_FAILED" | "INTERNAL_ERROR" | "BACKEND_UNAVAILABLE" | "GATEWAY_TIMEOUT";
+        ErrorCode: "BAD_REQUEST" | "VALIDATION_FAILED" | "UNAUTHENTICATED" | "BAD_CREDENTIALS" | "ACCOUNT_DISABLED" | "CSRF_INVALID" | "FORBIDDEN" | "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "VERSION_CONFLICT" | "RESOURCE_IN_USE" | "DUPLICATE_NAME" | "LAST_ADMIN" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE" | "DATASOURCE_CONNECTION_FAILED" | "DATASOURCE_SUPERUSER_FORBIDDEN" | "DATASOURCE_WRITE_RISK_UNACKNOWLEDGED" | "DATASOURCE_TARGET_FORBIDDEN" | "CHART_SPEC_INVALID" | "PIVOT_TOO_MANY_COLUMNS" | "SQL_PARSE_ERROR" | "SQL_NOT_ALLOWED" | "DATASET_FIELD_IN_USE" | "LOGIN_RATE_LIMITED" | "DATASOURCE_UNAVAILABLE" | "QUERY_FAILED" | "QUERY_BUSY" | "QUERY_TIMEOUT" | "CREDENTIAL_DECRYPT_FAILED" | "INTERNAL_ERROR" | "BACKEND_UNAVAILABLE" | "GATEWAY_TIMEOUT";
         /** @description 所有 4xx、5xx 响应的统一结构（PRD §2.4）。不出现堆栈、驱动类名、密码、会话 ID。 */
         ErrorBody: {
             code: components["schemas"]["ErrorCode"];
@@ -948,7 +959,7 @@ export interface components {
             /** @description 与响应头 `X-Request-Id` 相同。 */
             requestId: string;
             /** @description 与错误码相关的附加信息，结构由 `code` 决定，对应关系见 `ErrorCode` 的说明表。 */
-            details?: components["schemas"]["NotFoundDetails"] | components["schemas"]["VersionConflictDetails"] | components["schemas"]["ResourceInUseDetails"] | components["schemas"]["DuplicateNameDetails"] | components["schemas"]["ConnectionFailedDetails"] | components["schemas"]["PrivilegeDetails"] | components["schemas"]["ChartSpecInvalidDetails"] | components["schemas"]["SqlParseErrorDetails"] | components["schemas"]["SqlNotAllowedDetails"] | components["schemas"]["DatasetFieldInUseDetails"] | components["schemas"]["QueryFailedDetails"] | components["schemas"]["QueryTimeoutDetails"] | components["schemas"]["RateLimitedDetails"];
+            details?: components["schemas"]["NotFoundDetails"] | components["schemas"]["VersionConflictDetails"] | components["schemas"]["ResourceInUseDetails"] | components["schemas"]["DuplicateNameDetails"] | components["schemas"]["ConnectionFailedDetails"] | components["schemas"]["PrivilegeDetails"] | components["schemas"]["ChartSpecInvalidDetails"] | components["schemas"]["PivotTooManyColumnsDetails"] | components["schemas"]["SqlParseErrorDetails"] | components["schemas"]["SqlNotAllowedDetails"] | components["schemas"]["DatasetFieldInUseDetails"] | components["schemas"]["QueryFailedDetails"] | components["schemas"]["QueryTimeoutDetails"] | components["schemas"]["RateLimitedDetails"];
             /** @description 只在 `VALIDATION_FAILED` 时出现。 */
             fieldErrors?: components["schemas"]["FieldError"][];
         };
@@ -1017,6 +1028,18 @@ export interface components {
             path: string;
             reason: components["schemas"]["ChartSpecErrorReason"];
         };
+        /** @description 透视表的列太多，没有画（US-53）。列数 = 列维度（`series`）的取值组合数 × 度量个数，不含总计列。`message` 为"透视表的列超过 200 列，请把列维度移到行上，或缩小筛选范围"。不返回实际列数：后端读到超限就停，不知道一共有多少。 */
+        PivotTooManyColumnsDetails: {
+            /** @description 列数上限，固定为 200。 */
+            maxColumns: number;
+        };
+        /**
+         * @description `SQL_PARSE_ERROR` 的附加信息，**只返回给 ADMIN**（#380）。
+         *
+         *     已保存的 SQL 数据集每次查询都重新校验，不通过时 EDITOR、VIEWER 也会得到 `SQL_PARSE_ERROR` 或 `SQL_NOT_ALLOWED`。两种角色都看不到 SQL，所以错误码和 HTTP 状态不变，但没有 `details`，`message` 固定为"SQL 数据集的查询语句没有通过安全校验，请联系管理员处理"，不含行号、列号、函数名和拒绝原因。
+         *
+         *     适用于 EDITOR 能调用的 6 个取数接口（`previewChart`、`getChartData`、`getDashboardChartData`、`previewDataset`、`listDatasetFieldValues`、`listDashboardFilterValues`）和 VIEWER 能调用的 3 个（`getChartData`、`getDashboardChartData`、`listDashboardFilterValues`）。新建、修改 SQL 和试运行只有 ADMIN 能调用，不变；查看 SQL 的接口在校验 SQL 之前就拒绝了 EDITOR。
+         */
         SqlParseErrorDetails: {
             /** @description 出错行号（从 1 开始），能拿到时才有。 */
             line?: number;
@@ -1028,6 +1051,7 @@ export interface components {
          * @enum {string}
          */
         SqlNotAllowedReason: "TOO_LONG" | "MULTIPLE_STATEMENTS" | "NOT_SELECT" | "FORBIDDEN_CLAUSE" | "UNSUPPORTED_SYNTAX" | "FORBIDDEN_NODE" | "FUNCTION_NOT_ALLOWED" | "TABLE_SCHEMA_REQUIRED" | "SYSTEM_SCHEMA_FORBIDDEN";
+        /** @description `SQL_NOT_ALLOWED` 的附加信息，只返回给 ADMIN；EDITOR、VIEWER 没有 `details`，`message` 是通用提示，见 `SqlParseErrorDetails`（#380）。 */
         SqlNotAllowedDetails: {
             reason: components["schemas"]["SqlNotAllowedReason"];
             /** @description 规范化后的函数名，只在 `FUNCTION_NOT_ALLOWED` 时有。 */
@@ -1438,7 +1462,7 @@ export interface components {
         CellValue: string | number | boolean | null;
         ResultColumn: {
             /**
-             * @description 列标识：维度 `d0`、`d1`…，系列 `s0`，度量 `m0`、`m1`…，明细列 `c0`、`c1`…，按规格里的顺序编号。
+             * @description 列标识：维度 `d0`、`d1`…，系列 `s0`（透视表的列维度最多两个：`s0`、`s1`），度量 `m0`、`m1`…，明细列 `c0`、`c1`…，按规格里的顺序编号。
              * @example m0
              */
             key: string;
@@ -1453,7 +1477,14 @@ export interface components {
             aggregation?: components["schemas"]["Aggregation"];
             timeGrain?: components["schemas"]["TimeGrain"];
         };
-        /** @description 所有取数接口的统一结果。列的顺序：聚合时为维度、系列、度量；明细时为明细列的顺序。 */
+        /**
+         * @description 所有取数接口的统一结果。列的顺序：聚合时为维度、系列、度量；明细时为明细列的顺序。
+         *
+         *     **透视表**（`PIVOT`，US-53）：`rows` 是最细一级的格子，每行是一个（行维度, 列维度）组合，按全部行维度、再全部列维度排序；小计和总计在 `totals` 里，由数据库计算。
+         *     - 同一个维度的同一个分组，在 `rows` 和 `totals` 的各级里写法完全相同（MySQL、MariaDB 不区分大小写时由后端统一），前端按值对应即可。
+         *     - `truncated = true`：组合数超过 `limit`。最后一个行分组如果只取到一部分列，后端把这一行分组整个去掉，所以 `rowCount` 可能小于 `limit`。
+         *     - `rows` 为空时 `totals` 一定是空数组：`truncated = false` 表示没有数据；`truncated = true` 表示 `limit` 太小，连一个行分组都取不全，前端提示调大上限。
+         */
         QueryResult: {
             columns: components["schemas"]["ResultColumn"][];
             /** @description 每行是一个数组，顺序与 `columns` 一致。 */
@@ -1464,8 +1495,40 @@ export interface components {
             truncated: boolean;
             /** @description 本次实际使用的行数上限。 */
             limit: number;
+            /** @description 只在透视表的响应里出现：小计和总计，每级一项。列总计（`rowDimensionCount = 0`、`bySeries = true`）总排在第一个，其余按 `rowDimensionCount` 从大到小，相同时 `bySeries = true` 在前。前端按 `rowDimensionCount` 和 `bySeries` 查找，不依赖位置。有哪几级见 `PivotOptions`。 */
+            totals?: components["schemas"]["PivotTotals"][];
             /** @description 只在仪表盘图表取数（`POST /api/dashboards/{id}/charts/{chartId}/data`）的响应里出现：请求里传了、属于该仪表盘、但不作用于这张图表而被忽略的筛选器 ID（例如所有者刚改了作用范围，查看者的页面还没刷新）。非空时前端提示"筛选配置已变化"并重新拉取仪表盘。 */
             ignoredFilterIds?: components["schemas"]["DashboardFilterId"][];
+            /** @description 只在仪表盘图表取数的响应里出现，没有时为空数组：请求的 `crossFilters` 里被忽略的来源图 ID（来源图没开联动、联动已停用、这张图表被排除，或两张图用的不是同一数据集），见 `DashboardChartDataRequest.crossFilters`。前端本来就不传不作用于这张图表的联动条件，所以非空表示联动配置已变化：清掉这些来源图的选择，并重新拉取仪表盘。 */
+            ignoredCrossFilterChartIds?: components["schemas"]["Id"][];
+        };
+        /**
+         * @description 透视表的一级小计或总计（US-53）。例：行维度为大区、省份，列维度为季度时，
+         *
+         *     | rowDimensionCount | bySeries | 含义 |
+         *     |---|---|---|
+         *     | 2 | false | 行总计：每个省份所有季度的合计，显示在最右列 |
+         *     | 1 | true | 小计：每个大区每个季度 |
+         *     | 1 | false | 小计行上的行总计：每个大区的合计 |
+         *     | 0 | true | 列总计：每个季度的合计，显示在最下一行 |
+         *     | 0 | false | 右下角总计 |
+         *
+         *     没有列维度时 `bySeries` 恒为 false，`rowDimensionCount = 0` 的一级就是最下一行的总计。
+         *
+         *     数字按全部数据计算（图表自身的过滤、筛选器、联动条件都生效）。`QueryResult.rows` 被截断时，总计可以大于看到的格子之和，这是对的，前端要有提示。
+         */
+        PivotTotals: {
+            /** @description 按前几个行维度分组。0 表示不分行。 */
+            rowDimensionCount: number;
+            /** @description 是否再按全部列维度分组。 */
+            bySeries: boolean;
+            /** @description 这一级自己是否也被 `limit` 截断。为 true 时，显示出来的最后一个分组可能找不到它的小计，前端在那几格显示"未返回"；为 false 时不会缺。`rowDimensionCount = 0` 的两级恒为 false。 */
+            truncated: boolean;
+            /**
+             * @description 每行是一个数组，依次为：前 `rowDimensionCount` 个行维度的值、全部列维度的值（只在 `bySeries = true` 时）、全部度量的值；类型和格式与 `QueryResult.columns` 里对应的列相同。只包含 `QueryResult.rows` 里显示出来的行分组，排序规则相同。
+             *     列总计（`rowDimensionCount = 0`、`bySeries = true`）包含**全部**列，包括格子里没有出现的列，前端以它作为列的清单和顺序。
+             */
+            rows: components["schemas"]["CellValue"][][];
         };
         GeneratedSqlParam: {
             /** @description 第几个 `?`，从 1 开始。 */
@@ -1479,19 +1542,21 @@ export interface components {
             value: string;
         };
         /**
-         * @description 按当前配置会生成的参数化 SQL（US-94）。三个查看 SQL 的接口都返回它：`previewChartSql`、`getChartSql`、`getDashboardChartSql`。只生成、不执行，所以不会出现 502、503、504 和 `CREDENTIAL_DECRYPT_FAILED`，数据源连不上时也能用。
+         * @description 按当前配置会生成的参数化 SQL（US-94）。三个查看 SQL 的接口都返回它：`previewChartSql`、`getChartSql`、`getDashboardChartSql`。只生成、不执行，所以不会出现 502、503、504、`CREDENTIAL_DECRYPT_FAILED` 和 `PIVOT_TOO_MANY_COLUMNS`，数据源连不上时也能用。
          *
-         *     校验顺序（在通用的 403 `CSRF_INVALID`、401 之后；没有筛选值的接口跳过第 4、8 步）：
+         *     校验顺序（在通用的 403 `CSRF_INVALID`、401 之后；没有筛选值和联动条件的接口跳过第 4、8 步）：
          *     1. 400：路径参数、请求体格式
          *     2. 403 `FORBIDDEN`：角色（VIEWER）
          *     3. 404：图表或仪表盘不存在、图表不在仪表盘上
-         *     4. 400：筛选器不属于该仪表盘、重复传值，或作用于本图表的筛选值个数、JSON 形态不对
+         *     4. 400：筛选器不属于该仪表盘、重复传值，或作用于本图表的筛选值个数、JSON 形态不对；然后是联动条件（`DashboardChartDataRequest.crossFilters` 第 1～3 步，以及第 4 步里带时间粒度的值）
          *     5. 422 `CHART_SPEC_INVALID`
          *     6. 403 `FORBIDDEN`：EDITOR 且规格用的是 SQL 数据集，`message` 为"SQL 数据集的查询语句只有管理员能查看"，没有 `details`
          *     7. 422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`（SQL 数据集的 SQL 重新校验不通过）
-         *     8. 400：筛选值与字段类型不匹配
+         *     8. 400：筛选值、联动条件的值与字段类型不匹配
          *
          *     第 6 步的 403 排在 422 之后，与通用顺序不同：要先解析规格才知道用的是哪种数据集。它排在第 7 步之前，所以 EDITOR 被拒绝时得不到 SQL 的长度、指纹或解析错误。
+         *
+         *     **透视表**取数时要执行多条语句（最多 8 条）。`sql`、`params`、`limit`、`sqlSha256` 是最细一级（格子）的那条，其余在 `additionalStatements` 里。上面的权限判断对全部语句只做一次。
          */
         GeneratedSql: {
             /** @description 参数化 SQL，取值处都是 `?`，与执行取数时发给数据库的语句相同。SQL 数据集的 SQL 作为子查询出现在里面（只有 ADMIN 能看到）。 */
@@ -1506,17 +1571,36 @@ export interface components {
             limit: number;
             /** @description SQL 指纹，算法与 `query.executed` / `query.failed` 日志里的 `sqlSha256` 相同。只对语句计算，**不含参数值**：指纹相同只说明语句相同，不能确认是同一次查询。 */
             sqlSha256: string;
+            /** @description 只在透视表的响应里出现：除最细一级外还要执行的语句，按执行顺序；没有时为空数组。它们的 `sqlSha256` 依次对应日志 `query.executed` 的 `extraSqlSha256`。 */
+            additionalStatements?: components["schemas"]["GeneratedSqlStatement"][];
             /**
              * @description 只在 `getDashboardChartSql` 的响应里出现：请求里传了、但不作用于这张图表（数据集不同或被排除）的筛选器 ID，没有时为空数组。弹窗用它说明哪些筛选器不作用于本图表。
              *     与 `QueryResult.ignoredFilterIds` 的用途不同：这里非空是正常情况，**不表示**筛选配置已变化，前端不重新拉取仪表盘。
              */
             ignoredFilterIds?: components["schemas"]["DashboardFilterId"][];
+            /** @description 只在 `getDashboardChartSql` 的响应里出现：请求里传了、但不作用于这张图表的联动来源图 ID，没有时为空数组。与上面的 `ignoredFilterIds` 一样只用于弹窗说明，不触发重新拉取。 */
+            ignoredCrossFilterChartIds?: components["schemas"]["Id"][];
+        };
+        /** @description 透视表的一条小计或总计语句（US-53、US-94）。数据库类型和时区与 `GeneratedSql` 相同。 */
+        GeneratedSqlStatement: {
+            /** @description 算的是哪一级，含义同 `PivotTotals.rowDimensionCount`。 */
+            rowDimensionCount: number;
+            /** @description 含义同 `PivotTotals.bySeries`。 */
+            bySeries: boolean;
+            /** @description 参数化 SQL，要求同 `GeneratedSql.sql`。 */
+            sql: string;
+            /** @description 绑定的参数，按 `?` 的顺序；没有参数时为空数组。 */
+            params: components["schemas"]["GeneratedSqlParam"][];
+            /** @description 这条语句的行数上限，SQL 里的 `LIMIT` 是它加 1。列总计固定为 200 ÷ 度量个数（向下取整），与规格的 `limit` 无关；其余与 `GeneratedSql.limit` 相同。 */
+            limit: number;
+            /** @description 这条语句的指纹，算法同 `GeneratedSql.sqlSha256`。 */
+            sqlSha256: string;
         };
         /**
-         * @description `PIE` 从 Sprint 4 起可用（砍线第 1 档）；之前提交 → 422 `CHART_SPEC_INVALID`（`INVALID_STRUCTURE`）。
+         * @description `PIE` 从 Sprint 4 起可用（砍线第 1 档），`PIVOT`（透视表，US-53）从 v1.3.0 起可用；之前提交 → 422 `CHART_SPEC_INVALID`（`path = chartType`，`INVALID_STRUCTURE`）。
          * @enum {string}
          */
-        ChartType: "TABLE" | "BAR" | "LINE" | "KPI" | "PIE";
+        ChartType: "TABLE" | "BAR" | "LINE" | "KPI" | "PIE" | "PIVOT";
         /**
          * @description 时间粒度（US-23），周从周一开始；分组值为区间第一天 `YYYY-MM-DD`。只用于 `DATE`、`DATETIME` 字段。
          * @enum {string}
@@ -1566,7 +1650,7 @@ export interface components {
         };
         /** @enum {string} */
         SortDirection: "ASC" | "DESC";
-        /** @description 排序键必须对应规格里已选的一项（R12）：带 `aggregation` 时对应 `measures` 里 `fieldId` 和 `aggregation` 都相同的度量；不带时对应 `dimensions` / `series` 里的维度，或明细模式下 `columns` 里的列。`UNKNOWN` 类型的明细列不能当排序键（R19）。空值一律排在最后（US-22）。 */
+        /** @description 排序键必须对应规格里已选的一项（R12）：带 `aggregation` 时对应 `measures` 里 `fieldId` 和 `aggregation` 都相同的度量；不带时对应 `dimensions` / `series` 里的维度，或明细模式下 `columns` 里的列。`UNKNOWN` 类型的明细列不能当排序键（R19）。空值一律排在最后（US-22）。透视表只能按行、列维度排，见 `PivotSorts`。 */
         Sort: {
             fieldId: components["schemas"]["Id"];
             aggregation?: components["schemas"]["Aggregation"];
@@ -1576,7 +1660,13 @@ export interface components {
         Filters: components["schemas"]["Filter"][];
         /** @default [] */
         Sorts: components["schemas"]["Sort"][];
-        /** @description 行数上限，不填时按图表类型取默认值（明细表、柱状图、折线图 1000，饼图 50，指标卡 1）；超过 `BI_QUERY_MAX_ROWS`（默认 10000）→ 422（R11）。 */
+        /**
+         * @description 透视表的排序（US-53）。只决定每个维度的方向，**数组里的先后不起作用**：后端总是先按全部行维度、再按全部列维度（各按 `dimensions`、`series` 里的顺序）排，没写的维度按升序，空值在最后。
+         *     只能是 `dimensions` 或 `series` 里的维度。带 `aggregation`（按度量排）、不是已选维度、同一个维度写两次 → 422 `SORT_KEY_INVALID`（R12）。
+         * @default []
+         */
+        PivotSorts: components["schemas"]["Sort"][];
+        /** @description 行数上限，不填时按图表类型取默认值（明细表、柱状图、折线图 1000，饼图 50，指标卡 1，透视表为 `BI_QUERY_MAX_ROWS`）；超过 `BI_QUERY_MAX_ROWS`（默认 10000）→ 422（R11）。透视表限的是（行维度, 列维度）组合的个数，不是显示的行数。 */
         Limit: number;
         /**
          * @description 规格版本，v1 固定为 1；其他值 → 422（R1）。
@@ -1584,7 +1674,7 @@ export interface components {
          */
         SpecVersion: 1;
         /**
-         * @description 图表规格（PRD US-40），前后端之间唯一的查询契约。前端只发规格，后端把它转成内部 IR（IR 不在契约里，ADR-002）。按 `chartType` 区分五种结构。
+         * @description 图表规格（PRD US-40），前后端之间唯一的查询契约。前端只发规格，后端把它转成内部 IR（IR 不在契约里，ADR-002）。按 `chartType` 区分六种结构。
          *
          *     **校验**：请求体不是合法 JSON → 400 `BAD_REQUEST`；规格本身的任何问题（结构和语义）→ 422 `CHART_SPEC_INVALID`，`details.path` 指向出错位置，`details.reason` 取下表的原因码。后端按 R1→R19 的顺序检查，报出第一个问题。前后端共用的样例在 `docs/03-设计/spec-samples/`。
          *
@@ -1601,7 +1691,7 @@ export interface components {
          *     | R9 | 过滤值的个数符合运算符（见 `FilterOperator`）。`IN` / `NOT_IN` 没有值报在这里，超过 1000 个报 R17 | `VALUE_COUNT` |
          *     | R10 | 过滤值的类型和格式符合字段类型（见 `Filter`；日期必须真实存在，如 `2026-02-30` 不合法） | `VALUE_TYPE_MISMATCH` |
          *     | R11 | `limit` 不超过 `BI_QUERY_MAX_ROWS` | `LIMIT_EXCEEDED` |
-         *     | R12 | 排序键最多 3 个，每个都对应一个已选的维度、度量或明细列（见 `Sort`） | `SORT_KEY_INVALID` |
+         *     | R12 | 排序键最多 3 个，每个都对应一个已选的维度、度量或明细列（见 `Sort`）。透视表最多 5 个，只能是行、列维度，且不重复（见 `PivotSorts`）。个数超限时 `path` 为 `sorts`，其余为 `sorts[i]` | `SORT_KEY_INVALID` |
          *     | R13 | 不重复：同一 `fieldId` 不能在 `dimensions` + `series` 里出现两次；同一（`fieldId`, `aggregation`）不能在 `measures` 里出现两次；同一 `fieldId` 不能在 `columns` 里出现两次 | `DUPLICATE_FIELD` |
          *     | R14 | `UNKNOWN` 类型的字段只能出现在明细表的 `columns` 里 | `FIELD_TYPE_UNSUPPORTED` |
          *     | R15 | 明细表：`mode = DETAIL` 时 `columns` 1～50 个，`dimensions`、`measures` 为空；`mode = AGGREGATE` 时 `columns` 为空，维度 0～10 个、度量 0～20 个且合计至少 1 个 | `CHANNEL_COUNT` |
@@ -1618,11 +1708,13 @@ export interface components {
          *     | `BAR`、`LINE` | 恰好 1（X 轴） | 1～5 | 0～1 | — |
          *     | `KPI` | — | 恰好 1 | — | — |
          *     | `PIE` | 恰好 1 | 恰好 1 | — | — |
+         *     | `PIVOT` | 1～3（行） | 1～5 | 0～2（列） | — |
          *
          *     "—"表示该类型的 schema 里没有这个字段；请求里出现时按未知字段忽略，不报错，也不保存。`KPI`、`PIE` 同样没有 `sorts`。
          *
          *     **默认排序**（`sorts` 为空时由后端决定，US-52）：
          *     - `PIE`：按度量降序。`KPI`：不排序。
+         *     - `PIVOT`：全部维度升序，见 `PivotSorts`；下面几条不适用。
          *     - 明细模式：按第一个**不是 `UNKNOWN` 类型**的明细列升序，空值在后（`UNKNOWN` 列跳过，理由同 R19）。目的是让结果被截断时取回的行尽量稳定；这一列有重复值时，截断处取回哪几行仍不确定。明细列全是 `UNKNOWN` 时不排序（数据库返回顺序，截断时取回哪些行不确定，PRD §12.2 第 15 条）。
          *     - 其他（柱、折线、汇总表）：有 `DATE` / `DATETIME` 维度时按第一个这样的维度升序；否则有度量时按第一个度量降序；都没有（只有维度的汇总表）时按第一个维度升序。`UNKNOWN` 字段当不了维度和度量（R6、R14），这里不用跳过。
          *
@@ -1630,7 +1722,7 @@ export interface components {
          *
          *     **保存**：后端存规范化后的规格（未知字段去掉，可选数组补成 `[]`）。未知字段在请求里出现时忽略，不报错。
          */
-        ChartSpec: components["schemas"]["TableChartSpec"] | components["schemas"]["BarChartSpec"] | components["schemas"]["LineChartSpec"] | components["schemas"]["KpiChartSpec"] | components["schemas"]["PieChartSpec"];
+        ChartSpec: components["schemas"]["TableChartSpec"] | components["schemas"]["BarChartSpec"] | components["schemas"]["LineChartSpec"] | components["schemas"]["KpiChartSpec"] | components["schemas"]["PieChartSpec"] | components["schemas"]["PivotChartSpec"];
         /** @description 明细表（US-42）。两种模式：明细（`DETAIL`，选若干列，不聚合）和汇总（`AGGREGATE`，维度 + 度量）。 */
         TableChartSpec: {
             specVersion: components["schemas"]["SpecVersion"];
@@ -1767,6 +1859,75 @@ export interface components {
             /** @default true */
             showPercent?: boolean;
         };
+        /**
+         * @description 透视表（US-53，v1.3.0）。行用 `dimensions`，列用 `series`，度量横向排在列的最内层。没有列维度时，每个度量一列。
+         *     列数（列维度的取值组合数 × 度量个数，不含总计列）超过 200 时不画，取数返回 422 `PIVOT_TOO_MANY_COLUMNS`。
+         */
+        PivotChartSpec: {
+            specVersion: components["schemas"]["SpecVersion"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            chartType: "PIVOT";
+            datasetId: components["schemas"]["Id"];
+            /** @description 行维度，1～3 个，从外到内。 */
+            dimensions: components["schemas"]["Dimension"][];
+            /** @description 度量，1～5 个。 */
+            measures: components["schemas"]["Measure"][];
+            /**
+             * @description 列维度，0～2 个，从外到内。
+             * @default []
+             */
+            series?: components["schemas"]["Dimension"][];
+            filters?: components["schemas"]["Filters"];
+            sorts?: components["schemas"]["PivotSorts"];
+            limit?: components["schemas"]["Limit"];
+            options?: components["schemas"]["PivotOptions"];
+        };
+        /**
+         * @description 透视表的选项。除 `pageSize` 外都**影响取数**（决定查哪几级），与其他图表的 `options` 不同，前端改了它们要重新取数。
+         *
+         *     `QueryResult.totals` 里有哪几级（R = 行维度个数，C = 列维度个数）：
+         *
+         *     | 级（`rowDimensionCount`, `bySeries`） | 什么时候有 |
+         *     |---|---|
+         *     | (0, true) 列总计 | C > 0 时**总是有**，不论 `showColumnTotals`：前端用它得到完整的列清单。`showColumnTotals = false` 时只用它的列，不显示这一行 |
+         *     | (R, false) 行总计 | C > 0 且 `showRowTotals` |
+         *     | (k, true)，k = R−1…1，小计 | C > 0 且 `showSubtotals` |
+         *     | (k, false)，k = R−1…1，小计 | `showSubtotals`，且 C = 0 或 `showRowTotals` |
+         *     | (0, false) 总计 | C > 0：`showRowTotals`、`showColumnTotals`、`showGrandTotal` 都为 true（少一个就没有地方显示）；C = 0：`showColumnTotals` |
+         *
+         *     没有列维度时，`showRowTotals`、`showGrandTotal` 不起作用。
+         */
+        PivotOptions: {
+            /**
+             * @description 行总计：最右列，每一行所有列的合计。
+             * @default true
+             */
+            showRowTotals?: boolean;
+            /**
+             * @description 列总计：最下一行，每一列所有行的合计。
+             * @default true
+             */
+            showColumnTotals?: boolean;
+            /**
+             * @description 右下角总计。
+             * @default true
+             */
+            showGrandTotal?: boolean;
+            /**
+             * @description 行维度的逐级小计，有两个以上行维度时才有。
+             * @default true
+             */
+            showSubtotals?: boolean;
+            /**
+             * @description 前端分页的每页行数，按最细一级的行算，不含小计行和总计行（只影响显示，不影响取数）。
+             * @default 20
+             * @enum {integer}
+             */
+            pageSize?: 20 | 50 | 100;
+        };
         Chart: {
             id: components["schemas"]["Id"];
             name: string;
@@ -1823,6 +1984,34 @@ export interface components {
             y: number;
             w: number;
             h: number;
+            /** @description 这张图表能不能作为联动的来源（US-64）。null 或没有这个键 = 没开，默认没开；响应里总是有这个键。保存是整体替换，不带这个键就等于关掉，所以前端保存布局时要原样带回。 */
+            crossFilter?: components["schemas"]["DashboardCrossFilter"] | null;
+        };
+        /**
+         * @description 来源图的联动配置（US-64）：点击这张图表时，用同一数据集的其他图表跟着过滤。
+         *
+         *     **可点击的维度**（字段 + 时间粒度）由图表当前的规格算出：
+         *
+         *     | 图表类型 | 维度来自 |
+         *     |---|---|
+         *     | 柱状图、折线图 | `dimensions` 和 `series` |
+         *     | 饼 / 环图、明细表（汇总模式） | `dimensions` |
+         *     | 指标卡、明细表（明细模式）、透视表 | 没有，不能作为来源（仍会被别的图过滤） |
+         *
+         *     其中 `DECIMAL` 字段、没有时间粒度的 `DATETIME` 字段不算可点击。
+         *
+         *     `fields` 在保存时固化：之后图表所有者改了图表的维度，不会放开新的字段，只会让联动停用（`stale = true`）。
+         */
+        DashboardCrossFilter: {
+            /** @description 允许作为联动条件的字段。保存时必须与来源图**当前**可点击的维度相同，或与这个仪表盘里**原来保存的**相同，否则 400（`field = layout[i].crossFilter.fields`，`code = INVALID_VALUE`）。相同指集合相同（字段 + 时间粒度），不看顺序。后端不自动更新它。 */
+            fields: components["schemas"]["Dimension"][];
+            /**
+             * @description 不受这张图表影响的图表，必须都在 `layout` 里，不能是来源图自己。默认作用于仪表盘上使用同一数据集的全部其他图表。
+             * @default []
+             */
+            excludedChartIds?: components["schemas"]["Id"][];
+            /** @description 联动是否已停用：`fields` 与来源图当前可点击的维度不再相同。响应里总是有；读取时算出，不保存，请求里带了也忽略。只改图表的标题、样式、度量、筛选条件，或对调 X 轴和系列，不会停用。停用后所有者按当前维度重新保存才恢复。 */
+            readonly stale?: boolean;
         };
         /** @description 筛选器 ID，由前端生成（如 `crypto.randomUUID()`），同一仪表盘内唯一。 */
         DashboardFilterId: string;
@@ -1893,7 +2082,7 @@ export interface components {
             size: number;
             total: number;
         };
-        /** @description 新建和修改仪表盘共用的字段。业务校验（违反 → 400 `VALIDATION_FAILED`，`fieldErrors[].field` 指向具体位置）：`layout[i].chartId` 必须存在（`NOT_FOUND`）且不重复（`DUPLICATE`）；`x + w <= 12`（`RANGE`）；`filters[i].id` 不重复；`filters[i].datasetId` / `fieldId` 存在且字段属于该数据集（`NOT_FOUND`）；筛选器类型与字段类型兼容，`BOOLEAN` 字段不能多选（`TYPE_MISMATCH`）；`excludedChartIds` 都在 `layout` 里；`defaultValues` 个数和类型合法。这些校验在角色、404、所有者、版本之后执行（《架构》§2.5.1）。 */
+        /** @description 新建和修改仪表盘共用的字段。业务校验（违反 → 400 `VALIDATION_FAILED`，`fieldErrors[].field` 指向具体位置）：`layout[i].chartId` 必须存在（`NOT_FOUND`）且不重复（`DUPLICATE`）；`x + w <= 12`（`RANGE`）；`filters[i].id` 不重复；`filters[i].datasetId` / `fieldId` 存在且字段属于该数据集（`NOT_FOUND`）；筛选器类型与字段类型兼容，`BOOLEAN` 字段不能多选（`TYPE_MISMATCH`）；`excludedChartIds` 都在 `layout` 里；`defaultValues` 个数和类型合法。联动配置（US-64）：`layout[i].crossFilter.fields` 不重复（`field = layout[i].crossFilter.fields[j]`，`DUPLICATE`），且与来源图当前可点击的维度或原来保存的相同（`field = layout[i].crossFilter.fields`，`INVALID_VALUE`）；`layout[i].crossFilter.excludedChartIds[k]` 都在 `layout` 里（`NOT_FOUND`）、不是来源图自己（`INVALID_VALUE`），重复的去重后保存。这些校验在角色、404、所有者、版本之后执行（《架构》§2.5.1）。 */
         DashboardWriteFields: {
             name?: components["schemas"]["Name"];
             description?: components["schemas"]["Description"];
@@ -1914,6 +2103,29 @@ export interface components {
             /** @description 空数组 = 不过滤。`SELECT` 单选 0～1 个、多选 0～1000 个，类型同字段（多选生成 `IN`，单选生成 `EQ`）；`DATE_RANGE` 为空数组或恰好 2 个 `[开始, 结束]`，每个是 `YYYY-MM-DD` 或 null，两端都包含，按 US-24 的口径（只有开始 → `GTE`，只有结束 → `LTE`）。 */
             values: components["schemas"]["CellValue"][];
         };
+        /**
+         * @description 来源图上选中的一个维度值。传字段而不是列标识（`d0`）：所有者换了来源图的维度后，`d0` 会指向另一个字段。生成的条件只有三种：
+         *
+         *     | 值 | 条件 |
+         *     |---|---|
+         *     | null | 为空（`IS_NULL`） |
+         *     | 带时间粒度 | 从 `value` 到该区间最后一天，两端都包含（US-24）；最后一天晚于 `9999-12-31` 时取 `9999-12-31` |
+         *     | 其他 | 等于（`EQ`） |
+         */
+        CrossFilterSelection: {
+            fieldId: components["schemas"]["Id"];
+            /** @description 与来源图上这个维度的时间粒度相同；没有时不填。 */
+            timeGrain?: components["schemas"]["TimeGrain"];
+            /** @description 取数结果里这个维度的原始值；必填，空值传 null。带时间粒度时为区间第一天 `YYYY-MM-DD`。 */
+            value: components["schemas"]["CellValue"];
+        };
+        /** @description 一张来源图上当前的选择（US-64）。 */
+        CrossFilterInput: {
+            /** @description 被点击的图表。 */
+            sourceChartId: components["schemas"]["Id"];
+            /** @description 选中的维度值，之间是 AND。柱状图、折线图的 X 轴和系列都可点击时为 2 个，其余 1 个。 */
+            selections: components["schemas"]["CrossFilterSelection"][];
+        };
         DashboardChartDataRequest: {
             /**
              * @description 当前的筛选值。可以只传作用于这张图表的筛选器（取数时前端这样传），也可以把当前所有筛选值都传上来（查看 SQL 时前端这样传）。下面第 1 步里的"重新拉取仪表盘"只用于取数。每项按顺序处理：
@@ -1925,6 +2137,17 @@ export interface components {
              * @default []
              */
             filterValues?: components["schemas"]["FilterValueInput"][];
+            /**
+             * @description 当前的联动选择（US-64），每张来源图一项。取数时前端只传作用于这张图表的，查看 SQL 时传全部（来源图就是这张图表自己的除外）。在 `filterValues` 之后处理，每项按顺序：
+             *     1. 来源图不在该仪表盘上 → 400 `VALIDATION_FAILED`（`field = crossFilters[i].sourceChartId`，`code = NOT_FOUND`）；同一个来源图出现两次 → 400（`DUPLICATE`）；来源图就是这张图表自己 → 400（`INVALID_VALUE`）。
+             *     2. 来源图没开联动、联动已停用（`stale`）、这张图表在 `excludedChartIds` 里，或两张图用的不是同一数据集 → **不报错**，忽略这一项，来源图 ID 放进响应的 `ignoredCrossFilterChartIds`。被忽略的项不再做第 3、4 步。
+             *     3. （`fieldId`，`timeGrain`）不在来源图保存的 `crossFilter.fields` 里 → 400（`field = crossFilters[i].selections[j].fieldId`，`code = NOT_FOUND`）；同一字段出现两次 → 400（`DUPLICATE`，`field` 同前）。这一条挡住查看者自己挑字段。
+             *     4. 值与字段类型不符 → 400（`field = crossFilters[i].selections[j].value`，`code = TYPE_MISMATCH`）；带时间粒度的值不是真实存在的 `YYYY-MM-DD`，或不是该区间的第一天，也报这个。
+             *
+             *     不检查值是否真的出现在来源图上，与筛选器不检查候选值一致。取数时前端收到第 1、3 步的 400，或 `ignoredCrossFilterChartIds` 非空，就清掉对应的选择并重新拉取仪表盘。各来源图、筛选器和图表自身的条件之间都是 AND。
+             * @default []
+             */
+            crossFilters?: components["schemas"]["CrossFilterInput"][];
         };
         /**
          * @description 审计动作（US-93），共 27 个，每个动作的触发条件和 `details` 见 `AuditLog.details`。会随功能增加，只能新增，不能改已有动作的含义。
