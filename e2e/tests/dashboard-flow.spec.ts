@@ -266,10 +266,11 @@ for (const db of ['pg', 'mysql'] as const) {
       await configureRegionFilter(page, [bar.id, pie.id])
 
       const layout = await Promise.all([bar.id, pie.id].map((id) => readGridItem(page, id)))
+      const savedLayout = layout.map((item) => ({ ...item, crossFilter: null }))
       const saveResponse = waitForResponse(page, 'PUT', `${DASHBOARDS}/${dashboard.id}`)
       await tag(page, 'save-dashboard').click()
       const saved = await browserJson<DashboardDto>(saveResponse, 200)
-      expect(saved.layout).toEqual(layout)
+      expect(saved.layout).toEqual(savedLayout)
       expect(saved.version).toBe(dashboard.version + 1)
       expect(saved.charts).toEqual([bar, pie].map(({ id }) => expect.objectContaining({ id, datasetId: dataset.id })))
       expect(saved.filters).toEqual([expect.objectContaining({
@@ -288,7 +289,7 @@ for (const db of ['pg', 'mysql'] as const) {
       await expect(page).toHaveURL(new RegExp(`${dashboardPath}$`))
       await expect(page.getByTestId('dashboard-grid')).toHaveAttribute('data-editable', 'false')
       expect(await Promise.all(chartIds.map((id) => readGridItem(page, id)))).toEqual(layout)
-      expect((await getDashboard(admin, dashboard.id)).layout).toEqual(layout)
+      expect((await getDashboard(admin, dashboard.id)).layout).toEqual(savedLayout)
 
       async function assertDashboardCharts(data: Promise<Response>[], values: FilterValue[], phase: string) {
         await Promise.all(data.map((response, i) => assertChartData(response, values, `${label} ${phase} ${chartIds[i]}`)))

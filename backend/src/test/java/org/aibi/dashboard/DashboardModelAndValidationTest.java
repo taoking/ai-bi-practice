@@ -2,6 +2,7 @@ package org.aibi.dashboard;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -47,6 +48,30 @@ class DashboardModelAndValidationTest {
     }
 
     @Test
+    void aStoredLayoutWithoutCrossFilterIsReadAndAnsweredAsNull() {
+        DashboardLayoutJson stored = JSON.readValue("[{\"chartId\": 12, \"x\": 0, \"y\": 1, \"w\": 6, \"h\": 4}]",
+                DashboardLayoutJson.class);
+
+        assertThat(stored.items()).containsExactly(new DashboardLayoutItem(12L, 0, 1, 6, 4));
+        DashboardResponse response = DashboardResponse.from(new Dashboard(1L, "看板", null, stored,
+                new DashboardFiltersJson(List.of()), 10L, 0L, Instant.EPOCH, Instant.EPOCH), List.of(), null);
+        assertThat(JSON.readTree(JSON.writeValueAsString(response)).get("layout")).isEqualTo(JSON.readTree(
+                "[{\"chartId\": 12, \"x\": 0, \"y\": 1, \"w\": 6, \"h\": 4, \"crossFilter\": null}]"));
+    }
+
+    /** openapi {@code CrossFilterSelection.value}: required, and JSON {@code null} is a value. */
+    @Test
+    void aCrossFilterValueMayBeNullButNotMissing() {
+        String selection = "{\"crossFilters\": [{\"sourceChartId\": 2, \"selections\": [{\"fieldId\": 41%s}]}]}";
+
+        assertThat(VALIDATOR.validate(
+                JSON.readValue(selection.formatted(", \"value\": null"), DashboardRequests.ChartData.class))).isEmpty();
+        assertThat(VALIDATOR.validate(JSON.readValue(selection.formatted(""), DashboardRequests.ChartData.class)))
+                .extracting(v -> v.getPropertyPath().toString())
+                .containsExactly("crossFilters[0].selections[0].value");
+    }
+
+    @Test
     void sortWhitelistMatchesOpenApiContract() {
         assertThat(Arrays.stream(DashboardSort.values()).map(DashboardSort::apiName).toList())
                 .containsExactly("name", "createdAt", "updatedAt");
@@ -67,12 +92,12 @@ class DashboardModelAndValidationTest {
 
         // LayoutItem bounds: x in 0..10, y in 0..1000, w in 2..12, h in 2..24
         Set<ConstraintViolation<DashboardRequests.LayoutItemInput>> badGrid = VALIDATOR.validate(
-                new DashboardRequests.LayoutItemInput(0L, 11, 1001, 1, 25));
+                new DashboardRequests.LayoutItemInput(0L, 11, 1001, 1, 25, null));
         assertThat(badGrid).extracting(v -> v.getPropertyPath().toString())
                 .containsExactlyInAnyOrder("chartId", "x", "y", "w", "h");
 
         // At most 50 layout items and 10 filters
-        DashboardRequests.LayoutItemInput validCard = new DashboardRequests.LayoutItemInput(1L, 0, 0, 6, 4);
+        DashboardRequests.LayoutItemInput validCard = new DashboardRequests.LayoutItemInput(1L, 0, 0, 6, 4, null);
         DashboardRequests.FilterInput validFilter = new DashboardRequests.FilterInput(
                 "f_1-a", "区域", DashboardFilterType.SELECT, false, 1L, 1L, List.of(), List.of());
         assertThat(VALIDATOR.validate(new DashboardRequests.Create(
@@ -88,7 +113,7 @@ class DashboardModelAndValidationTest {
                 .containsExactly("id");
 
         // ChartData allows omitted filterValues; FilterValueInput requires filterId and values
-        assertThat(VALIDATOR.validate(new DashboardRequests.ChartData(null))).isEmpty();
+        assertThat(VALIDATOR.validate(new DashboardRequests.ChartData(null, null))).isEmpty();
         assertThat(VALIDATOR.validate(new DashboardRequests.FilterValueInput("f-1", List.<JsonNode>of()))).isEmpty();
         assertThat(VALIDATOR.validate(new DashboardRequests.FilterValueInput("bad!", null)))
                 .extracting(v -> v.getPropertyPath().toString())

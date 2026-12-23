@@ -93,8 +93,8 @@ public class QueryService {
     static final String SQL_DATASET_SQL_FORBIDDEN_MESSAGE = "SQL 数据集的查询语句只有管理员能查看";
     /** Undefined table / column: PG SQLSTATE 42P01 / 42703, MySQL error 1146 / 1054. */
     private static final Set<String> MISSING_OBJECT_CODES = Set.of("42P01", "42703", "1146", "1054");
-    /** All 5 chart types are enabled from Sprint 4 (openapi.yaml {@code ChartType}, PRD US-46). */
-    private static final Set<ChartType> AVAILABLE_CHART_TYPES = EnumSet.allOf(ChartType.class);
+    /** {@code PIVOT} stays closed (422 at {@code chartType}) until it can be run and its SQL shown (架构 §2.6.1). */
+    private static final Set<ChartType> AVAILABLE_CHART_TYPES = EnumSet.complementOf(EnumSet.of(ChartType.PIVOT));
 
     private final DatasourceCatalog datasources;
     private final QueryPolicy policy;

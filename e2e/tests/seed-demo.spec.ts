@@ -256,7 +256,7 @@ test('#229 CR-001 §4.7-1 首次运行：退出码 0，清单 36 项全部新建
     expect(detail.description, d.name).toBe(d.description)
     expect(detail.layout, `${d.name}: layout`).toHaveLength(d.layout.length)
     expect(detail.layout, `${d.name}: layout`).toEqual(expect.arrayContaining(
-      d.layout.map((l) => ({ chartId: ids[l.chart], x: l.x, y: l.y, w: l.w, h: l.h }))))
+      d.layout.map((l) => ({ chartId: ids[l.chart], x: l.x, y: l.y, w: l.w, h: l.h, crossFilter: null }))))
     filterCount += detail.filters.length
     expect(detail.filters, `${d.name}: filters`).toEqual(d.filters.map((f) => ({
       id: f.id, name: f.name, type: f.type, datasetId: ids[f.dataset], fieldId: fieldIds[f.dataset][f.column],

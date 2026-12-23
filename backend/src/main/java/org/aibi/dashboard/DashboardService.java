@@ -64,6 +64,8 @@ public class DashboardService {
     private static final Logger log = LoggerFactory.getLogger(DashboardService.class);
 
     static final String DATE_RANGE_VALUES_UNSUPPORTED_MESSAGE = "日期范围筛选器不支持查询候选值";
+    /** Cross filters are refused until they are implemented (CR-006), so none is ever ignored. */
+    private static final List<Long> NO_IGNORED_CROSS_FILTERS = List.of();
     private static final String OWNER_FOREIGN_KEY = "fk_dashboard_owner_id";
     private static final String CHART_FOREIGN_KEY = "fk_dashboard_chart_chart_id";
     private static final Set<String> FILTER_USAGE_FOREIGN_KEYS = Set.of(
@@ -186,14 +188,13 @@ public class DashboardService {
      * openapi {@code getDashboardChartData} (PRD US-60, US-63): verifies the chart belongs to the dashboard via
      * {@code dashboard_chart}, resolves submitted {@code filterValues} via {@link FilterValueResolver}, executes the
      * saved chart spec with {@code ExtraFilter}s through {@link QueryService}, and attaches {@code ignoredFilterIds}.
+     * Cross filters are refused with 400 {@code VALIDATION_FAILED} until they are implemented (CR-006).
      * No outer {@code @Transactional} so external query execution never holds a metadata DB connection.
      */
     public QueryResult getChartData(long dashboardId, long chartId, DashboardRequests.ChartData request,
             CurrentUser reader) {
-        return withFilterValues(dashboardId, chartId, request, reader, (query, ctx, ignoredFilterIds) -> {
-            QueryResult raw = queryService.run(query, ctx);
-            return new QueryResult(raw.columns(), raw.rows(), raw.truncated(), raw.limit(), ignoredFilterIds);
-        });
+        return withFilterValues(dashboardId, chartId, request, reader, (query, ctx, ignoredFilterIds) ->
+                queryService.run(query, ctx).withIgnored(ignoredFilterIds, NO_IGNORED_CROSS_FILTERS));
     }
 
     /**
@@ -203,11 +204,8 @@ public class DashboardService {
      */
     public GeneratedSql getChartSql(long dashboardId, long chartId, DashboardRequests.ChartData request,
             CurrentUser reader) {
-        return withFilterValues(dashboardId, chartId, request, reader, (query, ctx, ignoredFilterIds) -> {
-            GeneratedSql raw = queryService.generateSql(query, ctx);
-            return new GeneratedSql(raw.sql(), raw.params(), raw.datasourceType(), raw.timezone(), raw.limit(),
-                    raw.sqlSha256(), ignoredFilterIds);
-        });
+        return withFilterValues(dashboardId, chartId, request, reader, (query, ctx, ignoredFilterIds) ->
+                queryService.generateSql(query, ctx).withIgnored(ignoredFilterIds, NO_IGNORED_CROSS_FILTERS));
     }
 
     /**
@@ -250,6 +248,10 @@ public class DashboardService {
         ChartSnapshot chart = charts.find(chartId).orElseThrow(DashboardService::chartNotFound);
         FilterValueResolver.Resolved resolved = filterValueResolver.resolve(dashboard, chart,
                 request == null ? List.of() : request.filterValues());
+        if (request != null && request.crossFilters() != null && !request.crossFilters().isEmpty()) {
+            throw new ValidationFailedException(List.of(new FieldErrorItem("crossFilters",
+                    FieldErrorItem.INVALID_VALUE, DashboardValidator.CROSS_FILTER_UNSUPPORTED_MESSAGE)));
+        }
         try {
             return call.apply(ChartQuery.dashboardData(chart.spec(), resolved.extraFilters()),
                     new QueryContext(reader.id(), reader.role(), QueryEntry.DASHBOARD_CHART_DATA, chartId, dashboardId),

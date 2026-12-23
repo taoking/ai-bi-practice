@@ -48,7 +48,7 @@ class ErrorCodeContractTest {
         List<String> contract = (List<String>) contractSchema.get("enum");
 
         assertThat(Arrays.stream(ErrorCode.values()).map(Enum::name).toList()).isEqualTo(contract);
-        assertThat(contract).hasSize(32);
+        assertThat(contract).hasSize(33);
     }
 
     @Test

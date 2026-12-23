@@ -46,14 +46,20 @@ import org.aibi.query.request.ExtraFilterException;
 import org.aibi.query.request.FieldValuesQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
+import org.aibi.query.result.Aggregation;
+import org.aibi.query.result.ColumnKind;
 import org.aibi.query.result.FieldValues;
 import org.aibi.query.result.GeneratedSql;
 import org.aibi.query.result.GeneratedSqlParam;
+import org.aibi.query.result.GeneratedSqlStatement;
+import org.aibi.query.result.PivotTotals;
 import org.aibi.query.result.QueryResult;
+import org.aibi.query.result.ResultColumn;
 import org.aibi.query.spec.ChartSpecErrorReason;
 import org.aibi.query.spec.ChartType;
 import org.aibi.query.spec.FilterOperator;
 import org.aibi.user.api.UserDirectory;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -221,7 +227,7 @@ class DashboardServiceTest {
 
         // Chart not in dashboard_chart -> 404 CHART
         when(queries.containsChart(5L, 99L)).thenReturn(false);
-        assertThatThrownBy(() -> service.getChartData(5L, 99L, new DashboardRequests.ChartData(List.of()), viewer))
+        assertThatThrownBy(() -> service.getChartData(5L, 99L, new DashboardRequests.ChartData(List.of(), null), viewer))
                 .isInstanceOf(ApiException.class)
                 .satisfies(e -> {
                     ApiException api = (ApiException) e;
@@ -238,7 +244,7 @@ class DashboardServiceTest {
 
         DashboardRequests.ChartData req = new DashboardRequests.ChartData(List.of(
                 new DashboardRequests.FilterValueInput("f-region", List.of(JSON.readTree("\"华东\""))),
-                new DashboardRequests.FilterValueInput("f-other", List.of(JSON.readTree("\"X\"")))));
+                new DashboardRequests.FilterValueInput("f-other", List.of(JSON.readTree("\"X\"")))), null);
         QueryResult result = service.getChartData(5L, 1L, req, viewer);
 
         assertThat(result.ignoredFilterIds()).containsExactly("f-other");
@@ -283,12 +289,13 @@ class DashboardServiceTest {
                 new DashboardRequests.FilterValueInput("f-other", List.of(JSON.readTree("\"X\""))),
                 new DashboardRequests.FilterValueInput("f-region", List.of(JSON.readTree("\"华东\""))),
                 new DashboardRequests.FilterValueInput("f-date",
-                        List.of(JSON.readTree("null"), JSON.readTree("\"2026-01-31\"")))));
+                        List.of(JSON.readTree("null"), JSON.readTree("\"2026-01-31\"")))), null);
 
         // No owner check: editorB does not own the dashboard.
         assertThat(service.getChartSql(5L, 1L, request, editorB)).isEqualTo(new GeneratedSql("SELECT ?",
-                generated.params(), DatabaseKind.MYSQL, "Asia/Shanghai", 7, "0123456789abcdef", List.of("f-other")));
-        assertThat(service.getChartSql(5L, 1L, new DashboardRequests.ChartData(null), editorB).ignoredFilterIds())
+                generated.params(), DatabaseKind.MYSQL, "Asia/Shanghai", 7, "0123456789abcdef", null, List.of("f-other"),
+                List.of()));
+        assertThat(service.getChartSql(5L, 1L, new DashboardRequests.ChartData(null, null), editorB).ignoredFilterIds())
                 .isEmpty();
         verify(queryService, never()).run(any(), any());
 
@@ -316,6 +323,55 @@ class DashboardServiceTest {
                             .isEqualTo(new NotFoundDetails(missing[0] == 99L
                                     ? NotFoundDetails.ResourceType.DASHBOARD : NotFoundDetails.ResourceType.CHART)));
         }
+    }
+
+    /** Pivot fields come from the query module; the dashboard module only adds the ignored IDs (架构 §2.6.4). */
+    @Test
+    void chartDataAndSqlKeepEveryFieldOfTheQueryModule() {
+        chartOnDashboard();
+        List<PivotTotals> totals = List.of(new PivotTotals(0, false, false, List.of(List.of(7L))));
+        List<GeneratedSqlStatement> statements = List.of(
+                new GeneratedSqlStatement(0, false, "SELECT 2", List.of(), 1, "fedcba9876543210"));
+        ResultColumn column = new ResultColumn("m0", ColumnKind.MEASURE, 101L, "数量", DataType.INTEGER,
+                Aggregation.SUM, null);
+        when(queryService.run(any(), any())).thenReturn(
+                new QueryResult(List.of(column), List.of(List.of(7L)), true, 1, totals, null, null));
+        when(queryService.generateSql(any(), any())).thenReturn(new GeneratedSql("SELECT 1", List.of(),
+                DatabaseKind.MARIADB, "UTC", 1, "0123456789abcdef", statements, null, null));
+
+        for (DashboardRequests.ChartData request : List.of(new DashboardRequests.ChartData(null, null),
+                new DashboardRequests.ChartData(List.of(), List.of()))) {
+            assertThat(service.getChartData(5L, 1L, request, viewer)).isEqualTo(new QueryResult(List.of(column),
+                    List.of(List.of(7L)), true, 1, totals, List.of(), List.of()));
+            assertThat(service.getChartSql(5L, 1L, request, editorB)).isEqualTo(new GeneratedSql("SELECT 1", List.of(),
+                    DatabaseKind.MARIADB, "UTC", 1, "0123456789abcdef", statements, List.of(), List.of()));
+        }
+    }
+
+    @Test
+    void crossFiltersAreRefusedForDataAndSqlWithoutRunningAnything() {
+        chartOnDashboard();
+        DashboardRequests.ChartData request = new DashboardRequests.ChartData(null,
+                List.of(new DashboardRequests.CrossFilterInput(2L, List.of(
+                        new DashboardRequests.CrossFilterSelectionInput(101L, null, JSON.readTree("\"华东\""))))));
+
+        for (ThrowingCallable call : List.<ThrowingCallable>of(
+                () -> service.getChartData(5L, 1L, request, viewer),
+                () -> service.getChartSql(5L, 1L, request, editorB))) {
+            assertThatThrownBy(call).isInstanceOfSatisfying(ValidationFailedException.class,
+                    e -> assertThat(e.fieldErrors()).containsExactly(new FieldErrorItem("crossFilters",
+                            FieldErrorItem.INVALID_VALUE, DashboardValidator.CROSS_FILTER_UNSUPPORTED_MESSAGE)));
+        }
+        verifyNoInteractions(queryService);
+    }
+
+    private void chartOnDashboard() {
+        when(repository.findById(5L)).thenReturn(Optional.of(new Dashboard(5L, "看板", null,
+                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4))),
+                new DashboardFiltersJson(List.of()), 10L, 0L, NOW, NOW)));
+        when(queries.containsChart(5L, 1L)).thenReturn(true);
+        when(charts.find(1L)).thenReturn(Optional.of(new ChartSnapshot(1L, "图1", ChartType.KPI, 10L, 10L,
+                JSON.readTree("{\"specVersion\":1,\"chartType\":\"KPI\",\"datasetId\":10}"))));
     }
 
     @Test
