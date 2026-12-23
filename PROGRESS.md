@@ -22,7 +22,7 @@
 
 ## 下一步
 1. **第 1 批**：
-   - #434 契约 PR（含 #380 的契约和 PRD 口径）：分支 `feat/434-chart-contract`，还没开 PR，worktree `.claude/worktrees/agent-a9873acc59f800119`。契约和设计文档已推送（`0500916`）→ 前端占位已推送（`07cef81`）→ backend-dev 正在加后端占位并开 PR，在自己的 worktree 里推到同一分支。
+   - #434（含 #380 的契约和 PRD 口径）：PR #450，三部分都已推送，CI 全绿，初审中。分支 `feat/434-chart-contract`，worktree `.claude/worktrees/agent-a0670f95e02306b4d`（分离 HEAD，推送用 `git push origin HEAD:feat/434-chart-contract`）；`.claude/worktrees/agent-a9873acc59f800119` 是 architect 用过的旧 worktree，合并后一起清理。
    - #413 / PR #447 ✅ 已合并（`9e9eda2`）：Maven 下载失败最多试 12 次，日志留状态码。`e2e` 构建镜像没有缓存发行包，限流更久时仍会失败，再出现时看状态码。
 2. **安全升级（不计入 Sprint 当量）**：
    - #429 / PR #432 ✅ 已合并：Spring Boot 4.1.4、Tomcat 11.0.30、PostgreSQL 驱动 42.7.15。影响 v1.2.0 的 26 条 Tomcat 和 18 条 Spring 公告都判为不影响本项目。
