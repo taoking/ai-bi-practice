@@ -3,7 +3,7 @@
 新会话接手：在本目录启动，先读本文件和 [CLAUDE.md](CLAUDE.md)，再 `gh issue list` / `gh pr list` 看看板。
 
 ## 当前状态
-- 阶段：**F 变更与演进 · v1.3 Sprint 1 开发中**。CR-006（图表联动 + 透视表，#427）2026-12-23 接受，14.5 当量、16 张子单，Milestone `v1.3`，计划见 [v1.3 Sprint 1](docs/05-迭代/v1.3-Sprint-1.md)，决定见[关口记录](docs/07-工作流/关口记录.md)。已合并子单 16 / 16，待 Sprint 整体评审和 G3。
+- 阶段：**F 变更与演进 · v1.3 Sprint 1 收尾，待 G3**。CR-006（图表联动 + 透视表，#427）2026-12-23 接受，14.5 当量、16 张子单，Milestone `v1.3`，计划见 [v1.3 Sprint 1](docs/05-迭代/v1.3-Sprint-1.md)，决定见[关口记录](docs/07-工作流/关口记录.md)。已合并子单 16 / 16，Sprint 整体评审 PASS；还差 #475、收口复审和 G3，步骤见“下一步”第 3 条。
 - **v1.2.0 于 2026-12-23 发布**（提交 `cdf229e`，tag + [GitHub Release](https://github.com/taoking/ai-bi-practice/releases/tag/v1.2.0)，不推镜像）：审计日志、查看 SQL（CR-005 #352）和 SQL 数据集报错脱敏（#355）。#352 和 Milestone `v1.2` 已关闭。内容见 [CHANGELOG](CHANGELOG.md)，过程、整体评审和发布验证见 [v1.2 Sprint 1](docs/05-迭代/v1.2-Sprint-1.md) §6 和附录，G3、G4 决定见[关口记录](docs/07-工作流/关口记录.md)。
 - **规则刚调整**（2026-12-22～23，#395、#401、#418、#431）：会话只看上下文，每合完一个 PR 或做完一个批次查一次，不到 32 万 token 就继续下一批，达到就不再派新子进程，做完预计 3 万以内的活后收尾，总量尽量不超过 35 万；涉及行为、安全、测试缺口的 `[建议]` 当场修；文档类 PR 送审前自查；G3 前加 Sprint 整体评审。细则见 [CLAUDE.md](CLAUDE.md)，决定见[关口记录](docs/07-工作流/关口记录.md)。
 - **演示环境**：本机 `aibi`（`http://localhost:18100`）2026-12-23 升到 v1.2.0，45 组图表结果和 12 张业务表前后一致。升级前的元数据库和 `.env`（含 `BI_ENCRYPTION_KEY`）备份在仓库外的 `../backups/aibi-20261223-pre-v1.2.0/`，已验证可恢复；v1.1.0 升级前的备份 `aibi-20261222-pre-v1.1.0/` 也还在。演示用户的密码在本机 `.env` 的 `DEMO_USER_PASSWORD`；演示数据由 `scripts/seed_demo.py` 建立，见[用户手册](docs/08-用户手册.md) §10。
@@ -23,8 +23,8 @@
 ## 下一步
 1. **第 1 批 ✅ 全部合并**：#434 / PR #450（`9dbfe6c`，含 #380 的契约和 PRD 口径），#413 / PR #447（Maven 下载失败最多试 12 次；`e2e` 构建镜像没有缓存发行包，限流更久时仍会失败，再出现时看日志里的状态码）。
    **第 2 批 ✅ 全部合并**：#380 / PR #453、#435 / PR #455、#436 / PR #457（`4d69031`），#416 / PR #452、#386 / PR #454、#442 / PR #456（`d2665ed`）。
-   **第 3 批 ✅ 全部合并**：#437 / PR #461（`c82c9b3`）、#438 / PR #466（`8451947`）、#439 / PR #460（`23f4bb3`）、#440 / PR #462（`e2c2655`），契约和 PRD 补充 PR #464（`7a028cc`）。透视表前后端都已开放，但还没用真实数据在页面上联调过，归 #444。
-   **第 4 批 ✅ 全部合并**：#441 / PR #469（`d1075ca`）、#443 / PR #468（`6e6c6c9`）。联动已在一次性环境连真实后端走通主要流程（PR #468 评审）；没有在真实后端验证的三项记在 #445。
+   **第 3 批 ✅ 全部合并**：#437 / PR #461（`c82c9b3`）、#438 / PR #466（`8451947`）、#439 / PR #460（`23f4bb3`）、#440 / PR #462（`e2c2655`），契约和 PRD 补充 PR #464（`7a028cc`）。
+   **第 4 批 ✅ 全部合并**：#441 / PR #469（`d1075ca`）、#443 / PR #468（`6e6c6c9`）。联动已在一次性环境连真实后端走通主要流程（PR #468 评审）；当时没验证的三项已由 #445 实测。
    **第 5 批 ✅ 全部合并**：#444 / PR #473 ✅（`4dfd90a`）；#445 / PR #474 ✅（`2e82d57`）。空卷全量 E2E 0 失败。改到迭代计划或手册的文档 PR，标题要关联 issue（用 `(#427)`），不能用 `(no issue)`。
 2. **安全升级（不计入 Sprint 当量）**：
    - #429 / PR #432 ✅ 已合并：Spring Boot 4.1.4、Tomcat 11.0.30、PostgreSQL 驱动 42.7.15。影响 v1.2.0 的 26 条 Tomcat 和 18 条 Spring 公告都判为不影响本项目。
@@ -32,7 +32,15 @@
    - #448 核对完：v1.2.0 的 PostgreSQL 驱动 8 个 CVE，按仓库自带的配置都不影响本项目（自己在 `BI_DB_URL` 写过 `ssl=require` 之类值的除外，见下）；另有 3 条没有 CVE 编号的公告影响数据源连接，要控制数据源服务器或网络才能触发，后果是多占后端 CPU。`main` 已带修复版。
    - 产品负责人 2026-12-23 定：**不发 v1.2.1**，随 v1.3.0 修。
    - v1.3.0 升级说明要写明：自己在 `BI_DB_URL` 写过 `ssl=require` 之类值的部署，v1.2.0 及更早版本实际没有强制 TLS，也不校验证书（CVE-2026-134845）；驱动 42.7.15 起 `ssl` 只接受 `true`、`false` 或空值，写其他值的升级后会连不上元数据库。两种情况都改用 `sslmode=verify-full`。
-3. **Sprint 整体评审** ✅ PASS（`0fd579f..2e82d57`，0 / 2 / 0，[结论](https://github.com/taoking/ai-bi-practice/issues/427#issuecomment-8002629477)）。两条行为建议在 #475 修（frontend-dev，`fix/475-query-busy-retry`）→ 合并后由原评审看增量收口（续用不了就新派，附结论链接）→ 确认合并后 `main` 的全量 E2E 为绿 → 本分支 `docs/v1.3-batch-5-progress` 开 PR → G3。G3 要请产品负责人定 #472（编辑器 1280px）进不进 v1.3.0；升级到新版本和退回 v1.2.0 已实测（2026-12-24），手册 §5.3、CHANGELOG、CR-006 已按结果改；没有测 MariaDB 数据源，也没有实跑 `git checkout` 加 `--build`，G4 发布验证时补。实测环境 `aibi-e2e-rb427` 还剩 5 个已停容器、1 个数据卷、2 个网络和两个 `:latest` 镜像标签：清理命令被权限检查拦下，产品负责人说任务结束后自己清（`cd e2e && E2E_PROJECT=aibi-e2e-rb427 npm run env:down`），agent 不要再试。整体评审的环境也一样：`aibi-e2e-s1review` 已停，清理用 `cd /tmp/aibi-review-s1/e2e && E2E_PROJECT=aibi-e2e-s1review E2E_HTTP_PORT=18477 npm run env:down`，再到仓库根执行 `git worktree remove --force /tmp/aibi-review-s1`（里面只有 6 个未提交的临时用例）。**透视表不砍**（产品负责人 2026-12-23 定，接受整体任务大一些）。关口 6C（逐级小计改为默认关）**不启用**：#437 的完整取数和 #444 含页面的耗时 P95 都小于 2 秒。
+3. **Sprint 整体评审** ✅ PASS（`0fd579f..2e82d57`，0 / 2 / 0，[结论](https://github.com/taoking/ai-bi-practice/issues/427#issuecomment-8002629477)）。**接手按这个顺序做**：
+   1. **#475**（`fix/475-query-busy-retry`，worktree `.claude/worktrees/agent-a476123c469181dd8`）：开发中，agent 还没交回（2026-12-24 写交接时）。交回后要新派 reviewer 初审。
+   2. 收口复审：新派 reviewer 只看 `2e82d57..新终点` 的增量，附上面的结论链接，结论续写到 #427。
+   3. 确认合并后 `main` 的 CI 全绿（`e2e` 跑的是全量；`2e82d57` 已绿）。
+   4. 本分支 `docs/v1.3-batch-5-progress`（worktree `.claude/worktrees/session-stop-rule`，已推送）更新状态后开 PR 送审，标题关联 #427。内容：第 5 批进度、CHANGELOG 的 Unreleased、手册 §5.3 的退回步骤、CR-006 和 PRD 的实测结论。
+   5. G3：见下面“待产品负责人决定”。关口决定记到关口记录，关闭 #427 和 Milestone `v1.3`。
+   6. G4 发布验证要补：MariaDB 数据源的升级；按手册切代码加 `--build` 退回 v1.2.0（这次是换镜像测的）；查 #449 有没有带 Jackson 3.1.10 的 Spring Boot 4.1.x。升级和退回的其余部分 2026-12-24 已实测。
+   - 已定：**透视表不砍**；关口 6C **不启用**（#437、#444 两次实测 P95 都小于 2 秒）。
+   - **待产品负责人自己清理**（删除命令被权限检查拦下，agent 不要再试）：两套已停的测试环境。在仓库根执行 `(cd e2e && E2E_PROJECT=aibi-e2e-rb427 npm run env:down)`、`(cd /tmp/aibi-review-s1/e2e && E2E_PROJECT=aibi-e2e-s1review E2E_HTTP_PORT=18477 npm run env:down)`、`git worktree remove --force /tmp/aibi-review-s1`（里面只有 6 个未提交的临时用例）。
 4. 顺带小事：`recordBestEffort` 的 Javadoc 补 3 秒上限（PR #422 评审建议，后移）。它在 `backend/src/main/java/org/aibi/common/audit/AuditRecorder.java`，下次改 `common` 模块时做。`backend/src/main/java/org/aibi/query/spec/ChartType.java` 第 3 行注释仍写 PIVOT 未开放（PR #466 评审），下次改 `query` 时改；`ExtraFilter`、`ExtraFilterException` 里 `requestIndex` 的注释仍只提 `filterValues`（PR #469 评审），一起改。
 5. 带进度的 PR 的评审发生在提交之后，评审行容易漏记，合并后按 GitHub 评审记录补到调度日志。
 6. 派后端单时，按包过滤单测写 `-Dtest='org/aibi/<模块>/**/*Test,!*IT'`，原因见 `backend-dev.md`。
@@ -59,7 +67,14 @@
 - 进编辑模式时联动选择暂不生效、退出后恢复；联动开关放在弹窗里，不直接放在卡片上：接受，与 PRD 不冲突。
 - 数据集字段类型变化使可点击的维度变少或变多时，联动也停用；改回原样后自动恢复（契约原来没写）：接受，补进契约、《架构》和 PRD。
 
-待产品负责人决定：（暂无）
+- 整体评审的两条行为建议：前端部分在 #475 修（G3 前合并，不计当量），后端取消旧语句推迟到 #476（P2）。
+- 筛选值含 NUL 字符返回 502 是旧问题，另开 #470（P2），不进 v1.3。
+
+待产品负责人决定（2026-12-24 交接时列出，产品负责人说会在新会话里答复；**没有答复前不要当作已同意**）：
+1. **G3**：v1.3 Sprint 1 是否验收通过。推荐：#475 合并、收口复审通过、`main` 全量 E2E 为绿后通过。
+2. **#472**（编辑器 1280px 宽时预览区只有 148px）进不进 v1.3.0。推荐：进。1280px 是 PRD §2.12 承诺的最小宽度，改动小（S），只涉及编辑器布局；旧问题，不修也不影响数据，不修就写进已知限制。
+3. **G4**：G3 通过后是否直接走 v1.3.0 发布（tag + GitHub Release，不推镜像），并把本机演示环境 `aibi` 备份后升到 v1.3.0。推荐：都做，沿用 v1.2.0 的做法。
+4. 上面“接手后的新会话定的实现细节”各条，以及 #458、#463、#465、#470、#476、#411、#423、#430 都不进 v1.3.0，是否同意。推荐：同意。
 
 ## 未决与遗留
 - **#411（P2，无 Milestone）**：部分并发集成测试用公共线程池，CPU 少时有失败隐患；CI 的 `backend` 没设超时。来自 PR #409。
