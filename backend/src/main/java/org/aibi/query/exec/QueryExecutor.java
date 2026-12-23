@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.IntConsumer;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.security.Role;
@@ -15,6 +16,7 @@ import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.pool.DatasourcePoolRegistry;
 import org.aibi.datasource.session.ReadOnlySession;
 import org.aibi.query.ir.ColumnRef;
+import org.aibi.query.ir.PivotLevel;
 import org.aibi.query.ir.Projection;
 import org.aibi.query.ir.Source;
 import org.aibi.query.result.ColumnKind;
@@ -58,14 +60,7 @@ public class QueryExecutor {
             int limit, Duration timeout, Role role, Source source) {
         Objects.requireNonNull(timeout, "timeout");
         Objects.requireNonNull(role, "role");
-        int placeholders = RenderedSql.placeholderCount(sql.sql());
-        if (placeholders != sql.params().size()) {
-            throw new IllegalStateException(
-                    "generated SQL has " + placeholders + " placeholders but " + sql.params().size() + " parameters");
-        }
-        if (limit < 0 || limit == Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("limit out of range: " + limit);
-        }
+        checkStatement(sql, limit);
         try (Connection connection = pools.borrow(datasource.id())) {
             return ReadOnlySession.withReadOnly(connection, datasource.kind(), timeout, datasource.timezone(),
                     c -> run(c, datasource, sql, columns, limit, timeout));
@@ -83,14 +78,7 @@ public class QueryExecutor {
             Duration timeout, Role role, Source source, SqlLocationContext location) {
         Objects.requireNonNull(timeout, "timeout");
         Objects.requireNonNull(role, "role");
-        int placeholders = RenderedSql.placeholderCount(sql.sql());
-        if (placeholders != sql.params().size()) {
-            throw new IllegalStateException(
-                    "generated SQL has " + placeholders + " placeholders but " + sql.params().size() + " parameters");
-        }
-        if (limit < 0 || limit == Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("limit out of range: " + limit);
-        }
+        checkStatement(sql, limit);
         try (Connection connection = pools.borrow(datasource.id())) {
             return ReadOnlySession.withReadOnly(connection, datasource.kind(), timeout, datasource.timezone(),
                     c -> runDynamic(c, datasource, sql, limit, timeout));
@@ -99,7 +87,79 @@ public class QueryExecutor {
         }
     }
 
+    /**
+     * Runs the statements of a pivot table on one connection and one snapshot of the data
+     * ({@link ReadOnlySession#withMetadataSnapshot}), then puts their rows together ({@link PivotMatcher}, 架构 §2.6.5).
+     *
+     * <p>{@code timeout} is for all statements together: each is given what the ones before it left. Waiting for the
+     * connection does not count, as for other queries.
+     *
+     * @param statements in execution order, see {@link org.aibi.query.ir.PivotLevels#of}
+     * @param role       as in {@link #execute}; the same for every statement
+     * @param source     as in {@link #execute}; the same for every statement
+     * @param progress   told the position (from 1) of each statement before it runs, and 0 when all have run, so that the
+     *                   caller knows which one an exception is about
+     * @throws ApiException as {@link #execute}; 422 {@code PIVOT_TOO_MANY_COLUMNS} when the column totals do not fit their
+     *                      limit, before the other statements run; 502 {@code QUERY_FAILED} when the levels do not fit
+     *                      together
+     */
+    public PivotRows executePivot(DatasourceHandle datasource, List<PivotStatement> statements, Duration timeout,
+            Role role, Source source, IntConsumer progress) {
+        Objects.requireNonNull(timeout, "timeout");
+        Objects.requireNonNull(role, "role");
+        for (PivotStatement statement : statements) {
+            checkStatement(statement.sql(), statement.level().ir().limit());
+        }
+        List<LevelRows> results;
+        try (Connection connection = pools.borrow(datasource.id())) {
+            long deadline = System.nanoTime() + timeout.toNanos();
+            results = ReadOnlySession.withMetadataSnapshot(connection, datasource.kind(), timeout, datasource.timezone(),
+                    c -> runPivot(c, datasource, statements, timeout, deadline, progress));
+        } catch (SQLException e) {
+            throw ExecutionErrors.of(e, datasource, source, role, timeout, null);
+        }
+        progress.accept(0);
+        return PivotMatcher.match(statements.stream().map(PivotStatement::level).toList(), results);
+    }
+
+    private List<LevelRows> runPivot(Connection connection, DatasourceHandle datasource, List<PivotStatement> statements,
+            Duration timeout, long deadline, IntConsumer progress) throws SQLException {
+        List<LevelRows> results = new ArrayList<>(statements.size());
+        for (PivotStatement statement : statements) {
+            progress.accept(results.size() + 1);
+            long left = deadline - System.nanoTime();
+            if (left <= 0) {
+                throw ExecutionErrors.timedOut(timeout, null);
+            }
+            PivotLevel level = statement.level();
+            LevelRows rows = read(connection, datasource, statement.sql(), level.projection().outputs(),
+                    level.ir().limit(), Duration.ofNanos(left));
+            if (level.isColumnTotals() && rows.truncated()) {
+                throw ExecutionErrors.pivotTooManyColumns();
+            }
+            results.add(rows);
+        }
+        return results;
+    }
+
+    private static void checkStatement(RenderedSql sql, int limit) {
+        int placeholders = RenderedSql.placeholderCount(sql.sql());
+        if (placeholders != sql.params().size()) {
+            throw new IllegalStateException(
+                    "generated SQL has " + placeholders + " placeholders but " + sql.params().size() + " parameters");
+        }
+        if (limit < 0 || limit == Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("limit out of range: " + limit);
+        }
+    }
+
     private ExecutionResult run(Connection connection, DatasourceHandle datasource, RenderedSql sql,
+            List<Projection.Output> columns, int limit, Duration timeout) throws SQLException {
+        LevelRows result = read(connection, datasource, sql, columns, limit, timeout);
+        return new ExecutionResult(result.rows(), result.truncated());
+    }
+
+    private LevelRows read(Connection connection, DatasourceHandle datasource, RenderedSql sql,
             List<Projection.Output> columns, int limit, Duration timeout) throws SQLException {
         try (PreparedStatement statement = ReadOnlySession.prepare(connection, sql.sql(), timeout)) {
             statement.setMaxRows(limit + 1);
@@ -114,15 +174,20 @@ public class QueryExecutor {
                 }
                 List<List<Object>> rows = new ArrayList<>();
                 while (rows.size() < limit && rs.next()) {
-                    List<Object> row = new ArrayList<>(count);
-                    for (int i = 0; i < count; i++) {
-                        row.add(mapper.read(rs, i + 1, columns.get(i), datasource.kind(), datasource.timezone()));
-                    }
-                    rows.add(row);
+                    rows.add(readRow(rs, columns, datasource));
                 }
-                return new ExecutionResult(rows, rs.next());
+                return new LevelRows(rows, rs.next() ? readRow(rs, columns, datasource) : null);
             }
         }
+    }
+
+    private List<Object> readRow(ResultSet rs, List<Projection.Output> columns, DatasourceHandle datasource)
+            throws SQLException {
+        List<Object> row = new ArrayList<>(columns.size());
+        for (int i = 0; i < columns.size(); i++) {
+            row.add(mapper.read(rs, i + 1, columns.get(i), datasource.kind(), datasource.timezone()));
+        }
+        return row;
     }
 
     private DynamicExecutionResult runDynamic(Connection connection, DatasourceHandle datasource, RenderedSql sql,

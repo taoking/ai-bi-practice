@@ -1,0 +1,408 @@
+package org.aibi.query.exec;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.UnaryOperator;
+import java.util.stream.IntStream;
+
+import org.aibi.common.error.ApiException;
+import org.aibi.common.error.ErrorCode;
+import org.aibi.common.type.DataType;
+import org.aibi.query.ir.ColumnRef;
+import org.aibi.query.ir.Condition;
+import org.aibi.query.ir.PivotLevel;
+import org.aibi.query.ir.PivotLevels;
+import org.aibi.query.ir.Projection;
+import org.aibi.query.ir.QueryIr;
+import org.aibi.query.ir.SortKey;
+import org.aibi.query.ir.Source;
+import org.aibi.query.result.Aggregation;
+import org.aibi.query.result.PivotTotals;
+import org.aibi.query.spec.ChartSpec;
+import org.aibi.query.spec.ChartType;
+import org.junit.jupiter.api.Test;
+
+/**
+ * How the levels of a pivot table are put together (架构 §2.6.5), on levels computed here the way a database does:
+ * grouped, ranked before the limit, sorted, cut. The databases themselves are in {@code PivotQueryIT}.
+ */
+class PivotMatcherTest {
+
+    static final String MISMATCH = "查询期间数据发生了变化，小计对不上，请重试";
+
+    /** One source row: the values of all dimensions (rows, then columns) and an amount. */
+    record Fact(List<Object> keys, long amount) {
+    }
+
+    static Fact fact(long amount, Object... keys) {
+        return new Fact(Arrays.asList(keys), amount);
+    }
+
+    /** Two row dimensions and one column dimension. In group C the second city has a column (q1) the first one lacks. */
+    static final List<Fact> SALES = List.of(
+            fact(1, "A", "a1", "q1"), fact(2, "A", "a1", "q2"), fact(4, "A", "a2", "q3"),
+            fact(8, "B", "b1", "q1"), fact(16, "B", null, "q3"),
+            fact(32, "C", "c1", "q2"), fact(64, "C", "c1", "q3"), fact(128, "C", "c1", "q4"),
+            fact(256, "C", "c2", "q1"), fact(512, null, "d1", null));
+
+    // ---- a database in Java ------------------------------------------------------------------------------------
+
+    static List<PivotLevel> levels(int rows, int columns, int limit) {
+        return levels(rows, columns, limit, 1);
+    }
+
+    static List<PivotLevel> levels(int rows, int columns, int limit, int measures) {
+        List<Projection.Dimension> dimensions = IntStream.range(0, rows + columns)
+                .mapToObj(i -> Projection.Dimension.of(ColumnRef.of("d" + i, DataType.STRING))).toList();
+        List<ChartSpec.Dimension> spec = Collections.nCopies(rows + columns, new ChartSpec.Dimension(1, null));
+        ChartSpec.Pivot pivot = new ChartSpec.Pivot(1, ChartType.PIVOT, 1, spec.subList(0, rows),
+                Collections.nCopies(measures, new ChartSpec.Measure(1, Aggregation.SUM)), spec.subList(rows, rows + columns), List.of(),
+                List.of(), null, null);
+        return PivotLevels.of(pivot, new QueryIr(1, new Source.Table("sample", "t"),
+                new Projection.Aggregated(dimensions, Collections.nCopies(measures, new Projection.Measure(
+                        ColumnRef.of("amount", DataType.INTEGER), Aggregation.SUM))),
+                Condition.none(), IntStream.range(0, rows + columns).mapToObj(SortKey::asc).toList(), limit));
+    }
+
+    /** All groups of a level, sorted: dimension values, sum, ranks. */
+    static List<List<Object>> groups(PivotLevel level, int rows, List<Fact> facts) {
+        int dimensions = facts.isEmpty() ? 0 : facts.getFirst().keys().size();
+        List<Integer> shared = IntStream.range(0, dimensions)
+                .filter(i -> i < rows ? i < level.rowDimensionCount() : level.bySeries()).boxed().toList();
+        Map<List<Object>, Long> sums = new LinkedHashMap<>();
+        facts.forEach(f -> sums.merge(shared.stream().map(f.keys()::get).collect(ArrayList::new, List::add, List::addAll),
+                f.amount(), Long::sum));
+        if (sums.isEmpty() && level.rowDimensionCount() == 0 && !level.bySeries()) {
+            return List.of(Collections.singletonList(null));
+        }
+        List<List<Object>> result = new ArrayList<>();
+        sums.forEach((keys, sum) -> {
+            List<Object> row = new ArrayList<>(keys);
+            row.add(sum);
+            for (int i = 0; i < shared.size(); i++) {
+                int dimension = shared.get(i);
+                List<String> values = facts.stream().map(f -> (String) f.keys().get(dimension)).distinct()
+                        .sorted(Comparator.nullsLast(Comparator.naturalOrder())).toList();
+                row.add((long) values.indexOf(keys.get(i)) + 1);
+            }
+            result.add(row);
+        });
+        result.sort((a, b) -> {
+            for (int i = shared.size() + 1; i < a.size(); i++) {
+                int comparison = Long.compare((Long) a.get(i), (Long) b.get(i));
+                if (comparison != 0) {
+                    return comparison;
+                }
+            }
+            return 0;
+        });
+        return result;
+    }
+
+    static LevelRows limited(PivotLevel level, List<List<Object>> groups) {
+        int limit = level.ir().limit();
+        boolean truncated = groups.size() > limit;
+        return new LevelRows(truncated ? groups.subList(0, limit) : groups, truncated ? groups.get(limit) : null);
+    }
+
+    static List<LevelRows> query(List<PivotLevel> levels, int rows, List<Fact> facts) {
+        return new ArrayList<>(levels.stream().map(level -> limited(level, groups(level, rows, facts))).toList());
+    }
+
+    static PivotRows pivot(int rows, int columns, int limit, List<Fact> facts) {
+        List<PivotLevel> levels = levels(rows, columns, limit);
+        return PivotMatcher.match(levels, query(levels, rows, facts));
+    }
+
+    static PivotTotals totals(PivotRows result, int rowDimensionCount, boolean bySeries) {
+        return result.totals().stream()
+                .filter(t -> t.rowDimensionCount() == rowDimensionCount && t.bySeries() == bySeries).findFirst().orElseThrow();
+    }
+
+    static List<Object> row(Object... values) {
+        return Arrays.asList(values);
+    }
+
+    // ---- everything fits ---------------------------------------------------------------------------------------
+
+    @Test
+    void levelsComeInExecutionOrderWithoutTheirRanks() {
+        PivotRows result = pivot(2, 1, 100, SALES);
+
+        assertThat(result.truncated()).isFalse();
+        assertThat(result.rows()).hasSize(10).startsWith(row("A", "a1", "q1", 1L), row("A", "a1", "q2", 2L))
+                .endsWith(row(null, "d1", null, 512L));
+        assertThat(result.totals()).extracting(t -> t.rowDimensionCount() + "/" + t.bySeries())
+                .containsExactly("0/true", "2/false", "1/true", "1/false", "0/false");
+        assertThat(result.totals()).noneMatch(PivotTotals::truncated);
+        assertThat(totals(result, 0, true).rows()).containsExactly(row("q1", 265L), row("q2", 34L), row("q3", 84L),
+                row("q4", 128L), row(null, 512L));
+        assertThat(totals(result, 1, false).rows())
+                .containsExactly(row("A", 7L), row("B", 24L), row("C", 480L), row(null, 512L));
+        assertThat(totals(result, 0, false).rows()).containsExactly(row(1023L));
+    }
+
+    @Test
+    void noDataMeansNoTotalsEither() {
+        PivotRows result = pivot(2, 1, 100, List.of());
+
+        assertThat(result.rows()).isEmpty();
+        assertThat(result.truncated()).isFalse();
+        // The database did return a grand total.
+        assertThat(result.totals()).isEmpty();
+    }
+
+    // ---- limits --------------------------------------------------------------------------------------------------
+
+    /** Whatever the limit: whole row groups only, and every total shown is right, complete and accounted for. */
+    @Test
+    void everyLimitGivesWholeRowGroupsAndTheTotalsOfThoseShown() {
+        PivotRows all = pivot(2, 1, 100, SALES);
+        Set<String> seen = new HashSet<>();
+        for (int limit = 1; limit <= SALES.size(); limit++) {
+            PivotRows result = pivot(2, 1, limit, SALES);
+            String what = "limit " + limit;
+
+            int shown = result.rows().size();
+            assertThat(result.truncated()).as(what).isEqualTo(limit < all.rows().size());
+            assertThat(result.rows()).as(what).isEqualTo(all.rows().subList(0, shown));
+            if (shown < limit) {
+                seen.add("cut group left out");
+                assertThat(all.rows().get(shown).subList(0, 2)).as(what).isEqualTo(all.rows().get(limit).subList(0, 2));
+            }
+            assertThat(shown == 0 || shown == all.rows().size()
+                    || !all.rows().get(shown - 1).subList(0, 2).equals(all.rows().get(shown).subList(0, 2))).as(what).isTrue();
+            if (shown == 0) {
+                seen.add("nothing left");
+                assertThat(result.totals()).as(what).isEmpty();
+                continue;
+            }
+            assertThat(totals(result, 0, true)).as(what).isEqualTo(totals(all, 0, true));
+            assertThat(totals(result, 0, false)).as(what).isEqualTo(totals(all, 0, false));
+            for (PivotTotals level : result.totals()) {
+                int k = level.rowDimensionCount();
+                if (k == 0) {
+                    continue;
+                }
+                Set<List<Object>> groups = new HashSet<>(result.rows().stream().map(r -> r.subList(0, k)).toList());
+                List<List<Object>> expected = totals(all, k, level.bySeries()).rows().stream()
+                        .filter(r -> groups.contains(r.subList(0, k))).toList();
+                assertThat(level.rows()).as(what).isEqualTo(expected.subList(0, level.rows().size()));
+                List<List<Object>> missing = expected.subList(level.rows().size(), expected.size());
+                if (!missing.isEmpty()) {
+                    seen.add("subtotal not returned");
+                    assertThat(level.truncated()).as(what).isTrue();
+                    assertThat(missing).as(what)
+                            .allMatch(r -> r.subList(0, k).equals(result.rows().getLast().subList(0, k)));
+                }
+            }
+        }
+        assertThat(seen).containsExactlyInAnyOrder("cut group left out", "nothing left", "subtotal not returned");
+    }
+
+    /** Group C is shown up to its first city; q1 only has a cell in the second one, but C's subtotal of q1 is known. */
+    @Test
+    void aSubtotalOfAShownGroupStaysEvenIfItsOnlyCellsWereCut() {
+        PivotRows result = pivot(2, 1, 8, SALES);
+
+        assertThat(result.rows()).hasSize(8).endsWith(row("C", "c1", "q4", 128L));
+        assertThat(totals(result, 1, true).rows()).contains(row("C", "q1", 256L));
+        assertThat(totals(result, 1, false).rows()).containsExactly(row("A", 7L), row("B", 24L), row("C", 480L));
+        // Of the group that is not shown nothing is left but its column.
+        assertThat(totals(result, 0, true).rows()).contains(row(null, 512L));
+        assertThat(totals(result, 2, false).rows()).doesNotContain(row("C", "c2", 256L));
+    }
+
+    @Test
+    void withoutColumnDimensionsEveryRowIsAWholeGroup() {
+        List<Fact> facts = List.of(fact(1, "A", "a1"), fact(2, "A", "a2"), fact(4, "B", "b1"));
+
+        PivotRows result = pivot(2, 0, 1, facts);
+
+        assertThat(result.truncated()).isTrue();
+        assertThat(result.rows()).containsExactly(row("A", "a1", 1L));
+        assertThat(result.totals()).containsExactly(new PivotTotals(1, false, true, List.of(row("A", 3L))),
+                new PivotTotals(0, false, false, List.of(row(7L))));
+    }
+
+    // ---- levels that do not fit -------------------------------------------------------------------------------------
+
+    static int position(List<PivotLevel> levels, int rowDimensionCount, boolean bySeries) {
+        return IntStream.range(0, levels.size()).filter(i -> levels.get(i).rowDimensionCount() == rowDimensionCount
+                && levels.get(i).bySeries() == bySeries).findFirst().orElseThrow();
+    }
+
+    /** What matching says once the groups of one level (before its limit) are changed. */
+    static void assertMismatch(int limit, int rowDimensionCount, boolean bySeries, UnaryOperator<List<List<Object>>> change) {
+        List<PivotLevel> levels = levels(2, 1, limit);
+        List<LevelRows> results = query(levels, 2, SALES);
+        PivotMatcher.match(levels, results);
+        int position = position(levels, rowDimensionCount, bySeries);
+        PivotLevel level = levels.get(position);
+        results.set(position, limited(level, change.apply(new ArrayList<>(groups(level, 2, SALES)))));
+
+        assertFails(levels, results, MISMATCH);
+    }
+
+    static void assertFails(List<PivotLevel> levels, List<LevelRows> results, String message) {
+        assertThatThrownBy(() -> PivotMatcher.match(levels, results)).isInstanceOfSatisfying(ApiException.class, e -> {
+            assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+            assertThat(e.getMessage()).isEqualTo(message);
+            assertThat(e.details()).isNull();
+        });
+    }
+
+    static UnaryOperator<List<List<Object>>> without(int row) {
+        return groups -> {
+            groups.remove(row);
+            return groups;
+        };
+    }
+
+    static UnaryOperator<List<List<Object>>> with(int position, List<Object> row) {
+        return groups -> {
+            groups.add(position, row);
+            return groups;
+        };
+    }
+
+    @Test
+    void aCellWithoutItsTotalIsAMismatch() {
+        assertMismatch(100, 1, false, without(1));
+        assertMismatch(100, 1, false, without(3));
+        assertMismatch(100, 1, true, without(0));
+        assertMismatch(100, 2, false, without(2));
+        assertMismatch(100, 0, true, without(0));
+        assertMismatch(100, 0, false, without(0));
+        // Cells are cut, this level is not.
+        assertMismatch(5, 1, false, without(0));
+        assertMismatch(9, 0, true, without(0));
+        // This level is cut too, but not in this group.
+        assertMismatch(8, 1, true, without(3));
+        assertMismatch(8, 1, true, without(0));
+    }
+
+    @Test
+    void aTotalWithoutACellIsAMismatchUnlessCellsWereCut() {
+        assertMismatch(100, 1, false, with(4, row("X", 1L, 9L)));
+        assertMismatch(100, 1, true, with(0, row("A", "q4", 1L, 1L, 4L)));
+        assertMismatch(100, 0, true, with(5, row("q9", 1L, 9L)));
+        // Some cells were cut, but group A is shown to its end and has no such column.
+        assertMismatch(8, 1, true, with(0, row("A", "q4", 1L, 1L, 4L)));
+    }
+
+    @Test
+    void twoRowsWithTheSameRanksAreAMismatch() {
+        assertMismatch(100, 2, true, with(1, row("A", "a1", "q1", 5L, 1L, 1L, 1L)));
+        assertMismatch(100, 1, false, with(1, row("A", 5L, 1L)));
+        assertMismatch(100, 0, true, with(1, row("q1", 5L, 1L)));
+        assertMismatch(100, 0, false, with(1, row(5L)));
+    }
+
+    // ---- one value per rank -----------------------------------------------------------------------------------------
+
+    /** Changes the text at {@code column} of the first row that has {@code rank} there. */
+    static void respell(List<PivotLevel> levels, List<LevelRows> results, int position, int column, Object rank, Object text) {
+        LevelRows level = results.get(position);
+        int ranks = levels.get(position).projection().valueCount();
+        List<List<Object>> rows = new ArrayList<>(level.rows());
+        for (int i = 0; i < rows.size(); i++) {
+            if (Objects.equals(rows.get(i).get(ranks + column), rank)) {
+                List<Object> row = new ArrayList<>(rows.get(i));
+                row.set(column, text);
+                rows.set(i, row);
+                results.set(position, new LevelRows(rows, level.extraRow()));
+                return;
+            }
+        }
+        throw new AssertionError("no row with rank " + rank);
+    }
+
+    @Test
+    void everyLevelUsesTheSpellingOfTheFirstCellAndElseOfTheColumnTotals() {
+        List<PivotLevel> levels = levels(2, 1, 8);
+        List<LevelRows> results = query(levels, 2, SALES);
+        int cells = position(levels, 2, true);
+        respell(levels, results, cells, 0, 1L, "Aa");
+        respell(levels, results, cells, 2, 2L, "Q2");
+        // The cell of the last column was cut.
+        respell(levels, results, position(levels, 0, true), 0, 5L, "null column");
+        respell(levels, results, position(levels, 1, true), 1, 1L, "Q1");
+
+        PivotRows result = PivotMatcher.match(levels, results);
+
+        assertThat(result.rows()).startsWith(row("Aa", "a1", "q1", 1L), row("Aa", "a1", "Q2", 2L), row("Aa", "a2", "q3", 4L));
+        assertThat(totals(result, 0, true).rows()).containsExactly(row("q1", 265L), row("Q2", 34L), row("q3", 84L),
+                row("q4", 128L), row("null column", 512L));
+        assertThat(totals(result, 1, true).rows()).startsWith(row("Aa", "q1", 1L), row("Aa", "Q2", 2L));
+        assertThat(totals(result, 1, false).rows()).startsWith(row("Aa", 7L));
+        assertThat(totals(result, 2, false).rows()).startsWith(row("Aa", "a1", 3L), row("Aa", "a2", 4L));
+    }
+
+    static final String LONG_TEXT = "维度里有超过 256 个字符的长文本，数据库可能把不同的值当成同一个，无法核对小计。请换用较短的字段做维度，或把这类值筛选掉";
+
+    /** Long texts of different regions that share a rank: no level has the same ranks twice. */
+    static List<LevelRows> sharedRank(List<PivotLevel> levels, String east, String west) {
+        List<Fact> facts = List.of(fact(1, "east", "note", "web"), fact(2, "west", "note", "web"));
+        List<LevelRows> results = query(levels, 2, facts);
+        for (boolean bySeries : List.of(true, false)) {
+            List<List<Object>> changed = new ArrayList<>();
+            for (List<Object> row : results.get(position(levels, 2, bySeries)).rows()) {
+                List<Object> copy = new ArrayList<>(row);
+                copy.set(1, row.getFirst().equals("east") ? east : west);
+                changed.add(copy);
+            }
+            results.set(position(levels, 2, bySeries), new LevelRows(changed, null));
+        }
+        return results;
+    }
+
+    @Test
+    void differentLongTextsWithOneRankFailInsteadOfShowingOneOfThem() {
+        List<PivotLevel> levels = levels(2, 1, 100);
+        String prefix = "a".repeat(1100);
+
+        assertFails(levels, sharedRank(levels, prefix + "X", prefix + "Y"), LONG_TEXT);
+        // 257 characters are enough, on either side.
+        assertFails(levels, sharedRank(levels, "a".repeat(257), "short"), LONG_TEXT);
+        assertFails(levels, sharedRank(levels, "short", "a".repeat(257)), LONG_TEXT);
+        assertFails(levels, sharedRank(levels, "\uD83D\uDE00".repeat(256) + "X", "\uD83D\uDE00".repeat(256) + "Y"), LONG_TEXT);
+        // The same long text is no problem.
+        PivotMatcher.match(levels, sharedRank(levels, prefix, prefix));
+    }
+
+    /** Up to 256 characters it is another spelling: counted in code points, not in {@code char}s. */
+    @Test
+    void differentTextsUpTo256CharactersAreSpellings() {
+        List<PivotLevel> levels = levels(2, 1, 100);
+        String emoji = "\uD83D\uDE00".repeat(255);
+
+        PivotRows result = PivotMatcher.match(levels, sharedRank(levels, emoji + "x", emoji + "X"));
+
+        assertThat(result.rows()).extracting(r -> r.get(1)).containsOnly(emoji + "x");
+    }
+
+    /** The other text is only in the row that tells that there is more. */
+    @Test
+    void theRowAfterTheLimitIsLookedAtToo() {
+        List<PivotLevel> levels = levels(2, 0, 1);
+        String prefix = "a".repeat(1100);
+        List<LevelRows> results = query(levels, 2, List.of(fact(1, "east", "note"), fact(2, "west", "note")));
+        int cells = position(levels, 2, false);
+        results.set(cells, new LevelRows(List.of(row("east", prefix + "X", 1L, 1L, 1L)),
+                row("west", prefix + "Y", 2L, 2L, 1L)));
+
+        assertFails(levels, results, LONG_TEXT);
+    }
+}

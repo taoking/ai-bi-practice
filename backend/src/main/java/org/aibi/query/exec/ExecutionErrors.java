@@ -13,6 +13,7 @@ import org.aibi.common.security.Role;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.session.ConnectionErrors;
+import org.aibi.query.ir.PivotLevels;
 import org.aibi.query.ir.Source;
 import org.aibi.query.sql.dialect.Dialect;
 import org.postgresql.util.PSQLException;
@@ -33,7 +34,10 @@ import org.postgresql.util.ServerErrorMessage;
  *   <li>{@code QUERY_BUSY}, {@code DATASOURCE_UNAVAILABLE}: the default message; the driver's text may name the
  *       host or hold the password and is not shown to anyone.</li>
  * </ul>
- * The exception keeps the {@code SQLException} as its cause for the log, which {@code LogSafeExceptions} redacts.
+ * What a pivot table adds ({@link #pivotMismatch}, {@link #pivotLongText}, {@link #pivotTooManyColumns}) is the same for
+ * every role and source.
+ *
+ * <p>The exception keeps the {@code SQLException} as its cause for the log, which {@code LogSafeExceptions} redacts.
  */
 final class ExecutionErrors {
 
@@ -42,6 +46,8 @@ final class ExecutionErrors {
     static final String SQL_DATASET_MESSAGE_WITHOUT_CODE = "SQL 数据集查询失败，请联系管理员处理";
     static final String READ_ONLY_MESSAGE = "只读模式下不允许写操作";
     static final String TIMEOUT_MESSAGE = "查询超时（%d 秒），请缩小范围";
+    static final String PIVOT_MISMATCH_MESSAGE = "查询期间数据发生了变化，小计对不上，请重试";
+    static final String PIVOT_LONG_TEXT_MESSAGE = "维度里有超过 256 个字符的长文本，数据库可能把不同的值当成同一个，无法核对小计。请换用较短的字段做维度，或把这类值筛选掉";
 
     private static final String PG_READ_ONLY_TRANSACTION = "25006";
     private static final int MYSQL_READ_ONLY_TRANSACTION = 1792;
@@ -61,13 +67,40 @@ final class ExecutionErrors {
         ErrorCode code = dialect.mapError(e);
         return switch (code) {
             case QUERY_FAILED -> queryFailed(e, datasource, source, role, location);
-            case QUERY_TIMEOUT -> {
-                int seconds = timeoutSeconds(timeout);
-                yield new ApiException(code, TIMEOUT_MESSAGE.formatted(seconds), new QueryTimeoutDetails(seconds),
-                        Map.of(), e);
-            }
+            case QUERY_TIMEOUT -> timedOut(timeout, e);
             default -> new ApiException(code, null, null, Map.of(), e);
         };
+    }
+
+    /**
+     * 504 {@code QUERY_TIMEOUT}.
+     *
+     * @param timeout the configured timeout, even if a statement had less time left
+     * @param cause   the database's error; {@code null} when the time was up before a statement started
+     */
+    static ApiException timedOut(Duration timeout, SQLException cause) {
+        int seconds = timeoutSeconds(timeout);
+        return new ApiException(ErrorCode.QUERY_TIMEOUT, TIMEOUT_MESSAGE.formatted(seconds),
+                new QueryTimeoutDetails(seconds), Map.of(), cause);
+    }
+
+    /**
+     * The levels of a pivot table do not fit together (架构 §2.6.5). Not a database error and without anything of the SQL,
+     * so everyone gets the same message, and no details.
+     */
+    static ApiException pivotMismatch() {
+        return new ApiException(ErrorCode.QUERY_FAILED, PIVOT_MISMATCH_MESSAGE);
+    }
+
+    /** Like {@link #pivotMismatch}, but caused by long text that shares a rank: trying again would not help. */
+    static ApiException pivotLongText() {
+        return new ApiException(ErrorCode.QUERY_FAILED, PIVOT_LONG_TEXT_MESSAGE);
+    }
+
+    /** 422: the pivot table has more columns than {@link PivotLevels#MAX_COLUMNS}. */
+    static ApiException pivotTooManyColumns() {
+        return new ApiException(ErrorCode.PIVOT_TOO_MANY_COLUMNS, null,
+                new PivotTooManyColumnsDetails(PivotLevels.MAX_COLUMNS));
     }
 
     private static ApiException queryFailed(SQLException e, DatasourceHandle datasource, Source source, Role role,

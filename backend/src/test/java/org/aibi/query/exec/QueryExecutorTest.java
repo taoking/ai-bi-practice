@@ -5,9 +5,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -21,8 +23,12 @@ import java.sql.Statement;
 import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.aibi.common.error.ApiException;
@@ -35,6 +41,7 @@ import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.pool.DatasourcePoolRegistry;
 import org.aibi.datasource.session.ReadOnlySession;
 import org.aibi.query.ir.ColumnRef;
+import org.aibi.query.ir.PivotLevel;
 import org.aibi.query.ir.Projection;
 import org.aibi.query.ir.Source;
 import org.aibi.query.sql.render.RenderedSql;
@@ -403,5 +410,140 @@ class QueryExecutorTest {
         assertThat(dry.rows()).containsExactly(List.of("华东"), List.of("华北"));
         assertThat(dry.truncated()).isTrue();
         verify(fakeDry.query).setMaxRows(3);
+    }
+
+    // ---- pivot tables: several statements, one connection, one snapshot, one timeout (架构 §2.6.5) ------------
+
+    /** Statements "level 1", "level 2"... of 1 row dimension x 1 column dimension; each returns no rows unless told. */
+    static final class FakePivot {
+        final Connection connection = mock(Connection.class);
+        final Statement settings = mock(Statement.class);
+        final List<PivotStatement> statements;
+        final List<PreparedStatement> prepared = new ArrayList<>();
+        final List<Integer> progress = new ArrayList<>();
+        final Map<Integer, Integer> rows = new HashMap<>();
+        final Map<Integer, SQLException> failures = new HashMap<>();
+        long millisPerStatement;
+
+        FakePivot(int measures) throws SQLException {
+            List<PivotLevel> levels = PivotMatcherTest.levels(1, 1, 10, measures);
+            statements = IntStream.range(0, levels.size()).mapToObj(i -> new PivotStatement(levels.get(i),
+                    new RenderedSql("level " + (i + 1), List.of()))).toList();
+            when(connection.getAutoCommit()).thenReturn(false);
+            when(connection.createStatement()).thenReturn(settings);
+            when(connection.prepareStatement(anyString())).thenAnswer(call -> {
+                String sql = call.getArgument(0);
+                return sql.startsWith("level ") ? prepare(Integer.parseInt(sql.substring(6))) : mock(PreparedStatement.class);
+            });
+        }
+
+        private PreparedStatement prepare(int number) throws SQLException {
+            PreparedStatement statement = mock(PreparedStatement.class);
+            ResultSetMetaData meta = mock(ResultSetMetaData.class);
+            when(meta.getColumnCount()).thenReturn(statements.get(number - 1).level().projection().outputs().size());
+            ResultSet rs = mock(ResultSet.class);
+            when(rs.getMetaData()).thenReturn(meta);
+            int[] read = {0};
+            when(rs.next()).thenAnswer(call -> read[0]++ < rows.getOrDefault(number, 0));
+            when(statement.executeQuery()).thenAnswer(call -> {
+                Thread.sleep(millisPerStatement);
+                if (failures.containsKey(number)) {
+                    throw failures.get(number);
+                }
+                return rs;
+            });
+            prepared.add(statement);
+            return statement;
+        }
+    }
+
+    PivotRows runPivot(FakePivot fake, Duration timeout, Role role, Source source) throws SQLException {
+        doReturn(fake.connection).when(pools).borrow(3);
+        return executor.executePivot(HANDLE, fake.statements, timeout, role, source, fake.progress::add);
+    }
+
+    @Test
+    void aPivotTableRunsAllStatementsInOneSnapshotOnOneConnection() throws SQLException {
+        FakePivot fake = new FakePivot(1);
+        fake.rows.put(4, 1);
+
+        PivotRows result = runPivot(fake, TIMEOUT, Role.EDITOR, TABLE);
+
+        assertThat(result).isEqualTo(new PivotRows(List.of(), false, List.of()));
+        assertThat(fake.progress).containsExactly(1, 2, 3, 4, 0);
+        verify(pools, times(1)).borrow(3);
+        verify(fake.settings, times(1)).execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+        verify(fake.connection, times(1)).rollback();
+        verify(fake.connection, times(1)).close();
+        assertThat(fake.prepared).hasSize(4);
+        // The column totals have their own limit: 200 columns.
+        verify(fake.prepared.get(0)).setMaxRows(201);
+        for (PreparedStatement statement : fake.prepared.subList(1, 4)) {
+            verify(statement).setMaxRows(11);
+        }
+        for (PreparedStatement statement : fake.prepared) {
+            verify(statement).close();
+        }
+    }
+
+    @Test
+    void eachStatementOfAPivotTableIsGivenOnlyTheTimeLeft() throws SQLException {
+        FakePivot fake = new FakePivot(1);
+        fake.millisPerStatement = 500;
+
+        assertThatThrownBy(() -> runPivot(fake, Duration.ofMillis(1300), Role.VIEWER, SQL_DATASET))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.QUERY_TIMEOUT);
+                    // The configured timeout, not what was left.
+                    assertThat(e.getMessage()).isEqualTo("查询超时（2 秒），请缩小范围");
+                    assertThat(e.details()).isEqualTo(new QueryTimeoutDetails(2));
+                });
+
+        // 1.3 and 0.8 seconds left, rounded up, + 2; none for the fourth, although each alone is fast enough.
+        verify(fake.prepared.get(0)).setQueryTimeout(4);
+        verify(fake.prepared.get(1)).setQueryTimeout(3);
+        assertThat(fake.prepared).hasSizeLessThan(4);
+        assertThat(fake.progress).last().isEqualTo(fake.prepared.size() + 1);
+    }
+
+    @Test
+    void tooManyColumnsStopAPivotTableAfterTheFirstStatement() throws SQLException {
+        FakePivot fake = new FakePivot(3);
+        fake.rows.put(1, 67);
+
+        assertThatThrownBy(() -> runPivot(fake, TIMEOUT, Role.VIEWER, SQL_DATASET))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.PIVOT_TOO_MANY_COLUMNS);
+                    assertThat(e.getMessage()).isEqualTo("透视表的列超过 200 列，请把列维度移到行上，或缩小筛选范围");
+                    assertThat(e.details()).isEqualTo(new PivotTooManyColumnsDetails(200));
+                });
+
+        assertThat(fake.prepared).hasSize(1);
+        verify(fake.prepared.getFirst()).setMaxRows(67);
+        assertThat(fake.progress).containsExactly(1);
+        verify(fake.connection).rollback();
+    }
+
+    /** Whichever statement fails, its error is told like that of a single one (#355). */
+    @Test
+    void theErrorOfEveryStatementOfAPivotTableIsRedacted() throws SQLException {
+        for (int number = 1; number <= 4; number++) {
+            FakePivot fake = new FakePivot(1);
+            fake.failures.put(number, new SQLException("ERROR: column \"leak\" does not exist", "42703"));
+
+            assertThatThrownBy(() -> runPivot(fake, TIMEOUT, Role.EDITOR, SQL_DATASET))
+                    .isInstanceOfSatisfying(ApiException.class, e -> {
+                        assertThat(e.getMessage()).isEqualTo("SQL 数据集查询失败（数据库错误码 42703），请联系管理员处理");
+                        assertThat(e.details()).isEqualTo(new QueryFailedDetails("42703"));
+                    });
+            assertThatThrownBy(() -> runPivot(fake, TIMEOUT, Role.VIEWER, TABLE))
+                    .isInstanceOfSatisfying(ApiException.class, e -> {
+                        assertThat(e.getMessage()).isEqualTo("图表取数失败，请联系图表所有者");
+                        assertThat(e.details()).isNull();
+                    });
+            assertThatThrownBy(() -> runPivot(fake, TIMEOUT, Role.ADMIN, SQL_DATASET))
+                    .isInstanceOf(ApiException.class).hasMessageContaining("leak");
+            assertThat(fake.progress).endsWith(number);
+        }
     }
 }
