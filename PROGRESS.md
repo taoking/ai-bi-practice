@@ -24,9 +24,9 @@
 1. **第 1 批 ✅ 全部合并**：#434 / PR #450（`9dbfe6c`，含 #380 的契约和 PRD 口径），#413 / PR #447（Maven 下载失败最多试 12 次；`e2e` 构建镜像没有缓存发行包，限流更久时仍会失败，再出现时看日志里的状态码）。
    **第 2 批 ✅ 全部合并**：#380 / PR #453、#435 / PR #455、#436 / PR #457（`4d69031`），#416 / PR #452、#386 / PR #454、#442 / PR #456（`d2665ed`）。
    **第 3 批进行中**，两条线各自串行，派单前先读 issue 评论里的提醒：
-   - 后端：**#437 / PR #461 第 3 轮返工完，待复审**（分支 `feat/437-pivot-exec`，worktree `.claude/worktrees/agent-a960b6dddb7f5f3db`）→ #438。
-   - 前端：#439 ✅（PR #460，`23f4bb3`）→ **#440 / PR #462 评审中**（分支 `feat/440-pivot-table`，worktree `.claude/worktrees/agent-ad38aa8a832180a32`；标了 `status:blocked`，CI 全绿也要等 #438 合并后才能合并）。
-   - 契约补充（两句新报错和 US-51 类型筛选，#437、#440）：PR 已提，待评审（分支 `docs/437-pivot-error-messages`，worktree `.claude/worktrees/contract-437`），和 PR #461 一起合并。
+   - 后端：**#437 / PR #461 第 3 轮返工完，复审中**（分支 `feat/437-pivot-exec`，worktree `.claude/worktrees/agent-a960b6dddb7f5f3db`）→ #438。
+   - 前端：#439 ✅（PR #460，`23f4bb3`）→ **#440 / PR #462 第 1 轮打回，返工中**（分支 `feat/440-pivot-table`，worktree `.claude/worktrees/agent-ad38aa8a832180a32`；标了 `status:blocked`，CI 全绿也要等 #438 合并后才能合并）。
+   - 契约补充（两句新报错和 US-51 类型筛选，#437、#440）：PR #464 已提，待评审（分支 `docs/437-pivot-error-messages`，worktree `.claude/worktrees/contract-437`），和 PR #461 一起合并。
    - 本进度分支 `docs/v1.3-batch-3-progress`（worktree `.claude/worktrees/session-stop-rule`）：随第 3 批最后一起开 PR 送审。改到迭代计划或手册时，标题要关联 issue（用 `(#427)`），不能用 `(no issue)`。
 2. **安全升级（不计入 Sprint 当量）**：
    - #429 / PR #432 ✅ 已合并：Spring Boot 4.1.4、Tomcat 11.0.30、PostgreSQL 驱动 42.7.15。影响 v1.2.0 的 26 条 Tomcat 和 18 条 Spring 公告都判为不影响本项目。
