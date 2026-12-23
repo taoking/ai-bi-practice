@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
@@ -31,6 +33,8 @@ import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.api.SourceMetadata;
 import org.aibi.query.exec.ExecutionResult;
+import org.aibi.query.exec.PivotRows;
+import org.aibi.query.exec.PivotStatement;
 import org.aibi.query.exec.QueryExecutor;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
@@ -46,6 +50,7 @@ import org.aibi.query.request.QueryEntry;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.GeneratedSql;
 import org.aibi.query.result.GeneratedSqlParam;
+import org.aibi.query.result.GeneratedSqlStatement;
 import org.aibi.query.spec.FilterOperator;
 import org.aibi.query.spi.DatasetKind;
 import org.aibi.query.spi.DatasetLookup;
@@ -116,7 +121,10 @@ class QueryServiceGenerateSqlTest {
                 new DatasetLookup.Field(103, "amount", 2, DataType.DECIMAL, false, "销售额", FieldRole.MEASURE,
                         Aggregation.SUM, false),
                 new DatasetLookup.Field(104, "created_at", 3, DataType.DATETIME, false, "下单时间",
-                        FieldRole.DIMENSION, null, false));
+                        FieldRole.DIMENSION, null, false),
+                new DatasetLookup.Field(105, "city", 4, DataType.STRING, false, "城市", FieldRole.DIMENSION, null, false),
+                new DatasetLookup.Field(106, "channel", 5, DataType.STRING, false, "渠道", FieldRole.DIMENSION, null,
+                        false));
     }
 
     private QueryService service() {
@@ -228,6 +236,130 @@ class QueryServiceGenerateSqlTest {
         String run = lines(output, "query.executed").getFirst();
         assertThat(fingerprint(viewed)).isEqualTo(fingerprint(run)).endsWith("sqlSha256=" + generated.sqlSha256());
         return generated;
+    }
+
+    // ---- pivot tables: every statement (架构 §2.6.4, §2.6.5) -------------------------------------
+
+    /** Three row dimensions, a column dimension and all options on: the most statements there can be. */
+    private static ChartQuery pivotRequest(QueryEntry entry, long datasetId) {
+        JsonNode spec = JSON.readTree("""
+                {"specVersion": 1, "datasetId": %d, "chartType": "PIVOT",
+                 "dimensions": [{"fieldId": 102}, {"fieldId": 105}, {"fieldId": 104, "timeGrain": "MONTH"}],
+                 "series": [{"fieldId": 106}],
+                 "measures": [{"fieldId": 103, "aggregation": "SUM"}, {"fieldId": 103, "aggregation": "AVG"},
+                              {"fieldId": 103, "aggregation": "MAX"}],
+                 "filters": [{"fieldId": 102, "operator": "NE", "values": ["%s"]}],
+                 "limit": 50}
+                """.formatted(datasetId, SECRET_VALUE));
+        return new ChartQuery(entry, spec, entry != QueryEntry.DASHBOARD_CHART_DATA ? List.of()
+                : List.of(new ExtraFilter(102, FilterOperator.IN, List.of("华东", "华北"), 0)));
+    }
+
+    private static List<GeneratedSqlParam> bound(RenderedSql sql) {
+        List<GeneratedSqlParam> bound = new ArrayList<>();
+        for (Object value : sql.params()) {
+            bound.add(GeneratedSqlParam.of(bound.size() + 1, value));
+        }
+        return bound;
+    }
+
+    @ParameterizedTest
+    @EnumSource(DatabaseKind.class)
+    void everyStatementOfAPivotTableIsExactlyWhatRunExecutes(DatabaseKind kind, CapturedOutput output) {
+        useDatasource(kind);
+        when(executor.executePivot(any(), any(), any(), any(), any(), any()))
+                .thenReturn(new PivotRows(List.of(), false, List.of()));
+        ChartQuery request = pivotRequest(QueryEntry.DASHBOARD_CHART_DATA, TABLE_DATASET);
+        QueryContext ctx = ctx(Role.EDITOR, QueryEntry.DASHBOARD_CHART_DATA);
+
+        GeneratedSql generated = service().generateSql(request, ctx);
+
+        verify(policy, times(1)).apply(any(), any());
+        verifyNoInteractions(executor, metadata);
+
+        service().run(request, ctx);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<PivotStatement>> captor = ArgumentCaptor.forClass(List.class);
+        verify(executor).executePivot(any(), captor.capture(), any(), any(), any(), any());
+        List<PivotStatement> executed = captor.getValue();
+        PivotStatement finest = executed.stream().filter(s -> s.level().finest()).findFirst().orElseThrow();
+        assertThat(generated.sql()).isEqualTo(finest.sql().sql());
+        assertThat(generated.params()).hasSize(3).isEqualTo(bound(finest.sql()));
+        assertThat(generated.datasourceType()).isEqualTo(kind);
+        assertThat(generated.limit()).isEqualTo(50);
+        assertThat(generated.additionalStatements()).isEqualTo(executed.stream().filter(s -> s != finest)
+                .map(s -> new GeneratedSqlStatement(s.level().rowDimensionCount(), s.level().bySeries(), s.sql().sql(),
+                        bound(s.sql()), s.level().isColumnTotals() ? 66 : 50,
+                        QueryServiceTest.expectedSha256(s.sql().sql()))).toList());
+        assertThat(generated.additionalStatements()).extracting(s -> s.rowDimensionCount() + "/" + s.bySeries())
+                .containsExactly("0/true", "3/false", "2/true", "2/false", "1/true", "1/false", "0/false");
+
+        String extra = generated.additionalStatements().stream().map(GeneratedSqlStatement::sqlSha256)
+                .collect(Collectors.joining(","));
+        for (String event : List.of("query.sql_viewed", "query.executed")) {
+            assertThat(lines(output, event)).singleElement().asString().contains("paramCount=3 sqlLength="
+                    + generated.sql().length() + " sqlSha256=" + QueryServiceTest.expectedSha256(generated.sql())
+                    + " statementCount=8 extraSqlSha256=" + extra);
+        }
+        assertThat(output.getAll()).doesNotContain("SELECT", SECRET_VALUE, "华东");
+    }
+
+    /** What the policy adds or lowers must show in every statement, not only in the cells'. */
+    @Test
+    void thePolicysRewriteIsPartOfEveryStatementOfAPivotTable() {
+        QueryPolicy restricting = (ir, ctx) -> {
+            QueryIr filtered = ir.withAddedFilter(new Condition.Compare(ColumnRef.of("region", DataType.STRING),
+                    Condition.Operator.EQ, "only-this-region"));
+            return new QueryIr(filtered.datasourceId(), filtered.source(), filtered.projection(), filtered.filter(),
+                    filtered.sorts(), 20);
+        };
+
+        GeneratedSql generated = service(restricting, 10000)
+                .generateSql(pivotRequest(QueryEntry.CHART_PREVIEW, TABLE_DATASET), preview(Role.EDITOR));
+
+        assertThat(generated.limit()).isEqualTo(20);
+        assertThat(generated.params()).extracting(GeneratedSqlParam::value).containsExactly(SECRET_VALUE, "only-this-region");
+        assertThat(generated.additionalStatements()).hasSize(7).allSatisfy(statement -> {
+            assertThat(statement.params()).isEqualTo(generated.params());
+            assertThat(statement.limit()).isEqualTo(statement.rowDimensionCount() == 0 && statement.bySeries() ? 66 : 20);
+            assertThat(statement.sql()).endsWith(" LIMIT " + (statement.limit() + 1));
+        });
+    }
+
+    @Test
+    void aPivotTableWithTheCellsOnlyHasAnEmptyListOfOtherStatements(CapturedOutput output) {
+        JsonNode spec = JSON.readTree("""
+                {"specVersion": 1, "datasetId": %d, "chartType": "PIVOT", "dimensions": [{"fieldId": 102}],
+                 "measures": [{"fieldId": 103, "aggregation": "SUM"}], "options": {"showColumnTotals": false}}
+                """.formatted(TABLE_DATASET));
+
+        assertThat(service().generateSql(ChartQuery.preview(spec), preview(Role.EDITOR)).additionalStatements()).isEmpty();
+        assertThat(lines(output, "query.sql_viewed")).singleElement().asString()
+                .contains(" statementCount=1 extraSqlSha256=-");
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = QueryEntry.class, names = {"CHART_PREVIEW", "CHART_DATA", "DASHBOARD_CHART_DATA"})
+    void theSqlOfAPivotTableIsRefusedLikeAnyOtherBeforeAnythingIsGenerated(QueryEntry entry, CapturedOutput output) {
+        for (String sql : List.of(USER_SQL, "SELEC region FRM '" + SECRET_LITERAL)) {
+            useSqlDataset(sql);
+            assertForbidden(pivotRequest(entry, SQL_DATASET), ctx(Role.EDITOR, entry), "SQL 数据集的查询语句只有管理员能查看");
+        }
+        assertForbidden(pivotRequest(entry, TABLE_DATASET), ctx(Role.VIEWER, entry), ErrorCode.FORBIDDEN.defaultMessage());
+        assertNothingLogged(output);
+    }
+
+    /** Nothing half done: a level that cannot be generated fails the whole request. */
+    @Test
+    void aPivotLevelThatCannotBeGeneratedFailsWithoutLogging(CapturedOutput output) {
+        doCallRealMethod().doCallRealMethod().doThrow(new UnsupportedOperationException("not supported"))
+                .when(generator).generate(any(), any());
+
+        assertThatThrownBy(() -> service().generateSql(pivotRequest(QueryEntry.CHART_PREVIEW, TABLE_DATASET),
+                preview(Role.EDITOR))).isInstanceOf(UnsupportedOperationException.class);
+        verifyNoInteractions(executor);
+        assertNothingLogged(output);
     }
 
     @Test

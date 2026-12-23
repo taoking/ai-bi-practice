@@ -75,7 +75,6 @@ import org.aibi.query.spi.FieldRole;
 import org.aibi.query.sql.SqlGenerator;
 import org.aibi.query.sql.render.RenderedSql;
 import org.aibi.query.sqlguard.SqlGuard;
-import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -1063,26 +1062,6 @@ class QueryServiceTest {
         assertThat(result.limit()).isEqualTo(50);
         assertThat(result.columns()).extracting(ResultColumn::key).containsExactly("d0", "m0");
         verify(policy, times(1)).apply(any(), eq(editor(QueryEntry.CHART_PREVIEW)));
-    }
-
-    @Test
-    void pivotIsNotAvailableYetForSavingRunningOrViewingSql() {
-        JsonNode pivot = JSON.readTree("""
-                {"specVersion": 1, "datasetId": %d, "chartType": "PIVOT",
-                 "dimensions": [{"fieldId": 102}],
-                 "measures": [{"fieldId": 103, "aggregation": "SUM"}]}
-                """.formatted(DATASET));
-
-        for (ThrowingCallable call : List.<ThrowingCallable>of(
-                () -> service.validateSpec(pivot),
-                () -> service.run(ChartQuery.preview(pivot), editor(QueryEntry.CHART_PREVIEW)),
-                () -> service.generateSql(ChartQuery.preview(pivot), editor(QueryEntry.CHART_PREVIEW)))) {
-            assertThatThrownBy(call).isInstanceOfSatisfying(ApiException.class, e -> {
-                assertThat(e.code()).isEqualTo(ErrorCode.CHART_SPEC_INVALID);
-                assertThat(e.details()).isEqualTo(new SpecError("chartType", ChartSpecErrorReason.INVALID_STRUCTURE));
-            });
-        }
-        verifyNoInteractions(policy, generator, executor);
     }
 
     @Test

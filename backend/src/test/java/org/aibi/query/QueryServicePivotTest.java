@@ -50,10 +50,8 @@ import org.aibi.query.result.ColumnKind;
 import org.aibi.query.result.PivotTotals;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.result.ResultColumn;
-import org.aibi.query.spec.ChartSpecParser;
 import org.aibi.query.spec.FilterOperator;
 import org.aibi.query.spec.ResolvedSpec;
-import org.aibi.query.spec.SpecValidator;
 import org.aibi.query.spi.DatasetKind;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.query.spi.FieldRole;
@@ -129,9 +127,8 @@ class QueryServicePivotTest {
                 """.formatted(datasetId));
     }
 
-    /** {@code QueryService.validateSpec} without its check for available chart types: {@code PIVOT} is still closed. */
     private ResolvedSpec resolve(JsonNode spec) {
-        return SpecValidator.validate(ChartSpecParser.parse(spec), datasets, MAX_ROWS);
+        return service(new NoopQueryPolicy()).validateSpec(spec);
     }
 
     @ParameterizedTest
@@ -330,11 +327,5 @@ class QueryServicePivotTest {
 
         assertThatThrownBy(() -> service(new NoopQueryPolicy()).planPivot(bar, List.of(), CTX))
                 .isInstanceOf(IllegalArgumentException.class);
-    }
-
-    @Test
-    void pivotTablesStayClosedToRequests() {
-        assertThatThrownBy(() -> service(new NoopQueryPolicy()).validateSpec(spec(TABLE_DATASET)))
-                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.CHART_SPEC_INVALID));
     }
 }
