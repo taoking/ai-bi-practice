@@ -521,6 +521,27 @@ describe('DashboardChartCard', () => {
       expect(vi.getTimerCount()).toBe(0)
     })
 
+    it.each([
+      { waiting: 'first', elapsed: 0, requests: 1 },
+      { waiting: 'second', elapsed: 1000, requests: 2 },
+    ])('ends the $waiting wait at once when the spec fails meanwhile', async ({ elapsed, requests }) => {
+      let rejectSpec!: (e: unknown) => void
+      api.getChart.mockReturnValueOnce(new Promise((_, reject) => (rejectSpec = reject)))
+      api.getDashboardChartData.mockRejectedValue(busy())
+      await mountKpi()
+      await pass(elapsed)
+      expect(state()).toBe('loading')
+      expect(vi.getTimerCount()).toBe(1)
+
+      rejectSpec(new ApiError(404, { code: 'NOT_FOUND', message: '图表不存在' }))
+      await flushPromises()
+      expect(state()).toBe('error')
+      expect(wrapper.text()).toContain('图表不存在')
+      expect(vi.getTimerCount()).toBe(0)
+      await pass(60_000)
+      expect(api.getDashboardChartData).toHaveBeenCalledTimes(requests)
+    })
+
     it('also covers cards that are not saved yet', async () => {
       api.getChartData.mockRejectedValueOnce(busy()).mockResolvedValueOnce(kpiResult(80))
       await mountKpi({ persisted: false })

@@ -106,9 +106,10 @@ async function fetchFrame(reloadSpec: boolean): Promise<void> {
   const { chartId, dashboardId, persisted, filterValues, crossFilters } = props
   const currentSpec = reloadSpec ? undefined : pendingSpec?.result ?? rendered.value?.spec
   const specRead = Promise.resolve(currentSpec ?? fetchSpec(chartId))
+  const retries = new AbortController()
+  c.signal.addEventListener('abort', () => retries.abort())
   // Without a spec there is nothing to draw: its error must not wait for data retries.
-  let specFailed = false
-  specRead.catch(() => (specFailed = true))
+  specRead.catch(() => retries.abort())
   const [spec, data] = await Promise.allSettled([
     specRead,
     retryWhenBusy(
@@ -121,8 +122,7 @@ async function fetchFrame(reloadSpec: boolean): Promise<void> {
               c.signal,
             )
           : getChartData(chartId, c.signal),
-      c.signal,
-      () => !specFailed,
+      retries.signal,
     ),
   ])
   if (dataController !== c) return

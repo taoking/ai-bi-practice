@@ -6,41 +6,33 @@ import { isApiError } from '../../api/errors'
 /** Wait before each retry; up to half of it is added at random, so that cards do not retry together. */
 const RETRY_DELAYS_MS = [1000, 3000]
 
-/** Rejects with the abort reason (an `AbortError`) as soon as `signal` is aborted. */
+/** Resolves after `ms`, or as soon as `signal` is aborted. */
 function wait(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(signal.reason)
-      return
-    }
-    const onAbort = () => {
+  return new Promise((resolve) => {
+    const done = () => {
       clearTimeout(timer)
-      reject(signal.reason)
-    }
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort)
+      signal.removeEventListener('abort', done)
       resolve()
-    }, ms)
-    signal.addEventListener('abort', onAbort, { once: true })
+    }
+    const timer = setTimeout(done, ms)
+    signal.addEventListener('abort', done)
   })
 }
 
 /**
- * Runs `request`, again after each `QUERY_BUSY` while retries are left and `canRetry` allows it.
- * Other errors, and the last `QUERY_BUSY`, are thrown as they are.
+ * Runs `request`, again after each `QUERY_BUSY` while retries are left. Aborting `stop` ends a wait at once and
+ * prevents further retries; it does not cancel a request that is already running.
+ * Other errors, and the `QUERY_BUSY` that is not retried, are thrown as they are.
  */
-export async function retryWhenBusy<T>(
-  request: () => Promise<T>,
-  signal: AbortSignal,
-  canRetry: () => boolean,
-): Promise<T> {
+export async function retryWhenBusy<T>(request: () => Promise<T>, stop: AbortSignal): Promise<T> {
   for (const delay of RETRY_DELAYS_MS) {
     try {
       return await request()
     } catch (e) {
-      if (!isApiError(e) || e.code !== 'QUERY_BUSY' || !canRetry()) throw e
+      if (!isApiError(e) || e.code !== 'QUERY_BUSY' || stop.aborted) throw e
+      await wait(delay * (1 + Math.random() / 2), stop)
+      if (stop.aborted) throw e
     }
-    await wait(delay * (1 + Math.random() / 2), signal)
   }
   return request()
 }
