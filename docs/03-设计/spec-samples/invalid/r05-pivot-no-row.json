@@ -1,0 +1,24 @@
+{
+  "description": "透视表没有行维度",
+  "expect": {
+    "path": "dimensions",
+    "reason": "CHANNEL_COUNT"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "PIVOT",
+    "dimensions": [],
+    "series": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}

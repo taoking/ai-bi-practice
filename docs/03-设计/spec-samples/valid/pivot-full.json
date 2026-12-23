@@ -1,0 +1,88 @@
+{
+  "description": "透视表：3 行 × 2 列、5 个度量，每个维度各一个排序键（共 5 个，先后不影响结果），选项写全",
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "PIVOT",
+    "dimensions": [
+      {
+        "fieldId": 101
+      },
+      {
+        "fieldId": 108
+      },
+      {
+        "fieldId": 106
+      }
+    ],
+    "series": [
+      {
+        "fieldId": 102,
+        "timeGrain": "QUARTER"
+      },
+      {
+        "fieldId": 103,
+        "timeGrain": "MONTH"
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      },
+      {
+        "fieldId": 104,
+        "aggregation": "AVG"
+      },
+      {
+        "fieldId": 101,
+        "aggregation": "COUNT_DISTINCT"
+      },
+      {
+        "fieldId": 105,
+        "aggregation": "SUM"
+      },
+      {
+        "fieldId": 105,
+        "aggregation": "MAX"
+      }
+    ],
+    "filters": [
+      {
+        "fieldId": 106,
+        "operator": "IS_NOT_NULL",
+        "values": []
+      }
+    ],
+    "sorts": [
+      {
+        "fieldId": 103,
+        "direction": "DESC"
+      },
+      {
+        "fieldId": 101,
+        "direction": "DESC"
+      },
+      {
+        "fieldId": 106,
+        "direction": "ASC"
+      },
+      {
+        "fieldId": 102,
+        "direction": "ASC"
+      },
+      {
+        "fieldId": 108,
+        "direction": "DESC"
+      }
+    ],
+    "limit": 5000,
+    "options": {
+      "showRowTotals": true,
+      "showColumnTotals": false,
+      "showGrandTotal": true,
+      "showSubtotals": false,
+      "pageSize": 50
+    }
+  }
+}

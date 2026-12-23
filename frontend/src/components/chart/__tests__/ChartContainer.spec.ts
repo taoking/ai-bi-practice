@@ -270,6 +270,24 @@ describe('ChartContainer states (US-47)', () => {
     expect(w.get('[data-testid="kpi-rate"]').text()).toBe('86.5%')
   })
 
+  it('a type can draw some empty results itself and leave the others to "没有数据" (US-53)', () => {
+    const own = createChartTypeRegistry()
+    own.register({
+      ...bar,
+      drawsEmptyResult: (result) => result.truncated,
+      render: (): ChartRenderOutput => ({ kind: 'error', message: '行数上限太小' }),
+    })
+    const show = (truncated: boolean) =>
+      mount(ChartContainer, {
+        props: { spec: barSpec, result: { ...barRegionAmount, rows: [], rowCount: 0, truncated } },
+        global: { provide: { [chartTypesKey as symbol]: own } },
+      })
+    expect(show(false).get('[data-testid="chart-empty"]').text()).toBe('没有数据')
+    const cut = show(true)
+    expect(cut.find('[data-testid="chart-empty"]').exists()).toBe(false)
+    expect(cut.get('[data-testid="chart-error"]').text()).toContain('行数上限太小')
+  })
+
   it('KPI card: an empty result shows "—", not "没有数据" (产品决定, #101)', async () => {
     const kpiEmpty: QueryResult = { ...kpiTarget, rows: [], rowCount: 0 }
     const w = mountContainer({ spec: kpiSpec, result: kpiEmpty })

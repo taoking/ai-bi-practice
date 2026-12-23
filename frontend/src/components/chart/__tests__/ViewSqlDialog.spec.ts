@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ApiError } from '../../../api/errors'
 import type { GeneratedSql } from '../../../api/types'
-import { dashboardGeneratedSql, generatedSql } from '../../../test/fixtures/generatedSql'
+import { dashboardGeneratedSql, generatedSql, pivotGeneratedSql } from '../../../test/fixtures/generatedSql'
 import ViewSqlDialog, { type ViewSqlRequest } from '../ViewSqlDialog.vue'
 
 const clipboard = vi.hoisted(() => ({ copyText: vi.fn() }))
@@ -104,6 +104,53 @@ describe('ViewSqlDialog (US-94)', () => {
     find('view-sql-copy')?.click()
     await flushPromises()
     expect(text('view-sql-copy')).toBe('复制失败，请手动选择')
+  })
+
+  describe('pivot tables (US-53): several statements', () => {
+    const statements = () => [...document.body.querySelectorAll<HTMLElement>('[data-test="view-sql-statement"]')]
+    const within = (el: HTMLElement, name: string) => el.querySelector<HTMLElement>(`[data-test="${name}"]`)
+
+    it('lists the finest level first, then every level with its own SQL, parameters, limit and fingerprint', async () => {
+      await open({ load: () => Promise.resolve(pivotGeneratedSql) })
+
+      expect(text('view-sql-statement-count')).toContain('6 条语句')
+      const rows = statements().map((el) => [
+        within(el, 'view-sql-statement-title')?.textContent?.trim(),
+        within(el, 'view-sql-text')?.textContent,
+        within(el, 'view-sql-param')?.textContent,
+        within(el, 'view-sql-limit')?.textContent?.trim().split('（')[0],
+        within(el, 'view-sql-sha256')?.querySelector('code')?.textContent,
+      ])
+      expect(rows).toEqual([
+        ['最细一级（格子）', 'SELECT finest', '1文本%50!%%', '1000', '0123456789abcdef'],
+        ['列总计（也用来确定有哪些列）', 'SELECT level 1', '1文本value 1', '200', '1'.repeat(16)],
+        ['行总计', 'SELECT level 2', '1文本value 2', '1000', '2'.repeat(16)],
+        ['小计（按前 1 个行维度，分列）', 'SELECT level 3', '1文本value 3', '1000', '3'.repeat(16)],
+        ['小计的行总计（按前 1 个行维度）', 'SELECT level 4', '1文本value 4', '1000', '4'.repeat(16)],
+        ['右下角总计', 'SELECT level 5', '1文本value 5', '1000', '5'.repeat(16)],
+      ])
+      expect(within(statements()[1], 'view-sql-limit')?.textContent).toContain('列数是否超过上限')
+      // Shared by all statements, shown once.
+      expect(document.body.querySelectorAll('[data-test="view-sql-datasource-type"]')).toHaveLength(1)
+      expect(document.body.querySelectorAll('[data-test="view-sql-timezone"]')).toHaveLength(1)
+    })
+
+    it('copies each statement on its own', async () => {
+      await open({ load: () => Promise.resolve(pivotGeneratedSql) })
+      const [finest, columnTotals] = statements()
+      within(columnTotals, 'view-sql-copy')?.click()
+      await flushPromises()
+      expect(clipboard.copyText).toHaveBeenCalledExactlyOnceWith('SELECT level 1')
+      expect(within(columnTotals, 'view-sql-copy')?.textContent?.trim()).toBe('已复制')
+      expect(within(finest, 'view-sql-copy')?.textContent?.trim()).toBe('复制 SQL')
+    })
+
+    it.each([[undefined], [null], [[]]])('shows a single statement without a level name (additionalStatements: %j)', async (none) => {
+      await open({ load: () => Promise.resolve({ ...generatedSql, additionalStatements: none } as GeneratedSql) })
+      expect(statements()).toHaveLength(1)
+      expect(find('view-sql-statement-title')).toBeNull()
+      expect(find('view-sql-statement-count')).toBeNull()
+    })
   })
 
   it('names the filters that do not apply to the chart', async () => {

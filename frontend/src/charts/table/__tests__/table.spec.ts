@@ -137,6 +137,27 @@ describe('table module (US-42)', () => {
       expect(dropped).toEqual(['dimensions[10]', 'series[0]', 'sorts[0]'])
     })
 
+    it('pivot → summary table: rows then columns become dimensions; only the first 3 sorts stay (US-50)', () => {
+      const { spec, dropped } = tableModule.migrateFrom({
+        specVersion: 1,
+        datasetId: 1,
+        chartType: 'PIVOT',
+        dimensions: [{ fieldId: 101 }, { fieldId: 108 }],
+        series: [{ fieldId: 102, timeGrain: 'MONTH' }, { fieldId: 106 }],
+        measures: [{ fieldId: 104, aggregation: 'SUM' }],
+        sorts: [102, 101, 106, 108].map((fieldId) => ({ fieldId, direction: 'DESC' as const })),
+        options: { showSubtotals: false, pageSize: 100 },
+      })
+      expect(spec).toMatchObject({
+        mode: 'AGGREGATE',
+        dimensions: [{ fieldId: 101 }, { fieldId: 108 }, { fieldId: 102, timeGrain: 'MONTH' }, { fieldId: 106 }],
+        measures: [{ fieldId: 104, aggregation: 'SUM' }],
+        options: { pageSize: 20 },
+      })
+      expect(spec.sorts?.map((s) => s.fieldId)).toEqual([102, 101, 106])
+      expect(dropped).toEqual(['sorts[3]'])
+    })
+
     it('a spec with no fields yet becomes a detail table', () => {
       const { spec } = tableModule.migrateFrom({ ...bar, dimensions: [], series: [], measures: [], sorts: [] })
       expect(spec.mode).toBe('DETAIL')

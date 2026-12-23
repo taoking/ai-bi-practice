@@ -69,7 +69,9 @@ const isEmpty = computed(() => {
   const result = props.result
   if (!result || result.rows.length > 0) return false
   const type = props.spec.chartType
-  return !(registry.has(type) && registry.get(type).drawsEmptyResult === true)
+  if (!registry.has(type)) return true
+  const draws = registry.get(type).drawsEmptyResult
+  return !(typeof draws === 'function' ? draws(result) : draws === true)
 })
 
 type DrawableOutput = Exclude<ChartRenderOutput, { kind: 'error' }>
