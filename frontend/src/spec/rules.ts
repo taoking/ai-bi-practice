@@ -15,12 +15,8 @@ import type {
 
 export const SPEC_VERSION = 1
 
-/**
- * Types a spec may use now, when the caller of `checkSpec` does not say. `PIVOT` is in the contract
- * and in the tables below but not open yet (#434): like the backend, `validate.ts` reports it as
- * `chartType` / `INVALID_STRUCTURE` until it is added here, together with registering it (#440).
- */
-export const CHART_TYPES: readonly ChartType[] = ['TABLE', 'BAR', 'LINE', 'KPI', 'PIE']
+/** Types a spec may use now, when the caller of `checkSpec` does not say. */
+export const CHART_TYPES: readonly ChartType[] = ['TABLE', 'BAR', 'LINE', 'KPI', 'PIE', 'PIVOT']
 export const AGGREGATIONS: readonly Aggregation[] = ['SUM', 'AVG', 'MIN', 'MAX', 'COUNT', 'COUNT_DISTINCT']
 export const TIME_GRAINS: readonly TimeGrain[] = ['DAY', 'WEEK', 'MONTH', 'QUARTER', 'YEAR']
 export const FILTER_OPERATORS: readonly FilterOperator[] = [

@@ -168,6 +168,11 @@ export interface ChartTypeModule<S extends ChartSpec = ChartSpec> {
    */
   drawsEmptyResult?: boolean | ((result: QueryResult) => boolean)
   /**
+   * The notice above a truncated result (US-25), when its rows are not what the chart shows as rows.
+   * Absent: "结果已截断，只显示前 N 行".
+   */
+  truncatedNotice?(result: QueryResult): string
+  /**
    * What a click on the drawn `result` selects, to filter other charts by (US-64, CR-006). Absent:
    * the type cannot be clicked. `spec` and `result` are those `render` got.
    */

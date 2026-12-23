@@ -5,10 +5,8 @@ import { describe, expect, it } from 'vitest'
 import type { ChartType } from '../../api/types'
 import { SPEC_SHAPES } from '../../spec/rules'
 import { chartTypes, type AnyChartTypeModule } from '../index'
-import { pivotModule } from '../pivot'
 
-// The pivot module is written but not registered yet (#440).
-const modules = [...chartTypes.list(), pivotModule].map((m) => [m.type, m] as [ChartType, AnyChartTypeModule])
+const modules = chartTypes.list().map((m) => [m.type, m] as [ChartType, AnyChartTypeModule])
 
 describe('chart type modules: style options vs. the contract', () => {
   it.each(modules)('%s: one control per option of the contract', (type, m) => {

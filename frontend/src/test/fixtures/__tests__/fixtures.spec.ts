@@ -109,8 +109,8 @@ describe('chart samples (dev:fixtures sample page)', () => {
     import: 'default',
   })
 
-  it('one sample per built-in chart type: table, bar, line, KPI, pie', () => {
-    expect(chartSamples.map((s) => s.spec.chartType)).toEqual(['TABLE', 'BAR', 'LINE', 'KPI', 'PIE'])
+  it('one sample per built-in chart type: table, bar, line, KPI, pie, pivot', () => {
+    expect(chartSamples.map((s) => s.spec.chartType)).toEqual(['TABLE', 'BAR', 'LINE', 'KPI', 'PIE', 'PIVOT'])
   })
 
   it.each(chartSamples.map((s) => [s.sample, s] as const))('%s: the spec is the one in spec-samples', (name, s) => {

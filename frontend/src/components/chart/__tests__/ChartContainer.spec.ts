@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import type { BarChartSpec, ChartSpec, CrossFilterSelection, KpiChartSpec, PieChartSpec, QueryResult, TableChartSpec } from '../../../api/types'
+import type { BarChartSpec, ChartSpec, CrossFilterSelection, KpiChartSpec, PieChartSpec, PivotChartSpec, QueryResult, TableChartSpec } from '../../../api/types'
 import { chartTypes, createChartTypeRegistry, type ChartRenderOutput, type ChartTypeModule } from '../../../charts/index'
-import { barRegionAmount, emptyResult, kpiTarget, pieRegionQuantity, tableAggregate, tableDetailTruncated } from '../../../test/fixtures/queryResults'
+import { barRegionAmount, emptyResult, kpiTarget, pieRegionQuantity, pivotRegionMonth, tableAggregate, tableDetailTruncated } from '../../../test/fixtures/queryResults'
 import ChartContainer from '../ChartContainer.vue'
 import { chartTypesKey } from '../chartTypesKey'
 
@@ -61,6 +61,7 @@ registry.register(chartTypes.get('TABLE'))
 registry.register(bar)
 registry.register(chartTypes.get('KPI'))
 registry.register(pie)
+registry.register(chartTypes.get('PIVOT'))
 
 const barSpec: BarChartSpec = {
   specVersion: 1,
@@ -469,5 +470,73 @@ describe('ChartContainer selecting (US-64)', () => {
     const w = mountReal({ spec: kpiSpec, result: kpiTarget, selectable: true, selected: east })
     await flushPromises()
     expect(w.get('[data-testid="chart-container"]').attributes('data-render-state')).toBe('ready')
+  })
+})
+
+describe('pivot table (US-53)', () => {
+  const spec: PivotChartSpec = {
+    specVersion: 1,
+    datasetId: 1,
+    chartType: 'PIVOT',
+    dimensions: [{ fieldId: 101 }, { fieldId: 108 }],
+    series: [{ fieldId: 102, timeGrain: 'MONTH' }],
+    measures: [{ fieldId: 104, aggregation: 'SUM' }],
+    options: { showSubtotals: false },
+  }
+  const nothingDrawn = (w: ReturnType<typeof mountContainer>) => !w.find('[data-testid="pivot-table"]').exists()
+
+  it('is ready once in the DOM, and again after new data', async () => {
+    const w = mountContainer({ spec, result: pivotRegionMonth })
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+    expect(w.findAll('[data-testid="pivot-row"]')).toHaveLength(3)
+    expect(w.find('[data-testid="truncated-notice"]').exists()).toBe(false)
+
+    await w.setProps({ result: { ...pivotRegionMonth } })
+    await flushPromises()
+    expect(state(w)).toBe('ready')
+  })
+
+  it('a truncated result: counts combinations, and says what the totals cover', () => {
+    const w = mountContainer({ spec, result: { ...pivotRegionMonth, truncated: true } })
+    expect(w.get('[data-testid="truncated-notice"]').text()).toBe('只显示前 4 个组合；小计和总计按全部数据计算')
+  })
+
+  it('cut down to nothing: says to raise the limit; no data at all: "没有数据"', () => {
+    const empty = { ...pivotRegionMonth, rows: [], rowCount: 0, totals: [] }
+    const w = mountContainer({ spec, result: { ...empty, truncated: true } })
+    expect(state(w)).toBe('error')
+    expect(w.get('[data-testid="chart-error"]').text()).toContain('请调大“只显示前 N 条”')
+    expect(w.find('[data-testid="truncated-notice"]').exists()).toBe(false)
+    expect(state(mountContainer({ spec, result: empty }))).toBe('empty')
+  })
+
+  it.each([
+    ['PIVOT_TOO_MANY_COLUMNS', '透视表的列超过 200 列，请把列维度移到行上，或缩小筛选范围'],
+    ['QUERY_FAILED', '查询期间数据发生了变化，小计对不上，请重试'],
+  ])('%s: draws nothing, shows the message of the backend and the request ID', (_code, message) => {
+    const w = mountContainer({ spec, result: pivotRegionMonth, error: { message, requestId: 'req-440' } })
+    expect(state(w)).toBe('error')
+    expect(w.get('[data-testid="chart-error"]').text()).toContain(message)
+    expect(w.get('[data-testid="chart-error"]').text()).toContain('req-440')
+    expect(nothingDrawn(w)).toBe(true)
+  })
+
+  it('groups that look the same: refused, not drawn with one over the other', () => {
+    const rows = [...pivotRegionMonth.rows, ['华东', '加急', '2026-01-01', 1]]
+    const w = mountContainer({ spec, result: { ...pivotRegionMonth, rows, rowCount: rows.length } })
+    expect(w.get('[data-testid="chart-error"]').text()).toContain('有多个分组显示为同一个值，无法画成透视表')
+    expect(nothingDrawn(w)).toBe(true)
+  })
+
+  it('has nothing to click, `selectable` or not (US-64)', async () => {
+    const plain = mountContainer({ spec, result: pivotRegionMonth })
+    const w = mountContainer({ spec, result: pivotRegionMonth, selectable: true, selected: [{ fieldId: 101, values: ['华东'] }] as unknown as CrossFilterSelection[] })
+    await flushPromises()
+    const table = w.get('[data-testid="pivot-table"] table')
+    expect(table.html()).toBe(plain.get('[data-testid="pivot-table"] table').html())
+    expect(table.findAll('[role="button"], [tabindex], [aria-pressed]')).toHaveLength(0)
+    for (const cell of table.findAll('th, td')) await cell.trigger('click')
+    expect(w.emitted('point-select')).toBeUndefined()
   })
 })

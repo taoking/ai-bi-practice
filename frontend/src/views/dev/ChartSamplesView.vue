@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// G3 sample page (Sprint-2 §1, #101): the four Sprint 2 chart types drawn from fixed data, each in
+// G3 sample page (Sprint-2 §1, #101): every chart type drawn from fixed data, each in
 // the real ChartContainer, so `data-render-state="ready"` can be checked in a browser. Routed only
 // under `npm run dev:fixtures` (router/index.ts); never part of a build (`npm run check:dist`).
 import { ref } from 'vue'

@@ -200,7 +200,7 @@ describe('validateSpec: structure (R1, R2)', () => {
     ])
   })
 
-  it('PIVOT is in the contract but not open yet (#434)', () => {
+  it('PIVOT is open (#440); a type that is not is reported on chartType', () => {
     const pivot = {
       specVersion: 1,
       datasetId: 1,
@@ -208,7 +208,9 @@ describe('validateSpec: structure (R1, R2)', () => {
       dimensions: [{ fieldId: 101 }],
       measures: [{ fieldId: 104, aggregation: 'SUM' }],
     }
-    expect(validateSpec(pivot, ctx).map(({ path, reason }) => ({ path, reason }))).toEqual([
+    expect(validateSpec(pivot, ctx)).toEqual([])
+    const withoutPivot = { ...ctx, isChartTypeAvailable: (type: string) => type !== 'PIVOT' }
+    expect(validateSpec(pivot, withoutPivot).map(({ path, reason }) => ({ path, reason }))).toEqual([
       { path: 'chartType', reason: 'INVALID_STRUCTURE' },
     ])
   })

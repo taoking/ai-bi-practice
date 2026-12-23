@@ -89,6 +89,10 @@ const rendering = computed<{ output: DrawableOutput } | { failure: string } | nu
     return { failure: '图表绘制失败' }
   }
 })
+/** The chart type's own words for a truncated result, when it has them. */
+const truncatedText = computed(() =>
+  props.result && output.value ? registry.get(props.spec.chartType).truncatedNotice?.(props.result) : undefined,
+)
 const output = computed(() => (rendering.value && 'output' in rendering.value ? rendering.value.output : null))
 
 /** What the points of the drawn result select; `null` when the chart cannot be clicked. */
@@ -176,6 +180,7 @@ watch(showChart, (shown) => {
       <TruncatedNotice
         v-if="showChart && result?.truncated"
         :rows="result.rowCount"
+        :text="truncatedText"
       />
       <div
         v-if="showChart && output"

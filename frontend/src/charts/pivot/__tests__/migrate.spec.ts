@@ -2,9 +2,9 @@
 import { describe, expect, it } from 'vitest'
 import type { BarChartSpec, ChartSpec, PivotChartSpec, TableChartSpec } from '../../../api/types'
 import { ordersDataset } from '../../../test/fixtures/datasets'
+import { chartTypes } from '../../index'
 import { pivotModule } from '../index'
 import { PIVOT_DEFAULTS } from '../render'
-import { withPivot } from './registry'
 
 const ctx = { fieldsOf: (id: number) => (id === 1 ? ordersDataset.fields : undefined) }
 const SUM = { fieldId: 104, aggregation: 'SUM' as const }
@@ -69,7 +69,7 @@ describe('→ pivot table', () => {
       options: PIVOT_DEFAULTS,
     })
     expect(dropped).toEqual(['sorts[0]'])
-    expect(withPivot.validate(spec, ctx)).toEqual([])
+    expect(chartTypes.validate(spec, ctx)).toEqual([])
     spec.filters?.pop()
     expect(bar.filters).toHaveLength(1)
   })
@@ -86,7 +86,7 @@ describe('→ pivot table', () => {
     expect(spec.measures).toHaveLength(5)
     expect(spec.sorts).toEqual([{ fieldId: 108, direction: 'DESC' }])
     expect(dropped).toEqual(['dimensions[5]', 'measures[5]', 'sorts[0]'])
-    expect(withPivot.validate(spec, ctx)).toEqual([])
+    expect(chartTypes.validate(spec, ctx)).toEqual([])
   })
 
   it('keeps the first of two sorts on a dimension: a pivot table allows one (R12)', () => {
@@ -120,32 +120,32 @@ describe('→ pivot table', () => {
     const { spec, dropped } = pivotModule.migrateFrom({ specVersion: 1, datasetId: 1, chartType: 'KPI', measures: [SUM] })
     expect(spec).toMatchObject({ dimensions: [], series: [], measures: [SUM], filters: [], sorts: [] })
     expect(dropped).toEqual([])
-    expect(withPivot.validate(spec, ctx).map((i) => `${i.path} ${i.reason}`)).toEqual(['dimensions CHANNEL_COUNT'])
+    expect(chartTypes.validate(spec, ctx).map((i) => `${i.path} ${i.reason}`)).toEqual(['dimensions CHANNEL_COUNT'])
   })
 })
 
 describe('pivot table →', () => {
   it('table: rows then columns become dimensions, the first 3 sorts stay', () => {
-    const { spec, dropped } = withPivot.migrate(pivot, 'TABLE')
+    const { spec, dropped } = chartTypes.migrate(pivot, 'TABLE')
     expect(spec.dimensions).toEqual([...pivot.dimensions, ...(pivot.series ?? [])])
     expect(spec.sorts).toEqual(pivot.sorts?.slice(0, 3))
     expect(dropped).toEqual(['sorts[3]'])
-    expect(withPivot.validate(spec, ctx)).toEqual([])
+    expect(chartTypes.validate(spec, ctx)).toEqual([])
   })
 
   it.each(['BAR', 'LINE'] as const)('%s: first row and first column, and with a series one measure (R16)', (to) => {
-    const { spec, dropped } = withPivot.migrate(pivot, to)
+    const { spec, dropped } = chartTypes.migrate(pivot, to)
     expect(spec).toMatchObject({ dimensions: [{ fieldId: 101 }], series: [{ fieldId: 102, timeGrain: 'MONTH' }], measures: [SUM] })
     expect(spec.sorts?.map((s) => s.fieldId)).toEqual([102, 101])
     expect(dropped).toEqual(['series[1]', 'dimensions[1]', 'measures[1]', 'sorts[0]', 'sorts[3]'])
-    expect(withPivot.validate(spec, ctx)).toEqual([])
+    expect(chartTypes.validate(spec, ctx)).toEqual([])
   })
 
   it.each(['PIE', 'KPI'] as const)('%s: valid, without the pivot options and sorts', (to) => {
-    const { spec } = withPivot.migrate(pivot, to)
+    const { spec } = chartTypes.migrate(pivot, to)
     expect(spec).not.toHaveProperty('sorts')
     expect(spec).not.toHaveProperty('limit')
-    expect(spec.options).toEqual(withPivot.get(to).defaultOptions())
-    expect(withPivot.validate(spec, ctx)).toEqual([])
+    expect(spec.options).toEqual(chartTypes.get(to).defaultOptions())
+    expect(chartTypes.validate(spec, ctx)).toEqual([])
   })
 })
