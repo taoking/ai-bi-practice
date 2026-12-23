@@ -110,14 +110,17 @@ function layOut(spec: PivotChartSpec, result: QueryResult): PivotOutput {
     const totals = rowTotalsOf(level)
     const groups = prefixGroups(rows, level)
     if (!lines) continue
-    const truncated = levelOf(level, split)?.truncated === true
+    // The backend leaves out the subtotals of groups that are not shown, and all come after the last
+    // one shown: fewer rows than the limit means the cut was among those, so that group is complete.
+    const source = levelOf(level, split)
+    const cutInLastGroup = source?.truncated === true && source.rows.length >= result.limit
     groups.forEach(({ key, keys, lastRow, columns: shown }, i) => {
       const cells = new Map<number, PivotCell>(lines.get(key)?.cells)
       const returned = Math.max(-1, ...cells.keys())
       // Every cell shown has a subtotal; if it is missing, the level was cut off.
       for (const column of shown) if (!cells.has(column)) cells.set(column, 'not-returned')
       // Cut off within the last group: what follows is unknown, as rows of the group may be missing too.
-      if (truncated && i === groups.length - 1) {
+      if (cutInLastGroup && i === groups.length - 1) {
         for (let c = returned + 1; c < columns.length; c++) cells.set(c, 'not-returned')
       }
       subtotals.push({ level, keys, lastRow, cells, total: totalIn(totals, key) })

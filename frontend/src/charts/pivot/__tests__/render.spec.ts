@@ -188,22 +188,67 @@ describe('truncated results', () => {
     expect(output.subtotals.every((s) => !s.cells.has(2))).toBe(true)
   })
 
-  it('marks subtotals of the last group that were cut off as not returned, never as blank', () => {
-    const rows: CellValue[][] = [['华东', '上海', Q1, 1, 1], ['华南', '广东', Q1, 2, 2], ['华南', '广东', Q2, 3, 3]]
-    const output = layout(
-      resultOf(full.columns, rows, [
-        level(0, true, [[Q1, 9, 9], [Q2, 9, 9], [Q3, 9, 9]]),
-        level(1, true, [['华东', Q1, 1, 1], ['华南', Q1, 8, 8]], true),
-        level(1, false, [['华东', 1, 1]], true),
-        level(2, false, [['华东', '上海', 1, 1]], true),
-      ], true),
+  const Q4 = '2026-10-01'
+  const Q5 = '2027-01-01'
+  const AMOUNT_ONLY = [REGION, PROVINCE, QUARTER, AMOUNT]
+
+  it('cut off within the last group: its later subtotals are not returned, never blank', () => {
+    // Limit 4: 海南 (Q1, Q3) did not fit completely and was left out; the 5th subtotal, 华南 Q4, was cut.
+    const cut = resultOf(
+      AMOUNT_ONLY,
+      [['华东', '上海', Q1, 1], ['华南', '广东', Q2, 2], ['华南', '广东', Q4, 4]],
+      [
+        level(0, true, [Q1, Q2, Q3, Q4, Q5].map((q) => [q, 9])),
+        level(1, true, [['华东', Q1, 1], ['华南', Q1, 5], ['华南', Q2, 2], ['华南', Q3, 6]], true),
+      ],
+      true,
     )
-    expect(output.subtotals.map((s) => [cellsOf(s, 3), s.total])).toEqual([
-      [[[1, 1], '', ''], [1, 1]],
-      // Q3: no row shown has it, but rows of 华南 that were cut off may.
-      [[[8, 8], 'not-returned', 'not-returned'], 'not-returned'],
+    const output = layout({ ...cut, limit: 4 })
+    expect(output.subtotals.map((s) => cellsOf(s, 5))).toEqual([
+      [[1], '', '', '', ''],
+      // Q4 has a cell above it; Q5 may have rows that were left out.
+      [[5], [2], [6], 'not-returned', 'not-returned'],
     ])
-    expect(output.rows[1].total).toBe('not-returned')
+  })
+
+  it('cut off after the last group shown: that group is complete, columns without data stay blank', () => {
+    // Limit 3: the subtotals of the two regions after 华东 were fetched, but are not shown.
+    const cut = resultOf(
+      AMOUNT_ONLY,
+      [['华东', '上海', Q1, 1], ['华东', '江苏', Q1, 2], ['华东', '浙江', Q1, 3]],
+      [level(0, true, [[Q1, 9], [Q2, 9]]), level(1, true, [['华东', Q1, 6]], true)],
+      true,
+    )
+    const output = layout({ ...cut, limit: 3 })
+    expect(output.subtotals.map((s) => cellsOf(s, 2))).toEqual([[[6], '']])
+  })
+
+  it('only the last group is affected, for 40 regions × 10 provinces × 4 quarters (PR #460 review)', () => {
+    // Limit 100: shown up to R03, which has no Q4; 11 of the 100 subtotals fetched belong to R01～R03.
+    const quarters = [Q1, Q2, Q3, Q4]
+    const regions = ['R01', 'R02', 'R03']
+    const has = (region: string, q: string) => region !== 'R03' || q !== Q4
+    const cells = regions.flatMap((r) =>
+      Array.from({ length: 10 }, (_, p) => quarters.filter((q) => has(r, q)).map((q) => [r, `P${p}`, q, 1])).flat())
+    const subtotals = regions.flatMap((r) => quarters.filter((q) => has(r, q)).map((q) => [r, q, 10]))
+    expect(subtotals).toHaveLength(11)
+    // 80 cells of R01 and R02, then 6 provinces of R03: the 7th does not fit.
+    const cut = resultOf(AMOUNT_ONLY, cells.slice(0, 98), [
+      level(0, true, quarters.map((q) => [q, 9])),
+      level(1, true, subtotals, true),
+    ], true)
+    const output = layout({ ...cut, limit: 100 })
+    expect(output.subtotals.map((s) => s.cells.size)).toEqual([4, 4, 3])
+    expect(cellsOf(output.subtotals[2], 4)).toEqual([[10], [10], [10], ''])
+  })
+
+  it('a row or subtotal without its row total says so instead of staying blank', () => {
+    const output = layout({
+      ...full,
+      totals: full.totals?.map((t) => (t.bySeries || t.rowDimensionCount === 0 ? t : { ...t, rows: t.rows.slice(0, -1) })),
+    })
+    expect(output.rows.map((r) => r.total)).toEqual([[30, 150], [null, 100], 'not-returned'])
+    expect(output.subtotals.map((s) => s.total)).toEqual([[30, 230], 'not-returned'])
   })
 
   it('nothing left within the limit: says to raise it, instead of "没有数据"', () => {
@@ -246,6 +291,24 @@ describe('groups that look the same after JSON parsing are refused', () => {
   it('a group that comes back after another one', () => {
     const rows: CellValue[][] = [[null, 'a', 1], ['华东', 'b', 2], [null, 'c', 3]]
     expect(pivotModule.render(spec, resultOf([REGION, PROVINCE, AMOUNT], rows, []))).toEqual(refused)
+  })
+
+  it('a row that comes back after another one, in another column', () => {
+    const result = resultOf(
+      [REGION, QUARTER, AMOUNT],
+      [[null, Q1, 1], ['华东', Q1, 2], [null, Q2, 3]],
+      [level(0, true, [[Q1, 3], [Q2, 3]])],
+    )
+    expect(pivotModule.render(spec, result)).toEqual(refused)
+  })
+
+  it('two columns, also when the column totals are not shown and no row has both', () => {
+    const result = resultOf(
+      [REGION, ID_COLUMN, AMOUNT],
+      [['华东', big[0], 1], ['华南', big[1], 2]],
+      [level(0, true, [[big[0], 1], [big[1], 2]])],
+    )
+    expect(pivotModule.render({ ...spec, options: { showColumnTotals: false } }, result)).toEqual(refused)
   })
 
   it('but not values that only look alike as text', () => {

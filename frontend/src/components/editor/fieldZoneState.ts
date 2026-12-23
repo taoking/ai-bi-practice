@@ -224,11 +224,11 @@ function newItem(
       const taken = (['dimensions', 'series'] as const).find((z) =>
         itemsOf(value, z).some((d) => d.fieldId === field.id),
       )
-      if (taken) return `${name}已在${labelOf(taken)}区`
+      if (taken) return `${name}已在「${labelOf(taken)}」区`
       return { fieldId: field.id }
     }
     case 'columns':
-      if (itemsOf(value, 'columns').some((c) => c.fieldId === field.id)) return `${name}已在${labelOf('columns')}区`
+      if (itemsOf(value, 'columns').some((c) => c.fieldId === field.id)) return `${name}已在「${labelOf('columns')}」区`
       return { fieldId: field.id }
     case 'measures': {
       const allowed = aggregationsFor(field)
@@ -238,7 +238,7 @@ function newItem(
       const used = new Set(value.measures.filter((m) => m.fieldId === field.id).map((m) => m.aggregation))
       const candidates = preferred && allowed.includes(preferred) ? [preferred, ...allowed] : allowed
       const aggregation = candidates.find((a) => !used.has(a))
-      if (!aggregation) return `${name}的每种聚合方式都已在度量区`
+      if (!aggregation) return `${name}的每种聚合方式都已在「${labelOf('measures')}」区`
       return { fieldId: field.id, aggregation }
     }
     case 'filters': {

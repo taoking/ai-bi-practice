@@ -95,7 +95,7 @@ describe('addField', () => {
     const v = ok(addField(emptyFieldZone(), REGION, 'dimensions'))
     expect(v.dimensions).toEqual([{ fieldId: 101 }])
     const again = addField(v, REGION, 'dimensions')
-    expect(again).toEqual({ ok: false, reason: '「区域」已在维度区' })
+    expect(again).toEqual({ ok: false, reason: '「区域」已在「维度」区' })
   })
 
   it('lets a measure field be a dimension', () => {
@@ -116,7 +116,7 @@ describe('addField', () => {
     let v = emptyFieldZone()
     for (let i = 0; i < 6; i++) v = ok(addField(v, AMOUNT, 'measures'))
     expect(v.measures.map((m) => m.aggregation)).toEqual(['SUM', 'AVG', 'MIN', 'MAX', 'COUNT', 'COUNT_DISTINCT'])
-    expect(addField(v, AMOUNT, 'measures')).toEqual({ ok: false, reason: '「金额」的每种聚合方式都已在度量区' })
+    expect(addField(v, AMOUNT, 'measures')).toEqual({ ok: false, reason: '「金额」的每种聚合方式都已在「度量」区' })
   })
 
   it('adds a filter with the first allowed operator and no values', () => {
@@ -185,7 +185,7 @@ describe('remove and reorder', () => {
   it('leaves both zones alone when the target refuses the field', () => {
     const v: FieldZoneValue = { ...three, filters: [{ fieldId: 101, operator: 'EQ', values: [] }] }
     const r = moveBetweenZones(v, 'filters', 0, 'dimensions', 0, REGION)
-    expect(r).toEqual({ ok: false, reason: '「区域」已在维度区' })
+    expect(r).toEqual({ ok: false, reason: '「区域」已在「维度」区' })
     expect(v.filters).toHaveLength(1)
     expect(ids(v)).toEqual([101, 102, 106])
   })
@@ -283,22 +283,22 @@ describe('placeIssues', () => {
 describe('series and detail columns (#146: zones from the chart type channels)', () => {
   it('keeps dimensions and series one set (R13) and refuses UNKNOWN there (R14)', () => {
     const v = ok(addField(emptyFieldZone(), REGION, 'dimensions'))
-    expect(addField(v, REGION, 'series')).toEqual({ ok: false, reason: '「区域」已在维度区' })
+    expect(addField(v, REGION, 'series')).toEqual({ ok: false, reason: '「区域」已在「维度」区' })
     // Named as the chart type shows them, e.g. the rows of a pivot table.
     expect(addField(v, REGION, 'series', undefined, [{ key: 'dimensions', label: '行' }])).toEqual({
       ok: false,
-      reason: '「区域」已在行区',
+      reason: '「区域」已在「行」区',
     })
     const withSeries = ok(addField(v, ORDER_DATE, 'series'))
     expect(withSeries.series).toEqual([{ fieldId: 102 }])
-    expect(addField(withSeries, ORDER_DATE, 'dimensions')).toEqual({ ok: false, reason: '「下单日期」已在系列区' })
+    expect(addField(withSeries, ORDER_DATE, 'dimensions')).toEqual({ ok: false, reason: '「下单日期」已在「系列」区' })
     expect(addField(v, PAYLOAD, 'series')).toEqual({ ok: false, reason: '「原始报文」是未知类型，不能作为维度' })
   })
 
   it('takes UNKNOWN fields as detail columns, once each', () => {
     const v = ok(addField(emptyFieldZone(), PAYLOAD, 'columns'))
     expect(v.columns).toEqual([{ fieldId: 107 }])
-    expect(addField(v, PAYLOAD, 'columns')).toEqual({ ok: false, reason: '「原始报文」已在列区' })
+    expect(addField(v, PAYLOAD, 'columns')).toEqual({ ok: false, reason: '「原始报文」已在「列」区' })
   })
 
   it('moves, removes and re-grains items of a zone the value did not have yet', () => {

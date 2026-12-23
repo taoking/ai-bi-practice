@@ -177,7 +177,7 @@ describe('FieldZone: adding fields', () => {
   it('warns and changes nothing when the zone refuses the field', async () => {
     mountZone({ ...emptyFieldZone(), dimensions: [{ fieldId: 101 }] })
     await addByMenu(101, 'dimensions')
-    expect(ElMessage.warning).toHaveBeenCalledWith('「区域」已在维度区')
+    expect(ElMessage.warning).toHaveBeenCalledWith('「区域」已在「维度」区')
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
   })
 

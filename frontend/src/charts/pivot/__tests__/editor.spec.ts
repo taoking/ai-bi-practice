@@ -113,7 +113,23 @@ describe('field zone', () => {
     })
     expect(wrapper.emitted('issues')).toEqual([[[]]])
     wrapper.getComponent({ name: 'FieldPanel' }).vm.$emit('add', 101, 'series')
-    expect(warning).toHaveBeenCalledWith('「区域」已在行区')
+    expect(warning).toHaveBeenCalledWith('「区域」已在「行」区')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+  })
+
+  it('dragging an item to another zone is refused in the same words', async () => {
+    const warning = vi.spyOn(ElMessage, 'warning').mockImplementation((() => {}) as never)
+    const counted: PivotChartSpec = { ...pivot, measures: [{ fieldId: 101, aggregation: 'COUNT_DISTINCT' }] }
+    wrapper = mount(FieldZone, {
+      props: {
+        modelValue: zoneValueOf(counted), fields, datasetId: 1, chartType: 'PIVOT', registry: withPivot,
+        zones: zonesOf(counted, withPivot),
+      },
+    })
+    const zone = (key: string) => wrapper.findAllComponents({ name: 'ChannelZone' }).find((z) => z.props('zone') === key)!
+    zone('measures').vm.$emit('item-dragstart', 0)
+    zone('series').vm.$emit('drop', undefined)
+    expect(warning).toHaveBeenCalledWith('「区域」已在「行」区')
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
   })
 
