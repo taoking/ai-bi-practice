@@ -708,6 +708,24 @@ function openView(): void {
   align-items: start;
 }
 
+/* Down to the narrowest supported window (1280px, PRD §2.12) three columns would leave the preview
+   too little: the config panel goes below it. The field zone may be taller than the preview; the
+   second row takes the rest, so the panel stays right below the preview. */
+@media (max-width: 1439px) {
+  .chart-editor__body {
+    grid-template-rows: auto 1fr;
+    grid-template-columns: minmax(440px, 560px) minmax(400px, 1fr);
+  }
+
+  .chart-editor__fields {
+    grid-row: 1 / span 2;
+  }
+
+  .chart-editor__config {
+    grid-column: 2;
+  }
+}
+
 .chart-editor__preview {
   display: flex;
   flex-direction: column;

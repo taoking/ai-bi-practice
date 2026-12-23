@@ -296,6 +296,7 @@ function onCellClick(row: TableRecord, column: { property: string }): void {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  container: data-table / size;
 }
 
 .data-table__table {
@@ -333,5 +334,16 @@ function onCellClick(row: TableRecord, column: { property: string }): void {
 .data-table__pagination {
   margin-top: 8px;
   justify-content: flex-end;
+}
+
+/* The pagination wraps when it is wider than the table. Not in a dashboard card two or three rows
+   high: more lines of pagination would leave little or no room for the rows. */
+@container data-table (min-height: 300px) {
+  .data-table__pagination,
+  .data-table__pagination :deep(.el-pager) {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    justify-content: flex-end;
+  }
 }
 </style>
