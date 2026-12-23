@@ -155,6 +155,16 @@ jobs:
       - if: steps.detect.outputs.exists == 'true'
         working-directory: e2e
         run: npm ci && npx playwright install --only-shell chromium
+      # 构建后端镜像时用缓存的 Maven 发行包，避免 Maven Central 限流（#465）。
+      # key 和 backend job 相同，由它写入；没有命中时镜像构建照旧自己下载。
+      - if: steps.detect.outputs.exists == 'true'
+        id: maven-dists
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('backend/.mvn/wrapper/maven-wrapper.properties') }}
+      - if: steps.detect.outputs.exists == 'true' && steps.maven-dists.outputs.cache-hit == 'true'
+        run: cp -R ~/.m2/wrapper/dists backend/.mvn/dists
       # E2E_KEEP=1 keeps the stack so the next step can save container logs before removing it.
       - if: steps.detect.outputs.exists == 'true'
         working-directory: e2e
