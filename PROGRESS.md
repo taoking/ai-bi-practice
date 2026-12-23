@@ -23,8 +23,8 @@
 ## 下一步
 1. **第 1 批 ✅ 全部合并**：#434 / PR #450（`9dbfe6c`，含 #380 的契约和 PRD 口径），#413 / PR #447（Maven 下载失败最多试 12 次；`e2e` 构建镜像没有缓存发行包，限流更久时仍会失败，再出现时看日志里的状态码）。
    **第 2 批进行中**，两条线各自串行，派单前先读 issue 评论里的提醒：
-   - 后端 #380 ✅（PR #453）→ #435 ✅（PR #455，`2855f99`）→ **#436 已派，在跑**（分支 `feat/436-pivot-sql`）。
-   - 前端 #416 ✅（PR #452）→ #386 ✅（PR #454）→ **#442 / PR #456 已提，评审中**（分支 `feat/442-chart-click`）。
+   - 后端 #380 ✅（PR #453）→ #435 ✅（PR #455，`2855f99`）→ **#436 / PR #457 已提，待评审**（分支 `feat/436-pivot-sql`，worktree `.claude/worktrees/agent-aef904db5c0965140`）。
+   - 前端 #416 ✅（PR #452）→ #386 ✅（PR #454）→ **#442 / PR #456 已提，评审中**（分支 `feat/442-chart-click`，worktree `.claude/worktrees/agent-ab10b335deb3a705f`）。
    - 本进度分支 `docs/v1.3-batch-2-progress`（worktree `.claude/worktrees/session-stop-rule`，已推送，没开 PR）：接着在上面更新，随第 2 批最后一起开 PR 送审。里面带了 PR #454 评审的手册措辞修改。
 2. **安全升级（不计入 Sprint 当量）**：
    - #429 / PR #432 ✅ 已合并：Spring Boot 4.1.4、Tomcat 11.0.30、PostgreSQL 驱动 42.7.15。影响 v1.2.0 的 26 条 Tomcat 和 18 条 Spring 公告都判为不影响本项目。
