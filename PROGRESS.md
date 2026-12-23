@@ -3,10 +3,10 @@
 新会话接手：在本目录启动，先读本文件和 [CLAUDE.md](CLAUDE.md)，再 `gh issue list` / `gh pr list` 看看板。
 
 ## 当前状态
-- 阶段：**F 变更与演进 · v1.3.0 发布中**（#482）。v1.3 Sprint 1（图表联动、透视表，CR-006 #427）16 / 16 子单、14.5 当量，G3 已于 2026-12-24 按产品负责人答复通过，过程见 [v1.3 Sprint 1](docs/05-迭代/v1.3-Sprint-1.md)，决定见[关口记录](docs/07-工作流/关口记录.md)。
-- **下一个版本 v1.4.0**：资源级授权，[CR-007](docs/06-变更/CR-007-资源级授权.md)（#478），方案甲 13.5 当量，由统筹者代产品负责人在关口决定。子单已建，契约已开始起草，**v1.3.0 打 tag 之前不合并任何 v1.4 的 PR**。
+- 阶段：**F 变更与演进 · v1.4 Sprint 1 进行中**。资源级授权，[CR-007](docs/06-变更/CR-007-资源级授权.md)（#478），13.5 当量、14 张子单，Milestone `v1.4`，由统筹者代产品负责人在关口决定。计划见 [v1.4 Sprint 1](docs/05-迭代/v1.4-Sprint-1.md)，已合并子单 0 / 14。
+- **v1.3.0 于 2026-12-24 发布**（提交 `3d68711`，tag + [GitHub Release](https://github.com/taoking/ai-bi-practice/releases/tag/v1.3.0)，不推镜像）：图表联动、透视表。#427、#482 和 Milestone `v1.3` 已关闭。内容见 [CHANGELOG](CHANGELOG.md)，过程、代做的决策和发布验证见 [v1.3 Sprint 1](docs/05-迭代/v1.3-Sprint-1.md)。
 - **产品负责人 2026-12-24 授权**：四项待定都按推荐，其余由统筹者全权决定，可以新开 Sprint；收尾时列出代做的决策和还要产品负责人决定的事项，见下面两节。
-- **演示环境**：本机 `aibi`（`http://localhost:18100`）目前是 v1.2.0，发布后升到 v1.3.0。以前的备份在仓库外的 `../backups/`（`aibi-20261223-pre-v1.2.0/`、`aibi-20261222-pre-v1.1.0/`，含 `.env`）。演示用户的密码在本机 `.env` 的 `DEMO_USER_PASSWORD`；演示数据由 `scripts/seed_demo.py` 建立，见[用户手册](docs/08-用户手册.md) §10。
+- **演示环境**：本机 `aibi`（`http://localhost:18100`）2026-12-24 升到 v1.3.0，73 组取数结果前后一致；升级前就是停止状态，升级后也停着，在仓库根执行 `docker compose start` 启动。备份在仓库外的 `../backups/`（`aibi-20261224-pre-v1.3.0/`、`aibi-20261223-pre-v1.2.0/`、`aibi-20261222-pre-v1.1.0/`，含 `.env`）。演示用户的密码在本机 `.env` 的 `DEMO_USER_PASSWORD`；演示数据由 `scripts/seed_demo.py` 建立，见[用户手册](docs/08-用户手册.md) §10。
 
 ## 阶段进度
 | 阶段 | 内容 | 状态 |
@@ -18,15 +18,12 @@
 | G2 | 设计评审 | ✅ 2026-11-30（通过，遗留 #19） |
 | D Sprint | 见 docs/05-迭代/ | Sprint 1 ✅（G3 2026-12-02）；Sprint 2 ✅（G3 2026-12-04）；Sprint 3 ✅（G3 2026-12-06）；Sprint 4 ✅（G3 2026-12-07） |
 | G4 / E | 发布 v1.0 | ✅ 2026-12-07（tag `v1.0.0` + GitHub Release，不推镜像） |
-| F | 变更与演进 | 🔄 CR-001 ✅；v1.1 Sprint 1、Sprint 2 G3 ✅；v1.1.0 已发布 ✅ 2026-12-22；v1.2 Sprint 1 G3 ✅、v1.2.0 已发布 ✅ 2026-12-23；v1.3 Sprint 1 G3 ✅ 2026-12-24，v1.3.0 发布中 🔄；CR-007 ✅ 已接受，v1.4 待开工 |
+| F | 变更与演进 | 🔄 CR-001 ✅；v1.1 Sprint 1、Sprint 2 G3 ✅；v1.1.0 已发布 ✅ 2026-12-22；v1.2 Sprint 1 G3 ✅、v1.2.0 已发布 ✅ 2026-12-23；v1.3 Sprint 1 G3 ✅、v1.3.0 已发布 ✅ 2026-12-24；CR-007 ✅ 已接受，v1.4 Sprint 1 🔄 |
 
 ## 下一步
-1. **发布 v1.3.0**（#482）：发布准备 PR 合并后，在该提交打 tag `v1.3.0`、建 GitHub Release（不推镜像）；备份并升级演示环境 `aibi`；关闭 #427、#482 和 Milestone `v1.3`。
-2. **v1.4 Sprint 1**（进行中）：Milestone `v1.4` 和子单已建：#483～#493 对应 CR-007 的 G-1～G-11，另有 #458、#465、#470。
-   - #483 的契约 PR 在分支 `feat/483-grant-contract`（worktree `.claude/worktrees/agent-ad578d4ab9e5b1d75`）起草，**打完 v1.3.0 的 tag 才能合并**；之后的占位、V10 另提 PR。先用 `gh pr list` 看进度，不要重复建单、派活。
-   - 还没写 `docs/05-迭代/v1.4-Sprint-1.md`：要记下起点提交（v1.3.0 的 tag 提交）、批次和砍线（CR-007 §8、§10）。
-   - 合并顺序的安全约束写在 #490：#486～#489 全部合并、`validateSpec` 旧方法删掉后，#490 才能合并。全部合并前不从 `main` 发版。
-3. **#449**（Jackson）：等带 3.1.10 的 Spring Boot 4.1.x。2026-12-24 查过，4.1.x 最新仍是 4.1.4（自带 3.1.9），已写进 v1.3.0 的已知限制。下次发版前再查。
+1. **#483 / PR #495**（契约、设计文档、V10、前后端占位都在这一个 PR）：@@495@@
+2. 之后按 [v1.4 Sprint 1](docs/05-迭代/v1.4-Sprint-1.md) §3 的批次派单：第 1 批还有 #465（统筹者做，CI 缓存 Maven），然后 #484 → #485。合并顺序的安全约束也在那里；**全部合并前不从 `main` 发版**。
+3. **#449**（Jackson）：等带 3.1.10 的 Spring Boot 4.1.x。2026-12-24 查过，4.1.x 最新仍是 4.1.4（自带 3.1.9），已写进 v1.3.0 的已知限制。v1.4.0 发布前再查。
 4. 顺带小事：`recordBestEffort` 的 Javadoc 补 3 秒上限（`common/audit/AuditRecorder.java`，下次改 `common` 时做）；`query/spec/ChartType.java` 第 3 行注释仍写 PIVOT 未开放，`ExtraFilter`、`ExtraFilterException` 里 `requestIndex` 的注释仍只提 `filterValues`（下次改 `query` 时一起改）。
 5. 带进度的 PR 的评审发生在提交之后，评审行容易漏记，合并后按 GitHub 评审记录补到调度日志。
 6. 派后端单时，按包过滤单测写 `-Dtest='org/aibi/<模块>/**/*Test,!*IT'`，原因见 `backend-dev.md`。
