@@ -5,7 +5,11 @@ COPY .mvn .mvn
 COPY mvnw pom.xml ./
 # Retry the Maven download on HTTP errors and log the status (#413).
 ENV WGETRC=/src/.mvn/wgetrc MVNW_VERBOSE=true
-RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -q dependency:go-offline
+# CI puts its cached Maven distribution in .mvn/dists so the build does not download it (#465).
+# Without that directory, mvnw downloads the distribution as before.
+RUN --mount=type=cache,target=/root/.m2 \
+    if [ -d .mvn/dists ]; then mkdir -p /root/.m2/wrapper/dists && cp -R .mvn/dists/. /root/.m2/wrapper/dists/; fi \
+    && ./mvnw -B -q dependency:go-offline
 COPY src src
 RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -q package -DskipTests \
     && cp target/bi-backend-*.jar /app.jar
