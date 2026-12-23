@@ -33,7 +33,7 @@
    - 产品负责人 2026-12-23 定：**不发 v1.2.1**，随 v1.3.0 修。
    - v1.3.0 升级说明要写明：自己在 `BI_DB_URL` 写过 `ssl=require` 之类值的部署，v1.2.0 及更早版本实际没有强制 TLS，也不校验证书（CVE-2026-134845）；驱动 42.7.15 起 `ssl` 只接受 `true`、`false` 或空值，写其他值的升级后会连不上元数据库。两种情况都改用 `sslmode=verify-full`。
 3. **Sprint 整体评审** ✅ PASS（`0fd579f..2e82d57`，0 / 2 / 0，[结论](https://github.com/taoking/ai-bi-practice/issues/427#issuecomment-8002629477)）。**接手按这个顺序做**：
-   1. **#475**（`fix/475-query-busy-retry`，worktree `.claude/worktrees/agent-a476123c469181dd8`）：开发中，agent 还没交回（2026-12-24 写交接时）。交回后要新派 reviewer 初审。
+   1. **#475**（`fix/475-query-busy-retry`，worktree `.claude/worktrees/agent-a476123c469181dd8`）：开发完成，**PR #477** 已推送（提交 `b24b12c`），**还没初审**，CI 交接时在跑。下一步：新派 reviewer 初审 → 返工（要新派 frontend-dev，在同一 worktree 和分支上改）→ 合并。请评审重点看：① 数据源持续繁忙时，错误最晚约 20 秒才显示；② issue 没写的一处：图表规格读取失败时不重试数据，直接显示规格的错误；③ 没有在真实环境复测连点场景，建议评审时复测（评审原来的做法：1 张来源表、6 张透视表、单张约 1.7 秒、每 0.7 秒点一次）。
    2. 收口复审：新派 reviewer 只看 `2e82d57..新终点` 的增量，附上面的结论链接，结论续写到 #427。
    3. 确认合并后 `main` 的 CI 全绿（`e2e` 跑的是全量；`2e82d57` 已绿）。
    4. 本分支 `docs/v1.3-batch-5-progress`（worktree `.claude/worktrees/session-stop-rule`，已推送）更新状态后开 PR 送审，标题关联 #427。内容：第 5 批进度、CHANGELOG 的 Unreleased、手册 §5.3 的退回步骤、CR-006 和 PRD 的实测结论。
