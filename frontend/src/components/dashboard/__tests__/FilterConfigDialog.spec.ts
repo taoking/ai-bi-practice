@@ -33,6 +33,7 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount()
   document.body.innerHTML = ''
+  vi.useRealTimers()
 })
 
 function mountDialog(filters: DashboardFilter[] = []) {
@@ -185,14 +186,13 @@ describe('FilterConfigDialog', () => {
         .vm.$emit('visible-change', true)
       await flushPromises()
     }
-    const failOnce = () =>
-      api.listDatasetFieldValues.mockRejectedValueOnce(
-        new ApiError(502, {
-          code: 'QUERY_FAILED',
-          message: 'SQL 数据集查询失败（数据库错误码 22P02），请联系管理员处理',
-          requestId: 'req-416-default',
-        }),
-      )
+    const queryFailed = () =>
+      new ApiError(502, {
+        code: 'QUERY_FAILED',
+        message: 'SQL 数据集查询失败（数据库错误码 22P02），请联系管理员处理',
+        requestId: 'req-416-default',
+      })
+    const failOnce = () => api.listDatasetFieldValues.mockRejectedValueOnce(queryFailed())
 
     it('shows the error code and request ID, and clears them when a retry succeeds', async () => {
       failOnce()
@@ -225,6 +225,41 @@ describe('FilterConfigDialog', () => {
       await wrapper.get('[data-test="filter-config-confirm"]').trigger('click')
       await flushPromises()
       expect(wrapper.get('[data-test="filter-validation-errors"]').text()).toContain('请输入名称')
+      expect(wrapper.find('[data-test="filter-default-error"]').exists()).toBe(false)
+    })
+
+    it('shows a failed search even when the previous candidates were truncated', async () => {
+      api.listDatasetFieldValues.mockResolvedValueOnce({ values: ['华东'], truncated: true })
+      await mountDialog([regionFilter])
+      await openDefaultSelect()
+      expect(wrapper.text()).toContain('候选值过多')
+
+      vi.useFakeTimers()
+      failOnce()
+      const select = wrapper.findAllComponents(ElSelect)
+        .find((item) => item.attributes('data-test') === 'filter-default-select')!
+      ;(select.props('remoteMethod') as (q: string) => void)('华')
+      await vi.advanceTimersByTimeAsync(250)
+      await flushPromises()
+
+      expect(wrapper.get('[data-test="filter-default-error"]').text()).toContain('req-416-default')
+      expect(wrapper.text()).not.toContain('候选值过多')
+    })
+
+    it.each([
+      ['clicking another filter', '渠道', '[data-test="filter-list-item-f_other"]'],
+      ['a failed validation', '   ', '[data-test="filter-config-confirm"]'],
+    ])('ignores a failure that arrives after switching by %s', async (_how, otherName, trigger) => {
+      let failLate!: (e: ApiError) => void
+      api.listDatasetFieldValues.mockReturnValueOnce(new Promise((_resolve, reject) => { failLate = reject }))
+      await mountDialog([regionFilter, { ...regionFilter, id: 'f_other', name: otherName }])
+      await openDefaultSelect()
+      expect(api.listDatasetFieldValues).toHaveBeenCalledOnce()
+
+      await wrapper.get(trigger).trigger('click')
+      expect(wrapper.get('[data-test="filter-list-item-f_other"]').classes()).toContain('filter-config__item--active')
+      failLate(queryFailed())
+      await flushPromises()
       expect(wrapper.find('[data-test="filter-default-error"]').exists()).toBe(false)
     })
   })
