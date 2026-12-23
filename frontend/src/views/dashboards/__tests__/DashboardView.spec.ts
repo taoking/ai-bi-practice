@@ -492,6 +492,16 @@ describe('DashboardView', () => {
     expect(routeState.query).toEqual({ mode: 'edit' })
   })
 
+  it('keeps the cross filters of the other charts when a new chart is appended automatically (US-64)', async () => {
+    const crossFilter = { fields: [{ fieldId: 101 }], excludedChartIds: [8] }
+    const [first, ...rest] = salesDashboard.layout
+    setupDefaultMocks({ ...salesDashboard, layout: [{ ...first, crossFilter: { ...crossFilter, stale: true } }, ...rest] })
+    await mountReturn()
+    const sent: DashboardLayoutItem[] = api.updateDashboard.mock.calls[0][1].layout
+    expect(sent.map((i) => i.chartId)).toEqual([7, 8, 9, 30])
+    expect(sent[0].crossFilter).toStrictEqual(crossFilter)
+  })
+
   it('global filter changes re-query ONLY affected charts and reset restores defaultValues without touching URL (US-63)', async () => {
     await mountView(currentUsers.VIEWER)
     // Initial mount fetched 3 charts: 7, 8, 9

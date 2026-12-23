@@ -5,9 +5,10 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ElSwitch } from 'element-plus'
 import type { ChartSpec, DashboardCrossFilter, QueryResult } from '../../../api/types'
 import { savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
+import { chartSamples } from '../../../test/fixtures/chartSamples'
 import { salesDashboard, savedCustomersKpiChart } from '../../../test/fixtures/dashboards'
 import { ordersDataset } from '../../../test/fixtures/datasets'
-import { barRegionAmount, kpiTarget, tableDetailTruncated } from '../../../test/fixtures/queryResults'
+import { barRegionAmount, kpiTarget, lineMonthSeries, tableDetailTruncated } from '../../../test/fixtures/queryResults'
 import CrossFilterDialog from '../CrossFilterDialog.vue'
 
 const api = vi.hoisted(() => ({ getDataset: vi.fn() }))
@@ -51,6 +52,17 @@ describe('CrossFilterDialog (US-64)', () => {
     toggle.vm.$emit('update:modelValue', true)
     expect(updates()).toEqual([{ fields: [{ fieldId: 101 }], excludedChartIds: [] }])
     expect(api.getDataset).not.toHaveBeenCalled()
+  })
+
+  it('always opens every dimension of the chart, X axis and series: the backend rejects a part of them', async () => {
+    const line = { spec: chartSamples.find((s) => s.sample === 'line-month-series')!.spec, result: lineMonthSeries }
+    const fields = [{ fieldId: 102, timeGrain: 'MONTH' }, { fieldId: 101 }]
+    await mountDialog({ frame: line })
+    expect(find('cross-filter-fields').text()).toContain('下单日期（按月）、区域')
+    wrapper.getComponent(ElSwitch).vm.$emit('update:modelValue', true)
+    await wrapper.setProps({ crossFilter: { ...on, stale: true } })
+    await find('cross-filter-reopen').trigger('click')
+    expect(updates()).toEqual([{ fields, excludedChartIds: [] }, { fields, excludedChartIds: [] }])
   })
 
   it('turns off', async () => {
