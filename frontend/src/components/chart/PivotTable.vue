@@ -401,6 +401,17 @@ tbody tr:hover > td {
   margin-top: 8px;
 }
 
+/* The pagination wraps when it is wider than the table. Not in a dashboard card two or three rows
+   high: more lines of pagination would leave little or no room for the rows. */
+@container pivot-table (min-height: 300px) {
+  .pivot-table__pagination,
+  .pivot-table__pagination :deep(.el-pager) {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    justify-content: flex-end;
+  }
+}
+
 /* A dashboard card two rows high: up to three header rows and the totals would leave no room for
    the data between them, so they scroll with it (the row headers still stay in place). A card three
    rows high is above this. */
