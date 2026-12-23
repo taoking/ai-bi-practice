@@ -95,8 +95,11 @@ public sealed interface Projection {
      * the dimensions they share. The values themselves do not work for that: on a case-insensitive collation each
      * statement may return another spelling of the same group. The rank is not affected by the limit.
      *
-     * <p>Known limit: MariaDB sorts {@code TEXT} columns by their first 1024 bytes ({@code max_sort_length}), so longer
-     * values that only differ after that share a rank, and two rows of one statement then have the same ranks.
+     * <p>Known limit: MariaDB sorts {@code TEXT} columns by their first 1024 bytes ({@code max_sort_length}), so values
+     * that only differ after that share a rank. Looking for two rows with the same ranks does not find this: if the values
+     * are in different outer groups, as in {@code (east, prefix + X)} and {@code (west, prefix + Y)}, the ranks of the rows
+     * differ on every level. What shows it is one rank standing for different texts of which at least one is longer than
+     * 1024 bytes in UTF-8; different texts alone may just be two spellings of the same group. Not checked here.
      *
      * <p>Ranks are internal to the query module and never part of a response.
      */
