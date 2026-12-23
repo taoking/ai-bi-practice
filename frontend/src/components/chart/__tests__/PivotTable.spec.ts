@@ -240,7 +240,51 @@ describe('paging', () => {
     expect(names(w)).toEqual([['华东（续）', '江苏（续）', '市20']])
   })
 
-  it('changing the page size goes back to page 1; it stays with new data, unless the spec changes it', async () => {
+  it('a long name does not push out "（续）" or "小计": only the name can be cut short', async () => {
+    const name = '内蒙古自治区及其他很长很长很长很长的名称'
+    const rows = Array.from({ length: 21 }, (_, i): CellValue[] => [name, `省${i}`, i])
+    const w = mountPivot(layout([row('d0', '大区'), row('d1', '省份'), AMOUNT], rows, [level(1, false, [[name, 210]])]))
+    await goTo(w, 2)
+    const [continued, subtotal] = [w.get('tbody tr th'), w.get('[data-testid="pivot-subtotal"] th')]
+    const parts = (th: Pick<DOMWrapper<Element>, 'get'>) => [th.get('.pivot-table__name').text(), th.get('.pivot-table__suffix').text()]
+    expect([parts(continued), parts(subtotal)]).toEqual([[name, '（续）'], [name, '小计']])
+
+    // The name is what does not fit; the title has all of it.
+    for (const [th, title] of [[continued, `${name}（续）`], [subtotal, `${name} 小计`]] as const) {
+      Object.defineProperty(th.get('.pivot-table__name').element, 'scrollWidth', { value: 300 })
+      await th.trigger('mouseover')
+      expect(th.attributes('title')).toBe(title)
+    }
+  })
+
+  it('changing the page size goes to page 1, not to what the page number means now', async () => {
+    const w = mountPivot(paged())
+    await goTo(w, 3)
+    w.findComponent(ElPagination).vm.$emit('update:page-size', 50)
+    await flushPromises()
+    // Of two pages: el-pagination itself would have gone to the last one.
+    expect(w.findComponent(ElPagination).props('currentPage')).toBe(1)
+    expect(names(w)[0]).toEqual(['华东 y25', '华东0'])
+  })
+
+  it('another page, page size or new data starts at the top, at the same columns', async () => {
+    const w = mountPivot(paged())
+    const scroller = w.get('[data-testid="pivot-scroller"]').element
+    const changes = [
+      () => goTo(w, 2),
+      () => w.findComponent(ElPagination).vm.$emit('update:page-size', 50),
+      () => w.setProps({ output: paged() }),
+    ]
+    for (const change of changes) {
+      scroller.scrollTop = 200
+      scroller.scrollLeft = 300
+      await change()
+      await flushPromises()
+      expect([scroller.scrollTop, scroller.scrollLeft]).toEqual([0, 300])
+    }
+  })
+
+  it('the page size stays with new data, unless the spec changes it', async () => {
     const w = mountPivot(paged())
     const pagination = w.findComponent(ElPagination)
     await goTo(w, 3)
@@ -257,6 +301,54 @@ describe('paging', () => {
     await w.setProps({ output: paged({ pageSize: 100 }) })
     expect(pagination.props('pageSize')).toBe(100)
   })
+})
+
+it('each value belongs to the headers above it and on its line, also where they are merged', () => {
+  const w = mountPivot(full())
+  // By the HTML rules: `scope="row"` / `"col"` with the span, `rowgroup` / `colgroup` would reach further.
+  expect(new Set(w.findAll('th').map((th) => th.attributes('scope')))).toEqual(new Set(['row', 'col']))
+  /** The cell in every slot of a part of the table. */
+  const slots = (part: string) => {
+    const grid: DOMWrapper<Element>[][] = []
+    w.findAll(`${part} tr`).forEach((line, y) => {
+      let x = 0
+      line.findAll('th, td').forEach((cell) => {
+        while (grid[y]?.[x]) x++
+        for (let dy = 0; dy < Number(cell.attributes('rowspan') ?? 1); dy++)
+          for (let dx = 0; dx < Number(cell.attributes('colspan') ?? 1); dx++) (grid[y + dy] ??= [])[x + dx] = cell
+      })
+    })
+    return grid
+  }
+  const [head, body] = [slots('thead'), slots('tbody')]
+  const headersOf = (y: number, x: number) => {
+    const all = [
+      ...body[y].filter((c) => c.attributes('scope') === 'row'),
+      ...head.map((line) => line[x]).filter((c) => c.attributes('scope') === 'col'),
+    ].map((c) => c.text())
+    return all.filter((text, i) => text !== all[i - 1])
+  }
+  // 江苏, 2025 Q3 customers; the subtotal of 华东, the total amount; 其他, 2025 Q4 amount.
+  expect(headersOf(1, 3)).toEqual(['华东', '江苏', '2025', '2025 Q3', '客户（去重计数）'])
+  expect(headersOf(2, 8)).toEqual(['华东 小计', '总计', '金额（求和）'])
+  expect(headersOf(3, 4)).toEqual(['—', '其他', '2025', '2025 Q4', '金额（求和）'])
+})
+
+it('makes room for dates with seconds, as a value or as a row or column', () => {
+  const time = (key: string, kind: string, more = {}) => column({ key, kind, label: '时间', dataType: 'DATETIME', ...more })
+  const at = '2026-01-01T12:34:56'
+  const widths = (rowDimension: ResultColumn, columnDimension: ResultColumn, measure: ResultColumn) => {
+    const w = mountPivot(layout([rowDimension, columnDimension, measure], [[at, at, at]], [level(0, true, [[at, at]])], { showRowTotals: false }))
+    const { style } = w.get<HTMLElement>('table').element
+    return [style.getPropertyValue('--pivot-header-max-width'), style.getPropertyValue('--pivot-column-width')]
+  }
+  const [r, c, m] = [row('d0', '大区'), { ...row('s0', '列'), kind: 'SERIES' as const }, { ...AMOUNT, dataType: 'STRING' as const }]
+  expect(widths(r, c, m)).toEqual(['120px', '120px'])
+  expect(widths(time('d0', 'DIMENSION'), c, m)).toEqual(['170px', '120px'])
+  expect(widths(r, time('s0', 'SERIES'), m)).toEqual(['120px', '150px'])
+  expect(widths(r, c, time('m0', 'MEASURE'))).toEqual(['120px', '150px'])
+  // By month there is no time to show.
+  expect(widths(time('d0', 'DIMENSION', { timeGrain: 'MONTH' }), time('s0', 'SERIES', { timeGrain: 'MONTH' }), m)).toEqual(['120px', '120px'])
 })
 
 it('tells when it is drawn, for every new output', async () => {

@@ -10,10 +10,12 @@ export const PAGE_SIZES: readonly number[] = [20, 50, 100]
 export const NOT_RETURNED = '未返回'
 export const CONTINUED = '（续）'
 export const TOTAL = '总计'
-export const SUBTOTAL = '小计'
+export const SUBTOTAL = ' 小计'
 
 export interface HeaderCell {
   text: string
+  /** "（续）" or " 小计": kept apart so that a long name is cut short, not this. */
+  suffix?: string
   colspan: number
   rowspan: number
 }
@@ -109,8 +111,8 @@ export function pageLines(output: PivotOutput, start: number, end: number): Tabl
         open[level].rowspan++
         return
       }
-      const text = formatCell(row.keys[level], dimension)
-      open[level] = { text: sameAsAbove ? text + CONTINUED : text, colspan: 1, rowspan: 1 }
+      open[level] = { text: formatCell(row.keys[level], dimension), colspan: 1, rowspan: 1 }
+      if (sameAsAbove) open[level].suffix = CONTINUED
       headers.push(open[level])
     })
     return headers
@@ -122,10 +124,10 @@ export function pageLines(output: PivotOutput, start: number, end: number): Tabl
       const { level, keys } = subtotal
       // Inside the groups further out; its own name takes the place of the group's and the rest.
       for (let outer = 0; outer < level - 1; outer++) open[outer].rowspan++
-      const name = formatCell(keys[level - 1], rowDimensions[level - 1])
+      const text = formatCell(keys[level - 1], rowDimensions[level - 1])
       lines.push({
         kind: 'subtotal',
-        headers: [{ text: `${name} ${SUBTOTAL}`, colspan: depth - level + 1, rowspan: 1 }],
+        headers: [{ text, suffix: SUBTOTAL, colspan: depth - level + 1, rowspan: 1 }],
         cells: lineCells(subtotal, output),
       })
     }

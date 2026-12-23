@@ -3,8 +3,11 @@
 // while scrolling, 20 / 50 / 100 rows per page (subtotals not counted) and the totals at the bottom
 // of every page. Row headers are `th`, values `td`, all plain text. Nothing in it can be clicked to
 // sort or to filter other charts (US-64). Emits `rendered` once the current data is in the DOM.
+// Merged headers have the scope `row` / `col`, not `rowgroup` / `colgroup`: those would cover the
+// rest of the whole tbody / colgroup, while the span already says which lines a header is for.
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ElPagination } from 'element-plus'
+import type { ResultColumn } from '../../api/types'
 import type { PivotOutput } from '../../charts/index'
 import { columnHeaders, lineCells, PAGE_SIZES, pageLines, TOTAL, valueColumnCount, type ValueCell } from './pivotLines'
 
@@ -30,13 +33,20 @@ const columnCount = computed(() => measureHeaders.value.length)
 /** Index of the first row total cell. */
 const totalsFrom = computed(() => valueColumnCount(props.output))
 
-/** Wide enough for a date and time where a measure is one (MIN / MAX), else for a long amount. */
-const columnWidth = computed(() => (props.output.measures.some((m) => m.dataType === 'DATETIME') ? 150 : 120))
+/** Shown to the second, unlike with a time grain. */
+const isDateTime = (column: ResultColumn): boolean => column.dataType === 'DATETIME' && !column.timeGrain
+/** Wide enough for a date and time where a value or a header is one, else for a long amount. */
+const columnWidth = computed(() =>
+  [...props.output.measures, ...props.output.columnDimensions].some(isDateTime) ? 150 : 120,
+)
+/** The same, with "（续）" after it. */
+const headerWidth = computed(() => (props.output.rowDimensions.some(isDateTime) ? 170 : 120))
 const sizes = computed(() => ({
   '--pivot-depth': depth.value,
   '--pivot-header-rows': headers.value.length + 1,
   '--pivot-columns': columnCount.value,
   '--pivot-column-width': `${columnWidth.value}px`,
+  '--pivot-header-max-width': `${headerWidth.value}px`,
 }))
 
 /** Called for every cell, tens of thousands in the largest table: `undefined` for most of them. */
@@ -76,8 +86,8 @@ async function signalRendered(): Promise<void> {
 function onMouseOver(event: MouseEvent): void {
   const cell = event.target instanceof Element ? event.target.closest('th, td') : null
   if (!(cell instanceof HTMLElement)) return
-  const label = cell.querySelector('span') ?? cell
-  if (label.scrollWidth > label.clientWidth) cell.title = label.textContent ?? ''
+  const label = cell.querySelector('.pivot-table__name') ?? cell.querySelector('span') ?? cell
+  if (label.scrollWidth > label.clientWidth) cell.title = cell.textContent.trim()
   else cell.removeAttribute('title')
 }
 </script>
@@ -113,6 +123,7 @@ function onMouseOver(event: MouseEvent): void {
             :key="level"
           >
             <th
+              scope="row"
               class="pivot-table__corner pivot-table__corner--dimension"
               :colspan="depth"
             >
@@ -121,7 +132,7 @@ function onMouseOver(event: MouseEvent): void {
             <th
               v-for="(cell, i) in cells"
               :key="i"
-              scope="colgroup"
+              scope="col"
               :colspan="cell.colspan"
               data-testid="pivot-column"
             >
@@ -129,7 +140,7 @@ function onMouseOver(event: MouseEvent): void {
             </th>
             <th
               v-if="level === 0 && output.hasRowTotals"
-              scope="colgroup"
+              scope="col"
               :colspan="output.measures.length"
               :rowspan="headers.length"
               class="pivot-table__total"
@@ -171,12 +182,18 @@ function onMouseOver(event: MouseEvent): void {
             <th
               v-for="(cell, i) in line.headers"
               :key="i"
-              :scope="cell.rowspan > 1 ? 'rowgroup' : 'row'"
+              scope="row"
               :colspan="cell.colspan"
               :rowspan="cell.rowspan"
               :style="{ '--pivot-level': line.kind === 'subtotal' ? depth - cell.colspan : depth - line.headers.length + i }"
             >
-              <span>{{ cell.text }}</span>
+              <span>
+                <span class="pivot-table__name">{{ cell.text }}</span>
+                <span
+                  v-if="cell.suffix"
+                  class="pivot-table__suffix"
+                >{{ cell.suffix }}</span>
+              </span>
             </th>
             <td
               v-for="(cell, i) in line.cells"
@@ -227,6 +244,7 @@ function onMouseOver(event: MouseEvent): void {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  container: pivot-table / size;
 }
 
 .pivot-table__scroller {
@@ -241,7 +259,7 @@ function onMouseOver(event: MouseEvent): void {
    stay in place by. In a narrow card they take at most 60% of the width together. */
 table {
   --pivot-row-height: 28px;
-  --pivot-header-width: min(120px, 60cqw / var(--pivot-depth));
+  --pivot-header-width: min(var(--pivot-header-max-width), 60cqw / var(--pivot-depth));
 
   width: 100%;
   min-width: calc(var(--pivot-header-width) * var(--pivot-depth) + var(--pivot-column-width) * var(--pivot-columns));
@@ -331,7 +349,20 @@ tbody th {
 tbody th > span {
   top: calc(var(--pivot-row-height) * var(--pivot-header-rows));
   left: auto;
+  display: inline-flex;
   line-height: calc(var(--pivot-row-height) - 1px);
+}
+
+.pivot-table__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* `pre` keeps the space before "小计". */
+.pivot-table__suffix {
+  flex: none;
+  white-space: pre;
 }
 
 .pivot-table__corner > span,
@@ -368,5 +399,23 @@ tbody tr:hover > td {
   flex: none;
   justify-content: flex-end;
   margin-top: 8px;
+}
+
+/* A dashboard card two rows high: up to three header rows and the totals would leave no room for
+   the data between them, so they scroll with it (the row headers still stay in place). A card three
+   rows high is above this. */
+@container pivot-table (max-height: 230px) {
+  table {
+    --pivot-row-height: 22px;
+  }
+
+  thead,
+  tfoot {
+    position: static;
+  }
+
+  tbody th > span {
+    top: 0;
+  }
 }
 </style>
