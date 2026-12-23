@@ -79,7 +79,7 @@ class DashboardController {
         return ResponseEntity.noContent().build();
     }
 
-    /** {@code getDashboardChartData}: all roles; executes saved chart spec with resolved dashboard filter values. */
+    /** {@code getDashboardChartData}: all roles; saved chart spec with dashboard filter values and cross filters. */
     @AnyRole
     @PostMapping(path = "/api/dashboards/{id}/charts/{chartId}/data", consumes = MediaType.APPLICATION_JSON_VALUE)
     QueryResult chartData(@PathVariable("id") long id, @PathVariable("chartId") long chartId,

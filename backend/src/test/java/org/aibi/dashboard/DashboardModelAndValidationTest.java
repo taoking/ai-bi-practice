@@ -6,8 +6,11 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
+import org.aibi.query.result.TimeGrain;
+import org.aibi.query.spec.ChartSpec;
 import org.junit.jupiter.api.Test;
 
 import jakarta.validation.ConstraintViolation;
@@ -28,8 +31,8 @@ class DashboardModelAndValidationTest {
     @Test
     void jsonbWrappersRoundTripLayoutAndFiltersIncludingNullDateBounds() {
         DashboardLayoutJson layout = new DashboardLayoutJson(List.of(
-                new DashboardLayoutItem(12L, 0, 0, 6, 4),
-                new DashboardLayoutItem(15L, 6, 0, 6, 8)));
+                new DashboardLayoutItem(12L, 0, 0, 6, 4, null),
+                new DashboardLayoutItem(15L, 6, 0, 6, 8, null)));
         String layoutJson = JSON.writeValueAsString(layout);
         assertThat(JSON.readTree(layoutJson).isArray()).isTrue();
         assertThat(JSON.readValue(layoutJson, DashboardLayoutJson.class)).isEqualTo(layout);
@@ -52,11 +55,38 @@ class DashboardModelAndValidationTest {
         DashboardLayoutJson stored = JSON.readValue("[{\"chartId\": 12, \"x\": 0, \"y\": 1, \"w\": 6, \"h\": 4}]",
                 DashboardLayoutJson.class);
 
-        assertThat(stored.items()).containsExactly(new DashboardLayoutItem(12L, 0, 1, 6, 4));
+        assertThat(stored.items()).containsExactly(new DashboardLayoutItem(12L, 0, 1, 6, 4, null));
         DashboardResponse response = DashboardResponse.from(new Dashboard(1L, "看板", null, stored,
-                new DashboardFiltersJson(List.of()), 10L, 0L, Instant.EPOCH, Instant.EPOCH), List.of(), null);
+                new DashboardFiltersJson(List.of()), 10L, 0L, Instant.EPOCH, Instant.EPOCH), List.of(), null,
+                Map.of());
         assertThat(JSON.readTree(JSON.writeValueAsString(response)).get("layout")).isEqualTo(JSON.readTree(
                 "[{\"chartId\": 12, \"x\": 0, \"y\": 1, \"w\": 6, \"h\": 4, \"crossFilter\": null}]"));
+    }
+
+    /** 数据模型 §5.2: the stored JSON has no {@code stale}, the response always does. */
+    @Test
+    void aCrossFilterIsStoredWithoutStaleAndAnsweredWithIt() {
+        DashboardLayoutJson layout = new DashboardLayoutJson(List.of(new DashboardLayoutItem(12L, 0, 0, 6, 4,
+                new DashboardLayoutItem.CrossFilter(List.of(new ChartSpec.Dimension(41L, null),
+                        new ChartSpec.Dimension(43L, TimeGrain.MONTH)), List.of(15L)))));
+        String crossFilter = "\"fields\": [{\"fieldId\": 41}, {\"fieldId\": 43, \"timeGrain\": \"MONTH\"}], "
+                + "\"excludedChartIds\": [15]";
+
+        String stored = JSON.writeValueAsString(layout);
+        assertThat(JSON.readTree(stored).at("/0/crossFilter")).isEqualTo(JSON.readTree("{" + crossFilter + "}"));
+        assertThat(JSON.readValue(stored, DashboardLayoutJson.class)).isEqualTo(layout);
+
+        Dashboard dashboard = new Dashboard(1L, "看板", null, layout, new DashboardFiltersJson(List.of()), 10L, 0L,
+                Instant.EPOCH, Instant.EPOCH);
+        for (boolean stale : new boolean[]{false, true}) {
+            Set<ChartSpec.Dimension> current = stale
+                    ? Set.of()
+                    : Set.copyOf(layout.items().getFirst().crossFilter().fields());
+            DashboardResponse response = DashboardResponse.from(dashboard, List.of(), null,
+                    Map.of(12L, new CrossFilterFields.Source(5L, current)));
+            assertThat(JSON.readTree(JSON.writeValueAsString(response)).at("/layout/0/crossFilter"))
+                    .isEqualTo(JSON.readTree("{" + crossFilter + ", \"stale\": " + stale + "}"));
+        }
     }
 
     /** openapi {@code CrossFilterSelection.value}: required, and JSON {@code null} is a value. */

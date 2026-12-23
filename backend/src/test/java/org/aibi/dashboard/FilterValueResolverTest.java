@@ -39,7 +39,7 @@ class FilterValueResolverTest {
             100L,
             "看板",
             null,
-            new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4))),
+            new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null))),
             new DashboardFiltersJson(List.of(
                     new DashboardFilter("f-region", "区域", DashboardFilterType.SELECT, false, 10L, 101L, List.of(), List.of()),
                     new DashboardFilter("f-cat", "品类", DashboardFilterType.SELECT, true, 10L, 102L, List.of(), List.of()),

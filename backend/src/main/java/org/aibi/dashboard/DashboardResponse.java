@@ -2,6 +2,7 @@ package org.aibi.dashboard;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 import org.aibi.chart.api.ChartSummary;
 import org.aibi.query.spec.ChartSpec;
@@ -24,12 +25,15 @@ record DashboardResponse(
         Instant createdAt,
         Instant updatedAt) {
 
-    static DashboardResponse from(Dashboard dashboard, List<ChartSummaryItem> charts, String ownerName) {
+    /** @param crossFilterSources the charts of {@code dashboard} that have a {@code crossFilter} */
+    static DashboardResponse from(Dashboard dashboard, List<ChartSummaryItem> charts, String ownerName,
+            Map<Long, CrossFilterFields.Source> crossFilterSources) {
         return new DashboardResponse(
                 dashboard.id(),
                 dashboard.name(),
                 dashboard.description(),
-                dashboard.layout().items().stream().map(LayoutItem::from).toList(),
+                dashboard.layout().items().stream()
+                        .map(item -> LayoutItem.from(item, crossFilterSources)).toList(),
                 dashboard.filters().items(),
                 charts,
                 dashboard.ownerId(),
@@ -42,17 +46,24 @@ record DashboardResponse(
     /**
      * openapi {@code DashboardLayoutItem}.
      *
-     * @param crossFilter {@code null} when the chart is no cross filter source, and always written; always
-     *                    {@code null} until cross filtering is implemented (CR-006)
+     * @param crossFilter {@code null} when the chart is no cross filter source, and always written
      */
     record LayoutItem(long chartId, int x, int y, int w, int h, CrossFilter crossFilter) {
 
-        static LayoutItem from(DashboardLayoutItem item) {
-            return new LayoutItem(item.chartId(), item.x(), item.y(), item.w(), item.h(), null);
+        static LayoutItem from(DashboardLayoutItem item, Map<Long, CrossFilterFields.Source> crossFilterSources) {
+            DashboardLayoutItem.CrossFilter stored = item.crossFilter();
+            return new LayoutItem(item.chartId(), item.x(), item.y(), item.w(), item.h(), stored == null
+                    ? null
+                    : new CrossFilter(stored.fields(), stored.excludedChartIds(),
+                            CrossFilterFields.isStale(item, crossFilterSources)));
         }
     }
 
-    /** openapi {@code DashboardCrossFilter}. */
+    /**
+     * openapi {@code DashboardCrossFilter}.
+     *
+     * @param stale suspended because the chart's dimensions changed; computed on every read, not stored
+     */
     record CrossFilter(List<ChartSpec.Dimension> fields, List<Long> excludedChartIds, boolean stale) {
     }
 
