@@ -8,7 +8,7 @@ import {
 } from '../support/chart'
 import {
   amountSpec, clickSpot, colorAt, dimension, expectedAmount, expectedLines, expectKpi, expectTable, findBars,
-  findMarks, findOnLine, findSlice, LinkedDashboard, readTable, TOTAL_AMOUNT, updateChartSpec, updateSql, type Selection,
+  findCategory, findMarks, findOnLine, findSlice, LinkedDashboard, readTable, seriesAt, TOTAL_AMOUNT, updateChartSpec, updateSql, type Selection,
 } from '../support/crossFilter'
 import {
   browserJson, chartDataPath, createDashboardApi, DASHBOARDS, dashboardWrite, EAST, getDashboard, gridItem, readGridItem,
@@ -113,21 +113,20 @@ for (const [db, kind] of [
     await expect.poll(() => colorAt(page, barCard, east), '取消后不再变淡').toEqual(plain)
     await expectKpi(linked.card(kpi.id), TOTAL_AMOUNT, `${context} 取消后`)
 
-    // A bar of a series: the X value and the series value. Series come in the order of the result.
+    // The bars of a series: the X value and the series value. Which series a bar belongs to is read
+    // from the picture, before anything is selected.
     const groupedCard = linked.card(grouped.id)
-    const shown = expectedLines(CHANNELS, 1, true, [EAST])
-    const bars = await findBars(groupedCard, EAST)
-    expect(bars).toHaveLength(shown.length)
-    const clicked = page.waitForRequest((r) => new URL(r.url()).pathname === chartDataPath(dashboard.id, kpi.id))
-    await clickSpot(groupedCard, bars[1])
-    const [{ selections }] = (await clicked).postDataJSON().crossFilters as { selections: Selection[] }[]
-    const value = (id: number) => selections.find((s) => s.fieldId === id)?.value as string | null
-    expect(selections).toHaveLength(2)
-    expect(value(region.fieldId)).toBe(EAST)
-    const series = value(channel.fieldId)
-    await expectKpi(linked.card(kpi.id), expectedAmount(CHANNELS, 1, true, [EAST, series]), `${context} 柱和系列`)
-    await expectTable(linked.card(cells.id), expectedLines(CHANNELS, 1, true, [EAST, series]), `${context} 柱和系列`)
-    linked.forgetRequests()
+    const bars = []
+    for (const at of await findBars(groupedCard, EAST)) bars.push({ at, ...(await seriesAt(page, groupedCard, at)) })
+    expect(bars.map((b) => [EAST, b.name, b.value].join()).sort(), `${context} 各系列的柱`)
+      .toEqual(expectedLines(CHANNELS, 1, true, [EAST]).map((cells) => cells.join()).sort())
+    for (const { at, name } of bars) {
+      const series = name === '—' ? null : name
+      await linked.expectRefetch(() => clickSpot(groupedCard, at), [kpi.id, cells.id],
+        [from(grouped, { ...region, value: EAST }, { ...channel, value: series })], `${context} 柱和系列 ${name}`)
+      await expectKpi(linked.card(kpi.id), expectedAmount(CHANNELS, 1, true, [EAST, series]), `${context} 柱和系列 ${name}`)
+      await expectTable(linked.card(cells.id), expectedLines(CHANNELS, 1, true, [EAST, series]), `${context} 柱和系列 ${name}`)
+    }
     await linked.expectRefetch(() => linked.removeTag(grouped.id), [kpi.id, cells.id], [], `${context} 点叉取消`)
 
     // The line beside a point: the nearest quarter. Its last order is at 23:59:59 on the last day.
@@ -759,18 +758,19 @@ test('#445 US-64 横向柱图和堆叠柱图：点到的是鼠标下的那根柱
   }
   await linked.expectRefetch(() => linked.removeTag(horizontal.id), [kpi.id], [], '取消')
 
-  // The top and the bottom segment of the same bar are two different channels.
-  const segments = await findMarks(linked.card(stacked.id), EAST)
-  const clicked: (string | null)[] = []
-  for (const spot of [segments[0], segments.at(-1)!]) {
-    const request = page.waitForRequest((r) => new URL(r.url()).pathname === chartDataPath(dashboard.id, kpi.id))
-    await clickSpot(linked.card(stacked.id), spot)
-    const [{ selections }] = (await request).postDataJSON().crossFilters as { selections: Selection[] }[]
-    expect(selections).toEqual([{ ...region, value: EAST }, { ...channel, value: selections[1].value }])
-    clicked.push(selections[1].value as string | null)
-    await expectKpi(linked.card(kpi.id), expectedAmount(CHANNELS, 1, true, [EAST, clicked.at(-1)!]), `堆叠 ${clicked.at(-1)}`)
+  // The top and the bottom segment of the same bar; which channels they are is read from the picture.
+  const stackedCard = linked.card(stacked.id)
+  const marks = await findMarks(stackedCard, EAST)
+  const segments = []
+  for (const at of [marks[0], marks.at(-1)!]) segments.push({ at, ...(await seriesAt(page, stackedCard, at)) })
+  expect(segments[0].name).not.toBe(segments[1].name)
+  for (const { at, name, value } of segments) {
+    const series = name === '—' ? null : name
+    await linked.expectRefetch(() => clickSpot(stackedCard, at), [kpi.id],
+      [{ sourceChartId: stacked.id, selections: [{ ...region, value: EAST }, { ...channel, value: series }] }], `堆叠 ${name}`)
+    expect(value, `堆叠 ${name}`).toBe(expectedAmount(CHANNELS, 1, true, [EAST, series]))
+    await expectKpi(linked.card(kpi.id), value, `堆叠 ${name}`)
   }
-  expect(new Set(clicked).size).toBe(2)
   await admin.dispose()
 })
 
@@ -809,7 +809,13 @@ test('#445 US-64 不能点的值：超出安全范围的整数、超过 1000 个
   const barCard = linked.card(bar.id)
   const [five] = await findBars(barCard, '5')
   expect(five, '5 可以点').toBeDefined()
-  expect(await findBars(barCard, '9007199254740992'), '柱子上没有手型').toEqual([])
+  const unsafe = '9007199254740992'
+  expect(await findBars(barCard, unsafe), '柱子上没有手型').toEqual([])
+  // A real click on that bar: the place has the colour of the other bar, so it is not beside it.
+  const onUnsafe = await findCategory(barCard, unsafe, five.y)
+  await expect.poll(async () => String(await colorAt(page, barCard, onUnsafe)) === String(await colorAt(page, barCard, five)),
+    '点在柱子上').toBe(true)
+  await barCard.getByTestId('echart').click({ position: onUnsafe })
   await expect(linked.tags()).toHaveCount(0)
   linked.expectNoRequests('点不能点的值')
   await linked.expectRefetch(() => clickSpot(barCard, five), [kpi.id],

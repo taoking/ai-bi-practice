@@ -188,6 +188,12 @@ async function plot(card: Locator) {
   const echart = card.getByTestId('echart')
   const box = await echart.boundingBox()
   expect(box, 'the chart has a size').not.toBeNull()
+  // A tooltip stays for a moment after the mouse has left; it would be taken for that of the first places.
+  await expect.poll(() => echart.evaluate((root) => {
+    const canvas = root.querySelector('canvas')!
+    canvas.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }))
+    return ([...root.children].find((child) => !child.contains(canvas)) as HTMLElement | undefined)?.innerText ?? ''
+  }), 'no tooltip before the search').toBe('')
   const under = (spots: Spot[]) => echart.evaluate((root, places) => {
     const canvas = root.querySelector('canvas')!
     const { left, top } = canvas.getBoundingClientRect()
@@ -220,6 +226,12 @@ async function categoryBand(card: Locator, category: string) {
   return { ...at, from: band[0], to: band.at(-1)! }
 }
 
+/** The middle of a category on the X axis, at the height `y`, whether something can be clicked there or not. */
+export async function findCategory(card: Locator, category: string, y: number): Promise<Spot> {
+  const { from, to } = await categoryBand(card, category)
+  return { x: Math.round((from + to) / 2), y }
+}
+
 /** The bars of one category, from left to right: one for each series that has a value there. */
 export async function findBars(card: Locator, category: string): Promise<Spot[]> {
   const { height, under, from, to } = await categoryBand(card, category)
@@ -248,7 +260,11 @@ export async function findMarks(card: Locator, category: string): Promise<Spot[]
   const { width, height, under } = await plot(card)
   const grid = range(4, height, 4).flatMap((y) => range(4, width, 8).map((x) => ({ x, y })))
   const found = await under(grid)
-  return grid.filter((_, i) => found[i].hand && found[i].tooltip.split('\n')[0].trim() === category)
+  const marks = grid.filter((_, i) => found[i].hand && found[i].tooltip.split('\n')[0].trim() === category)
+  // Only inside the marks: at their edges colours blend and the axis line is drawn over them.
+  const key = (x: number, y: number) => `${x},${y}`
+  const all = new Set(marks.map(({ x, y }) => key(x, y)))
+  return marks.filter(({ x, y }) => [key(x - 8, y), key(x + 8, y), key(x, y - 4), key(x, y + 4)].every((k) => all.has(k)))
 }
 
 /** A place on the line itself, beside the category's data point but still nearest to it. */
@@ -290,4 +306,33 @@ export async function colorAt(page: Page, card: Locator, spot: Spot): Promise<nu
     const pixel = canvas.getContext('2d')!.getImageData(Math.round(x * scale), Math.round(y * scale), 1, 1)
     return [...pixel.data]
   }, spot)
+}
+
+/**
+ * The series drawn at a place of a bar chart where nothing is selected, and its value there: the line
+ * of the tooltip whose dot has the colour of the canvas. Knows nothing of what a click would send.
+ */
+export async function seriesAt(page: Page, card: Locator, spot: Spot): Promise<{ name: string; value: string }> {
+  const lines = await card.getByTestId('echart').evaluate((root, { x, y }) => {
+    const canvas = root.querySelector('canvas')!
+    const { left, top } = canvas.getBoundingClientRect()
+    canvas.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: left + x, clientY: top + y }))
+    const tooltip = [...root.children].find((child) => !child.contains(canvas))
+    const found = [...(tooltip?.querySelectorAll('span') ?? [])].map((dot) => {
+      const text = dot.nextSibling?.textContent ?? ''
+      const at = text.lastIndexOf('：')
+      return { color: getComputedStyle(dot).backgroundColor, name: text.slice(0, at), value: text.slice(at + 1) }
+    })
+    canvas.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }))
+    return found
+  }, spot)
+  expect(new Set(lines.map((line) => line.color)).size, 'every series has a colour of its own').toBe(lines.length)
+  let drawn: (typeof lines)[number] | undefined
+  // Polled: a bar keeps the colour of the mouse over it for a moment.
+  await expect.poll(async () => {
+    const color = `rgb(${(await colorAt(page, card, spot)).slice(0, 3).join(', ')})`
+    drawn = lines.find((line) => line.color === color)
+    return drawn !== undefined
+  }, `a series has the colour at ${spot.x}, ${spot.y}`).toBe(true)
+  return { name: drawn!.name, value: drawn!.value }
 }
