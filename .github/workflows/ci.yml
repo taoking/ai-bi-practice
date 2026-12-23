@@ -46,8 +46,17 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+      # setup-java 只缓存依赖，不缓存 mvnw 下载的 Maven 本体（#413）
+      - if: steps.detect.outputs.exists == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('backend/.mvn/wrapper/maven-wrapper.properties') }}
       - if: steps.detect.outputs.exists == 'true'
         working-directory: backend
+        env:
+          WGETRC: ${{ github.workspace }}/backend/.mvn/wgetrc
+          MVNW_VERBOSE: 'true'
         run: ./mvnw -B verify
       # OpenApiExportIT 写出的实际接口，给 contract job 用
       - if: steps.detect.outputs.exists == 'true'
