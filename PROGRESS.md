@@ -26,9 +26,9 @@
    - #413：PR #447，初审中，分支 `chore/413-maven-download-retry`，worktree `.claude/worktrees/ci-413`。
 2. **安全升级（不计入 Sprint 当量）**：
    - #429 / PR #432 ✅ 已合并：Spring Boot 4.1.4、Tomcat 11.0.30、PostgreSQL 驱动 42.7.15。影响 v1.2.0 的 26 条 Tomcat 和 18 条 Spring 公告都判为不影响本项目。
-   - #449：Jackson 3.1.9 仍受 CVE-2026-142547（medium）影响，v1.2.0 也受影响，要升到 3.1.10。还没派，和 #448 一起决定是否随 v1.2.1 发布。
+   - #449：Jackson 3.1.9 受 CVE-2026-142547（medium）影响。产品负责人定**等下一个带 3.1.10 的 Spring Boot 4.1.x**，不单独指定版本；v1.3.0 的 G4 前查一次，还没有就写进已知限制。
    - #448 核对完：v1.2.0 的 PostgreSQL 驱动 8 个 CVE 都不影响本项目；另有 3 条没有 CVE 编号的公告影响数据源连接，要控制数据源服务器或网络才能触发，后果是多占后端 CPU。`main` 已带修复版。
-   - **待产品负责人定要不要发 v1.2.1，这要在 #434 合并之前定。**
+   - 产品负责人 2026-12-23 定：**不发 v1.2.1**，随 v1.3.0 修。#434 可以合并。
    - v1.3.0 升级说明要写明：驱动 42.7.15 起 `BI_DB_URL` 的 `ssl` 只接受 `true`、`false` 或空值，要强制 TLS 用 `sslmode=verify-full`。
 3. 第 1 批全部合并后派第 2 批：#380 → #435 → #436，#416 → #386 → #442。#436 完成时判断要不要砍透视表。
 4. 顺带小事：`recordBestEffort` 的 Javadoc 补 3 秒上限（PR #422 评审建议，后移）。它在 `backend/src/main/java/org/aibi/common/audit/AuditRecorder.java`，下次改 `common` 模块时做。
