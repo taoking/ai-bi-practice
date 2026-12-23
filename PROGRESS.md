@@ -25,7 +25,7 @@
    **第 2 批 ✅ 全部合并**：#380 / PR #453、#435 / PR #455、#436 / PR #457（`4d69031`），#416 / PR #452、#386 / PR #454、#442 / PR #456（`d2665ed`）。
    **第 3 批进行中**，两条线各自串行，派单前先读 issue 评论里的提醒：
    - 后端：**#437 / PR #461 第 1 轮打回，返工中**（分支 `feat/437-pivot-exec`，worktree `.claude/worktrees/agent-a22415e7e760af732`）→ #438。
-   - 前端：**#439 / PR #460 评审中**（分支 `feat/439-pivot-type`，worktree `.claude/worktrees/agent-a45d8ca0b44004fec`）→ #440（#438 合并后才能合并）。
+   - 前端：**#439 / PR #460 第 1 轮打回，返工中**（分支 `feat/439-pivot-type`，worktree `.claude/worktrees/agent-a45d8ca0b44004fec`）→ #440（#438 合并后才能合并）。
    - 本进度分支 `docs/v1.3-batch-3-progress`（worktree `.claude/worktrees/session-stop-rule`）：随第 3 批最后一起开 PR 送审。改到迭代计划或手册时，标题要关联 issue（用 `(#427)`），不能用 `(no issue)`。
 2. **安全升级（不计入 Sprint 当量）**：
    - #429 / PR #432 ✅ 已合并：Spring Boot 4.1.4、Tomcat 11.0.30、PostgreSQL 驱动 42.7.15。影响 v1.2.0 的 26 条 Tomcat 和 18 条 Spring 公告都判为不影响本项目。
