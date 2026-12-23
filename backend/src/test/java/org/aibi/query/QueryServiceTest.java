@@ -2,6 +2,7 @@ package org.aibi.query;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
@@ -782,6 +783,64 @@ class QueryServiceTest {
         assertThatThrownBy(() -> service.run(ChartQuery.preview(chartSpec), editor(QueryEntry.CHART_PREVIEW)))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.SQL_NOT_ALLOWED));
         verifyNoInteractions(policy, generator, executor);
+    }
+
+    static Stream<Arguments> storedSqlRejections() {
+        List<String> rejected = List.of(
+                "SELECT s\nFROM WHERE s = '" + SECRET_VALUE + "'",
+                "SELECT pg_sleep(1) AS s FROM \"sample\".\"sales_orders\" WHERE s = '" + SECRET_VALUE + "'",
+                "SELECT s -- " + SECRET_VALUE + "\nFROM \"sample\".\"sales_orders\"");
+        List<QueryEntry> entries = List.of(QueryEntry.CHART_PREVIEW, QueryEntry.CHART_DATA,
+                QueryEntry.DASHBOARD_CHART_DATA, QueryEntry.DATASET_PREVIEW, QueryEntry.FIELD_VALUES,
+                QueryEntry.DASHBOARD_FILTER_VALUES);
+        return rejected.stream().flatMap(sql -> entries.stream().map(entry -> Arguments.of(entry, sql)));
+    }
+
+    /** #380: the guard's message and details hold positions, function names and reasons, which only an ADMIN may see. */
+    @ParameterizedTest
+    @MethodSource("storedSqlRejections")
+    void onlyAnAdminLearnsWhyAStoredSqlNoLongerPassesTheGuard(QueryEntry entry, String sql, CapturedOutput output) {
+        when(datasets.find(DATASET)).thenReturn(Optional.of(new DatasetLookup.Dataset(DATASET, DATASOURCE,
+                DatasetKind.SQL, null, null, sql, List.of(new DatasetLookup.Field(101, "s", 1, DataType.STRING, false,
+                        "s", FieldRole.DIMENSION, null, false)))));
+        ApiException guardError = catchThrowableOfType(ApiException.class,
+                () -> new SqlGuard().validate(sql, DatabaseKind.POSTGRESQL));
+        assertThat(guardError.details()).isNotNull();
+
+        for (Role role : Role.values()) {
+            assertThatThrownBy(() -> queryStoredSql(new QueryContext(7, role, entry))).as(role.name())
+                    .isInstanceOfSatisfying(ApiException.class, e -> {
+                        assertThat(e.code()).isEqualTo(guardError.code());
+                        assertThat(e.getCause()).isNull();
+                        assertThat(e.getSuppressed()).isEmpty();
+                        if (role == Role.ADMIN) {
+                            assertThat(e.getMessage()).isEqualTo(guardError.getMessage());
+                            assertThat(e.details()).isEqualTo(guardError.details());
+                        } else {
+                            assertThat(e.getMessage()).isEqualTo("SQL 数据集的查询语句没有通过安全校验，请联系管理员处理");
+                            assertThat(e.details()).isNull();
+                        }
+                    });
+        }
+        verifyNoInteractions(policy, generator, executor);
+        assertThat(output.getAll()).doesNotContain("query.failed", SECRET_VALUE);
+    }
+
+    private void queryStoredSql(QueryContext ctx) {
+        JsonNode spec = JSON.readTree("""
+                {"specVersion": 1, "datasetId": %d, "chartType": "TABLE", "mode": "DETAIL",
+                 "columns": [{"fieldId": 101}]}
+                """.formatted(DATASET));
+        switch (ctx.entry()) {
+            case CHART_PREVIEW -> service.run(ChartQuery.preview(spec), ctx);
+            case CHART_DATA -> service.run(ChartQuery.data(spec), ctx);
+            case DASHBOARD_CHART_DATA -> service.run(ChartQuery.dashboardData(spec, List.of()), ctx);
+            case DATASET_PREVIEW -> service.run(DATASET_PREVIEW, ctx);
+            case FIELD_VALUES -> service.listFieldValues(FieldValuesQuery.dataset(DATASET, 101, null), ctx);
+            case DASHBOARD_FILTER_VALUES ->
+                    service.listFieldValues(FieldValuesQuery.dashboardFilter(DATASET, 101, null), ctx);
+            default -> throw new IllegalArgumentException("does not query a saved dataset: " + ctx.entry());
+        }
     }
 
     @Test

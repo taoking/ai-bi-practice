@@ -41,8 +41,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * What a database error during execution tells each role, over HTTP on PG, MySQL and MariaDB (#355, PRD §2.4, US-33):
- * an EDITOR must not learn anything about a SQL dataset's SQL, on any of the 6 endpoints that query one.
+ * What a database error during execution (#355) and a saved SQL that no longer passes the safety check (#380) tell each
+ * role, over HTTP on PG, MySQL and MariaDB (PRD §2.4, US-19, US-33): an EDITOR must not learn anything about a SQL
+ * dataset's SQL, on any of the 6 endpoints that query one, nor a VIEWER on the 3 open to them.
  *
  * <p>The failing statement works on 0 rows, so the SQL dataset can be created through the API, and quotes
  * {@link #LITERAL} in its error once it reads a row. A view with the same statement is the single-table counterpart.
@@ -59,6 +60,7 @@ class SqlDatasetErrorRedactionIT {
     private static final String LITERAL = "leak_literal_355";
     private static final String MISSING_COLUMN = "leak_column_355";
     private static final String VIEWER_MESSAGE = "图表取数失败，请联系图表所有者";
+    private static final String STORED_SQL_REJECTED_MESSAGE = "SQL 数据集的查询语句没有通过安全校验，请联系管理员处理";
 
     /** PG quotes the value that does not convert; MySQL and MariaDB quote the expression that overflows. */
     private static final String PG_FAILING_SQL = "SELECT region, CAST(CAST(CONCAT('" + LITERAL
@@ -194,6 +196,35 @@ class SqlDatasetErrorRedactionIT {
         softly.assertAll();
     }
 
+    /** The position of the syntax error is in the guard's message as well as in its details. */
+    @ParameterizedTest
+    @EnumSource(Db.class)
+    void onlyAnAdminSeesWhereAStoredSqlNoLongerParses(Db db, CapturedOutput output) throws Exception {
+        String sql = "SELECT region AS bad\nFROM WHERE region = '" + LITERAL + "'";
+
+        assertStoredSqlRejection(db, sql, "SQL_PARSE_ERROR", (softly, who, body) -> {
+            softly.assertThat(body.path("message").asString()).as(who).contains("第 2 行");
+            softly.assertThat(body.at("/details/line").asInt()).as(who).isEqualTo(2);
+            softly.assertThat(body.at("/details/column").asInt()).as(who).isPositive();
+        });
+        assertThat(output.getAll()).doesNotContain(LITERAL);
+    }
+
+    /** What happens to a saved SQL when a function leaves the whitelist. */
+    @ParameterizedTest
+    @EnumSource(Db.class)
+    void onlyAnAdminSeesWhichFunctionOfAStoredSqlIsNotAllowed(Db db, CapturedOutput output) throws Exception {
+        String function = db == Db.PG ? "pg_sleep" : "sleep";
+        String sql = "SELECT region, " + function + "(1) AS bad FROM " + db.table + " WHERE region = '" + LITERAL + "'";
+
+        assertStoredSqlRejection(db, sql, "SQL_NOT_ALLOWED", (softly, who, body) -> {
+            softly.assertThat(body.path("message").asString()).as(who).contains(function);
+            softly.assertThat(body.at("/details/reason").asString()).as(who).isEqualTo("FUNCTION_NOT_ALLOWED");
+            softly.assertThat(body.at("/details/function").asString()).as(who).isEqualTo(function);
+        });
+        assertThat(output.getAll()).doesNotContain(LITERAL);
+    }
+
     // ---- single-table datasets: unchanged ------------------------------------------------------
 
     @ParameterizedTest
@@ -215,6 +246,49 @@ class SqlDatasetErrorRedactionIT {
     }
 
     // ---- assertions ----------------------------------------------------------------------------
+
+    @FunctionalInterface
+    private interface GuardErrorCheck {
+
+        void accept(SoftAssertions softly, String who, JsonNode body);
+    }
+
+    /**
+     * Writes {@code sql} into a saved SQL dataset, as if the rules had been tightened since, and queries it as each role.
+     * An ADMIN also gets the full error when saving or dry-running the same SQL.
+     */
+    private void assertStoredSqlRejection(Db db, String sql, String code, GuardErrorCheck fullError) throws Exception {
+        DatasetFixture dataset = sqlDataset(db);
+        Map<String, HttpRequest.Builder> all = endpoints(dataset);
+        jdbc.sql("UPDATE dataset SET sql_text = ? WHERE id = ?").params(sql, dataset.id()).update();
+        SoftAssertions softly = new SoftAssertions();
+
+        for (Map.Entry<String, HttpRequest.Builder> endpoint : all.entrySet()) {
+            assertRejectionRedacted(softly, db + " EDITOR " + endpoint.getKey(), editor.send(endpoint.getValue()), code);
+        }
+        for (String endpoint : VIEWER_ENDPOINTS) {
+            assertRejectionRedacted(softly, db + " VIEWER " + endpoint, viewer.send(all.get(endpoint)), code);
+        }
+
+        Map<String, HttpRequest.Builder> asAdmin = new LinkedHashMap<>(all);
+        asAdmin.put("dry run", post("/api/datasets/sql/dry-run", Map.of("datasourceId", DATASOURCES.get(db), "sql", sql)));
+        asAdmin.put("create", post("/api/datasets/sql",
+                Map.of("name", name(), "datasourceId", DATASOURCES.get(db), "sql", sql)));
+        asAdmin.put("update", put("/api/datasets/" + dataset.id() + "/sql", Map.of("sql", sql, "version", 0)));
+        for (Map.Entry<String, HttpRequest.Builder> endpoint : asAdmin.entrySet()) {
+            String who = db + " ADMIN " + endpoint.getKey();
+            fullError.accept(softly, who, assertError(softly, who, admin.send(endpoint.getValue()), 422, code));
+        }
+        softly.assertAll();
+    }
+
+    /** Nothing but the code, the fixed message and the request ID: no position, function name or reason anywhere. */
+    private static void assertRejectionRedacted(SoftAssertions softly, String who, HttpResponse<String> response,
+            String code) {
+        JsonNode body = assertError(softly, who, response, 422, code);
+        softly.assertThat(body.path("message").asString()).as(who).isEqualTo(STORED_SQL_REJECTED_MESSAGE);
+        softly.assertThat(body.propertyNames()).as(who).containsExactlyInAnyOrder("code", "message", "requestId");
+    }
 
     private static void assertRedactedForEditor(SoftAssertions softly, String who, HttpResponse<String> response,
             String dbCode) {
@@ -240,9 +314,14 @@ class SqlDatasetErrorRedactionIT {
     }
 
     private static JsonNode assertQueryFailed(SoftAssertions softly, String who, HttpResponse<String> response) {
-        softly.assertThat(response.statusCode()).as(who + " " + response.body()).isEqualTo(502);
+        return assertError(softly, who, response, 502, "QUERY_FAILED");
+    }
+
+    private static JsonNode assertError(SoftAssertions softly, String who, HttpResponse<String> response, int status,
+            String code) {
+        softly.assertThat(response.statusCode()).as(who + " " + response.body()).isEqualTo(status);
         JsonNode body = JSON.readTree(response.body());
-        softly.assertThat(body.path("code").asString()).as(who).isEqualTo("QUERY_FAILED");
+        softly.assertThat(body.path("code").asString()).as(who).isEqualTo(code);
         softly.assertThat(body.path("requestId").asString()).as(who).isNotBlank()
                 .isEqualTo(response.headers().firstValue("X-Request-Id").orElseThrow());
         return body;
@@ -347,5 +426,10 @@ class SqlDatasetErrorRedactionIT {
     private HttpRequest.Builder post(String path, Object body) {
         return new ApiClient(port).request(path).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)));
+    }
+
+    private HttpRequest.Builder put(String path, Object body) {
+        return new ApiClient(port).request(path).header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)));
     }
 }
