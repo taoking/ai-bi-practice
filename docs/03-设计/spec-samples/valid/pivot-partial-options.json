@@ -1,0 +1,31 @@
+{
+  "description": "透视表：options 只写其中一项，其余取默认值",
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "PIVOT",
+    "dimensions": [
+      {
+        "fieldId": 101
+      },
+      {
+        "fieldId": 108
+      }
+    ],
+    "series": [
+      {
+        "fieldId": 102,
+        "timeGrain": "MONTH"
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "options": {
+      "showSubtotals": false
+    }
+  }
+}

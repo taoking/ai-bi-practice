@@ -2,10 +2,12 @@
 // Chart-level sort editor (PRD US-52, openapi.yaml `Sort`, R12, R19):
 // up to 3 sort keys on any selected dimension, measure, or non-UNKNOWN detail column,
 // ascending or descending, with ordering controls and inline validation error display.
+// Pivot tables (`SortRule.directionOnly`, US-53): up to 5, dimensions only, and no ordering
+// controls, as the keys only set each dimension's direction.
 import { computed } from 'vue'
 import { ElButton, ElOption, ElRadioButton, ElRadioGroup, ElSelect } from 'element-plus'
 import type { ChartSpec, DatasetField, Sort, SortDirection } from '../../api/types'
-import { MAX_SORTS } from '../../spec/rules'
+import { sortRuleOf } from '../../spec/rules'
 import type { SpecIssue } from '../../spec/validate'
 import { AGGREGATION_LABELS } from './fieldZoneState'
 import { sortCandidates, sortKeyOf, type SortCandidate } from './specDraft'
@@ -24,6 +26,10 @@ const emit = defineEmits<{
   'update:sorts': [sorts: Sort[]]
 }>()
 
+const rule = computed(() => sortRuleOf(props.spec.chartType))
+const maxSorts = computed(() => rule.value?.max ?? 0)
+/** The order of the keys matters, so they can be moved. */
+const ordered = computed(() => rule.value?.directionOnly !== true)
 const sorts = computed<readonly Sort[]>(() => ('sorts' in props.spec && props.spec.sorts ? props.spec.sorts : []))
 const candidates = computed<SortCandidate[]>(() => sortCandidates(props.spec, props.fields))
 const candidateMap = computed(() => new Map(candidates.value.map((c) => [c.key, c])))
@@ -31,7 +37,7 @@ const fieldsById = computed(() => new Map(props.fields.map((f) => [f.id, f])))
 
 const usedKeys = computed(() => new Set(sorts.value.map(sortKeyOf)))
 const nextAvailable = computed(() => candidates.value.find((c) => !usedKeys.value.has(c.key)) ?? null)
-const canAdd = computed(() => !props.readonly && sorts.value.length < MAX_SORTS && nextAvailable.value !== null)
+const canAdd = computed(() => !props.readonly && sorts.value.length < maxSorts.value && nextAvailable.value !== null)
 
 const zoneIssues = computed(() => props.issues.filter((i) => i.path === 'sorts'))
 const itemIssues = computed(() => {
@@ -185,7 +191,7 @@ function removeSort(index: number): void {
           class="sort-editor__controls"
         >
           <el-button
-            v-if="sorts.length > 1"
+            v-if="ordered && sorts.length > 1"
             link
             size="small"
             :disabled="i === 0"
@@ -196,7 +202,7 @@ function removeSort(index: number): void {
             ↑
           </el-button>
           <el-button
-            v-if="sorts.length > 1"
+            v-if="ordered && sorts.length > 1"
             link
             size="small"
             :disabled="i === sorts.length - 1"
@@ -233,7 +239,7 @@ function removeSort(index: number): void {
       class="sort-editor__empty"
       data-test="sort-empty"
     >
-      未设置排序，将按默认规则排序
+      {{ ordered ? '未设置排序，将按默认规则排序' : '未设置的行、列维度都按升序排列' }}
     </p>
 
     <el-button
@@ -243,7 +249,7 @@ function removeSort(index: number): void {
       data-test="sort-add"
       @click="addSort"
     >
-      添加排序（{{ sorts.length }}/{{ MAX_SORTS }}）
+      添加排序（{{ sorts.length }}/{{ maxSorts }}）
     </el-button>
   </div>
 </template>

@@ -1,0 +1,35 @@
+{
+  "description": "透视表的列维度超过 2 个",
+  "expect": {
+    "path": "series",
+    "reason": "CHANNEL_COUNT"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "PIVOT",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "series": [
+      {
+        "fieldId": 102,
+        "timeGrain": "MONTH"
+      },
+      {
+        "fieldId": 106
+      },
+      {
+        "fieldId": 108
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}

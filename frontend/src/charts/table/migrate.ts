@@ -1,14 +1,15 @@
 // Switching another chart type to a table (US-50 "切换类型").
 // - From a table: kept as it is.
-// - From BAR / LINE / PIE / KPI: summary mode; the X-axis dimension and the series dimension become
-//   dimensions, measures stay measures (up to the R15 limits; the rest is reported in `dropped`).
-//   Filters and sorts on kept items carry over. `limit` goes back to the table default (US-25
-//   sets it per chart type, PR #120); style options do not carry over either (they
-//   belong to the old type), and are not reported.
+// - From other types: summary mode; the X-axis dimension and the series dimension (rows and columns
+//   of a pivot table) become dimensions, measures stay measures (up to the R15 limits; the rest is
+//   reported in `dropped`).
+//   Filters and sorts on kept items carry over, up to the R12 limit (a pivot table may have more).
+//   `limit` goes back to the table default (US-25 sets it per chart type, PR #120); style options
+//   do not carry over either (they belong to the old type), and are not reported.
 // - From a spec with no fields yet: detail mode, the usual way to start a table.
 // Below: switching the mode of a table in the editor (`switchTableMode`, #146).
 import type { ChartSpec, ColumnRef, Dimension, Measure, Sort, TableChartSpec } from '../../api/types'
-import { TABLE_CHANNEL_LIMITS, type TableMode } from '../../spec/rules'
+import { MAX_SORTS, TABLE_CHANNEL_LIMITS, type TableMode } from '../../spec/rules'
 import type { SpecField } from '../../spec/validate'
 import { DEFAULT_PAGE_SIZE } from './render'
 
@@ -47,7 +48,7 @@ export function migrateToTable(prev: ChartSpec): { spec: TableChartSpec; dropped
       : measures.some((m) => m.fieldId === s.fieldId && m.aggregation === s.aggregation)
   const sorts: Sort[] = []
   ;((prev as { sorts?: Sort[] }).sorts ?? []).forEach((s, i) => {
-    if (keeps(s)) sorts.push(s)
+    if (keeps(s) && sorts.length < MAX_SORTS) sorts.push(s)
     else dropped.push(`sorts[${i}]`)
   })
 

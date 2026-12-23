@@ -34,7 +34,6 @@ import {
   FILTER_OPERATORS,
   MAX_FILTERS,
   MAX_LIST_VALUES,
-  MAX_SORTS,
   MAX_STRING_VALUE_LENGTH,
   OPERATORS_BY_TYPE,
   SERIES_SINGLE_MEASURE_TYPES,
@@ -70,7 +69,7 @@ export interface SpecValidationContext {
   maxRows?: number
   /**
    * Whether a chart type can be used now; other types are reported like unknown ones
-   * (`INVALID_STRUCTURE` on `chartType`, e.g. `PIE` before Sprint 4). Defaults to all types.
+   * (`INVALID_STRUCTURE` on `chartType`, e.g. `PIE` before Sprint 4). Defaults to `CHART_TYPES`.
    */
   isChartTypeAvailable?(type: ChartType): boolean
 }
@@ -84,8 +83,8 @@ export interface SpecCheck {
 }
 
 /**
- * Checks `input` against R1～R19 and lists the issues, the backend's first issue first. Every chart
- * type counts as available unless `ctx.isChartTypeAvailable` says otherwise.
+ * Checks `input` against R1～R19 and lists the issues, the backend's first issue first. The
+ * types in `CHART_TYPES` count as available unless `ctx.isChartTypeAvailable` says otherwise.
  *
  * Not for UI code (eslint.config.js forbids the import there): editors and renderers call
  * `chartTypes.validate` from charts/index.ts, which runs this with only the registered types
@@ -146,13 +145,17 @@ interface ParsedSpec {
 
 type Json = Record<string, unknown>
 
+/** Every chart type of the contract, open or not. */
+const CONTRACT_TYPES = Object.keys(SPEC_SHAPES) as ChartType[]
+
 function checkStructure(spec: Json, ctx: SpecValidationContext, out: SpecIssue[]): ParsedSpec | null {
   const bad = (path: string, message: string) => out.push(issue(path, 'INVALID_STRUCTURE', message))
 
   if (spec.specVersion === undefined) bad('specVersion', '缺少 specVersion')
 
   const type = spec.chartType
-  if (!isOneOf(CHART_TYPES, type) || (ctx.isChartTypeAvailable && !ctx.isChartTypeAvailable(type))) {
+  const isAvailable = ctx.isChartTypeAvailable ?? ((t: ChartType) => CHART_TYPES.includes(t))
+  if (!isOneOf(CONTRACT_TYPES, type) || !isAvailable(type)) {
     bad('chartType', '不支持的图表类型')
     return null
   }
@@ -195,7 +198,7 @@ function checkStructure(spec: Json, ctx: SpecValidationContext, out: SpecIssue[]
     })
   })
 
-  const sorts = shape.hasSorts
+  const sorts = shape.sorts
     ? checkArray(spec.sorts, 'sorts', bad, (item, path) => {
         if (!isId(item.fieldId)) bad(`${path}.fieldId`, 'fieldId 必须是正整数')
         if (item.aggregation !== undefined && !isOneOf(AGGREGATIONS, item.aggregation)) {
@@ -301,7 +304,7 @@ function checkSemantics(spec: ParsedSpec, fields: readonly SpecField[], maxRows:
   }
 
   // R5: channel counts (the table's are under R15).
-  if (type !== 'TABLE') checkCounts(CHANNEL_LIMITS[type], shape, channels, add)
+  if (type !== 'TABLE') checkCounts(CHANNEL_LIMITS[type], shape, channels, add, type === 'PIVOT' ? PIVOT_CHANNEL_NAMES : CHANNEL_NAMES)
 
   // R6: aggregation vs field type.
   channels.measures.forEach((m, i) => {
@@ -360,15 +363,25 @@ function checkSemantics(spec: ParsedSpec, fields: readonly SpecField[], maxRows:
     add('limit', 'LIMIT_EXCEEDED', `limit 不能超过 ${maxRows}`)
   }
 
-  // R12: at most 3 sort keys, each matching a selected item. Keys that pass R4 and R12 go on to R19.
+  // R12: a limited number of sort keys, each matching a selected item; for pivot tables each
+  // dimension once. Keys that pass R4 and R12 go on to R19.
   const matchedSorts: { s: Sort; i: number }[] = []
-  if (shape.hasSorts) {
-    if (sorts.length > MAX_SORTS) add('sorts', 'SORT_KEY_INVALID', `排序最多 ${MAX_SORTS} 个`)
-    const selection = { mode: spec.mode, ...channels }
+  if (shape.sorts) {
+    const { max, directionOnly } = shape.sorts
+    if (sorts.length > max) add('sorts', 'SORT_KEY_INVALID', `排序最多 ${max} 个`)
+    const selection = { chartType: type, mode: spec.mode, ...channels }
+    const sortedFields = new Set<number>()
     sorts.forEach((s, i) => {
       if (!byId.has(s.fieldId)) return
-      if (sortMatchesSelection(selection, s)) matchedSorts.push({ s, i })
-      else add(`sorts[${i}]`, 'SORT_KEY_INVALID', '排序键必须是已选的维度、度量或明细列')
+      if (!sortMatchesSelection(selection, s)) {
+        const message = directionOnly ? '透视表只能按已选的行维度、列维度排序' : '排序键必须是已选的维度、度量或明细列'
+        add(`sorts[${i}]`, 'SORT_KEY_INVALID', message)
+      } else if (directionOnly && sortedFields.has(s.fieldId)) {
+        add(`sorts[${i}]`, 'SORT_KEY_INVALID', '同一个维度只能设置一次排序')
+      } else {
+        sortedFields.add(s.fieldId)
+        matchedSorts.push({ s, i })
+      }
     })
   }
 
@@ -443,12 +456,13 @@ function checkCounts(
   shape: SpecShape,
   channels: ParsedSpec['channels'],
   add: (path: string, reason: ChartSpecErrorReason, message: string) => void,
+  names: Record<ChannelKey, string> = CHANNEL_NAMES,
 ): void {
   for (const key of shape.channels) {
     const range = limits[key]
     const n = channels[key].length
     if (range && (n < range.min || n > range.max)) {
-      add(key, 'CHANNEL_COUNT', countMessage(key, range.min, range.max))
+      add(key, 'CHANNEL_COUNT', countMessage(names[key], range.min, range.max))
     }
   }
 }
@@ -516,8 +530,9 @@ const CHANNEL_NAMES: Record<ChannelKey, string> = {
   measures: '度量',
 }
 
-function countMessage(key: ChannelKey, min: number, max: number): string {
-  const name = CHANNEL_NAMES[key]
+const PIVOT_CHANNEL_NAMES: Record<ChannelKey, string> = { ...CHANNEL_NAMES, dimensions: '行维度', series: '列维度' }
+
+function countMessage(name: string, min: number, max: number): string {
   if (max === 0) return `不能有${name}`
   if (min === max) return `${name}必须恰好 ${min} 个`
   return `${name}应为 ${min}～${max} 个`

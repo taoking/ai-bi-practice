@@ -1,0 +1,52 @@
+{
+  "description": "排序键超过 3 个（透视表以外的类型）",
+  "expect": {
+    "path": "sorts",
+    "reason": "SORT_KEY_INVALID"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "BAR",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      },
+      {
+        "fieldId": 104,
+        "aggregation": "AVG"
+      },
+      {
+        "fieldId": 105,
+        "aggregation": "SUM"
+      }
+    ],
+    "sorts": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM",
+        "direction": "DESC"
+      },
+      {
+        "fieldId": 104,
+        "aggregation": "AVG",
+        "direction": "DESC"
+      },
+      {
+        "fieldId": 105,
+        "aggregation": "SUM",
+        "direction": "DESC"
+      },
+      {
+        "fieldId": 101,
+        "direction": "ASC"
+      }
+    ]
+  }
+}

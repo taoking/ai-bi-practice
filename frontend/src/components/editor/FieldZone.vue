@@ -89,7 +89,7 @@ function apply(result: EditResult): void {
 
 function add(fieldId: number, zone: ZoneKey, before?: number): void {
   const field = fieldsById.value.get(fieldId)
-  if (field) apply(addField(props.modelValue, field, zone, before))
+  if (field) apply(addField(props.modelValue, field, zone, before, props.zones))
 }
 
 function onDrop(zone: ZoneKey, before: number | undefined): void {
@@ -111,7 +111,7 @@ function onDrop(zone: ZoneKey, before: number | undefined): void {
     ElMessage.warning('这个字段已不在数据集里，不能移到别的区')
     return
   }
-  apply(moveBetweenZones(props.modelValue, source.zone, source.index, zone, before, field))
+  apply(moveBetweenZones(props.modelValue, source.zone, source.index, zone, before, field, props.zones))
 }
 
 function onTimeGrain(zone: ZoneKey, index: number, grain: TimeGrain | null): void {

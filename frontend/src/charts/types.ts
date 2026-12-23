@@ -49,6 +49,57 @@ export type StyleOptionDef<O = Record<string, unknown>> = {
   | { control: 'number'; placeholder?: string }
 )
 
+/**
+ * Where a pivot row crosses a column combination: one raw value per measure (`null`: the value is
+ * empty, "—"), or `'not-returned'`: there is a value, but its level was cut at the row limit
+ * ("未返回", never shown as empty or 0).
+ */
+export type PivotCell = readonly CellValue[] | 'not-returned'
+
+/** The cells of one line of a pivot table: a row, a subtotal, or the column totals. */
+export interface PivotLine {
+  /** By index in `PivotOutput.columns`. No entry: there is no data there, the cell stays blank. */
+  cells: ReadonlyMap<number, PivotCell>
+  /** The row total (rightmost column); `null`: nothing to show there. */
+  total: PivotCell | null
+}
+
+export interface PivotRow extends PivotLine {
+  /** The values of the row dimensions, outermost first. */
+  keys: readonly CellValue[]
+}
+
+export interface PivotSubtotal extends PivotRow {
+  /** How many row dimensions it is grouped by, from 1; same length as `keys`. */
+  level: number
+  /** Index in `PivotOutput.rows` of the last row of its group: the subtotal goes after it. */
+  lastRow: number
+}
+
+/** A pivot table (US-53): raw values, laid out but not paged or formatted. */
+export interface PivotOutput {
+  kind: 'pivot'
+  /** The result's columns by role, `label` being the header text to show. */
+  rowDimensions: ResultColumn[]
+  columnDimensions: ResultColumn[]
+  measures: ResultColumn[]
+  /**
+   * The column combinations, in order: the values of the column dimensions, outermost first. Each
+   * has one table column per measure. Without column dimensions: one combination without values.
+   */
+  columns: (readonly CellValue[])[]
+  /** The finest level, in order; what paging counts. */
+  rows: PivotRow[]
+  /** In display order: by `lastRow`, the innermost group first. */
+  subtotals: PivotSubtotal[]
+  /** The bottom line; its `total` is the grand total. `null`: not shown. */
+  columnTotals: PivotLine | null
+  /** Whether there is a rightmost column of row totals. */
+  hasRowTotals: boolean
+  /** Rows per page at first (`PivotOptions.pageSize`): 20, 50 or 100. */
+  pageSize: number
+}
+
 /** What `render` turns a spec and its query result into. */
 export type ChartRenderOutput =
   | { kind: 'echarts'; option: EChartsOption }
@@ -74,6 +125,7 @@ export type ChartRenderOutput =
       /** `value / target`, a fraction (0.865 = 86.5%); `null` when the target is 0 or there is no numeric value. */
       rate?: number | null
     }
+  | PivotOutput
   | {
       /** Data-level refusal to render (e.g. pie chart with negative measure values, US-46). */
       kind: 'error'
@@ -111,9 +163,10 @@ export interface ChartTypeModule<S extends ChartSpec = ChartSpec> {
   render(spec: S, result: QueryResult): ChartRenderOutput
   /**
    * `true`: a result without rows goes to `render` too, and the chart shows it its own way (the
-   * KPI card shows "—", US-45). Otherwise the container shows "没有数据" (US-47).
+   * KPI card shows "—", US-45). Otherwise the container shows "没有数据" (US-47). A function decides
+   * per result (a pivot table cut down to nothing by the row limit is not "没有数据", US-53).
    */
-  drawsEmptyResult?: boolean
+  drawsEmptyResult?: boolean | ((result: QueryResult) => boolean)
   /**
    * What a click on the drawn `result` selects, to filter other charts by (US-64, CR-006). Absent:
    * the type cannot be clicked. `spec` and `result` are those `render` got.

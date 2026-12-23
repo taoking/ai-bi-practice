@@ -16,8 +16,9 @@ import type {
 export const SPEC_VERSION = 1
 
 /**
- * Types a spec may use now. `PIVOT` is in the contract and in the tables below but not open yet (#434):
- * like the backend, `validate.ts` reports it as `chartType` / `INVALID_STRUCTURE` until it is added here.
+ * Types a spec may use now, when the caller of `checkSpec` does not say. `PIVOT` is in the contract
+ * and in the tables below but not open yet (#434): like the backend, `validate.ts` reports it as
+ * `chartType` / `INVALID_STRUCTURE` until it is added here, together with registering it (#440).
  */
 export const CHART_TYPES: readonly ChartType[] = ['TABLE', 'BAR', 'LINE', 'KPI', 'PIE']
 export const AGGREGATIONS: readonly Aggregation[] = ['SUM', 'AVG', 'MIN', 'MAX', 'COUNT', 'COUNT_DISTINCT']
@@ -58,8 +59,10 @@ export const OPERATORS_BY_TYPE: Readonly<Record<DataType, readonly FilterOperato
 export const MAX_FILTERS = 20
 /** R17: at most this many values for `IN` / `NOT_IN`. */
 export const MAX_LIST_VALUES = 1000
-/** R12: at most this many sort keys. */
+/** R12: at most this many sort keys (pivot tables: `MAX_PIVOT_SORTS`). */
 export const MAX_SORTS = 3
+/** R12: at most this many sort keys of a pivot table, one per dimension (`PivotSorts`). */
+export const MAX_PIVOT_SORTS = 5
 /** R18: longest string filter value (UTF-16 code units, like Java `String.length()`). */
 export const MAX_STRING_VALUE_LENGTH = 1000
 
@@ -98,6 +101,17 @@ export type OptionRule =
   | { kind: 'boolean' }
   | { kind: 'numberOrNull' }
 
+/** R12: what `sorts` of a chart type may hold. */
+export interface SortRule {
+  /** At most this many sort keys. */
+  max: number
+  /**
+   * `PivotSorts`: the keys only set the direction of a dimension. Always sorted by all rows, then all
+   * columns, so the order of the keys means nothing; no measures, and each dimension at most once.
+   */
+  directionOnly: boolean
+}
+
 /**
  * The schema of each chart type, as far as validation needs it (R2). Properties not listed are
  * not part of that type's schema and are ignored when present ("—" in the channel table).
@@ -108,25 +122,29 @@ export interface SpecShape {
   /** Channels that must be present (they may still be empty arrays, which R5 reports). */
   requiredChannels: readonly ChannelKey[]
   hasMode: boolean
-  hasSorts: boolean
+  /** `null`: the type has no `sorts`. */
+  sorts: SortRule | null
   options: Readonly<Record<string, OptionRule>>
+  /** The `options` that change the query result, not only how it is drawn (absent: none do). */
+  queryOptions?: readonly string[]
 }
 
 const BOOL: OptionRule = { kind: 'boolean' }
+const SORTS: SortRule = { max: MAX_SORTS, directionOnly: false }
 
 export const SPEC_SHAPES: Readonly<Record<ChartType, SpecShape>> = {
   TABLE: {
     channels: ['columns', 'dimensions', 'measures'],
     requiredChannels: [],
     hasMode: true,
-    hasSorts: true,
+    sorts: SORTS,
     options: { pageSize: { kind: 'enum', values: [20, 50, 100] } },
   },
   BAR: {
     channels: ['dimensions', 'measures', 'series'],
     requiredChannels: ['dimensions', 'measures'],
     hasMode: false,
-    hasSorts: true,
+    sorts: SORTS,
     options: {
       orientation: { kind: 'enum', values: ['VERTICAL', 'HORIZONTAL'] },
       stacking: { kind: 'enum', values: ['GROUPED', 'STACKED'] },
@@ -138,21 +156,21 @@ export const SPEC_SHAPES: Readonly<Record<ChartType, SpecShape>> = {
     channels: ['dimensions', 'measures', 'series'],
     requiredChannels: ['dimensions', 'measures'],
     hasMode: false,
-    hasSorts: true,
+    sorts: SORTS,
     options: { area: BOOL, stacked: BOOL, smooth: BOOL, showPoints: BOOL, showLegend: BOOL },
   },
   KPI: {
     channels: ['measures'],
     requiredChannels: ['measures'],
     hasMode: false,
-    hasSorts: false,
+    sorts: null,
     options: { target: { kind: 'numberOrNull' } },
   },
   PIE: {
     channels: ['dimensions', 'measures'],
     requiredChannels: ['dimensions', 'measures'],
     hasMode: false,
-    hasSorts: false,
+    sorts: null,
     options: { donut: BOOL, showPercent: BOOL },
   },
   // Rows are `dimensions`, columns are `series`.
@@ -160,7 +178,7 @@ export const SPEC_SHAPES: Readonly<Record<ChartType, SpecShape>> = {
     channels: ['dimensions', 'measures', 'series'],
     requiredChannels: ['dimensions', 'measures'],
     hasMode: false,
-    hasSorts: true,
+    sorts: { max: MAX_PIVOT_SORTS, directionOnly: true },
     options: {
       showRowTotals: BOOL,
       showColumnTotals: BOOL,
@@ -168,6 +186,7 @@ export const SPEC_SHAPES: Readonly<Record<ChartType, SpecShape>> = {
       showSubtotals: BOOL,
       pageSize: { kind: 'enum', values: [20, 50, 100] },
     },
+    queryOptions: ['showRowTotals', 'showColumnTotals', 'showGrandTotal', 'showSubtotals'],
   },
 }
 
@@ -189,9 +208,19 @@ export const TABLE_CHANNEL_LIMITS: Readonly<Record<TableMode, ChannelLimits>> = 
   AGGREGATE: { columns: { min: 0, max: 0 }, dimensions: { min: 0, max: 10 }, measures: { min: 0, max: 20 } },
 }
 
-/** Whether `type` supports `sorts` in the contract (`SPEC_SHAPES[type].hasSorts`). */
+/** What `sorts` of `type` may hold; `null` when the type has none. */
+export function sortRuleOf(type: ChartType): SortRule | null {
+  return SPEC_SHAPES[type].sorts
+}
+
+/** Whether `type` supports `sorts` in the contract. */
 export function supportsSorts(type: ChartType): boolean {
-  return SPEC_SHAPES[type].hasSorts
+  return sortRuleOf(type) !== null
+}
+
+/** The `options` of `type` that change the query result; `[]` when all are display-only. */
+export function queryOptionsOf(type: ChartType): readonly string[] {
+  return SPEC_SHAPES[type].queryOptions ?? []
 }
 
 /** R16: chart types where a series dimension requires exactly one measure. */
@@ -199,6 +228,8 @@ export const SERIES_SINGLE_MEASURE_TYPES: readonly ChartType[] = ['BAR', 'LINE']
 
 /** The part of a chart spec that R12 checks sort keys against. */
 export interface SortSelection {
+  /** Absent: a type that can sort by measures. */
+  chartType?: ChartType
   mode?: TableMode
   columns?: readonly Pick<ColumnRef, 'fieldId'>[]
   dimensions?: readonly Pick<Dimension, 'fieldId'>[]
@@ -209,7 +240,8 @@ export interface SortSelection {
 /**
  * R12: whether `sort` matches an item selected in `selection`.
  * In `DETAIL` mode, only unaggregated detail columns match; otherwise measures match by
- * `(fieldId, aggregation)` and dimensions / series match by `fieldId`.
+ * `(fieldId, aggregation)` and dimensions / series match by `fieldId`. Pivot tables cannot be sorted
+ * by a measure. That a pivot dimension is sorted only once is not checked here (it takes all keys).
  */
 export function sortMatchesSelection(
   selection: SortSelection,
@@ -219,6 +251,7 @@ export function sortMatchesSelection(
     return sort.aggregation === undefined && (selection.columns ?? []).some((c) => c.fieldId === sort.fieldId)
   }
   if (sort.aggregation !== undefined) {
+    if (selection.chartType && sortRuleOf(selection.chartType)?.directionOnly) return false
     return (selection.measures ?? []).some((m) => m.fieldId === sort.fieldId && m.aggregation === sort.aggregation)
   }
   return [...(selection.dimensions ?? []), ...(selection.series ?? [])].some((d) => d.fieldId === sort.fieldId)

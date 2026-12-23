@@ -1,0 +1,30 @@
+{
+  "description": "同一个字段既在行又在列，时间粒度不同也算重复",
+  "expect": {
+    "path": "series[0]",
+    "reason": "DUPLICATE_FIELD"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "PIVOT",
+    "dimensions": [
+      {
+        "fieldId": 102,
+        "timeGrain": "YEAR"
+      }
+    ],
+    "series": [
+      {
+        "fieldId": 102,
+        "timeGrain": "MONTH"
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}

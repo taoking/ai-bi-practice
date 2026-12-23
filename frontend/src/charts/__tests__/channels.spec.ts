@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChartType } from '../../api/types'
 import { CHANNEL_LIMITS, TABLE_CHANNEL_LIMITS, TABLE_MODES, type ChannelLimits } from '../../spec/rules'
 import { chartTypes, type AnyChartTypeModule, type ChannelDef } from '../index'
+import { pivotModule } from '../pivot'
 
 /** Limits of the zones shown, as `{ key: { min, max } }`; channels that must stay empty are left out. */
 function shown(limits: ChannelLimits): ChannelLimits {
@@ -15,7 +16,8 @@ function asLimits(channels: readonly ChannelDef[]): ChannelLimits {
   return Object.fromEntries(channels.map((c) => [c.key, { min: c.min, max: c.max }]))
 }
 
-const modules = chartTypes.list().map((m) => [m.type, m] as [ChartType, AnyChartTypeModule])
+// The pivot module is written but not registered yet (#440).
+const modules = [...chartTypes.list(), pivotModule].map((m) => [m.type, m] as [ChartType, AnyChartTypeModule])
 
 describe('chart type modules: channels vs. the contract', () => {
   it('has the Sprint 2 modules registered so far', () => {
