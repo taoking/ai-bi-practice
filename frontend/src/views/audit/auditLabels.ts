@@ -28,6 +28,7 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   DATASOURCE_CREATED: '新建数据源',
   DATASOURCE_UPDATED: '修改数据源',
   DATASOURCE_WRITE_RISK_ACKNOWLEDGED: '确认写权限风险',
+  DATASOURCE_ACCESS_CHANGED: '修改数据源使用授权',
   DATASOURCE_DELETED: '删除数据源',
   DATASOURCE_SYNC_STARTED: '开始同步元数据',
   DATASOURCE_SYNC_FINISHED: '同步元数据结束',
@@ -135,6 +136,13 @@ const changes: Format = (v) => {
     .join('；')
 }
 
+/** `[{ id, username }]` → `a、b`. At most 50 are listed; the total is in a key of its own. */
+const users: Format = (v) => {
+  if (!Array.isArray(v)) return rawText(v)
+  if (v.length === 0) return '无'
+  return v.map((u) => (isObject(u) && typeof u.username === 'string' ? u.username : rawText(u))).join('、')
+}
+
 const KIND_LABELS: Readonly<Record<DatasetKind, string>> = { TABLE: '单表', SQL: 'SQL' }
 
 /** The `details` keys of the contract: label, and how to show the value when raw is not enough. */
@@ -154,6 +162,13 @@ const DETAILS: Readonly<Record<string, readonly [label: string, format?: Format]
   privilegeLevel: ['权限检查结果', enumText(PRIVILEGE_LABELS)],
   changes: ['连接信息变化', changes],
   findingCount: ['写权限项数'],
+  // The modes are shown raw until the access panel (#490) brings their texts.
+  accessModeFrom: ['原使用范围'],
+  accessModeTo: ['新使用范围'],
+  addedUsers: ['增加的用户', users],
+  removedUsers: ['移除的用户', users],
+  addedCount: ['增加的用户数'],
+  removedCount: ['移除的用户数'],
   trigger: ['触发方式', enumText({ MANUAL: '手动', AUTO: '新建后自动' })],
   runId: ['同步批次'],
   result: ['结果', enumText({ SUCCEEDED: '成功', FAILED: '失败' })],

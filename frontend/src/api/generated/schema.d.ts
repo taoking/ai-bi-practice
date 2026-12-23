@@ -155,7 +155,7 @@ export interface paths {
          * @description 可改显示名和角色；用户名不能改（请求里出现时忽略）。
          *     - 管理员把自己的角色改成非 ADMIN → 400 `VALIDATION_FAILED`（`field = role`，`code = SELF_OPERATION`，"不能对自己执行此操作"）。
          *     - 结果会让系统没有启用的 ADMIN → 409 `LAST_ADMIN`（并发安全，见《数据模型》§3.1）。
-         *     - 角色变更从该用户的下一个请求起生效。
+         *     - 角色变更从该用户的下一个请求起生效。数据源授权（`DatasourceGrant`）不随角色变化：EDITOR 改成 VIEWER 时授权保留但不生效，改回来就恢复。
          *     顺序：400 → 403 → 404 → 409 `VERSION_CONFLICT` → 400 `SELF_OPERATION` → 409 `LAST_ADMIN`。
          */
         put: operations["updateUser"];
@@ -163,6 +163,7 @@ export interface paths {
         /**
          * 删除用户
          * @description 顺序：404 → 删除自己 400 `VALIDATION_FAILED`（`SELF_OPERATION`）→ 名下有数据源、数据集、图表或仪表盘 409 `RESOURCE_IN_USE`（`details.references` 列出资源，前端提示改用禁用）→ 409 `LAST_ADMIN`。
+         *     他得到的数据源授权一起删除，不另记审计；他发出的授权照样有效。
          */
         delete: operations["deleteUser"];
         options?: never;
@@ -241,7 +242,7 @@ export interface paths {
         };
         /**
          * 数据源列表
-         * @description EDITOR 只读可见（新建数据集时选数据源）。不返回密码。
+         * @description EDITOR 只读可见（新建数据集时选数据源），**只列出他有使用授权的**，没有授权的不出现，`total` 也不算。不返回密码。
          */
         get: operations["listDatasources"];
         put?: never;
@@ -254,7 +255,7 @@ export interface paths {
          *     4. 连不上 → 422 `DATASOURCE_CONNECTION_FAILED`（`details.reason`）；MySQL / MariaDB 在会话初始化前探测版本，检测到目标厂商与所选 `type` 不匹配（`MYSQL` 连 MariaDB 或 `MARIADB` 连 MySQL）→ `reason = VENDOR_MISMATCH`；MySQL / MariaDB 且时区不是 `UTC` 而服务器没装时区表 → 同一错误码，`reason = TIMEZONE_UNSUPPORTED`。
          *     5. 检测为 `SUPERUSER` → 422 `DATASOURCE_SUPERUSER_FORBIDDEN`（`details` 为 `PrivilegeDetails`）。
          *     6. 检测为 `WRITABLE` / `UNKNOWN` 且 `acknowledgeWriteRisk` 不为 true → 422 `DATASOURCE_WRITE_RISK_UNACKNOWLEDGED`（`details.findings`）；为 true 时保存，并记录确认人和确认时间。
-         *     7. 成功：密码加密保存；Sprint 3 起自动触发一次元数据同步（异步，不影响本次响应和 `version`）。
+         *     7. 成功：使用范围固定为 `accessMode = GRANTED`、名单为空，也就是只有 ADMIN 能用，之后用 `updateDatasourceAccess` 授权（请求里带 `accessMode` 时忽略）；密码加密保存；Sprint 3 起自动触发一次元数据同步（异步，不影响本次响应和 `version`）。
          */
         post: operations["createDatasource"];
         delete?: never;
@@ -300,6 +301,7 @@ export interface paths {
         /**
          * 数据源详情
          * @description 不返回密码，只返回 `passwordSet: true`。
+         *     顺序：404 → 403 `DATASOURCE_NOT_GRANTED`。
          */
         get: operations["getDatasource"];
         /**
@@ -308,15 +310,48 @@ export interface paths {
          *     - 只改名称、描述、时区：不重新做只读检测（改时区时，MySQL / MariaDB 非 UTC 仍要连库检查目标、前置探测厂商匹配并检查时区表；厂商不匹配返回 422 `DATASOURCE_CONNECTION_FAILED`，`reason = VENDOR_MISMATCH`）。
          *     - 改了连接信息（主机、端口、库名、用户名、密码）：重新连接测试和只读检测，规则同新建的第 3～6 步，之前的确认不沿用；成功后旧连接池在事务提交后关闭（US-14）。
          *     - **连接目标改了必须重新填写密码**（US-10，#73）：`host`、`port`、`database`、`username` 任一与已存的值不同，而 `password` 为空（不填、`null` 或空串）→ 400 `VALIDATION_FAILED`（`fieldErrors: [{field: password, code: REENTRY_REQUIRED, message: "类型、主机、端口、库名或用户名已改变，请重新输入密码"}]`），不解密、不连库。按原样逐字符比较，不做大小写、DNS 等归一化；改回原值后不再要求。
+         *     - 不改使用授权：`accessMode` 是只读字段，请求里出现时忽略；要改用 `updateDatasourceAccess`。两个接口共用同一个 `version`。
          *     顺序：400（字段格式）→ 403 → 404 → 400 `IMMUTABLE` → 409 `VERSION_CONFLICT` → 400 `REENTRY_REQUIRED` → 409 `DUPLICATE_NAME` → 422 系列。`IMMUTABLE`（`type` 与原值不同，`fieldErrors: [{field: type, code: IMMUTABLE}]`）要先读出原值才能判断，所以在 404 之后、版本检查之前（数据源不存在时先得到 404）；得到它时不再比较连接目标。系统写入的同步状态不影响 `version`（PRD §2.7）。
          */
         put: operations["updateDatasource"];
         post?: never;
         /**
          * 删除数据源
-         * @description 被数据集引用 → 409 `RESOURCE_IN_USE`（`details.references`）。删除后连接池关闭，同步来的表结构一起删除。
+         * @description 被数据集引用 → 409 `RESOURCE_IN_USE`（`details.references`）。删除后连接池关闭，同步来的表结构和授权名单一起删除。
          */
         delete: operations["deleteDatasource"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/datasources/{id}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 数据源的使用授权
+         * @description 返回使用范围和授权名单（US-95），只有 ADMIN 能看。名单不分页（最多 500 人），`accessMode = ALL_EDITORS` 时也照样返回：名单保留，只是不起作用。
+         *     同一个面板里"已经公开的内容"用 `GET /api/charts?datasourceId=` 和 `GET /api/dashboards?datasourceId=` 取。
+         */
+        get: operations["getDatasourceAccess"];
+        /**
+         * 修改数据源的使用授权
+         * @description 只有 ADMIN 能改。整体替换：一次提交使用范围和完整名单，从用户的**下一个请求**起生效，不影响正在执行的请求。
+         *     - `version` 是数据源的 `version`，成功后加 1，`updatedAt` 更新；没有任何变化的保存也一样，也写一条审计。
+         *     - 名单里原来就有、这次仍在的授权不动，保留原来的授权人和时间；只插入新加的，删除去掉的。
+         *     - 名单里的用户必须存在；**新加的**必须是 EDITOR（被禁用的 EDITOR 可以加）。原来就在名单里、现在已不是 EDITOR 的可以留着。
+         *     - `accessMode = ALL_EDITORS` 时名单照样保存，只是不起作用，改回 `GRANTED` 就恢复。
+         *     - 撤销授权不会收回已经发布的内容：已保存的图表、仪表盘筛选器和联动仍对所有登录用户开放。
+         *     - 写审计 `DATASOURCE_ACCESS_CHANGED`。
+         *     顺序：400（字段格式）→ 403 → 404 → 409 `VERSION_CONFLICT` → 400（`userIds[i]`：`DUPLICATE` 同一个用户出现两次；`NOT_FOUND` 用户不存在；`INVALID_VALUE` 新加的不是 EDITOR，"只能授权给编辑者"）。保存途中名单里的用户被删除，也是 400 `NOT_FOUND`；数据源被别人改了是 409，被删了是 404。
+         */
+        put: operations["updateDatasourceAccess"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -358,6 +393,7 @@ export interface paths {
         /**
          * 表结构树：表列表
          * @description 返回最近一次同步得到的表和视图，不分页，按 schema、表名排序。从未同步过时返回空列表（前端提示"请先让管理员同步元数据"）。前端表结构树可一次取全量在本地按与 `q` 相同口径过滤，不必每次输入都重发请求。
+         *     顺序：404 → 403 `DATASOURCE_NOT_GRANTED`。
          */
         get: operations["listSourceTables"];
         put?: never;
@@ -379,6 +415,7 @@ export interface paths {
          * 表结构树：字段列表
          * @description 返回一张表在最近一次同步时的字段，按列序。表不在元数据里 → 404（`resourceType = TABLE`）。
          *     缺少必需参数 `schema` / `table` → 400 `BAD_REQUEST`；空串、超过 255 个 Unicode 码点或含 NUL 字符 → 400 `VALIDATION_FAILED`（注解校验先于角色校验，见 PRD §2.5）。
+         *     顺序：404 `DATASOURCE` → 403 `DATASOURCE_NOT_GRANTED` → 404 `TABLE`。没有授权时不能借 404 试出表是否存在。
          */
         get: operations["listSourceColumns"];
         put?: never;
@@ -404,6 +441,7 @@ export interface paths {
          *     - 表在元数据里但源库已删除 → 502 `QUERY_FAILED`，提示重新同步元数据。
          *     - `UNKNOWN` 类型的列值为 null，前端显示"[不支持的类型]"。
          *     - `schema` / `table` 缺失 → 400 `BAD_REQUEST`；空串或超过 255 个 Unicode 码点 → 400 `VALIDATION_FAILED`（注解校验先于角色校验，见 PRD §2.5）。
+         *     - 顺序：404 `DATASOURCE` → 403 `DATASOURCE_NOT_GRANTED` → 404 `TABLE`；没有列的表也先判断授权。
          *     实现位置：dataset 模块的 `TablePreviewController`（《架构》§2.6.1）。
          */
         get: operations["previewSourceTable"];
@@ -424,7 +462,7 @@ export interface paths {
         };
         /**
          * 数据集列表
-         * @description 分页、排序、搜索按 PRD §2.6。
+         * @description 分页、排序、搜索按 PRD §2.6。EDITOR 只看到所在数据源有使用授权的数据集，**自己建的也一样**，没有授权的不出现，`total` 也不算。
          */
         get: operations["listDatasets"];
         put?: never;
@@ -433,6 +471,7 @@ export interface paths {
          * @description 选数据源上的一张表建数据集；字段按同步来的元数据生成，默认值见 US-30（数值类型为度量 + `SUM`，其他为维度，`UNKNOWN` 隐藏）。
          *     - 数据源不存在 → 404（`resourceType = DATASOURCE`）；表不在元数据里（含从未同步）→ 404（`resourceType = TABLE`）。
          *     - 名称允许重名。
+         *     - 顺序：404 `DATASOURCE` → 403 `DATASOURCE_NOT_GRANTED` → 404 `TABLE`。
          */
         post: operations["createTableDataset"];
         delete?: never;
@@ -495,6 +534,7 @@ export interface paths {
         /**
          * 数据集详情
          * @description 返回全部字段（含隐藏的）。SQL 数据集的 `sql` 字段**只对 ADMIN 返回**，EDITOR 的响应里没有这个字段。
+         *     顺序：404 → 403 `DATASOURCE_NOT_GRANTED`，自己建的也一样。
          */
         get: operations["getDataset"];
         /**
@@ -502,13 +542,14 @@ export interface paths {
          * @description 所有者或 ADMIN 可改：名称、描述、字段的显示名 / 角色 / 默认聚合 / 是否隐藏 / 描述。SQL 数据集的 SQL 不在这里改（见 `PUT /api/datasets/{id}/sql`）。
          *     - `fields` 填了就必须恰好包含每个字段各一次，否则 400；角色与默认聚合的组合不合法 → 400（`fieldErrors` 指向 `fields[i].defaultAggregation`）。
          *     - 改显示名、隐藏字段不影响已有图表（图表按字段 ID 引用）。
-         *     顺序：400 → 403 角色 → 404 → 403 所有者 → 409 `VERSION_CONFLICT` → 业务 400。
+         *     顺序：400 → 403 角色 → 404 → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED` → 409 `VERSION_CONFLICT` → 业务 400。
          */
         put: operations["updateDataset"];
         post?: never;
         /**
          * 删除数据集
          * @description 所有者或 ADMIN 可删。被图表或仪表盘筛选器引用 → 409 `RESOURCE_IN_USE`（Sprint 3 由外键兜底，不带列表；Sprint 4 起带 `details.references`，US-72）。
+         *     顺序：404 → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED` → 409。授权被撤销后，自己建的数据集也删不掉，由 ADMIN 处理。
          */
         delete: operations["deleteDataset"];
         options?: never;
@@ -548,7 +589,7 @@ export interface paths {
         };
         /**
          * 数据集预览
-         * @description 返回前 100 行，列为未隐藏的字段（列头用显示名）。不排序，按数据库返回的顺序（同表预览）。所有字段均隐藏（或来源表无列）时，直接返回 200 空 `columns` / `rows`，不查源库（《架构》§2.6.1）。SQL 数据集就是子查询的前 100 行，SQL 每次重新校验（不再通过 → 422 `SQL_NOT_ALLOWED`）。
+         * @description 返回前 100 行，列为未隐藏的字段（列头用显示名）。不排序，按数据库返回的顺序（同表预览）。所有字段均隐藏（或来源表无列）时，直接返回 200 空 `columns` / `rows`，不查源库（《架构》§2.6.1）。没有使用授权 → 403 `DATASOURCE_NOT_GRANTED`，紧跟在 404 之后判断，全部字段隐藏时也一样。SQL 数据集就是子查询的前 100 行，SQL 每次重新校验（不再通过 → 422 `SQL_NOT_ALLOWED`）。
          *     `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
          *     SQL 数据集的 SQL 重新校验不通过时（422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`），位置、函数名和原因只有 ADMIN 能看到，其他角色只有通用提示（见 `SqlParseErrorDetails`，#380）。
          */
@@ -571,6 +612,7 @@ export interface paths {
         /**
          * 字段取值
          * @description 返回字段的去重非空值，升序，最多 1000 个（`BI_FIELD_VALUES_LIMIT`），超过时 `truncated = true`。用于图表编辑器的筛选设置。VIEWER → 403（VIEWER 用仪表盘筛选器取值接口）。
+         *     - 没有使用授权 → 403 `DATASOURCE_NOT_GRANTED`，在数据集 404 之后、字段 404 之前判断。
          *     - 字段不属于该数据集 → 404（`resourceType = DATASET_FIELD`）。
          *     - `UNKNOWN` 类型的字段 → 400 `VALIDATION_FAILED`（`field = fieldId`，`code = TYPE_MISMATCH`）。
          *     - `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
@@ -594,13 +636,16 @@ export interface paths {
         };
         /**
          * 图表列表
-         * @description 所有角色可见。另显示图表类型和数据集名称。
+         * @description 所有角色可见，包括没有数据源使用授权的。另显示图表类型和数据集名称。
+         *     `datasourceId` 只有 ADMIN 能带，其他角色带了 → 403 `FORBIDDEN`（在 400 之后判断；不带这个参数时不会有 403）。
          */
         get: operations["listCharts"];
         put?: never;
         /**
          * 新建图表
-         * @description 保存前按 `ChartSpec` 的规则 R1～R19 校验规格，不通过 → 422 `CHART_SPEC_INVALID`（`details.path`、`details.reason`）。可以用别人的数据集。
+         * @description 保存前按 `ChartSpec` 的规则 R1～R19 校验规格，不通过 → 422 `CHART_SPEC_INVALID`（`details.path`、`details.reason`）。可以用别人的数据集，但要有数据源的使用授权。
+         *     顺序：400 → 403 角色 → 422（规则 R1～R3：规格解析不了、数据集不存在）→ 403 `DATASOURCE_NOT_GRANTED` → 422（R4～R19）。
+         *     保存后所有登录用户都能看到这张图的数据，包括没有该数据源授权的人。
          */
         post: operations["createChart"];
         delete?: never;
@@ -621,6 +666,7 @@ export interface paths {
         /**
          * 图表编辑器即时取数
          * @description 对未保存的规格取数（US-49）。只对 ADMIN、EDITOR 开放；VIEWER 只能取已保存图表的数据。POST 是因为规格放在请求体里；它不产生写操作。
+         *     没有数据源的使用授权 → 403 `DATASOURCE_NOT_GRANTED`，在规则 R3 之后、R4 之前判断（见 `ChartSpec`），借报错试不出字段。
          *     规格不合法 → 422 `CHART_SPEC_INVALID`；SQL 数据集的 SQL 每次重新校验。
          *     透视表的列（含度量）超过 200 → 422 `PIVOT_TOO_MANY_COLUMNS`，要先查一次数据库才知道，规格本身没有错。
          *     `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。透视表自己的三种报错除外：所有角色看到同一句提示。
@@ -645,6 +691,7 @@ export interface paths {
         /**
          * 查看未保存规格生成的 SQL
          * @description 返回图表编辑器当前规格会生成的 SQL 和绑定的参数值（US-94），**只生成、不执行**，不连接数据源。POST 是因为规格放在请求体里；它不产生写操作，但同样要带 CSRF Token。
+         *     - 没有数据源的使用授权 → 403 `DATASOURCE_NOT_GRANTED`。
          *     - EDITOR 只能看单表数据集的；规格用的是 SQL 数据集 → 403 `FORBIDDEN`，`message` 为"SQL 数据集的查询语句只有管理员能查看"。
          *     - 校验顺序、返回内容见 `GeneratedSql`。
          */
@@ -664,18 +711,19 @@ export interface paths {
         };
         /**
          * 图表详情
-         * @description 所有角色可见，含规格。
+         * @description 所有角色可见，含规格（包括筛选条件的值）和数据集名称，没有数据源使用授权的也能看。
          */
         get: operations["getChart"];
         /**
          * 修改图表
-         * @description 所有者或 ADMIN 可改。顺序：400 → 403 角色 → 404 → 403 所有者 → 409 `VERSION_CONFLICT` → 422 `CHART_SPEC_INVALID`。
+         * @description 所有者或 ADMIN 可改。EDITOR 对**原来的**数据集和**规格里的**数据集都要有使用授权，换数据集时两个都查；只改名称、描述也要，因为保存会重新校验整份规格。
+         *     顺序：400 → 403 角色 → 404 → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED`（原来的数据集）→ 409 `VERSION_CONFLICT` → 422 `CHART_SPEC_INVALID`（规则 R1～R3）→ 403 `DATASOURCE_NOT_GRANTED`（规格里的数据集）→ 422（R4～R19）。
          */
         put: operations["updateChart"];
         post?: never;
         /**
          * 删除图表
-         * @description 所有者或 ADMIN 可删。被仪表盘引用 → 409 `RESOURCE_IN_USE`（Sprint 4 起带引用列表）。
+         * @description 所有者或 ADMIN 可删。被仪表盘引用 → 409 `RESOURCE_IN_USE`（Sprint 4 起带引用列表）。不涉及数据，没有数据源使用授权也能删自己的。
          */
         delete: operations["deleteChart"];
         options?: never;
@@ -693,6 +741,7 @@ export interface paths {
         /**
          * 取已保存图表的数据
          * @description 按已保存的规格取数，所有角色可用。规格每次执行都重新跑 R1～R19 校验（含按当前 `BI_QUERY_MAX_ROWS` 检查 R11，以及 SQL 数据集改 SQL 后字段类型变化等）：不再合法 → 422 `CHART_SPEC_INVALID`。
+         *     没有数据源使用授权的 EDITOR 照常能取；失败时的 `message` 和 `details` 与 VIEWER 相同（见 `QueryFailedDetails`）。
          *     透视表的列（含度量）超过 200 → 422 `PIVOT_TOO_MANY_COLUMNS`。数据变多后，原来能画的透视表也可能变成这样。
          *     `QUERY_FAILED` 对 VIEWER 只返回通用提示"图表取数失败，请联系图表所有者"（PRD §2.4）；SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。透视表自己的三种报错除外：所有角色看到同一句提示。
          *     SQL 数据集的 SQL 重新校验不通过时（422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`），位置、函数名和原因只有 ADMIN 能看到，其他角色只有通用提示（见 `SqlParseErrorDetails`，#380）。
@@ -716,6 +765,7 @@ export interface paths {
         /**
          * 查看已保存图表生成的 SQL
          * @description 返回已保存规格**按当前配置会生成**的 SQL 和绑定的参数值（US-94），只生成、不执行，不连接数据源。不是某次历史查询的 SQL。
+         *     - 没有数据源的使用授权 → 403 `DATASOURCE_NOT_GRANTED`，**同一张图取数是 200**：SQL 里有表名和列名。自己的图表也一样。
          *     - EDITOR 可以看别人图表的 SQL（没有所有者校验），但只能看单表数据集的；SQL 数据集的图表 → 403 `FORBIDDEN`，`message` 为"SQL 数据集的查询语句只有管理员能查看"。
          *     - 规格每次都重新跑 R1～R19 校验，不再合法 → 422 `CHART_SPEC_INVALID`。
          *     - 校验顺序、返回内容见 `GeneratedSql`。
@@ -739,12 +789,14 @@ export interface paths {
         /**
          * 仪表盘列表
          * @description 所有角色可见。
+         *     `datasourceId` 只有 ADMIN 能带，其他角色带了 → 403 `FORBIDDEN`（在 400 之后判断；不带这个参数时不会有 403）。
          */
         get: operations["listDashboards"];
         put?: never;
         /**
          * 新建仪表盘
          * @description 可以放别人的图表。布局和筛选器的业务校验见 `DashboardWriteFields`（违反 → 400）。
+         *     没有数据源的使用授权时，可以放别人的图表，但不能给它的数据集加筛选器、开联动（400，`code = NOT_GRANTED`）。
          */
         post: operations["createDashboard"];
         delete?: never;
@@ -769,13 +821,14 @@ export interface paths {
          * 修改仪表盘
          * @description 所有者或 ADMIN 可改：名称、描述、布局（含联动配置）、筛选器配置。整体替换（`layout`、`filters` 必填）。从布局里移除图表块不会删除图表本身。
          *     "从仪表盘新建图表"后，前端用这个接口把新图表加到最下方（US-62）。
+         *     没有数据源的使用授权时，已有的筛选器、联动可以原样保留、减少，也可以改名、挪布局，但不能新增或扩大作用范围（400，`code = NOT_GRANTED`，见 `DashboardWriteFields`）。
          *     顺序：400 → 403 角色 → 404 → 403 所有者 → 409 `VERSION_CONFLICT` → 业务 400（`DashboardWriteFields`）。
          */
         put: operations["updateDashboard"];
         post?: never;
         /**
          * 删除仪表盘
-         * @description 所有者或 ADMIN 可删。仪表盘不会被其他资源引用，可以直接删除（图表本身不删）。
+         * @description 所有者或 ADMIN 可删。仪表盘不会被其他资源引用，可以直接删除（图表本身不删）。不涉及数据，没有数据源使用授权也能删自己的。
          */
         delete: operations["deleteDashboard"];
         options?: never;
@@ -799,6 +852,7 @@ export interface paths {
          *     - 筛选值的处理见 `DashboardChartDataRequest`：不属于该仪表盘的筛选器 → 400；属于但不作用于这张图表的 → 忽略，ID 放进响应的 `ignoredFilterIds`。VIEWER 只能通过已配置的筛选器和所有者开启了联动的图表影响结果，不能传任意过滤条件。
          *     - 联动条件（US-64）的处理见 `DashboardChartDataRequest.crossFilters`：来源图不在该仪表盘上、字段不是所有者确认过的 → 400；来源图没开联动、联动已停用、不作用于这张图表 → 忽略，来源图的 ID 放进响应的 `ignoredCrossFilterChartIds`。
          *     - 筛选条件、联动条件与图表自身的过滤条件 AND 合并后，经同一条查询链路执行。
+         *     - 没有数据源使用授权的 EDITOR 照常能取；失败时的 `message` 和 `details` 与 VIEWER 相同（见 `QueryFailedDetails`）。
          *     - 透视表的列（含度量）超过 200 → 422 `PIVOT_TOO_MANY_COLUMNS`。
          *     - `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`，VIEWER 只有通用提示（见 `QueryFailedDetails`，#355）。透视表自己的三种报错除外：所有角色看到同一句提示。
          *     - SQL 数据集的 SQL 重新校验不通过时（422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`），位置、函数名和原因只有 ADMIN 能看到，其他角色只有通用提示（见 `SqlParseErrorDetails`，#380）。
@@ -825,6 +879,7 @@ export interface paths {
          *     - **前端传法与取数不同**：取数只传作用于这张图表的筛选器；查看 SQL 要传仪表盘上**全部**有值的筛选器，不作用于这张图表的由后端放进 `ignoredFilterIds`，弹窗据此说明"这些筛选器不作用于本图表"。它们不进入 SQL，不影响 `sql`、`params` 和 `sqlSha256`。联动条件同样传**全部**当前的选择，但不传来源图就是这张图表自己的那一项（传了 → 400）；不作用于这张图表的放进 `ignoredCrossFilterChartIds`。
          *     - 查看 SQL 的响应不触发仪表盘重新拉取：`ignoredFilterIds`、`ignoredCrossFilterChartIds` 非空是正常情况；筛选器已被删除、来源图已被移除等返回 400 时，只在弹窗里显示错误。
          *     - 仪表盘不存在 → 404（`DASHBOARD`）；图表不在这个仪表盘上 → 404（`CHART`）。
+         *     - 没有数据源的使用授权 → 403 `DATASOURCE_NOT_GRANTED`，同一张卡片取数是 200。
          *     - VIEWER 能取数但不能看 SQL → 403。EDITOR 只能看单表数据集的图表；SQL 数据集的图表 → 403 `FORBIDDEN`，`message` 为"SQL 数据集的查询语句只有管理员能查看"。
          *     - 校验顺序、返回内容见 `GeneratedSql`。
          */
@@ -847,6 +902,7 @@ export interface paths {
          * @description 返回筛选器绑定字段的去重非空值，规则同字段取值接口。所有能看仪表盘的角色可用，只能取该仪表盘已配置的筛选器。
          *     - 筛选器不在这个仪表盘上 → 404（`DASHBOARD_FILTER`）。
          *     - `DATE_RANGE` 类型的筛选器 → 400 `VALIDATION_FAILED`（`field = filterId`，`code = TYPE_MISMATCH`）。
+         *     - 没有数据源使用授权的 EDITOR 照常能取；失败时的 `message` 和 `details` 与 VIEWER 相同（见 `QueryFailedDetails`）。候选值不受图表自身筛选条件的限制，是该字段的全部取值。
          *     - `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`，VIEWER 只有通用提示（见 `QueryFailedDetails`，#355）。
          *     - SQL 数据集的 SQL 重新校验不通过时（422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`），位置、函数名和原因只有 ADMIN 能看到，其他角色只有通用提示（见 `SqlParseErrorDetails`，#380）。
          */
@@ -911,7 +967,7 @@ export interface components {
          */
         Role: "ADMIN" | "EDITOR" | "VIEWER";
         /**
-         * @description 错误码（PRD §2.4，共 33 个）。只能新增，不能改已有错误码的含义和 HTTP 状态码。各错误码的 `details` 结构：
+         * @description 错误码（PRD §2.4，共 34 个）。只能新增，不能改已有错误码的含义和 HTTP 状态码。各错误码的 `details` 结构：
          *
          *     | HTTP | code | details |
          *     |---|---|---|
@@ -922,6 +978,7 @@ export interface components {
          *     | 403 | `ACCOUNT_DISABLED` | — |
          *     | 403 | `CSRF_INVALID` | — |
          *     | 403 | `FORBIDDEN` | — |
+         *     | 403 | `DATASOURCE_NOT_GRANTED` | — |
          *     | 404 | `NOT_FOUND` | `NotFoundDetails` |
          *     | 405 | `METHOD_NOT_ALLOWED` | —（响应带 `Allow` 头） |
          *     | 409 | `VERSION_CONFLICT` | `VersionConflictDetails` |
@@ -948,9 +1005,11 @@ export interface components {
          *     | 500 | `INTERNAL_ERROR` | — |
          *     | 502 | `BACKEND_UNAVAILABLE` | —（由 Nginx 返回） |
          *     | 504 | `GATEWAY_TIMEOUT` | —（由 Nginx 返回） |
+         *
+         *     `DATASOURCE_NOT_GRANTED` 的 `message` 固定为"你没有这个数据源的使用授权，请联系管理员"，不含数据源名称，也没有 `details`。用 403 而不是 404：图表详情本来就给出 `datasetId`，隐藏"存不存在"没有意义，404 还会让被撤销授权的人以为东西被删了。
          * @enum {string}
          */
-        ErrorCode: "BAD_REQUEST" | "VALIDATION_FAILED" | "UNAUTHENTICATED" | "BAD_CREDENTIALS" | "ACCOUNT_DISABLED" | "CSRF_INVALID" | "FORBIDDEN" | "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "VERSION_CONFLICT" | "RESOURCE_IN_USE" | "DUPLICATE_NAME" | "LAST_ADMIN" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE" | "DATASOURCE_CONNECTION_FAILED" | "DATASOURCE_SUPERUSER_FORBIDDEN" | "DATASOURCE_WRITE_RISK_UNACKNOWLEDGED" | "DATASOURCE_TARGET_FORBIDDEN" | "CHART_SPEC_INVALID" | "PIVOT_TOO_MANY_COLUMNS" | "SQL_PARSE_ERROR" | "SQL_NOT_ALLOWED" | "DATASET_FIELD_IN_USE" | "LOGIN_RATE_LIMITED" | "DATASOURCE_UNAVAILABLE" | "QUERY_FAILED" | "QUERY_BUSY" | "QUERY_TIMEOUT" | "CREDENTIAL_DECRYPT_FAILED" | "INTERNAL_ERROR" | "BACKEND_UNAVAILABLE" | "GATEWAY_TIMEOUT";
+        ErrorCode: "BAD_REQUEST" | "VALIDATION_FAILED" | "UNAUTHENTICATED" | "BAD_CREDENTIALS" | "ACCOUNT_DISABLED" | "CSRF_INVALID" | "FORBIDDEN" | "DATASOURCE_NOT_GRANTED" | "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "VERSION_CONFLICT" | "RESOURCE_IN_USE" | "DUPLICATE_NAME" | "LAST_ADMIN" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE" | "DATASOURCE_CONNECTION_FAILED" | "DATASOURCE_SUPERUSER_FORBIDDEN" | "DATASOURCE_WRITE_RISK_UNACKNOWLEDGED" | "DATASOURCE_TARGET_FORBIDDEN" | "CHART_SPEC_INVALID" | "PIVOT_TOO_MANY_COLUMNS" | "SQL_PARSE_ERROR" | "SQL_NOT_ALLOWED" | "DATASET_FIELD_IN_USE" | "LOGIN_RATE_LIMITED" | "DATASOURCE_UNAVAILABLE" | "QUERY_FAILED" | "QUERY_BUSY" | "QUERY_TIMEOUT" | "CREDENTIAL_DECRYPT_FAILED" | "INTERNAL_ERROR" | "BACKEND_UNAVAILABLE" | "GATEWAY_TIMEOUT";
         /** @description 所有 4xx、5xx 响应的统一结构（PRD §2.4）。不出现堆栈、驱动类名、密码、会话 ID。 */
         ErrorBody: {
             code: components["schemas"]["ErrorCode"];
@@ -969,7 +1028,7 @@ export interface components {
              * @example filters[0].values
              */
             field: string;
-            /** @description 字段级原因码。常用值：`REQUIRED`（缺失）、`SIZE`（长度或个数）、`PATTERN`（格式）、`RANGE`（数值范围）、`INVALID_VALUE`（取值不合法）、`IMMUTABLE`（创建后不能改）、`DUPLICATE`（列表里重复）、`NOT_FOUND`（引用的对象不存在）、`SELF_OPERATION`（不能对自己执行）、`TYPE_MISMATCH`（与字段类型不符）、`COLUMN_NAME_INVALID`（SQL 数据集列名为空或重复）、`REENTRY_REQUIRED`（数据源的连接目标改了，必须重新填写密码，`field = password`）。前端按 `field` 定位，显示 `message`，不依赖 `code` 的具体值。 */
+            /** @description 字段级原因码。常用值：`REQUIRED`（缺失）、`SIZE`（长度或个数）、`PATTERN`（格式）、`RANGE`（数值范围）、`INVALID_VALUE`（取值不合法）、`IMMUTABLE`（创建后不能改）、`DUPLICATE`（列表里重复）、`NOT_FOUND`（引用的对象不存在）、`SELF_OPERATION`（不能对自己执行）、`TYPE_MISMATCH`（与字段类型不符）、`COLUMN_NAME_INVALID`（SQL 数据集列名为空或重复）、`REENTRY_REQUIRED`（数据源的连接目标改了，必须重新填写密码，`field = password`）、`NOT_GRANTED`（没有数据源的使用授权，不能新增或扩大筛选器、联动，只在保存仪表盘时出现，见 `DashboardWriteFields`）。前端按 `field` 定位，显示 `message`，不依赖 `code` 的具体值。 */
             code: string;
             message: string;
         };
@@ -1076,6 +1135,8 @@ export interface components {
          *     | 单表数据集、表预览 | 数据库报错原文（去掉连接串和账号）+ `dbCode` | 同 ADMIN | 固定提示，没有 `details` |
          *     | SQL 数据集 | 数据库报错原文（同上）+ `dbCode`；新建、修改 SQL 和试运行另有 `line`、`position` | 固定提示 + `dbCode`，**没有** `line`、`position` | 固定提示，没有 `details` |
          *
+         *     **没有该数据源使用授权的 EDITOR 按 VIEWER 一列**（US-95）：他只会在已发布的图表和筛选器候选值上取数（`getChartData`、`getDashboardChartData`、`listDashboardFilterValues`），`message` 里没有数据库原文、错误码、schema 和表名。下面说的 EDITOR 都指有授权的。
+         *
          *     SQL 数据集对 EDITOR 的 `message`：有 `dbCode` 时为"SQL 数据集查询失败（数据库错误码 <dbCode>），请联系管理员处理"，没有时为"SQL 数据集查询失败，请联系管理员处理"。不看图表或数据集的所有者是谁。
          *     例外：透视表（`PIVOT`）的下面三种情况也返回 `QUERY_FAILED`，但不是数据库报错。所有角色的 `message` 相同，没有 `details`；按这个顺序检查，只报第一个：
          *
@@ -1090,7 +1151,7 @@ export interface components {
          *     不给 EDITOR 行号和位置：只有新建、修改 SQL 和试运行会提供，这些接口只有 ADMIN 能调用；EDITOR 看不到 SQL，拿到也没法用，却会透露 SQL 的行数和出错位置。
          */
         QueryFailedDetails: {
-            /** @description 数据库原始错误代码（PG SQLSTATE、MySQL / MariaDB 错误号；无错误号时用 SQLSTATE）。对 VIEWER 不返回。 */
+            /** @description 数据库原始错误代码（PG SQLSTATE、MySQL / MariaDB 错误号；无错误号时用 SQLSTATE）。对 VIEWER 和没有数据源使用授权的 EDITOR 不返回。 */
             dbCode?: string;
             /** @description 能拿到时才有，只在新建、修改 SQL 数据集和 SQL 试运行（都只有 ADMIN 能调用）的响应里出现。 */
             line?: number;
@@ -1267,6 +1328,39 @@ export interface components {
             userName: string;
             acknowledgedAt: components["schemas"]["Timestamp"];
         };
+        /**
+         * @description 数据源的使用范围（US-95）。`ALL_EDITORS`：所有编辑者可用，授权名单不起作用。`GRANTED`：只限名单里的编辑者，名单为空就是只有 ADMIN 能用。"使用"指看表结构、预览、建数据集、用它的数据集做图。新建的数据源是 `GRANTED`；v1.4 之前建的，升级后是 `ALL_EDITORS`。
+         * @enum {string}
+         */
+        DatasourceAccessMode: "ALL_EDITORS" | "GRANTED";
+        /** @description 一条使用授权。只有当前角色是 EDITOR 时才起作用。 */
+        DatasourceGrant: {
+            userId: components["schemas"]["Id"];
+            username: string;
+            displayName: string;
+            /** @description 用户**现在**的角色。不是 EDITOR 时这条授权不生效，前端标出来，如"当前是查看者，不生效"；改回 EDITOR 就恢复。 */
+            role: components["schemas"]["Role"];
+            /** @description 用户现在是否启用。 */
+            enabled: boolean;
+            /** @description 授权人的用户 ID。授权人可能已被删除，授权照样有效。 */
+            grantedById: components["schemas"]["Id"];
+            /** @description 授权人当时的用户名，之后不变。 */
+            grantedByName: string;
+            grantedAt: components["schemas"]["Timestamp"];
+        };
+        DatasourceAccessSettings: {
+            accessMode: components["schemas"]["DatasourceAccessMode"];
+            /** @description 授权名单，按用户名升序（不区分大小写）。`ALL_EDITORS` 时也返回，但不起作用。 */
+            grants: components["schemas"]["DatasourceGrant"][];
+            /** @description 数据源的 `version`，与 `Datasource.version` 是同一个值。 */
+            version: components["schemas"]["Version"];
+        };
+        DatasourceAccessUpdateRequest: {
+            accessMode: components["schemas"]["DatasourceAccessMode"];
+            /** @description 完整的授权名单，不是增量；空数组 = 清空名单。不填或为 null → 400（`REQUIRED`），超过 500 个 → 400（`SIZE`），同一个用户出现两次 → 400（`field = userIds[i]`，`code = DUPLICATE`）。 */
+            userIds: components["schemas"]["Id"][];
+            version: components["schemas"]["Version"];
+        };
         /** @enum {string} */
         SyncStatus: "NEVER" | "RUNNING" | "SUCCEEDED" | "FAILED";
         /** @description 元数据同步状态（US-16）。系统写入，不影响数据源的 `version` 和 `updatedAt`。`lastSucceededAt`、`tableCount`、`columnCount`、`truncated` 始终反映最近一次成功同步的结果（新同步 `RUNNING` 期间或失败 `FAILED` 后仍保留上次成功值，与表结构树展示内容一致；从未成功过时前三个字段不返回，`truncated` 为 `false`）。`RUNNING` 期间 `finishedAt` 与 `errorMessage` 不返回。 */
@@ -1312,6 +1406,8 @@ export interface components {
             /** @description 等级为 `WRITABLE` / `UNKNOWN` 时有，`READ_ONLY` 时为 null。 */
             writeRiskAcknowledgement?: components["schemas"]["WriteRiskAcknowledgement"] | null;
             sync: components["schemas"]["DatasourceSync"];
+            /** @description 谁能使用这个数据源。只读，用 `updateDatasourceAccess` 改。 */
+            accessMode: components["schemas"]["DatasourceAccessMode"];
             ownerId: components["schemas"]["Id"];
             ownerName: string;
             version: components["schemas"]["Version"];
@@ -1554,17 +1650,19 @@ export interface components {
         /**
          * @description 按当前配置会生成的参数化 SQL（US-94）。三个查看 SQL 的接口都返回它：`previewChartSql`、`getChartSql`、`getDashboardChartSql`。只生成、不执行，所以不会出现 502、503、504、`CREDENTIAL_DECRYPT_FAILED` 和 `PIVOT_TOO_MANY_COLUMNS`，数据源连不上时也能用。
          *
-         *     校验顺序（在通用的 403 `CSRF_INVALID`、401 之后；没有筛选值和联动条件的接口跳过第 4、8 步）：
+         *     校验顺序（在通用的 403 `CSRF_INVALID`、401 之后；没有筛选值和联动条件的接口跳过第 4、10 步）：
          *     1. 400：路径参数、请求体格式
          *     2. 403 `FORBIDDEN`：角色（VIEWER）
          *     3. 404：图表或仪表盘不存在、图表不在仪表盘上
          *     4. 400：筛选器不属于该仪表盘、重复传值，或作用于本图表的筛选值个数、JSON 形态不对；然后是联动条件（`DashboardChartDataRequest.crossFilters` 第 1～3 步，以及第 4 步里带时间粒度的值）
-         *     5. 422 `CHART_SPEC_INVALID`
-         *     6. 403 `FORBIDDEN`：EDITOR 且规格用的是 SQL 数据集，`message` 为"SQL 数据集的查询语句只有管理员能查看"，没有 `details`
-         *     7. 422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`（SQL 数据集的 SQL 重新校验不通过）
-         *     8. 400：筛选值、联动条件的值与字段类型不匹配
+         *     5. 422 `CHART_SPEC_INVALID`：规则 R1～R3（规格解析不了、数据集不存在）
+         *     6. 403 `DATASOURCE_NOT_GRANTED`：EDITOR 没有数据源的使用授权（US-95）
+         *     7. 422 `CHART_SPEC_INVALID`：规则 R4～R19
+         *     8. 403 `FORBIDDEN`：EDITOR 且规格用的是 SQL 数据集，`message` 为"SQL 数据集的查询语句只有管理员能查看"，没有 `details`
+         *     9. 422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`（SQL 数据集的 SQL 重新校验不通过）
+         *     10. 400：筛选值、联动条件的值与字段类型不匹配
          *
-         *     第 6 步的 403 排在 422 之后，与通用顺序不同：要先解析规格才知道用的是哪种数据集。它排在第 7 步之前，所以 EDITOR 被拒绝时得不到 SQL 的长度、指纹或解析错误。
+         *     第 6、8 步的 403 排在 422 之后，与通用顺序不同：要先解析规格才知道用的是哪个数据集。第 6 步排在第 7 步之前，没有授权的人不能借报错试探字段；第 8 步排在第 9 步之前，EDITOR 被拒绝时得不到 SQL 的长度、指纹或解析错误。
          *
          *     **透视表**取数时要执行多条语句（最多 8 条）。`sql`、`params`、`limit`、`sqlSha256` 是最细一级（格子）的那条，其余在 `additionalStatements` 里。上面的权限判断对全部语句只做一次。
          */
@@ -1687,6 +1785,8 @@ export interface components {
          * @description 图表规格（PRD US-40），前后端之间唯一的查询契约。前端只发规格，后端把它转成内部 IR（IR 不在契约里，ADR-002）。按 `chartType` 区分六种结构。
          *
          *     **校验**：请求体不是合法 JSON → 400 `BAD_REQUEST`；规格本身的任何问题（结构和语义）→ 422 `CHART_SPEC_INVALID`，`details.path` 指向出错位置，`details.reason` 取下表的原因码。后端按 R1→R19 的顺序检查，报出第一个问题。前后端共用的样例在 `docs/03-设计/spec-samples/`。
+         *
+         *     **数据源使用授权**（US-95）：`previewChart`、`previewChartSql`、`getChartSql`、`getDashboardChartSql`、`createChart`、`updateChart` 在 R3 之后、R4 之前判断，EDITOR 没有授权 → 403 `DATASOURCE_NOT_GRANTED`。所以规格解析不了、数据集不存在仍先报 422，而字段是否存在、类型是否匹配这些报错没有授权就看不到。取已保存图表的数据（`getChartData`、`getDashboardChartData`）不判断。
          *
          *     | 规则 | 内容 | reason |
          *     |---|---|---|
@@ -2020,7 +2120,7 @@ export interface components {
              * @default []
              */
             excludedChartIds?: components["schemas"]["Id"][];
-            /** @description 联动是否已停用：`fields` 与来源图当前可点击的维度不再相同。响应里总是有；读取时算出，不保存，请求里带了也忽略。只改图表的标题、样式、度量、筛选条件，或对调 X 轴和系列，不会停用。来源图没改、但数据集字段的类型变了，使可点击的维度变少或变多时，也会停用（例如汇总表的 `DECIMAL` 维度变成 `INTEGER`，就多了一个）；可点击的维度没变（例如 `STRING` 变成 `INTEGER`）不停用。停用后所有者按当前维度重新保存就恢复；图表维度或字段类型改回原样，也会自动恢复。 */
+            /** @description 联动是否已停用：`fields` 与来源图当前可点击的维度不再相同。响应里总是有；读取时算出，不保存，请求里带了也忽略。只改图表的标题、样式、度量、筛选条件，或对调 X 轴和系列，不会停用。来源图没改、但数据集字段的类型变了，使可点击的维度变少或变多时，也会停用（例如汇总表的 `DECIMAL` 维度变成 `INTEGER`，就多了一个）；可点击的维度没变（例如 `STRING` 变成 `INTEGER`）不停用。停用后所有者按当前维度重新保存就恢复。另有两种情况会**自动恢复**，仪表盘不用重新保存：图表的维度改回原样；数据集字段的类型改回原样。所以判断数据源使用授权时，已停用的联动按没有停用算（见 `DashboardWriteFields`）。 */
             readonly stale?: boolean;
         };
         /** @description 筛选器 ID，由前端生成（如 `crypto.randomUUID()`），同一仪表盘内唯一。 */
@@ -2075,11 +2175,22 @@ export interface components {
             createdAt: components["schemas"]["Timestamp"];
             updatedAt: components["schemas"]["Timestamp"];
         };
+        /** @description 这个仪表盘公开了指定数据源的哪些取值（US-95）。按 `listDashboards` 的 `datasourceId` 计算。 */
+        DashboardDatasourceUsage: {
+            /** @description 绑定该数据源的筛选器个数。 */
+            filterCount: number;
+            /** @description 来源图用该数据源、开了联动的图表个数，含已停用的。 */
+            crossFilterCount: number;
+            /** @description 其中已停用的个数。它们可能自动恢复，前端标出"已停用"，管理员仍要检查。 */
+            staleCrossFilterCount: number;
+        };
         DashboardSummary: {
             id: components["schemas"]["Id"];
             name: string;
             description?: components["schemas"]["Description"];
             chartCount: number;
+            /** @description 只在请求带了 `datasourceId` 时出现（只有 ADMIN 能带）。 */
+            datasourceUsage?: components["schemas"]["DashboardDatasourceUsage"];
             ownerId: components["schemas"]["Id"];
             ownerName: string;
             version: components["schemas"]["Version"];
@@ -2092,7 +2203,28 @@ export interface components {
             size: number;
             total: number;
         };
-        /** @description 新建和修改仪表盘共用的字段。业务校验（违反 → 400 `VALIDATION_FAILED`，`fieldErrors[].field` 指向具体位置）：`layout[i].chartId` 必须存在（`NOT_FOUND`）且不重复（`DUPLICATE`）；`x + w <= 12`（`RANGE`）；`filters[i].id` 不重复；`filters[i].datasetId` / `fieldId` 存在且字段属于该数据集（`NOT_FOUND`）；筛选器类型与字段类型兼容，`BOOLEAN` 字段不能多选（`TYPE_MISMATCH`）；`excludedChartIds` 都在 `layout` 里；`defaultValues` 个数和类型合法。联动配置（US-64）：`layout[i].crossFilter.fields` 不重复（`field = layout[i].crossFilter.fields[j]`，`DUPLICATE`），且与来源图当前可点击的维度或原来保存的相同（`field = layout[i].crossFilter.fields`，`INVALID_VALUE`）；`layout[i].crossFilter.excludedChartIds[k]` 都在 `layout` 里（`NOT_FOUND`）、不是来源图自己（`INVALID_VALUE`），重复的去重后保存。这些校验在角色、404、所有者、版本之后执行（《架构》§2.5.1）。 */
+        /**
+         * @description 新建和修改仪表盘共用的字段。业务校验（违反 → 400 `VALIDATION_FAILED`，`fieldErrors[].field` 指向具体位置）：`layout[i].chartId` 必须存在（`NOT_FOUND`）且不重复（`DUPLICATE`）；`x + w <= 12`（`RANGE`）；`filters[i].id` 不重复；`filters[i].datasetId` / `fieldId` 存在且字段属于该数据集（`NOT_FOUND`）；筛选器类型与字段类型兼容，`BOOLEAN` 字段不能多选（`TYPE_MISMATCH`）；`excludedChartIds` 都在 `layout` 里；`defaultValues` 个数和类型合法。联动配置（US-64）：`layout[i].crossFilter.fields` 不重复（`field = layout[i].crossFilter.fields[j]`，`DUPLICATE`），且与来源图当前可点击的维度或原来保存的相同（`field = layout[i].crossFilter.fields`，`INVALID_VALUE`）；`layout[i].crossFilter.excludedChartIds[k]` 都在 `layout` 里（`NOT_FOUND`）、不是来源图自己（`INVALID_VALUE`），重复的去重后保存。这些校验在角色、404、所有者、版本之后执行（《架构》§2.5.1）。
+         *
+         *     **数据源使用授权**（US-95，只对没有授权的 EDITOR）。筛选器看 `filters[i].datasetId`，联动看来源图现在用的数据集。放图表不要授权；筛选器和联动与库里**这个仪表盘已经存的**比较，新的必须是旧的子集，新建仪表盘视为什么都没存：
+         *
+         *     | 比较什么 | 按什么算相同 |
+         *     |---|---|
+         *     | 筛选器 | （`datasetId`，`fieldId`，`type`）。不看 `id`，否则保留 ID 换字段就能绕过；名称、默认值、单选多选不算 |
+         *     | 联动 | （来源图，`fields` 的集合，含时间粒度）。集合不同就算新的，即使比原来少 |
+         *     | 作用范围 | 上面每一项实际作用到的图表：在 `layout` 里、同一数据集、不在 `excludedChartIds` 里（联动另外去掉来源图自己）。新旧两边都按图表**现在**用的数据集算 |
+         *
+         *     已停用的联动（`stale`）按没有停用算，新旧两边都是。违反时返回 400 `VALIDATION_FAILED`，`code = NOT_GRANTED`：
+         *
+         *     | 情况 | `field` | `message` |
+         *     |---|---|---|
+         *     | 新增筛选器，或改了绑定的字段、类型 | `filters[i].fieldId` | "你没有这个数据源的使用授权，不能新增筛选器，也不能改它绑定的字段和类型" |
+         *     | 已有筛选器作用到更多图表 | `filters[i].excludedChartIds` | "你没有这个数据源的使用授权，不能让筛选器作用到更多图表，请排除新加的图表" |
+         *     | 开启联动，或改了联动字段 | `layout[i].crossFilter.fields` | "你没有这个数据源的使用授权，不能开启联动，也不能改联动字段" |
+         *     | 已有联动作用到更多图表 | `layout[i].crossFilter.excludedChartIds` | "你没有这个数据源的使用授权，不能让联动作用到更多图表，请排除新加的图表" |
+         *
+         *     数据集不存在仍先报 `NOT_FOUND`。报了 `NOT_GRANTED` 的那个筛选器（或那张图的联动）不再报其他业务错误，否则可以借报错试探字段是否存在、是什么类型；其他位置的错误照常一起返回。
+         */
         DashboardWriteFields: {
             name?: components["schemas"]["Name"];
             description?: components["schemas"]["Description"];
@@ -2160,10 +2292,10 @@ export interface components {
             crossFilters?: components["schemas"]["CrossFilterInput"][];
         };
         /**
-         * @description 审计动作（US-93），共 27 个，每个动作的触发条件和 `details` 见 `AuditLog.details`。会随功能增加，只能新增，不能改已有动作的含义。
+         * @description 审计动作（US-93），共 28 个，每个动作的触发条件和 `details` 见 `AuditLog.details`。会随功能增加，只能新增，不能改已有动作的含义。
          * @enum {string}
          */
-        AuditAction: "LOGIN_SUCCEEDED" | "LOGIN_FAILED" | "LOGOUT" | "USER_CREATED" | "USER_UPDATED" | "USER_ROLE_CHANGED" | "USER_PASSWORD_RESET" | "USER_ENABLED" | "USER_DISABLED" | "USER_DELETED" | "DATASOURCE_CREATED" | "DATASOURCE_UPDATED" | "DATASOURCE_WRITE_RISK_ACKNOWLEDGED" | "DATASOURCE_DELETED" | "DATASOURCE_SYNC_STARTED" | "DATASOURCE_SYNC_FINISHED" | "DATASET_CREATED" | "DATASET_UPDATED" | "DATASET_SQL_UPDATED" | "DATASET_DELETED" | "CHART_CREATED" | "CHART_UPDATED" | "CHART_DELETED" | "DASHBOARD_CREATED" | "DASHBOARD_UPDATED" | "DASHBOARD_DELETED" | "AUDIT_PURGED";
+        AuditAction: "LOGIN_SUCCEEDED" | "LOGIN_FAILED" | "LOGOUT" | "USER_CREATED" | "USER_UPDATED" | "USER_ROLE_CHANGED" | "USER_PASSWORD_RESET" | "USER_ENABLED" | "USER_DISABLED" | "USER_DELETED" | "DATASOURCE_CREATED" | "DATASOURCE_UPDATED" | "DATASOURCE_WRITE_RISK_ACKNOWLEDGED" | "DATASOURCE_ACCESS_CHANGED" | "DATASOURCE_DELETED" | "DATASOURCE_SYNC_STARTED" | "DATASOURCE_SYNC_FINISHED" | "DATASET_CREATED" | "DATASET_UPDATED" | "DATASET_SQL_UPDATED" | "DATASET_DELETED" | "CHART_CREATED" | "CHART_UPDATED" | "CHART_DELETED" | "DASHBOARD_CREATED" | "DASHBOARD_UPDATED" | "DASHBOARD_DELETED" | "AUDIT_PURGED";
         /**
          * @description 审计对象的类型。
          * @enum {string}
@@ -2224,6 +2356,7 @@ export interface components {
              *     | `DATASOURCE_CREATED` | 新建数据源 | `type`、`host`、`port`、`database`、`username`、`privilegeLevel` |
              *     | `DATASOURCE_UPDATED` | 修改数据源 | `changedFields`（`name`、`description`、`host`、`port`、`database`、`username`、`password`、`timezone`）；`changes`：对象，键为 `host`、`port`、`database`、`username`、`timezone` 中变了的字段，值为 `{from, to}`，都没变时没有这个键。重新填了密码只在 `changedFields` 里出现 `password`，不记值 |
              *     | `DATASOURCE_WRITE_RISK_ACKNOWLEDGED` | 保存数据源时确认了写权限风险（另加一行） | `privilegeLevel`、`findingCount` |
+             *     | `DATASOURCE_ACCESS_CHANGED` | 保存数据源的使用授权（v1.4 起），没有变化也记 | `accessModeFrom`、`accessModeTo`；`addedUsers`、`removedUsers`：新加、去掉的用户，每项 `{id, username}`，按 ID 升序，各最多 50 个；`addedCount`、`removedCount`：总数。没有变化时两个使用范围相同、数组为空、总数为 0。被拒绝的访问不记审计 |
              *     | `DATASOURCE_DELETED` | 删除数据源 | `type` |
              *     | `DATASOURCE_SYNC_STARTED` | 元数据同步真正开始 | `trigger`（`MANUAL` 调接口 / `AUTO` 新建后首次同步）、`runId` |
              *     | `DATASOURCE_SYNC_FINISHED` | 元数据同步结束 | `trigger`、`runId`、`result`（`SUCCEEDED` / `FAILED`）；成功时另有 `tableCount`、`columnCount`、`truncated`；失败时另有 `cause`，与应用日志 `metadata.sync failed` 的 `cause` 相同，不含数据库报错原文：读源库报错为 `SQLSTATE ` 加代码（如 `SQLSTATE 08001`，超出同步时间预算等没有代码时为 `SQLSTATE null`）；密码解密失败为固定值 `credential`；其他（含结果写回失败）为异常类名 |
@@ -2278,7 +2411,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorBody"];
             };
         };
-        /** @description 403。`CSRF_INVALID`：CSRF Token 缺失或不匹配（非 GET）。`FORBIDDEN`：角色或所有者校验不通过。登录接口另有 `ACCOUNT_DISABLED`。 */
+        /** @description 403。`CSRF_INVALID`：CSRF Token 缺失或不匹配（非 GET）。`FORBIDDEN`：角色或所有者校验不通过。`DATASOURCE_NOT_GRANTED`：没有数据源的使用授权（只对 EDITOR）。登录接口另有 `ACCOUNT_DISABLED`。 */
         Forbidden: {
             headers: {
                 "X-Request-Id": components["headers"]["XRequestId"];
@@ -2807,6 +2940,8 @@ export interface operations {
                 sort?: components["parameters"]["Sort"];
                 /** @description 按名称搜索：去掉首尾空白，最长 64 字符（超出 → 400），不区分大小写的包含匹配；`%`、`_`、`\` 按普通字符处理。去掉空白后为空串视为不搜索。 */
                 q?: components["parameters"]["Q"];
+                /** @description 只返回这种使用范围的数据源（可选）。不认识的值 → 400 `BAD_REQUEST`。管理员的列表页用 `accessMode=ALL_EDITORS` 的 `total` 提示"有 N 个数据源对所有编辑者开放"。 */
+                accessMode?: components["schemas"]["DatasourceAccessMode"];
             };
             header?: never;
             path?: never;
@@ -2983,6 +3118,69 @@ export interface operations {
             500: components["responses"]["InternalError"];
         };
     };
+    getDatasourceAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 使用范围和授权名单 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasourceAccessSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    updateDatasourceAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DatasourceAccessUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description 已修改，返回保存后的内容 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasourceAccessSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            500: components["responses"]["InternalError"];
+        };
+    };
     syncDatasourceMetadata: {
         parameters: {
             query?: never;
@@ -3124,7 +3322,7 @@ export interface operations {
                 sort?: components["parameters"]["Sort"];
                 /** @description 按名称搜索：去掉首尾空白，最长 64 字符（超出 → 400），不区分大小写的包含匹配；`%`、`_`、`\` 按普通字符处理。去掉空白后为空串视为不搜索。 */
                 q?: components["parameters"]["Q"];
-                /** @description 只返回这个数据源上的数据集（可选）。 */
+                /** @description 只返回这个数据源上的数据集（可选）。EDITOR 没有它的授权时结果为空，不报 403。 */
                 datasourceId?: components["schemas"]["Id"];
             };
             header?: never;
@@ -3460,6 +3658,8 @@ export interface operations {
                 q?: components["parameters"]["Q"];
                 /** @description 只返回用这个数据集的图表（可选）。 */
                 datasetId?: components["schemas"]["Id"];
+                /** @description 只返回用这个数据源上的数据集的图表（可选，**只有 ADMIN 能带**，US-95）。小于 1 → 400 `VALIDATION_FAILED`；数据源不存在时结果为空，不报 404。与其他条件是 AND 关系。 */
+                datasourceId?: components["schemas"]["Id"];
                 /** @description 只返回这种类型的图表（可选）。 */
                 chartType?: components["schemas"]["ChartType"];
             };
@@ -3480,6 +3680,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -3740,6 +3941,8 @@ export interface operations {
                 sort?: components["parameters"]["Sort"];
                 /** @description 按名称搜索：去掉首尾空白，最长 64 字符（超出 → 400），不区分大小写的包含匹配；`%`、`_`、`\` 按普通字符处理。去掉空白后为空串视为不搜索。 */
                 q?: components["parameters"]["Q"];
+                /** @description 只返回对外公开了这个数据源数据的仪表盘，满足任一条即可：有筛选器绑定它的数据集（仪表盘上没有图表也算）；给用它的图表开了联动（已停用的也算，因为会自动恢复，见 `DashboardCrossFilter.stale`）（可选，**只有 ADMIN 能带**，US-95）。小于 1 → 400 `VALIDATION_FAILED`；数据源不存在时结果为空，不报 404。只是放了它的图表、没有筛选器和联动的不算，那些图表用 `GET /api/charts?datasourceId=` 查。带了这个参数时，每项另有 `datasourceUsage`。 */
+                datasourceId?: components["schemas"]["Id"];
             };
             header?: never;
             path?: never;
@@ -3758,6 +3961,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             500: components["responses"]["InternalError"];
         };
     };
