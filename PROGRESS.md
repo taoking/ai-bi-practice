@@ -32,7 +32,7 @@
    - #448 核对完：v1.2.0 的 PostgreSQL 驱动 8 个 CVE，按仓库自带的配置都不影响本项目（自己在 `BI_DB_URL` 写过 `ssl=require` 之类值的除外，见下）；另有 3 条没有 CVE 编号的公告影响数据源连接，要控制数据源服务器或网络才能触发，后果是多占后端 CPU。`main` 已带修复版。
    - 产品负责人 2026-12-23 定：**不发 v1.2.1**，随 v1.3.0 修。
    - v1.3.0 升级说明要写明：自己在 `BI_DB_URL` 写过 `ssl=require` 之类值的部署，v1.2.0 及更早版本实际没有强制 TLS，也不校验证书（CVE-2026-134845）；驱动 42.7.15 起 `ssl` 只接受 `true`、`false` 或空值，写其他值的升级后会连不上元数据库。两种情况都改用 `sslmode=verify-full`。
-3. **进行中：Sprint 整体评审**（`0fd579f..2e82d57`，结论写到 #427）→ 修完收口 → G3。G3 要请产品负责人定 #472（编辑器 1280px）进不进 v1.3.0；升级到新版本和退回 v1.2.0 已实测（2026-12-24），手册 §5.3、CHANGELOG、CR-006 已按结果改；没有测 MariaDB 数据源，也没有实跑 `git checkout` 加 `--build`，G4 发布验证时补。实测环境 `aibi-e2e-rb427` 还剩 5 个已停容器、1 个数据卷、2 个网络和两个 `:latest` 镜像标签：清理命令被权限检查拦下，产品负责人说任务结束后自己清（`cd e2e && E2E_PROJECT=aibi-e2e-rb427 npm run env:down`），agent 不要再试。**透视表不砍**（产品负责人 2026-12-23 定，接受整体任务大一些）。关口 6C（逐级小计改为默认关）**不启用**：#437 的完整取数和 #444 含页面的耗时 P95 都小于 2 秒。
+3. **Sprint 整体评审** ✅ PASS（`0fd579f..2e82d57`，0 / 2 / 0，[结论](https://github.com/taoking/ai-bi-practice/issues/427#issuecomment-8002629477)）。两条行为建议在 #475 修（frontend-dev，`fix/475-query-busy-retry`）→ 合并后由原评审看增量收口（续用不了就新派，附结论链接）→ 确认合并后 `main` 的全量 E2E 为绿 → 本分支 `docs/v1.3-batch-5-progress` 开 PR → G3。G3 要请产品负责人定 #472（编辑器 1280px）进不进 v1.3.0；升级到新版本和退回 v1.2.0 已实测（2026-12-24），手册 §5.3、CHANGELOG、CR-006 已按结果改；没有测 MariaDB 数据源，也没有实跑 `git checkout` 加 `--build`，G4 发布验证时补。实测环境 `aibi-e2e-rb427` 还剩 5 个已停容器、1 个数据卷、2 个网络和两个 `:latest` 镜像标签：清理命令被权限检查拦下，产品负责人说任务结束后自己清（`cd e2e && E2E_PROJECT=aibi-e2e-rb427 npm run env:down`），agent 不要再试。整体评审的环境也一样：`aibi-e2e-s1review` 已停，清理用 `cd /tmp/aibi-review-s1/e2e && E2E_PROJECT=aibi-e2e-s1review E2E_HTTP_PORT=18477 npm run env:down`，再到仓库根执行 `git worktree remove --force /tmp/aibi-review-s1`（里面只有 6 个未提交的临时用例）。**透视表不砍**（产品负责人 2026-12-23 定，接受整体任务大一些）。关口 6C（逐级小计改为默认关）**不启用**：#437 的完整取数和 #444 含页面的耗时 P95 都小于 2 秒。
 4. 顺带小事：`recordBestEffort` 的 Javadoc 补 3 秒上限（PR #422 评审建议，后移）。它在 `backend/src/main/java/org/aibi/common/audit/AuditRecorder.java`，下次改 `common` 模块时做。`backend/src/main/java/org/aibi/query/spec/ChartType.java` 第 3 行注释仍写 PIVOT 未开放（PR #466 评审），下次改 `query` 时改；`ExtraFilter`、`ExtraFilterException` 里 `requestIndex` 的注释仍只提 `filterValues`（PR #469 评审），一起改。
 5. 带进度的 PR 的评审发生在提交之后，评审行容易漏记，合并后按 GitHub 评审记录补到调度日志。
 6. 派后端单时，按包过滤单测写 `-Dtest='org/aibi/<模块>/**/*Test,!*IT'`，原因见 `backend-dev.md`。
@@ -70,6 +70,7 @@
 - **#465（P2，无 Milestone）**：`e2e` 构建后端镜像时下载 Maven 仍会被限流（429），2026-12-23 又遇到两次，重跑能过。要加缓存。
 - **#470（P2，无 Milestone）**：筛选值或联动值含 NUL 字符时 PostgreSQL 返回 502，应为 400。旧问题，只有直接调接口才会遇到。来自 PR #469。
 - **#472（P2，无 Milestone）**：图表编辑器在 1280px 宽时预览区只有 148px，表格分页盖住筛选区。明细表也有，不是透视表引入的；1280px 是 PRD §2.12 的最小宽度。来自 PR #473。
+- **#476（P2，无 Milestone）**：前端取消取数后，后端仍执行完旧语句并占用连接，联动连点时透视表更容易报 `QUERY_BUSY`。原有机制，v1.3.0 先由前端重试缓解（#475）。来自 Sprint 整体评审。
 - **留意**：`DashboardCrossFilterIT` 在评审改坏代码时有一次 6 个用例全失败，重跑同一改动又全过，原因没查明；未改动的代码连跑 7 次都通过。CI 再出现就查。来自 PR #469。
 - **待核实**：#355 的开发 agent 报告，PG 的 SQL 数据集里不加引号写 `FROM sample.xxx` 会被判解析失败，加双引号正常，推测与解析器关键字有关。未查证，确认是缺陷再开 issue。
 - **旧版本回退**：v1.1.0 后端能在已执行 V8 的库上启动（PR #384 实测，只测了后端 jar 加一次性 PostgreSQL，元数据库用超级用户账号，没有测 compose 和前端）。
