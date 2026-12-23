@@ -478,11 +478,12 @@ def check_pivots() -> None:
             sqls = []
             for engine in (0, 1):
                 keys = [key(d, engine) for d in dims]
-                select = ", ".join([*keys, "SUM(amount)", "COUNT(DISTINCT order_date)", "ROUND(AVG(quantity), 10)"])
+                select = ", ".join([*keys, "SUM(amount)", "COUNT(DISTINCT order_date)", "ROUND(AVG(quantity), 10)",
+                                    "COUNT(DISTINCT customer_name)"])
                 group_by = f" GROUP BY {', '.join(keys)}" if keys else ""
                 sqls.append(f"SELECT {select} FROM sample.sales_orders{group_by};")
             compare(f"pivot {name}: {level['row_dimensions']} row dimensions, by columns {level['by_columns']}",
-                    sqls[0], MY_AVG_INIT + sqls[1], [tuple(r) for r in level["rows"]])
+                    sqls[0], MY_AVG_INIT + sqls[1], [tuple(str(v).lower() if isinstance(v, bool) else v for v in r) for r in level["rows"]])
 
 
 def like_literal(dialect, value: str) -> str:

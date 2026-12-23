@@ -5,7 +5,7 @@ import type { Api } from './api'
 import { formatExpectedNumber, waitForChartReady, type ChartDto, type DatasetDto } from './chart'
 import { EXPECTED, uniq, type ExpectedPivot } from './env'
 
-type Key = string | null
+type Key = string | boolean | null
 type PivotName = keyof typeof EXPECTED.sales_orders.pivots
 
 /** One line of the table. `path` is the text of its row headers, from the outside in. */
@@ -32,12 +32,14 @@ export const PIVOT_MEASURES = [
   { column: 'amount', aggregation: 'SUM', header: 'amount（求和）' },
   { column: 'order_date', aggregation: 'COUNT_DISTINCT', header: 'order_date（去重计数）' },
   { column: 'quantity', aggregation: 'AVG', header: 'quantity（平均值）' },
+  { column: 'customer_name', aggregation: 'COUNT_DISTINCT', header: 'customer_name（去重计数）' },
 ] as const
 
 const GRAINS: Record<string, 'YEAR' | 'QUARTER'> = { order_date: 'YEAR', order_time: 'QUARTER' }
 
 function keyText(dimension: string, key: Key): string {
   if (key === null) return '—'
+  if (typeof key === 'boolean') return key ? '是' : '否'
   if (GRAINS[dimension] === 'YEAR') return key.slice(0, 4)
   if (GRAINS[dimension] === 'QUARTER') return `${key.slice(0, 4)} Q${(Number(key.slice(5, 7)) + 2) / 3}`
   return key
@@ -126,7 +128,7 @@ export function filterColumn(pivot: ExpectedPivot, value: Key): ExpectedPivot {
 export function expectedPivotTable(pivot: ExpectedPivot): PivotTable {
   const depth = pivot.row_dimensions.length
   const columnKeys = levelRows(pivot, 0, true).map(({ keys }) => keys)
-  const text = (values: (string | number | null)[]) => values.map((v) => formatExpectedNumber(Number(v)))
+  const text = (values: ExpectedPivot['levels'][number]['rows'][number]) => values.map((v) => formatExpectedNumber(Number(v)))
   /** Cells of the line whose row keys are `keys`; blank where there is no data. */
   const cells = (rowKeys: Key[]): string[] => {
     const at = (byColumns: boolean, keys: Key[]) =>
@@ -207,12 +209,26 @@ export async function readPivotTable(root: Page | Locator): Promise<PivotTable> 
   })
 }
 
-const isNull = (text: string): number => (text === '—' ? 1 : 0)
+/** Lines or columns in the order US-53 promises on every database: groups in one piece, NULL last. */
+function expectGrouped(paths: string[][], context: string): void {
+  const seen = new Set<string>()
+  paths.forEach((path, i) => path.forEach((name, level) => {
+    const group = path.slice(0, level + 1).join(' / ')
+    const parent = path.slice(0, level).join(' / ')
+    const previous = paths[i - 1]
+    if (previous?.slice(0, level + 1).join(' / ') === group) return
+    expect(seen.has(group), `${context}: ${group} in one piece`).toBe(false)
+    seen.add(group)
+    if (previous && previous.slice(0, level).join(' / ') === parent) {
+      expect(previous[level], `${context}: NULL last, before ${group}`).not.toBe('—')
+    }
+  }))
+}
 
 /**
- * Compares a table with expected.json where the databases sort the keys (Chinese text) differently:
- * every cell under its own headers, and of the order only what US-53 promises everywhere: groups
- * in one piece, their subtotal right after them, NULL last, the total at the bottom.
+ * Compares a whole table (one page) with expected.json where the databases sort the keys (Chinese
+ * text) differently: every cell under its own headers, and of the order only what US-53 promises
+ * everywhere: groups in one piece, their subtotals right after them, NULL last, the totals last.
  */
 export function expectSamePivot(actual: PivotTable, expected: PivotTable, context: string): void {
   const flat = ({ columns, lines }: PivotTable) =>
@@ -224,24 +240,21 @@ export function expectSamePivot(actual: PivotTable, expected: PivotTable, contex
       .sort()
   expect(flat(actual), `${context}: cells, subtotals and totals`).toEqual(flat(expected))
 
-  const nullFlags = actual.columns.filter((c) => c[0] !== TOTAL).map((c) => isNull(c[0]))
-  expect(nullFlags, `${context}: NULL column last`).toEqual([...nullFlags].sort())
-  expect(actual.columns.slice(-PIVOT_MEASURES.length).every((c) => c[0] === TOTAL), `${context}: row totals last`).toBe(true)
-  const seen = new Set<string>()
-  let group: string[] = []
-  for (const line of actual.lines) {
-    const name = line.path[0]
-    if (line.kind === 'row') {
-      expect(seen.has(name), `${context}: ${name} in one piece`).toBe(false)
-      if (group.length > 0) expect(name, `${context}: the subtotal ends a group`).toBe(group[0])
-      group.push(name)
-      const inner = actual.lines.filter((l) => l.kind === 'row' && l.path[0] === name).map((l) => isNull(l.path[1]))
-      expect(inner, `${context}: NULL last in ${name}`).toEqual([...inner].sort())
-    } else if (line.kind === 'subtotal') {
-      expect(name, `${context}: subtotal after its own group`).toBe(group[0] + SUBTOTAL)
-      seen.add(group[0])
-      group = []
+  const totalsFrom = actual.columns.length - PIVOT_MEASURES.length
+  expect(actual.columns.slice(totalsFrom).every((c) => c[0] === TOTAL), `${context}: row totals last`).toBe(true)
+  expectGrouped(actual.columns.slice(0, totalsFrom).map((c) => c.slice(0, -1)), `${context}, columns`)
+
+  const rows = actual.lines.filter((l) => l.kind === 'row').map((l) => l.path)
+  expectGrouped(rows, `${context}, rows`)
+  const order = rows.flatMap((path, i) => {
+    const ended = [path]
+    for (let level = path.length - 1; level > 0; level--) {
+      const group = path.slice(0, level)
+      if (rows[i + 1]?.slice(0, level).join(' / ') === group.join(' / ')) break
+      ended.push([...group.slice(0, -1), group.at(-1)! + SUBTOTAL])
     }
-  }
-  expect(actual.lines.at(-1)?.kind, `${context}: total at the bottom`).toBe('total')
+    return ended
+  })
+  expect(actual.lines.map((l) => l.path), `${context}: a subtotal right after each group, the total last`)
+    .toEqual([...order, [TOTAL]])
 }

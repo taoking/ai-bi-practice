@@ -327,7 +327,7 @@ for (const db of DBS) {
     // One group has a text of 257 characters; the text itself must not matter on PostgreSQL.
     const memo = await createSqlDatasetApi(admin, dataset.datasourceId,
       `SELECT CASE WHEN region = '${EAST}' THEN REPEAT('长', 257) ELSE region END AS region, city, channel, `
-      + `order_date, quantity, amount FROM ${sampleTableSqlRef(db, 'sales_orders')}`)
+      + `order_date, quantity, amount, customer_name FROM ${sampleTableSqlRef(db, 'sales_orders')}`)
     const long = await createChartApi(admin, '透视表长文本-', pivotSpec(memo, 'region_city_channel'))
     await page.goto(`/charts/${long.id}`)
     if (db === 'pg') {
@@ -349,7 +349,7 @@ for (const db of ['mysql', 'mariadb'] as const) {
     const { datasourceId } = await salesDataset(admin, db)
     const mixed = await createSqlDatasetApi(admin, datasourceId,
       `SELECT CASE WHEN MOD(order_id, 2) = 0 THEN 'Shop' ELSE 'SHOP' END AS region, region AS city, channel, `
-      + `order_date, quantity, amount FROM ${sampleTableSqlRef(db, 'sales_orders')}`)
+      + `order_date, quantity, amount, customer_name FROM ${sampleTableSqlRef(db, 'sales_orders')}`)
     const chart = await createChartApi(admin, '透视表大小写-', pivotSpec(mixed, 'region_city_channel', { series: [] }))
     await openAs(page, admin, 'VIEWER', `/charts/${chart.id}`)
     const { columns, lines } = await readPivotTable(page)
@@ -372,6 +372,20 @@ for (const db of ['mysql', 'mariadb'] as const) {
   })
 }
 
+for (const db of DBS) {
+  test(`#444 US-53 sample-${db} 3 个行维度 × 2 个列维度（8 条查询）：每一列的格子、两级小计、总计与 expected.json 一致`, async ({ page }) => {
+    const admin = await Api.admin()
+    const dataset = await salesDataset(admin, db)
+    const name = 'region_city_year_by_paid_channel'
+    // All rows on one page.
+    const chart = await createChartApi(admin, '透视表两列维度-', pivotSpec(dataset, name, { options: { pageSize: 50 } }))
+    await openAs(page, admin, 'VIEWER', `/charts/${chart.id}`)
+    expectSamePivot(await readPivotTable(page), expectedPivotTable(SALES.pivots[name]), `${db} 3 行 × 2 列`)
+    expect(queryLog('query.executed', { chartId: chart.id }).at(-1)!.statementCount).toBe('8')
+    await admin.dispose()
+  })
+}
+
 /** The largest tables: 3 row and 2 column dimensions, 5 measures, everything on: 8 statements. */
 function eightStatements(dataset: DatasetDto, dimensions: unknown[], series: unknown[]): Record<string, unknown> {
   return {
@@ -388,7 +402,7 @@ const SAMPLES = Number(process.env.E2E_PIVOT_SAMPLES ?? 3)
 const WARM_UPS = 3
 
 for (const db of DBS) {
-  test(`#444 US-53 PRD §12.1 sample-${db} 8 条查询的透视表：两级小计和总计正确，记录含页面的耗时`, async ({ page }, testInfo) => {
+  test(`#444 US-53 PRD §12.1 sample-${db} 8 条查询的透视表：记录含页面的耗时`, async ({ page }, testInfo) => {
     test.setTimeout(90_000 + 2 * (SAMPLES + WARM_UPS) * 10_000)
     const admin = await Api.admin()
     const dataset = await salesDataset(admin, db)
@@ -402,35 +416,13 @@ for (const db of DBS) {
     const [main] = Object.values(charts)
     await openAs(page, admin, 'VIEWER', `/charts/${main.id}`)
 
-    // Subtotals of both levels, over all pages: the row total columns of each region and city.
-    const all: PivotTable['lines'] = []
-    const next = page.getByTestId('table-pagination').getByRole('button', { name: /下一页|next/i })
-    for (;;) {
-      const { lines } = await readPivotTable(page)
-      all.push(...lines.filter((l) => l.kind === 'subtotal'))
-      if (await next.isDisabled()) {
-        all.push(lines.at(-1)!)
-        break
-      }
-      await next.click()
-    }
-    const shown = (path: string) => {
-      const found = all.filter((l) => l.path.map((p) => p.replace(CONTINUED, '')).join('/') === path)
-      expect(found, path).toHaveLength(1)
-      const [amount, quantity, orders, , average] = found[0].cells.slice(-5)
-      return { amount, quantity, orders, average }
-    }
-    const summary = (r: { amount: string; quantity: number; orders: number; avg_amount: string }) => ({
-      amount: formatExpectedNumber(Number(r.amount)), quantity: String(r.quantity), orders: String(r.orders),
-      average: formatExpectedNumber(Number(r.avg_amount)),
+    // The grand totals of what is timed; every other number: the test with 2 column dimensions above.
+    const total = (await readPivotTable(page)).lines.at(-1)!
+    const [amount, quantity, orders, , average] = total.cells.slice(-5)
+    expect({ kind: total.kind, amount, quantity, orders, average }).toEqual({
+      kind: 'total', amount: formatExpectedNumber(Number(SALES.totals.amount)), quantity: String(SALES.totals.quantity),
+      orders: String(SALES.totals.orders), average: formatExpectedNumber(Number(SALES.totals.avg_amount)),
     })
-    expect(shown(TOTAL)).toEqual(summary(SALES.totals))
-    for (const r of SALES.by_region) expect(shown(r.region + SUBTOTAL), r.region).toEqual(summary(r))
-    const cities = CHANNELS.levels.find((l) => l.row_dimensions === 2 && !l.by_columns)!.rows
-    expect(all).toHaveLength(cities.length + SALES.by_region.length + 1)
-    for (const [region, city, amount] of cities) {
-      expect(shown(`${region}/${city ?? '—'}${SUBTOTAL}`).amount).toBe(formatExpectedNumber(Number(amount)))
-    }
 
     for (const [name, chart] of Object.entries(charts)) {
       // From opening the page to the table drawn, and the request for the data alone.

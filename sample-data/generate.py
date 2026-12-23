@@ -505,6 +505,11 @@ PIVOTS = {
         [("product_code", lambda o: o.product_code), ("order_date", lambda o: year_start(o.order_date))],
         [("order_time", lambda o: quarter_start(o.order_date))],
     ),
+    # Two levels of subtotals and two column dimensions: a value in the wrong column must show.
+    "region_city_year_by_paid_channel": (
+        [("region", lambda o: o.region), ("city", lambda o: o.city), ("order_date", lambda o: year_start(o.order_date))],
+        [("is_paid", lambda o: o.is_paid), ("channel", lambda o: o.channel)],
+    ),
 }
 
 
@@ -522,7 +527,8 @@ def pivot_json(orders, row_dims, column_dims) -> dict:
                 [*(k.isoformat() if isinstance(k, date) else k for k in key),
                  money(sum((o.amount for o in groups[key]), Decimal("0"))),
                  len({o.order_date for o in groups[key]}),
-                 avg(Decimal(sum(o.quantity for o in groups[key])), len(groups[key]))]
+                 avg(Decimal(sum(o.quantity for o in groups[key])), len(groups[key])),
+                 len({o.customer_name for o in groups[key]})]
                 for key in sorted(groups, key=lambda key: [(k is None, str(k)) for k in key])
             ],
         }
@@ -530,7 +536,7 @@ def pivot_json(orders, row_dims, column_dims) -> dict:
     return {
         "row_dimensions": [name for name, _ in row_dims],
         "column_dimensions": [name for name, _ in column_dims],
-        "measures": ["sum_amount", "distinct_order_date", "avg_quantity"],
+        "measures": ["sum_amount", "distinct_order_date", "avg_quantity", "distinct_customer_name"],
         "levels": [level(n, by) for n in range(len(row_dims), -1, -1) for by in (True, False)],
     }
 
