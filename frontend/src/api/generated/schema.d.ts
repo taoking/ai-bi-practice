@@ -623,7 +623,7 @@ export interface paths {
          * @description 对未保存的规格取数（US-49）。只对 ADMIN、EDITOR 开放；VIEWER 只能取已保存图表的数据。POST 是因为规格放在请求体里；它不产生写操作。
          *     规格不合法 → 422 `CHART_SPEC_INVALID`；SQL 数据集的 SQL 每次重新校验。
          *     透视表的列（含度量）超过 200 → 422 `PIVOT_TOO_MANY_COLUMNS`，要先查一次数据库才知道，规格本身没有错。
-         *     `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
+         *     `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。透视表的小计对不上除外：所有角色都看到同一句重试提示。
          *     SQL 数据集的 SQL 重新校验不通过时（422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`），位置、函数名和原因只有 ADMIN 能看到，其他角色只有通用提示（见 `SqlParseErrorDetails`，#380）。
          */
         post: operations["previewChart"];
@@ -694,7 +694,7 @@ export interface paths {
          * 取已保存图表的数据
          * @description 按已保存的规格取数，所有角色可用。规格每次执行都重新跑 R1～R19 校验（含按当前 `BI_QUERY_MAX_ROWS` 检查 R11，以及 SQL 数据集改 SQL 后字段类型变化等）：不再合法 → 422 `CHART_SPEC_INVALID`。
          *     透视表的列（含度量）超过 200 → 422 `PIVOT_TOO_MANY_COLUMNS`。数据变多后，原来能画的透视表也可能变成这样。
-         *     `QUERY_FAILED` 对 VIEWER 只返回通用提示"图表取数失败，请联系图表所有者"（PRD §2.4）；SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
+         *     `QUERY_FAILED` 对 VIEWER 只返回通用提示"图表取数失败，请联系图表所有者"（PRD §2.4）；SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。透视表的小计对不上除外：所有角色都看到同一句重试提示。
          *     SQL 数据集的 SQL 重新校验不通过时（422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`），位置、函数名和原因只有 ADMIN 能看到，其他角色只有通用提示（见 `SqlParseErrorDetails`，#380）。
          */
         get: operations["getChartData"];
@@ -800,7 +800,7 @@ export interface paths {
          *     - 联动条件（US-64）的处理见 `DashboardChartDataRequest.crossFilters`：来源图不在该仪表盘上、字段不是所有者确认过的 → 400；来源图没开联动、联动已停用、不作用于这张图表 → 忽略，来源图的 ID 放进响应的 `ignoredCrossFilterChartIds`。
          *     - 筛选条件、联动条件与图表自身的过滤条件 AND 合并后，经同一条查询链路执行。
          *     - 透视表的列（含度量）超过 200 → 422 `PIVOT_TOO_MANY_COLUMNS`。
-         *     - `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`，VIEWER 只有通用提示（见 `QueryFailedDetails`，#355）。
+         *     - `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`，VIEWER 只有通用提示（见 `QueryFailedDetails`，#355）。透视表的小计对不上除外：所有角色都看到同一句重试提示。
          *     - SQL 数据集的 SQL 重新校验不通过时（422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`），位置、函数名和原因只有 ADMIN 能看到，其他角色只有通用提示（见 `SqlParseErrorDetails`，#380）。
          */
         post: operations["getDashboardChartData"];
