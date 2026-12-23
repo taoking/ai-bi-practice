@@ -23,8 +23,8 @@
 ## 下一步
 1. **第 1 批 ✅ 全部合并**：#434 / PR #450（`9dbfe6c`，含 #380 的契约和 PRD 口径），#413 / PR #447（Maven 下载失败最多试 12 次；`e2e` 构建镜像没有缓存发行包，限流更久时仍会失败，再出现时看日志里的状态码）。
    **第 2 批进行中**，两条线各自串行，派单前先读 issue 评论里的提醒：
-   - 后端 #380 ✅（PR #453）→ #435 ✅（PR #455，`2855f99`）→ **#436 / PR #457 评审中**（分支 `feat/436-pivot-sql`，worktree `.claude/worktrees/agent-aef904db5c0965140`）。
-   - 前端 #416 ✅（PR #452）→ #386 ✅（PR #454）→ **#442 / PR #456 第 1 轮打回，返工中**（分支 `feat/442-chart-click`，worktree `.claude/worktrees/agent-ab10b335deb3a705f`）。
+   - 后端 #380 ✅（PR #453）→ #435 ✅（PR #455，`2855f99`）→ **#436 / PR #457 初审 PASS，改一处注释后复审**（分支 `feat/436-pivot-sql`，worktree `.claude/worktrees/agent-aef904db5c0965140`）。
+   - 前端 #416 ✅（PR #452）→ #386 ✅（PR #454）→ **#442 / PR #456 返工完，第 2 轮复审中**（分支 `feat/442-chart-click`，worktree `.claude/worktrees/agent-ab10b335deb3a705f`）。
    - 本进度分支 `docs/v1.3-batch-2-progress`（worktree `.claude/worktrees/session-stop-rule`，已推送，没开 PR）：接着在上面更新，随第 2 批最后一起开 PR 送审。里面带了 PR #454 评审的手册措辞修改。
 2. **安全升级（不计入 Sprint 当量）**：
    - #429 / PR #432 ✅ 已合并：Spring Boot 4.1.4、Tomcat 11.0.30、PostgreSQL 驱动 42.7.15。影响 v1.2.0 的 26 条 Tomcat 和 18 条 Spring 公告都判为不影响本项目。
@@ -43,7 +43,8 @@
 - 汇总表每个可点单元格各是一个 Tab 停靠点（最多约 300 个）：第一版接受，不做方向键导航。
 - 联动停用的图保持 ECharts 默认手型，不另外处理（写进 #443）。
 - 后端 `ResultColumn` 返回 null 与契约不一致：另开 #458（P2），不计入 v1.3 当量。
-- MariaDB 长文本前 1024 字节相同时编号重复：#437 按匹配失败报错处理，并补《架构》§2.6.5。
+- MariaDB 长文本前 1024 字节相同时编号重复：#437 检测到就报错，不给错的数，不改数据库会话参数；并补《架构》§2.6.5。
+- SQL 数据集带 `LIMIT`、又没有唯一确定顺序的 `ORDER BY` 时，透视表小计可能对不上格子，且不一定报错：不解决，写进《架构》（#437）和手册（#444）。
 
 待产品负责人决定：（暂无）
 
