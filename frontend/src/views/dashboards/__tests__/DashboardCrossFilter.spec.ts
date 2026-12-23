@@ -7,7 +7,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ElSelect, ElSwitch } from 'element-plus'
 import { ApiError } from '../../../api/errors'
 import type { Chart, CrossFilterInput, CurrentUser, Dashboard, DashboardLayoutItem, QueryResult } from '../../../api/types'
-import { DashboardChartCard, DashboardGrid } from '../../../components/dashboard'
+import { AddChartDialog, DashboardChartCard, DashboardGrid } from '../../../components/dashboard'
 import { useAuthStore } from '../../../stores/auth'
 import { savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
 import { chartSamples } from '../../../test/fixtures/chartSamples'
@@ -475,5 +475,24 @@ describe('DashboardView: cross filter settings in edit mode (US-64)', () => {
     await find('card-remove-12').trigger('click')
     const layout = await save()
     expect(layout[0].crossFilter?.excludedChartIds).toEqual([])
+  })
+
+  it('filters a chart that was excluded, removed and added back, like the dashboard filters do (#475)', async () => {
+    api.getDashboard.mockResolvedValue(
+      dashboardWith(crossFilter([12]), crossFilter(), { filters: [{ ...regionFilter, excludedChartIds: [12] }] }),
+    )
+    await edit()
+    await find('card-remove-12').trigger('click')
+    await flushPromises()
+    wrapper.getComponent(AddChartDialog).vm.$emit('add', { ...savedCustomersKpiChart, id: 12, name: '销售总额', datasetId: 1 })
+    await flushPromises()
+
+    const layout = await save()
+    expect(layout.map((i) => i.chartId)).toEqual([7, 8, 9, 12])
+    expect(layout[0].crossFilter?.excludedChartIds).toEqual([])
+    expect(api.updateDashboard.mock.lastCall![1].filters[0].excludedChartIds).toEqual([])
+    forgetRequests()
+    await selectOnBar('华东')
+    expect(requests()).toEqual({ 8: [by(7, '华东')], 12: [by(7, '华东')] })
   })
 })
