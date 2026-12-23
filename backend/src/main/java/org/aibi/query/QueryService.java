@@ -91,6 +91,7 @@ public class QueryService {
     static final String RESYNC_MESSAGE = "表 %s.%s 在数据源里已不存在或结构已变化，请重新同步元数据";
     static final String UNSUPPORTED_FIELD_VALUES_TYPE_MESSAGE = "不支持查询该字段的取值";
     static final String SQL_DATASET_SQL_FORBIDDEN_MESSAGE = "SQL 数据集的查询语句只有管理员能查看";
+    static final String STORED_SQL_REJECTED_MESSAGE = "SQL 数据集的查询语句没有通过安全校验，请联系管理员处理";
     /** Undefined table / column: PG SQLSTATE 42P01 / 42703, MySQL error 1146 / 1054. */
     private static final Set<String> MISSING_OBJECT_CODES = Set.of("42P01", "42703", "1146", "1054");
     /** {@code PIVOT} stays closed (422 at {@code chartType}) until it can be run and its SQL shown (架构 §2.6.1). */
@@ -228,7 +229,7 @@ public class QueryService {
         if (!mayViewSql(ctx.role(), dataset.kind())) {
             throw new ApiException(ErrorCode.FORBIDDEN, SQL_DATASET_SQL_FORBIDDEN_MESSAGE);
         }
-        ChartPlan plan = planChart(resolved, request.extraFilters());
+        ChartPlan plan = planChart(resolved, request.extraFilters(), ctx);
         PolicedQuery query = applyPolicy(plan.ir(), ctx, plan.lookup());
         RenderedSql sql = render(query);
         List<GeneratedSqlParam> params = new ArrayList<>(sql.params().size());
@@ -255,7 +256,7 @@ public class QueryService {
     private QueryResult runChart(ChartQuery request, QueryContext ctx) {
         ResolvedSpec resolved = validateSpec(request.spec());
         DatasetLookup.Dataset dataset = resolved.dataset();
-        ChartPlan plan = planChart(resolved, request.extraFilters());
+        ChartPlan plan = planChart(resolved, request.extraFilters(), ctx);
         try {
             return run(plan.ir(), ctx, dataset.id(), plan.lookup(), outputs -> chartColumns(outputs, resolved));
         } catch (ApiException e) {
@@ -272,18 +273,33 @@ public class QueryService {
     }
 
     /** Step 2 of 架构 §2.6.2 for a chart, shared by {@link #runChart} and {@link #generateSql}. */
-    private ChartPlan planChart(ResolvedSpec resolved, List<ExtraFilter> extraFilters) {
+    private ChartPlan planChart(ResolvedSpec resolved, List<ExtraFilter> extraFilters, QueryContext ctx) {
         DatasetLookup.Dataset dataset = resolved.dataset();
         if (dataset.kind() == DatasetKind.SQL) {
             DatasourceHandle datasource = datasources.find(dataset.datasourceId())
                     .orElseThrow(QueryService::datasourceNotFound);
-            ValidatedSql validated = sqlGuard.validate(dataset.sql(), datasource.kind());
+            ValidatedSql validated = revalidateStoredSql(dataset, datasource, ctx);
             QueryIr ir = SpecToIr.toIr(resolved, extraFilters, properties.maxRows(), new Source.SqlDataset(validated));
             return new ChartPlan(ir, () -> datasource);
         }
         QueryIr ir = SpecToIr.toIr(resolved, extraFilters, properties.maxRows());
         return new ChartPlan(ir,
                 () -> datasources.find(dataset.datasourceId()).orElseThrow(QueryService::datasourceNotFound));
+    }
+
+    /**
+     * Re-validates a saved SQL dataset's SQL before a query (ADR-006 §4 rule 9). Only an ADMIN learns why it was
+     * rejected: everyone else gets the same code with {@value #STORED_SQL_REJECTED_MESSAGE} and no details, because the
+     * guard's message and details hold positions and function names of SQL they may not see (架构 §2.6.3, #380). The
+     * guard's exception is not kept as the cause, so its text cannot come back through it.
+     */
+    private ValidatedSql revalidateStoredSql(DatasetLookup.Dataset dataset, DatasourceHandle datasource,
+            QueryContext ctx) {
+        try {
+            return sqlGuard.validate(dataset.sql(), datasource.kind());
+        } catch (ApiException e) {
+            throw ctx.role() == Role.ADMIN ? e : new ApiException(e.code(), STORED_SQL_REJECTED_MESSAGE);
+        }
     }
 
     /**
@@ -336,7 +352,7 @@ public class QueryService {
         if (dataset.kind() == DatasetKind.SQL) {
             DatasourceHandle datasource = datasources.find(dataset.datasourceId())
                     .orElseThrow(QueryService::datasourceNotFound);
-            ValidatedSql validated = sqlGuard.validate(dataset.sql(), datasource.kind());
+            ValidatedSql validated = revalidateStoredSql(dataset, datasource, ctx);
             QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.SqlDataset(validated),
                     new Projection.Detail(columns), Condition.none(), List.of(), limit);
             return run(ir, ctx, request.datasetId(), () -> datasource, outputs -> datasetColumns(outputs, visible));
@@ -380,7 +396,7 @@ public class QueryService {
         if (dataset.kind() == DatasetKind.SQL) {
             DatasourceHandle datasource = datasources.find(dataset.datasourceId())
                     .orElseThrow(QueryService::datasourceNotFound);
-            ValidatedSql validated = sqlGuard.validate(dataset.sql(), datasource.kind());
+            ValidatedSql validated = revalidateStoredSql(dataset, datasource, ctx);
             QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.SqlDataset(validated), projection, filter, sorts,
                     limit);
             return run(ir, ctx, request.datasetId(), () -> datasource, outputs -> datasetColumns(outputs, List.of(field)));
