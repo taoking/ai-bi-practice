@@ -2008,7 +2008,7 @@ export interface components {
          *     | 饼 / 环图、明细表（汇总模式） | `dimensions` |
          *     | 指标卡、明细表（明细模式）、透视表 | 没有，不能作为来源（仍会被别的图过滤） |
          *
-         *     其中 `DECIMAL` 字段、没有时间粒度的 `DATETIME` 字段不算可点击。
+         *     其中 `DECIMAL` 字段、没有时间粒度的 `DATETIME` 字段不算可点击。图表保存后数据集的字段可能变化，所以类型变为 `UNKNOWN` 的字段、数据集里已经没有的字段、带时间粒度但不再是 `DATE` 或 `DATETIME` 的字段也不算；这样的图表自己也取不了数。
          *
          *     `fields` 在保存时固化：之后图表所有者改了图表的维度，不会放开新的字段，只会让联动停用（`stale = true`）。
          */
@@ -2020,7 +2020,7 @@ export interface components {
              * @default []
              */
             excludedChartIds?: components["schemas"]["Id"][];
-            /** @description 联动是否已停用：`fields` 与来源图当前可点击的维度不再相同。响应里总是有；读取时算出，不保存，请求里带了也忽略。只改图表的标题、样式、度量、筛选条件，或对调 X 轴和系列，不会停用。停用后所有者按当前维度重新保存才恢复。 */
+            /** @description 联动是否已停用：`fields` 与来源图当前可点击的维度不再相同。响应里总是有；读取时算出，不保存，请求里带了也忽略。只改图表的标题、样式、度量、筛选条件，或对调 X 轴和系列，不会停用。来源图没改、但数据集字段的类型变了，使某个维度不再可点击时，也会停用；仍可点击的（例如 `STRING` 变成 `INTEGER`）不停用。停用后所有者按当前维度重新保存才恢复。 */
             readonly stale?: boolean;
         };
         /** @description 筛选器 ID，由前端生成（如 `crypto.randomUUID()`），同一仪表盘内唯一。 */
