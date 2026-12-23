@@ -269,6 +269,72 @@ describe('DashboardChartCard', () => {
     expect(wrapper.emitted('stale-filters')?.[1]?.[0]).toEqual({ reason: 'deleted' })
   })
 
+  describe('cross filters (US-64)', () => {
+    const crossFilters = [
+      { sourceChartId: 8, selections: [{ fieldId: 101, value: '华东' }] },
+      { sourceChartId: 12, selections: [{ fieldId: 102, timeGrain: 'MONTH' as const, value: '2026-03-01' }] },
+    ]
+    const mountCard = async (props: Record<string, unknown> = {}) => {
+      wrapper = mount(DashboardChartCard, {
+        props: { dashboardId: 10, chartId: 7, filterValues: [], crossFilters, ...props },
+        attachTo: document.body,
+      })
+      await flushPromises()
+    }
+    const badRequest = (field: string) =>
+      new ApiError(400, { code: 'VALIDATION_FAILED', message: '参数错误', fieldErrors: [{ field, code: 'NOT_FOUND', message: '' }] })
+
+    it('sends them, and fetches again only when they change', async () => {
+      await mountCard()
+      expect(api.getDashboardChartData).toHaveBeenCalledWith(10, 7, { filterValues: [], crossFilters }, expect.any(AbortSignal))
+      await wrapper.setProps({ crossFilters: structuredClone(crossFilters) })
+      expect(api.getDashboardChartData).toHaveBeenCalledTimes(1)
+      await wrapper.setProps({ crossFilters: [] })
+      await flushPromises()
+      expect(api.getDashboardChartData).toHaveBeenCalledTimes(2)
+      expect(api.getDashboardChartData.mock.calls[1][2]).toStrictEqual({ filterValues: [] })
+      expect(api.getChart).toHaveBeenCalledTimes(1)
+    })
+
+    it('reports ignored sources, not as stale filters', async () => {
+      api.getDashboardChartData.mockResolvedValueOnce({ ...barRegionAmount, ignoredFilterIds: [], ignoredCrossFilterChartIds: [12] })
+      await mountCard()
+      expect(wrapper.emitted('stale-cross-filters')).toEqual([[[12]]])
+      expect(wrapper.emitted('stale-filters')).toBeUndefined()
+    })
+
+    it.each([
+      ['crossFilters[1].sourceChartId', [12]],
+      ['crossFilters[0].selections[0].fieldId', [8]],
+      ['crossFilters[1].selections[0].value', [12]],
+    ])('reports the source of a 400 on %s', async (field, sources) => {
+      api.getDashboardChartData.mockRejectedValueOnce(badRequest(field))
+      await mountCard()
+      expect(wrapper.emitted('stale-cross-filters')).toEqual([[sources]])
+    })
+
+    it('does not take other errors for a changed configuration', async () => {
+      api.getDashboardChartData.mockRejectedValueOnce(badRequest('filterValues[0].values[0]'))
+      await mountCard()
+      expect(wrapper.emitted('stale-cross-filters')).toBeUndefined()
+    })
+
+    it('reports what it shows, and nothing once it is gone', async () => {
+      const onFrame = vi.fn()
+      await mountCard({ onFrame })
+      expect(onFrame.mock.calls).toEqual([[{ spec: savedBarChart.spec, result: barRegionAmount }]])
+      wrapper.unmount()
+      expect(onFrame.mock.lastCall).toEqual([null])
+    })
+
+    it('says when cross filtering was stopped', async () => {
+      await mountCard()
+      expect(wrapper.find('[data-test="card-cross-filter-stale-7"]').exists()).toBe(false)
+      await wrapper.setProps({ crossFilterStale: true })
+      expect(wrapper.get('[data-test="card-cross-filter-stale-7"]').text()).toBe('联动已停用，图表的维度有改动')
+    })
+  })
+
   it('uses getChartData preview endpoint for unsaved cards (persisted=false)', async () => {
     wrapper = mount(DashboardChartCard, {
       props: {

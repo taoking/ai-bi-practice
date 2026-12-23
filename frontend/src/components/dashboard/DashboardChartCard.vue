@@ -4,14 +4,24 @@
 //   Filter changes only replace the data request, keeping any spec read already in progress.
 //   Newly added unsaved cards preview via `GET /api/charts/{chartId}/data`.
 // - Single-card errors never affect sibling cards.
+// - Clicks to filter other charts (US-64): the page keeps the selections; the card passes clicks on,
+//   and reports what it shows (`frame`) so the page can offer fields and label selections.
 // - Root sets `data-no-drag` so interacting with ECharts / DataTable never triggers GridStack drag.
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { getChart, getChartData } from '../../api/endpoints/charts'
 import { getDashboardChartData } from '../../api/endpoints/dashboards'
 import { isAbortError, isApiError } from '../../api/errors'
-import type { ChartSpec, DashboardFilterId, FilterValueInput, Id, QueryResult } from '../../api/types'
+import type {
+  ChartSpec,
+  CrossFilterInput,
+  CrossFilterSelection,
+  DashboardFilterId,
+  FilterValueInput,
+  Id,
+} from '../../api/types'
 import ChartContainer, { type ChartError } from '../chart/ChartContainer.vue'
 import ErrorNotice from '../common/ErrorNotice.vue'
+import { rejectedCrossFilterSources, type ChartFrame } from './crossFilters'
 import { isStaleFilterIdError } from './filters'
 
 export interface StaleFiltersEvent {
@@ -24,26 +34,46 @@ const props = withDefaults(
     dashboardId: Id
     chartId: Id
     filterValues: FilterValueInput[]
+    /** The selections on other charts that apply to this one. */
+    crossFilters?: CrossFilterInput[]
+    /** Clicking this chart filters others. */
+    selectable?: boolean
+    /** What is selected on this chart. */
+    selected?: readonly CrossFilterSelection[] | null
+    /** Cross filtering from this chart is on, but stopped since its dimensions changed. */
+    crossFilterStale?: boolean
     /** True when the chart is persisted in this dashboard on the backend; false for unsaved draft additions. */
     persisted?: boolean
     /** Bump to force a manual refresh. */
     refreshKey?: number
   }>(),
-  { persisted: true, refreshKey: 0 },
+  {
+    crossFilters: () => [],
+    selectable: false,
+    selected: null,
+    crossFilterStale: false,
+    persisted: true,
+    refreshKey: 0,
+  },
 )
 
 const emit = defineEmits<{
   'stale-filters': [event: StaleFiltersEvent]
+  /** The backend ignored or rejected the selections of these source charts: the configuration changed. */
+  'stale-cross-filters': [sourceChartIds: Id[]]
+  'point-select': [selections: CrossFilterSelection[]]
+  /** What the card shows now; `null` when nothing (any more). */
+  frame: [frame: ChartFrame | null]
 }>()
 
-const rendered = shallowRef<{ spec: ChartSpec; result: QueryResult } | null>(null)
+const rendered = shallowRef<ChartFrame | null>(null)
 const error = ref<ChartError | null>(null)
 const loading = ref(false)
 
 let pendingSpec: { controller: AbortController; result: Promise<ChartSpec> } | null = null
 let dataController: AbortController | null = null
 
-const filterPayloadKey = computed(() => JSON.stringify(props.filterValues))
+const filterPayloadKey = computed(() => JSON.stringify([props.filterValues, props.crossFilters]))
 
 function toChartError(e: unknown, fallbackMessage: string): ChartError | null {
   if (isAbortError(e)) return null
@@ -70,12 +100,17 @@ async function fetchFrame(reloadSpec: boolean): Promise<void> {
   loading.value = true
   error.value = null
 
-  const { chartId, dashboardId, persisted, filterValues } = props
+  const { chartId, dashboardId, persisted, filterValues, crossFilters } = props
   const currentSpec = reloadSpec ? undefined : pendingSpec?.result ?? rendered.value?.spec
   const [spec, data] = await Promise.allSettled([
     currentSpec ?? fetchSpec(chartId),
     persisted
-      ? getDashboardChartData(dashboardId, chartId, { filterValues }, c.signal)
+      ? getDashboardChartData(
+          dashboardId,
+          chartId,
+          { filterValues, ...(crossFilters.length > 0 ? { crossFilters } : {}) },
+          c.signal,
+        )
       : getChartData(chartId, c.signal),
   ])
   if (dataController !== c) return
@@ -83,6 +118,11 @@ async function fetchFrame(reloadSpec: boolean): Promise<void> {
   loading.value = false
 
   if (persisted) {
+    const staleSources =
+      data.status === 'fulfilled'
+        ? data.value.ignoredCrossFilterChartIds ?? []
+        : rejectedCrossFilterSources(data.reason, crossFilters)
+    if (staleSources.length > 0) emit('stale-cross-filters', staleSources)
     if (data.status === 'fulfilled' && data.value.ignoredFilterIds?.length) {
       emit('stale-filters', { reason: 'ignored', filterIds: data.value.ignoredFilterIds })
     } else if (data.status === 'rejected' && isStaleFilterIdError(data.reason)) {
@@ -114,7 +154,10 @@ watch(
   { immediate: true },
 )
 
+watch(rendered, (frame) => emit('frame', frame))
+
 onBeforeUnmount(() => {
+  emit('frame', null)
   pendingSpec?.controller.abort()
   dataController?.abort()
   pendingSpec = null
@@ -128,6 +171,13 @@ onBeforeUnmount(() => {
     data-no-drag
     :data-test="`dashboard-chart-card-${chartId}`"
   >
+    <p
+      v-if="crossFilterStale"
+      class="dashboard-chart-card__stale"
+      :data-test="`card-cross-filter-stale-${chartId}`"
+    >
+      联动已停用，图表的维度有改动
+    </p>
     <ChartContainer
       v-if="rendered"
       :spec="rendered.spec"
@@ -135,6 +185,9 @@ onBeforeUnmount(() => {
       :loading="loading"
       :error="error"
       table-sort-mode="client"
+      :selectable="selectable"
+      :selected="selected"
+      @point-select="emit('point-select', $event)"
     />
     <div
       v-else-if="error"
@@ -169,6 +222,14 @@ onBeforeUnmount(() => {
   padding: 8px 12px;
   box-sizing: border-box;
   overflow: hidden;
+}
+
+.dashboard-chart-card__stale {
+  flex: none;
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--el-color-warning-dark-2);
 }
 
 .dashboard-chart-card__fallback {

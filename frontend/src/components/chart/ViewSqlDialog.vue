@@ -9,7 +9,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { ElAlert, ElButton, ElDialog } from 'element-plus'
 import { isAbortError, isApiError } from '../../api/errors'
-import type { DashboardFilter, GeneratedSql } from '../../api/types'
+import type { DashboardChartSummary, DashboardFilter, GeneratedSql } from '../../api/types'
 import { DATASOURCE_TYPE_LABELS } from '../../views/datasources/labels'
 import ErrorNotice from '../common/ErrorNotice.vue'
 import SqlStatement from './SqlStatement.vue'
@@ -20,6 +20,8 @@ export interface ViewSqlRequest {
   load: (signal: AbortSignal) => Promise<GeneratedSql>
   /** The dashboard's saved filters, to name the ones in `ignoredFilterIds`. */
   filters?: readonly Pick<DashboardFilter, 'id' | 'name'>[]
+  /** The dashboard's charts, to name the cross filter sources in `ignoredCrossFilterChartIds`. */
+  charts?: readonly Pick<DashboardChartSummary, 'id' | 'name'>[]
 }
 
 const props = defineProps<{ request: ViewSqlRequest | null }>()
@@ -44,6 +46,11 @@ const title = computed(() =>
 const ignoredFilterNames = computed(() => {
   const names = new Map((props.request?.filters ?? []).map((f) => [f.id, f.name]))
   return (result.value?.ignoredFilterIds ?? []).map((id) => names.get(id) ?? id)
+})
+
+const ignoredCrossFilterNames = computed(() => {
+  const names = new Map((props.request?.charts ?? []).map((c) => [c.id, c.name]))
+  return (result.value?.ignoredCrossFilterChartIds ?? []).map((id) => names.get(id) ?? `图表 #${id}`)
 })
 
 const statements = computed(() => (result.value ? statementsOf(result.value) : []))
@@ -146,6 +153,15 @@ function onVisibleChange(visible: boolean): void {
         show-icon
         :title="`这些筛选器不作用于本图表：${ignoredFilterNames.join('、')}`"
         data-test="view-sql-ignored-filters"
+      />
+
+      <el-alert
+        v-if="ignoredCrossFilterNames.length > 0"
+        type="info"
+        :closable="false"
+        show-icon
+        :title="`这些图表上的联动选择不作用于本图表：${ignoredCrossFilterNames.join('、')}`"
+        data-test="view-sql-ignored-cross-filters"
       />
 
       <p
