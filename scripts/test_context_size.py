@@ -48,8 +48,8 @@ class MainTest(unittest.TestCase):
                 return context_size.main(list(args)), out.getvalue(), err.getvalue()
 
     def test_default_limit_boundary(self):
-        self.assertEqual(0, self.run_main([request(279_999)])[0])
-        status, output, _ = self.run_main([request(280_000)])
+        self.assertEqual(0, self.run_main([request(319_999)])[0])
+        status, output, _ = self.run_main([request(320_000)])
         self.assertEqual(3, status)
         self.assertIn("WRAP UP", output)
 
