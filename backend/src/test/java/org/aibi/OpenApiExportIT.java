@@ -370,7 +370,7 @@ class OpenApiExportIT {
             return objectSchema(props, List.of("specVersion", "chartType", "datasetId", "dimensions", "measures"));
         }
 
-        /** From the contract, not from a model: {@code ChartSpecParser} still rejects {@code PIVOT} (CR-006). */
+        /** Written by hand like the other specs: {@code ChartSpecParser} reads the JSON itself, no model has this shape. */
         private static Schema pivotChartSpec() {
             Map<String, Schema> optProps = new LinkedHashMap<>();
             optProps.put("showRowTotals", boolSchema());

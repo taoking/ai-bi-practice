@@ -81,8 +81,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Pivot tables through {@link QueryService#runChart} on PostgreSQL, MySQL and MariaDB with the pools of the application
- * (PRD US-53, 架构 §2.6.5). {@code PIVOT} is closed to requests until it can also show its SQL, so the validated spec is
- * passed in, on datasets that only exist here.
+ * (PRD US-53, 架构 §2.6.5). The validated spec is passed in, on datasets that only exist here; {@code PivotEndpointsIT} goes
+ * through the HTTP endpoints.
  */
 @SpringBootTest
 @Import(TestcontainersConfig.class)
