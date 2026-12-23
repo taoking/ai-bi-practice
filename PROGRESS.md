@@ -3,7 +3,7 @@
 新会话接手：在本目录启动，先读本文件和 [CLAUDE.md](CLAUDE.md)，再 `gh issue list` / `gh pr list` 看看板。
 
 ## 当前状态
-- 阶段：**F 变更与演进 · v1.3 Sprint 1 开发中**。CR-006（图表联动 + 透视表，#427）2026-12-23 接受，14.5 当量、16 张子单，Milestone `v1.3`，计划见 [v1.3 Sprint 1](docs/05-迭代/v1.3-Sprint-1.md)，决定见[关口记录](docs/07-工作流/关口记录.md)。已合并子单 8 / 16。
+- 阶段：**F 变更与演进 · v1.3 Sprint 1 开发中**。CR-006（图表联动 + 透视表，#427）2026-12-23 接受，14.5 当量、16 张子单，Milestone `v1.3`，计划见 [v1.3 Sprint 1](docs/05-迭代/v1.3-Sprint-1.md)，决定见[关口记录](docs/07-工作流/关口记录.md)。已合并子单 9 / 16。
 - **v1.2.0 于 2026-12-23 发布**（提交 `cdf229e`，tag + [GitHub Release](https://github.com/taoking/ai-bi-practice/releases/tag/v1.2.0)，不推镜像）：审计日志、查看 SQL（CR-005 #352）和 SQL 数据集报错脱敏（#355）。#352 和 Milestone `v1.2` 已关闭。内容见 [CHANGELOG](CHANGELOG.md)，过程、整体评审和发布验证见 [v1.2 Sprint 1](docs/05-迭代/v1.2-Sprint-1.md) §6 和附录，G3、G4 决定见[关口记录](docs/07-工作流/关口记录.md)。
 - **规则刚调整**（2026-12-22～23，#395、#401、#418、#431）：会话只看上下文，每合完一个 PR 或做完一个批次查一次，不到 32 万 token 就继续下一批，达到就不再派新子进程，做完预计 3 万以内的活后收尾，总量尽量不超过 35 万；涉及行为、安全、测试缺口的 `[建议]` 当场修；文档类 PR 送审前自查；G3 前加 Sprint 整体评审。细则见 [CLAUDE.md](CLAUDE.md)，决定见[关口记录](docs/07-工作流/关口记录.md)。
 - **演示环境**：本机 `aibi`（`http://localhost:18100`）2026-12-23 升到 v1.2.0，45 组图表结果和 12 张业务表前后一致。升级前的元数据库和 `.env`（含 `BI_ENCRYPTION_KEY`）备份在仓库外的 `../backups/aibi-20261223-pre-v1.2.0/`，已验证可恢复；v1.1.0 升级前的备份 `aibi-20261222-pre-v1.1.0/` 也还在。演示用户的密码在本机 `.env` 的 `DEMO_USER_PASSWORD`；演示数据由 `scripts/seed_demo.py` 建立，见[用户手册](docs/08-用户手册.md) §10。
@@ -25,7 +25,8 @@
    **第 2 批 ✅ 全部合并**：#380 / PR #453、#435 / PR #455、#436 / PR #457（`4d69031`），#416 / PR #452、#386 / PR #454、#442 / PR #456（`d2665ed`）。
    **第 3 批进行中**，两条线各自串行，派单前先读 issue 评论里的提醒：
    - 后端：**#437 / PR #461 第 3 轮返工中**（分支 `feat/437-pivot-exec`；要加长文本最大长度的检查，决定写在 PR 评论里）→ #438。
-   - 前端：**#439 / PR #460 返工完，第 2 轮复审中**（分支 `feat/439-pivot-type`，worktree `.claude/worktrees/agent-a45d8ca0b44004fec`）→ #440（#438 合并后才能合并）。
+   - 前端：#439 ✅（PR #460，`23f4bb3`）→ **#440 已派，在跑**（分支 `feat/440-pivot-table`；要等 #438 合并后才能合并）。
+   - 契约补充（两句新报错，#437）：已提交在本地分支 `docs/437-pivot-error-messages`（worktree `.claude/worktrees/contract-437`），等 PR #461 的规则定下来再推送、开 PR。
    - 本进度分支 `docs/v1.3-batch-3-progress`（worktree `.claude/worktrees/session-stop-rule`）：随第 3 批最后一起开 PR 送审。改到迭代计划或手册时，标题要关联 issue（用 `(#427)`），不能用 `(no issue)`。
 2. **安全升级（不计入 Sprint 当量）**：
    - #429 / PR #432 ✅ 已合并：Spring Boot 4.1.4、Tomcat 11.0.30、PostgreSQL 驱动 42.7.15。影响 v1.2.0 的 26 条 Tomcat 和 18 条 Spring 公告都判为不影响本项目。
