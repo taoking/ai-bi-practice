@@ -174,6 +174,19 @@ describe('validateSpec: structure (R1, R2)', () => {
       reason: 'INVALID_STRUCTURE',
     })
   })
+
+  it('PIVOT is in the contract but not open yet (#434)', () => {
+    const pivot = {
+      specVersion: 1,
+      datasetId: 1,
+      chartType: 'PIVOT',
+      dimensions: [{ fieldId: 101 }],
+      measures: [{ fieldId: 104, aggregation: 'SUM' }],
+    }
+    expect(validateSpec(pivot, ctx).map(({ path, reason }) => ({ path, reason }))).toEqual([
+      { path: 'chartType', reason: 'INVALID_STRUCTURE' },
+    ])
+  })
 })
 
 describe('validateSpec: meaning (R3～R19)', () => {

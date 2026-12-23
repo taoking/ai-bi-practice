@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { ElInputNumber } from 'element-plus'
 import type { ChartSpec, ChartType } from '../../../api/types'
+import { chartTypes } from '../../../charts'
 import type { SpecIssue } from '../../../spec/validate'
 import { ordersDataset } from '../../../test/fixtures/datasets'
 import ConfigPanel from '../ConfigPanel.vue'
@@ -71,6 +72,16 @@ const SOURCES: Record<ChartType, ChartSpec> = {
     limit: 50,
     options: { donut: true, showPercent: false },
   },
+  PIVOT: {
+    specVersion: 1,
+    datasetId: 1,
+    chartType: 'PIVOT',
+    dimensions: [{ fieldId: 101 }],
+    series: [{ fieldId: 102, timeGrain: 'MONTH' }],
+    measures: [{ fieldId: 104, aggregation: 'SUM' }],
+    sorts: [{ fieldId: 101, direction: 'DESC' }],
+    options: { showSubtotals: false, pageSize: 50 },
+  },
 }
 
 /** Dropped items listed for each switch (US-50 rules, #101 / #104 / #185); no entry = nothing dropped. */
@@ -93,7 +104,8 @@ const MISSING: Partial<Record<string, string[]>> = {
   'KPI→PIE': ['「维度」还需要 1 个字段'],
 }
 
-const TYPES = Object.keys(SOURCES) as (keyof typeof SOURCES)[]
+/** Only registered types can be picked; `PIVOT` joins once its module is registered. */
+const TYPES = (Object.keys(SOURCES) as ChartType[]).filter((type) => chartTypes.has(type))
 const SWITCHES = TYPES.flatMap((from) => TYPES.filter((to) => to !== from).map((to) => [from, to] as const))
 
 let wrapper: VueWrapper

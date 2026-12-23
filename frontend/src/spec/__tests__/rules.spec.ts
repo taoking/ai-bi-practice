@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { sortMatchesSelection, type SortSelection } from '../rules'
+import { DEFAULT_LIMIT } from '../defaults'
+import { CHANNEL_LIMITS, sortMatchesSelection, SPEC_SHAPES, type SortSelection } from '../rules'
 
 describe('sortMatchesSelection (R12)', () => {
   const aggregated: SortSelection = {
@@ -32,5 +33,22 @@ describe('sortMatchesSelection (R12)', () => {
     expect(sortMatchesSelection(detail, { fieldId: 104 })).toBe(true)
     expect(sortMatchesSelection(detail, { fieldId: 104, aggregation: 'SUM' })).toBe(false)
     expect(sortMatchesSelection(detail, { fieldId: 102 })).toBe(false)
+  })
+})
+
+describe('PIVOT tables (US-53)', () => {
+  it('has 1-3 rows, 0-2 columns, 1-5 measures and the system row limit', () => {
+    expect(CHANNEL_LIMITS.PIVOT).toEqual({
+      dimensions: { min: 1, max: 3 },
+      measures: { min: 1, max: 5 },
+      series: { min: 0, max: 2 },
+    })
+    expect(DEFAULT_LIMIT.PIVOT).toBe(10000)
+  })
+
+  it('has the contract options', () => {
+    expect(Object.keys(SPEC_SHAPES.PIVOT.options)).toEqual([
+      'showRowTotals', 'showColumnTotals', 'showGrandTotal', 'showSubtotals', 'pageSize',
+    ])
   })
 })

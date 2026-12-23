@@ -283,6 +283,20 @@ describe('DashboardView', () => {
     expect(wrapper.get('[data-test="title"]').text()).toBe('销售总览（新版）')
   })
 
+  it('saves a dashboard whose layout items carry crossFilter: null, sending no cross filter (#434)', async () => {
+    const layout = salesDashboard.layout.map((item) => ({ ...item, crossFilter: null }))
+    setupDefaultMocks({ ...salesDashboard, layout })
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    await wrapper.get('[data-test="edit-name-input"]').setValue('改名')
+    await wrapper.get('[data-test="save-dashboard"]').trigger('click')
+    await flushPromises()
+
+    const sent: DashboardLayoutItem[] = api.updateDashboard.mock.calls[0][1].layout
+    expect(sent.map((i) => i.chartId)).toEqual([7, 8, 9])
+    expect(sent.every((i) => (i.crossFilter ?? null) === null)).toBe(true)
+    expect(wrapper.get('[data-test="dashboard-view"]').attributes('data-mode')).toBe('view')
+  })
+
   it('handles 409 VERSION_CONFLICT on save and reloads latest dashboard via useConflictReload (US-73)', async () => {
     const conflictErr = new ApiError(409, {
       code: 'VERSION_CONFLICT',
