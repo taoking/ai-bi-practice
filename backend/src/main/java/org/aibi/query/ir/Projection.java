@@ -13,7 +13,8 @@ import org.aibi.query.result.TimeGrain;
  * What the query selects (ADR-002 rule 4), mainly one of these:
  * <ul>
  *   <li>{@link Aggregated}: dimensions (with an optional time grain) and measures, grouped by the dimensions;</li>
- *   <li>{@link Ranked}: an {@link Aggregated} plus a number for each dimension value (pivot tables);</li>
+ *   <li>{@link Ranked}: an {@link Aggregated} plus a number for each dimension value, and counts of long texts where
+ *       needed (pivot tables);</li>
  *   <li>{@link Detail}: plain columns, no aggregation and no grouping (detail table, previews, SQL inference).</li>
  * </ul>
  * {@link #outputs()} lists the result columns in order; sort keys refer to them by position.
@@ -95,15 +96,23 @@ public sealed interface Projection {
      * the dimensions they share. The values themselves do not work for that: on a case-insensitive collation each
      * statement may return another spelling of the same group. The rank is not affected by the limit.
      *
-     * <p>Known limit: MariaDB sorts {@code TEXT} columns by their first 1024 bytes ({@code max_sort_length}), so values
-     * that only differ after that share a rank. Looking for two rows with the same ranks does not find this: if the values
-     * are in different outer groups, as in {@code (east, prefix + X)} and {@code (west, prefix + Y)}, the ranks of the rows
-     * differ on every level. What shows it is one rank standing for different texts of which at least one is longer than
-     * 1024 bytes in UTF-8; different texts alone may just be two spellings of the same group. Not checked here.
+     * <p>Long texts do not have reliable ranks on MySQL and MariaDB, which sort by the first 1024 bytes
+     * ({@code max_sort_length}); only MySQL's {@code 0900} collations sort the whole text. Of values that only differ after
+     * that, several may share a rank, or one may have several, and the rows of one value may come between those of another.
+     * It moves the ranks after them as well, so the rows that are read do not always show it. With {@code countLongTexts}
+     * the ranks are therefore followed by a count for each text dimension: how many groups have a value of more than
+     * {@value #MAX_TEXT_LENGTH} characters, also counting those that the limit leaves out.
+     * {@code PivotMatcher} refuses any. {@value #MAX_TEXT_LENGTH} characters are 1024 bytes at 4 bytes each, but that is
+     * not a guarantee: some collations need more for a few characters, such as U+337F (架构 §2.6.5).
      *
-     * <p>Ranks are internal to the query module and never part of a response.
+     * <p>Ranks and counts are internal to the query module and never part of a response.
+     *
+     * @param countLongTexts whether to add the counts; needed where the database may sort by the beginning of a text only
      */
-    record Ranked(Aggregated aggregated) implements Projection {
+    record Ranked(Aggregated aggregated, boolean countLongTexts) implements Projection {
+
+        /** Longest text, in characters (code points), whose rank is trusted. */
+        public static final int MAX_TEXT_LENGTH = 256;
 
         public Ranked {
             Objects.requireNonNull(aggregated, "aggregated");
@@ -119,14 +128,36 @@ public sealed interface Projection {
             return valueCount() + Objects.checkIndex(dimension, aggregated.dimensions().size());
         }
 
+        /** Position in {@link #outputs()} of the first count of long texts; the number of outputs if there are none. */
+        public int firstLongTextOutput() {
+            return valueCount() + aggregated.dimensions().size();
+        }
+
+        /** The dimensions (from 0) that have a count of long texts, in the order of these outputs. */
+        public List<Integer> textDimensions() {
+            List<Integer> found = new ArrayList<>();
+            for (int i = 0; countLongTexts && i < aggregated.dimensions().size(); i++) {
+                Dimension d = aggregated.dimensions().get(i);
+                if (d.column().type() == DataType.STRING) {
+                    found.add(i);
+                }
+            }
+            return found;
+        }
+
         @Override
         public List<Output> outputs() {
             List<Output> outputs = new ArrayList<>(aggregated.outputs());
             for (int i = 0; i < aggregated.dimensions().size(); i++) {
-                outputs.add(new Output("r" + i, ColumnKind.COLUMN, aggregated.dimensions().get(i).column(),
-                        DataType.INTEGER, false, null, null));
+                outputs.add(internal("r" + i, i));
             }
+            textDimensions().forEach(i -> outputs.add(internal("l" + i, i)));
             return outputs;
+        }
+
+        private Output internal(String key, int dimension) {
+            return new Output(key, ColumnKind.COLUMN, aggregated.dimensions().get(dimension).column(), DataType.INTEGER, false,
+                    null, null);
         }
     }
 
@@ -169,7 +200,7 @@ public sealed interface Projection {
     /**
      * One result column as the projection produces it.
      *
-     * @param key     {@code d0}, {@code m0}, {@code r0}, {@code c0}...; the request layer renames dimensions to series
+     * @param key     {@code d0}, {@code m0}, {@code r0}, {@code l0}, {@code c0}...; the request layer renames dimensions to series
      *                ({@code s0}) where the spec says so (Sprint 3)
      * @param column  the source column
      * @param type    type of the produced value, which the result mapper reads (openapi.yaml

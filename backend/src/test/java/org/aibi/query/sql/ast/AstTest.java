@@ -71,6 +71,17 @@ class AstTest {
     }
 
     @Test
+    void longTextsAreOnlyCountedForAGroupByExpressionAndNotAggregated() {
+        Expr count = new Expr.LongTextCount(REGION, 256);
+
+        assertThat(new Select(List.of(REGION, count), ORDERS, NONE, List.of(REGION), List.of(), OptionalInt.empty())
+                .projections()).containsExactly(REGION, count);
+        assertThatThrownBy(() -> new Select(List.of(REGION, count), ORDERS, NONE, List.of(), List.of(),
+                OptionalInt.empty())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Expr.Aggregate(Aggregation.MAX, count)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void containsNeedsAStringAndInAtLeastOneValue() {
         assertThatThrownBy(() -> new Predicate.Contains(REGION, new Param(1L))).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new Predicate.In(REGION, List.of(), false)).isInstanceOf(IllegalArgumentException.class);

@@ -23,7 +23,7 @@ public final class PostgresDialect implements Dialect {
     /** LIKE escape character. Not a backslash, so the literal reads the same whatever the string settings. */
     static final char ESCAPE = '!';
 
-    private static final DialectCapabilities CAPABILITIES = new DialectCapabilities(true, true);
+    private static final DialectCapabilities CAPABILITIES = new DialectCapabilities(true, true, false);
 
     private PostgresDialect() {
     }

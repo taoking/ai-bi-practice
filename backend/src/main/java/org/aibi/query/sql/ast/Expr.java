@@ -41,7 +41,7 @@ public sealed interface Expr {
             if (argument instanceof AllColumns) {
                 throw new IllegalArgumentException("aggregates cannot wrap *");
             }
-            if (argument instanceof DenseRank) {
+            if (argument instanceof DenseRank || argument instanceof LongTextCount) {
                 throw new IllegalArgumentException("aggregates cannot wrap a window function");
             }
         }
@@ -55,6 +55,22 @@ public sealed interface Expr {
 
         public DenseRank {
             Objects.requireNonNull(key, "key");
+        }
+    }
+
+    /**
+     * {@code COUNT(CASE WHEN CHAR_LENGTH(key) > maxLength THEN 1 END) OVER ()}: how many groups of the statement have more
+     * than {@code maxLength} characters in a text GROUP BY key, the same in every row; {@link Select} checks the key (pivot
+     * tables, 架构 §2.6.5). Computed before {@code LIMIT}. Not {@code MAX(CHAR_LENGTH(key)) OVER ()}, which takes MariaDB
+     * quadratic time (13 seconds for 10000 groups).
+     */
+    record LongTextCount(Expr key, int maxLength) implements Expr {
+
+        public LongTextCount {
+            Objects.requireNonNull(key, "key");
+            if (maxLength < 0) {
+                throw new IllegalArgumentException("maxLength must not be negative");
+            }
         }
     }
 

@@ -26,6 +26,7 @@ import org.aibi.query.ir.SortKey;
 import org.aibi.query.ir.Source;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.TimeGrain;
+import org.aibi.query.sql.dialect.Dialect;
 import org.aibi.query.sqlguard.SqlGuard;
 
 /**
@@ -39,7 +40,7 @@ import org.aibi.query.sqlguard.SqlGuard;
  *   "source": { "schema": "sample", "table": "sales_orders" },
  *   "projection": { "detail": ["region", ...] }
  *              or { "dimensions": [{ "column": "region", "timeGrain": "MONTH" }], "measures": [{ "column": "amount", "aggregation": "SUM" }] },
- *              the latter with "ranked": true for a pivot level,
+ *              the latter with "ranked": true for a pivot level (on MySQL and MariaDB with counts of long texts),
  *   "filter": { "op": "EQ" | "NE" | "GT" | "GTE" | "LT" | "LTE" | "CONTAINS", "column": "...", "value": ... }
  *          | { "op": "BETWEEN" | "IN" | "NOT_IN", "column": "...", "values": [...] }
  *          | { "op": "IS_NULL" | "IS_NOT_NULL", "column": "..." }
@@ -80,7 +81,7 @@ public final class IrSamples {
         JsonNode root = JSON.readTree(DIRECTORY.resolve(name + ".json").toFile());
         Map<String, ColumnRef> columns = new HashMap<>();
         root.path("columns").properties().forEach(e -> columns.put(e.getKey(), column(e.getKey(), e.getValue().asString())));
-        Reader reader = new Reader(columns);
+        Reader reader = new Reader(columns, Dialect.forKind(kind).capabilities().sortsTextPrefix());
         JsonNode sourceNode = root.required("source");
         Source source;
         if (sourceNode.has("sql")) {
@@ -105,7 +106,7 @@ public final class IrSamples {
         return type.equals("DATETIME_TZ") ? new ColumnRef(name, DataType.DATETIME, true) : ColumnRef.of(name, DataType.valueOf(type));
     }
 
-    private record Reader(Map<String, ColumnRef> columns) {
+    private record Reader(Map<String, ColumnRef> columns, boolean countLongTexts) {
 
         ColumnRef column(JsonNode name) {
             ColumnRef column = columns.get(name.asString());
@@ -134,7 +135,7 @@ public final class IrSamples {
                 measures.add(new Projection.Measure(column(m.required("column")), Aggregation.valueOf(m.required("aggregation").asString())));
             }
             Projection.Aggregated aggregated = new Projection.Aggregated(dimensions, measures);
-            return node.path("ranked").asBoolean(false) ? new Projection.Ranked(aggregated) : aggregated;
+            return node.path("ranked").asBoolean(false) ? new Projection.Ranked(aggregated, countLongTexts) : aggregated;
         }
 
         Condition condition(JsonNode node) {

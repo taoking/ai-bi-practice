@@ -90,6 +90,16 @@ class SqlRendererTest {
                 .isEqualTo("DENSE_RANK() OVER (ORDER BY DATE(`d`) IS NULL, DATE(`d`) DESC)");
     }
 
+    @Test
+    void longTextsAreCountedAmongAllGroups() {
+        Expr count = new Expr.LongTextCount(REGION, 256);
+
+        for (Dialect dialect : List.of(MysqlDialect.INSTANCE, MariaDbDialect.INSTANCE)) {
+            assertThat(SqlRenderer.expression(count, dialect))
+                    .isEqualTo("COUNT(CASE WHEN CHAR_LENGTH(`region`) > 256 THEN 1 END) OVER ()");
+        }
+    }
+
     // ---- predicates: values only as ? (ADR-003 rule 1) -----------------------------------------
 
     @Test

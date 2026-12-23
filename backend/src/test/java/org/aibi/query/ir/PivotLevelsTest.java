@@ -9,6 +9,7 @@ import java.util.stream.IntStream;
 
 import org.aibi.common.type.DataType;
 import org.aibi.query.result.Aggregation;
+import org.aibi.query.result.TimeGrain;
 import org.aibi.query.spec.ChartSpec;
 import org.aibi.query.spec.ChartType;
 import org.junit.jupiter.api.Test;
@@ -48,7 +49,7 @@ class PivotLevelsTest {
     }
 
     static List<PivotLevel> levels(int rows, int columns, ChartSpec.PivotOptions options) {
-        return PivotLevels.of(pivot(rows, columns, 1, options), finest(rows, columns, 1));
+        return PivotLevels.of(pivot(rows, columns, 1, options), finest(rows, columns, 1), false);
     }
 
     /** {@code 0+} is the column totals: 0 row dimensions, split by column. {@code *} marks the finest level. */
@@ -128,7 +129,7 @@ class PivotLevelsTest {
 
     @Test
     void ranksFollowTheMeasuresOnePerDimension() {
-        PivotLevel subtotal = PivotLevels.of(pivot(2, 1, 2, null), finest(2, 1, 2)).stream()
+        PivotLevel subtotal = PivotLevels.of(pivot(2, 1, 2, null), finest(2, 1, 2), false).stream()
                 .filter(l -> l.rowDimensionCount() == 1 && l.bySeries()).findFirst().orElseThrow();
         Projection.Ranked projection = subtotal.projection();
 
@@ -140,10 +141,33 @@ class PivotLevelsTest {
         assertThatThrownBy(() -> projection.rankOutput(2)).isInstanceOf(IndexOutOfBoundsException.class);
     }
 
+    /** Only for texts; what comes before does not move. */
+    @Test
+    void countsOfLongTextsFollowTheRanksOnEveryLevel() {
+        ChartSpec.Pivot pivot = pivot(2, 1, 1, null);
+        QueryIr texts = finest(2, 1, 1);
+        Projection.Aggregated all = (Projection.Aggregated) texts.projection();
+        List<Projection.Dimension> dimensions = new ArrayList<>(all.dimensions());
+        dimensions.set(1, new Projection.Dimension(ColumnRef.of("day", DataType.DATE), TimeGrain.MONTH));
+        QueryIr finest = with(texts, new Projection.Aggregated(dimensions, all.measures()), texts.sorts());
+
+        assertThat(PivotLevels.of(pivot, finest, true)).extracting(l -> String.join(" ", l.projection().outputs().stream()
+                .map(Projection.Output::key).toList())).containsExactly("d0 m0 r0 l0", "d0 d1 d2 m0 r0 r1 r2 l0 l2",
+                "d0 d1 m0 r0 r1 l0", "d0 d1 m0 r0 r1 l0 l1", "d0 m0 r0 l0", "m0");
+        assertThat(PivotLevels.of(pivot, finest, true)).allSatisfy(l -> {
+            Projection.Ranked projection = l.projection();
+            assertThat(projection.outputs().subList(projection.firstLongTextOutput(), projection.outputs().size()))
+                    .hasSameSizeAs(projection.textDimensions())
+                    .allSatisfy(o -> assertThat(o.type()).isEqualTo(DataType.INTEGER));
+        });
+        assertThat(PivotLevels.of(pivot, finest, false)).allSatisfy(l ->
+                assertThat(l.projection().outputs()).hasSize(l.projection().firstLongTextOutput()));
+    }
+
     @ParameterizedTest
     @CsvSource({"1, 200", "2, 100", "3, 66", "4, 50", "5, 40"})
     void onlyTheColumnTotalsHaveTheirOwnLimit(int measures, int expected) {
-        List<PivotLevel> levels = PivotLevels.of(pivot(2, 1, measures, null), finest(2, 1, measures));
+        List<PivotLevel> levels = PivotLevels.of(pivot(2, 1, measures, null), finest(2, 1, measures), false);
 
         assertThat(levels.getFirst().isColumnTotals()).isTrue();
         assertThat(levels.getFirst().ir().limit()).isEqualTo(expected);
@@ -162,7 +186,7 @@ class PivotLevelsTest {
                 with(good, new Projection.Detail(List.of(column("a"), column("b"), column("c"), column("d"))), good.sorts()),
                 with(good, good.projection(), good.sorts().subList(0, 2)),
                 with(good, good.projection(), good.sorts().reversed()))) {
-            assertThatThrownBy(() -> PivotLevels.of(pivot, bad)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> PivotLevels.of(pivot, bad, false)).isInstanceOf(IllegalArgumentException.class);
         }
         assertThatThrownBy(() -> new PivotLevel(2, true, true, good)).isInstanceOf(IllegalArgumentException.class);
     }
