@@ -3,9 +3,9 @@
 新会话接手：在本目录启动，先读本文件和 [CLAUDE.md](CLAUDE.md)，再 `gh issue list` / `gh pr list` 看看板。
 
 ## 当前状态
-- 阶段：**F 变更与演进 · v1.2.0 已发布，下个版本主题待定**。没有在跑的 agent。
+- 阶段：**F 变更与演进 · v1.3 Sprint 1 开发中**。CR-006（图表联动 + 透视表，#427）2026-12-23 接受，14.5 当量、16 张子单，Milestone `v1.3`，计划见 [v1.3 Sprint 1](docs/05-迭代/v1.3-Sprint-1.md)，决定见[关口记录](docs/07-工作流/关口记录.md)。已合并子单 0 / 16。
 - **v1.2.0 于 2026-12-23 发布**（提交 `cdf229e`，tag + [GitHub Release](https://github.com/taoking/ai-bi-practice/releases/tag/v1.2.0)，不推镜像）：审计日志、查看 SQL（CR-005 #352）和 SQL 数据集报错脱敏（#355）。#352 和 Milestone `v1.2` 已关闭。内容见 [CHANGELOG](CHANGELOG.md)，过程、整体评审和发布验证见 [v1.2 Sprint 1](docs/05-迭代/v1.2-Sprint-1.md) §6 和附录，G3、G4 决定见[关口记录](docs/07-工作流/关口记录.md)。
-- **规则刚调整**（2026-12-22～23，#395、#401、#418）：会话只看上下文，每合完一个 PR 或做完一个批次查一次，不到 28 万 token 就继续下一批，达到就不再派新子进程，做完预计 5 万以内的活后收尾，总量尽量不超过 33～35 万；涉及行为、安全、测试缺口的 `[建议]` 当场修；文档类 PR 送审前自查；G3 前加 Sprint 整体评审。细则见 [CLAUDE.md](CLAUDE.md)，决定见[关口记录](docs/07-工作流/关口记录.md)。
+- **规则刚调整**（2026-12-22～23，#395、#401、#418、#431）：会话只看上下文，每合完一个 PR 或做完一个批次查一次，不到 32 万 token 就继续下一批，达到就不再派新子进程，做完预计 3 万以内的活后收尾，总量尽量不超过 35 万；涉及行为、安全、测试缺口的 `[建议]` 当场修；文档类 PR 送审前自查；G3 前加 Sprint 整体评审。细则见 [CLAUDE.md](CLAUDE.md)，决定见[关口记录](docs/07-工作流/关口记录.md)。
 - **演示环境**：本机 `aibi`（`http://localhost:18100`）2026-12-23 升到 v1.2.0，45 组图表结果和 12 张业务表前后一致。升级前的元数据库和 `.env`（含 `BI_ENCRYPTION_KEY`）备份在仓库外的 `../backups/aibi-20261223-pre-v1.2.0/`，已验证可恢复；v1.1.0 升级前的备份 `aibi-20261222-pre-v1.1.0/` 也还在。演示用户的密码在本机 `.env` 的 `DEMO_USER_PASSWORD`；演示数据由 `scripts/seed_demo.py` 建立，见[用户手册](docs/08-用户手册.md) §10。
 
 ## 阶段进度
@@ -18,26 +18,32 @@
 | G2 | 设计评审 | ✅ 2026-11-30（通过，遗留 #19） |
 | D Sprint | 见 docs/05-迭代/ | Sprint 1 ✅（G3 2026-12-02）；Sprint 2 ✅（G3 2026-12-04）；Sprint 3 ✅（G3 2026-12-06）；Sprint 4 ✅（G3 2026-12-07） |
 | G4 / E | 发布 v1.0 | ✅ 2026-12-07（tag `v1.0.0` + GitHub Release，不推镜像） |
-| F | 变更与演进 | 🔄 CR-001 ✅；v1.1 Sprint 1、Sprint 2 G3 ✅；v1.1.0 已发布 ✅ 2026-12-22；v1.2 Sprint 1 G3 ✅、v1.2.0 已发布 ✅ 2026-12-23 |
+| F | 变更与演进 | 🔄 CR-001 ✅；v1.1 Sprint 1、Sprint 2 G3 ✅；v1.1.0 已发布 ✅ 2026-12-22；v1.2 Sprint 1 G3 ✅、v1.2.0 已发布 ✅ 2026-12-23；CR-006 ✅ 已接受，v1.3 Sprint 1 🔄 |
 
 ## 下一步
-1. **请产品负责人定下一个版本的主题**，候选见[版本规划](docs/02-规划/版本规划.md)（行级权限、资源级授权、CSV 上传、透视表、图表联动）。已定要排进下个版本的是 #380；#386、#411、#413、#416、#423 可一起排。
-2. 主题定下后按章程走：变更单由 architect 做影响分析，评审通过后上 CR 关口，接受后再拆单。
-3. 顺带小事：`recordBestEffort` 的 Javadoc 补 3 秒上限（PR #422 评审建议，后移）。它在 `backend/src/main/java/org/aibi/common/audit/AuditRecorder.java`，下次改 `common` 模块时做。
-4. 带进度的 PR 的评审发生在提交之后，评审行容易漏记，合并后按 GitHub 评审记录补到调度日志。
-5. 派后端单时，按包过滤单测写 `-Dtest='org/aibi/<模块>/**/*Test,!*IT'`，原因见 `backend-dev.md`。
+1. **第 1 批**：
+   - #434 契约 PR（含 #380 的契约和 PRD 口径）：分支 `feat/434-chart-contract`，还没开 PR。architect 正在改契约和设计文档 → 再派 frontend-dev 加前端占位 → 统筹者加后端占位，三步在同一分支。worktree 路径用 `git worktree list` 查。
+   - #413：PR #447，待初审，分支 `chore/413-maven-download-retry`，worktree `.claude/worktrees/ci-413`。
+2. **安全升级（不计入 Sprint 当量）**：
+   - #429 / PR #432：Spring Boot 升到 4.1.4（Tomcat 11.0.30）。26 条 Tomcat 修复项都判为不受影响，初审中，分支 `feat/429-spring-boot-upgrade`，worktree `.claude/worktrees/agent-ac85c70ddcbb02c56`。
+   - #448：v1.2.0 带的 PostgreSQL 驱动 42.7.14 有 8 个 CVE，backend-dev 正在核对是否受影响，结论写在 issue 评论。随后请产品负责人定**要不要发 v1.2.1，这要在 #434 合并之前定**。
+3. 第 1 批全部合并后派第 2 批：#380 → #435 → #436，#416 → #386 → #442。#436 完成时判断要不要砍透视表。
+4. 顺带小事：`recordBestEffort` 的 Javadoc 补 3 秒上限（PR #422 评审建议，后移）。它在 `backend/src/main/java/org/aibi/common/audit/AuditRecorder.java`，下次改 `common` 模块时做。
+5. 带进度的 PR 的评审发生在提交之后，评审行容易漏记，合并后按 GitHub 评审记录补到调度日志。
+6. 派后端单时，按包过滤单测写 `-Dtest='org/aibi/<模块>/**/*Test,!*IT'`，原因见 `backend-dev.md`。
 
 ## 未决与遗留
-- **#380（P2，无 Milestone）**：产品负责人 2026-12-22 定，**收紧，放下个版本**。已实测 `SQL_PARSE_ERROR` 向 EDITOR、VIEWER 返回行列号，补充的验收标准在 issue 评论里。
-- **#386（P2，无 Milestone）**：SQL 数据集预览失败时，页面误提示“来源表可能已被删除或修改”。读代码得出，未在页面上实测。
-- **#416（P2，无 Milestone）**：字段候选值加载失败时页面不显示错误码和请求 ID，配置筛选器默认值处没有任何提示。读代码得出，未在页面上复现。
+- **#380（P2，已排进 v1.3 Sprint 1）**：产品负责人 2026-12-22 定，**收紧**。已实测 `SQL_PARSE_ERROR` 向 EDITOR、VIEWER 返回行列号，补充的验收标准在 issue 评论里。
+- **#386（P2，已排进 v1.3 Sprint 1）**：SQL 数据集预览失败时，页面误提示“来源表可能已被删除或修改”。读代码得出，未在页面上实测。
+- **#416（P2，已排进 v1.3 Sprint 1）**：字段候选值加载失败时页面不显示错误码和请求 ID，配置筛选器默认值处没有任何提示。读代码得出，未在页面上复现。
 - **#411（P2，无 Milestone）**：部分并发集成测试用公共线程池，CPU 少时有失败隐患；CI 的 `backend` 没设超时。来自 PR #409。
 - **#423（P2，无 Milestone）**：元数据库连接没有设 `socketTimeout`，数据库整体失联时请求可能一直占着连接。旧问题，读配置得出，未实测。来自 PR #422。
+- **#430（P2，无 Milestone）**：MySQL、MariaDB 上带系列的图表可能把大小写不同的同一分组画成两类。未在页面复现。来自 PR #428。
 - **待核实**：#355 的开发 agent 报告，PG 的 SQL 数据集里不加引号写 `FROM sample.xxx` 会被判解析失败，加双引号正常，推测与解析器关键字有关。未查证，确认是缺陷再开 issue。
 - **旧版本回退**：v1.1.0 后端能在已执行 V8 的库上启动（PR #384 实测，只测了后端 jar 加一次性 PostgreSQL，元数据库用超级用户账号，没有测 compose 和前端）。
 - **暂缓评估项**：独立评审身份、管理员保护需另行配置（现在评审与开发共用一个 GitHub 账号）；其余暂缓项见本地 `审查评估-20261219.md`“需要决策或暂缓的事项”。
 - **以设计文档为准**：`docs/03-设计/` 比 CR-005 正文新，两者不同时以前者为准，差异列在 PR #379 描述里。例如仪表盘查看 SQL 要传全部有值的筛选器，`ignoredFilterIds` 不触发重拉。
-- **CI 的 `e2e` 偶尔因下载 Maven 失败**：2026-12-22 PR #406、#408 各一次，构建后端镜像时取不到 Maven 发行包，用例没有开始跑；`gh run rerun <run> --failed` 后都通过。当天共至少 4 次，已开 #413（P2，无 Milestone）。
+- **CI 的 `e2e` 偶尔因下载 Maven 失败**：2026-12-22 PR #406、#408 各一次，构建后端镜像时取不到 Maven 发行包，用例没有开始跑；`gh run rerun <run> --failed` 后都通过。当天共至少 4 次，已开 #413（P2，已排进 v1.3 Sprint 1）。
 - **GitHub Actions 偶有延迟**：加标签后 review-gate 运行可能晚几分钟创建，或 PR 漏触发检查；先等，再 `gh run rerun`，不要推空提交（会让评审失效）。
 - **本机未跟踪文件**：仓库根有历史审查笔记 `plan.md`、`审查评估-20261219.md` 和本地会话报告 `session-report-20261208-1424.html`（均未入库），提交时请按目录精确 `git add`，避免误提交。
 

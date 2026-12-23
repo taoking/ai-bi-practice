@@ -10,7 +10,7 @@ import os
 import sys
 from pathlib import Path
 
-LIMIT = 280_000
+LIMIT = 320_000
 PROJECTS = Path.home() / ".claude" / "projects"
 USAGE_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
