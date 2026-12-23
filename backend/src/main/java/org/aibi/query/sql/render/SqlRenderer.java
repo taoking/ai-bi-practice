@@ -23,7 +23,7 @@ import org.aibi.query.sql.dialect.Dialect;
  * </ul>
  * GROUP BY and ORDER BY repeat the selected expression rather than an alias or position: PG does not accept an
  * output alias inside an expression, and MySQL's {@code ONLY_FULL_GROUP_BY} matches the text exactly. A sort key
- * that is a GROUP BY expression but not a plain column (a time bucket) goes through
+ * that is a GROUP BY expression but not a plain column (a time bucket), of the statement or of a rank, goes through
  * {@link Dialect#renderGroupedNullsLast}, because MySQL rejects such an expression inside a larger one (#97).
  */
 public final class SqlRenderer {
@@ -48,21 +48,19 @@ public final class SqlRenderer {
         }
         if (!select.orderBy().isEmpty()) {
             StringJoiner order = new StringJoiner(", ", " ORDER BY ", "");
-            for (OrderItem item : select.orderBy()) {
-                String key = expression(item.expr(), dialect);
-                order.add(isGroupedExpression(item.expr(), select)
-                        ? dialect.renderGroupedNullsLast(key, item.direction())
-                        : dialect.renderNullsLast(key, item.direction()));
-            }
+            select.orderBy().forEach(item -> order.add(orderKey(item, select.groupBy().contains(item.expr()), dialect)));
             sql.append(order);
         }
         select.limit().ifPresent(rows -> sql.append(' ').append(dialect.renderLimit(rows)));
         return checked(sql.toString(), params);
     }
 
-    /** {@code expr} is one of the GROUP BY keys and more than a plain column, e.g. a time bucket. */
-    private static boolean isGroupedExpression(Expr expr, Select select) {
-        return !(expr instanceof Expr.Column) && select.groupBy().contains(expr);
+    /** @param grouped whether the key is one of the GROUP BY expressions; matters if it is more than a plain column */
+    private static String orderKey(OrderItem item, boolean grouped, Dialect dialect) {
+        String key = expression(item.expr(), dialect);
+        return grouped && !(item.expr() instanceof Expr.Column)
+                ? dialect.renderGroupedNullsLast(key, item.direction())
+                : dialect.renderNullsLast(key, item.direction());
     }
 
     private static RenderedSql checked(String sql, List<Object> params) {
@@ -98,6 +96,8 @@ public final class SqlRenderer {
                     case COUNT_DISTINCT -> "COUNT(DISTINCT " + argument + ")";
                 };
             }
+            // Select only accepts ranks over a GROUP BY expression.
+            case Expr.DenseRank rank -> "DENSE_RANK() OVER (ORDER BY " + orderKey(rank.key(), true, dialect) + ")";
             case Expr.TimeBucket bucket -> dialect.renderTimeBucket(expression(bucket.column(), dialect), bucket.grain());
             case Expr.AsText asText -> dialect.renderAsText(expression(asText.column(), dialect), asText.dataType());
         };

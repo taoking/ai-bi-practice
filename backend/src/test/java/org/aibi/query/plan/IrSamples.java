@@ -39,6 +39,7 @@ import org.aibi.query.sqlguard.SqlGuard;
  *   "source": { "schema": "sample", "table": "sales_orders" },
  *   "projection": { "detail": ["region", ...] }
  *              or { "dimensions": [{ "column": "region", "timeGrain": "MONTH" }], "measures": [{ "column": "amount", "aggregation": "SUM" }] },
+ *              the latter with "ranked": true for a pivot level,
  *   "filter": { "op": "EQ" | "NE" | "GT" | "GTE" | "LT" | "LTE" | "CONTAINS", "column": "...", "value": ... }
  *          | { "op": "BETWEEN" | "IN" | "NOT_IN", "column": "...", "values": [...] }
  *          | { "op": "IS_NULL" | "IS_NOT_NULL", "column": "..." }
@@ -132,7 +133,8 @@ public final class IrSamples {
             for (JsonNode m : node.path("measures")) {
                 measures.add(new Projection.Measure(column(m.required("column")), Aggregation.valueOf(m.required("aggregation").asString())));
             }
-            return new Projection.Aggregated(dimensions, measures);
+            Projection.Aggregated aggregated = new Projection.Aggregated(dimensions, measures);
+            return node.path("ranked").asBoolean(false) ? new Projection.Ranked(aggregated) : aggregated;
         }
 
         Condition condition(JsonNode node) {

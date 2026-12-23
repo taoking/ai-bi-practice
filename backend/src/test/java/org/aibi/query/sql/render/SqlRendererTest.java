@@ -23,6 +23,7 @@ import org.aibi.query.sql.ast.Predicate;
 import org.aibi.query.sql.ast.Select;
 import org.aibi.query.sql.dialect.Dialect;
 import org.aibi.query.sql.dialect.DialectCapabilities;
+import org.aibi.query.sql.dialect.MariaDbDialect;
 import org.aibi.query.sql.dialect.MysqlDialect;
 import org.aibi.query.sql.dialect.PostgresDialect;
 import org.aibi.query.sqlguard.SqlGuard;
@@ -71,6 +72,22 @@ class SqlRendererTest {
 
         assertThat(SqlRenderer.expression(bucket, truncating)).isEqualTo("trunc_month(\"order_date\")");
         assertThat(SqlRenderer.expression(bucket, PG)).isEqualTo(PG.renderTimeBucket("\"order_date\"", TimeGrain.MONTH));
+    }
+
+    /** Nulls last as in ORDER BY; MySQL needs its ANY_VALUE form for a time bucket here, too (ONLY_FULL_GROUP_BY). */
+    @Test
+    void denseRanksOrderLikeGroupedSortKeys() {
+        Expr region = new Expr.DenseRank(new OrderItem(REGION, OrderItem.Direction.ASC));
+        Expr day = new Expr.DenseRank(new OrderItem(
+                new Expr.TimeBucket(new Expr.Column("d"), TimeGrain.DAY), OrderItem.Direction.DESC));
+
+        assertThat(SqlRenderer.expression(region, PG)).isEqualTo("DENSE_RANK() OVER (ORDER BY \"region\" ASC NULLS LAST)");
+        assertThat(SqlRenderer.expression(region, MysqlDialect.INSTANCE))
+                .isEqualTo("DENSE_RANK() OVER (ORDER BY `region` IS NULL, `region` ASC)");
+        assertThat(SqlRenderer.expression(day, MysqlDialect.INSTANCE))
+                .isEqualTo("DENSE_RANK() OVER (ORDER BY ANY_VALUE(DATE(`d`)) IS NULL, DATE(`d`) DESC)");
+        assertThat(SqlRenderer.expression(day, MariaDbDialect.INSTANCE))
+                .isEqualTo("DENSE_RANK() OVER (ORDER BY DATE(`d`) IS NULL, DATE(`d`) DESC)");
     }
 
     // ---- predicates: values only as ? (ADR-003 rule 1) -----------------------------------------

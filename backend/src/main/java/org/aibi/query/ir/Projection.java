@@ -10,9 +10,10 @@ import org.aibi.query.result.ColumnKind;
 import org.aibi.query.result.TimeGrain;
 
 /**
- * What the query selects (ADR-002 rule 4), one of two kinds:
+ * What the query selects (ADR-002 rule 4), mainly one of these:
  * <ul>
  *   <li>{@link Aggregated}: dimensions (with an optional time grain) and measures, grouped by the dimensions;</li>
+ *   <li>{@link Ranked}: an {@link Aggregated} plus a number for each dimension value (pivot tables);</li>
  *   <li>{@link Detail}: plain columns, no aggregation and no grouping (detail table, previews, SQL inference).</li>
  * </ul>
  * {@link #outputs()} lists the result columns in order; sort keys refer to them by position.
@@ -87,6 +88,45 @@ public sealed interface Projection {
         }
     }
 
+    /**
+     * {@code aggregated} followed by one rank per dimension, in the same order (pivot tables, 架构 §2.6.5):
+     * {@code DENSE_RANK() OVER (ORDER BY dimension)}, ascending with nulls last whatever the sort of the query. Statements
+     * with the same source and filter give a dimension value the same rank, so their rows can be matched by the ranks of
+     * the dimensions they share. The values themselves do not work for that: on a case-insensitive collation each
+     * statement may return another spelling of the same group. The rank is not affected by the limit.
+     *
+     * <p>Known limit: MariaDB sorts {@code TEXT} columns by their first 1024 bytes ({@code max_sort_length}), so longer
+     * values that only differ after that share a rank, and two rows of one statement then have the same ranks.
+     *
+     * <p>Ranks are internal to the query module and never part of a response.
+     */
+    record Ranked(Aggregated aggregated) implements Projection {
+
+        public Ranked {
+            Objects.requireNonNull(aggregated, "aggregated");
+        }
+
+        /** How many outputs come before the ranks: the dimensions and measures. */
+        public int valueCount() {
+            return aggregated.dimensions().size() + aggregated.measures().size();
+        }
+
+        /** Position in {@link #outputs()} of the rank of dimension number {@code dimension} (from 0). */
+        public int rankOutput(int dimension) {
+            return valueCount() + Objects.checkIndex(dimension, aggregated.dimensions().size());
+        }
+
+        @Override
+        public List<Output> outputs() {
+            List<Output> outputs = new ArrayList<>(aggregated.outputs());
+            for (int i = 0; i < aggregated.dimensions().size(); i++) {
+                outputs.add(new Output("r" + i, ColumnKind.COLUMN, aggregated.dimensions().get(i).column(),
+                        DataType.INTEGER, false, null, null));
+            }
+            return outputs;
+        }
+    }
+
     /** Plain columns, values as stored. */
     record Detail(List<ColumnRef> columns) implements Projection {
 
@@ -126,7 +166,7 @@ public sealed interface Projection {
     /**
      * One result column as the projection produces it.
      *
-     * @param key     {@code d0}, {@code m0}, {@code c0}...; the request layer renames dimensions to series
+     * @param key     {@code d0}, {@code m0}, {@code r0}, {@code c0}...; the request layer renames dimensions to series
      *                ({@code s0}) where the spec says so (Sprint 3)
      * @param column  the source column
      * @param type    type of the produced value, which the result mapper reads (openapi.yaml

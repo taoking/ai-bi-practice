@@ -46,16 +46,11 @@ public final class IrToAst {
         switch (ir.projection()) {
             case Projection.Detail detail -> detail.columns().forEach(c -> projections.add(column(c)));
             case Projection.AllColumns ignored -> projections.add(Expr.AllColumns.INSTANCE);
-            case Projection.Aggregated aggregated -> {
-                for (Projection.Dimension d : aggregated.dimensions()) {
-                    Expr.Column column = column(d.column());
-                    Expr key = d.timeGrain() == null ? column : new Expr.TimeBucket(column, d.timeGrain());
-                    projections.add(key);
-                    groupBy.add(key);
-                }
-                for (Projection.Measure m : aggregated.measures()) {
-                    projections.add(new Expr.Aggregate(m.aggregation(), column(m.column())));
-                }
+            case Projection.Aggregated aggregated -> addAggregated(aggregated, projections, groupBy);
+            case Projection.Ranked ranked -> {
+                addAggregated(ranked.aggregated(), projections, groupBy);
+                groupBy.forEach(key -> projections.add(
+                        new Expr.DenseRank(new OrderItem(key, OrderItem.Direction.ASC))));
             }
         }
         List<OrderItem> orderBy = new ArrayList<>();
@@ -69,6 +64,18 @@ public final class IrToAst {
         int sqlLimit = ir.projection() instanceof Projection.AllColumns && ir.limit() == 0 ? 0 : ir.limit() + 1;
         return new Select(projections, from(ir.source()), predicate(ir.filter()), groupBy, orderBy,
                 OptionalInt.of(sqlLimit));
+    }
+
+    private static void addAggregated(Projection.Aggregated aggregated, List<Expr> projections, List<Expr> groupBy) {
+        for (Projection.Dimension d : aggregated.dimensions()) {
+            Expr.Column column = column(d.column());
+            Expr key = d.timeGrain() == null ? column : new Expr.TimeBucket(column, d.timeGrain());
+            projections.add(key);
+            groupBy.add(key);
+        }
+        for (Projection.Measure m : aggregated.measures()) {
+            projections.add(new Expr.Aggregate(m.aggregation(), column(m.column())));
+        }
     }
 
     private static FromItem from(Source source) {
