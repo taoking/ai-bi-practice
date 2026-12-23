@@ -694,7 +694,7 @@ export interface paths {
          * 取已保存图表的数据
          * @description 按已保存的规格取数，所有角色可用。规格每次执行都重新跑 R1～R19 校验（含按当前 `BI_QUERY_MAX_ROWS` 检查 R11，以及 SQL 数据集改 SQL 后字段类型变化等）：不再合法 → 422 `CHART_SPEC_INVALID`。
          *     透视表的列（含度量）超过 200 → 422 `PIVOT_TOO_MANY_COLUMNS`。数据变多后，原来能画的透视表也可能变成这样。
-         *     `QUERY_FAILED` 对 VIEWER 只返回通用提示"图表取数失败，请联系图表所有者"（PRD §2.4）；SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。
+         *     `QUERY_FAILED` 对 VIEWER 只返回通用提示"图表取数失败，请联系图表所有者"（PRD §2.4）；SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。透视表的小计对不上除外：所有角色都看到同一句重试提示。
          *     SQL 数据集的 SQL 重新校验不通过时（422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`），位置、函数名和原因只有 ADMIN 能看到，其他角色只有通用提示（见 `SqlParseErrorDetails`，#380）。
          */
         get: operations["getChartData"];

@@ -3,7 +3,7 @@
 新会话接手：在本目录启动，先读本文件和 [CLAUDE.md](CLAUDE.md)，再 `gh issue list` / `gh pr list` 看看板。
 
 ## 当前状态
-- 阶段：**F 变更与演进 · v1.3 Sprint 1 开发中**。CR-006（图表联动 + 透视表，#427）2026-12-23 接受，14.5 当量、16 张子单，Milestone `v1.3`，计划见 [v1.3 Sprint 1](docs/05-迭代/v1.3-Sprint-1.md)，决定见[关口记录](docs/07-工作流/关口记录.md)。已合并子单 1 / 16。
+- 阶段：**F 变更与演进 · v1.3 Sprint 1 开发中**。CR-006（图表联动 + 透视表，#427）2026-12-23 接受，14.5 当量、16 张子单，Milestone `v1.3`，计划见 [v1.3 Sprint 1](docs/05-迭代/v1.3-Sprint-1.md)，决定见[关口记录](docs/07-工作流/关口记录.md)。已合并子单 2 / 16。
 - **v1.2.0 于 2026-12-23 发布**（提交 `cdf229e`，tag + [GitHub Release](https://github.com/taoking/ai-bi-practice/releases/tag/v1.2.0)，不推镜像）：审计日志、查看 SQL（CR-005 #352）和 SQL 数据集报错脱敏（#355）。#352 和 Milestone `v1.2` 已关闭。内容见 [CHANGELOG](CHANGELOG.md)，过程、整体评审和发布验证见 [v1.2 Sprint 1](docs/05-迭代/v1.2-Sprint-1.md) §6 和附录，G3、G4 决定见[关口记录](docs/07-工作流/关口记录.md)。
 - **规则刚调整**（2026-12-22～23，#395、#401、#418、#431）：会话只看上下文，每合完一个 PR 或做完一个批次查一次，不到 32 万 token 就继续下一批，达到就不再派新子进程，做完预计 3 万以内的活后收尾，总量尽量不超过 35 万；涉及行为、安全、测试缺口的 `[建议]` 当场修；文档类 PR 送审前自查；G3 前加 Sprint 整体评审。细则见 [CLAUDE.md](CLAUDE.md)，决定见[关口记录](docs/07-工作流/关口记录.md)。
 - **演示环境**：本机 `aibi`（`http://localhost:18100`）2026-12-23 升到 v1.2.0，45 组图表结果和 12 张业务表前后一致。升级前的元数据库和 `.env`（含 `BI_ENCRYPTION_KEY`）备份在仓库外的 `../backups/aibi-20261223-pre-v1.2.0/`，已验证可恢复；v1.1.0 升级前的备份 `aibi-20261222-pre-v1.1.0/` 也还在。演示用户的密码在本机 `.env` 的 `DEMO_USER_PASSWORD`；演示数据由 `scripts/seed_demo.py` 建立，见[用户手册](docs/08-用户手册.md) §10。
@@ -21,16 +21,15 @@
 | F | 变更与演进 | 🔄 CR-001 ✅；v1.1 Sprint 1、Sprint 2 G3 ✅；v1.1.0 已发布 ✅ 2026-12-22；v1.2 Sprint 1 G3 ✅、v1.2.0 已发布 ✅ 2026-12-23；CR-006 ✅ 已接受，v1.3 Sprint 1 🔄 |
 
 ## 下一步
-1. **第 1 批**：
-   - #434（含 #380 的契约和 PRD 口径）：PR #450，三部分都已推送，CI 全绿，初审中。分支 `feat/434-chart-contract`，worktree `.claude/worktrees/agent-a0670f95e02306b4d`（分离 HEAD，推送用 `git push origin HEAD:feat/434-chart-contract`）；`.claude/worktrees/agent-a9873acc59f800119` 是 architect 用过的旧 worktree，合并后一起清理。
-   - #413 / PR #447 ✅ 已合并（`9e9eda2`）：Maven 下载失败最多试 12 次，日志留状态码。`e2e` 构建镜像没有缓存发行包，限流更久时仍会失败，再出现时看状态码。
+1. **第 1 批 ✅ 全部合并**：#434 / PR #450（`9dbfe6c`，含 #380 的契约和 PRD 口径），#413 / PR #447（Maven 下载失败最多试 12 次；`e2e` 构建镜像没有缓存发行包，限流更久时仍会失败，再出现时看日志里的状态码）。
+   **第 2 批进行中**：后端 #380 → #435 → #436，前端 #416 → #386 → #442，两条线各自串行。#380（分支 `feat/380-sql-validation-redaction`）、#416（分支 `feat/416-field-values-error`）2026-12-23 已派，worktree 路径用 `git worktree list` 查。
 2. **安全升级（不计入 Sprint 当量）**：
    - #429 / PR #432 ✅ 已合并：Spring Boot 4.1.4、Tomcat 11.0.30、PostgreSQL 驱动 42.7.15。影响 v1.2.0 的 26 条 Tomcat 和 18 条 Spring 公告都判为不影响本项目。
    - #449：Jackson 3.1.9 受 CVE-2026-142547（medium）影响。产品负责人定**等下一个带 3.1.10 的 Spring Boot 4.1.x**，不单独指定版本；v1.3.0 的 G4 前查一次，还没有就写进已知限制。
    - #448 核对完：v1.2.0 的 PostgreSQL 驱动 8 个 CVE 都不影响本项目；另有 3 条没有 CVE 编号的公告影响数据源连接，要控制数据源服务器或网络才能触发，后果是多占后端 CPU。`main` 已带修复版。
-   - 产品负责人 2026-12-23 定：**不发 v1.2.1**，随 v1.3.0 修。#434 可以合并。
+   - 产品负责人 2026-12-23 定：**不发 v1.2.1**，随 v1.3.0 修。
    - v1.3.0 升级说明要写明：驱动 42.7.15 起 `BI_DB_URL` 的 `ssl` 只接受 `true`、`false` 或空值，要强制 TLS 用 `sslmode=verify-full`。
-3. 第 1 批全部合并后派第 2 批：#380 → #435 → #436，#416 → #386 → #442。#436 完成时判断要不要砍透视表。
+3. 第 2 批全部合并后派第 3 批：#437 → #438，#439 → #440。#436 完成时（第 2 批末）判断要不要砍透视表。派单前先看 issue 评论，前面各单给 #438～#443 留了提醒。
 4. 顺带小事：`recordBestEffort` 的 Javadoc 补 3 秒上限（PR #422 评审建议，后移）。它在 `backend/src/main/java/org/aibi/common/audit/AuditRecorder.java`，下次改 `common` 模块时做。
 5. 带进度的 PR 的评审发生在提交之后，评审行容易漏记，合并后按 GitHub 评审记录补到调度日志。
 6. 派后端单时，按包过滤单测写 `-Dtest='org/aibi/<模块>/**/*Test,!*IT'`，原因见 `backend-dev.md`。
