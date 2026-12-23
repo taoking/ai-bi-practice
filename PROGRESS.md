@@ -22,11 +22,14 @@
 
 ## 下一步
 1. **第 1 批**：
-   - #434 契约 PR（含 #380 的契约和 PRD 口径）：分支 `feat/434-chart-contract`，还没开 PR。architect 正在改契约和设计文档 → 再派 frontend-dev 加前端占位 → 统筹者加后端占位，三步在同一分支。worktree 路径用 `git worktree list` 查。
-   - #413：PR #447，待初审，分支 `chore/413-maven-download-retry`，worktree `.claude/worktrees/ci-413`。
+   - #434 契约 PR（含 #380 的契约和 PRD 口径）：分支 `feat/434-chart-contract`，还没开 PR，worktree `.claude/worktrees/agent-a9873acc59f800119`。契约和设计文档已推送（`0500916`）→ 前端占位已推送（`07cef81`）→ backend-dev 正在加后端占位并开 PR，在自己的 worktree 里推到同一分支。
+   - #413：PR #447，初审中，分支 `chore/413-maven-download-retry`，worktree `.claude/worktrees/ci-413`。
 2. **安全升级（不计入 Sprint 当量）**：
-   - #429 / PR #432：Spring Boot 升到 4.1.4（Tomcat 11.0.30）。26 条 Tomcat 修复项都判为不受影响，初审中，分支 `feat/429-spring-boot-upgrade`，worktree `.claude/worktrees/agent-ac85c70ddcbb02c56`。
-   - #448：v1.2.0 带的 PostgreSQL 驱动 42.7.14 有 8 个 CVE，backend-dev 正在核对是否受影响，结论写在 issue 评论。随后请产品负责人定**要不要发 v1.2.1，这要在 #434 合并之前定**。
+   - #429 / PR #432 ✅ 已合并：Spring Boot 4.1.4、Tomcat 11.0.30、PostgreSQL 驱动 42.7.15。影响 v1.2.0 的 26 条 Tomcat 和 18 条 Spring 公告都判为不影响本项目。
+   - #449：Jackson 3.1.9 仍受 CVE-2026-142547（medium）影响，v1.2.0 也受影响，要升到 3.1.10。还没派，和 #448 一起决定是否随 v1.2.1 发布。
+   - #448 核对完：v1.2.0 的 PostgreSQL 驱动 8 个 CVE 都不影响本项目；另有 3 条没有 CVE 编号的公告影响数据源连接，要控制数据源服务器或网络才能触发，后果是多占后端 CPU。`main` 已带修复版。
+   - **待产品负责人定要不要发 v1.2.1，这要在 #434 合并之前定。**
+   - v1.3.0 升级说明要写明：驱动 42.7.15 起 `BI_DB_URL` 的 `ssl` 只接受 `true`、`false` 或空值，要强制 TLS 用 `sslmode=verify-full`。
 3. 第 1 批全部合并后派第 2 批：#380 → #435 → #436，#416 → #386 → #442。#436 完成时判断要不要砍透视表。
 4. 顺带小事：`recordBestEffort` 的 Javadoc 补 3 秒上限（PR #422 评审建议，后移）。它在 `backend/src/main/java/org/aibi/common/audit/AuditRecorder.java`，下次改 `common` 模块时做。
 5. 带进度的 PR 的评审发生在提交之后，评审行容易漏记，合并后按 GitHub 评审记录补到调度日志。
