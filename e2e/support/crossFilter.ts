@@ -240,6 +240,17 @@ export async function findBars(card: Locator, category: string): Promise<Spot[]>
   return bars.map((bar) => ({ x: bar[Math.floor(bar.length / 2)], y }))
 }
 
+/**
+ * Places all over the marks of one category, top to bottom, whichever way the chart is turned: on
+ * horizontal bars the category is found along the Y axis.
+ */
+export async function findMarks(card: Locator, category: string): Promise<Spot[]> {
+  const { width, height, under } = await plot(card)
+  const grid = range(4, height, 4).flatMap((y) => range(4, width, 8).map((x) => ({ x, y })))
+  const found = await under(grid)
+  return grid.filter((_, i) => found[i].hand && found[i].tooltip.split('\n')[0].trim() === category)
+}
+
 /** A place on the line itself, beside the category's data point but still nearest to it. */
 export async function findOnLine(card: Locator, category: string): Promise<Spot> {
   const { height, under, from, to } = await categoryBand(card, category)

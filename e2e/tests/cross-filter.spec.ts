@@ -8,7 +8,7 @@ import {
 } from '../support/chart'
 import {
   amountSpec, clickSpot, colorAt, dimension, expectedAmount, expectedLines, expectKpi, expectTable, findBars,
-  findOnLine, findSlice, LinkedDashboard, readTable, TOTAL_AMOUNT, updateChartSpec, updateSql, type Selection,
+  findMarks, findOnLine, findSlice, LinkedDashboard, readTable, TOTAL_AMOUNT, updateChartSpec, updateSql, type Selection,
 } from '../support/crossFilter'
 import {
   browserJson, chartDataPath, createDashboardApi, DASHBOARDS, dashboardWrite, EAST, getDashboard, gridItem, readGridItem,
@@ -730,6 +730,47 @@ test('#445 US-64 越权：VIEWER 直接调接口，不能用所有者没放开�
     .toBe(expectedAmount(CHANNELS, 2, false, [EAST, '上海']))
   await expectError(await post(target, [east]), 400, 'VALIDATION_FAILED')
   await viewer.dispose()
+  await admin.dispose()
+})
+
+test('#445 US-64 横向柱图和堆叠柱图：点到的是鼠标下的那根柱、那一段', async ({ page }) => {
+  const admin = await Api.admin()
+  const dataset = await salesDataset(admin, 'pg')
+  const [region, channel] = ['region', 'channel'].map((column) => dimension(dataset, column))
+  const horizontal = await createChartApi(admin, '横向-',
+    amountSpec(dataset, 'BAR', ['region'], { options: { orientation: 'HORIZONTAL' } }))
+  const stacked = await createChartApi(admin, '堆叠-',
+    amountSpec(dataset, 'BAR', ['region'], { series: [channel], options: { stacking: 'STACKED' } }))
+  const kpi = await createChartApi(admin, '合计-', amountSpec(dataset, 'KPI', []))
+  const dashboard = await createDashboardApi(admin, [
+    { chartId: horizontal.id, x: 0, y: 0, w: 6, h: 4, crossFilter: { fields: [region], excludedChartIds: [stacked.id] } },
+    { chartId: stacked.id, x: 6, y: 0, w: 6, h: 4, crossFilter: { fields: [region, channel], excludedChartIds: [horizontal.id] } },
+    { chartId: kpi.id, x: 0, y: 4, w: 6, h: 3 },
+  ], [])
+  await loginAs(page, admin, 'VIEWER')
+  const linked = new LinkedDashboard(page, dashboard.id)
+  await linked.open([horizontal, stacked, kpi].map((c) => c.id))
+
+  for (const name of [EAST, '西部']) {
+    const spots = await findMarks(linked.card(horizontal.id), name)
+    await linked.expectRefetch(() => clickSpot(linked.card(horizontal.id), spots[Math.floor(spots.length / 2)]), [kpi.id],
+      [{ sourceChartId: horizontal.id, selections: [{ ...region, value: name }] }], `横向 ${name}`)
+    await expectKpi(linked.card(kpi.id), expectedAmount(CHANNELS, 1, false, [name]), `横向 ${name}`)
+  }
+  await linked.expectRefetch(() => linked.removeTag(horizontal.id), [kpi.id], [], '取消')
+
+  // The top and the bottom segment of the same bar are two different channels.
+  const segments = await findMarks(linked.card(stacked.id), EAST)
+  const clicked: (string | null)[] = []
+  for (const spot of [segments[0], segments.at(-1)!]) {
+    const request = page.waitForRequest((r) => new URL(r.url()).pathname === chartDataPath(dashboard.id, kpi.id))
+    await clickSpot(linked.card(stacked.id), spot)
+    const [{ selections }] = (await request).postDataJSON().crossFilters as { selections: Selection[] }[]
+    expect(selections).toEqual([{ ...region, value: EAST }, { ...channel, value: selections[1].value }])
+    clicked.push(selections[1].value as string | null)
+    await expectKpi(linked.card(kpi.id), expectedAmount(CHANNELS, 1, true, [EAST, clicked.at(-1)!]), `堆叠 ${clicked.at(-1)}`)
+  }
+  expect(new Set(clicked).size).toBe(2)
   await admin.dispose()
 })
 
