@@ -24,7 +24,7 @@
 1. **第 1 批 ✅ 全部合并**：#434 / PR #450（`9dbfe6c`，含 #380 的契约和 PRD 口径），#413 / PR #447（Maven 下载失败最多试 12 次；`e2e` 构建镜像没有缓存发行包，限流更久时仍会失败，再出现时看日志里的状态码）。
    **第 2 批 ✅ 全部合并**：#380 / PR #453、#435 / PR #455、#436 / PR #457（`4d69031`），#416 / PR #452、#386 / PR #454、#442 / PR #456（`d2665ed`）。
    **第 3 批进行中**，两条线各自串行，派单前先读 issue 评论里的提醒：
-   - 后端：#437 ✅（PR #461，`c82c9b3`）→ **#438 已派，在跑**（分支 `feat/438-pivot-sql-view`）。
+   - 后端：#437 ✅（PR #461，`c82c9b3`）→ **#438 / PR #466 评审中**（分支 `feat/438-pivot-sql-view`，worktree `.claude/worktrees/agent-aac129536ba3a8c8b`；合并后接着合 #462，合前去掉它的 `status:blocked`）。
    - 前端：#439 ✅（PR #460，`23f4bb3`）→ **#440 / PR #462 评审通过（钉在 `c0b2e21`），只等 #438 合并**（分支 `feat/440-pivot-table`，worktree `.claude/worktrees/agent-ad38aa8a832180a32`；标了 `status:blocked`，CI 全绿也要等 #438 合并后才能合并）。
    - 契约补充（两句新报错和 US-51 类型筛选，#437、#440）：PR #464 评审通过，等 CI（分支 `docs/437-pivot-error-messages`，worktree `.claude/worktrees/contract-437`）。
    - 随本批进度 PR 改（PR #464 复审的建议）：契约 `QueryFailedDetails` 和《架构》§2.6.5 写“长文本在 `PIVOT_TOO_MANY_COLUMNS` 之前检查”，只对列维度成立，行维度的长文本在它之后；改契约后要重新生成 `schema.d.ts`。
