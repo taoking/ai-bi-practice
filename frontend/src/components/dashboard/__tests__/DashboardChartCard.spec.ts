@@ -335,6 +335,221 @@ describe('DashboardChartCard', () => {
     })
   })
 
+  describe('retries while the data source is busy (#475)', () => {
+    const busy = () => new ApiError(503, { code: 'QUERY_BUSY', message: '数据源繁忙，请稍后再试', requestId: 'req-503' })
+    const mountKpi = async (props: Record<string, unknown> = {}) => {
+      wrapper = mount(DashboardChartCard, {
+        props: { dashboardId: 10, chartId: savedCustomersKpiChart.id, filterValues: [], ...props },
+      })
+      await flushPromises()
+    }
+    const pass = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms)
+      await flushPromises()
+    }
+    const state = () => wrapper.get('[data-testid="chart-container"]').attributes('data-render-state')
+    const kpiValue = () => wrapper.get('[data-testid="kpi-value"]').text()
+    const filterValues = [{ filterId: 'f_region', values: ['华东'] }]
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      vi.spyOn(Math, 'random').mockReturnValue(0)
+      api.getChart.mockResolvedValue(kpiChart(100))
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+      // Also drops responses a failed test left in the queue.
+      Object.values(api).forEach((fn) => fn.mockReset())
+    })
+
+    it('keeps loading, waits longer each time, and shows the result with the same request', async () => {
+      api.getDashboardChartData
+        .mockRejectedValueOnce(busy())
+        .mockRejectedValueOnce(busy())
+        .mockResolvedValueOnce(kpiResult(80))
+      await mountKpi({ filterValues })
+      expect(state()).toBe('loading')
+      await pass(999)
+      expect(api.getDashboardChartData).toHaveBeenCalledTimes(1)
+      await pass(1)
+      expect(api.getDashboardChartData).toHaveBeenCalledTimes(2)
+      expect(state()).toBe('loading')
+      await pass(2999)
+      expect(api.getDashboardChartData).toHaveBeenCalledTimes(2)
+      await pass(1)
+      expect(state()).toBe('ready')
+      expect(kpiValue()).toBe('80')
+      expect(api.getDashboardChartData.mock.calls.map((call) => call[2])).toEqual(Array(3).fill({ filterValues }))
+      expect(api.getChart).toHaveBeenCalledTimes(1)
+    })
+
+    it('spreads the retries of several cards', async () => {
+      vi.mocked(Math.random).mockReturnValue(0.5)
+      api.getDashboardChartData.mockRejectedValueOnce(busy()).mockResolvedValueOnce(kpiResult(80))
+      await mountKpi()
+      await pass(1249)
+      expect(api.getDashboardChartData).toHaveBeenCalledTimes(1)
+      await pass(1)
+      expect(api.getDashboardChartData).toHaveBeenCalledTimes(2)
+    })
+
+    it('shows the error after two retries, and starts over with the next refresh', async () => {
+      api.getDashboardChartData.mockRejectedValue(busy())
+      await mountKpi()
+      await pass(1000)
+      expect(state()).toBe('loading')
+      await pass(3000)
+      expect(state()).toBe('error')
+      expect(wrapper.text()).toContain('数据源繁忙，请稍后再试')
+      expect(wrapper.text()).toContain('req-503')
+      await pass(60_000)
+      expect(api.getDashboardChartData).toHaveBeenCalledTimes(3)
+
+      await wrapper.setProps({ refreshKey: 1 })
+      await flushPromises()
+      expect(state()).toBe('loading')
+      api.getDashboardChartData.mockResolvedValue(kpiResult(80))
+      await pass(1000)
+      expect(kpiValue()).toBe('80')
+    })
+
+    it('keeps the previous chart while retrying a refresh', async () => {
+      api.getDashboardChartData.mockResolvedValueOnce(kpiResult(50)).mockRejectedValueOnce(busy()).mockResolvedValueOnce(kpiResult(80))
+      await mountKpi()
+      await wrapper.setProps({ refreshKey: 1 })
+      await flushPromises()
+      expect(state()).toBe('loading')
+      expect(kpiValue()).toBe('50')
+      await pass(1000)
+      expect(kpiValue()).toBe('80')
+    })
+
+    it('drops a waiting retry when a newer request replaces it', async () => {
+      const latest = deferred<QueryResult>()
+      api.getDashboardChartData.mockRejectedValueOnce(busy()).mockReturnValueOnce(latest.promise)
+      await mountKpi()
+      await pass(500)
+      await wrapper.setProps({ filterValues })
+      expect(vi.getTimerCount()).toBe(0)
+      await pass(60_000)
+      expect(api.getDashboardChartData).toHaveBeenCalledTimes(2)
+      expect(state()).toBe('loading')
+      latest.resolve(kpiResult(80))
+      await flushPromises()
+      expect(state()).toBe('ready')
+      expect(kpiValue()).toBe('80')
+      expect(wrapper.emitted('frame')).toHaveLength(1)
+    })
+
+    it('ignores the late answer of a retry that was replaced', async () => {
+      const retried = deferred<QueryResult>()
+      api.getDashboardChartData
+        .mockRejectedValueOnce(busy())
+        .mockReturnValueOnce(retried.promise)
+        .mockResolvedValueOnce(kpiResult(80))
+      await mountKpi()
+      await pass(1000)
+      await wrapper.setProps({ filterValues })
+      await flushPromises()
+      expect(api.getDashboardChartData.mock.calls[1][3].aborted).toBe(true)
+      retried.resolve({ ...kpiResult(50), ignoredFilterIds: ['f_region'], ignoredCrossFilterChartIds: [8] })
+      await flushPromises()
+      expect(kpiValue()).toBe('80')
+      expect(wrapper.emitted('stale-filters')).toBeUndefined()
+      expect(wrapper.emitted('stale-cross-filters')).toBeUndefined()
+    })
+
+    it('does not start waiting when the replaced request reports busy late', async () => {
+      let rejectFirst!: (e: unknown) => void
+      api.getDashboardChartData
+        .mockReturnValueOnce(new Promise((_, reject) => (rejectFirst = reject)))
+        .mockResolvedValueOnce(kpiResult(80))
+      await mountKpi()
+      await wrapper.setProps({ filterValues })
+      await flushPromises()
+      rejectFirst(busy())
+      await flushPromises()
+      expect(vi.getTimerCount()).toBe(0)
+      expect(kpiValue()).toBe('80')
+    })
+
+    it('stops when unmounted', async () => {
+      api.getDashboardChartData.mockRejectedValue(busy())
+      await mountKpi()
+      wrapper.unmount()
+      expect(vi.getTimerCount()).toBe(0)
+      await pass(60_000)
+      expect(api.getDashboardChartData).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['QUERY_TIMEOUT', 'DATASOURCE_UNAVAILABLE', 'QUERY_FAILED'] as const)('does not retry %s', async (code) => {
+      api.getDashboardChartData.mockRejectedValue(new ApiError(503, { code, message: '取数失败' }))
+      await mountKpi()
+      expect(state()).toBe('error')
+      await pass(60_000)
+      expect(api.getDashboardChartData).toHaveBeenCalledTimes(1)
+    })
+
+    it('stops when a retry fails with another error, and still reports a changed configuration', async () => {
+      const crossFilters = [{ sourceChartId: 8, selections: [{ fieldId: 101, value: '华东' }] }]
+      api.getDashboardChartData.mockRejectedValueOnce(busy()).mockRejectedValue(
+        new ApiError(400, {
+          code: 'VALIDATION_FAILED',
+          message: '参数错误',
+          fieldErrors: [{ field: 'crossFilters[0].sourceChartId', code: 'NOT_FOUND', message: '' }],
+        }),
+      )
+      await mountKpi({ crossFilters })
+      expect(wrapper.emitted('stale-cross-filters')).toBeUndefined()
+      await pass(1000)
+      expect(state()).toBe('error')
+      expect(wrapper.emitted('stale-cross-filters')).toEqual([[[8]]])
+      await pass(60_000)
+      expect(api.getDashboardChartData).toHaveBeenCalledTimes(2)
+    })
+
+    it('shows a spec error at once instead of retrying the data', async () => {
+      api.getChart.mockRejectedValue(new ApiError(404, { code: 'NOT_FOUND', message: '图表不存在' }))
+      let rejectData!: (e: unknown) => void
+      api.getDashboardChartData.mockReturnValueOnce(new Promise((_, reject) => (rejectData = reject)))
+      await mountKpi()
+      rejectData(busy())
+      await flushPromises()
+      expect(state()).toBe('error')
+      expect(wrapper.text()).toContain('图表不存在')
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it.each([
+      { waiting: 'first', elapsed: 0, requests: 1 },
+      { waiting: 'second', elapsed: 1000, requests: 2 },
+    ])('ends the $waiting wait at once when the spec fails meanwhile', async ({ elapsed, requests }) => {
+      let rejectSpec!: (e: unknown) => void
+      api.getChart.mockReturnValueOnce(new Promise((_, reject) => (rejectSpec = reject)))
+      api.getDashboardChartData.mockRejectedValue(busy())
+      await mountKpi()
+      await pass(elapsed)
+      expect(state()).toBe('loading')
+      expect(vi.getTimerCount()).toBe(1)
+
+      rejectSpec(new ApiError(404, { code: 'NOT_FOUND', message: '图表不存在' }))
+      await flushPromises()
+      expect(state()).toBe('error')
+      expect(wrapper.text()).toContain('图表不存在')
+      expect(vi.getTimerCount()).toBe(0)
+      await pass(60_000)
+      expect(api.getDashboardChartData).toHaveBeenCalledTimes(requests)
+    })
+
+    it('also covers cards that are not saved yet', async () => {
+      api.getChartData.mockRejectedValueOnce(busy()).mockResolvedValueOnce(kpiResult(80))
+      await mountKpi({ persisted: false })
+      await pass(1000)
+      expect(kpiValue()).toBe('80')
+    })
+  })
+
   it('uses getChartData preview endpoint for unsaved cards (persisted=false)', async () => {
     wrapper = mount(DashboardChartCard, {
       props: {
