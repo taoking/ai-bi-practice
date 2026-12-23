@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_LIMIT } from '../defaults'
-import { CHANNEL_LIMITS, sortMatchesSelection, SPEC_SHAPES, type SortSelection } from '../rules'
+import { CHANNEL_LIMITS, queryOptionsOf, sortMatchesSelection, sortRuleOf, SPEC_SHAPES, type SortSelection } from '../rules'
 
 describe('sortMatchesSelection (R12)', () => {
   const aggregated: SortSelection = {
@@ -50,5 +50,33 @@ describe('PIVOT tables (US-53)', () => {
     expect(Object.keys(SPEC_SHAPES.PIVOT.options)).toEqual([
       'showRowTotals', 'showColumnTotals', 'showGrandTotal', 'showSubtotals', 'pageSize',
     ])
+  })
+
+  it('takes 5 sort keys that only set directions; the other types still take 3 (R12)', () => {
+    expect(sortRuleOf('PIVOT')).toEqual({ max: 5, directionOnly: true })
+    for (const type of ['TABLE', 'BAR', 'LINE'] as const) {
+      expect(sortRuleOf(type), type).toEqual({ max: 3, directionOnly: false })
+    }
+    expect([sortRuleOf('KPI'), sortRuleOf('PIE')]).toEqual([null, null])
+  })
+
+  it('cannot be sorted by a selected measure', () => {
+    const pivot: SortSelection = {
+      chartType: 'PIVOT',
+      dimensions: [{ fieldId: 101 }],
+      series: [{ fieldId: 102 }],
+      measures: [{ fieldId: 104, aggregation: 'SUM' }],
+    }
+    expect(sortMatchesSelection(pivot, { fieldId: 101 })).toBe(true)
+    expect(sortMatchesSelection(pivot, { fieldId: 102 })).toBe(true)
+    expect(sortMatchesSelection(pivot, { fieldId: 104, aggregation: 'SUM' })).toBe(false)
+    expect(sortMatchesSelection({ ...pivot, chartType: 'BAR' }, { fieldId: 104, aggregation: 'SUM' })).toBe(true)
+  })
+
+  it('is the only type with options that change the query: all but the page size', () => {
+    const { pageSize: _pageSize, ...others } = SPEC_SHAPES.PIVOT.options
+    void _pageSize
+    expect(queryOptionsOf('PIVOT')).toEqual(Object.keys(others))
+    for (const type of ['TABLE', 'BAR', 'LINE', 'KPI', 'PIE'] as const) expect(queryOptionsOf(type), type).toEqual([])
   })
 })

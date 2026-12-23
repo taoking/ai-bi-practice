@@ -326,17 +326,17 @@ class ChartIT {
                 "specVersion", 1, "chartType", "SCATTER", "datasetId", ds.id())))),
                 "chartType", "INVALID_STRUCTURE");
 
-        // PIVOT is known but not available yet (CR-006): same answer when saving and previewing, and the list filter
-        // accepts it
+        // A pivot table that is sorted by a measure (US-53): same answer when saving, previewing and viewing the SQL
         Map<String, Object> pivotSpec = Map.of("specVersion", 1, "chartType", "PIVOT", "datasetId", ds.id(),
                 "dimensions", List.of(Map.of("fieldId", ds.field("region"))),
-                "measures", List.of(Map.of("fieldId", ds.field("amount"), "aggregation", "SUM")));
+                "measures", List.of(Map.of("fieldId", ds.field("amount"), "aggregation", "SUM")),
+                "sorts", List.of(Map.of("fieldId", ds.field("amount"), "aggregation", "SUM", "direction", "DESC")));
         assertSpecInvalid(admin.send(postJson("/api/charts", Map.of("name", "pivot", "spec", pivotSpec))),
-                "chartType", "INVALID_STRUCTURE");
+                "sorts[0]", "SORT_KEY_INVALID");
         assertSpecInvalid(admin.send(postJson("/api/charts/preview", Map.of("spec", pivotSpec))),
-                "chartType", "INVALID_STRUCTURE");
+                "sorts[0]", "SORT_KEY_INVALID");
         assertSpecInvalid(admin.send(postJson("/api/charts/preview/sql", Map.of("spec", pivotSpec))),
-                "chartType", "INVALID_STRUCTURE");
+                "sorts[0]", "SORT_KEY_INVALID");
         assertThat(ok(admin.send(get("/api/charts?chartType=PIVOT"))).get("items")).isEmpty();
 
         // PIE is enabled from Sprint 4 (US-46): valid pie spec creates and queries cleanly

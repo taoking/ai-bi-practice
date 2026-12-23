@@ -1,13 +1,14 @@
 // Live chart data fetching with debounce and AbortController cancellation (PRD US-49, 架构 §3.4).
 // Watches a spec draft: when `enabled` is true and the query-relevant part of the spec changes,
 // waits `debounceMs` (default 500 ms), cancels any in-flight request, and fetches via
-// `POST /api/charts/preview` (or a custom `fetcher`). Pure style changes (`options` only) keep
-// the fetched result and update `fetchedSpec` immediately without re-querying.
+// `POST /api/charts/preview` (or a custom `fetcher`). Pure style changes (display-only
+// `options`) keep the fetched result and update `fetchedSpec` immediately without re-querying.
 import { computed, onScopeDispose, ref, shallowRef, watch, type ComputedRef } from 'vue'
 import { previewChart } from '../api/endpoints/charts'
 import { isAbortError, isApiError } from '../api/errors'
 import type { ChartSpec, QueryResult } from '../api/types'
 import type { ChartError } from '../components/chart/ChartContainer.vue'
+import { queryOptionsOf } from '../spec/rules'
 
 /** Default debounce delay before issuing a preview query (PRD US-49). */
 export const PREVIEW_DEBOUNCE_MS = 500
@@ -36,11 +37,16 @@ export interface ChartDataState {
 
 /**
  * Key for the query-relevant part of a spec: everything except display-only `options`, which never
- * change the backend query result.
+ * change the backend query result. Options that do (a pivot table's totals, US-53) stay in.
  */
 export function queryKeyOf(spec: ChartSpec): string {
   const query = { ...(spec as Record<string, unknown>) }
   delete query.options
+  const names = queryOptionsOf(spec.chartType)
+  if (names.length > 0) {
+    const options = (spec.options ?? {}) as Record<string, unknown>
+    query.options = Object.fromEntries(names.map((name) => [name, options[name]]))
+  }
   return JSON.stringify(query)
 }
 

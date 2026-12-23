@@ -37,6 +37,9 @@ public record Select(List<Expr> projections, FromItem from, Predicate where, Lis
             if (projection instanceof Expr.DenseRank rank && !groupBy.contains(rank.key().expr())) {
                 throw new IllegalArgumentException("a rank must order by a GROUP BY expression");
             }
+            if (projection instanceof Expr.LongTextCount count && !groupBy.contains(count.key())) {
+                throw new IllegalArgumentException("long texts can only be counted for a GROUP BY expression");
+            }
         }
         if (limit.isPresent() && limit.getAsInt() < 0) {
             throw new IllegalArgumentException("limit must not be negative");

@@ -42,6 +42,7 @@ import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.query.spec.ChartSpec;
 import org.aibi.query.spec.ChartType;
+import org.aibi.query.sql.dialect.Dialect;
 import org.aibi.query.sql.render.RenderedSql;
 import org.aibi.query.sqlguard.SqlGuard;
 import org.aibi.support.SampleMysql;
@@ -83,7 +84,7 @@ class PivotSqlIT {
     record LevelRows(PivotLevel level, List<List<Object>> rows) {
 
         List<Object> ranks(List<Object> row) {
-            return row.subList(level.projection().valueCount(), row.size());
+            return row.subList(level.projection().valueCount(), level.projection().firstLongTextOutput());
         }
     }
 
@@ -105,8 +106,8 @@ class PivotSqlIT {
         }
     }
 
-    static List<PivotLevel> levels(Source source, List<Projection.Dimension> rows, List<Projection.Dimension> columns,
-            List<Projection.Measure> measures, Condition filter, List<SortKey.Direction> directions, int limit) {
+    static List<PivotLevel> levels(DatabaseKind kind, Source source, List<Projection.Dimension> rows,
+            List<Projection.Dimension> columns, List<Projection.Measure> measures, Condition filter, List<SortKey.Direction> directions, int limit) {
         List<Projection.Dimension> all = new ArrayList<>(rows);
         all.addAll(columns);
         List<SortKey> sorts = IntStream.range(0, all.size()).mapToObj(i -> new SortKey(i, directions.get(i))).toList();
@@ -115,7 +116,8 @@ class PivotSqlIT {
                 rows.stream().map(d -> new ChartSpec.Dimension(1, null)).toList(),
                 measures.stream().map(m -> new ChartSpec.Measure(1, m.aggregation())).toList(),
                 columns.stream().map(d -> new ChartSpec.Dimension(1, null)).toList(), List.of(), List.of(), null, null);
-        return PivotLevels.of(pivot, new QueryIr(1, source, new Projection.Aggregated(all, measures), filter, sorts, limit));
+        return PivotLevels.of(pivot, new QueryIr(1, source, new Projection.Aggregated(all, measures), filter, sorts, limit),
+                Dialect.forKind(kind).capabilities().sortsTextPrefix());
     }
 
     static List<SortKey.Direction> ascending(int count) {
@@ -204,7 +206,7 @@ class PivotSqlIT {
         SortKey.Direction asc = SortKey.Direction.ASC;
         SortKey.Direction desc = SortKey.Direction.DESC;
         List<SortKey.Direction> directions = List.of(asc, desc, desc, desc, asc);
-        List<LevelRows> results = run(kind, levels(ORDERS, List.of(REGION, CITY, PRODUCT), List.of(YEAR, CHANNEL),
+        List<LevelRows> results = run(kind, levels(kind, ORDERS, List.of(REGION, CITY, PRODUCT), List.of(YEAR, CHANNEL),
                 MEASURES, Condition.none(), directions, 100_000));
         List<List<Object>> orders = inSession(kind, c -> read(c, kind, new QueryIr(1, ORDERS, new Projection.Detail(
                 List.of(REGION.column(), CITY.column(), PRODUCT.column(), ORDER_DATE, CHANNEL.column(), AMOUNT, QUANTITY,
@@ -228,6 +230,7 @@ class PivotSqlIT {
                 }
             }
             assertSortedByRanks(result, shared.stream().map(directions::get).toList());
+            assertNoLongTexts(kind, result, shared);
         }
         // Different values have different ranks, from 1 without gaps; the null has the last one.
         for (Map<Object, Object> values : valueByRank) {
@@ -261,6 +264,14 @@ class PivotSqlIT {
             assertThat(number(row.get(n + 4)).subtract(quantity.divide(BigDecimal.valueOf(group.size()), MathContext.DECIMAL64)).abs())
                     .isLessThan(new BigDecimal("1e-9"));
         }
+    }
+
+    /** After the ranks, on MySQL and MariaDB: one count per text dimension. The sample has no long texts. */
+    static void assertNoLongTexts(DatabaseKind kind, LevelRows result, List<Integer> shared) {
+        long texts = kind == DatabaseKind.POSTGRESQL ? 0 : shared.stream().filter(d -> d != 3).count();
+        int first = result.level().projection().firstLongTextOutput();
+        assertThat(result.rows()).allSatisfy(row -> assertThat(row.subList(first, row.size())).hasSize((int) texts)
+                .allMatch(count -> count.equals(0L)));
     }
 
     static BigDecimal sum(List<List<Object>> rows, Function<List<Object>, Object> value) {
@@ -317,7 +328,7 @@ class PivotSqlIT {
 
         for (TimeGrain grain : TimeGrain.values()) {
             Projection.Dimension bucket = new Projection.Dimension(day, grain);
-            List<LevelRows> results = run(kind, levels(source, List.of(region, bucket), List.of(text), sum,
+            List<LevelRows> results = run(kind, levels(kind, source, List.of(region, bucket), List.of(text), sum,
                     Condition.none(), ascending(3), 1000));
 
             assertThat(results).hasSize(6);
@@ -336,14 +347,14 @@ class PivotSqlIT {
 
     // ---- limits and empty results --------------------------------------------------------------------------
 
-    /** The window function runs before LIMIT: a truncated statement has the same ranks as the full one. */
+    /** The window functions run before LIMIT: a truncated statement has the same ranks as the full one. */
     @ParameterizedTest
     @EnumSource(DatabaseKind.class)
     void theLimitDoesNotChangeTheRanks(DatabaseKind kind) throws SQLException {
         List<SortKey.Direction> directions = List.of(SortKey.Direction.DESC, SortKey.Direction.ASC, SortKey.Direction.DESC);
-        List<LevelRows> full = run(kind, levels(ORDERS, List.of(REGION, CITY), List.of(QUARTER), MEASURES,
+        List<LevelRows> full = run(kind, levels(kind, ORDERS, List.of(REGION, CITY), List.of(QUARTER), MEASURES,
                 Condition.none(), directions, 100_000));
-        List<LevelRows> limited = run(kind, levels(ORDERS, List.of(REGION, CITY), List.of(QUARTER), MEASURES,
+        List<LevelRows> limited = run(kind, levels(kind, ORDERS, List.of(REGION, CITY), List.of(QUARTER), MEASURES,
                 Condition.none(), directions, 7));
 
         for (int i = 0; i < full.size(); i++) {
@@ -360,7 +371,7 @@ class PivotSqlIT {
     @ParameterizedTest
     @EnumSource(DatabaseKind.class)
     void columnTotalsReadOneRowMoreThanTheColumnsAllowed(DatabaseKind kind) throws SQLException {
-        List<LevelRows> results = run(kind, levels(ORDERS, List.of(REGION), List.of(PRODUCT, QUARTER), MEASURES,
+        List<LevelRows> results = run(kind, levels(kind, ORDERS, List.of(REGION), List.of(PRODUCT, QUARTER), MEASURES,
                 Condition.none(), ascending(3), 5));
 
         assertThat(results.getFirst().level().isColumnTotals()).isTrue();
@@ -372,7 +383,7 @@ class PivotSqlIT {
     void withoutDataOnlyTheGrandTotalHasARow(DatabaseKind kind) throws SQLException {
         Condition nothing = new Condition.Compare(REGION.column(), Condition.Operator.EQ, "no such region");
 
-        for (LevelRows result : run(kind, levels(ORDERS, List.of(REGION, CITY), List.of(CHANNEL), MEASURES, nothing,
+        for (LevelRows result : run(kind, levels(kind, ORDERS, List.of(REGION, CITY), List.of(CHANNEL), MEASURES, nothing,
                 ascending(3), 100))) {
             boolean grandTotal = result.level().rowDimensionCount() == 0 && !result.level().bySeries();
             assertThat(result.rows()).isEqualTo(grandTotal ? List.of(Arrays.asList(null, null, 0L, 0L, null)) : List.of());
@@ -398,7 +409,7 @@ class PivotSqlIT {
         configurations.put("3 rows: region, city, product", List.of(REGION, CITY, PRODUCT));
         configurations.put("3 rows, most groups: day, city, product", List.of(day, CITY, PRODUCT));
         for (Map.Entry<String, List<Projection.Dimension>> configuration : configurations.entrySet()) {
-            List<PivotLevel> levels = levels(ORDERS, configuration.getValue(), List.of(QUARTER, CHANNEL), MEASURES,
+            List<PivotLevel> levels = levels(kind, ORDERS, configuration.getValue(), List.of(QUARTER, CHANNEL), MEASURES,
                     Condition.none(), ascending(configuration.getValue().size() + 2), 10_000);
             double[][] millis = new double[levels.size() + 1][runs];
             int[] rows = new int[levels.size()];

@@ -11,6 +11,7 @@ import {
 } from '../../charts/index'
 import {
   sortMatchesSelection,
+  sortRuleOf,
   SPEC_VERSION,
   supportsSorts,
   type ChannelKey,
@@ -238,10 +239,12 @@ export interface SortCandidate {
 /**
  * Sortable items currently selected in `spec` (US-52, R12, R19):
  * - DETAIL mode: non-UNKNOWN `columns` (UNKNOWN columns cannot be sorted and are omitted).
- * - Other sortable types: `dimensions`, `series`, and `measures` (by fieldId + aggregation).
+ * - Other sortable types: `dimensions`, `series`, and `measures` (by fieldId + aggregation). Pivot
+ *   tables cannot be sorted by a measure (US-53).
  */
 export function sortCandidates(spec: ChartSpec, fields: readonly DatasetField[]): SortCandidate[] {
-  if (!supportsSorts(spec.chartType)) return []
+  const rule = sortRuleOf(spec.chartType)
+  if (!rule) return []
   const byId = new Map(fields.map((f) => [f.id, f]))
   const nameOf = (fieldId: number) => byId.get(fieldId)?.displayName ?? `字段 ${fieldId}`
   const s = loose(spec)
@@ -274,6 +277,8 @@ export function sortCandidates(spec: ChartSpec, fields: readonly DatasetField[])
       })
     }
   }
+
+  if (rule.directionOnly) return out
 
   const measures = (s.measures as { fieldId: number; aggregation: Aggregation }[] | undefined) ?? []
   for (const m of measures) {

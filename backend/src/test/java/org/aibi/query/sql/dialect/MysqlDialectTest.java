@@ -84,7 +84,7 @@ class MysqlDialectTest {
 
     @Test
     void capabilities() {
-        assertThat(mysql.capabilities()).isEqualTo(new DialectCapabilities(false, false));
+        assertThat(mysql.capabilities()).isEqualTo(new DialectCapabilities(false, false, true));
     }
 
     // ---- contains (ADR-003 rule 5) -------------------------------------------------------------

@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { ElInputNumber } from 'element-plus'
 import type { ChartSpec, ChartType } from '../../../api/types'
-import { chartTypes } from '../../../charts'
 import type { SpecIssue } from '../../../spec/validate'
 import { ordersDataset } from '../../../test/fixtures/datasets'
 import ConfigPanel from '../ConfigPanel.vue'
@@ -95,6 +94,9 @@ const DROPPED: Partial<Record<string, string[]>> = {
   'TABLE→KPI': ['度量「数量（平均值）」', '维度「区域」', '维度「下单日期」', '维度「是否已付款」', '排序「是否已付款」'],
   'TABLE→PIE': ['维度「下单日期」', '维度「是否已付款」', '度量「数量（平均值）」', '排序「是否已付款」'],
   'PIE→KPI': ['维度「区域」'],
+  'BAR→PIVOT': ['排序「数量（求和）」'],
+  'PIVOT→KPI': ['行「区域」', '列「下单日期（按月）」', '排序「区域」'],
+  'PIVOT→PIE': ['列「下单日期（按月）」', '排序「区域」'],
 }
 
 /** What the switched-to type is missing (`missing-channel`), when anything. */
@@ -102,10 +104,10 @@ const MISSING: Partial<Record<string, string[]>> = {
   'KPI→BAR': ['「X 轴」还需要 1 个字段'],
   'KPI→LINE': ['「X 轴」还需要 1 个字段'],
   'KPI→PIE': ['「维度」还需要 1 个字段'],
+  'KPI→PIVOT': ['「行」还需要 1 个字段'],
 }
 
-/** Only registered types can be picked; `PIVOT` joins once its module is registered. */
-const TYPES = (Object.keys(SOURCES) as ChartType[]).filter((type) => chartTypes.has(type))
+const TYPES = Object.keys(SOURCES) as ChartType[]
 const SWITCHES = TYPES.flatMap((from) => TYPES.filter((to) => to !== from).map((to) => [from, to] as const))
 
 let wrapper: VueWrapper
@@ -146,6 +148,7 @@ describe('type picker', () => {
       'type-TABLE',
       'type-KPI',
       'type-PIE',
+      'type-PIVOT',
     ])
     expect(wrapper.get('[data-test="type-BAR"]').text()).toBe('柱状图')
     expect(wrapper.get('[data-test="type-PIE"]').text()).toBe('饼图')

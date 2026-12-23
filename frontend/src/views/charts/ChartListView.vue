@@ -1,14 +1,16 @@
 <script setup lang="ts">
 // Chart list (PRD US-51, US-70, AC-01; all roles, 架构 §3.2):
-// pagination, search, sorting (name, chartType, updatedAt), plus chart type and dataset name.
+// pagination, search, sorting (name, chartType, updatedAt), chart type filter, plus chart type and
+// dataset name.
 // - "新建图表" follows auth.can('chart.create') (ADMIN / EDITOR; hidden for VIEWER).
 // - "编辑" / "删除" follow auth.can('chart.edit' / 'chart.delete', row): owner or ADMIN.
 // - Clicking the name or "查看" opens `/charts/:id` (all roles).
-import { computed, reactive } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElButton, ElMessage, ElTableColumn, ElTag } from 'element-plus'
+import { ElButton, ElMessage, ElOption, ElSelect, ElTableColumn, ElTag } from 'element-plus'
 import { deleteChart, listCharts } from '../../api/endpoints/charts'
-import type { ChartSummary, Id } from '../../api/types'
+import type { ChartSummary, ChartType, Id } from '../../api/types'
+import { chartTypes } from '../../charts/index'
 import ResourceList from '../../components/common/ResourceList.vue'
 import { useList } from '../../composables/useList'
 import { useAuthStore } from '../../stores/auth'
@@ -19,7 +21,29 @@ const router = useRouter()
 const auth = useAuthStore()
 const canCreate = computed(() => auth.can('chart.create'))
 
-const list = useList<ChartSummary>({ fetch: (params, signal) => listCharts(params, signal) })
+const typeFilter = ref<ChartType>()
+/** What the shown charts were filtered by; restored when a request fails, like page and sort in useList. */
+let shownType: ChartType | undefined
+
+const list = useList<ChartSummary>({
+  async fetch(params, signal) {
+    const chartType = typeFilter.value
+    try {
+      const page = await listCharts(chartType ? { ...params, chartType } : params, signal)
+      if (!signal.aborted) shownType = chartType
+      return page
+    } catch (e) {
+      if (!signal.aborted) typeFilter.value = shownType
+      throw e
+    }
+  },
+})
+
+/** Clearing the select emits undefined. */
+function setTypeFilter(type: ChartType | undefined): void {
+  typeFilter.value = type || undefined
+  list.setPage(1)
+}
 
 /** Rows with a delete request in flight (PRD §2.12). */
 const busy = reactive(new Set<Id>())
@@ -63,9 +87,26 @@ async function remove(chart: ChartSummary): Promise<void> {
       resource-name="图表"
       :can-create="canCreate"
       create-text="新建图表"
+      :filtered="typeFilter !== undefined"
       @create="openCreate"
     >
       <template #actions>
+        <el-select
+          class="chart-list-view__type"
+          :model-value="typeFilter"
+          placeholder="全部图表类型"
+          aria-label="图表类型"
+          clearable
+          data-test="filter-chart-type"
+          @update:model-value="setTypeFilter"
+        >
+          <el-option
+            v-for="m in chartTypes.list()"
+            :key="m.type"
+            :value="m.type"
+            :label="m.label"
+          />
+        </el-select>
         <el-button
           v-if="canCreate"
           type="primary"
@@ -180,6 +221,11 @@ async function remove(chart: ChartSummary): Promise<void> {
 .chart-list-view__title {
   margin: 0 0 16px;
   font-size: 20px;
+}
+
+.chart-list-view__type {
+  width: 150px;
+  margin-right: 12px;
 }
 
 .chart-list-view__actions {

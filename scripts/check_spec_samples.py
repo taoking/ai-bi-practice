@@ -6,6 +6,8 @@ docs/03-设计/spec-samples/README.md says what the JSON Schema alone must decid
   invalid/r01-*, r02-*     rejected by the schema (R1 / R2 are structural)
   invalid/r17-*            also rejected (it breaks `filters.maxItems`), although the backend reports
                            VALUE_COUNT for it, not INVALID_STRUCTURE
+  r12-too-many-sorts, r12-pivot-six-sorts
+                           likewise (`sorts.maxItems`, reported as SORT_KEY_INVALID, #439)
   other invalid/*.json     pass the schema; only the semantic rules R3～R19 catch them
   order/r01-*, r02-*       rejected by the schema (e.g. R1 before R2, #150)
   other order/*.json       pass the schema; each has two semantic problems that pin the reporting order
@@ -26,7 +28,8 @@ import contract_scope
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLES = ROOT / "docs" / "03-设计" / "spec-samples"
 AJV_CLI = "ajv-cli@5.0.0"  # ADR-001
-STRUCTURAL = ("r01-", "r02-", "r17-")
+# File name prefixes. The last three only break `maxItems`, which has its own rules (R12, R17).
+STRUCTURAL = ("r01-", "r02-", "r17-", "r12-too-many-sorts", "r12-pivot-six-sorts")
 
 
 def wrapper_schema(contract: dict) -> dict:

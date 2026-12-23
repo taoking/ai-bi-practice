@@ -3,15 +3,17 @@
 // dashboard cards. Open while `request` is set; every new request loads again.
 // - Everything is rendered as text (no v-html). The SQL keeps its `?` and the bound values are
 //   listed separately; there is deliberately no version with the values filled in (ADR-003).
+// - A pivot table takes several statements (US-53): the finest level first, then one block per
+//   subtotal and total level, in execution order.
 // - Errors (an EDITOR's 403 on a SQL dataset, a deleted filter's 400, ...) are shown inside the dialog only.
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { ElAlert, ElButton, ElDialog } from 'element-plus'
 import { isAbortError, isApiError } from '../../api/errors'
 import type { DashboardFilter, GeneratedSql } from '../../api/types'
-import { copyText } from '../../utils/clipboard'
-import { DATA_TYPE_LABELS } from '../../utils/format'
 import { DATASOURCE_TYPE_LABELS } from '../../views/datasources/labels'
 import ErrorNotice from '../common/ErrorNotice.vue'
+import SqlStatement from './SqlStatement.vue'
+import { statementsOf } from './sqlStatements'
 
 export interface ViewSqlRequest {
   chartName?: string
@@ -31,7 +33,8 @@ interface LoadError {
 
 const result = shallowRef<GeneratedSql | null>(null)
 const error = shallowRef<LoadError | null>(null)
-const copyState = ref<'idle' | 'copied' | 'failed'>('idle')
+/** Counts requests: a new one starts with new blocks, without the copy state of the previous. */
+const requestNo = ref(0)
 let controller: AbortController | null = null
 
 const title = computed(() =>
@@ -42,6 +45,8 @@ const ignoredFilterNames = computed(() => {
   const names = new Map((props.request?.filters ?? []).map((f) => [f.id, f.name]))
   return (result.value?.ignoredFilterIds ?? []).map((id) => names.get(id) ?? id)
 })
+
+const statements = computed(() => (result.value ? statementsOf(result.value) : []))
 
 async function load(request: ViewSqlRequest): Promise<void> {
   const c = new AbortController()
@@ -78,20 +83,13 @@ watch(
     abort()
     result.value = null
     error.value = null
-    copyState.value = 'idle'
+    requestNo.value++
     if (request) void load(request)
   },
   { immediate: true },
 )
 
 onBeforeUnmount(abort)
-
-async function copySql(): Promise<void> {
-  const current = result.value
-  if (!current) return
-  const ok = await copyText(current.sql)
-  if (result.value === current) copyState.value = ok ? 'copied' : 'failed'
-}
 
 function onVisibleChange(visible: boolean): void {
   if (!visible) emit('close')
@@ -150,104 +148,37 @@ function onVisibleChange(visible: boolean): void {
         data-test="view-sql-ignored-filters"
       />
 
-      <dl class="view-sql__meta">
-        <div>
-          <dt>数据库类型</dt>
-          <dd data-test="view-sql-datasource-type">
-            {{ DATASOURCE_TYPE_LABELS[result.datasourceType] }}
-          </dd>
-        </div>
-        <div>
-          <dt>数据源时区</dt>
-          <dd data-test="view-sql-timezone">
-            {{ result.timezone }}
-          </dd>
-        </div>
-        <div>
-          <dt>行数上限</dt>
-          <dd data-test="view-sql-limit">
-            {{ result.limit }}（SQL 里的 LIMIT 多 1，用来判断结果是否截断）
-          </dd>
-        </div>
-        <div>
-          <dt>SQL 指纹</dt>
-          <dd data-test="view-sql-sha256">
-            <code>{{ result.sqlSha256 }}</code>（不含参数值）
-          </dd>
-        </div>
-      </dl>
+      <p
+        v-if="statements.length > 1"
+        class="view-sql__hint"
+        data-test="view-sql-statement-count"
+      >
+        透视表取数要执行 {{ statements.length }} 条语句：先列最细一级，其余按执行顺序排列。
+      </p>
 
-      <section>
-        <div class="view-sql__section-head">
-          <h3>SQL</h3>
-          <el-button
-            size="small"
-            data-test="view-sql-copy"
-            @click="copySql"
-          >
-            {{ copyState === 'copied' ? '已复制' : copyState === 'failed' ? '复制失败，请手动选择' : '复制 SQL' }}
-          </el-button>
-        </div>
-        <pre
-          class="view-sql__code"
-          tabindex="0"
-          aria-label="SQL"
-          data-test="view-sql-text"
-        >{{ result.sql }}</pre>
-      </section>
-
-      <section>
-        <div class="view-sql__section-head">
-          <h3>参数（{{ result.params.length }}）</h3>
-        </div>
-        <p
-          v-if="result.params.length === 0"
-          class="view-sql__hint"
-          data-test="view-sql-no-params"
+      <sql-statement
+        v-for="(statement, i) in statements"
+        :key="`${requestNo}-${i}`"
+        v-bind="statement"
+      >
+        <template
+          v-if="i === 0"
+          #meta
         >
-          没有参数
-        </p>
-        <div
-          v-else
-          class="view-sql__params"
-          tabindex="0"
-          role="region"
-          aria-label="参数列表"
-        >
-          <table data-test="view-sql-params">
-            <thead>
-              <tr>
-                <th scope="col">
-                  序号
-                </th>
-                <th scope="col">
-                  类型
-                </th>
-                <th scope="col">
-                  值
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="param in result.params"
-                :key="param.index"
-                data-test="view-sql-param"
-              >
-                <td>{{ param.index }}</td>
-                <td>{{ DATA_TYPE_LABELS[param.type] }}</td>
-                <td>
-                  <span
-                    v-if="param.value === ''"
-                    class="view-sql__empty"
-                  >（空字符串）</span>
-                  <code v-else>{{ param.value }}</code>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
+          <div>
+            <dt>数据库类型</dt>
+            <dd data-test="view-sql-datasource-type">
+              {{ DATASOURCE_TYPE_LABELS[result.datasourceType] }}
+            </dd>
+          </div>
+          <div>
+            <dt>数据源时区</dt>
+            <dd data-test="view-sql-timezone">
+              {{ result.timezone }}
+            </dd>
+          </div>
+        </template>
+      </sql-statement>
     </div>
 
     <p
@@ -290,100 +221,5 @@ function onVisibleChange(visible: boolean): void {
   margin: 8px 0 0;
   padding-left: 20px;
   font-size: 13px;
-}
-
-.view-sql__meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 24px;
-  margin: 0;
-  font-size: 13px;
-}
-
-.view-sql__meta > div {
-  display: flex;
-  gap: 8px;
-}
-
-.view-sql__meta dt {
-  color: var(--el-text-color-secondary);
-}
-
-.view-sql__meta dd {
-  margin: 0;
-}
-
-.view-sql__section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 6px;
-}
-
-.view-sql__section-head h3 {
-  margin: 0;
-  font-size: 14px;
-}
-
-.view-sql__code {
-  max-height: 36vh;
-  margin: 0;
-  padding: 10px 12px;
-  overflow: auto;
-  font-size: 13px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  background: var(--el-fill-color-light);
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 4px;
-}
-
-.view-sql__params {
-  max-height: 24vh;
-  overflow: auto;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 4px;
-}
-
-.view-sql__params table {
-  width: 100%;
-  font-size: 13px;
-  border-collapse: collapse;
-}
-
-.view-sql__params th,
-.view-sql__params td {
-  padding: 6px 12px;
-  text-align: left;
-  vertical-align: top;
-  border-bottom: 1px solid var(--el-border-color-lighter);
-}
-
-.view-sql__params th {
-  position: sticky;
-  top: 0;
-  font-weight: 500;
-  white-space: nowrap;
-  color: var(--el-text-color-secondary);
-  background: var(--el-bg-color);
-}
-
-.view-sql__params td:not(:last-child) {
-  white-space: nowrap;
-}
-
-.view-sql__params td:last-child {
-  width: 100%;
-}
-
-.view-sql__params code {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  background: var(--el-fill-color-light);
-}
-
-.view-sql__empty {
-  color: var(--el-text-color-secondary);
 }
 </style>

@@ -5,7 +5,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { ElTable } from 'element-plus'
+import { ElSelect, ElTable } from 'element-plus'
 import { ApiError } from '../../../api/errors'
 import type { CurrentUser } from '../../../api/types'
 import { SEARCH_DEBOUNCE_MS } from '../../../composables/useList'
@@ -103,6 +103,45 @@ describe('ChartListView (US-51, US-70, AC-01)', () => {
       { page: 1, size: 20, sort: 'chartType,asc', q: '销售' },
       expect.any(AbortSignal),
     )
+  })
+
+  it('filters by chart type, the pivot table included (US-53), from page 1 and with the search kept', async () => {
+    vi.useFakeTimers()
+    await mountList(currentUsers.VIEWER)
+    const select = wrapper.getComponent(ElSelect)
+    expect(select.findAllComponents({ name: 'ElOption' }).map((o) => o.props('label'))).toEqual([
+      '柱状图', '折线图', '明细表', '指标卡', '饼图', '透视表',
+    ])
+    await wrapper.get('[data-test="list-search"]').setValue('销售')
+    await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS)
+    await flushPromises()
+
+    api.listCharts.mockResolvedValueOnce({ items: [], page: 1, size: 20, total: 0 })
+    select.vm.$emit('update:modelValue', 'PIVOT')
+    await flushPromises()
+    expect(api.listCharts).toHaveBeenLastCalledWith(
+      { page: 1, size: 20, q: '销售', chartType: 'PIVOT' },
+      expect.any(AbortSignal),
+    )
+
+    select.vm.$emit('update:modelValue', undefined)
+    await flushPromises()
+    expect(api.listCharts).toHaveBeenLastCalledWith({ page: 1, size: 20, q: '销售' }, expect.any(AbortSignal))
+  })
+
+  it('an empty filtered list says so; a failed request puts the filter back', async () => {
+    await mountList(currentUsers.EDITOR)
+    const select = wrapper.getComponent(ElSelect)
+    api.listCharts.mockRejectedValueOnce(new ApiError(500, { code: 'INTERNAL_ERROR', message: '出错了' }))
+    select.vm.$emit('update:modelValue', 'PIVOT')
+    await flushPromises()
+    expect(select.props('modelValue')).toBeUndefined()
+    expect(wrapper.findAll('[data-test="name"]')).toHaveLength(2)
+
+    api.listCharts.mockResolvedValueOnce({ items: [], page: 1, size: 20, total: 0 })
+    select.vm.$emit('update:modelValue', 'PIVOT')
+    await flushPromises()
+    expect(wrapper.get('[data-test="list-empty"]').text()).toContain('没有符合筛选条件的图表')
   })
 
   it('AC-01 VIEWER sees neither create nor edit/delete buttons, even on empty list', async () => {

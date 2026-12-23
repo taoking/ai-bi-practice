@@ -69,7 +69,9 @@ const isEmpty = computed(() => {
   const result = props.result
   if (!result || result.rows.length > 0) return false
   const type = props.spec.chartType
-  return !(registry.has(type) && registry.get(type).drawsEmptyResult === true)
+  if (!registry.has(type)) return true
+  const draws = registry.get(type).drawsEmptyResult
+  return !(typeof draws === 'function' ? draws(result) : draws === true)
 })
 
 type DrawableOutput = Exclude<ChartRenderOutput, { kind: 'error' }>
@@ -87,6 +89,10 @@ const rendering = computed<{ output: DrawableOutput } | { failure: string } | nu
     return { failure: '图表绘制失败' }
   }
 })
+/** The chart type's own words for a truncated result, when it has them. */
+const truncatedText = computed(() =>
+  props.result && output.value ? registry.get(props.spec.chartType).truncatedNotice?.(props.result) : undefined,
+)
 const output = computed(() => (rendering.value && 'output' in rendering.value ? rendering.value.output : null))
 
 /** What the points of the drawn result select; `null` when the chart cannot be clicked. */
@@ -174,6 +180,7 @@ watch(showChart, (shown) => {
       <TruncatedNotice
         v-if="showChart && result?.truncated"
         :rows="result.rowCount"
+        :text="truncatedText"
       />
       <div
         v-if="showChart && output"

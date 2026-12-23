@@ -56,6 +56,20 @@ public final class RowsSerializer extends StdSerializer<List<List<Object>>> {
         gen.writeEndArray();
     }
 
+    /**
+     * What a client has after parsing the JSON of a cell: two cells with equal results are the same value to it. JSON numbers
+     * become doubles, so integers above 2^53 may not be told apart, and date-times have no fractions.
+     */
+    public static Object asParsed(Object cell) {
+        return switch (cell) {
+            case null -> null;
+            case BigDecimal d -> Double.valueOf(d.toPlainString());
+            case Number n -> Double.valueOf(n.toString());
+            case LocalDateTime t -> t.truncatedTo(ChronoUnit.SECONDS);
+            default -> cell;
+        };
+    }
+
     /** Writes one cell as {@link RowsSerializer} describes. */
     static void writeCell(Object cell, JsonGenerator gen) {
         switch (cell) {

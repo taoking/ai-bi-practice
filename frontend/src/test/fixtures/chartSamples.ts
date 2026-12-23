@@ -1,10 +1,10 @@
-// The four charts of the G3 sample page (`npm run dev:fixtures`, views/dev/ChartSamplesView.vue;
+// The charts of the G3 sample page (`npm run dev:fixtures`, views/dev/ChartSamplesView.vue;
 // Sprint-2 §1): a spec from docs/03-设计/spec-samples/valid/ with its query result. The specs are
 // copied because the dev server does not serve files outside frontend/; fixtures.spec.ts checks
 // they still equal the samples.
 import type { ChartSpec, QueryResult } from '../../api/types'
 import { markFixture } from './marker'
-import { barRegionAmount, kpiTarget, lineMonthSeries, pieRegionQuantity, tableAggregate } from './queryResults'
+import { barRegionAmount, kpiTarget, lineMonthSeries, pieRegionQuantity, pivotRegionMonth, tableAggregate } from './queryResults'
 
 /** Found by `npm run check:dist` if any of this data reaches a production build (marker.ts). */
 export const FIXTURE_MARKER = '__BI_FIXTURE__:chartSamples'
@@ -90,6 +90,20 @@ export const chartSamples = markFixture<ChartSample[]>(
         options: { donut: true, showPercent: true },
       },
       result: pieRegionQuantity,
+    },
+    {
+      sample: 'pivot-partial-options',
+      title: '透视表：各区域、备注每月的金额',
+      spec: {
+        specVersion: 1,
+        datasetId: 1,
+        chartType: 'PIVOT',
+        dimensions: [{ fieldId: 101 }, { fieldId: 108 }],
+        series: [{ fieldId: 102, timeGrain: 'MONTH' }],
+        measures: [{ fieldId: 104, aggregation: 'SUM' }],
+        options: { showSubtotals: false },
+      },
+      result: pivotRegionMonth,
     },
   ],
   FIXTURE_MARKER,

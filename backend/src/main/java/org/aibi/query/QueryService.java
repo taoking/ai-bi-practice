@@ -7,8 +7,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import org.aibi.common.audit.SqlFingerprint;
 import org.aibi.common.error.ApiException;
@@ -24,6 +26,8 @@ import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.api.SourceMetadata;
 import org.aibi.query.exec.DynamicExecutionResult;
 import org.aibi.query.exec.ExecutionResult;
+import org.aibi.query.exec.PivotRows;
+import org.aibi.query.exec.PivotStatement;
 import org.aibi.query.exec.QueryExecutor;
 import org.aibi.query.exec.QueryFailedDetails;
 import org.aibi.query.exec.SqlLocationContext;
@@ -52,6 +56,7 @@ import org.aibi.query.result.ColumnKind;
 import org.aibi.query.result.FieldValues;
 import org.aibi.query.result.GeneratedSql;
 import org.aibi.query.result.GeneratedSqlParam;
+import org.aibi.query.result.GeneratedSqlStatement;
 import org.aibi.query.result.InferredColumn;
 import org.aibi.query.result.InferredSql;
 import org.aibi.query.result.QueryResult;
@@ -65,6 +70,7 @@ import org.aibi.query.spec.TableMode;
 import org.aibi.query.spi.DatasetKind;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.query.sql.SqlGenerator;
+import org.aibi.query.sql.dialect.Dialect;
 import org.aibi.query.sql.render.RenderedSql;
 import org.aibi.query.sqlguard.SqlGuard;
 import org.aibi.query.sqlguard.ValidatedSql;
@@ -82,7 +88,8 @@ import tools.jackson.databind.JsonNode;
  * <p>{@link #run(QueryRequest, QueryContext)} is the public entry: it builds the IR from the request (架构 §2.6.2 steps
  * 1-2) and hands it to the package-private {@link #run(QueryIr, QueryContext)}, which does policy (3) → SQL
  * generation (4) → execution in the read-only session (5) → result mapping (6) → the {@code query.executed} log
- * line (7). The IR stays internal (ADR-002 rule 1). {@link #generateSql} shares steps 1 to 4 and stops there.
+ * line (7). The IR stays internal (ADR-002 rule 1). {@link #generateSql} shares steps 1 to 4 and stops there. A pivot
+ * table takes several statements in steps 3 to 7 (架构 §2.6.5).
  */
 @Service
 public class QueryService {
@@ -96,8 +103,8 @@ public class QueryService {
     static final String STORED_SQL_REJECTED_MESSAGE = "SQL 数据集的查询语句没有通过安全校验，请联系管理员处理";
     /** Undefined table / column: PG SQLSTATE 42P01 / 42703, MySQL error 1146 / 1054. */
     private static final Set<String> MISSING_OBJECT_CODES = Set.of("42P01", "42703", "1146", "1054");
-    /** {@code PIVOT} stays closed (422 at {@code chartType}) until it can be run and its SQL shown (架构 §2.6.1). */
-    private static final Set<ChartType> AVAILABLE_CHART_TYPES = EnumSet.complementOf(EnumSet.of(ChartType.PIVOT));
+    /** A type left out is 422 at {@code chartType} for saving, running and viewing the SQL alike (架构 §2.6.1). */
+    private static final Set<ChartType> AVAILABLE_CHART_TYPES = EnumSet.allOf(ChartType.class);
 
     private final DatasourceCatalog datasources;
     private final QueryPolicy policy;
@@ -207,7 +214,9 @@ public class QueryService {
 
     /**
      * The SQL and bind values {@link #run(QueryRequest, QueryContext)} would execute for the same request, without
-     * executing it (PRD US-94, 架构 §2.6.4): no datasource connection is borrowed.
+     * executing it (PRD US-94, 架构 §2.6.4): no datasource connection is borrowed. For a pivot table these are all its
+     * statements, the finest level's first and the others in {@link GeneratedSql#additionalStatements()}; what only
+     * shows when they run, such as too many columns, is not reported here.
      *
      * <p>Order matters: the dataset-kind check needs the resolved spec, so it follows the 422 of the spec, but it comes
      * before {@link SqlGuard}, so that a refused EDITOR learns nothing about the SQL (length, fingerprint, parse error).
@@ -232,17 +241,42 @@ public class QueryService {
             throw new ApiException(ErrorCode.FORBIDDEN, SQL_DATASET_SQL_FORBIDDEN_MESSAGE);
         }
         ChartPlan plan = planChart(resolved, request.extraFilters(), ctx);
+        if (resolved.spec() instanceof ChartSpec.Pivot) {
+            return generatePivotSql(resolved, plan, ctx);
+        }
         PolicedQuery query = applyPolicy(plan.ir(), ctx, plan.lookup());
         RenderedSql sql = render(query);
+        DatasourceHandle datasource = query.datasource();
+        GeneratedSql generated = new GeneratedSql(sql.sql(), generatedParams(sql), datasource.kind(),
+                datasource.timezone().getId(), query.ir().limit(), SqlFingerprint.of(sql.sql()).sha256());
+        logSqlViewed(ctx, datasource.id(), query.ir().source(), dataset.id(), generated, "");
+        return generated;
+    }
+
+    /** {@link #generateSql} for a pivot table, once the caller may see its SQL: every statement {@link #runPivot} runs. */
+    private GeneratedSql generatePivotSql(ResolvedSpec resolved, ChartPlan chart, QueryContext ctx) {
+        PivotPlan plan = planPivot(resolved, chart, ctx);
+        DatasourceHandle datasource = plan.datasource();
+        List<PivotStatement> statements = plan.levels().stream().map(level -> generate(level, datasource)).toList();
+        PivotStatement finest = statements.stream().filter(s -> s.level().finest()).findFirst().orElseThrow();
+        List<GeneratedSqlStatement> additional = statements.stream().filter(s -> !s.level().finest())
+                .map(s -> new GeneratedSqlStatement(s.level().rowDimensionCount(), s.level().bySeries(), s.sql().sql(),
+                        generatedParams(s.sql()), s.level().ir().limit(), SqlFingerprint.of(s.sql().sql()).sha256()))
+                .toList();
+        QueryIr ir = finest.level().ir();
+        GeneratedSql generated = new GeneratedSql(finest.sql().sql(), generatedParams(finest.sql()), datasource.kind(),
+                datasource.timezone().getId(), ir.limit(), SqlFingerprint.of(finest.sql().sql()).sha256(), additional,
+                null, null);
+        logSqlViewed(ctx, datasource.id(), ir.source(), resolved.dataset().id(), generated, statementFields(statements));
+        return generated;
+    }
+
+    private static List<GeneratedSqlParam> generatedParams(RenderedSql sql) {
         List<GeneratedSqlParam> params = new ArrayList<>(sql.params().size());
         for (Object value : sql.params()) {
             params.add(GeneratedSqlParam.of(params.size() + 1, value));
         }
-        DatasourceHandle datasource = query.datasource();
-        GeneratedSql generated = new GeneratedSql(sql.sql(), params, datasource.kind(), datasource.timezone().getId(),
-                query.ir().limit(), SqlFingerprint.of(sql.sql()).sha256());
-        logSqlViewed(ctx, datasource.id(), query.ir().source(), dataset.id(), generated);
-        return generated;
+        return params;
     }
 
     /** Denies by default (PRD US-94): only ADMIN, or EDITOR on what is known to be a single-table dataset. */
@@ -256,10 +290,17 @@ public class QueryService {
      * datasets, re-validates the stored SQL through {@link SqlGuard} (ADR-006 §4 rule 9).
      */
     private QueryResult runChart(ChartQuery request, QueryContext ctx) {
-        ResolvedSpec resolved = validateSpec(request.spec());
+        return runChart(validateSpec(request.spec()), request.extraFilters(), ctx);
+    }
+
+    /** Runs a validated spec. A pivot table takes several statements (架构 §2.6.5), every other chart one. */
+    QueryResult runChart(ResolvedSpec resolved, List<ExtraFilter> extraFilters, QueryContext ctx) {
         DatasetLookup.Dataset dataset = resolved.dataset();
-        ChartPlan plan = planChart(resolved, request.extraFilters(), ctx);
+        ChartPlan plan = planChart(resolved, extraFilters, ctx);
         try {
+            if (resolved.spec() instanceof ChartSpec.Pivot) {
+                return runPivot(resolved, plan, ctx);
+            }
             return run(plan.ir(), ctx, dataset.id(), plan.lookup(), outputs -> chartColumns(outputs, resolved));
         } catch (ApiException e) {
             throw dataset.kind() == DatasetKind.TABLE ? resyncHint(e, dataset.schema(), dataset.table()) : e;
@@ -299,23 +340,83 @@ public class QueryService {
 
     /**
      * Steps 2 and 3 for a pivot table (架构 §2.6.5): the policy sees the finest level only, exactly once, and the other
-     * levels are derived from what it returns. Running a pivot table and showing its SQL both start here; nothing calls
-     * it yet, since {@code PIVOT} is closed ({@link #AVAILABLE_CHART_TYPES}).
+     * levels are derived from what it returns. Running a pivot table and showing its SQL both start here.
      *
      * @param resolved a {@link ChartSpec.Pivot}
      * @throws IllegalStateException as {@link #run(QueryIr, QueryContext)}, and when the policy changes what the finest
      *                               level selects or how it is sorted: the levels could not be matched any more
      */
     PivotPlan planPivot(ResolvedSpec resolved, List<ExtraFilter> extraFilters, QueryContext ctx) {
+        return planPivot(resolved, planChart(resolved, extraFilters, ctx), ctx);
+    }
+
+    private PivotPlan planPivot(ResolvedSpec resolved, ChartPlan plan, QueryContext ctx) {
         if (!(resolved.spec() instanceof ChartSpec.Pivot pivot)) {
             throw new IllegalArgumentException("not a pivot table: " + resolved.spec().chartType());
         }
-        ChartPlan plan = planChart(resolved, extraFilters, ctx);
         PolicedQuery finest = applyPolicy(plan.ir(), ctx, plan.lookup());
         if (!finest.ir().projection().equals(plan.ir().projection()) || !finest.ir().sorts().equals(plan.ir().sorts())) {
             throw new IllegalStateException("QueryPolicy must not change the projection or sorts of a pivot table");
         }
-        return new PivotPlan(PivotLevels.of(pivot, finest.ir()), finest.datasource());
+        boolean countLongTexts = Dialect.forKind(finest.datasource().kind()).capabilities().sortsTextPrefix();
+        return new PivotPlan(PivotLevels.of(pivot, finest.ir(), countLongTexts), finest.datasource());
+    }
+
+    /**
+     * Steps 3 to 7 for a pivot table (架构 §2.6.5): one statement per level in one snapshot, one {@link QueryResult}, one
+     * log line. A failure is logged with the statement it is about; one that is about none, such as no free connection or
+     * levels that do not fit together, with the finest level's and {@code statementIndex=0}.
+     */
+    private QueryResult runPivot(ResolvedSpec resolved, ChartPlan chart, QueryContext ctx) {
+        long started = System.nanoTime();
+        PivotPlan plan = planPivot(resolved, chart, ctx);
+        long datasourceId = plan.datasource().id();
+        long datasetId = resolved.dataset().id();
+        PivotLevel finest = plan.levels().stream().filter(PivotLevel::finest).findFirst().orElseThrow();
+        QueryIr ir = finest.ir();
+        List<PivotStatement> statements = new ArrayList<>(plan.levels().size());
+        AtomicInteger current = new AtomicInteger();
+        try {
+            for (PivotLevel level : plan.levels()) {
+                current.set(statements.size() + 1);
+                statements.add(generate(level, plan.datasource()));
+            }
+            current.set(0);
+            PivotRows rows = executor.executePivot(plan.datasource(), statements, properties.timeout(), ctx.role(),
+                    ir.source(), current::set);
+            QueryResult result = new QueryResult(
+                    chartColumns(finest.projection().aggregated().outputs(), resolved), rows.rows(), rows.truncated(),
+                    ir.limit(), rows.totals(), null, null);
+            logExecuted(ctx, datasourceId, ir.source(), datasetId, started, result.rowCount(), result.truncated(),
+                    sqlOf(finest, statements), statementFields(statements));
+            return result;
+        } catch (RuntimeException e) {
+            int index = current.get();
+            PivotLevel failed = index == 0 ? finest : plan.levels().get(index - 1);
+            logFailed(ctx, datasourceId, ir.source(), datasetId, started, e, sqlOf(failed, statements),
+                    " statementIndex=" + index);
+            throw e;
+        }
+    }
+
+    /** Step 4 for one level of a pivot table. */
+    private PivotStatement generate(PivotLevel level, DatasourceHandle datasource) {
+        return new PivotStatement(level, sqlGenerator.generate(level.ir(), datasource.kind()));
+    }
+
+    /** The SQL of a level, or {@code null} if it has not been generated. */
+    private static RenderedSql sqlOf(PivotLevel level, List<PivotStatement> statements) {
+        return statements.stream().filter(s -> s.level() == level).map(PivotStatement::sql).findFirst().orElse(null);
+    }
+
+    /**
+     * What a pivot table adds to {@code query.executed} and {@code query.sql_viewed}: how many statements, and the
+     * fingerprints of all but the finest level's in execution order, {@code -} when there are none.
+     */
+    private static String statementFields(List<PivotStatement> statements) {
+        String fingerprints = statements.stream().filter(s -> !s.level().finest())
+                .map(s -> SqlFingerprint.of(s.sql().sql()).sha256()).collect(Collectors.joining(","));
+        return " statementCount=" + statements.size() + " extraSqlSha256=" + (fingerprints.isEmpty() ? "-" : fingerprints);
     }
 
     /**
@@ -533,10 +634,10 @@ public class QueryService {
             QueryResult result = new QueryResult(columnMapper.apply(outputs), rows.rows(), rows.truncated(),
                     policed.limit());
             logExecuted(ctx, datasource.id(), policed.source(), datasetId, started, result.rowCount(),
-                    result.truncated(), sql);
+                    result.truncated(), sql, "");
             return result;
         } catch (RuntimeException e) {
-            logFailed(ctx, datasource.id(), policed.source(), datasetId, started, e, sql);
+            logFailed(ctx, datasource.id(), policed.source(), datasetId, started, e, sql, "");
             throw e;
         }
     }
@@ -556,10 +657,10 @@ public class QueryService {
             DynamicExecutionResult result = executor.executeDynamic(datasource, sql, policed.limit(),
                     properties.timeout(), ctx.role(), policed.source(), location);
             logExecuted(ctx, datasource.id(), policed.source(), datasetId, started, result.rows().size(),
-                    result.truncated(), sql);
+                    result.truncated(), sql, "");
             return result;
         } catch (RuntimeException e) {
-            logFailed(ctx, datasource.id(), policed.source(), datasetId, started, e, sql);
+            logFailed(ctx, datasource.id(), policed.source(), datasetId, started, e, sql, "");
             throw e;
         }
     }
@@ -675,36 +776,44 @@ public class QueryService {
         return result;
     }
 
-    /** PRD §2.9, 架构 §2.6.2 step 7, CR-004: structured metrics and unsalted 16-hex SHA-256 fingerprint only. */
+    /**
+     * PRD §2.9, 架构 §2.6.2 step 7, CR-004: structured metrics and unsalted 16-hex SHA-256 fingerprint only.
+     *
+     * @param pivotFields what a pivot table adds to the line (架构 §2.6.5), each with a space in front; empty for others
+     */
     private static void logExecuted(QueryContext ctx, long datasourceId, Source source, Long datasetId,
-            long started, int rowCount, boolean truncated, RenderedSql sql) {
+            long started, int rowCount, boolean truncated, RenderedSql sql, String pivotFields) {
         SqlFingerprint fingerprint = SqlFingerprint.of(sql.sql());
         log.info("query.executed entry={} datasourceId={} sourceKind={} datasetId={} chartId={} dashboardId={}"
-                        + " durationMs={} rowCount={} truncated={} paramCount={} sqlLength={} sqlSha256={}",
+                        + " durationMs={} rowCount={} truncated={} paramCount={} sqlLength={} sqlSha256={}{}",
                 ctx.entry(), datasourceId, sourceKind(source), formatOptionalId(datasetId),
                 formatOptionalId(ctx.chartId()), formatOptionalId(ctx.dashboardId()), elapsedMillis(started),
-                rowCount, truncated, sql.params().size(), fingerprint.length(), fingerprint.sha256());
+                rowCount, truncated, sql.params().size(), fingerprint.length(), fingerprint.sha256(), pivotFields);
     }
 
     private static void logFailed(QueryContext ctx, long datasourceId, Source source, Long datasetId,
-            long started, RuntimeException e, RenderedSql sql) {
+            long started, RuntimeException e, RenderedSql sql, String pivotFields) {
         int paramCount = sql == null ? 0 : sql.params().size();
         SqlFingerprint fingerprint = sql == null ? new SqlFingerprint(0, "-") : SqlFingerprint.of(sql.sql());
         log.warn("query.failed entry={} datasourceId={} sourceKind={} datasetId={} chartId={} dashboardId={}"
-                        + " durationMs={} error={} sqlState={} paramCount={} sqlLength={} sqlSha256={}",
+                        + " durationMs={} error={} sqlState={} paramCount={} sqlLength={} sqlSha256={}{}",
                 ctx.entry(), datasourceId, sourceKind(source), formatOptionalId(datasetId),
                 formatOptionalId(ctx.chartId()), formatOptionalId(ctx.dashboardId()), elapsedMillis(started),
-                errorName(e), sqlState(e), paramCount, fingerprint.length(), fingerprint.sha256());
+                errorName(e), sqlState(e), paramCount, fingerprint.length(), fingerprint.sha256(), pivotFields);
     }
 
-    /** 架构 §2.6.4 step 7: who looked at which statement, without SQL text or bind values. */
+    /**
+     * 架构 §2.6.4 step 7: who looked at which statement, without SQL text or bind values.
+     *
+     * @param pivotFields as in {@link #logExecuted}
+     */
     private static void logSqlViewed(QueryContext ctx, long datasourceId, Source source, long datasetId,
-            GeneratedSql generated) {
+            GeneratedSql generated, String pivotFields) {
         log.info("query.sql_viewed entry={} datasourceId={} sourceKind={} datasetId={} chartId={} dashboardId={}"
-                        + " paramCount={} sqlLength={} sqlSha256={}",
+                        + " paramCount={} sqlLength={} sqlSha256={}{}",
                 ctx.entry(), datasourceId, sourceKind(source), datasetId, formatOptionalId(ctx.chartId()),
                 formatOptionalId(ctx.dashboardId()), generated.params().size(), generated.sql().length(),
-                generated.sqlSha256());
+                generated.sqlSha256(), pivotFields);
     }
 
     private static String sourceKind(Source source) {

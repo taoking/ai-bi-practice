@@ -1,0 +1,26 @@
+{
+  "description": "透视表的小计开关不是布尔值",
+  "expect": {
+    "path": "options.showSubtotals",
+    "reason": "INVALID_STRUCTURE"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "PIVOT",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "options": {
+      "showSubtotals": "false"
+    }
+  }
+}

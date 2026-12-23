@@ -1,0 +1,32 @@
+{
+  "description": "透视表的行维度超过 3 个",
+  "expect": {
+    "path": "dimensions",
+    "reason": "CHANNEL_COUNT"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "PIVOT",
+    "dimensions": [
+      {
+        "fieldId": 101
+      },
+      {
+        "fieldId": 102
+      },
+      {
+        "fieldId": 106
+      },
+      {
+        "fieldId": 108
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ]
+  }
+}

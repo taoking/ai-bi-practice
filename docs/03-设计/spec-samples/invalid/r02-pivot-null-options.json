@@ -1,0 +1,24 @@
+{
+  "description": "options 给 null：可以不写，但不能是 null",
+  "expect": {
+    "path": "options",
+    "reason": "INVALID_STRUCTURE"
+  },
+  "spec": {
+    "specVersion": 1,
+    "datasetId": 1,
+    "chartType": "PIVOT",
+    "dimensions": [
+      {
+        "fieldId": 101
+      }
+    ],
+    "measures": [
+      {
+        "fieldId": 104,
+        "aggregation": "SUM"
+      }
+    ],
+    "options": null
+  }
+}

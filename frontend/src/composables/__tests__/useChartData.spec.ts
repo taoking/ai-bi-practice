@@ -3,9 +3,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, ref, shallowRef } from 'vue'
 import { ApiError } from '../../api/errors'
-import type { BarChartSpec, ChartSpec, QueryResult } from '../../api/types'
+import type { BarChartSpec, ChartSpec, PivotChartSpec, QueryResult } from '../../api/types'
 import { barRegionAmount, tableAggregate } from '../../test/fixtures/queryResults'
-import { PREVIEW_DEBOUNCE_MS, useChartData } from '../useChartData'
+import { PREVIEW_DEBOUNCE_MS, queryKeyOf, useChartData } from '../useChartData'
 
 const barA: BarChartSpec = {
   specVersion: 1,
@@ -181,6 +181,38 @@ describe('useChartData (US-49)', () => {
 
     scope.stop()
   })
+
+  it('re-fetches when an option that changes the query does: a pivot subtotal switch, not the page size (US-53)', async () => {
+    const pivot: PivotChartSpec = { ...barA, chartType: 'PIVOT', options: { showSubtotals: true, pageSize: 20 } }
+    const fetcher = vi.fn().mockResolvedValue(barRegionAmount)
+    const spec = shallowRef<ChartSpec | null>(pivot)
+    const scope = effectScope()
+    const state = scope.run(() => useChartData(() => spec.value, () => true, { fetcher }))!
+    await vi.advanceTimersByTimeAsync(PREVIEW_DEBOUNCE_MS)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+
+    const paged: PivotChartSpec = { ...pivot, options: { showSubtotals: true, pageSize: 50 } }
+    spec.value = paged
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(state.fetchedSpec.value).toEqual(paged)
+
+    const noSubtotals: PivotChartSpec = { ...pivot, options: { showSubtotals: false, pageSize: 50 } }
+    spec.value = noSubtotals
+    await vi.advanceTimersByTimeAsync(PREVIEW_DEBOUNCE_MS)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(fetcher.mock.calls[1][0]).toEqual(noSubtotals)
+
+    scope.stop()
+  })
+
+  it.each(['showRowTotals', 'showColumnTotals', 'showGrandTotal', 'showSubtotals'] as const)(
+    '%s of a pivot table is part of the query key',
+    (option) => {
+      const withOption = (value: boolean): PivotChartSpec => ({ ...barA, chartType: 'PIVOT', options: { [option]: value } })
+      expect(queryKeyOf(withOption(false))).not.toBe(queryKeyOf(withOption(true)))
+    },
+  )
 
   it('keeps style edits made while a fetch is in flight', async () => {
     const req = deferred<QueryResult>()

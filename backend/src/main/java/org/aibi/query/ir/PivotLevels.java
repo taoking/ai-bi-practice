@@ -27,12 +27,13 @@ public final class PivotLevels {
      * rounded down, whatever the spec's limit and {@code BI_QUERY_MAX_ROWS}. A truncated result there means too many
      * columns.
      *
-     * @param pivot  the validated spec {@code finest} was made from
-     * @param finest the IR of {@link SpecToIr}, after the policy
+     * @param pivot          the validated spec {@code finest} was made from
+     * @param finest         the IR of {@link SpecToIr}, after the policy
+     * @param countLongTexts whether every level also counts texts too long to be ranked, see {@link Projection.Ranked}
      * @throws IllegalArgumentException when the dimensions, measures or sorts of {@code finest} are not those
      *                                  {@link SpecToIr} makes for {@code pivot}
      */
-    public static List<PivotLevel> of(ChartSpec.Pivot pivot, QueryIr finest) {
+    public static List<PivotLevel> of(ChartSpec.Pivot pivot, QueryIr finest, boolean countLongTexts) {
         int rows = pivot.dimensions().size();
         boolean hasColumns = !pivot.series().isEmpty();
         checkShape(pivot, finest);
@@ -45,25 +46,25 @@ public final class PivotLevels {
 
         List<PivotLevel> levels = new ArrayList<>();
         if (hasColumns) {
-            levels.add(level(finest, rows, 0, true, MAX_COLUMNS / pivot.measures().size()));
+            levels.add(level(finest, countLongTexts, rows, 0, true, MAX_COLUMNS / pivot.measures().size()));
         }
-        levels.add(level(finest, rows, rows, hasColumns, finest.limit()));
+        levels.add(level(finest, countLongTexts, rows, rows, hasColumns, finest.limit()));
         if (hasColumns && rowTotals) {
-            levels.add(level(finest, rows, rows, false, finest.limit()));
+            levels.add(level(finest, countLongTexts, rows, rows, false, finest.limit()));
         }
         if (subtotals) {
             for (int k = rows - 1; k > 0; k--) {
                 if (hasColumns) {
-                    levels.add(level(finest, rows, k, true, finest.limit()));
+                    levels.add(level(finest, countLongTexts, rows, k, true, finest.limit()));
                 }
                 if (!hasColumns || rowTotals) {
-                    levels.add(level(finest, rows, k, false, finest.limit()));
+                    levels.add(level(finest, countLongTexts, rows, k, false, finest.limit()));
                 }
             }
         }
         // With column dimensions it is the corner where the row totals and the column totals meet; without, the last row.
         if (hasColumns ? rowTotals && columnTotals && grandTotal : columnTotals) {
-            levels.add(level(finest, rows, 0, false, finest.limit()));
+            levels.add(level(finest, countLongTexts, rows, 0, false, finest.limit()));
         }
         return List.copyOf(levels);
     }
@@ -90,10 +91,12 @@ public final class PivotLevels {
     }
 
     /**
+     * @param countLongTexts    as in {@link #of}
      * @param rows              row dimensions of {@code finest}; its other dimensions are the column dimensions
      * @param rowDimensionCount how many of them to keep
      */
-    private static PivotLevel level(QueryIr finest, int rows, int rowDimensionCount, boolean bySeries, int limit) {
+    private static PivotLevel level(QueryIr finest, boolean countLongTexts, int rows, int rowDimensionCount, boolean bySeries,
+            int limit) {
         Projection.Aggregated all = (Projection.Aggregated) finest.projection();
         List<Projection.Dimension> dimensions = new ArrayList<>();
         List<SortKey> sorts = new ArrayList<>();
@@ -104,7 +107,7 @@ public final class PivotLevels {
             }
         }
         boolean isFinest = dimensions.size() == all.dimensions().size();
-        Projection projection = new Projection.Ranked(new Projection.Aggregated(dimensions, all.measures()));
+        Projection projection = new Projection.Ranked(new Projection.Aggregated(dimensions, all.measures()), countLongTexts);
         return new PivotLevel(rowDimensionCount, bySeries, isFinest, new QueryIr(finest.datasourceId(), finest.source(),
                 projection, finest.filter(), sorts, limit, finest.metric()));
     }
