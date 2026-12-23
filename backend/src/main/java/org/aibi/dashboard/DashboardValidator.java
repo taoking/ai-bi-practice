@@ -15,6 +15,7 @@ import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.ValidationFailedException;
 import org.aibi.common.type.DataType;
 import org.aibi.common.type.JsonNumbers;
+import org.aibi.query.spec.ChartSpec;
 import org.aibi.query.spec.SpecValidator;
 import org.aibi.query.spi.DatasetLookup;
 import org.springframework.stereotype.Component;
@@ -33,26 +34,35 @@ class DashboardValidator {
     static final int GRID_COLUMNS = 12;
     static final String DUPLICATE = "DUPLICATE";
     static final String NOT_FOUND = "NOT_FOUND";
-    /** Cross filtering is in the contract but not implemented yet (CR-006): refused, never dropped silently. */
-    static final String CROSS_FILTER_UNSUPPORTED_MESSAGE = "暂不支持图表联动";
 
     private final ChartDirectory charts;
     private final DatasetLookup datasets;
+    private final CrossFilterFields crossFilterFields;
 
-    DashboardValidator(ChartDirectory charts, DatasetLookup datasets) {
+    DashboardValidator(ChartDirectory charts, DatasetLookup datasets, CrossFilterFields crossFilterFields) {
         this.charts = charts;
         this.datasets = datasets;
+        this.crossFilterFields = crossFilterFields;
     }
 
-    /** Validated and normalised layout, filters, and the loaded chart summaries for response assembly. */
+    /**
+     * Validated and normalised layout, filters, and what was loaded to check them, for response assembly.
+     *
+     * @param crossFilterSources the charts with a {@code crossFilter} in {@code layout}
+     */
     record Validated(
             List<DashboardLayoutItem> layout,
             List<DashboardFilter> filters,
-            Map<Long, ChartSummary> chartSummaries) {
+            Map<Long, ChartSummary> chartSummaries,
+            Map<Long, CrossFilterFields.Source> crossFilterSources) {
     }
 
+    /**
+     * @param storedLayout the layout being replaced, whose {@code crossFilter.fields} may be kept although the chart
+     *                     has changed since; empty for a new dashboard
+     */
     Validated validate(List<DashboardRequests.LayoutItemInput> layoutInput,
-            List<DashboardRequests.FilterInput> filtersInput) {
+            List<DashboardRequests.FilterInput> filtersInput, List<DashboardLayoutItem> storedLayout) {
         List<DashboardRequests.LayoutItemInput> rawLayout = layoutInput == null ? List.of() : layoutInput;
         List<DashboardRequests.FilterInput> rawFilters = filtersInput == null ? List.of() : filtersInput;
 
@@ -74,11 +84,7 @@ class DashboardValidator {
             if (!layoutChartIds.add(chartId)) {
                 errors.add(new FieldErrorItem("layout[" + i + "].chartId", DUPLICATE, "同一张图表不能重复添加到仪表盘"));
             }
-            if (item.crossFilter() != null) {
-                errors.add(new FieldErrorItem("layout[" + i + "].crossFilter", FieldErrorItem.INVALID_VALUE,
-                        CROSS_FILTER_UNSUPPORTED_MESSAGE));
-            }
-            normalizedLayout.add(new DashboardLayoutItem(chartId, x, y, w, h));
+            normalizedLayout.add(new DashboardLayoutItem(chartId, x, y, w, h, normalize(item.crossFilter())));
         }
 
         Map<Long, ChartSummary> chartSummaries = layoutChartIds.isEmpty()
@@ -88,6 +94,16 @@ class DashboardValidator {
             long chartId = rawLayout.get(i).chartId();
             if (!chartSummaries.containsKey(chartId)) {
                 errors.add(new FieldErrorItem("layout[" + i + "].chartId", NOT_FOUND, "图表不存在"));
+            }
+        }
+
+        Map<Long, CrossFilterFields.Source> crossFilterSources = crossFilterFields.load(
+                CrossFilterFields.sourceIds(normalizedLayout).stream()
+                        .filter(chartSummaries::containsKey).distinct().toList());
+        for (int i = 0; i < rawLayout.size(); i++) {
+            if (rawLayout.get(i).crossFilter() != null) {
+                checkCrossFilter("layout[" + i + "].crossFilter", rawLayout.get(i), layoutChartIds,
+                        crossFilterSources, storedLayout, errors);
             }
         }
 
@@ -158,7 +174,66 @@ class DashboardValidator {
         if (!errors.isEmpty()) {
             throw new ValidationFailedException(errors);
         }
-        return new Validated(List.copyOf(normalizedLayout), List.copyOf(normalizedFilters), chartSummaries);
+        return new Validated(List.copyOf(normalizedLayout), List.copyOf(normalizedFilters), chartSummaries,
+                crossFilterSources);
+    }
+
+    /** {@code stale} is computed when reading and never stored. */
+    private static DashboardLayoutItem.CrossFilter normalize(DashboardRequests.LayoutCrossFilterInput input) {
+        if (input == null) {
+            return null;
+        }
+        return new DashboardLayoutItem.CrossFilter(dimensions(input), input.excludedChartIds() == null
+                ? List.of()
+                : input.excludedChartIds().stream().distinct().toList());
+    }
+
+    private static List<ChartSpec.Dimension> dimensions(DashboardRequests.LayoutCrossFilterInput input) {
+        return input.fields().stream().map(f -> new ChartSpec.Dimension(f.fieldId(), f.timeGrain())).toList();
+    }
+
+    /**
+     * US-64, 架构 §2.6.6: the fields are either what the owner just saw (the chart's clickable dimensions now) or what
+     * the owner confirmed earlier (stored for this chart on this dashboard), so that a card with a suspended cross
+     * filter can still be moved. Chart types that cannot be a source have no clickable dimensions.
+     */
+    private static void checkCrossFilter(String path, DashboardRequests.LayoutItemInput item, Set<Long> layoutChartIds,
+            Map<Long, CrossFilterFields.Source> sources, List<DashboardLayoutItem> storedLayout,
+            List<FieldErrorItem> errors) {
+        long chartId = item.chartId();
+        List<ChartSpec.Dimension> fields = dimensions(item.crossFilter());
+        Set<ChartSpec.Dimension> distinctFields = new HashSet<>();
+        for (int j = 0; j < fields.size(); j++) {
+            if (!distinctFields.add(fields.get(j))) {
+                errors.add(new FieldErrorItem(path + ".fields[" + j + "]", DUPLICATE, "联动字段不能重复"));
+            }
+        }
+        // A missing chart is reported on chartId already.
+        CrossFilterFields.Source source = sources.get(chartId);
+        if (source != null && !source.hasFields(distinctFields)
+                && !isStoredFor(chartId, distinctFields, storedLayout)) {
+            errors.add(new FieldErrorItem(path + ".fields", FieldErrorItem.INVALID_VALUE,
+                    source.fields().isEmpty() ? "这张图表没有可以联动的维度" : "联动字段与图表当前的维度不一致，请重新开启联动"));
+        }
+
+        List<Long> excluded = item.crossFilter().excludedChartIds() == null
+                ? List.of()
+                : item.crossFilter().excludedChartIds();
+        for (int k = 0; k < excluded.size(); k++) {
+            String field = path + ".excludedChartIds[" + k + "]";
+            if (excluded.get(k) == chartId) {
+                errors.add(new FieldErrorItem(field, FieldErrorItem.INVALID_VALUE, "不能排除来源图表自己"));
+            } else if (!layoutChartIds.contains(excluded.get(k))) {
+                errors.add(new FieldErrorItem(field, NOT_FOUND, "排除的图表不在当前布局中"));
+            }
+        }
+    }
+
+    private static boolean isStoredFor(long chartId, Set<ChartSpec.Dimension> fields,
+            List<DashboardLayoutItem> storedLayout) {
+        return storedLayout.stream()
+                .filter(stored -> stored.chartId() == chartId && stored.crossFilter() != null)
+                .anyMatch(stored -> fields.equals(Set.copyOf(stored.crossFilter().fields())));
     }
 
     private static boolean checkFilterTypeCompatibility(String prefix, DashboardFilterType filterType, boolean multiple,

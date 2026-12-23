@@ -20,6 +20,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.aibi.chart.api.ChartDirectory;
 import org.aibi.chart.api.ChartSnapshot;
@@ -55,6 +56,7 @@ import org.aibi.query.result.GeneratedSqlStatement;
 import org.aibi.query.result.PivotTotals;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.result.ResultColumn;
+import org.aibi.query.spec.ChartSpec;
 import org.aibi.query.spec.ChartSpecErrorReason;
 import org.aibi.query.spec.ChartType;
 import org.aibi.query.spec.FilterOperator;
@@ -85,6 +87,7 @@ class DashboardServiceTest {
     private DashboardUsageWriter usageWriter;
     private DashboardValidator validator;
     private FilterValueResolver filterValueResolver;
+    private CrossFilterFields crossFilterFields;
     private ChartDirectory charts;
     private UserDirectory users;
     private QueryService queryService;
@@ -102,20 +105,22 @@ class DashboardServiceTest {
         usageWriter = mock(DashboardUsageWriter.class);
         validator = mock(DashboardValidator.class);
         filterValueResolver = new FilterValueResolver();
+        crossFilterFields = mock(CrossFilterFields.class);
         charts = mock(ChartDirectory.class);
         users = mock(UserDirectory.class);
         queryService = mock(QueryService.class);
         audit = mock(AuditRecorder.class);
-        service = new DashboardService(repository, queries, usageWriter, validator, filterValueResolver, charts, users,
-                queryService, new OwnershipGuard(), Clock.fixed(NOW, ZoneOffset.UTC), audit);
+        service = new DashboardService(repository, queries, usageWriter, validator, filterValueResolver,
+                new CrossFilterResolver(crossFilterFields), crossFilterFields, charts, users, queryService,
+                new OwnershipGuard(), Clock.fixed(NOW, ZoneOffset.UTC), audit);
     }
 
     @Test
     void createTranslatesConcurrentFkViolationsPerArchitectureSpec() {
-        when(validator.validate(any(), any())).thenReturn(new DashboardValidator.Validated(
-                List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4)),
+        when(validator.validate(any(), any(), any())).thenReturn(new DashboardValidator.Validated(
+                List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null)),
                 List.of(new DashboardFilter("f1", "区域", DashboardFilterType.SELECT, false, 5L, 50L, List.of(), List.of())),
-                Map.of(1L, new ChartSummary(1L, "图1", ChartType.BAR, 5L, 10L))));
+                Map.of(1L, new ChartSummary(1L, "图1", ChartType.BAR, 5L, 10L)), Map.of()));
 
         // fk_dashboard_owner_id -> 401 UNAUTHENTICATED
         when(repository.save(any())).thenThrow(fkViolation("fk_dashboard_owner_id"));
@@ -125,7 +130,7 @@ class DashboardServiceTest {
 
         // fk_dashboard_chart_chart_id -> 400 VALIDATION_FAILED (field=layout, code=NOT_FOUND)
         Dashboard persisted = new Dashboard(1L, "看板", null,
-                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4))),
+                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null))),
                 new DashboardFiltersJson(List.of()), 10L, 0L, NOW, NOW);
         org.mockito.Mockito.reset(repository);
         when(repository.save(any())).thenReturn(persisted);
@@ -153,8 +158,8 @@ class DashboardServiceTest {
     void integrityViolationsOfTheAuditInsertAreNotTranslated() {
         Dashboard existing = new Dashboard(5L, "看板", null, new DashboardLayoutJson(List.of()),
                 new DashboardFiltersJson(List.of()), 10L, 0L, NOW, NOW);
-        when(validator.validate(any(), any())).thenReturn(
-                new DashboardValidator.Validated(List.of(), List.of(), Map.of()));
+        when(validator.validate(any(), any(), any())).thenReturn(
+                new DashboardValidator.Validated(List.of(), List.of(), Map.of(), Map.of()));
         when(repository.findById(5L)).thenReturn(Optional.of(existing));
         when(repository.save(any())).thenReturn(existing);
 
@@ -174,7 +179,7 @@ class DashboardServiceTest {
     @Test
     void deleteLocksTheRowBeforeReadingAndAuditsAfterDeleting() {
         when(repository.findById(5L)).thenReturn(Optional.of(new Dashboard(5L, "看板", null,
-                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4))),
+                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null))),
                 new DashboardFiltersJson(List.of()), 10L, 0L, NOW, NOW)));
 
         service.delete(5L, editorA);
@@ -218,7 +223,7 @@ class DashboardServiceTest {
     @Test
     void getChartDataValidatesMembershipWiresExtraFilterAndMapsExtraFilterException() {
         Dashboard dashboard = new Dashboard(5L, "看板", null,
-                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4))),
+                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null))),
                 new DashboardFiltersJson(List.of(
                         new DashboardFilter("f-region", "区域", DashboardFilterType.SELECT, false, 10L, 101L, List.of(), List.of()),
                         new DashboardFilter("f-other", "其他", DashboardFilterType.SELECT, false, 20L, 201L, List.of(), List.of()))),
@@ -270,7 +275,7 @@ class DashboardServiceTest {
     @Test
     void getChartSqlGeneratesTheVeryQueryGetChartDataRunsAndNeverRunsIt() {
         Dashboard dashboard = new Dashboard(5L, "看板", null,
-                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4))),
+                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null))),
                 new DashboardFiltersJson(List.of(
                         new DashboardFilter("f-region", "区域", DashboardFilterType.SELECT, false, 10L, 101L, List.of(), List.of()),
                         new DashboardFilter("f-date", "日期", DashboardFilterType.DATE_RANGE, false, 10L, 105L, List.of(), List.of()),
@@ -348,26 +353,95 @@ class DashboardServiceTest {
         }
     }
 
+    /** One filter value and one cross filter have the same position in their lists; the errors must not mix. */
     @Test
-    void crossFiltersAreRefusedForDataAndSqlWithoutRunningAnything() {
+    void crossFiltersReachDataAndSqlAfterTheFilterValuesAndErrorsPointAtTheRightOne() {
+        ChartSpec.Dimension region = new ChartSpec.Dimension(101L, null);
+        DashboardLayoutItem.CrossFilter enabled = new DashboardLayoutItem.CrossFilter(List.of(region), List.of());
+        chartOnDashboard();
+        when(repository.findById(5L)).thenReturn(Optional.of(new Dashboard(5L, "看板", null,
+                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null),
+                        new DashboardLayoutItem(2L, 6, 0, 6, 4, enabled),
+                        new DashboardLayoutItem(3L, 0, 4, 6, 4, null))),
+                new DashboardFiltersJson(List.of(new DashboardFilter("f-city", "城市", DashboardFilterType.SELECT, false,
+                        10L, 102L, List.of(), List.of()))), 10L, 0L, NOW, NOW)));
+        when(crossFilterFields.load(List.of(2L))).thenReturn(
+                Map.of(2L, new CrossFilterFields.Source(10L, Set.of(region))));
+        DashboardRequests.ChartData request = new DashboardRequests.ChartData(
+                List.of(new DashboardRequests.FilterValueInput("f-city", List.of(JSON.readTree("\"上海\"")))),
+                List.of(crossFilter(2L, "\"华东\""), crossFilter(3L, "\"华北\"")));
+        when(queryService.run(any(), any())).thenReturn(new QueryResult(List.of(), List.of(), false, 1));
+        when(queryService.generateSql(any(), any())).thenReturn(new GeneratedSql("SELECT 1", List.of(),
+                DatabaseKind.POSTGRESQL, "UTC", 1, "0123456789abcdef", null, null, null));
+
+        assertThat(service.getChartData(5L, 1L, request, viewer).ignoredCrossFilterChartIds()).containsExactly(3L);
+        assertThat(service.getChartSql(5L, 1L, request, editorB).ignoredCrossFilterChartIds()).containsExactly(3L);
+
+        ArgumentCaptor<ChartQuery> data = ArgumentCaptor.forClass(ChartQuery.class);
+        ArgumentCaptor<ChartQuery> sql = ArgumentCaptor.forClass(ChartQuery.class);
+        verify(queryService).run(data.capture(), any());
+        verify(queryService).generateSql(sql.capture(), any());
+        assertThat(data.getValue().extraFilters()).containsExactly(
+                new ExtraFilter(102L, FilterOperator.EQ, List.of("上海"), 0),
+                new ExtraFilter(101L, FilterOperator.EQ, List.of("华东"), 10));
+        assertThat(sql.getValue()).isEqualTo(data.getValue());
+
+        Map.of(0, "filterValues[0].values[0]", 10, "crossFilters[0].selections[0].value").forEach((index, field) -> {
+            ExtraFilterException error = new ExtraFilterException(index, 0, ChartSpecErrorReason.VALUE_TYPE_MISMATCH,
+                    "类型不符");
+            when(queryService.run(any(), any())).thenThrow(error);
+            when(queryService.generateSql(any(), any())).thenThrow(error);
+            for (ThrowingCallable call : List.<ThrowingCallable>of(
+                    () -> service.getChartData(5L, 1L, request, viewer),
+                    () -> service.getChartSql(5L, 1L, request, editorB))) {
+                assertThatThrownBy(call).isInstanceOfSatisfying(ValidationFailedException.class,
+                        e -> assertThat(e.fieldErrors()).containsExactly(
+                                new FieldErrorItem(field, FieldErrorItem.TYPE_MISMATCH, "类型不符")));
+            }
+            org.mockito.Mockito.reset(queryService);
+        });
+    }
+
+    @Test
+    void aRefusedCrossFilterRunsNothing() {
         chartOnDashboard();
         DashboardRequests.ChartData request = new DashboardRequests.ChartData(null,
-                List.of(new DashboardRequests.CrossFilterInput(2L, List.of(
-                        new DashboardRequests.CrossFilterSelectionInput(101L, null, JSON.readTree("\"华东\""))))));
+                List.of(crossFilter(2L, "\"华东\"")));
 
         for (ThrowingCallable call : List.<ThrowingCallable>of(
                 () -> service.getChartData(5L, 1L, request, viewer),
                 () -> service.getChartSql(5L, 1L, request, editorB))) {
             assertThatThrownBy(call).isInstanceOfSatisfying(ValidationFailedException.class,
-                    e -> assertThat(e.fieldErrors()).containsExactly(new FieldErrorItem("crossFilters",
-                            FieldErrorItem.INVALID_VALUE, DashboardValidator.CROSS_FILTER_UNSUPPORTED_MESSAGE)));
+                    e -> assertThat(e.fieldErrors()).singleElement()
+                            .extracting(FieldErrorItem::field, FieldErrorItem::code)
+                            .containsExactly("crossFilters[0].sourceChartId", DashboardValidator.NOT_FOUND));
         }
         verifyNoInteractions(queryService);
     }
 
+    @Test
+    void updateChecksAgainstTheStoredLayout() {
+        List<DashboardLayoutItem> stored = List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null));
+        Dashboard existing = new Dashboard(5L, "看板", null, new DashboardLayoutJson(stored),
+                new DashboardFiltersJson(List.of()), 10L, 0L, NOW, NOW);
+        when(repository.findById(5L)).thenReturn(Optional.of(existing));
+        when(repository.save(any())).thenReturn(existing);
+        when(validator.validate(List.of(), List.of(), stored)).thenReturn(
+                new DashboardValidator.Validated(List.of(), List.of(), Map.of(), Map.of()));
+
+        service.update(5L, new DashboardRequests.Update("看板", null, List.of(), List.of(), 0L), editorA);
+
+        verify(validator).validate(List.of(), List.of(), stored);
+    }
+
+    private static DashboardRequests.CrossFilterInput crossFilter(long source, String value) {
+        return new DashboardRequests.CrossFilterInput(source, List.of(
+                new DashboardRequests.CrossFilterSelectionInput(101L, null, JSON.readTree(value))));
+    }
+
     private void chartOnDashboard() {
         when(repository.findById(5L)).thenReturn(Optional.of(new Dashboard(5L, "看板", null,
-                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4))),
+                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null))),
                 new DashboardFiltersJson(List.of()), 10L, 0L, NOW, NOW)));
         when(queries.containsChart(5L, 1L)).thenReturn(true);
         when(charts.find(1L)).thenReturn(Optional.of(new ChartSnapshot(1L, "图1", ChartType.KPI, 10L, 10L,

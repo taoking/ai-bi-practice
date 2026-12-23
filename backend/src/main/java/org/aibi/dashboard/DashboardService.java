@@ -31,6 +31,7 @@ import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.query.QueryService;
 import org.aibi.query.request.ChartQuery;
+import org.aibi.query.request.ExtraFilter;
 import org.aibi.query.request.ExtraFilterException;
 import org.aibi.query.request.FieldValuesQuery;
 import org.aibi.query.request.QueryContext;
@@ -46,8 +47,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Dashboard CRUD, chart data execution with global filters, its SQL, and filter candidate value enumeration
- * (PRD US-60～US-63, US-35, US-70, US-72, US-73, US-94; openapi tag {@code dashboards}).
+ * Dashboard CRUD, chart data execution with global and cross filters, its SQL, and filter candidate value enumeration
+ * (PRD US-60～US-64, US-35, US-70, US-72, US-73, US-94; openapi tag {@code dashboards}).
  *
  * <p>Writes follow 数据模型 §1.1: validate layout and filters after role / 404 / ownership / version checks, write the
  * {@code dashboard} aggregate root first, then rewrite {@code dashboard_chart} and {@code dashboard_filter_usage} in
@@ -64,8 +65,6 @@ public class DashboardService {
     private static final Logger log = LoggerFactory.getLogger(DashboardService.class);
 
     static final String DATE_RANGE_VALUES_UNSUPPORTED_MESSAGE = "日期范围筛选器不支持查询候选值";
-    /** Cross filters are refused until they are implemented (CR-006), so none is ever ignored. */
-    private static final List<Long> NO_IGNORED_CROSS_FILTERS = List.of();
     private static final String OWNER_FOREIGN_KEY = "fk_dashboard_owner_id";
     private static final String CHART_FOREIGN_KEY = "fk_dashboard_chart_chart_id";
     private static final Set<String> FILTER_USAGE_FOREIGN_KEYS = Set.of(
@@ -76,6 +75,8 @@ public class DashboardService {
     private final DashboardUsageWriter usageWriter;
     private final DashboardValidator validator;
     private final FilterValueResolver filterValueResolver;
+    private final CrossFilterResolver crossFilterResolver;
+    private final CrossFilterFields crossFilterFields;
     private final ChartDirectory charts;
     private final UserDirectory users;
     private final QueryService queryService;
@@ -84,7 +85,8 @@ public class DashboardService {
     private final AuditRecorder audit;
 
     DashboardService(DashboardRepository repository, DashboardQueries queries, DashboardUsageWriter usageWriter,
-            DashboardValidator validator, FilterValueResolver filterValueResolver, ChartDirectory charts,
+            DashboardValidator validator, FilterValueResolver filterValueResolver,
+            CrossFilterResolver crossFilterResolver, CrossFilterFields crossFilterFields, ChartDirectory charts,
             UserDirectory users, QueryService queryService, OwnershipGuard ownership, Clock clock,
             AuditRecorder audit) {
         this.repository = repository;
@@ -92,6 +94,8 @@ public class DashboardService {
         this.usageWriter = usageWriter;
         this.validator = validator;
         this.filterValueResolver = filterValueResolver;
+        this.crossFilterResolver = crossFilterResolver;
+        this.crossFilterFields = crossFilterFields;
         this.charts = charts;
         this.users = users;
         this.queryService = queryService;
@@ -116,7 +120,7 @@ public class DashboardService {
      */
     @Transactional
     public DashboardResponse create(DashboardRequests.Create request, CurrentUser actor) {
-        DashboardValidator.Validated validated = validator.validate(request.layout(), request.filters());
+        DashboardValidator.Validated validated = validator.validate(request.layout(), request.filters(), List.of());
         Instant now = now();
         Dashboard toSave = Dashboard.create(
                 request.name().strip(),
@@ -130,7 +134,7 @@ public class DashboardService {
         recordAudit(AuditAction.DASHBOARD_CREATED, saved, Map.of());
         log.info("dashboard created id={} charts={} filters={}", saved.id(), validated.layout().size(),
                 validated.filters().size());
-        return response(saved, validated.chartSummaries());
+        return response(saved, validated.chartSummaries(), validated.crossFilterSources());
     }
 
     /** openapi {@code getDashboard}: visible to all roles, includes layout, filters and ordered chart summaries. */
@@ -139,7 +143,8 @@ public class DashboardService {
         Dashboard dashboard = load(id);
         List<Long> chartIds = dashboard.layout().items().stream().map(DashboardLayoutItem::chartId).toList();
         Map<Long, ChartSummary> chartSummaries = chartIds.isEmpty() ? Map.of() : charts.findSummaries(chartIds);
-        return response(dashboard, chartSummaries);
+        return response(dashboard, chartSummaries,
+                crossFilterFields.load(CrossFilterFields.sourceIds(dashboard.layout().items())));
     }
 
     /**
@@ -151,7 +156,8 @@ public class DashboardService {
         Dashboard current = load(id);
         ownership.requireCanModify(current, actor);
         OptimisticLocks.requireVersion(request.version(), current.version());
-        DashboardValidator.Validated validated = validator.validate(request.layout(), request.filters());
+        DashboardValidator.Validated validated = validator.validate(request.layout(), request.filters(),
+                current.layout().items());
         Dashboard changed = current.withChanges(
                 request.name().strip(),
                 request.description(),
@@ -165,7 +171,7 @@ public class DashboardService {
         recordAudit(AuditAction.DASHBOARD_UPDATED, saved, Map.of("changedFields", changedFields(current, saved)));
         log.info("dashboard updated id={} charts={} filters={}", id, validated.layout().size(),
                 validated.filters().size());
-        return response(saved, validated.chartSummaries());
+        return response(saved, validated.chartSummaries(), validated.crossFilterSources());
     }
 
     /**
@@ -185,27 +191,27 @@ public class DashboardService {
     }
 
     /**
-     * openapi {@code getDashboardChartData} (PRD US-60, US-63): verifies the chart belongs to the dashboard via
-     * {@code dashboard_chart}, resolves submitted {@code filterValues} via {@link FilterValueResolver}, executes the
-     * saved chart spec with {@code ExtraFilter}s through {@link QueryService}, and attaches {@code ignoredFilterIds}.
-     * Cross filters are refused with 400 {@code VALIDATION_FAILED} until they are implemented (CR-006).
+     * openapi {@code getDashboardChartData} (PRD US-60, US-63, US-64): verifies the chart belongs to the dashboard via
+     * {@code dashboard_chart}, resolves submitted {@code filterValues} via {@link FilterValueResolver}, then
+     * {@code crossFilters} via {@link CrossFilterResolver}, executes the saved chart spec with {@code ExtraFilter}s
+     * through {@link QueryService}, and attaches {@code ignoredFilterIds} and {@code ignoredCrossFilterChartIds}.
      * No outer {@code @Transactional} so external query execution never holds a metadata DB connection.
      */
     public QueryResult getChartData(long dashboardId, long chartId, DashboardRequests.ChartData request,
             CurrentUser reader) {
-        return withFilterValues(dashboardId, chartId, request, reader, (query, ctx, ignoredFilterIds) ->
-                queryService.run(query, ctx).withIgnored(ignoredFilterIds, NO_IGNORED_CROSS_FILTERS));
+        return withFilterValues(dashboardId, chartId, request, reader, (query, ctx, ignoredFilterIds, ignoredChartIds) ->
+                queryService.run(query, ctx).withIgnored(ignoredFilterIds, ignoredChartIds));
     }
 
     /**
      * openapi {@code getDashboardChartSql} (PRD US-94): the SQL {@link #getChartData} would execute for the same
-     * request, with the same 404 and filter value checks. Who may see it is decided in
+     * request, with the same 404, filter value and cross filter checks. Who may see it is decided in
      * {@link QueryService#generateSql}, which neither connects to the datasource nor writes anything.
      */
     public GeneratedSql getChartSql(long dashboardId, long chartId, DashboardRequests.ChartData request,
             CurrentUser reader) {
-        return withFilterValues(dashboardId, chartId, request, reader, (query, ctx, ignoredFilterIds) ->
-                queryService.generateSql(query, ctx).withIgnored(ignoredFilterIds, NO_IGNORED_CROSS_FILTERS));
+        return withFilterValues(dashboardId, chartId, request, reader, (query, ctx, ignoredFilterIds, ignoredChartIds) ->
+                queryService.generateSql(query, ctx).withIgnored(ignoredFilterIds, ignoredChartIds));
     }
 
     /**
@@ -231,11 +237,11 @@ public class DashboardService {
 
     // ---- helpers ---------------------------------------------------------------------------------
 
-    /** What to do with the query of a chart on a dashboard once the filter values are merged into it. */
+    /** What to do with the query of a chart on a dashboard once filter values and cross filters are merged into it. */
     @FunctionalInterface
     private interface FilteredChartCall<T> {
 
-        T apply(ChartQuery query, QueryContext ctx, List<String> ignoredFilterIds);
+        T apply(ChartQuery query, QueryContext ctx, List<String> ignoredFilterIds, List<Long> ignoredChartIds);
     }
 
     /** Shared by chart data and "view SQL", so that the SQL shown is the SQL executed. */
@@ -248,16 +254,18 @@ public class DashboardService {
         ChartSnapshot chart = charts.find(chartId).orElseThrow(DashboardService::chartNotFound);
         FilterValueResolver.Resolved resolved = filterValueResolver.resolve(dashboard, chart,
                 request == null ? List.of() : request.filterValues());
-        if (request != null && request.crossFilters() != null && !request.crossFilters().isEmpty()) {
-            throw new ValidationFailedException(List.of(new FieldErrorItem("crossFilters",
-                    FieldErrorItem.INVALID_VALUE, DashboardValidator.CROSS_FILTER_UNSUPPORTED_MESSAGE)));
-        }
+        CrossFilterResolver.Resolved crossFilters = crossFilterResolver.resolve(dashboard, chart,
+                request == null ? List.of() : request.crossFilters());
+        List<ExtraFilter> extraFilters = new ArrayList<>(resolved.extraFilters());
+        extraFilters.addAll(crossFilters.extraFilters());
         try {
-            return call.apply(ChartQuery.dashboardData(chart.spec(), resolved.extraFilters()),
+            return call.apply(ChartQuery.dashboardData(chart.spec(), extraFilters),
                     new QueryContext(reader.id(), reader.role(), QueryEntry.DASHBOARD_CHART_DATA, chartId, dashboardId),
-                    resolved.ignoredFilterIds());
+                    resolved.ignoredFilterIds(), crossFilters.ignoredChartIds());
         } catch (ExtraFilterException e) {
-            throw filterValueResolver.translate(e, resolved);
+            throw CrossFilterResolver.isCrossFilter(e)
+                    ? crossFilterResolver.translate(e, crossFilters)
+                    : filterValueResolver.translate(e, resolved);
         }
     }
 
@@ -323,7 +331,8 @@ public class DashboardService {
         }
     }
 
-    private DashboardResponse response(Dashboard dashboard, Map<Long, ChartSummary> chartSummaries) {
+    private DashboardResponse response(Dashboard dashboard, Map<Long, ChartSummary> chartSummaries,
+            Map<Long, CrossFilterFields.Source> crossFilterSources) {
         Set<Long> userIds = new LinkedHashSet<>();
         userIds.add(dashboard.ownerId());
         for (DashboardLayoutItem item : dashboard.layout().items()) {
@@ -341,7 +350,8 @@ public class DashboardService {
                 orderedCharts.add(DashboardResponse.ChartSummaryItem.from(summary, displayNames.get(summary.ownerId())));
             }
         }
-        return DashboardResponse.from(dashboard, orderedCharts, displayNames.get(dashboard.ownerId()));
+        return DashboardResponse.from(dashboard, orderedCharts, displayNames.get(dashboard.ownerId()),
+                crossFilterSources);
     }
 
     private Dashboard load(long id) {
