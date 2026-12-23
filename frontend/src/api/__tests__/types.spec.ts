@@ -29,6 +29,7 @@ describe('api/types aliases', () => {
     expectTypeOf<'VERSION_CONFLICT'>().toExtend<ErrorCode>()
     expectTypeOf<'BACKEND_UNAVAILABLE'>().toExtend<ErrorCode>()
     expectTypeOf<'PIVOT_TOO_MANY_COLUMNS'>().toExtend<ErrorCode>()
+    expectTypeOf<'DATASOURCE_NOT_GRANTED'>().toExtend<ErrorCode>()
   })
 })
 

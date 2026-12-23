@@ -11,6 +11,7 @@ function texts(details: Record<string, unknown>): string[] {
 describe('actionLabel, actorLabel, targetLabel', () => {
   it('names known actions and shows unknown ones as they are', () => {
     expect(actionLabel('DATASET_SQL_UPDATED')).toBe('修改数据集 SQL')
+    expect(actionLabel('DATASOURCE_ACCESS_CHANGED')).toBe('修改数据源使用授权')
     expect(actionLabel('REPORT_SENT')).toBe('REPORT_SENT')
     expect(actionLabel('constructor')).toBe('constructor')
   })
@@ -48,6 +49,12 @@ describe('detailRows', () => {
     ['privilegeLevel', '权限检查结果'],
     ['changes', '连接信息变化'],
     ['findingCount', '写权限项数'],
+    ['accessModeFrom', '原使用范围'],
+    ['accessModeTo', '新使用范围'],
+    ['addedUsers', '增加的用户'],
+    ['removedUsers', '移除的用户'],
+    ['addedCount', '增加的用户数'],
+    ['removedCount', '移除的用户数'],
     ['trigger', '触发方式'],
     ['runId', '同步批次'],
     ['result', '结果'],
@@ -108,6 +115,33 @@ describe('detailRows', () => {
   it('shows changes as from → to', () => {
     expect(texts({ changes: { host: { from: 'a', to: 'b' }, port: { from: 5432, to: 5433 } } })).toEqual([
       '连接信息变化: 主机：a → b；端口：5432 → 5433',
+    ])
+  })
+
+  it('shows a change of datasource access: usernames, totals, and the modes as they are', () => {
+    expect(
+      texts({
+        accessModeFrom: 'ALL_EDITORS',
+        accessModeTo: 'GRANTED',
+        addedUsers: [
+          { id: 12, username: 'demo-editor' },
+          { id: 13, username: 'demo-editor2' },
+        ],
+        removedUsers: [],
+        addedCount: 2,
+        removedCount: 0,
+      }),
+    ).toEqual([
+      '原使用范围: ALL_EDITORS',
+      '新使用范围: GRANTED',
+      '增加的用户: demo-editor、demo-editor2',
+      '移除的用户: 无',
+      '增加的用户数: 2',
+      '移除的用户数: 0',
+    ])
+    expect(texts({ addedUsers: 'x', removedUsers: [{ id: 5 }, 6] })).toEqual([
+      '增加的用户: x',
+      '移除的用户: {"id":5}、6',
     ])
   })
 
