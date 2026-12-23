@@ -41,7 +41,7 @@ async function expectPaginationInside(page: Page, context: string): Promise<void
   }
 }
 
-test('#472 PRD §2.12 窗口 1280×800 时，编辑器的预览框不小于 400px，分页控件在预览框内，各区域不重叠，页面没有横向滚动', async ({ page }) => {
+test('#472 PRD §2.12 窗口 1280×800 时，编辑器的预览框不小于 400px，分页控件在预览框内，配置区紧贴预览下方，各区域不重叠，页面没有横向滚动', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   const admin = await Api.admin()
   const ds = await createSyncedSampleDatasource(admin, 'pg', 'e2e-layout-')
@@ -70,6 +70,10 @@ test('#472 PRD §2.12 窗口 1280×800 时，编辑器的预览框不小于 400p
       const apart = x.right <= y.left || y.right <= x.left || x.bottom <= y.top || y.bottom <= x.top
       expect(apart, `${name}：${a}和${b}不重叠 ${JSON.stringify([x, y])}`).toBe(true)
     }))
+    // Right below the preview, however tall the field zone is: the chart types stay on the first screen.
+    const gap = Math.round(areas.配置区.top - areas.预览框.bottom)
+    expect(gap, `${name}：配置区和预览框的间距`).toBeGreaterThanOrEqual(0)
+    expect(gap, `${name}：配置区和预览框的间距`).toBeLessThanOrEqual(16)
     // The page scrolls inside `el-main`, so the document alone would not show it.
     const overflow = await page.evaluate(() =>
       [document.documentElement, document.querySelector('.el-main')!].map((el) => el.scrollWidth - el.clientWidth))
