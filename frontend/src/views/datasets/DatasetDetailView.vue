@@ -650,6 +650,7 @@ onBeforeUnmount(() => {
           <div class="dataset-detail-view__preview">
             <DatasetPreview
               :dataset-id="dataset.id"
+              :kind="dataset.kind"
               :version="dataset.version"
             />
           </div>

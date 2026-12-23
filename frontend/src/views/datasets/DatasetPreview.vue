@@ -6,12 +6,13 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import { ElButton } from 'element-plus'
 import { previewDataset } from '../../api/endpoints/datasets'
 import { isAbortError, isApiError, notFoundResourceType } from '../../api/errors'
-import type { Id, QueryResult, Version } from '../../api/types'
+import type { Dataset, Id, QueryResult, Version } from '../../api/types'
 import ErrorNotice from '../../components/common/ErrorNotice.vue'
 import PreviewTable from '../../components/common/PreviewTable.vue'
 
 const props = defineProps<{
   datasetId: Id
+  kind: Dataset['kind']
   /** The saved version; a new one means the fields changed. */
   version: Version
 }>()
@@ -25,6 +26,8 @@ function describeError(e: unknown): { message: string; requestId?: string } {
   if (!isApiError(e)) return { message: '预览失败' }
   switch (e.code) {
     case 'QUERY_FAILED':
+      // A SQL dataset has no source table: show the backend message as is (#386).
+      if (props.kind === 'SQL') return { message: e.message, requestId: e.requestId }
       return {
         message: `查询失败，来源表可能已在数据源里被删除或修改。（${e.message}）`,
         requestId: e.requestId,
