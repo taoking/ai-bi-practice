@@ -3,7 +3,7 @@
 新会话接手：在本目录启动，先读本文件和 [CLAUDE.md](CLAUDE.md)，再 `gh issue list` / `gh pr list` 看看板。
 
 ## 当前状态
-- 阶段：**F 变更与演进 · v1.3 Sprint 1 开发中**。CR-006（图表联动 + 透视表，#427）2026-12-23 接受，14.5 当量、16 张子单，Milestone `v1.3`，计划见 [v1.3 Sprint 1](docs/05-迭代/v1.3-Sprint-1.md)，决定见[关口记录](docs/07-工作流/关口记录.md)。已合并子单 10 / 16。
+- 阶段：**F 变更与演进 · v1.3 Sprint 1 开发中**。CR-006（图表联动 + 透视表，#427）2026-12-23 接受，14.5 当量、16 张子单，Milestone `v1.3`，计划见 [v1.3 Sprint 1](docs/05-迭代/v1.3-Sprint-1.md)，决定见[关口记录](docs/07-工作流/关口记录.md)。已合并子单 12 / 16。
 - **v1.2.0 于 2026-12-23 发布**（提交 `cdf229e`，tag + [GitHub Release](https://github.com/taoking/ai-bi-practice/releases/tag/v1.2.0)，不推镜像）：审计日志、查看 SQL（CR-005 #352）和 SQL 数据集报错脱敏（#355）。#352 和 Milestone `v1.2` 已关闭。内容见 [CHANGELOG](CHANGELOG.md)，过程、整体评审和发布验证见 [v1.2 Sprint 1](docs/05-迭代/v1.2-Sprint-1.md) §6 和附录，G3、G4 决定见[关口记录](docs/07-工作流/关口记录.md)。
 - **规则刚调整**（2026-12-22～23，#395、#401、#418、#431）：会话只看上下文，每合完一个 PR 或做完一个批次查一次，不到 32 万 token 就继续下一批，达到就不再派新子进程，做完预计 3 万以内的活后收尾，总量尽量不超过 35 万；涉及行为、安全、测试缺口的 `[建议]` 当场修；文档类 PR 送审前自查；G3 前加 Sprint 整体评审。细则见 [CLAUDE.md](CLAUDE.md)，决定见[关口记录](docs/07-工作流/关口记录.md)。
 - **演示环境**：本机 `aibi`（`http://localhost:18100`）2026-12-23 升到 v1.2.0，45 组图表结果和 12 张业务表前后一致。升级前的元数据库和 `.env`（含 `BI_ENCRYPTION_KEY`）备份在仓库外的 `../backups/aibi-20261223-pre-v1.2.0/`，已验证可恢复；v1.1.0 升级前的备份 `aibi-20261222-pre-v1.1.0/` 也还在。演示用户的密码在本机 `.env` 的 `DEMO_USER_PASSWORD`；演示数据由 `scripts/seed_demo.py` 建立，见[用户手册](docs/08-用户手册.md) §10。
@@ -23,10 +23,11 @@
 ## 下一步
 1. **第 1 批 ✅ 全部合并**：#434 / PR #450（`9dbfe6c`，含 #380 的契约和 PRD 口径），#413 / PR #447（Maven 下载失败最多试 12 次；`e2e` 构建镜像没有缓存发行包，限流更久时仍会失败，再出现时看日志里的状态码）。
    **第 2 批 ✅ 全部合并**：#380 / PR #453、#435 / PR #455、#436 / PR #457（`4d69031`），#416 / PR #452、#386 / PR #454、#442 / PR #456（`d2665ed`）。
-   **第 3 批进行中**，两条线各自串行，派单前先读 issue 评论里的提醒：
-   - 后端：#437 ✅（PR #461，`c82c9b3`）→ **#438 / PR #466 评审中**（分支 `feat/438-pivot-sql-view`，worktree `.claude/worktrees/agent-aac129536ba3a8c8b`；合并后接着合 #462，合前去掉它的 `status:blocked`）。
-   - 前端：#439 ✅（PR #460，`23f4bb3`）→ **#440 / PR #462 评审通过（钉在 `c0b2e21`），只等 #438 合并**（分支 `feat/440-pivot-table`，worktree `.claude/worktrees/agent-ad38aa8a832180a32`；标了 `status:blocked`，CI 全绿也要等 #438 合并后才能合并）。
-   - 契约补充（两句新报错和 US-51 类型筛选，#437、#440）：PR #464 评审通过，等 CI（分支 `docs/437-pivot-error-messages`，worktree `.claude/worktrees/contract-437`）。
+   **第 3 批 ✅ 全部合并**：#437 / PR #461（`c82c9b3`）、#438 / PR #466（`8451947`）、#439 / PR #460（`23f4bb3`）、#440 / PR #462（`e2c2655`），契约和 PRD 补充 PR #464（`7a028cc`）。透视表前后端都已开放，但还没用真实数据在页面上联调过，归 #444。
+   **接手先做**（2026-12-23 因用量上限停下，没有在跑的 agent，也没有打开的 PR）：
+   - 看 `main` 上 `e2c2655` 的 CI 是否全绿（停下时还在排队）。
+   - **第 4 批要重新派**：#441（后端，`feat/441-cross-filter`）、#443（前端，`feat/443-dashboard-cross-filter`，等 #441 合并后才能合并）。派出后马上被停掉，没有交回；先用 `git worktree list` 看有没有留下的 worktree 和改动，核对内容后再决定续用还是清理。
+   - 第 3 批进度 PR 还没开，下面两项一起做。
    - 随本批进度 PR 改（PR #464 复审的建议）：契约 `QueryFailedDetails` 和《架构》§2.6.5 写“长文本在 `PIVOT_TOO_MANY_COLUMNS` 之前检查”，只对列维度成立，行维度的长文本在它之后；改契约后要重新生成 `schema.d.ts`。
    - 本进度分支 `docs/v1.3-batch-3-progress`（worktree `.claude/worktrees/session-stop-rule`）：随第 3 批最后一起开 PR 送审。改到迭代计划或手册时，标题要关联 issue（用 `(#427)`），不能用 `(no issue)`。
 2. **安全升级（不计入 Sprint 当量）**：
@@ -35,8 +36,8 @@
    - #448 核对完：v1.2.0 的 PostgreSQL 驱动 8 个 CVE，按仓库自带的配置都不影响本项目（自己在 `BI_DB_URL` 写过 `ssl=require` 之类值的除外，见下）；另有 3 条没有 CVE 编号的公告影响数据源连接，要控制数据源服务器或网络才能触发，后果是多占后端 CPU。`main` 已带修复版。
    - 产品负责人 2026-12-23 定：**不发 v1.2.1**，随 v1.3.0 修。
    - v1.3.0 升级说明要写明：自己在 `BI_DB_URL` 写过 `ssl=require` 之类值的部署，v1.2.0 及更早版本实际没有强制 TLS，也不校验证书（CVE-2026-134845）；驱动 42.7.15 起 `ssl` 只接受 `true`、`false` 或空值，写其他值的升级后会连不上元数据库。两种情况都改用 `sslmode=verify-full`。
-3. 第 3 批全部合并后派第 4 批：#441、#443（#441 合并后 #443 才能合并）；第 5 批 #444 → #445。**透视表不砍**（产品负责人 2026-12-23 定，接受整体任务大一些）。关口 6C（逐级小计改为默认关）看两次实测：#437 的完整取数、#444 含页面的耗时，任一处 P95 达不到 2 秒就启用。
-4. 顺带小事：`recordBestEffort` 的 Javadoc 补 3 秒上限（PR #422 评审建议，后移）。它在 `backend/src/main/java/org/aibi/common/audit/AuditRecorder.java`，下次改 `common` 模块时做。
+3. 第 4 批合并后做第 5 批：#444 → #445。**透视表不砍**（产品负责人 2026-12-23 定，接受整体任务大一些）。关口 6C（逐级小计改为默认关）看两次实测：#437 已达标，还要看 #444 含页面的耗时，P95 达不到 2 秒就启用。
+4. 顺带小事：`recordBestEffort` 的 Javadoc 补 3 秒上限（PR #422 评审建议，后移）。它在 `backend/src/main/java/org/aibi/common/audit/AuditRecorder.java`，下次改 `common` 模块时做。`backend/src/main/java/org/aibi/query/spec/ChartType.java` 第 3 行注释仍写 PIVOT 未开放（PR #466 评审），下次改 `query` 时改。
 5. 带进度的 PR 的评审发生在提交之后，评审行容易漏记，合并后按 GitHub 评审记录补到调度日志。
 6. 派后端单时，按包过滤单测写 `-Dtest='org/aibi/<模块>/**/*Test,!*IT'`，原因见 `backend-dev.md`。
 
