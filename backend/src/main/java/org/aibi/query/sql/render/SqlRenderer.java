@@ -98,6 +98,8 @@ public final class SqlRenderer {
             }
             // Select only accepts ranks over a GROUP BY expression.
             case Expr.DenseRank rank -> "DENSE_RANK() OVER (ORDER BY " + orderKey(rank.key(), true, dialect) + ")";
+            case Expr.LongTextCount count -> "COUNT(CASE WHEN CHAR_LENGTH(" + expression(count.key(), dialect) + ") > "
+                    + count.maxLength() + " THEN 1 END) OVER ()";
             case Expr.TimeBucket bucket -> dialect.renderTimeBucket(expression(bucket.column(), dialect), bucket.grain());
             case Expr.AsText asText -> dialect.renderAsText(expression(asText.column(), dialect), asText.dataType());
         };

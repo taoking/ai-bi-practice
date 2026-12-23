@@ -101,8 +101,8 @@ public class QueryExecutor {
      * @param progress   told the position (from 1) of each statement before it runs, and 0 when all have run, so that the
      *                   caller knows which one an exception is about
      * @throws ApiException as {@link #execute}; 422 {@code PIVOT_TOO_MANY_COLUMNS} when the column totals do not fit their
-     *                      limit, before the other statements run; 502 {@code QUERY_FAILED} when the levels do not fit
-     *                      together
+     *                      limit, before the other statements run; 502 {@code QUERY_FAILED} when a statement has long
+     *                      texts, before the next one runs, or when the levels do not fit together
      */
     public PivotRows executePivot(DatasourceHandle datasource, List<PivotStatement> statements, Duration timeout,
             Role role, Source source, IntConsumer progress) {
@@ -120,7 +120,7 @@ public class QueryExecutor {
             throw ExecutionErrors.of(e, datasource, source, role, timeout, null);
         }
         progress.accept(0);
-        return PivotMatcher.match(datasource.kind(), statements.stream().map(PivotStatement::level).toList(), results);
+        return PivotMatcher.match(statements.stream().map(PivotStatement::level).toList(), results);
     }
 
     private List<LevelRows> runPivot(Connection connection, DatasourceHandle datasource, List<PivotStatement> statements,
@@ -137,6 +137,8 @@ public class QueryExecutor {
             LevelRows result = read(connection, datasource, statement.sql(), columns, level.ir().limit(),
                     Duration.ofNanos(left),
                     (rs, rows) -> new LevelRows(rows, rs.next() ? readRow(rs, columns, datasource) : null));
+            // Before counting the columns: a long text may be returned many times, as if it were many columns.
+            PivotMatcher.checkNoLongTexts(level, result);
             if (level.isColumnTotals() && result.truncated()) {
                 throw ExecutionErrors.pivotTooManyColumns();
             }

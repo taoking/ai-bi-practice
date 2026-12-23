@@ -51,6 +51,8 @@ public final class IrToAst {
                 addAggregated(ranked.aggregated(), projections, groupBy);
                 groupBy.forEach(key -> projections.add(
                         new Expr.DenseRank(new OrderItem(key, OrderItem.Direction.ASC))));
+                ranked.textDimensions().forEach(d -> projections.add(
+                        new Expr.LongTextCount(groupBy.get(d), Projection.Ranked.MAX_TEXT_LENGTH)));
             }
         }
         List<OrderItem> orderBy = new ArrayList<>();

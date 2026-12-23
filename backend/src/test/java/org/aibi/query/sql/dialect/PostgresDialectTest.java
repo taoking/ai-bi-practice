@@ -75,7 +75,7 @@ class PostgresDialectTest {
 
     @Test
     void capabilities() {
-        assertThat(pg.capabilities()).isEqualTo(new DialectCapabilities(true, true));
+        assertThat(pg.capabilities()).isEqualTo(new DialectCapabilities(true, true, false));
     }
 
     // ---- contains (ADR-003 rule 5) -------------------------------------------------------------

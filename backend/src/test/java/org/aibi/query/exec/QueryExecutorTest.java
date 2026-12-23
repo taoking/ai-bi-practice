@@ -439,10 +439,16 @@ class QueryExecutorTest {
         final List<Integer> progress = new ArrayList<>();
         final Map<Integer, Integer> rows = new HashMap<>();
         final Map<Integer, SQLException> failures = new HashMap<>();
+        /** What every number is, ranks and counts of long texts included. */
+        Long cellNumber;
         long millisPerStatement;
 
         FakePivot(int measures) throws SQLException {
-            List<PivotLevel> levels = PivotMatcherTest.levels(1, 1, 10, measures);
+            this(measures, false);
+        }
+
+        FakePivot(int measures, boolean countLongTexts) throws SQLException {
+            List<PivotLevel> levels = PivotMatcherTest.levels(1, 1, 10, measures, countLongTexts);
             statements = IntStream.range(0, levels.size()).mapToObj(i -> new PivotStatement(levels.get(i),
                     new RenderedSql("level " + (i + 1), List.of()))).toList();
             when(connection.getAutoCommit()).thenReturn(false);
@@ -460,6 +466,7 @@ class QueryExecutorTest {
             ResultSet rs = mock(ResultSet.class);
             when(rs.getMetaData()).thenReturn(meta);
             int[] read = {0};
+            when(rs.getObject(anyInt())).thenReturn(cellNumber);
             when(rs.next()).thenAnswer(call -> read[0]++ < rows.getOrDefault(number, 0));
             when(statement.executeQuery()).thenAnswer(call -> {
                 Thread.sleep(millisPerStatement);
@@ -550,6 +557,27 @@ class QueryExecutorTest {
         verify(fake.prepared.getFirst()).setMaxRows(67);
         assertThat(fake.progress).containsExactly(1);
         verify(fake.connection).rollback();
+    }
+
+    /** One long text may come back many times, so long texts are looked for before the columns are counted (架构 §2.6.5). */
+    @Test
+    void aLongTextStopsAPivotTableEvenWhenItLooksLikeTooManyColumns() throws SQLException {
+        for (boolean asManyColumns : List.of(true, false)) {
+            FakePivot fake = new FakePivot(3, true);
+            int statement = asManyColumns ? 1 : 2;
+            fake.cellNumber = 1L;
+            fake.rows.put(statement, asManyColumns ? 67 : 1);
+
+            assertThatThrownBy(() -> runPivot(fake, TIMEOUT, Role.VIEWER, SQL_DATASET))
+                    .isInstanceOfSatisfying(ApiException.class, e -> {
+                        assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+                        assertThat(e.getMessage()).isEqualTo(ExecutionErrors.PIVOT_LONG_TEXT_MESSAGE);
+                        assertThat(e.details()).isNull();
+                    });
+
+            assertThat(fake.prepared).hasSize(statement);
+            assertThat(fake.progress).endsWith(statement);
+        }
     }
 
     /** Whichever statement fails, its error is told like that of a single one (#355). */

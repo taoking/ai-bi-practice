@@ -24,7 +24,7 @@ abstract class MysqlFamilyDialect implements Dialect {
     /** LIKE escape character, the same as PG's. Not MySQL's default backslash, which string parsing also uses. */
     static final char ESCAPE = '!';
 
-    private static final DialectCapabilities CAPABILITIES = new DialectCapabilities(false, false);
+    private static final DialectCapabilities CAPABILITIES = new DialectCapabilities(false, false, true);
 
     /** Backticks; a backtick inside is written twice. */
     @Override

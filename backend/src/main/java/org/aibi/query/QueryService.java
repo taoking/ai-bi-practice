@@ -69,6 +69,7 @@ import org.aibi.query.spec.TableMode;
 import org.aibi.query.spi.DatasetKind;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.query.sql.SqlGenerator;
+import org.aibi.query.sql.dialect.Dialect;
 import org.aibi.query.sql.render.RenderedSql;
 import org.aibi.query.sqlguard.SqlGuard;
 import org.aibi.query.sqlguard.ValidatedSql;
@@ -330,7 +331,8 @@ public class QueryService {
         if (!finest.ir().projection().equals(plan.ir().projection()) || !finest.ir().sorts().equals(plan.ir().sorts())) {
             throw new IllegalStateException("QueryPolicy must not change the projection or sorts of a pivot table");
         }
-        return new PivotPlan(PivotLevels.of(pivot, finest.ir()), finest.datasource());
+        boolean countLongTexts = Dialect.forKind(finest.datasource().kind()).capabilities().sortsTextPrefix();
+        return new PivotPlan(PivotLevels.of(pivot, finest.ir(), countLongTexts), finest.datasource());
     }
 
     /**

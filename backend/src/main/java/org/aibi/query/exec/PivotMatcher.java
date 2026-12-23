@@ -7,30 +7,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.ir.PivotLevel;
+import org.aibi.query.ir.Projection;
 import org.aibi.query.result.PivotTotals;
 import org.aibi.query.result.RowsSerializer;
 
 /**
  * Puts the levels of a pivot table together (架构 §2.6.5 step 6). Rows of two levels belong together when the ranks of the
- * dimensions they share are equal ({@link org.aibi.query.ir.Projection.Ranked}); the values do not tell, as each statement
+ * dimensions they share are equal ({@link Projection.Ranked}); the values do not tell, as each statement
  * may return another spelling of the same group. Every level is then written with the same spelling.
  *
  * <p>What does not match although no limit explains it fails the request rather than showing a wrong total.
  */
 final class PivotMatcher {
 
-    /**
-     * Longest text, in code points, that MariaDB sorts and ranks as a whole (MySQL too, with collations other than the
-     * {@code 0900} ones; not refused there yet, 架构 §2.6.5). It only looks at the first 1024 bytes
-     * ({@code max_sort_length}): 256 characters of 4 bytes, the most any character set needs. Of longer values with the same
-     * beginning, several may share a rank, one may have several, and the rows of a group need not be next to each other, so
-     * the end of the last group cannot be told either.
-     */
-    static final int MAX_RELIABLE_TEXT = 256;
-
-    private final DatabaseKind kind;
     private final List<PivotLevel> levels;
     private final List<LevelRows> results;
     private final PivotLevel finest;
@@ -38,11 +28,10 @@ final class PivotMatcher {
     /** Per dimension of the finest level: rank to value, the first one seen. */
     private final List<Map<Object, Object>> values = new ArrayList<>();
 
-    private PivotMatcher(DatabaseKind kind, List<PivotLevel> levels, List<LevelRows> results) {
+    private PivotMatcher(List<PivotLevel> levels, List<LevelRows> results) {
         if (levels.size() != results.size()) {
             throw new IllegalArgumentException(levels.size() + " levels but " + results.size() + " results");
         }
-        this.kind = kind;
         this.levels = levels;
         this.results = results;
         int position = 0;
@@ -54,13 +43,28 @@ final class PivotMatcher {
     }
 
     /**
-     * @param kind    the database the results are from
      * @param levels  in execution order, see {@link org.aibi.query.ir.PivotLevels#of}
      * @param results what each of them returned, in the same order; the column totals complete
      * @throws org.aibi.common.error.ApiException 502 {@code QUERY_FAILED} when the levels do not fit together
      */
-    static PivotRows match(DatabaseKind kind, List<PivotLevel> levels, List<LevelRows> results) {
-        return new PivotMatcher(kind, levels, results).match();
+    static PivotRows match(List<PivotLevel> levels, List<LevelRows> results) {
+        return new PivotMatcher(levels, results).match();
+    }
+
+    /**
+     * Fails if the groups of a statement have texts too long to be ranked reliably. The database has counted them among all
+     * groups, so it does not matter whether they are among the rows. Levels without these counts pass.
+     */
+    static void checkNoLongTexts(PivotLevel level, LevelRows result) {
+        List<Object> row = result.rows().isEmpty() ? result.extraRow() : result.rows().getFirst();
+        if (row == null) {
+            return;
+        }
+        for (Object count : row.subList(level.projection().firstLongTextOutput(), row.size())) {
+            if (((Number) count).longValue() > 0) {
+                throw ExecutionErrors.pivotLongText();
+            }
+        }
     }
 
     private PivotRows match() {
@@ -106,7 +110,7 @@ final class PivotMatcher {
 
     /**
      * The value of each rank: the finest level's, else that of the first level that has it (the column totals run first).
-     * Looks at every row read, shown or not: a long text makes all ranks of its dimension unreliable.
+     * Looks at every row read, shown or not: one rank for two long texts makes all ranks of the dimension unreliable.
      */
     private void collectValues() {
         for (int d = 0; d < finest.projection().aggregated().dimensions().size(); d++) {
@@ -131,11 +135,8 @@ final class PivotMatcher {
         List<Object> ranks = ranks(level, row);
         for (int d = 0; d < ranks.size(); d++) {
             Object value = row.get(d);
-            if (kind == DatabaseKind.MARIADB && value instanceof String text && isLong(text)) {
-                throw ExecutionErrors.pivotLongText();
-            }
             Object known = values.get(position(level, d)).putIfAbsent(ranks.get(d), value);
-            // For the other databases, in case they do the same. Different short texts are spellings of one group.
+            // checkNoLongTexts should have found it; this is for all databases. Different short texts are spellings of a group.
             if (known instanceof String a && value instanceof String b && !a.equals(b) && (isLong(a) || isLong(b))) {
                 throw ExecutionErrors.pivotLongText();
             }
@@ -172,7 +173,8 @@ final class PivotMatcher {
     }
 
     private static boolean isLong(String text) {
-        return text.length() > MAX_RELIABLE_TEXT && text.codePointCount(0, text.length()) > MAX_RELIABLE_TEXT;
+        return text.length() > Projection.Ranked.MAX_TEXT_LENGTH
+                && text.codePointCount(0, text.length()) > Projection.Ranked.MAX_TEXT_LENGTH;
     }
 
     // ---- matching --------------------------------------------------------------------------------------------
@@ -213,7 +215,7 @@ final class PivotMatcher {
         return new PivotTotals(level.rowDimensionCount(), level.bySeries(), result.truncated(), kept);
     }
 
-    /** The row as it is returned: dimension values in the common spelling, then the measures; no ranks. */
+    /** The row as it is returned: dimension values in the common spelling, then the measures; nothing internal. */
     private List<Object> written(PivotLevel level, List<Object> row) {
         List<Object> ranks = ranks(level, row);
         List<Object> written = new ArrayList<>(level.projection().valueCount());
@@ -227,7 +229,7 @@ final class PivotMatcher {
     // ---- positions -------------------------------------------------------------------------------------------
 
     private static List<Object> ranks(PivotLevel level, List<Object> row) {
-        return row.subList(level.projection().valueCount(), row.size());
+        return row.subList(level.projection().valueCount(), level.projection().firstLongTextOutput());
     }
 
     /** The ranks of the row dimensions of {@code level}, from the ranks of one of its rows or of a cell. */

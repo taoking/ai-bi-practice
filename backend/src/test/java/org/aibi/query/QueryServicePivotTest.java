@@ -160,6 +160,10 @@ class QueryServicePivotTest {
             assertThat(sql.sql()).contains("tenant").endsWith(level.isColumnTotals() ? " LIMIT 101" : " LIMIT 21");
             assertThat(sql.sql().split("DENSE_RANK\\(\\) OVER", -1))
                     .hasSize(level.projection().aggregated().dimensions().size() + 1);
+            // All dimensions but the quarter are texts; PostgreSQL sorts them as a whole.
+            long texts = level.projection().aggregated().dimensions().stream().filter(d -> d.timeGrain() == null).count();
+            assertThat(sql.sql().split("CHAR_LENGTH\\(`\\w+`\\) > 256 THEN 1 END\\) OVER \\(\\)", -1))
+                    .hasSize(kind == DatabaseKind.POSTGRESQL ? 1 : (int) texts + 1);
         }
     }
 

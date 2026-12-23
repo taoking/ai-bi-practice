@@ -22,7 +22,7 @@ public record PivotLevel(int rowDimensionCount, boolean bySeries, boolean finest
 
     /**
      * The outputs: the row dimensions, the column dimensions (if {@link #bySeries}), the measures, then the rank of each
-     * of those dimensions.
+     * of those dimensions and, on some databases, how many too long texts they have.
      */
     public Projection.Ranked projection() {
         return (Projection.Ranked) ir.projection();

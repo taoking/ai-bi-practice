@@ -61,6 +61,7 @@ import org.aibi.query.sql.SqlGenerator;
 import org.aibi.query.sql.render.RenderedSql;
 import org.aibi.support.SampleMysql;
 import org.aibi.support.SamplePg;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -566,23 +567,11 @@ class PivotQueryIT {
                 .contains("error=QUERY_TIMEOUT").containsPattern("statementIndex=[34]");
     }
 
-    // ---- long text (MariaDB, max_sort_length) -----------------------------------------------------------------------------------
+    // ---- long text (max_sort_length of MySQL and MariaDB) ------------------------------------------------------------------------
 
-    static final String PREFIX = "a".repeat(600);
-
-    /** Two regions with the same two long notes in three channels each. */
-    static void notes(DatabaseKind kind, String columnOptions, String prefix) throws SQLException {
+    /** The note column of {@code sample.t437_notes} with {@code columnOptions}; {@code rows} are region, channel, note, amount. */
+    static void createNotes(DatabaseKind kind, String columnOptions, List<String> rows) throws SQLException {
         String table = "sample.t437_notes";
-        List<String> rows = new ArrayList<>();
-        int amount = 1;
-        for (String region : List.of("r0", "r1")) {
-            for (String channel : List.of("app", "shop", "web")) {
-                for (String note : List.of("x", "y")) {
-                    rows.add("('" + region + "', '" + channel + "', '" + prefix + note + "', " + amount + ")");
-                    amount *= 2;
-                }
-            }
-        }
         asSuperuser(kind, "DROP TABLE " + table, "CREATE TABLE " + table
                 + " (region varchar(20), channel varchar(20), note text " + columnOptions + ", amount int)",
                 "INSERT INTO " + table + " VALUES " + String.join(", ", rows));
@@ -591,32 +580,63 @@ class PivotQueryIT {
         }
     }
 
-    QueryResult runNotes(DatabaseKind kind, int limit) {
-        Setup setup = new Setup(kind);
-        setup.table = "t437_notes";
-        return setup.run(spec(TABLE, dim(1, 3), dim(2), measure(5, "SUM"), ", \"limit\": " + limit));
+    static String noteRow(String region, String channel, String note, int amount) {
+        return "('" + region + "', '" + channel + "', '" + note + "', " + amount + ")";
     }
 
+    /** Two regions with the same two long notes in three channels each. */
+    static void notes(DatabaseKind kind, String columnOptions, String prefix) throws SQLException {
+        List<String> rows = new ArrayList<>();
+        int amount = 1;
+        for (String region : List.of("r0", "r1")) {
+            for (String channel : List.of("app", "shop", "web")) {
+                for (String note : List.of("x", "y")) {
+                    rows.add(noteRow(region, channel, prefix + note, amount));
+                    amount *= 2;
+                }
+            }
+        }
+        createNotes(kind, columnOptions, rows);
+    }
+
+    QueryResult runNotes(DatabaseKind kind, int limit) {
+        return runNotes(kind, spec(TABLE, dim(1, 3), dim(2), measure(5, "SUM"), ", \"limit\": " + limit));
+    }
+
+    QueryResult runNotes(DatabaseKind kind, String spec) {
+        Setup setup = new Setup(kind);
+        setup.table = "t437_notes";
+        return setup.run(spec);
+    }
+
+    static void assertLongText(String what, ThrowingCallable query) {
+        ApiException e = catchThrowableOfType(ApiException.class, query);
+        assertThat(e).as(what).isNotNull();
+        assertThat(e.code()).as(what).isEqualTo(ErrorCode.QUERY_FAILED);
+        assertThat(e.getMessage()).as(what).isEqualTo(LONG_TEXT);
+        assertThat(e.details()).as(what).isNull();
+    }
+
+    /** Only MySQL's {@code utf8mb4_0900_ai_ci}, its default, sorts whole texts; it is not treated differently. */
     static List<String> collations(DatabaseKind kind) {
-        String utf8 = "CHARACTER SET utf8mb4 COLLATE ";
+        String utf8 = "CHARACTER SET utf8mb4 COLLATE utf8mb4_";
         return switch (kind) {
             case POSTGRESQL -> List.of("");
-            // The default of MySQL 8. Collations with PAD SPACE are cut off after 1024 bytes as well, see 架构 §2.6.5.
-            case MYSQL -> List.of(utf8 + "utf8mb4_0900_ai_ci");
-            case MARIADB -> List.of("", utf8 + "utf8mb4_unicode_ci", utf8 + "utf8mb4_general_ci", "CHARACTER SET utf16");
+            case MYSQL -> List.of(utf8 + "0900_ai_ci", utf8 + "unicode_ci", utf8 + "general_ci", utf8 + "bin");
+            case MARIADB -> List.of(utf8 + "uca1400_ai_ci", utf8 + "unicode_ci", utf8 + "general_ci", "CHARACTER SET utf16");
         };
     }
 
     /**
-     * The notes only differ after 1024 bytes (in the character set that sorting uses). MariaDB then ranks two notes alike, or
-     * one note differently, or mixes the rows of two groups, so that a group cut by the limit looks complete. It refuses them
-     * whatever the limit; the others show whole groups.
+     * The notes only differ after 1024 bytes (in the character set that sorting uses). MySQL and MariaDB may then rank two notes
+     * alike, or one note differently, or mix the rows of two groups, so that a group cut by the limit looks complete. They are
+     * refused whatever the limit; PostgreSQL shows whole groups.
      */
     @ParameterizedTest
     @EnumSource(DatabaseKind.class)
-    void longTextsAreRefusedOnMariaDbButNotOnTheOthers(DatabaseKind kind) throws SQLException {
+    void longTextsAreRefusedExceptOnPostgres(DatabaseKind kind) throws SQLException {
         for (String options : collations(kind)) {
-            for (String prefix : List.of(PREFIX, "a".repeat(1100), "\u4e2d".repeat(300))) {
+            for (String prefix : List.of("a".repeat(600), "a".repeat(1100), "\u4e2d".repeat(300))) {
                 notes(kind, options, prefix);
                 List<List<Object>> expected = new ArrayList<>();
                 int bit = 0;
@@ -631,30 +651,87 @@ class PivotQueryIT {
                 }
                 for (int limit : List.of(1, 2, 3, 4, 7, 11, 100)) {
                     String what = options + " limit " + limit;
-                    if (kind == DatabaseKind.MARIADB) {
-                        ApiException e = catchThrowableOfType(ApiException.class, () -> runNotes(kind, limit));
-                        assertThat(e).as(what).isNotNull();
-                        assertThat(e.code()).as(what).isEqualTo(ErrorCode.QUERY_FAILED);
-                        assertThat(e.getMessage()).as(what).isEqualTo(LONG_TEXT);
-                        assertThat(e.details()).as(what).isNull();
-                    } else {
+                    if (kind == DatabaseKind.POSTGRESQL) {
                         assertThat(runNotes(kind, limit).rows()).as(what)
                                 .isEqualTo(expected.subList(0, limit >= 12 ? 12 : limit / 3 * 3));
+                    } else {
+                        assertLongText(what, () -> runNotes(kind, limit));
                     }
                 }
             }
         }
     }
 
-    /** 256 characters of 4 bytes, the longest that MariaDB still sorts as a whole. */
+    /**
+     * The long notes are all in the second region, after the limit, but sort before the notes of the first one and move their
+     * ranks, not by the same number on every level: without the check the totals land on the wrong notes.
+     */
+    @ParameterizedTest
+    @EnumSource(DatabaseKind.class)
+    void longTextsAfterTheLimitAreRefusedToo(DatabaseKind kind) throws SQLException {
+        List<String> rows = new ArrayList<>(List.of(noteRow("r0", "web", "na", 1), noteRow("r0", "web", "nd", 2),
+                noteRow("r0", "web", "ng", 4), noteRow("r0", "web", "nj", 8)));
+        for (String channel : List.of("app", "shop", "web")) {
+            for (String note : List.of("x", "y", "z")) {
+                rows.add(noteRow("r1", channel, "m".repeat(600) + note, 16));
+            }
+        }
+        for (String options : collations(kind)) {
+            createNotes(kind, options, rows);
+            for (int limit : List.of(1, 2, 3, 4)) {
+                if (kind == DatabaseKind.POSTGRESQL) {
+                    QueryResult result = runNotes(kind, limit);
+                    List<List<Object>> cells = List.of(row("r0", "na", "web", 1L), row("r0", "nd", "web", 2L),
+                            row("r0", "ng", "web", 4L), row("r0", "nj", "web", 8L)).subList(0, limit);
+                    assertThat(result.rows()).isEqualTo(cells);
+                    assertThat(totals(result, 2, false).rows()).isEqualTo(
+                            cells.stream().map(r -> row(r.get(0), r.get(1), r.get(3))).toList());
+                } else {
+                    assertLongText(options + " limit " + limit, () -> runNotes(kind, limit));
+                }
+            }
+        }
+    }
+
+    /**
+     * Two long notes as columns, and a distinct count: MySQL and MariaDB may return each of them many times. That must not be
+     * reported as too many columns, although the column totals run first.
+     */
+    @ParameterizedTest
+    @EnumSource(DatabaseKind.class)
+    void longTextsAsColumnsAreNotCountedAsTooManyColumns(DatabaseKind kind) throws SQLException {
+        List<String> rows = IntStream.range(0, 1500)
+                .mapToObj(i -> noteRow("r" + i % 7, "c" + i % 11, "a".repeat(600) + (i * i % 13 < 6 ? "x" : "y"), 1)).toList();
+        String spec = spec(TABLE, dim(1), dim(3), measure(2, "COUNT_DISTINCT"), "");
+        for (String options : collations(kind)) {
+            createNotes(kind, options, rows);
+            if (kind == DatabaseKind.POSTGRESQL) {
+                assertThat(totals(runNotes(kind, spec), 0, true).rows()).hasSize(2);
+            } else {
+                assertLongText(options, () -> runNotes(kind, spec));
+            }
+        }
+    }
+
+    /** 256 characters of 4 bytes, the longest that every database here sorts as a whole; one more is refused. */
     @ParameterizedTest
     @EnumSource(DatabaseKind.class)
     void textsUpTo256CharactersWorkEverywhere(DatabaseKind kind) throws SQLException {
-        notes(kind, kind == DatabaseKind.POSTGRESQL ? "" : "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
-                "\uD83D\uDE00".repeat(255));
-
-        assertThat(runNotes(kind, 100).rows()).hasSize(12);
-        assertThat(runNotes(kind, 5).rows()).hasSize(3);
+        String emoji = "\uD83D\uDE00";
+        for (String options : collations(kind)) {
+            for (String prefix : List.of(emoji.repeat(255), "\u4e2d".repeat(255), "a".repeat(255))) {
+                notes(kind, options, prefix);
+                assertThat(runNotes(kind, 100).rows()).as(options).hasSize(12)
+                        .extracting(r -> r.get(1)).containsOnly(prefix + "x", prefix + "y");
+                assertThat(runNotes(kind, 5).rows()).as(options).hasSize(3);
+            }
+            notes(kind, options, emoji.repeat(256));
+            if (kind == DatabaseKind.POSTGRESQL) {
+                assertThat(runNotes(kind, 100).rows()).hasSize(12);
+            } else {
+                assertLongText(options, () -> runNotes(kind, 100));
+            }
+        }
     }
 
     // ---- groups that look the same ------------------------------------------------------------------------------------------------
