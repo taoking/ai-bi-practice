@@ -9,6 +9,9 @@ import { ElButton, ElDatePicker, ElOption, ElSelect } from 'element-plus'
 import { listDashboardFilterValues } from '../../api/endpoints/dashboards'
 import { isAbortError, isApiError, notFoundResourceType } from '../../api/errors'
 import type { CellValue, DashboardFilter, DashboardFilterId, Id, ScalarValue } from '../../api/types'
+import { describeCandidateError } from '../../utils/candidateError'
+import type { ChartError } from '../chart/ChartContainer.vue'
+import ErrorNotice from '../common/ErrorNotice.vue'
 import {
   areFilterValuesEqual,
   formatFilterOptionLabel,
@@ -23,7 +26,7 @@ interface CandidateState {
   values: ScalarValue[]
   loading: boolean
   truncated: boolean
-  error: string | null
+  error: ChartError | null
   loaded: boolean
   lastQuery: string
 }
@@ -148,7 +151,7 @@ async function fetchCandidates(filter: DashboardFilter, q: string): Promise<void
       emit('stale-filter', filter.id)
       return
     }
-    state.error = '候选值加载失败'
+    state.error = describeCandidateError(e)
   } finally {
     if (controllers.get(filter.id) === c) {
       state.loading = false
@@ -320,19 +323,20 @@ function resetAll(): void {
               :data-test="`filter-option-${filter.id}`"
             />
           </el-select>
+          <!-- Error first: a failed search keeps the previous, possibly truncated, list. -->
+          <ErrorNotice
+            v-if="candidateStates.get(filter.id)?.error"
+            class="filter-bar__hint filter-bar__hint--error filter-bar__error"
+            :message="candidateStates.get(filter.id)?.error?.message ?? ''"
+            :request-id="candidateStates.get(filter.id)?.error?.requestId"
+            :data-test="`filter-error-${filter.id}`"
+          />
           <span
-            v-if="candidateStates.get(filter.id)?.truncated"
+            v-else-if="candidateStates.get(filter.id)?.truncated"
             class="filter-bar__hint"
             :data-test="`filter-truncated-${filter.id}`"
           >
             候选值过多，仅显示前 {{ candidateStates.get(filter.id)?.values.length }} 项，可输入搜索
-          </span>
-          <span
-            v-else-if="candidateStates.get(filter.id)?.error"
-            class="filter-bar__hint filter-bar__hint--error"
-            :data-test="`filter-error-${filter.id}`"
-          >
-            {{ candidateStates.get(filter.id)?.error }}
           </span>
         </div>
 
@@ -478,6 +482,11 @@ function resetAll(): void {
 
 .filter-bar__hint--error {
   color: var(--el-color-danger);
+}
+
+.filter-bar__error {
+  max-width: 360px;
+  overflow-wrap: anywhere;
 }
 
 .filter-bar__empty {
