@@ -3,6 +3,8 @@ FROM eclipse-temurin:21.0.13_9-jdk AS build
 WORKDIR /src
 COPY .mvn .mvn
 COPY mvnw pom.xml ./
+# Retry the Maven download on HTTP errors and log the status (#413).
+ENV WGETRC=/src/.mvn/wgetrc MVNW_VERBOSE=true
 RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -q dependency:go-offline
 COPY src src
 RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -q package -DskipTests \
