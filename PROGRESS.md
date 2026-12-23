@@ -25,7 +25,7 @@
    **第 2 批 ✅ 全部合并**：#380 / PR #453、#435 / PR #455、#436 / PR #457（`4d69031`），#416 / PR #452、#386 / PR #454、#442 / PR #456（`d2665ed`）。
    **第 3 批进行中**，两条线各自串行，派单前先读 issue 评论里的提醒：
    - 后端：**#437 / PR #461 第 3 轮返工完，复审中**（分支 `feat/437-pivot-exec`，worktree `.claude/worktrees/agent-a960b6dddb7f5f3db`）→ #438。
-   - 前端：#439 ✅（PR #460，`23f4bb3`）→ **#440 / PR #462 第 1 轮打回，返工中**（分支 `feat/440-pivot-table`，worktree `.claude/worktrees/agent-ad38aa8a832180a32`；标了 `status:blocked`，CI 全绿也要等 #438 合并后才能合并）。
+   - 前端：#439 ✅（PR #460，`23f4bb3`）→ **#440 / PR #462 返工完（`c0b2e21`），待复审**（分支 `feat/440-pivot-table`，worktree `.claude/worktrees/agent-ad38aa8a832180a32`；标了 `status:blocked`，CI 全绿也要等 #438 合并后才能合并）。
    - 契约补充（两句新报错和 US-51 类型筛选，#437、#440）：PR #464 已提，待评审（分支 `docs/437-pivot-error-messages`，worktree `.claude/worktrees/contract-437`），和 PR #461 一起合并。
    - 本进度分支 `docs/v1.3-batch-3-progress`（worktree `.claude/worktrees/session-stop-rule`）：随第 3 批最后一起开 PR 送审。改到迭代计划或手册时，标题要关联 issue（用 `(#427)`），不能用 `(no issue)`。
 2. **安全升级（不计入 Sprint 当量）**：
@@ -63,6 +63,7 @@
 - **#430（P2，无 Milestone）**：MySQL、MariaDB 上带系列的图表可能把大小写不同的同一分组画成两类。未在页面复现。来自 PR #428。
 - **#458（P2，无 Milestone）**：`ResultColumn` 的 `timeGrain`、`aggregation` 没有值时返回 null，契约只允许省略。来自 PR #456。
 - **#463（P2，无 Milestone）**：MariaDB 的 `TEXT` 列用 `uca1400_as_cs` 这类排序规则时，去重计数图表可能出现重复分组。开发 agent 报告，未另外复现。来自 PR #461。
+- **#465（P2，无 Milestone）**：`e2e` 构建后端镜像时下载 Maven 仍会被限流（429），2026-12-23 又遇到两次，重跑能过。要加缓存。
 - **待核实**：#355 的开发 agent 报告，PG 的 SQL 数据集里不加引号写 `FROM sample.xxx` 会被判解析失败，加双引号正常，推测与解析器关键字有关。未查证，确认是缺陷再开 issue。
 - **旧版本回退**：v1.1.0 后端能在已执行 V8 的库上启动（PR #384 实测，只测了后端 jar 加一次性 PostgreSQL，元数据库用超级用户账号，没有测 compose 和前端）。
 - **暂缓评估项**：独立评审身份、管理员保护需另行配置（现在评审与开发共用一个 GitHub 账号）；其余暂缓项见本地 `审查评估-20261219.md`“需要决策或暂缓的事项”。
