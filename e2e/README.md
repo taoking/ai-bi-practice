@@ -63,6 +63,17 @@ E2E_PIVOT_SAMPLES=40 npm test -- --project=chromium tests/pivot.spec.ts --grep "
 
 设了 `E2E_PIVOT_SAMPLES`，P95 达到 2 秒用例就失败。每种配置先预热 3 次，不计入样本。
 
+## 图表联动和点击画布（`cross-filter`）
+
+`tests/cross-filter.spec.ts`（#445）用真实鼠标点画布上的柱、折线、饼和汇总表单元格，再读其他图表的数值，和 `expected.json` 的 `pivots`、`by_product`、`paid_at` 比对。`support/crossFilter.ts` 提供：
+
+- `findBars()`、`findOnLine()`、`findSlice()`：在画布上找要点的位置。做法是在页面里发 `mousemove` 事件逐点扫描，看提示框说的是哪一类、鼠标是不是手型，不写死坐标。返回相对图表左上角的位置，页面滚动后仍可用。图表的数据变了要重新找。
+- `clickSpot()`：移动真实鼠标，确认是手型后再点。扫描不用真实鼠标，因为开着 trace 时每移动一次约几十毫秒，一条用例要多花一分多钟。
+- `colorAt()`：读画布上一点的颜色，用来核对高亮。鼠标刚移开时颜色有过渡，要用 `expect.poll`。
+- `LinkedDashboard.expectRefetch()`：做一个操作，核对**正好**是哪几张图重新取数、各带哪些联动条件。多取、少取都会失败。
+
+表格单元格的高亮看 `aria-pressed`，不比截图。
+
 ## 安全规则（`scripts/env.sh`）
 
 - 项目名不匹配上面的正则 → 退出码 2，不执行任何 docker 命令。
