@@ -30,13 +30,13 @@ import tools.jackson.databind.JsonNode;
 public final class ChartSpecParser {
 
     private static final Set<ChartType> ALL_CHART_TYPES = EnumSet.allOf(ChartType.class);
-    private static final Set<Integer> TABLE_PAGE_SIZES = Set.of(20, 50, 100);
+    private static final Set<Integer> PAGE_SIZES = Set.of(20, 50, 100);
     private static final String UNSUPPORTED_CHART_TYPE_MESSAGE = "不支持的图表类型";
 
     private ChartSpecParser() {
     }
 
-    /** Parses a spec of any {@link ChartType} that has a parser: all but {@code PIVOT} (CR-006). */
+    /** Parses a spec of any {@link ChartType}, whether or not {@code QueryService} accepts it yet. */
     public static ChartSpec parse(JsonNode root) {
         return parse(root, ALL_CHART_TYPES);
     }
@@ -82,8 +82,7 @@ public final class ChartSpecParser {
             case LINE -> parseLine(root, datasetId);
             case KPI -> parseKpi(root, datasetId);
             case PIE -> parsePie(root, datasetId);
-            // No spec model yet (CR-006): rejected like an unavailable type, whatever availableTypes says.
-            case PIVOT -> throw invalidStructure("chartType", UNSUPPORTED_CHART_TYPE_MESSAGE);
+            case PIVOT -> parsePivot(root, datasetId);
         };
     }
 
@@ -143,6 +142,18 @@ public final class ChartSpecParser {
         ChartSpec.PieOptions options = parsePieOptions(root);
         return new ChartSpec.Pie(ChartSpec.SPEC_VERSION, ChartType.PIE, datasetId, dimensions, measures, filters,
                 limit, options);
+    }
+
+    private static ChartSpec.Pivot parsePivot(JsonNode root, long datasetId) {
+        List<ChartSpec.Dimension> dimensions = parseDimensions(root, "dimensions", true);
+        List<ChartSpec.Measure> measures = parseMeasures(root, "measures", true);
+        List<ChartSpec.Dimension> series = parseDimensions(root, "series", false);
+        List<ChartSpec.Filter> filters = parseFilters(root);
+        List<ChartSpec.Sort> sorts = parseSorts(root);
+        Long limit = parseLimit(root);
+        ChartSpec.PivotOptions options = parsePivotOptions(root);
+        return new ChartSpec.Pivot(ChartSpec.SPEC_VERSION, ChartType.PIVOT, datasetId, dimensions, measures, series,
+                filters, sorts, limit, options);
     }
 
     // ---- channel parsers ------------------------------------------------------------------------
@@ -300,15 +311,7 @@ public final class ChartSpecParser {
         if (options == null) {
             return null;
         }
-        Integer pageSize = null;
-        if (options.has("pageSize")) {
-            Long parsed = parsePositiveLong(options.get("pageSize"));
-            if (parsed == null || parsed > Integer.MAX_VALUE || !TABLE_PAGE_SIZES.contains(parsed.intValue())) {
-                throw invalidStructure("options.pageSize", "options.pageSize 的取值不对");
-            }
-            pageSize = parsed.intValue();
-        }
-        return new ChartSpec.TableOptions(pageSize);
+        return new ChartSpec.TableOptions(optionalPageSize(options));
     }
 
     private static ChartSpec.BarOptions parseBarOptions(JsonNode root) {
@@ -362,6 +365,31 @@ public final class ChartSpecParser {
         Boolean donut = optionalBoolean(options, "donut");
         Boolean showPercent = optionalBoolean(options, "showPercent");
         return new ChartSpec.PieOptions(donut, showPercent);
+    }
+
+    private static ChartSpec.PivotOptions parsePivotOptions(JsonNode root) {
+        JsonNode options = checkOptionsObject(root);
+        if (options == null) {
+            return null;
+        }
+        Boolean showRowTotals = optionalBoolean(options, "showRowTotals");
+        Boolean showColumnTotals = optionalBoolean(options, "showColumnTotals");
+        Boolean showGrandTotal = optionalBoolean(options, "showGrandTotal");
+        Boolean showSubtotals = optionalBoolean(options, "showSubtotals");
+        Integer pageSize = optionalPageSize(options);
+        return new ChartSpec.PivotOptions(showRowTotals, showColumnTotals, showGrandTotal, showSubtotals, pageSize);
+    }
+
+    /** {@code options.pageSize} of the table and the pivot table: one of {@link #PAGE_SIZES}. */
+    private static Integer optionalPageSize(JsonNode options) {
+        if (!options.has("pageSize")) {
+            return null;
+        }
+        Long parsed = parsePositiveLong(options.get("pageSize"));
+        if (parsed == null || parsed > Integer.MAX_VALUE || !PAGE_SIZES.contains(parsed.intValue())) {
+            throw invalidStructure("options.pageSize", "options.pageSize 的取值不对");
+        }
+        return parsed.intValue();
     }
 
     private static <E extends Enum<E>> E optionalEnum(JsonNode options, String name, Class<E> enumType) {
