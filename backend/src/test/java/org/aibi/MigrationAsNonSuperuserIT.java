@@ -90,9 +90,9 @@ class MigrationAsNonSuperuserIT {
                 assertThat(migration.getState().isFailed()).isFalse());
     }
 
-    /** 数据模型 §1.1, §2 rule 8, §7.1: all 13 domain tables and named indexes exist after V1～V8. */
+    /** 数据模型 §1.1, §2 rule 8, §7.1: all 13 domain tables and named indexes exist after V1～V9. */
     @Test
-    void allThirteenTablesAndUniqueIndexesExistAfterV8() {
+    void allThirteenTablesAndUniqueIndexesExistAfterV9() {
         java.util.List<String> tables = jdbc.queryForList("""
                 SELECT tablename FROM pg_tables
                  WHERE schemaname = 'public' AND tablename <> 'flyway_schema_history'
@@ -146,6 +146,15 @@ class MigrationAsNonSuperuserIT {
                  ORDER BY conname""", String.class))
                 .containsExactly("ck_audit_log_action", "ck_audit_log_actor", "ck_audit_log_actor_type",
                         "ck_audit_log_target", "pk_audit_log");
+    }
+
+    /** V9 opens the constraint to pivot tables and nothing else (数据模型 §7.2). */
+    @Test
+    void chartTypeConstraintAllowsPivotAfterV9() {
+        String definition = jdbc.queryForObject(
+                "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_chart_type'", String.class);
+        assertThat(java.util.regex.Pattern.compile("'(\\w+)'").matcher(definition).results().map(r -> r.group(1)))
+                .containsExactly("TABLE", "BAR", "LINE", "KPI", "PIE", "PIVOT");
     }
 
     @Test

@@ -377,6 +377,38 @@ class DashboardIT {
                 "filters[0].defaultValues[0]", "INVALID_VALUE");
     }
 
+    /** In the contract but not implemented yet (CR-006): refused and not stored; dashboards read as before. */
+    @Test
+    void refusesALayoutCrossFilterAndAnswersNullForLayoutsStoredWithoutOne() throws Exception {
+        long chartId = createChart(admin, "联动图",
+                barByRegionSpec(pgOrders.id(), pgOrders.field("region"), pgOrders.field("amount"))).get("id").asLong();
+        Map<String, Object> plain = layoutItem(chartId, 0, 0, 6, 4);
+        Map<String, Object> explicitNull = new LinkedHashMap<>(plain);
+        explicitNull.put("crossFilter", null);
+        Map<String, Object> enabled = new LinkedHashMap<>(plain);
+        enabled.put("crossFilter", Map.of("fields", List.of(Map.of("fieldId", pgOrders.field("region")))));
+
+        long before = countDashboards();
+        assertValidationError(admin.send(postJson("/api/dashboards", Map.of(
+                "name", "联动看板", "layout", List.of(enabled)))), "layout[0].crossFilter", "INVALID_VALUE");
+        assertThat(countDashboards()).isEqualTo(before);
+
+        long dashId = okStatus(admin.send(postJson("/api/dashboards", Map.of(
+                "name", "联动看板", "layout", List.of(explicitNull)))), 201).get("id").asLong();
+        assertValidationError(admin.send(putJson("/api/dashboards/" + dashId, Map.of(
+                "name", "联动看板", "layout", List.of(enabled), "filters", List.of(), "version", 0))),
+                "layout[0].crossFilter", "INVALID_VALUE");
+        assertThat(JSON.readTree(jdbc.sql("SELECT layout::text FROM dashboard WHERE id = ?").param(dashId)
+                .query(String.class).single())).isEqualTo(JSON.readTree(JSON.writeValueAsString(List.of(plain))));
+
+        JsonNode fetched = okStatus(admin.send(get("/api/dashboards/" + dashId)), 200);
+        assertThat(fetched.get("version").asLong()).isZero();
+        assertThat(fetched.at("/layout/0/crossFilter").isNull()).isTrue();
+        // What the response says can be sent back as it is.
+        okStatus(admin.send(putJson("/api/dashboards/" + dashId, Map.of(
+                "name", "联动看板", "layout", fetched.get("layout"), "filters", List.of(), "version", 0))), 200);
+    }
+
     // ---- 4. US-70 pagination, sort, search & wildcard escaping ---------------------------------
 
     @Test

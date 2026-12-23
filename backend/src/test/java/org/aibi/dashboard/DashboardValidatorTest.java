@@ -66,8 +66,8 @@ class DashboardValidatorTest {
     @Test
     void validatesAndNormalizesValidLayoutAndFilters() {
         List<DashboardRequests.LayoutItemInput> layout = List.of(
-                new DashboardRequests.LayoutItemInput(1L, 0, 0, 6, 4),
-                new DashboardRequests.LayoutItemInput(2L, 6, 0, 6, 4));
+                new DashboardRequests.LayoutItemInput(1L, 0, 0, 6, 4, null),
+                new DashboardRequests.LayoutItemInput(2L, 6, 0, 6, 4, null));
         List<DashboardRequests.FilterInput> filters = List.of(
                 new DashboardRequests.FilterInput("f-region", "  区域  ", DashboardFilterType.SELECT, true, 10L, 101L,
                         List.of(2L, 2L), nodes("[\"华东\", \"华北\"]")),
@@ -110,25 +110,41 @@ class DashboardValidatorTest {
 
         // x + w = 13 > 12
         assertFieldError(
-                () -> validator.validate(List.of(new DashboardRequests.LayoutItemInput(1L, 7, 0, 6, 4)), List.of()),
+                () -> validator.validate(List.of(new DashboardRequests.LayoutItemInput(1L, 7, 0, 6, 4, null)), List.of()),
                 "layout[0].w", FieldErrorItem.RANGE);
 
         // duplicate chartId
         assertFieldError(
                 () -> validator.validate(List.of(
-                        new DashboardRequests.LayoutItemInput(1L, 0, 0, 6, 4),
-                        new DashboardRequests.LayoutItemInput(1L, 6, 0, 6, 4)), List.of()),
+                        new DashboardRequests.LayoutItemInput(1L, 0, 0, 6, 4, null),
+                        new DashboardRequests.LayoutItemInput(1L, 6, 0, 6, 4, null)), List.of()),
                 "layout[1].chartId", DashboardValidator.DUPLICATE);
 
         // missing chartId
         assertFieldError(
-                () -> validator.validate(List.of(new DashboardRequests.LayoutItemInput(99L, 0, 0, 6, 4)), List.of()),
+                () -> validator.validate(List.of(new DashboardRequests.LayoutItemInput(99L, 0, 0, 6, 4, null)), List.of()),
                 "layout[0].chartId", DashboardValidator.NOT_FOUND);
+    }
+
+    /** In the contract but not implemented yet (CR-006): refused, not dropped. */
+    @Test
+    void rejectsACrossFilterOnAnyLayoutItem() {
+        when(charts.findSummaries(anyCollection())).thenReturn(Map.of(
+                1L, new ChartSummary(1L, "图1", ChartType.BAR, 10L, 5L),
+                2L, new ChartSummary(2L, "图2", ChartType.BAR, 10L, 5L)));
+        DashboardRequests.LayoutCrossFilterInput crossFilter = new DashboardRequests.LayoutCrossFilterInput(
+                List.of(new DashboardRequests.CrossFilterFieldInput(101L, null)), null, null);
+
+        assertFieldError(
+                () -> validator.validate(List.of(
+                        new DashboardRequests.LayoutItemInput(1L, 0, 0, 6, 4, null),
+                        new DashboardRequests.LayoutItemInput(2L, 6, 0, 6, 4, crossFilter)), List.of()),
+                "layout[1].crossFilter", FieldErrorItem.INVALID_VALUE);
     }
 
     @Test
     void rejectsDuplicateFilterIdMissingDatasetOrFieldAndIncompatibleTypes() {
-        List<DashboardRequests.LayoutItemInput> layout = List.of(new DashboardRequests.LayoutItemInput(1L, 0, 0, 6, 4));
+        List<DashboardRequests.LayoutItemInput> layout = List.of(new DashboardRequests.LayoutItemInput(1L, 0, 0, 6, 4, null));
 
         // duplicate filter id
         assertFieldError(() -> validator.validate(layout, List.of(
@@ -174,7 +190,7 @@ class DashboardValidatorTest {
 
     @Test
     void validatesDefaultValuesForSelectAndDateRange() {
-        List<DashboardRequests.LayoutItemInput> layout = List.of(new DashboardRequests.LayoutItemInput(1L, 0, 0, 6, 4));
+        List<DashboardRequests.LayoutItemInput> layout = List.of(new DashboardRequests.LayoutItemInput(1L, 0, 0, 6, 4, null));
 
         // single SELECT with 2 defaults -> SIZE
         assertFieldError(() -> validator.validate(layout, List.of(

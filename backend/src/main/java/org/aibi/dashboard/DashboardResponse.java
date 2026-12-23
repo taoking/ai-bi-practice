@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 
 import org.aibi.chart.api.ChartSummary;
+import org.aibi.query.spec.ChartSpec;
 import org.aibi.query.spec.ChartType;
 
 /**
@@ -14,7 +15,7 @@ record DashboardResponse(
         long id,
         String name,
         String description,
-        List<DashboardLayoutItem> layout,
+        List<LayoutItem> layout,
         List<DashboardFilter> filters,
         List<ChartSummaryItem> charts,
         long ownerId,
@@ -28,7 +29,7 @@ record DashboardResponse(
                 dashboard.id(),
                 dashboard.name(),
                 dashboard.description(),
-                dashboard.layout().items(),
+                dashboard.layout().items().stream().map(LayoutItem::from).toList(),
                 dashboard.filters().items(),
                 charts,
                 dashboard.ownerId(),
@@ -36,6 +37,23 @@ record DashboardResponse(
                 dashboard.version(),
                 dashboard.createdAt(),
                 dashboard.updatedAt());
+    }
+
+    /**
+     * openapi {@code DashboardLayoutItem}.
+     *
+     * @param crossFilter {@code null} when the chart is no cross filter source, and always written; always
+     *                    {@code null} until cross filtering is implemented (CR-006)
+     */
+    record LayoutItem(long chartId, int x, int y, int w, int h, CrossFilter crossFilter) {
+
+        static LayoutItem from(DashboardLayoutItem item) {
+            return new LayoutItem(item.chartId(), item.x(), item.y(), item.w(), item.h(), null);
+        }
+    }
+
+    /** openapi {@code DashboardCrossFilter}. */
+    record CrossFilter(List<ChartSpec.Dimension> fields, List<Long> excludedChartIds, boolean stale) {
     }
 
     /** openapi {@code DashboardChartSummary}: summary of a chart placed in {@code layout}. */

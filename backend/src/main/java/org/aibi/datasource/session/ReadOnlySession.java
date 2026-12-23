@@ -56,7 +56,11 @@ public final class ReadOnlySession {
         return run(connection, kind, timeout, zone, false, work);
     }
 
-    /** Keep the table and column reads in the same PostgreSQL snapshot. MySQL setup is unchanged. */
+    /**
+     * Like {@link #withReadOnly}, with every statement of {@code work} reading the same snapshot: always
+     * {@code REPEATABLE READ}, whatever the datasource's default isolation level is (架构 §2.7.2). Tables of a
+     * non-transactional engine such as MyISAM have no snapshot.
+     */
     public static <T> T withMetadataSnapshot(Connection connection, DatabaseKind kind, Duration timeout, ZoneId zone,
             SqlWork<T> work) throws SQLException {
         return run(connection, kind, timeout, zone, true, work);
@@ -72,7 +76,7 @@ public final class ReadOnlySession {
         long timeoutMillis = Math.max(1, timeout.toMillis());
         try {
             if (kind.isMysqlFamily()) {
-                beginMysql(connection, kind, timeoutMillis, zone);
+                beginMysql(connection, kind, timeoutMillis, zone, snapshot);
             } else {
                 beginPostgres(connection, timeoutMillis, zone, snapshot);
             }
@@ -116,7 +120,8 @@ public final class ReadOnlySession {
      * part of the transaction, so they are set again before every transaction; then the read-only transaction
      * starts. {@code max_execution_time} only limits {@code SELECT}, which is all a read-only transaction runs.
      */
-    private static void beginMysql(Connection connection, DatabaseKind kind, long timeoutMillis, ZoneId zone) throws SQLException {
+    private static void beginMysql(Connection connection, DatabaseKind kind, long timeoutMillis, ZoneId zone,
+            boolean snapshot) throws SQLException {
         try (Statement statement = connection.createStatement()) {
             // A number from configuration: SET does not take bind parameters.
             statement.execute(kind == DatabaseKind.MARIADB
@@ -128,6 +133,11 @@ public final class ReadOnlySession {
             statement.execute();
         }
         try (Statement statement = connection.createStatement()) {
+            if (snapshot) {
+                // Without SESSION it applies to the next transaction only, so nothing stays on the pooled
+                // connection; once the transaction has started it would be an error.
+                statement.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+            }
             statement.execute("START TRANSACTION READ ONLY");
         }
     }

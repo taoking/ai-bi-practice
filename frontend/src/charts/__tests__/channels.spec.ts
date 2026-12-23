@@ -22,6 +22,10 @@ describe('chart type modules: channels vs. the contract', () => {
     expect(modules.map(([type]) => type)).toContain('TABLE')
   })
 
+  it('does not offer PIVOT until its module is ready (#434)', () => {
+    expect(chartTypes.has('PIVOT')).toBe(false)
+  })
+
   it.each(modules)('%s: one zone per channel key', (_type, m) => {
     const keys = m.channels.map((c) => c.key)
     expect(new Set(keys).size).toBe(keys.length)

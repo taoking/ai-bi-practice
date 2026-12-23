@@ -15,6 +15,10 @@ import type {
 
 export const SPEC_VERSION = 1
 
+/**
+ * Types a spec may use now. `PIVOT` is in the contract and in the tables below but not open yet (#434):
+ * like the backend, `validate.ts` reports it as `chartType` / `INVALID_STRUCTURE` until it is added here.
+ */
 export const CHART_TYPES: readonly ChartType[] = ['TABLE', 'BAR', 'LINE', 'KPI', 'PIE']
 export const AGGREGATIONS: readonly Aggregation[] = ['SUM', 'AVG', 'MIN', 'MAX', 'COUNT', 'COUNT_DISTINCT']
 export const TIME_GRAINS: readonly TimeGrain[] = ['DAY', 'WEEK', 'MONTH', 'QUARTER', 'YEAR']
@@ -151,6 +155,20 @@ export const SPEC_SHAPES: Readonly<Record<ChartType, SpecShape>> = {
     hasSorts: false,
     options: { donut: BOOL, showPercent: BOOL },
   },
+  // Rows are `dimensions`, columns are `series`.
+  PIVOT: {
+    channels: ['dimensions', 'measures', 'series'],
+    requiredChannels: ['dimensions', 'measures'],
+    hasMode: false,
+    hasSorts: true,
+    options: {
+      showRowTotals: BOOL,
+      showColumnTotals: BOOL,
+      showGrandTotal: BOOL,
+      showSubtotals: BOOL,
+      pageSize: { kind: 'enum', values: [20, 50, 100] },
+    },
+  },
 }
 
 /** R5: channel counts per chart type (the channel table). `TABLE` is in `TABLE_CHANNEL_LIMITS`. */
@@ -159,6 +177,7 @@ export const CHANNEL_LIMITS: Readonly<Record<Exclude<ChartType, 'TABLE'>, Channe
   LINE: { dimensions: { min: 1, max: 1 }, measures: { min: 1, max: 5 }, series: { min: 0, max: 1 } },
   KPI: { measures: { min: 1, max: 1 } },
   PIE: { dimensions: { min: 1, max: 1 }, measures: { min: 1, max: 1 } },
+  PIVOT: { dimensions: { min: 1, max: 3 }, measures: { min: 1, max: 5 }, series: { min: 0, max: 2 } },
 }
 
 /**

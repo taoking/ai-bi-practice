@@ -322,6 +322,7 @@ public final class SpecToIr {
             case TABLE, BAR, LINE -> RowLimits.CHART;
             case PIE -> RowLimits.PIE;
             case KPI -> RowLimits.KPI;
+            case PIVOT -> maxRows;
         };
         return RowLimits.capped(defaultLimit, maxRows);
     }

@@ -3,10 +3,12 @@ package org.aibi.datasource.session;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -20,6 +22,8 @@ import java.time.ZoneId;
 import org.aibi.datasource.api.DatabaseKind;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.InOrder;
 
 /** The four steps of ADR-006 §3 in order (架构 §2.7.2); the real database is covered by ExecutionGuardIT. */
@@ -130,6 +134,37 @@ class ReadOnlySessionTest {
         order.verify(statement).execute("START TRANSACTION READ ONLY");
         order.verify(connection).nativeSQL("work");
         order.verify(connection).rollback();
+    }
+
+    /** Before START TRANSACTION, where it still applies, and without SESSION, so it does not outlive it (#434). */
+    @ParameterizedTest
+    @EnumSource(value = DatabaseKind.class, names = {"MYSQL", "MARIADB"})
+    void mysqlFamilySnapshotSetsRepeatableReadRightBeforeTheTransaction(DatabaseKind kind) throws SQLException {
+        PreparedStatement zone = mock(PreparedStatement.class);
+        when(connection.prepareStatement("SET time_zone = ?")).thenReturn(zone);
+
+        ReadOnlySession.withMetadataSnapshot(connection, kind, Duration.ofSeconds(30), SHANGHAI,
+                c -> c.nativeSQL("work"));
+
+        InOrder order = inOrder(connection, statement, zone);
+        order.verify(statement).execute(kind == DatabaseKind.MARIADB
+                ? "SET SESSION max_statement_time = 30.000" : "SET SESSION max_execution_time = 30000");
+        order.verify(zone).execute();
+        order.verify(statement).execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+        order.verify(statement).execute("START TRANSACTION READ ONLY");
+        order.verify(connection).nativeSQL("work");
+        order.verify(connection).rollback();
+        verify(statement, times(3)).execute(anyString());
+    }
+
+    @ParameterizedTest
+    @EnumSource(DatabaseKind.class)
+    void ordinaryQueriesKeepTheDefaultIsolationLevel(DatabaseKind kind) throws SQLException {
+        when(connection.prepareStatement("SET time_zone = ?")).thenReturn(mock(PreparedStatement.class));
+
+        ReadOnlySession.withReadOnly(connection, kind, Duration.ofSeconds(30), SHANGHAI, c -> "x");
+
+        verify(statement, never()).execute(contains("ISOLATION LEVEL"));
     }
 
     @Test

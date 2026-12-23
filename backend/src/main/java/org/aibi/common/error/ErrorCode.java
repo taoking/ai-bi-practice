@@ -3,7 +3,7 @@ package org.aibi.common.error;
 import org.springframework.http.HttpStatus;
 
 /**
- * The 32 error codes of PRD §2.4, one-to-one with {@code ErrorCode} in {@code docs/03-设计/openapi.yaml}.
+ * The 33 error codes of PRD §2.4, one-to-one with {@code ErrorCode} in {@code docs/03-设计/openapi.yaml}.
  *
  * <p>Codes follow the contract: never rename one or change its HTTP status. {@code ErrorCodeContractTest}
  * compares this enum with the contract.
@@ -30,6 +30,7 @@ public enum ErrorCode {
     DATASOURCE_WRITE_RISK_UNACKNOWLEDGED(HttpStatus.UNPROCESSABLE_CONTENT, "数据源账号有写权限或无法判定，请确认风险后再保存"),
     DATASOURCE_TARGET_FORBIDDEN(HttpStatus.UNPROCESSABLE_CONTENT, "数据源不能指向系统元数据库"),
     CHART_SPEC_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "图表配置不合法"),
+    PIVOT_TOO_MANY_COLUMNS(HttpStatus.UNPROCESSABLE_CONTENT, "透视表的列超过 200 列，请把列维度移到行上，或缩小筛选范围"),
     SQL_PARSE_ERROR(HttpStatus.UNPROCESSABLE_CONTENT, "SQL 解析失败"),
     SQL_NOT_ALLOWED(HttpStatus.UNPROCESSABLE_CONTENT, "只允许单条只读 SELECT 语句"),
     DATASET_FIELD_IN_USE(HttpStatus.UNPROCESSABLE_CONTENT, "修改会删掉正在被引用的字段"),

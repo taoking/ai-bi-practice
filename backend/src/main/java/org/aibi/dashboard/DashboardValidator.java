@@ -33,6 +33,8 @@ class DashboardValidator {
     static final int GRID_COLUMNS = 12;
     static final String DUPLICATE = "DUPLICATE";
     static final String NOT_FOUND = "NOT_FOUND";
+    /** Cross filtering is in the contract but not implemented yet (CR-006): refused, never dropped silently. */
+    static final String CROSS_FILTER_UNSUPPORTED_MESSAGE = "暂不支持图表联动";
 
     private final ChartDirectory charts;
     private final DatasetLookup datasets;
@@ -71,6 +73,10 @@ class DashboardValidator {
             }
             if (!layoutChartIds.add(chartId)) {
                 errors.add(new FieldErrorItem("layout[" + i + "].chartId", DUPLICATE, "同一张图表不能重复添加到仪表盘"));
+            }
+            if (item.crossFilter() != null) {
+                errors.add(new FieldErrorItem("layout[" + i + "].crossFilter", FieldErrorItem.INVALID_VALUE,
+                        CROSS_FILTER_UNSUPPORTED_MESSAGE));
             }
             normalizedLayout.add(new DashboardLayoutItem(chartId, x, y, w, h));
         }

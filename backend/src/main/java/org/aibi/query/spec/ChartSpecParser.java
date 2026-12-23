@@ -31,11 +31,12 @@ public final class ChartSpecParser {
 
     private static final Set<ChartType> ALL_CHART_TYPES = EnumSet.allOf(ChartType.class);
     private static final Set<Integer> TABLE_PAGE_SIZES = Set.of(20, 50, 100);
+    private static final String UNSUPPORTED_CHART_TYPE_MESSAGE = "不支持的图表类型";
 
     private ChartSpecParser() {
     }
 
-    /** Parses a spec with all five {@link ChartType}s accepted. */
+    /** Parses a spec of any {@link ChartType} that has a parser: all but {@code PIVOT} (CR-006). */
     public static ChartSpec parse(JsonNode root) {
         return parse(root, ALL_CHART_TYPES);
     }
@@ -66,7 +67,7 @@ public final class ChartSpecParser {
         // R2: chartType
         ChartType chartType = parseEnum(root.get("chartType"), ChartType.class);
         if (chartType == null || !availableTypes.contains(chartType)) {
-            throw invalidStructure("chartType", "不支持的图表类型");
+            throw invalidStructure("chartType", UNSUPPORTED_CHART_TYPE_MESSAGE);
         }
 
         // R2: datasetId
@@ -81,6 +82,8 @@ public final class ChartSpecParser {
             case LINE -> parseLine(root, datasetId);
             case KPI -> parseKpi(root, datasetId);
             case PIE -> parsePie(root, datasetId);
+            // No spec model yet (CR-006): rejected like an unavailable type, whatever availableTypes says.
+            case PIVOT -> throw invalidStructure("chartType", UNSUPPORTED_CHART_TYPE_MESSAGE);
         };
     }
 

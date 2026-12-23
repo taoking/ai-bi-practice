@@ -11,6 +11,8 @@ export const DEFAULT_LIMIT: Readonly<Record<ChartType, number>> = {
   LINE: 1000,
   PIE: 50,
   KPI: 1,
+  // The contract default is the backend's `BI_QUERY_MAX_ROWS` itself; it counts (row, column) combinations.
+  PIVOT: DEFAULT_MAX_ROWS,
 }
 
 /** Default row limit for `type` when the spec has no `limit`. */
