@@ -28,6 +28,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.LongStream;
 import java.util.stream.Stream;
 
 import org.aibi.TestcontainersConfig;
@@ -127,7 +128,7 @@ class DatasourceIT {
     // ---- reads: 401 / 403 / EDITOR may read (PRD §1, §2.3) ---------------------------------------
 
     @ParameterizedTest
-    @ValueSource(strings = {"/api/datasources", "/api/datasources/1"})
+    @ValueSource(strings = {"/api/datasources", "/api/datasources/1", "/api/datasources/1/access"})
     void readsNeedASession(String path) throws Exception {
         assertError(new ApiClient(port).send(get(path)), 401, "UNAUTHENTICATED");
     }
@@ -159,12 +160,13 @@ class DatasourceIT {
     // ---- writes: 401 / 403 / CSRF and nothing changed (PRD §2.3 cases 1, 2, 5) -------------------
 
     enum WriteOp {
-        CREATE, UPDATE, DELETE;
+        CREATE, UPDATE, UPDATE_ACCESS, DELETE;
 
         HttpRequest.Builder request(DatasourceIT test, long target, long version) {
             return switch (this) {
                 case CREATE -> test.post("/api/datasources", readerBody(uniqueName()));
                 case UPDATE -> test.put("/api/datasources/" + target, test.updateBody(target, Map.of("name", uniqueName())));
+                case UPDATE_ACCESS -> test.put("/api/datasources/" + target + "/access", accessBody("GRANTED", version));
                 case DELETE -> test.builder("/api/datasources/" + target).DELETE();
             };
         }
@@ -189,7 +191,7 @@ class DatasourceIT {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"CREATE", "UPDATE", "DELETE"})
+    @ValueSource(strings = {"CREATE", "UPDATE", "UPDATE_ACCESS", "DELETE"})
     void writesNeedASessionAndChangeNothing(WriteOp op) throws Exception {
         long target = createReader();
         Map<String, Object> before = row(target);
@@ -202,7 +204,7 @@ class DatasourceIT {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"CREATE", "UPDATE", "DELETE"})
+    @ValueSource(strings = {"CREATE", "UPDATE", "UPDATE_ACCESS", "DELETE"})
     void writesWithoutCsrfTokenAre403(WriteOp op) throws Exception {
         long target = createReader();
         Map<String, Object> before = row(target);
@@ -239,7 +241,7 @@ class DatasourceIT {
         JsonNode ds = JSON.readTree(response.body());
         assertThat(fieldNames(ds)).containsExactlyInAnyOrder("id", "name", "type", "host", "port", "database", "username",
                 "passwordSet", "timezone", "description", "serverVersion", "privilege", "writeRiskAcknowledgement", "sync",
-                "ownerId", "ownerName", "version", "createdAt", "updatedAt");
+                "accessMode", "ownerId", "ownerName", "version", "createdAt", "updatedAt");
         assertThat(ds.get("name").asString()).isEqualTo(name);
         assertThat(ds.get("type").asString()).isEqualTo("POSTGRESQL");
         assertThat(ds.get("host").asString()).isEqualTo(SamplePg.host());
@@ -258,6 +260,8 @@ class DatasourceIT {
         assertThat(ds.at("/sync/truncated").asBoolean()).isFalse();
         // optional DatasourceSync fields are null before the first sync and left out, not sent as null (#107)
         assertThat(fieldNames(ds.get("sync"))).containsExactlyInAnyOrder("status", "truncated");
+        // Open as before until every module enforces grants (CR-007, #492).
+        assertThat(ds.get("accessMode").asString()).isEqualTo("ALL_EDITORS");
         assertThat(ds.get("ownerId").asLong()).isEqualTo(adminId());
         assertThat(ds.get("ownerName").asString()).isEqualTo(displayName(adminId()));
         assertThat(ds.get("version").asLong()).isZero();
@@ -301,6 +305,7 @@ class DatasourceIT {
         body.put("createdAt", "2000-01-01T00:00:00Z");
         body.put("privilege", Map.of("level", "READ_ONLY"));
         body.put("passwordSet", false);
+        body.put("accessMode", "GRANTED");
         body.put("somethingUnknown", "x");
 
         JsonNode ds = JSON.readTree(created(body).body());
@@ -309,6 +314,9 @@ class DatasourceIT {
         assertThat(ds.get("ownerId").asLong()).isEqualTo(adminId());
         assertThat(ds.get("version").asLong()).isZero();
         assertThat(ds.get("createdAt").asString()).doesNotStartWith("2000");
+        // The answer shows what was stored, not what was sent.
+        assertThat(ds.get("accessMode").asString()).isEqualTo("ALL_EDITORS");
+        assertThat(row(ds.get("id").asLong())).containsEntry("access_mode", "ALL_EDITORS");
     }
 
     @Test
@@ -793,6 +801,84 @@ class DatasourceIT {
         assertThat(JSON.readTree(works.body()).get("success").asBoolean()).isTrue();
     }
 
+    // ---- access (US-95): in the contract, refused until #485 ---------------------------------------
+
+    /** Refused loudly and without a trace: a datasource must never look restricted while grants are not enforced. */
+    @ParameterizedTest
+    @ValueSource(strings = {"GRANTED", "ALL_EDITORS"})
+    void accessUpdateIsRefusedAndChangesNothing(String accessMode) throws Exception {
+        long id = createReader();
+        long editorId = createUser("EDITOR");
+        Map<String, Object> before = row(id);
+        long auditRows = auditRows(id);
+
+        HttpResponse<String> response = admin.send(put("/api/datasources/" + id + "/access",
+                Map.of("accessMode", accessMode, "userIds", List.of(editorId), "version", version(id))));
+
+        assertFieldError(response, "accessMode", "INVALID_VALUE");
+        assertThat(JSON.readTree(response.body()).at("/fieldErrors/0/message").asString()).contains("暂不支持");
+        assertThat(row(id)).isEqualTo(before);
+        assertThat(jdbc.sql("SELECT count(*) FROM datasource_grant").query(Long.class).single()).isZero();
+        assertThat(auditRows(id)).isEqualTo(auditRows);
+    }
+
+    @Test
+    void accessUpdateChecksTheBodyLikeTheContract() throws Exception {
+        String path = "/api/datasources/" + createReader() + "/access";
+
+        HttpResponse<String> empty = admin.send(put(path, Map.of()));
+        for (String field : List.of("accessMode", "userIds", "version")) {
+            assertFieldError(empty, field, "REQUIRED");
+        }
+        assertFieldError(admin.send(put(path, Map.of("accessMode", "GRANTED", "version", 0,
+                "userIds", LongStream.rangeClosed(1, 501).boxed().toList()))), "userIds", "SIZE");
+        assertFieldError(admin.send(put(path, Map.of("accessMode", "GRANTED", "version", 0, "userIds", List.of(0)))),
+                "userIds[0]", null);
+    }
+
+    @Test
+    void accessReadIsRefusedAndAdminOnly() throws Exception {
+        String path = "/api/datasources/" + createReader() + "/access";
+
+        HttpResponse<String> response = admin.send(get(path));
+
+        assertError(response, 400, "BAD_REQUEST");
+        assertThat(JSON.readTree(response.body()).get("message").asString()).contains("暂不支持");
+        assertError(loginAs(createUser("EDITOR")).send(get(path)), 403, "FORBIDDEN");
+        assertError(loginAs(createUser("VIEWER")).send(get(path)), 403, "FORBIDDEN");
+    }
+
+    /** An ignored filter would answer the total of all datasources. */
+    @Test
+    void listRefusesTheAccessModeFilter() throws Exception {
+        assertFieldError(admin.send(get("/api/datasources?accessMode=ALL_EDITORS")), "accessMode", "INVALID_VALUE");
+        assertError(admin.send(get("/api/datasources?accessMode=NOPE")), 400, "BAD_REQUEST");
+    }
+
+    /** No endpoint stores GRANTED yet, so the row is changed directly. */
+    @Test
+    void storedAccessModeIsShownAndKeptByOtherUpdates() throws Exception {
+        String name = uniqueName();
+        long id = createReader(name);
+        jdbc.sql("UPDATE datasource SET access_mode = 'GRANTED' WHERE id = ?").param(id).update();
+
+        assertThat(JSON.readTree(admin.send(get("/api/datasources/" + id)).body()).get("accessMode").asString())
+                .isEqualTo("GRANTED");
+        assertThat(JSON.readTree(admin.send(get("/api/datasources?q=" + name)).body()).at("/items/0/accessMode")
+                .asString()).isEqualTo("GRANTED");
+
+        // Without and with new connection settings, which are saved on different paths; accessMode in the body is ignored.
+        for (Map<String, Object> change : List.<Map<String, Object>>of(
+                Map.of("description", "改描述", "accessMode", "ALL_EDITORS"),
+                Map.of("password", SamplePg.READER_PASSWORD))) {
+            HttpResponse<String> updated = admin.send(put("/api/datasources/" + id, updateBody(id, change)));
+
+            assertThat(updated.statusCode()).as(updated.body()).isEqualTo(200);
+            assertThat(JSON.readTree(updated.body()).get("accessMode").asString()).isEqualTo("GRANTED");
+            assertThat(row(id)).containsEntry("access_mode", "GRANTED");
+        }
+    }
+
     // ---- delete (US-10, US-14) -----------------------------------------------------------------
 
     @Test
@@ -949,6 +1035,15 @@ class DatasourceIT {
 
     private long version(long id) {
         return jdbc.sql("SELECT version FROM datasource WHERE id = ?").param(id).query(Long.class).single();
+    }
+
+    private static Map<String, Object> accessBody(String accessMode, long version) {
+        return Map.of("accessMode", accessMode, "userIds", List.of(), "version", version);
+    }
+
+    private long auditRows(long datasourceId) {
+        return jdbc.sql("SELECT count(*) FROM audit_log WHERE target_type = 'DATASOURCE' AND target_id = ?")
+                .param(datasourceId).query(Long.class).single();
     }
 
     private long datasourceCount() {

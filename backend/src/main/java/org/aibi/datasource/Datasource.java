@@ -5,6 +5,7 @@ import java.time.ZoneId;
 
 import org.aibi.datasource.api.ConnectionIdentity;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.api.DatasourceAccessMode;
 import org.aibi.datasource.connect.StoredTarget;
 import org.aibi.datasource.privilege.PrivilegeLevel;
 import org.springframework.data.annotation.Id;
@@ -20,6 +21,8 @@ import org.springframework.data.relational.core.mapping.Table;
  * @param privilegeLevel     result of the last read-only check; never {@code SUPERUSER} (refused before saving)
  * @param writeRiskAckBy     who acknowledged a WRITABLE / UNKNOWN account; {@code null} for READ_ONLY, or after that
  *                           user was deleted ({@code ON DELETE SET NULL}); the name is a snapshot (US-12)
+ * @param accessMode         who may use it (PRD US-95); changed only by saving its grants, so every other write puts
+ *                           back the value it read
  * @param ownerId            the creator, never changes (PRD US-07)
  * @param version            {@code null} for a new datasource; Spring Data JDBC inserts 0 (ADR-005 rule 5)
  */
@@ -42,6 +45,7 @@ record Datasource(
         Long writeRiskAckBy,
         String writeRiskAckByName,
         Instant writeRiskAckAt,
+        DatasourceAccessMode accessMode,
         long ownerId,
         @Version Long version,
         Instant createdAt,
@@ -60,15 +64,15 @@ record Datasource(
             String newCiphertext, String newTimezone, String newDescription, long requestVersion, Instant now) {
         return new Datasource(id, newName, type, newHost, newPort, newDatabase, newUsername, newCiphertext, newTimezone,
                 newDescription, serverVersion, privilegeLevel, privilegeFindings, privilegeCheckedAt, writeRiskAckBy,
-                writeRiskAckByName, writeRiskAckAt, ownerId, requestVersion, createdAt, now);
+                writeRiskAckByName, writeRiskAckAt, accessMode, ownerId, requestVersion, createdAt, now);
     }
 
     /** Result of a new read-only check; an earlier acknowledgement is never kept (US-12). */
     Datasource withCheck(String newServerVersion, PrivilegeLevel level, PrivilegeFindings findings, Instant checkedAt,
             Long ackBy, String ackByName, Instant ackAt) {
         return new Datasource(id, name, type, host, port, databaseName, username, passwordCiphertext, timezone,
-                description, newServerVersion, level, findings, checkedAt, ackBy, ackByName, ackAt, ownerId, version,
-                createdAt, updatedAt);
+                description, newServerVersion, level, findings, checkedAt, ackBy, ackByName, ackAt, accessMode, ownerId,
+                version, createdAt, updatedAt);
     }
 
     @Override

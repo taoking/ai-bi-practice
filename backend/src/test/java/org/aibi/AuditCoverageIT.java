@@ -54,6 +54,7 @@ class AuditCoverageIT {
 
     /** Endpoints that leave no audit row, and why. */
     private static final Map<String, String> EXEMPT = Map.of(
+            "PUT /api/datasources/{id}/access", "always refused, saves nothing; becomes a Write with #485",
             "POST /api/datasources/connection-test", "tries a connection, saves nothing",
             "POST /api/datasets/sql/dry-run", "runs the SQL on the datasource, saves nothing",
             "POST /api/charts/preview", "a query; POST only because the spec is in the body",

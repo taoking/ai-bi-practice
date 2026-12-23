@@ -1,13 +1,18 @@
 package org.aibi.datasource;
 
+import java.util.List;
+
 import jakarta.validation.Valid;
 
+import org.aibi.common.error.FieldErrorItem;
+import org.aibi.common.error.ValidationFailedException;
 import org.aibi.common.security.AdminOnly;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.EditorOrAdmin;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.common.web.SortWhitelist;
+import org.aibi.datasource.api.DatasourceAccessMode;
 import org.aibi.datasource.test.ConnectionTestResult;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -19,6 +24,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -38,10 +44,18 @@ public class DatasourceController {
         this.service = service;
     }
 
-    /** {@code listDatasources}. */
+    /**
+     * {@code listDatasources}. {@code accessMode} is in the contract but not implemented yet (CR-007, #485): refused,
+     * never ignored, since an unfiltered {@code total} would be taken for the filtered one.
+     */
     @EditorOrAdmin
     @GetMapping("/api/datasources")
-    PageResult<DatasourceResponse> list(@SortWhitelist(DatasourceSort.class) PageQuery query) {
+    PageResult<DatasourceResponse> list(@SortWhitelist(DatasourceSort.class) PageQuery query,
+            @RequestParam(name = "accessMode", required = false) DatasourceAccessMode accessMode) {
+        if (accessMode != null) {
+            throw new ValidationFailedException(List.of(new FieldErrorItem("accessMode", FieldErrorItem.INVALID_VALUE,
+                    "暂不支持按使用范围筛选")));
+        }
         return service.list(query);
     }
 

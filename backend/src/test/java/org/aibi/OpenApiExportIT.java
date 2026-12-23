@@ -102,6 +102,8 @@ class OpenApiExportIT {
         assertThat(api.at("/paths/~1api~1auth~1login/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1auth~1logout/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1auth~1me/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1datasources~1{id}~1access/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1datasources~1{id}~1access/put").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1datasets~1sql/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1datasets~1sql~1dry-run/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1datasets~1{id}~1sql/put").isMissingNode()).isFalse();
@@ -133,7 +135,7 @@ class OpenApiExportIT {
                 }
             }
         }
-        assertThat(operationCount).isEqualTo(51);
+        assertThat(operationCount).isEqualTo(53);
         for (Class<?> rows : List.of(QueryResult.class, PivotTotals.class)) {
             JsonNode cell = api.at("/components/schemas/" + rows.getName() + "/properties/rows/items/items/type");
             assertThat(cell.isArray()).as("%s cell type: %s", rows.getSimpleName(), cell).isTrue();

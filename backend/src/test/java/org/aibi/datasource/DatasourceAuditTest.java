@@ -10,6 +10,7 @@ import org.aibi.common.audit.AuditAction;
 import org.aibi.common.audit.AuditEvent;
 import org.aibi.common.audit.AuditTargetType;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.api.DatasourceAccessMode;
 import org.aibi.datasource.privilege.PrivilegeLevel;
 import org.junit.jupiter.api.Test;
 
@@ -62,6 +63,6 @@ class DatasourceAuditTest {
             String ciphertext, String timezone, String description) {
         return new Datasource(11L, name, DatabaseKind.POSTGRESQL, host, port, database, username, ciphertext, timezone,
                 description, "PostgreSQL 18.7", PrivilegeLevel.READ_ONLY, PrivilegeFindings.NONE, Instant.EPOCH, null,
-                null, null, 1, 0L, Instant.EPOCH, Instant.EPOCH);
+                null, null, DatasourceAccessMode.ALL_EDITORS, 1, 0L, Instant.EPOCH, Instant.EPOCH);
     }
 }

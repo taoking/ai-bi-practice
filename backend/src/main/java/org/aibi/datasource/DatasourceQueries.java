@@ -16,6 +16,7 @@ import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.datasource.api.ConnectionIdentity;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.api.DatasourceAccessMode;
 import org.aibi.datasource.api.DatasourceSummary;
 import org.aibi.datasource.connect.StoredTarget;
 import org.aibi.datasource.privilege.PrivilegeLevel;
@@ -38,7 +39,7 @@ class DatasourceQueries {
     private static final String COLUMNS = """
             id, name, type, host, port, database_name, username, timezone, description, server_version, \
             privilege_level, privilege_findings::text AS privilege_findings, privilege_checked_at, write_risk_ack_by, \
-            write_risk_ack_by_name, write_risk_ack_at, owner_id, version, created_at, updated_at""";
+            write_risk_ack_by_name, write_risk_ack_at, access_mode, owner_id, version, created_at, updated_at""";
 
     private final JdbcClient jdbc;
 
@@ -132,8 +133,8 @@ class DatasourceQueries {
                 PrivilegeLevel.valueOf(rs.getString("privilege_level")),
                 JSON.readValue(rs.getString("privilege_findings"), PrivilegeFindings.class),
                 instant(rs, "privilege_checked_at"), writeRiskAckBy, rs.getString("write_risk_ack_by_name"),
-                instant(rs, "write_risk_ack_at"), rs.getLong("owner_id"), rs.getLong("version"),
-                instant(rs, "created_at"), instant(rs, "updated_at"));
+                instant(rs, "write_risk_ack_at"), DatasourceAccessMode.valueOf(rs.getString("access_mode")),
+                rs.getLong("owner_id"), rs.getLong("version"), instant(rs, "created_at"), instant(rs, "updated_at"));
     }
 
     private static Instant instant(ResultSet rs, String column) throws SQLException {

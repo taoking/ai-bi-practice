@@ -90,9 +90,9 @@ class MigrationAsNonSuperuserIT {
                 assertThat(migration.getState().isFailed()).isFalse());
     }
 
-    /** 数据模型 §1.1, §2 rule 8, §7.1: all 13 domain tables and named indexes exist after V1～V9. */
+    /** 数据模型 §1.1, §2 rule 8, §7.1: all 14 domain tables and named indexes exist after V1～V10. */
     @Test
-    void allThirteenTablesAndUniqueIndexesExistAfterV9() {
+    void allFourteenTablesAndUniqueIndexesExistAfterV10() {
         java.util.List<String> tables = jdbc.queryForList("""
                 SELECT tablename FROM pg_tables
                  WHERE schemaname = 'public' AND tablename <> 'flyway_schema_history'
@@ -108,6 +108,7 @@ class MigrationAsNonSuperuserIT {
                 "dataset",
                 "dataset_field",
                 "datasource",
+                "datasource_grant",
                 "datasource_sync",
                 "source_column",
                 "source_table");
@@ -146,15 +147,82 @@ class MigrationAsNonSuperuserIT {
                  ORDER BY conname""", String.class))
                 .containsExactly("ck_audit_log_action", "ck_audit_log_actor", "ck_audit_log_actor_type",
                         "ck_audit_log_target", "pk_audit_log");
+
+        assertThat(jdbc.queryForList("""
+                SELECT indexname FROM pg_indexes
+                 WHERE schemaname = 'public' AND tablename = 'datasource_grant'
+                 ORDER BY indexname""", String.class))
+                .containsExactly("ix_datasource_grant_user_id", "pk_datasource_grant");
+        // None on granted_by_id: a grant outlives the administrator who gave it (数据模型 §3.14).
+        assertThat(jdbc.queryForList("""
+                SELECT conname FROM pg_constraint
+                 WHERE conrelid = 'datasource_grant'::regclass AND contype IN ('c', 'f', 'p', 'u')
+                 ORDER BY conname""", String.class))
+                .containsExactly("fk_datasource_grant_datasource_id", "fk_datasource_grant_user_id",
+                        "pk_datasource_grant");
     }
 
     /** V9 opens the constraint to pivot tables and nothing else (数据模型 §7.2). */
     @Test
     void chartTypeConstraintAllowsPivotAfterV9() {
         String definition = jdbc.queryForObject(
-                "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_chart_type'", String.class);
+                "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                        + "WHERE conname = 'ck_chart_type' AND conrelid = 'public.chart'::regclass", String.class);
         assertThat(java.util.regex.Pattern.compile("'(\\w+)'").matcher(definition).results().map(r -> r.group(1)))
                 .containsExactly("TABLE", "BAR", "LINE", "KPI", "PIE", "PIVOT");
+    }
+
+    /**
+     * Upgrading from v1.3.0 (V9) with data: datasources stay open to all editors. Also what v1.3.0 needs of V10 when the
+     * application is rolled back to it: it creates datasources without naming the new column (CR-007 §10.3).
+     */
+    @Test
+    void v10KeepsExistingDatasourcesOpenAndGrantsFollowTheirUserAndDatasource() {
+        String schema = "upgrade_probe";
+        org.flywaydb.core.api.configuration.FluentConfiguration probe = Flyway.configure()
+                .dataSource(METADB.getJdbcUrl(), APP_USER, APP_PASSWORD).schemas(schema);
+        probe.target("9").load().migrate();
+        long admin = insertUser(schema, "admin", "ADMIN");
+        long editor = insertUser(schema, "editor", "EDITOR");
+        long other = insertUser(schema, "other", "EDITOR");
+        long existing = insertDatasource(schema, "existing", admin);
+        Map<String, Object> before = jdbc.queryForMap("SELECT * FROM upgrade_probe.datasource WHERE id = ?", existing);
+
+        assertThat(probe.target("10").load().migrate().migrationsExecuted).isEqualTo(1);
+
+        Map<String, Object> after = jdbc.queryForMap("SELECT * FROM upgrade_probe.datasource WHERE id = ?", existing);
+        assertThat(after).containsEntry("access_mode", "ALL_EDITORS").containsAllEntriesOf(before);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM upgrade_probe.datasource_grant", Long.class)).isZero();
+        long rolledBack = insertDatasource(schema, "by v1.3.0", editor);
+        assertThat(jdbc.queryForObject("SELECT access_mode FROM upgrade_probe.datasource WHERE id = ?", String.class,
+                rolledBack)).isEqualTo("ALL_EDITORS");
+        assertThatThrownBy(() -> jdbc.update("UPDATE upgrade_probe.datasource SET access_mode = 'NOBODY'"))
+                .hasMessageContaining("ck_datasource_access_mode");
+
+        for (long[] grant : new long[][]{{existing, editor}, {existing, other}, {rolledBack, other}}) {
+            jdbc.update("INSERT INTO upgrade_probe.datasource_grant VALUES (?, ?, ?, 'gone', now())", grant[0], grant[1],
+                    Long.MAX_VALUE);
+        }
+        jdbc.update("DELETE FROM upgrade_probe.datasource WHERE id = ?", rolledBack);
+        jdbc.update("DELETE FROM upgrade_probe.app_user WHERE id = ?", editor);
+        assertThat(jdbc.queryForList("SELECT datasource_id, user_id FROM upgrade_probe.datasource_grant"))
+                .containsExactly(Map.of("datasource_id", existing, "user_id", other));
+    }
+
+    private long insertUser(String schema, String username, String role) {
+        return jdbc.queryForObject("INSERT INTO " + schema + """
+                .app_user (username, display_name, role, enabled, password_hash, password_changed_at, created_at,
+                           updated_at)
+                VALUES (?, ?, ?, true, 'x', now(), now(), now()) RETURNING id""", Long.class, username, username, role);
+    }
+
+    /** With the columns v1.3.0 knows. */
+    private long insertDatasource(String schema, String name, long ownerId) {
+        return jdbc.queryForObject("INSERT INTO " + schema + """
+                .datasource (name, type, host, port, database_name, username, password_ciphertext, timezone,
+                             privilege_level, privilege_findings, privilege_checked_at, owner_id, created_at, updated_at)
+                VALUES (?, 'POSTGRESQL', 'db', 5432, 'shop', 'reader', 'v1:x', 'UTC', 'READ_ONLY', '[]', now(), ?, now(),
+                        now()) RETURNING id""", Long.class, name, ownerId);
     }
 
     @Test

@@ -3,7 +3,7 @@ package org.aibi.common.error;
 import org.springframework.http.HttpStatus;
 
 /**
- * The 33 error codes of PRD §2.4, one-to-one with {@code ErrorCode} in {@code docs/03-设计/openapi.yaml}.
+ * The 34 error codes of PRD §2.4, one-to-one with {@code ErrorCode} in {@code docs/03-设计/openapi.yaml}.
  *
  * <p>Codes follow the contract: never rename one or change its HTTP status. {@code ErrorCodeContractTest}
  * compares this enum with the contract.
@@ -17,6 +17,7 @@ public enum ErrorCode {
     ACCOUNT_DISABLED(HttpStatus.FORBIDDEN, "账号已被禁用"),
     CSRF_INVALID(HttpStatus.FORBIDDEN, "安全校验失败，请刷新页面后重试"),
     FORBIDDEN(HttpStatus.FORBIDDEN, "没有权限执行此操作"),
+    DATASOURCE_NOT_GRANTED(HttpStatus.FORBIDDEN, "你没有这个数据源的使用授权，请联系管理员"),
     NOT_FOUND(HttpStatus.NOT_FOUND, "资源不存在"),
     METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED, "不支持该请求方法"),
     VERSION_CONFLICT(HttpStatus.CONFLICT, "该内容已被其他人修改"),

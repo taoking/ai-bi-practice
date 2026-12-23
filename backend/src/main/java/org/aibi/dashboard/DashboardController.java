@@ -1,5 +1,9 @@
 package org.aibi.dashboard;
 
+import java.util.List;
+
+import org.aibi.common.error.FieldErrorItem;
+import org.aibi.common.error.ValidationFailedException;
 import org.aibi.common.security.AnyRole;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.EditorOrAdmin;
@@ -25,6 +29,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
 
 /**
  * {@code /api/dashboards/**} (openapi tag {@code dashboards}, PRD US-60～US-63, US-35, US-94): the 8
@@ -39,10 +44,18 @@ class DashboardController {
         this.service = service;
     }
 
-    /** {@code listDashboards}: all roles. */
+    /**
+     * {@code listDashboards}: all roles. {@code datasourceId} is in the contract but not implemented yet (CR-007, #489):
+     * refused for every role, never ignored.
+     */
     @AnyRole
     @GetMapping("/api/dashboards")
-    PageResult<DashboardResponse.Summary> list(@SortWhitelist(DashboardSort.class) PageQuery query) {
+    PageResult<DashboardResponse.Summary> list(@SortWhitelist(DashboardSort.class) PageQuery query,
+            @RequestParam(name = "datasourceId", required = false) @Positive(message = "必须是正整数") Long datasourceId) {
+        if (datasourceId != null) {
+            throw new ValidationFailedException(List.of(new FieldErrorItem("datasourceId", FieldErrorItem.INVALID_VALUE,
+                    "暂不支持按数据源筛选")));
+        }
         return service.list(query);
     }
 
