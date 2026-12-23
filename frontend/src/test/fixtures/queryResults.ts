@@ -145,3 +145,39 @@ export const pieRegionQuantity = markFixture({
   truncated: false,
   limit: 50,
 } satisfies QueryResult, FIXTURE_MARKER)
+
+/**
+ * Result for spec-samples/valid/pivot-partial-options.json: SUM(amount) by region and note × month,
+ * with totals but no subtotals. 华东 / 普通 has no orders in 2026-02; the amounts of 华南 are empty.
+ */
+export const pivotRegionMonth = markFixture({
+  columns: [
+    { key: 'd0', kind: 'DIMENSION', fieldId: 101, label: '区域', dataType: 'STRING' },
+    { key: 'd1', kind: 'DIMENSION', fieldId: 108, label: '备注', dataType: 'STRING' },
+    { key: 's0', kind: 'SERIES', fieldId: 102, label: '下单日期', dataType: 'DATE', timeGrain: 'MONTH' },
+    { key: 'm0', kind: 'MEASURE', fieldId: 104, label: '金额', dataType: 'DECIMAL', aggregation: 'SUM' },
+  ],
+  rows: [
+    ['华东', '加急', '2026-01-01', 4200.5],
+    ['华东', '加急', '2026-02-01', 3890],
+    ['华东', '普通', '2026-01-01', 4800],
+    ['华南', '普通', '2026-02-01', null],
+  ],
+  rowCount: 4,
+  truncated: false,
+  limit: 10000,
+  totals: [
+    { rowDimensionCount: 0, bySeries: true, truncated: false, rows: [['2026-01-01', 9000.5], ['2026-02-01', 3890]] },
+    {
+      rowDimensionCount: 2,
+      bySeries: false,
+      truncated: false,
+      rows: [
+        ['华东', '加急', 8090.5],
+        ['华东', '普通', 4800],
+        ['华南', '普通', null],
+      ],
+    },
+    { rowDimensionCount: 0, bySeries: false, truncated: false, rows: [[12890.5]] },
+  ],
+} satisfies QueryResult, FIXTURE_MARKER)

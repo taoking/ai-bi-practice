@@ -1,5 +1,5 @@
-// The chart editor with the pivot table in its registry (#440 registers it in the app): type
-// switching, zones, sorts and switches in the config panel, and that the app does not offer it yet.
+// The chart editor and the pivot table: type switching, zones, sorts and switches in the config
+// panel.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { ElMessage } from 'element-plus'
@@ -9,7 +9,6 @@ import FieldZone from '../../../components/editor/FieldZone.vue'
 import { applyZoneValue, newSpec, zonesOf, zoneValueOf } from '../../../components/editor/specDraft'
 import { ordersDataset } from '../../../test/fixtures/datasets'
 import { chartTypes } from '../../index'
-import { withPivot } from './registry'
 
 const fields = ordersDataset.fields
 
@@ -26,7 +25,7 @@ const pivot: PivotChartSpec = {
 let wrapper: VueWrapper
 let emitted: ChartSpec[]
 
-function mountPanel(spec: ChartSpec, registry = withPivot): void {
+function mountPanel(spec: ChartSpec): void {
   emitted = []
   wrapper = mount(ConfigPanel, {
     attachTo: document.body,
@@ -34,7 +33,6 @@ function mountPanel(spec: ChartSpec, registry = withPivot): void {
       spec,
       fields,
       issues: [],
-      registry,
       'onUpdate:spec': (next: ChartSpec) => {
         emitted.push(next)
         return wrapper.setProps({ spec: next })
@@ -50,14 +48,10 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('is not offered in the app yet', () => {
-  mountPanel(newSpec(1), chartTypes)
-  expect(wrapper.find('[data-test="type-BAR"]').exists()).toBe(true)
-  expect(wrapper.find('[data-test="type-PIVOT"]').exists()).toBe(false)
-  expect(wrapper.text()).not.toContain('透视表')
-  expect(chartTypes.validate(pivot, { fieldsOf: () => fields }).map((i) => `${i.path} ${i.reason}`)).toEqual([
-    'chartType INVALID_STRUCTURE',
-  ])
+it('is offered last, and its specs are valid', () => {
+  mountPanel(newSpec(1))
+  expect(wrapper.findAll('[data-test="type-picker"] .el-radio-button').at(-1)?.text()).toBe('透视表')
+  expect(chartTypes.validate(pivot, { fieldsOf: () => fields })).toEqual([])
 })
 
 it('switching from a table lists what was dropped', async () => {
@@ -106,10 +100,10 @@ describe('config panel', () => {
 describe('field zone', () => {
   it('shows 行, 列, 度量 and refuses a field that is already on the other side', async () => {
     const warning = vi.spyOn(ElMessage, 'warning').mockImplementation((() => {}) as never)
-    const zones = zonesOf(pivot, withPivot)
+    const zones = zonesOf(pivot)
     expect(zones.map((z) => z.label)).toEqual(['行', '列', '度量', '筛选'])
     wrapper = mount(FieldZone, {
-      props: { modelValue: zoneValueOf(pivot), fields, datasetId: 1, chartType: 'PIVOT', registry: withPivot, zones },
+      props: { modelValue: zoneValueOf(pivot), fields, datasetId: 1, chartType: 'PIVOT', zones },
     })
     expect(wrapper.emitted('issues')).toEqual([[[]]])
     wrapper.getComponent({ name: 'FieldPanel' }).vm.$emit('add', 101, 'series')
@@ -122,8 +116,8 @@ describe('field zone', () => {
     const counted: PivotChartSpec = { ...pivot, measures: [{ fieldId: 101, aggregation: 'COUNT_DISTINCT' }] }
     wrapper = mount(FieldZone, {
       props: {
-        modelValue: zoneValueOf(counted), fields, datasetId: 1, chartType: 'PIVOT', registry: withPivot,
-        zones: zonesOf(counted, withPivot),
+        modelValue: zoneValueOf(counted), fields, datasetId: 1, chartType: 'PIVOT',
+        zones: zonesOf(counted),
       },
     })
     const zone = (key: string) => wrapper.findAllComponents({ name: 'ChannelZone' }).find((z) => z.props('zone') === key)!
@@ -134,7 +128,7 @@ describe('field zone', () => {
   })
 
   it('removing a column drops its sort', () => {
-    const { spec, dropped } = applyZoneValue(pivot, { ...zoneValueOf(pivot), series: [] }, zonesOf(pivot, withPivot))
+    const { spec, dropped } = applyZoneValue(pivot, { ...zoneValueOf(pivot), series: [] }, zonesOf(pivot))
     expect(spec).toMatchObject({ series: [], sorts: [] })
     expect(dropped).toEqual(['sorts[0]'])
   })

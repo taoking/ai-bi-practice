@@ -41,7 +41,7 @@ afterEach(() => {
 describe('pie module (US-46)', () => {
   it('is registered under PIE, after KPI in the type picker', () => {
     expect(chartTypes.get('PIE')).toBe(pieModule)
-    expect(chartTypes.list().map((m) => m.type)).toEqual(['BAR', 'LINE', 'TABLE', 'KPI', 'PIE'])
+    expect(chartTypes.list().map((m) => m.type)).toEqual(['BAR', 'LINE', 'TABLE', 'KPI', 'PIE', 'PIVOT'])
     expect(pieModule.label).toBe('饼图')
     expect(pieModule.defaultOptions()).toEqual({ donut: false, showPercent: true })
   })

@@ -1,6 +1,5 @@
 // The pivot table chart type (US-53, CR-006): rows (`dimensions`) × columns (`series`) with
-// subtotals and totals computed by the database. Not registered yet: #440 adds it to
-// charts/index.ts and `CHART_TYPES` together with the component that draws `kind: 'pivot'`.
+// subtotals and totals computed by the database. Drawn by components/chart/PivotTable.vue.
 // No `crossFilter`: a pivot table cannot be clicked to filter others (US-64).
 import type { PivotChartSpec } from '../../api/types'
 import type { ChannelDef, ChartTypeModule } from '../types'
@@ -42,5 +41,6 @@ export const pivotModule: ChartTypeModule<PivotChartSpec> = {
   validate: () => [],
   render: renderPivot,
   drawsEmptyResult: (result) => result.truncated,
+  truncatedNotice: (result) => `只显示前 ${result.rowCount} 个组合；小计和总计按全部数据计算`,
   migrateFrom: migrateToPivot,
 }

@@ -15,4 +15,9 @@ describe('TruncatedNotice (US-25)', () => {
     await w.setProps({ rows: 50 })
     expect(w.text()).toBe('结果已截断，只显示前 50 行')
   })
+
+  it('shows the text it is given instead', () => {
+    const w = mount(TruncatedNotice, { props: { rows: 50, text: '只显示前 50 个组合' } })
+    expect(w.text()).toBe('只显示前 50 个组合')
+  })
 })

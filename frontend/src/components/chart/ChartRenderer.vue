@@ -9,6 +9,7 @@ import DataTable from './DataTable.vue'
 import EChart from './EChart.vue'
 import type { ChartInteraction } from './interaction'
 import KpiCard from './KpiCard.vue'
+import PivotTable from './PivotTable.vue'
 
 type DrawableOutput = Exclude<ChartRenderOutput, { kind: 'error' }>
 
@@ -35,7 +36,7 @@ const emit = defineEmits<{
 }>()
 
 /** Output kinds this component draws. */
-const KINDS: readonly string[] = ['echarts', 'table', 'kpi'] satisfies DrawableOutput['kind'][]
+const KINDS: readonly string[] = ['echarts', 'table', 'kpi', 'pivot'] satisfies DrawableOutput['kind'][]
 
 // Every new output, not just a new kind: the container resets its state for each output.
 watch(
@@ -70,6 +71,11 @@ watch(
   />
   <KpiCard
     v-else-if="output.kind === 'kpi'"
+    :output="output"
+    @rendered="emit('rendered')"
+  />
+  <PivotTable
+    v-else-if="output.kind === 'pivot'"
     :output="output"
     @rendered="emit('rendered')"
   />
