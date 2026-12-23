@@ -7,8 +7,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.ir.PivotLevel;
 import org.aibi.query.result.PivotTotals;
+import org.aibi.query.result.RowsSerializer;
 
 /**
  * Puts the levels of a pivot table together (架构 §2.6.5 step 6). Rows of two levels belong together when the ranks of the
@@ -20,12 +22,15 @@ import org.aibi.query.result.PivotTotals;
 final class PivotMatcher {
 
     /**
-     * Longest text, in code points, whose rank can be trusted when it comes with different texts. MariaDB sorts long text
-     * by its first 1024 bytes ({@code max_sort_length}), so longer values may share a rank without being the same group:
-     * 256 characters of 4 bytes, the most any character set needs.
+     * Longest text, in code points, that MariaDB sorts and ranks as a whole (MySQL too, with collations other than the
+     * {@code 0900} ones; not refused there yet, 架构 §2.6.5). It only looks at the first 1024 bytes
+     * ({@code max_sort_length}): 256 characters of 4 bytes, the most any character set needs. Of longer values with the same
+     * beginning, several may share a rank, one may have several, and the rows of a group need not be next to each other, so
+     * the end of the last group cannot be told either.
      */
     static final int MAX_RELIABLE_TEXT = 256;
 
+    private final DatabaseKind kind;
     private final List<PivotLevel> levels;
     private final List<LevelRows> results;
     private final PivotLevel finest;
@@ -33,10 +38,11 @@ final class PivotMatcher {
     /** Per dimension of the finest level: rank to value, the first one seen. */
     private final List<Map<Object, Object>> values = new ArrayList<>();
 
-    private PivotMatcher(List<PivotLevel> levels, List<LevelRows> results) {
+    private PivotMatcher(DatabaseKind kind, List<PivotLevel> levels, List<LevelRows> results) {
         if (levels.size() != results.size()) {
             throw new IllegalArgumentException(levels.size() + " levels but " + results.size() + " results");
         }
+        this.kind = kind;
         this.levels = levels;
         this.results = results;
         int position = 0;
@@ -48,22 +54,25 @@ final class PivotMatcher {
     }
 
     /**
+     * @param kind    the database the results are from
      * @param levels  in execution order, see {@link org.aibi.query.ir.PivotLevels#of}
      * @param results what each of them returned, in the same order; the column totals complete
      * @throws org.aibi.common.error.ApiException 502 {@code QUERY_FAILED} when the levels do not fit together
      */
-    static PivotRows match(List<PivotLevel> levels, List<LevelRows> results) {
-        return new PivotMatcher(levels, results).match();
+    static PivotRows match(DatabaseKind kind, List<PivotLevel> levels, List<LevelRows> results) {
+        return new PivotMatcher(kind, levels, results).match();
     }
 
     private PivotRows match() {
+        // First: with unreliable ranks not even the shown cells can be told.
+        collectValues();
         List<List<Object>> cells = shownCells();
         if (cells.isEmpty()) {
             // Nothing to show totals for. The grand total has a row even without data.
             return new PivotRows(List.of(), finestRows.truncated(), List.of());
         }
-        collectValues();
         List<List<Object>> cellRanks = cells.stream().map(row -> ranks(finest, row)).toList();
+        checkValuesDiffer(cellRanks);
         if (new HashSet<>(cellRanks).size() != cellRanks.size()) {
             throw ExecutionErrors.pivotMismatch();
         }
@@ -97,7 +106,7 @@ final class PivotMatcher {
 
     /**
      * The value of each rank: the finest level's, else that of the first level that has it (the column totals run first).
-     * Looks at every row read, shown or not: two long texts with one rank make all matching by it unreliable.
+     * Looks at every row read, shown or not: a long text makes all ranks of its dimension unreliable.
      */
     private void collectValues() {
         for (int d = 0; d < finest.projection().aggregated().dimensions().size(); d++) {
@@ -122,9 +131,42 @@ final class PivotMatcher {
         List<Object> ranks = ranks(level, row);
         for (int d = 0; d < ranks.size(); d++) {
             Object value = row.get(d);
+            if (kind == DatabaseKind.MARIADB && value instanceof String text && isLong(text)) {
+                throw ExecutionErrors.pivotLongText();
+            }
             Object known = values.get(position(level, d)).putIfAbsent(ranks.get(d), value);
+            // For the other databases, in case they do the same. Different short texts are spellings of one group.
             if (known instanceof String a && value instanceof String b && !a.equals(b) && (isLong(a) || isLong(b))) {
                 throw ExecutionErrors.pivotLongText();
+            }
+        }
+    }
+
+    /**
+     * No two ranks of a dimension may look the same to the client, which has no ranks: it would put the groups together, or
+     * one in place of the other. Date-times without their fractions, PostgreSQL's {@code infinity} (shown as null) next to a
+     * null, and integers beyond the precision of a JSON number can do that. Only what is returned counts: the cells and all
+     * columns.
+     */
+    private void checkValuesDiffer(List<List<Object>> cellRanks) {
+        List<Map<Object, Object>> rankByValue = new ArrayList<>();
+        values.forEach(v -> rankByValue.add(new HashMap<>()));
+        cellRanks.forEach(ranks -> checkValuesDiffer(finest, ranks, rankByValue));
+        for (int i = 0; i < levels.size(); i++) {
+            PivotLevel level = levels.get(i);
+            if (level.isColumnTotals()) {
+                results.get(i).rows().forEach(row -> checkValuesDiffer(level, ranks(level, row), rankByValue));
+            }
+        }
+    }
+
+    private void checkValuesDiffer(PivotLevel level, List<Object> ranks, List<Map<Object, Object>> rankByValue) {
+        for (int d = 0; d < ranks.size(); d++) {
+            int position = position(level, d);
+            Object seen = RowsSerializer.asParsed(values.get(position).get(ranks.get(d)));
+            Object known = rankByValue.get(position).putIfAbsent(seen, ranks.get(d));
+            if (known != null && !known.equals(ranks.get(d))) {
+                throw ExecutionErrors.pivotSameValue();
             }
         }
     }

@@ -96,11 +96,11 @@ public sealed interface Projection {
      * statement may return another spelling of the same group. The rank is not affected by the limit.
      *
      * <p>Known limit: MariaDB sorts {@code TEXT} columns by their first 1024 bytes ({@code max_sort_length}), in the
-     * character set of the column, so values that only differ after that share a rank. Looking for two rows with the same
-     * ranks does not find this: if the values are in different outer groups, as in {@code (east, prefix + X)} and
-     * {@code (west, prefix + Y)}, the ranks of the rows differ on every level. What shows it is one rank standing for
-     * different texts of which at least one is longer than 256 characters (1024 bytes at 4 bytes each); different texts
-     * alone may just be two spellings of the same group. {@code PivotMatcher} rejects such a result, not this class.
+     * character set of the column. Of values that only differ after that, several may share a rank, or one may have several
+     * ranks, and the rows of one value may come between those of another, depending on the collation. The ranks do not
+     * always show this, so {@code PivotMatcher} rejects every text of more than 256 characters (1024 bytes at 4 bytes each)
+     * from MariaDB; not this class. MySQL does the same with
+     * collations other than the {@code 0900} ones, which is still open (架构 §2.6.5).
      *
      * <p>Ranks are internal to the query module and never part of a response.
      */

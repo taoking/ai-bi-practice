@@ -91,7 +91,8 @@ public class QueryExecutor {
      * Runs the statements of a pivot table on one connection and one snapshot of the data
      * ({@link ReadOnlySession#withMetadataSnapshot}), then puts their rows together ({@link PivotMatcher}, 架构 §2.6.5).
      *
-     * <p>{@code timeout} is for all statements together: each is given what the ones before it left. Waiting for the
+     * <p>{@code timeout} is for all statements together: each is given what the ones before it left, and it is an error if the
+     * last one ends after it. Waiting for the
      * connection does not count, as for other queries.
      *
      * @param statements in execution order, see {@link org.aibi.query.ir.PivotLevels#of}
@@ -119,7 +120,7 @@ public class QueryExecutor {
             throw ExecutionErrors.of(e, datasource, source, role, timeout, null);
         }
         progress.accept(0);
-        return PivotMatcher.match(statements.stream().map(PivotStatement::level).toList(), results);
+        return PivotMatcher.match(datasource.kind(), statements.stream().map(PivotStatement::level).toList(), results);
     }
 
     private List<LevelRows> runPivot(Connection connection, DatasourceHandle datasource, List<PivotStatement> statements,
@@ -132,12 +133,19 @@ public class QueryExecutor {
                 throw ExecutionErrors.timedOut(timeout, null);
             }
             PivotLevel level = statement.level();
-            LevelRows rows = read(connection, datasource, statement.sql(), level.projection().outputs(),
-                    level.ir().limit(), Duration.ofNanos(left));
-            if (level.isColumnTotals() && rows.truncated()) {
+            List<Projection.Output> columns = level.projection().outputs();
+            LevelRows result = read(connection, datasource, statement.sql(), columns, level.ir().limit(),
+                    Duration.ofNanos(left),
+                    (rs, rows) -> new LevelRows(rows, rs.next() ? readRow(rs, columns, datasource) : null));
+            if (level.isColumnTotals() && result.truncated()) {
                 throw ExecutionErrors.pivotTooManyColumns();
             }
-            results.add(rows);
+            results.add(result);
+        }
+        // The database cancels a statement up to 3 seconds late (whole seconds, + 2), so the last one may have ended after
+        // the deadline.
+        if (deadline - System.nanoTime() <= 0) {
+            throw ExecutionErrors.timedOut(timeout, null);
         }
         return results;
     }
@@ -155,12 +163,19 @@ public class QueryExecutor {
 
     private ExecutionResult run(Connection connection, DatasourceHandle datasource, RenderedSql sql,
             List<Projection.Output> columns, int limit, Duration timeout) throws SQLException {
-        LevelRows result = read(connection, datasource, sql, columns, limit, timeout);
-        return new ExecutionResult(result.rows(), result.truncated());
+        // The row after the limit is not read: a value in it that cannot be read must not fail the rows that are shown.
+        return read(connection, datasource, sql, columns, limit, timeout,
+                (rs, rows) -> new ExecutionResult(rows, rs.next()));
     }
 
-    private LevelRows read(Connection connection, DatasourceHandle datasource, RenderedSql sql,
-            List<Projection.Output> columns, int limit, Duration timeout) throws SQLException {
+    /** What to make of the first {@code limit} rows; {@code rs} is on the last of them. */
+    @FunctionalInterface
+    private interface RowsEnd<T> {
+        T of(ResultSet rs, List<List<Object>> rows) throws SQLException;
+    }
+
+    private <T> T read(Connection connection, DatasourceHandle datasource, RenderedSql sql,
+            List<Projection.Output> columns, int limit, Duration timeout, RowsEnd<T> end) throws SQLException {
         try (PreparedStatement statement = ReadOnlySession.prepare(connection, sql.sql(), timeout)) {
             statement.setMaxRows(limit + 1);
             List<Object> params = sql.params();
@@ -176,7 +191,7 @@ public class QueryExecutor {
                 while (rows.size() < limit && rs.next()) {
                     rows.add(readRow(rs, columns, datasource));
                 }
-                return new LevelRows(rows, rs.next() ? readRow(rs, columns, datasource) : null);
+                return end.of(rs, rows);
             }
         }
     }

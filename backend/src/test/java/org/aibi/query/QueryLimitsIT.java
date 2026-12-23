@@ -11,6 +11,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -29,6 +30,7 @@ import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.Projection;
 import org.aibi.query.ir.QueryIr;
+import org.aibi.query.ir.SortKey;
 import org.aibi.query.ir.Source;
 import org.aibi.query.request.ChartQuery;
 import org.aibi.query.request.QueryContext;
@@ -151,6 +153,33 @@ class QueryLimitsIT {
         assertThat(result.rowCount()).isEqualTo(500);
         assertThat(result.truncated()).isTrue();
         assertThat(result.limit()).isEqualTo(500);
+    }
+
+    /** A value the driver cannot read in the row after the limit does not matter; within the limit it does. */
+    @Test
+    void theRowAfterTheLimitIsOnlyCounted() throws SQLException {
+        String table = "t461_zero_date";
+        SampleMysql.asSuperuser("DROP TABLE IF EXISTS sample." + table,
+                "CREATE TABLE sample." + table + " (id int, day date)", "SET sql_mode = ''",
+                "INSERT INTO sample." + table + " VALUES (1, '2026-01-01'), (2, '2026-01-02'), (3, '0000-00-00')");
+        try {
+            QueryContext ctx = new QueryContext(1, Role.EDITOR, QueryEntry.CHART_DATA);
+            QueryIr two = zeroDates(table, 2);
+
+            QueryResult result = queries.run(two, ctx);
+
+            assertThat(result.rows()).containsExactly(List.of(1L, LocalDate.of(2026, 1, 1)), List.of(2L, LocalDate.of(2026, 1, 2)));
+            assertThat(result.truncated()).isTrue();
+            assertThatThrownBy(() -> queries.run(zeroDates(table, 3), ctx)).isInstanceOf(ApiException.class);
+        } finally {
+            SampleMysql.asSuperuser("DROP TABLE sample." + table);
+        }
+    }
+
+    static QueryIr zeroDates(String table, int limit) {
+        return new QueryIr(mysql, new Source.Table("sample", table), new Projection.Detail(List.of(
+                ColumnRef.of("id", DataType.INTEGER), ColumnRef.of("day", DataType.DATE))), Condition.none(),
+                List.of(SortKey.asc(0)), limit);
     }
 
     // ---- timeout (US-26) ---------------------------------------------------------------------------

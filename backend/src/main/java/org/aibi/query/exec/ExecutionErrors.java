@@ -34,8 +34,8 @@ import org.postgresql.util.ServerErrorMessage;
  *   <li>{@code QUERY_BUSY}, {@code DATASOURCE_UNAVAILABLE}: the default message; the driver's text may name the
  *       host or hold the password and is not shown to anyone.</li>
  * </ul>
- * What a pivot table adds ({@link #pivotMismatch}, {@link #pivotLongText}, {@link #pivotTooManyColumns}) is the same for
- * every role and source.
+ * What a pivot table adds ({@link #pivotMismatch}, {@link #pivotLongText}, {@link #pivotSameValue},
+ * {@link #pivotTooManyColumns}) is the same for every role and source.
  *
  * <p>The exception keeps the {@code SQLException} as its cause for the log, which {@code LogSafeExceptions} redacts.
  */
@@ -47,7 +47,8 @@ final class ExecutionErrors {
     static final String READ_ONLY_MESSAGE = "只读模式下不允许写操作";
     static final String TIMEOUT_MESSAGE = "查询超时（%d 秒），请缩小范围";
     static final String PIVOT_MISMATCH_MESSAGE = "查询期间数据发生了变化，小计对不上，请重试";
-    static final String PIVOT_LONG_TEXT_MESSAGE = "维度里有超过 256 个字符的长文本，数据库可能把不同的值当成同一个，无法核对小计。请换用较短的字段做维度，或把这类值筛选掉";
+    static final String PIVOT_LONG_TEXT_MESSAGE = "维度里有超过 256 个字符的长文本，数据库无法可靠地区分和排序，不能画成透视表。请换用较短的字段做维度，或把这类值筛选掉";
+    static final String PIVOT_SAME_VALUE_MESSAGE = "维度里有多个分组显示为同一个值，不能画成透视表。请换一个字段做维度；日期时间字段可以加上时间粒度";
 
     private static final String PG_READ_ONLY_TRANSACTION = "25006";
     private static final int MYSQL_READ_ONLY_TRANSACTION = 1792;
@@ -92,9 +93,14 @@ final class ExecutionErrors {
         return new ApiException(ErrorCode.QUERY_FAILED, PIVOT_MISMATCH_MESSAGE);
     }
 
-    /** Like {@link #pivotMismatch}, but caused by long text that shares a rank: trying again would not help. */
+    /** Like {@link #pivotMismatch}, but caused by long text that has no reliable rank: trying again would not help. */
     static ApiException pivotLongText() {
         return new ApiException(ErrorCode.QUERY_FAILED, PIVOT_LONG_TEXT_MESSAGE);
+    }
+
+    /** Like {@link #pivotMismatch}, but caused by groups the client could not tell apart: trying again would not help. */
+    static ApiException pivotSameValue() {
+        return new ApiException(ErrorCode.QUERY_FAILED, PIVOT_SAME_VALUE_MESSAGE);
     }
 
     /** 422: the pivot table has more columns than {@link PivotLevels#MAX_COLUMNS}. */

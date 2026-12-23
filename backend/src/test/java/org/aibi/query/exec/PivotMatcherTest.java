@@ -3,10 +3,14 @@ package org.aibi.query.exec;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,6 +23,7 @@ import java.util.stream.IntStream;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.type.DataType;
+import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.PivotLevel;
@@ -122,7 +127,7 @@ class PivotMatcherTest {
 
     static PivotRows pivot(int rows, int columns, int limit, List<Fact> facts) {
         List<PivotLevel> levels = levels(rows, columns, limit);
-        return PivotMatcher.match(levels, query(levels, rows, facts));
+        return PivotMatcher.match(DatabaseKind.POSTGRESQL, levels, query(levels, rows, facts));
     }
 
     static PivotTotals totals(PivotRows result, int rowDimensionCount, boolean bySeries) {
@@ -247,7 +252,7 @@ class PivotMatcherTest {
     static void assertMismatch(int limit, int rowDimensionCount, boolean bySeries, UnaryOperator<List<List<Object>>> change) {
         List<PivotLevel> levels = levels(2, 1, limit);
         List<LevelRows> results = query(levels, 2, SALES);
-        PivotMatcher.match(levels, results);
+        PivotMatcher.match(DatabaseKind.POSTGRESQL, levels, results);
         int position = position(levels, rowDimensionCount, bySeries);
         PivotLevel level = levels.get(position);
         results.set(position, limited(level, change.apply(new ArrayList<>(groups(level, 2, SALES)))));
@@ -256,7 +261,11 @@ class PivotMatcherTest {
     }
 
     static void assertFails(List<PivotLevel> levels, List<LevelRows> results, String message) {
-        assertThatThrownBy(() -> PivotMatcher.match(levels, results)).isInstanceOfSatisfying(ApiException.class, e -> {
+        assertFails(DatabaseKind.POSTGRESQL, levels, results, message);
+    }
+
+    static void assertFails(DatabaseKind kind, List<PivotLevel> levels, List<LevelRows> results, String message) {
+        assertThatThrownBy(() -> PivotMatcher.match(kind, levels, results)).isInstanceOfSatisfying(ApiException.class, e -> {
             assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
             assertThat(e.getMessage()).isEqualTo(message);
             assertThat(e.details()).isNull();
@@ -340,7 +349,7 @@ class PivotMatcherTest {
         respell(levels, results, position(levels, 0, true), 0, 5L, "null column");
         respell(levels, results, position(levels, 1, true), 1, 1L, "Q1");
 
-        PivotRows result = PivotMatcher.match(levels, results);
+        PivotRows result = PivotMatcher.match(DatabaseKind.POSTGRESQL, levels, results);
 
         assertThat(result.rows()).startsWith(row("Aa", "a1", "q1", 1L), row("Aa", "a1", "Q2", 2L), row("Aa", "a2", "q3", 4L));
         assertThat(totals(result, 0, true).rows()).containsExactly(row("q1", 265L), row("Q2", 34L), row("q3", 84L),
@@ -350,7 +359,7 @@ class PivotMatcherTest {
         assertThat(totals(result, 2, false).rows()).startsWith(row("Aa", "a1", 3L), row("Aa", "a2", 4L));
     }
 
-    static final String LONG_TEXT = "维度里有超过 256 个字符的长文本，数据库可能把不同的值当成同一个，无法核对小计。请换用较短的字段做维度，或把这类值筛选掉";
+    static final String LONG_TEXT = "维度里有超过 256 个字符的长文本，数据库无法可靠地区分和排序，不能画成透视表。请换用较短的字段做维度，或把这类值筛选掉";
 
     /** Long texts of different regions that share a rank: no level has the same ranks twice. */
     static List<LevelRows> sharedRank(List<PivotLevel> levels, String east, String west) {
@@ -379,7 +388,7 @@ class PivotMatcherTest {
         assertFails(levels, sharedRank(levels, "short", "a".repeat(257)), LONG_TEXT);
         assertFails(levels, sharedRank(levels, "\uD83D\uDE00".repeat(256) + "X", "\uD83D\uDE00".repeat(256) + "Y"), LONG_TEXT);
         // The same long text is no problem.
-        PivotMatcher.match(levels, sharedRank(levels, prefix, prefix));
+        PivotMatcher.match(DatabaseKind.POSTGRESQL, levels, sharedRank(levels, prefix, prefix));
     }
 
     /** Up to 256 characters it is another spelling: counted in code points, not in {@code char}s. */
@@ -388,7 +397,7 @@ class PivotMatcherTest {
         List<PivotLevel> levels = levels(2, 1, 100);
         String emoji = "\uD83D\uDE00".repeat(255);
 
-        PivotRows result = PivotMatcher.match(levels, sharedRank(levels, emoji + "x", emoji + "X"));
+        PivotRows result = PivotMatcher.match(DatabaseKind.POSTGRESQL, levels, sharedRank(levels, emoji + "x", emoji + "X"));
 
         assertThat(result.rows()).extracting(r -> r.get(1)).containsOnly(emoji + "x");
     }
@@ -404,5 +413,110 @@ class PivotMatcherTest {
                 row("west", prefix + "Y", 2L, 2L, 1L)));
 
         assertFails(levels, results, LONG_TEXT);
+    }
+
+    /** On MariaDB no rank of a long text can be trusted, so neither a collision nor a second long text is needed. */
+    @Test
+    void mariaDbRefusesEveryLongText() {
+        List<PivotLevel> levels = levels(2, 1, 100);
+        String shortest = "a".repeat(257);
+
+        assertFails(DatabaseKind.MARIADB, levels, sharedRank(levels, shortest, shortest), LONG_TEXT);
+        PivotMatcher.match(DatabaseKind.MYSQL, levels, sharedRank(levels, shortest, shortest));
+        PivotMatcher.match(DatabaseKind.MARIADB, levels, sharedRank(levels, "a".repeat(256), "a".repeat(256)));
+
+        // Also when the limit leaves nothing to show, instead of the hint to raise it, and in the row after the limit.
+        List<PivotLevel> limited = levels(2, 1, 1);
+        List<Fact> facts = List.of(fact(1, "A", "a1", "q1"), fact(2, "A", shortest, "q1"));
+        assertFails(DatabaseKind.MARIADB, limited, query(limited, 2, facts), LONG_TEXT);
+        List<Fact> cut = List.of(fact(1, "A", shortest, "q1"), fact(2, "A", shortest, "q2"));
+        assertThat(PivotMatcher.match(DatabaseKind.MYSQL, limited, query(limited, 2, cut)).rows()).isEmpty();
+        assertFails(DatabaseKind.MARIADB, limited, query(limited, 2, cut), LONG_TEXT);
+    }
+
+    // ---- one rank per value -----------------------------------------------------------------------------------------
+
+    static final String SAME_VALUE = "维度里有多个分组显示为同一个值，不能画成透视表。请换一个字段做维度；日期时间字段可以加上时间粒度";
+
+    /** The results with the values of one dimension (position in the finest level) replaced by rank, on every level. */
+    static List<LevelRows> revalued(List<PivotLevel> levels, List<LevelRows> results, int rows, int dimension,
+            Map<Long, Object> values) {
+        List<LevelRows> changed = new ArrayList<>();
+        for (int i = 0; i < levels.size(); i++) {
+            PivotLevel level = levels.get(i);
+            int column = dimension < rows ? dimension : level.rowDimensionCount() + dimension - rows;
+            boolean has = dimension < rows ? dimension < level.rowDimensionCount() : level.bySeries();
+            UnaryOperator<List<Object>> change = row -> {
+                Object rank = row.get(level.projection().valueCount() + column);
+                List<Object> copy = new ArrayList<>(row);
+                if (values.containsKey(rank)) {
+                    copy.set(column, values.get(rank));
+                }
+                return copy;
+            };
+            LevelRows result = results.get(i);
+            changed.add(!has ? result : new LevelRows(result.rows().stream().map(change).toList(),
+                    result.truncated() ? change.apply(result.extraRow()) : null));
+        }
+        return changed;
+    }
+
+    static Map<Long, Object> ranked(Object first, Object second) {
+        Map<Long, Object> values = new HashMap<>();
+        values.put(1L, first);
+        values.put(2L, second);
+        return values;
+    }
+
+    @Test
+    void groupsTheClientCannotTellApartAreRefused() {
+        List<PivotLevel> levels = levels(2, 1, 100);
+        List<LevelRows> results = query(levels, 2, SALES);
+        LocalDateTime time = LocalDateTime.of(2026, 1, 1, 10, 0);
+        BigDecimal tenth = new BigDecimal("0.1");
+        List<Map<Long, Object>> same = List.of(ranked(null, null), ranked(time, time), ranked("x", "x"),
+                ranked(9007199254740992L, 9007199254740993L),
+                ranked(new BigInteger("18446744073709551614"), new BigInteger("18446744073709551615")),
+                ranked(tenth, tenth.add(new BigDecimal("1e-30"))));
+        List<Map<Long, Object>> different = List.of(ranked("", "null"), ranked(time, time.plusSeconds(1)), ranked("x", "X"),
+                ranked(9007199254740991L, 9007199254740992L), ranked(tenth, new BigDecimal("0.2")), ranked("1", 1L));
+
+        for (int dimension : List.of(0, 1, 2)) {
+            for (DatabaseKind kind : DatabaseKind.values()) {
+                same.forEach(v -> assertFails(kind, levels, revalued(levels, results, 2, dimension, v), SAME_VALUE));
+                different.forEach(v -> PivotMatcher.match(kind, levels, revalued(levels, results, 2, dimension, v)));
+            }
+        }
+    }
+
+    /** Groups that are not returned do no harm, but every column is, whether it has a cell or not. */
+    @Test
+    void onlyWhatIsReturnedHasToDiffer() {
+        List<PivotLevel> levels = levels(2, 1, 3);
+        List<LevelRows> results = query(levels, 2, SALES);
+        Map<Long, Object> lastOnes = new HashMap<>();
+        lastOnes.put(4L, "same");
+        lastOnes.put(5L, "same");
+
+        // Row group A alone is shown; B and C, ranks 2 and 3, are not.
+        Map<Long, Object> cutRegions = Map.of(2L, "same", 3L, "same");
+        assertThat(PivotMatcher.match(DatabaseKind.POSTGRESQL, levels, revalued(levels, results, 2, 0, cutRegions)).rows())
+                .hasSize(3);
+        // Columns 4 and 5 only have a total.
+        assertFails(levels, revalued(levels, results, 2, 2, lastOnes), SAME_VALUE);
+    }
+
+    /** What is wrong with the values explains a mismatch better than "try again". */
+    @Test
+    void theValuesAreCheckedBeforeTheLevelsAreMatched() {
+        List<PivotLevel> levels = levels(2, 1, 100);
+        List<LevelRows> results = query(levels, 2, SALES);
+        LevelRows regions = results.get(position(levels, 1, false));
+        results.set(position(levels, 1, false), new LevelRows(regions.rows().subList(1, regions.rows().size()), null));
+        assertFails(levels, results, MISMATCH);
+
+        assertFails(levels, revalued(levels, results, 2, 1, ranked("x", "x")), SAME_VALUE);
+        assertFails(DatabaseKind.MARIADB, levels, revalued(levels, results, 2, 1, ranked("a".repeat(300), "a".repeat(300))),
+                LONG_TEXT);
     }
 }

@@ -354,6 +354,22 @@ class QueryExecutorTest {
         verify(fake.query).close();
     }
 
+    /** Only whether there is a row after the limit counts, not what is in it: it may hold a value that cannot be read. */
+    @Test
+    void theRowAfterTheLimitIsNotReadForASingleStatement() throws SQLException {
+        RenderedSql sql = new RenderedSql("SELECT \"region\" FROM \"sample\".\"regions\"", List.of());
+        FakeConnection fake = new FakeConnection(sql.sql(), 3);
+        when(pools.borrow(3)).thenReturn(fake.connection);
+        ResultMapper mapper = mock(ResultMapper.class);
+        when(mapper.read(any(), anyInt(), any(), any(), any())).thenReturn("a", "b")
+                .thenThrow(new SQLException("Zero date value prohibited"));
+
+        ExecutionResult result = new QueryExecutor(pools, mapper).execute(HANDLE, sql, ONE_COLUMN, 2, TIMEOUT, Role.EDITOR,
+                TABLE);
+
+        assertThat(result).isEqualTo(new ExecutionResult(List.of(List.of("a"), List.of("b")), true));
+    }
+
     @Test
     void maxRowsIsOneEvenForALimitOfZero() throws SQLException {
         RenderedSql sql = new RenderedSql("SELECT \"region\" FROM \"sample\".\"regions\"", List.of());
@@ -504,6 +520,18 @@ class QueryExecutorTest {
         verify(fake.prepared.get(1)).setQueryTimeout(3);
         assertThat(fake.prepared).hasSizeLessThan(4);
         assertThat(fake.progress).last().isEqualTo(fake.prepared.size() + 1);
+    }
+
+    /** The database may let the last statement end late (架构 §2.6.5); the others are caught before the next one starts. */
+    @Test
+    void aPivotTableWhoseLastStatementEndsTooLateTimesOut() throws SQLException {
+        FakePivot fake = new FakePivot(1);
+        fake.millisPerStatement = 300;
+
+        assertThatThrownBy(() -> runPivot(fake, Duration.ofMillis(1050), Role.EDITOR, TABLE))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.QUERY_TIMEOUT));
+
+        assertThat(fake.progress).containsExactly(1, 2, 3, 4);
     }
 
     @Test

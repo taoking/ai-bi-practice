@@ -92,7 +92,7 @@ class PivotQueryIT {
     static final long ORDERS = 1;
     static final long INLINE = 2;
     static final long TABLE = 3;
-    static final String LONG_TEXT = "维度里有超过 256 个字符的长文本，数据库可能把不同的值当成同一个，无法核对小计。请换用较短的字段做维度，或把这类值筛选掉";
+    static final String LONG_TEXT = "维度里有超过 256 个字符的长文本，数据库无法可靠地区分和排序，不能画成透视表。请换用较短的字段做维度，或把这类值筛选掉";
 
     static final Map<DatabaseKind, Long> DATASOURCES = new EnumMap<>(DatabaseKind.class);
 
@@ -194,7 +194,8 @@ class PivotQueryIT {
         Optional<DatasetLookup.Dataset> dataset(long id) {
             List<DatasetLookup.Field> own = List.of(field(1, "region", DataType.STRING), field(2, "channel", DataType.STRING),
                     field(3, "note", DataType.STRING), field(4, "day", DataType.DATE), field(5, "amount", DataType.INTEGER),
-                    field(6, "customer", DataType.STRING));
+                    field(6, "customer", DataType.STRING), field(7, "moment", DataType.DATETIME),
+                    field(8, "code", DataType.INTEGER));
             if (id == ORDERS) {
                 List<String> names = List.of("region", "city", "product_code", "channel", "order_date", "order_id", "quantity",
                         "amount", "customer_name", "unit_price", "discount");
@@ -567,53 +568,136 @@ class PivotQueryIT {
 
     // ---- long text (MariaDB, max_sort_length) -----------------------------------------------------------------------------------
 
+    static final String PREFIX = "a".repeat(600);
+
+    /** Two regions with the same two long notes in three channels each. */
+    static void notes(DatabaseKind kind, String columnOptions, String prefix) throws SQLException {
+        String table = "sample.t437_notes";
+        List<String> rows = new ArrayList<>();
+        int amount = 1;
+        for (String region : List.of("r0", "r1")) {
+            for (String channel : List.of("app", "shop", "web")) {
+                for (String note : List.of("x", "y")) {
+                    rows.add("('" + region + "', '" + channel + "', '" + prefix + note + "', " + amount + ")");
+                    amount *= 2;
+                }
+            }
+        }
+        asSuperuser(kind, "DROP TABLE " + table, "CREATE TABLE " + table
+                + " (region varchar(20), channel varchar(20), note text " + columnOptions + ", amount int)",
+                "INSERT INTO " + table + " VALUES " + String.join(", ", rows));
+        if (kind == DatabaseKind.POSTGRESQL) {
+            asSuperuser(kind, "GRANT SELECT ON " + table + " TO " + SamplePg.READER);
+        }
+    }
+
+    QueryResult runNotes(DatabaseKind kind, int limit) {
+        Setup setup = new Setup(kind);
+        setup.table = "t437_notes";
+        return setup.run(spec(TABLE, dim(1, 3), dim(2), measure(5, "SUM"), ", \"limit\": " + limit));
+    }
+
+    static List<String> collations(DatabaseKind kind) {
+        String utf8 = "CHARACTER SET utf8mb4 COLLATE ";
+        return switch (kind) {
+            case POSTGRESQL -> List.of("");
+            // The default of MySQL 8. Collations with PAD SPACE are cut off after 1024 bytes as well, see 架构 §2.6.5.
+            case MYSQL -> List.of(utf8 + "utf8mb4_0900_ai_ci");
+            case MARIADB -> List.of("", utf8 + "utf8mb4_unicode_ci", utf8 + "utf8mb4_general_ci", "CHARACTER SET utf16");
+        };
+    }
+
     /**
-     * Two notes that differ after 1024 bytes, in different regions: MariaDB gives both the same rank, although no level has
-     * the same ranks twice. That must not show one of them as the other. The other databases rank them apart.
+     * The notes only differ after 1024 bytes (in the character set that sorting uses). MariaDB then ranks two notes alike, or
+     * one note differently, or mixes the rows of two groups, so that a group cut by the limit looks complete. It refuses them
+     * whatever the limit; the others show whole groups.
      */
     @ParameterizedTest
     @EnumSource(DatabaseKind.class)
-    void longTextsWithTheSameRankAreNotMixedUp(DatabaseKind kind) throws SQLException {
-        String prefix = "a".repeat(1100);
-        notes(kind, "", prefix);
-        assertLongTexts(kind, prefix, kind == DatabaseKind.MARIADB);
-        if (kind == DatabaseKind.MARIADB) {
-            // 512 characters of 2 bytes, but just over 512 bytes in UTF-8.
-            String shorter = "a".repeat(512);
-            notes(kind, "CHARACTER SET utf16", shorter);
-            assertLongTexts(kind, shorter, true);
-            // The longest text that always fits: 256 characters of up to 4 bytes.
-            String longest = "\uD83D\uDE00".repeat(255);
-            notes(kind, "CHARACTER SET utf8mb4 COLLATE utf8mb4_bin", longest);
-            assertLongTexts(kind, longest, false);
+    void longTextsAreRefusedOnMariaDbButNotOnTheOthers(DatabaseKind kind) throws SQLException {
+        for (String options : collations(kind)) {
+            for (String prefix : List.of(PREFIX, "a".repeat(1100), "\u4e2d".repeat(300))) {
+                notes(kind, options, prefix);
+                List<List<Object>> expected = new ArrayList<>();
+                int bit = 0;
+                for (String region : List.of("r0", "r1")) {
+                    for (String note : List.of("x", "y")) {
+                        for (int channel = 0; channel < 3; channel++) {
+                            expected.add(row(region, prefix + note, List.of("app", "shop", "web").get(channel),
+                                    1L << (bit + 2 * channel + (note.equals("y") ? 1 : 0))));
+                        }
+                    }
+                    bit += 6;
+                }
+                for (int limit : List.of(1, 2, 3, 4, 7, 11, 100)) {
+                    String what = options + " limit " + limit;
+                    if (kind == DatabaseKind.MARIADB) {
+                        ApiException e = catchThrowableOfType(ApiException.class, () -> runNotes(kind, limit));
+                        assertThat(e).as(what).isNotNull();
+                        assertThat(e.code()).as(what).isEqualTo(ErrorCode.QUERY_FAILED);
+                        assertThat(e.getMessage()).as(what).isEqualTo(LONG_TEXT);
+                        assertThat(e.details()).as(what).isNull();
+                    } else {
+                        assertThat(runNotes(kind, limit).rows()).as(what)
+                                .isEqualTo(expected.subList(0, limit >= 12 ? 12 : limit / 3 * 3));
+                    }
+                }
+            }
         }
     }
 
-    static void notes(DatabaseKind kind, String charset, String prefix) throws SQLException {
+    /** 256 characters of 4 bytes, the longest that MariaDB still sorts as a whole. */
+    @ParameterizedTest
+    @EnumSource(DatabaseKind.class)
+    void textsUpTo256CharactersWorkEverywhere(DatabaseKind kind) throws SQLException {
+        notes(kind, kind == DatabaseKind.POSTGRESQL ? "" : "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+                "\uD83D\uDE00".repeat(255));
+
+        assertThat(runNotes(kind, 100).rows()).hasSize(12);
+        assertThat(runNotes(kind, 5).rows()).hasSize(3);
+    }
+
+    // ---- groups that look the same ------------------------------------------------------------------------------------------------
+
+    static final String SAME_VALUE = "维度里有多个分组显示为同一个值，不能画成透视表。请换一个字段做维度；日期时间字段可以加上时间粒度";
+
+    @ParameterizedTest
+    @EnumSource(DatabaseKind.class)
+    void groupsShownAsTheSameValueAreRefused(DatabaseKind kind) throws SQLException {
         String table = "sample.t437_notes";
-        if (!charset.isEmpty()) {
-            asSuperuser(kind, "DELETE FROM " + table, "ALTER TABLE " + table + " MODIFY note text " + charset);
+        String type = kind == DatabaseKind.POSTGRESQL ? "timestamp(6)" : "datetime(6)";
+        asSuperuser(kind, "DROP TABLE " + table,
+                "CREATE TABLE " + table + " (region varchar(20), moment " + type + ", code bigint, day date, amount int)",
+                "INSERT INTO " + table + " VALUES ('a', '2026-01-01 10:00:00.1', 9007199254740992, NULL, 1),"
+                        + " ('b', '2026-01-01 10:00:00.2', 9007199254740993, "
+                        + (kind == DatabaseKind.POSTGRESQL ? "'infinity'" : "'2026-01-01'") + ", 2)");
+        if (kind == DatabaseKind.POSTGRESQL) {
+            asSuperuser(kind, "GRANT SELECT ON " + table + " TO " + SamplePg.READER);
         }
-        asSuperuser(kind, "DELETE FROM " + table, "INSERT INTO " + table + " VALUES ('east', 'web', '" + prefix + "x', 1), "
-                + "('west', 'web', '" + prefix + "y', 2)");
-    }
-
-    void assertLongTexts(DatabaseKind kind, String prefix, boolean refused) {
         Setup setup = new Setup(kind);
         setup.table = "t437_notes";
-        String spec = spec(TABLE, dim(1, 3), dim(2), measure(5, "SUM"), "");
-        if (refused) {
-            for (Role role : Role.values()) {
-                ApiException e = setup.failure(spec, role);
-                assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
-                assertThat(e.getMessage()).isEqualTo(LONG_TEXT);
-                assertThat(e.details()).isNull();
-            }
-            return;
+
+        // As rows and as columns: fractions of a second, and integers that are one number in JSON.
+        for (String spec : List.of(spec(TABLE, dim(7), "", measure(5, "SUM"), ""),
+                spec(TABLE, dim(1), dim(7), measure(5, "SUM"), ""), spec(TABLE, dim(1, 8), "", measure(5, "SUM"), ""),
+                spec(TABLE, dim(1), dim(8), measure(5, "SUM"), ""))) {
+            assertSameValue(setup.failure(spec, Role.VIEWER));
         }
-        QueryResult result = setup.run(spec);
-        assertThat(result.rows()).containsExactly(row("east", prefix + "x", "web", 1L), row("west", prefix + "y", "web", 2L));
-        assertThat(totals(result, 2, false).rows()).containsExactly(row("east", prefix + "x", 1L), row("west", prefix + "y", 2L));
+        String days = spec(TABLE, dim(4), "", measure(5, "SUM"), "");
+        if (kind == DatabaseKind.POSTGRESQL) {
+            assertSameValue(setup.failure(days, Role.EDITOR));
+        } else {
+            assertThat(setup.run(days).rows()).hasSize(2);
+        }
+        // What the message suggests helps.
+        assertThat(setup.run(spec(TABLE, "{\"fieldId\": 7, \"timeGrain\": \"DAY\"}", "", measure(5, "SUM"), "")).rows())
+                .containsExactly(row(LocalDate.of(2026, 1, 1), 3L));
+    }
+
+    static void assertSameValue(ApiException e) {
+        assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+        assertThat(e.getMessage()).isEqualTo(SAME_VALUE);
+        assertThat(e.details()).isNull();
     }
 
     // ---- timing (PRD §12.1, on demand) ----------------------------------------------------------------------------------------------
