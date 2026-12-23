@@ -1,10 +1,11 @@
 // The chart type module interface (架构 §3.5, PRD US-41). One module per chart type, in
 // charts/<type>/; editors and renderers use them only through charts/registry.ts.
-import type { EChartsOption } from 'echarts'
+import type { EChartsOption, SeriesOption } from 'echarts'
 import type { Component } from 'vue'
 import type { CellValue, ChartSpec, ChartType, DataType, QueryResult, ResultColumn } from '../api/types'
 import type { ChannelKey, TableMode } from '../spec/rules'
 import type { SpecField, SpecIssue } from '../spec/validate'
+import type { ChartPicker, ChartPoint } from './crossFilter'
 
 /** The spec type of one chart type, e.g. `ChartSpecOf<'BAR'>` = `BarChartSpec`. */
 export type ChartSpecOf<T extends ChartType> = Extract<ChartSpec, { chartType: T }>
@@ -113,6 +114,18 @@ export interface ChartTypeModule<S extends ChartSpec = ChartSpec> {
    * KPI card shows "—", US-45). Otherwise the container shows "没有数据" (US-47).
    */
   drawsEmptyResult?: boolean
+  /**
+   * What a click on the drawn `result` selects, to filter other charts by (US-64, CR-006). Absent:
+   * the type cannot be clicked. `spec` and `result` are those `render` got.
+   */
+  crossFilter?(spec: S, result: QueryResult): ChartPicker
+  /**
+   * ECharts types with `crossFilter`: the series of `render`'s option as drawn while the chart can
+   * be clicked, with the selected points standing out (`isSelected` `null`: none is). EChart.vue
+   * merges the result into the chart, so every series property that depends on `isSelected` must be
+   * set in both cases.
+   */
+  clickableSeries?(option: EChartsOption, isSelected: ((point: ChartPoint) => boolean) | null): SeriesOption[]
   /** Switching chart type: carry over what fits from `prev`, list in `dropped` what did not. */
   migrateFrom(prev: ChartSpec): { spec: S; dropped: string[] }
 }

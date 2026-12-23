@@ -1,11 +1,12 @@
 // The bar chart type (US-43): X dimension, 1～5 measures or one measure split by a series
 // dimension; vertical / horizontal, grouped / stacked, legend, value labels.
 import type { BarChartSpec } from '../../api/types'
+import { cartesianPicker } from '../cartesian/crossFilter'
 import { migrateToCartesian, sameType } from '../cartesian/migrate'
 import { CARTESIAN_CHANNELS } from '../cartesian/option'
 import type { ChartTypeModule } from '../types'
 import { BarIcon } from './icon'
-import { BAR_DEFAULTS, renderBar } from './render'
+import { BAR_DEFAULTS, clickableBars, renderBar } from './render'
 
 export const barModule: ChartTypeModule<BarChartSpec> = {
   type: 'BAR',
@@ -38,6 +39,8 @@ export const barModule: ChartTypeModule<BarChartSpec> = {
   // R5 (channel counts) and R16 (series → one measure) are contract rules, checked by spec/validate.ts.
   validate: () => [],
   render: renderBar,
+  crossFilter: (_spec, result) => cartesianPicker(result, { timeOrder: false }),
+  clickableSeries: clickableBars,
   migrateFrom(prev) {
     const same = sameType<BarChartSpec>(prev, 'BAR')
     if (same) return { spec: same, dropped: [] }
