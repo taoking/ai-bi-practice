@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ElDatePicker, ElInput, ElOption, ElSelect } from 'element-plus'
+import { ApiError } from '../../../api/errors'
 import type { DatasetField, Filter, FilterOperator, ScalarValue } from '../../../api/types'
 import { OPERATORS_BY_TYPE } from '../../../spec/rules'
 import { ordersDataset } from '../../../test/fixtures/datasets'
@@ -154,6 +155,32 @@ describe('FilterControl (US-35, US-40, US-52)', () => {
       expect(wrapper.get('[data-test="filter-candidates-error"]').text()).toContain('可直接输入后回车添加')
       listSelect.vm.$emit('update:modelValue', ['手输值'])
       expect(wrapper.emitted('values')?.at(-1)).toEqual([['手输值']])
+    })
+
+    it('shows the error code and request ID of a failed fetch, also over a truncated list (#416)', async () => {
+      vi.useFakeTimers()
+      api.listDatasetFieldValues.mockResolvedValueOnce({ values: ['华东'], truncated: true })
+      mountFilter({ fieldId: 101, operator: 'IN', values: [] })
+      const listSelect = wrapper.findAllComponents(ElSelect)[1]
+      listSelect.vm.$emit('visible-change', true)
+      await flushPromises()
+
+      api.listDatasetFieldValues.mockRejectedValueOnce(
+        new ApiError(502, {
+          code: 'QUERY_FAILED',
+          message: 'SQL 数据集查询失败（数据库错误码 22P02），请联系管理员处理',
+          requestId: 'req-416-editor',
+        }),
+      )
+      ;(listSelect.props('remoteMethod') as (q: string) => void)('华')
+      await vi.advanceTimersByTimeAsync(250)
+      await flushPromises()
+
+      const error = wrapper.get('[data-test="filter-candidates-error"]')
+      expect(error.text()).toContain('候选值加载失败：SQL 数据集查询失败（数据库错误码 22P02），请联系管理员处理')
+      expect(error.get('[data-testid="request-id"]').text()).toBe('req-416-editor')
+      expect(error.text()).toContain('可直接输入后回车添加')
+      expect(wrapper.find('[data-test="filter-candidates-truncated"]').exists()).toBe(false)
     })
 
     it('aborts in-flight candidate request on unmount', async () => {

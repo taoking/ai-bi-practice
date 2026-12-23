@@ -34,9 +34,12 @@ import type {
   ScalarValue,
 } from '../../api/types'
 import { normalizeSearch } from '../../composables/useList'
+import { describeCandidateError } from '../../utils/candidateError'
 import { DATA_TYPE_LABELS } from '../../utils/format'
 import { handleApiError } from '../../utils/handleError'
 import { NAME_MAX } from '../../views/datasources/validation'
+import type { ChartError } from '../chart/ChartContainer.vue'
+import ErrorNotice from '../common/ErrorNotice.vue'
 import {
   canFilterBeMultiple,
   cloneFilters,
@@ -91,6 +94,7 @@ const datasetDetailControllers = new Map<number, AbortController>()
 const candidates = ref<ScalarValue[]>([])
 const candidatesLoading = ref(false)
 const candidatesTruncated = ref(false)
+const candidatesError = ref<ChartError | null>(null)
 let candidateTimer: ReturnType<typeof setTimeout> | null = null
 let candidateController: AbortController | null = null
 
@@ -108,6 +112,7 @@ function resetCandidates(): void {
   cancelCandidates()
   candidates.value = []
   candidatesTruncated.value = false
+  candidatesError.value = null
   defaultInputWarning.value = null
 }
 
@@ -389,6 +394,7 @@ async function fetchDefaultCandidates(q: string): Promise<void> {
   const c = new AbortController()
   candidateController = c
   candidatesLoading.value = true
+  candidatesError.value = null
   try {
     const res = await listDatasetFieldValues(f.datasetId, f.fieldId, q ? { q } : {}, c.signal)
     if (candidateController !== c) return
@@ -396,6 +402,7 @@ async function fetchDefaultCandidates(q: string): Promise<void> {
     candidatesTruncated.value = res.truncated
   } catch (e) {
     if (candidateController !== c || isAbortError(e)) return
+    candidatesError.value = describeCandidateError(e)
   } finally {
     if (candidateController === c) {
       candidatesLoading.value = false
@@ -530,6 +537,8 @@ function validateAll(): boolean {
 
   validationErrors.value = nextErrors
   if (firstInvalidId !== null) {
+    // Candidates and their error belong to the filter that was selected.
+    if (selectedId.value !== firstInvalidId) resetCandidates()
     selectedId.value = firstInvalidId
     return false
   }
@@ -802,8 +811,20 @@ function handleSave(): void {
                   :label="formatFilterOptionLabel(opt)"
                 />
               </el-select>
+              <!-- Error first: a failed search keeps the previous, possibly truncated, list. -->
+              <div
+                v-if="candidatesError"
+                class="filter-config__hint filter-config__hint--error"
+                data-test="filter-default-error"
+              >
+                <ErrorNotice
+                  :message="candidatesError.message"
+                  :request-id="candidatesError.requestId"
+                />
+                可直接输入后回车添加
+              </div>
               <span
-                v-if="candidatesTruncated"
+                v-else-if="candidatesTruncated"
                 class="filter-config__hint"
               >
                 候选值过多，可输入关键词搜索或直接输入后回车
@@ -938,6 +959,11 @@ function handleSave(): void {
 
 .filter-config__hint--warn {
   color: var(--el-color-warning);
+}
+
+.filter-config__hint--error {
+  color: var(--el-color-danger);
+  overflow-wrap: anywhere;
 }
 
 .filter-config__list {
