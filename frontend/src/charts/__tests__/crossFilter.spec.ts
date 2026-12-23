@@ -107,6 +107,36 @@ describe('what cannot be clicked (CR-006 §3.2)', () => {
     expect(pick('BAR', oneValue(column, value), mark(0, 0))?.[0].value).toBe(value)
   })
 
+  // The backend writes absent grains and aggregations as `null`; the generated types do not allow it.
+  describe('with columns as the backend sends them (`null`, not a missing key)', () => {
+    const wire = (dataType: string, value: CellValue) =>
+      resultOf(
+        [
+          { key: 'd0', kind: 'DIMENSION', fieldId: 5, label: '时间', dataType, aggregation: null, timeGrain: null },
+          { ...amount, timeGrain: null },
+        ] as unknown as ResultColumn[],
+        [[value, 1]],
+      )
+    const types: [ChartType, ChartPoint][] = [
+      ['BAR', mark(0, 0)],
+      ['LINE', mark(0, 0)],
+      ['PIE', mark(0, 0)],
+      ['TABLE', cell(0, 'd0')],
+    ]
+
+    it.each(types)('%s: a date-time without a grain cannot be clicked nor offered', (type, point) => {
+      const result = wire('DATETIME', '2026-01-01T08:00:00')
+      expect(pick(type, result, point)).toBeNull()
+      expect(chartTypes.crossFilterFields(spec(type), result)).toEqual([])
+    })
+
+    it.each(types)('%s: a date without a grain can, and its condition has no `timeGrain` key', (type, point) => {
+      const result = wire('DATE', '2026-01-05')
+      expect(pick(type, result, point)).toStrictEqual([{ fieldId: 5, value: '2026-01-05' }])
+      expect(chartTypes.crossFilterFields(spec(type), result)).toStrictEqual([{ fieldId: 5 }])
+    })
+  })
+
   it('leaves out only the field that cannot be a condition; one bad value blocks the whole point', () => {
     const decimalX = resultOf([{ ...region, dataType: 'DECIMAL' }, lineMonthSeries.columns[1], amount], [[1.5, '华东', 1]])
     expect(pick('BAR', decimalX, mark(0, 0))).toEqual([{ fieldId: 101, value: '华东' }])

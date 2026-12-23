@@ -324,6 +324,21 @@ describe('DataTable clicks (US-64)', () => {
     expect(w.emitted('point-click')).toEqual([[point(1)], [point(1)]])
   })
 
+  it('gives blank cells a name and a visible area, only while they can be clicked', async () => {
+    const blankRows: CellValue[][] = [[1, 'r1'], [2, ''], [3, '  '], [4, 'r4']]
+    const w = mountTable({ rows: blankRows, interaction })
+    await flushPromises()
+    const button = (row: number) => cellAt(w, row, 1).get('[role="button"]')
+    expect([1, 2, 3].map((row) => button(row).attributes('aria-label'))).toEqual(['空字符串', '空白字符', undefined])
+    expect([1, 2, 3].map((row) => button(row).classes().includes('data-table__blank'))).toEqual([true, true, false])
+    await button(1).trigger('keydown', { key: 'Enter' })
+    expect(w.emitted('point-click')).toEqual([[point(1)]])
+
+    await w.setProps({ interaction: null })
+    expect(w.find('.data-table__blank').exists()).toBe(false)
+    expect(w.find('td [aria-label]').exists()).toBe(false)
+  })
+
   it('reports the row of the result, not of the sorted page', async () => {
     const w = mountTable({ interaction })
     await flushPromises()

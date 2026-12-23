@@ -209,7 +209,11 @@ function cellClass({ row, column }: { row: TableRecord; column: { property: stri
 function buttonAttrs(row: TableRecord, columnKey: string): Record<string, unknown> {
   const point = clickablePoint(row, columnKey)
   if (!point) return {}
+  // Blank text has no width to show the focus on, and gives the button no name.
+  const value = row[columnKey]
+  const blank = typeof value === 'string' && value.trim() === ''
   return {
+    ...(blank ? { class: 'data-table__blank', 'aria-label': value === '' ? '空字符串' : '空白字符' } : {}),
     role: 'button',
     tabindex: 0,
     'aria-pressed': props.interaction?.isSelected?.(point) ?? false,
@@ -307,6 +311,13 @@ function onCellClick(row: TableRecord, column: { property: string }): void {
 
 .data-table__null {
   color: var(--el-text-color-placeholder);
+}
+
+.data-table__blank {
+  display: block;
+  box-sizing: border-box;
+  height: 1.4em;
+  border: 1px dashed var(--el-border-color);
 }
 
 .data-table__table :deep(.data-table__cell--clickable) {
