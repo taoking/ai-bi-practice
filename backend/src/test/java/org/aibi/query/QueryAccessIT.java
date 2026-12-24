@@ -164,7 +164,7 @@ class QueryAccessIT {
         softly.assertAll();
     }
 
-    /** What saving a chart will call (#488). */
+    /** What saving a chart calls. */
     @Test
     void aSpecToSaveNeedsAGrant() throws Exception {
         JsonNode spec = requests(tableDataset(), "BAR").spec();

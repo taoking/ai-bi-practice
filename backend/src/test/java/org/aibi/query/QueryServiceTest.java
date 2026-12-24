@@ -30,6 +30,7 @@ import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.NotFoundDetails;
 import org.aibi.common.error.ValidationFailedException;
+import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.ConnectionIdentity;
@@ -899,6 +900,7 @@ class QueryServiceTest {
     // ---- chart specs (US-20, US-21, US-40, US-52): validateSpec & ChartQuery --------------------
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final CurrentUser EDITOR = new CurrentUser(7, Role.EDITOR);
 
     private static JsonNode lineSeriesSpec(Long limit) {
         String limitPart = limit == null ? "" : ", \"limit\": " + limit;
@@ -914,7 +916,7 @@ class QueryServiceTest {
     void validateSpecReturnsResolvedSpecWithTypesAndReferencedFields() {
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
 
-        ResolvedSpec resolved = service.validateSpec(lineSeriesSpec(null));
+        ResolvedSpec resolved = service.validateSpec(lineSeriesSpec(null), EDITOR);
 
         assertThat(resolved.chartType()).isEqualTo(ChartType.LINE);
         assertThat(resolved.datasetId()).isEqualTo(DATASET);
@@ -1059,7 +1061,7 @@ class QueryServiceTest {
                  "measures": [{"fieldId": 103, "aggregation": "SUM"}]}
                 """.formatted(DATASET));
 
-        ResolvedSpec resolved = service.validateSpec(pie);
+        ResolvedSpec resolved = service.validateSpec(pie, EDITOR);
         assertThat(resolved.chartType()).isEqualTo(ChartType.PIE);
 
         QueryResult result = service.run(ChartQuery.preview(pie), editor(QueryEntry.CHART_PREVIEW));

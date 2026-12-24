@@ -146,18 +146,6 @@ public class QueryService {
     }
 
     /**
-     * Parses and validates a chart spec (rules R1～R19, 架构 §2.6.1) without executing it and without asking for the
-     * right to use its datasource. Goes away once the chart module calls {@link #validateSpec(JsonNode, CurrentUser)}
-     * (#486); do not add callers.
-     *
-     * @throws ApiException 422 {@code CHART_SPEC_INVALID} with {@link org.aibi.query.spec.SpecError} details
-     */
-    public ResolvedSpec validateSpec(JsonNode spec) {
-        ChartSpec parsed = ChartSpecParser.parse(spec, AVAILABLE_CHART_TYPES);
-        return SpecValidator.validate(parsed, datasets, properties.maxRows());
-    }
-
-    /**
      * Parses and validates the chart spec that {@code user} is about to save (rules R1～R19, 架构 §2.6.1) without
      * executing it. Always needs the right to use the datasource (架构 §2.14.3).
      *
