@@ -80,7 +80,7 @@ import { takeReturnedChart } from '../../router/chartReturn'
 import { useAuthStore } from '../../stores/auth'
 import { DASHBOARD_PUBLISH_NOTICE } from '../../utils/datasourceAccess'
 import { formatDateTime } from '../../utils/format'
-import { handleApiError } from '../../utils/handleError'
+import { handleApiError, showErrorToast } from '../../utils/handleError'
 import { checkDescription, checkName, DESCRIPTION_MAX, NAME_MAX } from '../datasources/validation'
 import { confirmDeleteDashboard, explainDashboardDeleteError } from './dashboardLabels'
 
@@ -430,7 +430,14 @@ async function handleAppendNewChart(loaded: Dashboard, chartId: Id): Promise<voi
     }
     const kept = showSaveError(e, body) && (await keepRefusedChart(chartId))
     if (kept || disposed || props.dashboardId !== loaded.id) return
-    refusedItems.value = []
+    if (refusedItems.value.length > 0) {
+      // The list goes by the draft, which loses the chart: say once why it was not added.
+      showErrorToast({
+        message: `新图表没有加到仪表盘。${refusedItems.value.join('；')}`,
+        requestId: isApiError(e) ? e.requestId : undefined,
+      })
+      refusedItems.value = []
+    }
     draftLayout.value = cloneLayout(loaded.layout)
   } finally {
     saving.value = false

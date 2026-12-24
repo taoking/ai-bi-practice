@@ -106,6 +106,7 @@ const ui = vi.hoisted(() => ({
   warning: vi.fn(),
   confirm: vi.fn(),
   handleApiError: vi.fn(),
+  showErrorToast: vi.fn(),
   push: vi.fn(),
   replace: vi.fn(),
 }))
@@ -114,7 +115,10 @@ vi.mock('element-plus', async (importOriginal) => ({
   ElMessage: { info: ui.info, success: ui.success, warning: ui.warning },
   ElMessageBox: { confirm: ui.confirm },
 }))
-vi.mock('../../../utils/handleError', () => ({ handleApiError: ui.handleApiError }))
+vi.mock('../../../utils/handleError', () => ({
+  handleApiError: ui.handleApiError,
+  showErrorToast: ui.showErrorToast,
+}))
 vi.mock('vue-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-router')>()),
   useRoute: () => routeState,
@@ -816,7 +820,7 @@ describe('DashboardView: publishing filters and cross filters, no usage grant (U
 
   function refuseSave(...fieldErrors: FieldError[]): void {
     api.updateDashboard.mockRejectedValueOnce(
-      new ApiError(400, { code: 'VALIDATION_FAILED', message: '请求参数不合法', fieldErrors }),
+      new ApiError(400, { code: 'VALIDATION_FAILED', message: '请求参数不合法', requestId: 'req-refused', fieldErrors }),
     )
     ui.handleApiError.mockImplementationOnce(
       (e: ApiError, options?: { onFieldErrors?: (errors: Record<string, string>, e: ApiError) => void }) =>
@@ -923,12 +927,16 @@ describe('DashboardView: publishing filters and cross filters, no usage grant (U
     )
   })
 
-  it('takes the new chart out again when it cannot be read', async () => {
+  it('takes the new chart out again when it cannot be read, and gives both reasons', async () => {
     const gone = new ApiError(404, { code: 'NOT_FOUND', message: '图表不存在' })
     api.getChart.mockImplementation((id: number) => (id === 30 ? Promise.reject(gone) : Promise.resolve(savedBarChart)))
-    refuseSave({ field: 'layout[3].chartId', code: 'NOT_FOUND', message: '图表不存在' })
+    refuseSave(notGranted('filters[0].excludedChartIds', '请排除新加的图表'), notGranted('layout[1].crossFilter.fields', '不能开启联动'))
     await mountReturn()
     expect(ui.handleApiError).toHaveBeenCalledWith(gone)
+    expect(ui.showErrorToast).toHaveBeenCalledExactlyOnceWith({
+      message: '新图表没有加到仪表盘。第 1 个筛选器「区域」：请排除新加的图表；第 2 张图表「订单明细表」的联动：不能开启联动',
+      requestId: 'req-refused',
+    })
     expect(find('refused-items').exists()).toBe(false)
     expect(wrapper.getComponent(DashboardGrid).props('modelValue')).toEqual(salesDashboard.layout)
   })
