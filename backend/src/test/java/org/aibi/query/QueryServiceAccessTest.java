@@ -15,6 +15,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.ZoneId;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Optional;
 
@@ -50,7 +51,10 @@ import org.aibi.query.request.SqlDryRunQuery;
 import org.aibi.query.request.SqlFieldInferenceQuery;
 import org.aibi.query.request.TablePreviewQuery;
 import org.aibi.query.spec.ChartSpecErrorReason;
+import org.aibi.query.spec.ChartSpecParser;
+import org.aibi.query.spec.ChartType;
 import org.aibi.query.spec.SpecError;
+import org.aibi.query.spec.SpecValidator;
 import org.aibi.query.spi.DatasetKind;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.query.spi.FieldRole;
@@ -376,11 +380,12 @@ class QueryServiceAccessTest {
     }
 
     @Test
-    void savingAChartWithAGrantResolvesTheSpecAsBefore() {
+    void savingAChartWithAGrantResolvesTheSpec() {
         grant();
         JsonNode spec = spec("BAR", TABLE_DATASET, 102);
 
-        assertThat(service.validateSpec(spec, EDITOR)).isEqualTo(service.validateSpec(spec));
+        assertThat(service.validateSpec(spec, EDITOR)).isEqualTo(SpecValidator.validate(
+                ChartSpecParser.parse(spec, EnumSet.allOf(ChartType.class)), datasets, 10000));
         verifyNoInteractions(catalog, policy, generator, executor);
     }
 
