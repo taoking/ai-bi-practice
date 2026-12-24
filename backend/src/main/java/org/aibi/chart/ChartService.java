@@ -50,7 +50,8 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Charts CRUD and data endpoints (PRD US-49, US-51, US-70, US-72, US-73, US-94; openapi tag {@code charts}). Roles
  * are enforced on the controller (all roles for list/get/data; ADMIN and EDITOR for the rest); update and delete
- * enforce ownership here (EDITOR only its own, PRD §1, 架构 §2.5.3).
+ * enforce ownership here (EDITOR only its own, PRD §1, 架构 §2.5.3). Create and update also need the right to use the
+ * datasource (US-95, 架构 §2.14.2); list, get, data and delete do not.
  *
  * <p>Writes follow 数据模型 §1.1: validate the spec through {@link QueryService#validateSpec}, write the {@code chart}
  * aggregate root first (a versioned {@code UPDATE} on modify so conflicts stop before touching the derived table), then
@@ -103,10 +104,15 @@ public class ChartService {
     /**
      * PRD §2.6, US-70, US-51; {@code datasetName} and {@code ownerName} cost one extra query each per page (ADR-005
      * rule 10).
+     *
+     * @param datasourceId only charts whose dataset is on this datasource, none when it has no datasets or does not
+     *                     exist; {@code null} = all. The controller lets only an ADMIN use it.
      */
     @Transactional(readOnly = true)
-    public PageResult<ChartResponse.Summary> list(PageQuery query, Long datasetId, ChartType chartType) {
-        PageResult<ChartQueries.SummaryRow> page = queries.list(query, datasetId, chartType);
+    public PageResult<ChartResponse.Summary> list(PageQuery query, Long datasetId, ChartType chartType,
+            Long datasourceId) {
+        Set<Long> onDatasource = datasourceId == null ? null : datasets.findIdsByDatasource(datasourceId);
+        PageResult<ChartQueries.SummaryRow> page = queries.list(query, datasetId, chartType, onDatasource);
         List<ChartQueries.SummaryRow> rows = page.items();
         Map<Long, String> owners = users.findDisplayNames(
                 rows.stream().map(ChartQueries.SummaryRow::ownerId).distinct().toList());
@@ -119,11 +125,12 @@ public class ChartService {
     /**
      * openapi {@code createChart} (PRD US-51): validates spec via R1～R19 (422 {@code CHART_SPEC_INVALID}), stores the
      * normalised spec, inserts {@code chart} root and rewrites {@code chart_field_usage} in one transaction. Duplicate
-     * names are allowed (PRD §2.8); users may build charts on another user's dataset.
+     * names are allowed (PRD §2.8); users may build charts on another user's dataset, if they may use its datasource (403
+     * {@code DATASOURCE_NOT_GRANTED} between R3 and R4, US-95).
      */
     @Transactional
     public ChartResponse create(ChartRequests.Create request, CurrentUser actor) {
-        ResolvedSpec resolved = queryService.validateSpec(request.spec());
+        ResolvedSpec resolved = queryService.validateSpec(request.spec(), actor);
         ChartSpecJson normalizedSpec = normalizedSpecJson(resolved);
         Set<Long> referencedFields = resolved.referencedFieldIds();
         Instant now = now();
@@ -144,15 +151,20 @@ public class ChartService {
     }
 
     /**
-     * openapi {@code updateChart}: 404 → 403 not the owner → 409 {@code VERSION_CONFLICT} → 422
-     * {@code CHART_SPEC_INVALID} → update root with the request's version, then rewrite {@code chart_field_usage}.
+     * openapi {@code updateChart}: 404 → 403 not the owner → 403 {@code DATASOURCE_NOT_GRANTED} for the dataset the chart
+     * uses now → 409 {@code VERSION_CONFLICT} → 422 {@code CHART_SPEC_INVALID}, with 403 {@code DATASOURCE_NOT_GRANTED}
+     * for the dataset in the spec between R3 and R4 → update root with the request's version, then rewrite
+     * {@code chart_field_usage}. Both datasets are checked on every update, also when only the name changes (US-95).
      */
     @Transactional
     public ChartResponse update(long id, ChartRequests.Update request, CurrentUser actor) {
         Chart current = load(id);
         ownership.requireCanModify(current, actor);
+        // Another request may since have moved the chart to another dataset and deleted this one: then 404 DATASET, not
+        // 409. Nothing is let through or changed, so there is no lock for it.
+        datasets.requireUsable(actor, current.datasetId());
         OptimisticLocks.requireVersion(request.version(), current.version());
-        ResolvedSpec resolved = queryService.validateSpec(request.spec());
+        ResolvedSpec resolved = queryService.validateSpec(request.spec(), actor);
         ChartSpecJson normalizedSpec = normalizedSpecJson(resolved);
         Set<Long> referencedFields = resolved.referencedFieldIds();
         Chart changed = current.withChanges(request.name().strip(), request.description(), resolved.chartType(),

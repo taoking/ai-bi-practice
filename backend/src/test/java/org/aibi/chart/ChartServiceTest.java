@@ -21,6 +21,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.aibi.common.audit.AuditAction;
 import org.aibi.common.audit.AuditEvent;
@@ -36,6 +37,8 @@ import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
+import org.aibi.common.web.PageQuery;
+import org.aibi.common.web.PageResult;
 import org.aibi.dataset.api.DatasetDirectory;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.QueryService;
@@ -67,7 +70,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Unit tests for {@link ChartService}: ordering of checks (404 → 403 → 409 → 422), write order (root before
+ * Unit tests for {@link ChartService}: ordering of checks (404 → 403 not the owner → 403 no grant → 409 → 422), write order (root before
  * {@code chart_field_usage}), spec normalization, constraint-name FK translation (架构 §2.5.4), and {@code preview} /
  * {@code getData} / {@code previewSql} / {@code getSql} delegation to {@link QueryService}.
  */
@@ -110,7 +113,7 @@ class ChartServiceTest {
                 {"specVersion":1,"chartType":"KPI","datasetId":10,"measures":[{"fieldId":101,"aggregation":"SUM"}],"extra":"drop"}
                 """);
         ResolvedSpec resolved = resolvedKpi(10L, 101L);
-        when(queryService.validateSpec(raw)).thenReturn(resolved);
+        when(queryService.validateSpec(raw, OWNER)).thenReturn(resolved);
         when(repository.save(any())).thenAnswer(inv -> {
             Chart c = inv.getArgument(0);
             return new Chart(50L, c.name(), c.description(), c.chartType(), c.datasetId(), c.specVersion(),
@@ -167,9 +170,58 @@ class ChartServiceTest {
                 .extracting(e -> ((VersionConflictException) e).currentVersion())
                 .isEqualTo(2L);
 
-        verify(queryService, never()).validateSpec(any());
+        verify(queryService, never()).validateSpec(any(), any());
         verify(repository, never()).save(any());
         verify(fieldUsageWriter, never()).replace(any(Long.class), anyCollection());
+    }
+
+    /** 架构 §2.14.2: the right to use the chart's present dataset comes after the owner rule and before the version. */
+    @Test
+    void updateChecksTheOldDatasetAfterTheOwnerAndBeforeTheVersion() {
+        when(repository.findById(50L)).thenReturn(Optional.of(existingChart(50L, OWNER.id(), 2L)));
+        ChartRequests.Update stale = new ChartRequests.Update("x", null, kpiSpec(11L, 102L), 1L);
+
+        assertThatThrownBy(() -> service.update(50L, stale, OTHER_EDITOR)).isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).code()).isEqualTo(ErrorCode.FORBIDDEN);
+        verifyNoInteractions(datasets);
+
+        ApiException refused = new ApiException(ErrorCode.DATASOURCE_NOT_GRANTED);
+        doThrow(refused).when(datasets).requireUsable(OWNER, 10L);
+        assertThatThrownBy(() -> service.update(50L, stale, OWNER)).isSameAs(refused);
+
+        verifyNoInteractions(queryService, fieldUsageWriter, audit);
+        verify(repository, never()).save(any());
+    }
+
+    /** US-95: saving is refused by the spec check, for the dataset in the request; nothing is written before it. */
+    @Test
+    void createAndUpdateWriteNothingWhenTheSpecIsRefused() {
+        JsonNode raw = kpiSpec(11L, 102L);
+        ApiException refused = new ApiException(ErrorCode.DATASOURCE_NOT_GRANTED);
+        when(repository.findById(50L)).thenReturn(Optional.of(existingChart(50L, OWNER.id(), 0L)));
+        when(queryService.validateSpec(raw, OWNER)).thenThrow(refused);
+
+        assertThatThrownBy(() -> service.create(new ChartRequests.Create("c", null, raw), OWNER)).isSameAs(refused);
+        assertThatThrownBy(() -> service.update(50L, new ChartRequests.Update("c", null, raw, 0L), OWNER))
+                .isSameAs(refused);
+
+        verify(datasets).requireUsable(OWNER, 10L);
+        verify(repository, never()).save(any());
+        verifyNoInteractions(fieldUsageWriter, audit);
+    }
+
+    /** "No datasets on it" must reach the statement as an empty set; {@code null} there means no filter. */
+    @Test
+    void listTellsADatasourceWithoutDatasetsFromNoFilter() {
+        PageQuery page = new PageQuery(1, 20, new PageQuery.Sort(ChartSort.NAME, PageQuery.Direction.ASC), null);
+        when(queries.list(any(), any(), any(), any())).thenReturn(new PageResult<>(List.of(), 1, 20, 0));
+        when(datasets.findIdsByDatasource(7L)).thenReturn(Set.of());
+
+        service.list(page, 10L, ChartType.KPI, 7L);
+        verify(queries).list(page, 10L, ChartType.KPI, Set.of());
+
+        service.list(page, 10L, ChartType.KPI, null);
+        verify(queries).list(page, 10L, ChartType.KPI, null);
     }
 
     @Test
@@ -177,7 +229,7 @@ class ChartServiceTest {
         Chart existing = existingChart(50L, OWNER.id(), 1L);
         JsonNode raw = kpiSpec(10L, 102L);
         when(repository.findById(50L)).thenReturn(Optional.of(existing));
-        when(queryService.validateSpec(raw)).thenReturn(resolvedKpi(10L, 102L));
+        when(queryService.validateSpec(raw, ADMIN)).thenReturn(resolvedKpi(10L, 102L));
         when(repository.save(any())).thenThrow(new OptimisticLockingFailureException("stale"));
         when(queries.findVersion(50L)).thenReturn(Optional.of(2L));
 
@@ -192,7 +244,7 @@ class ChartServiceTest {
     @Test
     void translatesForeignKeyViolationsByConstraintNameOnWriteAndDelete() {
         JsonNode raw = kpiSpec(10L, 101L);
-        when(queryService.validateSpec(raw)).thenReturn(resolvedKpi(10L, 101L));
+        when(queryService.validateSpec(raw, OWNER)).thenReturn(resolvedKpi(10L, 101L));
 
         // fk_chart_dataset_id -> 422 CHART_SPEC_INVALID (datasetId, DATASET_NOT_FOUND)
         doThrow(fkViolation("23503", "fk_chart_dataset_id")).when(repository).save(any());
@@ -248,7 +300,7 @@ class ChartServiceTest {
     void integrityViolationsOfTheAuditInsertAreNotTranslated() {
         JsonNode raw = kpiSpec(10L, 101L);
         Chart existing = existingChart(50L, OWNER.id(), 0L);
-        when(queryService.validateSpec(raw)).thenReturn(resolvedKpi(10L, 101L));
+        when(queryService.validateSpec(raw, OWNER)).thenReturn(resolvedKpi(10L, 101L));
         when(repository.findById(50L)).thenReturn(Optional.of(existing));
         when(repository.save(any())).thenReturn(existing);
 

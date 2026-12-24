@@ -6,8 +6,10 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.aibi.chart.api.ChartSnapshot;
 import org.aibi.chart.api.ChartSummary;
@@ -56,14 +58,19 @@ class ChartQueries {
      *
      * @param datasetId only charts using this dataset; {@code null} = all
      * @param chartType only charts of this type; {@code null} = all
+     * @param onDatasets only charts using one of these datasets, so none when it is empty; {@code null} = all
      */
-    PageResult<SummaryRow> list(PageQuery query, Long datasetId, ChartType chartType) {
+    PageResult<SummaryRow> list(PageQuery query, Long datasetId, ChartType chartType, Set<Long> onDatasets) {
         Paging paging = Paging.from("chart", LIST_COLUMNS).search(query.q(), "name");
         if (datasetId != null) {
             paging.where("dataset_id = ?", datasetId);
         }
         if (chartType != null) {
             paging.where("chart_type = ?", chartType.name());
+        }
+        if (onDatasets != null) {
+            // The array is one parameter, not the list of them.
+            paging.where("dataset_id = ANY (?)", (Object) onDatasets.toArray(Long[]::new));
         }
         return paging.build(query).fetch(jdbc, ChartQueries::summaryRow);
     }
@@ -121,6 +128,12 @@ class ChartQueries {
                 .list()
                 .forEach(s -> snapshots.put(s.id(), s));
         return snapshots;
+    }
+
+    /** All charts using one of these datasets; one statement for all IDs. */
+    Set<Long> findIdsByDatasets(Collection<Long> datasetIds) {
+        return new HashSet<>(jdbc.sql("SELECT id FROM chart WHERE dataset_id = ANY (?)")
+                .param(datasetIds.toArray(Long[]::new)).query(Long.class).list());
     }
 
     private static SummaryRow summaryRow(ResultSet rs, int rowNum) throws SQLException {

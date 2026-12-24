@@ -482,12 +482,6 @@ class ChartIT {
         // Invalid sort / datasetId / chartType -> 400
         assertError(admin.send(get("/api/charts?sort=unknown,asc")), 400, "VALIDATION_FAILED");
         assertError(admin.send(get("/api/charts?datasetId=0")), 400, "VALIDATION_FAILED");
-        assertError(admin.send(get("/api/charts?datasourceId=0")), 400, "VALIDATION_FAILED");
-        // In the contract, not implemented yet (CR-007, #488): refused, never answered with an unfiltered list.
-        HttpResponse<String> byDatasource = admin.send(get("/api/charts?datasourceId=1"));
-        assertError(byDatasource, 400, "VALIDATION_FAILED");
-        assertThat(JSON.readTree(byDatasource.body()).at("/fieldErrors/0/field").asString()).isEqualTo("datasourceId");
-        assertThat(JSON.readTree(byDatasource.body()).at("/fieldErrors/0/code").asString()).isEqualTo("INVALID_VALUE");
         assertError(admin.send(get("/api/charts?datasetId=abc")), 400, "BAD_REQUEST");
         assertError(admin.send(get("/api/charts?chartType=NOPE")), 400, "BAD_REQUEST");
     }

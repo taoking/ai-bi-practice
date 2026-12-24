@@ -3,10 +3,12 @@ package org.aibi.chart;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.aibi.chart.api.ChartSnapshot;
 import org.aibi.chart.api.ChartSummary;
@@ -43,5 +45,16 @@ class StoredChartDirectoryTest {
 
         verify(queries).findSummaries(List.of(1L, 2L));
         verify(queries).findSnapshots(List.of(1L, 2L));
+    }
+
+    @Test
+    void findsChartsByDatasetsWithoutAQueryWhenThereAreNone() {
+        ChartQueries queries = mock(ChartQueries.class);
+        StoredChartDirectory directory = new StoredChartDirectory(queries);
+        when(queries.findIdsByDatasets(List.of(10L, 11L))).thenReturn(Set.of(1L, 2L));
+
+        assertThat(directory.findIdsByDatasets(List.of())).isEmpty();
+        verifyNoInteractions(queries);
+        assertThat(directory.findIdsByDatasets(List.of(10L, 11L))).containsExactlyInAnyOrder(1L, 2L);
     }
 }
