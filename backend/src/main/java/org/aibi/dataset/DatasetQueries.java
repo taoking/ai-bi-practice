@@ -6,14 +6,17 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.aibi.common.persistence.Paging;
 import org.aibi.common.type.DataType;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
+import org.aibi.datasource.api.UsableDatasources;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.spi.DatasetKind;
 import org.aibi.query.spi.FieldRole;
@@ -44,10 +47,19 @@ class DatasetQueries {
     /**
      * PRD §2.6; {@code q} matches the name.
      *
+     * @param usable       only datasets on these datasources, in the rows and in {@code total} (US-95)
      * @param datasourceId only datasets on this datasource; {@code null} = all
      */
-    PageResult<Row> list(PageQuery query, Long datasourceId) {
+    PageResult<Row> list(PageQuery query, UsableDatasources usable, Long datasourceId) {
         Paging paging = Paging.from("dataset", LIST_COLUMNS).search(query.q(), "name");
+        switch (usable) {
+            case UsableDatasources.All all -> {
+                // no condition
+            }
+            // The array is one parameter, not the list of them.
+            case UsableDatasources.Only only ->
+                paging.where("datasource_id = ANY (?)", (Object) only.ids().toArray(Long[]::new));
+        }
         if (datasourceId != null) {
             paging.where("datasource_id = ?", datasourceId);
         }
@@ -87,6 +99,29 @@ class DatasetQueries {
                 .list()
                 .forEach(entry -> names.put(entry.getKey(), entry.getValue()));
         return names;
+    }
+
+    /** The datasource of a dataset, empty when the dataset does not exist. */
+    Optional<Long> findDatasourceId(long id) {
+        return jdbc.sql("SELECT datasource_id FROM dataset WHERE id = ?").param(id).query(Long.class).optional();
+    }
+
+    /** Which of these datasets exist on one of the usable datasources; one statement for all IDs. */
+    Set<Long> findUsable(Collection<Long> ids, UsableDatasources usable) {
+        Long[] idArray = ids.toArray(Long[]::new);
+        JdbcClient.StatementSpec statement = switch (usable) {
+            case UsableDatasources.All all -> jdbc.sql("SELECT id FROM dataset WHERE id = ANY (?)").param(idArray);
+            case UsableDatasources.Only only ->
+                jdbc.sql("SELECT id FROM dataset WHERE id = ANY (?) AND datasource_id = ANY (?)")
+                        .param(idArray).param(only.ids().toArray(Long[]::new));
+        };
+        return new HashSet<>(statement.query(Long.class).list());
+    }
+
+    /** All datasets on a datasource. */
+    Set<Long> findIdsByDatasource(long datasourceId) {
+        return new HashSet<>(jdbc.sql("SELECT id FROM dataset WHERE datasource_id = ?").param(datasourceId)
+                .query(Long.class).list());
     }
 
     private static Dataset listRow(ResultSet rs) throws SQLException {

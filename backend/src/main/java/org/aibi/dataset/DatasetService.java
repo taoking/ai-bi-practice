@@ -20,6 +20,7 @@ import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
+import org.aibi.datasource.api.DatasourceAccess;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceSummary;
 import org.aibi.datasource.api.SourceMetadata;
@@ -33,6 +34,10 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * Datasets (PRD US-30, US-31; openapi tag {@code datasets}). Roles are checked on the controller (ADMIN, EDITOR);
  * update and delete check the owner here (EDITOR only its own, PRD §1, 架构 §2.5.3).
+ *
+ * <p>An EDITOR also needs the right to use the datasource (PRD US-95, 架构 §2.14), for its own datasets too. It is
+ * checked after existence and after the owner, whose rule it does not replace. A dataset never changes its datasource,
+ * so update has only one to check. Preview and field values are checked by the query module.
  *
  * <p>Writes follow 数据模型 §1.1: the root first (a versioned {@code UPDATE} for changes, so a conflict stops there),
  * then the fields by primary key, in one transaction. Integrity violations are translated where they happen, by
@@ -62,6 +67,7 @@ public class DatasetService {
     private final DatasetQueries queries;
     private final DatasetFieldWriter fieldWriter;
     private final DatasourceCatalog datasources;
+    private final DatasourceAccess access;
     private final SourceMetadata metadata;
     private final UserDirectory users;
     private final OwnershipGuard ownership;
@@ -70,12 +76,13 @@ public class DatasetService {
     private final AuditRecorder audit;
 
     DatasetService(DatasetRepository repository, DatasetQueries queries, DatasetFieldWriter fieldWriter,
-            DatasourceCatalog datasources, SourceMetadata metadata, UserDirectory users, OwnershipGuard ownership,
-            ReferenceRegistry references, Clock clock, AuditRecorder audit) {
+            DatasourceCatalog datasources, DatasourceAccess access, SourceMetadata metadata, UserDirectory users,
+            OwnershipGuard ownership, ReferenceRegistry references, Clock clock, AuditRecorder audit) {
         this.repository = repository;
         this.queries = queries;
         this.fieldWriter = fieldWriter;
         this.datasources = datasources;
+        this.access = access;
         this.metadata = metadata;
         this.users = users;
         this.ownership = ownership;
@@ -86,10 +93,10 @@ public class DatasetService {
 
     /**
      * PRD §2.6, US-70; {@code datasourceName} and {@code ownerName} with one extra query each per page (ADR-005 rule
-     * 10).
+     * 10). Only datasets on datasources the reader may use, also in {@code total} (US-95).
      */
-    public PageResult<DatasetResponse.Summary> list(PageQuery query, Long datasourceId) {
-        PageResult<DatasetQueries.Row> page = queries.list(query, datasourceId);
+    public PageResult<DatasetResponse.Summary> list(PageQuery query, Long datasourceId, CurrentUser reader) {
+        PageResult<DatasetQueries.Row> page = queries.list(query, access.usable(reader), datasourceId);
         List<Dataset> datasets = page.items().stream().map(DatasetQueries.Row::dataset).toList();
         Map<Long, String> owners = users.findDisplayNames(datasets.stream().map(Dataset::ownerId).distinct().toList());
         Map<Long, DatasourceSummary> sources = datasources.findSummaries(
@@ -102,9 +109,9 @@ public class DatasetService {
     }
 
     /**
-     * openapi {@code createTableDataset} (PRD US-30): 404 {@code DATASOURCE} → 404 {@code TABLE} (not in the synced
-     * metadata, including never synced) → insert root and fields with the US-30 defaults in one transaction. Names are
-     * not unique (PRD §2.8).
+     * openapi {@code createTableDataset} (PRD US-30): 404 {@code DATASOURCE} → 403 {@code DATASOURCE_NOT_GRANTED} → 404
+     * {@code TABLE} (not in the synced metadata, including never synced) → insert root and fields with the US-30
+     * defaults in one transaction. Names are not unique (PRD §2.8).
      */
     @Transactional
     public DatasetResponse createTable(DatasetRequests.CreateTable request, CurrentUser actor) {
@@ -113,6 +120,7 @@ public class DatasetService {
         if (source == null) {
             throw datasourceNotFound(null);
         }
+        access.requireUsable(actor, source.id());
         SourceMetadata.Table table = metadata.findTable(request.datasourceId(), request.schema(), request.table())
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, TABLE_NOT_SYNCED_MESSAGE,
                         new NotFoundDetails(NotFoundDetails.ResourceType.TABLE)));
@@ -131,22 +139,24 @@ public class DatasetService {
         return DatasetResponse.from(saved, savedFields, source.name(), source.kind(), ownerName, actor.role());
     }
 
-    /** openapi {@code getDataset}: every field, hidden ones too. */
+    /** openapi {@code getDataset}: 404 → 403 {@code DATASOURCE_NOT_GRANTED}; every field, hidden ones too. */
     @Transactional(readOnly = true)
     public DatasetResponse get(long id, CurrentUser reader) {
         Dataset dataset = load(id);
+        access.requireUsable(reader, dataset.datasourceId());
         return response(dataset, queries.fields(id), reader);
     }
 
     /**
-     * openapi {@code updateDataset}: 404 → 403 not the owner → 409 {@code VERSION_CONFLICT} → 400 field checks
-     * ({@link FieldChanges}) → root with the request's version, then the fields by ID. {@code fields} left out keeps
-     * the fields; the version goes up either way.
+     * openapi {@code updateDataset}: 404 → 403 not the owner → 403 {@code DATASOURCE_NOT_GRANTED} → 409
+     * {@code VERSION_CONFLICT} → 400 field checks ({@link FieldChanges}) → root with the request's version, then the
+     * fields by ID. {@code fields} left out keeps the fields; the version goes up either way.
      */
     @Transactional
     public DatasetResponse update(long id, DatasetRequests.Update request, CurrentUser actor) {
         Dataset current = load(id);
         ownership.requireCanModify(current, actor);
+        access.requireUsable(actor, current.datasourceId());
         OptimisticLocks.requireVersion(request.version(), current.version());
         List<DatasetField> fields = queries.fields(id);
         List<DatasetField> changedFields = request.fields() == null ? null
@@ -164,9 +174,9 @@ public class DatasetService {
     }
 
     /**
-     * openapi {@code deleteDataset}: 404 → 403 not the owner → 409 {@code RESOURCE_IN_USE}. Charts and dashboard
-     * filters that reference the dataset or its fields stop it; until their reference providers exist (Sprint 4,
-     * UX-09) the foreign keys do, and the 409 has no list (PRD US-72).
+     * openapi {@code deleteDataset}: 404 → 403 not the owner → 403 {@code DATASOURCE_NOT_GRANTED} → 409
+     * {@code RESOURCE_IN_USE}. Charts and dashboard filters that reference the dataset or its fields stop it; until
+     * their reference providers exist (Sprint 4, UX-09) the foreign keys do, and the 409 has no list (PRD US-72).
      */
     @Transactional
     public void delete(long id, CurrentUser actor) {
@@ -175,6 +185,7 @@ public class DatasetService {
         queries.lock(id);
         Dataset dataset = load(id);
         ownership.requireCanModify(dataset, actor);
+        access.requireUsable(actor, dataset.datasourceId());
         references.requireUnreferenced(ReferencedType.DATASET, id, IN_USE_MESSAGE);
         try {
             repository.deleteById(id);

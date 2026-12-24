@@ -37,6 +37,7 @@ import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.api.DatasourceAccess;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceSummary;
 import org.aibi.datasource.api.SourceMetadata;
@@ -45,6 +46,7 @@ import org.aibi.query.spi.DatasetKind;
 import org.aibi.query.spi.FieldRole;
 import org.aibi.support.Violations;
 import org.aibi.user.api.UserDirectory;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -72,6 +74,7 @@ class DatasetServiceTest {
     DatasetQueries queries = mock(DatasetQueries.class);
     DatasetFieldWriter fieldWriter = mock(DatasetFieldWriter.class);
     DatasourceCatalog datasources = mock(DatasourceCatalog.class);
+    DatasourceAccess access = mock(DatasourceAccess.class);
     SourceMetadata metadata = mock(SourceMetadata.class);
     UserDirectory users = mock(UserDirectory.class);
     AuditRecorder audit = mock(AuditRecorder.class);
@@ -79,7 +82,7 @@ class DatasetServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new DatasetService(repository, queries, fieldWriter, datasources, metadata, users,
+        service = new DatasetService(repository, queries, fieldWriter, datasources, access, metadata, users,
                 new OwnershipGuard(), new ReferenceRegistry(List.of()), Clock.fixed(NOW, ZoneOffset.UTC), audit);
         when(datasources.findSummaries(anyCollection())).thenReturn(Map.of(DATASOURCE_ID, SOURCE));
         when(users.findDisplayNames(anyCollection())).thenReturn(Map.of(OWNER_ID, "编辑者", 1L, "管理员"));
@@ -96,7 +99,7 @@ class DatasetServiceTest {
 
         assertThat(ex.code()).isEqualTo(ErrorCode.NOT_FOUND);
         assertThat(ex.details()).isEqualTo(new NotFoundDetails(NotFoundDetails.ResourceType.DATASOURCE));
-        verifyNoInteractions(metadata, repository, fieldWriter);
+        verifyNoInteractions(access, metadata, repository, fieldWriter);
     }
 
     @Test
@@ -237,6 +240,59 @@ class DatasetServiceTest {
 
         assertThatThrownBy(() -> service.delete(DATASET_ID, OWNER)).isSameAs(unrelated);
         verifyNoInteractions(audit);
+    }
+
+    // ---- datasource grants (US-95, 架构 §2.14): place in the order of checks -----------------------
+
+    @Test
+    void createTableChecksTheGrantBeforeTheTable() {
+        ApiException refusal = refuse(OWNER);
+
+        assertThatThrownBy(() -> service.createTable(
+                new DatasetRequests.CreateTable("订单", null, DATASOURCE_ID, "sample", "nope"), OWNER)).isSameAs(refusal);
+        verifyNoInteractions(metadata, repository, fieldWriter, audit);
+    }
+
+    /** The owner is refused too, before a stale version and before the references. */
+    @Test
+    void theGrantIsCheckedAfterTheOwnerAndBeforeAnythingElse() {
+        Dataset stored = new Dataset(DATASET_ID, "订单", null, DatasetKind.TABLE, DATASOURCE_ID, "sample", "orders", null,
+                OWNER_ID, 2L, NOW, NOW);
+        when(repository.findById(DATASET_ID)).thenReturn(Optional.of(stored));
+        ApiException refusal = refuse(OWNER);
+        refuse(OTHER_EDITOR);
+        DatasetRequests.Update stale = new DatasetRequests.Update("新名", null, null, 1L);
+
+        assertThatThrownBy(() -> service.get(DATASET_ID, OWNER)).isSameAs(refusal);
+        assertThatThrownBy(() -> service.update(DATASET_ID, stale, OWNER)).isSameAs(refusal);
+        assertThatThrownBy(() -> service.delete(DATASET_ID, OWNER)).isSameAs(refusal);
+
+        assertThat(catchThrowableOfType(ApiException.class, () -> service.update(DATASET_ID, stale, OTHER_EDITOR)).code())
+                .isEqualTo(ErrorCode.FORBIDDEN);
+        assertThat(catchThrowableOfType(ApiException.class, () -> service.delete(DATASET_ID, OTHER_EDITOR)).code())
+                .isEqualTo(ErrorCode.FORBIDDEN);
+
+        verify(repository, never()).save(any());
+        verify(repository, never()).deleteById(any());
+        verifyNoInteractions(fieldWriter, audit);
+    }
+
+    @Test
+    void aMissingDatasetIs404WithoutAskingForTheGrant() {
+        when(repository.findById(DATASET_ID)).thenReturn(Optional.empty());
+
+        for (ThrowingCallable call : List.<ThrowingCallable>of(() -> service.get(DATASET_ID, OWNER),
+                () -> service.update(DATASET_ID, new DatasetRequests.Update("新名", null, null, 0L), OWNER),
+                () -> service.delete(DATASET_ID, OWNER))) {
+            assertThat(catchThrowableOfType(ApiException.class, call).code()).isEqualTo(ErrorCode.NOT_FOUND);
+        }
+        verifyNoInteractions(access);
+    }
+
+    private ApiException refuse(CurrentUser user) {
+        ApiException refusal = new ApiException(ErrorCode.DATASOURCE_NOT_GRANTED);
+        doThrow(refusal).when(access).requireUsable(user, DATASOURCE_ID);
+        return refusal;
     }
 
     // ---- audit (US-93, 架构 §2.13.2) -------------------------------------------------------------
