@@ -69,8 +69,9 @@ export interface QueryResultDto {
     label: string
     dataType: SystemDataType
     kind?: string
-    aggregation?: string | null
-    timeGrain?: string | null
+    /** Left out when there is none, never null (#458). */
+    aggregation?: string
+    timeGrain?: string
   }[]
   rows: (string | number | boolean | null)[][]
   rowCount: number
