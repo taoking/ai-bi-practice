@@ -48,12 +48,16 @@ class DatasetController {
         this.queries = queries;
     }
 
-    /** {@code listDatasets}; {@code datasourceId} narrows to one datasource and must be positive (400 before 403). */
+    /**
+     * {@code listDatasets}: an EDITOR only sees those on datasources they may use (US-95). {@code datasourceId} narrows
+     * to one datasource and must be positive (400 before 403).
+     */
     @EditorOrAdmin
     @GetMapping("/api/datasets")
     PageResult<DatasetResponse.Summary> list(@SortWhitelist(DatasetSort.class) PageQuery query,
-            @RequestParam(name = "datasourceId", required = false) @Positive(message = "必须是正整数") Long datasourceId) {
-        return service.list(query, datasourceId);
+            @RequestParam(name = "datasourceId", required = false) @Positive(message = "必须是正整数") Long datasourceId,
+            @AuthenticationPrincipal CurrentUser user) {
+        return service.list(query, datasourceId, user);
     }
 
     /** {@code createTableDataset}: 201. */
