@@ -3,7 +3,7 @@
 新会话接手：在本目录启动，先读本文件和 [CLAUDE.md](CLAUDE.md)，再 `gh issue list` / `gh pr list` 看看板。
 
 ## 当前状态
-- 阶段：**F 变更与演进 · v1.4 Sprint 1 进行中**。资源级授权，[CR-007](docs/06-变更/CR-007-资源级授权.md)（#478），13.5 当量、14 张子单，Milestone `v1.4`，由统筹者代产品负责人在关口决定。计划见 [v1.4 Sprint 1](docs/05-迭代/v1.4-Sprint-1.md)，已合并子单 4 / 14，4.0 / 13.5 当量。
+- 阶段：**F 变更与演进 · v1.4 Sprint 1 进行中**。资源级授权，[CR-007](docs/06-变更/CR-007-资源级授权.md)（#478），13.5 当量、14 张子单，Milestone `v1.4`，由统筹者代产品负责人在关口决定。计划见 [v1.4 Sprint 1](docs/05-迭代/v1.4-Sprint-1.md)，已合并子单 8 / 14，8.5 / 13.5 当量。
 - **v1.3.0 于 2026-12-24 发布**（提交 `3d68711`，tag + [GitHub Release](https://github.com/taoking/ai-bi-practice/releases/tag/v1.3.0)，不推镜像）：图表联动、透视表。#427、#482 和 Milestone `v1.3` 已关闭。内容见 [CHANGELOG](CHANGELOG.md)，过程、代做的决策和发布验证见 [v1.3 Sprint 1](docs/05-迭代/v1.3-Sprint-1.md)。
 - **产品负责人 2026-12-24 授权**：四项待定都按推荐，其余由统筹者全权决定，可以新开 Sprint；收尾时列出代做的决策和还要产品负责人决定的事项，见下面两节。
 - **演示环境**：本机 `aibi`（`http://localhost:18100`）2026-12-24 升到 v1.3.0，73 组取数结果前后一致；升级前就是停止状态，升级后也停着，在仓库根执行 `docker compose start` 启动。备份在仓库外的 `../backups/`（`aibi-20261224-pre-v1.3.0/`、`aibi-20261223-pre-v1.2.0/`、`aibi-20261222-pre-v1.1.0/`，含 `.env`）。演示用户的密码在本机 `.env` 的 `DEMO_USER_PASSWORD`；演示数据由 `scripts/seed_demo.py` 建立，见[用户手册](docs/08-用户手册.md) §10。
@@ -21,12 +21,11 @@
 | F | 变更与演进 | 🔄 CR-001 ✅；v1.1 Sprint 1、Sprint 2 G3 ✅；v1.1.0 已发布 ✅ 2026-12-22；v1.2 Sprint 1 G3 ✅、v1.2.0 已发布 ✅ 2026-12-23；v1.3 Sprint 1 G3 ✅、v1.3.0 已发布 ✅ 2026-12-24；CR-007 ✅ 已接受，v1.4 Sprint 1 🔄 |
 
 ## 下一步
-1. **v1.4 第 1 批 ✅**：#483 / PR #495（契约、设计文档、V10、前后端占位），#465 / PR #496（`70509d8`）。授权接口和数据源列表的 `accessMode` 已由 #485 实现；图表、仪表盘列表的 `datasourceId` 仍报 400“暂不支持”，等 #488、#489。界面只有审计页的动作筛选多了一项“修改数据源使用授权”。
-   - **#486～#489 合并前授权还不完整**：把数据源设为只限指定的编辑者（`GRANTED`），没有授权的编辑者仍能预览它的表、用它的数据集做图。所以这期间不发版，#490 也不能合并。
-2. **第 2 批 ✅**：#484 / PR #500（`357a9f5`），#485 / PR #501（`ba27e53`）。**第 3 批进行中**：#486（`query`，分支 `feat/486-query-access-rule`）和 #487（`dataset`，分支 `feat/487-dataset-access`）并行，都由 backend-dev 做；两张都合并后 #488（`chart`）→ #489（`dashboard`）和删旧 `validateSpec` 的 PR（只碰 `query`，合并后才关闭 #486）。之后的批次、依赖和安全约束见 [v1.4 Sprint 1](docs/05-迭代/v1.4-Sprint-1.md) §3，各单的验收标准已按 PR #495 评审改准。**全部合并前不从 `main` 发版**，补丁版从 tag `v1.3.0` 拉分支。
+1. **v1.4 第 1～3 批 ✅**，各单的 PR 和提交号见 [v1.4 Sprint 1](docs/05-迭代/v1.4-Sprint-1.md) §6。后端各出口的授权已齐，占位的 400 全部去掉；界面还没有授权面板，只能调接口收紧。**新建的数据源现在仍默认所有编辑者可用**，#492 才改成默认只限管理员。
+2. **第 4 批进行中**：#490（前端授权面板，分支 `feat/490-datasource-access-panel`，frontend-dev）和 #458（`query`，分支 `fix/458-result-column-nulls`，backend-dev）并行；接着分别是 #491、#470。#490 的合并条件（#486～#489 合并、旧 `validateSpec` 删掉）已满足。之后的批次、依赖和安全约束见 [v1.4 Sprint 1](docs/05-迭代/v1.4-Sprint-1.md) §3，各单的验收标准已按 PR #495 评审改准。**全部合并前不从 `main` 发版**，补丁版从 tag `v1.3.0` 拉分支。
    - 派活时写明：清理测试环境只用 `npm run env:down`；直接执行 `docker compose … down` 会被 settings 拒绝（#498）。
 3. **#449**（Jackson）：等带 3.1.10 的 Spring Boot 4.1.x。2026-12-24 查过，4.1.x 最新仍是 4.1.4（自带 3.1.9），已写进 v1.3.0 的已知限制。v1.4.0 发布前再查。
-4. 顺带小事：`recordBestEffort` 的 Javadoc 补 3 秒上限（`common/audit/AuditRecorder.java`，下次改 `common` 时做）；`query/spec/ChartType.java`、`ExtraFilter`、`ExtraFilterException` 的过时注释已派给 #486 一起改。
+4. 顺带小事：`recordBestEffort` 的 Javadoc 补 3 秒上限（`common/audit/AuditRecorder.java`，下次改 `common` 时做）；`ci.yml` 的 `e2e` 依赖缓存处补一句为什么没命中时不会写坏缓存（PR #506 评审，下次改 `ci.yml` 时做）；测试支持类 `DatasourcePoolCleanup` 的注释补一句，类结束时还在跑的元数据同步会被关池中断、日志有一条 `metadata.sync failed`（PR #510 评审，下次改它时做）。
 5. 带进度的 PR 的评审发生在提交之后，评审行容易漏记，合并后按 GitHub 评审记录补到调度日志。
 6. 派后端单时，按包过滤单测写 `-Dtest='org/aibi/<模块>/**/*Test,!*IT'`，原因见 `backend-dev.md`。
 
@@ -40,6 +39,10 @@
 - 仪表盘矮而窄的表格卡片分页被裁是旧问题：另开 #481（P2），不进 v1.3.0，写进已知限制。
 - v1.4 的契约在 v1.3.0 发布完成前就开始起草，打 tag 之后才合并，为了省时间。
 - 越权检查加上数据源授权：章程 §6 第 4 条和 `reviewer.md` 都提到 `x-datasource-access`（PR #495 评审提出）。
+- `e2e` 直接用 `backend` job 缓存的 Maven 依赖（#505，PR #506，`1495dbf`），不占 Sprint 当量，不影响必过条件。
+- 第 3 批合并后按计划判断砍线：已合并子单的计划当量合计 8.5，没有超过砍线（没有另外计量实际工作量；3 张计划外的单不计入），**不砍**，#458、#470 和“已经公开的内容”页面都保留。
+- #508（测试连接数接近上限）提到 P1 并在本批做掉，不占 Sprint 当量。
+- 管理员按数据源筛选仪表盘时要展开布局 JSON、没有索引，返回的筛选器、联动、已停用联动三个个数在并发修改时可能对不上：接受，没测过大数据量（PR #512）。
 - 查看授权时给用户加行锁：接受，另开 #502（P2），不进 v1.4。
 - `e2e` 复用 `backend` job 缓存的 Maven 发行包（#465，PR #496），`ci.yml` 改了 `e2e` job，不影响必过条件。
 
