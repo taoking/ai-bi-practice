@@ -320,6 +320,36 @@ class PivotEndpointsIT {
                 .isEqualTo(JSON.readTree("[]"));
     }
 
+    // ---- the columns as the contract writes them (openapi.yaml ResultColumn, #458) ------------------------------------
+
+    /** Only {@code fieldId} may be {@code null}; {@code aggregation} and {@code timeGrain} are missing instead. */
+    @Test
+    void columnsLeaveOutAMissingAggregationAndTimeGrainButKeepANullFieldId() throws Exception {
+        HttpResponse<String> table = editor.send(get("/api/datasources/" + DATASOURCES.get(DatabaseKind.POSTGRESQL)
+                + "/table-preview?schema=sample&table=t438_sales"));
+
+        assertThat(ok(table).get("columns")).hasSize(5).allSatisfy(column -> {
+            assertThat(column.propertyNames()).containsExactlyInAnyOrder("key", "kind", "fieldId", "label", "dataType");
+            assertThat(column.get("fieldId").isNull()).isTrue();
+        });
+
+        DatasetFixture orders = tableDataset(DatabaseKind.POSTGRESQL, "sales_orders");
+        Map<String, Object> spec = Map.of("specVersion", 1, "chartType", "PIVOT", "datasetId", orders.id(),
+                "dimensions", List.of(Map.of("fieldId", orders.field("region"))),
+                "series", List.of(Map.of("fieldId", orders.field("order_date"), "timeGrain", "YEAR")),
+                "measures", List.of(Map.of("fieldId", orders.field("amount"), "aggregation", "SUM")));
+
+        JsonNode columns = ok(editor.send(post("/api/charts/preview", Map.of("spec", spec)))).get("columns");
+
+        assertThat(columns).isEqualTo(JSON.readTree("""
+                [{"key": "d0", "kind": "DIMENSION", "fieldId": %d, "label": "region", "dataType": "STRING"},
+                 {"key": "s0", "kind": "SERIES", "fieldId": %d, "label": "order_date", "dataType": "DATE",
+                  "timeGrain": "YEAR"},
+                 {"key": "m0", "kind": "MEASURE", "fieldId": %d, "label": "amount", "dataType": "DECIMAL",
+                  "aggregation": "SUM"}]""".formatted(orders.field("region"), orders.field("order_date"),
+                orders.field("amount"))));
+    }
+
     // ---- who may do what (PRD §2.3) ----------------------------------------------------------------------------------
 
     @Test

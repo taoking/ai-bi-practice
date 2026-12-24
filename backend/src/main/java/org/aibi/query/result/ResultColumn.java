@@ -2,10 +2,14 @@ package org.aibi.query.result;
 
 import java.util.Objects;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import org.aibi.common.type.DataType;
 
 /**
- * Description of one result column, mirrors {@code ResultColumn} in openapi.yaml.
+ * Description of one result column, mirrors {@code ResultColumn} in openapi.yaml. The contract allows {@code null} only
+ * for {@code fieldId}, which is always written; {@code aggregation} and {@code timeGrain} are left out of the JSON when
+ * {@code null}.
  *
  * @param key         {@code d0}, {@code s0}, {@code m0}, {@code c0}...: kind prefix plus position within the kind
  * @param fieldId     the dataset field; {@code null} for table preview, SQL dry run and queries built directly
@@ -15,7 +19,8 @@ import org.aibi.common.type.DataType;
  * @param timeGrain   set for dimensions with a time grain only
  */
 public record ResultColumn(String key, ColumnKind kind, Long fieldId, String label, DataType dataType,
-        Aggregation aggregation, TimeGrain timeGrain) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) Aggregation aggregation,
+        @JsonInclude(JsonInclude.Include.NON_NULL) TimeGrain timeGrain) {
 
     public ResultColumn {
         Objects.requireNonNull(key, "key");
