@@ -26,7 +26,7 @@ function serve(rows: Row[]) {
   })
 }
 
-async function mountList(props: { canCreate?: boolean } = {}) {
+async function mountList(props: { canCreate?: boolean; emptyNote?: string; filtered?: boolean } = {}) {
   let list!: UseList<Row>
   const Host = defineComponent({
     emits: ['create'],
@@ -149,6 +149,20 @@ describe('ResourceList (US-70)', () => {
 
     expect(wrapper.get('[data-test="list-empty"]').text()).toContain('还没有图表')
     expect(wrapper.find('[data-test="list-empty-create"]').exists()).toBe(false)
+  })
+
+  it('empty note: with "还没有…", not when a search or a filter found nothing', async () => {
+    serve([])
+    const { wrapper } = await mountList({ emptyNote: '一句说明' })
+    expect(wrapper.get('[data-test="list-empty-note"]').text()).toBe('一句说明')
+
+    const filtered = await mountList({ emptyNote: '一句说明', filtered: true })
+    expect(filtered.wrapper.get('[data-test="list-empty"]').text()).toContain('没有符合筛选条件的图表')
+    expect(filtered.wrapper.find('[data-test="list-empty-note"]').exists()).toBe(false)
+
+    await wrapper.get('input[data-test="list-search"]').setValue('nothing')
+    await vi.waitFor(() => expect(wrapper.get('[data-test="list-empty"]').text()).toContain('没有与「nothing」匹配的图表'))
+    expect(wrapper.find('[data-test="list-empty-note"]').exists()).toBe(false)
   })
 
   it('no search match: says so and offers to clear the search instead of creating', async () => {

@@ -18,6 +18,20 @@ export const ACCESS_MODE_TAG_TYPES: Readonly<Record<DatasourceAccessMode, 'warni
 export const ACCESS_SCOPE_NOTICE =
   '这里只管谁能用这个数据源做图。已经做好的图表、仪表盘筛选器和联动，所有登录用户仍能看、能用。'
 
+/**
+ * Datasource edit page, while the form points at another database than the saved one (#522): saving a new
+ * connection keeps the access mode, the grants and everything already published.
+ */
+export const CONNECTION_TARGET_NOTICE = '使用范围、授权名单和已经公开的图表、筛选器会用在新的库上。'
+export const CONNECTION_TARGET_ADVICE =
+  '保存后，所有登录用户马上能从已经公开的内容里看到新库的数据。不想沿用时，先在详情页的「使用授权」里收紧并清空名单、处理「已经公开的内容」，再改连接；或者直接新建数据源。'
+
+/**
+ * Shown to an EDITOR whose dataset list or datasource / dataset picker is empty (#522). Always the same text:
+ * it must not tell whether anything is hidden.
+ */
+export const GRANTED_ONLY_NOTICE = '这里只列出你有使用授权的数据源的内容，需要时请联系管理员。'
+
 /** Shown in place wherever an EDITOR meets a datasource they may not use (CR-007 §3.1). */
 export const NOT_GRANTED_NOTICE = '你没有这个数据源的使用授权，请联系管理员。'
 

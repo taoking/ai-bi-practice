@@ -39,8 +39,9 @@ import { useChartData } from '../../composables/useChartData'
 import { useConflictReload } from '../../composables/useConflictReload'
 import { useFieldErrors } from '../../composables/useFieldErrors'
 import { normalizeSearch } from '../../composables/useList'
+import { usePickerState } from '../../composables/usePickerState'
 import { useAuthStore } from '../../stores/auth'
-import { isNotGranted } from '../../utils/datasourceAccess'
+import { GRANTED_ONLY_NOTICE, isNotGranted } from '../../utils/datasourceAccess'
 import { handleApiError } from '../../utils/handleError'
 import { checkDescription, checkName, DESCRIPTION_MAX, NAME_MAX } from '../datasources/validation'
 
@@ -165,6 +166,8 @@ const picking = computed(() => props.chartId === undefined && props.datasetId ==
 const datasets = shallowRef<DatasetSummary[]>([])
 const datasetTotal = ref(0)
 const datasetsLoading = ref(false)
+const picker = usePickerState('数据集')
+const { showGrantedOnly, noDataText } = picker
 let datasetController: AbortController | null = null
 
 onBeforeUnmount(() => {
@@ -189,8 +192,10 @@ async function searchDatasets(q = ''): Promise<void> {
     if (datasetController !== c) return
     datasets.value = page.items
     datasetTotal.value = page.total
+    picker.succeeded(query, page.total)
   } catch (e) {
     if (datasetController !== c) return
+    picker.failed()
     handleApiError(e)
   } finally {
     if (datasetController === c) datasetsLoading.value = false
@@ -518,7 +523,7 @@ function openView(): void {
         remote
         :remote-method="searchDatasets"
         :loading="datasetsLoading"
-        no-data-text="没有数据集"
+        :no-data-text="noDataText"
         no-match-text="没有匹配的数据集"
         data-test="dataset-select"
         @update:model-value="pickDataset"
@@ -538,6 +543,11 @@ function openView(): void {
         class="chart-editor__more"
         data-test="dataset-more"
       >只列出前 {{ datasets.length }} 个，输入名称搜索</span>
+      <span
+        v-if="showGrantedOnly"
+        class="chart-editor__more"
+        data-test="granted-only"
+      >{{ GRANTED_ONLY_NOTICE }}</span>
     </section>
 
     <p

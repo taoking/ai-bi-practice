@@ -26,7 +26,9 @@ import SchemaTree from '../../components/metadata/SchemaTree.vue'
 import TablePreview from '../../components/metadata/TablePreview.vue'
 import { useFieldErrors } from '../../composables/useFieldErrors'
 import { normalizeSearch } from '../../composables/useList'
+import { usePickerState } from '../../composables/usePickerState'
 import { useAuthStore } from '../../stores/auth'
+import { GRANTED_ONLY_NOTICE } from '../../utils/datasourceAccess'
 import { handleApiError, showErrorToast } from '../../utils/handleError'
 import { DATASOURCE_TYPE_LABELS } from '../datasources/labels'
 import { checkDescription, checkName, DESCRIPTION_MAX, formValidator, NAME_MAX } from '../datasources/validation'
@@ -45,6 +47,8 @@ const { fieldErrors, onFieldErrors, clearFieldErrors } = useFieldErrors(['name',
 const datasources = shallowRef<Datasource[]>([])
 const datasourceTotal = ref(0)
 const datasourcesLoading = ref(false)
+const picker = usePickerState('数据源')
+const { showGrantedOnly, noDataText } = picker
 const datasource = shallowRef<Datasource | null>(null)
 let datasourceController: AbortController | null = null
 
@@ -63,8 +67,10 @@ async function searchDatasources(q = ''): Promise<void> {
     if (datasourceController !== c) return
     datasources.value = page.items
     datasourceTotal.value = page.total
+    picker.succeeded(query, page.total)
   } catch (e) {
     if (datasourceController !== c) return
+    picker.failed()
     handleApiError(e)
   } finally {
     if (datasourceController === c) datasourcesLoading.value = false
@@ -217,7 +223,7 @@ onBeforeUnmount(() => {
         remote
         :remote-method="searchDatasources"
         :loading="datasourcesLoading"
-        no-data-text="没有数据源"
+        :no-data-text="noDataText"
         no-match-text="没有匹配的数据源"
         data-test="datasource-select"
       >
@@ -236,6 +242,11 @@ onBeforeUnmount(() => {
         class="dataset-create-view__more"
         data-test="datasource-more"
       >只列出前 {{ datasources.length }} 个，输入名称搜索</span>
+      <span
+        v-if="showGrantedOnly"
+        class="dataset-create-view__more"
+        data-test="granted-only"
+      >{{ GRANTED_ONLY_NOTICE }}</span>
     </div>
 
     <el-alert

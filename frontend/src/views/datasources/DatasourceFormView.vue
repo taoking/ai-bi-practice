@@ -9,6 +9,7 @@
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  ElAlert,
   ElButton,
   ElForm,
   ElFormItem,
@@ -31,6 +32,7 @@ import { isApiError } from '../../api/errors'
 import type { Datasource, DatasourceType, Id, RequestBody } from '../../api/types'
 import { useConflictReload } from '../../composables/useConflictReload'
 import { useFieldErrors } from '../../composables/useFieldErrors'
+import { CONNECTION_TARGET_ADVICE, CONNECTION_TARGET_NOTICE } from '../../utils/datasourceAccess'
 import { formatDateTime } from '../../utils/format'
 import { handleApiError } from '../../utils/handleError'
 import ConnectionCheckResult from './ConnectionCheckResult.vue'
@@ -138,21 +140,29 @@ function resetCheck(): void {
 }
 
 /**
- * Edit only: type, host, port, database or username differs from the stored detail. Then the
- * stored password is not reused and must be typed again (US-10, US-11, #73). Compared as is,
- * like the backend (no case folding or trimming); the port by its effective value.
+ * Edit only: the form points at another database than the stored detail (type, host, port or
+ * database differs). The grants and published content would follow there, so the page says so
+ * (#522). Compared as is, like the backend (no case folding or trimming); the port by its
+ * effective value.
  */
-const targetChanged = computed(() => {
+const databaseChanged = computed(() => {
   const ds = current.value
   if (!isEdit.value || !ds) return false
   return (
     form.type !== ds.type ||
     form.host !== ds.host ||
     (form.port ?? defaultPort(form.type)) !== ds.port ||
-    form.database !== ds.database ||
-    form.username !== ds.username
+    form.database !== ds.database
   )
 })
+
+/**
+ * Edit only: another database or another account than the stored detail. Then the stored
+ * password is not reused and must be typed again (US-10, US-11, #73).
+ */
+const targetChanged = computed(
+  () => databaseChanged.value || (isEdit.value && current.value !== null && form.username !== current.value.username),
+)
 
 const passwordRule = computed<PasswordRule>(() => {
   if (!isEdit.value) return 'required'
@@ -481,6 +491,16 @@ function cancel(): void {
           :maxlength="DB_IDENTIFIER_MAX"
         />
       </el-form-item>
+      <el-alert
+        v-if="databaseChanged"
+        class="datasource-form-view__target-notice"
+        type="warning"
+        :closable="false"
+        show-icon
+        :title="CONNECTION_TARGET_NOTICE"
+        :description="CONNECTION_TARGET_ADVICE"
+        data-test="connection-target-notice"
+      />
       <el-form-item
         label="用户名"
         prop="username"
@@ -633,6 +653,10 @@ function cancel(): void {
   color: var(--el-text-color-secondary);
   font-size: 12px;
   line-height: 1.5;
+}
+
+.datasource-form-view__target-notice {
+  margin-bottom: 18px;
 }
 
 .datasource-form-view__note {

@@ -16,6 +16,7 @@ import {
   writerFindings,
 } from '../../../test/fixtures/datasources'
 import { currentUsers } from '../../../test/fixtures/users'
+import { CONNECTION_TARGET_NOTICE } from '../../../utils/datasourceAccess'
 import DatasourceFormView from '../DatasourceFormView.vue'
 
 const api = vi.hoisted(() => ({
@@ -683,6 +684,71 @@ describe('DatasourceFormView: edit', () => {
         expect(toast.error).not.toHaveBeenCalled()
       },
     )
+  })
+
+  describe('another database: the grants and published content would follow (#522)', () => {
+    const notice = (w: VueWrapper) => w.find('[data-test="connection-target-notice"]')
+
+    async function setPort(wrapper: VueWrapper, port: string): Promise<void> {
+      const input = wrapper.get('input[name="port"]')
+      await input.setValue(port)
+      await input.trigger('change')
+      await flushPromises()
+    }
+
+    it.each([
+      ['host', 'other-host', 'sample-pg'],
+      ['database', 'other', 'sample'],
+    ])('%s: the notice comes with the change and goes when it is undone', async (name, changed, stored) => {
+      const wrapper = await mountEdit()
+      expect(notice(wrapper).exists()).toBe(false)
+
+      await fill(wrapper, { [name]: changed })
+      expect(notice(wrapper).text()).toContain(CONNECTION_TARGET_NOTICE)
+      expect(notice(wrapper).text()).toContain('所有登录用户')
+
+      await fill(wrapper, { [name]: stored })
+      expect(notice(wrapper).exists()).toBe(false)
+    })
+
+    it('port: compared by its effective value', async () => {
+      const wrapper = await mountEdit()
+      await setPort(wrapper, '5433')
+      expect(notice(wrapper).exists()).toBe(true)
+      await setPort(wrapper, '')
+      expect(notice(wrapper).exists()).toBe(false)
+      await setPort(wrapper, '5432')
+      expect(notice(wrapper).exists()).toBe(false)
+    })
+
+    it('name, account, password, time zone or description: no notice', async () => {
+      const wrapper = await mountEdit()
+      await fill(wrapper, {
+        name: '改名',
+        username: 'bi_reader',
+        password: 'new-secret',
+        timezone: 'UTC',
+        description: '说明',
+      })
+      expect(notice(wrapper).exists()).toBe(false)
+    })
+
+    it('does not block saving', async () => {
+      api.updateDatasource.mockResolvedValue(writerDatasource)
+      const wrapper = await mountEdit()
+      await fill(wrapper, { database: 'other', password: 'new-secret' })
+      expect(notice(wrapper).exists()).toBe(true)
+      expect(saveDisabled(wrapper)).toBe(false)
+      await click(wrapper, 'datasource-submit')
+      expect(api.updateDatasource).toHaveBeenCalledTimes(1)
+    })
+
+    it('a new datasource has nothing to carry over: no notice', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      await fill(wrapper, VALID)
+      expect(notice(wrapper).exists()).toBe(false)
+    })
   })
 
   it('409 VERSION_CONFLICT opens the conflict dialog; "重新加载" re-reads the detail', async () => {

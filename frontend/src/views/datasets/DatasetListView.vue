@@ -11,6 +11,7 @@ import type { DatasetSummary, Id } from '../../api/types'
 import ResourceList from '../../components/common/ResourceList.vue'
 import { useList } from '../../composables/useList'
 import { useAuthStore } from '../../stores/auth'
+import { GRANTED_ONLY_NOTICE } from '../../utils/datasourceAccess'
 import { formatDateTime } from '../../utils/format'
 import { confirmDelete, explainDeleteError, sourceLabel } from './datasetLabels'
 
@@ -18,6 +19,9 @@ const router = useRouter()
 const auth = useAuthStore()
 const canCreate = computed(() => auth.can('dataset.create'))
 const canCreateSql = computed(() => auth.can('dataset.sql'))
+
+/** The API leaves out datasets of datasources an EDITOR may not use; ADMIN sees everything (US-95). */
+const emptyNote = computed(() => (auth.role === 'EDITOR' ? GRANTED_ONLY_NOTICE : ''))
 
 const list = useList<DatasetSummary>({ fetch: (params, signal) => listDatasets(params, signal) })
 
@@ -64,6 +68,7 @@ async function remove(ds: DatasetSummary): Promise<void> {
       resource-name="数据集"
       :can-create="canCreate"
       create-text="新建数据集"
+      :empty-note="emptyNote"
       @create="openCreate"
     >
       <template #actions>
