@@ -18,6 +18,7 @@ import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.support.MutableClock;
 import org.aibi.user.api.AuthInfo;
+import org.aibi.user.api.LockedUser;
 import org.aibi.user.api.LoginCheck;
 import org.aibi.user.api.UserDirectory;
 import org.aibi.user.api.UserProfile;
@@ -148,6 +149,11 @@ class LoginConcurrencyTest {
         @Override
         public java.util.Map<Long, String> findDisplayNames(java.util.Collection<Long> ids) {
             return java.util.Map.of();
+        }
+
+        @Override
+        public java.util.Map<Long, LockedUser> lockForGrant(java.util.Collection<Long> ids) {
+            throw new UnsupportedOperationException();
         }
     }
 }

@@ -126,6 +126,7 @@ class DefaultUserDirectoryTest {
         DefaultUserDirectory directory = new DefaultUserDirectory(users, queries, passwords);
 
         assertThat(directory.findDisplayNames(List.of())).isEmpty();
+        assertThat(directory.lockForGrant(List.of())).isEmpty();
         verifyNoInteractions(queries, users);
     }
 }
