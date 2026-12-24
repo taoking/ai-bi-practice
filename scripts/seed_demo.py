@@ -817,6 +817,8 @@ class Seeder:
     def grant_demo_editors(self, ds: Dict[str, Any], deviates: bool = False) -> Tuple[List[str], str]:
         """Grants `ds` to the demo editors that are missing: (their usernames, note for the output).
 
+        `ds` is the datasource that `deviates` was judged on. The grants are saved with its version, not with the current
+        one: whoever changed it since then (a sync does not count) gets a 409 VERSION_CONFLICT here, and nobody a grant.
         In --dry-run nothing is written, and users that do not exist yet count as missing. A datasource that deviates
         from the manifest may point to another database, so nobody is granted that one."""
         if ds.get("accessMode") == "ALL_EDITORS":
@@ -835,8 +837,8 @@ class Seeder:
             return [], f"没有授权给 {'、'.join(missing)}；数据源与清单不一致，未补授权"
         if missing and not self.dry:
             self.admin.put(f"/api/datasources/{ds['id']}/access",
-                           {"accessMode": access["accessMode"], "userIds": granted + list(missing.values()),
-                            "version": access["version"]})
+                           {"accessMode": ds["accessMode"], "userIds": granted + list(missing.values()),
+                            "version": ds["version"]})
         return list(missing), ""
 
     def seed_datasources(self) -> None:

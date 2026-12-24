@@ -18,7 +18,7 @@ import types
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 import seed_demo as sd
@@ -78,6 +78,8 @@ class FakeBI:
         self.sessions: Dict[str, int] = {}
         self.datasources: List[Dict[str, Any]] = []
         self.grants: Dict[int, List[int]] = {}  # datasource ID -> user IDs
+        # called with the datasource before its grants are read or a sync is started, like somebody else's request
+        self.interfere: Callable[[str, Dict[str, Any]], None] = lambda action, ds: None
         self.datasets: List[Dict[str, Any]] = []
         self.charts: List[Dict[str, Any]] = []
         self.dashboards: List[Dict[str, Any]] = []
@@ -282,6 +284,8 @@ class FakeBI:
             ds = self.find(self.datasources, rid)
             if ds is None:
                 return self.error(404, "NOT_FOUND")
+            if action in ("access", "sync") and method != "PUT":
+                self.interfere(action, ds)
             if action == "access":
                 if me["role"] != "ADMIN":
                     return self.error(403, "FORBIDDEN")
@@ -930,6 +934,46 @@ class EngineTest(SeedCase):
         self.assertIn("没有授权给 demo-editor、demo-editor2", out)
         self.assertEqual(self.granted("演示-示例库（PG）"), [])
         self.assertNotIn(("PUT", f"/api/datasources/{pg['id']}/access"), self.fake.log)
+
+    def test_datasource_changed_before_granting_is_not_granted(self) -> None:
+        """Checked against the manifest as listed, or as created: a change after that must not get grants (#520)."""
+        name = "演示-示例库（PG）"
+
+        def change_on(action: str) -> None:
+            def change(seen: str, ds: Dict[str, Any]) -> None:
+                if seen == action and ds["name"] == name:
+                    ds["host"] = "orders.internal"
+                    ds["version"] += 1
+                    self.fake.interfere = lambda *_: None
+            self.fake.interfere = change
+
+        change_on("access")
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, name), "失败")
+        self.assertIn("已新建，授权失败（重跑会补授权）：VERSION_CONFLICT", out)
+        self.assertEqual(self.granted(name), [])
+
+        pg = next(d for d in self.fake.datasources if d["name"] == name)
+        for action in ("access", "sync"):  # a sync to repair makes the time in between long
+            pg["host"] = "sample-pg"
+            pg["sync"] = {"status": "FAILED" if action == "sync" else "SUCCEEDED", "truncated": False}
+            change_on(action)
+            code, out, _ = self.run_seed()
+            self.assertEqual(code, 1, action)
+            self.assertEqual(self.status_of(out, name), "失败", action)
+            self.assertIn("补授权失败：VERSION_CONFLICT", out)
+            self.assertEqual(self.granted(name), [], action)
+
+        # The next run sees the change and still grants nothing; put right, it does.
+        code, out, _ = self.run_seed()
+        self.assertEqual(self.status_of(out, name), "偏离清单")
+        self.assertEqual(self.granted(name), [])
+        pg["host"] = "sample-pg"
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.status_of(out, name), "补做")
+        self.assertEqual(self.granted(name), ["demo-editor", "demo-editor2"])
 
     def test_editor_with_changed_role_is_not_granted(self) -> None:
         self.seed_full()
