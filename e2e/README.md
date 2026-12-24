@@ -101,7 +101,8 @@ E2E_PIVOT_SAMPLES=40 npm test -- --project=chromium tests/pivot.spec.ts --grep "
 - 核对审计用 `support/audit.ts`（#377）：`targetLogs()` 按对象、`auditLogs()` 按条件从接口取行；`actionsOfRequest()` 按请求 ID 查元数据库，用来断言"没有记"；`auditRowsContaining()` 在整张 `audit_log` 里搜一段文本，用来断言没有敏感内容，所以其他用例的资源名称里不要出现密码或 `SELECT`。
 - 新建的数据源只有管理员能用（US-95），公共步骤负责授权（`support/grants.ts`，#492）：同一个管理员会话里，`seedUser()` 建的编辑者可以用 `createSyncedSampleDatasource()` 建的数据源，先后顺序不限。用别的办法建的数据源，用 `grantDatasource()` 授权。
   - 不要为了让用例通过，把数据源改成“所有编辑者可用”：那样默认值错了也看不出来。`grantDatasource()` 会先检查数据源是“只限指定的编辑者”。
-  - 要一个**没有**授权的编辑者时，用 `admin.createUser()`，或者用另一个管理员会话调 `seedUser()`。
+  - 要一个**没有**授权的编辑者时，用 `support/access.ts` 的 `createUngranted()`，或者用另一个管理员会话调 `seedUser()`。收紧、放开、撤销用 `setAccess()`。
+  - `support/access.ts` 的 `accessFixture()` 建好一个受限数据源、一套已发布的图表和仪表盘，以及有授权、没有授权的编辑者各一个。新加接口时，要授权的加进 `datasource-access.spec.ts` 的 `requiredCalls()`：同一批请求先在撤销后全部被拒，再在重新授权后全部成功。
   - 授权会让数据源的 `version` 加 1，并多一行审计。要比对前后快照、审计行的用例，先授权再取“之前”的状态。
 - 新建数据源后会异步自动同步一次元数据（Sprint 3 起，`createDatasource` 第 7 条），`sync.status` 会从 `NEVER` 经 `RUNNING` 变成 `SUCCEEDED` / `FAILED`。要比对数据源详情前后快照的用例，先用 `support/datasource.ts` 的 `waitForSyncSettled()` 等这次同步结束再取"之前"的快照，`sync` 留在快照里一起比对。
 - 依赖还没合入的接口的用例写成 `test.fixme`，标题写明等哪个 issue。

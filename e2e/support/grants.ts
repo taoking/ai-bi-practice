@@ -27,6 +27,18 @@ export async function grantDatasource(admin: Api, datasourceId: number, userIds:
   expect(saved.status(), await saved.text()).toBe(200)
 }
 
+export type AccessMode = 'ALL_EDITORS' | 'GRANTED'
+
+/** Replaces the mode and the whole list, as saving the access panel does. */
+export async function setAccess(admin: Api, datasourceId: number, accessMode: AccessMode, userIds: number[]): Promise<void> {
+  const path = `/api/datasources/${datasourceId}/access`
+  const res = await admin.get(path)
+  expect(res.status(), await res.text()).toBe(200)
+  const { version } = (await res.json()) as { version: number }
+  const saved = await admin.put(path, { accessMode, userIds, version })
+  expect(saved.status(), await saved.text()).toBe(200)
+}
+
 /** Called by `seedUser`: the editor may use the sample datasources this session has created so far, and later ones. */
 export async function editorSeeded(admin: Api, userId: number): Promise<void> {
   const setup = setupOf(admin)

@@ -16,7 +16,7 @@ export interface LayoutItem {
 export interface DashboardFilter {
   id: string
   name: string
-  type: 'SELECT'
+  type: 'SELECT' | 'DATE_RANGE'
   datasetId: number
   fieldId: number
   multiple: boolean
