@@ -16,6 +16,7 @@ import {
 } from '../../../test/fixtures/metadata'
 import { currentUsers } from '../../../test/fixtures/users'
 import { useAuthStore } from '../../../stores/auth'
+import DatasourceAccessPanel from '../DatasourceAccessPanel.vue'
 import DatasourceDetailView from '../DatasourceDetailView.vue'
 
 const api = vi.hoisted(() => ({
@@ -24,6 +25,8 @@ const api = vi.hoisted(() => ({
   listSourceTables: vi.fn(),
   listSourceColumns: vi.fn(),
   previewSourceTable: vi.fn(),
+  getDatasourceAccess: vi.fn(),
+  updateDatasourceAccess: vi.fn(),
 }))
 vi.mock('../../../api/endpoints/datasources', () => api)
 
@@ -43,6 +46,11 @@ vi.mock('vue-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-router')>()),
   useRouter: () => ({ push: ui.push }),
 }))
+
+const lists = vi.hoisted(() => ({ listUsers: vi.fn(), listCharts: vi.fn(), listDashboards: vi.fn() }))
+vi.mock('../../../api/endpoints/users', () => ({ listUsers: lists.listUsers }))
+vi.mock('../../../api/endpoints/charts', () => ({ listCharts: lists.listCharts }))
+vi.mock('../../../api/endpoints/dashboards', () => ({ listDashboards: lists.listDashboards }))
 
 const withSync = (sync: DatasourceSync): Datasource => ({ ...readerDatasource, sync })
 
@@ -417,5 +425,74 @@ describe('DatasourceDetailView: sync (US-16)', () => {
     expect(ui.handleApiError).toHaveBeenCalledWith(err)
     expect(status(w)).toBe('SUCCEEDED')
     expect(w.get('[data-test="sync"]').attributes('disabled')).toBeUndefined()
+  })
+})
+
+describe('DatasourceDetailView: usage grants (US-95)', () => {
+  const settings = (accessMode: 'ALL_EDITORS' | 'GRANTED', version: number) => ({ accessMode, grants: [], version })
+  const modeTag = (w: VueWrapper) => w.get('[data-test="access-mode-tag"]')
+
+  async function openAccessTab(w: VueWrapper): Promise<void> {
+    await w.get('#tab-access').trigger('click')
+    await flushPromises()
+  }
+
+  beforeEach(() => {
+    for (const fn of Object.values(lists)) {
+      fn.mockReset()
+      fn.mockResolvedValue({ items: [], page: 1, size: 100, total: 0 })
+    }
+    api.getDatasourceAccess.mockResolvedValue(settings('ALL_EDITORS', 0))
+  })
+
+  it('ADMIN sees the mode at once; the grants and what is public load when the tab is opened', async () => {
+    const w = await mountView()
+    expect(modeTag(w).text()).toBe('所有编辑者可用')
+    expect(modeTag(w).find('.el-tag--warning').exists()).toBe(true)
+    expect(api.getDatasourceAccess).not.toHaveBeenCalled()
+
+    await openAccessTab(w)
+    expect(api.getDatasourceAccess).toHaveBeenCalledWith(1, expect.any(AbortSignal))
+    expect(w.find('[data-test="access-panel"]').exists()).toBe(true)
+    expect(w.find('[data-test="published-content"]').exists()).toBe(true)
+    w.unmount()
+  })
+
+  // The route is ADMIN only; the page must not show or ask for any of it either.
+  it.each<Role>(['EDITOR', 'VIEWER'])('%s gets no tab, no mode and no request', async (role) => {
+    const w = await mountView(role)
+    expect(w.find('#tab-access').exists()).toBe(false)
+    expect(w.find('[data-test="access-mode-tag"]').exists()).toBe(false)
+    expect(w.find('[data-test="access-panel"]').exists()).toBe(false)
+    expect(w.find('[data-test="published-content"]').exists()).toBe(false)
+    expect(api.getDatasourceAccess).not.toHaveBeenCalled()
+    for (const fn of Object.values(lists)) expect(fn).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
+  it('takes over a saved mode, but not one older than what it shows', async () => {
+    const w = await mountView()
+    await openAccessTab(w)
+    const panel = w.findComponent(DatasourceAccessPanel)
+    panel.vm.$emit('settings', settings('GRANTED', 5))
+    await flushPromises()
+    expect(modeTag(w).text()).toBe('只限指定的编辑者')
+    panel.vm.$emit('settings', settings('ALL_EDITORS', 4))
+    await flushPromises()
+    expect(modeTag(w).text()).toBe('只限指定的编辑者')
+    w.unmount()
+  })
+
+  it('a poll answered from before the save does not bring the old mode back', async () => {
+    vi.useFakeTimers()
+    api.getDatasource.mockResolvedValue(withSync(runningSync))
+    const w = await mountView()
+    await openAccessTab(w)
+    w.findComponent(DatasourceAccessPanel).vm.$emit('settings', settings('GRANTED', 1))
+    api.getDatasource.mockResolvedValue(withSync(succeededSync))
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(status(w)).toBe('SUCCEEDED')
+    expect(modeTag(w).text()).toBe('只限指定的编辑者')
+    w.unmount()
   })
 })

@@ -11,6 +11,7 @@ import type {
 } from '../../api/types'
 import { chartTypes } from '../../charts/index'
 import { ROLE_LABELS } from '../../stores/auth'
+import { ACCESS_MODE_LABELS } from '../../utils/datasourceAccess'
 import { EMPTY_CELL, formatDateTimeSeconds } from '../../utils/format'
 import { DATASOURCE_TYPE_LABELS, PRIVILEGE_LABELS } from '../datasources/labels'
 
@@ -162,9 +163,8 @@ const DETAILS: Readonly<Record<string, readonly [label: string, format?: Format]
   privilegeLevel: ['权限检查结果', enumText(PRIVILEGE_LABELS)],
   changes: ['连接信息变化', changes],
   findingCount: ['写权限项数'],
-  // The modes are shown raw until the access panel (#490) brings their texts.
-  accessModeFrom: ['原使用范围'],
-  accessModeTo: ['新使用范围'],
+  accessModeFrom: ['原使用范围', enumText(ACCESS_MODE_LABELS)],
+  accessModeTo: ['新使用范围', enumText(ACCESS_MODE_LABELS)],
   addedUsers: ['增加的用户', users],
   removedUsers: ['移除的用户', users],
   addedCount: ['增加的用户数'],

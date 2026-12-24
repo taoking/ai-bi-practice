@@ -4,6 +4,7 @@
 import type {
   ConnectionTestResult,
   Datasource,
+  DatasourceAccessSettings,
   DatasourcePage,
   PrivilegeFinding,
 } from '../../api/types'
@@ -77,6 +78,34 @@ export const datasourcePage = markFixture({
   size: 20,
   total: 2,
 } satisfies DatasourcePage, FIXTURE_MARKER)
+
+/** Open to all editors; the list is kept: one EDITOR, and one who is a VIEWER by now (US-95). */
+export const allEditorsAccess = markFixture({
+  accessMode: 'ALL_EDITORS',
+  grants: [
+    {
+      userId: 2,
+      username: 'editor',
+      displayName: '编辑者',
+      role: 'EDITOR',
+      enabled: true,
+      grantedById: 1,
+      grantedByName: 'admin',
+      grantedAt: '2026-12-20T08:00:00Z',
+    },
+    {
+      userId: 3,
+      username: 'viewer',
+      displayName: '查看者',
+      role: 'VIEWER',
+      enabled: true,
+      grantedById: 1,
+      grantedByName: 'admin',
+      grantedAt: '2026-12-20T08:00:00Z',
+    },
+  ],
+  version: 3,
+} satisfies DatasourceAccessSettings, FIXTURE_MARKER)
 
 export const readOnlyResult = markFixture({
   success: true,
