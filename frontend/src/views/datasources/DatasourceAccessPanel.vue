@@ -45,6 +45,8 @@ const props = defineProps<{ datasourceId: Id }>()
 const emit = defineEmits<{
   /** Read or saved: the page keeps its own copy of the mode and version in step. */
   settings: [settings: DatasourceAccessSettings]
+  /** A save succeeded. */
+  saved: []
 }>()
 
 interface LoadError {
@@ -62,6 +64,7 @@ const settings = shallowRef<DatasourceAccessSettings | null>(null)
 const settingsError = shallowRef<LoadError | null>(null)
 const mode = ref<DatasourceAccessMode>('GRANTED')
 const userIds = ref<Id[]>([])
+/** From the click on, the confirmation included, so that a second click cannot start another save. */
 const saving = ref(false)
 /** Backend errors of the last save, by the person they are about. */
 const personErrors = shallowRef<ReadonlyMap<Id, string>>(new Map())
@@ -255,6 +258,8 @@ async function confirmTightening(): Promise<boolean> {
       type: 'warning',
       confirmButtonText: '仍然保存',
       cancelButtonText: '返回检查',
+      // The second click of a double click on the save button lands on the overlay.
+      closeOnClickModal: false,
     })
     return true
   } catch {
@@ -281,11 +286,11 @@ function showFieldErrors(submitted: readonly Id[], errors: Record<string, string
 async function save(): Promise<void> {
   const current = settings.value
   if (!current || !canSave.value) return
-  if (!(await confirmTightening())) return
-  const submitted = [...userIds.value]
   saving.value = true
-  personErrors.value = new Map()
+  const submitted = [...userIds.value]
   try {
+    if (!(await confirmTightening())) return
+    personErrors.value = new Map()
     apply(
       await updateDatasourceAccess(props.datasourceId, {
         accessMode: mode.value,
@@ -294,6 +299,7 @@ async function save(): Promise<void> {
       }),
     )
     ElMessage.success('使用授权已保存')
+    emit('saved')
   } catch (e) {
     handleApiError(e, { onFieldErrors: (errors, err) => showFieldErrors(submitted, errors, err) })
   } finally {

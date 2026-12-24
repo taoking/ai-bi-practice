@@ -97,11 +97,113 @@ describe('PublishedContent', () => {
   ] as const)('%s failing shows an error with a retry, not an empty list', async (name, section) => {
     mocks[name].mockRejectedValueOnce(new ApiError(500, { code: 'INTERNAL_ERROR', message: 'boom' }))
     const w = await mountContent()
-    expect(w.get(`[data-test="${section}-error"]`).text()).toContain('还不知道有没有公开')
+    expect(w.get(`[data-test="${section}-error"]`).text()).toContain('还不知道现在公开了')
     expect(w.get(`[data-test="${section}"]`).find('[data-test="list-empty"]').exists()).toBe(false)
     await w.get(`[data-test="${section}-retry"]`).trigger('click')
     await flushPromises()
     expect(w.find(`[data-test="${section}-error"]`).exists()).toBe(false)
+    w.unmount()
+  })
+})
+
+describe('PublishedContent: reading again (CR-007 §5)', () => {
+  const chart = (id: number) => ({ ...chartPage.items[0], id, name: `图${id}` })
+  const charts = (ids: number[], total = ids.length) => ({ items: ids.map(chart), page: 1, size: 10, total })
+  const shown = (w: VueWrapper) =>
+    w.findAll('[data-test^="published-chart-"]').map((b) => Number(b.attributes('data-test')?.split('-').at(-1)))
+  const refresh = (w: VueWrapper) => w.get('[data-test="published-refresh"]').trigger('click')
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>((r) => (resolve = r))
+    return { promise, resolve }
+  }
+
+  it('the button reads both lists again; the old ones are not shown meanwhile', async () => {
+    mocks.listCharts.mockResolvedValueOnce(charts([1]))
+    const w = await mountContent()
+    const next = deferred<ReturnType<typeof charts>>()
+    mocks.listCharts.mockReturnValueOnce(next.promise)
+    const nextDashboards = deferred<unknown>()
+    mocks.listDashboards.mockReturnValueOnce(nextDashboards.promise)
+    await refresh(w)
+    expect(w.find('[data-test="published-charts-loading"]').exists()).toBe(true)
+    expect(w.find('[data-test="published-dashboards-loading"]').exists()).toBe(true)
+    expect(shown(w)).toEqual([])
+
+    nextDashboards.resolve({ items: [dashboard(9)], page: 1, size: 10, total: 1 })
+    await flushPromises()
+    expect(w.find('[data-test="published-dashboard-9"]').exists()).toBe(true)
+    expect(shown(w)).toEqual([])
+    next.resolve(charts([2, 1]))
+    await flushPromises()
+    expect(shown(w)).toEqual([2, 1])
+    expect(w.find('[data-test="published-charts-loading"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('a failed refresh says so, does not fall back to the old list, and can be retried', async () => {
+    mocks.listCharts.mockResolvedValueOnce(charts([1]))
+    const w = await mountContent()
+    mocks.listCharts.mockRejectedValueOnce(new ApiError(500, { code: 'INTERNAL_ERROR', message: 'boom' }))
+    await refresh(w)
+    await flushPromises()
+    expect(w.get('[data-test="published-charts-error"]').text()).toContain('还不知道现在公开了哪些图表')
+    expect(shown(w)).toEqual([])
+    mocks.listCharts.mockResolvedValueOnce(charts([2, 1]))
+    await w.get('[data-test="published-charts-retry"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-test="published-charts-error"]').exists()).toBe(false)
+    expect(shown(w)).toEqual([2, 1])
+    w.unmount()
+  })
+
+  it('an answer overtaken by a newer refresh is dropped, whether it arrives before or after', async () => {
+    mocks.listCharts.mockResolvedValueOnce(charts([1]))
+    const w = await mountContent()
+    for (const oldFirst of [true, false]) {
+      const older = deferred<ReturnType<typeof charts>>()
+      const newer = deferred<ReturnType<typeof charts>>()
+      mocks.listCharts.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+      await refresh(w)
+      await refresh(w)
+      if (oldFirst) {
+        older.resolve(charts([1]))
+        await flushPromises()
+        expect(shown(w)).toEqual([])
+        newer.resolve(charts([3, 1]))
+      } else {
+        newer.resolve(charts([3, 1]))
+        await flushPromises()
+        older.resolve(charts([1]))
+      }
+      await flushPromises()
+      expect(shown(w)).toEqual([3, 1])
+    }
+    w.unmount()
+  })
+
+  it('goes back to page 1, so a page that is gone by then does not matter', async () => {
+    mocks.listCharts.mockResolvedValueOnce(charts([1], 25)).mockResolvedValueOnce(charts([2], 25))
+    const w = await mountContent()
+    await w.get('[data-test="published-charts"] .btn-next').trigger('click')
+    await flushPromises()
+    expect(shown(w)).toEqual([2])
+    mocks.listCharts.mockResolvedValueOnce(charts([1]))
+    await refresh(w)
+    await flushPromises()
+    expect(mocks.listCharts.mock.lastCall?.[0]).toMatchObject({ page: 1 })
+    expect(shown(w)).toEqual([1])
+    w.unmount()
+  })
+
+  it('paging to a page that is gone by then ends on the last one', async () => {
+    mocks.listCharts.mockImplementation(({ page }) => Promise.resolve(page === 1 ? charts([1], 25) : charts([], 5)))
+    const w = await mountContent()
+    await w.get('[data-test="published-charts"] .btn-next').trigger('click')
+    await flushPromises()
+    expect(mocks.listCharts.mock.lastCall?.[0]).toMatchObject({ page: 1 })
+    expect(shown(w)).toEqual([1])
     w.unmount()
   })
 })

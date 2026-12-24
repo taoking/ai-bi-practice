@@ -293,6 +293,82 @@ describe('DatasourceAccessPanel: saving', () => {
   })
 })
 
+describe('DatasourceAccessPanel: not losing or doubling anything', () => {
+  /** Whether the browser would ask before closing the page. */
+  function asksBeforeUnload(): boolean {
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+
+  it('asks before leaving with unsaved changes, and only then', async () => {
+    api.getDatasourceAccess.mockResolvedValue(granted())
+    const w = await mountPanel()
+    expect(asksBeforeUnload()).toBe(false)
+    await pick(w, [2, 3, 4])
+    expect(asksBeforeUnload()).toBe(true)
+    await save(w)
+    expect(asksBeforeUnload()).toBe(false)
+    await choose(w, 'all')
+    expect(asksBeforeUnload()).toBe(true)
+    w.unmount()
+    expect(asksBeforeUnload()).toBe(false)
+  })
+
+  it('two clicks at once send one save; nothing can be changed until it is answered', async () => {
+    api.getDatasourceAccess.mockResolvedValue(granted())
+    let answer: (s: DatasourceAccessSettings) => void = () => undefined
+    api.updateDatasourceAccess.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const w = await mountPanel()
+    await pick(w, [2, 3, 4])
+    const button = w.get<HTMLButtonElement>('[data-test="access-save"]').element
+    // Both before the page is drawn again, so the disabled button is not what stops the second one.
+    button.click()
+    button.click()
+    await flushPromises()
+    await save(w)
+    expect(api.updateDatasourceAccess).toHaveBeenCalledTimes(1)
+    expect(w.emitted('saved')).toBeUndefined()
+    expect(w.findComponent(ElSelect).props('disabled')).toBe(true)
+    expect(w.get('[data-test="mode-all"] input').attributes('disabled')).toBeDefined()
+    expect(w.get('[data-test="grant-remove-2"]').attributes('disabled')).toBeDefined()
+
+    answer(granted({ version: 4 }))
+    await flushPromises()
+    expect(w.emitted('saved')).toHaveLength(1)
+    expect(w.findComponent(ElSelect).props('disabled')).toBe(false)
+    w.unmount()
+  })
+
+  it('the confirmation survives a double click: opened once, a click beside it does not close it', async () => {
+    const real = await vi.importActual<typeof import('element-plus')>('element-plus')
+    ui.confirm.mockImplementation(real.ElMessageBox.confirm)
+    api.listDatasets.mockResolvedValue(pageOf([dataset(1, 4)]))
+    const w = await mountPanel()
+    await choose(w, 'granted')
+    const button = w.get<HTMLButtonElement>('[data-test="access-save"]').element
+    button.click()
+    button.click()
+    await flushPromises()
+    expect(ui.confirm).toHaveBeenCalledTimes(1)
+
+    const overlay = document.querySelector('.el-overlay-message-box')
+    expect(overlay).not.toBeNull()
+    for (const type of ['mousedown', 'mouseup', 'click']) overlay?.dispatchEvent(new MouseEvent(type, { bubbles: true }))
+    await flushPromises()
+    // Still waiting for an answer: closing it would have made the form usable again.
+    expect(w.findComponent(ElSelect).props('disabled')).toBe(true)
+
+    const cancel = [...document.querySelectorAll<HTMLButtonElement>('.el-message-box button')].find((b) =>
+      b.textContent?.includes('返回检查'),
+    )
+    cancel?.click()
+    await vi.waitFor(() => expect(w.findComponent(ElSelect).props('disabled')).toBe(false))
+    expect(api.updateDatasourceAccess).not.toHaveBeenCalled()
+    w.unmount()
+  })
+})
+
 describe('DatasourceAccessPanel: tightening', () => {
   it('lists the EDITORs owning datasets, over all pages, and says who is not listed', async () => {
     const first = Array.from({ length: 100 }, (_, i) => dataset(i + 1, 4))

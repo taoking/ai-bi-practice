@@ -48,6 +48,7 @@ const syncStartedAt = ref('')
 /** Polling gave up after errors: the shown status may be stale, so the button is enabled again. */
 const pollGaveUp = ref(false)
 const tab = ref<'schema' | 'access'>('schema')
+const published = ref<InstanceType<typeof PublishedContent> | null>(null)
 const selected = ref<SourceTable | null>(null)
 const tree = ref<InstanceType<typeof SchemaTree> | null>(null)
 let pollTimer: ReturnType<typeof setTimeout> | null = null
@@ -199,6 +200,18 @@ function onAccessSettings(settings: DatasourceAccessSettings): void {
   datasource.value = { ...ds, accessMode: settings.accessMode, version: settings.version }
 }
 
+/**
+ * What is public may have grown since it was read (CR-007 §5), so it is read again after every save and whenever the
+ * tab is opened again. On the first opening it is not mounted yet and reads by itself.
+ */
+function refreshPublished(): void {
+  published.value?.refresh()
+}
+
+watch(tab, (name) => {
+  if (name === 'access') refreshPublished()
+})
+
 function edit(): void {
   void router.push(`/datasources/${props.datasourceId}/edit`)
 }
@@ -348,8 +361,10 @@ onBeforeUnmount(() => {
               :key="datasource.id"
               :datasource-id="datasource.id"
               @settings="onAccessSettings"
+              @saved="refreshPublished"
             />
             <PublishedContent
+              ref="published"
               :key="datasource.id"
               :datasource-id="datasource.id"
             />

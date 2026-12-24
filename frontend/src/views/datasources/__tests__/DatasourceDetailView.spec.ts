@@ -4,6 +4,8 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { ApiError } from '../../../api/errors'
 import type { Datasource, DatasourceSync, Role } from '../../../api/types'
+import { chartPage } from '../../../test/fixtures/charts'
+import { dashboardPage } from '../../../test/fixtures/dashboards'
 import { readerDatasource } from '../../../test/fixtures/datasources'
 import {
   failedSync,
@@ -494,5 +496,67 @@ describe('DatasourceDetailView: usage grants (US-95)', () => {
     expect(status(w)).toBe('SUCCEEDED')
     expect(modeTag(w).text()).toBe('只限指定的编辑者')
     w.unmount()
+  })
+
+  describe('what is public is read again (CR-007 §5)', () => {
+    const published = (w: VueWrapper) => w.get('[data-test="published-content"]').text()
+    const reads = () => [lists.listCharts.mock.calls.length, lists.listDashboards.mock.calls.length]
+    const conflict = () => new ApiError(409, { code: 'VERSION_CONFLICT', message: 'x' })
+
+    /** Opens the tab, then an editor saves a chart and a dashboard. */
+    async function openThenPublish(): Promise<VueWrapper> {
+      api.getDatasourceAccess.mockResolvedValue(settings('GRANTED', 0))
+      const w = await mountView()
+      await openAccessTab(w)
+      expect(reads()).toEqual([1, 1])
+      lists.listCharts.mockResolvedValue({ ...chartPage, items: [{ ...chartPage.items[0], name: '新图表' }], total: 1 })
+      lists.listDashboards.mockResolvedValue({
+        ...dashboardPage,
+        items: [{ ...dashboardPage.items[0], name: '新看板' }],
+        total: 1,
+      })
+      expect(published(w)).not.toContain('新图表')
+      return w
+    }
+
+    async function save(w: VueWrapper): Promise<void> {
+      await w.get('[data-test="mode-all"] input').setValue()
+      await w.get('[data-test="access-save"]').trigger('click')
+      await flushPromises()
+    }
+
+    it('after a save: both lists once more, with the new content', async () => {
+      api.updateDatasourceAccess.mockResolvedValue(settings('ALL_EDITORS', 1))
+      const w = await openThenPublish()
+      await save(w)
+      expect(reads()).toEqual([2, 2])
+      expect(published(w)).toContain('新图表')
+      expect(published(w)).toContain('新看板')
+      w.unmount()
+    })
+
+    it.each([
+      ['409', conflict],
+      ['500', () => new ApiError(500, { code: 'INTERNAL_ERROR', message: 'boom' })],
+    ])('not after a save that failed (%s), and no success is reported', async (_, error) => {
+      api.updateDatasourceAccess.mockRejectedValue(error())
+      const w = await openThenPublish()
+      await save(w)
+      expect(api.updateDatasourceAccess).toHaveBeenCalledTimes(1)
+      expect(reads()).toEqual([1, 1])
+      expect(ui.success).not.toHaveBeenCalled()
+      w.unmount()
+    })
+
+    it('when the tab is opened again', async () => {
+      const w = await openThenPublish()
+      await w.get('#tab-schema').trigger('click')
+      expect(reads()).toEqual([1, 1])
+      await openAccessTab(w)
+      expect(reads()).toEqual([2, 2])
+      expect(published(w)).toContain('新图表')
+      expect(published(w)).toContain('新看板')
+      w.unmount()
+    })
   })
 })
