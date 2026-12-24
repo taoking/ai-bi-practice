@@ -5,9 +5,11 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -19,8 +21,10 @@ import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.NotFoundDetails;
 import org.aibi.common.error.ValidationFailedException;
+import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
+import org.aibi.datasource.api.DatasourceAccess;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.api.SourceMetadata;
@@ -90,6 +94,12 @@ import tools.jackson.databind.JsonNode;
  * generation (4) → execution in the read-only session (5) → result mapping (6) → the {@code query.executed} log
  * line (7). The IR stays internal (ADR-002 rule 1). {@link #generateSql} shares steps 1 to 4 and stops there. A pivot
  * table takes several statements in steps 3 to 7 (架构 §2.6.5).
+ *
+ * <p>The public methods also decide whether the right to use the datasource is needed ({@link AccessRule}, 架构
+ * §2.14.3). It is looked up once per request, by {@link #findDatasource} or {@link #findDataset}, as soon as the
+ * datasource is known and before anything that would tell about its content. Both need the rule and return an
+ * {@link Accessed}, which everything after them asks for ({@link #datasourceOf}, for one) and which takes the role for
+ * error texts to the executor. Do not read {@code datasets} or {@code datasources} anywhere else.
  */
 @Service
 public class QueryService {
@@ -107,6 +117,7 @@ public class QueryService {
     private static final Set<ChartType> AVAILABLE_CHART_TYPES = EnumSet.allOf(ChartType.class);
 
     private final DatasourceCatalog datasources;
+    private final DatasourceAccess access;
     private final QueryPolicy policy;
     private final SqlGenerator sqlGenerator;
     private final QueryExecutor executor;
@@ -116,9 +127,10 @@ public class QueryService {
     private final SqlGuard sqlGuard;
 
     @Autowired
-    QueryService(DatasourceCatalog datasources, QueryPolicy policy, SqlGenerator sqlGenerator, QueryExecutor executor,
-            QueryProperties properties, SourceMetadata metadata, DatasetLookup datasets, SqlGuard sqlGuard) {
+    QueryService(DatasourceCatalog datasources, DatasourceAccess access, QueryPolicy policy, SqlGenerator sqlGenerator,
+            QueryExecutor executor, QueryProperties properties, SourceMetadata metadata, DatasetLookup datasets, SqlGuard sqlGuard) {
         this.datasources = datasources;
+        this.access = access;
         this.policy = policy;
         this.sqlGenerator = sqlGenerator;
         this.executor = executor;
@@ -128,14 +140,15 @@ public class QueryService {
         this.sqlGuard = sqlGuard;
     }
 
-    QueryService(DatasourceCatalog datasources, QueryPolicy policy, SqlGenerator sqlGenerator, QueryExecutor executor,
-            QueryProperties properties, SourceMetadata metadata, DatasetLookup datasets) {
-        this(datasources, policy, sqlGenerator, executor, properties, metadata, datasets, new SqlGuard());
+    QueryService(DatasourceCatalog datasources, DatasourceAccess access, QueryPolicy policy, SqlGenerator sqlGenerator,
+            QueryExecutor executor, QueryProperties properties, SourceMetadata metadata, DatasetLookup datasets) {
+        this(datasources, access, policy, sqlGenerator, executor, properties, metadata, datasets, new SqlGuard());
     }
 
     /**
-     * Parses and validates a chart spec (rules R1～R19, 架构 §2.6.1) without executing it; used when saving a chart
-     * and at the start of every {@link ChartQuery} run.
+     * Parses and validates a chart spec (rules R1～R19, 架构 §2.6.1) without executing it and without asking for the
+     * right to use its datasource. Goes away once the chart module calls {@link #validateSpec(JsonNode, CurrentUser)}
+     * (#486); do not add callers.
      *
      * @throws ApiException 422 {@code CHART_SPEC_INVALID} with {@link org.aibi.query.spec.SpecError} details
      */
@@ -145,11 +158,99 @@ public class QueryService {
     }
 
     /**
+     * Parses and validates the chart spec that {@code user} is about to save (rules R1～R19, 架构 §2.6.1) without
+     * executing it. Always needs the right to use the datasource (架构 §2.14.3).
+     *
+     * @throws ApiException 422 {@code CHART_SPEC_INVALID} with {@link org.aibi.query.spec.SpecError} details; between
+     *                      R3 (the dataset exists) and R4 (its fields), 403 {@code DATASOURCE_NOT_GRANTED}
+     */
+    public ResolvedSpec validateSpec(JsonNode spec, CurrentUser user) {
+        return resolveSpec(spec, AccessRule.GRANT_REQUIRED, user, null).value();
+    }
+
+    // ---- the right to use the datasource (架构 §2.14.3) ---------------------------------------------
+
+    /**
+     * Something read under an {@link AccessRule}, or derived from it.
+     *
+     * @param errorRole the role that decides how much of a database error the user sees (架构 §2.6.3)
+     */
+    record Accessed<T>(T value, Role errorRole) {
+
+        <R> Accessed<R> with(R derived) {
+            return new Accessed<>(derived, errorRole);
+        }
+    }
+
+    /**
+     * Asks once whether the user may use the datasource.
+     *
+     * @param entry for the log; {@code null} when saving a chart
+     * @return the role for error texts: the user's own, or VIEWER for an EDITOR without the right
+     */
+    private Role checkAccess(AccessRule rule, CurrentUser user, QueryEntry entry, long datasourceId) {
+        return switch (rule) {
+            case GRANT_REQUIRED -> {
+                if (!access.canUse(user, datasourceId)) {
+                    // Who: the userId of the MDC. No names (架构 §2.14.6).
+                    log.info("datasource.access_denied datasourceId={} entry={}", datasourceId,
+                            entry == null ? "-" : entry);
+                    throw new ApiException(ErrorCode.DATASOURCE_NOT_GRANTED);
+                }
+                yield user.role();
+            }
+            case PUBLISHED -> user.role() == Role.EDITOR && !access.canUse(user, datasourceId)
+                    ? Role.VIEWER : user.role();
+        };
+    }
+
+    private static CurrentUser user(QueryContext ctx) {
+        return new CurrentUser(ctx.userId(), ctx.role());
+    }
+
+    /** The datasource a request names itself: 404, then the right to use it. */
+    private Accessed<DatasourceHandle> findDatasource(long id, AccessRule rule, QueryContext ctx) {
+        DatasourceHandle datasource = datasources.find(id).orElseThrow(QueryService::datasourceNotFound);
+        return new Accessed<>(datasource, checkAccess(rule, user(ctx), ctx.entry(), id));
+    }
+
+    /** A dataset, once the user may use its datasource; empty when it does not exist. */
+    private Optional<Accessed<DatasetLookup.Dataset>> findDataset(long id, AccessRule rule, CurrentUser user,
+            QueryEntry entry) {
+        return datasets.find(id).map(dataset ->
+                new Accessed<>(dataset, checkAccess(rule, user, entry, dataset.datasourceId())));
+    }
+
+    /** The datasource of a dataset, whose own check covers it. */
+    private Accessed<DatasourceHandle> datasourceOf(Accessed<DatasetLookup.Dataset> dataset) {
+        return dataset.with(datasources.find(dataset.value().datasourceId())
+                .orElseThrow(QueryService::datasourceNotFound));
+    }
+
+    /**
+     * Parses and validates a chart spec (R1～R19). The rule is applied inside the lookup of the dataset, so after R3 and
+     * before R4: a refused user learns nothing about the dataset's fields.
+     */
+    Accessed<ResolvedSpec> resolveSpec(JsonNode spec, AccessRule rule, CurrentUser user, QueryEntry entry) {
+        ChartSpec parsed = ChartSpecParser.parse(spec, AVAILABLE_CHART_TYPES);
+        AtomicReference<Accessed<DatasetLookup.Dataset>> accessed = new AtomicReference<>();
+        ResolvedSpec resolved = SpecValidator.validate(parsed, id -> {
+            Optional<Accessed<DatasetLookup.Dataset>> dataset = findDataset(id, rule, user, entry);
+            dataset.ifPresent(accessed::set);
+            return dataset.map(Accessed::value);
+        }, properties.maxRows());
+        return accessed.get().with(resolved);
+    }
+
+    // ---- requests ----------------------------------------------------------------------------------
+
+    /**
      * Runs a data endpoint's request (架构 §2.6.1, §2.6.2).
      *
      * @param ctx its {@code entry} must be the request's
      * @throws ApiException             404 {@code NOT_FOUND} ({@code DATASOURCE}, {@code TABLE} or {@code DATASET}),
-     *                                  422 {@code CHART_SPEC_INVALID} / {@code SQL_PARSE_ERROR} /
+     *                                  403 {@code DATASOURCE_NOT_GRANTED} ({@link AccessRule#toRun}), 422
+     *                                  {@code CHART_SPEC_INVALID} / {@code SQL_PARSE_ERROR} /
      *                                  {@code SQL_NOT_ALLOWED}, and the errors of the IR run
      * @throws IllegalArgumentException when {@code ctx} names another entry than the request
      */
@@ -157,13 +258,14 @@ public class QueryService {
         if (request.entry() != ctx.entry()) {
             throw new IllegalArgumentException("request of " + request.entry() + " run as " + ctx.entry());
         }
+        AccessRule rule = AccessRule.toRun(ctx.entry());
         return switch (request) {
-            case TablePreviewQuery preview -> previewTable(preview, ctx);
-            case DatasetPreviewQuery preview -> previewDataset(preview, ctx);
-            case ChartQuery chart -> runChart(chart, ctx);
-            case FieldValuesQuery fieldValues -> runFieldValues(fieldValues, ctx);
-            case SqlDryRunQuery dryRun -> dryRunSql(dryRun, ctx);
-            case SqlFieldInferenceQuery inference -> runSqlFieldInference(inference, ctx);
+            case TablePreviewQuery preview -> previewTable(preview, rule, ctx);
+            case DatasetPreviewQuery preview -> previewDataset(preview, rule, ctx);
+            case ChartQuery chart -> runChart(chart, rule, ctx);
+            case FieldValuesQuery fieldValues -> runFieldValues(fieldValues, rule, ctx);
+            case SqlDryRunQuery dryRun -> dryRunSql(dryRun, rule, ctx);
+            case SqlFieldInferenceQuery inference -> runSqlFieldInference(inference, rule, ctx);
         };
     }
 
@@ -173,8 +275,9 @@ public class QueryService {
      * datasets and both {@code FIELD_VALUES} and {@code DASHBOARD_FILTER_VALUES} entries.
      *
      * @throws ApiException              404 {@code NOT_FOUND} ({@code DATASET}, {@code DATASET_FIELD} or
-     *                                   {@code DATASOURCE}), 422 {@code SQL_PARSE_ERROR} / {@code SQL_NOT_ALLOWED},
-     *                                   and execution errors
+     *                                   {@code DATASOURCE}), 403 {@code DATASOURCE_NOT_GRANTED}
+     *                                   ({@code FIELD_VALUES}), 422 {@code SQL_PARSE_ERROR} /
+     *                                   {@code SQL_NOT_ALLOWED}, and execution errors
      * @throws ValidationFailedException 400 {@code VALIDATION_FAILED} ({@code fieldId}, {@code TYPE_MISMATCH}) when the
      *                                   field has {@code UNKNOWN} type
      * @throws IllegalArgumentException  when {@code ctx} names another entry than the request
@@ -183,7 +286,7 @@ public class QueryService {
         if (request.entry() != ctx.entry()) {
             throw new IllegalArgumentException("request of " + request.entry() + " run as " + ctx.entry());
         }
-        QueryResult result = runFieldValues(request, ctx);
+        QueryResult result = runFieldValues(request, AccessRule.toRun(ctx.entry()), ctx);
         List<Object> values = new ArrayList<>(result.rows().size());
         for (List<Object> row : result.rows()) {
             Object value = row.getFirst();
@@ -202,13 +305,17 @@ public class QueryService {
         if (request.entry() != ctx.entry()) {
             throw new IllegalArgumentException("request of " + request.entry() + " run as " + ctx.entry());
         }
-        DatasourceHandle datasource = datasources.find(request.datasourceId())
-                .orElseThrow(QueryService::datasourceNotFound);
+        return inferSqlColumns(request, AccessRule.toRun(ctx.entry()), ctx);
+    }
+
+    private InferredSql inferSqlColumns(SqlFieldInferenceQuery request, AccessRule rule, QueryContext ctx) {
+        Accessed<DatasourceHandle> accessed = findDatasource(request.datasourceId(), rule, ctx);
+        DatasourceHandle datasource = accessed.value();
         ValidatedSql validated = sqlGuard.validate(request.sql(), datasource.kind());
         int limit = RowLimits.capped(RowLimits.defaultFor(QueryEntry.SQL_FIELD_INFERENCE), properties.maxRows());
         QueryIr ir = new QueryIr(datasource.id(), new Source.SqlDataset(validated), Projection.AllColumns.INSTANCE,
                 Condition.none(), List.of(), limit);
-        DynamicExecutionResult result = runDynamic(ir, ctx, null, () -> datasource, request.sql(), validated.sql());
+        DynamicExecutionResult result = runDynamic(ir, ctx, null, () -> accessed, request.sql(), validated.sql());
         return new InferredSql(validated.sql(), datasource.kind(), result.columns());
     }
 
@@ -218,13 +325,17 @@ public class QueryService {
      * statements, the finest level's first and the others in {@link GeneratedSql#additionalStatements()}; what only
      * shows when they run, such as too many columns, is not reported here.
      *
+     * <p>Always needs the right to use the datasource, for a published chart too, although {@link #run} does not: the SQL
+     * names the source's tables and columns (架构 §2.14.3).
+     *
      * <p>Order matters: the dataset-kind check needs the resolved spec, so it follows the 422 of the spec, but it comes
      * before {@link SqlGuard}, so that a refused EDITOR learns nothing about the SQL (length, fingerprint, parse error).
      * Failures are not logged as {@code query.failed}.
      *
      * @throws ApiException             403 {@code FORBIDDEN} (VIEWER; EDITOR on anything but a single-table dataset), 422
      *                                  {@code CHART_SPEC_INVALID} / {@code SQL_PARSE_ERROR} / {@code SQL_NOT_ALLOWED},
-     *                                  404 {@code NOT_FOUND} ({@code DATASOURCE})
+     *                                  404 {@code NOT_FOUND} ({@code DATASOURCE}); 403 {@code DATASOURCE_NOT_GRANTED}
+     *                                  where {@link #validateSpec(JsonNode, CurrentUser)} has it
      * @throws org.aibi.query.request.ExtraFilterException when an extra filter does not fit its field
      * @throws IllegalArgumentException when {@code ctx} names another entry than the request
      */
@@ -235,12 +346,13 @@ public class QueryService {
         if (ctx.role() != Role.ADMIN && ctx.role() != Role.EDITOR) {
             throw new ApiException(ErrorCode.FORBIDDEN);
         }
-        ResolvedSpec resolved = validateSpec(request.spec());
+        Accessed<ResolvedSpec> accessed = resolveSpec(request.spec(), AccessRule.GRANT_REQUIRED, user(ctx), ctx.entry());
+        ResolvedSpec resolved = accessed.value();
         DatasetLookup.Dataset dataset = resolved.dataset();
         if (!mayViewSql(ctx.role(), dataset.kind())) {
             throw new ApiException(ErrorCode.FORBIDDEN, SQL_DATASET_SQL_FORBIDDEN_MESSAGE);
         }
-        ChartPlan plan = planChart(resolved, request.extraFilters(), ctx);
+        ChartPlan plan = planChart(accessed, request.extraFilters(), ctx);
         if (resolved.spec() instanceof ChartSpec.Pivot) {
             return generatePivotSql(resolved, plan, ctx);
         }
@@ -289,14 +401,15 @@ public class QueryService {
      * Every run re-validates R1～R19 (including R11 against the live {@code BI_QUERY_MAX_ROWS}) and, for SQL
      * datasets, re-validates the stored SQL through {@link SqlGuard} (ADR-006 §4 rule 9).
      */
-    private QueryResult runChart(ChartQuery request, QueryContext ctx) {
-        return runChart(validateSpec(request.spec()), request.extraFilters(), ctx);
+    private QueryResult runChart(ChartQuery request, AccessRule rule, QueryContext ctx) {
+        return runChart(resolveSpec(request.spec(), rule, user(ctx), ctx.entry()), request.extraFilters(), ctx);
     }
 
     /** Runs a validated spec. A pivot table takes several statements (架构 §2.6.5), every other chart one. */
-    QueryResult runChart(ResolvedSpec resolved, List<ExtraFilter> extraFilters, QueryContext ctx) {
+    QueryResult runChart(Accessed<ResolvedSpec> accessed, List<ExtraFilter> extraFilters, QueryContext ctx) {
+        ResolvedSpec resolved = accessed.value();
         DatasetLookup.Dataset dataset = resolved.dataset();
-        ChartPlan plan = planChart(resolved, extraFilters, ctx);
+        ChartPlan plan = planChart(accessed, extraFilters, ctx);
         try {
             if (resolved.spec() instanceof ChartSpec.Pivot) {
                 return runPivot(resolved, plan, ctx);
@@ -312,30 +425,29 @@ public class QueryService {
      *
      * @param lookup the datasource, see {@link #run(QueryIr, QueryContext, Long, Supplier, Function)}
      */
-    private record ChartPlan(QueryIr ir, Supplier<DatasourceHandle> lookup) {
+    private record ChartPlan(QueryIr ir, Supplier<Accessed<DatasourceHandle>> lookup) {
     }
 
     /** Step 2 of 架构 §2.6.2 for a chart, shared by {@link #runChart} and {@link #generateSql}. */
-    private ChartPlan planChart(ResolvedSpec resolved, List<ExtraFilter> extraFilters, QueryContext ctx) {
-        DatasetLookup.Dataset dataset = resolved.dataset();
-        if (dataset.kind() == DatasetKind.SQL) {
-            DatasourceHandle datasource = datasources.find(dataset.datasourceId())
-                    .orElseThrow(QueryService::datasourceNotFound);
-            ValidatedSql validated = revalidateStoredSql(dataset, datasource, ctx);
+    private ChartPlan planChart(Accessed<ResolvedSpec> accessed, List<ExtraFilter> extraFilters, QueryContext ctx) {
+        ResolvedSpec resolved = accessed.value();
+        Accessed<DatasetLookup.Dataset> dataset = accessed.with(resolved.dataset());
+        if (dataset.value().kind() == DatasetKind.SQL) {
+            Accessed<DatasourceHandle> datasource = datasourceOf(dataset);
+            ValidatedSql validated = revalidateStoredSql(dataset.value(), datasource.value(), ctx);
             QueryIr ir = SpecToIr.toIr(resolved, extraFilters, properties.maxRows(), new Source.SqlDataset(validated));
             return new ChartPlan(ir, () -> datasource);
         }
-        QueryIr ir = SpecToIr.toIr(resolved, extraFilters, properties.maxRows());
-        return new ChartPlan(ir,
-                () -> datasources.find(dataset.datasourceId()).orElseThrow(QueryService::datasourceNotFound));
+        return new ChartPlan(SpecToIr.toIr(resolved, extraFilters, properties.maxRows()), () -> datasourceOf(dataset));
     }
 
     /**
      * The queries of a pivot table, ready for {@link SqlGenerator}.
      *
-     * @param levels in execution order, see {@link PivotLevels#of}
+     * @param levels    in execution order, see {@link PivotLevels#of}
+     * @param errorRole see {@link Accessed}
      */
-    record PivotPlan(List<PivotLevel> levels, DatasourceHandle datasource) {
+    record PivotPlan(List<PivotLevel> levels, DatasourceHandle datasource, Role errorRole) {
     }
 
     /**
@@ -346,8 +458,8 @@ public class QueryService {
      * @throws IllegalStateException as {@link #run(QueryIr, QueryContext)}, and when the policy changes what the finest
      *                               level selects or how it is sorted: the levels could not be matched any more
      */
-    PivotPlan planPivot(ResolvedSpec resolved, List<ExtraFilter> extraFilters, QueryContext ctx) {
-        return planPivot(resolved, planChart(resolved, extraFilters, ctx), ctx);
+    PivotPlan planPivot(Accessed<ResolvedSpec> resolved, List<ExtraFilter> extraFilters, QueryContext ctx) {
+        return planPivot(resolved.value(), planChart(resolved, extraFilters, ctx), ctx);
     }
 
     private PivotPlan planPivot(ResolvedSpec resolved, ChartPlan plan, QueryContext ctx) {
@@ -359,7 +471,8 @@ public class QueryService {
             throw new IllegalStateException("QueryPolicy must not change the projection or sorts of a pivot table");
         }
         boolean countLongTexts = Dialect.forKind(finest.datasource().kind()).capabilities().sortsTextPrefix();
-        return new PivotPlan(PivotLevels.of(pivot, finest.ir(), countLongTexts), finest.datasource());
+        return new PivotPlan(PivotLevels.of(pivot, finest.ir(), countLongTexts), finest.datasource(),
+                finest.errorRole());
     }
 
     /**
@@ -382,8 +495,8 @@ public class QueryService {
                 statements.add(generate(level, plan.datasource()));
             }
             current.set(0);
-            PivotRows rows = executor.executePivot(plan.datasource(), statements, properties.timeout(), ctx.role(),
-                    ir.source(), current::set);
+            PivotRows rows = executor.executePivot(plan.datasource(), statements, properties.timeout(),
+                    plan.errorRole(), ir.source(), current::set);
             QueryResult result = new QueryResult(
                     chartColumns(finest.projection().aggregated().outputs(), resolved), rows.rows(), rows.truncated(),
                     ir.limit(), rows.totals(), null, null);
@@ -440,9 +553,8 @@ public class QueryService {
      * {@code BI_QUERY_MAX_ROWS}. Schema, table and column names in the SQL are the stored metadata's. A table gone
      * from the database since the sync fails with 502 {@code QUERY_FAILED} and {@value #RESYNC_MESSAGE}.
      */
-    private QueryResult previewTable(TablePreviewQuery request, QueryContext ctx) {
-        DatasourceHandle datasource = datasources.find(request.datasourceId())
-                .orElseThrow(QueryService::datasourceNotFound);
+    private QueryResult previewTable(TablePreviewQuery request, AccessRule rule, QueryContext ctx) {
+        Accessed<DatasourceHandle> datasource = findDatasource(request.datasourceId(), rule, ctx);
         SourceMetadata.Table table = metadata.findTable(request.datasourceId(), request.schema(), request.table())
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, TABLE_NOT_SYNCED_MESSAGE,
                         new NotFoundDetails(NotFoundDetails.ResourceType.TABLE)));
@@ -471,9 +583,10 @@ public class QueryService {
      * every preview, ADR-006 §4 rule 9). When every field is hidden (or the table has no columns), returns an empty
      * result without hitting the database (same deliberate exception as {@link #previewTable}, #150).
      */
-    private QueryResult previewDataset(DatasetPreviewQuery request, QueryContext ctx) {
-        DatasetLookup.Dataset dataset = datasets.find(request.datasetId())
+    private QueryResult previewDataset(DatasetPreviewQuery request, AccessRule rule, QueryContext ctx) {
+        Accessed<DatasetLookup.Dataset> accessed = findDataset(request.datasetId(), rule, user(ctx), ctx.entry())
                 .orElseThrow(QueryService::datasetNotFound);
+        DatasetLookup.Dataset dataset = accessed.value();
         int limit = RowLimits.capped(RowLimits.defaultFor(QueryEntry.DATASET_PREVIEW), properties.maxRows());
         List<DatasetLookup.Field> visible = dataset.fields().stream().filter(f -> !f.hidden()).toList();
         if (visible.isEmpty()) {
@@ -482,9 +595,8 @@ public class QueryService {
         List<ColumnRef> columns = visible.stream()
                 .map(f -> new ColumnRef(f.columnName(), f.dataType(), f.tzAware())).toList();
         if (dataset.kind() == DatasetKind.SQL) {
-            DatasourceHandle datasource = datasources.find(dataset.datasourceId())
-                    .orElseThrow(QueryService::datasourceNotFound);
-            ValidatedSql validated = revalidateStoredSql(dataset, datasource, ctx);
+            Accessed<DatasourceHandle> datasource = datasourceOf(accessed);
+            ValidatedSql validated = revalidateStoredSql(dataset, datasource.value(), ctx);
             QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.SqlDataset(validated),
                     new Projection.Detail(columns), Condition.none(), List.of(), limit);
             return run(ir, ctx, request.datasetId(), () -> datasource, outputs -> datasetColumns(outputs, visible));
@@ -492,8 +604,7 @@ public class QueryService {
         QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.Table(dataset.schema(), dataset.table()),
                 new Projection.Detail(columns), Condition.none(), List.of(), limit);
         try {
-            return run(ir, ctx, request.datasetId(),
-                    () -> datasources.find(dataset.datasourceId()).orElseThrow(QueryService::datasourceNotFound),
+            return run(ir, ctx, request.datasetId(), () -> datasourceOf(accessed),
                     outputs -> datasetColumns(outputs, visible));
         } catch (ApiException e) {
             throw resyncHint(e, dataset.schema(), dataset.table());
@@ -505,9 +616,10 @@ public class QueryService {
      * single-dimension aggregation with no measures, {@code IS NOT NULL}, optional case-insensitive substring search
      * {@code q}, ascending order, capped at {@code BI_FIELD_VALUES_LIMIT} (and {@code BI_QUERY_MAX_ROWS}).
      */
-    private QueryResult runFieldValues(FieldValuesQuery request, QueryContext ctx) {
-        DatasetLookup.Dataset dataset = datasets.find(request.datasetId())
+    private QueryResult runFieldValues(FieldValuesQuery request, AccessRule rule, QueryContext ctx) {
+        Accessed<DatasetLookup.Dataset> accessed = findDataset(request.datasetId(), rule, user(ctx), ctx.entry())
                 .orElseThrow(QueryService::datasetNotFound);
+        DatasetLookup.Dataset dataset = accessed.value();
         DatasetLookup.Field field = dataset.fields().stream()
                 .filter(f -> f.id() == request.fieldId())
                 .findFirst()
@@ -526,9 +638,8 @@ public class QueryService {
         Projection projection = new Projection.Aggregated(List.of(Projection.Dimension.of(column)), List.of());
         List<SortKey> sorts = List.of(SortKey.asc(0));
         if (dataset.kind() == DatasetKind.SQL) {
-            DatasourceHandle datasource = datasources.find(dataset.datasourceId())
-                    .orElseThrow(QueryService::datasourceNotFound);
-            ValidatedSql validated = revalidateStoredSql(dataset, datasource, ctx);
+            Accessed<DatasourceHandle> datasource = datasourceOf(accessed);
+            ValidatedSql validated = revalidateStoredSql(dataset, datasource.value(), ctx);
             QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.SqlDataset(validated), projection, filter, sorts,
                     limit);
             return run(ir, ctx, request.datasetId(), () -> datasource, outputs -> datasetColumns(outputs, List.of(field)));
@@ -536,8 +647,7 @@ public class QueryService {
         QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.Table(dataset.schema(), dataset.table()), projection,
                 filter, sorts, limit);
         try {
-            return run(ir, ctx, request.datasetId(),
-                    () -> datasources.find(dataset.datasourceId()).orElseThrow(QueryService::datasourceNotFound),
+            return run(ir, ctx, request.datasetId(), () -> datasourceOf(accessed),
                     outputs -> datasetColumns(outputs, List.of(field)));
         } catch (ApiException e) {
             throw resyncHint(e, dataset.schema(), dataset.table());
@@ -549,19 +659,19 @@ public class QueryService {
      * with {@link RowLimits#PREVIEW} rows capped by {@code BI_QUERY_MAX_ROWS}, and returns columns labelled by raw
      * column name with {@code fieldId = null}.
      */
-    private QueryResult dryRunSql(SqlDryRunQuery request, QueryContext ctx) {
-        DatasourceHandle datasource = datasources.find(request.datasourceId())
-                .orElseThrow(QueryService::datasourceNotFound);
+    private QueryResult dryRunSql(SqlDryRunQuery request, AccessRule rule, QueryContext ctx) {
+        Accessed<DatasourceHandle> accessed = findDatasource(request.datasourceId(), rule, ctx);
+        DatasourceHandle datasource = accessed.value();
         ValidatedSql validated = sqlGuard.validate(request.sql(), datasource.kind());
         int limit = RowLimits.capped(RowLimits.defaultFor(QueryEntry.SQL_DRY_RUN), properties.maxRows());
         QueryIr ir = new QueryIr(datasource.id(), new Source.SqlDataset(validated), Projection.AllColumns.INSTANCE,
                 Condition.none(), List.of(), limit);
-        DynamicExecutionResult dynamic = runDynamic(ir, ctx, null, () -> datasource, request.sql(), validated.sql());
+        DynamicExecutionResult dynamic = runDynamic(ir, ctx, null, () -> accessed, request.sql(), validated.sql());
         return new QueryResult(inferredColumns(dynamic.columns()), dynamic.rows(), dynamic.truncated(), limit);
     }
 
-    private QueryResult runSqlFieldInference(SqlFieldInferenceQuery request, QueryContext ctx) {
-        InferredSql inferred = inferSqlColumns(request, ctx);
+    private QueryResult runSqlFieldInference(SqlFieldInferenceQuery request, AccessRule rule, QueryContext ctx) {
+        InferredSql inferred = inferSqlColumns(request, rule, ctx);
         return new QueryResult(inferredColumns(inferred.columns()), List.of(), false, 0);
     }
 
@@ -593,16 +703,18 @@ public class QueryService {
     }
 
     /**
-     * Runs an IR: steps 3 to 7 of 架构 §2.6.2. Every call passes {@link QueryPolicy#apply} exactly once.
+     * Runs an IR: steps 3 to 7 of 架构 §2.6.2. Every call passes {@link QueryPolicy#apply} exactly once. The
+     * {@link AccessRule} is that of the entry, as in {@link #run(QueryRequest, QueryContext)}.
      *
-     * @throws ApiException          404 {@code NOT_FOUND} for an unknown datasource, and the execution errors of
+     * @throws ApiException          404 {@code NOT_FOUND} for an unknown datasource, 403
+     *                               {@code DATASOURCE_NOT_GRANTED}, and the execution errors of
      *                               {@link QueryExecutor#execute}
      * @throws IllegalStateException when the policy returns no IR or another datasource, or the limit is above
      *                               {@code BI_QUERY_MAX_ROWS} (the request layer checks it first): a bug, 500
      */
     QueryResult run(QueryIr ir, QueryContext ctx) {
-        Supplier<DatasourceHandle> lookup = () -> datasources.find(ir.datasourceId())
-                .orElseThrow(QueryService::datasourceNotFound);
+        Supplier<Accessed<DatasourceHandle>> lookup = () -> findDatasource(ir.datasourceId(),
+                AccessRule.toRun(ctx.entry()), ctx);
         if (ir.projection() instanceof Projection.AllColumns) {
             String trimmed = ir.source() instanceof Source.SqlDataset s ? s.sql().sql() : null;
             DynamicExecutionResult dynamic = runDynamic(ir, ctx, null, lookup, trimmed, trimmed);
@@ -619,7 +731,8 @@ public class QueryService {
      * @param columnMapper turns the IR outputs into {@link ResultColumn}s (with field IDs and display names when the
      *                     query is on a dataset)
      */
-    private QueryResult run(QueryIr ir, QueryContext ctx, Long datasetId, Supplier<DatasourceHandle> lookup,
+    private QueryResult run(QueryIr ir, QueryContext ctx, Long datasetId,
+            Supplier<Accessed<DatasourceHandle>> lookup,
             Function<List<Projection.Output>, List<ResultColumn>> columnMapper) {
         long started = System.nanoTime();
         PolicedQuery query = applyPolicy(ir, ctx, lookup);
@@ -630,7 +743,7 @@ public class QueryService {
             sql = render(query);
             List<Projection.Output> outputs = policed.projection().outputs();
             ExecutionResult rows = executor.execute(datasource, sql, outputs, policed.limit(), properties.timeout(),
-                    ctx.role(), policed.source());
+                    query.errorRole(), policed.source());
             QueryResult result = new QueryResult(columnMapper.apply(outputs), rows.rows(), rows.truncated(),
                     policed.limit());
             logExecuted(ctx, datasource.id(), policed.source(), datasetId, started, result.rowCount(),
@@ -643,7 +756,7 @@ public class QueryService {
     }
 
     private DynamicExecutionResult runDynamic(QueryIr ir, QueryContext ctx, Long datasetId,
-            Supplier<DatasourceHandle> lookup, String rawSql, String trimmedSql) {
+            Supplier<Accessed<DatasourceHandle>> lookup, String rawSql, String trimmedSql) {
         long started = System.nanoTime();
         PolicedQuery query = applyPolicy(ir, ctx, lookup);
         QueryIr policed = query.ir();
@@ -655,7 +768,7 @@ public class QueryService {
                     ? SqlLocationContext.forWrapped(rawSql, trimmedSql, sql.sql())
                     : null;
             DynamicExecutionResult result = executor.executeDynamic(datasource, sql, policed.limit(),
-                    properties.timeout(), ctx.role(), policed.source(), location);
+                    properties.timeout(), query.errorRole(), policed.source(), location);
             logExecuted(ctx, datasource.id(), policed.source(), datasetId, started, result.rows().size(),
                     result.truncated(), sql, "");
             return result;
@@ -665,12 +778,16 @@ public class QueryService {
         }
     }
 
-    /** What the policy let through, and the datasource it runs on. */
-    private record PolicedQuery(QueryIr ir, DatasourceHandle datasource) {
+    /**
+     * What the policy let through, and the datasource it runs on.
+     *
+     * @param errorRole see {@link Accessed}
+     */
+    private record PolicedQuery(QueryIr ir, DatasourceHandle datasource, Role errorRole) {
     }
 
     /** Step 3 of 架构 §2.6.2: the policy, exactly once, its checks, then the datasource. */
-    private PolicedQuery applyPolicy(QueryIr ir, QueryContext ctx, Supplier<DatasourceHandle> lookup) {
+    private PolicedQuery applyPolicy(QueryIr ir, QueryContext ctx, Supplier<Accessed<DatasourceHandle>> lookup) {
         QueryIr policed = policy.apply(ir, ctx);
         if (policed == null) {
             throw new IllegalStateException("QueryPolicy returned no IR");
@@ -684,7 +801,8 @@ public class QueryService {
                     "limit " + policed.limit() + " above BI_QUERY_MAX_ROWS " + properties.maxRows());
         }
         // The policy cannot change the datasource (checked above), so the IR's datasource is the policed one's.
-        return new PolicedQuery(policed, lookup.get());
+        Accessed<DatasourceHandle> datasource = lookup.get();
+        return new PolicedQuery(policed, datasource.value(), datasource.errorRole());
     }
 
     /** Step 4 of 架构 §2.6.2. */

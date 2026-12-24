@@ -33,6 +33,7 @@ import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
 import org.aibi.datasource.SampleMariaDb;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.api.DatasourceAccess;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.SourceMetadata;
 import org.aibi.datasource.pool.DatasourcePoolRegistry;
@@ -46,14 +47,12 @@ import org.aibi.query.exec.ResultMapper;
 import org.aibi.query.ir.QueryIr;
 import org.aibi.query.plan.AstSqlGenerator;
 import org.aibi.query.policy.NoopQueryPolicy;
+import org.aibi.query.request.ChartQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.result.PivotTotals;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.result.ResultColumn;
-import org.aibi.query.spec.ChartSpecParser;
-import org.aibi.query.spec.ResolvedSpec;
-import org.aibi.query.spec.SpecValidator;
 import org.aibi.query.spi.DatasetKind;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.query.spi.FieldRole;
@@ -80,9 +79,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Pivot tables through {@link QueryService#runChart} on PostgreSQL, MySQL and MariaDB with the pools of the application
- * (PRD US-53, 架构 §2.6.5). The validated spec is passed in, on datasets that only exist here; {@code PivotEndpointsIT} goes
- * through the HTTP endpoints.
+ * Pivot tables through {@link QueryService#run} on PostgreSQL, MySQL and MariaDB with the pools of the application
+ * (PRD US-53, 架构 §2.6.5), on datasets that only exist here; {@code PivotEndpointsIT} goes through the HTTP endpoints.
  */
 @SpringBootTest
 @Import(TestcontainersConfig.class)
@@ -99,6 +97,9 @@ class PivotQueryIT {
 
     @Autowired
     DatasourceCatalog catalog;
+
+    @Autowired
+    DatasourceAccess access;
 
     @Autowired
     DatasourcePoolRegistry pools;
@@ -214,10 +215,9 @@ class PivotQueryIT {
         }
 
         QueryResult run(String spec, Role role) {
-            ResolvedSpec resolved = SpecValidator.validate(ChartSpecParser.parse(JSON.readTree(spec)), this::dataset, maxRows);
-            QueryService service = new QueryService(catalog, new NoopQueryPolicy(), generator, new QueryExecutor(pools, mapper),
+            QueryService service = new QueryService(catalog, access, new NoopQueryPolicy(), generator, new QueryExecutor(pools, mapper),
                     new QueryProperties(timeoutSeconds, maxRows, 1000), metadata, this::dataset);
-            return service.runChart(resolved, List.of(), new QueryContext(1, role, QueryEntry.CHART_DATA));
+            return service.run(ChartQuery.data(JSON.readTree(spec)), new QueryContext(1, role, QueryEntry.CHART_DATA));
         }
 
         ApiException failure(String spec, Role role) {

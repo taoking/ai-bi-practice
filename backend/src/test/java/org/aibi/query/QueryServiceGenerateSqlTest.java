@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
@@ -29,6 +30,7 @@ import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.ConnectionIdentity;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.api.DatasourceAccess;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.api.SourceMetadata;
@@ -88,6 +90,7 @@ class QueryServiceGenerateSqlTest {
     private static final Pattern FINGERPRINT = Pattern.compile("paramCount=\\d+ sqlLength=\\d+ sqlSha256=[0-9a-f]{16}");
 
     DatasourceCatalog catalog = mock(DatasourceCatalog.class);
+    DatasourceAccess access = mock(DatasourceAccess.class);
     QueryPolicy policy = spy(new NoopQueryPolicy());
     SqlGenerator generator = spy(new AstSqlGenerator());
     QueryExecutor executor = mock(QueryExecutor.class);
@@ -97,6 +100,7 @@ class QueryServiceGenerateSqlTest {
 
     @BeforeEach
     void setUp() {
+        when(access.canUse(any(), anyLong())).thenReturn(true);
         useDatasource(DatabaseKind.POSTGRESQL);
         when(datasets.find(TABLE_DATASET)).thenReturn(Optional.of(new DatasetLookup.Dataset(TABLE_DATASET, DATASOURCE,
                 DatasetKind.TABLE, "sample", "orders", null, fields())));
@@ -132,7 +136,7 @@ class QueryServiceGenerateSqlTest {
     }
 
     private QueryService service(QueryPolicy policy, int maxRows) {
-        return new QueryService(catalog, policy, generator, executor, new QueryProperties(17, maxRows, 1000), metadata,
+        return new QueryService(catalog, access, policy, generator, executor, new QueryProperties(17, maxRows, 1000), metadata,
                 datasets, sqlGuard);
     }
 
