@@ -8,6 +8,7 @@ import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
 import { datasetPage, ordersDataset, productsDataset, sqlOrdersSummary } from '../../../test/fixtures/datasets'
 import { currentUsers } from '../../../test/fixtures/users'
+import { GRANTED_ONLY_NOTICE } from '../../../utils/datasourceAccess'
 import { formatDateTime } from '../../../utils/format'
 import DatasetListView from '../DatasetListView.vue'
 
@@ -129,6 +130,19 @@ describe('DatasetListView: list (US-30, US-70)', () => {
     expect(wrapper.get('[data-test="list-empty"]').text()).toContain('还没有数据集')
     await wrapper.get('[data-test="list-empty-create"]').trigger('click')
     expect(ui.push).toHaveBeenLastCalledWith('/datasets/new')
+  })
+
+  it('empty list: an EDITOR is told that only granted datasources are listed (#522)', async () => {
+    api.listDatasets.mockResolvedValue({ items: [], page: 1, size: 20, total: 0 })
+    const wrapper = await mountView('EDITOR')
+    expect(wrapper.get('[data-test="list-empty"]').text()).toContain(GRANTED_ONLY_NOTICE)
+  })
+
+  it('empty list: not for ADMIN, who sees everything (#522)', async () => {
+    api.listDatasets.mockResolvedValue({ items: [], page: 1, size: 20, total: 0 })
+    const wrapper = await mountView('ADMIN')
+    expect(wrapper.get('[data-test="list-empty"]').text()).toContain('还没有数据集')
+    expect(wrapper.text()).not.toContain(GRANTED_ONLY_NOTICE)
   })
 })
 

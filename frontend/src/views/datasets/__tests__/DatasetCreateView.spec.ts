@@ -10,6 +10,7 @@ import { productsDataset } from '../../../test/fixtures/datasets'
 import { writerDatasource } from '../../../test/fixtures/datasources'
 import { productsPreview, runningSync, sampleTables, syncedDatasource } from '../../../test/fixtures/metadata'
 import { currentUsers } from '../../../test/fixtures/users'
+import { GRANTED_ONLY_NOTICE } from '../../../utils/datasourceAccess'
 import DatasetCreateView from '../DatasetCreateView.vue'
 
 const api = vi.hoisted(() => ({
@@ -103,6 +104,48 @@ describe('DatasetCreateView: datasource', () => {
     api.listDatasources.mockResolvedValue({ ...page, total: 150 })
     const w = await mountView()
     expect(w.get('[data-test="datasource-more"]').text()).toBe('只列出前 2 个，输入名称搜索')
+  })
+
+  describe('nothing to pick (#522)', () => {
+    let w: VueWrapper
+    const none = { items: [], page: 1, size: 100, total: 0 }
+    const search = (q: string) =>
+      (w.getComponent(ElSelect).props('remoteMethod') as (q: string) => Promise<void>)(q).then(flushPromises)
+
+    it('tells an EDITOR that only granted datasources are listed, also while searching', async () => {
+      api.listDatasources.mockResolvedValue(none)
+      w = await mountView('EDITOR')
+      expect(w.get('[data-test="granted-only"]').text()).toBe(GRANTED_ONLY_NOTICE)
+      await search('abc')
+      expect(w.get('[data-test="granted-only"]').text()).toBe(GRANTED_ONLY_NOTICE)
+
+      // Granted in the meantime.
+      api.listDatasources.mockResolvedValue(page)
+      await search('')
+      expect(w.find('[data-test="granted-only"]').exists()).toBe(false)
+    })
+
+    it('says nothing to ADMIN', async () => {
+      api.listDatasources.mockResolvedValue(none)
+      w = await mountView('ADMIN')
+      expect(w.find('[data-test="granted-only"]').exists()).toBe(false)
+    })
+
+    it('a search without a match is only that', async () => {
+      w = await mountView('EDITOR')
+      expect(w.find('[data-test="granted-only"]').exists()).toBe(false)
+      api.listDatasources.mockResolvedValue(none)
+      await search('abc')
+      expect(w.find('[data-test="granted-only"]').exists()).toBe(false)
+      expect(w.getComponent(ElSelect).props('noDataText')).toBe('没有匹配的数据源')
+    })
+
+    it('says nothing when the list could not be loaded', async () => {
+      api.listDatasources.mockRejectedValue(new ApiError(500, { code: 'INTERNAL_ERROR', message: '服务器错误' }))
+      w = await mountView('EDITOR')
+      expect(ui.handleApiError).toHaveBeenCalledOnce()
+      expect(w.find('[data-test="granted-only"]').exists()).toBe(false)
+    })
   })
 
   it('a synced datasource shows its schema tree and no warning', async () => {

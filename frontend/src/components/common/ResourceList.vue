@@ -16,11 +16,13 @@ const props = withDefaults(
     canCreate?: boolean
     /** Empty-state button text; default "去新建". */
     createText?: string
+    /** Extra line under "还没有…"; not shown when a search or a filter found nothing. */
+    emptyNote?: string
     /** The page has its own filters on (besides the search box): an empty list means "no match". */
     filtered?: boolean
     rowKey?: string
   }>(),
-  { searchPlaceholder: '按名称搜索', canCreate: false, createText: '去新建', filtered: false, rowKey: 'id' },
+  { searchPlaceholder: '按名称搜索', canCreate: false, createText: '去新建', emptyNote: '', filtered: false, rowKey: 'id' },
 )
 
 const emit = defineEmits<{ create: [] }>()
@@ -112,6 +114,13 @@ watch(props.list.sort, (s) => {
           :description="emptyText"
           data-test="list-empty"
         >
+          <p
+            v-if="emptyNote && !appliedSearch && !filtered"
+            class="resource-list__empty-note"
+            data-test="list-empty-note"
+          >
+            {{ emptyNote }}
+          </p>
           <el-button
             v-if="appliedSearch"
             data-test="list-clear-search"
@@ -158,6 +167,13 @@ watch(props.list.sort, (s) => {
 
 .resource-list__search {
   width: 280px;
+}
+
+.resource-list__empty-note {
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--el-text-color-secondary);
 }
 
 .resource-list__pagination {

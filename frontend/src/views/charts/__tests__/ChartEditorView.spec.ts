@@ -14,7 +14,7 @@ import { useUiStore } from '../../../stores/ui'
 import { savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
 import { datasetPage, ordersDataset, sqlOrdersDataset, sqlOrdersDatasetForEditor } from '../../../test/fixtures/datasets'
 import { generatedSql } from '../../../test/fixtures/generatedSql'
-import { CHART_PUBLISH_NOTICE, NOT_GRANTED_NOTICE } from '../../../utils/datasourceAccess'
+import { CHART_PUBLISH_NOTICE, GRANTED_ONLY_NOTICE, NOT_GRANTED_NOTICE } from '../../../utils/datasourceAccess'
 import { barRegionAmount, tableAggregate, tableDetailTruncated } from '../../../test/fixtures/queryResults'
 import { currentUsers } from '../../../test/fixtures/users'
 import ChartEditorView from '../ChartEditorView.vue'
@@ -144,6 +144,47 @@ describe('without a dataset', () => {
 
     wrapper.getComponent(ElSelect).vm.$emit('update:modelValue', 2)
     expect(ui.replace).toHaveBeenCalledWith({ path: '/charts/new', query: { datasetId: '2' } })
+  })
+
+  describe('nothing to pick (#522)', () => {
+    const none = { items: [], page: 1, size: 100, total: 0 }
+    const search = (q: string) =>
+      (wrapper.getComponent(ElSelect).props('remoteMethod') as (q: string) => Promise<void>)(q).then(flushPromises)
+
+    it('tells an EDITOR that only granted datasources are listed, also while searching', async () => {
+      api.listDatasets.mockResolvedValue(none)
+      await mountEditor({})
+      expect(wrapper.get('[data-test="granted-only"]').text()).toBe(GRANTED_ONLY_NOTICE)
+      await search('abc')
+      expect(wrapper.get('[data-test="granted-only"]').text()).toBe(GRANTED_ONLY_NOTICE)
+
+      // Granted in the meantime.
+      api.listDatasets.mockResolvedValue(datasetPage)
+      await search('')
+      expect(wrapper.find('[data-test="granted-only"]').exists()).toBe(false)
+    })
+
+    it('says nothing to ADMIN', async () => {
+      api.listDatasets.mockResolvedValue(none)
+      await mountEditor({}, currentUsers.ADMIN)
+      expect(wrapper.find('[data-test="granted-only"]').exists()).toBe(false)
+    })
+
+    it('a search without a match is only that', async () => {
+      await mountEditor({})
+      expect(wrapper.find('[data-test="granted-only"]').exists()).toBe(false)
+      api.listDatasets.mockResolvedValue(none)
+      await search('abc')
+      expect(wrapper.find('[data-test="granted-only"]').exists()).toBe(false)
+      expect(wrapper.getComponent(ElSelect).props('noDataText')).toBe('没有匹配的数据集')
+    })
+
+    it('says nothing when the list could not be loaded', async () => {
+      api.listDatasets.mockRejectedValue(new ApiError(500, { code: 'INTERNAL_ERROR', message: '服务器错误' }))
+      await mountEditor({})
+      expect(ui.handleApiError).toHaveBeenCalledOnce()
+      expect(wrapper.find('[data-test="granted-only"]').exists()).toBe(false)
+    })
   })
 
   it('loads the dataset once the URL has it', async () => {
