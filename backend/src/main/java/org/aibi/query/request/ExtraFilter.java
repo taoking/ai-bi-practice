@@ -17,7 +17,10 @@ import org.aibi.query.spec.FilterOperator;
  * @param fieldId      dataset field to filter on
  * @param operator     filter operator
  * @param values       parsed scalar values ({@code String}, {@code Long}, {@code BigDecimal}, {@code Boolean})
- * @param requestIndex index in {@code DashboardChartDataRequest.filterValues} for error reporting
+ * @param requestIndex tells the dashboard module which part of {@code DashboardChartDataRequest} an
+ *                     {@link ExtraFilterException} is about: an index in {@code filterValues} or, from the number of
+ *                     filters a dashboard may have on, one of the {@code crossFilters} selections. Unique per request;
+ *                     this module only hands it back
  */
 public record ExtraFilter(long fieldId, FilterOperator operator, List<Object> values, int requestIndex) {
 

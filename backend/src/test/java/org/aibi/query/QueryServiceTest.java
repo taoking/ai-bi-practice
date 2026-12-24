@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -33,6 +34,7 @@ import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.ConnectionIdentity;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.api.DatasourceAccess;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.api.SourceMetadata;
@@ -108,6 +110,7 @@ class QueryServiceTest {
     static final QueryProperties PROPERTIES = new QueryProperties(17, 10000, 1000);
 
     DatasourceCatalog catalog = mock(DatasourceCatalog.class);
+    DatasourceAccess access = mock(DatasourceAccess.class);
     QueryPolicy policy = spy(new NoopQueryPolicy());
     SqlGenerator generator = mock(SqlGenerator.class);
     QueryExecutor executor = mock(QueryExecutor.class);
@@ -117,11 +120,12 @@ class QueryServiceTest {
 
     @BeforeEach
     void setUp() {
+        when(access.canUse(any(), anyLong())).thenReturn(true);
         when(catalog.find(DATASOURCE)).thenReturn(Optional.of(HANDLE));
         when(generator.generate(any(), any())).thenReturn(SQL);
         when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(new ExecutionResult(List.of(List.of("华东", 10914L), java.util.Arrays.asList(null, 3L)), true));
-        service = new QueryService(catalog, policy, generator, executor, PROPERTIES, metadata, datasets);
+        service = new QueryService(catalog, access, policy, generator, executor, PROPERTIES, metadata, datasets);
     }
 
     static QueryContext ctx(QueryEntry entry) {
@@ -152,7 +156,7 @@ class QueryServiceTest {
     void theRewrittenIrIsWhatRuns() {
         Condition onlyEast = new Condition.Compare(REGION, Condition.Operator.EQ, "华东");
         QueryPolicy restricting = (ir, ctx) -> ir.withAddedFilter(onlyEast);
-        service = new QueryService(catalog, restricting, generator, executor, PROPERTIES, metadata, datasets);
+        service = new QueryService(catalog, access, restricting, generator, executor, PROPERTIES, metadata, datasets);
 
         service.run(IR, ctx(QueryEntry.CHART_DATA));
 
@@ -166,7 +170,7 @@ class QueryServiceTest {
                 "SELECT region, quantity FROM \"sample\".\"sales_orders\"", DatabaseKind.POSTGRESQL));
         QueryPolicy replacing = (ir, ctx) -> new QueryIr(ir.datasourceId(), rewritten, ir.projection(), ir.filter(),
                 ir.sorts(), ir.limit());
-        service = new QueryService(catalog, replacing, generator, executor, PROPERTIES, metadata, datasets);
+        service = new QueryService(catalog, access, replacing, generator, executor, PROPERTIES, metadata, datasets);
 
         service.run(IR, ctx(QueryEntry.CHART_DATA));
 
@@ -175,7 +179,7 @@ class QueryServiceTest {
 
     @Test
     void aPolicyReturningNothingStopsTheQuery() {
-        service = new QueryService(catalog, (ir, ctx) -> null, generator, executor, PROPERTIES, metadata, datasets);
+        service = new QueryService(catalog, access, (ir, ctx) -> null, generator, executor, PROPERTIES, metadata, datasets);
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA))).isInstanceOf(IllegalStateException.class);
         verifyNoInteractions(generator, executor);
@@ -185,7 +189,7 @@ class QueryServiceTest {
     void aPolicyCannotSwitchTheDatasource() {
         QueryPolicy switching = (ir, ctx) -> new QueryIr(ir.datasourceId() + 1, ir.source(), ir.projection(), ir.filter(),
                 ir.sorts(), ir.limit());
-        service = new QueryService(catalog, switching, generator, executor, PROPERTIES, metadata, datasets);
+        service = new QueryService(catalog, access, switching, generator, executor, PROPERTIES, metadata, datasets);
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA))).isInstanceOf(IllegalStateException.class);
         verifyNoInteractions(generator, executor);
@@ -194,7 +198,7 @@ class QueryServiceTest {
     @Test
     void aPolicyDenialRunsNothing() {
         ApiException denied = new ApiException(ErrorCode.FORBIDDEN);
-        service = new QueryService(catalog, (ir, ctx) -> {
+        service = new QueryService(catalog, access, (ir, ctx) -> {
             throw denied;
         }, generator, executor, PROPERTIES, metadata, datasets);
 
@@ -227,7 +231,7 @@ class QueryServiceTest {
 
     @Test
     void aLimitUpToTheMaximumRuns() {
-        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 100, 1000), metadata, datasets);
+        service = new QueryService(catalog, access, policy, generator, executor, new QueryProperties(17, 100, 1000), metadata, datasets);
 
         service.run(IR, ctx(QueryEntry.CHART_DATA));
 
@@ -237,7 +241,7 @@ class QueryServiceTest {
 
     @Test
     void aLimitAboveTheMaximumIsABugAndRunsNothing() {
-        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 99, 1000), metadata, datasets);
+        service = new QueryService(catalog, access, policy, generator, executor, new QueryProperties(17, 99, 1000), metadata, datasets);
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA)))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("BI_QUERY_MAX_ROWS");
@@ -247,7 +251,7 @@ class QueryServiceTest {
     @Test
     void thePolicyCannotRaiseTheLimitAboveTheMaximum() {
         QueryPolicy raising = (ir, ctx) -> withLimit(ir, 10001);
-        service = new QueryService(catalog, raising, generator, executor, PROPERTIES, metadata, datasets);
+        service = new QueryService(catalog, access, raising, generator, executor, PROPERTIES, metadata, datasets);
 
         assertThatThrownBy(() -> service.run(IR, ctx(QueryEntry.CHART_DATA))).isInstanceOf(IllegalStateException.class);
         verifyNoInteractions(generator, executor);
@@ -553,7 +557,7 @@ class QueryServiceTest {
 
     @Test
     void aPreviewAboveTheMaximumRowsIsLoweredToIt() {
-        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 20, 1000), metadata, datasets);
+        service = new QueryService(catalog, access, policy, generator, executor, new QueryProperties(17, 20, 1000), metadata, datasets);
         when(metadata.findTable(DATASOURCE, "sample", "docs")).thenReturn(Optional.of(DOCS));
         when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
 
@@ -683,7 +687,7 @@ class QueryServiceTest {
 
     @Test
     void aDatasetPreviewIsCappedByMaxRows() {
-        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 25, 1000), metadata, datasets);
+        service = new QueryService(catalog, access, policy, generator, executor, new QueryProperties(17, 25, 1000), metadata, datasets);
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
         when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
 
@@ -883,7 +887,7 @@ class QueryServiceTest {
         QueryPolicy droppingColumn = (ir, ctx) -> new QueryIr(ir.datasourceId(), ir.source(),
                 new Projection.Detail(List.of(ColumnRef.of("region", DataType.STRING))), ir.filter(), ir.sorts(),
                 ir.limit());
-        service = new QueryService(catalog, droppingColumn, generator, executor, PROPERTIES, metadata, datasets);
+        service = new QueryService(catalog, access, droppingColumn, generator, executor, PROPERTIES, metadata, datasets);
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
         when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
 
@@ -984,7 +988,7 @@ class QueryServiceTest {
                 new Projection.Aggregated(List.of(Projection.Dimension.of(ColumnRef.of("region", DataType.STRING))),
                         List.of()),
                 ir.filter(), List.of(), ir.limit());
-        service = new QueryService(catalog, droppingColumn, generator, executor, PROPERTIES, metadata, datasets);
+        service = new QueryService(catalog, access, droppingColumn, generator, executor, PROPERTIES, metadata, datasets);
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
         when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any())).thenReturn(new ExecutionResult(List.of(), false));
 
@@ -1000,7 +1004,7 @@ class QueryServiceTest {
      */
     @Test
     void savedChartDataWithLimitAboveLoweredMaxRowsReturns422Not500() {
-        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 500, 1000), metadata, datasets);
+        service = new QueryService(catalog, access, policy, generator, executor, new QueryProperties(17, 500, 1000), metadata, datasets);
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
 
         ChartQuery savedChart = ChartQuery.data(lineSeriesSpec(1000L));
@@ -1171,7 +1175,7 @@ class QueryServiceTest {
 
     @Test
     void fieldValuesLimitUsesConfiguredLimitAndIsCappedByMaxRows() {
-        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 50, 200),
+        service = new QueryService(catalog, access, policy, generator, executor, new QueryProperties(17, 50, 200),
                 metadata, datasets);
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
         when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
@@ -1180,7 +1184,7 @@ class QueryServiceTest {
         service.listFieldValues(FieldValuesQuery.dataset(DATASET, 102L, null), editor(QueryEntry.FIELD_VALUES));
         verify(executor).execute(any(), any(), any(), eq(50), any(), any(), any());
 
-        service = new QueryService(catalog, policy, generator, executor, new QueryProperties(17, 10000, 15),
+        service = new QueryService(catalog, access, policy, generator, executor, new QueryProperties(17, 10000, 15),
                 metadata, datasets);
         service.listFieldValues(FieldValuesQuery.dataset(DATASET, 102L, null), editor(QueryEntry.FIELD_VALUES));
         verify(executor).execute(any(), any(), any(), eq(15), any(), any(), any());

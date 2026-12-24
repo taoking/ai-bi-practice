@@ -3,6 +3,7 @@ package org.aibi.query;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -22,10 +23,12 @@ import java.util.stream.Collectors;
 import org.aibi.common.audit.SqlFingerprint;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.ConnectionIdentity;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.api.DatasourceAccess;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.api.SourceMetadata;
@@ -85,12 +88,14 @@ class QueryServicePivotTest {
     private static final ExtraFilter EXTRA = new ExtraFilter(103, FilterOperator.IN, List.of("web", "store"), 0);
 
     DatasourceCatalog catalog = mock(DatasourceCatalog.class);
+    DatasourceAccess access = mock(DatasourceAccess.class);
     QueryExecutor executor = mock(QueryExecutor.class);
     DatasetLookup datasets = mock(DatasetLookup.class);
     AstSqlGenerator generator = new AstSqlGenerator();
 
     @BeforeEach
     void setUp() {
+        when(access.canUse(any(), anyLong())).thenReturn(true);
         List<DatasetLookup.Field> fields = List.of(field(101, "region", DataType.STRING),
                 field(102, "city", DataType.STRING), field(103, "channel", DataType.STRING),
                 field(104, "order_date", DataType.DATE), field(105, "product", DataType.STRING),
@@ -112,7 +117,7 @@ class QueryServicePivotTest {
     }
 
     private QueryService service(QueryPolicy policy) {
-        return new QueryService(catalog, policy, generator, executor, new QueryProperties(17, MAX_ROWS, 1000),
+        return new QueryService(catalog, access, policy, generator, executor, new QueryProperties(17, MAX_ROWS, 1000),
                 mock(SourceMetadata.class), datasets);
     }
 
@@ -127,8 +132,9 @@ class QueryServicePivotTest {
                 """.formatted(datasetId));
     }
 
-    private ResolvedSpec resolve(JsonNode spec) {
-        return service(new NoopQueryPolicy()).validateSpec(spec);
+    private QueryService.Accessed<ResolvedSpec> resolve(JsonNode spec) {
+        return service(new NoopQueryPolicy()).resolveSpec(spec, AccessRule.PUBLISHED, new CurrentUser(7, Role.EDITOR),
+                CTX.entry());
     }
 
     @ParameterizedTest
@@ -178,7 +184,7 @@ class QueryServicePivotTest {
 
     @Test
     void aPolicyThatChangesTheProjectionOrTheSortsIsABug() {
-        ResolvedSpec resolved = resolve(spec(TABLE_DATASET));
+        QueryService.Accessed<ResolvedSpec> resolved = resolve(spec(TABLE_DATASET));
         QueryPolicy reordersMeasures = (ir, ctx) -> {
             Projection.Aggregated p = (Projection.Aggregated) ir.projection();
             return new QueryIr(ir.datasourceId(), ir.source(),
@@ -219,7 +225,7 @@ class QueryServicePivotTest {
     @Test
     void theResultHasTheColumnsOfTheCellsAndTheRequestOneLogLine(CapturedOutput output) {
         QueryPolicy policy = spy(new NoopQueryPolicy());
-        ResolvedSpec resolved = resolve(spec(SQL_DATASET));
+        QueryService.Accessed<ResolvedSpec> resolved = resolve(spec(SQL_DATASET));
         List<List<Object>> cells = List.of(List.of("east", "a", "p", LocalDate.of(2026, 1, 1), "web", 1, 2));
         PivotTotals total = new PivotTotals(0, false, false, List.of(List.of(1, 2)));
         executorStopsAt(0, new PivotRows(cells, true, List.of(total)));
@@ -255,7 +261,7 @@ class QueryServicePivotTest {
     @Test
     void withoutOtherStatementsTheirFingerprintsAreADash(CapturedOutput output) {
         executorStopsAt(0, new PivotRows(List.of(), false, List.of()));
-        ResolvedSpec resolved = resolve(JSON.readTree("""
+        QueryService.Accessed<ResolvedSpec> resolved = resolve(JSON.readTree("""
                 {"specVersion": 1, "datasetId": 98, "chartType": "PIVOT", "dimensions": [{"fieldId": 101}],
                  "measures": [{"fieldId": 106, "aggregation": "SUM"}], "options": {"showColumnTotals": false}}
                 """));
@@ -270,7 +276,7 @@ class QueryServicePivotTest {
     @ParameterizedTest
     @ValueSource(ints = {0, 1, 2, 3, 8})
     void aFailureIsLoggedWithTheStatementItIsAbout(int position, CapturedOutput output) {
-        ResolvedSpec resolved = resolve(spec(TABLE_DATASET));
+        QueryService.Accessed<ResolvedSpec> resolved = resolve(spec(TABLE_DATASET));
         ApiException failure = new ApiException(ErrorCode.QUERY_TIMEOUT);
         executorStopsAt(position, failure);
         List<PivotLevel> levels = service(new NoopQueryPolicy()).planPivot(resolved, List.of(), CTX).levels();
@@ -298,7 +304,7 @@ class QueryServicePivotTest {
                 return generator.generate(ir, kind);
             }
         };
-        QueryService service = new QueryService(catalog, new NoopQueryPolicy(), failsOnThird, executor,
+        QueryService service = new QueryService(catalog, access, new NoopQueryPolicy(), failsOnThird, executor,
                 new QueryProperties(17, MAX_ROWS, 1000), mock(SourceMetadata.class), datasets);
 
         assertThatThrownBy(() -> service.runChart(resolve(spec(TABLE_DATASET)), List.of(), CTX))
@@ -320,7 +326,7 @@ class QueryServicePivotTest {
 
     @Test
     void onlyPivotTablesHaveLevels() {
-        ResolvedSpec bar = resolve(JSON.readTree("""
+        QueryService.Accessed<ResolvedSpec> bar = resolve(JSON.readTree("""
                 {"specVersion": 1, "datasetId": 98, "chartType": "BAR", "dimensions": [{"fieldId": 101}],
                  "measures": [{"fieldId": 106, "aggregation": "SUM"}]}
                 """));
