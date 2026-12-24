@@ -18,7 +18,7 @@ import types
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 import seed_demo as sd
@@ -77,6 +77,9 @@ class FakeBI:
         self.users: List[Dict[str, Any]] = [self._user("admin", "管理员", "ADMIN", ADMIN_PW)]
         self.sessions: Dict[str, int] = {}
         self.datasources: List[Dict[str, Any]] = []
+        self.grants: Dict[int, List[int]] = {}  # datasource ID -> user IDs
+        # called with the datasource before its grants are read or a sync is started, like somebody else's request
+        self.interfere: Callable[[str, Dict[str, Any]], None] = lambda action, ds: None
         self.datasets: List[Dict[str, Any]] = []
         self.charts: List[Dict[str, Any]] = []
         self.dashboards: List[Dict[str, Any]] = []
@@ -211,6 +214,17 @@ class FakeBI:
         assert 1 <= size <= 100, size
         return {"items": hits[(page - 1) * size: page * size], "page": page, "size": size, "total": len(hits)}
 
+    def may_use(self, me: Dict[str, Any], datasource_id: int) -> bool:
+        """US-95: admins, and editors when the datasource is open to all of them or granted to this one."""
+        ds = self.find(self.datasources, str(datasource_id))
+        return me["role"] == "ADMIN" or (me["role"] == "EDITOR" and ds is not None and (
+            ds["accessMode"] == "ALL_EDITORS" or me["id"] in self.grants[ds["id"]]))
+
+    def access(self, ds: Dict[str, Any]) -> Dict[str, Any]:
+        users = [u for u in self.users if u["id"] in self.grants[ds["id"]]]
+        return {"accessMode": ds["accessMode"], "version": ds["version"],
+                "grants": [{"userId": u["id"], "username": u["username"], "role": u["role"]} for u in users]}
+
     def find(self, items: List[Dict[str, Any]], rid: str) -> Optional[Dict[str, Any]]:
         return next((i for i in items if i["id"] == int(rid)), None)
 
@@ -259,15 +273,33 @@ class FakeBI:
                     return self.error(409, "DUPLICATE_NAME")
                 ds = {k: v for k, v in body.items() if k != "password"}
                 ds.update(id=self.new_id(), ownerId=me["id"], ownerName=me["displayName"], version=0,
+                          accessMode="GRANTED",
                           privilege={"level": "READ_ONLY", "findings": []},
                           sync={"status": self.sync_result, "truncated": False})
                 if self.sync_result == "FAILED":
                     ds["sync"]["errorMessage"] = "fake failure"
                 self.datasources.append(ds)
+                self.grants[ds["id"]] = []
                 return 201, ds, []
             ds = self.find(self.datasources, rid)
             if ds is None:
                 return self.error(404, "NOT_FOUND")
+            if action in ("access", "sync") and method != "PUT":
+                self.interfere(action, ds)
+            if action == "access":
+                if me["role"] != "ADMIN":
+                    return self.error(403, "FORBIDDEN")
+                if method == "PUT":
+                    if body["version"] != ds["version"]:
+                        return self.error(409, "VERSION_CONFLICT")
+                    roles = {u["id"]: u["role"] for u in self.users}
+                    added = set(body["userIds"]) - set(self.grants[ds["id"]])
+                    if len(set(body["userIds"])) != len(body["userIds"]) or any(roles.get(u) != "EDITOR" for u in added):
+                        return self.error(400, "VALIDATION_FAILED")
+                    ds["accessMode"] = body["accessMode"]
+                    self.grants[ds["id"]] = body["userIds"]
+                    ds["version"] += 1
+                return 200, self.access(ds), []
             if action == "sync":
                 ds["sync"] = {"status": self.sync_result, "truncated": False}
                 return 200, ds["sync"], []
@@ -286,6 +318,8 @@ class FakeBI:
                 if self.find(self.datasets, str(spec["datasetId"])) is None:
                     return self.error(422, "CHART_SPEC_INVALID", details={"path": "datasetId",
                                                                           "reason": "DATASET_NOT_FOUND"})
+                if not self.may_use(me, self.find(self.datasets, str(spec["datasetId"]))["datasourceId"]):
+                    return self.error(403, "DATASOURCE_NOT_GRANTED")
                 chart = {"id": self.new_id(), "name": body["name"], "description": body.get("description"),
                          "chartType": spec["chartType"], "datasetId": spec["datasetId"], "spec": spec,
                          "ownerId": me["id"], "ownerName": me["displayName"], "version": 0}
@@ -348,6 +382,8 @@ class FakeBI:
                                                                              "total": len(refs)}
             return self.error(409, "RESOURCE_IN_USE", details=details)
         items.remove(target)
+        for grants in self.grants.values() if kind == "users" else ():
+            grants[:] = [u for u in grants if u != target["id"]]
         return 204, None, []
 
     def make_fields(self, columns: List[Tuple[str, str]]) -> List[Dict[str, Any]]:
@@ -376,6 +412,8 @@ class FakeBI:
         ds = self.find(self.datasets, rid)
         if ds is None:
             return self.error(404, "NOT_FOUND")
+        if not self.may_use(me, ds["datasourceId"]):
+            return self.error(403, "DATASOURCE_NOT_GRANTED")
         if method == "PUT":
             if body["version"] != ds["version"]:
                 return self.error(409, "VERSION_CONFLICT")
@@ -390,6 +428,8 @@ class FakeBI:
 
     def add_dataset(self, body: Any, me: Dict[str, Any], kind: str,
                     columns: List[Tuple[str, str]]) -> Tuple[int, Any, List[str]]:
+        if not self.may_use(me, body["datasourceId"]):
+            return self.error(403, "DATASOURCE_NOT_GRANTED")
         ds = {"id": self.new_id(), "name": body["name"], "description": body.get("description"), "kind": kind,
               "datasourceId": body["datasourceId"], "ownerId": me["id"], "ownerName": me["displayName"],
               "version": 0, "fields": self.make_fields(columns)}
@@ -819,6 +859,143 @@ class EngineTest(SeedCase):
         self.assertEqual(code, 0, out + err)
         self.assertIn("已做完 36", out)
         self.assertEqual({p for _, p in self.fake.writes()}, {"/api/auth/login", "/api/auth/logout"})
+
+    def granted(self, name: str) -> List[str]:
+        """Usernames of the grants of a datasource."""
+        ds = next(d for d in self.fake.datasources if d["name"] == name)
+        return sorted(g["username"] for g in self.fake.access(ds)["grants"])
+
+    def test_new_datasources_are_granted_to_both_demo_editors_only(self) -> None:
+        code, out, err = self.run_seed()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("新建 36", out)
+        self.assertEqual(out.count("已授权给 demo-editor、demo-editor2"), 2)
+        for spec in sd.DATASOURCES:
+            self.assertEqual(self.granted(spec["name"]), ["demo-editor", "demo-editor2"])
+        self.assertEqual({d["accessMode"] for d in self.fake.datasources}, {"GRANTED"})
+
+    def test_missing_grants_are_added_and_others_kept(self) -> None:
+        self.seed_full()
+        pg = next(d for d in self.fake.datasources if d["name"] == "演示-示例库（PG）")
+        other = self.fake._user("alice", "Alice", "EDITOR", "Alice-Passw0rd")
+        self.fake.users.append(other)
+        editor2 = self.fake.user_by_name("demo-editor2")["id"]
+        self.fake.grants[pg["id"]] = [other["id"], editor2]
+
+        code, out, _ = self.run_seed("--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.status_of(out, "演示-示例库（PG）"), "将补做")
+        self.assertIn("将补授权给 demo-editor\n", out)
+        self.assertEqual(self.granted("演示-示例库（PG）"), ["alice", "demo-editor2"])
+
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.status_of(out, "演示-示例库（PG）"), "补做")
+        self.assertIn("已补授权给 demo-editor\n", out)
+        self.assertEqual(self.status_of(out, "演示-示例库（MySQL）"), "已做完")
+        self.assertIn("已做完 35", out)
+        self.assertEqual(self.granted("演示-示例库（PG）"), ["alice", "demo-editor", "demo-editor2"])
+
+    def test_deleted_demo_editor_is_recreated_and_granted_again(self) -> None:
+        self.seed_full()
+        self.fake.delete("users", str(self.fake.user_by_name("demo-editor2")["id"]), self.fake.user_by_name("admin"))
+        self.assertEqual(self.granted("演示-示例库（PG）"), ["demo-editor"])
+        code, out, _ = self.run_seed("--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.count("将补授权给 demo-editor2\n"), 2)
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.granted("演示-示例库（PG）"), ["demo-editor", "demo-editor2"])
+
+    def test_datasource_open_to_all_editors_is_only_mentioned(self) -> None:
+        """Those from before v1.4: closing them is up to the administrator (CR-007 §6.6)."""
+        self.seed_full()
+        for d in self.fake.datasources:
+            d["accessMode"] = "ALL_EDITORS"
+            self.fake.grants[d["id"]] = []
+        for args in (["--dry-run"], []):
+            self.fake.log.clear()
+            code, out, _ = self.run_seed(*args)
+            self.assertEqual(code, 0, out)
+            self.assertIn("已做完 36", out)
+            self.assertEqual(out.count("所有编辑者可用"), 2)
+            self.assertEqual({p for _, p in self.fake.writes()}, {"/api/auth/login", "/api/auth/logout"})
+        self.assertEqual({d["accessMode"] for d in self.fake.datasources}, {"ALL_EDITORS"})
+
+    def test_datasource_with_another_target_is_not_granted(self) -> None:
+        self.seed_full()
+        pg = next(d for d in self.fake.datasources if d["name"] == "演示-示例库（PG）")
+        pg["host"] = "orders.internal"
+        self.fake.grants[pg["id"]] = []
+        self.fake.log.clear()
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "演示-示例库（PG）"), "偏离清单")
+        self.assertIn("没有授权给 demo-editor、demo-editor2", out)
+        self.assertEqual(self.granted("演示-示例库（PG）"), [])
+        self.assertNotIn(("PUT", f"/api/datasources/{pg['id']}/access"), self.fake.log)
+
+    def test_datasource_changed_before_granting_is_not_granted(self) -> None:
+        """Checked against the manifest as listed, or as created: a change after that must not get grants (#520)."""
+        name = "演示-示例库（PG）"
+
+        def change_on(action: str) -> None:
+            def change(seen: str, ds: Dict[str, Any]) -> None:
+                if seen == action and ds["name"] == name:
+                    ds["host"] = "orders.internal"
+                    ds["version"] += 1
+                    self.fake.interfere = lambda *_: None
+            self.fake.interfere = change
+
+        change_on("access")
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, name), "失败")
+        self.assertIn("已新建，授权失败（重跑会补授权）：VERSION_CONFLICT", out)
+        self.assertEqual(self.granted(name), [])
+
+        pg = next(d for d in self.fake.datasources if d["name"] == name)
+        for action in ("access", "sync"):  # a sync to repair makes the time in between long
+            pg["host"] = "sample-pg"
+            pg["sync"] = {"status": "FAILED" if action == "sync" else "SUCCEEDED", "truncated": False}
+            change_on(action)
+            code, out, _ = self.run_seed()
+            self.assertEqual(code, 1, action)
+            self.assertEqual(self.status_of(out, name), "失败", action)
+            self.assertIn("补授权失败：VERSION_CONFLICT", out)
+            self.assertEqual(self.granted(name), [], action)
+
+        # The next run sees the change and still grants nothing; put right, it does.
+        code, out, _ = self.run_seed()
+        self.assertEqual(self.status_of(out, name), "偏离清单")
+        self.assertEqual(self.granted(name), [])
+        pg["host"] = "sample-pg"
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.status_of(out, name), "补做")
+        self.assertEqual(self.granted(name), ["demo-editor", "demo-editor2"])
+
+    def test_editor_with_changed_role_is_not_granted(self) -> None:
+        self.seed_full()
+        self.fake.user_by_name("demo-editor2")["role"] = "VIEWER"
+        for d in self.fake.datasources:
+            self.fake.grants[d["id"]] = []
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "demo-editor2"), "偏离清单")
+        self.assertEqual(self.granted("演示-示例库（PG）"), ["demo-editor"])
+
+    def test_grant_failure_is_completed_on_rerun(self) -> None:
+        self.fake.faults[r"PUT /api/datasources/\d+/access"] = 1
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.status_of(out, "演示-示例库（PG）"), "失败")
+        self.assertIn("已新建，授权失败", out)
+        self.assertEqual(self.status_of(out, "演示-销售订单（PG）"), "跳过：依赖失败")
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.status_of(out, "演示-示例库（PG）"), "补做")
+        self.assertEqual(self.status_of(out, "演示-销售订单（PG）"), "新建")
 
     def test_dry_run_only_whitelisted_writes(self) -> None:
         for _ in range(2):  # on an empty environment, then on a complete one

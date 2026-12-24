@@ -10,7 +10,8 @@ import {
   buildRegionAmountBarSpec, createSyncedSampleDatasource, sampleTableSqlRef, type ChartDto, type DatasetDto,
 } from '../support/chart'
 import { chartDataPath, DASHBOARDS, regionFilter, waitForResponse, type DashboardDto } from '../support/dashboard'
-import { waitForSyncSettled, type DatasourceDetail } from '../support/datasource'
+import { getDatasource, waitForSyncSettled, type DatasourceDetail } from '../support/datasource'
+import { grantDatasource } from '../support/grants'
 import { ADMIN, compose, ENV, metadbSql, samplePg, samplePgSql, uniq } from '../support/env'
 import { SEARCH, uiLogin } from '../support/ui'
 
@@ -206,8 +207,9 @@ test.describe('审计日志 (#377, US-93)', () => {
     await denied(await viewerApi.post('/api/datasources', dsBody), 403, 'FORBIDDEN')
     const created = await admin.post('/api/datasources', { ...dsBody, acknowledgeWriteRisk: true })
     const { id: dsId } = await json<DatasourceDetail>(created, 201)
-    const ds = await waitForSyncSettled(admin, dsId)
-    expect(ds.sync.status).toBe('SUCCEEDED')
+    expect((await waitForSyncSettled(admin, dsId)).sync.status).toBe('SUCCEEDED')
+    await grantDatasource(admin, dsId, [editor.id])
+    const ds = await getDatasource(admin, dsId)
     const renamed = `${dsName}-改名`
     const dsUpdate = { ...reader, name: renamed, timezone: 'Asia/Shanghai', description: null }
     await json(await admin.put(`/api/datasources/${dsId}`, { ...dsUpdate, version: ds.version }))
@@ -308,7 +310,7 @@ test.describe('审计日志 (#377, US-93)', () => {
     }
 
     const syncRows = { trigger: 'AUTO', runId: expect.anything() }
-    const dsRows = await expectRows('DATASOURCE', dsId, adminUser, [dsName, dsName, dsName, dsName, renamed, renamed], [
+    const dsRows = await expectRows('DATASOURCE', dsId, adminUser, [...Array(5).fill(dsName), renamed, renamed], [
       ['DATASOURCE_CREATED', {
         type: writer.type, ...conn, username: writer.username, privilegeLevel: writerExpected.level,
       }],
@@ -319,6 +321,10 @@ test.describe('审计日志 (#377, US-93)', () => {
       ['DATASOURCE_SYNC_FINISHED', {
         ...syncRows, result: 'SUCCEEDED',
         tableCount: expect.any(Number), columnCount: expect.any(Number), truncated: false,
+      }],
+      ['DATASOURCE_ACCESS_CHANGED', {
+        accessModeFrom: 'GRANTED', accessModeTo: 'GRANTED',
+        addedUsers: [{ id: editor.id, username: editor.username }], removedUsers: [], addedCount: 1, removedCount: 0,
       }],
       ['DATASOURCE_UPDATED', {
         changedFields: ['name', 'description', 'username', 'password', 'timezone'],

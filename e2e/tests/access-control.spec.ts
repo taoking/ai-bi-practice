@@ -19,6 +19,7 @@ import {
   type QueryResultDto,
 } from '../support/chart'
 import { getDatasource, waitForSyncSettled, type DatasourceDetail } from '../support/datasource'
+import { grantDatasource } from '../support/grants'
 import { EXPECTED, sampleMysql, samplePg, uniq } from '../support/env'
 
 const ROLES = ['VIEWER', 'EDITOR'] as const
@@ -289,6 +290,7 @@ test.describe('PRD §2.3 通用 (#36)', () => {
     await v.dispose()
 
     const editor = await seedUser(admin, 'EDITOR', 'e2e-acl-')
+    await grantDatasource(admin, ds.id, [editor.id])
     const e = await Api.login(editor.username, editor.password)
     expect((await e.get('/api/datasources')).status()).toBe(200)
     const detail = await e.get(`/api/datasources/${ds.id}`)
@@ -310,6 +312,7 @@ test.describe('PRD §2.3 元数据同步与表预览越权 (#149)', () => {
     const viewer = await seedUser(admin, 'VIEWER', 'e2e-acl-')
     const v = await Api.login(viewer.username, viewer.password)
     const editor = await seedUser(admin, 'EDITOR', 'e2e-acl-')
+    for (const id of [pg.id, my.id]) await grantDatasource(admin, id, [editor.id])
     const e = await Api.login(editor.username, editor.password)
 
     for (const [id, schema] of [

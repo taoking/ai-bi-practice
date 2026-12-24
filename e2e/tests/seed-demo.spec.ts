@@ -8,7 +8,7 @@
 // The tests share state and run in order: dry-run → first run → data → browser → re-run → re-create
 // → purge (#228: list only → delete → seed again; the stack ends with the full demo content).
 import { expect, test } from '@playwright/test'
-import { Api } from '../support/api'
+import { Api, seedUser } from '../support/api'
 import type { ChartDto, DatasetDto, QueryResultDto } from '../support/chart'
 import { chartDataPath, dashboardCard, EAST, type DashboardDto } from '../support/dashboard'
 import { getDatasource, waitForSyncSettled } from '../support/datasource'
@@ -141,6 +141,13 @@ async function snapshot(): Promise<Record<string, unknown>> {
   return out
 }
 
+/** US-95: a demo datasource is for the two demo editors, not for all of them. */
+async function expectGrantedToDemoEditors(id: number): Promise<void> {
+  const access = await getJson<{ accessMode: string; grants: { username: string }[] }>(admin, `${PATH.datasource}/${id}/access`)
+  expect({ mode: access.accessMode, users: access.grants.map((g) => g.username) })
+    .toEqual({ mode: 'GRANTED', users: ['demo-editor', 'demo-editor2'] })
+}
+
 /** Exit code, one output line per manifest item with the given status, and no secret in the output. */
 function expectRun(run: SeedRun, code: number, statusOf: (key: string) => string): void {
   // First, and without the output in the message: a leaked password must not end up in the report.
@@ -218,6 +225,7 @@ test('#229 CR-001 §4.7-1 首次运行：退出码 0，清单 36 项全部新建
     const { key: _k, name: _n, ...conn } = d
     expect(detail, d.name).toMatchObject(conn)
     expect(detail.sync.status, `${d.name}: sync`).toBe('SUCCEEDED')
+    await expectGrantedToDemoEditors(ids[d.key])
   }
 
   // Datasets: source, owner, field edits of D1 / D2, SQL columns.
@@ -347,6 +355,29 @@ test('#229 CR-001 §4.7-6 删除 C21 后重跑：只补建 C21，退出码 0', a
   const recreated = await findOne<Record<string, unknown>>('chart', c21.name, c21.owner)
   expect(recreated.id, 'C21 is a new chart').not.toBe(ids.C21)
   await getJson<QueryResultDto>(admin, `${PATH.chart}/${recreated.id}/data`)
+})
+
+test('#492 CR-007 §6.6 收回一个演示编辑者的授权后重跑：只补这一处，其他人的授权保留，退出码 0', async () => {
+  test.setTimeout(SEED_TEST_TIMEOUT_MS)
+  const path = `${PATH.datasource}/${ids.S1}/access`
+  const extra = await seedUser(admin, 'EDITOR', 'e2e-grant-')
+  const editor2 = M.users.find((u) => u.role === 'EDITOR' && u.username !== M.editorUsername)!
+  const save = async (userIds: number[]) => {
+    const { version } = await getJson<{ version: number }>(admin, path)
+    const res = await admin.put(path, { accessMode: 'GRANTED', userIds, version })
+    expect(res.status(), await res.text()).toBe(200)
+  }
+  await save([ids[editor2.key], extra.id])
+
+  const run = await runSeedDemo()
+  expectRun(run, 0, (key) => (key === 'S1' ? '补做' : '已做完'))
+  expect(run.stdout).toContain(`已补授权给 ${M.editorUsername}\n`)
+  const access = await getJson<{ grants: { userId: number }[] }>(admin, path)
+  expect(access.grants.map((g) => g.userId).sort((a, b) => a - b))
+    .toEqual([editorId, ids[editor2.key], extra.id].sort((a, b) => a - b))
+
+  expect((await admin.delete(`/api/users/${extra.id}`)).status()).toBe(204)
+  await expectGrantedToDemoEditors(ids.S1)
 })
 
 // ---------- #228 CR-001 I-2: --purge (after every #229 check above; the last test seeds again) ----------

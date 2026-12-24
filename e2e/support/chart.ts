@@ -3,6 +3,7 @@ import { expect, type Locator, type Page } from '@playwright/test'
 import type { Api } from './api'
 import { waitForSyncSettled } from './datasource'
 import { EXPECTED, sampleDb, uniq, type SampleDb, type SystemDataType } from './env'
+import { sampleDatasourceCreated } from './grants'
 
 export interface DatasetFieldDto {
   id: number
@@ -97,7 +98,10 @@ export function expectedRegionAmounts(): { region: string; amount: number; forma
     .sort((a, b) => b.amount - a.amount)
 }
 
-/** Creates a read-only sample datasource and waits until its automatic initial metadata sync succeeds. */
+/**
+ * Creates a read-only sample datasource and waits until its automatic initial metadata sync succeeds. The editors
+ * that the same session makes with `seedUser`, before or after, may use it.
+ */
 export async function createSyncedSampleDatasource(
   admin: Api,
   db: SampleDb,
@@ -111,6 +115,7 @@ export async function createSyncedSampleDatasource(
   const ds = (await res.json()) as { id: number; name: string }
   const settled = await waitForSyncSettled(admin, ds.id)
   expect(settled.sync.status, `${name}: initial sync failed`).toBe('SUCCEEDED')
+  await sampleDatasourceCreated(admin, ds.id)
   return { id: ds.id, name: ds.name, schema: EXPECTED.schema[db] }
 }
 
