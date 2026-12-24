@@ -165,6 +165,17 @@ jobs:
           key: maven-wrapper-${{ runner.os }}-${{ hashFiles('backend/.mvn/wrapper/maven-wrapper.properties') }}
       - if: steps.detect.outputs.exists == 'true' && steps.maven-dists.outputs.cache-hit == 'true'
         run: cp -R ~/.m2/wrapper/dists backend/.mvn/dists
+      # 依赖同样用 backend job 的缓存（#505）。它由 setup-java 写入，用同一个 action 恢复，缓存 key 才对得上。
+      # 刚改了 pom.xml 时没有命中，镜像构建照旧自己下载。
+      - if: steps.detect.outputs.exists == 'true'
+        id: maven-deps
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - if: steps.detect.outputs.exists == 'true' && steps.maven-deps.outputs.cache-hit == 'true'
+        run: cp -R ~/.m2/repository backend/.mvn/repository
       # E2E_KEEP=1 keeps the stack so the next step can save container logs before removing it.
       - if: steps.detect.outputs.exists == 'true'
         working-directory: e2e

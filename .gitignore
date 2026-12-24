@@ -21,5 +21,6 @@ playwright-report/
 __pycache__/
 *.pyc
 
-# CI 放进来的 Maven 发行包缓存（#465）
+# CI 放进来的 Maven 发行包（#465）和依赖（#505）缓存
 backend/.mvn/dists/
+backend/.mvn/repository/
