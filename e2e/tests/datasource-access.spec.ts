@@ -80,21 +80,37 @@ test.describe('数据源使用授权 (#493, US-95)', () => {
   })
 
   test('#493 US-95 §4 数据源列表、数据集列表：没有授权时不出现、total 不算，加上授权后出现', async () => {
-    const lists = [
-      ['/api/datasources?size=100', f.ds.id], [`/api/datasources?q=${f.ds.name}`, f.ds.id],
-      ['/api/datasets?size=100', f.dataset.id], [`/api/datasets?q=${f.dataset.name}`, f.dataset.id],
+    type Page = { items: { id: number }[]; total: number }
+    // These can only show content of this test.
+    const own = [
+      [`/api/datasources?q=${f.ds.name}`, f.ds.id], [`/api/datasets?q=${f.dataset.name}`, f.dataset.id],
       [`/api/datasets?datasourceId=${f.ds.id}`, f.dataset.id],
     ] as const
-    type Page = { items: { id: number }[]; total: number }
-    for (const [path] of lists) {
+    // These also show datasources that are open to all editors, whoever left them: look for our own only. What is
+    // listed is all that `total` counts, so it does not give away that something is hidden either.
+    const everything = [['/api/datasources', f.ds.id], ['/api/datasets', f.dataset.id]] as const
+    const listAll = async (path: string) => {
+      const ids: number[] = []
+      for (let page = 1; ; page++) {
+        const { items, total } = await ok<Page>(f.strangerApi.get(`${path}?page=${page}&size=100`))
+        ids.push(...items.map(({ id }) => id))
+        if (items.length < 100) {
+          expect(total, `${path}: total`).toBe(ids.length)
+          return ids
+        }
+      }
+    }
+    for (const [path] of own) {
       expect(await ok<Page>(f.strangerApi.get(path)), path).toMatchObject({ items: [], total: 0 })
     }
+    for (const [path, id] of everything) expect(await listAll(path), path).not.toContain(id)
     await grantDatasource(admin, f.ds.id, [f.stranger.id])
-    for (const [path, id] of lists) {
+    for (const [path, id] of own) {
       const page = await ok<Page>(f.strangerApi.get(path))
       expect(page.total, path).toBe(1)
       expect(page.items.map((item) => item.id), path).toEqual([id])
     }
+    for (const [path, id] of everything) expect(await listAll(path), path).toContain(id)
   })
 
   test('#493 US-95 §4、§5 撤销后：表结构、数据集、做图、改图、查看 SQL 共 16 个接口都是 403，自己建的也一样，数据不变；重新授权后都成功', async () => {

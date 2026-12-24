@@ -5,6 +5,7 @@ import { createSyncedSampleDatasource, createTableDatasetApi, type DatasetDto } 
 import { amountSpec } from './crossFilter'
 import { createDashboardApi, regionFilter, type DashboardFilter } from './dashboard'
 import { uniq } from './env'
+import { setAccess } from './grants'
 import { createChartApi, fieldId } from './pivot'
 
 /** `message` of the error; the pages add a full stop. */
@@ -64,7 +65,14 @@ export async function accessFixture(admin: Api) {
   )
   return {
     ds, owner, stranger, ownerApi, strangerApi, dataset, charts: { source, total, city, spare }, region, dashboard,
-    dispose: async () => { await Promise.all([ownerApi.dispose(), strangerApi.dispose()]) },
+    /** Also restricts the datasource again: a test that failed while it was open must not show it to the next ones. */
+    dispose: async () => {
+      try {
+        await setAccess(admin, ds.id, 'GRANTED', [])
+      } finally {
+        await Promise.all([ownerApi.dispose(), strangerApi.dispose()])
+      }
+    },
   }
 }
 export type AccessFixture = Awaited<ReturnType<typeof accessFixture>>

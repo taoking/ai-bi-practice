@@ -120,9 +120,16 @@ test.describe('数据源使用授权的页面提示 (#493, US-95)', () => {
     const { stranger, dataset, charts, dashboard } = f
     await uiLogin(page, stranger.username, stranger.password)
     await page.goto('/datasets')
+    // Other datasources may be open to all editors: wait for the answer to this search. The page repeats the search
+    // text when it finds nothing, so look at the rows.
+    const found = page.waitForResponse((r) => {
+      const { pathname, searchParams } = new URL(r.url())
+      return pathname === '/api/datasets' && searchParams.get('q') === dataset.name
+    })
     await page.locator(SEARCH).fill(dataset.name)
-    await expect(page.locator('.el-table__empty-text, .el-empty__description').first()).toBeVisible()
-    await expect(page.getByText(dataset.name)).toHaveCount(0)
+    expect(await browserJson(found, 200)).toMatchObject({ items: [], total: 0 })
+    await expect(page.locator('.el-empty__description')).toBeVisible()
+    await expect(tag(page, 'name')).toHaveCount(0)
 
     const expectSqlRefused = async (button: string, method: string, path: string) => {
       const response = waitForResponse(page, method, path)
