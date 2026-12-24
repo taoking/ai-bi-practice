@@ -241,14 +241,12 @@ onBeforeUnmount(() => {
         class="dataset-create-view__more"
         data-test="datasource-more"
       >只列出前 {{ datasources.length }} 个，输入名称搜索</span>
+      <span
+        v-if="showGrantedOnly"
+        class="dataset-create-view__more"
+        data-test="granted-only"
+      >{{ GRANTED_ONLY_NOTICE }}</span>
     </div>
-    <p
-      v-if="showGrantedOnly"
-      class="dataset-create-view__granted-only"
-      data-test="granted-only"
-    >
-      {{ GRANTED_ONLY_NOTICE }}
-    </p>
 
     <el-alert
       v-if="notSynced"
@@ -399,12 +397,7 @@ onBeforeUnmount(() => {
   color: var(--el-text-color-secondary);
 }
 
-.dataset-create-view__granted-only {
-  margin: 0;
-}
-
-.dataset-create-view__more,
-.dataset-create-view__granted-only {
+.dataset-create-view__more {
   font-size: 12px;
   color: var(--el-text-color-secondary);
 }

@@ -542,13 +542,11 @@ function openView(): void {
         class="chart-editor__more"
         data-test="dataset-more"
       >只列出前 {{ datasets.length }} 个，输入名称搜索</span>
-      <p
+      <span
         v-if="showGrantedOnly"
         class="chart-editor__more"
         data-test="granted-only"
-      >
-        {{ GRANTED_ONLY_NOTICE }}
-      </p>
+      >{{ GRANTED_ONLY_NOTICE }}</span>
     </section>
 
     <p
