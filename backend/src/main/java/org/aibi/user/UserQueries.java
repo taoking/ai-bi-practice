@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
@@ -13,6 +14,7 @@ import org.aibi.common.persistence.Paging;
 import org.aibi.common.security.Role;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
+import org.aibi.user.api.LockedUser;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -60,6 +62,24 @@ class UserQueries {
                     names.put(rs.getLong("id"), rs.getString("display_name"));
                 });
         return names;
+    }
+
+    /**
+     * 数据模型 §3.14 (saving grants): locks in ID order with a single statement, so callers cannot deadlock each other or
+     * a delete. {@code FOR KEY SHARE} is the lock of a foreign key check: it holds up a delete, not a role change.
+     */
+    Map<Long, LockedUser> lockForGrant(Collection<Long> ids) {
+        Map<Long, LockedUser> locked = new LinkedHashMap<>();
+        jdbc.sql("""
+                SELECT id, username, display_name, role, enabled FROM app_user
+                 WHERE id = ANY (:ids) ORDER BY id FOR KEY SHARE""")
+                .param("ids", ids.toArray(Long[]::new))
+                .query(rs -> {
+                    long id = rs.getLong("id");
+                    locked.put(id, new LockedUser(id, rs.getString("username"), rs.getString("display_name"),
+                            Role.valueOf(rs.getString("role")), rs.getBoolean("enabled")));
+                });
+        return locked;
     }
 
     /** The current version, empty when the user is gone (for {@code OptimisticLocks}). */

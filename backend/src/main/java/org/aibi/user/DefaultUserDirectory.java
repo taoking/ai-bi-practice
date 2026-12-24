@@ -6,11 +6,14 @@ import java.util.Optional;
 import java.util.UUID;
 
 import org.aibi.user.api.AuthInfo;
+import org.aibi.user.api.LockedUser;
 import org.aibi.user.api.LoginCheck;
 import org.aibi.user.api.UserDirectory;
 import org.aibi.user.api.UserProfile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 /** {@link UserDirectory} backed by {@code app_user}. */
 @Service
@@ -49,6 +52,16 @@ class DefaultUserDirectory implements UserDirectory {
         }
         // Two columns only: the whole aggregate would read password_hash just to show a name.
         return queries.displayNames(ids);
+    }
+
+    /** MANDATORY: in a transaction of its own the locks would be gone as soon as this returns. */
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<Long, LockedUser> lockForGrant(Collection<Long> ids) {
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        return queries.lockForGrant(ids);
     }
 
     @Override

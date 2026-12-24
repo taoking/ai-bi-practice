@@ -25,6 +25,22 @@ public interface UserDirectory {
     Map<Long, String> findDisplayNames(Collection<Long> ids);
 
     /**
+     * Locks the users against deletion until the end of the caller's transaction and returns them by ID, in ID order
+     * (架构 §2.14.5, CR-007 §6.3). IDs that could not be locked, because the user does not exist or was deleted while
+     * this call waited, are missing from the map. Duplicate IDs count once.
+     *
+     * <p>Role changes, disabling and other updates of the users are not held up. Role and {@code enabled} are
+     * returned as stored and not checked here.
+     *
+     * <p>Lock all users of an operation with one call and before writing rows that reference them: the fixed order
+     * is what prevents deadlocks with a concurrent delete.
+     *
+     * @throws org.springframework.transaction.IllegalTransactionStateException without a transaction of the caller,
+     *         also for no IDs: the locks would be released before this method returns
+     */
+    Map<Long, LockedUser> lockForGrant(Collection<Long> ids);
+
+    /**
      * Checks a username (case-insensitive) and password with a single lookup (架构 §2.5.2 login step 2).
      * Always runs one password hash comparison, also for unknown usernames, so the response time does not
      * tell whether a username exists. A disabled account is only reported when the password is right.
