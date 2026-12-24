@@ -1,0 +1,487 @@
+package org.aibi;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
+
+import java.io.IOException;
+import java.io.Reader;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.aibi.common.security.Role;
+import org.aibi.datasource.metadata.MetadataSyncExecutor;
+import org.aibi.support.ApiClient;
+import org.aibi.support.SamplePg;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * No endpoint without a decision whether it needs a grant for the datasource (PRD US-95, 架构 §2.14.7). Every endpoint,
+ * GETs included, has one {@code x-datasource-access} value: in {@link #NONE}, in {@link #ADMIN_ONLY}, or as a
+ * {@link Checked} request, which an EDITOR without a grant really sends below. A new endpoint fails the first test until
+ * somebody decides; the second one holds the decisions against openapi.yaml. The order of the checks, revoking and the
+ * edge cases are tested in the {@code *AccessIT} of each module.
+ *
+ * <p>The datasource is created over the API and its access mode is never set before the refusals, so all of them also
+ * fail when a new datasource is open to every editor.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(TestcontainersConfig.class)
+class DatasourceAccessCoverageIT {
+
+    /** Same names as {@code x-datasource-access} in openapi.yaml. */
+    enum Access { NONE, ADMIN_ONLY, FILTERED, REQUIRED, REQUIRED_FOR_NEW, PUBLISHED }
+
+    /** Nothing of a datasource in them, a grant makes no difference. */
+    private static final Set<String> NONE = Set.of(
+            "GET /api/health",
+            "GET /api/auth/csrf",
+            "POST /api/auth/login",
+            "POST /api/auth/logout",
+            "GET /api/auth/me",
+            "DELETE /api/charts/{id}",
+            "DELETE /api/dashboards/{id}");
+
+    /** 403 {@code FORBIDDEN} for every EDITOR, tested with the roles of each module. */
+    private static final Set<String> ADMIN_ONLY = Set.of(
+            "GET /api/users",
+            "POST /api/users",
+            "GET /api/users/{id}",
+            "PUT /api/users/{id}",
+            "DELETE /api/users/{id}",
+            "POST /api/users/{id}/reset-password",
+            "POST /api/users/{id}/enable",
+            "POST /api/users/{id}/disable",
+            "POST /api/datasources",
+            "POST /api/datasources/connection-test",
+            "PUT /api/datasources/{id}",
+            "DELETE /api/datasources/{id}",
+            "GET /api/datasources/{id}/access",
+            "PUT /api/datasources/{id}/access",
+            "POST /api/datasources/{id}/sync",
+            "POST /api/datasets/sql",
+            "POST /api/datasets/sql/dry-run",
+            "PUT /api/datasets/{id}/sql",
+            "GET /api/audit-logs");
+
+    /** Not API operations and not in openapi.yaml, and why. */
+    private static final Map<String, String> EXEMPT = Map.of(
+            "ANY /error", "target of the servlet error dispatch",
+            "GET /v3/api-docs", "springdoc, a test dependency: not in production",
+            "GET /v3/api-docs.yaml", "springdoc, a test dependency: not in production");
+
+    /** Maven runs tests with backend/ as the working directory. */
+    private static final Path CONTRACT = Path.of("..", "docs", "03-设计", "openapi.yaml");
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final AtomicInteger SEQUENCE = new AtomicInteger();
+    /** Of every user and datasource of this test, for {@link #cleanUp}. */
+    private static final String PREFIX = "access-coverage-";
+    private static final String PASSWORD = "Pass-word-1";
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(90);
+    private static final String TABLE_QUERY = "?schema=sample&table=regions";
+    private static final Map<String, Object> NO_FILTER_VALUES = Map.of("filterValues", List.of());
+
+    @LocalServerPort
+    int port;
+
+    @Autowired
+    JdbcClient jdbc;
+
+    @Autowired
+    PasswordEncoder passwords;
+
+    @Autowired
+    List<RequestMappingHandlerMapping> handlerMappings;
+
+    /** Same field name as in {@code AuditCoverageIT}, so that both share one application context. */
+    @MockitoBean
+    MetadataSyncExecutor syncExecutor;
+
+    private ApiClient admin;
+    private ApiClient editor;
+    private long editorId;
+    private long datasource;
+    private String datasourceName;
+    private JsonNode dataset;
+
+    /** What follows the path of the endpoint, the values of its path variables in order, and the body or {@code null}. */
+    private record Sample(String query, List<Object> path, Map<String, ?> body) {
+
+        static Sample get(String query, Object... path) {
+            return new Sample(query, List.of(path), null);
+        }
+
+        static Sample with(Map<String, ?> body, Object... path) {
+            return new Sample("", List.of(path), body);
+        }
+    }
+
+    @FunctionalInterface
+    private interface Arrangement {
+        Sample prepare(DatasourceAccessCoverageIT test) throws Exception;
+    }
+
+    /**
+     * The endpoints for which a grant can make a difference, each with a request that succeeds once the sender has one.
+     * What it changes or deletes belongs to the sender, or the owner check would refuse first.
+     */
+    enum Checked {
+        LIST_DATASOURCES("GET /api/datasources", Access.FILTERED,
+                test -> Sample.get("?q=" + test.datasourceName)),
+        LIST_DATASETS("GET /api/datasets", Access.FILTERED,
+                test -> Sample.get("?q=" + test.dataset.get("name").asString())),
+
+        GET_DATASOURCE("GET /api/datasources/{id}", Access.REQUIRED,
+                test -> Sample.get("", test.datasource)),
+        LIST_TABLES("GET /api/datasources/{id}/tables", Access.REQUIRED,
+                test -> Sample.get("", test.datasource)),
+        LIST_COLUMNS("GET /api/datasources/{id}/columns", Access.REQUIRED,
+                test -> Sample.get(TABLE_QUERY, test.datasource)),
+        PREVIEW_TABLE("GET /api/datasources/{id}/table-preview", Access.REQUIRED,
+                test -> Sample.get(TABLE_QUERY, test.datasource)),
+        CREATE_DATASET("POST /api/datasets", Access.REQUIRED,
+                test -> Sample.with(test.datasetBody())),
+        GET_DATASET("GET /api/datasets/{id}", Access.REQUIRED,
+                test -> Sample.get("", id(test.dataset))),
+        UPDATE_DATASET("PUT /api/datasets/{id}", Access.REQUIRED,
+                test -> Sample.with(Map.of("name", uniqueName(), "version", 0), test.own("dataset", test.dataset))),
+        DELETE_DATASET("DELETE /api/datasets/{id}", Access.REQUIRED,
+                test -> Sample.get("", test.own("dataset", test.dataset))),
+        PREVIEW_DATASET("GET /api/datasets/{id}/preview", Access.REQUIRED,
+                test -> Sample.get("", id(test.dataset))),
+        LIST_FIELD_VALUES("GET /api/datasets/{id}/fields/{fieldId}/values", Access.REQUIRED,
+                test -> Sample.get("", id(test.dataset), test.fieldId())),
+        CREATE_CHART("POST /api/charts", Access.REQUIRED,
+                test -> Sample.with(test.chartBody())),
+        PREVIEW_CHART("POST /api/charts/preview", Access.REQUIRED,
+                test -> Sample.with(Map.of("spec", test.spec()))),
+        PREVIEW_CHART_SQL("POST /api/charts/preview/sql", Access.REQUIRED,
+                test -> Sample.with(Map.of("spec", test.spec()))),
+        UPDATE_CHART("PUT /api/charts/{id}", Access.REQUIRED,
+                test -> Sample.with(Map.of("name", uniqueName(), "spec", test.spec(), "version", 0),
+                        test.own("chart", test.createChart()))),
+        GET_CHART_SQL("GET /api/charts/{id}/sql", Access.REQUIRED,
+                test -> Sample.get("", test.own("chart", test.createChart()))),
+        GET_DASHBOARD_CHART_SQL("POST /api/dashboards/{id}/charts/{chartId}/sql", Access.REQUIRED, test -> {
+            JsonNode dashboard = test.createDashboard(true);
+            return Sample.with(NO_FILTER_VALUES, test.own("dashboard", dashboard), chartOf(dashboard));
+        }),
+
+        CREATE_DASHBOARD("POST /api/dashboards", Access.REQUIRED_FOR_NEW,
+                test -> Sample.with(test.dashboardBody(id(test.createChart()), true))),
+        UPDATE_DASHBOARD("PUT /api/dashboards/{id}", Access.REQUIRED_FOR_NEW, test -> {
+            JsonNode dashboard = test.createDashboard(false);
+            Map<String, Object> body = test.dashboardBody(chartOf(dashboard), true);
+            body.put("version", 0);
+            return Sample.with(body, test.own("dashboard", dashboard));
+        }),
+
+        LIST_CHARTS("GET /api/charts", Access.PUBLISHED,
+                test -> Sample.get("?q=" + test.createChart().get("name").asString())),
+        GET_CHART("GET /api/charts/{id}", Access.PUBLISHED,
+                test -> Sample.get("", id(test.createChart()))),
+        GET_CHART_DATA("GET /api/charts/{id}/data", Access.PUBLISHED,
+                test -> Sample.get("", id(test.createChart()))),
+        LIST_DASHBOARDS("GET /api/dashboards", Access.PUBLISHED,
+                test -> Sample.get("?q=" + test.createDashboard(true).get("name").asString())),
+        GET_DASHBOARD("GET /api/dashboards/{id}", Access.PUBLISHED,
+                test -> Sample.get("", id(test.createDashboard(true)))),
+        GET_DASHBOARD_CHART_DATA("POST /api/dashboards/{id}/charts/{chartId}/data", Access.PUBLISHED, test -> {
+            JsonNode dashboard = test.createDashboard(true);
+            return Sample.with(NO_FILTER_VALUES, id(dashboard), chartOf(dashboard));
+        }),
+        LIST_FILTER_VALUES("GET /api/dashboards/{id}/filters/{filterId}/values", Access.PUBLISHED,
+                test -> Sample.get("", id(test.createDashboard(true)), "f-region"));
+
+        final String endpoint;
+        final Access access;
+        final Arrangement arrangement;
+
+        Checked(String endpoint, Access access, Arrangement arrangement) {
+            this.endpoint = endpoint;
+            this.access = access;
+            this.arrangement = arrangement;
+        }
+    }
+
+    @BeforeEach
+    void setUp() throws Exception {
+        // The first sync is over when the create returns, so the tables can be used.
+        when(syncExecutor.submit(any())).thenAnswer(invocation -> {
+            invocation.<Runnable>getArgument(0).run();
+            return true;
+        });
+        admin = login(createUser(Role.ADMIN));
+        String username = createUser(Role.EDITOR);
+        editor = login(username);
+        editorId = jdbc.sql("SELECT id FROM app_user WHERE username = ?").param(username).query(Long.class).single();
+    }
+
+    @AfterEach
+    void cleanUp() throws Exception {
+        for (String table : List.of("dashboard", "chart", "dataset")) {
+            jdbc.sql("DELETE FROM " + table + " WHERE owner_id IN (SELECT id FROM app_user WHERE username LIKE ?)")
+                    .param(PREFIX + "%").update();
+        }
+        // Not past the service, which closes the connection pool too.
+        for (long id : jdbc.sql("SELECT id FROM datasource WHERE name LIKE ?").param(PREFIX + "%").query(Long.class)
+                .list()) {
+            assertThat(send(admin, "DELETE /api/datasources/{id}", Sample.get("", id)).statusCode()).isEqualTo(204);
+        }
+        jdbc.sql("DELETE FROM app_user WHERE username LIKE ?").param(PREFIX + "%").update();
+    }
+
+    // ---- the registry --------------------------------------------------------------------------
+
+    @Test
+    void everyEndpointHasExactlyOneDecision() {
+        List<String> decided = new ArrayList<>(NONE);
+        decided.addAll(ADMIN_ONLY);
+        for (Checked checked : Checked.values()) {
+            decided.add(checked.endpoint);
+        }
+        decided.addAll(EXEMPT.keySet());
+
+        // Also fails for an entry whose endpoint is gone or that is listed twice.
+        assertThat(decided).as("registered endpoints against those of the application")
+                .containsExactlyInAnyOrderElementsOf(endpoints());
+    }
+
+    @Test
+    void decisionsAreThoseOfTheContract() throws IOException {
+        Map<String, String> decisions = new LinkedHashMap<>();
+        NONE.forEach(endpoint -> decisions.put(endpoint, Access.NONE.name()));
+        ADMIN_ONLY.forEach(endpoint -> decisions.put(endpoint, Access.ADMIN_ONLY.name()));
+        for (Checked checked : Checked.values()) {
+            decisions.put(checked.endpoint, checked.access.name());
+        }
+        Map<String, Map<String, Object>> operations = contractOperations();
+        Map<String, Object> contract = new LinkedHashMap<>();
+        operations.forEach((endpoint, operation) -> contract.put(endpoint, operation.get("x-datasource-access")));
+
+        assertThat(contract).containsExactlyInAnyOrderEntriesOf(new LinkedHashMap<>(decisions));
+        assertThat(operations).allSatisfy((endpoint, operation) -> {
+            Object access = operation.get("x-datasource-access");
+            assertThat(List.of(Role.ADMIN.name()).equals(operation.get("x-roles"))).as(endpoint + " is for ADMINs only")
+                    .isEqualTo(Access.ADMIN_ONLY.name().equals(access));
+            assertThat(((List<?>) operation.get("x-error-codes")).contains("DATASOURCE_NOT_GRANTED"))
+                    .as(endpoint + " may answer DATASOURCE_NOT_GRANTED").isEqualTo(Access.REQUIRED.name().equals(access));
+        });
+    }
+
+    // ---- the requests --------------------------------------------------------------------------
+
+    /** Refused without a grant, and the very same request goes through with one. */
+    @ParameterizedTest
+    @EnumSource(Checked.class)
+    void anEditorWithoutAGrantGetsWhatTheDecisionSays(Checked checked) throws Exception {
+        createDatasourceAndDataset();
+        Sample sample = checked.arrangement.prepare(this);
+
+        HttpResponse<String> without = send(editor, checked.endpoint, sample);
+        grant();
+        HttpResponse<String> with = send(editor, checked.endpoint, sample);
+
+        switch (checked.access) {
+            case REQUIRED -> assertError(without, 403, "DATASOURCE_NOT_GRANTED");
+            case REQUIRED_FOR_NEW -> {
+                assertError(without, 400, "VALIDATION_FAILED");
+                assertThat(JSON.readTree(without.body()).get("fieldErrors").valueStream()
+                        .map(error -> error.get("field").asString() + " " + error.get("code").asString()))
+                        .containsExactly("filters[0].fieldId NOT_GRANTED");
+            }
+            case FILTERED -> {
+                assertPage(without, 0);
+                assertPage(with, 1);
+            }
+            case PUBLISHED -> {
+                assertThat(without.statusCode()).as(without.body()).isEqualTo(200);
+                assertThat(JSON.readTree(without.body())).isNotEmpty().isEqualTo(JSON.readTree(with.body()));
+            }
+            case NONE, ADMIN_ONLY -> throw new AssertionError("only registered, no request to send");
+        }
+        assertThat(with.statusCode()).as("with a grant: " + with.body()).isBetween(200, 204);
+    }
+
+    private static void assertError(HttpResponse<String> response, int status, String code) {
+        assertThat(response.statusCode()).as("without a grant: " + response.body()).isEqualTo(status);
+        assertThat(JSON.readTree(response.body()).get("code").asString()).isEqualTo(code);
+    }
+
+    private static void assertPage(HttpResponse<String> response, int size) {
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        JsonNode page = JSON.readTree(response.body());
+        assertThat(page.get("items").size()).as(response.body()).isEqualTo(size);
+        assertThat(page.get("total").asInt()).as(response.body()).isEqualTo(size);
+    }
+
+    // ---- helpers -------------------------------------------------------------------------------
+
+    /** {@code METHOD /pattern} of every mapping; {@code ANY} for one that does not name its methods. */
+    private List<String> endpoints() {
+        List<String> endpoints = new ArrayList<>();
+        for (RequestMappingHandlerMapping mapping : handlerMappings) {
+            for (RequestMappingInfo info : mapping.getHandlerMethods().keySet()) {
+                Set<RequestMethod> methods = info.getMethodsCondition().getMethods();
+                List<String> names = methods.isEmpty() ? List.of("ANY") : methods.stream().map(Enum::name).toList();
+                names.forEach(name -> info.getPatternValues().forEach(pattern -> endpoints.add(name + " " + pattern)));
+            }
+        }
+        return endpoints;
+    }
+
+    /** The operations of openapi.yaml by {@code METHOD /path}. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Map<String, Object>> contractOperations() throws IOException {
+        LoaderOptions options = new LoaderOptions();
+        options.setCodePointLimit(20 * 1024 * 1024);
+        Map<String, Map<String, Object>> operations = new LinkedHashMap<>();
+        try (Reader reader = Files.newBufferedReader(CONTRACT)) {
+            Map<String, Object> root = new Yaml(options).load(reader);
+            ((Map<String, Map<String, Object>>) root.get("paths")).forEach((path, item) -> item.forEach((key, value) -> {
+                // Next to the operations a path item may have "parameters", "summary" and the like.
+                if (value instanceof Map<?, ?> operation && operation.containsKey("operationId")) {
+                    operations.put(key.toUpperCase() + " " + path, (Map<String, Object>) operation);
+                }
+            }));
+        }
+        return operations;
+    }
+
+    /** The path comes from the registered endpoint, so a sample cannot be sent to another one. */
+    private static HttpResponse<String> send(ApiClient client, String endpoint, Sample sample) throws Exception {
+        String method = endpoint.substring(0, endpoint.indexOf(' '));
+        String path = endpoint.substring(endpoint.indexOf(' ') + 1);
+        for (Object value : sample.path()) {
+            path = path.replaceFirst("\\{\\w+}", value.toString());
+        }
+        assertThat(path).as("a value for each path variable").doesNotContain("{");
+        return client.send(client.request(path + sample.query()).timeout(REQUEST_TIMEOUT)
+                .header("Content-Type", "application/json")
+                .method(method, sample.body() == null ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(sample.body()))));
+    }
+
+    /** By the administrator, 201. */
+    private JsonNode create(String endpoint, Map<String, ?> body) throws Exception {
+        HttpResponse<String> response = send(admin, endpoint, Sample.with(body));
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+        return JSON.readTree(response.body());
+    }
+
+    private void createDatasourceAndDataset() throws Exception {
+        datasourceName = uniqueName();
+        datasource = id(create("POST /api/datasources", Map.of("name", datasourceName, "type", "POSTGRESQL",
+                "host", SamplePg.host(), "port", SamplePg.port(), "database", SamplePg.DATABASE,
+                "username", SamplePg.READER, "password", SamplePg.READER_PASSWORD, "timezone", "UTC")));
+        dataset = create("POST /api/datasets", datasetBody());
+    }
+
+    private void grant() throws Exception {
+        HttpResponse<String> response = send(admin, "PUT /api/datasources/{id}/access",
+                Sample.with(Map.of("accessMode", "GRANTED", "userIds", List.of(editorId), "version", 0), datasource));
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+    }
+
+    /** Hands a resource to the editor and returns its ID; without a grant they could not have created it themselves. */
+    private long own(String table, JsonNode created) {
+        assertThat(jdbc.sql("UPDATE " + table + " SET owner_id = ? WHERE id = ?").params(editorId, id(created)).update())
+                .isOne();
+        return id(created);
+    }
+
+    private JsonNode createChart() throws Exception {
+        return create("POST /api/charts", chartBody());
+    }
+
+    /** With one chart, and with or without a filter on its dataset. */
+    private JsonNode createDashboard(boolean filtered) throws Exception {
+        return create("POST /api/dashboards", dashboardBody(id(createChart()), filtered));
+    }
+
+    private Map<String, Object> datasetBody() {
+        return Map.of("name", uniqueName(), "datasourceId", datasource, "schema", "sample", "table", "regions");
+    }
+
+    private Map<String, Object> chartBody() {
+        return Map.of("name", uniqueName(), "spec", spec());
+    }
+
+    private Map<String, Object> spec() {
+        return Map.of("specVersion", 1, "chartType", "TABLE", "datasetId", id(dataset), "mode", "DETAIL",
+                "columns", List.of(Map.of("fieldId", fieldId())));
+    }
+
+    private Map<String, Object> dashboardBody(long chart, boolean filtered) {
+        Map<String, Object> filter = Map.of("id", "f-region", "name", "region", "type", "SELECT", "multiple", true,
+                "datasetId", id(dataset), "fieldId", fieldId(), "excludedChartIds", List.of(),
+                "defaultValues", List.of());
+        return new LinkedHashMap<>(Map.of("name", uniqueName(),
+                "layout", List.of(Map.of("chartId", chart, "x", 0, "y", 0, "w", 6, "h", 4)),
+                "filters", filtered ? List.of(filter) : List.of()));
+    }
+
+    private static long chartOf(JsonNode dashboard) {
+        return dashboard.at("/layout/0/chartId").asLong();
+    }
+
+    /** {@code region_code}, text. */
+    private long fieldId() {
+        return dataset.at("/fields/0/id").asLong();
+    }
+
+    private static long id(JsonNode created) {
+        return created.get("id").asLong();
+    }
+
+    private ApiClient login(String username) throws Exception {
+        ApiClient client = new ApiClient(port).withCsrf();
+        HttpResponse<String> response = send(client, "POST /api/auth/login",
+                Sample.with(Map.of("username", username, "password", PASSWORD)));
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        return client.withCsrf();
+    }
+
+    /** Written past the service, there is nobody signed in yet. */
+    private String createUser(Role role) {
+        String username = uniqueName();
+        jdbc.sql("""
+                INSERT INTO app_user (username, display_name, role, enabled, password_hash, password_changed_at,
+                                      created_at, updated_at)
+                VALUES (?, 'Coverage', ?, true, ?, now(), now(), now())""")
+                .params(username, role.name(), passwords.encode(PASSWORD)).update();
+        return username;
+    }
+
+    private static String uniqueName() {
+        return PREFIX + SEQUENCE.incrementAndGet() + "-";
+    }
+}

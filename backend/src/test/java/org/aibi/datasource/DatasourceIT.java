@@ -44,6 +44,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -145,7 +146,9 @@ class DatasourceIT {
     @Test
     void editorReadsListAndDetailWithoutSecrets() throws Exception {
         long id = createReader();
-        ApiClient editor = loginAs(createUser("EDITOR"));
+        long editorId = createUser("EDITOR");
+        grant(id, editorId);
+        ApiClient editor = loginAs(editorId);
 
         HttpResponse<String> list = editor.send(get("/api/datasources?size=100"));
         HttpResponse<String> detail = editor.send(get("/api/datasources/" + id));
@@ -260,8 +263,12 @@ class DatasourceIT {
         assertThat(ds.at("/sync/truncated").asBoolean()).isFalse();
         // optional DatasourceSync fields are null before the first sync and left out, not sent as null (#107)
         assertThat(fieldNames(ds.get("sync"))).containsExactlyInAnyOrder("status", "truncated");
-        // Open as before until every module enforces grants (CR-007, #492).
-        assertThat(ds.get("accessMode").asString()).isEqualTo("ALL_EDITORS");
+        // Nobody but ADMINs until somebody is granted it (US-95).
+        assertThat(ds.get("accessMode").asString()).isEqualTo("GRANTED");
+        long id = ds.get("id").asLong();
+        assertThat(jdbc.sql("SELECT count(*) FROM datasource_grant WHERE datasource_id = ?").param(id).query(Long.class)
+                .single()).isZero();
+        assertError(loginAs(createUser("EDITOR")).send(get("/api/datasources/" + id)), 403, "DATASOURCE_NOT_GRANTED");
         assertThat(ds.get("ownerId").asLong()).isEqualTo(adminId());
         assertThat(ds.get("ownerName").asString()).isEqualTo(displayName(adminId()));
         assertThat(ds.get("version").asLong()).isZero();
@@ -305,7 +312,7 @@ class DatasourceIT {
         body.put("createdAt", "2000-01-01T00:00:00Z");
         body.put("privilege", Map.of("level", "READ_ONLY"));
         body.put("passwordSet", false);
-        body.put("accessMode", "GRANTED");
+        body.put("accessMode", "ALL_EDITORS");
         body.put("somethingUnknown", "x");
 
         JsonNode ds = JSON.readTree(created(body).body());
@@ -315,8 +322,8 @@ class DatasourceIT {
         assertThat(ds.get("version").asLong()).isZero();
         assertThat(ds.get("createdAt").asString()).doesNotStartWith("2000");
         // The answer shows what was stored, not what was sent.
-        assertThat(ds.get("accessMode").asString()).isEqualTo("ALL_EDITORS");
-        assertThat(row(ds.get("id").asLong())).containsEntry("access_mode", "ALL_EDITORS");
+        assertThat(ds.get("accessMode").asString()).isEqualTo("GRANTED");
+        assertThat(row(ds.get("id").asLong())).containsEntry("access_mode", "GRANTED");
     }
 
     @Test
@@ -817,26 +824,28 @@ class DatasourceIT {
                 "userIds[0]", null);
     }
 
-    @Test
-    void storedAccessModeIsShownAndKeptByOtherUpdates() throws Exception {
+    /** {@code ALL_EDITORS}: also those from before v1.4, which nothing but saving the grants may restrict (CR-007 §10.3). */
+    @ParameterizedTest
+    @CsvSource({"ALL_EDITORS, GRANTED", "GRANTED, ALL_EDITORS"})
+    void storedAccessModeIsShownAndKeptByOtherUpdates(String stored, String sent) throws Exception {
         String name = uniqueName();
         long id = createReader(name);
-        jdbc.sql("UPDATE datasource SET access_mode = 'GRANTED' WHERE id = ?").param(id).update();
+        jdbc.sql("UPDATE datasource SET access_mode = ? WHERE id = ?").params(stored, id).update();
 
         assertThat(JSON.readTree(admin.send(get("/api/datasources/" + id)).body()).get("accessMode").asString())
-                .isEqualTo("GRANTED");
+                .isEqualTo(stored);
         assertThat(JSON.readTree(admin.send(get("/api/datasources?q=" + name)).body()).at("/items/0/accessMode")
-                .asString()).isEqualTo("GRANTED");
+                .asString()).isEqualTo(stored);
 
         // Without and with new connection settings, which are saved on different paths; accessMode in the body is ignored.
         for (Map<String, Object> change : List.<Map<String, Object>>of(
-                Map.of("description", "改描述", "accessMode", "ALL_EDITORS"),
+                Map.of("description", "改描述", "accessMode", sent),
                 Map.of("password", SamplePg.READER_PASSWORD))) {
             HttpResponse<String> updated = admin.send(put("/api/datasources/" + id, updateBody(id, change)));
 
             assertThat(updated.statusCode()).as(updated.body()).isEqualTo(200);
-            assertThat(JSON.readTree(updated.body()).get("accessMode").asString()).isEqualTo("GRANTED");
-            assertThat(row(id)).containsEntry("access_mode", "GRANTED");
+            assertThat(JSON.readTree(updated.body()).get("accessMode").asString()).isEqualTo(stored);
+            assertThat(row(id)).containsEntry("access_mode", stored);
         }
     }
 
@@ -996,6 +1005,12 @@ class DatasourceIT {
 
     private long version(long id) {
         return jdbc.sql("SELECT version FROM datasource WHERE id = ?").param(id).query(Long.class).single();
+    }
+
+    private void grant(long datasource, long editor) throws Exception {
+        HttpResponse<String> response = admin.send(put("/api/datasources/" + datasource + "/access",
+                Map.of("accessMode", "GRANTED", "userIds", List.of(editor), "version", version(datasource))));
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
     }
 
     private static Map<String, Object> accessBody(String accessMode, long version) {

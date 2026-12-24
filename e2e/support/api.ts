@@ -2,6 +2,7 @@
 // CSRF token (XSRF-TOKEN cookie → X-XSRF-TOKEN header, ADR-004) and re-reads it after login.
 import { expect, request, type APIRequestContext, type APIResponse } from '@playwright/test'
 import { ADMIN, BASE_URL } from './env'
+import { editorSeeded } from './grants'
 
 export type Role = 'ADMIN' | 'EDITOR' | 'VIEWER'
 
@@ -121,9 +122,13 @@ export async function expectError(res: APIResponse, status: number, code: string
 
 export const PASSWORD = 'e2e-User-Passw0rd'
 
-/** Creates a user via the admin API and returns it with its password. */
+/**
+ * Creates a user via the admin API and returns it with its password. An EDITOR may use the datasources that the same
+ * session creates with `createSyncedSampleDatasource`; for one without a grant use `admin.createUser`.
+ */
 export async function seedUser(admin: Api, role: Role, prefix = 'e2e-'): Promise<User & { password: string }> {
   const username = `${prefix}${role.toLowerCase()}-${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`
   const user = await admin.createUser({ username, displayName: `显示 ${username}`, role, password: PASSWORD })
+  if (role === 'EDITOR') await editorSeeded(admin, user.id)
   return { ...user, password: PASSWORD }
 }

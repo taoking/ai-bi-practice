@@ -11,6 +11,10 @@ UI. Re-running is safe: every manifest item is looked up by type + exact name + 
 unfinished steps are completed, and items that were changed by hand are reported, never overwritten
 (CR-001 §3.5 "完成判据").
 
+A new datasource can only be used by admins (CR-007), so finishing one includes granting it to the demo
+editors; a missing grant is added again, other grants stay. A datasource that is open to all editors is
+left alone and only mentioned, and one that deviates from the manifest is not granted to anybody.
+
 `--purge` lists the manifest resources (type + exact name + expected owner, users U1～U4 by
 username) and the prefixed resources that are not in the manifest; only with `--yes` (and without
 `--dry-run`) it deletes the manifest ones, dashboards → charts → datasets → datasources → users.
@@ -810,6 +814,31 @@ class Seeder:
 
     # ---------- datasources ----------
 
+    def grant_demo_editors(self, ds: Dict[str, Any], deviates: bool = False) -> Tuple[List[str], str]:
+        """Grants `ds` to the demo editors that are missing: (their usernames, note for the output).
+
+        In --dry-run nothing is written, and users that do not exist yet count as missing. A datasource that deviates
+        from the manifest may point to another database, so nobody is granted that one."""
+        if ds.get("accessMode") == "ALL_EDITORS":
+            return [], "使用范围是“所有编辑者可用”，未改动；要收紧请在数据源详情的“使用授权”里改"
+        access = self.admin.get(f"/api/datasources/{ds['id']}/access")
+        granted = [g["userId"] for g in access["grants"]]
+        missing = {}
+        for spec in USERS:
+            rec = self.records.get(spec["key"])
+            if spec["role"] != "EDITOR" or rec is None or rec.id in granted:
+                continue
+            # a failed or missing user, or one whose role was changed, is reported as a user; only editors can be added
+            if rec.pending or (rec.id is not None and rec.detail.get("role") == "EDITOR"):
+                missing[spec["username"]] = rec.id
+        if missing and deviates:
+            return [], f"没有授权给 {'、'.join(missing)}；数据源与清单不一致，未补授权"
+        if missing and not self.dry:
+            self.admin.put(f"/api/datasources/{ds['id']}/access",
+                           {"accessMode": access["accessMode"], "userIds": granted + list(missing.values()),
+                            "version": access["version"]})
+        return list(missing), ""
+
     def seed_datasources(self) -> None:
         for spec in DATASOURCES:
             rec = Record(spec["key"], "datasource", spec["name"])
@@ -852,7 +881,7 @@ class Seeder:
         if not matches:
             if self.dry:
                 rec.pending = True
-                self.finish(rec, WILL_CREATE)
+                self.finish(rec, WILL_CREATE, "新建后授权给演示编辑者")
                 return
             body = {k: spec[k] for k in ("name", "type", "host", "port", "database", "username", "timezone",
                                          "description")}
@@ -863,28 +892,43 @@ class Seeder:
             if not ok:
                 self.finish(rec, FAILED, f"已新建，元数据同步未成功（重跑会补触发）：{err}")
                 return
+            try:
+                granted, note = self.grant_demo_editors(created)
+            except ApiError as exc:
+                self.finish(rec, FAILED, f"已新建，授权失败（重跑会补授权）：{exc.describe()}")
+                return
             rec.usable = True
-            self.finish(rec, CREATED, "元数据同步成功")
+            self.finish(rec, CREATED, "元数据同步成功", f"已授权给 {'、'.join(granted)}" if granted else "", note)
             return
         ds = matches[0]
         rec.id = ds["id"]
         diffs = [f"{k} 为 {ds.get(k)!r}，清单为 {spec[k]!r}"
                  for k in ("type", "host", "port", "database", "username", "timezone") if ds.get(k) != spec[k]]
         sync_status = (ds.get("sync") or {}).get("status")
-        fixed = False
+        fixes = []
+        synced = True
         if sync_status != "SUCCEEDED":
             if self.dry and sync_status != "RUNNING":
-                rec.pending = not diffs
-                self.finish(rec, DEVIATED if diffs else WILL_FIX, *diffs, f"同步状态 {sync_status}，将补触发同步")
-                return
-            ok, triggered, err = self.wait_sync(rec.id, trigger=not self.dry, fresh=False)
-            if not ok:
-                self.finish(rec, FAILED, *diffs, f"元数据同步未成功：{err}")
-                return
-            fixed = triggered
-        rec.usable = True
-        notes = diffs + (["已补做元数据同步"] if fixed else [])
-        self.finish(rec, DEVIATED if diffs else (FIXED if fixed else DONE), *notes)
+                synced = False
+                fixes.append(f"同步状态 {sync_status}，将补触发同步")
+            else:
+                ok, triggered, err = self.wait_sync(rec.id, trigger=not self.dry, fresh=False)
+                if not ok:
+                    self.finish(rec, FAILED, *diffs, f"元数据同步未成功：{err}")
+                    return
+                if triggered:
+                    fixes.append("已补做元数据同步")
+        try:
+            granted, note = self.grant_demo_editors(ds, deviates=bool(diffs))
+        except ApiError as exc:
+            self.finish(rec, FAILED, *diffs, *fixes, f"补授权失败：{exc.describe()}")
+            return
+        if granted:
+            fixes.append(f"{'将补授权给' if self.dry else '已补授权给'} {'、'.join(granted)}")
+        rec.usable = synced
+        rec.pending = not synced and not diffs
+        status = (WILL_FIX if self.dry else FIXED) if fixes else DONE
+        self.finish(rec, DEVIATED if diffs else status, *diffs, *fixes, note)
 
     # ---------- datasets ----------
 

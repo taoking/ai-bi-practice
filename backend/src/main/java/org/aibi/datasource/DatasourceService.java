@@ -77,9 +77,6 @@ public class DatasourceService {
     static final String WRITE_RISK_MESSAGE = "数据源账号有写权限或无法判定是否只读，请确认风险后再保存";
     static final String IN_USE_MESSAGE = "该数据源正在被引用，不能删除";
 
-    /** Becomes {@code GRANTED} once every module enforces grants and the UI can give them (CR-007, #492). */
-    private static final DatasourceAccessMode NEW_ACCESS_MODE = DatasourceAccessMode.ALL_EDITORS;
-
     private final DatasourceRepository repository;
     private final DatasourceQueries queries;
     private final StoredPasswords passwords;
@@ -138,7 +135,9 @@ public class DatasourceService {
     /**
      * openapi {@code createDatasource}: 409 {@code DUPLICATE_NAME} → 422 target forbidden → 422 connection failed →
      * 422 superuser → 422 write risk not acknowledged → save with the encrypted password → first metadata sync in the
-     * background (US-10, US-16), which neither delays this response nor changes its {@code version}.
+     * background (US-10, US-16), which neither delays this response nor changes its {@code version}. Only ADMINs may use
+     * the new datasource until somebody is granted it (US-95); the default of the column, {@code ALL_EDITORS}, is for
+     * those created before v1.4.
      */
     public DatasourceResponse create(DatasourceRequests.Create request, CurrentUser actor) {
         String name = request.name().strip();
@@ -150,7 +149,7 @@ public class DatasourceService {
         Datasource datasource = new Datasource(null, name, request.type(), request.host(), request.effectivePort(),
                 request.database(), request.username(), cipher.encrypt(request.password()), request.effectiveTimezone(),
                 request.description(), check.serverVersion(), check.level(), check.findings(), now, check.ackBy(),
-                check.ackByName(), check.ackAt(now), NEW_ACCESS_MODE, actor.id(), null, now, now);
+                check.ackByName(), check.ackAt(now), DatasourceAccessMode.GRANTED, actor.id(), null, now, now);
         Datasource saved = transactions.execute(status -> {
             Datasource result = insert(datasource);
             audit.record(DatasourceAudit.created(result));
