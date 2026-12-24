@@ -4,6 +4,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Looks up saved charts for other modules such as {@code dashboard} (架构 §2.2, §2.3). Implemented in the
@@ -25,6 +26,12 @@ public interface ChartDirectory {
      * @return by ID; IDs without a chart are missing
      */
     Map<Long, ChartSnapshot> findSnapshots(Collection<Long> chartIds);
+
+    /**
+     * All charts using one of these datasets, for lists filtered by datasource (US-95, 架构 §2.14.2); one query for all
+     * IDs, empty when there are none.
+     */
+    Set<Long> findIdsByDatasets(Collection<Long> datasetIds);
 
     /** Single-chart lookup with summary and normalised spec (e.g. dashboard chart data endpoint). */
     default Optional<ChartSnapshot> find(long chartId) {

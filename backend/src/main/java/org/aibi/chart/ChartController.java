@@ -1,12 +1,11 @@
 package org.aibi.chart;
 
-import java.util.List;
-
-import org.aibi.common.error.FieldErrorItem;
-import org.aibi.common.error.ValidationFailedException;
+import org.aibi.common.error.ApiException;
+import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.AnyRole;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.EditorOrAdmin;
+import org.aibi.common.security.Role;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.common.web.SortWhitelist;
@@ -44,8 +43,9 @@ class ChartController {
     }
 
     /**
-     * {@code listCharts}: all roles; optional {@code datasetId} and {@code chartType} filters. {@code datasourceId} is
-     * in the contract but not implemented yet (CR-007, #488): refused for every role, never ignored.
+     * {@code listCharts}: all roles; optional {@code datasetId}, {@code chartType} and {@code datasourceId} filters. Only an
+     * ADMIN may send {@code datasourceId} (US-95, 架构 §2.14.2); an invalid value fails before that, while the arguments
+     * are resolved.
      */
     @AnyRole
     @GetMapping("/api/charts")
@@ -53,12 +53,12 @@ class ChartController {
             @SortWhitelist(ChartSort.class) PageQuery query,
             @RequestParam(name = "datasetId", required = false) @Positive(message = "必须是正整数") Long datasetId,
             @RequestParam(name = "chartType", required = false) ChartType chartType,
-            @RequestParam(name = "datasourceId", required = false) @Positive(message = "必须是正整数") Long datasourceId) {
-        if (datasourceId != null) {
-            throw new ValidationFailedException(List.of(new FieldErrorItem("datasourceId", FieldErrorItem.INVALID_VALUE,
-                    "暂不支持按数据源筛选")));
+            @RequestParam(name = "datasourceId", required = false) @Positive(message = "必须是正整数") Long datasourceId,
+            @AuthenticationPrincipal CurrentUser user) {
+        if (datasourceId != null && user.role() != Role.ADMIN) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
         }
-        return service.list(query, datasetId, chartType);
+        return service.list(query, datasetId, chartType, datasourceId);
     }
 
     /** {@code createChart}: ADMIN and EDITOR; 201. */
