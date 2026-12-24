@@ -54,7 +54,6 @@ class AuditCoverageIT {
 
     /** Endpoints that leave no audit row, and why. */
     private static final Map<String, String> EXEMPT = Map.of(
-            "PUT /api/datasources/{id}/access", "always refused, saves nothing; becomes a Write with #485",
             "POST /api/datasources/connection-test", "tries a connection, saves nothing",
             "POST /api/datasets/sql/dry-run", "runs the SQL on the datasource, saves nothing",
             "POST /api/charts/preview", "a query; POST only because the spec is in the body",
@@ -135,6 +134,10 @@ class AuditCoverageIT {
         UPDATE_DATASOURCE("PUT /api/datasources/{id}",
                 (test, sender) -> new Sample(test.createDatasource(), with(datasourceBody(), "version", 0)),
                 "DATASOURCE_UPDATED"),
+        UPDATE_DATASOURCE_ACCESS("PUT /api/datasources/{id}/access",
+                (test, sender) -> new Sample(test.createDatasource(), Map.of("accessMode", "GRANTED",
+                        "userIds", List.of(test.createUser(Role.EDITOR).id()), "version", 0)),
+                "DATASOURCE_ACCESS_CHANGED"),
         DELETE_DATASOURCE("DELETE /api/datasources/{id}",
                 (test, sender) -> new Sample(test.createDatasource(), null), "DATASOURCE_DELETED"),
         SYNC_DATASOURCE("POST /api/datasources/{id}/sync",
@@ -227,7 +230,7 @@ class AuditCoverageIT {
         // Also fails for an entry whose endpoint is gone, listed twice, or both audited and exempt.
         assertThat(decided).as("audited (Write) and exempt (EXEMPT) endpoints against those of the application")
                 .containsExactlyInAnyOrderElementsOf(writeEndpoints());
-        assertThat(Write.values()).hasSize(23);
+        assertThat(Write.values()).hasSize(24);
     }
 
     @ParameterizedTest

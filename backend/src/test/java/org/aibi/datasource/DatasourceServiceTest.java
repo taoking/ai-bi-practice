@@ -27,6 +27,7 @@ import org.aibi.common.reference.ResourceInUseDetails;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.Role;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.api.DatasourceAccess;
 import org.aibi.datasource.api.DatasourceAccessMode;
 import org.aibi.datasource.connect.StoredPasswords;
 import org.aibi.datasource.connect.TargetGuard;
@@ -73,7 +74,7 @@ class DatasourceServiceTest {
         service = new DatasourceService(repository, mock(DatasourceQueries.class), new StoredPasswords(cipher), cipher,
                 mock(TargetGuard.class), tester, pools, mock(UserDirectory.class),
                 new ReferenceRegistry(List.of()), new TransactionTemplate(mock(PlatformTransactionManager.class)),
-                metadataSync, Clock.systemUTC(), audit);
+                metadataSync, Clock.systemUTC(), audit, mock(DatasourceAccess.class));
         when(repository.findById(ID)).thenReturn(Optional.of(STORED));
     }
 

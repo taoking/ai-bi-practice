@@ -28,6 +28,7 @@ import org.aibi.common.web.PageResult;
 import org.aibi.datasource.api.ConnectionFailureReason;
 import org.aibi.datasource.api.ConnectionIdentity;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.api.DatasourceAccess;
 import org.aibi.datasource.api.DatasourceAccessMode;
 import org.aibi.datasource.connect.ConnectionSpec;
 import org.aibi.datasource.connect.StoredPasswords;
@@ -92,11 +93,12 @@ public class DatasourceService {
     private final MetadataSyncService metadataSync;
     private final Clock clock;
     private final AuditRecorder audit;
+    private final DatasourceAccess access;
 
     DatasourceService(DatasourceRepository repository, DatasourceQueries queries, StoredPasswords passwords,
             CredentialCipher cipher, TargetGuard targetGuard, ConnectionTester tester, DatasourcePoolRegistry pools,
             UserDirectory users, ReferenceRegistry references, TransactionTemplate transactions,
-            MetadataSyncService metadataSync, Clock clock, AuditRecorder audit) {
+            MetadataSyncService metadataSync, Clock clock, AuditRecorder audit, DatasourceAccess access) {
         this.repository = repository;
         this.queries = queries;
         this.passwords = passwords;
@@ -110,18 +112,27 @@ public class DatasourceService {
         this.metadataSync = metadataSync;
         this.clock = clock;
         this.audit = audit;
+        this.access = access;
     }
 
-    /** PRD §2.6; {@code ownerName} and the sync state with one extra query each per page (ADR-005 rule 10). */
-    public PageResult<DatasourceResponse> list(PageQuery query) {
-        PageResult<Datasource> page = queries.list(query);
+    /**
+     * PRD §2.6; {@code ownerName} and the sync state with one extra query each per page (ADR-005 rule 10). Only what
+     * {@code user} may use, in {@code total} as well (US-95).
+     *
+     * @param accessMode {@code null} for both
+     */
+    public PageResult<DatasourceResponse> list(PageQuery query, DatasourceAccessMode accessMode, CurrentUser user) {
+        PageResult<Datasource> page = queries.list(query, access.usable(user), accessMode);
         Map<Long, String> names = users.findDisplayNames(page.items().stream().map(Datasource::ownerId).distinct().toList());
         Map<Long, DatasourceSync> syncs = metadataSync.statuses(page.items().stream().map(Datasource::id).toList());
         return page.map(d -> DatasourceResponse.from(d, names.get(d.ownerId()), syncs.get(d.id())));
     }
 
-    public DatasourceResponse get(long id) {
-        return response(load(id));
+    /** openapi {@code getDatasource}: 404 → 403 {@code DATASOURCE_NOT_GRANTED}. */
+    public DatasourceResponse get(long id, CurrentUser user) {
+        Datasource datasource = load(id);
+        access.requireUsable(user, id);
+        return response(datasource);
     }
 
     /**

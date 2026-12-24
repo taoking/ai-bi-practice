@@ -30,7 +30,9 @@ public interface UserDirectory {
      * this call waited, are missing from the map. Duplicate IDs count once.
      *
      * <p>Role changes, disabling and other updates of the users are not held up. Role and {@code enabled} are
-     * returned as stored and not checked here.
+     * returned as stored and not checked here. They are a snapshot from the start of the statement: a role change or
+     * disabling that others commit while this call waits for a lock does not show. Only that the users exist, and
+     * cannot be deleted before the transaction ends, is certain.
      *
      * <p>Lock all users of an operation with one call and before writing rows that reference them: the fixed order
      * is what prevents deadlocks with a concurrent delete.
