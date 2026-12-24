@@ -39,6 +39,7 @@ import { useChartData } from '../../composables/useChartData'
 import { useConflictReload } from '../../composables/useConflictReload'
 import { useFieldErrors } from '../../composables/useFieldErrors'
 import { normalizeSearch } from '../../composables/useList'
+import { usePickerState } from '../../composables/usePickerState'
 import { useAuthStore } from '../../stores/auth'
 import { GRANTED_ONLY_NOTICE, isNotGranted } from '../../utils/datasourceAccess'
 import { handleApiError } from '../../utils/handleError'
@@ -165,9 +166,8 @@ const picking = computed(() => props.chartId === undefined && props.datasetId ==
 const datasets = shallowRef<DatasetSummary[]>([])
 const datasetTotal = ref(0)
 const datasetsLoading = ref(false)
-/** The API lists no dataset at all, as opposed to a search that found nothing. */
-const noDataset = ref(false)
-const showGrantedOnly = computed(() => auth.role === 'EDITOR' && noDataset.value)
+const picker = usePickerState('数据集')
+const { showGrantedOnly, noDataText } = picker
 let datasetController: AbortController | null = null
 
 onBeforeUnmount(() => {
@@ -192,9 +192,10 @@ async function searchDatasets(q = ''): Promise<void> {
     if (datasetController !== c) return
     datasets.value = page.items
     datasetTotal.value = page.total
-    if (!query || page.total > 0) noDataset.value = page.total === 0
+    picker.succeeded(query, page.total)
   } catch (e) {
     if (datasetController !== c) return
+    picker.failed()
     handleApiError(e)
   } finally {
     if (datasetController === c) datasetsLoading.value = false
@@ -522,7 +523,7 @@ function openView(): void {
         remote
         :remote-method="searchDatasets"
         :loading="datasetsLoading"
-        no-data-text="没有匹配的数据集"
+        :no-data-text="noDataText"
         no-match-text="没有匹配的数据集"
         data-test="dataset-select"
         @update:model-value="pickDataset"

@@ -10,6 +10,7 @@ import { productsDataset } from '../../../test/fixtures/datasets'
 import { writerDatasource } from '../../../test/fixtures/datasources'
 import { productsPreview, runningSync, sampleTables, syncedDatasource } from '../../../test/fixtures/metadata'
 import { currentUsers } from '../../../test/fixtures/users'
+import { PICKER_LOAD_FAILED } from '../../../composables/usePickerState'
 import { GRANTED_ONLY_NOTICE } from '../../../utils/datasourceAccess'
 import DatasetCreateView from '../DatasetCreateView.vue'
 
@@ -145,6 +146,10 @@ describe('DatasetCreateView: datasource', () => {
       w = await mountView('EDITOR')
       expect(ui.handleApiError).toHaveBeenCalledOnce()
       expect(w.find('[data-test="granted-only"]').exists()).toBe(false)
+      expect(w.getComponent(ElSelect).props('noDataText')).toBe(PICKER_LOAD_FAILED)
+      await search('abc')
+      expect(w.getComponent(ElSelect).props('noDataText')).toBe(PICKER_LOAD_FAILED)
+      expect(ui.handleApiError).toHaveBeenCalledTimes(2)
     })
   })
 

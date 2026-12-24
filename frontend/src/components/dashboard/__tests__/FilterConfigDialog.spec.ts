@@ -2,12 +2,16 @@
 // BOOLEAN forced single-select, DATE_RANGE switching, chart scope (`excludedChartIds`), validation.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { ElDatePicker, ElSelect, ElSwitch } from 'element-plus'
 import { ApiError } from '../../../api/errors'
-import type { DashboardFilter } from '../../../api/types'
+import type { DashboardFilter, Role } from '../../../api/types'
+import { PICKER_LOAD_FAILED } from '../../../composables/usePickerState'
+import { useAuthStore } from '../../../stores/auth'
 import { datasetPage, ordersDataset } from '../../../test/fixtures/datasets'
 import { orderDateFilter, regionFilter, regionFilterValues, salesDashboard } from '../../../test/fixtures/dashboards'
-import { NOT_GRANTED_NOTICE } from '../../../utils/datasourceAccess'
+import { currentUsers } from '../../../test/fixtures/users'
+import { GRANTED_ONLY_NOTICE, NOT_GRANTED_NOTICE } from '../../../utils/datasourceAccess'
 import { FILTER_ID_PATTERN } from '../filters'
 import FilterConfigDialog from '../FilterConfigDialog.vue'
 
@@ -26,7 +30,15 @@ vi.mock('../../../api/endpoints/datasets', () => ({
 
 let wrapper: VueWrapper
 
+function setRole(role: Role): void {
+  const auth = useAuthStore()
+  auth.user = { ...currentUsers[role] }
+  auth.loaded = true
+}
+
 beforeEach(() => {
+  setActivePinia(createPinia())
+  setRole('EDITOR')
   vi.clearAllMocks()
   api.listDatasets.mockResolvedValue(datasetPage)
   api.getDataset.mockResolvedValue(ordersDataset)
@@ -264,6 +276,82 @@ describe('FilterConfigDialog', () => {
       failLate(queryFailed())
       await flushPromises()
       expect(wrapper.find('[data-test="filter-default-error"]').exists()).toBe(false)
+    })
+  })
+
+  describe('no dataset to pick (#522)', () => {
+    const none = { items: [], page: 1, size: 100, total: 0 }
+    const note = () => wrapper.find('[data-test="granted-only"]')
+    const select = () =>
+      wrapper.findAllComponents(ElSelect).find((s) => s.attributes('data-test') === 'filter-dataset-select')!
+    const search = async (q: string) => {
+      ;(select().props('remoteMethod') as (q: string) => void)(q)
+      await flushPromises()
+    }
+
+    /** A new filter in a dashboard without charts: nothing is picked for it. */
+    async function addToEmptyDashboard(): Promise<void> {
+      await mountDialog([])
+      await wrapper.setProps({ charts: [], layoutChartIds: new Set<number>(), visible: false })
+      await wrapper.setProps({ visible: true })
+      await flushPromises()
+      await wrapper.get('[data-test="add-filter"]').trigger('click')
+      await flushPromises()
+    }
+
+    it('tells an EDITOR that only granted datasources are listed, also while searching', async () => {
+      api.listDatasets.mockResolvedValue(none)
+      await addToEmptyDashboard()
+      expect(note().text()).toBe(GRANTED_ONLY_NOTICE)
+      await search('abc')
+      expect(note().text()).toBe(GRANTED_ONLY_NOTICE)
+      expect(select().props('noDataText')).toBe('没有匹配的数据集')
+
+      api.listDatasets.mockResolvedValue(datasetPage)
+      await search('')
+      expect(note().exists()).toBe(false)
+    })
+
+    it('says nothing to ADMIN', async () => {
+      setRole('ADMIN')
+      api.listDatasets.mockResolvedValue(none)
+      await addToEmptyDashboard()
+      expect(select().exists()).toBe(true)
+      expect(note().exists()).toBe(false)
+    })
+
+    it('a search without a match is only that', async () => {
+      await addToEmptyDashboard()
+      api.listDatasets.mockResolvedValue(none)
+      await search('abc')
+      expect(note().exists()).toBe(false)
+      expect(select().props('noDataText')).toBe('没有匹配的数据集')
+    })
+
+    it('a failed request is neither, and forgets what the dialog knew before it was closed', async () => {
+      api.listDatasets.mockResolvedValue(none)
+      await addToEmptyDashboard()
+      expect(note().exists()).toBe(true)
+
+      api.listDatasets.mockRejectedValue(new ApiError(500, { code: 'INTERNAL_ERROR', message: '服务器错误' }))
+      await wrapper.setProps({ visible: false })
+      await wrapper.setProps({ visible: true })
+      await flushPromises()
+      await wrapper.get('[data-test="add-filter"]').trigger('click')
+      await flushPromises()
+      expect(note().exists()).toBe(false)
+      expect(select().props('noDataText')).toBe(PICKER_LOAD_FAILED)
+      expect(handleApiError).toHaveBeenCalledOnce()
+    })
+
+    it('not beside a locked dataset: the refusal is explained already', async () => {
+      api.listDatasets.mockResolvedValue(none)
+      api.getDataset.mockRejectedValue(
+        new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: '你没有这个数据源的使用授权，请联系管理员' }),
+      )
+      await mountDialog([regionFilter])
+      expect(wrapper.find('[data-test="not-granted"]').exists()).toBe(true)
+      expect(note().exists()).toBe(false)
     })
   })
 

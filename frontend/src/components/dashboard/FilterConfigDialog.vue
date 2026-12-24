@@ -37,8 +37,9 @@ import type {
   ScalarValue,
 } from '../../api/types'
 import { normalizeSearch } from '../../composables/useList'
+import { usePickerState } from '../../composables/usePickerState'
 import { describeCandidateError } from '../../utils/candidateError'
-import { isNotGranted } from '../../utils/datasourceAccess'
+import { GRANTED_ONLY_NOTICE, isNotGranted } from '../../utils/datasourceAccess'
 import { DATA_TYPE_LABELS } from '../../utils/format'
 import { handleApiError } from '../../utils/handleError'
 import { NAME_MAX } from '../../views/datasources/validation'
@@ -89,6 +90,8 @@ const defaultInputWarning = ref<string | null>(null)
 // Datasets list and cached full Dataset definitions (for fields).
 const datasets = shallowRef<DatasetSummary[]>([])
 const datasetsLoading = ref(false)
+const picker = usePickerState('数据集')
+const { showGrantedOnly, noDataText } = picker
 const datasetCache = reactive<Record<number, Dataset>>({})
 const datasetLoadingIds = reactive(new Set<number>())
 /** Datasets the user may not use, as answered since the dialog was opened. */
@@ -161,8 +164,10 @@ async function loadDatasetList(q = ''): Promise<void> {
     )
     if (datasetListController !== c) return
     datasets.value = page.items
+    picker.succeeded(query, page.total)
   } catch (e) {
     if (datasetListController !== c || isAbortError(e)) return
+    picker.failed()
     handleApiError(e)
   } finally {
     if (datasetListController === c) datasetsLoading.value = false
@@ -205,6 +210,7 @@ watch(
     notGrantedIds.clear()
     for (const id of Object.keys(datasetCache)) delete datasetCache[Number(id)]
     resetCandidates()
+    picker.reset()
     void loadDatasetList()
     const ids = new Set<number>()
     for (const f of drafts.value) {
@@ -700,6 +706,13 @@ function handleSave(): void {
 
           <div class="filter-config__field">
             <label class="filter-config__label">数据集</label>
+            <p
+              v-if="showGrantedOnly && !bindingLocked"
+              class="filter-config__hint"
+              data-test="granted-only"
+            >
+              {{ GRANTED_ONLY_NOTICE }}
+            </p>
             <el-select
               size="small"
               filterable
@@ -709,6 +722,7 @@ function handleSave(): void {
               :disabled="bindingLocked"
               :model-value="activeFilter.datasetId || undefined"
               placeholder="选择数据集"
+              :no-data-text="noDataText"
               data-test="filter-dataset-select"
               @update:model-value="onDatasetChange"
             >

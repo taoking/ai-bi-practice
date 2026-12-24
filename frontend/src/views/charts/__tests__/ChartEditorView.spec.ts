@@ -14,6 +14,7 @@ import { useUiStore } from '../../../stores/ui'
 import { savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
 import { datasetPage, ordersDataset, sqlOrdersDataset, sqlOrdersDatasetForEditor } from '../../../test/fixtures/datasets'
 import { generatedSql } from '../../../test/fixtures/generatedSql'
+import { PICKER_LOAD_FAILED } from '../../../composables/usePickerState'
 import { CHART_PUBLISH_NOTICE, GRANTED_ONLY_NOTICE, NOT_GRANTED_NOTICE } from '../../../utils/datasourceAccess'
 import { barRegionAmount, tableAggregate, tableDetailTruncated } from '../../../test/fixtures/queryResults'
 import { currentUsers } from '../../../test/fixtures/users'
@@ -184,6 +185,10 @@ describe('without a dataset', () => {
       await mountEditor({})
       expect(ui.handleApiError).toHaveBeenCalledOnce()
       expect(wrapper.find('[data-test="granted-only"]').exists()).toBe(false)
+      expect(wrapper.getComponent(ElSelect).props('noDataText')).toBe(PICKER_LOAD_FAILED)
+      await search('abc')
+      expect(wrapper.getComponent(ElSelect).props('noDataText')).toBe(PICKER_LOAD_FAILED)
+      expect(ui.handleApiError).toHaveBeenCalledTimes(2)
     })
   })
 

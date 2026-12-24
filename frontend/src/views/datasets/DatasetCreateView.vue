@@ -26,6 +26,7 @@ import SchemaTree from '../../components/metadata/SchemaTree.vue'
 import TablePreview from '../../components/metadata/TablePreview.vue'
 import { useFieldErrors } from '../../composables/useFieldErrors'
 import { normalizeSearch } from '../../composables/useList'
+import { usePickerState } from '../../composables/usePickerState'
 import { useAuthStore } from '../../stores/auth'
 import { GRANTED_ONLY_NOTICE } from '../../utils/datasourceAccess'
 import { handleApiError, showErrorToast } from '../../utils/handleError'
@@ -46,9 +47,8 @@ const { fieldErrors, onFieldErrors, clearFieldErrors } = useFieldErrors(['name',
 const datasources = shallowRef<Datasource[]>([])
 const datasourceTotal = ref(0)
 const datasourcesLoading = ref(false)
-/** The API lists no datasource at all, as opposed to a search that found nothing. */
-const noDatasource = ref(false)
-const showGrantedOnly = computed(() => auth.role === 'EDITOR' && noDatasource.value)
+const picker = usePickerState('数据源')
+const { showGrantedOnly, noDataText } = picker
 const datasource = shallowRef<Datasource | null>(null)
 let datasourceController: AbortController | null = null
 
@@ -67,9 +67,10 @@ async function searchDatasources(q = ''): Promise<void> {
     if (datasourceController !== c) return
     datasources.value = page.items
     datasourceTotal.value = page.total
-    if (!query || page.total > 0) noDatasource.value = page.total === 0
+    picker.succeeded(query, page.total)
   } catch (e) {
     if (datasourceController !== c) return
+    picker.failed()
     handleApiError(e)
   } finally {
     if (datasourceController === c) datasourcesLoading.value = false
@@ -222,7 +223,7 @@ onBeforeUnmount(() => {
         remote
         :remote-method="searchDatasources"
         :loading="datasourcesLoading"
-        no-data-text="没有匹配的数据源"
+        :no-data-text="noDataText"
         no-match-text="没有匹配的数据源"
         data-test="datasource-select"
       >
