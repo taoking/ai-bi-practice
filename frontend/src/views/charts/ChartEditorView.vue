@@ -8,6 +8,8 @@
 // - Right: config panel (type, mode, sort editor, row limit, style options, save).
 // - Save: POST /api/charts (new) or PUT /api/charts/{id} with `version` (edit); 409 opens the
 //   shared ConflictDialog (useConflictReload). Non-owner EDITOR sees read-only mode without save.
+// - No usage grant for the datasource (US-95, 架构 §3.6): the page says so in place and stays. Refused
+//   while opening, there is nothing to edit; refused later, the draft is kept.
 // - "查看 SQL" (US-94): SQL of the current unsaved spec; disabled with the reason next to it.
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { returnWithChart } from '../../router/chartReturn'
@@ -20,6 +22,7 @@ import type { Chart, ChartSpec, Dataset, DatasetSummary, Sort } from '../../api/
 import { chartTypes } from '../../charts/index'
 import ChartContainer from '../../components/chart/ChartContainer.vue'
 import ViewSqlDialog, { type ViewSqlRequest } from '../../components/chart/ViewSqlDialog.vue'
+import NotGrantedNotice from '../../components/common/NotGrantedNotice.vue'
 import { ConfigPanel, FieldZone, type FieldZoneValue } from '../../components/editor'
 import type { DroppedNotice } from '../../components/editor/ConfigPanel.vue'
 import {
@@ -37,6 +40,7 @@ import { useConflictReload } from '../../composables/useConflictReload'
 import { useFieldErrors } from '../../composables/useFieldErrors'
 import { normalizeSearch } from '../../composables/useList'
 import { useAuthStore } from '../../stores/auth'
+import { isNotGranted } from '../../utils/datasourceAccess'
 import { handleApiError } from '../../utils/handleError'
 import { checkDescription, checkName, DESCRIPTION_MAX, NAME_MAX } from '../datasources/validation'
 
@@ -68,6 +72,8 @@ const spec = shallowRef<ChartSpec | null>(null)
 const form = reactive({ name: '', description: '' })
 const droppedNotice = ref<DroppedNotice | null>(null)
 const saveError = ref<string | null>(null)
+/** What was refused for want of a usage grant (US-95): opening the dataset, or the last save. */
+const notGranted = ref<'open' | 'save' | null>(null)
 const loading = ref(false)
 const saving = ref(false)
 const viewSqlRequest = shallowRef<ViewSqlRequest | null>(null)
@@ -81,6 +87,7 @@ function applyChart(loaded: Chart): void {
   spec.value = loaded.spec
   droppedNotice.value = null
   saveError.value = null
+  notGranted.value = null
   clearFieldErrors()
 }
 
@@ -100,6 +107,7 @@ async function load(): Promise<void> {
   form.description = ''
   droppedNotice.value = null
   saveError.value = null
+  notGranted.value = null
   viewSqlRequest.value = null
   clearFieldErrors()
 
@@ -114,6 +122,8 @@ async function load(): Promise<void> {
     if (chartId !== undefined) {
       const loadedChart = await getChart(chartId, c.signal)
       if (loadController !== c) return
+      // Kept when the dataset is refused: the chart itself can still be viewed.
+      chart.value = loadedChart
       const ds = await getDataset(loadedChart.datasetId, c.signal)
       if (loadController !== c) return
       dataset.value = ds
@@ -126,15 +136,14 @@ async function load(): Promise<void> {
     }
   } catch (e) {
     if (loadController !== c) return
+    if (isNotGranted(e)) {
+      notGranted.value = 'open'
+      return
+    }
     handleApiError(e)
     // A chart that cannot be opened: back to the list. A dataset that cannot: pick another.
-    if (chartId !== undefined) {
-      void router.replace(LIST_ROUTE)
-    } else if (props.dashboardId !== undefined) {
-      void router.replace({ path: NEW_ROUTE, query: { dashboardId: String(props.dashboardId) } })
-    } else {
-      void router.replace(NEW_ROUTE)
-    }
+    if (chartId !== undefined) void router.replace(LIST_ROUTE)
+    else pickAnotherDataset()
   } finally {
     if (loadController === c) loading.value = false
   }
@@ -195,6 +204,14 @@ watch(
   },
   { immediate: true },
 )
+
+function pickAnotherDataset(): void {
+  if (props.dashboardId !== undefined) {
+    void router.replace({ path: NEW_ROUTE, query: { dashboardId: String(props.dashboardId) } })
+  } else {
+    void router.replace(NEW_ROUTE)
+  }
+}
 
 function pickDataset(id: number): void {
   const query: Record<string, string> = { datasetId: String(id) }
@@ -311,8 +328,10 @@ async function save(): Promise<void> {
   }
   const name = form.name.trim()
   const description = form.description.trim()
+  const { chartId, datasetId } = props
   saving.value = true
   saveError.value = null
+  notGranted.value = null
   clearFieldErrors()
   try {
     if (chart.value) {
@@ -345,6 +364,10 @@ async function save(): Promise<void> {
     }
   } catch (e) {
     if (disposed) return
+    if (isNotGranted(e) && props.chartId === chartId && props.datasetId === datasetId) {
+      notGranted.value = 'save'
+      return
+    }
     if (isApiError(e) && e.code === 'CHART_SPEC_INVALID') {
       saveError.value = e.message
     }
@@ -429,7 +452,7 @@ function openView(): void {
     />
 
     <el-alert
-      v-if="readonly && chart"
+      v-if="readonly && chart && dataset"
       type="warning"
       :closable="false"
       show-icon
@@ -455,6 +478,31 @@ function openView(): void {
       data-test="save-error"
       @close="saveError = null"
     />
+
+    <not-granted-notice v-if="notGranted === 'open'">
+      <template v-if="chart">
+        没有授权不能编辑这张图表，图表的数据仍可以查看。
+        <el-button
+          link
+          type="primary"
+          size="small"
+          data-test="not-granted-open-view"
+          @click="openView"
+        >
+          前往查看页
+        </el-button>
+      </template>
+      <el-button
+        v-else
+        link
+        type="primary"
+        size="small"
+        data-test="not-granted-pick-dataset"
+        @click="pickAnotherDataset"
+      >
+        换一个数据集
+      </el-button>
+    </not-granted-notice>
 
     <section
       v-if="picking"
@@ -599,6 +647,7 @@ function openView(): void {
           :external-notice="droppedNotice"
           :saving="saving"
           :readonly="readonly"
+          :not-granted="notGranted === 'save'"
           @update:spec="onSpec"
           @clear-notice="droppedNotice = null"
           @save="save"

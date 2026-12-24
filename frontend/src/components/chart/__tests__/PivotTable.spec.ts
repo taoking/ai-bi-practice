@@ -8,8 +8,7 @@ import type { CellValue, PivotChartSpec, PivotOptions, PivotTotals, QueryResult,
 import { chartTypes, type PivotOutput } from '../../../charts/index'
 import PivotTable from '../PivotTable.vue'
 
-const NONE = { fieldId: null, aggregation: null, timeGrain: null }
-const column = (c: Partial<Record<keyof ResultColumn, unknown>>) => ({ ...NONE, ...c }) as unknown as ResultColumn
+const column = (c: Partial<Record<keyof ResultColumn, unknown>>) => ({ fieldId: null, ...c }) as unknown as ResultColumn
 const row = (key: string, label: string) => column({ key, kind: 'DIMENSION', label, dataType: 'STRING' })
 const YEAR = column({ key: 's0', kind: 'SERIES', label: '年', dataType: 'DATE', timeGrain: 'YEAR' })
 const QUARTER = column({ key: 's1', kind: 'SERIES', label: '季度', dataType: 'DATE', timeGrain: 'QUARTER' })

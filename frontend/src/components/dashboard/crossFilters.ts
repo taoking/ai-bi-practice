@@ -37,7 +37,7 @@ export interface ChartSelection {
 
 // ---- Configuration (`DashboardLayoutItem.crossFilter`) ----
 
-/** The backend sends `timeGrain: null` for "no grain"; requests leave the key out. */
+/** Field and grain only: "no grain" is a missing key, in responses and requests alike. */
 function cloneField(field: Dimension): Dimension {
   return { fieldId: field.fieldId, ...(field.timeGrain ? { timeGrain: field.timeGrain } : {}) }
 }

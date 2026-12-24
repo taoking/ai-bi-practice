@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { CrossFilterSelection, DashboardLayoutItem, Id, ResultColumn } from '../../../api/types'
+import type { CrossFilterSelection, DashboardLayoutItem, Dimension, Id, ResultColumn } from '../../../api/types'
 import {
   crossFiltersForChart,
   crossFiltersForSql,
@@ -22,8 +22,8 @@ function source(chartId: Id, crossFilter: DashboardLayoutItem['crossFilter']): D
 describe('describeSelections (US-64)', () => {
   const columns = [
     { key: 'd0', kind: 'DIMENSION', fieldId: 102, label: '下单日期', dataType: 'DATE', timeGrain: 'MONTH' },
-    { key: 's0', kind: 'SERIES', fieldId: 101, label: '区域', dataType: 'STRING', timeGrain: null },
-    { key: 'd1', kind: 'DIMENSION', fieldId: 106, label: '是否已付款', dataType: 'BOOLEAN', timeGrain: null },
+    { key: 's0', kind: 'SERIES', fieldId: 101, label: '区域', dataType: 'STRING' },
+    { key: 'd1', kind: 'DIMENSION', fieldId: 106, label: '是否已付款', dataType: 'BOOLEAN' },
     // A measure on the same field must not lend its name.
     { key: 'm0', kind: 'MEASURE', fieldId: 105, label: '数量', dataType: 'INTEGER', aggregation: 'SUM' },
   ] as unknown as ResultColumn[]
@@ -69,7 +69,7 @@ describe('crossFiltersForChart (US-64)', () => {
 
 describe('reconcileSelections (US-64)', () => {
   it('keeps only selections the new layout still allows', () => {
-    const fields = [{ fieldId: 101, timeGrain: null }, { fieldId: 102, timeGrain: 'MONTH' }] as never
+    const fields: Dimension[] = [{ fieldId: 101 }, { fieldId: 102, timeGrain: 'MONTH' }]
     const current = new Map(
       [selected(1, march, east), selected(2, east), selected(3, east), selected(4, east), selected(5, march)].map((s) => [
         s.sourceChartId,

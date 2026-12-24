@@ -9,9 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ElDatePicker, ElInput, ElSelect } from 'element-plus'
-import { ApiError } from '../../../api/errors'
-import { AddChartDialog, DashboardGrid, FilterConfigDialog } from '../../../components/dashboard'
-import type { CurrentUser, Dashboard, DashboardLayoutItem } from '../../../api/types'
+import { ApiError, fieldErrorMap } from '../../../api/errors'
+import { AddChartDialog, CrossFilterDialog, DashboardGrid, FilterConfigDialog } from '../../../components/dashboard'
+import type { CurrentUser, Dashboard, DashboardLayoutItem, FieldError } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
 import { chartPage, savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
@@ -25,6 +25,7 @@ import {
 import { dashboardGeneratedSql, generatedSql } from '../../../test/fixtures/generatedSql'
 import { barRegionAmount, kpiTarget, tableDetailTruncated } from '../../../test/fixtures/queryResults'
 import { currentUsers } from '../../../test/fixtures/users'
+import { DASHBOARD_PUBLISH_NOTICE } from '../../../utils/datasourceAccess'
 import DashboardView from '../DashboardView.vue'
 
 // Mock ECharts so ChartContainer can reach `ready` deterministically.
@@ -441,7 +442,7 @@ describe('DashboardView', () => {
     const error = new Error('network error')
     api.updateDashboard.mockRejectedValueOnce(error)
     await mountReturn()
-    expect(ui.handleApiError).toHaveBeenCalledWith(error)
+    expect(ui.handleApiError).toHaveBeenCalledWith(error, expect.anything())
     expect(wrapper.getComponent(DashboardGrid).props('modelValue')).toEqual(salesDashboard.layout)
     wrapper.unmount()
     await mountView(currentUsers.EDITOR, { mode: 'edit' })
@@ -801,5 +802,134 @@ describe('DashboardView: view SQL (#374, US-94, 架构 §3.4)', () => {
     // The dialog is rendered with the dashboard, so check after the new one has loaded.
     expect(wrapper.text()).toContain('另一个仪表盘')
     expect(dialogOpen()).toBe(false)
+  })
+})
+
+describe('DashboardView: publishing filters and cross filters, no usage grant (US-95)', () => {
+  const crossFilter = { fields: [{ fieldId: 101 }], excludedChartIds: [], stale: false }
+  const find = (name: string) => wrapper.find(`[data-test="${name}"]`)
+  const click = async (name: string) => {
+    await find(name).trigger('click')
+    await flushPromises()
+  }
+  const refusedItems = () => wrapper.findAll('[data-test="refused-item"]').map((n) => n.text())
+
+  function refuseSave(...fieldErrors: FieldError[]): void {
+    api.updateDashboard.mockRejectedValueOnce(
+      new ApiError(400, { code: 'VALIDATION_FAILED', message: '请求参数不合法', fieldErrors }),
+    )
+    ui.handleApiError.mockImplementationOnce(
+      (e: ApiError, options?: { onFieldErrors?: (errors: Record<string, string>, e: ApiError) => void }) =>
+        options?.onFieldErrors?.(fieldErrorMap(e.fieldErrors), e),
+    )
+  }
+  const notGranted = (field: string, message = '没有授权'): FieldError => ({ field, code: 'NOT_GRANTED', message })
+
+  const [first, ...others] = salesDashboard.layout
+  it.each<[string, Partial<Dashboard>, boolean]>([
+    ['with filters', {}, true],
+    ['with a cross filter only', { filters: [], layout: [{ ...first, crossFilter }, ...others] }, true],
+    ['with a stopped cross filter only', { filters: [], layout: [{ ...first, crossFilter: { ...crossFilter, stale: true } }, ...others] }, true],
+    ['with neither', { filters: [] }, false],
+  ])('says while editing a dashboard %s who will see what: %#', async (_name, overrides, shown) => {
+    setupDefaultMocks({ ...salesDashboard, ...overrides })
+    await mountView(currentUsers.EDITOR)
+    expect(find('publish-notice').exists()).toBe(false)
+    await click('enter-edit')
+    expect(find('publish-notice').exists()).toBe(shown)
+    if (!shown) return
+    expect(find('publish-notice').text()).toBe(DASHBOARD_PUBLISH_NOTICE)
+    expect(find('publish-notice').find('.el-alert__close-btn').exists()).toBe(false)
+  })
+
+  it('goes by the draft, not by what is saved', async () => {
+    setupDefaultMocks({ ...salesDashboard, filters: [] })
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    await click('config-filters')
+    wrapper.getComponent(FilterConfigDialog).vm.$emit('save', [regionFilter])
+    await flushPromises()
+    expect(find('publish-notice').exists()).toBe(true)
+  })
+
+  it('a refused save lists the filters and charts by position and name, and keeps the draft', async () => {
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    await find('edit-name-input').setValue('改过的名称')
+    refuseSave(
+      notGranted('filters[1].fieldId', '不能新增筛选器'),
+      notGranted('layout[1].crossFilter.fields', '不能开启联动'),
+      { field: 'name', code: 'SIZE', message: '名称过长' },
+    )
+    await click('save-dashboard')
+    expect(refusedItems()).toEqual([
+      '第 2 个筛选器「下单日期」：不能新增筛选器',
+      '第 2 张图表「订单明细表」的联动：不能开启联动',
+    ])
+    expect(find('error-name').text()).toBe('名称过长')
+    expect(find('dashboard-view').attributes('data-mode')).toBe('edit')
+    expect((find('edit-name-input').element as HTMLInputElement).value).toBe('改过的名称')
+    expect(ui.replace).not.toHaveBeenCalled()
+
+    // Editing does not hide what is still to be fixed; the next save does.
+    await find('edit-name-input').setValue('再改')
+    expect(refusedItems()).toHaveLength(2)
+    await click('save-dashboard')
+    expect(find('dashboard-view').attributes('data-mode')).toBe('view')
+    await click('enter-edit')
+    expect(find('refused-items').exists()).toBe(false)
+  })
+
+  it('a later save that fails for another reason does not keep the old list', async () => {
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    refuseSave(notGranted('filters[0].fieldId'))
+    await click('save-dashboard')
+    expect(refusedItems()).toHaveLength(1)
+    api.updateDashboard.mockRejectedValueOnce(new ApiError(500, { code: 'INTERNAL_ERROR', message: 'x' }))
+    await click('save-dashboard')
+    expect(find('dashboard-view').attributes('data-mode')).toBe('edit')
+    expect(find('refused-items').exists()).toBe(false)
+  })
+
+  it('leaving the edit mode forgets the refused items', async () => {
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    refuseSave(notGranted('filters[0].excludedChartIds'))
+    await click('save-dashboard')
+    expect(refusedItems()).toHaveLength(1)
+    await click('exit-edit')
+    expect(find('refused-items').exists()).toBe(false)
+    await click('enter-edit')
+    expect(find('refused-items').exists()).toBe(false)
+  })
+
+  it('gives the cross filter dialog what is saved, whatever the draft says', async () => {
+    setupDefaultMocks({ ...salesDashboard, layout: [{ ...first, crossFilter }, ...others] })
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    await click('card-cross-filter-7')
+    const dialog = wrapper.getComponent(CrossFilterDialog)
+    dialog.vm.$emit('update', null)
+    await flushPromises()
+    expect(dialog.props('crossFilter')).toBeNull()
+    expect(dialog.props('savedCrossFilter')).toEqual(crossFilter)
+  })
+
+  it('a new chart refused on the way back from the editor stays in the draft, where a filter can exclude it', async () => {
+    const added = { ...savedBarChart, id: 30, name: '新图表' }
+    api.getChart.mockImplementation((id: number) => Promise.resolve(id === 30 ? added : savedBarChart))
+    refuseSave(notGranted('filters[0].excludedChartIds', '请排除新加的图表'))
+    await mountReturn()
+    expect(refusedItems()).toEqual(['第 1 个筛选器「区域」：请排除新加的图表'])
+    expect(wrapper.getComponent(DashboardGrid).props('modelValue').map((i) => i.chartId)).toEqual([7, 8, 9, 30])
+    expect(wrapper.getComponent(FilterConfigDialog).props('charts')).toContainEqual(
+      expect.objectContaining({ id: 30, name: '新图表', datasetId: 1 }),
+    )
+  })
+
+  it('takes the new chart out again when it cannot be read', async () => {
+    const gone = new ApiError(404, { code: 'NOT_FOUND', message: '图表不存在' })
+    api.getChart.mockImplementation((id: number) => (id === 30 ? Promise.reject(gone) : Promise.resolve(savedBarChart)))
+    refuseSave({ field: 'layout[3].chartId', code: 'NOT_FOUND', message: '图表不存在' })
+    await mountReturn()
+    expect(ui.handleApiError).toHaveBeenCalledWith(gone)
+    expect(find('refused-items').exists()).toBe(false)
+    expect(wrapper.getComponent(DashboardGrid).props('modelValue')).toEqual(salesDashboard.layout)
   })
 })

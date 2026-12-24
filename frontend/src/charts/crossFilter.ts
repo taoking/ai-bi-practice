@@ -32,7 +32,6 @@ function isClickableColumn(column: ResultColumn): column is FieldColumn {
     case 'UNKNOWN':
       return false
     case 'DATETIME':
-      // The backend sends `null`, not a missing key, for "no grain".
       return Boolean(column.timeGrain)
     default:
       return true

@@ -193,12 +193,12 @@ describe('dashboard layout helpers (US-61 / US-62)', () => {
   })
 
   describe('crossFilter (US-64)', () => {
-    /** As the backend sends it: `null` for "no grain", `stale` always there. */
-    const fromBackend = {
-      fields: [{ fieldId: 101, timeGrain: null }, { fieldId: 102, timeGrain: 'MONTH' }],
+    /** As the backend sends it: no key for "no grain", `stale` always there. */
+    const fromBackend: DashboardCrossFilter = {
+      fields: [{ fieldId: 101 }, { fieldId: 102, timeGrain: 'MONTH' }],
       excludedChartIds: [2],
       stale: false,
-    } as unknown as DashboardCrossFilter
+    }
     const copy = { fields: [{ fieldId: 101 }, { fieldId: 102, timeGrain: 'MONTH' }], excludedChartIds: [2] }
     const source: DashboardLayoutItem = { ...makeItem(1), crossFilter: fromBackend }
     const other = makeItem(2, 6)

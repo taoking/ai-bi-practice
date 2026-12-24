@@ -5,6 +5,8 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ElSwitch } from 'element-plus'
 import type { ChartSpec, DashboardCrossFilter, QueryResult } from '../../../api/types'
 import { savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
+import { ApiError } from '../../../api/errors'
+import { NOT_GRANTED_NOTICE } from '../../../utils/datasourceAccess'
 import { chartSamples } from '../../../test/fixtures/chartSamples'
 import { salesDashboard, savedCustomersKpiChart } from '../../../test/fixtures/dashboards'
 import { ordersDataset } from '../../../test/fixtures/datasets'
@@ -24,7 +26,7 @@ const on: DashboardCrossFilter = { fields: [{ fieldId: 101 }], excludedChartIds:
 let wrapper: VueWrapper
 async function mountDialog(props: Record<string, unknown> = {}): Promise<void> {
   wrapper = mount(CrossFilterDialog, {
-    props: { chart: salesDashboard.charts[0], crossFilter: null, frame: barFrame, charts: salesDashboard.charts, ...props },
+    props: { chart: salesDashboard.charts[0], crossFilter: null, savedCrossFilter: null, frame: barFrame, charts: salesDashboard.charts, ...props },
     global: { stubs: { teleport: true } },
     attachTo: document.body,
   })
@@ -51,7 +53,6 @@ describe('CrossFilterDialog (US-64)', () => {
     expect(find('cross-filter-targets').exists()).toBe(false)
     toggle.vm.$emit('update:modelValue', true)
     expect(updates()).toEqual([{ fields: [{ fieldId: 101 }], excludedChartIds: [] }])
-    expect(api.getDataset).not.toHaveBeenCalled()
   })
 
   it('always opens every dimension of the chart, X axis and series: the backend rejects a part of them', async () => {
@@ -124,5 +125,63 @@ describe('CrossFilterDialog (US-64)', () => {
     api.getDataset.mockRejectedValue(new Error('offline'))
     await mountDialog({ crossFilter: { ...on, fields: [{ fieldId: 103 }], stale: true } })
     expect(find('cross-filter-old-fields').text()).toBe('原来的维度：字段 #103')
+  })
+})
+
+describe('CrossFilterDialog: no usage grant for the datasource (US-95)', () => {
+  let log: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    api.getDataset.mockRejectedValue(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: 'x' }))
+  })
+  afterEach(() => {
+    expect(log).not.toHaveBeenCalled()
+    log.mockRestore()
+  })
+  const toggle = () => wrapper.getComponent(ElSwitch)
+
+  it('says why, and cannot be turned on', async () => {
+    await mountDialog()
+    expect(find('not-granted').text()).toContain(NOT_GRANTED_NOTICE)
+    expect(toggle().props('disabled')).toBe(true)
+  })
+
+  it('still excludes charts and turns off', async () => {
+    await mountDialog({ crossFilter: on, savedCrossFilter: on })
+    await find('cross-filter-target-8').get('input').setValue(false)
+    expect(toggle().props('disabled')).toBe(false)
+    toggle().vm.$emit('update:modelValue', false)
+    expect(updates()).toEqual([{ ...on, excludedChartIds: [8] }, null])
+  })
+
+  it('turned off by mistake: brings back what is saved, not what the chart offers now', async () => {
+    const saved = { fields: [{ fieldId: 103 }], excludedChartIds: [8], stale: true }
+    await mountDialog({ savedCrossFilter: saved })
+    expect(toggle().props('disabled')).toBe(false)
+    expect(find('cross-filter-fields').text()).toBe('开启后，查看者能按这些字段过滤其他图表：字段 #103')
+    toggle().vm.$emit('update:modelValue', true)
+    expect(updates()).toEqual([saved])
+  })
+
+  it('brings back what is saved even when the chart has no data or no dimensions now', async () => {
+    await mountDialog({ savedCrossFilter: on, frame: null })
+    expect(toggle().props('disabled')).toBe(false)
+    expect(find('cross-filter-unavailable').exists()).toBe(false)
+  })
+
+  it('cannot be reopened for the current dimensions', async () => {
+    const stopped = { ...on, fields: [{ fieldId: 103 }], stale: true }
+    await mountDialog({ crossFilter: stopped, savedCrossFilter: stopped })
+    expect(find('cross-filter-reopen').attributes('disabled')).toBeDefined()
+  })
+
+  it('asks again for the next chart', async () => {
+    await mountDialog()
+    await wrapper.setProps({ chart: null })
+    api.getDataset.mockResolvedValue(ordersDataset)
+    await wrapper.setProps({ chart: salesDashboard.charts[0] })
+    await flushPromises()
+    expect(find('not-granted').exists()).toBe(false)
+    expect(toggle().props('disabled')).toBe(false)
   })
 })
