@@ -1,12 +1,11 @@
 package org.aibi.dashboard;
 
-import java.util.List;
-
-import org.aibi.common.error.FieldErrorItem;
-import org.aibi.common.error.ValidationFailedException;
+import org.aibi.common.error.ApiException;
+import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.AnyRole;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.EditorOrAdmin;
+import org.aibi.common.security.Role;
 import org.aibi.common.validation.TrimmedLength;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
@@ -45,18 +44,18 @@ class DashboardController {
     }
 
     /**
-     * {@code listDashboards}: all roles. {@code datasourceId} is in the contract but not implemented yet (CR-007, #489):
-     * refused for every role, never ignored.
+     * {@code listDashboards}: all roles. Only an ADMIN may send {@code datasourceId} (US-95, 架构 §2.14.2); an invalid
+     * value fails before that, while the arguments are resolved.
      */
     @AnyRole
     @GetMapping("/api/dashboards")
     PageResult<DashboardResponse.Summary> list(@SortWhitelist(DashboardSort.class) PageQuery query,
-            @RequestParam(name = "datasourceId", required = false) @Positive(message = "必须是正整数") Long datasourceId) {
-        if (datasourceId != null) {
-            throw new ValidationFailedException(List.of(new FieldErrorItem("datasourceId", FieldErrorItem.INVALID_VALUE,
-                    "暂不支持按数据源筛选")));
+            @RequestParam(name = "datasourceId", required = false) @Positive(message = "必须是正整数") Long datasourceId,
+            @AuthenticationPrincipal CurrentUser user) {
+        if (datasourceId != null && user.role() != Role.ADMIN) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
         }
-        return service.list(query);
+        return service.list(query, datasourceId);
     }
 
     /** {@code createDashboard}: ADMIN and EDITOR; 201. */

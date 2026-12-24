@@ -39,6 +39,7 @@ import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
+import org.aibi.dataset.api.DatasetDirectory;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.QueryService;
 import org.aibi.query.request.ChartQuery;
@@ -89,6 +90,7 @@ class DashboardServiceTest {
     private FilterValueResolver filterValueResolver;
     private CrossFilterFields crossFilterFields;
     private ChartDirectory charts;
+    private DatasetDirectory datasets;
     private UserDirectory users;
     private QueryService queryService;
     private AuditRecorder audit;
@@ -107,17 +109,18 @@ class DashboardServiceTest {
         filterValueResolver = new FilterValueResolver();
         crossFilterFields = mock(CrossFilterFields.class);
         charts = mock(ChartDirectory.class);
+        datasets = mock(DatasetDirectory.class);
         users = mock(UserDirectory.class);
         queryService = mock(QueryService.class);
         audit = mock(AuditRecorder.class);
         service = new DashboardService(repository, queries, usageWriter, validator, filterValueResolver,
-                new CrossFilterResolver(crossFilterFields), crossFilterFields, charts, users, queryService,
+                new CrossFilterResolver(crossFilterFields), crossFilterFields, charts, datasets, users, queryService,
                 new OwnershipGuard(), Clock.fixed(NOW, ZoneOffset.UTC), audit);
     }
 
     @Test
     void createTranslatesConcurrentFkViolationsPerArchitectureSpec() {
-        when(validator.validate(any(), any(), any())).thenReturn(new DashboardValidator.Validated(
+        when(validator.validate(any(), any(), any(), any(), any())).thenReturn(new DashboardValidator.Validated(
                 List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null)),
                 List.of(new DashboardFilter("f1", "区域", DashboardFilterType.SELECT, false, 5L, 50L, List.of(), List.of())),
                 Map.of(1L, new ChartSummary(1L, "图1", ChartType.BAR, 5L, 10L)), Map.of()));
@@ -158,7 +161,7 @@ class DashboardServiceTest {
     void integrityViolationsOfTheAuditInsertAreNotTranslated() {
         Dashboard existing = new Dashboard(5L, "看板", null, new DashboardLayoutJson(List.of()),
                 new DashboardFiltersJson(List.of()), 10L, 0L, NOW, NOW);
-        when(validator.validate(any(), any(), any())).thenReturn(
+        when(validator.validate(any(), any(), any(), any(), any())).thenReturn(
                 new DashboardValidator.Validated(List.of(), List.of(), Map.of(), Map.of()));
         when(repository.findById(5L)).thenReturn(Optional.of(existing));
         when(repository.save(any())).thenReturn(existing);
@@ -420,18 +423,20 @@ class DashboardServiceTest {
     }
 
     @Test
-    void updateChecksAgainstTheStoredLayout() {
+    void updateChecksAgainstTheStoredLayoutAndFilters() {
         List<DashboardLayoutItem> stored = List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null));
+        List<DashboardFilter> storedFilters = List.of(
+                new DashboardFilter("f1", "区域", DashboardFilterType.SELECT, false, 5L, 50L, List.of(), List.of()));
         Dashboard existing = new Dashboard(5L, "看板", null, new DashboardLayoutJson(stored),
-                new DashboardFiltersJson(List.of()), 10L, 0L, NOW, NOW);
+                new DashboardFiltersJson(storedFilters), 10L, 0L, NOW, NOW);
         when(repository.findById(5L)).thenReturn(Optional.of(existing));
         when(repository.save(any())).thenReturn(existing);
-        when(validator.validate(List.of(), List.of(), stored)).thenReturn(
+        when(validator.validate(List.of(), List.of(), stored, storedFilters, editorA)).thenReturn(
                 new DashboardValidator.Validated(List.of(), List.of(), Map.of(), Map.of()));
 
         service.update(5L, new DashboardRequests.Update("看板", null, List.of(), List.of(), 0L), editorA);
 
-        verify(validator).validate(List.of(), List.of(), stored);
+        verify(validator).validate(List.of(), List.of(), stored, storedFilters, editorA);
     }
 
     private static DashboardRequests.CrossFilterInput crossFilter(long source, String value) {
