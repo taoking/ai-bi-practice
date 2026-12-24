@@ -34,6 +34,8 @@ public final class SpecValidator {
     /** R18: maximum UTF-16 length of a string filter value. */
     public static final int MAX_STRING_VALUE_LENGTH = 1000;
 
+    private static final String NUL_MESSAGE = "包含不允许的字符";
+
     private static final int TABLE_DETAIL_MAX_COLUMNS = 50;
     private static final int TABLE_AGGREGATE_MAX_DIMENSIONS = 10;
     private static final int TABLE_AGGREGATE_MAX_MEASURES = 20;
@@ -82,7 +84,7 @@ public final class SpecValidator {
         // R9: filter value count per operator (IN / NOT_IN upper bound is R17)
         checkR9FilterValueCounts(spec);
 
-        // R10: filter value types, calendar dates, and DATETIME BETWEEN consistency
+        // R10: filter value types, NUL characters, calendar dates, and DATETIME BETWEEN consistency
         checkR10FilterValueTypes(spec, fieldsById);
 
         // R11: limit <= BI_QUERY_MAX_ROWS
@@ -294,6 +296,10 @@ public final class SpecValidator {
                 if (!valueMatchesType(type, values.get(j))) {
                     throw fail("filters[" + i + "].values[" + j + "]", ChartSpecErrorReason.VALUE_TYPE_MISMATCH,
                             valueTypeMessage(type));
+                }
+                if (containsNul(values.get(j))) {
+                    throw fail("filters[" + i + "].values[" + j + "]", ChartSpecErrorReason.VALUE_TYPE_MISMATCH,
+                            NUL_MESSAGE);
                 }
             }
             if (type == DataType.DATETIME && f.operator() == FilterOperator.BETWEEN && values.size() == 2) {
@@ -557,6 +563,9 @@ public final class SpecValidator {
                 return Optional.of(new FilterViolation(j, ChartSpecErrorReason.VALUE_TYPE_MISMATCH,
                         valueTypeMessage(fieldType)));
             }
+            if (containsNul(v)) {
+                return Optional.of(new FilterViolation(j, ChartSpecErrorReason.VALUE_TYPE_MISMATCH, NUL_MESSAGE));
+            }
             if (fieldType == DataType.STRING && v instanceof String s && s.length() > MAX_STRING_VALUE_LENGTH) {
                 return Optional.of(new FilterViolation(j, ChartSpecErrorReason.VALUE_TYPE_MISMATCH,
                         "字符串最长 " + MAX_STRING_VALUE_LENGTH + " 个字符"));
@@ -570,7 +579,15 @@ public final class SpecValidator {
         return Optional.empty();
     }
 
-    /** Whether a parsed scalar value matches {@code type} per R10 (without R18 string length). */
+    /**
+     * PostgreSQL has no NUL character in text and fails the whole query (SQLSTATE 22021), while MySQL and MariaDB just
+     * compare. Refused for all of them (#470), and part of R10. Every other character is fine.
+     */
+    private static boolean containsNul(Object value) {
+        return value instanceof String s && s.indexOf('\u0000') >= 0;
+    }
+
+    /** Whether a parsed scalar value matches {@code type} per R10 (without NUL characters and R18 string length). */
     public static boolean valueMatchesType(DataType type, Object value) {
         if (value == null) {
             return false;

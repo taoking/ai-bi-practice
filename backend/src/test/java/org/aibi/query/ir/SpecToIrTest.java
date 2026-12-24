@@ -284,6 +284,30 @@ class SpecToIrTest {
                 });
     }
 
+    /** Dashboard filters and cross filters (#470). */
+    @Test
+    void nulInAnExtraFilterIsRefusedAtItsValueAndNoOtherCharacter() {
+        ResolvedSpec resolved = resolve("""
+                {"specVersion": 1, "datasetId": 1, "chartType": "BAR",
+                 "dimensions": [{"fieldId": 101}],
+                 "measures": [{"fieldId": 104, "aggregation": "SUM"}]}
+                """, MAX_ROWS);
+
+        assertThatThrownBy(() -> SpecToIr.toIr(resolved, List.of(
+                new ExtraFilter(101, FilterOperator.EQ, List.of("华东"), 0),
+                new ExtraFilter(101, FilterOperator.IN, List.of("华东", "华\0北", "\0"), 3)), MAX_ROWS))
+                .isInstanceOfSatisfying(ExtraFilterException.class, e -> {
+                    assertThat(e).hasMessage("包含不允许的字符");
+                    assertThat(e.requestIndex()).isEqualTo(3);
+                    assertThat(e.valueIndex()).isEqualTo(1);
+                    assertThat(e.reason()).isEqualTo(ChartSpecErrorReason.VALUE_TYPE_MISMATCH);
+                });
+
+        List<Object> legal = List.of("a\nb", "a\r\nb", "a\tb", "\u0001", "\uD83D\uDE00", "\\u0000", "\\0", "");
+        QueryIr ir = SpecToIr.toIr(resolved, List.of(new ExtraFilter(101, FilterOperator.IN, legal, 0)), MAX_ROWS);
+        assertThat(ir.filter()).isEqualTo(new Condition.In(ColumnRef.of("region", DataType.STRING), legal, false));
+    }
+
     // ---- limits ---------------------------------------------------------------------------------
 
     @Test

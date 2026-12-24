@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.math.BigDecimal;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.IntStream;
 
@@ -31,6 +32,10 @@ class ChartSpecParserAndValidatorTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final int MAX_ROWS = 10000;
+
+    /** Control characters other than NUL, an emoji, the text {@code \\u0000} written out, and other odd ones. */
+    private static final List<String> LEGAL_TEXTS = List.of("a\nb", "a\r\nb", "a\tb", "\u0001", "\u001F", "\u007F",
+            "\uD83D\uDE00", "\\u0000", "\\0", "0", "%_'\"\\", "\u200B", "\uFFFF", "", " ", "华东");
 
     private static final DatasetLookup.Dataset DATASET = new DatasetLookup.Dataset(1L, 10L, DatasetKind.TABLE,
             "sample", "orders", null, List.of(
@@ -338,6 +343,44 @@ class ChartSpecParserAndValidatorTest {
                  ]}
                 """);
         assertThat(resolved.referencedFieldIds()).containsExactly(101L, 104L);
+    }
+
+    private static JsonNode kpiFilteredBy(long fieldId, String operator, String... values) {
+        return JSON.valueToTree(Map.of("specVersion", 1, "datasetId", 1, "chartType", "KPI",
+                "measures", List.of(Map.of("fieldId", 104, "aggregation", "SUM")),
+                "filters", List.of(Map.of("fieldId", fieldId, "operator", operator, "values", List.of(values)))));
+    }
+
+    /** R10, on every operator a text takes a value with; PostgreSQL would fail the query (#470). */
+    @ParameterizedTest
+    @ValueSource(strings = {"EQ", "NE", "CONTAINS", "IN", "NOT_IN"})
+    void r10NulInATextValueIsRefusedAndNoOtherCharacter(String operator) {
+        for (String value : List.of("\0", "\0east", "ea\0st", "east\0")) {
+            assertSpecError(kpiFilteredBy(101, operator, value), "filters[0].values[0]",
+                    ChartSpecErrorReason.VALUE_TYPE_MISMATCH);
+            assertThatThrownBy(() -> validate(kpiFilteredBy(101, operator, value))).hasMessage("包含不允许的字符");
+        }
+        for (String value : LEGAL_TEXTS) {
+            assertThat(validate(kpiFilteredBy(101, operator, value)).spec().filters().getFirst().values())
+                    .containsExactly(value);
+        }
+    }
+
+    @Test
+    void r10NulIsReportedAtItsValueAndBeforeLaterRules() {
+        assertSpecError(kpiFilteredBy(101, "IN", "east", "west", "no\0rth", "\0"), "filters[0].values[2]",
+                ChartSpecErrorReason.VALUE_TYPE_MISMATCH);
+        // A date with a NUL is no date.
+        assertSpecError(kpiFilteredBy(102, "EQ", "2026-01-01\0"), "filters[0].values[0]",
+                ChartSpecErrorReason.VALUE_TYPE_MISMATCH);
+        assertThatThrownBy(() -> validate(kpiFilteredBy(102, "EQ", "2026-01-01\0")))
+                .hasMessage("值应为YYYY-MM-DD 格式的日期");
+        // R8 comes first, R11 after.
+        assertSpecError(kpiFilteredBy(104, "CONTAINS", "\0"), "filters[0].operator",
+                ChartSpecErrorReason.OPERATOR_NOT_ALLOWED);
+        ObjectNode overLimit = (ObjectNode) kpiFilteredBy(101, "EQ", "\0");
+        overLimit.put("limit", MAX_ROWS + 1);
+        assertSpecError(overLimit, "filters[0].values[0]", ChartSpecErrorReason.VALUE_TYPE_MISMATCH);
     }
 
     @Test
