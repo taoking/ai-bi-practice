@@ -118,7 +118,7 @@ describe('detailRows', () => {
     ])
   })
 
-  it('shows a change of datasource access: usernames, totals, and the modes as they are', () => {
+  it('shows a change of datasource access: usernames, totals, and the modes in Chinese', () => {
     expect(
       texts({
         accessModeFrom: 'ALL_EDITORS',
@@ -132,13 +132,15 @@ describe('detailRows', () => {
         removedCount: 0,
       }),
     ).toEqual([
-      '原使用范围: ALL_EDITORS',
-      '新使用范围: GRANTED',
+      '原使用范围: 所有编辑者可用',
+      '新使用范围: 只限指定的编辑者',
       '增加的用户: demo-editor、demo-editor2',
       '移除的用户: 无',
       '增加的用户数: 2',
       '移除的用户数: 0',
     ])
+    // A mode this version does not know is shown as it is.
+    expect(texts({ accessModeTo: 'SOMETHING_NEW' })).toEqual(['新使用范围: SOMETHING_NEW'])
     expect(texts({ addedUsers: 'x', removedUsers: [{ id: 5 }, 6] })).toEqual([
       '增加的用户: x',
       '移除的用户: {"id":5}、6',

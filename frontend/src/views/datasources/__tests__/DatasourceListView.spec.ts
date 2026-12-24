@@ -44,6 +44,11 @@ vi.mock('vue-router', async (importOriginal) => ({
   useRouter: () => ({ push: ui.push }),
 }))
 
+const openPage = (total: number) => ({ items: [], page: 1, size: 1, total })
+/** Calls for the table; the others count the datasources open to all editors. */
+const listCalls = () => api.listDatasources.mock.calls.filter(([query]) => !query.accessMode)
+const countCalls = () => api.listDatasources.mock.calls.filter(([query]) => query.accessMode)
+
 async function mountView(role: Role = 'ADMIN'): Promise<VueWrapper> {
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -63,7 +68,7 @@ function row(wrapper: VueWrapper, name: string) {
 
 beforeEach(() => {
   for (const fn of [...Object.values(api), ...Object.values(ui)]) fn.mockReset()
-  api.listDatasources.mockResolvedValue(datasourcePage)
+  api.listDatasources.mockImplementation((query) => Promise.resolve(query.accessMode ? openPage(0) : datasourcePage))
   document.body.innerHTML = ''
 })
 
@@ -73,7 +78,7 @@ describe('DatasourceListView: list (US-10, US-70)', () => {
 
     expect(api.listDatasources).toHaveBeenCalledWith({ page: 1, size: 20 }, expect.any(AbortSignal))
     const headers = wrapper.findAll('.el-table__header th').map((th) => th.text())
-    expect(headers).toEqual(['名称', '类型', '主机', '库名', '权限检查', '元数据同步', '所有者', '更新时间', '操作'])
+    expect(headers).toEqual(['名称', '类型', '主机', '库名', '权限检查', '使用范围', '元数据同步', '所有者', '更新时间', '操作'])
 
     const writer = row(wrapper, writerDatasource.name).text()
     expect(writer).toContain('PostgreSQL')
@@ -149,6 +154,67 @@ describe('DatasourceListView: list (US-10, US-70)', () => {
   })
 })
 
+describe('DatasourceListView: open to all editors (US-95)', () => {
+  it('shows the mode of each datasource, ALL_EDITORS in the warning colour', async () => {
+    api.listDatasources.mockImplementation((query) =>
+      Promise.resolve(
+        query.accessMode
+          ? openPage(1)
+          : { ...datasourcePage, items: [writerDatasource, { ...readerDatasource, accessMode: 'GRANTED' }] },
+      ),
+    )
+    const wrapper = await mountView()
+    const open = row(wrapper, writerDatasource.name).get('[data-test="access-mode"]')
+    expect(open.text()).toBe('所有编辑者可用')
+    expect(open.find('.el-tag--warning').exists()).toBe(true)
+    const granted = row(wrapper, readerDatasource.name).get('[data-test="access-mode"]')
+    expect(granted.text()).toBe('只限指定的编辑者')
+    expect(granted.find('.el-tag--warning').exists()).toBe(false)
+  })
+
+  it('the notice counts all of them, not the shown page, and cannot be closed', async () => {
+    api.listDatasources.mockImplementation((query) => Promise.resolve(query.accessMode ? openPage(37) : datasourcePage))
+    const wrapper = await mountView()
+    expect(countCalls()).toEqual([[{ accessMode: 'ALL_EDITORS', page: 1, size: 1 }]])
+    const notice = wrapper.get('[data-test="open-notice"]')
+    expect(notice.text()).toContain('有 37 个数据源对所有编辑者开放')
+    expect(notice.find('.el-alert--warning').exists()).toBe(true)
+    expect(notice.find('.el-alert__close-btn').exists()).toBe(false)
+  })
+
+  it('no notice when there is none', async () => {
+    const wrapper = await mountView()
+    expect(wrapper.find('[data-test="open-notice"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="open-notice-error"]').exists()).toBe(false)
+  })
+
+  it('a failed count says so instead of looking like none, and can be retried', async () => {
+    let fail = true
+    api.listDatasources.mockImplementation((query) => {
+      if (!query.accessMode) return Promise.resolve(datasourcePage)
+      return fail
+        ? Promise.reject(new ApiError(500, { code: 'INTERNAL_ERROR', message: 'boom' }))
+        : Promise.resolve(openPage(2))
+    })
+    const wrapper = await mountView()
+    expect(wrapper.get('[data-test="open-notice-error"]').text()).toContain('没有查到')
+    fail = false
+    await wrapper.get('[data-test="open-notice-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="open-notice-error"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="open-notice"]').text()).toContain('有 2 个')
+  })
+
+  it.each<Role>(['EDITOR', 'VIEWER'])('%s sees neither the notice nor the column, and nothing is counted', async (role) => {
+    api.listDatasources.mockImplementation((query) => Promise.resolve(query.accessMode ? openPage(2) : datasourcePage))
+    const wrapper = await mountView(role)
+    expect(countCalls()).toHaveLength(0)
+    expect(wrapper.find('[data-test="open-notice"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="access-mode"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('使用范围')
+  })
+})
+
 describe('DatasourceListView: delete', () => {
   it('asks first, deletes, then reloads the list', async () => {
     ui.confirm.mockResolvedValue('confirm')
@@ -161,7 +227,8 @@ describe('DatasourceListView: delete', () => {
     expect(ui.confirm.mock.calls[0][0]).toContain(writerDatasource.name)
     expect(api.deleteDatasource).toHaveBeenCalledWith(writerDatasource.id)
     expect(ui.success).toHaveBeenCalledWith(`已删除「${writerDatasource.name}」`)
-    expect(api.listDatasources).toHaveBeenCalledTimes(2)
+    expect(listCalls()).toHaveLength(2)
+    expect(countCalls()).toHaveLength(2)
   })
 
   it('does nothing when cancelled', async () => {

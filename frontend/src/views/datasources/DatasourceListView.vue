@@ -2,9 +2,11 @@
 // Datasource list (PRD US-10, US-70; the route is ADMIN only, 架构 §3.2). Create, edit, delete
 // and the link to the detail page (sync, schema tree, preview; US-16, US-17; also ADMIN only)
 // follow auth.can('datasource.manage'). The sync column shows the metadata sync status (US-10).
-import { computed, reactive } from 'vue'
+// ADMINs also see who may use each datasource, and a lasting notice while some are open to every
+// editor (US-95).
+import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElButton, ElMessage, ElMessageBox, ElTableColumn, ElTag } from 'element-plus'
+import { ElAlert, ElButton, ElMessage, ElMessageBox, ElTableColumn, ElTag } from 'element-plus'
 import { deleteDatasource, listDatasources } from '../../api/endpoints/datasources'
 import { isApiError, type ApiError } from '../../api/errors'
 import type { Datasource, Id } from '../../api/types'
@@ -13,6 +15,7 @@ import { useConflictReload } from '../../composables/useConflictReload'
 import { useList } from '../../composables/useList'
 import { useAuthStore } from '../../stores/auth'
 import { useUiStore } from '../../stores/ui'
+import { ACCESS_MODE_LABELS, ACCESS_MODE_TAG_TYPES } from '../../utils/datasourceAccess'
 import { formatDateTime } from '../../utils/format'
 import { handleApiError } from '../../utils/handleError'
 import { extractResourceInUse } from '../../utils/references'
@@ -24,7 +27,29 @@ const ui = useUiStore()
 const canManage = computed(() => auth.can('datasource.manage'))
 
 const list = useList<Datasource>({ fetch: (params, signal) => listDatasources(params, signal) })
-useConflictReload(() => list.reload())
+useConflictReload(() => reload())
+
+/** Datasources open to all editors, over all pages and searches; null until known (US-95). */
+const openCount = ref<number | null>(null)
+const openCountFailed = ref(false)
+
+/** An error shows as one: no notice would read as "none is open". */
+async function loadOpenCount(): Promise<void> {
+  if (!canManage.value) return
+  try {
+    openCount.value = (await listDatasources({ accessMode: 'ALL_EDITORS', page: 1, size: 1 })).total
+    openCountFailed.value = false
+  } catch {
+    openCount.value = null
+    openCountFailed.value = true
+  }
+}
+
+void loadOpenCount()
+
+async function reload(): Promise<void> {
+  await Promise.all([list.reload(), loadOpenCount()])
+}
 
 /** Rows with a delete request in flight (PRD §2.12). */
 const busy = reactive(new Set<Id>())
@@ -90,7 +115,7 @@ async function remove(ds: Datasource): Promise<void> {
   try {
     await deleteDatasource(ds.id)
     ElMessage.success(`已删除「${ds.name}」`)
-    void list.reload()
+    void reload()
   } catch (e) {
     if (isApiError(e) && e.code === 'RESOURCE_IN_USE') {
       showInUse(ds, e)
@@ -109,6 +134,33 @@ async function remove(ds: Datasource): Promise<void> {
     <h2 class="datasource-list-view__title">
       数据源
     </h2>
+    <el-alert
+      v-if="canManage && openCount"
+      class="datasource-list-view__notice"
+      type="warning"
+      show-icon
+      :closable="false"
+      :title="`有 ${openCount} 个数据源对所有编辑者开放`"
+      description="每个编辑者都能查看这些数据源的所有表和数据。点名称进入详情，在“使用授权”里可以改为只限指定的编辑者。"
+      data-test="open-notice"
+    />
+    <el-alert
+      v-if="canManage && openCountFailed"
+      class="datasource-list-view__notice"
+      type="warning"
+      show-icon
+      :closable="false"
+      title="没有查到有几个数据源对所有编辑者开放"
+      data-test="open-notice-error"
+    >
+      <el-button
+        size="small"
+        data-test="open-notice-retry"
+        @click="loadOpenCount"
+      >
+        重试
+      </el-button>
+    </el-alert>
     <resource-list
       :list="list"
       resource-name="数据源"
@@ -188,6 +240,21 @@ async function remove(ds: Datasource): Promise<void> {
         </template>
       </el-table-column>
       <el-table-column
+        v-if="canManage"
+        label="使用范围"
+        min-width="150"
+      >
+        <template #default="{ row }">
+          <el-tag
+            :type="ACCESS_MODE_TAG_TYPES[(row as Datasource).accessMode]"
+            size="small"
+            data-test="access-mode"
+          >
+            {{ ACCESS_MODE_LABELS[(row as Datasource).accessMode] }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column
         label="元数据同步"
         min-width="130"
       >
@@ -250,6 +317,10 @@ async function remove(ds: Datasource): Promise<void> {
 </template>
 
 <style scoped>
+.datasource-list-view__notice {
+  margin-bottom: 12px;
+}
+
 .datasource-list-view__title {
   margin: 0 0 16px;
   font-size: 20px;

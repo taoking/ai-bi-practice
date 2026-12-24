@@ -3,6 +3,7 @@ import {
   createDatasource,
   deleteDatasource,
   getDatasource,
+  getDatasourceAccess,
   listDatasources,
   listSourceColumns,
   listSourceTables,
@@ -10,10 +11,11 @@ import {
   syncDatasourceMetadata,
   testDatasourceConnection,
   updateDatasource,
+  updateDatasourceAccess,
 } from '../datasources'
 import { ApiError } from '../../errors'
 import type { DatasourceType, RequestBody } from '../../types'
-import { datasourcePage, readerDatasource, writerDatasource } from '../../../test/fixtures/datasources'
+import { allEditorsAccess, datasourcePage, readerDatasource, writerDatasource } from '../../../test/fixtures/datasources'
 import { failedSync, productColumns, productsPreview, sampleTables } from '../../../test/fixtures/metadata'
 
 const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
@@ -97,6 +99,17 @@ describe('datasources endpoints (contract paths)', () => {
     expect(call(0)).toMatchObject({ url: '/api/datasources/2', method: 'GET' })
     expect(call(1)).toEqual({ url: '/api/datasources/2', method: 'PUT', body: update })
     expect(call(2)).toMatchObject({ url: '/api/datasources/2', method: 'DELETE' })
+  })
+
+  it('getDatasourceAccess and updateDatasourceAccess use /datasources/{id}/access (US-95)', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, allEditorsAccess)).mockResolvedValueOnce(json(200, allEditorsAccess))
+    const body = { accessMode: 'GRANTED' as const, userIds: [2, 5], version: 3 }
+
+    expect(await getDatasourceAccess(2)).toEqual(allEditorsAccess)
+    await updateDatasourceAccess(2, body)
+
+    expect(call(0)).toMatchObject({ url: '/api/datasources/2/access', method: 'GET' })
+    expect(call(1)).toEqual({ url: '/api/datasources/2/access', method: 'PUT', body })
   })
 
   it('passes 422 DATASOURCE_* errors through as ApiError with details', async () => {

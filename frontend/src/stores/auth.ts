@@ -19,7 +19,7 @@ export const ROLE_LABELS: Record<Role, string> = {
 export type Action =
   | 'user.manage' // list, create, edit, reset password, enable / disable, delete users
   | 'datasource.view' // list, detail (no password), schema tree, table preview
-  | 'datasource.manage' // create, edit, delete, test connection, sync metadata
+  | 'datasource.manage' // create, edit, delete, test connection, sync metadata, usage grants (US-95)
   | 'dataset.view' // list, detail, preview, field values
   | 'dataset.create' // create a single-table dataset
   | 'dataset.sql' // create a SQL dataset, change its SQL, dry run

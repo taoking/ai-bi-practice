@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Datasource detail (ADMIN, 架构 §3.2): connection summary, metadata sync with its status (US-16),
-// the schema tree and the preview of the picked table (US-17).
+// the schema tree and the preview of the picked table (US-17), and on a second tab who may use the
+// datasource and what is public already (US-95).
 //
 // The sync request runs until the sync ends (up to 120 s) and returns its status. When another sync
 // is already running (the automatic one after creating the datasource, or another admin's), the
@@ -10,15 +11,18 @@
 // sync button again, so a network hiccup cannot lock it (PR #156 review).
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElAlert, ElButton, ElMessage, ElTag } from 'element-plus'
+import { ElAlert, ElButton, ElMessage, ElTabPane, ElTabs, ElTag } from 'element-plus'
 import { getDatasource, syncDatasourceMetadata } from '../../api/endpoints/datasources'
 import { isApiError } from '../../api/errors'
-import type { Datasource, DatasourceSync, SourceTable } from '../../api/types'
+import type { Datasource, DatasourceAccessSettings, DatasourceSync, SourceTable } from '../../api/types'
 import SchemaTree from '../../components/metadata/SchemaTree.vue'
 import TablePreview from '../../components/metadata/TablePreview.vue'
 import { useAuthStore } from '../../stores/auth'
+import { ACCESS_MODE_LABELS, ACCESS_MODE_TAG_TYPES } from '../../utils/datasourceAccess'
 import { handleApiError } from '../../utils/handleError'
+import DatasourceAccessPanel from './DatasourceAccessPanel.vue'
 import { DATASOURCE_TYPE_LABELS, syncCounts } from './labels'
+import PublishedContent from './PublishedContent.vue'
 import SyncStatusPanel from './SyncStatusPanel.vue'
 
 /** How often the detail is fetched again while a sync runs. */
@@ -43,6 +47,8 @@ const syncing = ref(false)
 const syncStartedAt = ref('')
 /** Polling gave up after errors: the shown status may be stale, so the button is enabled again. */
 const pollGaveUp = ref(false)
+const tab = ref<'schema' | 'access'>('schema')
+const published = ref<InstanceType<typeof PublishedContent> | null>(null)
 const selected = ref<SourceTable | null>(null)
 const tree = ref<InstanceType<typeof SchemaTree> | null>(null)
 let pollTimer: ReturnType<typeof setTimeout> | null = null
@@ -126,7 +132,10 @@ async function poll(): Promise<void> {
     const ds = await getDatasource(id)
     if (disposed || id !== props.datasourceId) return
     pollFailures = 0
-    datasource.value = ds
+    const shown = datasource.value
+    // Asked before the access was saved: keep the saved mode (US-95).
+    datasource.value =
+      shown && shown.version > ds.version ? { ...ds, accessMode: shown.accessMode, version: shown.version } : ds
     if (ds.sync.status === 'RUNNING') schedulePoll()
     else finished(ds.sync)
   } catch (e) {
@@ -181,6 +190,28 @@ async function sync(): Promise<void> {
   }
 }
 
+/**
+ * The access panel read or saved the grants: same `version` as the datasource (US-95). The panel keeps the version it
+ * read itself, so a newer one polled here cannot make it overwrite somebody else's change.
+ */
+function onAccessSettings(settings: DatasourceAccessSettings): void {
+  const ds = datasource.value
+  if (!ds || settings.version < ds.version) return
+  datasource.value = { ...ds, accessMode: settings.accessMode, version: settings.version }
+}
+
+/**
+ * What is public may have grown since it was read (CR-007 §5), so it is read again after every save and whenever the
+ * tab is opened again. On the first opening it is not mounted yet and reads by itself.
+ */
+function refreshPublished(): void {
+  published.value?.refresh()
+}
+
+watch(tab, (name) => {
+  if (name === 'access') refreshPublished()
+})
+
 function edit(): void {
   void router.push(`/datasources/${props.datasourceId}/edit`)
 }
@@ -216,6 +247,14 @@ onBeforeUnmount(() => {
         </h2>
         <el-tag size="small">
           {{ DATASOURCE_TYPE_LABELS[datasource.type] }}
+        </el-tag>
+        <el-tag
+          v-if="canManage"
+          :type="ACCESS_MODE_TAG_TYPES[datasource.accessMode]"
+          size="small"
+          data-test="access-mode-tag"
+        >
+          {{ ACCESS_MODE_LABELS[datasource.accessMode] }}
         </el-tag>
         <span class="datasource-detail-view__spacer" />
         <el-button
@@ -276,31 +315,62 @@ onBeforeUnmount(() => {
         </el-button>
       </div>
 
-      <div class="datasource-detail-view__body">
-        <aside class="datasource-detail-view__tree">
-          <SchemaTree
-            ref="tree"
-            :datasource="datasource"
-            :selected="selected"
-            :empty-text="treeEmptyText"
-            @select="selected = $event"
-          />
-        </aside>
-        <main class="datasource-detail-view__preview">
-          <TablePreview
-            v-if="selected"
-            :datasource-id="datasource.id"
-            :table="selected"
-          />
-          <div
-            v-else
-            class="datasource-detail-view__hint"
-            data-test="preview-hint"
-          >
-            在左侧选择一张表或视图，查看前 100 行数据
+      <el-tabs
+        v-model="tab"
+        class="datasource-detail-view__tabs"
+        data-test="tabs"
+      >
+        <el-tab-pane
+          label="表结构"
+          name="schema"
+        >
+          <div class="datasource-detail-view__body">
+            <aside class="datasource-detail-view__tree">
+              <SchemaTree
+                ref="tree"
+                :datasource="datasource"
+                :selected="selected"
+                :empty-text="treeEmptyText"
+                @select="selected = $event"
+              />
+            </aside>
+            <main class="datasource-detail-view__preview">
+              <TablePreview
+                v-if="selected"
+                :datasource-id="datasource.id"
+                :table="selected"
+              />
+              <div
+                v-else
+                class="datasource-detail-view__hint"
+                data-test="preview-hint"
+              >
+                在左侧选择一张表或视图，查看前 100 行数据
+              </div>
+            </main>
           </div>
-        </main>
-      </div>
+        </el-tab-pane>
+        <el-tab-pane
+          v-if="canManage"
+          label="使用授权"
+          name="access"
+          lazy
+        >
+          <div class="datasource-detail-view__access">
+            <DatasourceAccessPanel
+              :key="datasource.id"
+              :datasource-id="datasource.id"
+              @settings="onAccessSettings"
+              @saved="refreshPublished"
+            />
+            <PublishedContent
+              ref="published"
+              :key="datasource.id"
+              :datasource-id="datasource.id"
+            />
+          </div>
+        </el-tab-pane>
+      </el-tabs>
     </template>
   </section>
 </template>
@@ -356,11 +426,31 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
+.datasource-detail-view__tabs {
+  flex: 1;
+  min-height: 540px;
+}
+
+.datasource-detail-view__tabs :deep(.el-tabs__content) {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.datasource-detail-view__tabs :deep(#pane-schema) {
+  height: 100%;
+}
+
 .datasource-detail-view__body {
   display: flex;
-  flex: 1;
   gap: 16px;
-  min-height: 480px;
+  height: 100%;
+}
+
+.datasource-detail-view__access {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
 }
 
 .datasource-detail-view__tree {

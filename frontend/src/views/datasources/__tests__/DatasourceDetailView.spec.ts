@@ -4,6 +4,8 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { ApiError } from '../../../api/errors'
 import type { Datasource, DatasourceSync, Role } from '../../../api/types'
+import { chartPage } from '../../../test/fixtures/charts'
+import { dashboardPage } from '../../../test/fixtures/dashboards'
 import { readerDatasource } from '../../../test/fixtures/datasources'
 import {
   failedSync,
@@ -16,6 +18,7 @@ import {
 } from '../../../test/fixtures/metadata'
 import { currentUsers } from '../../../test/fixtures/users'
 import { useAuthStore } from '../../../stores/auth'
+import DatasourceAccessPanel from '../DatasourceAccessPanel.vue'
 import DatasourceDetailView from '../DatasourceDetailView.vue'
 
 const api = vi.hoisted(() => ({
@@ -24,6 +27,8 @@ const api = vi.hoisted(() => ({
   listSourceTables: vi.fn(),
   listSourceColumns: vi.fn(),
   previewSourceTable: vi.fn(),
+  getDatasourceAccess: vi.fn(),
+  updateDatasourceAccess: vi.fn(),
 }))
 vi.mock('../../../api/endpoints/datasources', () => api)
 
@@ -43,6 +48,11 @@ vi.mock('vue-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-router')>()),
   useRouter: () => ({ push: ui.push }),
 }))
+
+const lists = vi.hoisted(() => ({ listUsers: vi.fn(), listCharts: vi.fn(), listDashboards: vi.fn() }))
+vi.mock('../../../api/endpoints/users', () => ({ listUsers: lists.listUsers }))
+vi.mock('../../../api/endpoints/charts', () => ({ listCharts: lists.listCharts }))
+vi.mock('../../../api/endpoints/dashboards', () => ({ listDashboards: lists.listDashboards }))
 
 const withSync = (sync: DatasourceSync): Datasource => ({ ...readerDatasource, sync })
 
@@ -417,5 +427,136 @@ describe('DatasourceDetailView: sync (US-16)', () => {
     expect(ui.handleApiError).toHaveBeenCalledWith(err)
     expect(status(w)).toBe('SUCCEEDED')
     expect(w.get('[data-test="sync"]').attributes('disabled')).toBeUndefined()
+  })
+})
+
+describe('DatasourceDetailView: usage grants (US-95)', () => {
+  const settings = (accessMode: 'ALL_EDITORS' | 'GRANTED', version: number) => ({ accessMode, grants: [], version })
+  const modeTag = (w: VueWrapper) => w.get('[data-test="access-mode-tag"]')
+
+  async function openAccessTab(w: VueWrapper): Promise<void> {
+    await w.get('#tab-access').trigger('click')
+    await flushPromises()
+  }
+
+  beforeEach(() => {
+    for (const fn of Object.values(lists)) {
+      fn.mockReset()
+      fn.mockResolvedValue({ items: [], page: 1, size: 100, total: 0 })
+    }
+    api.getDatasourceAccess.mockResolvedValue(settings('ALL_EDITORS', 0))
+  })
+
+  it('ADMIN sees the mode at once; the grants and what is public load when the tab is opened', async () => {
+    const w = await mountView()
+    expect(modeTag(w).text()).toBe('所有编辑者可用')
+    expect(modeTag(w).find('.el-tag--warning').exists()).toBe(true)
+    expect(api.getDatasourceAccess).not.toHaveBeenCalled()
+
+    await openAccessTab(w)
+    expect(api.getDatasourceAccess).toHaveBeenCalledWith(1, expect.any(AbortSignal))
+    expect(w.find('[data-test="access-panel"]').exists()).toBe(true)
+    expect(w.find('[data-test="published-content"]').exists()).toBe(true)
+    w.unmount()
+  })
+
+  // The route is ADMIN only; the page must not show or ask for any of it either.
+  it.each<Role>(['EDITOR', 'VIEWER'])('%s gets no tab, no mode and no request', async (role) => {
+    const w = await mountView(role)
+    expect(w.find('#tab-access').exists()).toBe(false)
+    expect(w.find('[data-test="access-mode-tag"]').exists()).toBe(false)
+    expect(w.find('[data-test="access-panel"]').exists()).toBe(false)
+    expect(w.find('[data-test="published-content"]').exists()).toBe(false)
+    expect(api.getDatasourceAccess).not.toHaveBeenCalled()
+    for (const fn of Object.values(lists)) expect(fn).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
+  it('takes over a saved mode, but not one older than what it shows', async () => {
+    const w = await mountView()
+    await openAccessTab(w)
+    const panel = w.findComponent(DatasourceAccessPanel)
+    panel.vm.$emit('settings', settings('GRANTED', 5))
+    await flushPromises()
+    expect(modeTag(w).text()).toBe('只限指定的编辑者')
+    panel.vm.$emit('settings', settings('ALL_EDITORS', 4))
+    await flushPromises()
+    expect(modeTag(w).text()).toBe('只限指定的编辑者')
+    w.unmount()
+  })
+
+  it('a poll answered from before the save does not bring the old mode back', async () => {
+    vi.useFakeTimers()
+    api.getDatasource.mockResolvedValue(withSync(runningSync))
+    const w = await mountView()
+    await openAccessTab(w)
+    w.findComponent(DatasourceAccessPanel).vm.$emit('settings', settings('GRANTED', 1))
+    api.getDatasource.mockResolvedValue(withSync(succeededSync))
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(status(w)).toBe('SUCCEEDED')
+    expect(modeTag(w).text()).toBe('只限指定的编辑者')
+    w.unmount()
+  })
+
+  describe('what is public is read again (CR-007 §5)', () => {
+    const published = (w: VueWrapper) => w.get('[data-test="published-content"]').text()
+    const reads = () => [lists.listCharts.mock.calls.length, lists.listDashboards.mock.calls.length]
+    const conflict = () => new ApiError(409, { code: 'VERSION_CONFLICT', message: 'x' })
+
+    /** Opens the tab, then an editor saves a chart and a dashboard. */
+    async function openThenPublish(): Promise<VueWrapper> {
+      api.getDatasourceAccess.mockResolvedValue(settings('GRANTED', 0))
+      const w = await mountView()
+      await openAccessTab(w)
+      expect(reads()).toEqual([1, 1])
+      lists.listCharts.mockResolvedValue({ ...chartPage, items: [{ ...chartPage.items[0], name: '新图表' }], total: 1 })
+      lists.listDashboards.mockResolvedValue({
+        ...dashboardPage,
+        items: [{ ...dashboardPage.items[0], name: '新看板' }],
+        total: 1,
+      })
+      expect(published(w)).not.toContain('新图表')
+      return w
+    }
+
+    async function save(w: VueWrapper): Promise<void> {
+      await w.get('[data-test="mode-all"] input').setValue()
+      await w.get('[data-test="access-save"]').trigger('click')
+      await flushPromises()
+    }
+
+    it('after a save: both lists once more, with the new content', async () => {
+      api.updateDatasourceAccess.mockResolvedValue(settings('ALL_EDITORS', 1))
+      const w = await openThenPublish()
+      await save(w)
+      expect(reads()).toEqual([2, 2])
+      expect(published(w)).toContain('新图表')
+      expect(published(w)).toContain('新看板')
+      w.unmount()
+    })
+
+    it.each([
+      ['409', conflict],
+      ['500', () => new ApiError(500, { code: 'INTERNAL_ERROR', message: 'boom' })],
+    ])('not after a save that failed (%s), and no success is reported', async (_, error) => {
+      api.updateDatasourceAccess.mockRejectedValue(error())
+      const w = await openThenPublish()
+      await save(w)
+      expect(api.updateDatasourceAccess).toHaveBeenCalledTimes(1)
+      expect(reads()).toEqual([1, 1])
+      expect(ui.success).not.toHaveBeenCalled()
+      w.unmount()
+    })
+
+    it('when the tab is opened again', async () => {
+      const w = await openThenPublish()
+      await w.get('#tab-schema').trigger('click')
+      expect(reads()).toEqual([1, 1])
+      await openAccessTab(w)
+      expect(reads()).toEqual([2, 2])
+      expect(published(w)).toContain('新图表')
+      expect(published(w)).toContain('新看板')
+      w.unmount()
+    })
   })
 })

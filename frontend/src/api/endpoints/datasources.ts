@@ -50,6 +50,25 @@ export function deleteDatasource(id: DatasourceId): Promise<SuccessResponse<'del
   return request<SuccessResponse<'deleteDatasource'>>('DELETE', `/datasources/${id}`)
 }
 
+/** GET /api/datasources/{id}/access (operationId `getDatasourceAccess`, US-95). ADMIN only; the grants are not paged. */
+export function getDatasourceAccess(
+  id: DatasourceId,
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'getDatasourceAccess'>> {
+  return request<SuccessResponse<'getDatasourceAccess'>>('GET', `/datasources/${id}/access`, { signal })
+}
+
+/**
+ * PUT /api/datasources/{id}/access (operationId `updateDatasourceAccess`). ADMIN only. Replaces the mode and the
+ * whole list; `version` is the one of the datasource.
+ */
+export function updateDatasourceAccess(
+  id: DatasourceId,
+  body: RequestBody<'updateDatasourceAccess'>,
+): Promise<SuccessResponse<'updateDatasourceAccess'>> {
+  return request<SuccessResponse<'updateDatasourceAccess'>>('PUT', `/datasources/${id}/access`, { body })
+}
+
 /**
  * POST /api/datasources/{id}/sync (operationId `syncDatasourceMetadata`). Runs synchronously (up to
  * 120 s) and resolves with the sync status: 200 also when the sync failed (`FAILED`) or another one
