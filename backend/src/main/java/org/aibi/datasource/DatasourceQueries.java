@@ -18,6 +18,7 @@ import org.aibi.datasource.api.ConnectionIdentity;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.api.DatasourceAccessMode;
 import org.aibi.datasource.api.DatasourceSummary;
+import org.aibi.datasource.api.UsableDatasources;
 import org.aibi.datasource.connect.StoredTarget;
 import org.aibi.datasource.privilege.PrivilegeLevel;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -47,12 +48,25 @@ class DatasourceQueries {
         this.jdbc = jdbc;
     }
 
-    /** PRD §2.6; {@code q} matches the name. Rows carry no ciphertext. */
-    PageResult<Datasource> list(PageQuery query) {
-        return Paging.from("datasource", COLUMNS)
-                .search(query.q(), "name")
-                .build(query)
-                .fetch(jdbc, DatasourceQueries::row);
+    /**
+     * PRD §2.6; {@code q} matches the name. Rows carry no ciphertext.
+     *
+     * @param usable     the only ones to list and to count in {@code total} (US-95)
+     * @param accessMode {@code null} for both
+     */
+    PageResult<Datasource> list(PageQuery query, UsableDatasources usable, DatasourceAccessMode accessMode) {
+        Paging paging = Paging.from("datasource", COLUMNS).search(query.q(), "name");
+        switch (usable) {
+            case UsableDatasources.All all -> {
+                // no condition
+            }
+            // The array is one parameter, not the list of them.
+            case UsableDatasources.Only only -> paging.where("id = ANY (?)", (Object) only.ids().toArray(Long[]::new));
+        }
+        if (accessMode != null) {
+            paging.where("access_mode = ?", accessMode.name());
+        }
+        return paging.build(query).fetch(jdbc, DatasourceQueries::row);
     }
 
     /** Names are unique ignoring case (PRD §2.8, {@code uq_datasource_name_lower}). */

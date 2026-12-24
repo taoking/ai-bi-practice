@@ -35,6 +35,7 @@ import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.Role;
 import org.aibi.datasource.api.ConnectionIdentity;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.datasource.api.DatasourceAccess;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.api.DatasourceSummary;
@@ -72,7 +73,8 @@ class MetadataSyncServiceTest {
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
     private final AuditRecorder recorder = mock(AuditRecorder.class);
     private final MetadataSyncService service = new MetadataSyncService(catalog, reader, queries, executor,
-            new MetadataSyncProperties(120, 5000), new TransactionTemplate(transactions), Clock.systemUTC(), recorder);
+            new MetadataSyncProperties(120, 5000), new TransactionTemplate(transactions), Clock.systemUTC(), recorder,
+            mock(DatasourceAccess.class));
 
     @BeforeEach
     void setUp() {

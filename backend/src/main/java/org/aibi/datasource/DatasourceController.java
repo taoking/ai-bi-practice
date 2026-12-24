@@ -1,11 +1,7 @@
 package org.aibi.datasource;
 
-import java.util.List;
-
 import jakarta.validation.Valid;
 
-import org.aibi.common.error.FieldErrorItem;
-import org.aibi.common.error.ValidationFailedException;
 import org.aibi.common.security.AdminOnly;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.EditorOrAdmin;
@@ -44,19 +40,13 @@ public class DatasourceController {
         this.service = service;
     }
 
-    /**
-     * {@code listDatasources}. {@code accessMode} is in the contract but not implemented yet (CR-007, #485): refused,
-     * never ignored, since an unfiltered {@code total} would be taken for the filtered one.
-     */
+    /** {@code listDatasources}: an EDITOR only sees the ones they may use (US-95). */
     @EditorOrAdmin
     @GetMapping("/api/datasources")
     PageResult<DatasourceResponse> list(@SortWhitelist(DatasourceSort.class) PageQuery query,
-            @RequestParam(name = "accessMode", required = false) DatasourceAccessMode accessMode) {
-        if (accessMode != null) {
-            throw new ValidationFailedException(List.of(new FieldErrorItem("accessMode", FieldErrorItem.INVALID_VALUE,
-                    "暂不支持按使用范围筛选")));
-        }
-        return service.list(query);
+            @RequestParam(name = "accessMode", required = false) DatasourceAccessMode accessMode,
+            @AuthenticationPrincipal CurrentUser user) {
+        return service.list(query, accessMode, user);
     }
 
     /** {@code createDatasource}: 201. */
@@ -71,8 +61,8 @@ public class DatasourceController {
     /** {@code getDatasource}. */
     @EditorOrAdmin
     @GetMapping("/api/datasources/{id}")
-    DatasourceResponse get(@PathVariable("id") long id) {
-        return service.get(id);
+    DatasourceResponse get(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
+        return service.get(id, user);
     }
 
     /** {@code updateDatasource}. */

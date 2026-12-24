@@ -801,26 +801,7 @@ class DatasourceIT {
         assertThat(JSON.readTree(works.body()).get("success").asBoolean()).isTrue();
     }
 
-    // ---- access (US-95): in the contract, refused until #485 ---------------------------------------
-
-    /** Refused loudly and without a trace: a datasource must never look restricted while grants are not enforced. */
-    @ParameterizedTest
-    @ValueSource(strings = {"GRANTED", "ALL_EDITORS"})
-    void accessUpdateIsRefusedAndChangesNothing(String accessMode) throws Exception {
-        long id = createReader();
-        long editorId = createUser("EDITOR");
-        Map<String, Object> before = row(id);
-        long auditRows = auditRows(id);
-
-        HttpResponse<String> response = admin.send(put("/api/datasources/" + id + "/access",
-                Map.of("accessMode", accessMode, "userIds", List.of(editorId), "version", version(id))));
-
-        assertFieldError(response, "accessMode", "INVALID_VALUE");
-        assertThat(JSON.readTree(response.body()).at("/fieldErrors/0/message").asString()).contains("暂不支持");
-        assertThat(row(id)).isEqualTo(before);
-        assertThat(jdbc.sql("SELECT count(*) FROM datasource_grant").query(Long.class).single()).isZero();
-        assertThat(auditRows(id)).isEqualTo(auditRows);
-    }
+    // ---- access (US-95); everything else is in access.DatasourceAccessIT -----------------------------
 
     @Test
     void accessUpdateChecksTheBodyLikeTheContract() throws Exception {
@@ -836,26 +817,6 @@ class DatasourceIT {
                 "userIds[0]", null);
     }
 
-    @Test
-    void accessReadIsRefusedAndAdminOnly() throws Exception {
-        String path = "/api/datasources/" + createReader() + "/access";
-
-        HttpResponse<String> response = admin.send(get(path));
-
-        assertError(response, 400, "BAD_REQUEST");
-        assertThat(JSON.readTree(response.body()).get("message").asString()).contains("暂不支持");
-        assertError(loginAs(createUser("EDITOR")).send(get(path)), 403, "FORBIDDEN");
-        assertError(loginAs(createUser("VIEWER")).send(get(path)), 403, "FORBIDDEN");
-    }
-
-    /** An ignored filter would answer the total of all datasources. */
-    @Test
-    void listRefusesTheAccessModeFilter() throws Exception {
-        assertFieldError(admin.send(get("/api/datasources?accessMode=ALL_EDITORS")), "accessMode", "INVALID_VALUE");
-        assertError(admin.send(get("/api/datasources?accessMode=NOPE")), 400, "BAD_REQUEST");
-    }
-
-    /** No endpoint stores GRANTED yet, so the row is changed directly. */
     @Test
     void storedAccessModeIsShownAndKeptByOtherUpdates() throws Exception {
         String name = uniqueName();
@@ -1039,11 +1000,6 @@ class DatasourceIT {
 
     private static Map<String, Object> accessBody(String accessMode, long version) {
         return Map.of("accessMode", accessMode, "userIds", List.of(), "version", version);
-    }
-
-    private long auditRows(long datasourceId) {
-        return jdbc.sql("SELECT count(*) FROM audit_log WHERE target_type = 'DATASOURCE' AND target_id = ?")
-                .param(datasourceId).query(Long.class).single();
     }
 
     private long datasourceCount() {

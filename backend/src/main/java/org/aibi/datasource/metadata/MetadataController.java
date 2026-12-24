@@ -5,9 +5,11 @@ import java.util.List;
 import jakarta.validation.constraints.Pattern;
 
 import org.aibi.common.security.AdminOnly;
+import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.EditorOrAdmin;
 import org.aibi.common.validation.CodePointLength;
 import org.aibi.common.validation.TrimmedLength;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -47,8 +49,9 @@ class MetadataController {
             @RequestParam(name = "q", required = false)
             @TrimmedLength(min = 0, max = 64, message = "最长 64 个字符") String q,
             @RequestParam(name = "schema", required = false)
-            @CodePointLength(max = MAX_NAME_LENGTH, message = "最长 255 个字符") String schema) {
-        return service.tables(id, q, schema);
+            @CodePointLength(max = MAX_NAME_LENGTH, message = "最长 255 个字符") String schema,
+            @AuthenticationPrincipal CurrentUser user) {
+        return service.tables(id, q, schema, user);
     }
 
     /** Missing names are BAD_REQUEST. Invalid names fail validation before the role check. */
@@ -58,7 +61,8 @@ class MetadataController {
             @RequestParam("schema") @CodePointLength(min = 1, max = MAX_NAME_LENGTH)
             @Pattern(regexp = "[^\\x00]*", message = "不能包含空字符") String schema,
             @RequestParam("table") @CodePointLength(min = 1, max = MAX_NAME_LENGTH)
-            @Pattern(regexp = "[^\\x00]*", message = "不能包含空字符") String table) {
-        return service.columns(id, schema, table);
+            @Pattern(regexp = "[^\\x00]*", message = "不能包含空字符") String table,
+            @AuthenticationPrincipal CurrentUser user) {
+        return service.columns(id, schema, table, user);
     }
 }

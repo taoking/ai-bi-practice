@@ -19,6 +19,8 @@ import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.LogSafeExceptions;
 import org.aibi.common.error.NotFoundDetails;
+import org.aibi.common.security.CurrentUser;
+import org.aibi.datasource.api.DatasourceAccess;
 import org.aibi.datasource.api.DatasourceCatalog;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.api.DatasourceSummary;
@@ -60,10 +62,11 @@ public class MetadataSyncService {
     private final TransactionTemplate transactions;
     private final Clock clock;
     private final AuditRecorder recorder;
+    private final DatasourceAccess access;
 
     MetadataSyncService(DatasourceCatalog catalog, SourceMetadataReader reader, SourceTableQueries queries,
             MetadataSyncExecutor executor, MetadataSyncProperties properties, TransactionTemplate transactions,
-            Clock clock, AuditRecorder recorder) {
+            Clock clock, AuditRecorder recorder, DatasourceAccess access) {
         this.catalog = catalog;
         this.reader = reader;
         this.queries = queries;
@@ -72,6 +75,7 @@ public class MetadataSyncService {
         this.transactions = transactions;
         this.clock = clock;
         this.recorder = recorder;
+        this.access = access;
     }
 
     // ---- sync -----------------------------------------------------------------------------------
@@ -277,13 +281,14 @@ public class MetadataSyncService {
 
     /**
      * openapi {@code listSourceTables}: tables and views of the last successful sync, not paged; empty when never
-     * synced.
+     * synced. 404 → 403 {@code DATASOURCE_NOT_GRANTED}.
      *
      * @param q      already validated (≤ 64 characters after stripping); blank = no search
      * @param schema already validated; null = all schemas
      */
-    public SourceTables.TableList tables(long datasourceId, String q, String schema) {
+    public SourceTables.TableList tables(long datasourceId, String q, String schema, CurrentUser user) {
         requireDatasource(datasourceId);
+        access.requireUsable(user, datasourceId);
         String search = q == null || q.isBlank() ? null : q.strip();
         // PostgreSQL cannot compare text containing NUL, and no synced schema name has one.
         List<SourceTables.Table> items = schema != null && schema.indexOf('\u0000') >= 0
@@ -294,11 +299,13 @@ public class MetadataSyncService {
 
     /**
      * openapi {@code listSourceColumns}: columns of one table in ordinal order. Schema and table match exactly
-     * (case-sensitive). 404 {@code DATASOURCE} before 404 {@code TABLE}.
+     * (case-sensitive). 404 {@code DATASOURCE} → 403 {@code DATASOURCE_NOT_GRANTED} → 404 {@code TABLE}: without a
+     * grant the answer does not tell whether the table exists.
      */
-    public List<SourceTables.Column> columns(long datasourceId, String schema, String table) {
+    public List<SourceTables.Column> columns(long datasourceId, String schema, String table, CurrentUser user) {
         SourceTableQueries.ColumnLookup result = queries.lookupColumns(datasourceId, schema, table)
                 .orElseThrow(MetadataSyncService::datasourceNotFound);
+        access.requireUsable(user, datasourceId);
         if (!result.tableFound()) {
             throw new ApiException(ErrorCode.NOT_FOUND, "表不在元数据里，请先同步元数据",
                     new NotFoundDetails(NotFoundDetails.ResourceType.TABLE));
