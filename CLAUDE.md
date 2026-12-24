@@ -69,4 +69,4 @@ G1（2026-11-30）定的，详见 [docs/02-规划/版本规划.md](docs/02-规�
 - 文档链接检查：`python3 scripts/check_links.py`
 
 ## 本机 Docker 镜像（2026-12-18）
-仅长期保留开发项目 `aibi` 的前后端镜像和开发依赖。E2E 用独立项目，调试结束取消 `E2E_KEEP`，用相同的 `E2E_PROJECT` 执行 `cd e2e && npm run env:down`。发布验证、临时构建完成后，核对本次创建的镜像标签和容器引用，按标签删除未使用的临时镜像。不要全局清理，不删共享镜像、其他项目资源或开发数据卷。
+仅长期保留开发项目 `aibi` 的前后端镜像和开发依赖。E2E 用独立项目，调试结束取消 `E2E_KEEP`，用相同的 `E2E_PROJECT` 执行 `cd e2e && npm run env:down`。发布验证也用 `aibi-e2e-` 开头的项目名并叠加 `docker-compose.e2e.yml`，同样这样清理；`.claude/settings.json` 禁止直接执行 `docker compose … down`（带 `-p`、`-f` 也一样，#498）。发布验证、临时构建完成后，核对本次创建的镜像标签和容器引用，按标签删除未使用的临时镜像。不要全局清理，不删共享镜像、其他项目资源或开发数据卷。

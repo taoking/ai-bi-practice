@@ -82,7 +82,7 @@ E2E_PIVOT_SAMPLES=40 npm test -- --project=chromium tests/pivot.spec.ts --grep "
 - docker 列不出容器或卷（daemon 出错、兼容层不支持过滤或格式）→ 退出码 4，不执行任何 compose 命令。"列不出来"不等于"项目不存在"。
 - 用例只访问 `http://localhost:<E2E_HTTP_PORT>`，不提供改地址的变量，避免绕过上面的校验指向开发环境。
 - `env.sh up` 失败（构建失败、`--wait` 超时）时，`run.sh` 先打印 `compose ps` 和各容器最后 200 行日志，再删环境。
-- 只用带 `-p` 的 `docker compose down -v`。不按名字删卷、不 prune、不对数据库执行 `TRUNCATE` / `DROP`。
+- 脚本内部只用带 `-p` 的 `docker compose down -v`；人和 agent 清理环境用 `npm run env:down`，agent 直接执行 `docker compose … down` 会被 `.claude/settings.json` 拒绝（#498）。不按名字删卷、不 prune、不对数据库执行 `TRUNCATE` / `DROP`。
 - 用例里需要 docker 时（重启后端、查元数据库）一律经 `env.sh compose ...`，同样先过这两道校验。
 
 隔离验收（两个临时项目互不影响、`E2E_PROJECT=aibi` 退出码 2、不带覆盖文件的项目退出码 3、docker 列表失败时不调 compose）：`bash scripts/verify-isolation.sh`。改了 `env.sh`、compose 文件或覆盖文件后重跑一次，结果贴进 PR。

@@ -13,8 +13,7 @@
 #   BI_HTTP_PORT=$E2E_HTTP_PORT docker compose -p aibi-e2e-release -f docker-compose.yml \
 #     -f docker-compose.e2e.yml -f docker-compose.release.yml --env-file e2e/.env.e2e up -d --wait
 #   (cd e2e && npx playwright test tests/release-smoke.local.spec.ts --project chromium)
-#   docker compose -p aibi-e2e-release -f docker-compose.yml -f docker-compose.e2e.yml \
-#     -f docker-compose.release.yml --env-file e2e/.env.e2e down -v
+#   (cd e2e && E2E_PROJECT=aibi-e2e-release npm run env:down)
 services:
   frontend:
     build: !reset null
