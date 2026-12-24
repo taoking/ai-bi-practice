@@ -26,6 +26,7 @@ tools: Read, Grep, Glob, Write, Edit, Bash
 - 不改 `backend/`、`frontend/` 的业务代码。
 - `sample-data/` 归 QA 维护（《架构》§5.4）；改数据要同步改期望值文件。
 - 不因为想让用例通过而放宽断言。
+- 测试环境一律用 `aibi-e2e-` 开头的项目名，只用 `E2E_PROJECT=<项目名> npm run env:down` 清理，不直接执行 `docker compose … down`（settings 已禁止，#498）。
 - 不推 `main`，只推自己的分支、提 PR；不合并 PR。
 - 环境起不来属于阻塞，直接在交回摘要里报告。
 

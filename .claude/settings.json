@@ -36,6 +36,8 @@
       "Bash(git push -f:*)",
       "Bash(git push origin main:*)",
       "Bash(docker compose down:*)",
+      "Bash(docker compose * down)",
+      "Bash(docker compose * down *)",
       "Bash(gh repo delete:*)"
     ]
   }
