@@ -51,6 +51,11 @@ class DatasetAccessIT {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final AtomicInteger SEQUENCE = new AtomicInteger();
+    /**
+     * Of every name written here. Other tests on the same database search by "contains" ({@code q}), so it must not
+     * contain what they search for, such as {@code access-1}, nor be part of their names.
+     */
+    private static final String PREFIX = "t487-";
     private static final String PASSWORD = "Pass-word-1";
     private static final long MISSING = 999_999_999L;
     private static final String NOT_GRANTED_MESSAGE = "你没有这个数据源的使用授权，请联系管理员";
@@ -358,7 +363,7 @@ class DatasetAccessIT {
         JsonNode body = JSON.readTree(response.body());
         assertThat(body.get("message").asString()).isEqualTo(NOT_GRANTED_MESSAGE);
         assertThat(body.has("details")).isFalse();
-        assertThat(response.body()).doesNotContain("dsaccess-", "orders");
+        assertThat(response.body()).doesNotContain(PREFIX, "orders");
         assertThat(state(datasource)).isEqualTo(before);
     }
 
@@ -373,7 +378,7 @@ class DatasetAccessIT {
     }
 
     private static String uniqueName() {
-        return "dsaccess-" + SEQUENCE.incrementAndGet();
+        return PREFIX + SEQUENCE.incrementAndGet();
     }
 
     private long insertUser(Role role) {
