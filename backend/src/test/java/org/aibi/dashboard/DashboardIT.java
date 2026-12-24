@@ -420,10 +420,8 @@ class DashboardIT {
         // Disallowed sort field -> 400 VALIDATION_FAILED
         assertError(admin.send(get("/api/dashboards?sort=ownerId,asc")), 400, "VALIDATION_FAILED");
 
-        // In the contract, not implemented yet (CR-007, #489): refused, never answered with an unfiltered list.
+        // Only with datasourceId, see DashboardAccessIT.
         assertThat(page1.at("/items/0").has("datasourceUsage")).isFalse();
-        assertValidationError(admin.send(get("/api/dashboards?datasourceId=1")), "datasourceId", "INVALID_VALUE");
-        assertError(admin.send(get("/api/dashboards?datasourceId=0")), 400, "VALIDATION_FAILED");
     }
 
     // ---- 5. US-73 optimistic locking & concurrent updates --------------------------------------

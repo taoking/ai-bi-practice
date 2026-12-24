@@ -1,6 +1,7 @@
 package org.aibi.dashboard;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -13,11 +14,16 @@ import org.aibi.chart.api.ChartDirectory;
 import org.aibi.chart.api.ChartSummary;
 import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.ValidationFailedException;
+import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
 import org.aibi.common.type.JsonNumbers;
+import org.aibi.dataset.api.DatasetDirectory;
 import org.aibi.query.spec.ChartSpec;
 import org.aibi.query.spec.SpecValidator;
 import org.aibi.query.spi.DatasetLookup;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import tools.jackson.databind.JsonNode;
@@ -27,9 +33,15 @@ import tools.jackson.databind.JsonNode;
  * {@code DashboardWriteFields}, {@code DashboardLayoutItem}, {@code DashboardFilter}, 数据模型 §5.2, §5.3).
  *
  * <p>Runs inside the service after role, 404, ownership, and optimistic-lock version checks (架构 §2.5.1, PRD §2.5).
+ *
+ * <p>Also refuses filters and cross filters that open new data of a datasource the EDITOR may not use (PRD US-95, 架构
+ * §2.14.4), as {@code NOT_GRANTED}. That item then gets no other error: its other errors would tell which fields the
+ * dataset has and of what type.
  */
 @Component
 class DashboardValidator {
+
+    private static final Logger log = LoggerFactory.getLogger(DashboardValidator.class);
 
     static final int GRID_COLUMNS = 12;
     static final String DUPLICATE = "DUPLICATE";
@@ -37,11 +49,14 @@ class DashboardValidator {
 
     private final ChartDirectory charts;
     private final DatasetLookup datasets;
+    private final DatasetDirectory datasetDirectory;
     private final CrossFilterFields crossFilterFields;
 
-    DashboardValidator(ChartDirectory charts, DatasetLookup datasets, CrossFilterFields crossFilterFields) {
+    DashboardValidator(ChartDirectory charts, DatasetLookup datasets, DatasetDirectory datasetDirectory,
+            CrossFilterFields crossFilterFields) {
         this.charts = charts;
         this.datasets = datasets;
+        this.datasetDirectory = datasetDirectory;
         this.crossFilterFields = crossFilterFields;
     }
 
@@ -58,11 +73,14 @@ class DashboardValidator {
     }
 
     /**
-     * @param storedLayout the layout being replaced, whose {@code crossFilter.fields} may be kept although the chart
-     *                     has changed since; empty for a new dashboard
+     * @param storedLayout  the layout being replaced, whose {@code crossFilter.fields} may be kept although the chart
+     *                      has changed since; empty for a new dashboard
+     * @param storedFilters the filters being replaced; empty for a new dashboard
+     * @param user          who saves
      */
     Validated validate(List<DashboardRequests.LayoutItemInput> layoutInput,
-            List<DashboardRequests.FilterInput> filtersInput, List<DashboardLayoutItem> storedLayout) {
+            List<DashboardRequests.FilterInput> filtersInput, List<DashboardLayoutItem> storedLayout,
+            List<DashboardFilter> storedFilters, CurrentUser user) {
         List<DashboardRequests.LayoutItemInput> rawLayout = layoutInput == null ? List.of() : layoutInput;
         List<DashboardRequests.FilterInput> rawFilters = filtersInput == null ? List.of() : filtersInput;
 
@@ -100,23 +118,66 @@ class DashboardValidator {
         Map<Long, CrossFilterFields.Source> crossFilterSources = crossFilterFields.load(
                 CrossFilterFields.sourceIds(normalizedLayout).stream()
                         .filter(chartSummaries::containsKey).distinct().toList());
-        for (int i = 0; i < rawLayout.size(); i++) {
-            if (rawLayout.get(i).crossFilter() != null) {
-                checkCrossFilter("layout[" + i + "].crossFilter", rawLayout.get(i), layoutChartIds,
-                        crossFilterSources, storedLayout, errors);
+
+        // What exists comes first, then the grant, and only then the fields.
+        Map<Long, DatasetLookup.Dataset> datasetCache = new HashMap<>();
+        for (DashboardRequests.FilterInput f : rawFilters) {
+            datasetCache.computeIfAbsent(f.datasetId(), id -> datasets.find(id).orElse(null));
+        }
+        Set<Long> usedDatasets = new HashSet<>(datasetCache.keySet());
+        crossFilterSources.values().forEach(source -> usedDatasets.add(source.datasetId()));
+        Set<Long> closedDatasets = withoutGrant(user, usedDatasets);
+        Set<Long> refusedDatasets = new LinkedHashSet<>();
+        StoredConditions stored = new StoredConditions(storedLayout, storedFilters);
+        Map<Long, Long> datasetByChart = new HashMap<>();
+        for (long chartId : layoutChartIds) {
+            if (chartSummaries.containsKey(chartId)) {
+                datasetByChart.put(chartId, chartSummaries.get(chartId).datasetId());
             }
+        }
+
+        for (int i = 0; i < rawLayout.size(); i++) {
+            DashboardRequests.LayoutItemInput item = rawLayout.get(i);
+            if (item.crossFilter() == null) {
+                continue;
+            }
+            String path = "layout[" + i + "].crossFilter";
+            // A missing chart is reported on chartId already.
+            CrossFilterFields.Source source = crossFilterSources.get(item.chartId());
+            if (source != null && closedDatasets.contains(source.datasetId())) {
+                FieldErrorItem refusal = stored.refuseCrossFilter(path, item.chartId(), source.datasetId(),
+                        Set.copyOf(dimensions(item.crossFilter())), item.crossFilter().excludedChartIds(),
+                        datasetByChart);
+                if (refusal != null) {
+                    errors.add(refusal);
+                    refusedDatasets.add(source.datasetId());
+                    continue;
+                }
+            }
+            checkCrossFilter(path, item, layoutChartIds, source, stored, errors);
         }
 
         // ---- 2. Filters validation ----
         List<DashboardFilter> normalizedFilters = new ArrayList<>(rawFilters.size());
         Set<String> seenFilterIds = new HashSet<>();
-        Map<Long, DatasetLookup.Dataset> datasetCache = new HashMap<>();
 
         for (int i = 0; i < rawFilters.size(); i++) {
             DashboardRequests.FilterInput f = rawFilters.get(i);
             String prefix = "filters[" + i + "]";
 
-            if (!seenFilterIds.add(f.id())) {
+            boolean duplicateId = !seenFilterIds.add(f.id());
+
+            DatasetLookup.Dataset dataset = datasetCache.get(f.datasetId());
+            if (dataset != null && closedDatasets.contains(dataset.id())) {
+                FieldErrorItem refusal = stored.refuseFilter(prefix, f, datasetByChart);
+                if (refusal != null) {
+                    errors.add(refusal);
+                    refusedDatasets.add(dataset.id());
+                    continue;
+                }
+            }
+
+            if (duplicateId) {
                 errors.add(new FieldErrorItem(prefix + ".id", DUPLICATE, "筛选器 ID 不能重复"));
             }
 
@@ -133,8 +194,6 @@ class DashboardValidator {
                 }
             }
 
-            DatasetLookup.Dataset dataset = datasetCache.computeIfAbsent(f.datasetId(),
-                    id -> datasets.find(id).orElse(null));
             if (dataset == null) {
                 errors.add(new FieldErrorItem(prefix + ".datasetId", NOT_FOUND, "数据集不存在"));
                 continue;
@@ -171,11 +230,31 @@ class DashboardValidator {
                     normalizedDefaults));
         }
 
+        logRefusals(refusedDatasets);
         if (!errors.isEmpty()) {
             throw new ValidationFailedException(errors);
         }
         return new Validated(List.copyOf(normalizedLayout), List.copyOf(normalizedFilters), chartSummaries,
                 crossFilterSources);
+    }
+
+    /** Those of {@code datasetIds} the user may not use; none for an ADMIN. */
+    private Set<Long> withoutGrant(CurrentUser user, Collection<Long> datasetIds) {
+        if (user.role() == Role.ADMIN || datasetIds.isEmpty()) {
+            return Set.of();
+        }
+        Set<Long> closed = new HashSet<>(datasetIds);
+        closed.removeAll(datasetDirectory.findUsable(user, datasetIds));
+        return closed;
+    }
+
+    /** One line per datasource, in the format of the other modules (架构 §2.14.6); who: the userId of the MDC. */
+    private void logRefusals(Set<Long> datasetIds) {
+        datasetIds.stream()
+                .flatMap(id -> datasets.find(id).stream())
+                .map(DatasetLookup.Dataset::datasourceId)
+                .distinct()
+                .forEach(id -> log.info("datasource.access_denied datasourceId={} entry=-", id));
     }
 
     /** {@code stale} is computed when reading and never stored. */
@@ -196,10 +275,11 @@ class DashboardValidator {
      * US-64, 架构 §2.6.6: the fields are either what the owner just saw (the chart's clickable dimensions now) or what
      * the owner confirmed earlier (stored for this chart on this dashboard), so that a card with a suspended cross
      * filter can still be moved. Chart types that cannot be a source have no clickable dimensions.
+     *
+     * @param source {@code null} when the chart does not exist, which is reported on {@code chartId}
      */
     private static void checkCrossFilter(String path, DashboardRequests.LayoutItemInput item, Set<Long> layoutChartIds,
-            Map<Long, CrossFilterFields.Source> sources, List<DashboardLayoutItem> storedLayout,
-            List<FieldErrorItem> errors) {
+            CrossFilterFields.Source source, StoredConditions stored, List<FieldErrorItem> errors) {
         long chartId = item.chartId();
         List<ChartSpec.Dimension> fields = dimensions(item.crossFilter());
         Set<ChartSpec.Dimension> distinctFields = new HashSet<>();
@@ -208,10 +288,7 @@ class DashboardValidator {
                 errors.add(new FieldErrorItem(path + ".fields[" + j + "]", DUPLICATE, "联动字段不能重复"));
             }
         }
-        // A missing chart is reported on chartId already.
-        CrossFilterFields.Source source = sources.get(chartId);
-        if (source != null && !source.hasFields(distinctFields)
-                && !isStoredFor(chartId, distinctFields, storedLayout)) {
+        if (source != null && !source.hasFields(distinctFields) && !stored.hasCrossFilter(chartId, distinctFields)) {
             errors.add(new FieldErrorItem(path + ".fields", FieldErrorItem.INVALID_VALUE,
                     source.fields().isEmpty() ? "这张图表没有可以联动的维度" : "联动字段与图表当前的维度不一致，请重新开启联动"));
         }
@@ -227,13 +304,6 @@ class DashboardValidator {
                 errors.add(new FieldErrorItem(field, NOT_FOUND, "排除的图表不在当前布局中"));
             }
         }
-    }
-
-    private static boolean isStoredFor(long chartId, Set<ChartSpec.Dimension> fields,
-            List<DashboardLayoutItem> storedLayout) {
-        return storedLayout.stream()
-                .filter(stored -> stored.chartId() == chartId && stored.crossFilter() != null)
-                .anyMatch(stored -> fields.equals(Set.copyOf(stored.crossFilter().fields())));
     }
 
     private static boolean checkFilterTypeCompatibility(String prefix, DashboardFilterType filterType, boolean multiple,

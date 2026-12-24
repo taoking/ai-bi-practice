@@ -5,6 +5,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.Optional;
+import java.util.Set;
 
 import org.aibi.common.persistence.Paging;
 import org.aibi.common.web.PageQuery;
@@ -41,12 +42,32 @@ class DashboardQueries {
             Instant updatedAt) {
     }
 
-    /** PRD §2.6, US-70; {@code q} matches the dashboard name. */
-    PageResult<SummaryRow> list(PageQuery query) {
-        return Paging.from("dashboard", LIST_COLUMNS)
-                .search(query.q(), "name")
-                .build(query)
-                .fetch(jdbc, DashboardQueries::summaryRow);
+    /**
+     * What the dashboards of a filtered list have at least one of; either set may be empty, which matches nothing.
+     *
+     * @param datasetIds a filter on one of these datasets, with or without a chart on the dashboard
+     * @param chartIds   one of these charts as a cross filter source, suspended or not
+     */
+    record Publishing(Set<Long> datasetIds, Set<Long> chartIds) {
+    }
+
+    /**
+     * PRD §2.6, US-70; {@code q} matches the dashboard name.
+     *
+     * @param publishing {@code null} = all dashboards
+     */
+    PageResult<SummaryRow> list(PageQuery query, Publishing publishing) {
+        Paging paging = Paging.from("dashboard", LIST_COLUMNS).search(query.q(), "name");
+        if (publishing != null) {
+            paging.where("""
+                    EXISTS (SELECT 1 FROM dashboard_filter_usage u
+                             WHERE u.dashboard_id = dashboard.id AND u.dataset_id = ANY (?))
+                    OR EXISTS (SELECT 1 FROM jsonb_array_elements(layout) item
+                                WHERE jsonb_typeof(item -> 'crossFilter') = 'object'
+                                  AND (item ->> 'chartId')::bigint = ANY (?))""",
+                    publishing.datasetIds().toArray(Long[]::new), publishing.chartIds().toArray(Long[]::new));
+        }
+        return paging.build(query).fetch(jdbc, DashboardQueries::summaryRow);
     }
 
     /** The current version, empty when the dashboard is gone (for {@code OptimisticLocks}). */

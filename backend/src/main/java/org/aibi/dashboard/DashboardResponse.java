@@ -100,8 +100,7 @@ record DashboardResponse(
     /**
      * openapi {@code DashboardSummary}: one item of {@code GET /api/dashboards}.
      *
-     * @param datasourceUsage only present when the list is filtered by {@code datasourceId}, so always {@code null}
-     *                        until that is implemented (CR-007, #489)
+     * @param datasourceUsage only present when the list is filtered by {@code datasourceId}, otherwise {@code null}
      */
     record Summary(
             long id,
@@ -115,13 +114,13 @@ record DashboardResponse(
             Instant createdAt,
             Instant updatedAt) {
 
-        static Summary from(DashboardQueries.SummaryRow row, String ownerName) {
+        static Summary from(DashboardQueries.SummaryRow row, String ownerName, DatasourceUsage datasourceUsage) {
             return new Summary(
                     row.id(),
                     row.name(),
                     row.description(),
                     row.chartCount(),
-                    null,
+                    datasourceUsage,
                     row.ownerId(),
                     ownerName == null ? "" : ownerName,
                     row.version(),

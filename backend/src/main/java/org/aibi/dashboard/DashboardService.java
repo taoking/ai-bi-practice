@@ -29,6 +29,7 @@ import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
+import org.aibi.dataset.api.DatasetDirectory;
 import org.aibi.query.QueryService;
 import org.aibi.query.request.ChartQuery;
 import org.aibi.query.request.ExtraFilter;
@@ -78,6 +79,7 @@ public class DashboardService {
     private final CrossFilterResolver crossFilterResolver;
     private final CrossFilterFields crossFilterFields;
     private final ChartDirectory charts;
+    private final DatasetDirectory datasets;
     private final UserDirectory users;
     private final QueryService queryService;
     private final OwnershipGuard ownership;
@@ -87,7 +89,7 @@ public class DashboardService {
     DashboardService(DashboardRepository repository, DashboardQueries queries, DashboardUsageWriter usageWriter,
             DashboardValidator validator, FilterValueResolver filterValueResolver,
             CrossFilterResolver crossFilterResolver, CrossFilterFields crossFilterFields, ChartDirectory charts,
-            UserDirectory users, QueryService queryService, OwnershipGuard ownership, Clock clock,
+            DatasetDirectory datasets, UserDirectory users, QueryService queryService, OwnershipGuard ownership, Clock clock,
             AuditRecorder audit) {
         this.repository = repository;
         this.queries = queries;
@@ -97,6 +99,7 @@ public class DashboardService {
         this.crossFilterResolver = crossFilterResolver;
         this.crossFilterFields = crossFilterFields;
         this.charts = charts;
+        this.datasets = datasets;
         this.users = users;
         this.queryService = queryService;
         this.ownership = ownership;
@@ -104,14 +107,49 @@ public class DashboardService {
         this.audit = audit;
     }
 
-    /** PRD §2.6, US-60, US-70; {@code ownerName} costs one extra query per page (ADR-005 rule 10). */
+    /**
+     * PRD §2.6, US-60, US-70; {@code ownerName} costs one extra query per page (ADR-005 rule 10).
+     *
+     * @param datasourceId only dashboards with a filter or cross filter on this datasource, each with what it has of
+     *                     them (US-95, 架构 §2.14.2); {@code null} = all, without that
+     */
     @Transactional(readOnly = true)
-    public PageResult<DashboardResponse.Summary> list(PageQuery query) {
-        PageResult<DashboardQueries.SummaryRow> page = queries.list(query);
+    public PageResult<DashboardResponse.Summary> list(PageQuery query, Long datasourceId) {
+        DashboardQueries.Publishing publishing = datasourceId == null ? null : publishing(datasourceId);
+        PageResult<DashboardQueries.SummaryRow> page = queries.list(query, publishing);
         List<DashboardQueries.SummaryRow> rows = page.items();
         Map<Long, String> owners = users.findDisplayNames(
                 rows.stream().map(DashboardQueries.SummaryRow::ownerId).distinct().toList());
-        return page.map(row -> DashboardResponse.Summary.from(row, owners.get(row.ownerId())));
+        Map<Long, DashboardResponse.DatasourceUsage> usages = publishing == null ? Map.of() : usages(rows, publishing);
+        return page.map(row -> DashboardResponse.Summary.from(row, owners.get(row.ownerId()), usages.get(row.id())));
+    }
+
+    private DashboardQueries.Publishing publishing(long datasourceId) {
+        Set<Long> datasetIds = datasets.findIdsByDatasource(datasourceId);
+        return new DashboardQueries.Publishing(datasetIds, charts.findIdsByDatasets(datasetIds));
+    }
+
+    /** One for each row, also when the dashboard was deleted after the list was read. */
+    private Map<Long, DashboardResponse.DatasourceUsage> usages(List<DashboardQueries.SummaryRow> rows,
+            DashboardQueries.Publishing publishing) {
+        Map<Long, List<DashboardLayoutItem>> sources = new HashMap<>();
+        Map<Long, Integer> filterCounts = new HashMap<>();
+        for (Dashboard dashboard : repository.findAllById(rows.stream().map(DashboardQueries.SummaryRow::id).toList())) {
+            sources.put(dashboard.id(), dashboard.layout().items().stream()
+                    .filter(i -> i.crossFilter() != null && publishing.chartIds().contains(i.chartId())).toList());
+            filterCounts.put(dashboard.id(), (int) dashboard.filters().items().stream()
+                    .filter(f -> publishing.datasetIds().contains(f.datasetId())).count());
+        }
+        Map<Long, CrossFilterFields.Source> current = crossFilterFields.load(
+                sources.values().stream().flatMap(List::stream).map(DashboardLayoutItem::chartId).distinct().toList());
+        Map<Long, DashboardResponse.DatasourceUsage> usages = new HashMap<>();
+        for (DashboardQueries.SummaryRow row : rows) {
+            List<DashboardLayoutItem> crossFilters = sources.getOrDefault(row.id(), List.of());
+            usages.put(row.id(), new DashboardResponse.DatasourceUsage(filterCounts.getOrDefault(row.id(), 0),
+                    crossFilters.size(),
+                    (int) crossFilters.stream().filter(i -> CrossFilterFields.isStale(i, current)).count()));
+        }
+        return usages;
     }
 
     /**
@@ -120,7 +158,8 @@ public class DashboardService {
      */
     @Transactional
     public DashboardResponse create(DashboardRequests.Create request, CurrentUser actor) {
-        DashboardValidator.Validated validated = validator.validate(request.layout(), request.filters(), List.of());
+        DashboardValidator.Validated validated = validator.validate(request.layout(), request.filters(), List.of(),
+                List.of(), actor);
         Instant now = now();
         Dashboard toSave = Dashboard.create(
                 request.name().strip(),
@@ -157,7 +196,7 @@ public class DashboardService {
         ownership.requireCanModify(current, actor);
         OptimisticLocks.requireVersion(request.version(), current.version());
         DashboardValidator.Validated validated = validator.validate(request.layout(), request.filters(),
-                current.layout().items());
+                current.layout().items(), current.filters().items(), actor);
         Dashboard changed = current.withChanges(
                 request.name().strip(),
                 request.description(),

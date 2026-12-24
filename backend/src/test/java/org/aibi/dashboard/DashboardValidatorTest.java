@@ -17,7 +17,10 @@ import org.aibi.chart.api.ChartSnapshot;
 import org.aibi.chart.api.ChartSummary;
 import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.ValidationFailedException;
+import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
+import org.aibi.dataset.api.DatasetDirectory;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.query.spec.ChartSpec;
@@ -41,8 +44,12 @@ class DashboardValidatorTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
+    /** Needs no grant, so {@link DashboardValidatorAccessTest} covers those checks and this class the others. */
+    private static final CurrentUser ADMIN = new CurrentUser(1L, Role.ADMIN);
+
     private ChartDirectory charts;
     private DatasetLookup datasets;
+    private DatasetDirectory directory;
     private DashboardValidator validator;
 
     private DatasetLookup.Dataset salesDataset;
@@ -51,7 +58,8 @@ class DashboardValidatorTest {
     void setUp() {
         charts = mock(ChartDirectory.class);
         datasets = mock(DatasetLookup.class);
-        validator = new DashboardValidator(charts, datasets, new CrossFilterFields(charts, datasets));
+        directory = mock(DatasetDirectory.class);
+        validator = new DashboardValidator(charts, datasets, directory, new CrossFilterFields(charts, datasets));
 
         salesDataset = new DatasetLookup.Dataset(10L, 1L, DatasetKind.TABLE, "sample", "sales_orders", null, List.of(
                 new DatasetLookup.Field(101L, "region", 1, DataType.STRING, false, "区域", FieldRole.DIMENSION, null, false),
@@ -175,7 +183,7 @@ class DashboardValidatorTest {
                 crossFilter(List.of(field(101L, null), field(105L, TimeGrain.MONTH))));
 
         DashboardValidator.Validated validated = validator.validate(layout, List.of(),
-                List.of(new DashboardLayoutItem(1L, 3, 3, 6, 4, stored)));
+                List.of(new DashboardLayoutItem(1L, 3, 3, 6, 4, stored)), List.of(), ADMIN);
 
         assertThat(CrossFilterFields.isStale(validated.layout().getFirst(), validated.crossFilterSources())).isTrue();
         for (DashboardLayoutItem other : List.of(
@@ -183,7 +191,7 @@ class DashboardValidatorTest {
                 new DashboardLayoutItem(2L, 0, 0, 6, 4, stored),
                 new DashboardLayoutItem(1L, 0, 0, 6, 4, new DashboardLayoutItem.CrossFilter(
                         List.of(new ChartSpec.Dimension(101L, null)), List.of())))) {
-            assertOnlyFieldError(() -> validator.validate(layout, List.of(), List.of(other)),
+            assertOnlyFieldError(() -> validator.validate(layout, List.of(), List.of(other), List.of(), ADMIN),
                     "layout[0].crossFilter.fields", FieldErrorItem.INVALID_VALUE);
         }
     }
@@ -322,7 +330,7 @@ class DashboardValidatorTest {
     /** For a new dashboard. */
     private DashboardValidator.Validated validate(List<DashboardRequests.LayoutItemInput> layout,
             List<DashboardRequests.FilterInput> filters) {
-        return validator.validate(layout, filters, List.of());
+        return validator.validate(layout, filters, List.of(), List.of(), ADMIN);
     }
 
     /** Chart 1 is a summary table with these dimensions. */
