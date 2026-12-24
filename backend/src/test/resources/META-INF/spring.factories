@@ -1,0 +1,2 @@
+# Applies to every Spring test class without an annotation on it.
+org.springframework.test.context.TestExecutionListener=org.aibi.support.DatasourcePoolCleanup
