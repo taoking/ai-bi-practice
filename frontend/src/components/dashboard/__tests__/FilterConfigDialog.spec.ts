@@ -6,7 +6,8 @@ import { ElDatePicker, ElSelect, ElSwitch } from 'element-plus'
 import { ApiError } from '../../../api/errors'
 import type { DashboardFilter } from '../../../api/types'
 import { datasetPage, ordersDataset } from '../../../test/fixtures/datasets'
-import { regionFilter, regionFilterValues, salesDashboard } from '../../../test/fixtures/dashboards'
+import { orderDateFilter, regionFilter, regionFilterValues, salesDashboard } from '../../../test/fixtures/dashboards'
+import { NOT_GRANTED_NOTICE } from '../../../utils/datasourceAccess'
 import { FILTER_ID_PATTERN } from '../filters'
 import FilterConfigDialog from '../FilterConfigDialog.vue'
 
@@ -15,6 +16,8 @@ const api = vi.hoisted(() => ({
   getDataset: vi.fn(),
   listDatasetFieldValues: vi.fn(),
 }))
+const handleApiError = vi.hoisted(() => vi.fn())
+vi.mock('../../../utils/handleError', () => ({ handleApiError }))
 vi.mock('../../../api/endpoints/datasets', () => ({
   listDatasets: api.listDatasets,
   getDataset: api.getDataset,
@@ -261,6 +264,110 @@ describe('FilterConfigDialog', () => {
       failLate(queryFailed())
       await flushPromises()
       expect(wrapper.find('[data-test="filter-default-error"]').exists()).toBe(false)
+    })
+  })
+
+  describe('no usage grant for a filter\'s datasource (US-95)', () => {
+    const refused = () =>
+      new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: '你没有这个数据源的使用授权，请联系管理员' })
+    const selectOf = (name: string) =>
+      wrapper.findAllComponents(ElSelect).find((s) => s.attributes('data-test') === name)!
+    const saved = () => wrapper.emitted('save')?.[0]?.[0] as DashboardFilter[]
+    const confirm = () => wrapper.get('[data-test="filter-config-confirm"]').trigger('click')
+
+    /** Dataset 1 is refused, dataset 2 (of chart 9) can be used. */
+    beforeEach(() => {
+      api.getDataset.mockImplementation((id: number) =>
+        id === 1 ? Promise.reject(refused()) : Promise.resolve({ ...ordersDataset, id, name: '客户' }),
+      )
+      api.listDatasets.mockResolvedValue({ ...datasetPage, items: [{ ...datasetPage.items[0], id: 2, name: '客户' }], total: 1 })
+    })
+
+    it('says why in the dialog, without a toast, and locks what needs the dataset', async () => {
+      await mountDialog([regionFilter])
+      expect(wrapper.get('[data-test="not-granted"]').text()).toContain(NOT_GRANTED_NOTICE)
+      expect(handleApiError).not.toHaveBeenCalled()
+      for (const name of ['filter-dataset-select', 'filter-field-select', 'filter-default-select']) {
+        expect(selectOf(name).props('disabled'), name).toBe(true)
+      }
+      const types = wrapper.get('[data-test="filter-type-group"]').findAll('input')
+      expect(types.map((i) => i.attributes('disabled'))).toEqual(['', ''])
+      expect(selectOf('filter-dataset-select').text()).toContain('数据集 #1')
+      expect(selectOf('filter-field-select').text()).toContain('字段 #101')
+    })
+
+    it('still renames, excludes a chart and deletes, keeping the binding', async () => {
+      await mountDialog([regionFilter, orderDateFilter])
+      await wrapper.get('[data-test="filter-name-input"]').setValue('大区')
+      await wrapper.get('[data-test="filter-scope-chart-8"] input').setValue(false)
+      await wrapper.get(`[data-test="delete-filter-${orderDateFilter.id}"]`).trigger('click')
+      await confirm()
+      expect(saved()).toEqual([{ ...regionFilter, name: '大区', excludedChartIds: [8] }])
+    })
+
+    it('still edits the default dates of a date range', async () => {
+      await mountDialog([orderDateFilter])
+      wrapper.getComponent(ElDatePicker).vm.$emit('update:modelValue', '2026-02-01')
+      await confirm()
+      expect(saved()[0].defaultValues).toEqual(['2026-02-01', '2026-12-31'])
+    })
+
+    it('locks only the filters on that datasource', async () => {
+      await mountDialog([regionFilter, { ...regionFilter, id: 'f_other', datasetId: 2 }])
+      await wrapper.get('[data-test="filter-list-item-f_other"]').trigger('click')
+      expect(wrapper.find('[data-test="not-granted"]').exists()).toBe(false)
+      expect(selectOf('filter-dataset-select').props('disabled')).toBe(false)
+      expect(selectOf('filter-field-select').props('disabled')).toBe(false)
+    })
+
+    it('starts a new filter on a dataset that can be used', async () => {
+      await mountDialog([])
+      await wrapper.get('[data-test="add-filter"]').trigger('click')
+      expect(selectOf('filter-dataset-select').props('modelValue')).toBe(2)
+      expect(wrapper.find('[data-test="not-granted"]').exists()).toBe(false)
+    })
+
+    it('a new filter added before the refusal arrived can take another dataset', async () => {
+      let refuse!: () => void
+      api.getDataset.mockImplementation((id: number) =>
+        id === 1 ? new Promise((_, reject) => { refuse = () => reject(refused()) }) : Promise.resolve({ ...ordersDataset, id }),
+      )
+      await mountDialog([])
+      await wrapper.get('[data-test="add-filter"]').trigger('click')
+      refuse()
+      await flushPromises()
+      expect(wrapper.get('[data-test="not-granted"]').text()).toContain('请换一个数据集')
+      expect(selectOf('filter-dataset-select').props('disabled')).toBe(false)
+      selectOf('filter-dataset-select').vm.$emit('update:modelValue', 2)
+      await flushPromises()
+      expect(wrapper.find('[data-test="not-granted"]').exists()).toBe(false)
+      expect(selectOf('filter-field-select').props('disabled')).toBe(false)
+    })
+
+    it('asks again when the dialog is opened again', async () => {
+      await mountDialog([regionFilter])
+      await wrapper.setProps({ visible: false })
+      api.getDataset.mockResolvedValue(ordersDataset)
+      await wrapper.setProps({ visible: true })
+      await flushPromises()
+      expect(wrapper.find('[data-test="not-granted"]').exists()).toBe(false)
+      expect(selectOf('filter-field-select').props('disabled')).toBe(false)
+
+      // Taken away again: the fields read before are not kept.
+      await wrapper.setProps({ visible: false })
+      api.getDataset.mockRejectedValue(refused())
+      await wrapper.setProps({ visible: true })
+      await flushPromises()
+      expect(wrapper.find('[data-test="not-granted"]').exists()).toBe(true)
+      expect(selectOf('filter-field-select').props('disabled')).toBe(true)
+    })
+
+    it('other failures to load a dataset are still reported as before', async () => {
+      const error = new ApiError(500, { code: 'INTERNAL_ERROR', message: 'x' })
+      api.getDataset.mockRejectedValue(error)
+      await mountDialog([regionFilter])
+      expect(handleApiError).toHaveBeenCalledWith(error)
+      expect(wrapper.find('[data-test="not-granted"]').exists()).toBe(false)
     })
   })
 })

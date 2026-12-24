@@ -9,6 +9,8 @@ import { chartTypes, type ChartTypeRegistry, type StyleOptionValue } from '../..
 import { DEFAULT_MAX_ROWS, defaultLimitOf } from '../../spec/defaults'
 import { supportsSorts, type TableMode } from '../../spec/rules'
 import type { SpecIssue } from '../../spec/validate'
+import { CHART_PUBLISH_NOTICE } from '../../utils/datasourceAccess'
+import NotGrantedNotice from '../common/NotGrantedNotice.vue'
 import SortEditor from './SortEditor.vue'
 import {
   describeDropped,
@@ -44,6 +46,8 @@ const props = withDefaults(
     saving?: boolean
     /** Read-only view (e.g. non-owner EDITOR opening `/charts/:id/edit`). */
     readonly?: boolean
+    /** The last save was refused: the user may not use the datasource (US-95). */
+    notGranted?: boolean
   }>(),
   {
     extraReasons: () => [],
@@ -51,6 +55,7 @@ const props = withDefaults(
     registry: () => chartTypes,
     saving: false,
     readonly: false,
+    notGranted: false,
   },
 )
 
@@ -314,6 +319,15 @@ function setOption(key: string, value: StyleOptionValue | undefined): void {
       v-if="!readonly"
       class="config-panel__section config-panel__save"
     >
+      <el-alert
+        type="warning"
+        :closable="false"
+        :title="CHART_PUBLISH_NOTICE"
+        data-test="publish-notice"
+      />
+      <not-granted-notice v-if="notGranted">
+        图表没有保存，页面上的修改还在。
+      </not-granted-notice>
       <el-button
         type="primary"
         :disabled="reasons.length > 0"

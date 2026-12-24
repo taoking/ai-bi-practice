@@ -1,14 +1,13 @@
 // Laying out a pivot table (US-53): where cells, subtotals and totals go, what is blank, empty or
-// not returned, and refusing results whose groups cannot be told apart. The result columns have
-// `null` for "no grain" etc., as the backend sends them.
+// not returned, and refusing results whose groups cannot be told apart. The result columns leave out
+// `aggregation` and `timeGrain` when there is none, as the backend sends them.
 import { describe, expect, it } from 'vitest'
 import type { CellValue, PivotChartSpec, PivotTotals, QueryResult, ResultColumn } from '../../../api/types'
 import type { PivotLine, PivotOutput } from '../../types'
 import { pivotModule } from '../index'
 import { AMBIGUOUS_GROUPS, LIMIT_TOO_SMALL } from '../render'
 
-const NONE = { fieldId: null, aggregation: null, timeGrain: null }
-const column = (c: Partial<Record<keyof ResultColumn, unknown>>) => ({ ...NONE, ...c }) as unknown as ResultColumn
+const column = (c: Partial<Record<keyof ResultColumn, unknown>>) => ({ fieldId: null, ...c }) as unknown as ResultColumn
 const REGION = column({ key: 'd0', kind: 'DIMENSION', fieldId: 101, label: '大区', dataType: 'STRING' })
 const PROVINCE = column({ key: 'd1', kind: 'DIMENSION', fieldId: 108, label: '省份', dataType: 'STRING' })
 const QUARTER = column({ key: 's0', kind: 'SERIES', fieldId: 102, label: '季度', dataType: 'DATE', timeGrain: 'QUARTER' })

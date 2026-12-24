@@ -10,10 +10,12 @@
 //   name those not applying to the chart. Its response or error never triggers the auto-recovery above.
 // - Clicking a chart filters the others (US-64, 架构 §3.4): the selections live here only, one per source
 //   chart. In edit mode they are set aside: nothing can be clicked and no request carries them.
+// - Saving filters or cross filters without a usage grant (US-95, 架构 §3.6): the refused ones are listed
+//   by position and name, and the draft is kept.
 import { computed, getCurrentInstance, onBeforeUnmount, reactive, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElInput, ElMessage, ElTag } from 'element-plus'
-import { getChartSql } from '../../api/endpoints/charts'
+import { getChart, getChartSql } from '../../api/endpoints/charts'
 import {
   deleteDashboard,
   getDashboard,
@@ -59,6 +61,7 @@ import {
   initialFilterValueMap,
   isCrossFilterActive,
   layoutForSave,
+  locateSaveErrors,
   MAX_CROSS_FILTER_SOURCES,
   pruneExcludedChartIds,
   reconcileFilterValueMap,
@@ -75,8 +78,9 @@ import { useConflictReload } from '../../composables/useConflictReload'
 import { useFieldErrors } from '../../composables/useFieldErrors'
 import { takeReturnedChart } from '../../router/chartReturn'
 import { useAuthStore } from '../../stores/auth'
+import { DASHBOARD_PUBLISH_NOTICE } from '../../utils/datasourceAccess'
 import { formatDateTime } from '../../utils/format'
-import { handleApiError } from '../../utils/handleError'
+import { handleApiError, showErrorToast } from '../../utils/handleError'
 import { checkDescription, checkName, DESCRIPTION_MAX, NAME_MAX } from '../datasources/validation'
 import { confirmDeleteDashboard, explainDashboardDeleteError } from './dashboardLabels'
 
@@ -103,6 +107,8 @@ const saving = ref(false)
 const deleting = ref(false)
 const isEditing = ref(false)
 const saveError = ref<string | null>(null)
+/** What the backend refused in the last save, one line per filter or chart. Kept while it is being fixed. */
+const refusedItems = ref<string[]>([])
 
 // Editable drafts (only used while `isEditing` is true).
 const draftName = ref('')
@@ -182,6 +188,12 @@ const hasDraftFilterChanges = computed(() =>
   isEditing.value && dashboard.value !== null && !areFiltersEqual(draftFilters.value, dashboard.value.filters),
 )
 
+/** Saving publishes the values of the filter fields and any slice of the charts (US-95). Stopped cross
+ * filters count: they may come back by themselves. */
+const publishesConditions = computed(
+  () => isEditing.value && (draftFilters.value.length > 0 || draftLayout.value.some((item) => item.crossFilter)),
+)
+
 const isDirty = computed(() => {
   if (!isEditing.value || !dashboard.value) return false
   const saved = dashboard.value
@@ -232,6 +244,7 @@ function initDraftsFrom(d: Dashboard): void {
   crossFilterChartId.value = null
   clearFieldErrors()
   saveError.value = null
+  refusedItems.value = []
 }
 
 function applyDashboard(loaded: Dashboard, options: { resetFilterValues?: boolean; bumpRefresh?: boolean } = {}): void {
@@ -351,6 +364,10 @@ function openCrossFilter(chartId: Id): void {
   if (canChangeDraft.value) crossFilterChartId.value = chartId
 }
 
+const savedCrossFilter = computed<DashboardCrossFilter | null>(
+  () => dashboard.value?.layout.find((item) => item.chartId === crossFilterChartId.value)?.crossFilter ?? null,
+)
+
 function onCrossFilterUpdate(crossFilter: DashboardCrossFilter | null): void {
   const chartId = crossFilterChartId.value
   if (!canChangeDraft.value || chartId === null) return
@@ -361,6 +378,22 @@ async function stripEditQuery(): Promise<void> {
   await unsavedGuard.runWithoutGuard(() =>
     router.replace({ path: `/dashboards/${props.dashboardId}`, query: {} }),
   )
+}
+
+/** Shows why a save failed; whether it was about filters or charts that were sent. */
+function showSaveError(e: unknown, sent: { layout: DashboardLayoutItem[]; filters: DashboardFilter[] }): boolean {
+  handleApiError(e, {
+    onFieldErrors: (errors, err) => {
+      const { located, rest } = locateSaveErrors(
+        errors,
+        sent,
+        (id) => chartSummaryMap.value.get(id)?.name ?? `图表 #${id}`,
+      )
+      refusedItems.value = located
+      onFieldErrors(rest, err)
+    },
+  })
+  return refusedItems.value.length > 0
 }
 
 /**
@@ -375,14 +408,15 @@ async function handleAppendNewChart(loaded: Dashboard, chartId: Id): Promise<voi
   }
   draftLayout.value = appended.layout
   saving.value = true
+  const body = {
+    name: loaded.name,
+    description: loaded.description ?? null,
+    layout: layoutForSave(appended.layout),
+    filters: loaded.filters,
+    version: loaded.version,
+  }
   try {
-    const saved = await updateDashboard(loaded.id, {
-      name: loaded.name,
-      description: loaded.description ?? null,
-      layout: layoutForSave(appended.layout),
-      filters: loaded.filters,
-      version: loaded.version,
-    })
+    const saved = await updateDashboard(loaded.id, body)
     if (disposed || props.dashboardId !== loaded.id) return
     cancelStaleFilterReload()
     applyDashboard(saved)
@@ -394,10 +428,30 @@ async function handleAppendNewChart(loaded: Dashboard, chartId: Id): Promise<voi
       handleApiError(e)
       return
     }
+    const kept = showSaveError(e, body) && (await keepRefusedChart(chartId))
+    if (kept || disposed || props.dashboardId !== loaded.id) return
+    if (refusedItems.value.length > 0) {
+      // The list goes by the draft, which loses the chart: say once why it was not added.
+      showErrorToast({
+        message: `新图表没有加到仪表盘。${refusedItems.value.join('；')}`,
+        requestId: isApiError(e) ? e.requestId : undefined,
+      })
+      refusedItems.value = []
+    }
     draftLayout.value = cloneLayout(loaded.layout)
-    handleApiError(e)
   } finally {
     saving.value = false
+  }
+}
+
+/** The refused chart stays in the draft if its summary can be read: the dialogs need it to exclude the chart. */
+async function keepRefusedChart(chartId: Id): Promise<boolean> {
+  try {
+    addDraftChart(await getChart(chartId))
+    return true
+  } catch (e) {
+    handleApiError(e)
+    return false
   }
 }
 
@@ -527,6 +581,7 @@ async function exitEdit(): Promise<void> {
   draftChartMap.clear()
   clearFieldErrors()
   saveError.value = null
+  refusedItems.value = []
   await stripEditQuery()
 }
 
@@ -544,13 +599,7 @@ function onRemoveChart(chartId: Id): void {
   )
 }
 
-function onAddExistingChart(chart: ChartSummary): void {
-  if (!canChangeDraft.value) return
-  const res = appendChartToLayout(draftLayout.value, chart.id)
-  if (!res.ok) {
-    ElMessage.warning(res.message)
-    return
-  }
+function addDraftChart(chart: DashboardChartSummary): void {
   draftChartMap.set(chart.id, {
     id: chart.id,
     name: chart.name,
@@ -559,6 +608,16 @@ function onAddExistingChart(chart: ChartSummary): void {
     ownerId: chart.ownerId,
     ownerName: chart.ownerName,
   })
+}
+
+function onAddExistingChart(chart: ChartSummary): void {
+  if (!canChangeDraft.value) return
+  const res = appendChartToLayout(draftLayout.value, chart.id)
+  if (!res.ok) {
+    ElMessage.warning(res.message)
+    return
+  }
+  addDraftChart(chart)
   draftLayout.value = res.layout
   ElMessage.success(`已添加「${chart.name}」`)
 }
@@ -606,15 +665,17 @@ async function save(): Promise<void> {
   filterConfigOpen.value = false
   crossFilterChartId.value = null
   saveError.value = null
+  refusedItems.value = []
   clearFieldErrors()
+  const body = {
+    name,
+    description: description === '' ? null : description,
+    layout: layoutForSave(draftLayout.value),
+    filters: sanitizedFilters,
+    version: current.version,
+  }
   try {
-    const saved = await updateDashboard(current.id, {
-      name,
-      description: description === '' ? null : description,
-      layout: layoutForSave(draftLayout.value),
-      filters: sanitizedFilters,
-      version: current.version,
-    })
+    const saved = await updateDashboard(current.id, body)
     if (disposed || props.dashboardId !== current.id) return
     cancelStaleFilterReload()
     isEditing.value = false
@@ -623,8 +684,8 @@ async function save(): Promise<void> {
     await stripEditQuery()
     ElMessage.success('已保存')
   } catch (e) {
-    if (disposed) return
-    handleApiError(e, { onFieldErrors })
+    if (disposed || props.dashboardId !== current.id) return
+    showSaveError(e, body)
     if (isApiError(e) && e.code === 'NOT_FOUND') {
       void unsavedGuard.runWithoutGuard(() => router.replace(LIST_ROUTE))
     }
@@ -857,6 +918,34 @@ function openChartDetail(chartId: Id): void {
       :title="saveError"
       data-test="save-error"
       @close="saveError = null"
+    />
+
+    <el-alert
+      v-if="isEditing && refusedItems.length > 0"
+      type="error"
+      show-icon
+      title="仪表盘没有保存，页面上的修改还在。请处理下面的问题后再保存："
+      data-test="refused-items"
+      @close="refusedItems = []"
+    >
+      <ul class="dashboard-view__refused">
+        <li
+          v-for="(text, i) in refusedItems"
+          :key="i"
+          data-test="refused-item"
+        >
+          {{ text }}
+        </li>
+      </ul>
+    </el-alert>
+
+    <el-alert
+      v-if="publishesConditions"
+      type="warning"
+      :closable="false"
+      show-icon
+      :title="DASHBOARD_PUBLISH_NOTICE"
+      data-test="publish-notice"
     />
 
     <p
@@ -1126,6 +1215,7 @@ function openChartDetail(chartId: Id): void {
       <cross-filter-dialog
         :chart="crossFilterChart"
         :cross-filter="crossFilterDraft"
+        :saved-cross-filter="savedCrossFilter"
         :frame="crossFilterChart ? (chartFrames.get(crossFilterChart.id) ?? null) : null"
         :charts="activeCharts"
         @update="onCrossFilterUpdate"
@@ -1161,6 +1251,11 @@ function openChartDetail(chartId: Id): void {
 
 .dashboard-view__spacer {
   flex: 1;
+}
+
+.dashboard-view__refused {
+  margin: 4px 0 0;
+  padding-left: 18px;
 }
 
 .dashboard-view__loading {

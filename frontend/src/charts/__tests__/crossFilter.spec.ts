@@ -107,13 +107,12 @@ describe('what cannot be clicked (CR-006 §3.2)', () => {
     expect(pick('BAR', oneValue(column, value), mark(0, 0))?.[0].value).toBe(value)
   })
 
-  // The backend writes absent grains and aggregations as `null`; the generated types do not allow it.
-  describe('with columns as the backend sends them (`null`, not a missing key)', () => {
+  describe('with columns as the backend sends them (no key for an absent grain or aggregation)', () => {
     const wire = (dataType: string, value: CellValue) =>
       resultOf(
         [
-          { key: 'd0', kind: 'DIMENSION', fieldId: 5, label: '时间', dataType, aggregation: null, timeGrain: null },
-          { ...amount, timeGrain: null },
+          { key: 'd0', kind: 'DIMENSION', fieldId: 5, label: '时间', dataType },
+          amount,
         ] as unknown as ResultColumn[],
         [[value, 1]],
       )

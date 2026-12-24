@@ -3,17 +3,24 @@
 // `chart` is set. Changes go to the dashboard draft at once and take effect when it is saved.
 // - `fields` are what the owner agreed to: taken from the chart when turned on, and changed again
 //   only by "按当前维度重新开启". Everything the dialog shows must match what would be saved.
-import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
+// - Reading the chart's dataset gives the names of fields that left the chart, and tells whether the user
+//   may use its datasource (US-95, 架构 §3.6). If not, no fields can be opened, but what the saved
+//   dashboard has can be turned off and on again, and charts can be excluded.
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { ElAlert, ElButton, ElCheckbox, ElCheckboxGroup, ElDialog, ElSwitch } from 'element-plus'
 import { getDataset } from '../../api/endpoints/datasets'
 import { isAbortError } from '../../api/errors'
 import type { DashboardChartSummary, DashboardCrossFilter, DatasetField, Dimension, Id } from '../../api/types'
 import { chartTypes } from '../../charts/index'
-import { describeField, sameFields, type ChartFrame } from './crossFilters'
+import { isNotGranted } from '../../utils/datasourceAccess'
+import NotGrantedNotice from '../common/NotGrantedNotice.vue'
+import { cloneCrossFilter, describeField, sameFields, type ChartFrame } from './crossFilters'
 
 const props = defineProps<{
   chart: DashboardChartSummary | null
   crossFilter: DashboardCrossFilter | null
+  /** What the saved dashboard has for this chart. */
+  savedCrossFilter: DashboardCrossFilter | null
   /** What the chart's card shows; `null` while it has no data. */
   frame: ChartFrame | null
   /** Every chart in the draft layout. */
@@ -52,9 +59,9 @@ const outdated = computed(() => {
   return Boolean(config.stale) || (available.value !== null && !sameFields(available.value, config.fields))
 })
 
-// ---- Field names ----
+// ---- Dataset: field names and the usage grant ----
 
-/** Loaded only for fields that are no longer on the chart. */
+const notGranted = ref(false)
 const datasetFields = shallowRef<readonly DatasetField[]>([])
 let datasetController: AbortController | null = null
 
@@ -67,15 +74,17 @@ const fieldNames = computed(() => {
 const describe = (fields: readonly Dimension[]): string =>
   fields.map((f) => describeField(f, fieldNames.value.get(f.fieldId))).join('、')
 
-async function loadDatasetFields(datasetId: Id): Promise<void> {
+async function loadDataset(datasetId: Id): Promise<void> {
   const c = new AbortController()
   datasetController = c
   try {
     const dataset = await getDataset(datasetId, c.signal)
     if (datasetController === c) datasetFields.value = dataset.fields
   } catch (e) {
-    // Only names are missing: the fields are shown by ID.
-    if (!isAbortError(e)) console.error('loading field names failed', e)
+    if (datasetController !== c || isAbortError(e)) return
+    // In both cases the names are missing: the fields are shown by ID.
+    if (isNotGranted(e)) notGranted.value = true
+    else console.error('loading field names failed', e)
   }
 }
 
@@ -85,11 +94,12 @@ function abort(): void {
 }
 
 watch(
-  () => (props.chart && outdated.value ? props.chart.datasetId : null),
+  () => props.chart?.datasetId ?? null,
   (datasetId) => {
     abort()
     datasetFields.value = []
-    if (datasetId !== null) void loadDatasetFields(datasetId)
+    notGranted.value = false
+    if (datasetId !== null) void loadDataset(datasetId)
   },
   { immediate: true },
 )
@@ -121,9 +131,21 @@ const includedIds = computed<Id[]>({
   },
 })
 
+/** Without a grant, only what is already saved can be turned on. */
+const canTurnOn = computed(() =>
+  notGranted.value ? props.savedCrossFilter !== null : unavailableReason.value === null,
+)
+
+/** The fields that are open, or that turning on would open. */
+const shownFields = computed<readonly Dimension[]>(
+  () => props.crossFilter?.fields ?? (notGranted.value ? props.savedCrossFilter?.fields : null) ?? available.value ?? [],
+)
+
 function onToggle(on: boolean): void {
   if (!on) emit('update', null)
-  else if (available.value?.length) emit('update', { fields: available.value, excludedChartIds: [] })
+  else if (notGranted.value) {
+    if (props.savedCrossFilter) emit('update', cloneCrossFilter(props.savedCrossFilter))
+  } else if (available.value?.length) emit('update', { fields: available.value, excludedChartIds: [] })
 }
 
 function reopen(): void {
@@ -145,10 +167,13 @@ function reopen(): void {
       v-if="chart"
       class="cross-filter"
     >
+      <not-granted-notice v-if="notGranted">
+        不能开启新的联动，也不能改联动字段。关闭联动和取消勾选图表不受影响。
+      </not-granted-notice>
       <div class="cross-filter__row">
         <el-switch
           :model-value="crossFilter !== null"
-          :disabled="crossFilter === null && unavailableReason !== null"
+          :disabled="crossFilter === null && !canTurnOn"
           aria-label="联动"
           data-test="cross-filter-switch"
           @update:model-value="(on: string | number | boolean) => onToggle(Boolean(on))"
@@ -156,7 +181,7 @@ function reopen(): void {
         <span>点击这张图表，筛选其他图表</span>
       </div>
       <p
-        v-if="crossFilter === null && unavailableReason !== null"
+        v-if="crossFilter === null && !canTurnOn && unavailableReason !== null"
         class="cross-filter__hint"
         data-test="cross-filter-unavailable"
       >
@@ -167,7 +192,7 @@ function reopen(): void {
         class="cross-filter__hint"
         data-test="cross-filter-fields"
       >
-        {{ crossFilter ? '查看者能按这些字段过滤其他图表' : '开启后，查看者能按这些字段过滤其他图表' }}：{{ describe(crossFilter?.fields ?? available ?? []) }}
+        {{ crossFilter ? '查看者能按这些字段过滤其他图表' : '开启后，查看者能按这些字段过滤其他图表' }}：{{ describe(shownFields) }}
       </p>
 
       <el-alert
@@ -192,7 +217,7 @@ function reopen(): void {
         </p>
         <el-button
           size="small"
-          :disabled="unavailableReason !== null"
+          :disabled="unavailableReason !== null || notGranted"
           data-test="cross-filter-reopen"
           @click="reopen"
         >

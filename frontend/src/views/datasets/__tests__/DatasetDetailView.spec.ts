@@ -17,6 +17,7 @@ import {
 } from '../../../test/fixtures/datasets'
 import { sampleTables } from '../../../test/fixtures/metadata'
 import { currentUsers } from '../../../test/fixtures/users'
+import { NOT_GRANTED_NOTICE } from '../../../utils/datasourceAccess'
 import { formatDateTime } from '../../../utils/format'
 import DatasetDetailView from '../DatasetDetailView.vue'
 
@@ -733,5 +734,68 @@ describe('DatasetDetailView: SQL dataset permissions & editing (US-33, US-34, AC
     window.dispatchEvent(dirtyEvent)
     expect(dirtyEvent.defaultPrevented).toBe(true)
     w.unmount()
+  })
+})
+
+describe('DatasetDetailView: no usage grant for the datasource (US-95)', () => {
+  const refused = new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: '你没有这个数据源的使用授权，请联系管理员' })
+  const notice = (w: VueWrapper) => w.find('[data-test="not-granted"]')
+
+  function expectNoToastNorJump(): void {
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(ui.push).not.toHaveBeenCalled()
+  }
+
+  it('stays on the page and says why; another dataset opens as usual', async () => {
+    api.getDataset.mockRejectedValue(refused)
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAuthStore().user = { ...currentUsers.EDITOR }
+    const w = mount(DatasetDetailView, { props: { datasetId: 9 }, global: { plugins: [pinia] } })
+    mountedWrappers.push(w)
+    await flushPromises()
+    expect(notice(w).text()).toContain(NOT_GRANTED_NOTICE)
+    expect(w.find('[data-test="loading"]').exists()).toBe(false)
+    expectNoToastNorJump()
+
+    api.getDataset.mockResolvedValue(productsDataset)
+    await w.setProps({ datasetId: productsDataset.id })
+    await flushPromises()
+    expect(notice(w).exists()).toBe(false)
+    expect(w.get('[data-test="title"]').text()).toBe(productsDataset.name)
+  })
+
+  it('revoked before saving: keeps the edits and says so', async () => {
+    const w = await mountView()
+    await w.get('input[data-test="name-input"]').setValue('改过的名称')
+    api.updateDataset.mockRejectedValue(refused)
+    await saveButton(w).trigger('click')
+    await flushPromises()
+    expect(notice(w).text()).toContain(NOT_GRANTED_NOTICE)
+    expect((w.get('input[data-test="name-input"]').element as HTMLInputElement).value).toBe('改过的名称')
+    expect(saveButton(w).attributes('disabled')).toBeUndefined()
+    expectNoToastNorJump()
+    await w.get('[data-test="revert"]').trigger('click')
+    expect(notice(w).exists()).toBe(false)
+  })
+
+  it('revoked before deleting: says so and stays', async () => {
+    ui.confirm.mockResolvedValue('confirm')
+    api.deleteDataset.mockRejectedValue(refused)
+    const w = await mountView()
+    await w.get('[data-test="delete"]').trigger('click')
+    await flushPromises()
+    expect(notice(w).text()).toContain(NOT_GRANTED_NOTICE)
+    expect(w.find('[data-test="fields"]').exists()).toBe(true)
+    expectNoToastNorJump()
+  })
+
+  it('revoked before the preview: the tab says so', async () => {
+    api.previewDataset.mockRejectedValue(refused)
+    const w = await mountView()
+    await w.get('#tab-preview').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="dataset-preview-error"]').text()).toContain('你没有这个数据源的使用授权')
+    expectNoToastNorJump()
   })
 })

@@ -75,19 +75,21 @@ vi.mock('vue-router', async (importOriginal) => ({
   useRouter: () => ({ push: ui.push, replace: ui.replace }),
 }))
 
-/** `null` for keys without a value, as the backend sends them. */
-const crossFilter = (excludedChartIds: number[] = [], stale = false): DashboardLayoutItem['crossFilter'] =>
-  ({ fields: [{ fieldId: 101, timeGrain: null }], excludedChartIds, stale }) as unknown as DashboardLayoutItem['crossFilter']
+/** `stale` is always there, and no key for "no grain", as the backend sends them. */
+const crossFilter = (excludedChartIds: number[] = [], stale = false): DashboardLayoutItem['crossFilter'] => ({
+  fields: [{ fieldId: 101 }],
+  excludedChartIds,
+  stale,
+})
 
-const nullGrains = (result: QueryResult): QueryResult => ({
+const onDashboard = (result: QueryResult): QueryResult => ({
   ...result,
-  columns: result.columns.map((c) => ({ ...c, timeGrain: c.timeGrain ?? null })) as QueryResult['columns'],
   ignoredFilterIds: [],
   ignoredCrossFilterChartIds: [],
 })
-const tableResult = nullGrains(tableAggregate)
-const barResult = nullGrains(barRegionAmount)
-const kpiResult = nullGrains(kpiTarget)
+const tableResult = onDashboard(tableAggregate)
+const barResult = onDashboard(barRegionAmount)
+const kpiResult = onDashboard(kpiTarget)
 
 const summaryTable: Chart = {
   ...savedTableChart,

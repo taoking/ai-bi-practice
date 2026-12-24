@@ -8,6 +8,8 @@
 // - Saving fields or SQL sends `version` (PRD §2.7); 409 opens the conflict dialog whose "重新加载"
 //   reloads this page. 422 `DATASET_FIELD_IN_USE` on SQL save opens the shared references dialog.
 // - Unsaved SQL edits are protected by `useUnsavedGuard` (US-34).
+// - No usage grant for the datasource (US-95, 架构 §3.6), even for the owner: the page says so in place
+//   and stays; edits not yet saved are kept.
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
@@ -33,10 +35,12 @@ import {
 import { isAbortError, isApiError } from '../../api/errors'
 import type { Dataset, DatasetField, FieldRole, QueryResult } from '../../api/types'
 import { isSqlDirty, SQL_MAX_LENGTH, SqlWorkbench, useUnsavedGuard } from '../../components/sql'
+import NotGrantedNotice from '../../components/common/NotGrantedNotice.vue'
 import { useConflictReload } from '../../composables/useConflictReload'
 import { useFieldErrors } from '../../composables/useFieldErrors'
 import { useAuthStore } from '../../stores/auth'
 import { useUiStore } from '../../stores/ui'
+import { isNotGranted } from '../../utils/datasourceAccess'
 import { AGGREGATION_LABELS, DATA_TYPE_LABELS, formatDateTime } from '../../utils/format'
 import { handleApiError } from '../../utils/handleError'
 import { checkDescription, checkName, DESCRIPTION_MAX, NAME_MAX } from '../datasources/validation'
@@ -77,6 +81,8 @@ const drafts = ref<FieldDraft[]>([])
 const tab = ref<'fields' | 'preview' | 'sql'>('fields')
 const saving = ref(false)
 const deleting = ref(false)
+/** What was refused for want of a usage grant (US-95). */
+const notGranted = ref<'open' | 'save' | 'delete' | null>(null)
 let disposed = false
 
 // ---- SQL tab state (ADMIN + kind === 'SQL' only, PRD US-33) ----
@@ -137,6 +143,7 @@ async function load(): Promise<void> {
   sqlDryRunResult.value = null
   sqlError.value = null
   dataset.value = null
+  notGranted.value = null
   const id = props.datasetId
   try {
     const ds = await getDataset(id)
@@ -145,6 +152,10 @@ async function load(): Promise<void> {
     apply(ds)
   } catch (e) {
     if (disposed || id !== props.datasetId) return
+    if (isNotGranted(e)) {
+      notGranted.value = 'open'
+      return
+    }
     handleApiError(e)
     void unsavedGuard.runWithoutGuard(() => router.push(LIST_ROUTE))
   }
@@ -206,6 +217,7 @@ async function save(): Promise<void> {
   const ds = dataset.value
   if (!ds || saving.value || !dirty.value || hasErrors.value) return
   saving.value = true
+  notGranted.value = null
   const description = form.description.trim()
   try {
     const saved = await updateDataset(ds.id, {
@@ -220,6 +232,10 @@ async function save(): Promise<void> {
   } catch (e) {
     // Left the page, or moved on to another dataset: this answer is about one no longer shown.
     if (disposed || props.datasetId !== ds.id) return
+    if (isNotGranted(e)) {
+      notGranted.value = 'save'
+      return
+    }
     handleApiError(e, { onFieldErrors })
     // Someone deleted it meanwhile: nothing left to edit.
     if (isApiError(e) && e.code === 'NOT_FOUND') void unsavedGuard.runWithoutGuard(() => router.push(LIST_ROUTE))
@@ -230,6 +246,7 @@ async function save(): Promise<void> {
 
 function revert(): void {
   if (dataset.value) applyFields(dataset.value)
+  notGranted.value = null
 }
 
 async function runSqlDryRun(sql: string): Promise<void> {
@@ -305,11 +322,16 @@ async function remove(): Promise<void> {
   if (!ds || deleting.value) return
   if (!(await confirmDelete(ds.name))) return
   deleting.value = true
+  notGranted.value = null
   try {
     await deleteDataset(ds.id)
     ElMessage.success(`已删除「${ds.name}」`)
     await unsavedGuard.runWithoutGuard(() => router.push(LIST_ROUTE))
   } catch (e) {
+    if (isNotGranted(e) && !disposed && props.datasetId === ds.id) {
+      notGranted.value = 'delete'
+      return
+    }
     if (explainDeleteError(ds.name, e) === 'gone') void unsavedGuard.runWithoutGuard(() => router.push(LIST_ROUTE))
   } finally {
     deleting.value = false
@@ -360,14 +382,18 @@ onBeforeUnmount(() => {
       </template>
     </div>
 
+    <not-granted-notice v-if="notGranted === 'open' || notGranted === 'delete'">
+      {{ notGranted === 'open' ? '用这个数据集做好的图表和仪表盘仍可以查看。' : '数据集没有删除。' }}
+    </not-granted-notice>
+
     <div
-      v-if="!dataset"
+      v-if="!dataset && notGranted === null"
       class="dataset-detail-view__loading"
       data-test="loading"
     >
       加载中…
     </div>
-    <template v-else>
+    <template v-else-if="dataset">
       <dl
         class="dataset-detail-view__info"
         data-test="info"
@@ -615,6 +641,12 @@ onBeforeUnmount(() => {
             </el-table-column>
           </el-table>
 
+          <not-granted-notice
+            v-if="notGranted === 'save'"
+            class="dataset-detail-view__save-refused"
+          >
+            数据集没有保存，页面上的修改还在。
+          </not-granted-notice>
           <div
             v-if="canEdit"
             class="dataset-detail-view__actions"
@@ -782,6 +814,10 @@ onBeforeUnmount(() => {
 
 .dataset-detail-view__muted {
   color: var(--el-text-color-placeholder);
+}
+
+.dataset-detail-view__save-refused {
+  margin-top: 12px;
 }
 
 .dataset-detail-view__actions {

@@ -14,6 +14,7 @@ import { useUiStore } from '../../../stores/ui'
 import { savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
 import { datasetPage, ordersDataset, sqlOrdersDataset, sqlOrdersDatasetForEditor } from '../../../test/fixtures/datasets'
 import { generatedSql } from '../../../test/fixtures/generatedSql'
+import { CHART_PUBLISH_NOTICE, NOT_GRANTED_NOTICE } from '../../../utils/datasourceAccess'
 import { barRegionAmount, tableAggregate, tableDetailTruncated } from '../../../test/fixtures/queryResults'
 import { currentUsers } from '../../../test/fixtures/users'
 import ChartEditorView from '../ChartEditorView.vue'
@@ -726,5 +727,97 @@ describe('view SQL (#374, US-94)', () => {
     await flushPromises()
     expect(wrapper.get<HTMLInputElement>('[data-test="chart-name-input"]').element.value).toBe(savedTableChart.name)
     expect(dialogOpen()).toBe(false)
+  })
+})
+
+describe('no usage grant for the datasource (US-95)', () => {
+  const refused = new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: '你没有这个数据源的使用授权，请联系管理员' })
+  const nameInput = () => wrapper.get('[data-test="chart-name-input"]').element as HTMLInputElement
+
+  it('opening a chart: stays, says why, and leads to the chart itself', async () => {
+    api.getDataset.mockRejectedValue(refused)
+    await mountEditor({ chartId: 7 })
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(ui.replace).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-test="not-granted"]').text()).toContain(NOT_GRANTED_NOTICE)
+    expect(wrapper.get('h1').text()).toBe('编辑图表「各区域销售额」')
+    expect(wrapper.find('[data-test="editor-loading"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="save"]').exists()).toBe(false)
+    await wrapper.get('[data-test="not-granted-open-view"]').trigger('click')
+    expect(ui.push).toHaveBeenCalledWith('/charts/7')
+  })
+
+  it('opening someone else\'s chart: gives one reason, not two', async () => {
+    api.getChart.mockResolvedValue(savedTableChart)
+    api.getDataset.mockRejectedValue(refused)
+    await mountEditor({ chartId: 8 })
+    expect(wrapper.find('[data-test="not-granted"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="readonly-notice"]').exists()).toBe(false)
+  })
+
+  it('forgets it when another chart is opened', async () => {
+    api.getDataset.mockRejectedValueOnce(refused)
+    await mountEditor({ chartId: 8 })
+    await wrapper.setProps({ chartId: 7 })
+    await flushPromises()
+    expect(wrapper.find('[data-test="not-granted"]').exists()).toBe(false)
+    expect(nameInput().value).toBe('各区域销售额')
+  })
+
+  it.each([
+    ['', undefined, '/charts/new'],
+    [' for a dashboard', 10, { path: '/charts/new', query: { dashboardId: '10' } }],
+  ])('a new chart%s: stays, and another dataset can be picked', async (_name, dashboardId, target) => {
+    api.getDataset.mockRejectedValue(refused)
+    await mountEditor({ datasetId: 1, dashboardId })
+    expect(wrapper.get('[data-test="not-granted"]').text()).toContain(NOT_GRANTED_NOTICE)
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(ui.replace).not.toHaveBeenCalled()
+    await wrapper.get('[data-test="not-granted-pick-dataset"]').trigger('click')
+    expect(ui.replace).toHaveBeenCalledWith(target)
+  })
+
+  it('revoked before saving: says so next to the button and keeps the draft, which can be saved later', async () => {
+    await mountEditor({ chartId: 7 })
+    await nameInput().focus()
+    await wrapper.get('[data-test="chart-name-input"]').setValue('改过的名称')
+    await addByMenu(105, 'measures')
+    api.updateChart.mockRejectedValueOnce(refused)
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="config-panel"] [data-test="not-granted"]').text()).toContain(NOT_GRANTED_NOTICE)
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(ui.replace).not.toHaveBeenCalled()
+    expect(nameInput().value).toBe('改过的名称')
+    expect(zoneNames('measures')).toEqual(['金额', '数量'])
+
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(api.updateChart.mock.lastCall![1]).toMatchObject({ name: '改过的名称', version: savedBarChart.version })
+    expect(wrapper.find('[data-test="not-granted"]').exists()).toBe(false)
+  })
+
+  it('revoked before a preview: the reason is in the chart area and the draft stays', async () => {
+    vi.useFakeTimers()
+    api.previewChart.mockRejectedValue(refused)
+    await mountEditor({ chartId: 7 })
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="chart-error"]').text()).toContain('你没有这个数据源的使用授权')
+    expect(zoneNames('dimensions')).toEqual(['区域'])
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(ui.replace).not.toHaveBeenCalled()
+  })
+
+  it('says next to the save button who will see the data, unless nothing can be saved', async () => {
+    await mountEditor({ datasetId: 1 }, currentUsers.ADMIN)
+    const notice = wrapper.get('[data-test="config-panel"] [data-test="publish-notice"]')
+    expect(notice.text()).toBe(CHART_PUBLISH_NOTICE)
+    expect(notice.find('.el-alert__close-btn').exists()).toBe(false)
+    wrapper.unmount()
+    api.getChart.mockResolvedValue(savedTableChart)
+    await mountEditor({ chartId: 8 })
+    expect(wrapper.find('[data-test="publish-notice"]').exists()).toBe(false)
   })
 })

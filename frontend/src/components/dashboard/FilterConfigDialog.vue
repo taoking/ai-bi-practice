@@ -3,6 +3,9 @@
 // Supports up to 10 filters: SELECT (STRING/INTEGER/DECIMAL/BOOLEAN; BOOLEAN strictly single-select)
 // and DATE_RANGE (DATE/DATETIME), dataset & field binding, chart scope (`excludedChartIds`),
 // and optional `defaultValues`.
+// - No usage grant for a filter's datasource (US-95, 架构 §3.6): its dataset cannot be read, so the
+//   binding is locked and the dialog says why. Renaming, excluding charts and deleting still work: the
+//   owner needs them to save the dashboard after adding a chart on that dataset.
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import {
   ElButton,
@@ -35,11 +38,13 @@ import type {
 } from '../../api/types'
 import { normalizeSearch } from '../../composables/useList'
 import { describeCandidateError } from '../../utils/candidateError'
+import { isNotGranted } from '../../utils/datasourceAccess'
 import { DATA_TYPE_LABELS } from '../../utils/format'
 import { handleApiError } from '../../utils/handleError'
 import { NAME_MAX } from '../../views/datasources/validation'
 import type { ChartError } from '../chart/ChartContainer.vue'
 import ErrorNotice from '../common/ErrorNotice.vue'
+import NotGrantedNotice from '../common/NotGrantedNotice.vue'
 import {
   canFilterBeMultiple,
   cloneFilters,
@@ -86,6 +91,8 @@ const datasets = shallowRef<DatasetSummary[]>([])
 const datasetsLoading = ref(false)
 const datasetCache = reactive<Record<number, Dataset>>({})
 const datasetLoadingIds = reactive(new Set<number>())
+/** Datasets the user may not use, as answered since the dialog was opened. */
+const notGrantedIds = reactive(new Set<number>())
 
 let datasetListController: AbortController | null = null
 const datasetDetailControllers = new Map<number, AbortController>()
@@ -164,7 +171,7 @@ async function loadDatasetList(q = ''): Promise<void> {
 
 async function ensureDatasetLoaded(datasetId: number): Promise<void> {
   if (!Number.isInteger(datasetId) || datasetId < 1) return
-  if (datasetCache[datasetId] || datasetLoadingIds.has(datasetId)) return
+  if (datasetCache[datasetId] || datasetLoadingIds.has(datasetId) || notGrantedIds.has(datasetId)) return
   const c = new AbortController()
   datasetDetailControllers.set(datasetId, c)
   datasetLoadingIds.add(datasetId)
@@ -174,7 +181,8 @@ async function ensureDatasetLoaded(datasetId: number): Promise<void> {
     datasetCache[datasetId] = ds
   } catch (e) {
     if (datasetDetailControllers.get(datasetId) !== c || isAbortError(e)) return
-    handleApiError(e)
+    if (isNotGranted(e)) notGrantedIds.add(datasetId)
+    else handleApiError(e)
   } finally {
     if (datasetDetailControllers.get(datasetId) === c) {
       datasetDetailControllers.delete(datasetId)
@@ -193,6 +201,9 @@ watch(
     drafts.value = cloneFilters(props.filters).map(toDraft)
     selectedId.value = drafts.value[0]?.id ?? null
     validationErrors.value.clear()
+    // Read again every time: a grant may have been given or taken away since.
+    notGrantedIds.clear()
+    for (const id of Object.keys(datasetCache)) delete datasetCache[Number(id)]
     resetCandidates()
     void loadDatasetList()
     const ids = new Set<number>()
@@ -216,6 +227,10 @@ const activeDataset = computed<Dataset | null>(() => {
   return f && f.datasetId > 0 ? datasetCache[f.datasetId] ?? null : null
 })
 
+const notGranted = computed(() => activeFilter.value !== null && notGrantedIds.has(activeFilter.value.datasetId))
+/** Dataset, field and type stay as they are. A new filter with no field yet can take another dataset. */
+const bindingLocked = computed(() => notGranted.value && (activeFilter.value?.fieldId ?? 0) > 0)
+
 const availableFields = computed<DatasetField[]>(() => {
   const ds = activeDataset.value
   const f = activeFilter.value
@@ -235,6 +250,9 @@ const activeField = computed<DatasetField | null>(() => {
 })
 
 const activeDataType = computed<DataType | undefined>(() => activeField.value?.dataType)
+
+const typeAllowed = (type: DashboardFilterType): boolean =>
+  activeDataType.value === undefined || isFieldCompatibleWithFilterType(activeDataType.value, type)
 
 const canToggleMultiple = computed(() => {
   const f = activeFilter.value
@@ -283,6 +301,11 @@ const datasetOptions = computed<Array<{ id: number; name: string; usedInDashboar
       out.push({ id: ds.id, name: ds.name, usedInDashboard: dashboardDatasetIds.has(ds.id) })
     }
   }
+  // The list leaves out datasets the user may not use: without a name, show at least the ID.
+  const current = activeFilter.value?.datasetId ?? 0
+  if (notGrantedIds.has(current) && !seen.has(current)) {
+    out.push({ id: current, name: `数据集 #${current}`, usedInDashboard: dashboardDatasetIds.has(current) })
+  }
   out.sort((a, b) => Number(b.usedInDashboard) - Number(a.usedInDashboard))
   return out
 })
@@ -290,7 +313,8 @@ const datasetOptions = computed<Array<{ id: number; name: string; usedInDashboar
 function addFilter(): void {
   if (!canAddMore.value) return
   const existingIds = drafts.value.map((f) => f.id)
-  const defaultDatasetId = props.charts[0]?.datasetId ?? datasets.value[0]?.id ?? 0
+  const defaultDatasetId =
+    props.charts.find((c) => !notGrantedIds.has(c.datasetId))?.datasetId ?? datasets.value[0]?.id ?? 0
   const ds = defaultDatasetId > 0 ? datasetCache[defaultDatasetId] : undefined
   const firstField = ds?.fields.find((f) => !f.hidden && f.dataType !== 'UNKNOWN')
   const inferredType: DashboardFilterType =
@@ -655,6 +679,14 @@ function handleSave(): void {
             </p>
           </div>
 
+          <not-granted-notice v-if="notGranted">
+            {{
+              bindingLocked
+                ? '不能改这个筛选器绑定的数据集、字段和类型，也不能取候选值。改名、取消勾选图表和删除不受影响。'
+                : '请换一个数据集。'
+            }}
+          </not-granted-notice>
+
           <div class="filter-config__field">
             <label class="filter-config__label">名称</label>
             <el-input
@@ -674,6 +706,7 @@ function handleSave(): void {
               remote
               :remote-method="loadDatasetList"
               :loading="datasetsLoading"
+              :disabled="bindingLocked"
               :model-value="activeFilter.datasetId || undefined"
               placeholder="选择数据集"
               data-test="filter-dataset-select"
@@ -713,6 +746,11 @@ function handleSave(): void {
                 :value="field.id"
                 :label="`${field.displayName}（${DATA_TYPE_LABELS[field.dataType]}）`"
               />
+              <el-option
+                v-if="bindingLocked"
+                :value="activeFilter.fieldId"
+                :label="`字段 #${activeFilter.fieldId}`"
+              />
             </el-select>
           </div>
 
@@ -726,13 +764,13 @@ function handleSave(): void {
             >
               <el-radio-button
                 value="SELECT"
-                :disabled="activeDataType !== undefined && !isFieldCompatibleWithFilterType(activeDataType, 'SELECT')"
+                :disabled="bindingLocked || !typeAllowed('SELECT')"
               >
                 下拉选择
               </el-radio-button>
               <el-radio-button
                 value="DATE_RANGE"
-                :disabled="activeDataType !== undefined && !isFieldCompatibleWithFilterType(activeDataType, 'DATE_RANGE')"
+                :disabled="bindingLocked || !typeAllowed('DATE_RANGE')"
               >
                 日期范围
               </el-radio-button>
