@@ -162,7 +162,7 @@ export interface paths {
         post?: never;
         /**
          * 删除用户
-         * @description 顺序：404 → 删除自己 400 `VALIDATION_FAILED`（`SELF_OPERATION`）→ 名下有数据源、数据集、图表或仪表盘 409 `RESOURCE_IN_USE`（`details.references` 列出资源，前端提示改用禁用）→ 409 `LAST_ADMIN`。
+         * @description 顺序：404 → 删除自己 400 `VALIDATION_FAILED`（`SELF_OPERATION`）→ 名下有数据源、数据集、图表、仪表盘或报表 409 `RESOURCE_IN_USE`（`details.references` 列出资源，前端提示改用禁用）→ 409 `LAST_ADMIN`。
          *     他得到的数据源授权一起删除，不另记审计；他发出的授权照样有效。
          */
         delete: operations["deleteUser"];
