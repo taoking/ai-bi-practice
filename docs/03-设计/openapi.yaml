@@ -1341,7 +1341,7 @@ paths:
       summary: 删除数据集
       tags: [datasets]
       description: |-
-        所有者或 ADMIN 可删。被图表或仪表盘筛选器引用 → 409 `RESOURCE_IN_USE`（Sprint 3 由外键兜底，不带列表；Sprint 4 起带 `details.references`，US-72）。
+        所有者或 ADMIN 可删。被图表、仪表盘筛选器或报表引用 → 409 `RESOURCE_IN_USE`（Sprint 3 由外键兜底，不带列表；Sprint 4 起带 `details.references`，US-72）。
         顺序：404 → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED` → 409。授权被撤销后，自己建的数据集也删不掉，由 ADMIN 处理。
       x-roles: [ADMIN, EDITOR]
       x-owner-check: true
@@ -1377,7 +1377,7 @@ paths:
       description: |-
         只有 ADMIN 能调用（`x-owner-check: false`：ADMIN 可以改任何人的 SQL 数据集）。
         - 不是 SQL 数据集 → 400 `VALIDATION_FAILED`（`field = sql`，`code = INVALID_VALUE`）。
-        - 校验和推导同新建；按列名对齐新旧字段：保留的列沿用原设置；新列按默认值加入；消失的列被图表或仪表盘筛选器引用 → 422 `DATASET_FIELD_IN_USE`（列出字段和引用方），不保存；没被引用就删掉。
+        - 校验和推导同新建；按列名对齐新旧字段：保留的列沿用原设置；新列按默认值加入；消失的列被图表、仪表盘筛选器或报表引用 → 422 `DATASET_FIELD_IN_USE`（列出字段和引用方），不保存；没被引用就删掉。
         顺序：400 → 403 → 404 → 409 `VERSION_CONFLICT` → 422 SQL 校验 → 推导（502 / 504 等）→ 422 `DATASET_FIELD_IN_USE`。
       x-roles: [ADMIN]
       x-owner-check: false
@@ -3385,7 +3385,7 @@ components:
         | 单表数据集、表预览 | 数据库报错原文（去掉连接串和账号）+ `dbCode` | 同 ADMIN | 固定提示，没有 `details` |
         | SQL 数据集 | 数据库报错原文（同上）+ `dbCode`；新建、修改 SQL 和试运行另有 `line`、`position` | 固定提示 + `dbCode`，**没有** `line`、`position` | 固定提示，没有 `details` |
 
-        **没有该数据源使用授权的 EDITOR 按 VIEWER 一列**（US-95）：他只会在已发布的图表和筛选器候选值上取数（`getChartData`、`getDashboardChartData`、`listDashboardFilterValues`）和已发布的报表（`renderReport`）上取数，`message` 里没有数据库原文、错误码、schema 和表名。下面说的 EDITOR 都指有授权的。
+        **没有该数据源使用授权的 EDITOR 按 VIEWER 一列**（US-95）：他只会在已发布的图表和筛选器候选值（`getChartData`、`getDashboardChartData`、`listDashboardFilterValues`）以及已发布的报表（`renderReport`）上取数，`message` 里没有数据库原文、错误码、schema 和表名。下面说的 EDITOR 都指有授权的。
 
         SQL 数据集对 EDITOR 的 `message`：有 `dbCode` 时为"SQL 数据集查询失败（数据库错误码 <dbCode>），请联系管理员处理"，没有时为"SQL 数据集查询失败，请联系管理员处理"。不看图表或数据集的所有者是谁。
         例外：透视表（`PIVOT`）的下面三种情况也返回 `QUERY_FAILED`，但不是数据库报错。所有角色的 `message` 相同，没有 `details`；按这个顺序检查，只报第一个：
