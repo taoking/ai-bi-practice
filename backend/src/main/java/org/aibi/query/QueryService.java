@@ -165,7 +165,8 @@ public class QueryService {
      * the {@code report} module to do so when it validates a template. Nothing is read or executed.
      *
      * @param fields every field of the source's dataset
-     * @return at most one problem per filter, in the order of the filters; empty when all of them are fine
+     * @return empty when all of them are fine; else one problem about the list if it is too long, then at most one per
+     *         filter, in the order of the filters
      */
     public static List<FilterProblem> checkFilters(Collection<DatasetLookup.Field> fields,
             List<ReportQuery.Filter> filters) {

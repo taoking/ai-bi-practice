@@ -123,16 +123,25 @@ class ReportFiltersTest {
     }
 
     @Test
-    void allowsTwentyFiltersAndReportsTheFirstOneAbove() {
+    void moreThanTwentyFiltersAreAProblemOfTheListAndAllAreStillChecked() {
         List<ReportQuery.Filter> twenty = IntStream.range(0, 20)
                 .mapToObj(i -> filter(i, TEXT, FilterOperator.IS_NULL, "[]")).toList();
         assertThat(QueryService.checkFilters(FIELDS, twenty)).isEmpty();
 
         List<ReportQuery.Filter> more = new ArrayList<>(twenty);
         more.add(filter(20, TEXT, FilterOperator.IS_NULL, "[]"));
+        FilterProblem tooMany = new FilterProblem(null, "sources[0].filters", ChartSpecErrorReason.VALUE_COUNT,
+                "筛选条件最多 20 个");
+        assertThat(QueryService.checkFilters(FIELDS, more)).containsExactly(tooMany);
+
+        // Before and after the twentieth.
+        more.set(3, filter(3, TEXT, FilterOperator.EQ, "[1]"));
         more.add(filter(21, 99, FilterOperator.IS_NULL, "[]"));
-        assertThat(QueryService.checkFilters(FIELDS, more)).containsExactly(new FilterProblem(20,
-                "sources[0].filters[20]", ChartSpecErrorReason.VALUE_COUNT, "筛选条件最多 20 个"));
+        more.add(filter(22, TEXT, FilterOperator.IS_NULL, "[]"));
+        assertThat(QueryService.checkFilters(FIELDS, more)).containsExactly(tooMany,
+                new FilterProblem(3, "sources[0].filters[3].values[0]", ChartSpecErrorReason.VALUE_TYPE_MISMATCH, "值应为字符串"),
+                new FilterProblem(21, "sources[0].filters[21].fieldId", ChartSpecErrorReason.FIELD_NOT_FOUND,
+                        "筛选条件的字段不属于该数据集"));
     }
 
     @Test
