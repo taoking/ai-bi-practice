@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// Report list page (PRD US-70, US-97; all roles, 架构 §3.2, §3.7):
+// Report list page (PRD US-70, US-96, US-97; all roles, 架构 §3.2, §3.7):
 // pagination, search, sorting (name, createdAt, updatedAt), visibility badge ("未发布" / "已发布"),
-// view link and owner/ADMIN delete. Create/edit entry points arrive with the designer (#536).
-import { reactive } from 'vue'
+// create button (ADMIN/EDITOR), view link, and owner/ADMIN edit & delete actions.
+import { computed, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElButton, ElMessage, ElTableColumn, ElTag } from 'element-plus'
 import { deleteReport, listReports } from '../../api/endpoints/reports'
@@ -16,6 +16,7 @@ import { confirmDeleteReport, explainReportDeleteError } from './reportLabels'
 
 const router = useRouter()
 const auth = useAuthStore()
+const canCreate = computed(() => auth.can('report.create'))
 
 const list = useList<ReportSummary>({
   fetch: (params, signal) => listReports(params, signal),
@@ -24,8 +25,16 @@ const list = useList<ReportSummary>({
 /** Rows with a delete request in flight (PRD §2.12). */
 const busy = reactive(new Set<Id>())
 
+function openCreate(): void {
+  void router.push('/reports/new')
+}
+
 function openView(report: ReportSummary): void {
   void router.push(`/reports/${report.id}`)
+}
+
+function openEdit(report: ReportSummary): void {
+  void router.push(`/reports/${report.id}/edit`)
 }
 
 async function remove(report: ReportSummary): Promise<void> {
@@ -53,7 +62,20 @@ async function remove(report: ReportSummary): Promise<void> {
     <resource-list
       :list="list"
       resource-name="报表"
+      :can-create="canCreate"
+      create-text="新建报表"
+      @create="openCreate"
     >
+      <template #actions>
+        <el-button
+          v-if="canCreate"
+          type="primary"
+          data-test="report-create"
+          @click="openCreate"
+        >
+          新建报表
+        </el-button>
+      </template>
       <el-table-column
         prop="name"
         label="名称"
@@ -123,7 +145,7 @@ async function remove(report: ReportSummary): Promise<void> {
       </el-table-column>
       <el-table-column
         label="操作"
-        width="130"
+        width="160"
         fixed="right"
       >
         <template #default="{ row }">
@@ -138,6 +160,15 @@ async function remove(report: ReportSummary): Promise<void> {
               @click="openView(row as ReportSummary)"
             >
               查看
+            </el-button>
+            <el-button
+              v-if="auth.can('report.edit', row as ReportSummary)"
+              link
+              type="primary"
+              data-test="edit"
+              @click="openEdit(row as ReportSummary)"
+            >
+              编辑
             </el-button>
             <el-button
               v-if="auth.can('report.delete', row as ReportSummary)"

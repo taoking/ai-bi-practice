@@ -39,6 +39,7 @@ let metaController: AbortController | null = null
 let renderController: AbortController | null = null
 let disposed = false
 
+const canEdit = computed(() => report.value !== null && auth.can('report.edit', report.value))
 const canDelete = computed(() => report.value !== null && auth.can('report.delete', report.value))
 
 const bodyState = computed<'loading' | 'error' | 'ready'>(() => {
@@ -133,6 +134,10 @@ function back(): void {
   void router.push(LIST_ROUTE)
 }
 
+function openEdit(): void {
+  if (report.value) void router.push(`/reports/${report.value.id}/edit`)
+}
+
 async function remove(): Promise<void> {
   const current = report.value
   if (!current || deleting.value) return
@@ -189,6 +194,15 @@ async function remove(): Promise<void> {
           @click="refresh"
         >
           刷新
+        </el-button>
+        <el-button
+          v-if="canEdit"
+          type="primary"
+          size="small"
+          data-test="edit"
+          @click="openEdit"
+        >
+          编辑
         </el-button>
         <el-button
           v-if="canDelete"

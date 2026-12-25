@@ -84,16 +84,33 @@ describe('ReportView: normal display, refresh and notices (US-97)', () => {
     )
     expect(wrapper.find('[data-test="report-notices"]').exists()).toBe(false)
     expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="edit"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="delete"]').exists()).toBe(true)
+
+    await wrapper.get('[data-test="edit"]').trigger('click')
+    expect(ui.push).toHaveBeenLastCalledWith('/reports/21/edit')
   })
 
-  it('VIEWER viewing a published report sees "已发布" and no delete button', async () => {
+  it('VIEWER viewing a published report sees "已发布" and no edit or delete button', async () => {
     api.getReport.mockResolvedValue(publishedReportDetail)
     await mountView(22, currentUsers.VIEWER)
 
     expect(wrapper.get('[data-test="visibility"]').text()).toBe('已发布')
     expect(wrapper.find('[data-test="description"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="edit"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="delete"]').exists()).toBe(false)
+  })
+
+  it('non-owner EDITOR viewing a published report sees no edit or delete button, while ADMIN sees both', async () => {
+    api.getReport.mockResolvedValue(publishedReportDetail)
+    await mountView(22, currentUsers.EDITOR)
+    expect(wrapper.find('[data-test="edit"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="delete"]').exists()).toBe(false)
+
+    wrapper.unmount()
+    await mountView(22, currentUsers.ADMIN)
+    expect(wrapper.find('[data-test="edit"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="delete"]').exists()).toBe(true)
   })
 
   it('shows notices above the table when result.notices is non-empty', async () => {
