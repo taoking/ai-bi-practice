@@ -1,0 +1,97 @@
+{
+  "description": "区域 → 城市 → 品类，第 4 行是城市小计，E4 的左父格误设成区域。改成 B3 就能保存",
+  "expect": {
+    "reason": "CELLS_OVERLAP",
+    "cellId": "c-e4",
+    "relatedCellId": "c-e3"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 4,
+    "columnCount": 5,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": []
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104
+        }
+      },
+      {
+        "id": "c-b3",
+        "row": 3,
+        "column": 2,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 105
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 108
+        }
+      },
+      {
+        "id": "c-e3",
+        "row": 3,
+        "column": 5,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d4",
+        "row": 4,
+        "column": 4,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-b3"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-e4",
+        "row": 4,
+        "column": 5,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}
