@@ -204,7 +204,8 @@ describe('DatasetListView: delete', () => {
     const refState = useUiStore().references
     expect(refState).toMatchObject({
       title: '无法删除',
-      summary: '「订单」仍被图表或仪表盘筛选器引用，不能删除。',
+      summary: '「订单」仍被图表、仪表盘筛选器或报表引用，不能删除。',
+      hint: '先删除引用它的图表、仪表盘筛选器或报表，再删除它。',
       references: [],
       total: 0,
     })
@@ -229,7 +230,7 @@ describe('DatasetListView: delete', () => {
     await flushPromises()
 
     const refState = useUiStore().references
-    expect(refState?.summary).toContain('被 3 个图表或仪表盘筛选器引用')
+    expect(refState?.summary).toContain('被 3 个图表、仪表盘筛选器或报表引用')
     expect(refState?.total).toBe(3)
     expect(refState?.references).toEqual([{ type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者' }])
   })

@@ -1,0 +1,151 @@
+// Maps API errors from report detail / render / preview calls to structured in-place view state
+// (架构 §3.7, openapi.yaml `getReport`, `renderReport`, `ReportInvalidDetails`,
+// `ReportDataInvalidDetails`, `ReportTooLargeDetails`).
+// Report view errors are shown in place rather than via toasts / modal popups.
+import { isApiError } from '../api/errors'
+import type { ReportInvalidDetails, ReportProblem, ReportTooLargeDetails } from '../api/types'
+
+export type ReportErrorKind =
+  | 'not-published'
+  | 'not-granted'
+  | 'not-found'
+  | 'invalid'
+  | 'data-invalid'
+  | 'too-large'
+  | 'busy'
+  | 'general'
+
+export interface ReportViewError {
+  kind: ReportErrorKind
+  message: string
+  requestId?: string
+  /** Detailed template validation issues (only present for ADMIN / granted owner). */
+  problems?: readonly ReportProblem[]
+  /** Human-readable limit explanation (only present for ADMIN / granted owner on REPORT_TOO_LARGE). */
+  limitDetail?: string
+  /** Whether the user can retry in place (e.g. busy / transient failures). */
+  retryable: boolean
+}
+
+const TOO_LARGE_LABELS: Readonly<Record<ReportTooLargeDetails['limit'], (max: number) => string>> = {
+  TEMPLATE_BYTES: (max) => `模板体积超过上限（最多 ${Math.round(max / 1024)} KB）`,
+  TEMPLATE_ROWS: (max) => `模板行数超过上限（最多 ${max} 行）`,
+  TEMPLATE_COLUMNS: (max) => `模板列数超过上限（最多 ${max} 列）`,
+  TEMPLATE_CELLS: (max) => `模板格子数超过上限（最多 ${max} 个）`,
+  QUERIES: (max) => `报表查询条数超过上限（最多 ${max} 条）`,
+  QUERY_ROWS: (max) => `单条查询结果超过上限（最多 ${max} 行）`,
+  RESULT_CELLS: (max) => `报表结果格子数超过上限（最多 ${max} 格）`,
+  RESULT_COLUMNS: (max) => `报表结果列数超过上限（最多 ${max} 列）`,
+}
+
+function extractProblems(details: unknown): ReportProblem[] | undefined {
+  if (!details || typeof details !== 'object') return undefined
+  const d = details as Partial<ReportInvalidDetails>
+  if (!Array.isArray(d.problems)) return undefined
+  const out: ReportProblem[] = []
+  for (const item of d.problems) {
+    if (!item || typeof item !== 'object') continue
+    const p = item as Partial<ReportProblem>
+    if (typeof p.message === 'string' && typeof p.path === 'string' && typeof p.reason === 'string') {
+      out.push({
+        path: p.path,
+        reason: p.reason,
+        message: p.message,
+        ...(typeof p.cellId === 'string' ? { cellId: p.cellId } : {}),
+        ...(typeof p.relatedCellId === 'string' ? { relatedCellId: p.relatedCellId } : {}),
+        ...(typeof p.sourceId === 'string' ? { sourceId: p.sourceId } : {}),
+      })
+    }
+  }
+  return out.length > 0 ? out : undefined
+}
+
+function formatTooLargeDetail(details: unknown): string | undefined {
+  if (!details || typeof details !== 'object') return undefined
+  const d = details as Partial<ReportTooLargeDetails>
+  if (typeof d.limit !== 'string' || typeof d.max !== 'number' || !Number.isFinite(d.max)) return undefined
+  if (Object.hasOwn(TOO_LARGE_LABELS, d.limit)) {
+    return TOO_LARGE_LABELS[d.limit as ReportTooLargeDetails['limit']](d.max)
+  }
+  return `超出上限（${d.limit}：最多 ${d.max}）`
+}
+
+/**
+ * Classifies an error caught during `getReport` / `renderReport` / `previewReport` for in-place
+ * display. Returns `null` for `UNAUTHENTICATED` (already handled globally by `http.ts`).
+ */
+export function classifyReportError(e: unknown, fallbackMessage = '报表加载失败'): ReportViewError | null {
+  if (!isApiError(e)) {
+    return {
+      kind: 'general',
+      message: fallbackMessage,
+      retryable: true,
+    }
+  }
+  if (e.code === 'UNAUTHENTICATED') return null
+
+  switch (e.code) {
+    case 'REPORT_NOT_PUBLISHED':
+      return {
+        kind: 'not-published',
+        message: e.message || '该报表尚未发布，你无权查看。',
+        requestId: e.requestId,
+        retryable: false,
+      }
+    case 'DATASOURCE_NOT_GRANTED':
+      return {
+        kind: 'not-granted',
+        message: e.message || '你没有这个数据源的使用授权，请联系管理员。',
+        requestId: e.requestId,
+        retryable: false,
+      }
+    case 'NOT_FOUND':
+      return {
+        kind: 'not-found',
+        message: e.message || '报表不存在或已被删除。',
+        requestId: e.requestId,
+        retryable: false,
+      }
+    case 'REPORT_INVALID': {
+      const problems = extractProblems(e.details)
+      return {
+        kind: 'invalid',
+        message: e.message || '报表模板有错误，无法生成结果。',
+        requestId: e.requestId,
+        problems,
+        retryable: false,
+      }
+    }
+    case 'REPORT_DATA_INVALID':
+      return {
+        kind: 'data-invalid',
+        message: e.message || '报表数据异常，无法生成结果。',
+        requestId: e.requestId,
+        retryable: false,
+      }
+    case 'REPORT_TOO_LARGE': {
+      const limitDetail = formatTooLargeDetail(e.details)
+      return {
+        kind: 'too-large',
+        message: e.message || '报表数据超过上限，请缩小数据范围。',
+        requestId: e.requestId,
+        limitDetail,
+        retryable: false,
+      }
+    }
+    case 'QUERY_BUSY':
+      return {
+        kind: 'busy',
+        message: e.message || '当前同时生成的报表过多或数据源繁忙，请稍后重试。',
+        requestId: e.requestId,
+        retryable: true,
+      }
+    default:
+      return {
+        kind: 'general',
+        message: e.message || fallbackMessage,
+        requestId: e.requestId,
+        retryable: true,
+      }
+  }
+}
