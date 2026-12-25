@@ -182,7 +182,12 @@ public class ReportService {
         ReportTemplate template = TemplateNormalizer.normalize(TemplateParser.parse(sent));
         Collection<Long> datasetIds = TemplateUsage.datasetIds(template);
         requireExisting(template, datasets.findNames(datasetIds).keySet());
-        requireUsable(actor, datasetIds);
+        try {
+            requireUsable(actor, datasetIds);
+        } catch (ApiException e) {
+            // Deleted since step 3. Of the new template only: a 404 of this request means the report itself.
+            throw e.code() == ErrorCode.NOT_FOUND ? datasetDeleted(e) : e;
+        }
         TemplateValidator.validate(template);
         return template;
     }
@@ -230,8 +235,7 @@ public class ReportService {
             usageWriter.replace(reportId, template);
         } catch (DataIntegrityViolationException e) {
             if (IntegrityViolations.isForeignKeyViolation(e, DATASET_FOREIGN_KEY)) {
-                throw ReportInvalidDetails.exception(ReportProblem.ofTemplate("",
-                        ReportInvalidReason.DATASET_NOT_FOUND, "引用的数据集不存在"), e);
+                throw datasetDeleted(e);
             }
             if (IntegrityViolations.isForeignKeyViolation(e, FIELD_FOREIGN_KEY)) {
                 throw ReportInvalidDetails.exception(ReportProblem.ofTemplate("",
@@ -239,6 +243,12 @@ public class ReportService {
             }
             throw e;
         }
+    }
+
+    /** The dataset existed in step 3; the answer is the same whenever it was deleted after that. */
+    private static ApiException datasetDeleted(RuntimeException cause) {
+        return ReportInvalidDetails.exception(ReportProblem.ofTemplate("", ReportInvalidReason.DATASET_NOT_FOUND,
+                "引用的数据集不存在"), cause);
     }
 
     /** Only the keys listed for the action in openapi {@code AuditLog.details}, nothing else of the template. */

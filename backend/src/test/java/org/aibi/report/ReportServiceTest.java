@@ -25,6 +25,7 @@ import java.util.Optional;
 import org.aibi.common.audit.AuditRecorder;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.error.NotFoundDetails;
 import org.aibi.common.error.VersionConflictException;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnershipGuard;
@@ -148,6 +149,38 @@ class ReportServiceTest {
                     .containsExactly(tuple("", reason));
         }
         verifyNoInteractions(audit);
+    }
+
+    /** The same answer as for a delete just before the write; a 404 would mean the report. */
+    @Test
+    void aDatasetOfTheNewTemplateDeletedBeforeTheGrantCheckIsToldAsAProblem() {
+        doThrow(datasetNotFound()).when(datasets).requireUsable(OWNER, NEW_DATASET);
+
+        for (Runnable request : List.<Runnable>of(this::create, () -> update(3, template(NEW_DATASET)))) {
+            ApiException refused = refused(request);
+            assertThat(refused.code()).isEqualTo(ErrorCode.REPORT_INVALID);
+            assertThat(((ReportInvalidDetails) refused.details()).problems())
+                    .extracting(ReportProblem::path, ReportProblem::reason)
+                    .containsExactly(tuple("", ReportInvalidReason.DATASET_NOT_FOUND));
+        }
+        verify(repository, never()).save(any());
+        verifyNoInteractions(usageWriter, audit);
+    }
+
+    @Test
+    void otherRefusalsOfTheGrantCheckAndThoseOfTheOldTemplateStayAsTheyAre() {
+        doThrow(new ApiException(ErrorCode.DATASOURCE_NOT_GRANTED)).when(datasets).requireUsable(OWNER, NEW_DATASET);
+        assertThat(refused(this::create).code()).isEqualTo(ErrorCode.DATASOURCE_NOT_GRANTED);
+        assertThat(refused(() -> update(3, template(NEW_DATASET))).code())
+                .isEqualTo(ErrorCode.DATASOURCE_NOT_GRANTED);
+
+        doThrow(datasetNotFound()).when(datasets).requireUsable(OWNER, OLD_DATASET);
+        assertThat(refused(() -> update(3, template(NEW_DATASET))).code()).isEqualTo(ErrorCode.NOT_FOUND);
+    }
+
+    private static ApiException datasetNotFound() {
+        return new ApiException(ErrorCode.NOT_FOUND, null,
+                new NotFoundDetails(NotFoundDetails.ResourceType.DATASET));
     }
 
     @Test
