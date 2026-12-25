@@ -1,0 +1,96 @@
+{
+  "description": "样例引用的数据集和字段。后端单测用它模拟 DatasetLookup，前端单测用它当字段列表。前两个数据集的列名、类型与示例库 sales_orders、regions 相同（raw 除外，它只用来测 UNKNOWN 类型）；E2E 按 columnName 换成真实的字段 ID。",
+  "datasets": [
+    {
+      "id": 1,
+      "name": "订单",
+      "kind": "TABLE",
+      "table": "sales_orders",
+      "fields": [
+        {
+          "id": 101,
+          "columnName": "order_id",
+          "dataType": "INTEGER"
+        },
+        {
+          "id": 102,
+          "columnName": "order_date",
+          "dataType": "DATE"
+        },
+        {
+          "id": 103,
+          "columnName": "order_time",
+          "dataType": "DATETIME"
+        },
+        {
+          "id": 104,
+          "columnName": "region",
+          "dataType": "STRING"
+        },
+        {
+          "id": 105,
+          "columnName": "city",
+          "dataType": "STRING"
+        },
+        {
+          "id": 106,
+          "columnName": "channel",
+          "dataType": "STRING"
+        },
+        {
+          "id": 107,
+          "columnName": "customer_name",
+          "dataType": "STRING"
+        },
+        {
+          "id": 108,
+          "columnName": "category",
+          "dataType": "STRING"
+        },
+        {
+          "id": 109,
+          "columnName": "quantity",
+          "dataType": "INTEGER"
+        },
+        {
+          "id": 110,
+          "columnName": "amount",
+          "dataType": "DECIMAL"
+        },
+        {
+          "id": 111,
+          "columnName": "is_paid",
+          "dataType": "BOOLEAN"
+        },
+        {
+          "id": 112,
+          "columnName": "raw",
+          "dataType": "UNKNOWN"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "区域",
+      "kind": "TABLE",
+      "table": "regions",
+      "fields": [
+        {
+          "id": 201,
+          "columnName": "region_code",
+          "dataType": "STRING"
+        },
+        {
+          "id": 202,
+          "columnName": "region_name",
+          "dataType": "STRING"
+        },
+        {
+          "id": 203,
+          "columnName": "manager",
+          "dataType": "STRING"
+        }
+      ]
+    }
+  ]
+}

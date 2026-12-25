@@ -15,6 +15,7 @@ export const RESOURCE_TYPE_LABELS: Readonly<Record<ResourceType, string>> = {
   DATASET: '数据集',
   CHART: '图表',
   DASHBOARD: '仪表盘',
+  REPORT: '报表',
 }
 
 export interface AffectedField {
@@ -55,11 +56,13 @@ export function resourceRefPath(ref: Pick<ResourceRef, 'type' | 'id'>): string {
       return `/charts/${ref.id}`
     case 'DASHBOARD':
       return `/dashboards/${ref.id}`
+    case 'REPORT':
+      return `/reports/${ref.id}`
   }
 }
 
 function isResourceType(value: unknown): value is ResourceType {
-  return value === 'DATASOURCE' || value === 'DATASET' || value === 'CHART' || value === 'DASHBOARD'
+  return typeof value === 'string' && Object.hasOwn(RESOURCE_TYPE_LABELS, value)
 }
 
 function parseReferences(raw: unknown): ResourceRef[] {

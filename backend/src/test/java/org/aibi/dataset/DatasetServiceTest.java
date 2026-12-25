@@ -212,7 +212,9 @@ class DatasetServiceTest {
             "fk_chart_dataset_id",
             "fk_chart_field_usage_field_id",
             "fk_dashboard_filter_usage_dataset_id",
-            "fk_dashboard_filter_usage_field"
+            "fk_dashboard_filter_usage_field",
+            "fk_report_dataset_dataset_id",
+            "fk_report_field_usage_field"
     })
     void deleteTranslatesReferrerForeignKeysToResourceInUse(String constraint) {
         Dataset stored = new Dataset(DATASET_ID, "订单", null, DatasetKind.TABLE, DATASOURCE_ID, "sample", "orders", null,

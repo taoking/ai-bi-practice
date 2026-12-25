@@ -57,7 +57,7 @@ class UserService {
     static final String IN_USE_MESSAGE = "该用户名下还有资源，不能删除，可以改为禁用该用户";
     /** The {@code owner_id} foreign keys of the resource tables, ON DELETE RESTRICT (数据模型 §6). */
     private static final Set<String> OWNER_FOREIGN_KEYS = Set.of("fk_datasource_owner_id", "fk_dataset_owner_id",
-            "fk_chart_owner_id", "fk_dashboard_owner_id");
+            "fk_chart_owner_id", "fk_dashboard_owner_id", "fk_report_owner_id");
 
     private static final Logger log = LoggerFactory.getLogger(UserService.class);
 

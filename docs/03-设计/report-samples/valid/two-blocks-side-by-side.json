@@ -1,0 +1,87 @@
+{
+  "description": "左右并排的两块：6 个品类和 5 个区域。D3 的左父格手动设为“无”，否则会挂到 A3 下面",
+  "availableFrom": 1,
+  "expect": {
+    "leftParents": {
+      "A3": null,
+      "B3": "A3",
+      "D3": null,
+      "E3": "D3",
+      "A4": null
+    },
+    "queryCount": 2,
+    "rowCount": 9,
+    "columnCount": 5
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 4,
+    "columnCount": 5,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": []
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 108
+        }
+      },
+      {
+        "id": "c-b3",
+        "row": 3,
+        "column": 2,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d3",
+        "row": 3,
+        "column": 4,
+        "expand": "DOWN",
+        "leftParent": {
+          "mode": "NONE"
+        },
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104
+        }
+      },
+      {
+        "id": "c-e3",
+        "row": 3,
+        "column": 5,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-a4",
+        "row": 4,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "短的一块留空，这一行接在较长的那块之后"
+        }
+      }
+    ]
+  }
+}

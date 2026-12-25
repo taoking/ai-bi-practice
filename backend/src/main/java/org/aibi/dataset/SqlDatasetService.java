@@ -61,7 +61,7 @@ public class SqlDatasetService {
     private static final String OWNER_FOREIGN_KEY = "fk_dataset_owner_id";
     private static final String DATASOURCE_FOREIGN_KEY = "fk_dataset_datasource_id";
     static final Set<String> FIELD_REFERRER_FOREIGN_KEYS = Set.of(
-            "fk_chart_field_usage_field_id", "fk_dashboard_filter_usage_field");
+            "fk_chart_field_usage_field_id", "fk_dashboard_filter_usage_field", "fk_report_field_usage_field");
     /** MySQL ER_DUP_FIELDNAME: duplicate column name in a derived table ({@code SELECT * FROM (SELECT 1 a, 2 a) t}). */
     private static final int MYSQL_DUPLICATE_COLUMN_ERROR = 1060;
 
@@ -167,7 +167,7 @@ public class SqlDatasetService {
                     fieldWriter.deleteByIds(id, removedIds);
                 } catch (DataIntegrityViolationException e) {
                     if (IntegrityViolations.isForeignKeyViolation(e, FIELD_REFERRER_FOREIGN_KEYS)) {
-                        // Concurrency fallback: a chart or filter referenced a disappearing field between check and delete.
+                        // Concurrency fallback: a chart, filter or report referenced a disappearing field between check and delete.
                         List<DatasetFieldInUseDetails.FieldRef> fieldRefs = plan.removed().stream()
                                 .map(f -> new DatasetFieldInUseDetails.FieldRef(f.id(), f.columnName())).toList();
                         throw new ApiException(ErrorCode.DATASET_FIELD_IN_USE, FIELD_IN_USE_MESSAGE,

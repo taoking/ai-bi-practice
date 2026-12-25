@@ -115,12 +115,12 @@ class AuditLogIT {
     /** Written by a newer version that was rolled back (架构 §2.13.4). */
     @Test
     void unknownActionAndTargetTypeAreReturnedAsTheyAre() throws Exception {
-        insert(T1, "REPORT_SHARED", "USER", 1L, null, "ADMIN", "REPORT", 7L, "r", null, null, "{\"newKey\": [1]}");
+        insert(T1, "WIDGET_SENT", "USER", 1L, null, "ADMIN", "WIDGET", 7L, "r", null, null, "{\"newKey\": [1]}");
 
         JsonNode row = ok("").get("items").get(0);
 
-        assertThat(row.get("action").asString()).isEqualTo("REPORT_SHARED");
-        assertThat(row.at("/target/type").asString()).isEqualTo("REPORT");
+        assertThat(row.get("action").asString()).isEqualTo("WIDGET_SENT");
+        assertThat(row.at("/target/type").asString()).isEqualTo("WIDGET");
         assertThat(row.get("details")).isEqualTo(JSON.readTree("{\"newKey\": [1]}"));
     }
 
@@ -225,7 +225,7 @@ class AuditLogIT {
     // ---- 400 ---------------------------------------------------------------------------------------
 
     @ParameterizedTest
-    @ValueSource(strings = {"action=NOPE", "action=login_succeeded", "targetType=REPORT", "targetId=abc&targetType=USER",
+    @ValueSource(strings = {"action=NOPE", "action=login_succeeded", "targetType=WIDGET", "targetId=abc&targetType=USER",
         "from=2026-12-22", "from=2026-12-22T00:00:00", "from=2026-12-22T00:00Z", "from=2026-13-01T00:00:00Z",
         "from=2026-02-30T00:00:00Z", "from=2026-12-22T00:00:00-08:00", "from=1766361600000",
         "from=Tue,%2022%20Dec%202026%2000:00:00%20GMT", "from=%2B999999999-01-01T00:00:00Z", "from=%20", "to=yesterday"})

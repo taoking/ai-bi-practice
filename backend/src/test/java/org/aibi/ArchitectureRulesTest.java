@@ -33,13 +33,14 @@ class ArchitectureRulesTest {
     @Test
     void moduleDependencyTable() {
         assertViolators(Rules.common(ROOT), "common.BadCommon");
-        assertViolators(Rules.user(ROOT), "user.BadAuditCaller");
+        assertViolators(Rules.user(ROOT), "user.BadAuditCaller", "user.BadReportCaller");
         assertViolators(Rules.auth(ROOT), "auth.BadAuth");
         assertViolators(Rules.datasource(ROOT), "datasource.QueryCaller");
         assertViolators(Rules.query(ROOT));
         assertViolators(Rules.dataset(ROOT), "dataset.BadBorrower");
         assertViolators(Rules.chart(ROOT), "chart.BadChartQueryUser");
         assertViolators(Rules.audit(ROOT), "audit.BadAudit");
+        assertViolators(Rules.report(ROOT), "report.BadReport");
         // Only this fixture deliberately omits the dashboard module.
         assertViolators(Rules.dashboard(ROOT).allowEmptyShould(true));
     }
@@ -48,6 +49,11 @@ class ArchitectureRulesTest {
     void noModuleDependsOnAudit() {
         // user.GoodAuditCaller uses common.audit, which must not be mistaken for the audit module.
         assertViolators(Rules.auditUsers(ROOT), "user.BadAuditCaller", "RootAuditCaller");
+    }
+
+    @Test
+    void noModuleDependsOnReport() {
+        assertViolators(Rules.reportUsers(ROOT), "user.BadReportCaller", "RootReportCaller");
     }
 
     @Test
@@ -104,6 +110,11 @@ class ArchitectureRulesTest {
     @Test
     void rawJdbcOnlyInDatasourceAndQuery() {
         assertViolators(Rules.rawJdbcOnlyInDatasourceAndQuery(ROOT), "user.DriverUser");
+    }
+
+    @Test
+    void reportExecutesNoCode() {
+        assertViolators(Rules.reportExecutesNoCode(ROOT), "report.ScriptFormula", "report.SpelFormula");
     }
 
     /** The rule must report exactly the given fixture classes (relative to the fixture root), no more. */

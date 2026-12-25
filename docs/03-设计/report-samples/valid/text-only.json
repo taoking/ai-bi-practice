@@ -1,0 +1,29 @@
+{
+  "description": "没有来源的报表可以存，也能出结果",
+  "availableFrom": 1,
+  "expect": {
+    "leftParents": {
+      "A1": null
+    },
+    "queryCount": 0,
+    "rowCount": 3,
+    "columnCount": 2
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 3,
+    "columnCount": 2,
+    "sources": [],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "只有文字，没有来源"
+        }
+      }
+    ]
+  }
+}

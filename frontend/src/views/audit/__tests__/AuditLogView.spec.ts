@@ -68,7 +68,7 @@ describe('AuditLogView: table', () => {
       [time(0), 'admin（管理员）', '修改数据源', '数据源「示例库」', '10.0.0.8'],
       [time(1), '未登录', '登录失败', '—', '10.0.0.9'],
       [time(2), '系统', '清理到期审计日志', '—', '—'],
-      [time(3), 'editor（编辑者）', 'REPORT_SENT', 'REPORT「<img src=x onerror=alert(1)>」', '10.0.0.8'],
+      [time(3), 'editor（编辑者）', 'WIDGET_SENT', 'WIDGET「<img src=x onerror=alert(1)>」', '10.0.0.8'],
       [time(4), 'editor（编辑者）', '登出', '—', '10.0.0.8'],
     ])
   })
@@ -164,9 +164,9 @@ describe('AuditLogView: filters', () => {
     const [actions, targets] = wrapper
       .findAllComponents(ElSelect)
       .map((s) => s.findAllComponents({ name: 'ElOption' }).map((o) => o.props('label')))
-    expect(actions).toHaveLength(28)
+    expect(actions).toHaveLength(31)
     expect(actions).toContain('同步元数据结束')
-    expect(targets).toEqual(['用户', '数据源', '数据集', '图表', '仪表盘'])
+    expect(targets).toEqual(['用户', '数据源', '数据集', '图表', '仪表盘', '报表'])
   })
 
   it('a cleared control drops only its own parameter; "清除筛选" drops them all', async () => {

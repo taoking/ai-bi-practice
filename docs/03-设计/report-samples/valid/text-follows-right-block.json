@@ -1,0 +1,119 @@
+{
+  "description": "D4 的“小计”左边是左块的 C4（父格 A3），右边是右块的 F4（父格 D3）：只看右边，跟随 D3，不会挂到左块",
+  "availableFrom": 1,
+  "expect": {
+    "leftParents": {
+      "A3": null,
+      "B3": "A3",
+      "D3": null,
+      "E3": "D3",
+      "C4": "A3",
+      "D4": "D3",
+      "F4": "D3"
+    },
+    "queryCount": 2,
+    "rowCount": 14,
+    "columnCount": 6
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 4,
+    "columnCount": 6,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": []
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104
+        }
+      },
+      {
+        "id": "c-b3",
+        "row": 3,
+        "column": 2,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d3",
+        "row": 3,
+        "column": 4,
+        "expand": "DOWN",
+        "leftParent": {
+          "mode": "NONE"
+        },
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 108
+        }
+      },
+      {
+        "id": "c-e3",
+        "row": 3,
+        "column": 5,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-c4",
+        "row": 4,
+        "column": 3,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d4",
+        "row": 4,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "小计"
+        }
+      },
+      {
+        "id": "c-f4",
+        "row": 4,
+        "column": 6,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-d3"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

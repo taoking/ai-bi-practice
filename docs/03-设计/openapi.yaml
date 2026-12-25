@@ -15,11 +15,11 @@ info:
     - **基础路径**：所有接口都在 `/api` 下，前端与 API 同源（经 Nginx）。
     - **认证**：服务端会话，Cookie `BI_SESSION`。除 `GET /api/health`、`GET /api/auth/csrf`、`POST /api/auth/login` 外都要登录，未登录 → 401 `UNAUTHENTICATED`（JSON，不重定向）。
     - **CSRF**：所有非 GET 请求（含登录、登出）带请求头 `X-XSRF-TOKEN`，值取自 Cookie `XSRF-TOKEN`；缺失或不匹配 → 403 `CSRF_INVALID`。GET 请求不产生写操作。
-    - **请求体**：`Content-Type: application/json`（否则 415），不超过 1 MB（否则 413）。未知字段和只读字段（`id`、`ownerId`、`createdAt` 等）忽略。
+    - **请求体**：`Content-Type: application/json`（否则 415），不超过 1 MB（否则 413）。未知字段和只读字段（`id`、`ownerId`、`createdAt` 等）忽略；例外是报表模板里的未知字段，会被拒绝（见 `ReportTemplate`）。
     - **错误**：所有 4xx / 5xx 都是 `ErrorBody`；错误码见 `ErrorCode`。每个响应都带 `X-Request-Id`。另外两个错误码由 Nginx 对任何接口返回，不在各操作里重复列出：502 `BACKEND_UNAVAILABLE`、504 `GATEWAY_TIMEOUT`（以及请求体超过 2 MB 时 Nginx 返回的 413）。路径存在但方法不对 → 405 `METHOD_NOT_ALLOWED`；路径不存在 → 404 `NOT_FOUND`（`resourceType = API`，未登录时先得到 401）。
-    - **校验顺序**（PRD §2.5）：403 `CSRF_INVALID` → 401 → 400（请求体、参数）→ 403 `FORBIDDEN`（角色）→ 404 → 403 `FORBIDDEN`（所有者）→ 403 `DATASOURCE_NOT_GRANTED`（数据源使用授权）→ 409 `VERSION_CONFLICT` → 其他业务校验（409 / 422 / 需要先读出资源才能判断的 400）。例外：① 请求体里带图表规格的接口，要解析规格才知道用哪个数据集，授权在规则 R3 之后、R4 之前判断，见 `ChartSpec`；② 三个查看 SQL 的接口，顺序写在 `GeneratedSql` 的说明里；③ 只有 ADMIN 能带的 `datasourceId` 参数（`listCharts`、`listDashboards`）和审计日志列表的组合参数错误（`listAuditLogs`），在参数格式检查（400）之后判断。
+    - **校验顺序**（PRD §2.5）：403 `CSRF_INVALID` → 401 → 400（请求体、参数）→ 403 `FORBIDDEN`（角色）→ 404 → 403 `FORBIDDEN`（所有者）→ 403 `DATASOURCE_NOT_GRANTED`（数据源使用授权）→ 409 `VERSION_CONFLICT` → 其他业务校验（409 / 422 / 需要先读出资源才能判断的 400）。例外：① 请求体里带图表规格的接口，要解析规格才知道用哪个数据集，授权在规则 R3 之后、R4 之前判断，见 `ChartSpec`；带报表模板的接口同理，见 `ReportTemplate`；② 三个查看 SQL 的接口，顺序写在 `GeneratedSql` 的说明里；③ 只有 ADMIN 能带的 `datasourceId` 参数（`listCharts`、`listDashboards`）和审计日志列表的组合参数错误（`listAuditLogs`），在参数格式检查（400）之后判断。
     - **分页**：列表接口用 `page`、`size`、`sort`、`q`，响应 `{items, page, size, total}`（PRD §2.6）。允许排序的字段见各操作的 `x-sort-fields`。
-    - **乐观锁**：用户、数据源、数据集、图表、仪表盘都有 `version`。修改接口必须带读到的 `version`，不一致 → 409 `VERSION_CONFLICT`（`details.currentVersion`）。动作接口（重置密码、启用、禁用）和删除接口不要求 `version`（PRD §2.7）。
+    - **乐观锁**：用户、数据源、数据集、图表、仪表盘、报表都有 `version`。修改接口必须带读到的 `version`，不一致 → 409 `VERSION_CONFLICT`（`details.currentVersion`）。动作接口（重置密码、启用、禁用）和删除接口不要求 `version`（PRD §2.7）。
     - **PUT 的语义**：修改接口（`PUT`）是整体替换：可写字段不填或为 null 时，按"清空"（可空字段，如 `description`）处理，必填字段缺失 → 400。例外写在各请求体的说明里：数据源的 `password` 不填 = 保持原密码（连接目标改了时除外，见 `updateDatasource`）；数据集的 `fields` 不填 = 字段不变。前端修改时先读详情，把没改的字段原样带回。
     - **时间**：ISO 8601、UTC、带 `Z`。查询结果里的日期值按 US-24。
     - **ID**：JSON 整数（int64，实际值小于 2^53）。
@@ -50,9 +50,12 @@ info:
     | `NONE` | 不涉及数据源里的内容：健康检查、登录登出、删除自己的图表和仪表盘 | 与授权无关，结果和有授权时相同 |
     | `ADMIN_ONLY` | `x-roles` 恰好是 `[ADMIN]` 的操作，不多不少 | 403 `FORBIDDEN`（角色不够），有没有授权都一样 |
     | `FILTERED` | 数据源列表、数据集列表 | 200，`items` 里没有它，`total` 也不算它 |
-    | `REQUIRED` | 看表结构、预览、用数据集、做图、查看 SQL | 403 `DATASOURCE_NOT_GRANTED`。恰好是 `x-error-codes` 里有这个错误码的操作 |
+    | `REQUIRED` | 看表结构、预览、用数据集、做图、查看 SQL、设计报表 | 403 `DATASOURCE_NOT_GRANTED`。`x-error-codes` 里有这个错误码的操作，恰好是 `REQUIRED` 加 `REQUIRED_UNLESS_PUBLISHED` |
     | `REQUIRED_FOR_NEW` | 新建、修改仪表盘 | 只在筛选器、联动产生新的查询条件时拒绝：400 `VALIDATION_FAILED`，`fieldErrors[].code = NOT_GRANTED`，见 `DashboardWriteFields` |
-    | `PUBLISHED` | 看已保存的图表、仪表盘，包括取数、筛选器候选值、联动 | 照常返回。取数失败时的 `message` 和 `details` 与 VIEWER 相同（见 `QueryFailedDetails`） |
+    | `PUBLISHED` | 看已保存的图表、仪表盘，包括取数、筛选器候选值、联动；报表的列表和详情（不含模板） | 照常返回。取数失败时的 `message` 和 `details` 与 VIEWER 相同（见 `QueryFailedDetails`） |
+    | `REQUIRED_UNLESS_PUBLISHED` | 查看报表结果（v2.0 起；以后还有导出和参数候选值） | 报表的 `visibility` 是 `UNPUBLISHED`：403 `DATASOURCE_NOT_GRANTED`。是 `ALL_USERS`：同 `PUBLISHED` |
+
+    报表**涉及的数据集**有不止一个时，每一个都要有授权。
 
     后端的覆盖测试按这个字段登记每个接口，漏登记或与契约不一致就失败（《架构》§2.14.7）。
 servers:
@@ -77,6 +80,8 @@ tags:
     description: 图表与取数
   - name: dashboards
     description: 仪表盘、布局、全局筛选器
+  - name: reports
+    description: 单元格级报表：模板、预览、查看（CR-008，v2.0 起）
   - name: audit
     description: 审计日志（仅 ADMIN，只读）
 paths:
@@ -400,7 +405,7 @@ paths:
       summary: 删除用户
       tags: [users]
       description: |-
-        顺序：404 → 删除自己 400 `VALIDATION_FAILED`（`SELF_OPERATION`）→ 名下有数据源、数据集、图表或仪表盘 409 `RESOURCE_IN_USE`（`details.references` 列出资源，前端提示改用禁用）→ 409 `LAST_ADMIN`。
+        顺序：404 → 删除自己 400 `VALIDATION_FAILED`（`SELF_OPERATION`）→ 名下有数据源、数据集、图表、仪表盘或报表 409 `RESOURCE_IN_USE`（`details.references` 列出资源，前端提示改用禁用）→ 409 `LAST_ADMIN`。
         他得到的数据源授权一起删除，不另记审计；他发出的授权照样有效。
       x-roles: [ADMIN]
       x-owner-check: false
@@ -1336,7 +1341,7 @@ paths:
       summary: 删除数据集
       tags: [datasets]
       description: |-
-        所有者或 ADMIN 可删。被图表或仪表盘筛选器引用 → 409 `RESOURCE_IN_USE`（Sprint 3 由外键兜底，不带列表；Sprint 4 起带 `details.references`，US-72）。
+        所有者或 ADMIN 可删。被图表、仪表盘筛选器或报表引用 → 409 `RESOURCE_IN_USE`（Sprint 3 由外键兜底，不带列表；Sprint 4 起带 `details.references`，US-72）。
         顺序：404 → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED` → 409。授权被撤销后，自己建的数据集也删不掉，由 ADMIN 处理。
       x-roles: [ADMIN, EDITOR]
       x-owner-check: true
@@ -1372,7 +1377,7 @@ paths:
       description: |-
         只有 ADMIN 能调用（`x-owner-check: false`：ADMIN 可以改任何人的 SQL 数据集）。
         - 不是 SQL 数据集 → 400 `VALIDATION_FAILED`（`field = sql`，`code = INVALID_VALUE`）。
-        - 校验和推导同新建；按列名对齐新旧字段：保留的列沿用原设置；新列按默认值加入；消失的列被图表或仪表盘筛选器引用 → 422 `DATASET_FIELD_IN_USE`（列出字段和引用方），不保存；没被引用就删掉。
+        - 校验和推导同新建；按列名对齐新旧字段：保留的列沿用原设置；新列按默认值加入；消失的列被图表、仪表盘筛选器或报表引用 → 422 `DATASET_FIELD_IN_USE`（列出字段和引用方），不保存；没被引用就删掉。
         顺序：400 → 403 → 404 → 409 `VERSION_CONFLICT` → 422 SQL 校验 → 推导（502 / 504 等）→ 422 `DATASET_FIELD_IN_USE`。
       x-roles: [ADMIN]
       x-owner-check: false
@@ -2252,6 +2257,352 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/reports:
+    get:
+      operationId: listReports
+      summary: 报表列表
+      tags: [reports]
+      description: |-
+        只返回当前用户能看的报表，`total` 用同样的条件：
+        - ADMIN：全部；
+        - EDITOR：`visibility = ALL_USERS` 的，加上自己的；
+        - VIEWER：只有 `visibility = ALL_USERS` 的。
+
+        不要数据源使用授权：列表里没有模板、来源和字段。按数据源筛选（`datasourceId`，只限 ADMIN）随 Sprint 2 的契约加。
+      x-roles: [ADMIN, EDITOR, VIEWER]
+      x-owner-check: false
+      x-datasource-access: PUBLISHED
+      x-sprint: 4
+      x-stories: [US-97, US-70]
+      x-sort-fields: [name, createdAt, updatedAt]
+      x-error-codes: [BAD_REQUEST, VALIDATION_FAILED, UNAUTHENTICATED, INTERNAL_ERROR]
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/Sort'
+        - $ref: '#/components/parameters/Q'
+      responses:
+        '200':
+          description: 一页报表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createReport
+      summary: 新建报表
+      tags: [reports]
+      description: |-
+        新建的报表 `visibility` 固定为 `UNPUBLISHED`，请求里带了也忽略。没有写完的模板存不了：保存前按 `ReportTemplate` 的规则检查；没有来源、没有格子的空模板可以存。
+        顺序：400 → 403 角色 → 422（`ReportTemplate` 第 1～3 步）→ 403 `DATASOURCE_NOT_GRANTED`（模板涉及的数据集）→ 422（第 4～7 步）。没有授权的人借报错试不出字段。
+      x-roles: [ADMIN, EDITOR]
+      x-owner-check: false
+      x-datasource-access: REQUIRED
+      x-sprint: 4
+      x-stories: [US-96, US-95]
+      x-error-codes: [BAD_REQUEST, VALIDATION_FAILED, UNAUTHENTICATED, CSRF_INVALID, FORBIDDEN, DATASOURCE_NOT_GRANTED, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, REPORT_INVALID, REPORT_TOO_LARGE, INTERNAL_ERROR]
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportCreateRequest'
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/reports/preview:
+    post:
+      operationId: previewReport
+      summary: 预览未保存的报表
+      tags: [reports]
+      description: |-
+        对请求里的模板取数并展开（设计页用），不保存。POST 是因为模板放在请求体里；它不产生写操作。
+        顺序同 `createReport`，检查都通过后，先占名额（占不到 → 503 `QUERY_BUSY`），再取数。取数和展开的报错见 `renderReport`；调用的人就是设计的人，所以 `message` 和 `details` 总是完整的。数据库报错仍按 `QueryFailedDetails` 的角色和数据来源决定。
+      x-roles: [ADMIN, EDITOR]
+      x-owner-check: false
+      x-datasource-access: REQUIRED
+      x-sprint: 4
+      x-stories: [US-96, US-97, US-95]
+      x-error-codes: [BAD_REQUEST, VALIDATION_FAILED, UNAUTHENTICATED, CSRF_INVALID, FORBIDDEN, DATASOURCE_NOT_GRANTED, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, REPORT_INVALID, REPORT_DATA_INVALID, REPORT_TOO_LARGE, SQL_PARSE_ERROR, SQL_NOT_ALLOWED, DATASOURCE_UNAVAILABLE, QUERY_FAILED, QUERY_BUSY, QUERY_TIMEOUT, CREDENTIAL_DECRYPT_FAILED, INTERNAL_ERROR]
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportPreviewRequest'
+      responses:
+        '200':
+          description: 展开结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/reports/{id}:
+    get:
+      operationId: getReport
+      summary: 报表详情
+      tags: [reports]
+      description: |-
+        查看页用。**不含**模板、来源、字段和筛选值，所以不要数据源使用授权；授权被撤销的所有者仍能打开，以便删除。
+        看不到的报表 → 403 `REPORT_NOT_PUBLISHED`，规则见 `ReportVisibility`。
+      x-roles: [ADMIN, EDITOR, VIEWER]
+      x-owner-check: false
+      x-datasource-access: PUBLISHED
+      x-sprint: 4
+      x-stories: [US-97]
+      x-error-codes: [BAD_REQUEST, UNAUTHENTICATED, REPORT_NOT_PUBLISHED, NOT_FOUND, INTERNAL_ERROR]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: 报表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      operationId: updateReport
+      summary: 修改报表
+      tags: [reports]
+      description: |-
+        所有者或 ADMIN 可改，**立即生效，没有草稿版本**。`visibility` 不能用它改，请求里带了忽略。EDITOR 对**原来的**模板和**新的**模板涉及的数据集都要有使用授权；只改名称也要，因为保存会重新检查整份模板。
+        顺序：400 → 403 角色 → 404 → 403 `REPORT_NOT_PUBLISHED` → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED`（原来的数据集）→ 409 `VERSION_CONFLICT` → 422（`ReportTemplate` 第 1～3 步）→ 403 `DATASOURCE_NOT_GRANTED`（新的数据集）→ 422（第 4～7 步）。
+      x-roles: [ADMIN, EDITOR]
+      x-owner-check: true
+      x-datasource-access: REQUIRED
+      x-sprint: 4
+      x-stories: [US-96, US-73, US-95]
+      x-error-codes: [BAD_REQUEST, VALIDATION_FAILED, UNAUTHENTICATED, CSRF_INVALID, FORBIDDEN, REPORT_NOT_PUBLISHED, DATASOURCE_NOT_GRANTED, NOT_FOUND, VERSION_CONFLICT, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, REPORT_INVALID, REPORT_TOO_LARGE, INTERNAL_ERROR]
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportUpdateRequest'
+      responses:
+        '200':
+          description: 已修改
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: deleteReport
+      summary: 删除报表
+      tags: [reports]
+      description: |-
+        所有者或 ADMIN 可删。没有别的资源引用报表，所以没有 409。只会缩小公开范围，没有数据源使用授权也能删自己的。
+        顺序：400 → 403 角色 → 404 → 403 `REPORT_NOT_PUBLISHED` → 403 所有者。
+      x-roles: [ADMIN, EDITOR]
+      x-owner-check: true
+      x-datasource-access: NONE
+      x-sprint: 4
+      x-stories: [US-96]
+      x-error-codes: [BAD_REQUEST, UNAUTHENTICATED, CSRF_INVALID, FORBIDDEN, REPORT_NOT_PUBLISHED, NOT_FOUND, INTERNAL_ERROR]
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '204':
+          description: 已删除
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/reports/{id}/template:
+    get:
+      operationId: getReportTemplate
+      summary: 读报表模板
+      tags: [reports]
+      description: |-
+        设计页用，只给所有者和 ADMIN；EDITOR 还要有**全部**涉及的数据集的使用授权。看得到的报表也不给别人模板，因为里面有字段和筛选值。
+        模板现在不再合法（如字段类型变了）也照常返回，以便修改。
+        顺序：400 → 403 角色 → 404 → 403 `REPORT_NOT_PUBLISHED` → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED`。
+      x-roles: [ADMIN, EDITOR]
+      x-owner-check: true
+      x-datasource-access: REQUIRED
+      x-sprint: 4
+      x-stories: [US-96, US-95]
+      x-error-codes: [BAD_REQUEST, UNAUTHENTICATED, FORBIDDEN, REPORT_NOT_PUBLISHED, DATASOURCE_NOT_GRANTED, NOT_FOUND, INTERNAL_ERROR]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: 模板
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportTemplateDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/reports/{id}/render:
+    post:
+      operationId: renderReport
+      summary: 查看报表结果
+      tags: [reports]
+      description: |-
+        对已保存的报表取数并展开，不分页、不缓存。POST 是因为参数（Sprint 2 起）放在请求体里；它不产生写操作，但同样要带 CSRF Token。现在请求体传 `{}`。
+
+        **谁能用**：`UNPUBLISHED` 只有所有者和 ADMIN，而且所有者要有**全部**涉及的数据集的使用授权，否则授权被撤销的人可以靠它继续取数；`ALL_USERS` 所有角色都能用，不要授权。由后端按库里的 `visibility` 决定，不看请求。
+        顺序：400 → 404 → 403 `REPORT_NOT_PUBLISHED` → 403 `DATASOURCE_NOT_GRANTED`（只对 `UNPUBLISHED`）→ 422（`ReportTemplate` 的检查）→ 503 `QUERY_BUSY`（名额已满）→ 取数、展开。
+
+        **不截断**：超过任何一项上限都不出报表，返回 422 `REPORT_TOO_LARGE`，见 `ReportTooLargeDetails`。
+        **名额**：全系统同时生成 4 份（`BI_REPORT_MAX_CONCURRENT`），用到同一数据源的 2 份（`BI_REPORT_MAX_CONCURRENT_PER_DATASOURCE`），预览也算。占不到立即返回 503 `QUERY_BUSY`，不等待。
+        **超时**：整份报表的全部查询共用一个 `BI_QUERY_TIMEOUT_SECONDS`。
+
+        **报错给谁看多少**（`REPORT_INVALID`、`REPORT_DATA_INVALID`、`REPORT_TOO_LARGE`）：
+
+        | 谁 | `message` | `details` |
+        |---|---|---|
+        | ADMIN；对涉及的数据集都有授权的所有者 | 指出格子、来源和改法 | 有 |
+        | 其他人，**包括授权被撤销的所有者** | 前两种固定为“报表需要所有者处理”，第三种固定为“数据太多，请缩小参数范围” | 没有 |
+
+        数据库报错和 SQL 校验报错，上表第一行的人按 `QueryFailedDetails`、`SqlParseErrorDetails` 的现有口径，第二行的人都按 VIEWER 一列。报表的分组字段有超过 256 个字符的文本（MySQL、MariaDB），或小计与明细对不上时，和透视表一样是 `QUERY_FAILED`，所有人看到同一句提示，没有 `details`。
+      x-roles: [ADMIN, EDITOR, VIEWER]
+      x-owner-check: false
+      x-datasource-access: REQUIRED_UNLESS_PUBLISHED
+      x-sprint: 4
+      x-stories: [US-97, US-95]
+      x-error-codes: [BAD_REQUEST, VALIDATION_FAILED, UNAUTHENTICATED, CSRF_INVALID, REPORT_NOT_PUBLISHED, DATASOURCE_NOT_GRANTED, NOT_FOUND, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, REPORT_INVALID, REPORT_DATA_INVALID, REPORT_TOO_LARGE, SQL_PARSE_ERROR, SQL_NOT_ALLOWED, DATASOURCE_UNAVAILABLE, QUERY_FAILED, QUERY_BUSY, QUERY_TIMEOUT, CREDENTIAL_DECRYPT_FAILED, INTERNAL_ERROR]
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportRenderRequest'
+      responses:
+        '200':
+          description: 展开结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
   /api/audit-logs:
     get:
       operationId: listAuditLogs
@@ -2464,7 +2815,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorBody'
     Forbidden:
-      description: 403。`CSRF_INVALID`：CSRF Token 缺失或不匹配（非 GET）。`FORBIDDEN`：角色或所有者校验不通过。`DATASOURCE_NOT_GRANTED`：没有数据源的使用授权（只对 EDITOR）。登录接口另有 `ACCOUNT_DISABLED`。
+      description: 403。`CSRF_INVALID`：CSRF Token 缺失或不匹配（非 GET）。`FORBIDDEN`：角色或所有者校验不通过。`DATASOURCE_NOT_GRANTED`：没有数据源的使用授权（只对 EDITOR）。`REPORT_NOT_PUBLISHED`：报表没有发布，当前用户不能看。登录接口另有 `ACCOUNT_DISABLED`。
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
@@ -2550,7 +2901,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorBody'
     ServiceUnavailable:
-      description: 503 `QUERY_BUSY`：该数据源的连接池在等待时间内没有空闲连接。
+      description: 503 `QUERY_BUSY`：该数据源的连接池在等待时间内没有空闲连接；或同时生成的报表已达上限（v2.0 起，见 `renderReport`）。
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
@@ -2604,7 +2955,7 @@ components:
     ErrorCode:
       type: string
       description: |-
-        错误码（PRD §2.4，共 34 个）。只能新增，不能改已有错误码的含义和 HTTP 状态码。各错误码的 `details` 结构：
+        错误码（PRD §2.4，共 38 个）。只能新增，不能改已有错误码的含义和 HTTP 状态码。各错误码的 `details` 结构：
 
         | HTTP | code | details |
         |---|---|---|
@@ -2616,6 +2967,7 @@ components:
         | 403 | `CSRF_INVALID` | — |
         | 403 | `FORBIDDEN` | — |
         | 403 | `DATASOURCE_NOT_GRANTED` | — |
+        | 403 | `REPORT_NOT_PUBLISHED` | — |
         | 404 | `NOT_FOUND` | `NotFoundDetails` |
         | 405 | `METHOD_NOT_ALLOWED` | —（响应带 `Allow` 头） |
         | 409 | `VERSION_CONFLICT` | `VersionConflictDetails` |
@@ -2630,6 +2982,9 @@ components:
         | 422 | `DATASOURCE_TARGET_FORBIDDEN` | — |
         | 422 | `CHART_SPEC_INVALID` | `ChartSpecInvalidDetails` |
         | 422 | `PIVOT_TOO_MANY_COLUMNS` | `PivotTooManyColumnsDetails` |
+        | 422 | `REPORT_INVALID` | `ReportInvalidDetails`（只给能改的人，见 `renderReport`） |
+        | 422 | `REPORT_DATA_INVALID` | `ReportDataInvalidDetails`（同上） |
+        | 422 | `REPORT_TOO_LARGE` | `ReportTooLargeDetails`（同上） |
         | 422 | `SQL_PARSE_ERROR` | `SqlParseErrorDetails`（只给 ADMIN） |
         | 422 | `SQL_NOT_ALLOWED` | `SqlNotAllowedDetails`（只给 ADMIN） |
         | 422 | `DATASET_FIELD_IN_USE` | `DatasetFieldInUseDetails` |
@@ -2643,7 +2998,7 @@ components:
         | 502 | `BACKEND_UNAVAILABLE` | —（由 Nginx 返回） |
         | 504 | `GATEWAY_TIMEOUT` | —（由 Nginx 返回） |
 
-        `DATASOURCE_NOT_GRANTED` 的 `message` 固定为"你没有这个数据源的使用授权，请联系管理员"，不含数据源名称，也没有 `details`。用 403 而不是 404：图表详情本来就给出 `datasetId`，隐藏"存不存在"没有意义，404 还会让被撤销授权的人以为东西被删了。
+        `DATASOURCE_NOT_GRANTED` 的 `message` 固定为"你没有这个数据源的使用授权，请联系管理员"，不含数据源名称，也没有 `details`。用 403 而不是 404：图表详情本来就给出 `datasetId`，隐藏"存不存在"没有意义，404 还会让被撤销授权的人以为东西被删了。`REPORT_NOT_PUBLISHED` 的 `message` 固定为"这份报表还没有发布，只有所有者和管理员能看"，没有 `details`。
       enum:
         - BAD_REQUEST
         - VALIDATION_FAILED
@@ -2653,6 +3008,7 @@ components:
         - CSRF_INVALID
         - FORBIDDEN
         - DATASOURCE_NOT_GRANTED
+        - REPORT_NOT_PUBLISHED
         - NOT_FOUND
         - METHOD_NOT_ALLOWED
         - VERSION_CONFLICT
@@ -2667,6 +3023,9 @@ components:
         - DATASOURCE_TARGET_FORBIDDEN
         - CHART_SPEC_INVALID
         - PIVOT_TOO_MANY_COLUMNS
+        - REPORT_INVALID
+        - REPORT_DATA_INVALID
+        - REPORT_TOO_LARGE
         - SQL_PARSE_ERROR
         - SQL_NOT_ALLOWED
         - DATASET_FIELD_IN_USE
@@ -2703,6 +3062,9 @@ components:
             - $ref: '#/components/schemas/PrivilegeDetails'
             - $ref: '#/components/schemas/ChartSpecInvalidDetails'
             - $ref: '#/components/schemas/PivotTooManyColumnsDetails'
+            - $ref: '#/components/schemas/ReportInvalidDetails'
+            - $ref: '#/components/schemas/ReportDataInvalidDetails'
+            - $ref: '#/components/schemas/ReportTooLargeDetails'
             - $ref: '#/components/schemas/SqlParseErrorDetails'
             - $ref: '#/components/schemas/SqlNotAllowedDetails'
             - $ref: '#/components/schemas/DatasetFieldInUseDetails'
@@ -2735,7 +3097,7 @@ components:
       properties:
         resourceType:
           type: string
-          enum: [API, USER, DATASOURCE, TABLE, DATASET, DATASET_FIELD, CHART, DASHBOARD, DASHBOARD_FILTER]
+          enum: [API, USER, DATASOURCE, TABLE, DATASET, DATASET_FIELD, CHART, DASHBOARD, DASHBOARD_FILTER, REPORT]
           description: '`API` 表示不存在的接口路径；`TABLE` 表示元数据里没有这张表。'
     VersionConflictDetails:
       type: object
@@ -2745,7 +3107,7 @@ components:
           $ref: '#/components/schemas/Version'
     ResourceType:
       type: string
-      enum: [DATASOURCE, DATASET, CHART, DASHBOARD]
+      enum: [DATASOURCE, DATASET, CHART, DASHBOARD, REPORT]
     ResourceRef:
       type: object
       description: 引用方（PRD US-72）。不属于当前用户的也列出。
@@ -2768,7 +3130,7 @@ components:
         references:
           type: array
           maxItems: 50
-          description: 最多 50 个引用方，按类型（DATASOURCE、DATASET、CHART、DASHBOARD）再按 ID 升序。外键兜底触发时没有这个字段。
+          description: 最多 50 个引用方，按类型（DATASOURCE、DATASET、CHART、DASHBOARD、REPORT）再按 ID 升序。外键兜底触发时没有这个字段。
           items:
             $ref: '#/components/schemas/ResourceRef'
         total:
@@ -2844,6 +3206,114 @@ components:
           type: integer
           minimum: 1
           description: 列数上限，固定为 200。
+    ReportInvalidReason:
+      type: string
+      description: |-
+        报表模板不能用的原因码。含义和检查顺序见 `ReportTemplate`。以后的 Sprint 只新增（横向扩展的 `CROSS_PARENT`、来源关联和公式的原因码），不改已有的含义，前端遇到不认识的显示 `message`。
+      enum:
+        - TEMPLATE_VERSION_UNSUPPORTED
+        - INVALID_STRUCTURE
+        - DUPLICATE
+        - OUT_OF_GRID
+        - SOURCE_NOT_FOUND
+        - PARENT_NOT_FOUND
+        - DATASET_NOT_FOUND
+        - FIELD_NOT_FOUND
+        - FIELD_TYPE_UNSUPPORTED
+        - AGGREGATION_NOT_ALLOWED
+        - GRAIN_REQUIRED
+        - TIME_GRAIN_NOT_ALLOWED
+        - OPERATOR_NOT_ALLOWED
+        - VALUE_COUNT
+        - VALUE_TYPE_MISMATCH
+        - EXPAND_INVALID
+        - SORT_REQUIRED
+        - PARENT_CYCLE
+        - PARENT_DIRECTION
+        - UNDER_DETAIL
+        - PARENT_REQUIRED
+        - BLOCKS_OVERLAP
+        - CELLS_OVERLAP
+    ReportProblem:
+      type: object
+      required: [path, reason, message]
+      properties:
+        path:
+          type: string
+          description: 模板里出错的位置（JSON 路径，相对模板根），如 `cells[3].leftParent`、`sources[0].filters[1].values`。根本身出错时为空串。
+          examples:
+            - cells[3].leftParent
+        cellId:
+          type: string
+          description: 出错的格子，能对应到格子时才有。前端按它定位，不要解析 `path`。
+        relatedCellId:
+          type: string
+          description: 与它冲突的另一个格子，`CELLS_OVERLAP`、`BLOCKS_OVERLAP` 是两者中按行、列在前的那个（`cellId` 是在后的），`PARENT_REQUIRED` 是包含这一行的块的扩展格，嵌套或并排的有几个时取按行、列最前的，`PARENT_DIRECTION` 是不能当父格的那个，`UNDER_DETAIL` 是沿左父格往上（不含自己）遇到的第一个 `DETAIL`。同一个格子与几个格子重叠时，也取按行、列最前的。
+        sourceId:
+          type: string
+          description: 出错的来源，能对应到来源时才有。
+        reason:
+          $ref: '#/components/schemas/ReportInvalidReason'
+        message:
+          type: string
+          description: 中文说明，写明怎么改；格子用 `C4` 这样的写法。例：“E4 会和 E3 展开的行重叠，请把 E4 的左父格改成 B3。”
+    ReportInvalidDetails:
+      type: object
+      description: '`REPORT_INVALID` 的附加信息。`message` 是第一个问题的说明。'
+      required: [problems]
+      properties:
+        problems:
+          type: array
+          minItems: 1
+          maxItems: 50
+          description: 先出错的那一步里的全部问题（最多 50 个），后面的步骤不再检查。每个格子只报第一个，按行、列排序；与格子无关的（来源、筛选条件）排在前面，按 `path` 的先后。
+          items:
+            $ref: '#/components/schemas/ReportProblem'
+    ReportDataInvalidDetails:
+      type: object
+      description: |-
+        `REPORT_DATA_INVALID` 的附加信息：模板没有错，但取到的数据没法出报表。只报第一个问题。
+
+        | `reason` | 情况 | `message` 示例 |
+        |---|---|---|
+        | `VALUE_NOT_UNIQUE` | `VALUE` 格在一份里有不止一个不同的值，空值算一个值 | “C3 取的城市在同一组里有不止一个值，请改成分组或汇总” |
+
+        `message` 里没有字段的取值。以后只新增原因码。
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          enum: [VALUE_NOT_UNIQUE]
+        cellId:
+          type: string
+        sourceId:
+          type: string
+    ReportTooLargeDetails:
+      type: object
+      description: |-
+        `REPORT_TOO_LARGE` 的附加信息。保存、预览时检查模板的上限，预览、查看时检查结果的上限。
+
+        | `limit` | 上限 | 什么时候查 |
+        |---|---|---|
+        | `TEMPLATE_BYTES` | 模板 JSON 512 KB。按规范化之后、没有多余空白的 UTF-8 字节数算，所以在 `ReportTemplate` 第 2 步之后查 | 保存、预览、查看 |
+        | `TEMPLATE_ROWS`、`TEMPLATE_COLUMNS` | 200 行、50 列 | 同上 |
+        | `TEMPLATE_CELLS` | 2000 个格子 | 同上 |
+        | `QUERIES` | 每份报表 30 条查询 | 同上 |
+        | `QUERY_ROWS` | 一条查询的行数，`BI_QUERY_MAX_ROWS`（默认 1 万），多取一行判断 | 预览、查看 |
+        | `RESULT_CELLS` | 结果的行数 × 列数，`BI_REPORT_MAX_CELLS`（默认 10 万），空格子也算 | 预览、查看 |
+        | `RESULT_COLUMNS` | 结果 200 列。有横向扩展（Sprint 2）后才可能超过 | 预览、查看 |
+      required: [limit, max]
+      properties:
+        limit:
+          type: string
+          enum: [TEMPLATE_BYTES, TEMPLATE_ROWS, TEMPLATE_COLUMNS, TEMPLATE_CELLS, QUERIES, QUERY_ROWS, RESULT_CELLS, RESULT_COLUMNS]
+        max:
+          type: integer
+          minimum: 1
+          description: 这一项现在的上限。
+        sourceId:
+          type: string
+          description: 只在 `QUERY_ROWS` 时有：哪个来源。
     SqlParseErrorDetails:
       type: object
       description: |-
@@ -2915,7 +3385,7 @@ components:
         | 单表数据集、表预览 | 数据库报错原文（去掉连接串和账号）+ `dbCode` | 同 ADMIN | 固定提示，没有 `details` |
         | SQL 数据集 | 数据库报错原文（同上）+ `dbCode`；新建、修改 SQL 和试运行另有 `line`、`position` | 固定提示 + `dbCode`，**没有** `line`、`position` | 固定提示，没有 `details` |
 
-        **没有该数据源使用授权的 EDITOR 按 VIEWER 一列**（US-95）：他只会在已发布的图表和筛选器候选值上取数（`getChartData`、`getDashboardChartData`、`listDashboardFilterValues`），`message` 里没有数据库原文、错误码、schema 和表名。下面说的 EDITOR 都指有授权的。
+        **没有该数据源使用授权的 EDITOR 按 VIEWER 一列**（US-95）：他只会在已发布的图表和筛选器候选值（`getChartData`、`getDashboardChartData`、`listDashboardFilterValues`）以及已发布的报表（`renderReport`）上取数，`message` 里没有数据库原文、错误码、schema 和表名。下面说的 EDITOR 都指有授权的。
 
         SQL 数据集对 EDITOR 的 `message`：有 `dbCode` 时为"SQL 数据集查询失败（数据库错误码 <dbCode>），请联系管理员处理"，没有时为"SQL 数据集查询失败，请联系管理员处理"。不看图表或数据集的所有者是谁。
         例外：透视表（`PIVOT`）的下面三种情况也返回 `QUERY_FAILED`，但不是数据库报错。所有角色的 `message` 相同，没有 `details`；按这个顺序检查，只报第一个：
@@ -2927,6 +3397,13 @@ components:
         | 小计和格子对不上，查询期间数据有变化 | "查询期间数据发生了变化，小计对不上，请重试" |
 
         只有最后一种重试可能有用。和 422 `PIVOT_TOO_MANY_COLUMNS` 的先后：只有 MySQL、MariaDB 的**列维度**长文本在它之前检查，行维度的长文本和其余情况都在它之后。
+
+        报表（`previewReport`、`renderReport`，v2.0 起）：能看到完整报错的人按上面的角色表，其他人按 VIEWER 一列（见 `renderReport`），固定提示改为"报表取数失败，请联系报表所有者"。报表自己有两种情况，所有人相同，没有 `details`：
+
+        | 情况 | `message` |
+        |---|---|
+        | 分组字段有超过 256 个字符的文本（同上表第一行） | "分组字段里有超过 256 个字符的长文本，数据库无法可靠地区分和排序，不能出报表。请换用较短的字段分组，或把这类值筛选掉" |
+        | 小计和明细对不上，查询期间数据有变化 | "查询期间数据发生了变化，小计对不上，请重试" |
 
         不给 EDITOR 行号和位置：只有新建、修改 SQL 和试运行会提供，这些接口只有 ADMIN 能调用；EDITOR 看不到 SQL，拿到也没法用，却会透露 SQL 的行数和出错位置。
       properties:
@@ -4513,6 +4990,478 @@ components:
         spec:
           $ref: '#/components/schemas/ChartSpec'
 
+    # ---------- 报表 ----------
+    ReportVisibility:
+      type: string
+      enum: [UNPUBLISHED, ALL_USERS]
+      description: |-
+        报表给谁看：
+        - `UNPUBLISHED`：没有发布，只有所有者和 ADMIN 能看；
+        - `ALL_USERS`：已发布，所有登录用户能看。
+
+        只能由发布、取消发布改（Sprint 2 起有接口），新建、修改时带了忽略。Sprint 5 会加“指定的人”一个取值，所以**不要当成布尔值处理**：前端遇到不认识的值原样显示，不要当成“已发布”。
+        “所有者”指 `ownerId` 是自己、现在的角色是 EDITOR 或 ADMIN。被改成 VIEWER 的所有者只能看 `ALL_USERS` 的。
+    ReportSummary:
+      type: object
+      required: [id, name, visibility, ownerId, ownerName, version, createdAt, updatedAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+        description:
+          $ref: '#/components/schemas/Description'
+        visibility:
+          $ref: '#/components/schemas/ReportVisibility'
+        ownerId:
+          $ref: '#/components/schemas/Id'
+        ownerName:
+          type: string
+        version:
+          $ref: '#/components/schemas/Version'
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        updatedAt:
+          $ref: '#/components/schemas/Timestamp'
+    Report:
+      type: object
+      description: 报表详情，不含模板。Sprint 2 加参数的名称和类型，Sprint 4 加页面设置。
+      required: [id, name, visibility, ownerId, ownerName, version, createdAt, updatedAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+        description:
+          $ref: '#/components/schemas/Description'
+        visibility:
+          $ref: '#/components/schemas/ReportVisibility'
+        ownerId:
+          $ref: '#/components/schemas/Id'
+        ownerName:
+          type: string
+        version:
+          $ref: '#/components/schemas/Version'
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        updatedAt:
+          $ref: '#/components/schemas/Timestamp'
+    ReportPage:
+      type: object
+      required: [items, page, size, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportSummary'
+        page:
+          type: integer
+          minimum: 1
+        size:
+          type: integer
+          minimum: 1
+        total:
+          type: integer
+          minimum: 0
+    ReportCreateRequest:
+      type: object
+      required: [name, template]
+      properties:
+        name:
+          $ref: '#/components/schemas/Name'
+        description:
+          $ref: '#/components/schemas/Description'
+        template:
+          $ref: '#/components/schemas/ReportTemplate'
+    ReportUpdateRequest:
+      type: object
+      description: 整体替换（见 info 里“PUT 的语义”）：`description` 不填或为 null 时清空。
+      required: [name, template, version]
+      properties:
+        name:
+          $ref: '#/components/schemas/Name'
+        description:
+          $ref: '#/components/schemas/Description'
+        template:
+          $ref: '#/components/schemas/ReportTemplate'
+        version:
+          $ref: '#/components/schemas/Version'
+    ReportPreviewRequest:
+      type: object
+      description: Sprint 2 加参数值。
+      required: [template]
+      properties:
+        template:
+          $ref: '#/components/schemas/ReportTemplate'
+    ReportRenderRequest:
+      type: object
+      description: 现在没有字段，传 `{}`。Sprint 2 加参数值；没有参数的报表仍传 `{}`。
+    ReportTemplateDetail:
+      type: object
+      description: 设计页一次取全：名称、说明、模板和 `version` 是同一时刻的，保存时把 `version` 原样带回。
+      required: [id, name, version, template]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+        description:
+          $ref: '#/components/schemas/Description'
+        version:
+          $ref: '#/components/schemas/Version'
+        template:
+          $ref: '#/components/schemas/ReportTemplate'
+    ReportItemId:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,64}$'
+      description: 模板里格子、来源的 ID，由前端生成。同一模板里格子之间、来源之间各自不能重复。**引用一律用 ID**，`C4` 只是界面和报错里的写法，所以增删行列不用改引用。
+    ReportTemplate:
+      type: object
+      description: |-
+        报表模板（CR-008 §3.4）。样例在 `docs/03-设计/report-samples/`。
+
+        **概念**
+        - 能扩展的格子（`GROUP`、`DETAIL`）取到几个值就出现几份，挂在它下面的格子跟着重复。
+        - 每个格子最多一个左父格（`leftParent`），必须是向下扩展的格子。**固定格** = 沿左父格一路往上的所有扩展格，自己能扩展的也算上自己；**一份格子 = 固定格的一组取值**；格子的**范围** = 来源里满足这些取值的行。
+        - 扩展格的**块** = 它和它下面所有格子占的模板行，从最上一行到最下一行。每展开一份，整块重复一次。
+
+        **默认左父格**（`leftParent` 不填或 `mode = AUTO`），按下面的顺序：
+        1. 同一行左边最近的、向下扩展的格子。
+        2. 没有时，只有文字格继续：看同一行右边最近的绑定格（以后也包括公式格），用**它的**左父格；这个父格在文字格的右边时不用。
+        3. 仍没有就是“无”。
+
+        **怎样演进**
+        - `templateVersion` 固定为 1。以后各 Sprint 加功能时，只加可选字段、枚举值或新的 `content.type`，不填就等于现在的行为，版本不变；只有改了已有写法的含义才升到 2，那时后端读出时把旧模板转成新的，不改库里已存的。
+        - **不认识的字段、枚举值和 `type` 一律拒绝**（`INVALID_STRUCTURE`），不像其他请求体那样忽略：忽略会让合并、关联这类写法悄悄丢掉，算出错的报表。
+
+        | 已经留好位置的写法 | 从哪个 Sprint 起 |
+        |---|---|
+        | `expand: RIGHT`、格子的 `upParent`（同 `leftParent`）、`rowSpan` / `columnSpan`、列宽、数字格式、`parameters`、筛选条件引用参数、文字里插入参数 | 2 |
+        | 第 2 个及以后的来源（最多 10 个）、来源的 `links`、`content.type = FORMULA` | 3 |
+        | 字体、底色、边框，`page`（纸张、方向、边距、重复表头） | 4 |
+
+        这些名称以后续 Sprint 的契约为准。
+
+        **检查顺序**。保存、预览、查看都做同样的检查；一步里有问题就停下，返回 422 `REPORT_INVALID`（标 † 的是 `REPORT_TOO_LARGE`），不做后面的步骤。
+
+        | 步骤 | 原因码 | 情况 |
+        |---|---|---|
+        | 1 | `TEMPLATE_VERSION_UNSUPPORTED` | `templateVersion` 不是 1 |
+        | | † | 模板的行数、列数、格子数超限，见 `ReportTooLargeDetails` |
+        | 2 | `INVALID_STRUCTURE` | 缺字段，有不认识的字段，类型、枚举值、长度或格式不对，来源名称或文字格含 NUL 字符，来源超过 1 个 |
+        | | `DUPLICATE` | 格子 ID、来源 ID、来源名称重复，或两个格子在同一位置 |
+        | | `OUT_OF_GRID` | 格子不在 `rowCount` × `columnCount` 里 |
+        | | `SOURCE_NOT_FOUND`、`PARENT_NOT_FOUND` | `sourceId`、`leftParent.cellId` 在模板里找不到 |
+        | | † | 模板的字节数超限 |
+        | 3 | `DATASET_NOT_FOUND` | 来源的数据集不存在 |
+        | — | | 在这里判断数据源使用授权，403 `DATASOURCE_NOT_GRANTED` |
+        | 4 | `FIELD_NOT_FOUND`、`FIELD_TYPE_UNSUPPORTED` | 字段不在该数据集里；字段是 `UNKNOWN` 类型 |
+        | | `AGGREGATION_NOT_ALLOWED` | 汇总方式与字段类型不符，见 `Aggregation` |
+        | | `GRAIN_REQUIRED`、`TIME_GRAIN_NOT_ALLOWED` | `DATE`、`DATETIME` 字段分组没有选粒度，按天也要选；其他类型选了粒度 |
+        | | `OPERATOR_NOT_ALLOWED`、`VALUE_COUNT`、`VALUE_TYPE_MISMATCH` | 筛选条件不对，规则同 `FilterOperator`、`Filter` |
+        | 5 | `EXPAND_INVALID` | `GROUP`、`DETAIL` 没有扩展方向，或其他格子有 |
+        | | `SORT_REQUIRED` | `DETAIL` 没有排序键 |
+        | | `PARENT_DIRECTION` | 左父格不是向下扩展的格子 |
+        | | `PARENT_CYCLE` | 左父格成环，包括指向自己 |
+        | | `UNDER_DETAIL` | `GROUP`、`DETAIL` 或 `AGGREGATE` 格，沿左父格往上（**不含自己**）有 `DETAIL` |
+        | 6 | `PARENT_REQUIRED` | 绑定格的模板行在某个块里，却没有任何固定格 |
+        | 7 | `BLOCKS_OVERLAP` | 左父格相同的两个扩展格，块占的模板行既不完全相同，也不是完全不重叠。一块包含另一块也算 |
+        | | `CELLS_OVERLAP` | 两个格子展开后可能落在同一位置，见下 |
+        | | † | 要执行的查询超过 30 条 |
+
+        `CELLS_OVERLAP`：同一列的两个格子，去掉两者左父格链上共同的外层，看剩下的第一个扩展格（自己能扩展的也算）。两边都没有：模板行相同就重叠。两边都有：两块占的模板行相同就重叠。只有一边有：另一个格子的模板行落在这一块里就重叠。
+
+        **只出现一次的文字格**：文字格的模板行在某个块里、却没有固定格时，能保存（没有触发 `CELLS_OVERLAP` 的话），但只出现一次，不合并，设计页要提示。它的位置与**这一块的第一份里、同一模板行的内容**对齐，不是从块的开头数模板行：
+        - 例：T1 的 `F4` 写“含税”，默认父格为“无”。它在第一个城市的**小计**旁边（上海有 43 行明细时是结果第 46 行），不在第 2 条明细旁边。
+        - 左右并排几块时，跟随扩展格在它左边、离它最近的那一块；左边没有时，跟随右边最近的。
+        - 这一块没有数据时，从块的第一行起按模板行的先后各占一行，行数不够就加高。
+      required: [templateVersion, rowCount, columnCount, sources, cells]
+      additionalProperties: false
+      properties:
+        templateVersion:
+          type: integer
+          const: 1
+        rowCount:
+          type: integer
+          minimum: 1
+          maximum: 200
+          description: 模板的行数。末尾的空行也算，结果里照样占一行。
+        columnCount:
+          type: integer
+          minimum: 1
+          maximum: 50
+        sources:
+          type: array
+          maxItems: 1
+          description: 数据来源。现在最多 1 个，Sprint 3 起最多 10 个。只有文字的报表可以为空数组。没有格子用到的来源也算涉及的数据集，但不取数。
+          items:
+            $ref: '#/components/schemas/ReportSource'
+        cells:
+          type: array
+          maxItems: 2000
+          description: 非空的格子，先后不起作用，保存时按行、列排好。空格子不写；要用空的格子占位（如把短的块补齐），写一个 `text` 为空串的文字格。
+          items:
+            $ref: '#/components/schemas/ReportCell'
+    ReportSource:
+      type: object
+      required: [id, name, datasetId]
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/ReportItemId'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 界面和报错里用的名称，如“本月”。不能含 NUL 字符（`INVALID_STRUCTURE`，先查它，再去掉首尾空白）；去掉首尾空白后长度 1～64，同一模板里不能重复。
+        datasetId:
+          $ref: '#/components/schemas/Id'
+        filters:
+          type: array
+          maxItems: 20
+          default: []
+          description: 条件之间是 AND，作用于这个来源的全部格子。超过 20 个 → `VALUE_COUNT`。
+          items:
+            $ref: '#/components/schemas/ReportFilter'
+    ReportFilter:
+      type: object
+      description: 一个筛选条件。运算符、值的个数和类型、日期怎么算，与图表的 `Filter` 完全相同。单独定义是为了 Sprint 2 加参数引用时不影响图表。
+      required: [fieldId, operator]
+      additionalProperties: false
+      properties:
+        fieldId:
+          $ref: '#/components/schemas/Id'
+        operator:
+          $ref: '#/components/schemas/FilterOperator'
+        values:
+          type: array
+          maxItems: 1000
+          default: []
+          items:
+            $ref: '#/components/schemas/ScalarValue'
+    ReportCell:
+      type: object
+      required: [id, row, column, content]
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/ReportItemId'
+        row:
+          type: integer
+          minimum: 1
+          description: 模板里的行号，从 1 开始。`C4` 是 `row = 4`、`column = 3`。
+        column:
+          type: integer
+          minimum: 1
+        expand:
+          type: string
+          enum: [DOWN]
+          description: 扩展方向。`GROUP`、`DETAIL` 必填，其他格子不能写。Sprint 2 起 `GROUP` 可以是 `RIGHT`。
+        leftParent:
+          $ref: '#/components/schemas/ReportParent'
+          description: 左父格，管这个格子随谁往下重复。不填 = `AUTO`。
+        content:
+          $ref: '#/components/schemas/ReportCellContent'
+    ReportParent:
+      type: object
+      required: [mode]
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          enum: [AUTO, NONE, CELL]
+          description: '`AUTO`：按 `ReportTemplate` 的默认规则，模板改了会跟着变。`NONE`：手动设为“无”。`CELL`：手动指定，见 `cellId`。后两种不受默认规则影响。'
+        cellId:
+          $ref: '#/components/schemas/ReportItemId'
+          description: '`mode = CELL` 时必填，其他时候不能写。'
+    ReportCellContent:
+      description: |-
+        格子的内容。除 `TEXT` 外都是绑定格，按 `sourceId` 和 `fieldId` 取数。
+
+        | `type` | 值 | 能否扩展 |
+        |---|---|---|
+        | `TEXT` | 固定文字 | 不能 |
+        | `GROUP` | 字段的每个不同取值一份，空值也算一组 | 必须 |
+        | `DETAIL` | 来源的每一行一份，显示这个字段 | 必须向下 |
+        | `VALUE` | 字段在范围里唯一的那个值：明细行的其他列，或分组的属性。不止一个值 → 422 `REPORT_DATA_INVALID` | 不能 |
+        | `AGGREGATE` | 对范围里的行做汇总。没有行时，`COUNT`、`COUNT_DISTINCT` 为 0，其余为空 | 不能 |
+      oneOf:
+        - $ref: '#/components/schemas/ReportTextContent'
+        - $ref: '#/components/schemas/ReportGroupContent'
+        - $ref: '#/components/schemas/ReportDetailContent'
+        - $ref: '#/components/schemas/ReportValueContent'
+        - $ref: '#/components/schemas/ReportAggregateContent'
+      discriminator:
+        propertyName: type
+        mapping:
+          TEXT: '#/components/schemas/ReportTextContent'
+          GROUP: '#/components/schemas/ReportGroupContent'
+          DETAIL: '#/components/schemas/ReportDetailContent'
+          VALUE: '#/components/schemas/ReportValueContent'
+          AGGREGATE: '#/components/schemas/ReportAggregateContent'
+    ReportTextContent:
+      type: object
+      required: [type, text]
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          const: TEXT
+        text:
+          type: string
+          maxLength: 1000
+          description: 按纯文本原样显示，可以是空串，不能含 NUL 字符（`INVALID_STRUCTURE`）。没有任何特殊写法；以后插入参数用另外的字段，所以现在存的文字含义不会变。
+    ReportGroupContent:
+      type: object
+      required: [type, sourceId, fieldId]
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          const: GROUP
+        sourceId:
+          $ref: '#/components/schemas/ReportItemId'
+        fieldId:
+          $ref: '#/components/schemas/Id'
+        timeGrain:
+          $ref: '#/components/schemas/TimeGrain'
+          description: '`DATE`、`DATETIME` 字段必填，其他类型不能写。'
+        direction:
+          $ref: '#/components/schemas/SortDirection'
+          default: ASC
+          description: 按自己的值排序，不填为升序。升序、降序时空值都在最后。不能按汇总值排。
+    ReportDetailContent:
+      type: object
+      required: [type, sourceId, fieldId]
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          const: DETAIL
+        sourceId:
+          $ref: '#/components/schemas/ReportItemId'
+        fieldId:
+          $ref: '#/components/schemas/Id'
+        sorts:
+          type: array
+          maxItems: 3
+          default: []
+          description: 1～3 个排序键，字段不能重复（`DUPLICATE`）；没有 → `SORT_REQUIRED`。字段不必显示在表里。空值在最后。后端在它们之后，再依次按这一行显示的各字段升序（按模板的列顺序），让结果稳定。
+          items:
+            $ref: '#/components/schemas/ReportDetailSort'
+    ReportDetailSort:
+      type: object
+      required: [fieldId, direction]
+      additionalProperties: false
+      properties:
+        fieldId:
+          $ref: '#/components/schemas/Id'
+        direction:
+          $ref: '#/components/schemas/SortDirection'
+    ReportValueContent:
+      type: object
+      required: [type, sourceId, fieldId]
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          const: VALUE
+        sourceId:
+          $ref: '#/components/schemas/ReportItemId'
+        fieldId:
+          $ref: '#/components/schemas/Id'
+    ReportAggregateContent:
+      type: object
+      required: [type, sourceId, fieldId, aggregation]
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          const: AGGREGATE
+        sourceId:
+          $ref: '#/components/schemas/ReportItemId'
+        fieldId:
+          $ref: '#/components/schemas/Id'
+        aggregation:
+          $ref: '#/components/schemas/Aggregation'
+    ReportResult:
+      type: object
+      description: |-
+        展开后的报表。稀疏：`cells` 里只有模板格子的各份，其余位置是空的，前端照 `rowCount`、`columnCount` 补齐。前端只负责显示，不计算。
+
+        以后只新增可选字段和 `styles` 的属性（列宽、数字格式、重复表头等），现有字段的含义不变。
+      required: [rowCount, columnCount, cells, styles, notices, generatedAt]
+      properties:
+        rowCount:
+          type: integer
+          minimum: 1
+        columnCount:
+          type: integer
+          minimum: 1
+        cells:
+          type: array
+          description: 按行、列排序。任何两格（连同合并范围）不重叠。值为空的格子也在里面（`value = null`）。
+          items:
+            $ref: '#/components/schemas/ReportResultCell'
+        styles:
+          type: array
+          description: 各格用到的显示方式，去重；`cells[].style` 是它的下标，从 0 开始。
+          items:
+            $ref: '#/components/schemas/ReportResultStyle'
+        notices:
+          type: array
+          description: 要给看的人说明的情况，没有时为空数组。Sprint 1 总是空的；Sprint 3 用来说明来源之间对不上的行。前端逐条显示 `message`，不看 `code`。
+          items:
+            $ref: '#/components/schemas/ReportNotice'
+        generatedAt:
+          $ref: '#/components/schemas/Timestamp'
+          description: 取数时间（开始取数的时刻），页面要显示。
+    ReportResultCell:
+      type: object
+      required: [row, column, value, style]
+      properties:
+        row:
+          type: integer
+          minimum: 1
+          description: 结果里的行号，从 1 开始。
+        column:
+          type: integer
+          minimum: 1
+        rowSpan:
+          type: integer
+          minimum: 2
+          description: 占几行，只占一行时没有这个字段。
+        columnSpan:
+          type: integer
+          minimum: 2
+          description: 占几列，只占一列时没有这个字段。Sprint 2 起才会出现。
+        value:
+          $ref: '#/components/schemas/CellValue'
+          description: |-
+            文字格为模板里的文字。数值**最多 8 位小数**，超过的四舍五入，去掉末尾的 0，不用科学计数法，明细和汇总都一样（US-24 的例外）；只在输出时舍入。其余同 `CellValue`。
+        style:
+          type: integer
+          minimum: 0
+          description: '`styles` 的下标。'
+    ReportResultStyle:
+      type: object
+      required: [dataType]
+      properties:
+        dataType:
+          $ref: '#/components/schemas/DataType'
+          description: 值的类型，前端据此对齐和设置格式。文字格为 `STRING`；带粒度的分组为 `DATE`；汇总同 `ResultColumn.dataType`。
+        timeGrain:
+          $ref: '#/components/schemas/TimeGrain'
+          description: 带粒度的分组才有，前端据此显示成“2026-06”等，写法同图表。
+    ReportNotice:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+
     # ---------- 仪表盘 ----------
     DashboardLayoutItem:
       type: object
@@ -4872,7 +5821,7 @@ components:
     AuditAction:
       type: string
       description: |-
-        审计动作（US-93），共 28 个，每个动作的触发条件和 `details` 见 `AuditLog.details`。会随功能增加，只能新增，不能改已有动作的含义。
+        审计动作（US-93），共 31 个，每个动作的触发条件和 `details` 见 `AuditLog.details`。会随功能增加，只能新增，不能改已有动作的含义。
       enum:
         - LOGIN_SUCCEEDED
         - LOGIN_FAILED
@@ -4901,10 +5850,13 @@ components:
         - DASHBOARD_CREATED
         - DASHBOARD_UPDATED
         - DASHBOARD_DELETED
+        - REPORT_CREATED
+        - REPORT_UPDATED
+        - REPORT_DELETED
         - AUDIT_PURGED
     AuditTargetType:
       type: string
-      enum: [USER, DATASOURCE, DATASET, CHART, DASHBOARD]
+      enum: [USER, DATASOURCE, DATASET, CHART, DASHBOARD, REPORT]
       description: 审计对象的类型。
     AuditActorType:
       type: string
@@ -5000,6 +5952,8 @@ components:
             | `CHART_UPDATED` | 修改图表 | `chartType`、`datasetId`（改后的值）、`changedFields`（`name`、`description`、`spec`） |
             | `DASHBOARD_CREATED`、`DASHBOARD_DELETED` | 新建、删除仪表盘 | `chartCount`、`filterCount` |
             | `DASHBOARD_UPDATED` | 修改仪表盘 | `chartCount`、`filterCount`（改后的值）、`changedFields`（`name`、`description`、`layout`、`filters`） |
+            | `REPORT_CREATED`、`REPORT_DELETED` | 新建、删除报表（v2.0 起） | `datasetIds`（涉及的数据集，升序）、`cellCount`（非空格子数） |
+            | `REPORT_UPDATED` | 修改报表（v2.0 起） | `datasetIds`、`cellCount`（改后的值）、`changedFields`（`name`、`description`、`template`） |
             | `AUDIT_PURGED` | 到期清理确实有数据要删 | `retentionDays`、`cutoff`（时间，早于它的记录被删）、`rowCount`（开始清理时到期的行数） |
 
             `datasetSqlSha256` 对保存的 SQL 数据集 SQL 计算（算法同 `GeneratedSql.sqlSha256`），查询日志里的 `sqlSha256` 对外层包装后的完整语句计算，两者不能直接比对。

@@ -10,6 +10,8 @@ import type {
   ErrorCode,
   PathParams,
   QueryParams,
+  ReportCellContent,
+  ReportGroupContent,
   RequestBody,
   Role,
   SuccessResponse,
@@ -30,6 +32,16 @@ describe('api/types aliases', () => {
     expectTypeOf<'BACKEND_UNAVAILABLE'>().toExtend<ErrorCode>()
     expectTypeOf<'PIVOT_TOO_MANY_COLUMNS'>().toExtend<ErrorCode>()
     expectTypeOf<'DATASOURCE_NOT_GRANTED'>().toExtend<ErrorCode>()
+    expectTypeOf<
+      'REPORT_NOT_PUBLISHED' | 'REPORT_INVALID' | 'REPORT_DATA_INVALID' | 'REPORT_TOO_LARGE'
+    >().toExtend<ErrorCode>()
+  })
+
+  it('narrow report cell contents by their type', () => {
+    expectTypeOf<ReportCellContent['type']>().toEqualTypeOf<
+      'TEXT' | 'GROUP' | 'DETAIL' | 'VALUE' | 'AGGREGATE'
+    >()
+    expectTypeOf<Extract<ReportCellContent, { type: 'GROUP' }>>().toEqualTypeOf<ReportGroupContent>()
   })
 })
 

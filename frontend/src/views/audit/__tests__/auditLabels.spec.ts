@@ -12,7 +12,10 @@ describe('actionLabel, actorLabel, targetLabel', () => {
   it('names known actions and shows unknown ones as they are', () => {
     expect(actionLabel('DATASET_SQL_UPDATED')).toBe('修改数据集 SQL')
     expect(actionLabel('DATASOURCE_ACCESS_CHANGED')).toBe('修改数据源使用授权')
-    expect(actionLabel('REPORT_SENT')).toBe('REPORT_SENT')
+    expect(actionLabel('REPORT_CREATED')).toBe('新建报表')
+    expect(actionLabel('REPORT_UPDATED')).toBe('修改报表')
+    expect(actionLabel('REPORT_DELETED')).toBe('删除报表')
+    expect(actionLabel('WIDGET_SENT')).toBe('WIDGET_SENT')
     expect(actionLabel('constructor')).toBe('constructor')
   })
 
@@ -25,7 +28,8 @@ describe('actionLabel, actorLabel, targetLabel', () => {
 
   it('shows type and name of the target', () => {
     expect(targetLabel({ type: 'CHART', id: 1, name: '销售额' })).toBe('图表「销售额」')
-    expect(targetLabel({ type: 'REPORT', id: 1, name: '周报' })).toBe('REPORT「周报」')
+    expect(targetLabel({ type: 'REPORT', id: 1, name: '周报' })).toBe('报表「周报」')
+    expect(targetLabel({ type: 'WIDGET', id: 1, name: '挂件' })).toBe('WIDGET「挂件」')
     expect(targetLabel(null)).toBe('—')
   })
 })
@@ -79,6 +83,8 @@ describe('detailRows', () => {
     ['datasetId', '数据集 ID'],
     ['chartCount', '图表数'],
     ['filterCount', '筛选器数'],
+    ['datasetIds', '涉及的数据集 ID'],
+    ['cellCount', '格子数'],
     ['retentionDays', '保留天数'],
     ['cutoff', '截止时间（清理早于它的记录）'],
     ['rowCount', '到期行数'],
@@ -145,6 +151,17 @@ describe('detailRows', () => {
       '增加的用户: x',
       '移除的用户: {"id":5}、6',
     ])
+  })
+
+  it('shows a saved report: its datasets, cells and what changed', () => {
+    expect(texts({ datasetIds: [3, 8], cellCount: 24, changedFields: ['name', 'template'] })).toEqual([
+      '涉及的数据集 ID: 3、8',
+      '格子数: 24',
+      '修改的内容: 名称、报表模板',
+    ])
+    // A report with texts only uses no dataset.
+    expect(texts({ datasetIds: [], cellCount: 0 })).toEqual(['涉及的数据集 ID: 无', '格子数: 0'])
+    expect(texts({ datasetIds: 'x' })).toEqual(['涉及的数据集 ID: x'])
   })
 
   it('shows unknown keys and values as they are', () => {

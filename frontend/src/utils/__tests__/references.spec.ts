@@ -15,11 +15,13 @@ describe('references helpers (US-72)', () => {
       DATASET: '数据集',
       CHART: '图表',
       DASHBOARD: '仪表盘',
+      REPORT: '报表',
     })
     expect(resourceRefPath({ type: 'DATASOURCE', id: 1 })).toBe('/datasources/1')
     expect(resourceRefPath({ type: 'DATASET', id: 2 })).toBe('/datasets/2')
     expect(resourceRefPath({ type: 'CHART', id: 3 })).toBe('/charts/3')
     expect(resourceRefPath({ type: 'DASHBOARD', id: 4 })).toBe('/dashboards/4')
+    expect(resourceRefPath({ type: 'REPORT', id: 5 })).toBe('/reports/5')
   })
 
   it('extractResourceInUse parses valid details and tolerates missing/FK fallback details', () => {
@@ -34,6 +36,16 @@ describe('references helpers (US-72)', () => {
     })
     expect(extractResourceInUse({ total: 0 })).toEqual({ total: 0, references: [] })
     expect(extractResourceInUse(undefined)).toEqual({ total: 0, references: [] })
+  })
+
+  it('keeps references of every known type and drops unknown ones', () => {
+    const ref = { id: 1, name: 'n', ownerId: 2, ownerName: '编辑者' }
+    const known = Object.keys(RESOURCE_TYPE_LABELS).map((type) => ({ ...ref, type }))
+    const unknown = ['WIDGET', 'constructor', 1, null].map((type) => ({ ...ref, type }))
+    expect(extractResourceInUse({ total: 9, references: [...known, ...unknown] })).toEqual({
+      total: 9,
+      references: known,
+    })
   })
 
   it('extractDatasetFieldInUse parses affected fields and references', () => {

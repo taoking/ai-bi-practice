@@ -43,6 +43,9 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   DASHBOARD_CREATED: '新建仪表盘',
   DASHBOARD_UPDATED: '修改仪表盘',
   DASHBOARD_DELETED: '删除仪表盘',
+  REPORT_CREATED: '新建报表',
+  REPORT_UPDATED: '修改报表',
+  REPORT_DELETED: '删除报表',
   AUDIT_PURGED: '清理到期审计日志',
 }
 
@@ -52,6 +55,7 @@ export const TARGET_TYPE_LABELS: Readonly<Record<AuditTargetType, string>> = {
   DATASET: '数据集',
   CHART: '图表',
   DASHBOARD: '仪表盘',
+  REPORT: '报表',
 }
 
 type Labels = Readonly<Record<string, string>>
@@ -94,6 +98,7 @@ const FIELD_LABELS: Labels = {
   spec: '图表配置',
   layout: '布局',
   filters: '筛选器',
+  template: '报表模板',
 }
 
 /** Strings as they are, anything else as JSON. */
@@ -142,6 +147,12 @@ const users: Format = (v) => {
   if (!Array.isArray(v)) return rawText(v)
   if (v.length === 0) return '无'
   return v.map((u) => (isObject(u) && typeof u.username === 'string' ? u.username : rawText(u))).join('、')
+}
+
+/** `[3, 8]` → `3、8`. */
+const ids: Format = (v) => {
+  if (!Array.isArray(v)) return rawText(v)
+  return v.length === 0 ? '无' : v.map(rawText).join('、')
 }
 
 const KIND_LABELS: Readonly<Record<DatasetKind, string>> = { TABLE: '单表', SQL: 'SQL' }
@@ -193,6 +204,8 @@ const DETAILS: Readonly<Record<string, readonly [label: string, format?: Format]
   datasetId: ['数据集 ID'],
   chartCount: ['图表数'],
   filterCount: ['筛选器数'],
+  datasetIds: ['涉及的数据集 ID', ids],
+  cellCount: ['格子数'],
   retentionDays: ['保留天数'],
   cutoff: ['截止时间（清理早于它的记录）', time],
   rowCount: ['到期行数'],

@@ -53,15 +53,16 @@ public class DatasetService {
     private static final Logger log = LoggerFactory.getLogger(DatasetService.class);
 
     static final String TABLE_NOT_SYNCED_MESSAGE = "表不在元数据里，请先同步元数据";
-    static final String IN_USE_MESSAGE = "该数据集正在被图表或仪表盘筛选器引用，不能删除";
+    static final String IN_USE_MESSAGE = "该数据集正在被图表、仪表盘筛选器或报表引用，不能删除";
     private static final String OWNER_FOREIGN_KEY = "fk_dataset_owner_id";
     private static final String DATASOURCE_FOREIGN_KEY = "fk_dataset_datasource_id";
     /**
-     * What refuses deleting a dataset (数据模型 §6): charts and dashboard filters on it, and those on its fields,
-     * which the fields' {@code ON DELETE CASCADE} would delete. The tables arrive with charts and dashboards.
+     * What refuses deleting a dataset (数据模型 §6): charts, dashboard filters and reports on it, and those on
+     * its fields, which the fields' {@code ON DELETE CASCADE} would delete.
      */
     static final Set<String> REFERRER_FOREIGN_KEYS = Set.of("fk_chart_dataset_id", "fk_chart_field_usage_field_id",
-            "fk_dashboard_filter_usage_dataset_id", "fk_dashboard_filter_usage_field");
+            "fk_dashboard_filter_usage_dataset_id", "fk_dashboard_filter_usage_field", "fk_report_dataset_dataset_id",
+            "fk_report_field_usage_field");
 
     private final DatasetRepository repository;
     private final DatasetQueries queries;
@@ -175,8 +176,8 @@ public class DatasetService {
 
     /**
      * openapi {@code deleteDataset}: 404 → 403 not the owner → 403 {@code DATASOURCE_NOT_GRANTED} → 409
-     * {@code RESOURCE_IN_USE}. Charts and dashboard filters that reference the dataset or its fields stop it; until
-     * their reference providers exist (Sprint 4, UX-09) the foreign keys do, and the 409 has no list (PRD US-72).
+     * {@code RESOURCE_IN_USE}. Charts, dashboard filters and reports that reference the dataset or its fields stop
+     * it. The foreign keys do so for what no reference provider finds, and that 409 has no list (PRD US-72).
      */
     @Transactional
     public void delete(long id, CurrentUser actor) {

@@ -41,9 +41,9 @@ export const auditLogPage = markFixture({
       id: 2,
       occurredAt: '2026-12-22T03:01:00Z',
       // Written by a newer version, then rolled back: nothing here is in this version's contract.
-      action: 'REPORT_SENT',
+      action: 'WIDGET_SENT',
       actor: { type: 'USER', id: 2, username: 'editor', role: 'EDITOR' },
-      target: { type: 'REPORT', id: 8, name: '<img src=x onerror=alert(1)>' },
+      target: { type: 'WIDGET', id: 8, name: '<img src=x onerror=alert(1)>' },
       clientIp: '10.0.0.8',
       requestId: 'req-2',
       details: { channel: '<b>mail</b>', retry: { count: 2 } },

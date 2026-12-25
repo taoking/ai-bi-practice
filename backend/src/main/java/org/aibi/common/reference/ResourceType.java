@@ -8,5 +8,6 @@ public enum ResourceType {
     DATASOURCE,
     DATASET,
     CHART,
-    DASHBOARD
+    DASHBOARD,
+    REPORT
 }
