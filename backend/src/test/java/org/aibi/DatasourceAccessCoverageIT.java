@@ -58,7 +58,7 @@ import tools.jackson.databind.json.JsonMapper;
 class DatasourceAccessCoverageIT {
 
     /** Same names as {@code x-datasource-access} in openapi.yaml. */
-    enum Access { NONE, ADMIN_ONLY, FILTERED, REQUIRED, REQUIRED_FOR_NEW, PUBLISHED }
+    enum Access { NONE, ADMIN_ONLY, FILTERED, REQUIRED, REQUIRED_FOR_NEW, PUBLISHED, REQUIRED_UNLESS_PUBLISHED }
 
     /** Nothing of a datasource in them, a grant makes no difference. */
     private static final Set<String> NONE = Set.of(
@@ -91,6 +91,24 @@ class DatasourceAccessCoverageIT {
             "POST /api/datasets/sql/dry-run",
             "PUT /api/datasets/{id}/sql",
             "GET /api/audit-logs");
+
+    /** An operation of the contract without an endpoint yet, and the issue that adds it. */
+    private record NotYet(Access access, String issue) {
+    }
+
+    /**
+     * Compared with the contract like the others (架构 §2.15.8). The issue that adds the endpoint moves it from here to
+     * the decisions; {@link #notYetImplementedEndpointsAreReallyMissing} fails until it does.
+     */
+    private static final Map<String, NotYet> NOT_YET = Map.of(
+            "GET /api/reports", new NotYet(Access.PUBLISHED, "#532"),
+            "POST /api/reports", new NotYet(Access.REQUIRED, "#532"),
+            "GET /api/reports/{id}", new NotYet(Access.PUBLISHED, "#532"),
+            "PUT /api/reports/{id}", new NotYet(Access.REQUIRED, "#532"),
+            "DELETE /api/reports/{id}", new NotYet(Access.NONE, "#532"),
+            "GET /api/reports/{id}/template", new NotYet(Access.REQUIRED, "#532"),
+            "POST /api/reports/preview", new NotYet(Access.REQUIRED, "#534"),
+            "POST /api/reports/{id}/render", new NotYet(Access.REQUIRED_UNLESS_PUBLISHED, "#534"));
 
     /** Not API operations and not in openapi.yaml, and why. */
     private static final Map<String, String> EXEMPT = Map.of(
@@ -276,6 +294,14 @@ class DatasourceAccessCoverageIT {
     }
 
     @Test
+    void notYetImplementedEndpointsAreReallyMissing() {
+        List<String> endpoints = endpoints();
+        assertThat(NOT_YET).allSatisfy((endpoint, notYet) -> assertThat(endpoints)
+                .as("%s of %s exists now: move it from NOT_YET to the decisions", endpoint, notYet.issue())
+                .doesNotContain(endpoint));
+    }
+
+    @Test
     void decisionsAreThoseOfTheContract() throws IOException {
         Map<String, String> decisions = new LinkedHashMap<>();
         NONE.forEach(endpoint -> decisions.put(endpoint, Access.NONE.name()));
@@ -283,6 +309,8 @@ class DatasourceAccessCoverageIT {
         for (Checked checked : Checked.values()) {
             decisions.put(checked.endpoint, checked.access.name());
         }
+        NOT_YET.forEach((endpoint, notYet) -> assertThat(decisions.put(endpoint, notYet.access().name()))
+                .as(endpoint + " is decided and in NOT_YET").isNull());
         Map<String, Map<String, Object>> operations = contractOperations();
         Map<String, Object> contract = new LinkedHashMap<>();
         operations.forEach((endpoint, operation) -> contract.put(endpoint, operation.get("x-datasource-access")));
@@ -293,7 +321,9 @@ class DatasourceAccessCoverageIT {
             assertThat(List.of(Role.ADMIN.name()).equals(operation.get("x-roles"))).as(endpoint + " is for ADMINs only")
                     .isEqualTo(Access.ADMIN_ONLY.name().equals(access));
             assertThat(((List<?>) operation.get("x-error-codes")).contains("DATASOURCE_NOT_GRANTED"))
-                    .as(endpoint + " may answer DATASOURCE_NOT_GRANTED").isEqualTo(Access.REQUIRED.name().equals(access));
+                    .as(endpoint + " may answer DATASOURCE_NOT_GRANTED")
+                    .isEqualTo(Access.REQUIRED.name().equals(access)
+                            || Access.REQUIRED_UNLESS_PUBLISHED.name().equals(access));
         });
     }
 
@@ -326,6 +356,8 @@ class DatasourceAccessCoverageIT {
                 assertThat(without.statusCode()).as(without.body()).isEqualTo(200);
                 assertThat(JSON.readTree(without.body())).isNotEmpty().isEqualTo(JSON.readTree(with.body()));
             }
+            case REQUIRED_UNLESS_PUBLISHED -> throw new AssertionError(
+                    "needs two requests, unpublished and published (架构 §2.14.7); comes with the first such endpoint");
             case NONE, ADMIN_ONLY -> throw new AssertionError("only registered, no request to send");
         }
         assertThat(with.statusCode()).as("with a grant: " + with.body()).isBetween(200, 204);

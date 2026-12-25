@@ -66,6 +66,10 @@ class ArchitectureTest {
     static final ArchRule auditDependencies = Rules.audit(ROOT);
     @ArchTest
     static final ArchRule noModuleDependsOnAudit = Rules.auditUsers(ROOT);
+    @ArchTest
+    static final ArchRule reportDependencies = Rules.report(ROOT);
+    @ArchTest
+    static final ArchRule noModuleDependsOnReport = Rules.reportUsers(ROOT);
 
     // ---- rule 2: connection access (ADR-002 §6) ------------------------------------------------
 
@@ -96,12 +100,14 @@ class ArchitectureTest {
     @ArchTest
     static final ArchRule publicEndpointOnlyInAuth = Rules.publicEndpointOnlyInAuth(ROOT);
 
-    // ---- rules 7-8 -----------------------------------------------------------------------------
+    // ---- rules 7-9 -----------------------------------------------------------------------------
 
     @ArchTest
     static final ArchRule controllersOnlyCallServices = Rules.controllersOnlyCallServices(ROOT);
     @ArchTest
     static final ArchRule rawJdbcAndHikariOnlyInDatasourceAndQuery = Rules.rawJdbcOnlyInDatasourceAndQuery(ROOT);
+    @ArchTest
+    static final ArchRule reportsExecuteNoCode = Rules.reportExecutesNoCode(ROOT);
 
     /** Rule definitions, parameterized by the root package. */
     static final class Rules {
@@ -157,6 +163,17 @@ class ArchitectureTest {
             return noClasses().that().resideOutsideOfPackage(root + ".audit..")
                     .should().dependOnClassesThat().resideInAPackage(root + ".audit..")
                     .because("modules write the audit log through common.audit.AuditRecorder (架构 §2.3, §2.13)");
+        }
+
+        static ArchRule report(String root) {
+            return module(root, "report", queryPublicPart(root), "user.api..", "dataset.api..");
+        }
+
+        /** Also covers classes outside the module table, e.g. in the root package. */
+        static ArchRule reportUsers(String root) {
+            return noClasses().that().resideOutsideOfPackage(root + ".report..")
+                    .should().dependOnClassesThat().resideInAPackage(root + ".report..")
+                    .because("modules learn what a report uses through common.reference (架构 §2.3)");
         }
 
         /*
@@ -254,6 +271,15 @@ class ArchitectureTest {
                     .should().dependOnClassesThat().haveFullyQualifiedName("java.sql.DriverManager")
                     .orShould().dependOnClassesThat().resideInAPackage("com.zaxxer.hikari..")
                     .because("the metadata pool is Boot's; only datasource and query build connections (架构 §2.4 rule 8)");
+        }
+
+        static ArchRule reportExecutesNoCode(String root) {
+            return noClasses().that().resideInAPackage(root + ".report..")
+                    .should().dependOnClassesThat().resideInAnyPackage("javax.script..",
+                            "org.springframework.expression..", "freemarker..", "org.apache.velocity..",
+                            "org.thymeleaf..", "com.github.mustachejava..", "com.samskivert.mustache..")
+                    .allowEmptyShould(false)
+                    .because("formulas are evaluated by our own parser, never as code (架构 §2.4 rule 9, ADR-008)");
         }
 
         /**
