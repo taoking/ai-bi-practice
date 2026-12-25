@@ -1,24 +1,35 @@
 <script setup lang="ts">
-// Report designer page (PRD US-96, US-73, US-95; 架构 §3.2, §3.6, §3.7; #536):
+// Report designer page (PRD US-96, US-73, US-95; 架构 §3.2, §3.6, §3.7; #536, #537):
 // `/reports/new` and `/reports/:id/edit` (ADMIN & EDITOR only; VIEWER blocked by route guard,
 // non-owner EDITOR shown the 403 view when backend refuses `getReportTemplate`).
 // - Designer state is a `ReportTemplate` plus the selected coordinate.
-// - Supports selecting cells, editing/clearing text cells, and inserting/deleting rows and columns
-//   while preserving ID-based `leftParent` references (or resetting to `AUTO` with a clear notice
-//   when the referenced parent cell is deleted).
-// - Switches to read-only mode (save disabled) when a loaded template contains unknown versions,
-//   cell types or unrecognized fields.
-// - Unsaved-changes guard (`useUnsavedGuard`: `onBeforeRouteLeave` + `beforeunload`),
-//   409 conflict reload (`useConflictReload`), in-place `DATASOURCE_NOT_GRANTED` notice, and
-//   `cellId`-based error highlighting on 422 `REPORT_INVALID`.
-// - Structured with a main grid area and a side inspector panel so #537 can plug in sources,
-//   cell binding/parent/sort editors and live preview cleanly.
+// - Main area: `ReportDesignGrid` (selection, inline text edit, row/column ops, readable bound cell
+//   summaries, error highlighting and text-appears-once badges) + inline `ReportPreviewPanel`
+//   (`POST /api/reports/preview` rendered via shared `ReportTable.vue`).
+// - Side panels: `ReportSourcePanel` (dataset picker + fixed filters + delete confirmation) and
+//   `ReportCellPanel` (content kind, bindings, expand, timeGrain, aggregation, detail sorts,
+//   `leftParent` AUTO/NONE/CELL + default left-parent hints from `report/parents.ts`).
+// - Preserves read-only protection on unknown template syntax, unsaved leave guard, 409 conflict
+//   reload, save/preview race isolation, and in-place `DATASOURCE_NOT_GRANTED` notices.
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElInput, ElMessage } from 'element-plus'
-import { createReport, getReportTemplate, updateReport } from '../../api/endpoints/reports'
+import { getDataset } from '../../api/endpoints/datasets'
+import { createReport, getReportTemplate, previewReport, updateReport } from '../../api/endpoints/reports'
 import { isAbortError, isApiError } from '../../api/errors'
-import type { ReportProblem, ReportTemplate } from '../../api/types'
+import type {
+  Aggregation,
+  Dataset,
+  ReportCell,
+  ReportDetailSort,
+  ReportFilter,
+  ReportParent,
+  ReportProblem,
+  ReportResult,
+  ReportTemplate,
+  SortDirection,
+  TimeGrain,
+} from '../../api/types'
 import ErrorNotice from '../../components/common/ErrorNotice.vue'
 import NotGrantedNotice from '../../components/common/NotGrantedNotice.vue'
 import { useUnsavedGuard } from '../../components/sql/useUnsavedGuard'
@@ -28,14 +39,11 @@ import { inspectTemplateCompatibility } from '../../report/compatibility'
 import {
   canonicalizeTemplate,
   cellLabel,
-  cellTypeLabel,
   clearCell,
   cloneTemplate,
   createEmptyTemplate,
   deleteColumn,
   deleteRow,
-  describeCellContent,
-  explicitLeftParentLabel,
   findCellAt,
   findCellById,
   formatParentResetMessage,
@@ -48,8 +56,36 @@ import {
   type CellCoord,
   type GridMutationResult,
 } from '../../report/gridModel'
+import { analyzeTemplateParents } from '../../report/parents'
+import { getInvalidReasonAdvice } from '../../report/problemAdvice'
 import { classifyReportError, type ReportViewError } from '../../report/renderError'
+import ReportCellPanel from '../../report/ReportCellPanel.vue'
 import ReportDesignGrid from '../../report/ReportDesignGrid.vue'
+import ReportPreviewPanel from '../../report/ReportPreviewPanel.vue'
+import ReportSourcePanel from '../../report/ReportSourcePanel.vue'
+import {
+  addSource,
+  changeSourceDataset,
+  formatCellSummary,
+  isBoundContent,
+  removeSource,
+  setCellContentKind,
+  updateAggregateOptions,
+  updateBoundCellField,
+  updateBoundCellSource,
+  updateCellExpand,
+  updateCellLeftParent,
+  updateDetailSorts,
+  updateGroupOptions,
+  updateSourceFilters,
+  updateSourceName,
+  updateTextCellValue,
+  usableReportFields,
+  type CellEditorKind,
+  type DatasetFieldsLookup,
+  type ExpandOption,
+  type SourceMutationResult,
+} from '../../report/templateOps'
 import { useAuthStore } from '../../stores/auth'
 import { isNotGranted } from '../../utils/datasourceAccess'
 import { handleApiError } from '../../utils/handleError'
@@ -87,6 +123,25 @@ const saveError = ref<ReportViewError | null>(null)
 const parentResetNotice = ref<string | null>(null)
 const unsupportedReasons = ref<string[]>([])
 const gridRenderable = ref(true)
+
+// ---- Dataset metadata cache for sources ----
+
+const datasetsById = ref<Map<number, Dataset>>(new Map())
+const datasetLoadingIds = ref<Set<number>>(new Set())
+const datasetNotGrantedIds = ref<Set<number>>(new Set())
+const datasetErrors = ref<Map<number, ReportViewError>>(new Map())
+const datasetControllers = new Map<number, AbortController>()
+const editorSessionKey = ref(0)
+
+// ---- Preview state ----
+
+const previewVisible = ref(false)
+const previewing = ref(false)
+const previewResult = shallowRef<ReportResult | null>(null)
+const previewError = ref<ReportViewError | null>(null)
+const previewStale = ref(false)
+let previewController: AbortController | null = null
+let previewSeq = 0
 
 let loadController: AbortController | null = null
 /** Monotonically incremented on every load/init/save to isolate stale save responses across route switches. */
@@ -147,30 +202,44 @@ const canSubmitSave = computed(
     localDescriptionError.value === null,
 )
 
+const canRunPreview = computed(
+  () => canRenderGrid.value && !isUnsupportedTemplate.value && !saving.value,
+)
+
+const fieldsLookup: DatasetFieldsLookup = (datasetId) => datasetsById.value.get(datasetId)?.fields
+
+const parentAnalysis = computed(() => analyzeTemplateParents(template.value))
+
+function formatGridCellLabel(cell: ReportCell): string {
+  return formatCellSummary(template.value, cell, fieldsLookup)
+}
+
 const errorCellIds = computed<ReadonlySet<string>>(() => {
-  const problems = saveError.value?.problems
-  if (!problems || problems.length === 0) return new Set()
   const ids = new Set<string>()
-  for (const p of problems) {
+  for (const p of saveError.value?.problems ?? []) {
     if (p.cellId) ids.add(p.cellId)
+  }
+  for (const p of previewError.value?.problems ?? []) {
+    if (p.cellId) ids.add(p.cellId)
+  }
+  if (previewError.value?.dataInvalid?.cellId) {
+    ids.add(previewError.value.dataInvalid.cellId)
+  }
+  return ids
+})
+
+const relatedErrorCellIds = computed<ReadonlySet<string>>(() => {
+  const ids = new Set<string>()
+  for (const p of saveError.value?.problems ?? []) {
+    if (p.relatedCellId) ids.add(p.relatedCellId)
+  }
+  for (const p of previewError.value?.problems ?? []) {
+    if (p.relatedCellId) ids.add(p.relatedCellId)
   }
   return ids
 })
 
 const saveProblems = computed<readonly ReportProblem[]>(() => saveError.value?.problems ?? [])
-
-const selectedCell = computed(() =>
-  findCellAt(template.value, selection.value.row, selection.value.column),
-)
-const selectedCoordText = computed(() => cellLabel(selection.value.row, selection.value.column))
-const selectedParentSummary = computed(() => {
-  const cell = selectedCell.value
-  if (!cell) return '—'
-  if (!cell.leftParent || cell.leftParent.mode === 'AUTO') return '默认（自动）'
-  if (cell.leftParent.mode === 'NONE') return '无（手动）'
-  const label = explicitLeftParentLabel(template.value, cell)
-  return label ? `指定格子 ${label}` : '指定格子'
-})
 
 const pageTitle = computed(() => {
   if (loadedReportId.value !== null) {
@@ -180,6 +249,165 @@ const pageTitle = computed(() => {
   return '新建报表'
 })
 
+// ---- Dataset fetching ----
+
+function abortAllDatasetLoads(): void {
+  for (const c of datasetControllers.values()) {
+    c.abort()
+  }
+  datasetControllers.clear()
+  datasetLoadingIds.value = new Set()
+}
+
+function resetDatasetState(): void {
+  abortAllDatasetLoads()
+  datasetsById.value = new Map()
+  datasetNotGrantedIds.value = new Set()
+  datasetErrors.value = new Map()
+}
+
+async function fetchDatasetFields(datasetId: number, force = false): Promise<void> {
+  if (disposed) return
+  if (
+    !force &&
+    (datasetsById.value.has(datasetId) ||
+      datasetLoadingIds.value.has(datasetId) ||
+      datasetNotGrantedIds.value.has(datasetId) ||
+      datasetErrors.value.has(datasetId))
+  ) {
+    return
+  }
+
+  datasetControllers.get(datasetId)?.abort()
+  const c = new AbortController()
+  datasetControllers.set(datasetId, c)
+
+  const nextLoading = new Set(datasetLoadingIds.value)
+  nextLoading.add(datasetId)
+  datasetLoadingIds.value = nextLoading
+
+  if (datasetNotGrantedIds.value.has(datasetId)) {
+    const nextNg = new Set(datasetNotGrantedIds.value)
+    nextNg.delete(datasetId)
+    datasetNotGrantedIds.value = nextNg
+  }
+  if (datasetErrors.value.has(datasetId)) {
+    const nextErr = new Map(datasetErrors.value)
+    nextErr.delete(datasetId)
+    datasetErrors.value = nextErr
+  }
+
+  try {
+    const ds = await getDataset(datasetId, c.signal)
+    if (disposed || datasetControllers.get(datasetId) !== c) return
+    const nextMap = new Map(datasetsById.value)
+    nextMap.set(datasetId, ds)
+    datasetsById.value = nextMap
+  } catch (e) {
+    if (disposed || datasetControllers.get(datasetId) !== c) return
+    if (isAbortError(e)) return
+    if (isApiError(e) && e.code === 'UNAUTHENTICATED') return
+    if (isNotGranted(e)) {
+      const nextNg = new Set(datasetNotGrantedIds.value)
+      nextNg.add(datasetId)
+      datasetNotGrantedIds.value = nextNg
+      return
+    }
+    const classified = classifyReportError(e, `数据集 #${datasetId} 字段加载失败`)
+    if (classified) {
+      const nextErr = new Map(datasetErrors.value)
+      nextErr.set(datasetId, classified)
+      datasetErrors.value = nextErr
+    }
+  } finally {
+    if (datasetControllers.get(datasetId) === c) {
+      datasetControllers.delete(datasetId)
+      const nextLoadingDone = new Set(datasetLoadingIds.value)
+      nextLoadingDone.delete(datasetId)
+      datasetLoadingIds.value = nextLoadingDone
+    }
+  }
+}
+
+const sourceDatasetIdsKey = computed(() =>
+  Array.isArray(template.value?.sources)
+    ? template.value.sources
+        .map((s) => s.datasetId)
+        .filter((id): id is number => typeof id === 'number')
+        .join(',')
+    : '',
+)
+
+watch(
+  () => [sourceDatasetIdsKey.value, canRenderGrid.value] as const,
+  ([key, renderable]) => {
+    if ((!renderable && !loading.value) || key === '') return
+    for (const part of key.split(',')) {
+      const id = Number(part)
+      if (Number.isInteger(id)) void fetchDatasetFields(id)
+    }
+  },
+  { immediate: true },
+)
+
+// ---- Preview execution ----
+
+function resetPreviewState(): void {
+  previewSeq += 1
+  previewController?.abort()
+  previewController = null
+  previewing.value = false
+  previewVisible.value = false
+  previewResult.value = null
+  previewError.value = null
+  previewStale.value = false
+}
+
+async function runPreview(): Promise<void> {
+  if (!canRunPreview.value) return
+  previewVisible.value = true
+  previewController?.abort()
+  const c = new AbortController()
+  previewController = c
+  const seq = ++previewSeq
+
+  previewing.value = true
+  previewError.value = null
+  try {
+    const canonical = canonicalizeTemplate(template.value)
+    const rendered = await previewReport({ template: canonical }, c.signal)
+    if (disposed || seq !== previewSeq || previewController !== c) return
+    previewResult.value = rendered
+    previewStale.value = false
+  } catch (e) {
+    if (disposed || seq !== previewSeq || previewController !== c) return
+    if (isAbortError(e)) return
+    const classified = classifyReportError(e, '报表预览失败')
+    if (!classified) return
+    previewResult.value = null
+    previewError.value = classified
+  } finally {
+    if (!disposed && seq === previewSeq && previewController === c) {
+      previewing.value = false
+      previewController = null
+    }
+  }
+}
+
+function cancelPreview(): void {
+  previewSeq += 1
+  previewController?.abort()
+  previewController = null
+  previewing.value = false
+}
+
+function closePreview(): void {
+  cancelPreview()
+  previewVisible.value = false
+}
+
+// ---- Lifecycle & loading ----
+
 function resetTransientState(): void {
   forbidden.value = false
   notGranted.value = null
@@ -188,12 +416,15 @@ function resetTransientState(): void {
   parentResetNotice.value = null
   unsupportedReasons.value = []
   clearFieldErrors()
+  resetPreviewState()
 }
 
 function initNewReport(): void {
+  editorSessionKey.value += 1
   saveSeq += 1
   saving.value = false
   resetTransientState()
+  resetDatasetState()
   loadedReportId.value = null
   version.value = null
   form.name = ''
@@ -222,9 +453,11 @@ async function load(): Promise<void> {
     return
   }
 
+  editorSessionKey.value += 1
   saveSeq += 1
   saving.value = false
   resetTransientState()
+  resetDatasetState()
   loadedReportId.value = null
   version.value = null
   gridRenderable.value = false
@@ -299,9 +532,12 @@ onBeforeUnmount(() => {
   disposed = true
   loadController?.abort()
   loadController = null
+  previewController?.abort()
+  previewController = null
+  abortAllDatasetLoads()
 })
 
-// ---- Grid mutations ----
+// ---- Template mutations ----
 
 function applyMutation(result: GridMutationResult): void {
   if (result.blockedReason) {
@@ -312,8 +548,18 @@ function applyMutation(result: GridMutationResult): void {
   selection.value = result.selection
   saveError.value = null
   if (notGranted.value === 'save') notGranted.value = null
+  if (previewing.value) cancelPreview()
+  if (previewResult.value) previewStale.value = true
+  if (previewError.value) previewError.value = null
   if (result.resetParents.length > 0) {
     parentResetNotice.value = formatParentResetMessage(result.resetParents)
+  }
+}
+
+function applySourceMutation(result: SourceMutationResult): void {
+  applyMutation(result)
+  if (!result.blockedReason && result.removedCellCoords.length > 0) {
+    ElMessage.warning(`已同步清空引用该来源的 ${result.removedCellCoords.length} 个绑定格`)
   }
 }
 
@@ -361,18 +607,145 @@ function onDeleteColumn(column: number): void {
   applyMutation(deleteColumn(template.value, column, selection.value))
 }
 
-function focusProblemCell(problem: ReportProblem): void {
-  if (!problem.cellId) return
-  const cell = findCellById(template.value, problem.cellId)
+// ---- Source panel handlers ----
+
+function onAddSource(payload: { name: string; datasetId: number }): void {
+  if (editingDisabled.value) return
+  const res = addSource(template.value, payload, selection.value)
+  applySourceMutation(res)
+  if (!res.blockedReason && datasetErrors.value.has(payload.datasetId)) {
+    void fetchDatasetFields(payload.datasetId, true)
+  }
+}
+
+function onRenameSource(sourceId: string, name: string): void {
+  if (editingDisabled.value) return
+  applySourceMutation(updateSourceName(template.value, sourceId, name, selection.value))
+}
+
+function onChangeSourceDataset(sourceId: string, datasetId: number): void {
+  if (editingDisabled.value) return
+  const res = changeSourceDataset(template.value, sourceId, datasetId, selection.value)
+  applySourceMutation(res)
+  if (!res.blockedReason && datasetErrors.value.has(datasetId)) {
+    void fetchDatasetFields(datasetId, true)
+  }
+}
+
+function onRemoveSource(sourceId: string): void {
+  if (editingDisabled.value) return
+  applySourceMutation(removeSource(template.value, sourceId, selection.value))
+}
+
+function onUpdateSourceFilters(sourceId: string, filters: ReportFilter[]): void {
+  if (editingDisabled.value) return
+  applyMutation(updateSourceFilters(template.value, sourceId, filters, selection.value))
+}
+
+// ---- Cell panel handlers ----
+
+function onSetCellKind(kind: CellEditorKind): void {
+  if (editingDisabled.value) return
+  const existing = findCellAt(template.value, selection.value.row, selection.value.column)
+  const existingBound = existing && isBoundContent(existing.content) ? existing.content : undefined
+  const preferredSource =
+    (existingBound
+      ? template.value.sources.find((s) => s.id === existingBound.sourceId)
+      : undefined) ?? template.value.sources[0]
+  const sourceFields = preferredSource ? (datasetsById.value.get(preferredSource.datasetId)?.fields ?? []) : []
+  const existingField = existingBound
+    ? sourceFields.find((f) => f.id === existingBound.fieldId)
+    : undefined
+  const usable = usableReportFields(sourceFields)
+  const preferredDefault =
+    kind === 'AGGREGATE' ? (usable.find((f) => f.role === 'MEASURE') ?? usable[0]) : usable[0]
+  const defaultField = existingField ?? preferredDefault
+
+  applyMutation(
+    setCellContentKind(
+      template.value,
+      selection.value,
+      kind,
+      preferredSource && defaultField ? { sourceId: preferredSource.id, field: defaultField } : undefined,
+    ),
+  )
+}
+
+function onPanelEditText(text: string): void {
+  if (editingDisabled.value) return
+  applyMutation(updateTextCellValue(template.value, selection.value, text))
+}
+
+function onSetCellSource(sourceId: string): void {
+  if (editingDisabled.value) return
+  const source = template.value.sources.find((s) => s.id === sourceId)
+  const fields = source ? (datasetsById.value.get(source.datasetId)?.fields ?? []) : []
+  const fallbackField = usableReportFields(fields)[0]
+  applyMutation(updateBoundCellSource(template.value, selection.value, sourceId, fallbackField))
+}
+
+function onSetCellField(fieldId: number): void {
+  if (editingDisabled.value) return
+  const cell = findCellAt(template.value, selection.value.row, selection.value.column)
+  const bound = cell && isBoundContent(cell.content) ? cell.content : undefined
+  const source = bound
+    ? template.value.sources.find((s) => s.id === bound.sourceId)
+    : undefined
+  const field = source
+    ? datasetsById.value.get(source.datasetId)?.fields.find((f) => f.id === fieldId)
+    : undefined
+  applyMutation(updateBoundCellField(template.value, selection.value, fieldId, field))
+}
+
+function onSetCellExpand(expand: ExpandOption): void {
+  if (editingDisabled.value) return
+  applyMutation(updateCellExpand(template.value, selection.value, expand))
+}
+
+function onSetGroupOptions(patch: { timeGrain?: TimeGrain | null; direction?: SortDirection }): void {
+  if (editingDisabled.value) return
+  applyMutation(updateGroupOptions(template.value, selection.value, patch))
+}
+
+function onSetAggregate(aggregation: Aggregation): void {
+  if (editingDisabled.value) return
+  applyMutation(updateAggregateOptions(template.value, selection.value, aggregation))
+}
+
+function onSetDetailSorts(sorts: ReportDetailSort[]): void {
+  if (editingDisabled.value) return
+  applyMutation(updateDetailSorts(template.value, selection.value, sorts))
+}
+
+function onSetLeftParent(leftParent: ReportParent): void {
+  if (editingDisabled.value) return
+  applyMutation(updateCellLeftParent(template.value, selection.value, leftParent))
+}
+
+function locateCellById(cellId: string | undefined): void {
+  if (!cellId) return
+  const cell = findCellById(template.value, cellId)
   if (cell) {
     selection.value = { row: cell.row, column: cell.column }
   }
+}
+
+function coordOfCellId(cellId: string | undefined): string | null {
+  if (!cellId) return null
+  const cell = findCellById(template.value, cellId)
+  return cell ? cellLabel(cell.row, cell.column) : null
 }
 
 // ---- Save & navigation ----
 
 async function save(): Promise<void> {
   if (!canSubmitSave.value) return
+  if (previewing.value) {
+    previewSeq += 1
+    previewController?.abort()
+    previewController = null
+    previewing.value = false
+  }
   const trimmedName = form.name.trim()
   const trimmedDesc = form.description.trim()
   const canonical = canonicalizeTemplate(template.value)
@@ -479,6 +852,16 @@ function openView(): void {
         未保存
       </span>
       <span class="report-editor__spacer" />
+      <el-button
+        v-if="canRenderGrid && !isUnsupportedTemplate"
+        size="small"
+        :loading="previewing"
+        :disabled="!canRunPreview"
+        data-test="preview"
+        @click="runPreview"
+      >
+        预览
+      </el-button>
       <el-button
         v-if="loadedReportId !== null || reportId !== undefined"
         size="small"
@@ -642,19 +1025,44 @@ function openView(): void {
           <li
             v-for="(problem, idx) in saveProblems"
             :key="`${problem.path}-${idx}`"
+            class="report-editor__problem-item"
             data-test="save-problem-item"
           >
-            <el-button
-              v-if="problem.cellId && findCellById(template, problem.cellId)"
-              link
-              type="danger"
-              size="small"
-              data-test="problem-locate"
-              @click="focusProblemCell(problem)"
+            <div class="report-editor__problem-main">
+              <span
+                class="report-editor__reason-tag"
+                data-test="save-problem-reason"
+              >
+                {{ getInvalidReasonAdvice(problem.reason).label }}
+              </span>
+              <span>{{ problem.message }}</span>
+              <el-button
+                v-if="problem.cellId && coordOfCellId(problem.cellId)"
+                link
+                type="danger"
+                size="small"
+                data-test="problem-locate"
+                @click="locateCellById(problem.cellId)"
+              >
+                定位格子 {{ coordOfCellId(problem.cellId) }}
+              </el-button>
+              <el-button
+                v-if="problem.relatedCellId && coordOfCellId(problem.relatedCellId)"
+                link
+                type="warning"
+                size="small"
+                data-test="problem-locate-related"
+                @click="locateCellById(problem.relatedCellId)"
+              >
+                关联格 {{ coordOfCellId(problem.relatedCellId) }}
+              </el-button>
+            </div>
+            <p
+              class="report-editor__problem-advice"
+              data-test="save-problem-advice"
             >
-              定位格子
-            </el-button>
-            <span>{{ problem.message }}</span>
+              改法建议：{{ getInvalidReasonAdvice(problem.reason).advice }}
+            </p>
           </li>
         </ul>
       </el-alert>
@@ -713,6 +1121,9 @@ function openView(): void {
             :selection="selection"
             :readonly="editingDisabled"
             :error-cell-ids="errorCellIds"
+            :related-error-cell-ids="relatedErrorCellIds"
+            :text-once-cell-ids="parentAnalysis.textOnceCellIds"
+            :cell-display-label="formatGridCellLabel"
             @select="onSelect"
             @edit-text="onEditText"
             @clear-cell="onClearCell"
@@ -723,35 +1134,55 @@ function openView(): void {
             @insert-column-right="onInsertColumnRight"
             @delete-column="onDeleteColumn"
           />
+
+          <report-preview-panel
+            v-if="previewVisible"
+            :template="template"
+            :loading="previewing"
+            :result="previewResult"
+            :error="previewError"
+            :stale="previewStale"
+            @refresh="runPreview"
+            @cancel="cancelPreview"
+            @close="closePreview"
+            @locate-cell="locateCellById"
+          />
         </div>
 
-        <!-- Side inspector shell; #537 mounts sources, data binding, leftParent and sort controls here. -->
-        <aside
-          class="report-editor__side"
-          data-test="cell-inspector"
-        >
-          <h2 class="report-editor__side-title">
-            当前单元格 · {{ selectedCoordText }}
-          </h2>
-          <dl class="report-editor__inspector-list">
-            <dt>类型</dt>
-            <dd data-test="inspector-type">
-              {{ selectedCell ? cellTypeLabel(selectedCell.content) : '空白' }}
-            </dd>
-            <dt>左父格</dt>
-            <dd data-test="inspector-parent">
-              {{ selectedParentSummary }}
-            </dd>
-            <template v-if="selectedCell">
-              <dt>内容摘要</dt>
-              <dd data-test="inspector-content">
-                {{ describeCellContent(selectedCell) }}
-              </dd>
-            </template>
-          </dl>
-          <p class="report-editor__side-hint">
-            双击网格中的空白格或文字格，或使用上方编辑栏输入文字；增删行列时，格子间的父格引用会自动保持同步。
-          </p>
+        <aside class="report-editor__side">
+          <report-source-panel
+            :template="template"
+            :readonly="editingDisabled"
+            :datasets-by-id="datasetsById"
+            :dataset-loading-ids="datasetLoadingIds"
+            :dataset-not-granted-ids="datasetNotGrantedIds"
+            :dataset-errors="datasetErrors"
+            :session-key="editorSessionKey"
+            @add-source="onAddSource"
+            @rename-source="onRenameSource"
+            @change-dataset="onChangeSourceDataset"
+            @remove-source="onRemoveSource"
+            @update-filters="onUpdateSourceFilters"
+            @retry-dataset="(id) => void fetchDatasetFields(id, true)"
+          />
+
+          <report-cell-panel
+            :template="template"
+            :selection="selection"
+            :readonly="editingDisabled"
+            :parent-analysis="parentAnalysis"
+            :datasets-by-id="datasetsById"
+            :dataset-not-granted-ids="datasetNotGrantedIds"
+            @set-kind="onSetCellKind"
+            @edit-text="onPanelEditText"
+            @set-source="onSetCellSource"
+            @set-field="onSetCellField"
+            @set-expand="onSetCellExpand"
+            @set-group-options="onSetGroupOptions"
+            @set-aggregate="onSetAggregate"
+            @set-detail-sorts="onSetDetailSorts"
+            @set-left-parent="onSetLeftParent"
+          />
         </aside>
       </div>
     </template>
@@ -816,6 +1247,33 @@ function openView(): void {
   line-height: 1.6;
 }
 
+.report-editor__problem-item {
+  margin-bottom: 6px;
+}
+
+.report-editor__problem-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.report-editor__reason-tag {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--el-color-danger-light-8);
+  color: var(--el-color-danger);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.report-editor__problem-advice {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
 .report-editor__meta {
   display: flex;
   flex-wrap: wrap;
@@ -856,7 +1314,7 @@ function openView(): void {
 
 .report-editor__workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 280px;
+  grid-template-columns: minmax(0, 1fr) 360px;
   gap: 16px;
   align-items: start;
 }
@@ -868,43 +1326,16 @@ function openView(): void {
 }
 
 .report-editor__main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
   min-width: 0;
 }
 
 .report-editor__side {
-  padding: 12px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 4px;
-  background: var(--el-bg-color);
-}
-
-.report-editor__side-title {
-  margin: 0 0 10px;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.report-editor__inspector-list {
-  display: grid;
-  grid-template-columns: 70px minmax(0, 1fr);
-  gap: 6px 8px;
-  margin: 0;
-  font-size: 13px;
-}
-
-.report-editor__inspector-list dt {
-  color: var(--el-text-color-secondary);
-}
-
-.report-editor__inspector-list dd {
-  margin: 0;
-  word-break: break-word;
-}
-
-.report-editor__side-hint {
-  margin: 12px 0 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--el-text-color-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
 }
 </style>

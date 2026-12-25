@@ -77,20 +77,36 @@ describe('classifyReportError (架构 §3.7, openapi.yaml `renderReport`)', () =
     })
   })
 
-  it('classifies REPORT_DATA_INVALID', () => {
+  it('classifies REPORT_DATA_INVALID with and without details', () => {
     expect(
       classifyReportError(
         new ApiError(422, {
           code: 'REPORT_DATA_INVALID',
           message: 'C3 取的城市在同一组里有不止一个值，请改成分组或汇总',
           requestId: 'req-di',
-          details: { reason: 'VALUE_NOT_UNIQUE', cellId: 'c-c3' },
+          details: { reason: 'VALUE_NOT_UNIQUE', cellId: 'c-c3', sourceId: 's1' },
         }),
       ),
     ).toEqual({
       kind: 'data-invalid',
       message: 'C3 取的城市在同一组里有不止一个值，请改成分组或汇总',
       requestId: 'req-di',
+      dataInvalid: { reason: 'VALUE_NOT_UNIQUE', cellId: 'c-c3', sourceId: 's1' },
+      retryable: false,
+    })
+
+    expect(
+      classifyReportError(
+        new ApiError(422, {
+          code: 'REPORT_DATA_INVALID',
+          message: '报表数据异常，请联系所有者',
+          requestId: 'req-di2',
+        }),
+      ),
+    ).toEqual({
+      kind: 'data-invalid',
+      message: '报表数据异常，请联系所有者',
+      requestId: 'req-di2',
       retryable: false,
     })
   })

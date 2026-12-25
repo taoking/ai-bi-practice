@@ -7,7 +7,8 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { ApiError } from '../../../api/errors'
-import type { CurrentUser, Report, ReportTemplateDetail } from '../../../api/types'
+import type { CurrentUser, Dataset, Report, ReportResult, ReportTemplateDetail } from '../../../api/types'
+import { inspectTemplateCompatibility } from '../../../report/compatibility'
 import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
 import { currentUsers } from '../../../test/fixtures/users'
@@ -18,8 +19,16 @@ const api = vi.hoisted(() => ({
   getReportTemplate: vi.fn(),
   createReport: vi.fn(),
   updateReport: vi.fn(),
+  previewReport: vi.fn(),
 }))
 vi.mock('../../../api/endpoints/reports', () => api)
+
+const datasetApi = vi.hoisted(() => ({
+  listDatasets: vi.fn(),
+  getDataset: vi.fn(),
+  listDatasetFieldValues: vi.fn(),
+}))
+vi.mock('../../../api/endpoints/datasets', () => datasetApi)
 
 const uiMock = vi.hoisted(() => ({
   confirm: vi.fn(),
@@ -129,11 +138,75 @@ async function mountRoute(
   return wrapper
 }
 
+const SALES_DATASET: Dataset = {
+  id: 1,
+  name: 'sales_orders',
+  kind: 'TABLE',
+  datasourceId: 10,
+  datasourceName: '示例库',
+  datasourceType: 'POSTGRESQL',
+  ownerId: 2,
+  ownerName: '编辑者',
+  version: 1,
+  createdAt: '2026-12-01T00:00:00Z',
+  updatedAt: '2026-12-01T00:00:00Z',
+  fields: [
+    { id: 101, columnName: 'order_id', displayName: '订单号', dataType: 'STRING', role: 'DIMENSION', ordinal: 1, hidden: false },
+    { id: 102, columnName: 'order_date', displayName: '日期', dataType: 'DATE', role: 'DIMENSION', ordinal: 2, hidden: false },
+    { id: 104, columnName: 'region', displayName: '区域', dataType: 'STRING', role: 'DIMENSION', ordinal: 3, hidden: false },
+    { id: 105, columnName: 'city', displayName: '城市', dataType: 'STRING', role: 'DIMENSION', ordinal: 4, hidden: false },
+    { id: 107, columnName: 'customer_name', displayName: '客户', dataType: 'STRING', role: 'DIMENSION', ordinal: 5, hidden: false },
+    { id: 110, columnName: 'amount', displayName: '金额', dataType: 'DECIMAL', role: 'MEASURE', defaultAggregation: 'SUM', ordinal: 6, hidden: false },
+  ],
+}
+
+function makePreviewResult(overrides: Partial<ReportResult> = {}): ReportResult {
+  return {
+    rowCount: 3,
+    columnCount: 5,
+    styles: [{ dataType: 'STRING' }, { dataType: 'DECIMAL' }],
+    cells: [
+      { row: 1, column: 1, value: '华东区 2026 年 6 月订单明细', style: 0 },
+      { row: 2, column: 1, value: '上海', style: 0 },
+      { row: 2, column: 5, value: 29638.8, style: 1 },
+      { row: 3, column: 1, value: '总计', style: 0 },
+      { row: 3, column: 5, value: 103974.7, style: 1 },
+    ],
+    notices: [],
+    generatedAt: '2026-12-25T10:30:00Z',
+    ...overrides,
+  }
+}
+
 beforeEach(() => {
-  for (const fn of [...Object.values(api), ...Object.values(uiMock)]) fn.mockReset()
+  for (const fn of [...Object.values(api), ...Object.values(datasetApi), ...Object.values(uiMock)]) {
+    fn.mockReset()
+  }
   api.getReportTemplate.mockResolvedValue(makeTemplateDetail())
   api.createReport.mockResolvedValue(makeSavedReport({ id: 55, name: '新报表', description: '说明', version: 1 }))
   api.updateReport.mockResolvedValue(makeSavedReport({ version: 4 }))
+  api.previewReport.mockResolvedValue(makePreviewResult())
+  datasetApi.getDataset.mockResolvedValue(SALES_DATASET)
+  datasetApi.listDatasets.mockResolvedValue({
+    items: [
+      {
+        id: 1,
+        name: 'sales_orders',
+        kind: 'TABLE',
+        datasourceId: 10,
+        datasourceName: '示例库',
+        ownerId: 2,
+        ownerName: '编辑者',
+        version: 1,
+        createdAt: '',
+        updatedAt: '',
+      },
+    ],
+    page: 1,
+    size: 100,
+    total: 1,
+  })
+  datasetApi.listDatasetFieldValues.mockResolvedValue({ values: ['华东', '华北'], truncated: false })
   uiMock.confirm.mockResolvedValue('confirm')
 })
 
@@ -545,5 +618,448 @@ describe('ReportEditorView: concurrency, route switch, version chaining, cleanup
     expect(wrapper.find('[data-test="unsupported-template-notice"]').exists()).toBe(true)
     expect(wrapper.get('td[data-coord="A1"]').text()).toContain('[不支持的格子]')
     expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
+  })
+})
+
+function findSelectByTestId(w: VueWrapper, testId: string) {
+  const found = w.findAllComponents({ name: 'ElSelect' }).find((c) => c.attributes('data-test') === testId)
+  if (!found) throw new Error(`ElSelect with data-test="${testId}" not found`)
+  return found
+}
+
+describe('ReportEditorView: source, binding, parent panels, T1 workflow & preview (#537)', () => {
+  it('builds CR-008 T1 end-to-end (source + filters + GROUP/DETAIL/VALUE/AGGREGATE + parents + text-once warning + preview + save)', async () => {
+    await mountRoute('/reports/new')
+
+    await wrapper.get('input[data-test="report-name-input"]').setValue('华东区 2026 年 6 月订单明细')
+
+    // 1. Add source "订单" bound to sales_orders (dataset 1)
+    await wrapper.get('[data-test="add-source-btn"]').trigger('click')
+    await flushPromises()
+    findSelectByTestId(wrapper, 'new-source-dataset-select').vm.$emit('update:modelValue', 1)
+    await flushPromises()
+    await wrapper.get('input[data-test="new-source-name-input"]').setValue('订单')
+    await wrapper.get('[data-test="confirm-add-source"]').trigger('click')
+    await flushPromises()
+    expect(datasetApi.getDataset).toHaveBeenCalledWith(1, expect.any(AbortSignal))
+
+    // 2. Add two fixed filters: order_date BETWEEN 2026-06-01..2026-06-30, region EQ 华东
+    findSelectByTestId(wrapper, 'add-source-filter-select').vm.$emit('update:modelValue', 102)
+    await flushPromises()
+    const filterItems1 = wrapper.findAll('[data-test="source-filter-item"]')
+    expect(filterItems1).toHaveLength(1)
+    filterItems1[0].findComponent({ name: 'FilterControl' }).vm.$emit('operator', 'BETWEEN')
+    await flushPromises()
+    filterItems1[0].findComponent({ name: 'FilterControl' }).vm.$emit('values', ['2026-06-01', '2026-06-30'])
+    await flushPromises()
+
+    findSelectByTestId(wrapper, 'add-source-filter-select').vm.$emit('update:modelValue', 104)
+    await flushPromises()
+    const filterItems2 = wrapper.findAll('[data-test="source-filter-item"]')
+    expect(filterItems2).toHaveLength(2)
+    filterItems2[1].findComponent({ name: 'FilterControl' }).vm.$emit('values', ['华东'])
+    await flushPromises()
+
+    // 3. Title & headers
+    await wrapper.get('td[data-coord="A1"]').trigger('click')
+    await wrapper.get('input[data-test="text-editor-input"]').setValue('华东区 2026 年 6 月订单明细')
+    for (const [coord, label] of [
+      ['A2', '城市'],
+      ['B2', '订单号'],
+      ['C2', '日期'],
+      ['D2', '客户'],
+      ['E2', '金额'],
+    ] as const) {
+      await wrapper.get(`td[data-coord="${coord}"]`).trigger('click')
+      await wrapper.get('input[data-test="text-editor-input"]').setValue(label)
+    }
+
+    // 4. A3 = GROUP(city) DOWN ASC
+    await wrapper.get('td[data-coord="A3"]').trigger('click')
+    findSelectByTestId(wrapper, 'cell-kind-select').vm.$emit('update:modelValue', 'GROUP')
+    await flushPromises()
+    findSelectByTestId(wrapper, 'cell-field-select').vm.$emit('update:modelValue', 105)
+    await flushPromises()
+    expect(wrapper.get('td[data-coord="A3"] [data-test="cell-text"]').text()).toBe('↓分组 · 城市')
+    const a3CellId = wrapper.get('td[data-coord="A3"]').attributes('data-cell-id')!
+    expect(a3CellId).toBeTruthy()
+
+    // 5. B3 = DETAIL(order_id) DOWN, sorts: order_date ASC, order_id ASC
+    await wrapper.get('td[data-coord="B3"]').trigger('click')
+    findSelectByTestId(wrapper, 'cell-kind-select').vm.$emit('update:modelValue', 'DETAIL')
+    await flushPromises()
+    findSelectByTestId(wrapper, 'cell-field-select').vm.$emit('update:modelValue', 101)
+    await flushPromises()
+    // Default sort is order_id; change first sort to order_date (102) and add second sort order_id (101)
+    const detailSortField = wrapper
+      .findAllComponents({ name: 'ElSelect' })
+      .find((c) => c.attributes('data-test') === 'detail-sort-field')!
+    detailSortField.vm.$emit('update:modelValue', 102)
+    await flushPromises()
+    await wrapper.get('[data-test="add-detail-sort"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-test="detail-sort-item"]')).toHaveLength(2)
+    expect(wrapper.get('td[data-coord="B3"] [data-test="cell-text"]').text()).toBe('↓明细 · 订单号')
+    expect(wrapper.get('[data-test="auto-parent-info"]').text()).toContain('A3')
+
+    // 6. C3/D3/E3 = VALUE(order_date / customer_name / amount)
+    for (const [coord, fieldId, text] of [
+      ['C3', 102, '取值 · 日期'],
+      ['D3', 107, '取值 · 客户'],
+      ['E3', 110, '取值 · 金额'],
+    ] as const) {
+      await wrapper.get(`td[data-coord="${coord}"]`).trigger('click')
+      findSelectByTestId(wrapper, 'cell-kind-select').vm.$emit('update:modelValue', 'VALUE')
+      await flushPromises()
+      findSelectByTestId(wrapper, 'cell-field-select').vm.$emit('update:modelValue', fieldId)
+      await flushPromises()
+      expect(wrapper.get(`td[data-coord="${coord}"] [data-test="cell-text"]`).text()).toBe(text)
+    }
+
+    // 7. D4/E4 = subtotal AGGREGATE with explicit leftParent CELL -> A3
+    await wrapper.get('td[data-coord="D4"]').trigger('click')
+    findSelectByTestId(wrapper, 'cell-kind-select').vm.$emit('update:modelValue', 'AGGREGATE')
+    await flushPromises()
+    findSelectByTestId(wrapper, 'cell-field-select').vm.$emit('update:modelValue', 107)
+    await flushPromises()
+    findSelectByTestId(wrapper, 'aggregate-select').vm.$emit('update:modelValue', 'COUNT_DISTINCT')
+    await flushPromises()
+    findSelectByTestId(wrapper, 'left-parent-mode-select').vm.$emit('update:modelValue', 'CELL')
+    await flushPromises()
+    findSelectByTestId(wrapper, 'left-parent-cell-select').vm.$emit('update:modelValue', a3CellId)
+    await flushPromises()
+    expect(wrapper.get('td[data-coord="D4"] [data-test="cell-text"]').text()).toBe('去重计数 · 客户')
+    expect(wrapper.get('td[data-coord="D4"] [data-test="cell-parent-badge"]').text()).toBe('← A3')
+
+    await wrapper.get('td[data-coord="E4"]').trigger('click')
+    findSelectByTestId(wrapper, 'cell-kind-select').vm.$emit('update:modelValue', 'AGGREGATE')
+    await flushPromises()
+    findSelectByTestId(wrapper, 'cell-field-select').vm.$emit('update:modelValue', 110)
+    await flushPromises()
+    findSelectByTestId(wrapper, 'left-parent-mode-select').vm.$emit('update:modelValue', 'CELL')
+    await flushPromises()
+    findSelectByTestId(wrapper, 'left-parent-cell-select').vm.$emit('update:modelValue', a3CellId)
+    await flushPromises()
+    expect(wrapper.get('td[data-coord="E4"] [data-test="cell-text"]').text()).toBe('求和 · 金额')
+
+    // 8. B4 = TEXT "小计" -> automatically follows A3 via D4, NOT flagged as once, stays AUTO!
+    await wrapper.get('td[data-coord="B4"]').trigger('click')
+    await wrapper.get('input[data-test="text-editor-input"]').setValue('小计')
+    await flushPromises()
+    expect(wrapper.get('[data-test="auto-parent-info"]').text()).toContain('A3')
+    expect(wrapper.find('[data-test="text-once-warning"]').exists()).toBe(false)
+
+    // 9. F4 = TEXT "含税" -> inside A3's block with no anchors -> shows text-once badge & warning!
+    await wrapper.get('td[data-coord="F4"]').trigger('click')
+    await wrapper.get('input[data-test="text-editor-input"]').setValue('含税')
+    await flushPromises()
+    expect(wrapper.find('td[data-coord="F4"] [data-test="cell-once-badge"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="text-once-warning"]').exists()).toBe(true)
+
+    // 10. Row 5 totals
+    await wrapper.get('td[data-coord="A5"]').trigger('click')
+    await wrapper.get('input[data-test="text-editor-input"]').setValue('总计')
+    await wrapper.get('td[data-coord="D5"]').trigger('click')
+    findSelectByTestId(wrapper, 'cell-kind-select').vm.$emit('update:modelValue', 'AGGREGATE')
+    await flushPromises()
+    findSelectByTestId(wrapper, 'cell-field-select').vm.$emit('update:modelValue', 107)
+    await flushPromises()
+    await wrapper.get('td[data-coord="E5"]').trigger('click')
+    findSelectByTestId(wrapper, 'cell-kind-select').vm.$emit('update:modelValue', 'AGGREGATE')
+    await flushPromises()
+    findSelectByTestId(wrapper, 'cell-field-select').vm.$emit('update:modelValue', 110)
+    await flushPromises()
+
+    // 11. Preview renders ReportTable and notices
+    api.previewReport.mockResolvedValueOnce(
+      makePreviewResult({
+        notices: [{ code: 'SAMPLE_NOTICE', message: '示例提示信息' }],
+      }),
+    )
+    await wrapper.get('[data-test="preview"]').trigger('click')
+    await flushPromises()
+
+    expect(api.previewReport).toHaveBeenCalledOnce()
+    const previewTemplate = api.previewReport.mock.calls[0][0].template
+    expect(inspectTemplateCompatibility(previewTemplate)).toEqual({ supported: true, reasons: [] })
+    expect(previewTemplate.sources).toEqual([
+      {
+        id: 's1',
+        name: '订单',
+        datasetId: 1,
+        filters: [
+          { fieldId: 102, operator: 'BETWEEN', values: ['2026-06-01', '2026-06-30'] },
+          { fieldId: 104, operator: 'EQ', values: ['华东'] },
+        ],
+      },
+    ])
+    // B4 leftParent was NOT rewritten to CELL; remains undefined / AUTO
+    const b4 = previewTemplate.cells.find((c: { row: number; column: number }) => c.row === 4 && c.column === 2)
+    expect(b4.leftParent === undefined || b4.leftParent.mode === 'AUTO').toBe(true)
+    const d4 = previewTemplate.cells.find((c: { row: number; column: number }) => c.row === 4 && c.column === 4)
+    expect(d4.leftParent).toEqual({ mode: 'CELL', cellId: a3CellId })
+
+    expect(wrapper.find('[data-testid="report-table"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="preview-notice"]').text()).toContain('示例提示信息')
+    expect(wrapper.text()).toContain('103974.7')
+
+    // 12. Save sends the complete template
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(api.createReport).toHaveBeenCalledOnce()
+  })
+
+  it('cancels stale preview requests, marks preview stale on edit, and handles preview errors with cell location', async () => {
+    await mountRoute('/reports/21/edit')
+
+    // Race cancellation: trigger preview #1, cancel it while pending, then trigger preview #2
+    let signal1: AbortSignal | undefined
+    let resolve1!: (v: ReportResult) => void
+    api.previewReport.mockImplementationOnce(
+      (_body: unknown, signal?: AbortSignal) =>
+        new Promise<ReportResult>((resolve) => {
+          signal1 = signal
+          resolve1 = resolve
+        }),
+    )
+    await wrapper.get('[data-test="preview"]').trigger('click')
+    expect(signal1?.aborted).toBe(false)
+
+    await wrapper.get('[data-test="preview-cancel"]').trigger('click')
+    expect(signal1?.aborted).toBe(true)
+    // Cancelling the first preview (no previous result) renders a clear empty state instead of a blank header
+    expect(wrapper.find('[data-test="preview-empty"]').exists()).toBe(true)
+
+    api.previewReport.mockResolvedValueOnce(makePreviewResult({ cells: [{ row: 1, column: 1, value: '最新结果', style: 0 }] }))
+    await wrapper.get('[data-test="preview-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('最新结果')
+
+    // Late resolution of #1 is ignored
+    resolve1(makePreviewResult({ cells: [{ row: 1, column: 1, value: '过期结果', style: 0 }] }))
+    await flushPromises()
+    expect(wrapper.text()).toContain('最新结果')
+    expect(wrapper.text()).not.toContain('过期结果')
+
+    // Editing template while another preview is in flight aborts it and marks previous preview stale
+    let signalInFlight: AbortSignal | undefined
+    api.previewReport.mockImplementationOnce(
+      (_body: unknown, signal?: AbortSignal) =>
+        new Promise<ReportResult>(() => {
+          signalInFlight = signal
+        }),
+    )
+    await wrapper.get('[data-test="preview-refresh"]').trigger('click')
+    expect(signalInFlight?.aborted).toBe(false)
+
+    await wrapper.get('td[data-coord="A1"]').trigger('click')
+    await wrapper.get('input[data-test="text-editor-input"]').setValue('改过标题')
+    expect(signalInFlight?.aborted).toBe(true)
+    expect(wrapper.find('[data-test="preview-stale-tag"]').exists()).toBe(true)
+
+    // Starting refresh on a stale preview and cancelling keeps the stale warning on the old result!
+    let signalRetryCancel: AbortSignal | undefined
+    api.previewReport.mockImplementationOnce(
+      (_body: unknown, signal?: AbortSignal) =>
+        new Promise<ReportResult>(() => {
+          signalRetryCancel = signal
+        }),
+    )
+    await wrapper.get('[data-test="preview-refresh"]').trigger('click')
+    expect(signalRetryCancel?.aborted).toBe(false)
+    await wrapper.get('[data-test="preview-cancel"]').trigger('click')
+    expect(signalRetryCancel?.aborted).toBe(true)
+    expect(wrapper.find('[data-test="preview-stale-tag"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('最新结果')
+
+    // Preview 422 REPORT_INVALID with cellId + relatedCellId -> highlights both & shows reason advice
+    api.previewReport.mockRejectedValueOnce(
+      new ApiError(422, {
+        code: 'REPORT_INVALID',
+        message: 'C3 会和 A2 展开的行重叠',
+        details: {
+          problems: [
+            {
+              path: 'cells[2].leftParent',
+              cellId: 'c-c3',
+              relatedCellId: 'c-a2',
+              reason: 'CELLS_OVERLAP',
+              message: 'C3 会和 A2 展开的行重叠',
+            },
+          ],
+        },
+      }),
+    )
+    await wrapper.get('[data-test="preview-refresh"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('td[data-coord="C3"]').classes()).toContain('report-design-grid__cell--error')
+    expect(wrapper.get('td[data-coord="A2"]').classes()).toContain('report-design-grid__cell--related-error')
+    expect(wrapper.get('[data-test="preview-problem-advice"]').text()).toContain('调整其中一格的左父格')
+
+    await wrapper.get('[data-test="preview-problem-locate"]').trigger('click')
+    expect(wrapper.get('[data-test="selected-coord"]').text()).toBe('C3')
+    await wrapper.get('[data-test="preview-problem-locate-related"]').trigger('click')
+    expect(wrapper.get('[data-test="selected-coord"]').text()).toBe('A2')
+
+    // Preview 422 REPORT_DATA_INVALID with cellId -> highlights cell, shows VALUE_NOT_UNIQUE advice & locates
+    api.previewReport.mockRejectedValueOnce(
+      new ApiError(422, {
+        code: 'REPORT_DATA_INVALID',
+        message: 'C3 取值不唯一',
+        details: { reason: 'VALUE_NOT_UNIQUE', cellId: 'c-c3' },
+      }),
+    )
+    await wrapper.get('[data-test="preview-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="preview-data-invalid-advice"]').text()).toContain('改为「分组」或「汇总」')
+    await wrapper.get('[data-test="preview-data-locate"]').trigger('click')
+    expect(wrapper.get('[data-test="selected-coord"]').text()).toBe('C3')
+
+    // Preview 422 REPORT_TOO_LARGE
+    api.previewReport.mockRejectedValueOnce(
+      new ApiError(422, {
+        code: 'REPORT_TOO_LARGE',
+        message: '结果超出上限',
+        details: { limit: 'RESULT_CELLS', max: 100000 },
+      }),
+    )
+    await wrapper.get('[data-test="preview-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="preview-limit-detail"]').text()).toContain('100000')
+
+    // Preview 503 QUERY_BUSY -> shows in-place retry
+    api.previewReport.mockRejectedValueOnce(
+      new ApiError(503, { code: 'QUERY_BUSY', message: '数据源繁忙' }),
+    )
+    await wrapper.get('[data-test="preview-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="preview-retry"]').exists()).toBe(true)
+
+    // Preview 403 DATASOURCE_NOT_GRANTED -> in-place NotGrantedNotice, no toast
+    api.previewReport.mockRejectedValueOnce(
+      new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: NOT_GRANTED_NOTICE }),
+    )
+    await wrapper.get('[data-test="preview-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="preview-not-granted"]').exists()).toBe(true)
+    expect(uiMock.handleApiError).not.toHaveBeenCalled()
+  })
+
+  it('shows NotGrantedNotice in place in source panel when getDataset returns 403 DATASOURCE_NOT_GRANTED without crashing', async () => {
+    datasetApi.getDataset.mockRejectedValueOnce(
+      new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: NOT_GRANTED_NOTICE }),
+    )
+    await mountRoute('/reports/21/edit')
+
+    expect(wrapper.find('[data-test="source-not-granted"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain(NOT_GRANTED_NOTICE)
+    expect(uiMock.handleApiError).not.toHaveBeenCalled()
+    // Grid still renders fallback labels safely
+    expect(wrapper.get('td[data-coord="A2"] [data-test="cell-text"]').text()).toBe('↓分组 · 字段 #105')
+  })
+
+  it('removes source after confirmation, clears bound cells referencing it, and resets dependent parents', async () => {
+    await mountRoute('/reports/21/edit')
+    expect(wrapper.get('td[data-coord="A2"] [data-test="cell-text"]').text()).toBe('↓分组 · 城市')
+    expect(wrapper.get('td[data-coord="C3"] [data-test="cell-text"]').text()).toBe('求和 · 金额')
+
+    uiMock.confirm.mockResolvedValueOnce('confirm')
+    await wrapper.get('[data-test="remove-source-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(uiMock.confirm).toHaveBeenCalledOnce()
+    expect(wrapper.find('[data-test="source-empty"]').exists()).toBe(true)
+    expect(wrapper.get('td[data-coord="A2"] [data-test="cell-text"]').text()).toBe('')
+    expect(wrapper.get('td[data-coord="C3"] [data-test="cell-text"]').text()).toBe('')
+    // Text cell A1 survives
+    expect(wrapper.get('td[data-coord="A1"] [data-test="cell-text"]').text()).toBe('标题')
+  })
+
+  it('does not refetch failed source dataset on unrelated edits, and retries only when user clicks retry', async () => {
+    datasetApi.getDataset.mockRejectedValueOnce(
+      new ApiError(500, { code: 'INTERNAL_ERROR', message: '数据集读取临时失败', requestId: 'req-ds-500' }),
+    )
+    await mountRoute('/reports/21/edit')
+
+    expect(datasetApi.getDataset).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-test="source-dataset-error"]').exists()).toBe(true)
+
+    // Editing a cell in the grid must NOT re-trigger getDataset or clear the error notice
+    await wrapper.get('td[data-coord="A1"]').trigger('click')
+    await wrapper.get('input[data-test="text-editor-input"]').setValue('新标题')
+    await flushPromises()
+    expect(datasetApi.getDataset).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-test="source-dataset-error"]').exists()).toBe(true)
+
+    // Clicking "重试加载字段" explicitly retries with force=true and resolves field names
+    datasetApi.getDataset.mockResolvedValueOnce(SALES_DATASET)
+    await wrapper.get('[data-test="retry-source-dataset"]').trigger('click')
+    await flushPromises()
+    expect(datasetApi.getDataset).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-test="source-dataset-error"]').exists()).toBe(false)
+    expect(wrapper.get('td[data-coord="A2"] [data-test="cell-text"]').text()).toBe('↓分组 · 城市')
+  })
+
+  it('aborts in-flight preview when saving (locking source/cell panels & preview button) and on route switch / unmount', async () => {
+    await mountRoute('/reports/21/edit')
+
+    let previewSignal: AbortSignal | undefined
+    api.previewReport.mockImplementationOnce(
+      (_body: unknown, signal?: AbortSignal) =>
+        new Promise<ReportResult>(() => {
+          previewSignal = signal
+        }),
+    )
+    await wrapper.get('[data-test="preview"]').trigger('click')
+    expect(previewSignal?.aborted).toBe(false)
+
+    // Clicking Save aborts the in-flight preview and disables source/cell panels + preview button
+    let resolveSave!: (r: Report) => void
+    api.updateReport.mockImplementationOnce(
+      () =>
+        new Promise<Report>((resolve) => {
+          resolveSave = resolve
+        }),
+    )
+    await wrapper.get('[data-test="save"]').trigger('click')
+    expect(previewSignal?.aborted).toBe(true)
+    expect(wrapper.get('[data-test="preview"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('input[data-test="source-name-input"]').attributes('disabled')).toBeDefined()
+    expect(findSelectByTestId(wrapper, 'cell-kind-select').props('disabled')).toBe(true)
+
+    resolveSave(makeSavedReport({ version: 4 }))
+    await flushPromises()
+    expect(wrapper.get('[data-test="preview"]').attributes('disabled')).toBeUndefined()
+
+    // Start another preview and switch route -> in-flight preview is aborted
+    let routeSwitchSignal: AbortSignal | undefined
+    api.previewReport.mockImplementationOnce(
+      (_body: unknown, signal?: AbortSignal) =>
+        new Promise<ReportResult>(() => {
+          routeSwitchSignal = signal
+        }),
+    )
+    await wrapper.get('[data-test="preview"]').trigger('click')
+    expect(routeSwitchSignal?.aborted).toBe(false)
+
+    api.getReportTemplate.mockResolvedValueOnce(makeTemplateDetail({ id: 22, name: '另一张报表', version: 2 }))
+    await router.push('/reports/22/edit')
+    await flushPromises()
+    expect(routeSwitchSignal?.aborted).toBe(true)
+
+    // Start preview on 22 and unmount -> in-flight preview is aborted
+    let unmountSignal: AbortSignal | undefined
+    api.previewReport.mockImplementationOnce(
+      (_body: unknown, signal?: AbortSignal) =>
+        new Promise<ReportResult>(() => {
+          unmountSignal = signal
+        }),
+    )
+    await wrapper.get('[data-test="preview"]').trigger('click')
+    expect(unmountSignal?.aborted).toBe(false)
+
+    wrapper.unmount()
+    expect(unmountSignal?.aborted).toBe(true)
   })
 })
