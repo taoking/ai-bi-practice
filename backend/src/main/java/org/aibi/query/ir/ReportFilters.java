@@ -28,20 +28,19 @@ public final class ReportFilters {
     /**
      * Checks filters against the fields of their dataset.
      *
-     * @return at most one problem per filter, the first by R4, R8, R9, R10, R17 and R18, in the order of the filters;
-     *         empty when all of them are fine. Filters above {@link SpecValidator#MAX_FILTERS} are not looked at, the
-     *         first of them gets {@code VALUE_COUNT}
+     * @return empty when all of them are fine. First, for more than {@link SpecValidator#MAX_FILTERS}, one
+     *         {@code VALUE_COUNT} about the list itself (R17); then at most one problem per filter, however many there
+     *         are: the first by R4, R8, R9, R10, R17 and R18, in the order of the filters
      */
     public static List<FilterProblem> check(Collection<DatasetLookup.Field> fields, List<ReportQuery.Filter> filters) {
         Map<Long, DatasetLookup.Field> fieldsById = byId(fields);
         List<FilterProblem> problems = new ArrayList<>();
+        if (filters.size() > SpecValidator.MAX_FILTERS) {
+            problems.add(new FilterProblem(null, listPath(filters.getFirst()), ChartSpecErrorReason.VALUE_COUNT,
+                    "筛选条件最多 " + SpecValidator.MAX_FILTERS + " 个"));
+        }
         for (int i = 0; i < filters.size(); i++) {
             ReportQuery.Filter filter = filters.get(i);
-            if (i == SpecValidator.MAX_FILTERS) {
-                problems.add(new FilterProblem(i, filter.path(), ChartSpecErrorReason.VALUE_COUNT,
-                        "筛选条件最多 " + SpecValidator.MAX_FILTERS + " 个"));
-                break;
-            }
             check(i, filter, fieldsById.get(filter.fieldId())).ifPresent(problems::add);
         }
         return List.copyOf(problems);
@@ -65,6 +64,11 @@ public final class ReportFilters {
 
     static Map<Long, DatasetLookup.Field> byId(Collection<DatasetLookup.Field> fields) {
         return fields.stream().collect(Collectors.toMap(DatasetLookup.Field::id, Function.identity()));
+    }
+
+    /** Of the list a filter is in: its path without the position at the end. */
+    private static String listPath(ReportQuery.Filter filter) {
+        return filter.path().replaceFirst("\\[\\d+]$", "");
     }
 
     private static Optional<FilterProblem> check(int index, ReportQuery.Filter filter, DatasetLookup.Field field) {
