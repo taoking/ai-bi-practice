@@ -3,7 +3,12 @@
 // `ReportDataInvalidDetails`, `ReportTooLargeDetails`).
 // Report view errors are shown in place rather than via toasts / modal popups.
 import { isApiError } from '../api/errors'
-import type { ReportInvalidDetails, ReportProblem, ReportTooLargeDetails } from '../api/types'
+import type {
+  ReportDataInvalidDetails,
+  ReportInvalidDetails,
+  ReportProblem,
+  ReportTooLargeDetails,
+} from '../api/types'
 
 export type ReportErrorKind =
   | 'not-published'
@@ -15,12 +20,20 @@ export type ReportErrorKind =
   | 'busy'
   | 'general'
 
+export interface ReportDataInvalidDetail {
+  reason: ReportDataInvalidDetails['reason'] | string
+  cellId?: string
+  sourceId?: string
+}
+
 export interface ReportViewError {
   kind: ReportErrorKind
   message: string
   requestId?: string
   /** Detailed template validation issues (only present for ADMIN / granted owner). */
   problems?: readonly ReportProblem[]
+  /** Structured details for `REPORT_DATA_INVALID` (when present, e.g. designer preview). */
+  dataInvalid?: ReportDataInvalidDetail
   /** Human-readable limit explanation (only present for ADMIN / granted owner on REPORT_TOO_LARGE). */
   limitDetail?: string
   /** Whether the user can retry in place (e.g. busy / transient failures). */
@@ -58,6 +71,17 @@ function extractProblems(details: unknown): ReportProblem[] | undefined {
     }
   }
   return out.length > 0 ? out : undefined
+}
+
+function extractDataInvalidDetail(details: unknown): ReportDataInvalidDetail | undefined {
+  if (!details || typeof details !== 'object') return undefined
+  const d = details as Partial<ReportDataInvalidDetails>
+  if (typeof d.reason !== 'string' || d.reason.length === 0) return undefined
+  return {
+    reason: d.reason,
+    ...(typeof d.cellId === 'string' && d.cellId.length > 0 ? { cellId: d.cellId } : {}),
+    ...(typeof d.sourceId === 'string' && d.sourceId.length > 0 ? { sourceId: d.sourceId } : {}),
+  }
 }
 
 function formatTooLargeDetail(details: unknown): string | undefined {
@@ -116,13 +140,16 @@ export function classifyReportError(e: unknown, fallbackMessage = '报表加载�
         retryable: false,
       }
     }
-    case 'REPORT_DATA_INVALID':
+    case 'REPORT_DATA_INVALID': {
+      const dataInvalid = extractDataInvalidDetail(e.details)
       return {
         kind: 'data-invalid',
         message: e.message || '报表数据异常，无法生成结果。',
         requestId: e.requestId,
+        ...(dataInvalid ? { dataInvalid } : {}),
         retryable: false,
       }
+    }
     case 'REPORT_TOO_LARGE': {
       const limitDetail = formatTooLargeDetail(e.details)
       return {

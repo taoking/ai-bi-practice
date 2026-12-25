@@ -1,0 +1,186 @@
+import { describe, expect, it } from 'vitest'
+import type { DatasetField, ReportTemplate } from '../../api/types'
+import { createEmptyTemplate } from '../gridModel'
+import {
+  addSource,
+  addSourceFilter,
+  changeSourceDataset,
+  countCellsUsingSource,
+  formatCellSummary,
+  removeSource,
+  selectableFieldsFor,
+  setCellContentKind,
+  updateAggregateOptions,
+  updateBoundCellField,
+  updateCellExpand,
+  updateCellLeftParent,
+  updateDetailSorts,
+  updateGroupOptions,
+  updateSourceName,
+  updateTextCellValue,
+  usableReportFields,
+} from '../templateOps'
+
+const FIELDS: DatasetField[] = [
+  { id: 101, columnName: 'order_id', displayName: '订单号', dataType: 'STRING', role: 'DIMENSION', ordinal: 1, hidden: false },
+  { id: 102, columnName: 'order_date', displayName: '日期', dataType: 'DATE', role: 'DIMENSION', ordinal: 2, hidden: false },
+  { id: 104, columnName: 'region', displayName: '区域', dataType: 'STRING', role: 'DIMENSION', ordinal: 3, hidden: false },
+  { id: 105, columnName: 'city', displayName: '城市', dataType: 'STRING', role: 'DIMENSION', ordinal: 4, hidden: false },
+  { id: 107, columnName: 'customer_name', displayName: '客户', dataType: 'STRING', role: 'DIMENSION', ordinal: 5, hidden: false },
+  { id: 110, columnName: 'amount', displayName: '金额', dataType: 'DECIMAL', role: 'MEASURE', defaultAggregation: 'SUM', ordinal: 6, hidden: false },
+  { id: 111, columnName: 'raw_blob', displayName: '未知列', dataType: 'UNKNOWN', role: 'DIMENSION', ordinal: 7, hidden: false },
+  { id: 112, columnName: 'internal_flag', displayName: '隐藏列', dataType: 'STRING', role: 'DIMENSION', ordinal: 8, hidden: true },
+]
+
+const lookup = (datasetId: number) => (datasetId === 1 ? FIELDS : undefined)
+
+describe('templateOps: field filtering, source lifecycle & filter editing', () => {
+  it('excludes hidden and UNKNOWN fields from usableReportFields, but keeps currently bound field in selectableFieldsFor', () => {
+    expect(usableReportFields(FIELDS).map((f) => f.id)).toEqual([101, 102, 104, 105, 107, 110])
+    expect(selectableFieldsFor(FIELDS, 112).map((f) => f.id)[0]).toBe(112)
+    expect(selectableFieldsFor(FIELDS, 111).map((f) => f.id)[0]).toBe(111)
+  })
+
+  it('adds, renames, filters, switches dataset and removes source while cleaning bound cells and resetting child parents', () => {
+    let tpl: ReportTemplate = createEmptyTemplate(5, 5)
+    const sel = { row: 1, column: 1 }
+
+    // Add first source
+    const r1 = addSource(tpl, { name: ' 订单 ', datasetId: 1 }, sel)
+    expect(r1.blockedReason).toBeUndefined()
+    expect(r1.template.sources).toEqual([{ id: 's1', name: '订单', datasetId: 1, filters: [] }])
+    tpl = r1.template
+
+    // Sprint 1 max 1 source
+    const r2 = addSource(tpl, { name: '第二个', datasetId: 2 }, sel)
+    expect(r2.blockedReason).toContain('最多添加 1 个')
+
+    // Rename validation (NUL, empty)
+    expect(updateSourceName(tpl, 's1', '坏\0名', sel).blockedReason).toContain('空字符')
+    expect(updateSourceName(tpl, 's1', '   ', sel).blockedReason).toContain('请输入')
+    tpl = updateSourceName(tpl, 's1', '本月订单', sel).template
+    expect(tpl.sources[0].name).toBe('本月订单')
+
+    // Add filter
+    tpl = addSourceFilter(tpl, 's1', FIELDS[2], sel).template
+    expect(tpl.sources[0].filters).toEqual([{ fieldId: 104, operator: 'EQ', values: [] }])
+    // UNKNOWN field rejected as filter
+    expect(addSourceFilter(tpl, 's1', FIELDS[6], sel).blockedReason).toContain('未知类型')
+
+    // Bind A3 (GROUP) and B4 (TEXT referencing A3)
+    tpl = setCellContentKind(tpl, { row: 3, column: 1 }, 'GROUP', { sourceId: 's1', field: FIELDS[3] }).template
+    const a3Id = tpl.cells.find((c) => c.row === 3 && c.column === 1)!.id
+    tpl = setCellContentKind(tpl, { row: 4, column: 2 }, 'TEXT').template
+    tpl = updateTextCellValue(tpl, { row: 4, column: 2 }, '小计').template
+    tpl = updateCellLeftParent(tpl, { row: 4, column: 2 }, { mode: 'CELL', cellId: a3Id }).template
+
+    expect(countCellsUsingSource(tpl, 's1')).toEqual({
+      count: 1,
+      cellIds: [a3Id],
+      coords: ['A3'],
+    })
+
+    // Switching dataset clears filters and bound cells, resetting B4's leftParent to AUTO
+    const switched = changeSourceDataset(tpl, 's1', 2, sel)
+    expect(switched.template.sources[0].datasetId).toBe(2)
+    expect(switched.template.sources[0].filters).toEqual([])
+    expect(switched.removedCellCoords).toEqual(['A3'])
+    expect(switched.resetParents).toHaveLength(1)
+    expect(switched.resetParents[0].cellLabel).toBe('B4')
+    expect(switched.template.cells.find((c) => c.row === 4 && c.column === 2)?.leftParent).toEqual({
+      mode: 'AUTO',
+    })
+
+    // Remove source from original template clears source + bound cell + resets parent
+    const removed = removeSource(tpl, 's1', sel)
+    expect(removed.template.sources).toEqual([])
+    expect(removed.removedCellCoords).toEqual(['A3'])
+    expect(removed.resetParents).toHaveLength(1)
+  })
+})
+
+describe('templateOps: cell bindings, detail sorts, expand, leftParent and display summaries', () => {
+  it('configures GROUP (date timeGrain + direction), DETAIL (sorts), VALUE, AGGREGATE and formats readable labels', () => {
+    let tpl = addSource(createEmptyTemplate(5, 5), { name: '订单', datasetId: 1 }, { row: 1, column: 1 }).template
+
+    // A3: GROUP on date field auto-sets timeGrain DAY
+    tpl = setCellContentKind(tpl, { row: 3, column: 1 }, 'GROUP', { sourceId: 's1', field: FIELDS[1] }).template
+    let a3 = tpl.cells.find((c) => c.row === 3 && c.column === 1)!
+    expect(a3.expand).toBe('DOWN')
+    expect(a3.content).toEqual({ type: 'GROUP', sourceId: 's1', fieldId: 102, timeGrain: 'DAY', direction: 'ASC' })
+
+    // Change to MONTH DESC
+    tpl = updateGroupOptions(tpl, { row: 3, column: 1 }, { timeGrain: 'MONTH', direction: 'DESC' }).template
+    a3 = tpl.cells.find((c) => c.row === 3 && c.column === 1)!
+    expect(formatCellSummary(tpl, a3, lookup)).toBe('↓分组 · 日期(按月) 降')
+
+    // Change GROUP field to string city -> drops timeGrain
+    tpl = updateBoundCellField(tpl, { row: 3, column: 1 }, 105, FIELDS[3]).template
+    a3 = tpl.cells.find((c) => c.row === 3 && c.column === 1)!
+    expect(a3.content).toEqual({ type: 'GROUP', sourceId: 's1', fieldId: 105, direction: 'DESC' })
+    expect(formatCellSummary(tpl, a3, lookup)).toBe('↓分组 · 城市 降')
+
+    // B3: DETAIL with 2 sorts
+    tpl = setCellContentKind(tpl, { row: 3, column: 2 }, 'DETAIL', { sourceId: 's1', field: FIELDS[0] }).template
+    tpl = updateDetailSorts(tpl, { row: 3, column: 2 }, [
+      { fieldId: 102, direction: 'ASC' },
+      { fieldId: 101, direction: 'DESC' },
+    ]).template
+    const b3 = tpl.cells.find((c) => c.row === 3 && c.column === 2)!
+    expect(b3.expand).toBe('DOWN')
+    expect(b3.content).toEqual({
+      type: 'DETAIL',
+      sourceId: 's1',
+      fieldId: 101,
+      sorts: [
+        { fieldId: 102, direction: 'ASC' },
+        { fieldId: 101, direction: 'DESC' },
+      ],
+    })
+    expect(formatCellSummary(tpl, b3, lookup)).toBe('↓明细 · 订单号')
+
+    // More than 3 sorts blocked
+    expect(
+      updateDetailSorts(tpl, { row: 3, column: 2 }, [
+        { fieldId: 101, direction: 'ASC' },
+        { fieldId: 102, direction: 'ASC' },
+        { fieldId: 104, direction: 'ASC' },
+        { fieldId: 105, direction: 'ASC' },
+      ]).blockedReason,
+    ).toContain('最多配置 3 个')
+
+    // C3: VALUE
+    tpl = setCellContentKind(tpl, { row: 3, column: 3 }, 'VALUE', { sourceId: 's1', field: FIELDS[4] }).template
+    const c3 = tpl.cells.find((c) => c.row === 3 && c.column === 3)!
+    expect(c3.expand).toBeUndefined()
+    expect(formatCellSummary(tpl, c3, lookup)).toBe('取值 · 客户')
+
+    // E4: AGGREGATE on amount -> defaults to SUM; switching field to customer_name adjusts aggregation to COUNT_DISTINCT
+    tpl = setCellContentKind(tpl, { row: 4, column: 5 }, 'AGGREGATE', { sourceId: 's1', field: FIELDS[5] }).template
+    let e4 = tpl.cells.find((c) => c.row === 4 && c.column === 5)!
+    expect(formatCellSummary(tpl, e4, lookup)).toBe('求和 · 金额')
+    tpl = updateAggregateOptions(tpl, { row: 4, column: 5 }, 'AVG').template
+    e4 = tpl.cells.find((c) => c.row === 4 && c.column === 5)!
+    expect(formatCellSummary(tpl, e4, lookup)).toBe('平均 · 金额')
+    tpl = updateBoundCellField(tpl, { row: 4, column: 5 }, 107, FIELDS[4]).template
+    e4 = tpl.cells.find((c) => c.row === 4 && c.column === 5)!
+    expect(e4.content).toEqual({ type: 'AGGREGATE', sourceId: 's1', fieldId: 107, aggregation: 'COUNT_DISTINCT' })
+    expect(formatCellSummary(tpl, e4, lookup)).toBe('去重计数 · 客户')
+
+    // Fallback label when dataset fields are not loaded
+    expect(formatCellSummary(tpl, e4, undefined)).toBe('去重计数 · 字段 #107')
+  })
+
+  it('resets dependent CELL leftParents when changing an expanding cell to non-expanding or toggling expand to NONE', () => {
+    let tpl = addSource(createEmptyTemplate(5, 5), { name: '订单', datasetId: 1 }, { row: 1, column: 1 }).template
+    tpl = setCellContentKind(tpl, { row: 3, column: 1 }, 'GROUP', { sourceId: 's1', field: FIELDS[3] }).template
+    const a3Id = tpl.cells.find((c) => c.row === 3 && c.column === 1)!.id
+    tpl = setCellContentKind(tpl, { row: 4, column: 5 }, 'AGGREGATE', { sourceId: 's1', field: FIELDS[5] }).template
+    tpl = updateCellLeftParent(tpl, { row: 4, column: 5 }, { mode: 'CELL', cellId: a3Id }).template
+
+    const res = updateCellExpand(tpl, { row: 3, column: 1 }, 'NONE')
+    expect(res.resetParents).toHaveLength(1)
+    expect(res.resetParents[0].cellLabel).toBe('E4')
+    expect(res.template.cells.find((c) => c.row === 4 && c.column === 5)?.leftParent).toEqual({ mode: 'AUTO' })
+  })
+})

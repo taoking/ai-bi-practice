@@ -29,12 +29,18 @@ const props = withDefaults(
     readonly?: boolean
     /** Cell IDs flagged by save/preview validation errors (highlighted in red). */
     errorCellIds?: ReadonlySet<string>
+    /** Related conflict cell IDs from `problems[].relatedCellId` (secondary highlight). */
+    relatedErrorCellIds?: ReadonlySet<string>
+    /** Text cell IDs that sit inside an expansion block with no anchors (appear only once). */
+    textOnceCellIds?: ReadonlySet<string>
     /** Optional formatter for cell display text (extension point for #537 field labels). */
     cellDisplayLabel?: (cell: ReportCell) => string
   }>(),
   {
     readonly: false,
     errorCellIds: undefined,
+    relatedErrorCellIds: undefined,
+    textOnceCellIds: undefined,
     cellDisplayLabel: undefined,
   },
 )
@@ -206,6 +212,14 @@ function cellParentBadge(cell: ReportCell | undefined): string | null {
 
 function isErrorCell(cell: ReportCell | undefined): boolean {
   return Boolean(cell && props.errorCellIds?.has(cell.id))
+}
+
+function isRelatedErrorCell(cell: ReportCell | undefined): boolean {
+  return Boolean(cell && !isErrorCell(cell) && props.relatedErrorCellIds?.has(cell.id))
+}
+
+function isTextOnceCell(cell: ReportCell | undefined): boolean {
+  return Boolean(cell && props.textOnceCellIds?.has(cell.id))
 }
 
 function cellKindClass(cell: ReportCell | undefined): string | null {
@@ -444,6 +458,7 @@ function onGridKeydown(event: KeyboardEvent): void {
                 {
                   'report-design-grid__cell--selected': selection.row === row && selection.column === col,
                   'report-design-grid__cell--error': isErrorCell(cellAt(row, col)),
+                  'report-design-grid__cell--related-error': isRelatedErrorCell(cellAt(row, col)),
                 },
               ]"
               :data-row="row"
@@ -481,6 +496,12 @@ function onGridKeydown(event: KeyboardEvent): void {
                   :title="`左父格：${cellParentBadge(cellAt(row, col))}`"
                   data-test="cell-parent-badge"
                 >← {{ cellParentBadge(cellAt(row, col)) }}</span>
+                <span
+                  v-if="isTextOnceCell(cellAt(row, col))"
+                  class="report-design-grid__once-badge"
+                  title="该文字格没有固定格，在扩展块行内只会出现一次"
+                  data-test="cell-once-badge"
+                >仅1次</span>
               </div>
             </td>
           </tr>
@@ -672,12 +693,21 @@ function onGridKeydown(event: KeyboardEvent): void {
   box-shadow: inset 0 0 0 2px var(--el-color-danger);
 }
 
+.report-design-grid__cell--related-error {
+  background: var(--el-color-warning-light-9);
+  box-shadow: inset 0 0 0 2px var(--el-color-warning);
+}
+
 .report-design-grid__cell--selected {
   box-shadow: inset 0 0 0 2px var(--el-color-primary);
 }
 
 .report-design-grid__cell--selected.report-design-grid__cell--error {
   box-shadow: inset 0 0 0 2px var(--el-color-danger);
+}
+
+.report-design-grid__cell--selected.report-design-grid__cell--related-error {
+  box-shadow: inset 0 0 0 2px var(--el-color-warning);
 }
 
 .report-design-grid__cell-inner {
@@ -704,6 +734,16 @@ function onGridKeydown(event: KeyboardEvent): void {
   color: var(--el-color-warning-dark-2);
   font-size: 11px;
   line-height: 18px;
+}
+
+.report-design-grid__once-badge {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--el-color-info-light-8);
+  color: var(--el-text-color-secondary);
+  font-size: 10px;
+  line-height: 16px;
 }
 
 .report-design-grid__inline-input {
