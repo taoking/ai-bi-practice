@@ -56,6 +56,7 @@ const showProblemsList = computed(() => {
 function abortRender(): void {
   renderController?.abort()
   renderController = null
+  loadingResult.value = false
 }
 
 async function fetchResult(id: number): Promise<void> {
@@ -136,15 +137,17 @@ async function remove(): Promise<void> {
   const current = report.value
   if (!current || deleting.value) return
   if (!(await confirmDeleteReport(current.name))) return
+  if (disposed) return
   deleting.value = true
   try {
     await deleteReport(current.id)
+    if (disposed) return
     ElMessage.success(`已删除「${current.name}」`)
     void router.push(LIST_ROUTE)
   } catch (e) {
-    if (explainReportDeleteError(e) === 'gone') void router.push(LIST_ROUTE)
+    if (explainReportDeleteError(e) === 'gone' && !disposed) void router.push(LIST_ROUTE)
   } finally {
-    deleting.value = false
+    if (!disposed) deleting.value = false
   }
 }
 </script>
@@ -326,6 +329,37 @@ async function remove(): Promise<void> {
               :message="renderError.message"
               :request-id="renderError.requestId"
             />
+            <div class="report-view__error-actions">
+              <el-button
+                size="small"
+                data-test="error-back"
+                @click="back"
+              >
+                返回报表列表
+              </el-button>
+            </div>
+          </el-alert>
+
+          <el-alert
+            v-else-if="renderError.kind === 'not-found'"
+            type="info"
+            :closable="false"
+            show-icon
+            title="报表不存在"
+          >
+            <error-notice
+              :message="renderError.message"
+              :request-id="renderError.requestId"
+            />
+            <div class="report-view__error-actions">
+              <el-button
+                size="small"
+                data-test="error-back"
+                @click="back"
+              >
+                返回报表列表
+              </el-button>
+            </div>
           </el-alert>
 
           <el-alert

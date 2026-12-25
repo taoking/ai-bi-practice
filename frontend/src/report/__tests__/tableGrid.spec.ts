@@ -77,6 +77,50 @@ describe('buildReportGrid (架构 §3.7)', () => {
     expect(rows[1].cells).toHaveLength(0)
   })
 
+  it('downgrades an out-of-order merged cell to 1x1 when its span collides with an occupied slot', () => {
+    const result: ReportResult = {
+      rowCount: 2,
+      columnCount: 2,
+      styles: [{ dataType: 'STRING' }],
+      cells: [
+        { row: 2, column: 2, value: '已占用', style: 0 },
+        { row: 1, column: 1, rowSpan: 2, columnSpan: 2, value: '碰撞降级', style: 0 },
+      ],
+      notices: [],
+      generatedAt: '2026-12-25T10:00:00Z',
+    }
+    const rows = buildReportGrid(result)
+    expect(rows).toHaveLength(2)
+    expect(rows[0].cells).toHaveLength(2)
+    expect(rows[0].cells[0]).toMatchObject({ row: 1, column: 1, rowSpan: 1, columnSpan: 1, text: '碰撞降级' })
+    expect(rows[0].cells[1]).toMatchObject({ row: 1, column: 2, text: '', empty: true })
+    expect(rows[1].cells).toHaveLength(2)
+    expect(rows[1].cells[0]).toMatchObject({ row: 2, column: 1, text: '', empty: true })
+    expect(rows[1].cells[1]).toMatchObject({ row: 2, column: 2, text: '已占用', empty: false })
+  })
+
+  it('fills an entire rowCount x columnCount grid with blank cells when cells is empty', () => {
+    const result: ReportResult = {
+      rowCount: 2,
+      columnCount: 3,
+      styles: [],
+      cells: [],
+      notices: [],
+      generatedAt: '2026-12-25T10:00:00Z',
+    }
+    const rows = buildReportGrid(result)
+    expect(rows).toHaveLength(2)
+    for (let r = 0; r < 2; r++) {
+      expect(rows[r].row).toBe(r + 1)
+      expect(rows[r].cells).toHaveLength(3)
+      expect(rows[r].cells.map((c) => [c.row, c.column, c.text, c.align, c.empty])).toEqual([
+        [r + 1, 1, '', 'left', true],
+        [r + 1, 2, '', 'left', true],
+        [r + 1, 3, '', 'left', true],
+      ])
+    }
+  })
+
   it('tolerates invalid style indices gracefully', () => {
     const result: ReportResult = {
       rowCount: 1,

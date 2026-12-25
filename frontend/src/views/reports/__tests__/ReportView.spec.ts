@@ -319,6 +319,154 @@ describe('ReportView: in-place error handling without toasts (架构 §3.7)', ()
     expect(wrapper.get('[data-test="title"]').text()).toBe(publishedReportDetail.name)
   })
 
+  it('resets loadingResult when switching reportId mid-render and the new getReport fails', async () => {
+    let resolveOldRender!: (v: typeof t1ReportResult) => void
+    api.renderReport.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveOldRender = resolve
+        }),
+    )
+
+    await mountView(21, currentUsers.ADMIN)
+    expect(wrapper.get('[data-test="report-view"]').attributes('data-render-state')).toBe('loading')
+
+    api.getReport.mockRejectedValueOnce(
+      new ApiError(403, { code: 'REPORT_NOT_PUBLISHED', message: '报表尚未发布', requestId: 'req-np2' }),
+    )
+    await wrapper.setProps({ reportId: 22 })
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="report-view"]').attributes('data-render-state')).toBe('error')
+    expect(wrapper.get('[data-test="meta-error"]').attributes('data-error-kind')).toBe('not-published')
+
+    // Late resolution of the aborted old render must not overwrite the new error state
+    resolveOldRender(t1ReportResult)
+    await flushPromises()
+    expect(wrapper.get('[data-test="report-view"]').attributes('data-render-state')).toBe('error')
+    expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(false)
+  })
+
+  it('ignores stale getReport and renderReport responses after switching reportId mid-flight', async () => {
+    // 1. Stale getReport resolves after new report has already loaded
+    let resolveOldMeta!: (v: typeof unpublishedReportDetail) => void
+    api.getReport
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOldMeta = resolve
+          }),
+      )
+      .mockResolvedValueOnce(publishedReportDetail)
+    api.renderReport.mockResolvedValueOnce(reportResultWithNotices)
+
+    await mountView(21, currentUsers.ADMIN)
+    await wrapper.setProps({ reportId: 22 })
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="title"]').text()).toBe(publishedReportDetail.name)
+    expect(wrapper.get('[data-test="report-view"]').attributes('data-render-state')).toBe('ready')
+
+    resolveOldMeta(unpublishedReportDetail)
+    await flushPromises()
+    expect(wrapper.get('[data-test="title"]').text()).toBe(publishedReportDetail.name)
+    expect(api.renderReport).toHaveBeenCalledTimes(1)
+
+    // 2. Stale renderReport resolves/rejects after new report's renderReport completes
+    wrapper.unmount()
+    vi.clearAllMocks()
+    let rejectOldRender!: (reason: unknown) => void
+    api.getReport.mockResolvedValueOnce(unpublishedReportDetail).mockResolvedValueOnce(publishedReportDetail)
+    api.renderReport
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectOldRender = reject
+          }),
+      )
+      .mockResolvedValueOnce(reportResultWithNotices)
+
+    await mountView(21, currentUsers.ADMIN)
+    await wrapper.setProps({ reportId: 22 })
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="title"]').text()).toBe(publishedReportDetail.name)
+    expect(wrapper.get('[data-test="generated-at"]').text()).toBe(
+      formatDateTimeSeconds(reportResultWithNotices.generatedAt),
+    )
+
+    rejectOldRender(new ApiError(500, { code: 'INTERNAL_ERROR', message: '旧请求失败' }))
+    await flushPromises()
+    expect(wrapper.get('[data-test="report-view"]').attributes('data-render-state')).toBe('ready')
+    expect(wrapper.find('[data-test="render-error"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="title"]').text()).toBe(publishedReportDetail.name)
+  })
+
+  it('shows NOT_FOUND and REPORT_NOT_PUBLISHED from renderReport in place with back buttons', async () => {
+    api.renderReport.mockRejectedValueOnce(
+      new ApiError(404, { code: 'NOT_FOUND', message: '报表不存在或已被删除', requestId: 'req-r404' }),
+    )
+    await mountView(21, currentUsers.ADMIN)
+
+    const notFoundBox = wrapper.get('[data-test="render-error"]')
+    expect(notFoundBox.attributes('data-error-kind')).toBe('not-found')
+    expect(notFoundBox.text()).toContain('报表不存在')
+    expect(notFoundBox.text()).toContain('req-r404')
+    await notFoundBox.get('[data-test="error-back"]').trigger('click')
+    expect(ui.push).toHaveBeenLastCalledWith('/reports')
+
+    wrapper.unmount()
+    ui.push.mockReset()
+    api.renderReport.mockRejectedValueOnce(
+      new ApiError(403, { code: 'REPORT_NOT_PUBLISHED', message: '报表已被取消发布', requestId: 'req-rnp' }),
+    )
+    await mountView(22, currentUsers.VIEWER)
+
+    const notPubBox = wrapper.get('[data-test="render-error"]')
+    expect(notPubBox.attributes('data-error-kind')).toBe('not-published')
+    expect(notPubBox.text()).toContain('无权查看此报表')
+    await notPubBox.get('[data-test="error-back"]').trigger('click')
+    expect(ui.push).toHaveBeenLastCalledWith('/reports')
+  })
+
+  it('does not navigate or delete after unmount while delete or confirm is pending', async () => {
+    // 1. Unmount while delete request is in flight
+    let resolveDelete!: () => void
+    api.deleteReport.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDelete = resolve
+        }),
+    )
+
+    await mountView(21, currentUsers.EDITOR)
+    await wrapper.get('[data-test="delete"]').trigger('click')
+    await flushPromises()
+    expect(api.deleteReport).toHaveBeenCalledWith(21)
+
+    wrapper.unmount()
+    resolveDelete()
+    await flushPromises()
+    expect(ui.push).not.toHaveBeenCalled()
+    expect(ui.success).not.toHaveBeenCalled()
+
+    // 2. Unmount while confirmation dialog is open
+    vi.clearAllMocks()
+    let resolveConfirm!: (v: string) => void
+    ui.confirm.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveConfirm = resolve
+        }),
+    )
+    await mountView(21, currentUsers.EDITOR)
+    await wrapper.get('[data-test="delete"]').trigger('click')
+    wrapper.unmount()
+    resolveConfirm('confirm')
+    await flushPromises()
+    expect(api.deleteReport).not.toHaveBeenCalled()
+  })
+
   it('aborts in-flight requests on unmount', async () => {
     let capturedSignal: AbortSignal | undefined
     api.renderReport.mockImplementation((_id, _body, signal?: AbortSignal) => {
