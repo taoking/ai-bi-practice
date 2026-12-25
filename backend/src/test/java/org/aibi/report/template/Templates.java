@@ -6,11 +6,19 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.type.DataType;
+import org.aibi.query.spi.DatasetKind;
+import org.aibi.query.spi.DatasetLookup;
+import org.aibi.query.spi.FieldRole;
 
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -70,6 +78,40 @@ public final class Templates {
 
     static ReportTemplate normalized(JsonNode template) {
         return TemplateNormalizer.normalize(TemplateParser.parse(template));
+    }
+
+    /** Parses, normalizes and validates (steps 4 to 7) while keeping the pre-normalization cell indices for paths. */
+    static Parents validate(JsonNode raw, Map<Long, DatasetLookup.Dataset> datasets) {
+        ReportTemplate parsed = TemplateParser.parse(raw);
+        Map<String, Integer> indices = new HashMap<>(parsed.cells().size() * 2);
+        for (int i = 0; i < parsed.cells().size(); i++) {
+            indices.put(parsed.cells().get(i).id(), i);
+        }
+        ReportTemplate normalized = TemplateNormalizer.normalize(parsed);
+        return TemplateValidator.validate(normalized, datasets, indices);
+    }
+
+    /** Datasets from {@code docs/03-设计/report-samples/dataset-fixture.json}, keyed by dataset ID. */
+    static Map<Long, DatasetLookup.Dataset> fixtureDatasets() {
+        JsonNode root = JSON.readTree(SAMPLES.resolve("dataset-fixture.json").toFile());
+        Map<Long, DatasetLookup.Dataset> datasets = new LinkedHashMap<>();
+        for (JsonNode ds : root.get("datasets")) {
+            long id = ds.get("id").asLong();
+            DatasetKind kind = DatasetKind.valueOf(ds.get("kind").asString());
+            String table = ds.has("table") ? ds.get("table").asString() : null;
+            List<DatasetLookup.Field> fields = new ArrayList<>();
+            int ordinal = 1;
+            for (JsonNode f : ds.get("fields")) {
+                long fieldId = f.get("id").asLong();
+                String columnName = f.get("columnName").asString();
+                DataType type = DataType.valueOf(f.get("dataType").asString());
+                FieldRole role = type.isNumeric() ? FieldRole.MEASURE : FieldRole.DIMENSION;
+                fields.add(new DatasetLookup.Field(fieldId, columnName, ordinal++, type, false, columnName, role, null,
+                        false));
+            }
+            datasets.put(id, new DatasetLookup.Dataset(id, 1L, kind, "sample", table, null, fields));
+        }
+        return Map.copyOf(datasets);
     }
 
     static List<ReportProblem> problems(Runnable check) {

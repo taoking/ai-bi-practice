@@ -12,6 +12,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.Role;
@@ -207,18 +208,36 @@ class ReportIT extends ReportHttp {
         assertThat(missing.at("/details/problems/0/sourceId").asString()).isEqualTo("s1");
     }
 
+    private static final Pattern FIELD_ID_JSON = Pattern.compile("\"fieldId\":(\\d+)");
+
     /** PostgreSQL stores none of them; without the checks each would be a 500. */
     @ParameterizedTest
     @ValueSource(strings = {"invalid/source-name-nul.json", "invalid/text-nul.json", "invalid/filter-value-nul.json"})
     void nulCharactersAre422(String name) throws Exception {
         Templates.Sample sample = Templates.samples("invalid").stream().filter(s -> s.name().equals(name)).findFirst()
                 .orElseThrow();
-        String template = JSON.writeValueAsString(sample.template())
-                .replaceAll("\"datasetId\":\\d+", "\"datasetId\":" + openDataset().id());
+        Dataset dataset = openDataset();
+        Map<String, Long> fieldIds = Map.of(
+                "101", dataset.amount(),
+                "102", dataset.day(),
+                "104", dataset.city(),
+                "105", dataset.city(),
+                "107", dataset.city(),
+                "110", dataset.amount());
+        String withDataset = JSON.writeValueAsString(sample.template())
+                .replaceAll("\"datasetId\":\\d+", "\"datasetId\":" + dataset.id());
+        String template = FIELD_ID_JSON.matcher(withDataset).replaceAll(match -> {
+            Long mapped = fieldIds.get(match.group(1));
+            return "\"fieldId\":" + (mapped != null ? mapped : match.group(1));
+        });
 
         JsonNode error = assertRefused(admin, create(uniqueName(), JSON.readTree(template)), 422, "REPORT_INVALID");
 
+        assertThat(error.at("/details/problems")).hasSize(1);
         assertThat(error.at("/details/problems/0/reason")).isEqualTo(sample.expect().get("reason"));
+        if (name.equals("invalid/filter-value-nul.json")) {
+            assertThat(error.at("/details/problems/0/path").asString()).isEqualTo("sources[0].filters[1].values[0]");
+        }
     }
 
     /** Neither may reach the {@code jsonb} column, on create or on update, and nothing is saved. */
@@ -241,7 +260,7 @@ class ReportIT extends ReportHttp {
         }
     }
 
-    /** Until #533 looks fields up, the foreign key does. */
+    /** Step 4 catches fields of another dataset before the write, pointing to the exact path. */
     @Test
     void fieldsOfAnotherDatasetAreRefusedAndNothingIsSaved() throws Exception {
         Dataset dataset = openDataset();
@@ -252,7 +271,59 @@ class ReportIT extends ReportHttp {
         for (HttpRequest.Builder request : List.of(create(uniqueName(), mixed), update(id, uniqueName(), mixed, 0))) {
             JsonNode error = assertRefused(admin, request, 422, "REPORT_INVALID");
             assertThat(error.at("/details/problems/0/reason").asString()).isEqualTo("FIELD_NOT_FOUND");
+            assertThat(error.at("/details/problems/0/cellId").asString()).isEqualTo("c-a1");
+            assertThat(error.at("/details/problems/0/path").asString()).isEqualTo("cells[1].content.sorts[0].fieldId");
         }
+    }
+
+    /** Steps 4 to 7 over HTTP: pre-normalization cell paths, relatedCellId, and the 30-query limit. */
+    @Test
+    void semanticValidationStepsFourToSevenAreEnforcedOnSave() throws Exception {
+        Dataset dataset = openDataset();
+        long id = createReport(dataset, adminId);
+
+        // Step 4: cells sent in reverse row order; date group without grain fails at its original index (cells[1]).
+        Map<String, Object> missingGrain = Map.of("templateVersion", 1, "rowCount", 4, "columnCount", 4,
+                "sources", List.of(Map.of("id", "s1", "name", "orders", "datasetId", dataset.id())),
+                "cells", List.of(
+                        Map.of("id", "c-low", "row", 4, "column", 1, "content", Map.of("type", "TEXT", "text", "end")),
+                        Map.of("id", "c-top", "row", 1, "column", 1, "expand", "DOWN", "content",
+                                Map.of("type", "GROUP", "sourceId", "s1", "fieldId", dataset.day()))));
+        for (HttpRequest.Builder request : List.of(create(uniqueName(), missingGrain),
+                update(id, uniqueName(), missingGrain, 0))) {
+            JsonNode error = assertRefused(admin, request, 422, "REPORT_INVALID");
+            assertThat(error.at("/details/problems")).hasSize(1);
+            assertThat(error.at("/details/problems/0/reason").asString()).isEqualTo("GRAIN_REQUIRED");
+            assertThat(error.at("/details/problems/0/cellId").asString()).isEqualTo("c-top");
+            assertThat(error.at("/details/problems/0/path").asString()).isEqualTo("cells[1].content.timeGrain");
+        }
+
+        // Step 5: AGGREGATE under DETAIL reports UNDER_DETAIL with relatedCellId = detail cell.
+        Map<String, Object> underDetail = Map.of("templateVersion", 1, "rowCount", 2, "columnCount", 3,
+                "sources", List.of(Map.of("id", "s1", "name", "orders", "datasetId", dataset.id())),
+                "cells", List.of(
+                        Map.of("id", "c-d", "row", 1, "column", 1, "expand", "DOWN", "content",
+                                Map.of("type", "DETAIL", "sourceId", "s1", "fieldId", dataset.city(), "sorts",
+                                        List.of(Map.of("fieldId", dataset.day(), "direction", "ASC")))),
+                        Map.of("id", "c-agg", "row", 1, "column", 2, "content",
+                                Map.of("type", "AGGREGATE", "sourceId", "s1", "fieldId", dataset.amount(),
+                                        "aggregation", "SUM"))));
+        JsonNode underDetailError = assertRefused(admin, create(uniqueName(), underDetail), 422, "REPORT_INVALID");
+        assertThat(underDetailError.at("/details/problems/0/reason").asString()).isEqualTo("UNDER_DETAIL");
+        assertThat(underDetailError.at("/details/problems/0/cellId").asString()).isEqualTo("c-agg");
+        assertThat(underDetailError.at("/details/problems/0/relatedCellId").asString()).isEqualTo("c-d");
+
+        // Step 7: 31 standalone VALUE cells exceed the 30-query limit -> 422 REPORT_TOO_LARGE (QUERIES).
+        List<Map<String, Object>> tooManyQueriesCells = new ArrayList<>();
+        for (int row = 1; row <= 31; row++) {
+            tooManyQueriesCells.add(Map.of("id", "v" + row, "row", row, "column", 1, "content",
+                    Map.of("type", "VALUE", "sourceId", "s1", "fieldId", dataset.city())));
+        }
+        Map<String, Object> tooManyQueries = Map.of("templateVersion", 1, "rowCount", 35, "columnCount", 2,
+                "sources", List.of(Map.of("id", "s1", "name", "orders", "datasetId", dataset.id())),
+                "cells", tooManyQueriesCells);
+        JsonNode tooLarge = assertRefused(admin, create(uniqueName(), tooManyQueries), 422, "REPORT_TOO_LARGE");
+        assertThat(tooLarge.get("details")).isEqualTo(JSON.readTree("{\"limit\":\"QUERIES\",\"max\":30}"));
     }
 
     @Test

@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +26,7 @@ import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.dataset.api.DatasetDirectory;
+import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.template.ReportInvalidDetails;
 import org.aibi.report.template.ReportInvalidReason;
 import org.aibi.report.template.ReportProblem;
@@ -66,6 +68,7 @@ public class ReportService {
     private final ReportQueries queries;
     private final ReportUsageWriter usageWriter;
     private final DatasetDirectory datasets;
+    private final DatasetLookup datasetLookup;
     private final UserDirectory users;
     private final OwnershipGuard ownership;
     private final TransactionTemplate transactions;
@@ -74,12 +77,13 @@ public class ReportService {
     private final AuditRecorder audit;
 
     ReportService(ReportRepository repository, ReportQueries queries, ReportUsageWriter usageWriter,
-            DatasetDirectory datasets, UserDirectory users, OwnershipGuard ownership, TransactionTemplate transactions,
-            Clock clock, JsonMapper json, AuditRecorder audit) {
+            DatasetDirectory datasets, DatasetLookup datasetLookup, UserDirectory users, OwnershipGuard ownership,
+            TransactionTemplate transactions, Clock clock, JsonMapper json, AuditRecorder audit) {
         this.repository = repository;
         this.queries = queries;
         this.usageWriter = usageWriter;
         this.datasets = datasets;
+        this.datasetLookup = datasetLookup;
         this.users = users;
         this.ownership = ownership;
         this.transactions = transactions;
@@ -179,7 +183,12 @@ public class ReportService {
      * step 3 and before step 4, so nobody learns the fields of a dataset from the errors.
      */
     private ReportTemplate checked(JsonNode sent, CurrentUser actor) {
-        ReportTemplate template = TemplateNormalizer.normalize(TemplateParser.parse(sent));
+        ReportTemplate parsed = TemplateParser.parse(sent);
+        Map<String, Integer> originalCellIndices = new HashMap<>(parsed.cells().size() * 2);
+        for (int i = 0; i < parsed.cells().size(); i++) {
+            originalCellIndices.put(parsed.cells().get(i).id(), i);
+        }
+        ReportTemplate template = TemplateNormalizer.normalize(parsed);
         Collection<Long> datasetIds = TemplateUsage.datasetIds(template);
         requireExisting(template, datasets.findNames(datasetIds).keySet());
         try {
@@ -188,7 +197,13 @@ public class ReportService {
             // Deleted since step 3. Of the new template only: a 404 of this request means the report itself.
             throw e.code() == ErrorCode.NOT_FOUND ? datasetDeleted(e) : e;
         }
-        TemplateValidator.validate(template);
+        Map<Long, DatasetLookup.Dataset> resolvedDatasets = new HashMap<>(datasetIds.size() * 2);
+        for (long datasetId : datasetIds) {
+            DatasetLookup.Dataset dataset = datasetLookup.find(datasetId)
+                    .orElseThrow(() -> datasetDeleted(null));
+            resolvedDatasets.put(datasetId, dataset);
+        }
+        TemplateValidator.validate(template, resolvedDatasets, originalCellIndices);
         return template;
     }
 

@@ -2,10 +2,12 @@ package org.aibi.report.template;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 
+import org.aibi.query.spi.DatasetLookup;
+import org.aibi.report.template.ReportTemplate.Cell;
 import org.aibi.report.template.Templates.Sample;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -14,14 +16,12 @@ import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 
 /**
- * The shared samples in docs/03-设计/report-samples against the checks there are: reading and normalizing, and NUL in
- * filter values. The other reasons belong to #533, which also checks {@code leftParents}.
+ * The shared samples in docs/03-设计/report-samples against steps 1 to 7 (excluding step 3 dataset existence):
+ * parsing, normalizing, {@link Parents}, {@link TemplateValidator} and query count.
  */
 class ReportSamplesTest {
 
-    /** Found by later steps; these samples must get through the first ones. */
-    private static final Set<ReportInvalidReason> LATER = EnumSet.range(ReportInvalidReason.FIELD_NOT_FOUND,
-            ReportInvalidReason.CELLS_OVERLAP);
+    private static final Map<Long, DatasetLookup.Dataset> DATASETS = Templates.fixtureDatasets();
 
     static List<Sample> valid() {
         return Templates.samples("valid");
@@ -42,30 +42,43 @@ class ReportSamplesTest {
         assertThat(planned()).isNotEmpty();
     }
 
-    /** The normal form is stable: writing it and reading it again gives the same. */
+    /** Valid samples pass all checks, match {@code expect.leftParents} and {@code expect.queryCount}, and round-trip. */
     @ParameterizedTest
     @MethodSource("valid")
-    void validSamplesPassAndTheirNormalFormIsStable(Sample sample) {
+    void validSamplesPassAndMatchExpectedParentsAndQueryCount(Sample sample) {
         ReportTemplate template = Templates.normalized(sample.template());
-        TemplateValidator.validate(template);
+        Parents parents = Templates.validate(sample.template(), DATASETS);
 
         assertThat(template.cells()).hasSize(sample.template().get("cells").size());
         JsonNode stored = Templates.JSON.valueToTree(template);
         assertThat(Templates.normalized(stored)).isEqualTo(template);
+
+        Map<String, String> actualLeftParents = new LinkedHashMap<>();
+        for (Cell cell : template.cells()) {
+            Cell parent = parents.leftParent(cell.id());
+            actualLeftParents.put(TemplateParser.cellName(cell.row(), cell.column()),
+                    parent == null ? null : TemplateParser.cellName(parent.row(), parent.column()));
+        }
+        Map<String, String> expectedLeftParents = new LinkedHashMap<>();
+        JsonNode expectedNode = sample.expect().get("leftParents");
+        for (String key : expectedNode.propertyNames()) {
+            JsonNode value = expectedNode.get(key);
+            expectedLeftParents.put(key, value.isNull() ? null : value.asString());
+        }
+        assertThat(actualLeftParents).isEqualTo(expectedLeftParents);
+
+        if (sample.expect().has("queryCount")) {
+            assertThat(TemplateValidator.queryCount(template, parents))
+                    .isEqualTo(sample.expect().get("queryCount").asInt());
+        }
     }
 
     @ParameterizedTest
     @MethodSource("invalid")
     void invalidSamplesFailForTheExpectedReason(Sample sample) {
         ReportInvalidReason reason = ReportInvalidReason.valueOf(sample.expect().get("reason").asString());
-        boolean nul = sample.name().equals("invalid/filter-value-nul.json");
-        if (LATER.contains(reason) && !nul) {
-            TemplateValidator.validate(Templates.normalized(sample.template()));
-            return;
-        }
 
-        List<ReportProblem> problems = Templates.problems(
-                () -> TemplateValidator.validate(Templates.normalized(sample.template())));
+        List<ReportProblem> problems = Templates.problems(() -> Templates.validate(sample.template(), DATASETS));
 
         assertThat(problems).hasSize(1);
         ReportProblem problem = problems.getFirst();
