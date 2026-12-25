@@ -1,0 +1,473 @@
+package org.aibi.report.template;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import org.aibi.common.type.DataType;
+import org.aibi.query.result.Aggregation;
+import org.aibi.query.result.TimeGrain;
+import org.aibi.query.spec.FilterOperator;
+import org.aibi.query.spec.SortDirection;
+import org.aibi.query.spi.DatasetLookup;
+import org.aibi.report.template.ReportTemplate.Aggregate;
+import org.aibi.report.template.ReportTemplate.Cell;
+import org.aibi.report.template.ReportTemplate.Detail;
+import org.aibi.report.template.ReportTemplate.Expand;
+import org.aibi.report.template.ReportTemplate.Filter;
+import org.aibi.report.template.ReportTemplate.Group;
+import org.aibi.report.template.ReportTemplate.Parent;
+import org.aibi.report.template.ReportTemplate.Parent.Mode;
+import org.aibi.report.template.ReportTemplate.Sort;
+import org.aibi.report.template.ReportTemplate.Source;
+import org.aibi.report.template.ReportTemplate.Text;
+import org.aibi.report.template.ReportTemplate.Value;
+import org.aibi.report.template.ReportTooLargeDetails.Limit;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * Unit tests for steps 4 to 7 of {@link TemplateValidator}: filter delegation, field/type rules, expand/parent/detail
+ * rules, block & cell overlap, problem ordering/paths/truncation, and the 30-query limit.
+ */
+class TemplateValidatorTest {
+
+    private static final Map<Long, DatasetLookup.Dataset> DATASETS = Templates.fixtureDatasets();
+    // Dataset 1 fields from dataset-fixture.json:
+    // 101 order_id INTEGER, 102 order_date DATE, 103 order_time DATETIME, 104 region STRING,
+    // 105 city STRING, 110 amount DECIMAL, 111 is_paid BOOLEAN, 112 raw UNKNOWN.
+    private static final long F_INT = 101L;
+    private static final long F_DATE = 102L;
+    private static final long F_DATETIME = 103L;
+    private static final long F_STRING = 104L;
+    private static final long F_STRING2 = 105L;
+    private static final long F_DECIMAL = 110L;
+    private static final long F_BOOL = 111L;
+    private static final long F_UNKNOWN = 112L;
+
+    private static ReportTemplate of(List<Filter> filters, Cell... cells) {
+        return new ReportTemplate(1, 50, 50, List.of(new Source("s1", "订单", 1L, filters)), List.of(cells));
+    }
+
+    private static ReportTemplate ofCells(Cell... cells) {
+        return of(List.of(), cells);
+    }
+
+    private static Cell group(String id, int row, int col, Parent parent, long fieldId, TimeGrain grain) {
+        return new Cell(id, row, col, Expand.DOWN, parent, new Group("s1", fieldId, grain, SortDirection.ASC));
+    }
+
+    private static Cell detail(String id, int row, int col, Parent parent, long fieldId, Sort... sorts) {
+        return new Cell(id, row, col, Expand.DOWN, parent, new Detail("s1", fieldId, List.of(sorts)));
+    }
+
+    private static Cell value(String id, int row, int col, Parent parent, long fieldId) {
+        return new Cell(id, row, col, null, parent, new Value("s1", fieldId));
+    }
+
+    private static Cell agg(String id, int row, int col, Parent parent, long fieldId, Aggregation aggregation) {
+        return new Cell(id, row, col, null, parent, new Aggregate("s1", fieldId, aggregation));
+    }
+
+    private static Cell text(String id, int row, int col, Parent parent) {
+        return new Cell(id, row, col, null, parent, new Text("x"));
+    }
+
+    // ---- step 4: filters (delegated to QueryService.checkFilters) ----------------------------------
+
+    @Test
+    void moreThanTwentyFiltersReportsListLevelValueCountAndStillChecksEveryFilter() {
+        List<Filter> filters = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            filters.add(new Filter(F_STRING, FilterOperator.EQ, List.of("v" + i)));
+        }
+        // 21st filter also has a missing field -> both problems must be reported.
+        filters.add(new Filter(999L, FilterOperator.EQ, List.of("x")));
+
+        List<ReportProblem> problems = Templates.problems(() -> TemplateValidator.validate(of(filters), DATASETS));
+
+        assertThat(problems)
+                .extracting(ReportProblem::path, ReportProblem::sourceId, ReportProblem::cellId, ReportProblem::reason)
+                .containsExactly(
+                        tuple("sources[0].filters", "s1", null, ReportInvalidReason.VALUE_COUNT),
+                        tuple("sources[0].filters[20].fieldId", "s1", null, ReportInvalidReason.FIELD_NOT_FOUND));
+    }
+
+    @Test
+    void filterChecksReportAllReasonsWithoutLeakingValuesAndComeBeforeCellProblems() {
+        List<Filter> filters = List.of(
+                new Filter(999L, FilterOperator.EQ, List.of("secret-a")),
+                new Filter(F_UNKNOWN, FilterOperator.IS_NULL, List.of()),
+                new Filter(F_STRING, FilterOperator.GT, List.of("secret-b")),
+                new Filter(F_STRING, FilterOperator.EQ, List.of("a", "b")),
+                new Filter(F_DATE, FilterOperator.EQ, List.of("not-a-date-secret")),
+                new Filter(F_STRING, FilterOperator.EQ, List.of("bad\u0000secret")),
+                new Filter(F_DATETIME, FilterOperator.BETWEEN, List.of("2026-06-01", "2026-06-01T12:00:00")));
+        Cell badCell = agg("c-a1", 1, 1, Parent.AUTO, 888L, Aggregation.SUM);
+
+        List<ReportProblem> problems = Templates.problems(
+                () -> TemplateValidator.validate(of(filters, badCell), DATASETS));
+
+        assertThat(problems)
+                .extracting(ReportProblem::path, ReportProblem::sourceId, ReportProblem::cellId, ReportProblem::reason)
+                .containsExactly(
+                        tuple("sources[0].filters[0].fieldId", "s1", null, ReportInvalidReason.FIELD_NOT_FOUND),
+                        tuple("sources[0].filters[1].fieldId", "s1", null, ReportInvalidReason.FIELD_TYPE_UNSUPPORTED),
+                        tuple("sources[0].filters[2].operator", "s1", null, ReportInvalidReason.OPERATOR_NOT_ALLOWED),
+                        tuple("sources[0].filters[3].values", "s1", null, ReportInvalidReason.VALUE_COUNT),
+                        tuple("sources[0].filters[4].values[0]", "s1", null, ReportInvalidReason.VALUE_TYPE_MISMATCH),
+                        tuple("sources[0].filters[5].values[0]", "s1", null, ReportInvalidReason.VALUE_TYPE_MISMATCH),
+                        tuple("sources[0].filters[6].values", "s1", null, ReportInvalidReason.VALUE_TYPE_MISMATCH),
+                        tuple("cells[0].content.fieldId", null, "c-a1", ReportInvalidReason.FIELD_NOT_FOUND));
+        assertThat(problems).allSatisfy(p -> assertThat(p.message()).doesNotContain("secret"));
+    }
+
+    @Test
+    void filterStringValueOverLimitAndInListOverLimitAreRejected() {
+        List<Object> tooMany = new ArrayList<>(1001);
+        for (int i = 0; i < 1001; i++) {
+            tooMany.add("v" + i);
+        }
+        List<Filter> filters = List.of(
+                new Filter(F_STRING, FilterOperator.IN, tooMany),
+                new Filter(F_STRING, FilterOperator.EQ, List.of("x".repeat(1001))));
+
+        List<ReportProblem> problems = Templates.problems(() -> TemplateValidator.validate(of(filters), DATASETS));
+
+        assertThat(problems)
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly(
+                        tuple("sources[0].filters[0].values", ReportInvalidReason.VALUE_COUNT),
+                        tuple("sources[0].filters[1].values[0]", ReportInvalidReason.VALUE_TYPE_MISMATCH));
+    }
+
+    // ---- step 4: cells (fields, UNKNOWN, timeGrain, aggregation, detail sorts) ---------------------
+
+    @Test
+    void unknownFieldTypeIsUnsupportedInEveryBoundRoleAndInDetailSorts() {
+        ReportTemplate t = ofCells(
+                group("c1", 1, 1, Parent.AUTO, F_UNKNOWN, null),
+                detail("c2", 2, 1, new Parent(Mode.NONE, null), F_UNKNOWN, new Sort(F_INT, SortDirection.ASC)),
+                detail("c3", 3, 1, new Parent(Mode.NONE, null), F_INT, new Sort(F_UNKNOWN, SortDirection.ASC)),
+                value("c4", 4, 1, new Parent(Mode.NONE, null), F_UNKNOWN),
+                agg("c5", 5, 1, new Parent(Mode.NONE, null), F_UNKNOWN, Aggregation.COUNT));
+
+        List<ReportProblem> problems = Templates.problems(() -> TemplateValidator.validate(t, DATASETS));
+
+        assertThat(problems)
+                .extracting(ReportProblem::path, ReportProblem::cellId, ReportProblem::reason)
+                .containsExactly(
+                        tuple("cells[0].content.fieldId", "c1", ReportInvalidReason.FIELD_TYPE_UNSUPPORTED),
+                        tuple("cells[1].content.fieldId", "c2", ReportInvalidReason.FIELD_TYPE_UNSUPPORTED),
+                        tuple("cells[2].content.sorts[0].fieldId", "c3", ReportInvalidReason.FIELD_TYPE_UNSUPPORTED),
+                        tuple("cells[3].content.fieldId", "c4", ReportInvalidReason.FIELD_TYPE_UNSUPPORTED),
+                        tuple("cells[4].content.fieldId", "c5", ReportInvalidReason.FIELD_TYPE_UNSUPPORTED));
+    }
+
+    @Test
+    void detailSortFieldNotFoundPointsToSortIndex() {
+        ReportTemplate t = ofCells(detail("c1", 1, 1, Parent.AUTO, F_INT,
+                new Sort(F_DECIMAL, SortDirection.ASC), new Sort(999L, SortDirection.DESC)));
+
+        List<ReportProblem> problems = Templates.problems(() -> TemplateValidator.validate(t, DATASETS));
+
+        assertThat(problems)
+                .extracting(ReportProblem::path, ReportProblem::cellId, ReportProblem::reason)
+                .containsExactly(tuple("cells[0].content.sorts[1].fieldId", "c1", ReportInvalidReason.FIELD_NOT_FOUND));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "102, , GRAIN_REQUIRED",
+            "103, , GRAIN_REQUIRED",
+            "101, DAY, TIME_GRAIN_NOT_ALLOWED",
+            "104, MONTH, TIME_GRAIN_NOT_ALLOWED",
+            "110, YEAR, TIME_GRAIN_NOT_ALLOWED",
+            "111, DAY, TIME_GRAIN_NOT_ALLOWED"
+    })
+    void groupTimeGrainRules(long fieldId, TimeGrain grain, ReportInvalidReason expected) {
+        ReportTemplate t = ofCells(group("c1", 1, 1, Parent.AUTO, fieldId, grain));
+
+        List<ReportProblem> problems = Templates.problems(() -> TemplateValidator.validate(t, DATASETS));
+
+        assertThat(problems)
+                .extracting(ReportProblem::path, ReportProblem::cellId, ReportProblem::reason)
+                .containsExactly(tuple("cells[0].content.timeGrain", "c1", expected));
+    }
+
+    @Test
+    void temporalGroupWithDayGrainPasses() {
+        ReportTemplate t = ofCells(
+                group("c1", 1, 1, Parent.AUTO, F_DATE, TimeGrain.DAY),
+                group("c2", 2, 1, new Parent(Mode.NONE, null), F_DATETIME, TimeGrain.MONTH));
+
+        assertThat(TemplateValidator.validate(t, DATASETS).blocks()).hasSize(2);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Aggregation.class)
+    void aggregationCompatibilityMatrixMatchesContract(Aggregation aggregation) {
+        Map<Long, DataType> fieldTypes = Map.of(
+                F_INT, DataType.INTEGER,
+                F_DECIMAL, DataType.DECIMAL,
+                F_DATE, DataType.DATE,
+                F_DATETIME, DataType.DATETIME,
+                F_STRING, DataType.STRING,
+                F_BOOL, DataType.BOOLEAN);
+
+        for (Map.Entry<Long, DataType> entry : fieldTypes.entrySet()) {
+            ReportTemplate t = ofCells(agg("c1", 1, 1, Parent.AUTO, entry.getKey(), aggregation));
+            if (aggregation.accepts(entry.getValue())) {
+                TemplateValidator.validate(t, DATASETS);
+            } else {
+                List<ReportProblem> problems = Templates.problems(() -> TemplateValidator.validate(t, DATASETS));
+                assertThat(problems)
+                        .extracting(ReportProblem::path, ReportProblem::cellId, ReportProblem::reason)
+                        .containsExactly(tuple("cells[0].content.aggregation", "c1",
+                                ReportInvalidReason.AGGREGATION_NOT_ALLOWED));
+            }
+        }
+    }
+
+    @Test
+    void stepFourStopsBeforeStepFiveAndKeepsOneProblemPerCell() {
+        // Missing field AND missing expand direction + missing sort -> only step 4 FIELD_NOT_FOUND is reported.
+        Cell bad = new Cell("c1", 1, 1, null, Parent.AUTO, new Detail("s1", 999L, List.of()));
+        List<ReportProblem> problems = Templates.problems(() -> TemplateValidator.validate(ofCells(bad), DATASETS));
+
+        assertThat(problems).extracting(ReportProblem::reason).containsExactly(ReportInvalidReason.FIELD_NOT_FOUND);
+    }
+
+    // ---- step 5: expand, sort required, parent direction, parent cycle, under detail ---------------
+
+    @Test
+    void expandInvalidTakesPrecedenceOverSortRequiredAndParentErrors() {
+        ReportTemplate t = ofCells(
+                // DETAIL without expand AND without sorts -> EXPAND_INVALID
+                new Cell("c1", 1, 1, null, new Parent(Mode.CELL, "c1"), new Detail("s1", F_INT, List.of())),
+                // GROUP without expand -> EXPAND_INVALID
+                new Cell("c2", 2, 1, null, Parent.AUTO, new Group("s1", F_STRING, null, SortDirection.ASC)),
+                // TEXT with expand -> EXPAND_INVALID
+                new Cell("c3", 3, 1, Expand.DOWN, Parent.AUTO, new Text("hi")),
+                // VALUE with expand -> EXPAND_INVALID
+                new Cell("c4", 4, 1, Expand.DOWN, Parent.AUTO, new Value("s1", F_STRING)),
+                // AGGREGATE with expand -> EXPAND_INVALID
+                new Cell("c5", 5, 1, Expand.DOWN, Parent.AUTO, new Aggregate("s1", F_DECIMAL, Aggregation.SUM)));
+
+        List<ReportProblem> problems = Templates.problems(() -> TemplateValidator.validate(t, DATASETS));
+
+        assertThat(problems)
+                .extracting(ReportProblem::path, ReportProblem::cellId, ReportProblem::reason)
+                .containsExactly(
+                        tuple("cells[0].expand", "c1", ReportInvalidReason.EXPAND_INVALID),
+                        tuple("cells[1].expand", "c2", ReportInvalidReason.EXPAND_INVALID),
+                        tuple("cells[2].expand", "c3", ReportInvalidReason.EXPAND_INVALID),
+                        tuple("cells[3].expand", "c4", ReportInvalidReason.EXPAND_INVALID),
+                        tuple("cells[4].expand", "c5", ReportInvalidReason.EXPAND_INVALID));
+    }
+
+    @Test
+    void parentDirectionAndParentCycleIncludingMultiCellCycleAndExternalChild() {
+        // Multi-cell cycle A <-> B, plus an innocent child C pointing to A: only A and B report PARENT_CYCLE.
+        ReportTemplate cycle = ofCells(
+                group("a", 1, 1, new Parent(Mode.CELL, "b"), F_STRING, null),
+                group("b", 1, 2, new Parent(Mode.CELL, "a"), F_STRING2, null),
+                value("c", 1, 3, new Parent(Mode.CELL, "a"), F_INT));
+
+        List<ReportProblem> cycleProblems = Templates.problems(() -> TemplateValidator.validate(cycle, DATASETS));
+
+        assertThat(cycleProblems)
+                .extracting(ReportProblem::path, ReportProblem::cellId, ReportProblem::relatedCellId,
+                        ReportProblem::reason)
+                .containsExactly(
+                        tuple("cells[0].leftParent", "a", null, ReportInvalidReason.PARENT_CYCLE),
+                        tuple("cells[1].leftParent", "b", null, ReportInvalidReason.PARENT_CYCLE));
+
+        // Manual parent pointing to a non-expanding cell reports PARENT_DIRECTION with relatedCellId.
+        ReportTemplate direction = ofCells(
+                text("t", 1, 1, Parent.AUTO),
+                agg("x", 2, 1, new Parent(Mode.CELL, "t"), F_DECIMAL, Aggregation.SUM));
+
+        List<ReportProblem> dirProblems = Templates.problems(() -> TemplateValidator.validate(direction, DATASETS));
+
+        assertThat(dirProblems)
+                .extracting(ReportProblem::path, ReportProblem::cellId, ReportProblem::relatedCellId,
+                        ReportProblem::reason)
+                .containsExactly(tuple("cells[1].leftParent", "x", "t", ReportInvalidReason.PARENT_DIRECTION));
+    }
+
+    @Test
+    void underDetailReportsFirstDetailAncestorEvenThroughIntermediateGroup() {
+        // A(DETAIL) <- B(GROUP) <- C(AGGREGATE)
+        // B reports UNDER_DETAIL(related=A), C also walks up through B to A and reports UNDER_DETAIL(related=A).
+        ReportTemplate t = ofCells(
+                detail("a", 1, 1, Parent.AUTO, F_INT, new Sort(F_INT, SortDirection.ASC)),
+                group("b", 1, 2, Parent.AUTO, F_STRING, null),
+                agg("c", 1, 3, Parent.AUTO, F_DECIMAL, Aggregation.SUM));
+
+        List<ReportProblem> problems = Templates.problems(() -> TemplateValidator.validate(t, DATASETS));
+
+        assertThat(problems)
+                .extracting(ReportProblem::cellId, ReportProblem::relatedCellId, ReportProblem::reason)
+                .containsExactly(
+                        tuple("b", "a", ReportInvalidReason.UNDER_DETAIL),
+                        tuple("c", "a", ReportInvalidReason.UNDER_DETAIL));
+    }
+
+    // ---- step 6 & step 7 ---------------------------------------------------------------------------
+
+    @Test
+    void parentRequiredPicksEarliestBlockWhenMultipleSideBySideBlocksContainTheRow() {
+        // D3 (col 4) and A3 (col 1) both span row 3; E3 (AGG, NONE) must point to A3 (earliest by row, col).
+        ReportTemplate t = ofCells(
+                group("a3", 3, 1, Parent.AUTO, F_STRING, null),
+                group("d3", 3, 4, new Parent(Mode.NONE, null), F_STRING2, null),
+                agg("e3", 3, 5, new Parent(Mode.NONE, null), F_DECIMAL, Aggregation.SUM));
+
+        List<ReportProblem> problems = Templates.problems(() -> TemplateValidator.validate(t, DATASETS));
+
+        assertThat(problems)
+                .extracting(ReportProblem::path, ReportProblem::cellId, ReportProblem::relatedCellId,
+                        ReportProblem::reason)
+                .containsExactly(tuple("cells[2].leftParent", "e3", "a3", ReportInvalidReason.PARENT_REQUIRED));
+    }
+
+    @Test
+    void blocksOverlapWorksForNestedSameParentAndTakesPrecedenceOverCellsOverlap() {
+        // Two child blocks under the same outer group A1:
+        // B1 spans rows 1..2 (with B2), C1 spans row 1..1 only -> BLOCKS_OVERLAP on C1 related to B1.
+        ReportTemplate nested = ofCells(
+                group("a1", 1, 1, Parent.AUTO, F_STRING, null),
+                group("b1", 1, 2, new Parent(Mode.CELL, "a1"), F_STRING2, null),
+                text("b2", 2, 2, new Parent(Mode.CELL, "b1")),
+                group("c1", 1, 3, new Parent(Mode.CELL, "a1"), F_INT, null));
+
+        List<ReportProblem> problems = Templates.problems(() -> TemplateValidator.validate(nested, DATASETS));
+
+        assertThat(problems)
+                .extracting(ReportProblem::cellId, ReportProblem::relatedCellId, ReportProblem::reason)
+                .containsExactly(tuple("c1", "b1", ReportInvalidReason.BLOCKS_OVERLAP));
+
+        // Same column: B1 (block 1..2) and B3 (block 2..3, via B2->B3? No, B2 belongs to B3):
+        // Put A1 (block 1..2 with A2) and B2 (block 2..3 with B3, NONE) -> B2 conflicts with A1 (BLOCKS_OVERLAP),
+        // AND if B2 is in col 1 (A2 is in col 2), B2 ALSO overlaps A1 by CELLS_OVERLAP -> must report BLOCKS_OVERLAP!
+        ReportTemplate both = ofCells(
+                group("a1", 1, 1, Parent.AUTO, F_STRING, null),
+                text("b2", 2, 2, new Parent(Mode.CELL, "a1")),
+                group("a2", 2, 1, new Parent(Mode.NONE, null), F_STRING2, null),
+                text("c3", 3, 3, new Parent(Mode.CELL, "a2")));
+
+        List<ReportProblem> bothProblems = Templates.problems(() -> TemplateValidator.validate(both, DATASETS));
+
+        assertThat(bothProblems)
+                .extracting(ReportProblem::cellId, ReportProblem::relatedCellId, ReportProblem::reason)
+                .containsExactly(tuple("a2", "a1", ReportInvalidReason.BLOCKS_OVERLAP));
+    }
+
+    @Test
+    void cellsOverlapWhenTwoSideBySideBlocksShareSameRowsAndColumn() {
+        // A3 (block 3..4 via A4) and D3 (block 3..4 via B4? B4 is in col 2, same column as B3 under A3!)
+        ReportTemplate t = ofCells(
+                group("a3", 3, 1, Parent.AUTO, F_STRING, null),
+                agg("b3", 3, 2, Parent.AUTO, F_DECIMAL, Aggregation.SUM),
+                text("a4", 4, 1, new Parent(Mode.CELL, "a3")),
+                group("d3", 3, 4, new Parent(Mode.NONE, null), F_STRING2, null),
+                agg("b4", 4, 2, new Parent(Mode.CELL, "d3"), F_DECIMAL, Aggregation.SUM));
+
+        List<ReportProblem> problems = Templates.problems(() -> TemplateValidator.validate(t, DATASETS));
+
+        assertThat(problems)
+                .extracting(ReportProblem::cellId, ReportProblem::relatedCellId, ReportProblem::reason)
+                .containsExactly(tuple("b4", "b3", ReportInvalidReason.CELLS_OVERLAP));
+    }
+
+    @Test
+    void originalPreNormalizationCellIndicesAreUsedInPathsAcrossAllSteps() {
+        // Cells sent in reverse position order: cells[0] is E4 (row 4, col 5), cells[1] is A3 (row 3, col 1).
+        ObjectNode raw = Templates.withCells("""
+                {'id':'c-e4','row':4,'column':5,'leftParent':{'mode':'NONE'},
+                 'content':{'type':'AGGREGATE','sourceId':'s1','fieldId':110,'aggregation':'SUM'}},
+                {'id':'c-a3','row':3,'column':1,'expand':'DOWN',
+                 'content':{'type':'GROUP','sourceId':'s1','fieldId':105}},
+                {'id':'c-b4','row':4,'column':2,'leftParent':{'mode':'CELL','cellId':'c-a3'},
+                 'content':{'type':'TEXT','text':'sub'}}""");
+
+        List<ReportProblem> problems = Templates.problems(() -> Templates.validate(raw, DATASETS));
+
+        assertThat(problems)
+                .extracting(ReportProblem::path, ReportProblem::cellId, ReportProblem::relatedCellId,
+                        ReportProblem::reason)
+                .containsExactly(tuple("cells[0].leftParent", "c-e4", "c-a3", ReportInvalidReason.PARENT_REQUIRED));
+    }
+
+    @Test
+    void problemsAreCappedAtFiftyInRowColumnOrder() {
+        List<Cell> cells = new ArrayList<>();
+        for (int row = 1; row <= 6; row++) {
+            for (int col = 1; col <= 10; col++) {
+                cells.add(agg("c-" + row + "-" + col, row, col, Parent.AUTO, 999L, Aggregation.SUM));
+            }
+        }
+        ReportTemplate t = of(List.of(), cells.toArray(Cell[]::new));
+
+        List<ReportProblem> problems = Templates.problems(() -> TemplateValidator.validate(t, DATASETS));
+
+        assertThat(problems).hasSize(ReportInvalidDetails.MAX_PROBLEMS);
+        assertThat(problems.getFirst().cellId()).isEqualTo("c-1-1");
+        assertThat(problems.getLast().cellId()).isEqualTo("c-5-10");
+    }
+
+    // ---- step 7: query count limit (30) ------------------------------------------------------------
+
+    @Test
+    void thirtyQueriesPassAndThirtyOneAreTooLarge() {
+        List<Cell> thirty = new ArrayList<>();
+        for (int row = 1; row <= 30; row++) {
+            thirty.add(value("v" + row, row, 1, Parent.AUTO, F_STRING));
+        }
+        Parents parents = TemplateValidator.validate(of(List.of(), thirty.toArray(Cell[]::new)), DATASETS);
+        assertThat(TemplateValidator.queryCount(of(List.of(), thirty.toArray(Cell[]::new)), parents)).isEqualTo(30);
+
+        List<Cell> thirtyOne = new ArrayList<>(thirty);
+        thirtyOne.add(value("v31", 31, 1, Parent.AUTO, F_STRING));
+        ReportTooLargeDetails details = Templates.tooLarge(
+                () -> TemplateValidator.validate(of(List.of(), thirtyOne.toArray(Cell[]::new)), DATASETS));
+
+        assertThat(details).isEqualTo(new ReportTooLargeDetails(Limit.QUERIES, 30, null));
+    }
+
+    @Test
+    void queryCountSharesQueriesAcrossAggregatesDetailValuesAndNestedGroups() {
+        // Nested groups A1 -> B1 with NO aggregates and NO details: 1 measure-less Aggregates([A1, B1]) covers both.
+        ReportTemplate nestedGroupsOnly = ofCells(
+                group("a1", 1, 1, Parent.AUTO, F_STRING, null),
+                group("b1", 1, 2, Parent.AUTO, F_STRING2, null));
+        Parents p1 = TemplateValidator.validate(nestedGroupsOnly, DATASETS);
+        assertThat(TemplateValidator.queryCount(nestedGroupsOnly, p1)).isEqualTo(1);
+
+        // Group A1 + Detail B1 + two VALUEs under B1 + two total AGGs: Detail([A1]) covers A1, plus Aggregates([]) -> 2.
+        ReportTemplate detailCoversGroup = ofCells(
+                group("a1", 1, 1, Parent.AUTO, F_STRING, null),
+                detail("b1", 1, 2, Parent.AUTO, F_INT, new Sort(F_INT, SortDirection.ASC)),
+                value("c1", 1, 3, Parent.AUTO, F_STRING2),
+                value("d1", 1, 4, Parent.AUTO, F_DECIMAL),
+                agg("c2", 2, 3, Parent.AUTO, F_INT, Aggregation.COUNT),
+                agg("d2", 2, 4, Parent.AUTO, F_DECIMAL, Aggregation.SUM));
+        Parents p2 = TemplateValidator.validate(detailCoversGroup, DATASETS);
+        assertThat(TemplateValidator.queryCount(detailCoversGroup, p2)).isEqualTo(2);
+
+        // Group A1 + UniqueValue B1 (under GROUP, not DETAIL): UniqueValue(1) + measure-less Aggregates([A1])(1) = 2.
+        ReportTemplate groupWithUniqueValue = ofCells(
+                group("a1", 1, 1, Parent.AUTO, F_STRING, null),
+                value("b1", 1, 2, Parent.AUTO, F_STRING2));
+        Parents p3 = TemplateValidator.validate(groupWithUniqueValue, DATASETS);
+        assertThat(TemplateValidator.queryCount(groupWithUniqueValue, p3)).isEqualTo(2);
+    }
+}

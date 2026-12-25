@@ -30,7 +30,11 @@ import org.aibi.common.error.VersionConflictException;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.security.Role;
+import org.aibi.common.type.DataType;
 import org.aibi.dataset.api.DatasetDirectory;
+import org.aibi.query.spi.DatasetKind;
+import org.aibi.query.spi.DatasetLookup;
+import org.aibi.query.spi.FieldRole;
 import org.aibi.report.template.ReportInvalidDetails;
 import org.aibi.report.template.ReportInvalidReason;
 import org.aibi.report.template.ReportProblem;
@@ -64,8 +68,9 @@ class ReportServiceTest {
     private final ReportQueries queries = mock(ReportQueries.class);
     private final ReportUsageWriter usageWriter = mock(ReportUsageWriter.class);
     private final DatasetDirectory datasets = mock(DatasetDirectory.class);
+    private final DatasetLookup datasetLookup = mock(DatasetLookup.class);
     private final AuditRecorder audit = mock(AuditRecorder.class);
-    private final ReportService service = new ReportService(repository, queries, usageWriter, datasets,
+    private final ReportService service = new ReportService(repository, queries, usageWriter, datasets, datasetLookup,
             mock(UserDirectory.class), new OwnershipGuard(),
             new TransactionTemplate(mock(PlatformTransactionManager.class)),
             Clock.fixed(Instant.parse("2026-12-25T00:00:00Z"), ZoneOffset.UTC), JSON, audit);
@@ -82,6 +87,12 @@ class ReportServiceTest {
         });
         when(queries.findDatasetIds(1)).thenReturn(List.of(OLD_DATASET));
         when(datasets.findNames(anyCollection())).thenReturn(Map.of(NEW_DATASET, "new"));
+        when(datasetLookup.find(NEW_DATASET)).thenReturn(Optional.of(new DatasetLookup.Dataset(NEW_DATASET, 1L,
+                DatasetKind.TABLE, "sample", "orders", null, List.of(
+                        new DatasetLookup.Field(10L, "city", 1, DataType.STRING, false, "city", FieldRole.DIMENSION,
+                                null, false),
+                        new DatasetLookup.Field(11L, "order_date", 2, DataType.DATE, false, "order_date",
+                                FieldRole.DIMENSION, null, false)))));
     }
 
     private static JsonNode template(long datasetId) {
@@ -108,10 +119,11 @@ class ReportServiceTest {
     void updateChecksTheOldDatasetsThenTheVersionThenTheNewOnesAndWritesTheRootFirst() {
         update(3, template(NEW_DATASET));
 
-        InOrder order = inOrder(datasets, repository, usageWriter, audit);
+        InOrder order = inOrder(datasets, datasetLookup, repository, usageWriter, audit);
         order.verify(datasets).requireUsable(OWNER, OLD_DATASET);
         order.verify(datasets).findNames(anyCollection());
         order.verify(datasets).requireUsable(OWNER, NEW_DATASET);
+        order.verify(datasetLookup).find(NEW_DATASET);
         order.verify(repository).save(any());
         order.verify(usageWriter).replace(eq(1L), any());
         order.verify(audit).record(any());
@@ -165,6 +177,43 @@ class ReportServiceTest {
         }
         verify(repository, never()).save(any());
         verifyNoInteractions(usageWriter, audit);
+    }
+
+    /** A dataset deleted between the grant check and loading fields for step 4 ends as DATASET_NOT_FOUND too. */
+    @Test
+    void aDatasetDeletedBeforeStepFourIsToldAsAProblem() {
+        when(datasetLookup.find(NEW_DATASET)).thenReturn(Optional.empty());
+
+        for (Runnable request : List.<Runnable>of(this::create, () -> update(3, template(NEW_DATASET)))) {
+            ApiException refused = refused(request);
+            assertThat(refused.code()).isEqualTo(ErrorCode.REPORT_INVALID);
+            assertThat(((ReportInvalidDetails) refused.details()).problems())
+                    .extracting(ReportProblem::path, ReportProblem::reason)
+                    .containsExactly(tuple("", ReportInvalidReason.DATASET_NOT_FOUND));
+        }
+        verify(repository, never()).save(any());
+        verifyNoInteractions(usageWriter, audit);
+    }
+
+    /** Normalization sorts cells by row/column, while step 4-7 problem paths must use the indices as sent. */
+    @Test
+    void stepFourToSevenPathsUseTheOrderSentBeforeNormalization() {
+        JsonNode sent = JSON.readTree("""
+                {"templateVersion":1,"rowCount":5,"columnCount":5,
+                 "sources":[{"id":"s1","name":"a","datasetId":%d}],
+                 "cells":[
+                   {"id":"c-low","row":5,"column":1,"content":{"type":"AGGREGATE","sourceId":"s1","fieldId":999,"aggregation":"SUM"}},
+                   {"id":"c-high","row":1,"column":1,"expand":"DOWN","content":{"type":"GROUP","sourceId":"s1","fieldId":11}}
+                 ]}""".formatted(NEW_DATASET));
+
+        ApiException refused = refused(() -> service.create(new ReportRequests.Create("Made", null, sent), OWNER));
+
+        assertThat(refused.code()).isEqualTo(ErrorCode.REPORT_INVALID);
+        assertThat(((ReportInvalidDetails) refused.details()).problems())
+                .extracting(ReportProblem::path, ReportProblem::cellId, ReportProblem::reason)
+                .containsExactly(
+                        tuple("cells[1].content.timeGrain", "c-high", ReportInvalidReason.GRAIN_REQUIRED),
+                        tuple("cells[0].content.fieldId", "c-low", ReportInvalidReason.FIELD_NOT_FOUND));
     }
 
     @Test

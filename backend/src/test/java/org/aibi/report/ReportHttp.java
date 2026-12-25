@@ -186,14 +186,14 @@ abstract class ReportHttp {
         return template(dataset, "secret-value");
     }
 
-    /** Uses all three fields: {@code city} in a cell, {@code amount} in a sort key only, {@code day} in the filter only. */
+    /** Uses all three fields: {@code day} in a cell, {@code amount} in a sort key only, {@code city} in the filter only. */
     static Map<String, Object> template(Dataset dataset, String filterValue) {
         return template(dataset.id(), List.of(
                 Map.of("id", "c-b1", "row", 1, "column", 2, "content", Map.of("type", "TEXT", "text", "secret-text")),
                 Map.of("id", "c-a1", "row", 1, "column", 1, "expand", "DOWN", "content",
-                        Map.of("type", "DETAIL", "sourceId", "s1", "fieldId", dataset.city(), "sorts",
+                        Map.of("type", "DETAIL", "sourceId", "s1", "fieldId", dataset.day(), "sorts",
                                 List.of(Map.of("fieldId", dataset.amount(), "direction", "ASC"))))),
-                List.of(Map.of("fieldId", dataset.day(), "operator", "EQ", "values", List.of(filterValue))));
+                List.of(Map.of("fieldId", dataset.city(), "operator", "EQ", "values", List.of(filterValue))));
     }
 
     /** One source, named {@code secret-source}. */
