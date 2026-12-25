@@ -47,6 +47,7 @@ public final class IrToAst {
             case Projection.Detail detail -> detail.columns().forEach(c -> projections.add(column(c)));
             case Projection.AllColumns ignored -> projections.add(Expr.AllColumns.INSTANCE);
             case Projection.Aggregated aggregated -> addAggregated(aggregated, projections, groupBy);
+            case Projection.Numbered numbered -> addNumbered(numbered, projections, groupBy);
             case Projection.Ranked ranked -> {
                 addAggregated(ranked.aggregated(), projections, groupBy);
                 groupBy.forEach(key -> projections.add(
@@ -57,10 +58,7 @@ public final class IrToAst {
         }
         List<OrderItem> orderBy = new ArrayList<>();
         for (SortKey sort : ir.sorts()) {
-            orderBy.add(new OrderItem(projections.get(sort.output()), switch (sort.direction()) {
-                case ASC -> OrderItem.Direction.ASC;
-                case DESC -> OrderItem.Direction.DESC;
-            }));
+            orderBy.add(new OrderItem(projections.get(sort.output()), direction(sort.direction())));
         }
         // Field inference (AllColumns with limit 0) emits LIMIT 0 so the DB returns only column metadata (PRD US-33).
         int sqlLimit = ir.projection() instanceof Projection.AllColumns && ir.limit() == 0 ? 0 : ir.limit() + 1;
@@ -70,14 +68,44 @@ public final class IrToAst {
 
     private static void addAggregated(Projection.Aggregated aggregated, List<Expr> projections, List<Expr> groupBy) {
         for (Projection.Dimension d : aggregated.dimensions()) {
-            Expr.Column column = column(d.column());
-            Expr key = d.timeGrain() == null ? column : new Expr.TimeBucket(column, d.timeGrain());
+            Expr key = key(d);
             projections.add(key);
             groupBy.add(key);
         }
-        for (Projection.Measure m : aggregated.measures()) {
-            projections.add(new Expr.Aggregate(m.aggregation(), column(m.column())));
+        aggregated.measures().forEach(m -> projections.add(measure(m)));
+    }
+
+    private static void addNumbered(Projection.Numbered numbered, List<Expr> projections, List<Expr> groupBy) {
+        List<Expr> groups = numbered.groups().stream().map(g -> key(g.dimension())).toList();
+        projections.addAll(groups);
+        numbered.columns().forEach(c -> projections.add(column(c)));
+        if (numbered.grouped()) {
+            // A field may be a group and a column of the same level.
+            projections.stream().distinct().forEach(groupBy::add);
         }
+        numbered.measures().forEach(m -> projections.add(measure(m)));
+        for (int i = 0; i < groups.size(); i++) {
+            projections.add(new Expr.DenseRank(
+                    new OrderItem(groups.get(i), direction(numbered.groups().get(i).direction()))));
+        }
+        numbered.textGroups().forEach(i -> projections.add(
+                new Expr.LongTextCount(groups.get(i), Projection.Ranked.MAX_TEXT_LENGTH)));
+    }
+
+    private static Expr key(Projection.Dimension d) {
+        Expr.Column column = column(d.column());
+        return d.timeGrain() == null ? column : new Expr.TimeBucket(column, d.timeGrain());
+    }
+
+    private static Expr measure(Projection.Measure m) {
+        return new Expr.Aggregate(m.aggregation(), column(m.column()));
+    }
+
+    private static OrderItem.Direction direction(SortKey.Direction direction) {
+        return switch (direction) {
+            case ASC -> OrderItem.Direction.ASC;
+            case DESC -> OrderItem.Direction.DESC;
+        };
     }
 
     private static FromItem from(Source source) {

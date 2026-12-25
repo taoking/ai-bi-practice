@@ -3,6 +3,7 @@ package org.aibi.query.ir;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.stream.IntStream;
 
 import org.aibi.common.type.DataType;
 import org.aibi.query.result.Aggregation;
@@ -15,6 +16,7 @@ import org.aibi.query.result.TimeGrain;
  *   <li>{@link Aggregated}: dimensions (with an optional time grain) and measures, grouped by the dimensions;</li>
  *   <li>{@link Ranked}: an {@link Aggregated} plus a number for each dimension value, and counts of long texts where
  *       needed (pivot tables);</li>
+ *   <li>{@link Numbered}: totals, rows or values of a report, with a number for each group they belong to;</li>
  *   <li>{@link Detail}: plain columns, no aggregation and no grouping (detail table, previews, SQL inference).</li>
  * </ul>
  * {@link #outputs()} lists the result columns in order; sort keys refer to them by position.
@@ -40,6 +42,13 @@ public sealed interface Projection {
         public static Dimension of(ColumnRef column) {
             return new Dimension(column, null);
         }
+
+        private Output output(String key) {
+            // A time bucket is a DATE whatever the column was (ADR-003 rule 7).
+            boolean bucketed = timeGrain != null;
+            return new Output(key, ColumnKind.DIMENSION, column, bucketed ? DataType.DATE : column.type(),
+                    !bucketed && column.tzAware(), null, timeGrain);
+        }
     }
 
     /** An aggregated column. */
@@ -51,6 +60,12 @@ public sealed interface Projection {
             if (!aggregation.accepts(column.type())) {
                 throw new IllegalArgumentException(aggregation + " on a " + column.type() + " column: " + column.name());
             }
+        }
+
+        private Output output(String key) {
+            DataType type = aggregation.resultType(column.type());
+            boolean tzAware = type == DataType.DATETIME && column.tzAware();
+            return new Output(key, ColumnKind.MEASURE, column, type, tzAware, aggregation, null);
         }
     }
 
@@ -72,18 +87,10 @@ public sealed interface Projection {
         public List<Output> outputs() {
             List<Output> outputs = new ArrayList<>(dimensions.size() + measures.size());
             for (int i = 0; i < dimensions.size(); i++) {
-                Dimension d = dimensions.get(i);
-                // A time bucket is a DATE whatever the column was (ADR-003 rule 7).
-                boolean bucketed = d.timeGrain() != null;
-                outputs.add(new Output("d" + i, ColumnKind.DIMENSION, d.column(),
-                        bucketed ? DataType.DATE : d.column().type(), !bucketed && d.column().tzAware(), null,
-                        d.timeGrain()));
+                outputs.add(dimensions.get(i).output("d" + i));
             }
             for (int i = 0; i < measures.size(); i++) {
-                Measure m = measures.get(i);
-                DataType type = m.aggregation().resultType(m.column().type());
-                boolean tzAware = type == DataType.DATETIME && m.column().tzAware();
-                outputs.add(new Output("m" + i, ColumnKind.MEASURE, m.column(), type, tzAware, m.aggregation(), null));
+                outputs.add(measures.get(i).output("m" + i));
             }
             return outputs;
         }
@@ -114,6 +121,11 @@ public sealed interface Projection {
         /** Longest text, in characters (code points), whose rank is trusted. */
         public static final int MAX_TEXT_LENGTH = 256;
 
+        /** Whether {@code text} is longer than that. */
+        public static boolean isLongText(String text) {
+            return text.length() > MAX_TEXT_LENGTH && text.codePointCount(0, text.length()) > MAX_TEXT_LENGTH;
+        }
+
         public Ranked {
             Objects.requireNonNull(aggregated, "aggregated");
         }
@@ -135,30 +147,116 @@ public sealed interface Projection {
 
         /** The dimensions (from 0) that have a count of long texts, in the order of these outputs. */
         public List<Integer> textDimensions() {
-            List<Integer> found = new ArrayList<>();
-            for (int i = 0; countLongTexts && i < aggregated.dimensions().size(); i++) {
-                Dimension d = aggregated.dimensions().get(i);
-                if (d.column().type() == DataType.STRING) {
-                    found.add(i);
-                }
-            }
-            return found;
+            return countLongTexts ? Projection.textDimensions(aggregated.dimensions()) : List.of();
         }
 
         @Override
         public List<Output> outputs() {
             List<Output> outputs = new ArrayList<>(aggregated.outputs());
             for (int i = 0; i < aggregated.dimensions().size(); i++) {
-                outputs.add(internal("r" + i, i));
+                outputs.add(internalOutput("r" + i, aggregated.dimensions().get(i)));
             }
-            textDimensions().forEach(i -> outputs.add(internal("l" + i, i)));
+            textDimensions().forEach(i -> outputs.add(internalOutput("l" + i, aggregated.dimensions().get(i))));
             return outputs;
         }
+    }
 
-        private Output internal(String key, int dimension) {
-            return new Output(key, ColumnKind.COLUMN, aggregated.dimensions().get(dimension).column(), DataType.INTEGER, false,
-                    null, null);
+    /**
+     * One level of a report (架构 §2.6.7): the groups, then what is read for them, then the number of each group:
+     * {@code DENSE_RANK() OVER (ORDER BY group)} in the direction of the group, nulls last, so that the numbers are in the
+     * order in which the report shows the groups. As with {@link Ranked}, statements with the same source and filter give
+     * a group the same number, and with {@code countLongTexts} a count of long texts follows for each text group.
+     *
+     * <p>The values are the {@code columns}, then the {@code measures}. With {@code grouped} there is one row for each
+     * combination of the groups and columns; without, one for each row of the source.
+     *
+     * <p>Numbers and counts are internal to the query module, as are columns that are only there to sort by.
+     *
+     * @param groups   outermost first; may be empty
+     * @param measures only with {@code grouped}
+     */
+    record Numbered(List<Group> groups, List<ColumnRef> columns, List<Measure> measures, boolean grouped,
+            boolean countLongTexts) implements Projection {
+
+        /** A group with the direction it is numbered in. */
+        public record Group(Dimension dimension, SortKey.Direction direction) {
+
+            public Group {
+                Objects.requireNonNull(dimension, "dimension");
+                Objects.requireNonNull(direction, "direction");
+            }
         }
+
+        public Numbered {
+            groups = List.copyOf(groups);
+            columns = List.copyOf(columns);
+            measures = List.copyOf(measures);
+            if (groups.isEmpty() && columns.isEmpty() && measures.isEmpty()) {
+                throw new IllegalArgumentException("a numbered projection needs a group, a column or a measure");
+            }
+            if (!grouped && !measures.isEmpty()) {
+                throw new IllegalArgumentException("measures need grouping");
+            }
+            for (ColumnRef column : columns) {
+                if (column.type() == DataType.UNKNOWN) {
+                    throw new IllegalArgumentException("cannot show or sort an UNKNOWN column: " + column.name());
+                }
+            }
+        }
+
+        /** Position in {@link #outputs()} of the first column or measure. */
+        public int firstValueOutput() {
+            return groups.size();
+        }
+
+        /** Position in {@link #outputs()} of the number of the first group. */
+        public int firstNumberOutput() {
+            return groups.size() + columns.size() + measures.size();
+        }
+
+        /** Position in {@link #outputs()} of the first count of long texts; the number of outputs if there are none. */
+        public int firstLongTextOutput() {
+            return firstNumberOutput() + groups.size();
+        }
+
+        /** The groups (from 0) that have a count of long texts, in the order of these outputs. */
+        public List<Integer> textGroups() {
+            return countLongTexts ? textDimensions(groups.stream().map(Group::dimension).toList()) : List.of();
+        }
+
+        @Override
+        public List<Output> outputs() {
+            List<Output> outputs = new ArrayList<>();
+            for (int i = 0; i < groups.size(); i++) {
+                outputs.add(groups.get(i).dimension().output("g" + i));
+            }
+            for (int i = 0; i < columns.size(); i++) {
+                outputs.add(columnOutput("c" + i, columns.get(i)));
+            }
+            for (int i = 0; i < measures.size(); i++) {
+                outputs.add(measures.get(i).output("m" + i));
+            }
+            for (int i = 0; i < groups.size(); i++) {
+                outputs.add(internalOutput("n" + i, groups.get(i).dimension()));
+            }
+            textGroups().forEach(i -> outputs.add(internalOutput("l" + i, groups.get(i).dimension())));
+            return outputs;
+        }
+    }
+
+    /** The dimensions (from 0) that are texts. */
+    private static List<Integer> textDimensions(List<Dimension> dimensions) {
+        return IntStream.range(0, dimensions.size())
+                .filter(i -> dimensions.get(i).column().type() == DataType.STRING).boxed().toList();
+    }
+
+    /** A rank or a count, about {@code dimension}. */
+    private static Output internalOutput(String key, Dimension dimension) {
+        return new Output(key, ColumnKind.COLUMN, dimension.column(), DataType.INTEGER, false, null, null);
+    }
+
+    private static Output columnOutput(String key, ColumnRef c) {
+        return new Output(key, ColumnKind.COLUMN, c, c.type(), c.tzAware(), null, null);
     }
 
     /** Plain columns, values as stored. */
@@ -175,8 +273,7 @@ public sealed interface Projection {
         public List<Output> outputs() {
             List<Output> outputs = new ArrayList<>(columns.size());
             for (int i = 0; i < columns.size(); i++) {
-                ColumnRef c = columns.get(i);
-                outputs.add(new Output("c" + i, ColumnKind.COLUMN, c, c.type(), c.tzAware(), null, null));
+                outputs.add(columnOutput("c" + i, columns.get(i)));
             }
             return outputs;
         }

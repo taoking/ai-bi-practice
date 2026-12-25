@@ -3,6 +3,7 @@ package org.aibi.query.result;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.io.StringWriter;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.sql.Timestamp;
@@ -12,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
+import tools.jackson.core.JsonGenerator;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.cfg.DateTimeFeature;
 import tools.jackson.databind.json.JsonMapper;
@@ -52,6 +54,20 @@ class QueryResultJsonTest {
         for (JsonMapper mapper : List.of(DEFAULT, OTHER)) {
             assertThat(rows(mapper, result)).isEqualTo(
                     "[[\"华东\",42,7802233.50,true,\"2025-12-31\",\"2026-01-01T00:00:00\",\"2025-12-31T23:59:59\",null]]");
+        }
+    }
+
+    /** The same form for values that are not in rows, such as the cells of a report. */
+    @Test
+    void aSingleValueIsWrittenAsInRows() {
+        List<Object> values = Arrays.asList("华东", 42L, new BigInteger("18446744073709551615"), new BigDecimal("1.50E-7"),
+                false, LocalDate.of(1, 1, 1), LocalDateTime.of(2026, 1, 1, 0, 0), null);
+        for (Object value : values) {
+            StringWriter written = new StringWriter();
+            try (JsonGenerator gen = DEFAULT.createGenerator(written)) {
+                RowsSerializer.writeCell(value, gen);
+            }
+            assertThat("[[" + written + "]]").isEqualTo(rows(DEFAULT, result(value)));
         }
     }
 

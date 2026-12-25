@@ -43,7 +43,19 @@ import org.aibi.datasource.session.ReadOnlySession;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.PivotLevel;
 import org.aibi.query.ir.Projection;
+import org.aibi.query.ir.ReportLevel;
+import org.aibi.query.ir.ReportLevels;
 import org.aibi.query.ir.Source;
+import org.aibi.query.request.QueryEntry;
+import org.aibi.query.request.ReportQuery;
+import org.aibi.query.result.Aggregation;
+import org.aibi.query.result.QueryRowsLimitDetails;
+import org.aibi.query.result.ReportRows;
+import org.aibi.query.result.ValueNotUniqueDetails;
+import org.aibi.query.spec.SortDirection;
+import org.aibi.query.spi.DatasetKind;
+import org.aibi.query.spi.DatasetLookup;
+import org.aibi.query.spi.FieldRole;
 import org.aibi.query.sql.render.RenderedSql;
 import org.aibi.query.sqlguard.SqlGuard;
 import org.junit.jupiter.api.Test;
@@ -435,6 +447,8 @@ class QueryExecutorTest {
         final Connection connection = mock(Connection.class);
         final Statement settings = mock(Statement.class);
         final List<PivotStatement> statements;
+        final List<ReportStatement> reportStatements;
+        final List<Integer> columnCounts;
         final List<PreparedStatement> prepared = new ArrayList<>();
         final List<Integer> progress = new ArrayList<>();
         final Map<Integer, Integer> rows = new HashMap<>();
@@ -448,9 +462,21 @@ class QueryExecutorTest {
         }
 
         FakePivot(int measures, boolean countLongTexts) throws SQLException {
-            List<PivotLevel> levels = PivotMatcherTest.levels(1, 1, 10, measures, countLongTexts);
+            this(PivotMatcherTest.levels(1, 1, 10, measures, countLongTexts), List.of());
+        }
+
+        /** The statements of a report. */
+        FakePivot(List<ReportLevel> levels) throws SQLException {
+            this(List.of(), levels);
+        }
+
+        private FakePivot(List<PivotLevel> levels, List<ReportLevel> reportLevels) throws SQLException {
             statements = IntStream.range(0, levels.size()).mapToObj(i -> new PivotStatement(levels.get(i),
                     new RenderedSql("level " + (i + 1), List.of()))).toList();
+            reportStatements = IntStream.range(0, reportLevels.size()).mapToObj(i -> new ReportStatement(
+                    reportLevels.get(i), new RenderedSql("level " + (i + 1), List.of()))).toList();
+            columnCounts = Stream.concat(levels.stream().map(l -> l.projection().outputs().size()),
+                    reportLevels.stream().map(l -> l.projection().outputs().size())).toList();
             when(connection.getAutoCommit()).thenReturn(false);
             when(connection.createStatement()).thenReturn(settings);
             when(connection.prepareStatement(anyString())).thenAnswer(call -> {
@@ -462,7 +488,7 @@ class QueryExecutorTest {
         private PreparedStatement prepare(int number) throws SQLException {
             PreparedStatement statement = mock(PreparedStatement.class);
             ResultSetMetaData meta = mock(ResultSetMetaData.class);
-            when(meta.getColumnCount()).thenReturn(statements.get(number - 1).level().projection().outputs().size());
+            when(meta.getColumnCount()).thenReturn(columnCounts.get(number - 1));
             ResultSet rs = mock(ResultSet.class);
             when(rs.getMetaData()).thenReturn(meta);
             int[] read = {0};
@@ -599,6 +625,121 @@ class QueryExecutorTest {
                     });
             assertThatThrownBy(() -> runPivot(fake, TIMEOUT, Role.ADMIN, SQL_DATASET))
                     .isInstanceOf(ApiException.class).hasMessageContaining("leak");
+            assertThat(fake.progress).endsWith(number);
+        }
+    }
+
+    // ---- several statements for a report (架构 §2.6.7) ------------------------------------------------------------------
+
+    /** A total, a total per region and a value that must be unique per region; at most 10 rows each. */
+    private static FakePivot fakeReport() throws SQLException {
+        List<ReportQuery.Measure> count = List.of(new ReportQuery.Measure("m", 1, Aggregation.COUNT));
+        DatasetLookup.Dataset dataset = new DatasetLookup.Dataset(9, 3, DatasetKind.TABLE, "s", "t", null, List.of(
+                new DatasetLookup.Field(1, "region", 1, DataType.INTEGER, false, "region", FieldRole.DIMENSION, null, false)));
+        ReportQuery request = new ReportQuery(QueryEntry.REPORT_DATA, 9, List.of(), REPORT_GROUPS,
+                List.of(new ReportQuery.Aggregates(List.of(), count), new ReportQuery.Aggregates(List.of("r"), count),
+                        new ReportQuery.UniqueValue(List.of("r"), "cell", 1)), false);
+        FakePivot fake = new FakePivot(ReportLevels.of(request, dataset.fields(),
+                ReportLevels.base(request, dataset, new Source.Table("s", "t"), 10), false));
+        fake.cellNumber = 1L;
+        fake.rows.put(1, 1);
+        return fake;
+    }
+
+    private static final List<ReportQuery.Group> REPORT_GROUPS = List.of(
+            new ReportQuery.Group("r", 1, null, SortDirection.ASC));
+
+    ReportRows runReport(FakePivot fake, Duration timeout, Role role, Source source) throws SQLException {
+        doReturn(fake.connection).when(pools).borrow(3);
+        return executor.executeReport(HANDLE, fake.reportStatements, REPORT_GROUPS, timeout, role, source,
+                fake.progress::add);
+    }
+
+    @Test
+    void aReportRunsAllStatementsInOneSnapshotOnOneConnection() throws SQLException {
+        FakePivot fake = fakeReport();
+        fake.rows.put(2, 1);
+        fake.rows.put(3, 1);
+
+        ReportRows result = runReport(fake, TIMEOUT, Role.EDITOR, TABLE);
+
+        assertThat(result.levels()).extracting(l -> l.rows().size()).containsExactly(1, 1, 1);
+        assertThat(result.groupValues().get("r")).containsExactly(1L);
+        assertThat(fake.progress).containsExactly(1, 2, 3, 0);
+        verify(pools, times(1)).borrow(3);
+        verify(fake.settings, times(1)).execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+        verify(fake.connection, times(1)).rollback();
+        verify(fake.connection, times(1)).close();
+        assertThat(fake.prepared).hasSize(3);
+        for (PreparedStatement statement : fake.prepared) {
+            verify(statement).setMaxRows(11);
+            verify(statement).close();
+        }
+    }
+
+    @Test
+    void theStatementsOfAReportShareOneTimeout() throws SQLException {
+        FakePivot fake = fakeReport();
+        fake.millisPerStatement = 700;
+
+        assertThatThrownBy(() -> runReport(fake, Duration.ofMillis(1300), Role.VIEWER, SQL_DATASET))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.QUERY_TIMEOUT);
+                    assertThat(e.details()).isEqualTo(new QueryTimeoutDetails(2));
+                });
+
+        // 1.3 and 0.6 seconds left, rounded up, + 2; none for the third.
+        verify(fake.prepared.get(0)).setQueryTimeout(4);
+        verify(fake.prepared.get(1)).setQueryTimeout(3);
+        assertThat(fake.prepared).hasSize(2);
+        assertThat(fake.progress).containsExactly(1, 2, 3);
+    }
+
+    @Test
+    void aReportStopsAtTheFirstStatementWithTooManyRowsOrAValueThatIsNotUnique() throws SQLException {
+        FakePivot tooMany = fakeReport();
+        tooMany.rows.put(2, 11);
+        assertThatThrownBy(() -> runReport(tooMany, TIMEOUT, Role.VIEWER, TABLE)).isInstanceOfSatisfying(ApiException.class,
+                e -> assertThat(e.details()).isEqualTo(new QueryRowsLimitDetails(10)));
+        assertThat(tooMany.prepared).hasSize(2);
+        assertThat(tooMany.progress).containsExactly(1, 2);
+        verify(tooMany.connection).rollback();
+
+        FakePivot notUnique = fakeReport();
+        notUnique.rows.put(2, 1);
+        notUnique.rows.put(3, 2);
+        assertThatThrownBy(() -> runReport(notUnique, TIMEOUT, Role.VIEWER, TABLE)).isInstanceOfSatisfying(ApiException.class,
+                e -> assertThat(e.details()).isEqualTo(new ValueNotUniqueDetails("cell")));
+        assertThat(notUnique.progress).containsExactly(1, 2, 3);
+    }
+
+    @Test
+    void levelsOfAReportThatDoNotFitAreAboutNoStatementInParticular() throws SQLException {
+        FakePivot fake = fakeReport();
+        fake.rows.put(2, 1);
+
+        assertThatThrownBy(() -> runReport(fake, TIMEOUT, Role.VIEWER, TABLE)).isInstanceOf(ApiException.class)
+                .hasMessage("查询期间数据发生了变化，小计对不上，请重试");
+        assertThat(fake.progress).containsExactly(1, 2, 3, 0);
+    }
+
+    @Test
+    void theErrorOfEveryStatementOfAReportIsRedacted() throws SQLException {
+        for (int number = 1; number <= 3; number++) {
+            FakePivot fake = fakeReport();
+            fake.failures.put(number, new SQLException("ERROR: column \"leak\" does not exist", "42703"));
+
+            for (Source source : List.of(TABLE, SQL_DATASET)) {
+                assertThatThrownBy(() -> runReport(fake, TIMEOUT, Role.VIEWER, source))
+                        .isInstanceOfSatisfying(ApiException.class, e -> {
+                            assertThat(e.getMessage()).isEqualTo("报表取数失败，请联系报表所有者");
+                            assertThat(e.details()).isNull();
+                        });
+            }
+            assertThatThrownBy(() -> runReport(fake, TIMEOUT, Role.EDITOR, SQL_DATASET)).isInstanceOf(ApiException.class)
+                    .hasMessage("SQL 数据集查询失败（数据库错误码 42703），请联系管理员处理");
+            assertThatThrownBy(() -> runReport(fake, TIMEOUT, Role.ADMIN, SQL_DATASET)).isInstanceOf(ApiException.class)
+                    .hasMessageContaining("leak");
             assertThat(fake.progress).endsWith(number);
         }
     }

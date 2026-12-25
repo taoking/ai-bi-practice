@@ -70,8 +70,8 @@ public final class RowsSerializer extends StdSerializer<List<List<Object>>> {
         };
     }
 
-    /** Writes one cell as {@link RowsSerializer} describes. */
-    static void writeCell(Object cell, JsonGenerator gen) {
+    /** Writes one value as {@link RowsSerializer} describes; also for values outside of rows, such as a report's cells. */
+    public static void writeCell(Object cell, JsonGenerator gen) {
         switch (cell) {
             case null -> gen.writeNull();
             case String s -> gen.writeString(s);

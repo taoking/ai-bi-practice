@@ -24,6 +24,9 @@ public record ReportQuery(QueryEntry entry, long datasetId, List<Filter> filters
 
     public ReportQuery {
         Objects.requireNonNull(entry, "entry");
+        if (entry != QueryEntry.REPORT_PREVIEW && entry != QueryEntry.REPORT_DATA) {
+            throw new IllegalArgumentException("ReportQuery does not support entry " + entry);
+        }
         filters = List.copyOf(filters);
         groups = List.copyOf(groups);
         levels = List.copyOf(levels);

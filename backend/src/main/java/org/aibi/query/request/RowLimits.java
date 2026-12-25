@@ -23,9 +23,10 @@ public final class RowLimits {
 
     /**
      * The default of an entry whose default does not depend on the request. Chart entries depend on the chart
-     * type ({@link #CHART}, {@link #PIE}, {@link #KPI}) and have none here.
+     * type ({@link #CHART}, {@link #PIE}, {@link #KPI}) and have none here; neither have reports.
      *
-     * @throws IllegalArgumentException for {@code CHART_PREVIEW}, {@code CHART_DATA}, {@code DASHBOARD_CHART_DATA}
+     * @throws IllegalArgumentException for {@code CHART_PREVIEW}, {@code CHART_DATA}, {@code DASHBOARD_CHART_DATA},
+     *                                  {@code REPORT_PREVIEW}, {@code REPORT_DATA}
      */
     public static int defaultFor(QueryEntry entry) {
         return switch (entry) {
@@ -35,6 +36,8 @@ public final class RowLimits {
             case SQL_FIELD_INFERENCE -> 0;
             case CHART_PREVIEW, CHART_DATA, DASHBOARD_CHART_DATA ->
                     throw new IllegalArgumentException("the default of " + entry + " depends on the chart type");
+            // Always BI_QUERY_MAX_ROWS, and never truncated (架构 §2.6.7).
+            case REPORT_PREVIEW, REPORT_DATA -> throw new IllegalArgumentException(entry + " has no default");
         };
     }
 

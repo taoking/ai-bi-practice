@@ -12,12 +12,23 @@ import org.aibi.common.security.Role;
  * @param chartId     optional saved chart ID ({@code CHART_DATA}, {@code DASHBOARD_CHART_DATA}); {@code null} when none
  * @param dashboardId optional dashboard ID ({@code DASHBOARD_CHART_DATA}, {@code DASHBOARD_FILTER_VALUES});
  *                    {@code null} when none
+ * @param reportId    optional saved report ID ({@code REPORT_PREVIEW}, {@code REPORT_DATA}); {@code null} when none
  */
-public record QueryContext(long userId, Role role, QueryEntry entry, Long chartId, Long dashboardId) {
+public record QueryContext(long userId, Role role, QueryEntry entry, Long chartId, Long dashboardId, Long reportId) {
 
     public QueryContext {
         Objects.requireNonNull(role, "role");
         Objects.requireNonNull(entry, "entry");
+    }
+
+    /** For charts and dashboards. */
+    public QueryContext(long userId, Role role, QueryEntry entry, Long chartId, Long dashboardId) {
+        this(userId, role, entry, chartId, dashboardId, null);
+    }
+
+    /** For a report; {@code reportId} is {@code null} for a preview. */
+    public static QueryContext ofReport(long userId, Role role, QueryEntry entry, Long reportId) {
+        return new QueryContext(userId, role, entry, null, null, reportId);
     }
 
     /** Backward-compatible constructor when no chart or dashboard ID applies. */

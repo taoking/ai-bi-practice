@@ -128,7 +128,8 @@ public final class SpecToIr {
         return new Condition.And(conditions);
     }
 
-    private static Condition toCondition(DatasetLookup.Field field, FilterOperator operator, List<Object> values) {
+    /** @param values checked by {@link SpecValidator#checkSingleFilter} or its equivalent for charts */
+    static Condition toCondition(DatasetLookup.Field field, FilterOperator operator, List<Object> values) {
         ColumnRef col = columnRef(field);
         if (operator == FilterOperator.IS_NULL) {
             return new Condition.IsNull(col, false);
@@ -356,7 +357,7 @@ public final class SpecToIr {
         return spec instanceof ChartSpec.Table table && table.mode() == TableMode.DETAIL;
     }
 
-    private static ColumnRef columnRef(DatasetLookup.Field field) {
+    static ColumnRef columnRef(DatasetLookup.Field field) {
         return new ColumnRef(field.columnName(), field.dataType(), field.tzAware());
     }
 }

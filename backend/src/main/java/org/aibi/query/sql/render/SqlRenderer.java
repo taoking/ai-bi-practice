@@ -38,13 +38,13 @@ public final class SqlRenderer {
     public static RenderedSql render(Select select, Dialect dialect) {
         List<Object> params = new ArrayList<>();
         StringBuilder sql = new StringBuilder("SELECT ");
-        sql.append(expressions(select.projections(), dialect));
+        sql.append(expressions(select.projections(), !select.groupBy().isEmpty(), dialect));
         sql.append(" FROM ").append(from(select.from(), dialect));
         if (select.hasWhere()) {
             sql.append(" WHERE ").append(predicate(select.where(), dialect, params));
         }
         if (!select.groupBy().isEmpty()) {
-            sql.append(" GROUP BY ").append(expressions(select.groupBy(), dialect));
+            sql.append(" GROUP BY ").append(expressions(select.groupBy(), true, dialect));
         }
         if (!select.orderBy().isEmpty()) {
             StringJoiner order = new StringJoiner(", ", " ORDER BY ", "");
@@ -75,13 +75,19 @@ public final class SqlRenderer {
         return new RenderedSql(sql, params);
     }
 
-    private static String expressions(List<Expr> exprs, Dialect dialect) {
+    private static String expressions(List<Expr> exprs, boolean grouped, Dialect dialect) {
         StringJoiner joined = new StringJoiner(", ");
-        exprs.forEach(e -> joined.add(expression(e, dialect)));
+        exprs.forEach(e -> joined.add(expression(e, grouped, dialect)));
         return joined.toString();
     }
 
+    /** An expression of a statement with GROUP BY; only a rank is written differently without. */
     static String expression(Expr expr, Dialect dialect) {
+        return expression(expr, true, dialect);
+    }
+
+    /** @param grouped whether the statement has a GROUP BY, which a rank then orders by an expression of */
+    private static String expression(Expr expr, boolean grouped, Dialect dialect) {
         return switch (expr) {
             case Expr.Column column -> dialect.quoteIdentifier(column.name());
             case Expr.AllColumns ignored -> "*";
@@ -96,8 +102,8 @@ public final class SqlRenderer {
                     case COUNT_DISTINCT -> "COUNT(DISTINCT " + argument + ")";
                 };
             }
-            // Select only accepts ranks over a GROUP BY expression.
-            case Expr.DenseRank rank -> "DENSE_RANK() OVER (ORDER BY " + orderKey(rank.key(), true, dialect) + ")";
+            // Select only accepts ranks over a GROUP BY expression if there is one.
+            case Expr.DenseRank rank -> "DENSE_RANK() OVER (ORDER BY " + orderKey(rank.key(), grouped, dialect) + ")";
             case Expr.LongTextCount count -> "COUNT(CASE WHEN CHAR_LENGTH(" + expression(count.key(), dialect) + ") > "
                     + count.maxLength() + " THEN 1 END) OVER ()";
             case Expr.TimeBucket bucket -> dialect.renderTimeBucket(expression(bucket.column(), dialect), bucket.grain());

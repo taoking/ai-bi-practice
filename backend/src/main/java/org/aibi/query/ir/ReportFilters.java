@@ -33,8 +33,7 @@ public final class ReportFilters {
      *         first of them gets {@code VALUE_COUNT}
      */
     public static List<FilterProblem> check(Collection<DatasetLookup.Field> fields, List<ReportQuery.Filter> filters) {
-        Map<Long, DatasetLookup.Field> fieldsById = fields.stream()
-                .collect(Collectors.toMap(DatasetLookup.Field::id, Function.identity()));
+        Map<Long, DatasetLookup.Field> fieldsById = byId(fields);
         List<FilterProblem> problems = new ArrayList<>();
         for (int i = 0; i < filters.size(); i++) {
             ReportQuery.Filter filter = filters.get(i);
@@ -46,6 +45,26 @@ public final class ReportFilters {
             check(i, filter, fieldsById.get(filter.fieldId())).ifPresent(problems::add);
         }
         return List.copyOf(problems);
+    }
+
+    /**
+     * The WHERE of filters that {@link #check} finds nothing wrong with.
+     *
+     * @throws IllegalStateException when it does: whoever makes the request has to check them first
+     */
+    public static Condition condition(Collection<DatasetLookup.Field> fields, List<ReportQuery.Filter> filters) {
+        List<FilterProblem> problems = check(fields, filters);
+        if (!problems.isEmpty()) {
+            throw new IllegalStateException("unchecked report filter: " + problems.getFirst());
+        }
+        Map<Long, DatasetLookup.Field> fieldsById = byId(fields);
+        List<Condition> conditions = filters.stream()
+                .map(f -> SpecToIr.toCondition(fieldsById.get(f.fieldId()), f.operator(), values(f))).toList();
+        return conditions.size() == 1 ? conditions.getFirst() : new Condition.And(conditions);
+    }
+
+    static Map<Long, DatasetLookup.Field> byId(Collection<DatasetLookup.Field> fields) {
+        return fields.stream().collect(Collectors.toMap(DatasetLookup.Field::id, Function.identity()));
     }
 
     private static Optional<FilterProblem> check(int index, ReportQuery.Filter filter, DatasetLookup.Field field) {

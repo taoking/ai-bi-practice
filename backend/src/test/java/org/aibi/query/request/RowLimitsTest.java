@@ -35,6 +35,13 @@ class RowLimitsTest {
         assertThatThrownBy(() -> RowLimits.defaultFor(entry)).isInstanceOf(IllegalArgumentException.class);
     }
 
+    /** Every query of a report has {@code BI_QUERY_MAX_ROWS} as its limit. */
+    @ParameterizedTest
+    @EnumSource(value = QueryEntry.class, names = {"REPORT_PREVIEW", "REPORT_DATA"})
+    void reportsHaveNoDefault(QueryEntry entry) {
+        assertThatThrownBy(() -> RowLimits.defaultFor(entry)).isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test
     void aDefaultAboveTheMaximumIsLoweredToIt() {
         assertThat(RowLimits.capped(RowLimits.PREVIEW, 10000)).isEqualTo(100);

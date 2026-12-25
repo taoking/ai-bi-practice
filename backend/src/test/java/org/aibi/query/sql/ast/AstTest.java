@@ -60,25 +60,39 @@ class AstTest {
     }
 
     @Test
-    void ranksOnlyOrderByAGroupByExpressionAndAreNotAggregated() {
+    void ranksOnlyOrderByAGroupByOrSelectedExpressionAndAreNotAggregated() {
         Expr rank = new Expr.DenseRank(new OrderItem(REGION, OrderItem.Direction.ASC));
 
         assertThat(new Select(List.of(REGION, rank), ORDERS, NONE, List.of(REGION), List.of(), OptionalInt.empty())
                 .projections()).containsExactly(REGION, rank);
-        assertThatThrownBy(() -> new Select(List.of(REGION, rank), ORDERS, NONE, List.of(), List.of(),
-                OptionalInt.empty())).isInstanceOf(IllegalArgumentException.class);
+        assertOnlyNumbersWhatIsGroupedOrSelected(rank);
         assertThatThrownBy(() -> new Expr.Aggregate(Aggregation.MAX, rank)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
-    void longTextsAreOnlyCountedForAGroupByExpressionAndNotAggregated() {
+    void longTextsAreOnlyCountedForAGroupByOrSelectedExpressionAndNotAggregated() {
         Expr count = new Expr.LongTextCount(REGION, 256);
 
         assertThat(new Select(List.of(REGION, count), ORDERS, NONE, List.of(REGION), List.of(), OptionalInt.empty())
                 .projections()).containsExactly(REGION, count);
-        assertThatThrownBy(() -> new Select(List.of(REGION, count), ORDERS, NONE, List.of(), List.of(),
-                OptionalInt.empty())).isInstanceOf(IllegalArgumentException.class);
+        assertOnlyNumbersWhatIsGroupedOrSelected(count);
         assertThatThrownBy(() -> new Expr.Aggregate(Aggregation.MAX, count)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** @param window a window function over the region */
+    private static void assertOnlyNumbersWhatIsGroupedOrSelected(Expr window) {
+        Expr city = new Expr.Column("city");
+        Expr count = new Expr.Aggregate(Aggregation.COUNT, city);
+        // Without grouping: the rows of the statement, by a column that is selected.
+        assertThat(new Select(List.of(REGION, city, window), ORDERS, NONE, List.of(), List.of(), OptionalInt.empty())
+                .projections()).contains(window);
+        assertThatThrownBy(() -> new Select(List.of(city, window), ORDERS, NONE, List.of(), List.of(),
+                OptionalInt.empty())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Select(List.of(REGION, city, window), ORDERS, NONE, List.of(city), List.of(),
+                OptionalInt.empty())).isInstanceOf(IllegalArgumentException.class);
+        // An aggregate makes one group of all rows.
+        assertThatThrownBy(() -> new Select(List.of(REGION, count, window), ORDERS, NONE, List.of(), List.of(),
+                OptionalInt.empty())).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
