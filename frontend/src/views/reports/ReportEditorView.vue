@@ -131,6 +131,7 @@ const datasetLoadingIds = ref<Set<number>>(new Set())
 const datasetNotGrantedIds = ref<Set<number>>(new Set())
 const datasetErrors = ref<Map<number, ReportViewError>>(new Map())
 const datasetControllers = new Map<number, AbortController>()
+const editorSessionKey = ref(0)
 
 // ---- Preview state ----
 
@@ -271,7 +272,8 @@ async function fetchDatasetFields(datasetId: number, force = false): Promise<voi
     !force &&
     (datasetsById.value.has(datasetId) ||
       datasetLoadingIds.value.has(datasetId) ||
-      datasetNotGrantedIds.value.has(datasetId))
+      datasetNotGrantedIds.value.has(datasetId) ||
+      datasetErrors.value.has(datasetId))
   ) {
     return
   }
@@ -327,15 +329,22 @@ async function fetchDatasetFields(datasetId: number, force = false): Promise<voi
   }
 }
 
+const sourceDatasetIdsKey = computed(() =>
+  Array.isArray(template.value?.sources)
+    ? template.value.sources
+        .map((s) => s.datasetId)
+        .filter((id): id is number => typeof id === 'number')
+        .join(',')
+    : '',
+)
+
 watch(
-  () =>
-    Array.isArray(template.value?.sources)
-      ? template.value.sources.map((s) => s.datasetId).filter((id): id is number => typeof id === 'number')
-      : [],
-  (datasetIds) => {
-    if (!canRenderGrid.value && !loading.value) return
-    for (const id of datasetIds) {
-      void fetchDatasetFields(id)
+  () => [sourceDatasetIdsKey.value, canRenderGrid.value] as const,
+  ([key, renderable]) => {
+    if ((!renderable && !loading.value) || key === '') return
+    for (const part of key.split(',')) {
+      const id = Number(part)
+      if (Number.isInteger(id)) void fetchDatasetFields(id)
     }
   },
   { immediate: true },
@@ -364,7 +373,6 @@ async function runPreview(): Promise<void> {
 
   previewing.value = true
   previewError.value = null
-  previewStale.value = false
   try {
     const canonical = canonicalizeTemplate(template.value)
     const rendered = await previewReport({ template: canonical }, c.signal)
@@ -412,6 +420,7 @@ function resetTransientState(): void {
 }
 
 function initNewReport(): void {
+  editorSessionKey.value += 1
   saveSeq += 1
   saving.value = false
   resetTransientState()
@@ -444,6 +453,7 @@ async function load(): Promise<void> {
     return
   }
 
+  editorSessionKey.value += 1
   saveSeq += 1
   saving.value = false
   resetTransientState()
@@ -601,7 +611,11 @@ function onDeleteColumn(column: number): void {
 
 function onAddSource(payload: { name: string; datasetId: number }): void {
   if (editingDisabled.value) return
-  applySourceMutation(addSource(template.value, payload, selection.value))
+  const res = addSource(template.value, payload, selection.value)
+  applySourceMutation(res)
+  if (!res.blockedReason && datasetErrors.value.has(payload.datasetId)) {
+    void fetchDatasetFields(payload.datasetId, true)
+  }
 }
 
 function onRenameSource(sourceId: string, name: string): void {
@@ -611,7 +625,11 @@ function onRenameSource(sourceId: string, name: string): void {
 
 function onChangeSourceDataset(sourceId: string, datasetId: number): void {
   if (editingDisabled.value) return
-  applySourceMutation(changeSourceDataset(template.value, sourceId, datasetId, selection.value))
+  const res = changeSourceDataset(template.value, sourceId, datasetId, selection.value)
+  applySourceMutation(res)
+  if (!res.blockedReason && datasetErrors.value.has(datasetId)) {
+    void fetchDatasetFields(datasetId, true)
+  }
 }
 
 function onRemoveSource(sourceId: string): void {
@@ -1139,6 +1157,7 @@ function openView(): void {
             :dataset-loading-ids="datasetLoadingIds"
             :dataset-not-granted-ids="datasetNotGrantedIds"
             :dataset-errors="datasetErrors"
+            :session-key="editorSessionKey"
             @add-source="onAddSource"
             @rename-source="onRenameSource"
             @change-dataset="onChangeSourceDataset"

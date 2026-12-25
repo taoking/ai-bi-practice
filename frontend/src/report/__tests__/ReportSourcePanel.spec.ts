@@ -148,15 +148,90 @@ describe('ReportSourcePanel (#537)', () => {
     const valInput = wrapper.get('input[data-test="filter-value-input"]')
     expect((valInput.element as HTMLInputElement).value).toBe('华东')
 
+    // Add a new filter by selecting a DATE field (order_date = 102)
+    const addSelect = wrapper
+      .findAllComponents({ name: 'ElSelect' })
+      .find((c) => c.attributes('data-test') === 'add-source-filter-select')!
+    addSelect.vm.$emit('update:modelValue', 102)
+    await flushPromises()
+    expect(wrapper.emitted('update-filters')![0]).toEqual([
+      's1',
+      [
+        { fieldId: 104, operator: 'EQ', values: ['华东'] },
+        { fieldId: 102, operator: 'EQ', values: [] },
+      ],
+    ])
+
     // Update filter value -> emits update-filters
     await valInput.setValue('华南')
-    const emitted = wrapper.emitted('update-filters')
-    expect(emitted).toBeTruthy()
-    expect(emitted![0]).toEqual(['s1', [{ fieldId: 104, operator: 'EQ', values: ['华南'] }]])
+    expect(wrapper.emitted('update-filters')![1]).toEqual([
+      's1',
+      [{ fieldId: 104, operator: 'EQ', values: ['华南'] }],
+    ])
 
     // Remove filter
     await wrapper.get('[data-test="remove-source-filter"]').trigger('click')
-    expect(wrapper.emitted('update-filters')![1]).toEqual(['s1', []])
+    expect(wrapper.emitted('update-filters')![2]).toEqual(['s1', []])
+
+    // At 20 filters: add-filter select is disabled and blocks adding a 21st filter
+    const fullTpl: ReportTemplate = {
+      ...tpl,
+      sources: [
+        {
+          id: 's1',
+          name: '订单',
+          datasetId: 1,
+          filters: Array.from({ length: 20 }, () => ({ fieldId: 104, operator: 'EQ' as const, values: ['华东'] })),
+        },
+      ],
+    }
+    await wrapper.setProps({ template: fullTpl })
+    await flushPromises()
+    expect(wrapper.text()).toContain('固定筛选条件（20/20）')
+    const fullAddSelect = wrapper
+      .findAllComponents({ name: 'ElSelect' })
+      .find((c) => c.attributes('data-test') === 'add-source-filter-select')!
+    expect(fullAddSelect.props('disabled')).toBe(true)
+    expect(fullAddSelect.props('placeholder')).toContain('已达筛选上限（20 条）')
+    const prevEmitCount = wrapper.emitted('update-filters')!.length
+    fullAddSelect.vm.$emit('update:modelValue', 102)
+    await flushPromises()
+    expect(wrapper.emitted('update-filters')!).toHaveLength(prevEmitCount)
+  })
+
+  it('restores default dataset list after a non-empty remote search and resets add-source form when sessionKey changes', async () => {
+    const emptyTpl: ReportTemplate = { templateVersion: 1, rowCount: 5, columnCount: 5, sources: [], cells: [] }
+    mountPanel(emptyTpl, { datasetsById: new Map() })
+
+    await wrapper.get('[data-test="add-source-btn"]').trigger('click')
+    await flushPromises()
+    expect(datasetApi.listDatasets).toHaveBeenCalledTimes(1)
+
+    // User searches for a keyword with no match
+    datasetApi.listDatasets.mockResolvedValueOnce({ items: [], page: 1, size: 100, total: 0 })
+    const select = wrapper
+      .findAllComponents({ name: 'ElSelect' })
+      .find((c) => c.attributes('data-test') === 'new-source-dataset-select')!
+    const remoteMethod = select.props('remoteMethod') as (q: string) => void
+    remoteMethod('不存在')
+    await flushPromises()
+    expect(datasetApi.listDatasets).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: '不存在' }),
+      expect.any(AbortSignal),
+    )
+
+    // Closing and reopening the dropdown refetches default list because lastQuery was non-empty
+    select.vm.$emit('visible-change', true)
+    await flushPromises()
+    expect(datasetApi.listDatasets).toHaveBeenCalledTimes(3)
+    expect(datasetApi.listDatasets.mock.calls[2][0]).not.toHaveProperty('q')
+
+    // Switching report context (sessionKey changes) closes transient add-source form
+    expect(wrapper.find('[data-test="add-source-form"]').exists()).toBe(true)
+    await wrapper.setProps({ sessionKey: 2 })
+    await flushPromises()
+    expect(wrapper.find('[data-test="add-source-form"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="source-empty"]').exists()).toBe(true)
   })
 
   it('renders NotGrantedNotice in place when source dataset is not granted and still allows deleting the source', async () => {

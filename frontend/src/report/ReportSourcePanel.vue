@@ -40,14 +40,19 @@ import {
 
 const DATASET_PAGE_SIZE = 100
 
-const props = defineProps<{
-  template: ReportTemplate
-  readonly: boolean
-  datasetsById: ReadonlyMap<number, Dataset>
-  datasetLoadingIds: ReadonlySet<number>
-  datasetNotGrantedIds: ReadonlySet<number>
-  datasetErrors: ReadonlyMap<number, ReportViewError>
-}>()
+const props = withDefaults(
+  defineProps<{
+    template: ReportTemplate
+    readonly: boolean
+    datasetsById: ReadonlyMap<number, Dataset>
+    datasetLoadingIds: ReadonlySet<number>
+    datasetNotGrantedIds: ReadonlySet<number>
+    datasetErrors: ReadonlyMap<number, ReportViewError>
+    /** Changes when switching between reports so transient add-source form state resets cleanly. */
+    sessionKey?: string | number
+  }>(),
+  { sessionKey: '' },
+)
 
 const emit = defineEmits<{
   'add-source': [payload: { name: string; datasetId: number }]
@@ -65,6 +70,7 @@ const datasetsLoading = ref(false)
 const datasetsLoaded = ref(false)
 const picker = usePickerState('数据集')
 const { showGrantedOnly, noDataText } = picker
+let lastQuery = ''
 let searchController: AbortController | null = null
 
 onBeforeUnmount(() => {
@@ -86,6 +92,7 @@ async function searchDatasets(q = ''): Promise<void> {
     if (searchController !== c) return
     datasets.value = page.items
     datasetsLoaded.value = true
+    lastQuery = query
     picker.succeeded(query, page.total)
   } catch (e) {
     if (searchController !== c || isAbortError(e)) return
@@ -97,7 +104,8 @@ async function searchDatasets(q = ''): Promise<void> {
 }
 
 function onPickerVisibleChange(visible: boolean): void {
-  if (visible && !datasetsLoaded.value && !datasetsLoading.value) {
+  if (!visible) return
+  if ((!datasetsLoaded.value || lastQuery !== '') && !datasetsLoading.value) {
     void searchDatasets('')
   }
 }
@@ -107,6 +115,15 @@ function onPickerVisibleChange(visible: boolean): void {
 const addingSource = ref(false)
 const newSourceName = ref('')
 const newSourceDatasetId = ref<number | undefined>(undefined)
+
+watch(
+  () => props.sessionKey,
+  () => {
+    addingSource.value = false
+    newSourceName.value = ''
+    newSourceDatasetId.value = undefined
+  },
+)
 
 const newSourceNameError = computed(() => {
   if (!addingSource.value) return null
@@ -127,7 +144,7 @@ function openAddSource(): void {
   addingSource.value = true
   newSourceName.value = ''
   newSourceDatasetId.value = undefined
-  if (!datasetsLoaded.value && !datasetsLoading.value) {
+  if ((!datasetsLoaded.value || lastQuery !== '') && !datasetsLoading.value) {
     void searchDatasets('')
   }
 }
@@ -598,6 +615,11 @@ function formatFallbackFilter(filter: ReportFilter): string {
                   :key="f.id"
                   :value="f.id"
                   :label="f.displayName"
+                />
+                <el-option
+                  v-if="!selectableFieldsFor(activeFields, filter.fieldId).some((f) => f.id === filter.fieldId)"
+                  :value="filter.fieldId"
+                  :label="`字段 #${filter.fieldId}`"
                 />
               </el-select>
               <span

@@ -16,9 +16,11 @@ import {
   updateCellLeftParent,
   updateDetailSorts,
   updateGroupOptions,
+  updateSourceFilters,
   updateSourceName,
   updateTextCellValue,
   usableReportFields,
+  MAX_SOURCE_FILTERS,
 } from '../templateOps'
 
 const FIELDS: DatasetField[] = [
@@ -96,6 +98,30 @@ describe('templateOps: field filtering, source lifecycle & filter editing', () =
     expect(removed.template.sources).toEqual([])
     expect(removed.removedCellCoords).toEqual(['A3'])
     expect(removed.resetParents).toHaveLength(1)
+  })
+
+  it('enforces the 20-filter limit in addSourceFilter and updateSourceFilters', () => {
+    let tpl = addSource(createEmptyTemplate(4, 4), { name: '订单', datasetId: 1 }, { row: 1, column: 1 }).template
+    const twentyFilters = Array.from({ length: MAX_SOURCE_FILTERS }, () => ({
+      fieldId: 104,
+      operator: 'EQ' as const,
+      values: ['华东'],
+    }))
+    const filled = updateSourceFilters(tpl, 's1', twentyFilters, { row: 1, column: 1 })
+    expect(filled.blockedReason).toBeUndefined()
+    tpl = filled.template
+    expect(tpl.sources[0].filters).toHaveLength(MAX_SOURCE_FILTERS)
+
+    // 21st filter is blocked by both addSourceFilter and updateSourceFilters
+    expect(addSourceFilter(tpl, 's1', FIELDS[2], { row: 1, column: 1 }).blockedReason).toContain(
+      `最多配置 ${MAX_SOURCE_FILTERS} 条`,
+    )
+    expect(
+      updateSourceFilters(tpl, 's1', [...twentyFilters, { fieldId: 104, operator: 'EQ', values: [] }], {
+        row: 1,
+        column: 1,
+      }).blockedReason,
+    ).toContain(`最多配置 ${MAX_SOURCE_FILTERS} 条`)
   })
 })
 
@@ -182,5 +208,44 @@ describe('templateOps: cell bindings, detail sorts, expand, leftParent and displ
     expect(res.resetParents).toHaveLength(1)
     expect(res.resetParents[0].cellLabel).toBe('E4')
     expect(res.template.cells.find((c) => c.row === 4 && c.column === 5)?.leftParent).toEqual({ mode: 'AUTO' })
+  })
+
+  it('does not borrow defaults.field type when switching kind of a cell with a different or dangling fieldId', () => {
+    // Existing VALUE cell points to dangling/unmatched fieldId 999 while defaults.field is DATE (102)
+    const tpl: ReportTemplate = {
+      templateVersion: 1,
+      rowCount: 4,
+      columnCount: 4,
+      sources: [{ id: 's1', name: '订单', datasetId: 1, filters: [] }],
+      cells: [
+        {
+          id: 'c-a3',
+          row: 3,
+          column: 1,
+          content: { type: 'VALUE', sourceId: 's1', fieldId: 999 },
+        },
+      ],
+    }
+
+    // Switching to GROUP must keep fieldId 999 and NOT assign timeGrain from mismatched DATE defaults.field
+    const asGroup = setCellContentKind(tpl, { row: 3, column: 1 }, 'GROUP', {
+      sourceId: 's1',
+      field: FIELDS[1], // DATE field 102
+    }).template
+    const groupCell = asGroup.cells[0]
+    expect(groupCell.content).toEqual({ type: 'GROUP', sourceId: 's1', fieldId: 999, direction: 'ASC' })
+    expect('timeGrain' in groupCell.content).toBe(false)
+
+    // Switching to AGGREGATE with mismatched STRING defaults.field must keep fieldId 999 and not use mismatched field's rules
+    const asAgg = setCellContentKind(tpl, { row: 3, column: 1 }, 'AGGREGATE', {
+      sourceId: 's1',
+      field: FIELDS[0], // STRING field 101
+    }).template
+    expect(asAgg.cells[0].content).toEqual({
+      type: 'AGGREGATE',
+      sourceId: 's1',
+      fieldId: 999,
+      aggregation: 'SUM',
+    })
   })
 })

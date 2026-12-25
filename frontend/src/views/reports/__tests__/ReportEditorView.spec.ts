@@ -8,6 +8,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { ApiError } from '../../../api/errors'
 import type { CurrentUser, Dataset, Report, ReportResult, ReportTemplateDetail } from '../../../api/types'
+import { inspectTemplateCompatibility } from '../../../report/compatibility'
 import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
 import { currentUsers } from '../../../test/fixtures/users'
@@ -780,6 +781,7 @@ describe('ReportEditorView: source, binding, parent panels, T1 workflow & previe
 
     expect(api.previewReport).toHaveBeenCalledOnce()
     const previewTemplate = api.previewReport.mock.calls[0][0].template
+    expect(inspectTemplateCompatibility(previewTemplate)).toEqual({ supported: true, reasons: [] })
     expect(previewTemplate.sources).toEqual([
       {
         id: 's1',
@@ -825,6 +827,8 @@ describe('ReportEditorView: source, binding, parent panels, T1 workflow & previe
 
     await wrapper.get('[data-test="preview-cancel"]').trigger('click')
     expect(signal1?.aborted).toBe(true)
+    // Cancelling the first preview (no previous result) renders a clear empty state instead of a blank header
+    expect(wrapper.find('[data-test="preview-empty"]').exists()).toBe(true)
 
     api.previewReport.mockResolvedValueOnce(makePreviewResult({ cells: [{ row: 1, column: 1, value: '最新结果', style: 0 }] }))
     await wrapper.get('[data-test="preview-refresh"]').trigger('click')
@@ -852,6 +856,21 @@ describe('ReportEditorView: source, binding, parent panels, T1 workflow & previe
     await wrapper.get('input[data-test="text-editor-input"]').setValue('改过标题')
     expect(signalInFlight?.aborted).toBe(true)
     expect(wrapper.find('[data-test="preview-stale-tag"]').exists()).toBe(true)
+
+    // Starting refresh on a stale preview and cancelling keeps the stale warning on the old result!
+    let signalRetryCancel: AbortSignal | undefined
+    api.previewReport.mockImplementationOnce(
+      (_body: unknown, signal?: AbortSignal) =>
+        new Promise<ReportResult>(() => {
+          signalRetryCancel = signal
+        }),
+    )
+    await wrapper.get('[data-test="preview-refresh"]').trigger('click')
+    expect(signalRetryCancel?.aborted).toBe(false)
+    await wrapper.get('[data-test="preview-cancel"]').trigger('click')
+    expect(signalRetryCancel?.aborted).toBe(true)
+    expect(wrapper.find('[data-test="preview-stale-tag"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('最新结果')
 
     // Preview 422 REPORT_INVALID with cellId + relatedCellId -> highlights both & shows reason advice
     api.previewReport.mockRejectedValueOnce(
@@ -955,5 +974,92 @@ describe('ReportEditorView: source, binding, parent panels, T1 workflow & previe
     expect(wrapper.get('td[data-coord="C3"] [data-test="cell-text"]').text()).toBe('')
     // Text cell A1 survives
     expect(wrapper.get('td[data-coord="A1"] [data-test="cell-text"]').text()).toBe('标题')
+  })
+
+  it('does not refetch failed source dataset on unrelated edits, and retries only when user clicks retry', async () => {
+    datasetApi.getDataset.mockRejectedValueOnce(
+      new ApiError(500, { code: 'INTERNAL_ERROR', message: '数据集读取临时失败', requestId: 'req-ds-500' }),
+    )
+    await mountRoute('/reports/21/edit')
+
+    expect(datasetApi.getDataset).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-test="source-dataset-error"]').exists()).toBe(true)
+
+    // Editing a cell in the grid must NOT re-trigger getDataset or clear the error notice
+    await wrapper.get('td[data-coord="A1"]').trigger('click')
+    await wrapper.get('input[data-test="text-editor-input"]').setValue('新标题')
+    await flushPromises()
+    expect(datasetApi.getDataset).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-test="source-dataset-error"]').exists()).toBe(true)
+
+    // Clicking "重试加载字段" explicitly retries with force=true and resolves field names
+    datasetApi.getDataset.mockResolvedValueOnce(SALES_DATASET)
+    await wrapper.get('[data-test="retry-source-dataset"]').trigger('click')
+    await flushPromises()
+    expect(datasetApi.getDataset).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-test="source-dataset-error"]').exists()).toBe(false)
+    expect(wrapper.get('td[data-coord="A2"] [data-test="cell-text"]').text()).toBe('↓分组 · 城市')
+  })
+
+  it('aborts in-flight preview when saving (locking source/cell panels & preview button) and on route switch / unmount', async () => {
+    await mountRoute('/reports/21/edit')
+
+    let previewSignal: AbortSignal | undefined
+    api.previewReport.mockImplementationOnce(
+      (_body: unknown, signal?: AbortSignal) =>
+        new Promise<ReportResult>(() => {
+          previewSignal = signal
+        }),
+    )
+    await wrapper.get('[data-test="preview"]').trigger('click')
+    expect(previewSignal?.aborted).toBe(false)
+
+    // Clicking Save aborts the in-flight preview and disables source/cell panels + preview button
+    let resolveSave!: (r: Report) => void
+    api.updateReport.mockImplementationOnce(
+      () =>
+        new Promise<Report>((resolve) => {
+          resolveSave = resolve
+        }),
+    )
+    await wrapper.get('[data-test="save"]').trigger('click')
+    expect(previewSignal?.aborted).toBe(true)
+    expect(wrapper.get('[data-test="preview"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('input[data-test="source-name-input"]').attributes('disabled')).toBeDefined()
+    expect(findSelectByTestId(wrapper, 'cell-kind-select').props('disabled')).toBe(true)
+
+    resolveSave(makeSavedReport({ version: 4 }))
+    await flushPromises()
+    expect(wrapper.get('[data-test="preview"]').attributes('disabled')).toBeUndefined()
+
+    // Start another preview and switch route -> in-flight preview is aborted
+    let routeSwitchSignal: AbortSignal | undefined
+    api.previewReport.mockImplementationOnce(
+      (_body: unknown, signal?: AbortSignal) =>
+        new Promise<ReportResult>(() => {
+          routeSwitchSignal = signal
+        }),
+    )
+    await wrapper.get('[data-test="preview"]').trigger('click')
+    expect(routeSwitchSignal?.aborted).toBe(false)
+
+    api.getReportTemplate.mockResolvedValueOnce(makeTemplateDetail({ id: 22, name: '另一张报表', version: 2 }))
+    await router.push('/reports/22/edit')
+    await flushPromises()
+    expect(routeSwitchSignal?.aborted).toBe(true)
+
+    // Start preview on 22 and unmount -> in-flight preview is aborted
+    let unmountSignal: AbortSignal | undefined
+    api.previewReport.mockImplementationOnce(
+      (_body: unknown, signal?: AbortSignal) =>
+        new Promise<ReportResult>(() => {
+          unmountSignal = signal
+        }),
+    )
+    await wrapper.get('[data-test="preview"]').trigger('click')
+    expect(unmountSignal?.aborted).toBe(false)
+
+    wrapper.unmount()
+    expect(unmountSignal?.aborted).toBe(true)
   })
 })

@@ -386,7 +386,7 @@ function buildContentForKind(
   if (!sourceId || fieldId === undefined) {
     return { error: '请先在「数据来源」面板中添加数据来源并选择可用数据集' }
   }
-  const activeField = defaults && defaults.field.id === fieldId ? defaults.field : defaults?.field
+  const activeField = defaults && defaults.field.id === fieldId ? defaults.field : undefined
 
   switch (kind) {
     case 'GROUP': {

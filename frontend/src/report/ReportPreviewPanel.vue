@@ -307,6 +307,14 @@ function coordOfCellId(cellId: string | undefined): string | null {
         </div>
       </div>
     </div>
+
+    <p
+      v-else
+      class="preview-panel__empty"
+      data-test="preview-empty"
+    >
+      暂无预览结果，请点击「重新预览」生成当前模板的报表结果。
+    </p>
   </section>
 </template>
 
@@ -343,7 +351,8 @@ function coordOfCellId(cellId: string | undefined): string | null {
   flex: 1;
 }
 
-.preview-panel__loading {
+.preview-panel__loading,
+.preview-panel__empty {
   margin: 0;
   padding: 16px 0;
   font-size: 13px;

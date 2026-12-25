@@ -638,7 +638,7 @@ function formatFieldOptionLabel(field: DatasetField): string {
                 :label="f.displayName"
               />
               <el-option
-                v-if="!boundDataset"
+                v-if="!boundDataset || !sortFieldOptionsFor(idx).some((f) => f.id === sort.fieldId)"
                 :value="sort.fieldId"
                 :label="`字段 #${sort.fieldId}`"
               />
