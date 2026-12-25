@@ -1,0 +1,83 @@
+package org.aibi.report.template;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.List;
+
+import org.aibi.query.spec.FilterOperator;
+import org.aibi.report.template.ReportTooLargeDetails.Limit;
+import org.junit.jupiter.api.Test;
+
+import tools.jackson.databind.node.ObjectNode;
+
+/** The stored form of a template (数据模型 §3.15). */
+class TemplateNormalizerTest {
+
+    @Test
+    void writesDefaultsOutTrimsNamesAndOrdersCells() {
+        ObjectNode sent = Templates.json("""
+                {'cells':[
+                  {'id':'d','row':2,'column':1,'expand':'DOWN','content':{'type':'DETAIL','sourceId':'s1','fieldId':11}},
+                  {'id':'b','row':1,'column':2,'leftParent':{'mode':'NONE'},'content':{'text':'','type':'TEXT'}},
+                  {'id':'a','row':1,'column':1,'expand':'DOWN','content':{'type':'GROUP','sourceId':'s1','fieldId':10}},
+                  {'id':'c','row':1,'column':3,'leftParent':{'mode':'CELL','cellId':'a'},
+                   'content':{'type':'GROUP','sourceId':'s1','fieldId':12,'timeGrain':'DAY','direction':'DESC'}},
+                  {'id':'e','row':2,'column':2,'content':{'type':'AGGREGATE','sourceId':'s1','fieldId':13,'aggregation':'SUM'}},
+                  {'id':'f','row':2,'column':3,'content':{'type':'VALUE','sourceId':'s1','fieldId':14}}],
+                 'sources':[{'datasetId':1.0,'id':'s1','name':' 订单 '}],
+                 'columnCount':3,'rowCount':2,'templateVersion':1}""");
+
+        assertThat(Templates.JSON.<ObjectNode>valueToTree(Templates.normalized(sent)).toString()).isEqualTo("""
+                {'templateVersion':1,'rowCount':2,'columnCount':3,\
+                'sources':[{'id':'s1','name':'订单','datasetId':1,'filters':[]}],\
+                'cells':[\
+                {'id':'a','row':1,'column':1,'expand':'DOWN','leftParent':{'mode':'AUTO'},\
+                'content':{'type':'GROUP','sourceId':'s1','fieldId':10,'direction':'ASC'}},\
+                {'id':'b','row':1,'column':2,'leftParent':{'mode':'NONE'},'content':{'type':'TEXT','text':''}},\
+                {'id':'c','row':1,'column':3,'leftParent':{'mode':'CELL','cellId':'a'},\
+                'content':{'type':'GROUP','sourceId':'s1','fieldId':12,'timeGrain':'DAY','direction':'DESC'}},\
+                {'id':'d','row':2,'column':1,'expand':'DOWN','leftParent':{'mode':'AUTO'},\
+                'content':{'type':'DETAIL','sourceId':'s1','fieldId':11,'sorts':[]}},\
+                {'id':'e','row':2,'column':2,'leftParent':{'mode':'AUTO'},\
+                'content':{'type':'AGGREGATE','sourceId':'s1','fieldId':13,'aggregation':'SUM'}},\
+                {'id':'f','row':2,'column':3,'leftParent':{'mode':'AUTO'},\
+                'content':{'type':'VALUE','sourceId':'s1','fieldId':14}}]}""".replace('\'', '"'));
+    }
+
+    @Test
+    void filterWithoutValuesGetsAnEmptyList() {
+        ReportTemplate template = Templates.normalized(Templates.withSource(
+                "{'id':'s','name':'a','datasetId':1,'filters':[{'fieldId':1,'operator':'IS_NULL'}]}"));
+
+        assertThat(Templates.JSON.<ObjectNode>valueToTree(template).at("/sources/0/filters/0/values"))
+                .isEqualTo(Templates.JSON.createArrayNode());
+    }
+
+    /** UTF-8 bytes of the normal form, not of the request. */
+    @Test
+    void atMost512KilobytesInUtf8() {
+        long empty = TemplateNormalizer.bytes(filteredBy(""));
+        int rest = (int) (TemplateNormalizer.MAX_BYTES - empty);
+        String atLimit = "中".repeat(rest / 3) + "x".repeat(rest % 3);
+
+        assertThat(TemplateNormalizer.bytes(TemplateNormalizer.normalize(filteredBy(atLimit))))
+                .isEqualTo(TemplateNormalizer.MAX_BYTES);
+        assertThat(Templates.tooLarge(() -> TemplateNormalizer.normalize(filteredBy(atLimit + "x"))))
+                .isEqualTo(new ReportTooLargeDetails(Limit.TEMPLATE_BYTES, 512 * 1024, null));
+    }
+
+    /** As jsonb stores them: 6 characters in the request, 301 digits in the database. */
+    @Test
+    void numbersCountWithAllTheirDigits() {
+        ReportTemplate template = TemplateParser.parse(Templates.withSource("{'id':'s','name':'a','datasetId':1,"
+                + "'filters':[{'fieldId':1,'operator':'IN','values':[" + "1e300,".repeat(1999) + "1e300]}]}"));
+
+        assertThat(Templates.tooLarge(() -> TemplateNormalizer.normalize(template)).limit())
+                .isEqualTo(Limit.TEMPLATE_BYTES);
+    }
+
+    private static ReportTemplate filteredBy(String value) {
+        return new ReportTemplate(1, 1, 1, List.of(new ReportTemplate.Source("s", "a", 1, List.of(
+                new ReportTemplate.Filter(1, FilterOperator.EQ, List.of(value))))), List.of());
+    }
+}

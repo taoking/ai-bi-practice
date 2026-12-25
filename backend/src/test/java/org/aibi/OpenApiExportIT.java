@@ -8,6 +8,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -25,6 +26,7 @@ import org.aibi.query.spec.ChartSpec;
 import org.aibi.query.spec.FilterOperator;
 import org.aibi.query.spec.SortDirection;
 import org.aibi.query.spec.TableMode;
+import org.aibi.report.template.ReportTemplate;
 import org.junit.jupiter.api.Test;
 import org.springdoc.core.customizers.OpenApiCustomizer;
 import org.springdoc.core.utils.SpringDocUtils;
@@ -61,6 +63,7 @@ import tools.jackson.databind.json.JsonMapper;
  * {@code spec} fields are declared as Jackson 3 {@link JsonNode} so invalid specs reach the spec validator as 422
  * instead of failing MVC binding as 400 (架构 §2.6.2); {@link ApiDocsAccess#chartSpecSchema()} describes them as the
  * {@code ChartSpec} discriminated union actually parsed by {@code ChartSpecParser}.
+ * {@link ApiDocsAccess#reportTemplateSchema()} does the same for the {@code template} of reports.
  *
  * <p>The application's security chain denies everything outside {@code /api/**}; {@link ApiDocsAccess}
  * opens {@code /v3/api-docs} in this test only (production has neither springdoc nor this chain).
@@ -125,6 +128,12 @@ class OpenApiExportIT {
         assertThat(api.at("/paths/~1api~1dashboards~1{id}~1charts~1{chartId}~1data/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1dashboards~1{id}~1charts~1{chartId}~1sql/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1dashboards~1{id}~1filters~1{filterId}~1values/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1reports/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1reports/post").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1reports~1{id}/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1reports~1{id}/put").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1reports~1{id}/delete").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1reports~1{id}~1template/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1audit-logs/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1error").isMissingNode()).isTrue();
         int operationCount = 0;
@@ -135,7 +144,7 @@ class OpenApiExportIT {
                 }
             }
         }
-        assertThat(operationCount).isEqualTo(53);
+        assertThat(operationCount).isEqualTo(59);
         for (Class<?> rows : List.of(QueryResult.class, PivotTotals.class)) {
             JsonNode cell = api.at("/components/schemas/" + rows.getName() + "/properties/rows/items/items/type");
             assertThat(cell.isArray()).as("%s cell type: %s", rows.getSimpleName(), cell).isTrue();
@@ -158,6 +167,8 @@ class OpenApiExportIT {
                     .containsExactlyElementsOf(CELL_TYPES);
         }
         assertThat(api.at("/components/schemas/ChartSpec/oneOf")).hasSize(6);
+        assertThat(api.at("/components/schemas/ReportTemplate/properties/cells/items/properties/content/oneOf"))
+                .hasSize(5);
 
         Files.createDirectories(EXPORT.getParent());
         Files.writeString(EXPORT, response.body());
@@ -179,6 +190,11 @@ class OpenApiExportIT {
                 "org.aibi.chart.ChartRequests.Update",
                 "org.aibi.chart.ChartRequests.Preview",
                 "org.aibi.chart.ChartResponse");
+
+        private static final List<String> REPORT_TEMPLATE_HOLDERS = List.of(
+                "org.aibi.report.ReportRequests.Create",
+                "org.aibi.report.ReportRequests.Update",
+                "org.aibi.report.ReportResponse.TemplateDetail");
 
         static {
             SpringDocUtils.getConfig()
@@ -270,6 +286,37 @@ class OpenApiExportIT {
                     }
                 }
                 schemas.remove(JsonNode.class.getName());
+            };
+        }
+
+        /**
+         * {@code template} is a raw {@link JsonNode} too (架构 §2.15.1). Hand-written: keep it in step with
+         * {@code TemplateParser}, which refuses every field not named here.
+         */
+        @Bean
+        OpenApiCustomizer reportTemplateSchema() {
+            return api -> {
+                Map<String, Schema> schemas = api.getComponents().getSchemas();
+                if (schemas == null) {
+                    return;
+                }
+                schemas.put("ReportTextContent", reportContent(Map.of("text", stringSchema()), List.of("text")));
+                schemas.put("ReportGroupContent", reportBoundContent(Map.of("timeGrain", enumSchema(TimeGrain.values()),
+                        "direction", enumSchema(SortDirection.values())), List.of()));
+                schemas.put("ReportDetailContent", reportBoundContent(Map.of("sorts", arrayOf(closedObject(
+                        Map.of("fieldId", intSchema(), "direction", enumSchema(SortDirection.values())),
+                        List.of("fieldId", "direction")))), List.of()));
+                schemas.put("ReportValueContent", reportBoundContent(Map.of(), List.of()));
+                schemas.put("ReportAggregateContent", reportBoundContent(
+                        Map.of("aggregation", enumSchema(Aggregation.values())), List.of("aggregation")));
+                schemas.put("ReportTemplate", reportTemplate());
+                for (String holder : REPORT_TEMPLATE_HOLDERS) {
+                    Schema<?> schema = schemas.get(holder);
+                    if (schema != null && schema.getProperties() != null
+                            && schema.getProperties().containsKey("template")) {
+                        schema.getProperties().put("template", ref("ReportTemplate"));
+                    }
+                }
             };
         }
 
@@ -392,6 +439,57 @@ class OpenApiExportIT {
             props.put("limit", intSchema());
             props.put("options", objectSchema(optProps, List.of()));
             return objectSchema(props, List.of("specVersion", "chartType", "datasetId", "dimensions", "measures"));
+        }
+
+        private static Schema reportTemplate() {
+            Schema filter = filterSchema();
+            filter.setAdditionalProperties(false);
+            Schema source = closedObject(Map.of("id", stringSchema(), "name", stringSchema(), "datasetId", intSchema(),
+                    "filters", arrayOf(filter)), List.of("id", "name", "datasetId"));
+
+            Map<String, String> mapping = new LinkedHashMap<>();
+            mapping.put("TEXT", "#/components/schemas/ReportTextContent");
+            mapping.put("GROUP", "#/components/schemas/ReportGroupContent");
+            mapping.put("DETAIL", "#/components/schemas/ReportDetailContent");
+            mapping.put("VALUE", "#/components/schemas/ReportValueContent");
+            mapping.put("AGGREGATE", "#/components/schemas/ReportAggregateContent");
+            Schema content = new JsonSchema()
+                    .oneOf(List.of(ref("ReportTextContent"), ref("ReportGroupContent"), ref("ReportDetailContent"),
+                            ref("ReportValueContent"), ref("ReportAggregateContent")))
+                    .discriminator(new Discriminator().propertyName("type").mapping(mapping));
+            Schema parent = closedObject(Map.of("mode", enumSchema(ReportTemplate.Parent.Mode.values()),
+                    "cellId", stringSchema()), List.of("mode"));
+            Schema cell = closedObject(Map.of("id", stringSchema(), "row", intSchema(), "column", intSchema(),
+                    "expand", enumSchema(ReportTemplate.Expand.values()), "leftParent", parent, "content", content),
+                    List.of("id", "row", "column", "content"));
+
+            return closedObject(Map.of("templateVersion", intSchema(), "rowCount", intSchema(),
+                    "columnCount", intSchema(), "sources", arrayOf(source), "cells", arrayOf(cell)),
+                    List.of("templateVersion", "rowCount", "columnCount", "sources", "cells"));
+        }
+
+        private static Schema reportBoundContent(Map<String, Schema> more, List<String> moreRequired) {
+            Map<String, Schema> props = new LinkedHashMap<>(more);
+            props.put("sourceId", stringSchema());
+            props.put("fieldId", intSchema());
+            List<String> required = new ArrayList<>(List.of("sourceId", "fieldId"));
+            required.addAll(moreRequired);
+            return reportContent(props, required);
+        }
+
+        private static Schema reportContent(Map<String, Schema> more, List<String> moreRequired) {
+            Map<String, Schema> props = new LinkedHashMap<>(more);
+            props.put("type", stringSchema());
+            List<String> required = new ArrayList<>(List.of("type"));
+            required.addAll(moreRequired);
+            return closedObject(props, required);
+        }
+
+        /** Unknown fields are refused. */
+        private static Schema closedObject(Map<String, Schema> properties, List<String> required) {
+            Schema schema = objectSchema(properties, required);
+            schema.setAdditionalProperties(false);
+            return schema;
         }
 
         private static Schema dimensionSchema() {

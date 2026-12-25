@@ -1,0 +1,376 @@
+package org.aibi.report.template;
+
+import static org.aibi.report.template.ReportInvalidReason.DUPLICATE;
+import static org.aibi.report.template.ReportInvalidReason.INVALID_STRUCTURE;
+import static org.aibi.report.template.ReportInvalidReason.OUT_OF_GRID;
+import static org.aibi.report.template.ReportInvalidReason.PARENT_NOT_FOUND;
+import static org.aibi.report.template.ReportInvalidReason.SOURCE_NOT_FOUND;
+import static org.aibi.report.template.ReportInvalidReason.TEMPLATE_VERSION_UNSUPPORTED;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+
+import org.aibi.report.template.ReportTooLargeDetails.Limit;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
+
+/** Steps 1 and 2 of openapi {@code ReportTemplate}. */
+class TemplateParserTest {
+
+    private static final String TEXT = "'content':{'type':'TEXT','text':'x'}";
+
+    private static List<ReportProblem> problems(JsonNode template) {
+        return Templates.problems(() -> TemplateParser.parse(template));
+    }
+
+    private static ReportProblem onlyProblem(JsonNode template) {
+        List<ReportProblem> problems = problems(template);
+        assertThat(problems).hasSize(1);
+        return problems.getFirst();
+    }
+
+    private static String cell(String id, int row, int column) {
+        return "{'id':'" + id + "','row':" + row + ",'column':" + column + "," + TEXT + "}";
+    }
+
+    // ---- step 1 ------------------------------------------------------------------------------------
+
+    @ParameterizedTest
+    @ValueSource(strings = {"2", "0", "'1'", "null", "1.5", "true", "[]"})
+    void anotherVersionIsToldAloneWhateverElseIsWrong(String version) {
+        ReportProblem problem = onlyProblem(Templates.json("{'templateVersion':" + version + ",'nonsense':1}"));
+
+        assertThat(problem.reason()).isEqualTo(TEMPLATE_VERSION_UNSUPPORTED);
+        assertThat(problem.path()).isEqualTo("templateVersion");
+    }
+
+    @Test
+    void aMissingVersionIsAMissingField() {
+        ObjectNode template = Templates.withCells("");
+        template.remove("templateVersion");
+
+        ReportProblem problem = onlyProblem(template);
+
+        assertThat(problem.reason()).isEqualTo(INVALID_STRUCTURE);
+        assertThat(problem.path()).isEqualTo("templateVersion");
+    }
+
+    @Test
+    void sizesOverTheLimitAreTooLargeAndAtTheLimitFine() {
+        ObjectNode template = Templates.withCells("").put("rowCount", 200).put("columnCount", 50);
+        assertThat(TemplateParser.parse(template).rowCount()).isEqualTo(200);
+
+        assertThat(Templates.tooLarge(() -> TemplateParser.parse(template.deepCopy().put("rowCount", 201))))
+                .isEqualTo(new ReportTooLargeDetails(Limit.TEMPLATE_ROWS, 200, null));
+        assertThat(Templates.tooLarge(() -> TemplateParser.parse(template.deepCopy().put("columnCount", 51))))
+                .isEqualTo(new ReportTooLargeDetails(Limit.TEMPLATE_COLUMNS, 50, null));
+        // Before the structure: the unknown field is not told.
+        assertThat(Templates.tooLarge(() -> TemplateParser.parse(template.deepCopy().put("rowCount", 201).put("x", 1))))
+                .extracting(ReportTooLargeDetails::limit).isEqualTo(Limit.TEMPLATE_ROWS);
+    }
+
+    @Test
+    void cellsOverTheLimitAreTooLargeAndAtTheLimitFine() {
+        String atLimit = IntStream.range(0, 2000).mapToObj(i -> cell("c" + i, i / 50 + 1, i % 50 + 1))
+                .collect(Collectors.joining(","));
+        assertThat(TemplateParser.parse(large(atLimit)).cells()).hasSize(2000);
+        assertThat(Templates.tooLarge(() -> TemplateParser.parse(large(atLimit + "," + cell("more", 100, 1)))))
+                .isEqualTo(new ReportTooLargeDetails(Limit.TEMPLATE_CELLS, 2000, null));
+    }
+
+    private static ObjectNode large(String cells) {
+        return Templates.withCells(cells).put("rowCount", 200).put("columnCount", 50);
+    }
+
+    // ---- step 2: structure -------------------------------------------------------------------------
+
+    @Test
+    void theTemplateMustBeAnObject() {
+        for (JsonNode node : new JsonNode[] {null, JsonNodeFactory.instance.nullNode(),
+                JsonNodeFactory.instance.arrayNode(), JsonNodeFactory.instance.stringNode("{}")}) {
+            assertThat(onlyProblem(node)).extracting(ReportProblem::path, ReportProblem::reason)
+                    .containsExactly("", INVALID_STRUCTURE);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            rowCount    | 0
+            rowCount    | 'x'
+            rowCount    | 1.5
+            rowCount    | null
+            columnCount | -1
+            sources     | null
+            sources     | {}
+            cells       | null
+            cells       | 'x'
+            page        | {}
+            parameters  | []
+            """, quoteCharacter = '"')
+    void badFieldsOfTheTemplateItself(String key, String value) {
+        ObjectNode template = Templates.withCells("");
+        template.set(key, Templates.JSON.readTree(value.replace('\'', '"')));
+
+        assertThat(onlyProblem(template)).extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::cellId)
+                .containsExactly(key, INVALID_STRUCTURE, null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"rowCount", "columnCount", "sources", "cells"})
+    void missingFieldsOfTheTemplateItself(String key) {
+        ObjectNode template = Templates.withCells("");
+        template.remove(key);
+
+        assertThat(onlyProblem(template)).extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly(key, INVALID_STRUCTURE);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', textBlock = """
+            'name':'a','datasetId':1                                                               | sources[0].id
+            'id':'a b','name':'a','datasetId':1                                                    | sources[0].id
+            'id':'','name':'a','datasetId':1                                                       | sources[0].id
+            'id':'s','datasetId':1                                                                 | sources[0].name
+            'id':'s','name':'  ','datasetId':1                                                     | sources[0].name
+            'id':'s','name':5,'datasetId':1                                                        | sources[0].name
+            'id':'s','name':'a'                                                                    | sources[0].datasetId
+            'id':'s','name':'a','datasetId':'1'                                                    | sources[0].datasetId
+            'id':'s','name':'a','datasetId':0                                                      | sources[0].datasetId
+            'id':'s','name':'a','datasetId':1,'links':[]                                           | sources[0].links
+            'id':'s','name':'a','datasetId':1,'filters':null                                       | sources[0].filters
+            'id':'s','name':'a','datasetId':1,'filters':[1]                                        | sources[0].filters[0]
+            'id':'s','name':'a','datasetId':1,'filters':[{'operator':'EQ'}]                        | sources[0].filters[0].fieldId
+            'id':'s','name':'a','datasetId':1,'filters':[{'fieldId':1}]                            | sources[0].filters[0].operator
+            'id':'s','name':'a','datasetId':1,'filters':[{'fieldId':1,'operator':'LIKE'}]          | sources[0].filters[0].operator
+            'id':'s','name':'a','datasetId':1,'filters':[{'fieldId':1,'operator':'EQ','values':1}] | sources[0].filters[0].values
+            'id':'s','name':'a','datasetId':1,'filters':[{'fieldId':1,'operator':'EQ','values':[1,null]}] | sources[0].filters[0].values[1]
+            'id':'s','name':'a','datasetId':1,'filters':[{'fieldId':1,'operator':'EQ','values':[{}]}] | sources[0].filters[0].values[0]
+            'id':'s','name':'a','datasetId':1,'filters':[{'fieldId':1,'operator':'EQ','values':[1e999]}] | sources[0].filters[0].values[0]
+            'id':'s','name':'a','datasetId':1,'filters':[{'fieldId':1,'operator':'EQ','values':[[1]]}] | sources[0].filters[0].values[0]
+            'id':'s','name':'a','datasetId':1,'filters':[{'fieldId':1,'operator':'EQ','values':[1e2000]}] | sources[0].filters[0].values[0]
+            'id':'s','name':'a','datasetId':1,'filters':[{'fieldId':1,'operator':'EQ','values':[-1e2000]}] | sources[0].filters[0].values[0]
+            'id':'s','name':'a','datasetId':1,'filters':[{'fieldId':1,'operator':'EQ','values':[1e-2000]}] | sources[0].filters[0].values[0]
+            'id':'s','name':'a','datasetId':1,'filters':[{'fieldId':1,'operator':'EQ','parameter':'p'}] | sources[0].filters[0].parameter
+            """)
+    void badSources(String source, String path) {
+        assertThat(onlyProblem(Templates.withSource("{" + source + "}")))
+                .extracting(ReportProblem::path, ReportProblem::reason).containsExactly(path, INVALID_STRUCTURE);
+    }
+
+    @Test
+    void sourceProblemsNameTheSource() {
+        assertThat(onlyProblem(Templates.withSource("{'id':'s9','name':'a'}")).sourceId()).isEqualTo("s9");
+        assertThat(onlyProblem(Templates.withSource("5"))).extracting(ReportProblem::path, ReportProblem::sourceId)
+                .containsExactly("sources[0]", null);
+    }
+
+    @Test
+    void sourceNamesAndTextsAreMeasuredInCodePoints() {
+        String emoji = "\uD83D\uDE00";
+        ObjectNode template = Templates.withCells(cell("c1", 1, 1));
+        ((ObjectNode) template.at("/sources/0")).put("name", "  " + emoji.repeat(64) + "  ");
+        ((ObjectNode) template.at("/cells/0/content")).put("text", emoji.repeat(1000));
+        TemplateParser.parse(template);
+
+        ((ObjectNode) template.at("/sources/0")).put("name", emoji.repeat(65));
+        ((ObjectNode) template.at("/cells/0/content")).put("text", emoji.repeat(1001));
+        assertThat(problems(template)).extracting(ReportProblem::path)
+                .containsExactly("sources[0].name", "cells[0].content.text");
+    }
+
+    /** What a cell says besides its position, and the path of the problem below {@code cells[0]}. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', textBlock = """
+            'content':{'type':'TEXT','text':'x'},'upParent':{'mode':'NONE'}                              | upParent
+            'content':{'type':'TEXT','text':'x'},'columnSpan':2                                          | columnSpan
+            'content':{'type':'TEXT','text':'x'},'expand':'RIGHT'                                        | expand
+            'content':{'type':'TEXT','text':'x'},'expand':null                                           | expand
+            'content':{'type':'TEXT','text':'x'},'leftParent':null                                       | leftParent
+            'content':{'type':'TEXT','text':'x'},'leftParent':'c1'                                       | leftParent
+            'content':{'type':'TEXT','text':'x'},'leftParent':{}                                         | leftParent.mode
+            'content':{'type':'TEXT','text':'x'},'leftParent':{'mode':'LEFT'}                            | leftParent.mode
+            'content':{'type':'TEXT','text':'x'},'leftParent':{'mode':'CELL'}                            | leftParent.cellId
+            'content':{'type':'TEXT','text':'x'},'leftParent':{'mode':'CELL','cellId':'%'}               | leftParent.cellId
+            'content':{'type':'TEXT','text':'x'},'leftParent':{'mode':'AUTO','cellId':'c1'}              | leftParent.cellId
+            'content':{'type':'TEXT','text':'x'},'leftParent':{'mode':'NONE','row':1}                    | leftParent.row
+            'expand':'DOWN'                                                                              | content
+            'content':[]                                                                                 | content
+            'content':{'text':'x'}                                                                       | content.type
+            'content':{'type':'FORMULA','formula':'1'}                                                   | content.type
+            'content':{'type':'text','text':'x'}                                                         | content.type
+            'content':{'type':'TEXT'}                                                                    | content.text
+            'content':{'type':'TEXT','text':1}                                                           | content.text
+            'content':{'type':'TEXT','text':'x','fieldId':1}                                             | content.fieldId
+            'content':{'type':'GROUP','fieldId':1}                                                       | content.sourceId
+            'content':{'type':'GROUP','sourceId':'s1'}                                                   | content.fieldId
+            'content':{'type':'GROUP','sourceId':'s1','fieldId':1,'timeGrain':'HOUR'}                    | content.timeGrain
+            'content':{'type':'GROUP','sourceId':'s1','fieldId':1,'timeGrain':null}                      | content.timeGrain
+            'content':{'type':'GROUP','sourceId':'s1','fieldId':1,'direction':'UP'}                      | content.direction
+            'content':{'type':'GROUP','sourceId':'s1','fieldId':1,'aggregation':'SUM'}                   | content.aggregation
+            'content':{'type':'DETAIL','sourceId':'s1','fieldId':1,'sorts':{}}                           | content.sorts
+            'content':{'type':'DETAIL','sourceId':'s1','fieldId':1,'sorts':[{'fieldId':1}]}              | content.sorts[0].direction
+            'content':{'type':'DETAIL','sourceId':'s1','fieldId':1,'sorts':[{'direction':'ASC'}]}        | content.sorts[0].fieldId
+            'content':{'type':'DETAIL','sourceId':'s1','fieldId':1,'direction':'ASC'}                    | content.direction
+            'content':{'type':'VALUE','sourceId':'s1','fieldId':1,'timeGrain':'DAY'}                     | content.timeGrain
+            'content':{'type':'AGGREGATE','sourceId':'s1','fieldId':1}                                   | content.aggregation
+            'content':{'type':'AGGREGATE','sourceId':'s1','fieldId':1,'aggregation':'MEDIAN'}            | content.aggregation
+            """)
+    void badCells(String rest, String path) {
+        assertThat(onlyProblem(Templates.withCells("{'id':'c1','row':2,'column':3," + rest + "}")))
+                .extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::cellId)
+                .containsExactly("cells[0]." + path, INVALID_STRUCTURE, "c1");
+    }
+
+    @Test
+    void cellsWithoutAReadablePositionOrId() {
+        List<ReportProblem> problems = problems(Templates.withCells("5,{'id':'c1','row':0,'column':1," + TEXT + "},"
+                + "{'row':1,'column':2," + TEXT + "}"));
+
+        // By row and column, last those without.
+        assertThat(problems).extracting(ReportProblem::path)
+                .containsExactly("cells[2].id", "cells[0]", "cells[1].row");
+        assertThat(problems).extracting(ReportProblem::cellId).containsExactly(null, null, "c1");
+        assertThat(problems.getFirst().message()).contains("B1");
+        assertThat(problems.get(1).message()).contains("第 1 个格子");
+    }
+
+    @Test
+    void anUnknownKeyIsNotRepeatedWhenItCouldBeAnything() {
+        String key = "k".repeat(5000);
+        ObjectNode template = Templates.withCells("");
+        template.put(key, 1);
+
+        ReportProblem problem = onlyProblem(template);
+
+        assertThat(problem.path()).isEmpty();
+        assertThat(problem.message()).doesNotContain("kkk");
+    }
+
+    @Test
+    void moreThanThreeSortKeysAndTheSameTwice() {
+        String sorts = "{'id':'c1','row':1,'column':1,'expand':'DOWN','content':{'type':'DETAIL','sourceId':'s1',"
+                + "'fieldId':1,'sorts':[%s]}}";
+        String four = IntStream.rangeClosed(1, 4).mapToObj(i -> "{'fieldId':" + i + ",'direction':'ASC'}")
+                .collect(Collectors.joining(","));
+        assertThat(onlyProblem(Templates.withCells(sorts.formatted(four))))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly("cells[0].content.sorts", INVALID_STRUCTURE);
+        assertThat(onlyProblem(Templates.withCells(sorts.formatted(
+                "{'fieldId':7,'direction':'ASC'},{'fieldId':7,'direction':'DESC'}"))))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly("cells[0].content.sorts[1].fieldId", DUPLICATE);
+        // None at all is SORT_REQUIRED, a later step.
+        TemplateParser.parse(Templates.withCells(sorts.formatted("")));
+    }
+
+    // ---- step 2: duplicates, positions, references ---------------------------------------------------
+
+    @Test
+    void duplicateSourcesAreToldNextToTheLimitOfOne() {
+        assertThat(problems(Templates.withSource("{'id':'s1','name':'a','datasetId':1},{'id':'s1','name':' a ',"
+                + "'datasetId':1}"))).extracting(problem -> problem.path() + " " + problem.reason())
+                .containsExactly("sources INVALID_STRUCTURE", "sources[1].id DUPLICATE", "sources[1].name DUPLICATE");
+    }
+
+    @Test
+    void duplicateCellIdsAndPositions() {
+        assertThat(onlyProblem(Templates.withCells(cell("c1", 1, 1) + "," + cell("c1", 1, 2))))
+                .extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::cellId)
+                .containsExactly("cells[1].id", DUPLICATE, "c1");
+        assertThat(onlyProblem(Templates.withCells(cell("c1", 1, 1) + "," + cell("c2", 1, 1))))
+                .extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::cellId,
+                        ReportProblem::relatedCellId)
+                .containsExactly("cells[1]", DUPLICATE, "c2", "c1");
+    }
+
+    @Test
+    void cellsOutsideTheGrid() {
+        String huge = cell("c3", 1, 1).replace("'row':1", "'row':99999999999");
+
+        assertThat(problems(Templates.withCells(cell("c1", 6, 1) + "," + cell("c2", 1, 6) + "," + huge + ","
+                + cell("c4", 5, 5))))
+                .extracting(problem -> problem.cellId() + " " + problem.path() + " " + problem.reason())
+                .containsExactly("c2 cells[1] " + OUT_OF_GRID, "c1 cells[0] " + OUT_OF_GRID,
+                        "c3 cells[2] " + OUT_OF_GRID);
+    }
+
+    @Test
+    void unknownSourcesAndParents() {
+        String bound = "{'id':'c1','row':1,'column':1,'content':{'type':'VALUE','sourceId':'s2','fieldId':1}}";
+        String child = "{'id':'c2','row':1,'column':2,'leftParent':{'mode':'CELL','cellId':'%s'}," + TEXT + "}";
+
+        assertThat(problems(Templates.withCells(bound + "," + child.formatted("gone"))))
+                .extracting(problem -> problem.path() + " " + problem.reason())
+                .containsExactly("cells[0].content.sourceId " + SOURCE_NOT_FOUND,
+                        "cells[1].leftParent.cellId " + PARENT_NOT_FOUND);
+        // The parent may come after the cell.
+        TemplateParser.parse(Templates.withCells(child.formatted("c3") + "," + cell("c3", 2, 1)));
+    }
+
+    /** Otherwise every cell would be reported because one ID is misspelled. */
+    @Test
+    void nothingIsMissingWhileAnIdCannotBeRead() {
+        ObjectNode template = Templates.withCells(
+                "{'id':'c1','row':1,'column':1,'content':{'type':'VALUE','sourceId':'s1','fieldId':1}},"
+                        + "{'id':'c2','row':1,'column':2,'leftParent':{'mode':'CELL','cellId':'c3'}," + TEXT + "},"
+                        + "{'id':'c 3','row':2,'column':1," + TEXT + "}");
+        ((ObjectNode) template.at("/sources/0")).put("id", "s 1");
+
+        assertThat(problems(template)).extracting(ReportProblem::path).containsExactly("sources[0].id", "cells[2].id");
+    }
+
+    @Test
+    void atMostFiftyProblemsOnePerCellSourcesFirst() {
+        String cells = IntStream.rangeClosed(1, 60)
+                .mapToObj(i -> "{'id':'c" + i + "','row':" + (61 - i) + ",'column':1,'a':1,'b':2,'content':5}")
+                .collect(Collectors.joining(","));
+        ObjectNode template = Templates.withCells(cells).put("rowCount", 60);
+        ((ObjectNode) template.at("/sources/0")).put("name", "");
+
+        List<ReportProblem> problems = problems(template);
+
+        assertThat(problems).hasSize(50);
+        assertThat(problems.getFirst().path()).isEqualTo("sources[0].name");
+        assertThat(problems.subList(1, 50)).extracting(ReportProblem::cellId)
+                .isEqualTo(IntStream.range(0, 49).mapToObj(i -> "c" + (60 - i)).toList());
+    }
+
+    // ---- what is read ------------------------------------------------------------------------------
+
+    @Test
+    void readsAnEmptyTemplate() {
+        ReportTemplate template = TemplateParser.parse(Templates.json(
+                "{'templateVersion':1.0,'rowCount':3,'columnCount':2,'sources':[],'cells':[]}"));
+
+        assertThat(template).isEqualTo(new ReportTemplate(1, 3, 2, List.of(), List.of()));
+    }
+
+    @Test
+    void filterValuesKeepTheirTypeAndDoNotShowInToString() {
+        ReportTemplate template = TemplateParser.parse(Templates.withSource("{'id':'s','name':'a','datasetId':1,'filters':["
+                + "{'fieldId':1,'operator':'IN','values':['secret',7,0.10,true,12345678901234567890]},"
+                + "{'fieldId':2,'operator':'IS_NULL'}]}"));
+
+        assertThat(template.sources().getFirst().filters().getFirst().values()).containsExactly("secret", 7L,
+                new BigDecimal("0.10"), true, new BigDecimal("12345678901234567890"));
+        assertThat(template.sources().getFirst().filters().get(1).values()).isEmpty();
+        assertThat(template.toString()).doesNotContain("secret");
+    }
+
+    @Test
+    void cellNamesAreThoseOfASpreadsheet() {
+        assertThat(TemplateParser.cellName(4, 3)).isEqualTo("C4");
+        assertThat(TemplateParser.cellName(1, 26)).isEqualTo("Z1");
+        assertThat(TemplateParser.cellName(1, 27)).isEqualTo("AA1");
+        assertThat(TemplateParser.cellName(200, 50)).isEqualTo("AX200");
+    }
+}

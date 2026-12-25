@@ -68,7 +68,8 @@ class DatasourceAccessCoverageIT {
             "POST /api/auth/logout",
             "GET /api/auth/me",
             "DELETE /api/charts/{id}",
-            "DELETE /api/dashboards/{id}");
+            "DELETE /api/dashboards/{id}",
+            "DELETE /api/reports/{id}");
 
     /** 403 {@code FORBIDDEN} for every EDITOR, tested with the roles of each module. */
     private static final Set<String> ADMIN_ONLY = Set.of(
@@ -101,12 +102,6 @@ class DatasourceAccessCoverageIT {
      * the decisions; {@link #notYetImplementedEndpointsAreReallyMissing} fails until it does.
      */
     private static final Map<String, NotYet> NOT_YET = Map.of(
-            "GET /api/reports", new NotYet(Access.PUBLISHED, "#532"),
-            "POST /api/reports", new NotYet(Access.REQUIRED, "#532"),
-            "GET /api/reports/{id}", new NotYet(Access.PUBLISHED, "#532"),
-            "PUT /api/reports/{id}", new NotYet(Access.REQUIRED, "#532"),
-            "DELETE /api/reports/{id}", new NotYet(Access.NONE, "#532"),
-            "GET /api/reports/{id}/template", new NotYet(Access.REQUIRED, "#532"),
             "POST /api/reports/preview", new NotYet(Access.REQUIRED, "#534"),
             "POST /api/reports/{id}/render", new NotYet(Access.REQUIRED_UNLESS_PUBLISHED, "#534"));
 
@@ -213,6 +208,16 @@ class DatasourceAccessCoverageIT {
             return Sample.with(NO_FILTER_VALUES, test.own("dashboard", dashboard), chartOf(dashboard));
         }),
 
+        CREATE_REPORT("POST /api/reports", Access.REQUIRED,
+                test -> Sample.with(test.reportBody())),
+        UPDATE_REPORT("PUT /api/reports/{id}", Access.REQUIRED, test -> {
+            Map<String, Object> body = test.reportBody();
+            body.put("version", 0);
+            return Sample.with(body, test.own("report", test.createReport()));
+        }),
+        GET_REPORT_TEMPLATE("GET /api/reports/{id}/template", Access.REQUIRED,
+                test -> Sample.get("", test.own("report", test.createReport()))),
+
         CREATE_DASHBOARD("POST /api/dashboards", Access.REQUIRED_FOR_NEW,
                 test -> Sample.with(test.dashboardBody(id(test.createChart()), true))),
         UPDATE_DASHBOARD("PUT /api/dashboards/{id}", Access.REQUIRED_FOR_NEW, test -> {
@@ -237,7 +242,14 @@ class DatasourceAccessCoverageIT {
             return Sample.with(NO_FILTER_VALUES, id(dashboard), chartOf(dashboard));
         }),
         LIST_FILTER_VALUES("GET /api/dashboards/{id}/filters/{filterId}/values", Access.PUBLISHED,
-                test -> Sample.get("", id(test.createDashboard(true)), "f-region"));
+                test -> Sample.get("", id(test.createDashboard(true)), "f-region")),
+        LIST_REPORTS("GET /api/reports", Access.PUBLISHED, test -> {
+            JsonNode report = test.createReport();
+            test.own("report", report);
+            return Sample.get("?q=" + report.get("name").asString());
+        }),
+        GET_REPORT("GET /api/reports/{id}", Access.PUBLISHED,
+                test -> Sample.get("", test.own("report", test.createReport())));
 
         final String endpoint;
         final Access access;
@@ -265,7 +277,7 @@ class DatasourceAccessCoverageIT {
 
     @AfterEach
     void cleanUp() throws Exception {
-        for (String table : List.of("dashboard", "chart", "dataset")) {
+        for (String table : List.of("dashboard", "chart", "report", "dataset")) {
             jdbc.sql("DELETE FROM " + table + " WHERE owner_id IN (SELECT id FROM app_user WHERE username LIKE ?)")
                     .param(PREFIX + "%").update();
         }
@@ -459,6 +471,10 @@ class DatasourceAccessCoverageIT {
         return create("POST /api/dashboards", dashboardBody(id(createChart()), filtered));
     }
 
+    private JsonNode createReport() throws Exception {
+        return create("POST /api/reports", reportBody());
+    }
+
     private Map<String, Object> datasetBody() {
         return Map.of("name", uniqueName(), "datasourceId", datasource, "schema", "sample", "table", "regions");
     }
@@ -479,6 +495,13 @@ class DatasourceAccessCoverageIT {
         return new LinkedHashMap<>(Map.of("name", uniqueName(),
                 "layout", List.of(Map.of("chartId", chart, "x", 0, "y", 0, "w", 6, "h", 4)),
                 "filters", filtered ? List.of(filter) : List.of()));
+    }
+
+    /** No cell uses the source, it counts all the same. */
+    private Map<String, Object> reportBody() {
+        return new LinkedHashMap<>(Map.of("name", uniqueName(), "template", Map.of("templateVersion", 1, "rowCount", 1,
+                "columnCount", 1, "cells", List.of(),
+                "sources", List.of(Map.of("id", "s1", "name", "regions", "datasetId", id(dataset))))));
     }
 
     private static long chartOf(JsonNode dashboard) {

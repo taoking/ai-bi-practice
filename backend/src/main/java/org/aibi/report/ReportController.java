@@ -1,0 +1,81 @@
+package org.aibi.report;
+
+import org.aibi.common.security.AnyRole;
+import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.EditorOrAdmin;
+import org.aibi.common.web.PageQuery;
+import org.aibi.common.web.PageResult;
+import org.aibi.common.web.SortWhitelist;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+import jakarta.validation.Valid;
+
+/** {@code /api/reports/**} (openapi tag {@code reports}, PRD US-96, US-97); preview and results come with #534. */
+@RestController
+class ReportController {
+
+    private final ReportService service;
+
+    ReportController(ReportService service) {
+        this.service = service;
+    }
+
+    /** {@code listReports}: all roles, each sees only what it may. */
+    @AnyRole
+    @GetMapping("/api/reports")
+    PageResult<ReportResponse.Summary> list(@SortWhitelist(ReportSort.class) PageQuery query,
+            @AuthenticationPrincipal CurrentUser user) {
+        return service.list(query, user);
+    }
+
+    /** {@code createReport}: ADMIN and EDITOR; 201. */
+    @EditorOrAdmin
+    @PostMapping(path = "/api/reports", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    ResponseEntity<ReportResponse> create(@Valid @RequestBody ReportRequests.Create body,
+            @AuthenticationPrincipal CurrentUser user) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.create(body, user));
+    }
+
+    /** {@code getReport}: whoever may see it; without the template. */
+    @AnyRole
+    @GetMapping("/api/reports/{id}")
+    ReportResponse get(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
+        return service.get(id, user);
+    }
+
+    /** {@code getReportTemplate}: the owner and ADMINs. */
+    @EditorOrAdmin
+    @GetMapping("/api/reports/{id}/template")
+    ReportResponse.TemplateDetail template(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
+        return service.getTemplate(id, user);
+    }
+
+    /** {@code updateReport}: the owner and ADMINs. */
+    @EditorOrAdmin
+    @PutMapping(path = "/api/reports/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ReportResponse update(@PathVariable("id") long id, @Valid @RequestBody ReportRequests.Update body,
+            @AuthenticationPrincipal CurrentUser user) {
+        return service.update(id, body, user);
+    }
+
+    /** {@code deleteReport}: the owner and ADMINs; 204. */
+    @EditorOrAdmin
+    @DeleteMapping("/api/reports/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    ResponseEntity<Void> delete(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
+        service.delete(id, user);
+        return ResponseEntity.noContent().build();
+    }
+}
