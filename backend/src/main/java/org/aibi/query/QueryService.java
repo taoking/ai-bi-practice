@@ -2,6 +2,7 @@ package org.aibi.query;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +42,7 @@ import org.aibi.query.ir.PivotLevel;
 import org.aibi.query.ir.PivotLevels;
 import org.aibi.query.ir.Projection;
 import org.aibi.query.ir.QueryIr;
+import org.aibi.query.ir.ReportFilters;
 import org.aibi.query.ir.SortKey;
 import org.aibi.query.ir.Source;
 import org.aibi.query.ir.SpecToIr;
@@ -49,9 +51,11 @@ import org.aibi.query.request.ChartQuery;
 import org.aibi.query.request.DatasetPreviewQuery;
 import org.aibi.query.request.ExtraFilter;
 import org.aibi.query.request.FieldValuesQuery;
+import org.aibi.query.request.FilterProblem;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.request.QueryRequest;
+import org.aibi.query.request.ReportQuery;
 import org.aibi.query.request.RowLimits;
 import org.aibi.query.request.SqlDryRunQuery;
 import org.aibi.query.request.SqlFieldInferenceQuery;
@@ -154,6 +158,18 @@ public class QueryService {
      */
     public ResolvedSpec validateSpec(JsonNode spec, CurrentUser user) {
         return resolveSpec(spec, AccessRule.GRANT_REQUIRED, user, null).value();
+    }
+
+    /**
+     * Checks the filters of a report's source by the rules of a chart's (R4, R8～R10, R17, R18; 架构 §2.6.7 step 2), for
+     * the {@code report} module to do so when it validates a template. Nothing is read or executed.
+     *
+     * @param fields every field of the source's dataset
+     * @return at most one problem per filter, in the order of the filters; empty when all of them are fine
+     */
+    public static List<FilterProblem> checkFilters(Collection<DatasetLookup.Field> fields,
+            List<ReportQuery.Filter> filters) {
+        return ReportFilters.check(fields, filters);
     }
 
     // ---- the right to use the datasource (架构 §2.14.3) ---------------------------------------------
