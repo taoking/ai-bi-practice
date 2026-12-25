@@ -484,7 +484,11 @@ public final class ChartSpecParser {
         }
     }
 
-    private static Object parseScalar(JsonNode node) {
+    /**
+     * A filter value as a {@code String}, {@code Long}, {@code BigDecimal} or {@code Boolean}; {@code null} for JSON
+     * {@code null}, objects, arrays and numbers PostgreSQL's jsonb cannot store.
+     */
+    public static Object parseScalar(JsonNode node) {
         if (node == null || node.isNull()) {
             return null;
         }
