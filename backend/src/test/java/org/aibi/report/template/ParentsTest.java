@@ -1,6 +1,7 @@
 package org.aibi.report.template;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
 
@@ -190,5 +191,19 @@ class ParentsTest {
         assertThat(blockB.endRow()).isEqualTo(3);
         assertThat(parents.block("c3")).isNull();
         assertThat(parents.blocks()).extracting(b -> b.expander().id()).containsExactly("a3", "b3");
+    }
+
+    @Test
+    void resolveRejectsParentCycleInsteadOfLoopingForever() {
+        ReportTemplate selfCycle = template(group("a1", 1, 1, new Parent(Mode.CELL, "a1")));
+        assertThatThrownBy(() -> Parents.resolve(selfCycle))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("a1");
+
+        ReportTemplate mutualCycle = template(
+                group("a1", 1, 1, new Parent(Mode.CELL, "b1")),
+                group("b1", 1, 2, new Parent(Mode.CELL, "a1")));
+        assertThatThrownBy(() -> Parents.resolve(mutualCycle))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 }

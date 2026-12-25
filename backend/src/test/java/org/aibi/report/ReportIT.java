@@ -12,6 +12,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.Role;
@@ -207,6 +208,8 @@ class ReportIT extends ReportHttp {
         assertThat(missing.at("/details/problems/0/sourceId").asString()).isEqualTo("s1");
     }
 
+    private static final Pattern FIELD_ID_JSON = Pattern.compile("\"fieldId\":(\\d+)");
+
     /** PostgreSQL stores none of them; without the checks each would be a 500. */
     @ParameterizedTest
     @ValueSource(strings = {"invalid/source-name-nul.json", "invalid/text-nul.json", "invalid/filter-value-nul.json"})
@@ -214,18 +217,27 @@ class ReportIT extends ReportHttp {
         Templates.Sample sample = Templates.samples("invalid").stream().filter(s -> s.name().equals(name)).findFirst()
                 .orElseThrow();
         Dataset dataset = openDataset();
-        String template = JSON.writeValueAsString(sample.template())
-                .replaceAll("\"datasetId\":\\d+", "\"datasetId\":" + dataset.id())
-                .replace("\"fieldId\":102", "\"fieldId\":" + dataset.day())
-                .replace("\"fieldId\":104", "\"fieldId\":" + dataset.city())
-                .replace("\"fieldId\":105", "\"fieldId\":" + dataset.city())
-                .replace("\"fieldId\":101", "\"fieldId\":" + dataset.amount())
-                .replace("\"fieldId\":107", "\"fieldId\":" + dataset.city())
-                .replace("\"fieldId\":110", "\"fieldId\":" + dataset.amount());
+        Map<String, Long> fieldIds = Map.of(
+                "101", dataset.amount(),
+                "102", dataset.day(),
+                "104", dataset.city(),
+                "105", dataset.city(),
+                "107", dataset.city(),
+                "110", dataset.amount());
+        String withDataset = JSON.writeValueAsString(sample.template())
+                .replaceAll("\"datasetId\":\\d+", "\"datasetId\":" + dataset.id());
+        String template = FIELD_ID_JSON.matcher(withDataset).replaceAll(match -> {
+            Long mapped = fieldIds.get(match.group(1));
+            return "\"fieldId\":" + (mapped != null ? mapped : match.group(1));
+        });
 
         JsonNode error = assertRefused(admin, create(uniqueName(), JSON.readTree(template)), 422, "REPORT_INVALID");
 
+        assertThat(error.at("/details/problems")).hasSize(1);
         assertThat(error.at("/details/problems/0/reason")).isEqualTo(sample.expect().get("reason"));
+        if (name.equals("invalid/filter-value-nul.json")) {
+            assertThat(error.at("/details/problems/0/path").asString()).isEqualTo("sources[0].filters[1].values[0]");
+        }
     }
 
     /** Neither may reach the {@code jsonb} column, on create or on update, and nothing is saved. */

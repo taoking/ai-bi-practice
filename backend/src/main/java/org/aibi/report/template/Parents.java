@@ -3,9 +3,11 @@ package org.aibi.report.template;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.aibi.report.template.ReportTemplate.Bound;
 import org.aibi.report.template.ReportTemplate.Cell;
@@ -163,10 +165,15 @@ public final class Parents {
         Map<String, List<Cell>> anchorMap = new HashMap<>(ordered.size() * 2);
         for (Cell cell : ordered) {
             List<Cell> chain = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            seen.add(cell.id());
             if (isValidDownExpander(cell)) {
                 chain.add(cell);
             }
             for (Cell p = direct.get(cell.id()); p != null; p = direct.get(p.id())) {
+                if (!seen.add(p.id())) {
+                    throw new IllegalArgumentException("Parent cycle involving cell " + p.id());
+                }
                 chain.add(p);
             }
             anchorMap.put(cell.id(), List.copyOf(chain.reversed()));
