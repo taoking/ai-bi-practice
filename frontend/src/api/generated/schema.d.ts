@@ -1249,7 +1249,7 @@ export interface components {
             path: string;
             /** @description 出错的格子，能对应到格子时才有。前端按它定位，不要解析 `path`。 */
             cellId?: string;
-            /** @description 与它冲突的另一个格子，`CELLS_OVERLAP`、`BLOCKS_OVERLAP` 是两者中按行、列在前的那个（`cellId` 是在后的），`PARENT_REQUIRED` 是包含这一行的块的扩展格，嵌套或并排的有几个时取按行、列最前的，`PARENT_DIRECTION` 是不能当父格的那个，`UNDER_DETAIL` 是沿左父格往上（不含自己）遇到的第一个 `DETAIL`。同一个格子与几个格子重叠时，也取按行、列最前的。 */
+            /** @description 与它冲突的另一个格子，`CELLS_OVERLAP`、`BLOCKS_OVERLAP` 是两者中按行、列在前的那个（`cellId` 是在后的），`PARENT_REQUIRED` 是包含这一行的块的扩展格，嵌套或并排的有几个时取按行、列最前的，`PARENT_DIRECTION` 是不能当父格的那个，`UNDER_DETAIL` 是沿左父格往上（不含自己）遇到的第一个 `DETAIL`，`DUPLICATE` 只在两个格子位置相同时有，是先出现的那个。同一个格子与几个格子重叠时，也取按行、列最前的。 */
             relatedCellId?: string;
             /** @description 出错的来源，能对应到来源时才有。 */
             sourceId?: string;
@@ -2427,7 +2427,10 @@ export interface components {
          *     - 这一块没有数据时，从块的第一行起按模板行的先后各占一行，行数不够就加高。
          */
         ReportTemplate: {
-            /** @constant */
+            /**
+             * @description 没有写按缺字段处理 → `INVALID_STRUCTURE`。
+             * @constant
+             */
             templateVersion: 1;
             /** @description 模板的行数。末尾的空行也算，结果里照样占一行。 */
             rowCount: number;
@@ -2443,7 +2446,7 @@ export interface components {
             name: string;
             datasetId: components["schemas"]["Id"];
             /**
-             * @description 条件之间是 AND，作用于这个来源的全部格子。超过 20 个 → `VALUE_COUNT`。
+             * @description 条件之间是 AND，作用于这个来源的全部格子。超过 20 个 → `VALUE_COUNT`，`path` 指向列表本身（如 `sources[0].filters`），其余条件照常查。
              * @default []
              */
             filters?: components["schemas"]["ReportFilter"][];
@@ -2524,7 +2527,7 @@ export interface components {
             sourceId: components["schemas"]["ReportItemId"];
             fieldId: components["schemas"]["Id"];
             /**
-             * @description 1～3 个排序键，字段不能重复（`DUPLICATE`）；没有 → `SORT_REQUIRED`。字段不必显示在表里。空值在最后。后端在它们之后，再依次按这一行显示的各字段升序（按模板的列顺序），让结果稳定。
+             * @description 1～3 个排序键，字段不能重复（`DUPLICATE`）；没有 → `SORT_REQUIRED`；超过 3 个 → `INVALID_STRUCTURE`。字段不必显示在表里。空值在最后。后端在它们之后，再依次按这一行显示的各字段升序（按模板的列顺序），让结果稳定。
              * @default []
              */
             sorts?: components["schemas"]["ReportDetailSort"][];
