@@ -1,0 +1,224 @@
+{
+  "description": "筛选值含 NUL 字符，规则同图表的 R10",
+  "expect": {
+    "reason": "VALUE_TYPE_MISMATCH"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 5,
+    "columnCount": 5,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-06-01",
+              "2026-06-30"
+            ]
+          },
+          {
+            "fieldId": 104,
+            "operator": "EQ",
+            "values": [
+              "华\u0000东"
+            ]
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "华东区 2026 年 6 月订单明细"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "城市"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "订单号"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "日期"
+        }
+      },
+      {
+        "id": "c-d2",
+        "row": 2,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "客户"
+        }
+      },
+      {
+        "id": "c-e2",
+        "row": 2,
+        "column": 5,
+        "content": {
+          "type": "TEXT",
+          "text": "金额"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 105,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b3",
+        "row": 3,
+        "column": 2,
+        "expand": "DOWN",
+        "content": {
+          "type": "DETAIL",
+          "sourceId": "s1",
+          "fieldId": 101,
+          "sorts": [
+            {
+              "fieldId": 102,
+              "direction": "ASC"
+            },
+            {
+              "fieldId": 101,
+              "direction": "ASC"
+            }
+          ]
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "content": {
+          "type": "VALUE",
+          "sourceId": "s1",
+          "fieldId": 102
+        }
+      },
+      {
+        "id": "c-d3",
+        "row": 3,
+        "column": 4,
+        "content": {
+          "type": "VALUE",
+          "sourceId": "s1",
+          "fieldId": 107
+        }
+      },
+      {
+        "id": "c-e3",
+        "row": 3,
+        "column": 5,
+        "content": {
+          "type": "VALUE",
+          "sourceId": "s1",
+          "fieldId": 110
+        }
+      },
+      {
+        "id": "c-b4",
+        "row": 4,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "小计"
+        }
+      },
+      {
+        "id": "c-d4",
+        "row": 4,
+        "column": 4,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 107,
+          "aggregation": "COUNT_DISTINCT"
+        }
+      },
+      {
+        "id": "c-e4",
+        "row": 4,
+        "column": 5,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-a5",
+        "row": 5,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "总计"
+        }
+      },
+      {
+        "id": "c-d5",
+        "row": 5,
+        "column": 4,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 107,
+          "aggregation": "COUNT_DISTINCT"
+        }
+      },
+      {
+        "id": "c-e5",
+        "row": 5,
+        "column": 5,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

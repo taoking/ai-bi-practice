@@ -1249,7 +1249,7 @@ export interface components {
             path: string;
             /** @description 出错的格子，能对应到格子时才有。前端按它定位，不要解析 `path`。 */
             cellId?: string;
-            /** @description 与它冲突的另一个格子，`CELLS_OVERLAP`、`BLOCKS_OVERLAP` 是两者中按行、列在前的那个（`cellId` 是在后的），`PARENT_REQUIRED` 是所在的块的扩展格，`PARENT_DIRECTION` 是不能当父格的那个，`UNDER_DETAIL` 是上层的 `DETAIL`。 */
+            /** @description 与它冲突的另一个格子，`CELLS_OVERLAP`、`BLOCKS_OVERLAP` 是两者中按行、列在前的那个（`cellId` 是在后的），`PARENT_REQUIRED` 是包含这一行的块的扩展格，嵌套或并排的有几个时取按行、列最前的，`PARENT_DIRECTION` 是不能当父格的那个，`UNDER_DETAIL` 是沿左父格往上（不含自己）遇到的第一个 `DETAIL`。同一个格子与几个格子重叠时，也取按行、列最前的。 */
             relatedCellId?: string;
             /** @description 出错的来源，能对应到来源时才有。 */
             sourceId?: string;
@@ -2398,7 +2398,7 @@ export interface components {
          *     |---|---|---|
          *     | 1 | `TEMPLATE_VERSION_UNSUPPORTED` | `templateVersion` 不是 1 |
          *     | | † | 模板的行数、列数、格子数超限，见 `ReportTooLargeDetails` |
-         *     | 2 | `INVALID_STRUCTURE` | 缺字段，有不认识的字段，类型、枚举值、长度或格式不对，来源超过 1 个 |
+         *     | 2 | `INVALID_STRUCTURE` | 缺字段，有不认识的字段，类型、枚举值、长度或格式不对，来源名称或文字格含 NUL 字符，来源超过 1 个 |
          *     | | `DUPLICATE` | 格子 ID、来源 ID、来源名称重复，或两个格子在同一位置 |
          *     | | `OUT_OF_GRID` | 格子不在 `rowCount` × `columnCount` 里 |
          *     | | `SOURCE_NOT_FOUND`、`PARENT_NOT_FOUND` | `sourceId`、`leftParent.cellId` 在模板里找不到 |
@@ -2413,7 +2413,7 @@ export interface components {
          *     | | `SORT_REQUIRED` | `DETAIL` 没有排序键 |
          *     | | `PARENT_DIRECTION` | 左父格不是向下扩展的格子 |
          *     | | `PARENT_CYCLE` | 左父格成环，包括指向自己 |
-         *     | | `UNDER_DETAIL` | 固定格里有 `DETAIL` 的格子是 `GROUP`、`DETAIL` 或 `AGGREGATE` |
+         *     | | `UNDER_DETAIL` | `GROUP`、`DETAIL` 或 `AGGREGATE` 格，沿左父格往上（**不含自己**）有 `DETAIL` |
          *     | 6 | `PARENT_REQUIRED` | 绑定格的模板行在某个块里，却没有任何固定格 |
          *     | 7 | `BLOCKS_OVERLAP` | 左父格相同的两个扩展格，块占的模板行既不完全相同，也不是完全不重叠。一块包含另一块也算 |
          *     | | `CELLS_OVERLAP` | 两个格子展开后可能落在同一位置，见下 |
@@ -2421,7 +2421,10 @@ export interface components {
          *
          *     `CELLS_OVERLAP`：同一列的两个格子，去掉两者左父格链上共同的外层，看剩下的第一个扩展格（自己能扩展的也算）。两边都没有：模板行相同就重叠。两边都有：两块占的模板行相同就重叠。只有一边有：另一个格子的模板行落在这一块里就重叠。
          *
-         *     文字格的模板行在某个块里、却没有固定格时，能保存（没有触发 `CELLS_OVERLAP` 的话），但只在第一份的位置出现一次，设计页要提示。
+         *     **只出现一次的文字格**：文字格的模板行在某个块里、却没有固定格时，能保存（没有触发 `CELLS_OVERLAP` 的话），但只出现一次，不合并，设计页要提示。它的位置与**这一块的第一份里、同一模板行的内容**对齐，不是从块的开头数模板行：
+         *     - 例：T1 的 `F4` 写“含税”，默认父格为“无”。它在第一个城市的**小计**旁边（上海有 43 行明细时是结果第 46 行），不在第 2 条明细旁边。
+         *     - 左右并排几块时，跟随扩展格在它左边、离它最近的那一块；左边没有时，跟随右边最近的。
+         *     - 这一块没有数据时，从块的第一行起按模板行的先后各占一行，行数不够就加高。
          */
         ReportTemplate: {
             /** @constant */
@@ -2436,7 +2439,7 @@ export interface components {
         };
         ReportSource: {
             id: components["schemas"]["ReportItemId"];
-            /** @description 界面和报错里用的名称，如“本月”。去掉首尾空白后长度 1～64，同一模板里不能重复。 */
+            /** @description 界面和报错里用的名称，如“本月”。不能含 NUL 字符（`INVALID_STRUCTURE`，先查它，再去掉首尾空白）；去掉首尾空白后长度 1～64，同一模板里不能重复。 */
             name: string;
             datasetId: components["schemas"]["Id"];
             /**
@@ -2493,7 +2496,7 @@ export interface components {
              * @enum {string}
              */
             type: "TEXT";
-            /** @description 按纯文本原样显示，可以是空串，不能含 NUL 字符。没有任何特殊写法；以后插入参数用另外的字段，所以现在存的文字含义不会变。 */
+            /** @description 按纯文本原样显示，可以是空串，不能含 NUL 字符（`INVALID_STRUCTURE`）。没有任何特殊写法；以后插入参数用另外的字段，所以现在存的文字含义不会变。 */
             text: string;
         };
         ReportGroupContent: {

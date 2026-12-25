@@ -10,6 +10,7 @@
 | `invalid/` | `{ description, expect: { reason, cellId, relatedCellId }, template }` | 每个文件只有一个问题，`details.problems` 恰好一项，`reason`、`cellId`、`relatedCellId` 与 `expect` 相同；`expect` 里没写的键不断言 |
 
 - `expect` 里的 `A3` 是格子的位置，对应的格子 ID 是 `c-a3`。ID 只是这么取名，程序不能从 ID 反推位置。
+- `expect.once`：只出现一次的文字格 → 另一个格子，两者的第一份在同一结果行。
 - `expect.leftParents` 列出每个格子算出来的左父格，`null` 是“无”。前端和后端各有一份默认父格的算法，都用它核对。
 - 行数、金额用示例库算过（2026-12-25），与 CR-008 §3.5 一致。
 
@@ -28,6 +29,6 @@
 
 ## 检查过什么
 
-2026-12-25 用 ajv（JSON Schema 2020-12）对照 `ReportTemplate`：`valid/` 全部通过，`planned/` 全部被拒绝；`invalid/` 里只有 `version`、`unknown-field`、`two-sources` 被结构检查拒绝，其余要靠语义检查。另外照 `ReportTemplate` 的文字写了一个一次性的校验脚本，`valid/`、`invalid/` 的结果与 `expect` 相同。
+2026-12-25 用 ajv（JSON Schema 2020-12）对照 `ReportTemplate`：`valid/` 全部通过，`planned/` 全部被拒绝；`invalid/` 里只有 `version`、`unknown-field`、`two-sources` 被结构检查拒绝，其余要靠语义检查（含 NUL 的三个也是，契约只在说明里写）。另外照 `ReportTemplate` 的文字写了一个一次性的校验脚本，`valid/`、`invalid/` 的结果与 `expect` 相同。PR #539 评审后加的 6 个（`t1-text-once`、`t1-no-data`、三个 `*-nul`、`parent-required-nested`）没有经过那个脚本：前两个用布局模拟核对了行数和 `F4` 的位置，后四个只对照规则推过。
 
 改规则先改样例；样例属于契约，改动走契约 PR（章程 §8）。
