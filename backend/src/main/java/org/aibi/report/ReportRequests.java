@@ -41,4 +41,12 @@ final class ReportRequests {
             @NotNull(message = TEMPLATE_MESSAGE) JsonNode template,
             @NotNull(message = "缺少版本号") @PositiveOrZero(message = "版本号不能为负数") Long version) {
     }
+
+    /** openapi {@code ReportPreviewRequest}: Sprint 2 adds parameter values. */
+    record Preview(@NotNull(message = TEMPLATE_MESSAGE) JsonNode template) {
+    }
+
+    /** openapi {@code ReportRenderRequest}: empty object {@code {}} in Sprint 1; Sprint 2 adds parameter values. */
+    record Render() {
+    }
 }

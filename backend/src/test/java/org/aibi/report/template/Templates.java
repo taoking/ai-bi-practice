@@ -92,7 +92,7 @@ public final class Templates {
     }
 
     /** Datasets from {@code docs/03-设计/report-samples/dataset-fixture.json}, keyed by dataset ID. */
-    static Map<Long, DatasetLookup.Dataset> fixtureDatasets() {
+    public static Map<Long, DatasetLookup.Dataset> fixtureDatasets() {
         JsonNode root = JSON.readTree(SAMPLES.resolve("dataset-fixture.json").toFile());
         Map<Long, DatasetLookup.Dataset> datasets = new LinkedHashMap<>();
         for (JsonNode ds : root.get("datasets")) {

@@ -21,6 +21,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.aibi.common.audit.AuditRecorder;
 import org.aibi.common.error.ApiException;
@@ -32,18 +33,31 @@ import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
 import org.aibi.dataset.api.DatasetDirectory;
+import org.aibi.query.QueryService;
+import org.aibi.query.request.QueryContext;
+import org.aibi.query.request.QueryEntry;
+import org.aibi.query.request.ReportQuery;
+import org.aibi.query.result.QueryRowsLimitDetails;
+import org.aibi.query.result.ReportRows;
+import org.aibi.query.result.ValueNotUniqueDetails;
 import org.aibi.query.spi.DatasetKind;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.query.spi.FieldRole;
+import org.aibi.report.render.ReportDataInvalidDetails;
+import org.aibi.report.render.ReportRenderer;
+import org.aibi.report.render.ReportResult;
+import org.aibi.report.render.ReportSlots;
 import org.aibi.report.template.ReportInvalidDetails;
 import org.aibi.report.template.ReportInvalidReason;
 import org.aibi.report.template.ReportProblem;
+import org.aibi.report.template.ReportTooLargeDetails;
 import org.aibi.support.Violations;
 import org.aibi.user.api.UserDirectory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -61,8 +75,12 @@ class ReportServiceTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final CurrentUser OWNER = new CurrentUser(2, Role.EDITOR);
+    private static final CurrentUser ADMIN = new CurrentUser(1, Role.ADMIN);
+    private static final CurrentUser VIEWER = new CurrentUser(3, Role.VIEWER);
+    private static final CurrentUser OTHER_EDITOR = new CurrentUser(4, Role.EDITOR);
     private static final long OLD_DATASET = 5;
     private static final long NEW_DATASET = 6;
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-25T00:00:00Z"), ZoneOffset.UTC);
 
     private final ReportRepository repository = mock(ReportRepository.class);
     private final ReportQueries queries = mock(ReportQueries.class);
@@ -70,10 +88,13 @@ class ReportServiceTest {
     private final DatasetDirectory datasets = mock(DatasetDirectory.class);
     private final DatasetLookup datasetLookup = mock(DatasetLookup.class);
     private final AuditRecorder audit = mock(AuditRecorder.class);
+    private final QueryService queryService = mock(QueryService.class);
+    private final ReportSlots slots = new ReportSlots(4, 2, 5);
+    private final ReportRenderer renderer = new ReportRenderer(queryService, slots, new ReportProperties(100_000, 4, 2),
+            CLOCK);
     private final ReportService service = new ReportService(repository, queries, usageWriter, datasets, datasetLookup,
             mock(UserDirectory.class), new OwnershipGuard(),
-            new TransactionTemplate(mock(PlatformTransactionManager.class)),
-            Clock.fixed(Instant.parse("2026-12-25T00:00:00Z"), ZoneOffset.UTC), JSON, audit);
+            new TransactionTemplate(mock(PlatformTransactionManager.class)), CLOCK, JSON, audit, renderer);
 
     @BeforeEach
     void setUp() {
@@ -250,5 +271,172 @@ class ReportServiceTest {
         doThrow(Violations.inBatch("23505", "pk_report_field_usage")).when(usageWriter).replace(anyLong(), any());
 
         assertThat(catchThrowableOfType(DataIntegrityViolationException.class, this::create)).isNotNull();
+    }
+
+    // ---- preview & render --------------------------------------------------------------------------
+
+    private static JsonNode valueTemplate(long datasetId, long fieldId) {
+        return JSON.readTree("""
+                {"templateVersion":1,"rowCount":1,"columnCount":1,
+                 "sources":[{"id":"s1","name":"订单","datasetId":%d}],
+                 "cells":[{"id":"c-a1","row":1,"column":1,"content":{"type":"VALUE","sourceId":"s1","fieldId":%d}}]}"""
+                .formatted(datasetId, fieldId));
+    }
+
+    private void stubReport(ReportVisibility visibility, JsonNode template, long datasetId) {
+        when(repository.findById(1L)).thenReturn(Optional.of(new Report(1L, "Sales", null, visibility, 1,
+                new ReportTemplateJson(template), OWNER.id(), 0L, Instant.EPOCH, Instant.EPOCH)));
+        when(queries.findDatasetIds(1L)).thenReturn(List.of(datasetId));
+        when(datasets.findNames(anyCollection())).thenReturn(Map.of(datasetId, "orders"));
+        when(datasetLookup.find(datasetId)).thenReturn(Optional.of(new DatasetLookup.Dataset(datasetId, 11L,
+                DatasetKind.TABLE, "sample", "orders", null, List.of(
+                        new DatasetLookup.Field(10L, "city", 1, DataType.STRING, false, "城市", FieldRole.DIMENSION,
+                                null, false)))));
+    }
+
+    @Test
+    void previewUsesReportPreviewEntryWithoutGenericErrorsAndEnrichesQueryErrors() {
+        JsonNode tpl = valueTemplate(NEW_DATASET, 10L);
+        when(datasetLookup.find(NEW_DATASET)).thenReturn(Optional.of(new DatasetLookup.Dataset(NEW_DATASET, 11L,
+                DatasetKind.TABLE, "sample", "orders", null, List.of(
+                        new DatasetLookup.Field(10L, "city", 1, DataType.STRING, false, "城市", FieldRole.DIMENSION,
+                                null, false)))));
+        when(queryService.runReport(any(), any()))
+                .thenThrow(new ApiException(ErrorCode.REPORT_DATA_INVALID, null, new ValueNotUniqueDetails("c-a1")));
+
+        ApiException refused = refused(() -> service.preview(new ReportRequests.Preview(tpl), OWNER));
+
+        assertThat(refused.code()).isEqualTo(ErrorCode.REPORT_DATA_INVALID);
+        assertThat(refused.getMessage()).contains("A1").contains("城市");
+        assertThat(refused.details()).isEqualTo(new ReportDataInvalidDetails(
+                ReportDataInvalidDetails.Reason.VALUE_NOT_UNIQUE, "c-a1", "s1"));
+
+        ArgumentCaptor<ReportQuery> queryCap = ArgumentCaptor.forClass(ReportQuery.class);
+        ArgumentCaptor<QueryContext> ctxCap = ArgumentCaptor.forClass(QueryContext.class);
+        verify(queryService).runReport(queryCap.capture(), ctxCap.capture());
+        assertThat(queryCap.getValue().entry()).isEqualTo(QueryEntry.REPORT_PREVIEW);
+        assertThat(queryCap.getValue().genericErrors()).isFalse();
+        assertThat(ctxCap.getValue().reportId()).isNull();
+    }
+
+    @Test
+    void renderUnpublishedRequiresGrantsEvenForUnusedSources() {
+        stubReport(ReportVisibility.UNPUBLISHED, template(NEW_DATASET), NEW_DATASET);
+        when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
+
+        ReportResult result = service.render(1L, OWNER);
+
+        assertThat(result.rowCount()).isEqualTo(1);
+        assertThat(result.columnCount()).isEqualTo(1);
+        verify(datasets).requireUsable(OWNER, NEW_DATASET);
+        verifyNoInteractions(queryService);
+    }
+
+    @Test
+    void renderUnpublishedWithBoundCellsUsesReportPreviewEntryWithoutGenericErrors() {
+        stubReport(ReportVisibility.UNPUBLISHED, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
+        when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
+        when(queryService.runReport(any(), any())).thenReturn(new ReportRows(
+                List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
+                Map.of()));
+
+        ReportResult result = service.render(1L, OWNER);
+
+        assertThat(result.cells()).hasSize(1);
+        assertThat(result.cells().getFirst().value()).isEqualTo("上海");
+        verify(datasets).requireUsable(OWNER, NEW_DATASET);
+
+        ArgumentCaptor<ReportQuery> queryCap = ArgumentCaptor.forClass(ReportQuery.class);
+        ArgumentCaptor<QueryContext> ctxCap = ArgumentCaptor.forClass(QueryContext.class);
+        verify(queryService).runReport(queryCap.capture(), ctxCap.capture());
+        assertThat(queryCap.getValue().entry()).isEqualTo(QueryEntry.REPORT_PREVIEW);
+        assertThat(queryCap.getValue().genericErrors()).isFalse();
+        assertThat(ctxCap.getValue().entry()).isEqualTo(QueryEntry.REPORT_PREVIEW);
+        assertThat(ctxCap.getValue().reportId()).isEqualTo(1L);
+    }
+
+    @Test
+    void renderPublishedUsesReportDataEntryAndMasksErrorsWhenCallerCannotSeeDetails() {
+        // 1. REPORT_INVALID (missing field in stored template) masked for VIEWER and revoked owner, full for ADMIN/granted owner.
+        stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 999L), NEW_DATASET);
+
+        ApiException viewerInvalid = refused(() -> service.render(1L, VIEWER));
+        assertThat(viewerInvalid.code()).isEqualTo(ErrorCode.REPORT_INVALID);
+        assertThat(viewerInvalid.getMessage()).isEqualTo("报表需要所有者处理");
+        assertThat(viewerInvalid.details()).isNull();
+        assertThat(viewerInvalid.getCause()).isNull();
+
+        when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of());
+        ApiException revokedOwnerInvalid = refused(() -> service.render(1L, OWNER));
+        assertThat(revokedOwnerInvalid.code()).isEqualTo(ErrorCode.REPORT_INVALID);
+        assertThat(revokedOwnerInvalid.getMessage()).isEqualTo("报表需要所有者处理");
+        assertThat(revokedOwnerInvalid.details()).isNull();
+        assertThat(revokedOwnerInvalid.getCause()).isNull();
+
+        ApiException adminInvalid = refused(() -> service.render(1L, ADMIN));
+        assertThat(adminInvalid.code()).isEqualTo(ErrorCode.REPORT_INVALID);
+        assertThat(adminInvalid.details()).isInstanceOf(ReportInvalidDetails.class);
+
+        // 2. REPORT_DATA_INVALID (VALUE_NOT_UNIQUE) masked for non-owner EDITOR and VIEWER, full for granted owner.
+        stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
+        when(queryService.runReport(any(), any()))
+                .thenThrow(new ApiException(ErrorCode.REPORT_DATA_INVALID, null, new ValueNotUniqueDetails("c-a1")));
+
+        ApiException otherEditorData = refused(() -> service.render(1L, OTHER_EDITOR));
+        assertThat(otherEditorData.code()).isEqualTo(ErrorCode.REPORT_DATA_INVALID);
+        assertThat(otherEditorData.getMessage()).isEqualTo("报表需要所有者处理");
+        assertThat(otherEditorData.details()).isNull();
+        assertThat(otherEditorData.getCause()).isNull();
+
+        ArgumentCaptor<ReportQuery> queryCap = ArgumentCaptor.forClass(ReportQuery.class);
+        ArgumentCaptor<QueryContext> ctxCap = ArgumentCaptor.forClass(QueryContext.class);
+        verify(queryService).runReport(queryCap.capture(), ctxCap.capture());
+        assertThat(queryCap.getValue().entry()).isEqualTo(QueryEntry.REPORT_DATA);
+        assertThat(queryCap.getValue().genericErrors()).isTrue();
+        assertThat(ctxCap.getValue().reportId()).isEqualTo(1L);
+
+        when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
+        ApiException grantedOwnerData = refused(() -> service.render(1L, OWNER));
+        assertThat(grantedOwnerData.code()).isEqualTo(ErrorCode.REPORT_DATA_INVALID);
+        assertThat(grantedOwnerData.details()).isEqualTo(new ReportDataInvalidDetails(
+                ReportDataInvalidDetails.Reason.VALUE_NOT_UNIQUE, "c-a1", "s1"));
+
+        // 3. REPORT_TOO_LARGE (QUERY_ROWS) enriched with sourceId for ADMIN, masked for VIEWER.
+        doThrow(new ApiException(ErrorCode.REPORT_TOO_LARGE, null, new QueryRowsLimitDetails(10_000)))
+                .when(queryService).runReport(any(), any());
+
+        ApiException viewerTooLarge = refused(() -> service.render(1L, VIEWER));
+        assertThat(viewerTooLarge.code()).isEqualTo(ErrorCode.REPORT_TOO_LARGE);
+        assertThat(viewerTooLarge.getMessage()).isEqualTo("数据太多，请缩小参数范围");
+        assertThat(viewerTooLarge.details()).isNull();
+        assertThat(viewerTooLarge.getCause()).isNull();
+
+        ApiException adminTooLarge = refused(() -> service.render(1L, ADMIN));
+        assertThat(adminTooLarge.code()).isEqualTo(ErrorCode.REPORT_TOO_LARGE);
+        assertThat(adminTooLarge.getMessage()).contains("订单").contains("10000");
+        assertThat(adminTooLarge.details()).isEqualTo(new ReportTooLargeDetails(
+                ReportTooLargeDetails.Limit.QUERY_ROWS, 10_000, "s1"));
+    }
+
+    @Test
+    void slotsAreAlwaysReleasedWhenQueryThrows() {
+        ReportSlots tightSlots = new ReportSlots(1, 1, 5);
+        ReportRenderer tightRenderer = new ReportRenderer(queryService, tightSlots,
+                new ReportProperties(100_000, 1, 1), CLOCK);
+        ReportService tightService = new ReportService(repository, queries, usageWriter, datasets, datasetLookup,
+                mock(UserDirectory.class), new OwnershipGuard(),
+                new TransactionTemplate(mock(PlatformTransactionManager.class)), CLOCK, JSON, audit, tightRenderer);
+
+        stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
+        when(queryService.runReport(any(), any()))
+                .thenThrow(new ApiException(ErrorCode.QUERY_FAILED, "boom"))
+                .thenReturn(new ReportRows(List.of(new ReportRows.LevelRows(List.of(
+                        new ReportRows.Row(new int[0], new Object[] {"上海"})))), Map.of()));
+
+        assertThat(refused(() -> tightService.render(1L, ADMIN)).code()).isEqualTo(ErrorCode.QUERY_FAILED);
+        // Slot must have been released so the next render immediately succeeds.
+        ReportResult ok = tightService.render(1L, ADMIN);
+        assertThat(ok.cells()).hasSize(1);
+        assertThat(ok.cells().getFirst().value()).isEqualTo("上海");
     }
 }
