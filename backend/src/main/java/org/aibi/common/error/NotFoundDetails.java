@@ -5,7 +5,7 @@ public record NotFoundDetails(ResourceType resourceType) {
 
     /** {@code API} means a path that matches no endpoint; {@code TABLE} a table missing from synced metadata. */
     public enum ResourceType {
-        API, USER, DATASOURCE, TABLE, DATASET, DATASET_FIELD, CHART, DASHBOARD, DASHBOARD_FILTER
+        API, USER, DATASOURCE, TABLE, DATASET, DATASET_FIELD, CHART, DASHBOARD, DASHBOARD_FILTER, REPORT
     }
 
     public static final NotFoundDetails API = new NotFoundDetails(ResourceType.API);

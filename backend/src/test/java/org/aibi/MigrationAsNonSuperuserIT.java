@@ -90,9 +90,9 @@ class MigrationAsNonSuperuserIT {
                 assertThat(migration.getState().isFailed()).isFalse());
     }
 
-    /** 数据模型 §1.1, §2 rule 8, §7.1: all 14 domain tables and named indexes exist after V1～V10. */
+    /** 数据模型 §1.1, §2 rule 8, §7.1: all 17 domain tables and named indexes exist after V1～V11. */
     @Test
-    void allFourteenTablesAndUniqueIndexesExistAfterV10() {
+    void allSeventeenTablesAndUniqueIndexesExistAfterV11() {
         java.util.List<String> tables = jdbc.queryForList("""
                 SELECT tablename FROM pg_tables
                  WHERE schemaname = 'public' AND tablename <> 'flyway_schema_history'
@@ -110,6 +110,9 @@ class MigrationAsNonSuperuserIT {
                 "datasource",
                 "datasource_grant",
                 "datasource_sync",
+                "report",
+                "report_dataset",
+                "report_field_usage",
                 "source_column",
                 "source_table");
 
@@ -160,6 +163,24 @@ class MigrationAsNonSuperuserIT {
                  ORDER BY conname""", String.class))
                 .containsExactly("fk_datasource_grant_datasource_id", "fk_datasource_grant_user_id",
                         "pk_datasource_grant");
+
+        assertThat(jdbc.queryForList("""
+                SELECT indexname FROM pg_indexes
+                 WHERE schemaname = 'public' AND tablename IN ('report', 'report_dataset', 'report_field_usage')
+                 ORDER BY indexname""", String.class))
+                .containsExactly("ix_report_dataset_dataset_id", "ix_report_field_usage_field",
+                        "ix_report_field_usage_field_id", "ix_report_owner_id", "pk_report", "pk_report_dataset",
+                        "pk_report_field_usage");
+        // The services match the foreign keys by these names (架构 §2.5.4).
+        assertThat(jdbc.queryForList("""
+                SELECT conname FROM pg_constraint
+                 WHERE conrelid IN ('report'::regclass, 'report_dataset'::regclass, 'report_field_usage'::regclass)
+                   AND contype IN ('c', 'f', 'p', 'u')
+                 ORDER BY conname""", String.class))
+                .containsExactly("ck_report_name", "ck_report_template_object", "ck_report_visibility",
+                        "fk_report_dataset_dataset_id", "fk_report_dataset_report_id", "fk_report_field_usage_field",
+                        "fk_report_field_usage_report_id", "fk_report_owner_id", "pk_report", "pk_report_dataset",
+                        "pk_report_field_usage");
     }
 
     /** V9 opens the constraint to pivot tables and nothing else (数据模型 §7.2). */
@@ -207,6 +228,87 @@ class MigrationAsNonSuperuserIT {
         jdbc.update("DELETE FROM upgrade_probe.app_user WHERE id = ?", editor);
         assertThat(jdbc.queryForList("SELECT datasource_id, user_id FROM upgrade_probe.datasource_grant"))
                 .containsExactly(Map.of("datasource_id", existing, "user_id", other));
+    }
+
+    /** Upgrading from v1.4.0 (V10) with data: no row changes, and what a report uses can no longer be deleted (§7.2). */
+    @Test
+    void v11KeepsExistingRowsAndReportsProtectWhatTheyUse() {
+        String schema = "upgrade_probe_v11";
+        org.flywaydb.core.api.configuration.FluentConfiguration probe = Flyway.configure()
+                .dataSource(METADB.getJdbcUrl(), APP_USER, APP_PASSWORD).schemas(schema);
+        probe.target("10").load().migrate();
+        long admin = insertUser(schema, "admin", "ADMIN");
+        long author = insertUser(schema, "author", "EDITOR");
+        long datasource = insertDatasource(schema, "shop", admin);
+        long dataset = insertDataset(schema, "orders", datasource, admin);
+        long unusedDataset = insertDataset(schema, "customers", datasource, admin);
+        long field = insertField(schema, dataset, "region", 1);
+        long unusedField = insertField(schema, dataset, "city", 2);
+        long otherDatasetsField = insertField(schema, unusedDataset, "name", 1);
+        java.util.List<String> tables = java.util.List.of("app_user", "datasource", "dataset", "dataset_field");
+        Map<String, Object> before = rows(schema, tables);
+
+        assertThat(probe.target("11").load().migrate().migrationsExecuted).isEqualTo(1);
+
+        assertThat(rows(schema, tables)).isEqualTo(before);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM upgrade_probe_v11.report", Long.class)).isZero();
+
+        String insertReport = """
+                INSERT INTO upgrade_probe_v11.report (name, visibility, template_version, template, owner_id, created_at,
+                                                      updated_at)
+                VALUES ('monthly', ?, 1, CAST(? AS jsonb), ?, now(), now()) RETURNING id""";
+        long report = jdbc.queryForObject(insertReport, Long.class, "UNPUBLISHED", "{}", author);
+        assertThatThrownBy(() -> jdbc.queryForObject(insertReport, Long.class, "NOBODY", "{}", author))
+                .hasMessageContaining("ck_report_visibility");
+        assertThatThrownBy(() -> jdbc.queryForObject(insertReport, Long.class, "ALL_USERS", "[]", author))
+                .hasMessageContaining("ck_report_template_object");
+        String insertUsage = "INSERT INTO upgrade_probe_v11.report_field_usage VALUES (?, ?, ?)";
+        assertThatThrownBy(() -> jdbc.update(insertUsage, report, dataset, otherDatasetsField))
+                .hasMessageContaining("fk_report_field_usage_field");
+        jdbc.update(insertUsage, report, dataset, field);
+
+        // Without its report_dataset row the field alone protects the dataset, so each constraint is seen on its own.
+        assertRefused("DELETE FROM upgrade_probe_v11.dataset WHERE id = ?", dataset, "fk_report_field_usage_field");
+        jdbc.update("INSERT INTO upgrade_probe_v11.report_dataset VALUES (?, ?), (?, ?)", report, dataset, report,
+                unusedDataset);
+        assertRefused("DELETE FROM upgrade_probe_v11.dataset WHERE id = ?", unusedDataset,
+                "fk_report_dataset_dataset_id");
+        assertRefused("DELETE FROM upgrade_probe_v11.dataset_field WHERE id = ?", field, "fk_report_field_usage_field");
+        assertRefused("DELETE FROM upgrade_probe_v11.app_user WHERE id = ?", author, "fk_report_owner_id");
+        assertThat(jdbc.update("DELETE FROM upgrade_probe_v11.dataset_field WHERE id = ?", unusedField)).isOne();
+
+        // The usage rows go with their report, and nothing is protected any more.
+        assertThat(jdbc.update("DELETE FROM upgrade_probe_v11.report WHERE id = ?", report)).isOne();
+        assertThat(jdbc.update("DELETE FROM upgrade_probe_v11.dataset")).isEqualTo(2);
+        assertThat(jdbc.update("DELETE FROM upgrade_probe_v11.app_user WHERE id = ?", author)).isOne();
+    }
+
+    private void assertRefused(String delete, long id, String constraint) {
+        assertThatThrownBy(() -> jdbc.update(delete, id)).hasMessageContaining("\"" + constraint + "\"");
+    }
+
+    /** All rows of the tables, by table. */
+    private Map<String, Object> rows(String schema, java.util.List<String> tables) {
+        Map<String, Object> rows = new java.util.LinkedHashMap<>();
+        for (String table : tables) {
+            rows.put(table, jdbc.queryForList("SELECT to_jsonb(t)::text FROM " + schema + "." + table + " t ORDER BY id",
+                    String.class));
+        }
+        return rows;
+    }
+
+    private long insertDataset(String schema, String name, long datasourceId, long ownerId) {
+        return jdbc.queryForObject("INSERT INTO " + schema + """
+                .dataset (name, kind, datasource_id, source_schema, source_table, owner_id, created_at, updated_at)
+                VALUES (?, 'TABLE', ?, 'sample', ?, ?, now(), now()) RETURNING id""", Long.class, name, datasourceId, name,
+                ownerId);
+    }
+
+    private long insertField(String schema, long datasetId, String column, int ordinal) {
+        return jdbc.queryForObject("INSERT INTO " + schema + """
+                .dataset_field (dataset_id, column_name, ordinal, db_type, data_type, display_name, role)
+                VALUES (?, ?, ?, 'text', 'STRING', ?, 'DIMENSION') RETURNING id""", Long.class, datasetId, column, ordinal,
+                column);
     }
 
     private long insertUser(String schema, String username, String role) {

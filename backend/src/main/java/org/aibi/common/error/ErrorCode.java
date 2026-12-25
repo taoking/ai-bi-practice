@@ -3,7 +3,7 @@ package org.aibi.common.error;
 import org.springframework.http.HttpStatus;
 
 /**
- * The 34 error codes of PRD §2.4, one-to-one with {@code ErrorCode} in {@code docs/03-设计/openapi.yaml}.
+ * The 38 error codes of PRD §2.4, one-to-one with {@code ErrorCode} in {@code docs/03-设计/openapi.yaml}.
  *
  * <p>Codes follow the contract: never rename one or change its HTTP status. {@code ErrorCodeContractTest}
  * compares this enum with the contract.
@@ -18,6 +18,7 @@ public enum ErrorCode {
     CSRF_INVALID(HttpStatus.FORBIDDEN, "安全校验失败，请刷新页面后重试"),
     FORBIDDEN(HttpStatus.FORBIDDEN, "没有权限执行此操作"),
     DATASOURCE_NOT_GRANTED(HttpStatus.FORBIDDEN, "你没有这个数据源的使用授权，请联系管理员"),
+    REPORT_NOT_PUBLISHED(HttpStatus.FORBIDDEN, "这份报表还没有发布，只有所有者和管理员能看"),
     NOT_FOUND(HttpStatus.NOT_FOUND, "资源不存在"),
     METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED, "不支持该请求方法"),
     VERSION_CONFLICT(HttpStatus.CONFLICT, "该内容已被其他人修改"),
@@ -32,6 +33,9 @@ public enum ErrorCode {
     DATASOURCE_TARGET_FORBIDDEN(HttpStatus.UNPROCESSABLE_CONTENT, "数据源不能指向系统元数据库"),
     CHART_SPEC_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "图表配置不合法"),
     PIVOT_TOO_MANY_COLUMNS(HttpStatus.UNPROCESSABLE_CONTENT, "透视表的列超过 200 列，请把列维度移到行上，或缩小筛选范围"),
+    REPORT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "报表模板有错误"),
+    REPORT_DATA_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "报表需要所有者处理"),
+    REPORT_TOO_LARGE(HttpStatus.UNPROCESSABLE_CONTENT, "数据太多，请缩小参数范围"),
     SQL_PARSE_ERROR(HttpStatus.UNPROCESSABLE_CONTENT, "SQL 解析失败"),
     SQL_NOT_ALLOWED(HttpStatus.UNPROCESSABLE_CONTENT, "只允许单条只读 SELECT 语句"),
     DATASET_FIELD_IN_USE(HttpStatus.UNPROCESSABLE_CONTENT, "修改会删掉正在被引用的字段"),

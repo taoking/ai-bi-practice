@@ -265,8 +265,10 @@ class SqlDatasetServiceTest {
         verifyNoInteractions(fieldWriter);
     }
 
-    @Test
-    void updateSqlTranslatesForeignKeyViolationOnDeleteToDatasetFieldInUse() {
+    @ParameterizedTest
+    @ValueSource(strings = {"fk_chart_field_usage_field_id", "fk_dashboard_filter_usage_field",
+        "fk_report_field_usage_field"})
+    void updateSqlTranslatesForeignKeyViolationOnDeleteToDatasetFieldInUse(String constraint) {
         Dataset sqlDs = new Dataset(DATASET_ID, "SQL", null, DatasetKind.SQL, DS_ID, null, null,
                 "SELECT region, amount FROM \"sample\".\"sales_orders\"", 1L, 0L, NOW, NOW);
         when(repository.findById(DATASET_ID)).thenReturn(Optional.of(sqlDs));
@@ -281,7 +283,8 @@ class SqlDatasetServiceTest {
         when(repository.save(any())).thenReturn(sqlDs.withSql("SELECT region FROM \"sample\".\"sales_orders\"", 1L, NOW));
 
         ServerErrorMessage msg = new ServerErrorMessage(
-                "SERROR\0C23001\0Mupdate or delete on table \"dataset_field\" violates foreign key constraint\0nfk_chart_field_usage_field_id\0");
+                "SERROR\0C23001\0Mupdate or delete on table \"dataset_field\" violates foreign key constraint\0n"
+                        + constraint + "\0");
         doThrow(new DataIntegrityViolationException("fk", new PSQLException(msg)))
                 .when(fieldWriter).deleteByIds(DATASET_ID, List.of(102L));
 

@@ -25,6 +25,8 @@ import org.aibi.common.security.Role;
 import org.aibi.support.Violations;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -52,9 +54,11 @@ class UserServiceTest {
                 "{bcrypt}x", Instant.EPOCH, 0, 3L, Instant.EPOCH, Instant.EPOCH)));
     }
 
-    @Test
-    void foreignKeyViolationOnDeleteIsResourceInUseWithoutList() {
-        DataIntegrityViolationException fk = Violations.foreignKey("fk_dataset_owner_id");
+    @ParameterizedTest
+    @ValueSource(strings = {"fk_datasource_owner_id", "fk_dataset_owner_id", "fk_chart_owner_id",
+        "fk_dashboard_owner_id", "fk_report_owner_id"})
+    void foreignKeyViolationOnDeleteIsResourceInUseWithoutList(String constraint) {
+        DataIntegrityViolationException fk = Violations.foreignKey(constraint);
         doThrow(fk).when(users).deleteById(TARGET);
 
         ApiException ex = catchThrowableOfType(ApiException.class, () -> service.delete(TARGET, ADMIN));

@@ -6,5 +6,6 @@ public enum AuditTargetType {
     DATASOURCE,
     DATASET,
     CHART,
-    DASHBOARD
+    DASHBOARD,
+    REPORT
 }
