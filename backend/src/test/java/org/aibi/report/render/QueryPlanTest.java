@@ -21,7 +21,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 /** Unit tests for {@link QueryPlan} against {@code report-samples/valid} and edge cases (架构 §2.15.4). */
 class QueryPlanTest {
 
-    private static final Map<Long, DatasetLookup.Dataset> DATASETS = fixtureDatasets();
+    private static final Map<Long, DatasetLookup.Dataset> DATASETS = Templates.fixtureDatasets();
 
     static List<Sample> validSamples() {
         return Templates.samples("valid");
@@ -79,11 +79,5 @@ class QueryPlanTest {
 
         assertThat(plan.sources()).isEmpty();
         assertThat(plan.totalQueries()).isZero();
-    }
-
-    private static Map<Long, DatasetLookup.Dataset> fixtureDatasets() {
-        // Reuse the fixture dataset JSON from report-samples via Templates reflection-free helper?
-        // Make Templates.fixtureDatasets() public or read via a small helper in Templates.
-        return Templates.fixtureDatasets();
     }
 }

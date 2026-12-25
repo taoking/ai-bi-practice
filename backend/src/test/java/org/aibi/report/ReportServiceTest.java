@@ -320,7 +320,7 @@ class ReportServiceTest {
     }
 
     @Test
-    void renderUnpublishedRequiresGrantsEvenForUnusedSourcesAndUsesReportPreviewEntry() {
+    void renderUnpublishedRequiresGrantsEvenForUnusedSources() {
         stubReport(ReportVisibility.UNPUBLISHED, template(NEW_DATASET), NEW_DATASET);
         when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
 
@@ -330,6 +330,29 @@ class ReportServiceTest {
         assertThat(result.columnCount()).isEqualTo(1);
         verify(datasets).requireUsable(OWNER, NEW_DATASET);
         verifyNoInteractions(queryService);
+    }
+
+    @Test
+    void renderUnpublishedWithBoundCellsUsesReportPreviewEntryWithoutGenericErrors() {
+        stubReport(ReportVisibility.UNPUBLISHED, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
+        when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
+        when(queryService.runReport(any(), any())).thenReturn(new ReportRows(
+                List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
+                Map.of()));
+
+        ReportResult result = service.render(1L, OWNER);
+
+        assertThat(result.cells()).hasSize(1);
+        assertThat(result.cells().getFirst().value()).isEqualTo("上海");
+        verify(datasets).requireUsable(OWNER, NEW_DATASET);
+
+        ArgumentCaptor<ReportQuery> queryCap = ArgumentCaptor.forClass(ReportQuery.class);
+        ArgumentCaptor<QueryContext> ctxCap = ArgumentCaptor.forClass(QueryContext.class);
+        verify(queryService).runReport(queryCap.capture(), ctxCap.capture());
+        assertThat(queryCap.getValue().entry()).isEqualTo(QueryEntry.REPORT_PREVIEW);
+        assertThat(queryCap.getValue().genericErrors()).isFalse();
+        assertThat(ctxCap.getValue().entry()).isEqualTo(QueryEntry.REPORT_PREVIEW);
+        assertThat(ctxCap.getValue().reportId()).isEqualTo(1L);
     }
 
     @Test

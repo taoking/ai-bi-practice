@@ -467,6 +467,9 @@ class ReportRenderIT extends ReportHttp {
         revokeGrants(ownerId);
         assertError(owner.send(render(reportId)), 403, "DATASOURCE_NOT_GRANTED");
 
+        // ADMIN can render another user's unpublished report.
+        assertThat(json(admin.send(render(reportId)), 200).at("/cells/0/value").asString()).isEqualTo("ok");
+
         // Publish -> VIEWER, other EDITOR and revoked owner can all render!
         publish(reportId);
         assertThat(json(viewer.send(render(reportId)), 200).at("/cells/0/value").asString()).isEqualTo("ok");
