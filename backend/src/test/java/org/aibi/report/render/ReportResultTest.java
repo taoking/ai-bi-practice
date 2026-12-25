@@ -1,0 +1,105 @@
+package org.aibi.report.render;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.List;
+
+import org.aibi.common.type.DataType;
+import org.aibi.query.result.TimeGrain;
+import org.aibi.report.render.ReportResult.Cell;
+import org.aibi.report.render.ReportResult.Style;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/** Rounding and JSON serialization of {@link ReportResult} (CR-008 §5.5.6, 架构 §2.15.5, openapi {@code ReportResult}). */
+class ReportResultTest {
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    @ParameterizedTest
+    @CsvSource({
+            "0.0000,            0",
+            "-0.0000,           0",
+            "-0.000000001,      0",
+            "0.000000004,       0",
+            "0.000000005,       0.00000001",
+            "1E-9,              0",
+            "1E-8,              0.00000001",
+            "100.00,            100",
+            "29638.80,          29638.8",
+            "1.234567894,       1.23456789",
+            "1.234567895,       1.2345679",
+            "-1.234567895,      -1.2345679",
+            "1E+20,             100000000000000000000"
+    })
+    void decimalRoundingUsesHalfUpAtEightScaleStripsZerosAndWritesPlain(String input, String expectedPlain) {
+        Object rounded = ReportResult.roundValue(new BigDecimal(input));
+        assertThat(rounded).isInstanceOf(BigDecimal.class);
+        assertThat(((BigDecimal) rounded).toPlainString()).isEqualTo(expectedPlain);
+
+        Cell cell = new Cell(1, 1, null, null, new BigDecimal(input), 0);
+        String rawJson = JSON.writeValueAsString(cell);
+        assertThat(rawJson).isEqualTo("{\"row\":1,\"column\":1,\"value\":" + expectedPlain + ",\"style\":0}");
+    }
+
+    @Test
+    void serializesAllValueTypesKeepsNullValueAndOmitsAbsentSpansAndTimeGrain() {
+        ReportResult result = new ReportResult(2, 8, List.of(
+                new Cell(1, 1, 2, null, "上海", 0),
+                new Cell(1, 2, null, null, null, 1),
+                new Cell(1, 3, null, null, 42L, 2),
+                new Cell(1, 4, null, null, new BigInteger("123456789012345678901234"), 2),
+                new Cell(1, 5, null, null, new BigDecimal("103974.700000000"), 1),
+                new Cell(1, 6, null, null, Boolean.TRUE, 3),
+                new Cell(1, 7, null, null, LocalDate.of(2026, 6, 15), 4),
+                new Cell(1, 8, null, null, LocalDateTime.of(2026, 6, 15, 8, 5, 0, 999_000_000), 5)),
+                List.of(
+                        new Style(DataType.STRING, null),
+                        new Style(DataType.DECIMAL, null),
+                        new Style(DataType.INTEGER, null),
+                        new Style(DataType.BOOLEAN, null),
+                        new Style(DataType.DATE, TimeGrain.MONTH),
+                        new Style(DataType.DATETIME, null)),
+                List.of(),
+                Instant.parse("2026-12-25T01:02:03Z"));
+
+        String raw = JSON.writeValueAsString(result);
+        JsonNode root = JSON.readTree(raw);
+
+        assertThat(root.get("rowCount").asInt()).isEqualTo(2);
+        assertThat(root.get("columnCount").asInt()).isEqualTo(8);
+        assertThat(root.get("notices")).isEmpty();
+        assertThat(root.get("generatedAt").asString()).isEqualTo("2026-12-25T01:02:03Z");
+
+        JsonNode cells = root.get("cells");
+        assertThat(cells.get(0).get("rowSpan").asInt()).isEqualTo(2);
+        assertThat(cells.get(0).has("columnSpan")).isFalse();
+        assertThat(cells.get(0).get("value").asString()).isEqualTo("上海");
+
+        // Null value must stay present in JSON; absent spans must be omitted.
+        assertThat(cells.get(1).has("value")).isTrue();
+        assertThat(cells.get(1).get("value").isNull()).isTrue();
+        assertThat(cells.get(1).has("rowSpan")).isFalse();
+
+        assertThat(cells.get(2).get("value").asLong()).isEqualTo(42L);
+        assertThat(raw).contains("123456789012345678901234");
+        assertThat(raw).contains("\"value\":103974.7");
+        assertThat(cells.get(5).get("value").asBoolean()).isTrue();
+        assertThat(cells.get(6).get("value").asString()).isEqualTo("2026-06-15");
+        assertThat(cells.get(7).get("value").asString()).isEqualTo("2026-06-15T08:05:00");
+
+        JsonNode styles = root.get("styles");
+        assertThat(styles.get(0).has("timeGrain")).isFalse();
+        assertThat(styles.get(4).get("dataType").asString()).isEqualTo("DATE");
+        assertThat(styles.get(4).get("timeGrain").asString()).isEqualTo("MONTH");
+    }
+}

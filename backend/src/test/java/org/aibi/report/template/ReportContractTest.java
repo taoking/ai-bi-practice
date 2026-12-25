@@ -10,12 +10,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import org.aibi.report.render.ReportDataInvalidDetails;
+import org.aibi.report.render.VerticalLayout;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 
-/** The enums and limits of templates against docs/03-设计/openapi.yaml. */
+/** The enums and limits of templates and results against docs/03-设计/openapi.yaml. */
 class ReportContractTest {
 
     private static Map<String, Object> schemas;
@@ -34,6 +36,8 @@ class ReportContractTest {
     void reasonsAreThoseOfTheContract() {
         assertThat(names(ReportInvalidReason.values()))
                 .isEqualTo(at(schemas, "ReportInvalidReason").get("enum"));
+        assertThat(names(ReportDataInvalidDetails.Reason.values()))
+                .isEqualTo(at(schemas, "ReportDataInvalidDetails", "properties", "reason").get("enum"));
     }
 
     @Test
@@ -46,6 +50,7 @@ class ReportContractTest {
         assertThat(at(template, "cells")).containsEntry("maxItems", TemplateParser.MAX_CELLS);
         assertThat(at(schemas, "ReportInvalidDetails", "properties", "problems"))
                 .containsEntry("maxItems", ReportInvalidDetails.MAX_PROBLEMS);
+        assertThat(VerticalLayout.MAX_RESULT_COLUMNS).isEqualTo(200);
     }
 
     private static List<String> names(Enum<?>[] values) {

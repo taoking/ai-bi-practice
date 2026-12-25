@@ -26,6 +26,7 @@ import org.aibi.query.spec.ChartSpec;
 import org.aibi.query.spec.FilterOperator;
 import org.aibi.query.spec.SortDirection;
 import org.aibi.query.spec.TableMode;
+import org.aibi.report.render.ReportResult;
 import org.aibi.report.template.ReportTemplate;
 import org.junit.jupiter.api.Test;
 import org.springdoc.core.customizers.OpenApiCustomizer;
@@ -130,10 +131,12 @@ class OpenApiExportIT {
         assertThat(api.at("/paths/~1api~1dashboards~1{id}~1filters~1{filterId}~1values/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1reports/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1reports/post").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1reports~1preview/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1reports~1{id}/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1reports~1{id}/put").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1reports~1{id}/delete").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1reports~1{id}~1template/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1reports~1{id}~1render/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1audit-logs/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1error").isMissingNode()).isTrue();
         int operationCount = 0;
@@ -144,12 +147,17 @@ class OpenApiExportIT {
                 }
             }
         }
-        assertThat(operationCount).isEqualTo(59);
+        assertThat(operationCount).isEqualTo(61);
         for (Class<?> rows : List.of(QueryResult.class, PivotTotals.class)) {
             JsonNode cell = api.at("/components/schemas/" + rows.getName() + "/properties/rows/items/items/type");
             assertThat(cell.isArray()).as("%s cell type: %s", rows.getSimpleName(), cell).isTrue();
             assertThat(cell.values().stream().map(JsonNode::asString).toList()).containsExactlyElementsOf(CELL_TYPES);
         }
+        JsonNode reportCellValue = api.at("/components/schemas/" + ReportResult.Cell.class.getCanonicalName()
+                + "/properties/value/type");
+        assertThat(reportCellValue.isArray()).as("ReportResult.Cell value type: %s", reportCellValue).isTrue();
+        assertThat(reportCellValue.values().stream().map(JsonNode::asString).toList())
+                .containsExactlyElementsOf(CELL_TYPES);
         JsonNode selected = api.at("/components/schemas/" + CROSS_FILTER_SELECTION + "/properties/value/type");
         assertThat(selected.isArray()).as("cross filter value type: %s", selected).isTrue();
         assertThat(selected.values().stream().map(JsonNode::asString).toList()).containsExactlyElementsOf(CELL_TYPES);
@@ -194,6 +202,7 @@ class OpenApiExportIT {
         private static final List<String> REPORT_TEMPLATE_HOLDERS = List.of(
                 "org.aibi.report.ReportRequests.Create",
                 "org.aibi.report.ReportRequests.Update",
+                "org.aibi.report.ReportRequests.Preview",
                 "org.aibi.report.ReportResponse.TemplateDetail");
 
         static {
@@ -220,6 +229,10 @@ class OpenApiExportIT {
                 Schema<?> selection = api.getComponents().getSchemas().get(CROSS_FILTER_SELECTION);
                 if (selection != null) {
                     selection.getProperties().put("value", new JsonSchema().types(new LinkedHashSet<>(CELL_TYPES)));
+                }
+                Schema<?> reportCell = api.getComponents().getSchemas().get(ReportResult.Cell.class.getCanonicalName());
+                if (reportCell != null && reportCell.getProperties() != null) {
+                    reportCell.getProperties().put("value", new JsonSchema().types(new LinkedHashSet<>(CELL_TYPES)));
                 }
                 Schema<?> fieldValues = api.getComponents().getSchemas().get(FieldValues.class.getName());
                 if (fieldValues != null) {
@@ -316,6 +329,10 @@ class OpenApiExportIT {
                             && schema.getProperties().containsKey("template")) {
                         schema.getProperties().put("template", ref("ReportTemplate"));
                     }
+                }
+                Schema<?> renderRequest = schemas.get("org.aibi.report.ReportRequests.Render");
+                if (renderRequest != null) {
+                    renderRequest.types(new LinkedHashSet<>(List.of("object")));
                 }
             };
         }

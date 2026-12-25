@@ -101,9 +101,7 @@ class DatasourceAccessCoverageIT {
      * Compared with the contract like the others (架构 §2.15.8). The issue that adds the endpoint moves it from here to
      * the decisions; {@link #notYetImplementedEndpointsAreReallyMissing} fails until it does.
      */
-    private static final Map<String, NotYet> NOT_YET = Map.of(
-            "POST /api/reports/preview", new NotYet(Access.REQUIRED, "#534"),
-            "POST /api/reports/{id}/render", new NotYet(Access.REQUIRED_UNLESS_PUBLISHED, "#534"));
+    private static final Map<String, NotYet> NOT_YET = Map.of();
 
     /** Not API operations and not in openapi.yaml, and why. */
     private static final Map<String, String> EXEMPT = Map.of(
@@ -210,6 +208,8 @@ class DatasourceAccessCoverageIT {
 
         CREATE_REPORT("POST /api/reports", Access.REQUIRED,
                 test -> Sample.with(test.reportBody())),
+        PREVIEW_REPORT("POST /api/reports/preview", Access.REQUIRED,
+                test -> Sample.with(Map.of("template", test.queriedReportTemplate()))),
         UPDATE_REPORT("PUT /api/reports/{id}", Access.REQUIRED, test -> {
             Map<String, Object> body = test.reportBody();
             body.put("version", 0);
@@ -217,6 +217,10 @@ class DatasourceAccessCoverageIT {
         }),
         GET_REPORT_TEMPLATE("GET /api/reports/{id}/template", Access.REQUIRED,
                 test -> Sample.get("", test.own("report", test.createReport()))),
+
+        RENDER_REPORT("POST /api/reports/{id}/render", Access.REQUIRED_UNLESS_PUBLISHED,
+                test -> Sample.with(Map.of(), test.own("report", test.createQueriedReport())),
+                test -> Sample.with(Map.of(), test.publishReport(test.createQueriedReport()))),
 
         CREATE_DASHBOARD("POST /api/dashboards", Access.REQUIRED_FOR_NEW,
                 test -> Sample.with(test.dashboardBody(id(test.createChart()), true))),
@@ -254,11 +258,17 @@ class DatasourceAccessCoverageIT {
         final String endpoint;
         final Access access;
         final Arrangement arrangement;
+        final Arrangement publishedArrangement;
 
         Checked(String endpoint, Access access, Arrangement arrangement) {
+            this(endpoint, access, arrangement, null);
+        }
+
+        Checked(String endpoint, Access access, Arrangement arrangement, Arrangement publishedArrangement) {
             this.endpoint = endpoint;
             this.access = access;
             this.arrangement = arrangement;
+            this.publishedArrangement = publishedArrangement;
         }
     }
 
@@ -346,6 +356,30 @@ class DatasourceAccessCoverageIT {
     @EnumSource(Checked.class)
     void anEditorWithoutAGrantGetsWhatTheDecisionSays(Checked checked) throws Exception {
         createDatasourceAndDataset();
+        if (checked.access == Access.REQUIRED_UNLESS_PUBLISHED) {
+            // Two requests without a grant: unpublished is refused with 403, published succeeds with 200 (架构 §2.14.7).
+            Sample unpublished = checked.arrangement.prepare(this);
+            Sample published = checked.publishedArrangement.prepare(this);
+
+            HttpResponse<String> withoutUnpublished = send(editor, checked.endpoint, unpublished);
+            HttpResponse<String> withoutPublished = send(editor, checked.endpoint, published);
+            assertError(withoutUnpublished, 403, "DATASOURCE_NOT_GRANTED");
+            assertThat(withoutPublished.statusCode()).as("published without a grant: " + withoutPublished.body())
+                    .isEqualTo(200);
+
+            grant();
+            HttpResponse<String> withUnpublished = send(editor, checked.endpoint, unpublished);
+            HttpResponse<String> withPublished = send(editor, checked.endpoint, published);
+            assertThat(withUnpublished.statusCode()).as("unpublished with a grant: " + withUnpublished.body())
+                    .isBetween(200, 204);
+            assertThat(withPublished.statusCode()).as("published with a grant: " + withPublished.body())
+                    .isEqualTo(200);
+            assertThat(withoutGeneratedAt(withoutPublished.body()))
+                    .isNotEmpty()
+                    .isEqualTo(withoutGeneratedAt(withPublished.body()));
+            return;
+        }
+
         Sample sample = checked.arrangement.prepare(this);
 
         HttpResponse<String> without = send(editor, checked.endpoint, sample);
@@ -368,11 +402,18 @@ class DatasourceAccessCoverageIT {
                 assertThat(without.statusCode()).as(without.body()).isEqualTo(200);
                 assertThat(JSON.readTree(without.body())).isNotEmpty().isEqualTo(JSON.readTree(with.body()));
             }
-            case REQUIRED_UNLESS_PUBLISHED -> throw new AssertionError(
-                    "needs two requests, unpublished and published (架构 §2.14.7); comes with the first such endpoint");
-            case NONE, ADMIN_ONLY -> throw new AssertionError("only registered, no request to send");
+            case REQUIRED_UNLESS_PUBLISHED, NONE, ADMIN_ONLY -> throw new AssertionError(
+                    "handled above or registered only, no request to send");
         }
         assertThat(with.statusCode()).as("with a grant: " + with.body()).isBetween(200, 204);
+    }
+
+    private static JsonNode withoutGeneratedAt(String body) {
+        JsonNode tree = JSON.readTree(body);
+        if (tree instanceof tools.jackson.databind.node.ObjectNode obj) {
+            obj.remove("generatedAt");
+        }
+        return tree;
     }
 
     private static void assertError(HttpResponse<String> response, int status, String code) {
@@ -475,6 +516,17 @@ class DatasourceAccessCoverageIT {
         return create("POST /api/reports", reportBody());
     }
 
+    private JsonNode createQueriedReport() throws Exception {
+        return create("POST /api/reports", new LinkedHashMap<>(Map.of("name", uniqueName(),
+                "template", queriedReportTemplate())));
+    }
+
+    private long publishReport(JsonNode created) {
+        assertThat(jdbc.sql("UPDATE report SET visibility = 'ALL_USERS' WHERE id = ?").param(id(created)).update())
+                .isOne();
+        return id(created);
+    }
+
     private Map<String, Object> datasetBody() {
         return Map.of("name", uniqueName(), "datasourceId", datasource, "schema", "sample", "table", "regions");
     }
@@ -502,6 +554,14 @@ class DatasourceAccessCoverageIT {
         return new LinkedHashMap<>(Map.of("name", uniqueName(), "template", Map.of("templateVersion", 1, "rowCount", 1,
                 "columnCount", 1, "cells", List.of(),
                 "sources", List.of(Map.of("id", "s1", "name", "regions", "datasetId", id(dataset))))));
+    }
+
+    /** Queries the dataset so preview/render exercise both report and query access rules. */
+    private Map<String, Object> queriedReportTemplate() {
+        return Map.of("templateVersion", 1, "rowCount", 1, "columnCount", 1,
+                "sources", List.of(Map.of("id", "s1", "name", "regions", "datasetId", id(dataset))),
+                "cells", List.of(Map.of("id", "c1", "row", 1, "column", 1, "content",
+                        Map.of("type", "AGGREGATE", "sourceId", "s1", "fieldId", fieldId(), "aggregation", "COUNT"))));
     }
 
     private static long chartOf(JsonNode dashboard) {

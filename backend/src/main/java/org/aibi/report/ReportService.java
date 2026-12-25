@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import org.aibi.common.audit.AuditAction;
 import org.aibi.common.audit.AuditEvent;
@@ -26,7 +27,12 @@ import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.dataset.api.DatasetDirectory;
+import org.aibi.query.request.QueryContext;
+import org.aibi.query.request.QueryEntry;
 import org.aibi.query.spi.DatasetLookup;
+import org.aibi.report.render.ReportRenderer;
+import org.aibi.report.render.ReportResult;
+import org.aibi.report.template.Parents;
 import org.aibi.report.template.ReportInvalidDetails;
 import org.aibi.report.template.ReportInvalidReason;
 import org.aibi.report.template.ReportProblem;
@@ -63,6 +69,8 @@ public class ReportService {
     private static final String OWNER_FOREIGN_KEY = "fk_report_owner_id";
     private static final String DATASET_FOREIGN_KEY = "fk_report_dataset_dataset_id";
     private static final String FIELD_FOREIGN_KEY = "fk_report_field_usage_field";
+    private static final String MASKED_INVALID_MESSAGE = "报表需要所有者处理";
+    private static final String MASKED_TOO_LARGE_MESSAGE = "数据太多，请缩小参数范围";
 
     private final ReportRepository repository;
     private final ReportQueries queries;
@@ -75,10 +83,12 @@ public class ReportService {
     private final Clock clock;
     private final JsonMapper json;
     private final AuditRecorder audit;
+    private final ReportRenderer renderer;
 
     ReportService(ReportRepository repository, ReportQueries queries, ReportUsageWriter usageWriter,
             DatasetDirectory datasets, DatasetLookup datasetLookup, UserDirectory users, OwnershipGuard ownership,
-            TransactionTemplate transactions, Clock clock, JsonMapper json, AuditRecorder audit) {
+            TransactionTemplate transactions, Clock clock, JsonMapper json, AuditRecorder audit,
+            ReportRenderer renderer) {
         this.repository = repository;
         this.queries = queries;
         this.usageWriter = usageWriter;
@@ -90,6 +100,7 @@ public class ReportService {
         this.clock = clock;
         this.json = json;
         this.audit = audit;
+        this.renderer = renderer;
     }
 
     /** openapi {@code listReports}: {@code total} counts only what the reader may see, like the rows. */
@@ -124,7 +135,7 @@ public class ReportService {
 
     /** openapi {@code createReport}: always unpublished. */
     public ReportResponse create(ReportRequests.Create request, CurrentUser actor) {
-        ReportTemplate template = checked(request.template(), actor);
+        ReportTemplate template = checked(request.template(), actor, true).template();
         Report toSave = Report.create(request.name().strip(), request.description(), template.templateVersion(),
                 templateJson(template), actor.id(), now());
         return transactions.execute(status -> {
@@ -147,7 +158,7 @@ public class ReportService {
         ownership.requireCanModify(current, actor);
         requireUsable(actor, queries.findDatasetIds(id));
         OptimisticLocks.requireVersion(request.version(), current.version());
-        ReportTemplate template = checked(request.template(), actor);
+        ReportTemplate template = checked(request.template(), actor, true).template();
         Report changed = current.withChanges(request.name().strip(), request.description(),
                 template.templateVersion(), templateJson(template), request.version(), now());
         return transactions.execute(status -> {
@@ -176,13 +187,58 @@ public class ReportService {
         log.info("report deleted id={}", id);
     }
 
-    // ---- the template ------------------------------------------------------------------------------
+    /**
+     * openapi {@code previewReport}: validates, queries and renders an unsaved template. The caller is the designer, so
+     * full template/data/limit details are returned; database errors follow {@code QueryFailedDetails} by role and source.
+     */
+    public ReportResult preview(ReportRequests.Preview request, CurrentUser actor) {
+        ValidatedTemplate validated = checked(request.template(), actor, true);
+        return renderer.render(validated.template(), validated.parents(), validated.datasets(),
+                QueryContext.ofReport(actor.id(), actor.role(), QueryEntry.REPORT_PREVIEW, null), false);
+    }
 
     /**
-     * All checks of a template somebody sends (openapi {@code ReportTemplate}), in its normal form. The grants come after
-     * step 3 and before step 4, so nobody learns the fields of a dataset from the errors.
+     * openapi {@code renderReport}: queries and renders a saved report without holding a metadb transaction.
+     *
+     * <p>Unpublished reports require grants for every involved dataset (including unused sources) and run under
+     * {@link QueryEntry#REPORT_PREVIEW}; published reports need no grant and run under {@link QueryEntry#REPORT_DATA}.
+     * When {@link ReportAccess#seesDetails} is {@code false}, report errors are masked in one place ({@link #maskIfHidden})
+     * and {@code genericErrors = true} is passed to {@code QueryService}.
      */
-    private ReportTemplate checked(JsonNode sent, CurrentUser actor) {
+    public ReportResult render(long id, CurrentUser reader) {
+        Report report = load(id);
+        ReportAccess.requireVisible(report, reader);
+        List<Long> storedDatasetIds = queries.findDatasetIds(id);
+        boolean unpublished = report.visibility() == ReportVisibility.UNPUBLISHED;
+        if (unpublished) {
+            requireUsable(reader, storedDatasetIds);
+        }
+        boolean seesDetails = ReportAccess.seesDetails(reader, report.ownerId(), storedDatasetIds, datasets);
+        QueryEntry entry = unpublished ? QueryEntry.REPORT_PREVIEW : QueryEntry.REPORT_DATA;
+        Set<Long> alreadyChecked = unpublished ? Set.copyOf(storedDatasetIds) : Set.of();
+        return maskIfHidden(seesDetails, () -> {
+            ValidatedTemplate validated = checked(report.template().value(), reader, unpublished, alreadyChecked);
+            return renderer.render(validated.template(), validated.parents(), validated.datasets(),
+                    QueryContext.ofReport(reader.id(), reader.role(), entry, id), !seesDetails);
+        });
+    }
+
+    // ---- the template ------------------------------------------------------------------------------
+
+    private record ValidatedTemplate(ReportTemplate template, Parents parents,
+            Map<Long, DatasetLookup.Dataset> datasets) {
+    }
+
+    private ValidatedTemplate checked(JsonNode sent, CurrentUser actor, boolean requireGrants) {
+        return checked(sent, actor, requireGrants, Set.of());
+    }
+
+    /**
+     * All checks of a template (openapi {@code ReportTemplate}), in its normal form. When {@code requireGrants} is
+     * {@code true}, grants are checked between step 3 and step 4 (skipping any IDs already verified on this request) so
+     * nobody learns dataset fields from errors.
+     */
+    private ValidatedTemplate checked(JsonNode sent, CurrentUser actor, boolean requireGrants, Set<Long> alreadyChecked) {
         ReportTemplate parsed = TemplateParser.parse(sent);
         Map<String, Integer> originalCellIndices = new HashMap<>(parsed.cells().size() * 2);
         for (int i = 0; i < parsed.cells().size(); i++) {
@@ -191,11 +247,14 @@ public class ReportService {
         ReportTemplate template = TemplateNormalizer.normalize(parsed);
         Collection<Long> datasetIds = TemplateUsage.datasetIds(template);
         requireExisting(template, datasets.findNames(datasetIds).keySet());
-        try {
-            requireUsable(actor, datasetIds);
-        } catch (ApiException e) {
-            // Deleted since step 3. Of the new template only: a 404 of this request means the report itself.
-            throw e.code() == ErrorCode.NOT_FOUND ? datasetDeleted(e) : e;
+        if (requireGrants) {
+            List<Long> toCheck = datasetIds.stream().filter(id -> !alreadyChecked.contains(id)).toList();
+            try {
+                requireUsable(actor, toCheck);
+            } catch (ApiException e) {
+                // Deleted since step 3. Of the new template only: a 404 of this request means the report itself.
+                throw e.code() == ErrorCode.NOT_FOUND ? datasetDeleted(e) : e;
+            }
         }
         Map<Long, DatasetLookup.Dataset> resolvedDatasets = new HashMap<>(datasetIds.size() * 2);
         for (long datasetId : datasetIds) {
@@ -203,8 +262,32 @@ public class ReportService {
                     .orElseThrow(() -> datasetDeleted(null));
             resolvedDatasets.put(datasetId, dataset);
         }
-        TemplateValidator.validate(template, resolvedDatasets, originalCellIndices);
-        return template;
+        Parents parents = TemplateValidator.validate(template, resolvedDatasets, originalCellIndices);
+        return new ValidatedTemplate(template, parents, resolvedDatasets);
+    }
+
+    /**
+     * Single place that masks {@code REPORT_INVALID}, {@code REPORT_DATA_INVALID} and {@code REPORT_TOO_LARGE} when the
+     * caller may not see error details (CR-008 §7.2, 架构 §2.15.6): fixed message, no {@code details}, no {@code cause}.
+     */
+    private static <T> T maskIfHidden(boolean seesDetails, Supplier<T> action) {
+        try {
+            return action.get();
+        } catch (ApiException e) {
+            if (!seesDetails && isMaskableReportError(e.code())) {
+                String message = e.code() == ErrorCode.REPORT_TOO_LARGE
+                        ? MASKED_TOO_LARGE_MESSAGE
+                        : MASKED_INVALID_MESSAGE;
+                throw new ApiException(e.code(), message);
+            }
+            throw e;
+        }
+    }
+
+    private static boolean isMaskableReportError(ErrorCode code) {
+        return code == ErrorCode.REPORT_INVALID
+                || code == ErrorCode.REPORT_DATA_INVALID
+                || code == ErrorCode.REPORT_TOO_LARGE;
     }
 
     /** Step 3. */

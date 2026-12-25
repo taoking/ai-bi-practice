@@ -26,8 +26,13 @@ public record ReportTooLargeDetails(Limit limit, long max, String sourceId) {
         Objects.requireNonNull(limit, "limit");
     }
 
-    /** 422 {@code REPORT_TOO_LARGE} for a limit of the template. */
-    static ApiException exception(Limit limit, long max, String message) {
-        return new ApiException(ErrorCode.REPORT_TOO_LARGE, message, new ReportTooLargeDetails(limit, max, null));
+    /** 422 {@code REPORT_TOO_LARGE} without a specific source. */
+    public static ApiException exception(Limit limit, long max, String message) {
+        return exception(limit, max, null, message);
+    }
+
+    /** 422 {@code REPORT_TOO_LARGE}, optionally naming the source ({@link Limit#QUERY_ROWS}). */
+    public static ApiException exception(Limit limit, long max, String sourceId, String message) {
+        return new ApiException(ErrorCode.REPORT_TOO_LARGE, message, new ReportTooLargeDetails(limit, max, sourceId));
     }
 }

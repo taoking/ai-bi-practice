@@ -6,6 +6,7 @@ import org.aibi.common.security.EditorOrAdmin;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.common.web.SortWhitelist;
+import org.aibi.report.render.ReportResult;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -21,7 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import jakarta.validation.Valid;
 
-/** {@code /api/reports/**} (openapi tag {@code reports}, PRD US-96, US-97); preview and results come with #534. */
+/** {@code /api/reports/**} (openapi tag {@code reports}, PRD US-96, US-97). */
 @RestController
 class ReportController {
 
@@ -77,5 +78,20 @@ class ReportController {
     ResponseEntity<Void> delete(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
         service.delete(id, user);
         return ResponseEntity.noContent().build();
+    }
+
+    /** {@code previewReport}: ADMIN and EDITOR; 200. */
+    @EditorOrAdmin
+    @PostMapping(path = "/api/reports/preview", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ReportResult preview(@Valid @RequestBody ReportRequests.Preview body, @AuthenticationPrincipal CurrentUser user) {
+        return service.preview(body, user);
+    }
+
+    /** {@code renderReport}: all roles for published reports, owner and ADMINs for unpublished; 200. */
+    @AnyRole
+    @PostMapping(path = "/api/reports/{id}/render", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ReportResult render(@PathVariable("id") long id, @Valid @RequestBody ReportRequests.Render body,
+            @AuthenticationPrincipal CurrentUser user) {
+        return service.render(id, user);
     }
 }

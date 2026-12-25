@@ -1,0 +1,125 @@
+package org.aibi.report.render;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Instant;
+import java.util.List;
+import java.util.Objects;
+
+import org.aibi.common.type.DataType;
+import org.aibi.query.result.RowsSerializer;
+import org.aibi.query.result.TimeGrain;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+
+import tools.jackson.core.JsonGenerator;
+import tools.jackson.databind.SerializationContext;
+import tools.jackson.databind.annotation.JsonSerialize;
+import tools.jackson.databind.ser.std.StdSerializer;
+
+/**
+ * Rendered sparse report result (openapi {@code ReportResult}, PRD US-97, 架构 §2.15.5).
+ *
+ * <p>Numeric values are rounded only when placed into {@link Cell}: up to {@value #MAX_DECIMAL_SCALE} decimal places
+ * ({@link RoundingMode#HALF_UP}), trailing zeros stripped, plain notation, and zero written as {@code 0}. Cell values
+ * serialize with {@link RowsSerializer#writeCell} so date, date-time, integer and decimal formatting stay identical to
+ * chart results.
+ */
+public record ReportResult(
+        int rowCount,
+        int columnCount,
+        List<Cell> cells,
+        List<Style> styles,
+        List<Notice> notices,
+        Instant generatedAt) {
+
+    /** Maximum decimal places written to a report result (CR-008 §5.5.6, openapi {@code ReportResultCell.value}). */
+    public static final int MAX_DECIMAL_SCALE = 8;
+
+    public ReportResult {
+        if (rowCount < 1) {
+            throw new IllegalArgumentException("rowCount must be >= 1");
+        }
+        if (columnCount < 1) {
+            throw new IllegalArgumentException("columnCount must be >= 1");
+        }
+        cells = List.copyOf(cells);
+        styles = List.copyOf(styles);
+        notices = List.copyOf(notices);
+        Objects.requireNonNull(generatedAt, "generatedAt");
+    }
+
+    /**
+     * Rounds a decimal value for report output (CR-008 §5.5.6, 架构 §2.15.5): at most {@value #MAX_DECIMAL_SCALE}
+     * decimal places ({@code HALF_UP}), trailing zeros stripped, never negative zero and never scientific scale.
+     * Non-decimal values pass through unchanged.
+     */
+    public static Object roundValue(Object value) {
+        if (!(value instanceof BigDecimal d)) {
+            return value;
+        }
+        BigDecimal rounded = d.scale() > MAX_DECIMAL_SCALE ? d.setScale(MAX_DECIMAL_SCALE, RoundingMode.HALF_UP) : d;
+        if (rounded.compareTo(BigDecimal.ZERO) == 0) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal stripped = rounded.stripTrailingZeros();
+        return stripped.scale() < 0 ? stripped.setScale(0, RoundingMode.UNNECESSARY) : stripped;
+    }
+
+    /** openapi {@code ReportResultCell}. {@code value} is always serialized, including {@code null}. */
+    public record Cell(
+            int row,
+            int column,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer rowSpan,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer columnSpan,
+            @JsonSerialize(using = CellValueSerializer.class) Object value,
+            int style) {
+
+        public Cell {
+            if (row < 1 || column < 1) {
+                throw new IllegalArgumentException("row and column must be >= 1");
+            }
+            if (rowSpan != null && rowSpan < 2) {
+                throw new IllegalArgumentException("rowSpan must be null or >= 2");
+            }
+            if (columnSpan != null && columnSpan < 2) {
+                throw new IllegalArgumentException("columnSpan must be null or >= 2");
+            }
+            if (style < 0) {
+                throw new IllegalArgumentException("style must be >= 0");
+            }
+            value = roundValue(value);
+        }
+    }
+
+    /** openapi {@code ReportResultStyle}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Style(DataType dataType, TimeGrain timeGrain) {
+
+        public Style {
+            Objects.requireNonNull(dataType, "dataType");
+        }
+    }
+
+    /** openapi {@code ReportNotice}. */
+    public record Notice(String code, String message) {
+
+        public Notice {
+            Objects.requireNonNull(code, "code");
+            Objects.requireNonNull(message, "message");
+        }
+    }
+
+    /** Writes a non-null cell value via {@link RowsSerializer#writeCell}; Jackson writes {@code null} directly. */
+    static final class CellValueSerializer extends StdSerializer<Object> {
+
+        CellValueSerializer() {
+            super(Object.class);
+        }
+
+        @Override
+        public void serialize(Object value, JsonGenerator gen, SerializationContext ctxt) {
+            RowsSerializer.writeCell(value, gen);
+        }
+    }
+}
