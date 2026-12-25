@@ -21,6 +21,10 @@
 | F | 变更与演进 | 🔄 CR-001 ✅；v1.1 Sprint 1、Sprint 2 G3 ✅；v1.1.0 已发布 ✅ 2026-12-22；v1.2 Sprint 1 G3 ✅、v1.2.0 已发布 ✅ 2026-12-23；v1.3 Sprint 1 G3 ✅、v1.3.0 已发布 ✅ 2026-12-24；v1.4 Sprint 1 G3 ✅、v1.4.0 已发布 ✅ 2026-12-25 |
 
 ## 下一步
+0. **先收尾 PR #529**（记录 CR-008 关口决定，分支 `docs/527-cr-008-decision`，worktree `.claude/worktrees/cr-008`）：还没初审，新开 reviewer 审，通过后合并、清 worktree。然后在主目录拉 `main`：
+   - `docs/调研/报表功能调研.md` 有一份未跟踪的旧稿，已由 PR #528 入库，先移走再拉；
+   - 调度日志有一行未提交的改动，内容也已入库，可以还原；
+   - `scripts/seed_demo.py`、`scripts/test_seed_demo.py` 的改动只留本地，不提交、不还原。
 1. **开 v2.0 Sprint 1**（[CR-008](docs/06-变更/CR-008-单元格级报表.md) #527，2026-12-25 接受，完整版 5 个 Sprint、59.5 当量，决定见 §12 末尾）：
    - 建 Milestone `v2.0`，按 §10.2 拆 9 张子单（13.25 当量），写 `docs/05-迭代/v2.0-Sprint-1.md`，记下起点提交，砍线按 5 个 Sprint 重算；
    - 先派 architect 做 R-01（契约、PRD、架构、数据模型、ADR），合并后才派前后端；
