@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.aibi.common.audit.SqlFingerprint;
 import org.aibi.common.error.ApiException;
@@ -35,6 +36,7 @@ import org.aibi.query.exec.PivotRows;
 import org.aibi.query.exec.PivotStatement;
 import org.aibi.query.exec.QueryExecutor;
 import org.aibi.query.exec.QueryFailedDetails;
+import org.aibi.query.exec.ReportStatement;
 import org.aibi.query.exec.SqlLocationContext;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
@@ -43,6 +45,8 @@ import org.aibi.query.ir.PivotLevels;
 import org.aibi.query.ir.Projection;
 import org.aibi.query.ir.QueryIr;
 import org.aibi.query.ir.ReportFilters;
+import org.aibi.query.ir.ReportLevel;
+import org.aibi.query.ir.ReportLevels;
 import org.aibi.query.ir.SortKey;
 import org.aibi.query.ir.Source;
 import org.aibi.query.ir.SpecToIr;
@@ -68,6 +72,7 @@ import org.aibi.query.result.GeneratedSqlStatement;
 import org.aibi.query.result.InferredColumn;
 import org.aibi.query.result.InferredSql;
 import org.aibi.query.result.QueryResult;
+import org.aibi.query.result.ReportRows;
 import org.aibi.query.result.ResultColumn;
 import org.aibi.query.spec.ChartSpec;
 import org.aibi.query.spec.ChartSpecParser;
@@ -97,7 +102,8 @@ import tools.jackson.databind.JsonNode;
  * 1-2) and hands it to the package-private {@link #run(QueryIr, QueryContext)}, which does policy (3) → SQL
  * generation (4) → execution in the read-only session (5) → result mapping (6) → the {@code query.executed} log
  * line (7). The IR stays internal (ADR-002 rule 1). {@link #generateSql} shares steps 1 to 4 and stops there. A pivot
- * table takes several statements in steps 3 to 7 (架构 §2.6.5).
+ * table takes several statements in steps 3 to 7 (架构 §2.6.5), and so does a report, which has a request and a result of
+ * its own ({@link #runReport}, 架构 §2.6.7).
  *
  * <p>The public methods also decide whether the right to use the datasource is needed ({@link AccessRule}, 架构
  * §2.14.3). It is looked up once per request, by {@link #findDatasource} or {@link #findDataset}, as soon as the
@@ -439,7 +445,7 @@ public class QueryService {
         Accessed<DatasetLookup.Dataset> dataset = accessed.with(resolved.dataset());
         if (dataset.value().kind() == DatasetKind.SQL) {
             Accessed<DatasourceHandle> datasource = datasourceOf(dataset);
-            ValidatedSql validated = revalidateStoredSql(dataset.value(), datasource.value(), ctx);
+            ValidatedSql validated = revalidateStoredSql(dataset.value(), datasource.value(), ctx.role());
             QueryIr ir = SpecToIr.toIr(resolved, extraFilters, properties.maxRows(), new Source.SqlDataset(validated));
             return new ChartPlan(ir, () -> datasource);
         }
@@ -532,9 +538,96 @@ public class QueryService {
      * fingerprints of all but the finest level's in execution order, {@code -} when there are none.
      */
     private static String statementFields(List<PivotStatement> statements) {
-        String fingerprints = statements.stream().filter(s -> !s.level().finest())
-                .map(s -> SqlFingerprint.of(s.sql().sql()).sha256()).collect(Collectors.joining(","));
-        return " statementCount=" + statements.size() + " extraSqlSha256=" + (fingerprints.isEmpty() ? "-" : fingerprints);
+        return statementFields(statements.size(),
+                statements.stream().filter(s -> !s.level().finest()).map(PivotStatement::sql));
+    }
+
+    private static String statementFields(int count, Stream<RenderedSql> others) {
+        String fingerprints = others.map(sql -> SqlFingerprint.of(sql.sql()).sha256()).collect(Collectors.joining(","));
+        return " statementCount=" + count + " extraSqlSha256=" + (fingerprints.isEmpty() ? "-" : fingerprints);
+    }
+
+    // ---- reports (架构 §2.6.7) ----------------------------------------------------------------------
+
+    /**
+     * Reads everything a report needs from one source: totals per combination of groups, rows, and values that are unique
+     * per combination, each with the numbers of its groups. One statement per level, all in one snapshot and one timeout;
+     * nothing is cut off, more rows than {@code BI_QUERY_MAX_ROWS} are an error.
+     *
+     * @param request its {@code genericErrors} make database errors and those of the stored SQL read as for a VIEWER; so
+     *                they do for an EDITOR without the right to use the datasource, who can only run what is published
+     * @param ctx     its {@code entry} must be the request's
+     * @throws ApiException             404 {@code NOT_FOUND} ({@code DATASET} or {@code DATASOURCE}), 403
+     *                                  {@code DATASOURCE_NOT_GRANTED} ({@link AccessRule#toRun}), 422
+     *                                  {@code SQL_PARSE_ERROR} / {@code SQL_NOT_ALLOWED}, 422
+     *                                  {@code REPORT_DATA_INVALID}, 422 {@code REPORT_TOO_LARGE}, and execution errors
+     * @throws IllegalStateException    when {@link #checkFilters} finds something wrong with the filters: a bug, 500
+     * @throws IllegalArgumentException when {@code ctx} names another entry than the request, or the request asks for what
+     *                                  a checked template does not
+     */
+    public ReportRows runReport(ReportQuery request, QueryContext ctx) {
+        if (request.entry() != ctx.entry()) {
+            throw new IllegalArgumentException("request of " + request.entry() + " run as " + ctx.entry());
+        }
+        Accessed<DatasetLookup.Dataset> found = findDataset(request.datasetId(), AccessRule.toRun(ctx.entry()), user(ctx),
+                ctx.entry()).orElseThrow(QueryService::datasetNotFound);
+        DatasetLookup.Dataset dataset = found.value();
+        Accessed<DatasetLookup.Dataset> accessed = request.genericErrors() ? new Accessed<>(dataset, Role.VIEWER) : found;
+        if (dataset.kind() == DatasetKind.SQL) {
+            Accessed<DatasourceHandle> datasource = datasourceOf(accessed);
+            Source source = new Source.SqlDataset(
+                    revalidateStoredSql(dataset, datasource.value(), accessed.errorRole()));
+            return runReport(request, dataset, source, () -> datasource, ctx);
+        }
+        try {
+            return runReport(request, dataset, new Source.Table(dataset.schema(), dataset.table()),
+                    () -> datasourceOf(accessed), ctx);
+        } catch (ApiException e) {
+            throw resyncHint(e, dataset.schema(), dataset.table());
+        }
+    }
+
+    /**
+     * Steps 3 to 8: the policy sees the source and the filters, exactly once, and the levels are derived from what it
+     * returns. One log line for all of them. A failure is logged with the statement it is about; one that is about none
+     * with the first one's and {@code statementIndex=0}, as for a pivot table.
+     */
+    private ReportRows runReport(ReportQuery request, DatasetLookup.Dataset dataset, Source source,
+            Supplier<Accessed<DatasourceHandle>> lookup, QueryContext ctx) {
+        long started = System.nanoTime();
+        QueryIr base = ReportLevels.base(request, dataset, source, properties.maxRows());
+        PolicedQuery policed = applyPolicy(base, ctx, lookup);
+        if (!policed.ir().projection().equals(base.projection()) || !policed.ir().sorts().equals(base.sorts())) {
+            throw new IllegalStateException("QueryPolicy must not change the projection or sorts of a report");
+        }
+        DatasourceHandle datasource = policed.datasource();
+        List<ReportLevel> levels = ReportLevels.of(request, dataset.fields(), policed.ir(),
+                Dialect.forKind(datasource.kind()).capabilities().sortsTextPrefix());
+        Source policedSource = policed.ir().source();
+        List<ReportStatement> statements = new ArrayList<>(levels.size());
+        AtomicInteger current = new AtomicInteger();
+        String reportId = " reportId=" + formatOptionalId(ctx.reportId());
+        try {
+            for (ReportLevel level : levels) {
+                current.set(statements.size() + 1);
+                statements.add(new ReportStatement(level, sqlGenerator.generate(level.ir(), datasource.kind())));
+            }
+            current.set(0);
+            ReportRows rows = executor.executeReport(datasource, statements, request.groups(), properties.timeout(),
+                    policed.errorRole(), policedSource, current::set);
+            int rowCount = rows.levels().stream().mapToInt(level -> level.rows().size()).sum();
+            logExecuted(ctx, datasource.id(), policedSource, dataset.id(), started, rowCount, false,
+                    statements.getFirst().sql(), statementFields(statements.size(),
+                            statements.stream().skip(1).map(ReportStatement::sql)) + reportId);
+            return rows;
+        } catch (RuntimeException e) {
+            int index = current.get();
+            int failed = Math.max(index - 1, 0);
+            logFailed(ctx, datasource.id(), policedSource, dataset.id(), started, e,
+                    failed < statements.size() ? statements.get(failed).sql() : null,
+                    " statementIndex=" + index + reportId);
+            throw e;
+        }
     }
 
     /**
@@ -544,11 +637,11 @@ public class QueryService {
      * guard's exception is not kept as the cause, so its text cannot come back through it.
      */
     private ValidatedSql revalidateStoredSql(DatasetLookup.Dataset dataset, DatasourceHandle datasource,
-            QueryContext ctx) {
+            Role role) {
         try {
             return sqlGuard.validate(dataset.sql(), datasource.kind());
         } catch (ApiException e) {
-            throw ctx.role() == Role.ADMIN ? e : new ApiException(e.code(), STORED_SQL_REJECTED_MESSAGE);
+            throw role == Role.ADMIN ? e : new ApiException(e.code(), STORED_SQL_REJECTED_MESSAGE);
         }
     }
 
@@ -601,7 +694,7 @@ public class QueryService {
                 .map(f -> new ColumnRef(f.columnName(), f.dataType(), f.tzAware())).toList();
         if (dataset.kind() == DatasetKind.SQL) {
             Accessed<DatasourceHandle> datasource = datasourceOf(accessed);
-            ValidatedSql validated = revalidateStoredSql(dataset, datasource.value(), ctx);
+            ValidatedSql validated = revalidateStoredSql(dataset, datasource.value(), ctx.role());
             QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.SqlDataset(validated),
                     new Projection.Detail(columns), Condition.none(), List.of(), limit);
             return run(ir, ctx, request.datasetId(), () -> datasource, outputs -> datasetColumns(outputs, visible));
@@ -644,7 +737,7 @@ public class QueryService {
         List<SortKey> sorts = List.of(SortKey.asc(0));
         if (dataset.kind() == DatasetKind.SQL) {
             Accessed<DatasourceHandle> datasource = datasourceOf(accessed);
-            ValidatedSql validated = revalidateStoredSql(dataset, datasource.value(), ctx);
+            ValidatedSql validated = revalidateStoredSql(dataset, datasource.value(), ctx.role());
             QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.SqlDataset(validated), projection, filter, sorts,
                     limit);
             return run(ir, ctx, request.datasetId(), () -> datasource, outputs -> datasetColumns(outputs, List.of(field)));
@@ -902,41 +995,42 @@ public class QueryService {
     /**
      * PRD §2.9, 架构 §2.6.2 step 7, CR-004: structured metrics and unsalted 16-hex SHA-256 fingerprint only.
      *
-     * @param pivotFields what a pivot table adds to the line (架构 §2.6.5), each with a space in front; empty for others
+     * @param moreFields what a pivot table or report adds to the line (架构 §2.6.5, §2.6.7), each with a space in front;
+     *                   empty for others
      */
     private static void logExecuted(QueryContext ctx, long datasourceId, Source source, Long datasetId,
-            long started, int rowCount, boolean truncated, RenderedSql sql, String pivotFields) {
+            long started, int rowCount, boolean truncated, RenderedSql sql, String moreFields) {
         SqlFingerprint fingerprint = SqlFingerprint.of(sql.sql());
         log.info("query.executed entry={} datasourceId={} sourceKind={} datasetId={} chartId={} dashboardId={}"
                         + " durationMs={} rowCount={} truncated={} paramCount={} sqlLength={} sqlSha256={}{}",
                 ctx.entry(), datasourceId, sourceKind(source), formatOptionalId(datasetId),
                 formatOptionalId(ctx.chartId()), formatOptionalId(ctx.dashboardId()), elapsedMillis(started),
-                rowCount, truncated, sql.params().size(), fingerprint.length(), fingerprint.sha256(), pivotFields);
+                rowCount, truncated, sql.params().size(), fingerprint.length(), fingerprint.sha256(), moreFields);
     }
 
     private static void logFailed(QueryContext ctx, long datasourceId, Source source, Long datasetId,
-            long started, RuntimeException e, RenderedSql sql, String pivotFields) {
+            long started, RuntimeException e, RenderedSql sql, String moreFields) {
         int paramCount = sql == null ? 0 : sql.params().size();
         SqlFingerprint fingerprint = sql == null ? new SqlFingerprint(0, "-") : SqlFingerprint.of(sql.sql());
         log.warn("query.failed entry={} datasourceId={} sourceKind={} datasetId={} chartId={} dashboardId={}"
                         + " durationMs={} error={} sqlState={} paramCount={} sqlLength={} sqlSha256={}{}",
                 ctx.entry(), datasourceId, sourceKind(source), formatOptionalId(datasetId),
                 formatOptionalId(ctx.chartId()), formatOptionalId(ctx.dashboardId()), elapsedMillis(started),
-                errorName(e), sqlState(e), paramCount, fingerprint.length(), fingerprint.sha256(), pivotFields);
+                errorName(e), sqlState(e), paramCount, fingerprint.length(), fingerprint.sha256(), moreFields);
     }
 
     /**
      * 架构 §2.6.4 step 7: who looked at which statement, without SQL text or bind values.
      *
-     * @param pivotFields as in {@link #logExecuted}
+     * @param moreFields as in {@link #logExecuted}
      */
     private static void logSqlViewed(QueryContext ctx, long datasourceId, Source source, long datasetId,
-            GeneratedSql generated, String pivotFields) {
+            GeneratedSql generated, String moreFields) {
         log.info("query.sql_viewed entry={} datasourceId={} sourceKind={} datasetId={} chartId={} dashboardId={}"
                         + " paramCount={} sqlLength={} sqlSha256={}{}",
                 ctx.entry(), datasourceId, sourceKind(source), datasetId, formatOptionalId(ctx.chartId()),
                 formatOptionalId(ctx.dashboardId()), generated.params().size(), generated.sql().length(),
-                generated.sqlSha256(), pivotFields);
+                generated.sqlSha256(), moreFields);
     }
 
     private static String sourceKind(Source source) {

@@ -10,5 +10,9 @@ public enum QueryEntry {
     FIELD_VALUES,
     DASHBOARD_FILTER_VALUES,
     SQL_DRY_RUN,
-    SQL_FIELD_INFERENCE
+    SQL_FIELD_INFERENCE,
+    /** A report's preview, and a saved one that is not published. */
+    REPORT_PREVIEW,
+    /** A published report. */
+    REPORT_DATA
 }

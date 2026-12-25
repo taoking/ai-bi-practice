@@ -17,6 +17,7 @@ import static org.mockito.Mockito.when;
 import java.time.ZoneId;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.aibi.common.error.ApiException;
@@ -47,12 +48,15 @@ import org.aibi.query.request.DatasetPreviewQuery;
 import org.aibi.query.request.FieldValuesQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
+import org.aibi.query.request.ReportQuery;
 import org.aibi.query.request.SqlDryRunQuery;
 import org.aibi.query.request.SqlFieldInferenceQuery;
 import org.aibi.query.request.TablePreviewQuery;
+import org.aibi.query.result.ReportRows;
 import org.aibi.query.spec.ChartSpecErrorReason;
 import org.aibi.query.spec.ChartSpecParser;
 import org.aibi.query.spec.ChartType;
+import org.aibi.query.spec.SortDirection;
 import org.aibi.query.spec.SpecError;
 import org.aibi.query.spec.SpecValidator;
 import org.aibi.query.spi.DatasetKind;
@@ -114,6 +118,8 @@ class QueryServiceAccessTest {
                 .thenReturn(new ExecutionResult(List.of(), false));
         when(executor.executePivot(any(), any(), any(), any(), any(), any()))
                 .thenReturn(new PivotRows(List.of(), false, List.of()));
+        when(executor.executeReport(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new ReportRows(List.of(), Map.of()));
         service = new QueryService(catalog, access, policy, generator, executor, new QueryProperties(17, 10000, 1000),
                 metadata, datasets, sqlGuard);
     }
@@ -150,6 +156,12 @@ class QueryServiceAccessTest {
         return new ChartQuery(entry, spec("BAR", datasetId, dimension), List.of());
     }
 
+    private static ReportQuery report(QueryEntry entry, long datasetId) {
+        return new ReportQuery(entry, datasetId, List.of(),
+                List.of(new ReportQuery.Group("a3", 102, null, SortDirection.ASC)),
+                List.of(new ReportQuery.Aggregates(List.of("a3"), List.of())), false);
+    }
+
     private static List<String> lines(CapturedOutput output, String event) {
         return output.getAll().lines().filter(l -> l.contains(event)).toList();
     }
@@ -159,7 +171,8 @@ class QueryServiceAccessTest {
     @ParameterizedTest
     @CsvSource({ "CHART_PREVIEW, GRANT_REQUIRED", "CHART_DATA, PUBLISHED", "DASHBOARD_CHART_DATA, PUBLISHED",
             "DATASET_PREVIEW, GRANT_REQUIRED", "TABLE_PREVIEW, GRANT_REQUIRED", "FIELD_VALUES, GRANT_REQUIRED",
-            "DASHBOARD_FILTER_VALUES, PUBLISHED", "SQL_DRY_RUN, GRANT_REQUIRED", "SQL_FIELD_INFERENCE, GRANT_REQUIRED" })
+            "DASHBOARD_FILTER_VALUES, PUBLISHED", "SQL_DRY_RUN, GRANT_REQUIRED", "SQL_FIELD_INFERENCE, GRANT_REQUIRED",
+            "REPORT_PREVIEW, GRANT_REQUIRED", "REPORT_DATA, PUBLISHED" })
     void onlyRunningWhatIsPublishedNeedsNoGrant(QueryEntry entry, AccessRule rule) {
         assertThat(AccessRule.toRun(entry)).isEqualTo(rule);
     }
@@ -252,6 +265,12 @@ class QueryServiceAccessTest {
                 service.generateSql(chart(entry, SQL_DATASET, 102), editor());
             }
         },
+        REPORT_PREVIEW(QueryEntry.REPORT_PREVIEW, ErrorCode.SQL_PARSE_ERROR) {
+            @Override
+            void send(QueryService service) {
+                service.runReport(report(entry, SQL_DATASET), editor());
+            }
+        },
         SAVING_A_CHART(null, ErrorCode.CHART_SPEC_INVALID) {
             @Override
             void send(QueryService service) {
@@ -333,6 +352,8 @@ class QueryServiceAccessTest {
                 new TablePreviewQuery(DATASOURCE, "sample", "orders"), ctx(Role.EDITOR, QueryEntry.TABLE_PREVIEW)));
         assertNotFound(NotFoundDetails.ResourceType.DATASET, () -> service.run(
                 new DatasetPreviewQuery(NO_DATASET), ctx(Role.EDITOR, QueryEntry.DATASET_PREVIEW)));
+        assertNotFound(NotFoundDetails.ResourceType.DATASET, () -> service.runReport(
+                report(QueryEntry.REPORT_PREVIEW, NO_DATASET), ctx(Role.EDITOR, QueryEntry.REPORT_PREVIEW)));
         assertNotFound(NotFoundDetails.ResourceType.DATASET, () -> service.listFieldValues(
                 FieldValuesQuery.dataset(NO_DATASET, 102, null), ctx(Role.EDITOR, QueryEntry.FIELD_VALUES)));
         verifyNoInteractions(access);
@@ -399,7 +420,9 @@ class QueryServiceAccessTest {
         PIVOT(QueryEntry.CHART_DATA, TABLE_DATASET),
         DASHBOARD_PIVOT(QueryEntry.DASHBOARD_CHART_DATA, SQL_DATASET),
         FILTER_VALUES(QueryEntry.DASHBOARD_FILTER_VALUES, TABLE_DATASET),
-        FILTER_VALUES_OF_A_SQL_DATASET(QueryEntry.DASHBOARD_FILTER_VALUES, SQL_DATASET);
+        FILTER_VALUES_OF_A_SQL_DATASET(QueryEntry.DASHBOARD_FILTER_VALUES, SQL_DATASET),
+        REPORT(QueryEntry.REPORT_DATA, TABLE_DATASET),
+        REPORT_ON_A_SQL_DATASET(QueryEntry.REPORT_DATA, SQL_DATASET);
 
         final QueryEntry entry;
         final long dataset;
@@ -417,6 +440,8 @@ class QueryServiceAccessTest {
     private void run(Published request, QueryContext ctx) {
         if (request.entry == QueryEntry.DASHBOARD_FILTER_VALUES) {
             service.listFieldValues(FieldValuesQuery.dashboardFilter(request.dataset, 102, null), ctx);
+        } else if (request.entry == QueryEntry.REPORT_DATA) {
+            service.runReport(report(request.entry, request.dataset), ctx);
         } else {
             service.run(new ChartQuery(request.entry, spec(request.pivot() ? "PIVOT" : "BAR", request.dataset, 102),
                     List.of()), ctx);
@@ -426,6 +451,8 @@ class QueryServiceAccessTest {
     private void verifyExecutedAs(Role errorRole, Published request) {
         if (request.pivot()) {
             verify(executor).executePivot(any(), any(), any(), eq(errorRole), any(), any());
+        } else if (request.entry == QueryEntry.REPORT_DATA) {
+            verify(executor).executeReport(any(), any(), any(), any(), eq(errorRole), any(), any());
         } else {
             verify(executor).execute(any(), any(), any(), anyInt(), any(), eq(errorRole), any());
         }

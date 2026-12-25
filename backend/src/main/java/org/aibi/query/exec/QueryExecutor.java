@@ -8,6 +8,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.IntConsumer;
 
 import org.aibi.common.error.ApiException;
@@ -18,9 +20,12 @@ import org.aibi.datasource.session.ReadOnlySession;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.PivotLevel;
 import org.aibi.query.ir.Projection;
+import org.aibi.query.ir.QueryIr;
 import org.aibi.query.ir.Source;
+import org.aibi.query.request.ReportQuery;
 import org.aibi.query.result.ColumnKind;
 import org.aibi.query.result.InferredColumn;
+import org.aibi.query.result.ReportRows;
 import org.aibi.query.sql.render.RenderedSql;
 import org.springframework.stereotype.Component;
 
@@ -108,48 +113,87 @@ public class QueryExecutor {
             Role role, Source source, IntConsumer progress) {
         Objects.requireNonNull(timeout, "timeout");
         Objects.requireNonNull(role, "role");
-        for (PivotStatement statement : statements) {
-            checkStatement(statement.sql(), statement.level().ir().limit());
-        }
-        List<LevelRows> results;
-        try (Connection connection = pools.borrow(datasource.id())) {
-            long deadline = System.nanoTime() + timeout.toNanos();
-            results = ReadOnlySession.withMetadataSnapshot(connection, datasource.kind(), timeout, datasource.timezone(),
-                    c -> runPivot(c, datasource, statements, timeout, deadline, progress));
-        } catch (SQLException e) {
-            throw ExecutionErrors.of(e, datasource, source, role, timeout, null);
-        }
-        progress.accept(0);
+        List<LevelRows> results = new ArrayList<>(statements.size());
+        List<Step> steps = statements.stream().map(statement -> {
+            PivotLevel level = statement.level();
+            return new Step(level.ir(), statement.sql(), result -> {
+                // Before counting the columns: a long text may be returned many times, as if it were many columns.
+                PivotMatcher.checkNoLongTexts(level, result);
+                if (level.isColumnTotals() && result.truncated()) {
+                    throw ExecutionErrors.pivotTooManyColumns();
+                }
+                results.add(result);
+            });
+        }).toList();
+        runInOneSnapshot(datasource, steps, timeout, progress,
+                e -> ExecutionErrors.of(e, datasource, source, role, timeout, null));
         return PivotMatcher.match(statements.stream().map(PivotStatement::level).toList(), results);
     }
 
-    private List<LevelRows> runPivot(Connection connection, DatasourceHandle datasource, List<PivotStatement> statements,
-            Duration timeout, long deadline, IntConsumer progress) throws SQLException {
-        List<LevelRows> results = new ArrayList<>(statements.size());
-        for (PivotStatement statement : statements) {
-            progress.accept(results.size() + 1);
+    /**
+     * Runs the statements of a report's source like those of a pivot table: one connection, one snapshot, one timeout.
+     * Each is checked before the next one runs ({@link ReportMatcher}, 架构 §2.6.7).
+     *
+     * @param statements in execution order, see {@link org.aibi.query.ir.ReportLevels#of}
+     * @param groups     of the request
+     * @param role       as in {@link #execute}, but a VIEWER is told to ask the owner of the report
+     * @param source     as in {@link #execute}
+     * @param progress   as in {@link #executePivot}
+     * @throws ApiException as {@link #execute}; for a statement, before the next one runs: 502 {@code QUERY_FAILED} when its
+     *                      groups have long texts, 422 {@code REPORT_DATA_INVALID} when a value is not unique, 422
+     *                      {@code REPORT_TOO_LARGE} when it has more rows than its limit; 502 {@code QUERY_FAILED} when the
+     *                      levels do not fit together
+     */
+    public ReportRows executeReport(DatasourceHandle datasource, List<ReportStatement> statements,
+            List<ReportQuery.Group> groups, Duration timeout, Role role, Source source, IntConsumer progress) {
+        Objects.requireNonNull(timeout, "timeout");
+        Objects.requireNonNull(role, "role");
+        ReportMatcher matcher = new ReportMatcher();
+        List<Step> steps = statements.stream().map(statement -> new Step(statement.level().ir(), statement.sql(),
+                result -> matcher.add(statement.level(), result))).toList();
+        runInOneSnapshot(datasource, steps, timeout, progress,
+                e -> ExecutionErrors.ofReport(e, datasource, source, role, timeout));
+        return matcher.match(groups);
+    }
+
+    /** One of several statements; {@code check} gets its rows and may refuse them before the next one runs. */
+    private record Step(QueryIr ir, RenderedSql sql, Consumer<LevelRows> check) {
+    }
+
+    private void runInOneSnapshot(DatasourceHandle datasource, List<Step> steps, Duration timeout, IntConsumer progress,
+            Function<SQLException, ApiException> error) {
+        steps.forEach(step -> checkStatement(step.sql(), step.ir().limit()));
+        try (Connection connection = pools.borrow(datasource.id())) {
+            long deadline = System.nanoTime() + timeout.toNanos();
+            ReadOnlySession.withMetadataSnapshot(connection, datasource.kind(), timeout, datasource.timezone(), c -> {
+                runSteps(c, datasource, steps, timeout, deadline, progress);
+                return null;
+            });
+        } catch (SQLException e) {
+            throw error.apply(e);
+        }
+        progress.accept(0);
+    }
+
+    private void runSteps(Connection connection, DatasourceHandle datasource, List<Step> steps, Duration timeout,
+            long deadline, IntConsumer progress) throws SQLException {
+        int position = 0;
+        for (Step step : steps) {
+            progress.accept(++position);
             long left = deadline - System.nanoTime();
             if (left <= 0) {
                 throw ExecutionErrors.timedOut(timeout, null);
             }
-            PivotLevel level = statement.level();
-            List<Projection.Output> columns = level.projection().outputs();
-            LevelRows result = read(connection, datasource, statement.sql(), columns, level.ir().limit(),
+            List<Projection.Output> columns = step.ir().projection().outputs();
+            step.check().accept(read(connection, datasource, step.sql(), columns, step.ir().limit(),
                     Duration.ofNanos(left),
-                    (rs, rows) -> new LevelRows(rows, rs.next() ? readRow(rs, columns, datasource) : null));
-            // Before counting the columns: a long text may be returned many times, as if it were many columns.
-            PivotMatcher.checkNoLongTexts(level, result);
-            if (level.isColumnTotals() && result.truncated()) {
-                throw ExecutionErrors.pivotTooManyColumns();
-            }
-            results.add(result);
+                    (rs, rows) -> new LevelRows(rows, rs.next() ? readRow(rs, columns, datasource) : null)));
         }
         // The database cancels a statement up to 3 seconds late (whole seconds, + 2), so the last one may have ended after
         // the deadline.
         if (deadline - System.nanoTime() <= 0) {
             throw ExecutionErrors.timedOut(timeout, null);
         }
-        return results;
     }
 
     private static void checkStatement(RenderedSql sql, int limit) {

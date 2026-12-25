@@ -15,6 +15,8 @@ import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.session.ConnectionErrors;
 import org.aibi.query.ir.PivotLevels;
 import org.aibi.query.ir.Source;
+import org.aibi.query.result.QueryRowsLimitDetails;
+import org.aibi.query.result.ValueNotUniqueDetails;
 import org.aibi.query.sql.dialect.Dialect;
 import org.postgresql.util.PSQLException;
 import org.postgresql.util.ServerErrorMessage;
@@ -46,6 +48,8 @@ final class ExecutionErrors {
     static final String SQL_DATASET_MESSAGE_WITHOUT_CODE = "SQL 数据集查询失败，请联系管理员处理";
     static final String READ_ONLY_MESSAGE = "只读模式下不允许写操作";
     static final String TIMEOUT_MESSAGE = "查询超时（%d 秒），请缩小范围";
+    static final String REPORT_VIEWER_MESSAGE = "报表取数失败，请联系报表所有者";
+    static final String REPORT_LONG_TEXT_MESSAGE = "分组字段里有超过 256 个字符的长文本，数据库无法可靠地区分和排序，不能出报表。请换用较短的字段分组，或把这类值筛选掉";
     static final String PIVOT_MISMATCH_MESSAGE = "查询期间数据发生了变化，小计对不上，请重试";
     static final String PIVOT_LONG_TEXT_MESSAGE = "维度里有超过 256 个字符的长文本，数据库无法可靠地区分和排序，不能画成透视表。请换用较短的字段做维度，或把这类值筛选掉";
     static final String PIVOT_SAME_VALUE_MESSAGE = "维度里有多个分组显示为同一个值，不能画成透视表。请换一个字段做维度；日期时间字段可以加上时间粒度";
@@ -64,10 +68,21 @@ final class ExecutionErrors {
      */
     static ApiException of(SQLException e, DatasourceHandle datasource, Source source, Role role, Duration timeout,
             SqlLocationContext location) {
+        return of(e, datasource, source, role, timeout, location, VIEWER_MESSAGE);
+    }
+
+    /** {@link #of} for a report: the message for a VIEWER is {@value #REPORT_VIEWER_MESSAGE}. */
+    static ApiException ofReport(SQLException e, DatasourceHandle datasource, Source source, Role role,
+            Duration timeout) {
+        return of(e, datasource, source, role, timeout, null, REPORT_VIEWER_MESSAGE);
+    }
+
+    private static ApiException of(SQLException e, DatasourceHandle datasource, Source source, Role role,
+            Duration timeout, SqlLocationContext location, String viewerMessage) {
         Dialect dialect = Dialect.forKind(datasource.kind());
         ErrorCode code = dialect.mapError(e);
         return switch (code) {
-            case QUERY_FAILED -> queryFailed(e, datasource, source, role, location);
+            case QUERY_FAILED -> queryFailed(e, datasource, source, role, location, viewerMessage);
             case QUERY_TIMEOUT -> timedOut(timeout, e);
             default -> new ApiException(code, null, null, Map.of(), e);
         };
@@ -86,7 +101,7 @@ final class ExecutionErrors {
     }
 
     /**
-     * The levels of a pivot table do not fit together (架构 §2.6.5). Not a database error and without anything of the SQL,
+     * The levels of a pivot table or report do not fit together (架构 §2.6.5, §2.6.7). Not a database error and without anything of the SQL,
      * so everyone gets the same message, and no details.
      */
     static ApiException pivotMismatch() {
@@ -109,10 +124,31 @@ final class ExecutionErrors {
                 new PivotTooManyColumnsDetails(PivotLevels.MAX_COLUMNS));
     }
 
+    /** {@link #pivotLongText} for a report. */
+    static ApiException reportLongText() {
+        return new ApiException(ErrorCode.QUERY_FAILED, REPORT_LONG_TEXT_MESSAGE);
+    }
+
+    /**
+     * 422: a {@code ReportQuery.UniqueValue} has more than one value for some combination of groups. This and
+     * {@link #reportTooLarge} have the default message, which tells nothing; the {@code report} module writes a better one
+     * for those who may see it (架构 §2.15.6).
+     *
+     * @param key of the unique value
+     */
+    static ApiException valueNotUnique(String key) {
+        return new ApiException(ErrorCode.REPORT_DATA_INVALID, null, new ValueNotUniqueDetails(key));
+    }
+
+    /** 422: a level of a report has more than {@code maxRows} rows. */
+    static ApiException reportTooLarge(int maxRows) {
+        return new ApiException(ErrorCode.REPORT_TOO_LARGE, null, new QueryRowsLimitDetails(maxRows));
+    }
+
     private static ApiException queryFailed(SQLException e, DatasourceHandle datasource, Source source, Role role,
-            SqlLocationContext location) {
+            SqlLocationContext location, String viewerMessage) {
         if (role == Role.VIEWER) {
-            return new ApiException(ErrorCode.QUERY_FAILED, VIEWER_MESSAGE, null, Map.of(), e);
+            return new ApiException(ErrorCode.QUERY_FAILED, viewerMessage, null, Map.of(), e);
         }
         String dbCode = dbCode(e, datasource.kind());
         if (!maySeeDatabaseText(role, source)) {

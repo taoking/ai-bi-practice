@@ -48,8 +48,9 @@ public sealed interface Expr {
     }
 
     /**
-     * {@code DENSE_RANK() OVER (ORDER BY key)}: numbers the groups of the statement by one of their GROUP BY keys, which
-     * {@link Select} checks (pivot tables, 架构 §2.6.5). Computed before {@code LIMIT}.
+     * {@code DENSE_RANK() OVER (ORDER BY key)}: numbers the groups of the statement by one of their GROUP BY keys, or the
+     * rows of a statement without grouping by a selected expression, which {@link Select} checks (pivot tables and
+     * reports, 架构 §2.6.5, §2.6.7). Computed before {@code LIMIT}.
      */
     record DenseRank(OrderItem key) implements Expr {
 
@@ -60,8 +61,8 @@ public sealed interface Expr {
 
     /**
      * {@code COUNT(CASE WHEN CHAR_LENGTH(key) > maxLength THEN 1 END) OVER ()}: how many groups of the statement have more
-     * than {@code maxLength} characters in a text GROUP BY key, the same in every row; {@link Select} checks the key (pivot
-     * tables, 架构 §2.6.5). Computed before {@code LIMIT}. Not {@code MAX(CHAR_LENGTH(key)) OVER ()}, which takes MariaDB
+     * than {@code maxLength} characters in a text GROUP BY key, the same in every row; without grouping, how many rows.
+     * {@link Select} checks the key as for {@link DenseRank}. Computed before {@code LIMIT}. Not {@code MAX(CHAR_LENGTH(key)) OVER ()}, which takes MariaDB
      * quadratic time (13 seconds for 10000 groups).
      */
     record LongTextCount(Expr key, int maxLength) implements Expr {

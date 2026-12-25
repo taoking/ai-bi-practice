@@ -33,8 +33,7 @@ public final class ReportFilters {
      *         are: the first by R4, R8, R9, R10, R17 and R18, in the order of the filters
      */
     public static List<FilterProblem> check(Collection<DatasetLookup.Field> fields, List<ReportQuery.Filter> filters) {
-        Map<Long, DatasetLookup.Field> fieldsById = fields.stream()
-                .collect(Collectors.toMap(DatasetLookup.Field::id, Function.identity()));
+        Map<Long, DatasetLookup.Field> fieldsById = byId(fields);
         List<FilterProblem> problems = new ArrayList<>();
         if (filters.size() > SpecValidator.MAX_FILTERS) {
             problems.add(new FilterProblem(null, listPath(filters.getFirst()), ChartSpecErrorReason.VALUE_COUNT,
@@ -45,6 +44,26 @@ public final class ReportFilters {
             check(i, filter, fieldsById.get(filter.fieldId())).ifPresent(problems::add);
         }
         return List.copyOf(problems);
+    }
+
+    /**
+     * The WHERE of filters that {@link #check} finds nothing wrong with.
+     *
+     * @throws IllegalStateException when it does: whoever makes the request has to check them first
+     */
+    public static Condition condition(Collection<DatasetLookup.Field> fields, List<ReportQuery.Filter> filters) {
+        List<FilterProblem> problems = check(fields, filters);
+        if (!problems.isEmpty()) {
+            throw new IllegalStateException("unchecked report filter: " + problems.getFirst());
+        }
+        Map<Long, DatasetLookup.Field> fieldsById = byId(fields);
+        List<Condition> conditions = filters.stream()
+                .map(f -> SpecToIr.toCondition(fieldsById.get(f.fieldId()), f.operator(), values(f))).toList();
+        return conditions.size() == 1 ? conditions.getFirst() : new Condition.And(conditions);
+    }
+
+    static Map<Long, DatasetLookup.Field> byId(Collection<DatasetLookup.Field> fields) {
+        return fields.stream().collect(Collectors.toMap(DatasetLookup.Field::id, Function.identity()));
     }
 
     /** Of the list a filter is in: its path without the position at the end. */

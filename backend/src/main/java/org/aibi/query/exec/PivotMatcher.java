@@ -137,7 +137,8 @@ final class PivotMatcher {
             Object value = row.get(d);
             Object known = values.get(position(level, d)).putIfAbsent(ranks.get(d), value);
             // checkNoLongTexts should have found it; this is for all databases. Different short texts are spellings of a group.
-            if (known instanceof String a && value instanceof String b && !a.equals(b) && (isLong(a) || isLong(b))) {
+            if (known instanceof String a && value instanceof String b && !a.equals(b)
+                    && (Projection.Ranked.isLongText(a) || Projection.Ranked.isLongText(b))) {
                 throw ExecutionErrors.pivotLongText();
             }
         }
@@ -170,11 +171,6 @@ final class PivotMatcher {
                 throw ExecutionErrors.pivotSameValue();
             }
         }
-    }
-
-    private static boolean isLong(String text) {
-        return text.length() > Projection.Ranked.MAX_TEXT_LENGTH
-                && text.codePointCount(0, text.length()) > Projection.Ranked.MAX_TEXT_LENGTH;
     }
 
     // ---- matching --------------------------------------------------------------------------------------------

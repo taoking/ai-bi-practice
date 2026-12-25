@@ -33,12 +33,17 @@ public record Select(List<Expr> projections, FromItem from, Predicate where, Lis
         if (!projections.containsAll(groupBy)) {
             throw new IllegalArgumentException("every GROUP BY expression must be selected");
         }
+        // Window functions see the groups if there are any, else the rows: then any selected expression will do.
+        List<Expr> numbered = groupBy.isEmpty() && projections.stream().noneMatch(Expr.Aggregate.class::isInstance)
+                ? projections : groupBy;
         for (Expr projection : projections) {
-            if (projection instanceof Expr.DenseRank rank && !groupBy.contains(rank.key().expr())) {
-                throw new IllegalArgumentException("a rank must order by a GROUP BY expression");
+            if (projection instanceof Expr.DenseRank rank && !numbered.contains(rank.key().expr())) {
+                throw new IllegalArgumentException("a rank must order by a GROUP BY expression, or by a selected one"
+                        + " without grouping");
             }
-            if (projection instanceof Expr.LongTextCount count && !groupBy.contains(count.key())) {
-                throw new IllegalArgumentException("long texts can only be counted for a GROUP BY expression");
+            if (projection instanceof Expr.LongTextCount count && !numbered.contains(count.key())) {
+                throw new IllegalArgumentException("long texts can only be counted for a GROUP BY expression, or for a"
+                        + " selected one without grouping");
             }
         }
         if (limit.isPresent() && limit.getAsInt() < 0) {
