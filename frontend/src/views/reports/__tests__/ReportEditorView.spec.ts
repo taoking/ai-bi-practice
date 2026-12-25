@@ -376,3 +376,174 @@ describe('ReportEditorView: unsaved leave guard, 409 conflict, 403 and 422', () 
     expect(wrapper.get('[data-test="selected-coord"]').text()).toBe('C3')
   })
 })
+
+describe('ReportEditorView: concurrency, route switch, version chaining, cleanup and malformed templates', () => {
+  it('locks editing controls while saving without clearing dirty indicator, and sends incremented version on subsequent saves', async () => {
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('input[data-test="report-name-input"]').setValue('第一次修改')
+    expect(wrapper.find('[data-test="dirty-indicator"]').exists()).toBe(true)
+
+    let resolveSave!: (v: Report) => void
+    api.updateReport.mockImplementationOnce(
+      () =>
+        new Promise<Report>((resolve) => {
+          resolveSave = resolve
+        }),
+    )
+
+    await wrapper.get('[data-test="save"]').trigger('click')
+    // While in flight: inputs & grid controls are disabled, dirty indicator stays visible
+    expect(wrapper.get('input[data-test="report-name-input"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('input[data-test="report-description-input"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-test="insert-row-above"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-test="dirty-indicator"]').exists()).toBe(true)
+
+    resolveSave(makeSavedReport({ name: '第一次修改', version: 4 }))
+    await flushPromises()
+    expect(wrapper.get('input[data-test="report-name-input"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-test="dirty-indicator"]').exists()).toBe(false)
+
+    // Second save sends updated version 4
+    await wrapper.get('input[data-test="report-name-input"]').setValue('第二次修改')
+    api.updateReport.mockResolvedValueOnce(makeSavedReport({ name: '第二次修改', version: 5 }))
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(api.updateReport).toHaveBeenLastCalledWith(21, expect.objectContaining({ name: '第二次修改', version: 4 }))
+  })
+
+  it('after creating a new report, a subsequent edit saves via updateReport with version 1', async () => {
+    await mountRoute('/reports/new')
+    await wrapper.get('input[data-test="report-name-input"]').setValue('新报表')
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/reports/55/edit')
+
+    await wrapper.get('input[data-test="report-name-input"]').setValue('新报表v2')
+    api.updateReport.mockResolvedValueOnce(makeSavedReport({ id: 55, name: '新报表v2', version: 2 }))
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+
+    expect(api.updateReport).toHaveBeenCalledWith(55, expect.objectContaining({ name: '新报表v2', version: 1 }))
+  })
+
+  it('isolates in-flight save across reportId switches so stale errors never leak or stick saving state', async () => {
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('input[data-test="report-name-input"]').setValue('修改21')
+
+    let rejectOldSave!: (err: unknown) => void
+    api.updateReport.mockImplementationOnce(
+      () =>
+        new Promise<Report>((_resolve, reject) => {
+          rejectOldSave = reject
+        }),
+    )
+
+    await wrapper.get('[data-test="save"]').trigger('click')
+    expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
+
+    // Switch to report 22 while save for 21 is still pending (user confirms leaving dirty 21)
+    api.getReportTemplate.mockResolvedValueOnce(makeTemplateDetail({ id: 22, name: '报表22', version: 7 }))
+    uiMock.confirm.mockResolvedValueOnce('confirm')
+    await router.push('/reports/22/edit')
+    await flushPromises()
+
+    expect(router.currentRoute.value.path).toBe('/reports/22/edit')
+    expect((wrapper.get('input[data-test="report-name-input"]').element as HTMLInputElement).value).toBe('报表22')
+    // New page is NOT stuck in saving state
+    expect(wrapper.get('input[data-test="report-name-input"]').attributes('disabled')).toBeUndefined()
+
+    // Old save rejects with 403 DATASOURCE_NOT_GRANTED -> must NOT pollute report 22
+    rejectOldSave(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: NOT_GRANTED_NOTICE }))
+    await flushPromises()
+    expect(wrapper.find('[data-test="save-not-granted"]').exists()).toBe(false)
+    expect(uiMock.handleApiError).not.toHaveBeenCalled()
+  })
+
+  it('guards same-route reportId switch with onBeforeRouteUpdate and aborts stale getReportTemplate requests', async () => {
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('input[data-test="report-name-input"]').setValue('21未保存改动')
+
+    // Cancel switching from 21 to 22 -> stays on 21
+    uiMock.confirm.mockRejectedValueOnce('cancel')
+    await router.push('/reports/22/edit')
+    expect(uiMock.confirm).toHaveBeenCalledOnce()
+    expect(router.currentRoute.value.path).toBe('/reports/21/edit')
+
+    // Confirm switching to 22, then immediately switch to 23 while 22 is still loading
+    let signal22: AbortSignal | undefined
+    let resolve22!: (v: ReportTemplateDetail) => void
+    api.getReportTemplate.mockImplementationOnce(
+      (_id: number, signal?: AbortSignal) =>
+        new Promise<ReportTemplateDetail>((resolve) => {
+          signal22 = signal
+          resolve22 = resolve
+        }),
+    )
+    uiMock.confirm.mockResolvedValueOnce('confirm')
+    await router.push('/reports/22/edit')
+    expect(signal22?.aborted).toBe(false)
+
+    api.getReportTemplate.mockResolvedValueOnce(makeTemplateDetail({ id: 23, name: '报表23', version: 2 }))
+    await router.push('/reports/23/edit')
+    await flushPromises()
+
+    expect(signal22?.aborted).toBe(true)
+    expect((wrapper.get('input[data-test="report-name-input"]').element as HTMLInputElement).value).toBe('报表23')
+
+    // Late resolution of 22 is ignored and does not overwrite 23
+    resolve22(makeTemplateDetail({ id: 22, name: '过期报表22', version: 1 }))
+    await flushPromises()
+    expect((wrapper.get('input[data-test="report-name-input"]').element as HTMLInputElement).value).toBe('报表23')
+  })
+
+  it('removes window beforeunload listener on unmount', async () => {
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('input[data-test="report-name-input"]').setValue('未保存')
+
+    const beforeUnmount = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(beforeUnmount)
+    expect(beforeUnmount.defaultPrevented).toBe(true)
+
+    wrapper.unmount()
+    const afterUnmount = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(afterUnmount)
+    expect(afterUnmount.defaultPrevented).toBe(false)
+  })
+
+  it('handles null or malformed template payloads safely in read-only mode without crashing', async () => {
+    api.getReportTemplate.mockResolvedValueOnce({
+      id: 21,
+      name: '异常结构报表',
+      description: null,
+      version: 1,
+      template: null as unknown as ReportTemplateDetail['template'],
+    })
+
+    await mountRoute('/reports/21/edit')
+    expect(wrapper.find('[data-test="unsupported-template-notice"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="report-design-grid"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="save"]').exists()).toBe(false)
+    expect(wrapper.get('input[data-test="report-name-input"]').attributes('disabled')).toBeDefined()
+
+    wrapper.unmount()
+
+    // Future template with missing cell content still renders safely in read-only mode
+    api.getReportTemplate.mockResolvedValueOnce({
+      id: 21,
+      name: '缺内容格报表',
+      description: null,
+      version: 1,
+      template: {
+        templateVersion: 1,
+        rowCount: 2,
+        columnCount: 2,
+        sources: [],
+        cells: [{ id: 'c-future', row: 1, column: 1 } as unknown as ReportTemplateDetail['template']['cells'][number]],
+      },
+    })
+    await mountRoute('/reports/21/edit')
+    expect(wrapper.find('[data-test="unsupported-template-notice"]').exists()).toBe(true)
+    expect(wrapper.get('td[data-coord="A1"]').text()).toContain('[不支持的格子]')
+    expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
+  })
+})

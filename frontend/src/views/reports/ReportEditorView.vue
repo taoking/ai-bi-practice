@@ -86,9 +86,21 @@ const loadError = ref<ReportViewError | null>(null)
 const saveError = ref<ReportViewError | null>(null)
 const parentResetNotice = ref<string | null>(null)
 const unsupportedReasons = ref<string[]>([])
+const gridRenderable = ref(true)
 
 let loadController: AbortController | null = null
+/** Monotonically incremented on every load/init/save to isolate stale save responses across route switches. */
+let saveSeq = 0
 let disposed = false
+
+function isRenderableTemplateShape(raw: unknown): raw is ReportTemplate {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const obj = raw as Record<string, unknown>
+  if (typeof obj.rowCount !== 'number' || !Number.isInteger(obj.rowCount) || obj.rowCount < 1) return false
+  if (typeof obj.columnCount !== 'number' || !Number.isInteger(obj.columnCount) || obj.columnCount < 1) return false
+  if (!Array.isArray(obj.cells)) return false
+  return obj.cells.every((c) => c !== null && typeof c === 'object' && !Array.isArray(c))
+}
 
 const isUnsupportedTemplate = computed(() => unsupportedReasons.value.length > 0)
 const canRenderGrid = computed(
@@ -97,17 +109,15 @@ const canRenderGrid = computed(
     !forbidden.value &&
     notGranted.value !== 'open' &&
     loadError.value === null &&
-    Number.isInteger(template.value.rowCount) &&
-    template.value.rowCount >= 1 &&
-    Number.isInteger(template.value.columnCount) &&
-    template.value.columnCount >= 1 &&
-    Array.isArray(template.value.cells),
+    gridRenderable.value,
 )
 
 const canSavePermission = computed(() =>
   loadedReportId.value !== null ? true : auth.can('report.create'),
 )
 const readonly = computed(() => isUnsupportedTemplate.value || !canSavePermission.value)
+/** Editing controls are locked while a save request is in flight so concurrent edits cannot be overwritten. */
+const editingDisabled = computed(() => readonly.value || saving.value)
 
 const dirty = computed(() => {
   if (loading.value || forbidden.value || notGranted.value === 'open' || loadError.value !== null) {
@@ -181,6 +191,8 @@ function resetTransientState(): void {
 }
 
 function initNewReport(): void {
+  saveSeq += 1
+  saving.value = false
   resetTransientState()
   loadedReportId.value = null
   version.value = null
@@ -188,6 +200,7 @@ function initNewReport(): void {
   form.description = ''
   const blank = createEmptyTemplate()
   template.value = blank
+  gridRenderable.value = true
   selection.value = { row: 1, column: 1 }
   savedSnapshot.value = snapshotReportDraft('', '', blank)
   loading.value = false
@@ -209,9 +222,12 @@ async function load(): Promise<void> {
     return
   }
 
+  saveSeq += 1
+  saving.value = false
   resetTransientState()
   loadedReportId.value = null
   version.value = null
+  gridRenderable.value = false
   const c = new AbortController()
   loadController = c
   loading.value = true
@@ -229,10 +245,17 @@ async function load(): Promise<void> {
     if (compat.supported) {
       const cloned = cloneTemplate(detail.template)
       template.value = cloned
+      gridRenderable.value = true
       savedSnapshot.value = snapshotReportDraft(form.name, form.description, cloned)
     } else {
-      // Keep original structure untouched for read-only viewing; never allow saving.
-      template.value = detail.template
+      // Keep original structure untouched for read-only viewing when structurally renderable; never allow saving.
+      if (isRenderableTemplateShape(detail.template)) {
+        template.value = detail.template
+        gridRenderable.value = true
+      } else {
+        template.value = createEmptyTemplate()
+        gridRenderable.value = false
+      }
       savedSnapshot.value = ''
     }
     selection.value = { row: 1, column: 1 }
@@ -299,42 +322,42 @@ function onSelect(coord: CellCoord): void {
 }
 
 function onEditText(coord: CellCoord, text: string): void {
-  if (readonly.value) return
+  if (editingDisabled.value) return
   applyMutation(setTextCell(template.value, coord, text))
 }
 
 function onClearCell(coord: CellCoord): void {
-  if (readonly.value) return
+  if (editingDisabled.value) return
   applyMutation(clearCell(template.value, coord))
 }
 
 function onInsertRowAbove(row: number): void {
-  if (readonly.value) return
+  if (editingDisabled.value) return
   applyMutation(insertRowAbove(template.value, row, selection.value))
 }
 
 function onInsertRowBelow(row: number): void {
-  if (readonly.value) return
+  if (editingDisabled.value) return
   applyMutation(insertRowBelow(template.value, row, selection.value))
 }
 
 function onDeleteRow(row: number): void {
-  if (readonly.value) return
+  if (editingDisabled.value) return
   applyMutation(deleteRow(template.value, row, selection.value))
 }
 
 function onInsertColumnLeft(column: number): void {
-  if (readonly.value) return
+  if (editingDisabled.value) return
   applyMutation(insertColumnLeft(template.value, column, selection.value))
 }
 
 function onInsertColumnRight(column: number): void {
-  if (readonly.value) return
+  if (editingDisabled.value) return
   applyMutation(insertColumnRight(template.value, column, selection.value))
 }
 
 function onDeleteColumn(column: number): void {
-  if (readonly.value) return
+  if (editingDisabled.value) return
   applyMutation(deleteColumn(template.value, column, selection.value))
 }
 
@@ -355,6 +378,7 @@ async function save(): Promise<void> {
   const canonical = canonicalizeTemplate(template.value)
   const targetId = loadedReportId.value
   const currentVersion = version.value
+  const seq = ++saveSeq
 
   saving.value = true
   saveError.value = null
@@ -368,7 +392,7 @@ async function save(): Promise<void> {
         template: canonical,
         version: currentVersion,
       })
-      if (disposed || props.reportId !== targetId) return
+      if (disposed || seq !== saveSeq || props.reportId !== targetId) return
       loadedReportId.value = saved.id
       version.value = saved.version
       form.name = saved.name
@@ -382,7 +406,7 @@ async function save(): Promise<void> {
         ...(trimmedDesc === '' ? {} : { description: trimmedDesc }),
         template: canonical,
       })
-      if (disposed || props.reportId !== undefined) return
+      if (disposed || seq !== saveSeq || props.reportId !== undefined) return
       loadedReportId.value = saved.id
       version.value = saved.version
       form.name = saved.name
@@ -393,7 +417,7 @@ async function save(): Promise<void> {
       await unsavedGuard.runWithoutGuard(() => router.replace(`/reports/${saved.id}/edit`))
     }
   } catch (e) {
-    if (disposed) return
+    if (disposed || seq !== saveSeq) return
     if (isNotGranted(e)) {
       notGranted.value = 'save'
       return
@@ -405,7 +429,9 @@ async function save(): Promise<void> {
     }
     handleApiError(e, { onFieldErrors })
   } finally {
-    saving.value = false
+    if (!disposed && seq === saveSeq) {
+      saving.value = false
+    }
   }
 }
 
@@ -644,7 +670,7 @@ function openView(): void {
               v-model="form.name"
               size="small"
               :maxlength="NAME_MAX"
-              :disabled="readonly"
+              :disabled="editingDisabled"
               placeholder="输入报表名称"
               aria-label="报表名称"
               data-test="report-name-input"
@@ -663,7 +689,7 @@ function openView(): void {
               v-model="form.description"
               size="small"
               :maxlength="DESCRIPTION_MAX"
-              :disabled="readonly"
+              :disabled="editingDisabled"
               placeholder="说明（可选）"
               aria-label="报表说明"
               data-test="report-description-input"
@@ -685,7 +711,7 @@ function openView(): void {
           <report-design-grid
             :template="template"
             :selection="selection"
-            :readonly="readonly"
+            :readonly="editingDisabled"
             :error-cell-ids="errorCellIds"
             @select="onSelect"
             @edit-text="onEditText"

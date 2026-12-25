@@ -176,4 +176,72 @@ describe('inspectTemplateCompatibility (架构 §3.7)', () => {
     expect(res.reasons.some((r) => r.includes('FORMULA'))).toBe(true)
     expect(res.reasons.some((r) => r.includes('MEDIAN'))).toBe(true)
   })
+
+  it('rejects multi-source templates (sources.length > 1, reserved for Sprint 3)', () => {
+    const template = {
+      templateVersion: 1,
+      rowCount: 3,
+      columnCount: 3,
+      sources: [
+        { id: 's1', name: '本月', datasetId: 1, filters: [] },
+        { id: 's2', name: '上月', datasetId: 1, filters: [] },
+      ],
+      cells: [],
+    }
+    const res = inspectTemplateCompatibility(template)
+    expect(res.supported).toBe(false)
+    expect(res.reasons.some((r) => r.includes('2 个数据来源'))).toBe(true)
+  })
+
+  it('rejects non-scalar filter.values (e.g. Sprint 2 parameter references) while accepting scalar values', () => {
+    const valid = {
+      templateVersion: 1,
+      rowCount: 2,
+      columnCount: 2,
+      sources: [
+        {
+          id: 's1',
+          name: '订单',
+          datasetId: 1,
+          filters: [{ fieldId: 1, operator: 'IN', values: ['华东', 100, true] }],
+        },
+      ],
+      cells: [],
+    }
+    expect(inspectTemplateCompatibility(valid)).toEqual({ supported: true, reasons: [] })
+
+    const withParamRef = {
+      templateVersion: 1,
+      rowCount: 2,
+      columnCount: 2,
+      sources: [
+        {
+          id: 's1',
+          name: '订单',
+          datasetId: 1,
+          filters: [{ fieldId: 1, operator: 'EQ', values: [{ parameterId: 'p1' }] }],
+        },
+      ],
+      cells: [],
+    }
+    const resParam = inspectTemplateCompatibility(withParamRef)
+    expect(resParam.supported).toBe(false)
+    expect(resParam.reasons.some((r) => r.includes('筛选值'))).toBe(true)
+
+    const withNonArrayValues = {
+      templateVersion: 1,
+      rowCount: 2,
+      columnCount: 2,
+      sources: [
+        {
+          id: 's1',
+          name: '订单',
+          datasetId: 1,
+          filters: [{ fieldId: 1, operator: 'EQ', values: '华东' }],
+        },
+      ],
+      cells: [],
+    }
+    expect(inspectTemplateCompatibility(withNonArrayValues).supported).toBe(false)
+  })
 })

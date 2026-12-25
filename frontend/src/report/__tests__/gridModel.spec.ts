@@ -181,6 +181,22 @@ describe('text cell editing and clearing', () => {
     expect(formatParentResetMessage(res.resetParents)).toContain('父格 A3 已移除')
     expect(formatParentResetMessage(res.resetParents)).toContain('B3、D4、E4')
   })
+
+  it('overwriting an expandable parent cell with text removes expand and resets referencing cells to AUTO', () => {
+    const tpl = makeT1LikeTemplate()
+    const res = setTextCell(tpl, { row: 3, column: 1 }, '固定文字') // overwrites A3 (GROUP, expand: DOWN)
+
+    const a3 = findCellById(res.template, 'c-a3')!
+    expect(a3.content).toEqual({ type: 'TEXT', text: '固定文字' })
+    expect(a3.expand).toBeUndefined()
+
+    // B3, D4, E4 referenced c-a3 -> reset to AUTO; C3 referenced c-b3 -> preserved
+    expect(findCellById(res.template, 'c-b3')?.leftParent).toEqual({ mode: 'AUTO' })
+    expect(findCellById(res.template, 'c-d4')?.leftParent).toEqual({ mode: 'AUTO' })
+    expect(findCellById(res.template, 'c-e4')?.leftParent).toEqual({ mode: 'AUTO' })
+    expect(findCellById(res.template, 'c-c3')?.leftParent).toEqual({ mode: 'CELL', cellId: 'c-b3' })
+    expect(res.resetParents.map((r) => r.cellLabel)).toEqual(['B3', 'D4', 'E4'])
+  })
 })
 
 describe('row and column insert/delete keep ID-based parent references intact', () => {
@@ -315,6 +331,17 @@ describe('row and column insert/delete keep ID-based parent references intact', 
       { cellId: 'c-d4', cellLabel: 'C4', removedParentId: 'c-a3', removedParentLabel: 'A3' },
       { cellId: 'c-e4', cellLabel: 'D4', removedParentId: 'c-a3', removedParentLabel: 'A3' },
     ])
+  })
+
+  it('clamps selection to rowCount - 1 / columnCount - 1 when deleting the last row or last column', () => {
+    const tpl = createEmptyTemplate(5, 4)
+    const afterLastRow = deleteRow(tpl, 5, { row: 5, column: 4 })
+    expect(afterLastRow.template.rowCount).toBe(4)
+    expect(afterLastRow.selection).toEqual({ row: 4, column: 4 })
+
+    const afterLastCol = deleteColumn(afterLastRow.template, 4, afterLastRow.selection)
+    expect(afterLastCol.template.columnCount).toBe(3)
+    expect(afterLastCol.selection).toEqual({ row: 4, column: 3 })
   })
 
   it('enforces contract bounds (1..200 rows, 1..50 columns)', () => {

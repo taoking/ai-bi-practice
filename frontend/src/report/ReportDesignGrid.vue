@@ -56,7 +56,9 @@ const colIndices = computed(() => Array.from({ length: props.template.columnCoun
 
 const cellByPos = computed(() => {
   const map = new Map<string, ReportCell>()
+  if (!Array.isArray(props.template?.cells)) return map
   for (const cell of props.template.cells) {
+    if (!cell || typeof cell !== 'object') continue
     map.set(`${cell.row}:${cell.column}`, cell)
   }
   return map
@@ -64,7 +66,9 @@ const cellByPos = computed(() => {
 
 const cellById = computed(() => {
   const map = new Map<string, ReportCell>()
+  if (!Array.isArray(props.template?.cells)) return map
   for (const cell of props.template.cells) {
+    if (!cell || typeof cell !== 'object' || typeof cell.id !== 'string') continue
     map.set(cell.id, cell)
   }
   return map
@@ -74,11 +78,23 @@ function cellAt(row: number, column: number): ReportCell | undefined {
   return cellByPos.value.get(`${row}:${column}`)
 }
 
+function cellContentType(cell: ReportCell | undefined): string | undefined {
+  if (!cell || !cell.content || typeof cell.content !== 'object') return undefined
+  const type = (cell.content as { type?: unknown }).type
+  return typeof type === 'string' ? type : undefined
+}
+
+function cellTextValue(cell: ReportCell | undefined): string {
+  if (cellContentType(cell) !== 'TEXT') return ''
+  const text = (cell!.content as { text?: unknown }).text
+  return typeof text === 'string' ? text : ''
+}
+
 const selectedCell = computed(() => cellAt(props.selection.row, props.selection.column))
 const selectedCoordLabel = computed(() => cellLabel(props.selection.row, props.selection.column))
 const selectedTypeText = computed(() => (selectedCell.value ? cellTypeLabel(selectedCell.value.content) : '空白'))
 const canEditSelectedAsText = computed(
-  () => !props.readonly && (!selectedCell.value || selectedCell.value.content.type === 'TEXT'),
+  () => !props.readonly && (!selectedCell.value || cellContentType(selectedCell.value) === 'TEXT'),
 )
 
 const canInsertRow = computed(() => !props.readonly && props.template.rowCount < MAX_ROWS)
@@ -101,8 +117,7 @@ function setInlineInputRef(el: unknown): void {
 }
 
 function syncBarText(): void {
-  const cell = selectedCell.value
-  barText.value = cell && cell.content.type === 'TEXT' ? cell.content.text : ''
+  barText.value = cellTextValue(selectedCell.value)
 }
 
 watch(
@@ -131,6 +146,8 @@ function onBarInput(value: string): void {
   if (!canEditSelectedAsText.value) return
   if (validateTextCellValue(value) !== null) return
   emit('edit-text', { row: props.selection.row, column: props.selection.column }, value)
+  // Re-sync after parent applies (or rejects, e.g. MAX_CELLS limit) the edit so stale text is not left in the bar.
+  void nextTick(syncBarText)
 }
 
 // ---- Inline cell text editor ----
@@ -142,10 +159,10 @@ function isInlineTarget(row: number, column: number): boolean {
 async function startInlineEdit(row: number, column: number): Promise<void> {
   if (props.readonly) return
   const cell = cellAt(row, column)
-  if (cell && cell.content.type !== 'TEXT') return
+  if (cell && cellContentType(cell) !== 'TEXT') return
   emit('select', { row, column })
   inlineCancelled = false
-  inlineText.value = cell && cell.content.type === 'TEXT' ? cell.content.text : ''
+  inlineText.value = cellTextValue(cell)
   inlineCoord.value = { row, column }
   await nextTick()
   const el = inlineInputRef.value
@@ -163,7 +180,7 @@ function commitInlineEdit(): void {
   if (wasCancelled || props.readonly) return
   if (validateTextCellValue(inlineText.value) !== null) return
   const current = cellAt(target.row, target.column)
-  const prev = current && current.content.type === 'TEXT' ? current.content.text : ''
+  const prev = cellTextValue(current)
   if (inlineText.value !== prev) {
     emit('edit-text', target, inlineText.value)
   }
@@ -193,7 +210,7 @@ function isErrorCell(cell: ReportCell | undefined): boolean {
 
 function cellKindClass(cell: ReportCell | undefined): string | null {
   if (!cell) return null
-  const type = (cell.content as { type: string }).type
+  const type = cellContentType(cell)
   if (type === 'TEXT') return 'report-design-grid__cell--text'
   if (type === 'GROUP' || type === 'DETAIL' || type === 'VALUE' || type === 'AGGREGATE') {
     return 'report-design-grid__cell--bound'
@@ -345,7 +362,7 @@ function onGridKeydown(event: KeyboardEvent): void {
         {{ selectedTypeText }}
       </span>
       <div class="report-design-grid__bar-input-wrap">
-        <template v-if="!selectedCell || selectedCell.content.type === 'TEXT'">
+        <template v-if="!selectedCell || cellContentType(selectedCell) === 'TEXT'">
           <el-input
             :model-value="barText"
             size="small"
@@ -433,7 +450,7 @@ function onGridKeydown(event: KeyboardEvent): void {
               :data-col="col"
               :data-coord="cellLabel(row, col)"
               :data-cell-id="cellAt(row, col)?.id"
-              :data-cell-type="cellAt(row, col)?.content.type"
+              :data-cell-type="cellContentType(cellAt(row, col))"
               @click="selectCoord(row, col)"
               @dblclick="startInlineEdit(row, col)"
             >

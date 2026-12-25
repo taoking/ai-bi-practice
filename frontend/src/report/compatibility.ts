@@ -69,6 +69,10 @@ function collectUnknownKeys(
   }
 }
 
+function isScalarValue(value: unknown): boolean {
+  return typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))
+}
+
 function inspectFilter(raw: unknown, path: string, reasons: string[]): void {
   if (!isPlainObject(raw)) {
     reasons.push(`${path}结构无法识别`)
@@ -77,6 +81,13 @@ function inspectFilter(raw: unknown, path: string, reasons: string[]): void {
   collectUnknownKeys(raw, FILTER_KEYS, path, reasons)
   if (raw.operator !== undefined && (typeof raw.operator !== 'string' || !SUPPORTED_FILTER_OPERATORS.has(raw.operator))) {
     reasons.push(`${path}包含不支持的筛选运算符：${String(raw.operator)}`)
+  }
+  if (raw.values !== undefined) {
+    if (!Array.isArray(raw.values)) {
+      reasons.push(`${path}的筛选值列表结构无法识别`)
+    } else if (raw.values.some((v) => !isScalarValue(v))) {
+      reasons.push(`${path}包含不支持的筛选值写法`)
+    }
   }
 }
 
@@ -204,6 +215,9 @@ export function inspectTemplateCompatibility(raw: unknown): TemplateCompatibilit
   if (!Array.isArray(raw.sources)) {
     reasons.push('模板来源列表结构无法识别')
   } else {
+    if (raw.sources.length > 1) {
+      reasons.push(`模板包含 ${raw.sources.length} 个数据来源（当前版本最多支持 1 个）`)
+    }
     raw.sources.forEach((s, i) => inspectSource(s, i, reasons))
   }
 

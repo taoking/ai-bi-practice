@@ -161,4 +161,38 @@ describe('ReportDesignGrid (#536)', () => {
     }
     expect(wrapper.get('input[data-test="text-editor-input"]').attributes('disabled')).toBeDefined()
   })
+
+  it('re-syncs formula bar text back to model value when parent rejects edit (e.g. MAX_CELLS reached)', async () => {
+    wrapper = mount(ReportDesignGrid, {
+      props: {
+        template: sampleTemplate(),
+        selection: { row: 1, column: 2 }, // B1 is empty
+      },
+    })
+    const input = wrapper.get('input[data-test="text-editor-input"]')
+    await input.setValue('被拒绝的输入')
+    expect(wrapper.emitted('edit-text')?.[0]).toEqual([{ row: 1, column: 2 }, '被拒绝的输入'])
+    // Parent did not update props.template -> nextTick re-sync clears stale text
+    await nextTick()
+    expect((input.element as HTMLInputElement).value).toBe('')
+  })
+
+  it('safely renders malformed cells with missing content in readonly mode without throwing', () => {
+    const malformed = {
+      templateVersion: 1 as const,
+      rowCount: 2,
+      columnCount: 2,
+      sources: [],
+      cells: [{ id: 'c-bad', row: 1, column: 1 } as unknown as ReportTemplate['cells'][number]],
+    }
+    wrapper = mount(ReportDesignGrid, {
+      props: {
+        template: malformed,
+        selection: { row: 1, column: 1 },
+        readonly: true,
+      },
+    })
+    expect(wrapper.get('td[data-coord="A1"]').text()).toContain('[不支持的格子]')
+    expect(wrapper.get('[data-test="selected-type"]').text()).toBe('未知类型')
+  })
 })

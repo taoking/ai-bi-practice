@@ -112,11 +112,13 @@ export function snapshotReportDraft(name: string, description: string, template:
 }
 
 export function findCellAt(template: ReportTemplate, row: number, column: number): ReportCell | undefined {
-  return template.cells.find((c) => c.row === row && c.column === column)
+  if (!Array.isArray(template?.cells)) return undefined
+  return template.cells.find((c) => c && typeof c === 'object' && c.row === row && c.column === column)
 }
 
 export function findCellById(template: ReportTemplate, id: string): ReportCell | undefined {
-  return template.cells.find((c) => c.id === id)
+  if (!Array.isArray(template?.cells)) return undefined
+  return template.cells.find((c) => c && typeof c === 'object' && c.id === id)
 }
 
 /** Generates a unique `ReportItemId` matching `^[A-Za-z0-9_-]{1,64}$` not present in `existingIds`. */
@@ -468,7 +470,10 @@ const AGGREGATION_LABELS: Readonly<Record<Aggregation, string>> = {
   COUNT_DISTINCT: '去重计数',
 }
 
-export function cellTypeLabel(content: ReportCellContent | { type: string }): string {
+export function cellTypeLabel(content: ReportCellContent | { type?: unknown } | null | undefined): string {
+  if (!content || typeof content !== 'object' || typeof content.type !== 'string') {
+    return '未知类型'
+  }
   switch (content.type) {
     case 'TEXT':
       return '文字格'
@@ -490,10 +495,19 @@ export function cellTypeLabel(content: ReportCellContent | { type: string }): st
  * `cellDisplayLabel` formatter with dataset field display names.
  */
 export function describeCellContent(cell: ReportCell): string {
-  const content = cell.content as ReportCellContent | { type: string }
+  const content = (cell && typeof cell === 'object' ? cell.content : undefined) as
+    | ReportCellContent
+    | { type?: unknown }
+    | null
+    | undefined
+  if (!content || typeof content !== 'object' || typeof content.type !== 'string') {
+    return '[不支持的格子]'
+  }
   switch (content.type) {
-    case 'TEXT':
-      return (content as Extract<ReportCellContent, { type: 'TEXT' }>).text
+    case 'TEXT': {
+      const text = (content as Partial<Extract<ReportCellContent, { type: 'TEXT' }>>).text
+      return typeof text === 'string' ? text : ''
+    }
     case 'GROUP': {
       const c = content as Extract<ReportCellContent, { type: 'GROUP' }>
       return `↓分组 · 字段 #${c.fieldId}`
