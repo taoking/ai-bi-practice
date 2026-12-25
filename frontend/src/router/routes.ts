@@ -51,6 +51,8 @@ const ChartView = () => import('../views/charts/ChartView.vue')
 const ChartEditorView = () => import('../views/charts/ChartEditorView.vue')
 const DashboardListView = () => import('../views/dashboards/DashboardListView.vue')
 const DashboardView = () => import('../views/dashboards/DashboardView.vue')
+const ReportListView = () => import('../views/reports/ReportListView.vue')
+const ReportView = () => import('../views/reports/ReportView.vue')
 const AuditLogView = () => import('../views/audit/AuditLogView.vue')
 const Empty = { render: () => null }
 
@@ -72,7 +74,7 @@ export const routes: RouteRecordRaw[] = [
       // The guard replaces this with HOME_PATHS[role]; the component is never shown.
       { path: '', name: HOME_ROUTE, component: Empty, meta: { roles: ALL } },
 
-      // Menu order follows US-06: 数据源、数据集、图表、仪表盘、用户管理、审计日志.
+      // Menu order follows US-06: 数据源、数据集、图表、仪表盘、报表、用户管理、审计日志.
       // EDITOR may read datasources (PRD §1) but browses them from the dataset pages, not here (US-06).
       { path: 'datasources', name: 'datasources', component: DatasourceListView, meta: { roles: ADMIN, title: '数据源', menu: true } },
       { path: 'datasources/new', name: 'datasource-new', component: DatasourceFormView, meta: { roles: ADMIN, title: '新建数据源' } },
@@ -138,6 +140,16 @@ export const routes: RouteRecordRaw[] = [
         component: DashboardView,
         props: (route) => ({ dashboardId: Number(route.params.id) }),
         meta: { roles: ALL, title: '仪表盘' },
+      },
+
+      // US-97: report list and view page (designer routes arrive with #536).
+      { path: 'reports', name: 'reports', component: ReportListView, meta: { roles: ALL, title: '报表', menu: true } },
+      {
+        path: `reports/${ID}`,
+        name: 'report-view',
+        component: ReportView,
+        props: (route) => ({ reportId: Number(route.params.id) }),
+        meta: { roles: ALL, title: '查看报表' },
       },
 
       { path: 'users', name: 'users', component: UserListView, meta: { roles: ADMIN, title: '用户管理', menu: true } },

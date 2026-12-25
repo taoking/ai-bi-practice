@@ -31,7 +31,7 @@ export interface ReferencesAction {
 
 export interface ReferencesState {
   title: string
-  /** Main explanation paragraph (e.g. `「订单」被 3 个图表或仪表盘筛选器引用，不能删除。`). */
+  /** Main explanation paragraph (e.g. `「订单」被 3 个图表、仪表盘筛选器或报表引用，不能删除。`). */
   summary: string
   /** Optional guidance paragraph below the list. */
   hint?: string
@@ -129,7 +129,7 @@ export function referencesStateFromError(error: ApiError): ReferencesState {
         count > 0
           ? `以下字段仍被 ${count} 个资源引用，不能移除。`
           : error.message || '部分字段仍被其他资源引用，不能移除。',
-      hint: '请先调整或删除引用这些字段的图表或仪表盘筛选器，再保存。',
+      hint: '请先调整或删除引用这些字段的图表、仪表盘筛选器或报表，再保存。',
       fields,
       references,
       total,

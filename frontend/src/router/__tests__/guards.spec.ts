@@ -208,6 +208,8 @@ describe('role guard (US-06)', () => {
     ['EDITOR', '/charts/7/edit'],
     ['VIEWER', '/charts/7'],
     ['VIEWER', '/dashboards/2?mode=edit'],
+    ['VIEWER', '/reports'],
+    ['VIEWER', '/reports/7'],
   ] as Array<[Role, string]>)('%s may open %s', async (role, path) => {
     const router = setup(role)
     await router.push(path)

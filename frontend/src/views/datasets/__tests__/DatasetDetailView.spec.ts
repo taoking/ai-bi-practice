@@ -523,7 +523,7 @@ describe('DatasetDetailView: delete (US-30, US-72)', () => {
     const w = await mountView()
     await w.get('[data-test="delete"]').trigger('click')
     await flushPromises()
-    expect(useUiStore().references?.summary).toContain('被 1 个图表或仪表盘筛选器引用，不能删除')
+    expect(useUiStore().references?.summary).toContain('被 1 个图表、仪表盘筛选器或报表引用，不能删除')
     expect(useUiStore().references?.references).toHaveLength(1)
     expect(ui.push).not.toHaveBeenCalled()
   })

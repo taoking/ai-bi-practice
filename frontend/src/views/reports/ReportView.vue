@@ -1,0 +1,572 @@
+<script setup lang="ts">
+// Report view page (PRD US-97; all roles, 架构 §3.2, §3.7):
+// `/reports/:id`. Loads report metadata (`GET /api/reports/{id}`) and renders the result
+// (`POST /api/reports/{id}/render`) using the shared `ReportTable`.
+// Shows name, visibility ("未发布" badge when unpublished), description, fetch timestamp, refresh
+// button, and result `notices`. All loading, permission, template/data, limit, busy and query
+// errors are explained in place without toasts or popups.
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { ElAlert, ElButton, ElMessage, ElTag } from 'element-plus'
+import { deleteReport, getReport, renderReport } from '../../api/endpoints/reports'
+import { isAbortError } from '../../api/errors'
+import type { Report, ReportResult } from '../../api/types'
+import ErrorNotice from '../../components/common/ErrorNotice.vue'
+import NotGrantedNotice from '../../components/common/NotGrantedNotice.vue'
+import ReportTable from '../../report/ReportTable.vue'
+import { classifyReportError, type ReportViewError } from '../../report/renderError'
+import { reportVisibilityLabel, reportVisibilityTagType } from '../../report/visibility'
+import { useAuthStore } from '../../stores/auth'
+import { formatDateTime, formatDateTimeSeconds } from '../../utils/format'
+import { confirmDeleteReport, explainReportDeleteError } from './reportLabels'
+
+const props = defineProps<{ reportId: number }>()
+
+const LIST_ROUTE = '/reports'
+
+const router = useRouter()
+const auth = useAuthStore()
+
+const report = shallowRef<Report | null>(null)
+const result = shallowRef<ReportResult | null>(null)
+const loadingMeta = ref(false)
+const loadingResult = ref(false)
+const metaError = ref<ReportViewError | null>(null)
+const renderError = ref<ReportViewError | null>(null)
+const deleting = ref(false)
+
+let metaController: AbortController | null = null
+let renderController: AbortController | null = null
+let disposed = false
+
+const canDelete = computed(() => report.value !== null && auth.can('report.delete', report.value))
+
+const bodyState = computed<'loading' | 'error' | 'ready'>(() => {
+  if (loadingMeta.value || loadingResult.value) return 'loading'
+  if (metaError.value || renderError.value) return 'error'
+  return result.value ? 'ready' : 'loading'
+})
+
+const showProblemsList = computed(() => {
+  const err = renderError.value
+  if (!err?.problems || err.problems.length === 0) return false
+  return err.problems.length > 1 || err.problems[0].message !== err.message
+})
+
+function abortRender(): void {
+  renderController?.abort()
+  renderController = null
+  loadingResult.value = false
+}
+
+async function fetchResult(id: number): Promise<void> {
+  abortRender()
+  const c = new AbortController()
+  renderController = c
+  loadingResult.value = true
+  renderError.value = null
+  try {
+    const rendered = await renderReport(id, {}, c.signal)
+    if (disposed || renderController !== c) return
+    result.value = rendered
+  } catch (e) {
+    if (disposed || renderController !== c) return
+    if (isAbortError(e)) return
+    const classified = classifyReportError(e, '报表取数失败')
+    if (!classified) return
+    result.value = null
+    renderError.value = classified
+  } finally {
+    if (renderController === c) loadingResult.value = false
+  }
+}
+
+async function load(): Promise<void> {
+  metaController?.abort()
+  abortRender()
+  metaController = null
+  report.value = null
+  result.value = null
+  metaError.value = null
+  renderError.value = null
+
+  const id = props.reportId
+  const c = new AbortController()
+  metaController = c
+  loadingMeta.value = true
+  try {
+    const loaded = await getReport(id, c.signal)
+    if (disposed || metaController !== c) return
+    report.value = loaded
+  } catch (e) {
+    if (disposed || metaController !== c) return
+    if (isAbortError(e)) return
+    const classified = classifyReportError(e, '报表加载失败')
+    if (classified) metaError.value = classified
+    return
+  } finally {
+    if (metaController === c) loadingMeta.value = false
+  }
+
+  await fetchResult(id)
+}
+
+watch(() => props.reportId, () => void load(), { immediate: true })
+
+onBeforeUnmount(() => {
+  disposed = true
+  metaController?.abort()
+  renderController?.abort()
+  metaController = null
+  renderController = null
+})
+
+function refresh(): void {
+  if (report.value) void fetchResult(report.value.id)
+}
+
+function retryLoad(): void {
+  void load()
+}
+
+function back(): void {
+  void router.push(LIST_ROUTE)
+}
+
+async function remove(): Promise<void> {
+  const current = report.value
+  if (!current || deleting.value) return
+  if (!(await confirmDeleteReport(current.name))) return
+  if (disposed) return
+  deleting.value = true
+  try {
+    await deleteReport(current.id)
+    if (disposed) return
+    ElMessage.success(`已删除「${current.name}」`)
+    void router.push(LIST_ROUTE)
+  } catch (e) {
+    if (explainReportDeleteError(e) === 'gone' && !disposed) void router.push(LIST_ROUTE)
+  } finally {
+    if (!disposed) deleting.value = false
+  }
+}
+</script>
+
+<template>
+  <section
+    class="report-view"
+    data-test="report-view"
+    :data-render-state="bodyState"
+  >
+    <header class="report-view__head">
+      <el-button
+        link
+        data-test="back"
+        @click="back"
+      >
+        ← 报表
+      </el-button>
+      <template v-if="report">
+        <h2
+          class="report-view__title"
+          data-test="title"
+        >
+          {{ report.name }}
+        </h2>
+        <el-tag
+          size="small"
+          :type="reportVisibilityTagType(report.visibility)"
+          data-test="visibility"
+        >
+          {{ reportVisibilityLabel(report.visibility) }}
+        </el-tag>
+        <span class="report-view__spacer" />
+        <el-button
+          size="small"
+          :loading="loadingResult"
+          :disabled="loadingResult"
+          data-test="refresh"
+          @click="refresh"
+        >
+          刷新
+        </el-button>
+        <el-button
+          v-if="canDelete"
+          type="danger"
+          plain
+          size="small"
+          :loading="deleting"
+          :disabled="deleting"
+          data-test="delete"
+          @click="remove"
+        >
+          删除
+        </el-button>
+      </template>
+    </header>
+
+    <p
+      v-if="loadingMeta && !report"
+      class="report-view__loading"
+      data-test="loading-meta"
+    >
+      加载中…
+    </p>
+
+    <div
+      v-else-if="metaError"
+      class="report-view__panel"
+      :data-error-kind="metaError.kind"
+      data-test="meta-error"
+    >
+      <el-alert
+        :type="metaError.kind === 'not-published' ? 'warning' : metaError.kind === 'not-found' ? 'info' : 'error'"
+        :closable="false"
+        show-icon
+        :title="metaError.kind === 'not-published' ? '无权查看此报表' : metaError.kind === 'not-found' ? '报表不存在' : '报表加载失败'"
+      >
+        <error-notice
+          :message="metaError.message"
+          :request-id="metaError.requestId"
+        />
+        <div class="report-view__error-actions">
+          <el-button
+            v-if="metaError.retryable"
+            size="small"
+            type="primary"
+            data-test="retry-meta"
+            @click="retryLoad"
+          >
+            重试
+          </el-button>
+          <el-button
+            size="small"
+            data-test="error-back"
+            @click="back"
+          >
+            返回报表列表
+          </el-button>
+        </div>
+      </el-alert>
+    </div>
+
+    <template v-else-if="report">
+      <p
+        v-if="report.description"
+        class="report-view__description"
+        data-test="description"
+      >
+        {{ report.description }}
+      </p>
+      <dl
+        class="report-view__meta"
+        data-test="meta"
+      >
+        <dt>所有者</dt>
+        <dd data-test="meta-owner">
+          {{ report.ownerName }}
+        </dd>
+        <dt>更新时间</dt>
+        <dd data-test="meta-updated">
+          {{ formatDateTime(report.updatedAt) }}
+        </dd>
+        <template v-if="result">
+          <dt>取数时间</dt>
+          <dd data-test="generated-at">
+            {{ formatDateTimeSeconds(result.generatedAt) }}
+          </dd>
+        </template>
+      </dl>
+
+      <div
+        v-if="result && result.notices.length > 0"
+        class="report-view__notices"
+        data-test="report-notices"
+      >
+        <el-alert
+          v-for="(notice, index) in result.notices"
+          :key="index"
+          type="warning"
+          :closable="false"
+          show-icon
+          :title="notice.message"
+          data-test="report-notice"
+        />
+      </div>
+
+      <div
+        class="report-view__content"
+        data-test="report-body"
+      >
+        <div
+          v-if="loadingResult && !result"
+          class="report-view__loading"
+          data-test="loading-result"
+        >
+          正在取数…
+        </div>
+
+        <div
+          v-else-if="renderError"
+          class="report-view__panel"
+          :data-error-kind="renderError.kind"
+          data-test="render-error"
+        >
+          <not-granted-notice v-if="renderError.kind === 'not-granted'">
+            <p class="report-view__note">
+              你仍可查看报表信息或删除自己的报表。
+            </p>
+          </not-granted-notice>
+
+          <el-alert
+            v-else-if="renderError.kind === 'not-published'"
+            type="warning"
+            :closable="false"
+            show-icon
+            title="无权查看此报表"
+          >
+            <error-notice
+              :message="renderError.message"
+              :request-id="renderError.requestId"
+            />
+            <div class="report-view__error-actions">
+              <el-button
+                size="small"
+                data-test="error-back"
+                @click="back"
+              >
+                返回报表列表
+              </el-button>
+            </div>
+          </el-alert>
+
+          <el-alert
+            v-else-if="renderError.kind === 'not-found'"
+            type="info"
+            :closable="false"
+            show-icon
+            title="报表不存在"
+          >
+            <error-notice
+              :message="renderError.message"
+              :request-id="renderError.requestId"
+            />
+            <div class="report-view__error-actions">
+              <el-button
+                size="small"
+                data-test="error-back"
+                @click="back"
+              >
+                返回报表列表
+              </el-button>
+            </div>
+          </el-alert>
+
+          <el-alert
+            v-else-if="renderError.kind === 'too-large'"
+            type="warning"
+            :closable="false"
+            show-icon
+            title="报表结果超过上限，未能生成"
+          >
+            <error-notice
+              :message="renderError.message"
+              :request-id="renderError.requestId"
+            />
+            <p
+              v-if="renderError.limitDetail"
+              class="report-view__limit"
+              data-test="limit-detail"
+            >
+              {{ renderError.limitDetail }}
+            </p>
+          </el-alert>
+
+          <el-alert
+            v-else-if="renderError.kind === 'busy'"
+            type="warning"
+            :closable="false"
+            show-icon
+            title="系统繁忙，请稍后重试"
+          >
+            <error-notice
+              :message="renderError.message"
+              :request-id="renderError.requestId"
+            />
+            <div class="report-view__error-actions">
+              <el-button
+                size="small"
+                type="primary"
+                data-test="retry-render"
+                @click="refresh"
+              >
+                重试
+              </el-button>
+            </div>
+          </el-alert>
+
+          <el-alert
+            v-else-if="renderError.kind === 'invalid' || renderError.kind === 'data-invalid'"
+            type="error"
+            :closable="false"
+            show-icon
+            :title="renderError.kind === 'invalid' ? '报表模板有错误，无法生成结果' : '报表数据异常，无法生成结果'"
+          >
+            <error-notice
+              :message="renderError.message"
+              :request-id="renderError.requestId"
+            />
+            <ul
+              v-if="showProblemsList"
+              class="report-view__problems"
+              data-test="report-problems"
+            >
+              <li
+                v-for="(problem, idx) in renderError.problems"
+                :key="`${problem.path}-${idx}`"
+              >
+                {{ problem.message }}
+              </li>
+            </ul>
+          </el-alert>
+
+          <el-alert
+            v-else
+            type="error"
+            :closable="false"
+            show-icon
+            title="报表取数失败"
+          >
+            <error-notice
+              :message="renderError.message"
+              :request-id="renderError.requestId"
+            />
+            <div class="report-view__error-actions">
+              <el-button
+                v-if="renderError.retryable"
+                size="small"
+                type="primary"
+                data-test="retry-render"
+                @click="refresh"
+              >
+                重试
+              </el-button>
+            </div>
+          </el-alert>
+        </div>
+
+        <div
+          v-else-if="result"
+          class="report-view__result"
+        >
+          <report-table :result="result" />
+          <div
+            v-if="loadingResult"
+            class="report-view__refreshing"
+            data-test="refreshing"
+          >
+            正在刷新…
+          </div>
+        </div>
+      </div>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.report-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.report-view__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.report-view__title {
+  margin: 0;
+  font-size: 20px;
+}
+
+.report-view__spacer {
+  flex: 1;
+}
+
+.report-view__description {
+  margin: 0;
+  color: var(--el-text-color-regular);
+}
+
+.report-view__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+
+.report-view__meta dt {
+  color: var(--el-text-color-secondary);
+}
+
+.report-view__meta dd {
+  margin: 0 12px 0 0;
+}
+
+.report-view__notices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.report-view__content {
+  min-height: 200px;
+}
+
+.report-view__loading {
+  padding: 24px 0;
+  color: var(--el-text-color-secondary);
+}
+
+.report-view__panel {
+  max-width: 760px;
+}
+
+.report-view__note,
+.report-view__limit {
+  margin: 6px 0 0;
+  font-size: 13px;
+}
+
+.report-view__problems {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.report-view__error-actions {
+  margin-top: 10px;
+  display: flex;
+  gap: 8px;
+}
+
+.report-view__result {
+  position: relative;
+}
+
+.report-view__refreshing {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(255 255 255 / 65%);
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+</style>

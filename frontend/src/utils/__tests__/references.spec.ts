@@ -89,6 +89,7 @@ describe('references helpers (US-72)', () => {
       }),
     )
     expect(fieldInUse.title).toBe('字段正在被引用，无法保存')
+    expect(fieldInUse.hint).toBe('请先调整或删除引用这些字段的图表、仪表盘筛选器或报表，再保存。')
     expect(fieldInUse.fields).toEqual([{ fieldId: 101, columnName: 'region' }])
     expect(fieldInUse.references).toHaveLength(1)
   })

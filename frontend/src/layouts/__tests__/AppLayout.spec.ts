@@ -49,9 +49,9 @@ describe('AppLayout (US-87, US-02, US-06)', () => {
   })
 
   it.each([
-    ['ADMIN', '管理员', ['数据源', '数据集', '图表', '仪表盘', '用户管理', '审计日志']],
-    ['EDITOR', '编辑者', ['数据集', '图表', '仪表盘']],
-    ['VIEWER', '查看者', ['图表', '仪表盘']],
+    ['ADMIN', '管理员', ['数据源', '数据集', '图表', '仪表盘', '报表', '用户管理', '审计日志']],
+    ['EDITOR', '编辑者', ['数据集', '图表', '仪表盘', '报表']],
+    ['VIEWER', '查看者', ['图表', '仪表盘', '报表']],
   ] as const)('%s: role label %s, menu %j', async (role, label, items) => {
     const { wrapper } = await mountLayout(role)
     expect(wrapper.get('[data-test="role"]').text()).toBe(label)

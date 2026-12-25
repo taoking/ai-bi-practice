@@ -56,6 +56,8 @@ describe('route table meta.roles', () => {
     ['/charts/:id(\\d+)/edit', ['ADMIN', 'EDITOR']],
     ['/dashboards', ['ADMIN', 'EDITOR', 'VIEWER']],
     ['/dashboards/:id(\\d+)', ['ADMIN', 'EDITOR', 'VIEWER']],
+    ['/reports', ['ADMIN', 'EDITOR', 'VIEWER']],
+    ['/reports/:id(\\d+)', ['ADMIN', 'EDITOR', 'VIEWER']],
     ['/users', ['ADMIN']],
     ['/audit-logs', ['ADMIN']],
   ])('%s → %j (PRD §1, 架构 §3.2)', (path, roles) => {
@@ -85,6 +87,7 @@ describe('detail routes pass the id as a number', () => {
     ['/datasets/:id(\\d+)', 'datasetId'],
     ['/charts/:id(\\d+)', 'chartId'],
     ['/dashboards/:id(\\d+)', 'dashboardId'],
+    ['/reports/:id(\\d+)', 'reportId'],
   ])('%s → %s', (path, prop) => {
     const record = pages.find((r) => r.path === path)?.record
     const props = record && 'props' in record ? record.props : undefined

@@ -34,8 +34,8 @@ export function confirmDelete(name: string): Promise<boolean> {
 
 /**
  * Shows why a delete failed.
- * - 409 `RESOURCE_IN_USE` (referenced by charts or dashboard filters, US-72): opens the shared
- *   references dialog with clickable items (or a fallback notice when no list was returned).
+ * - 409 `RESOURCE_IN_USE` (referenced by charts, dashboard filters or reports, US-72): opens the
+ *   shared references dialog with clickable items (or a fallback notice when no list was returned).
  * - 404 `NOT_FOUND`: returns `'gone'` so the caller can leave or refresh.
  */
 export function explainDeleteError(name: string, e: unknown): 'in-use' | 'gone' | 'other' {
@@ -46,9 +46,9 @@ export function explainDeleteError(name: string, e: unknown): 'in-use' | 'gone' 
       title: '无法删除',
       summary:
         count > 0
-          ? `「${name}」被 ${count} 个图表或仪表盘筛选器引用，不能删除。`
-          : `「${name}」仍被图表或仪表盘筛选器引用，不能删除。`,
-      hint: '先删除引用它的图表或筛选器，再删除它。',
+          ? `「${name}」被 ${count} 个图表、仪表盘筛选器或报表引用，不能删除。`
+          : `「${name}」仍被图表、仪表盘筛选器或报表引用，不能删除。`,
+      hint: '先删除引用它的图表、仪表盘筛选器或报表，再删除它。',
       references,
       total,
     })
