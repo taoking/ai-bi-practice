@@ -1,0 +1,62 @@
+package org.aibi.report.template;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.io.Reader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+
+/** The enums and limits of templates against docs/03-设计/openapi.yaml. */
+class ReportContractTest {
+
+    private static Map<String, Object> schemas;
+
+    @BeforeAll
+    static void loadContract() throws IOException {
+        LoaderOptions options = new LoaderOptions();
+        options.setCodePointLimit(20 * 1024 * 1024);
+        try (Reader reader = Files.newBufferedReader(Path.of("..", "docs", "03-设计", "openapi.yaml"))) {
+            Map<String, Object> root = new Yaml(options).load(reader);
+            schemas = at(root, "components", "schemas");
+        }
+    }
+
+    @Test
+    void reasonsAreThoseOfTheContract() {
+        assertThat(names(ReportInvalidReason.values()))
+                .isEqualTo(at(schemas, "ReportInvalidReason").get("enum"));
+    }
+
+    @Test
+    void limitsAreThoseOfTheContract() {
+        assertThat(names(ReportTooLargeDetails.Limit.values()))
+                .isEqualTo(at(schemas, "ReportTooLargeDetails", "properties", "limit").get("enum"));
+        Map<String, Object> template = at(schemas, "ReportTemplate", "properties");
+        assertThat(at(template, "rowCount")).containsEntry("maximum", TemplateParser.MAX_ROWS);
+        assertThat(at(template, "columnCount")).containsEntry("maximum", TemplateParser.MAX_COLUMNS);
+        assertThat(at(template, "cells")).containsEntry("maxItems", TemplateParser.MAX_CELLS);
+        assertThat(at(schemas, "ReportInvalidDetails", "properties", "problems"))
+                .containsEntry("maxItems", ReportInvalidDetails.MAX_PROBLEMS);
+    }
+
+    private static List<String> names(Enum<?>[] values) {
+        return Stream.of(values).map(Enum::name).toList();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> at(Map<String, Object> node, String... keys) {
+        for (String key : keys) {
+            node = (Map<String, Object>) node.get(key);
+        }
+        return node;
+    }
+}

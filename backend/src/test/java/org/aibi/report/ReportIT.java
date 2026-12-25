@@ -1,0 +1,422 @@
+package org.aibi.report;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.Role;
+import org.aibi.report.template.Templates;
+import org.aibi.support.ApiClient;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import tools.jackson.databind.JsonNode;
+
+/** Reports over real HTTP (PRD US-96, US-97): what is stored, who sees which, and what a request may not do. */
+class ReportIT extends ReportHttp {
+
+    private static final List<String> KEYS = List.of("id", "name", "description", "visibility", "ownerId", "ownerName",
+            "version", "createdAt", "updatedAt");
+
+    @Autowired
+    PlatformTransactionManager transactionManager;
+
+    // ---- create, read, update, delete -------------------------------------------------------------------
+
+    @Test
+    void savesTheNormalFormAndWhatItUses() throws Exception {
+        long editorId = insertUser(Role.EDITOR);
+        ApiClient editor = loginAs(editorId);
+        Dataset dataset = openDataset();
+        String name = uniqueName();
+
+        JsonNode created = json(editor.send(request("/api/reports").POST(body(Map.of("name", "  " + name + "  ",
+                "description", "about", "visibility", "ALL_USERS", "ownerId", adminId, "template",
+                template(dataset))))), 201);
+
+        // Neither the template nor anything of it, and nobody sees it yet whatever was sent.
+        assertThat(created.propertyNames()).containsExactlyInAnyOrderElementsOf(KEYS);
+        long id = created.get("id").asLong();
+        assertThat(created.get("name").asString()).isEqualTo(name);
+        assertThat(created.get("description").asString()).isEqualTo("about");
+        assertThat(created.get("visibility").asString()).isEqualTo("UNPUBLISHED");
+        assertThat(created.get("ownerId").asLong()).isEqualTo(editorId);
+        assertThat(created.get("ownerName").asString()).isEqualTo("Somebody");
+        assertThat(created.get("version").asLong()).isZero();
+        assertThat(json(editor.send(get(id)), 200)).isEqualTo(created);
+
+        JsonNode template = json(editor.send(getTemplate(id)), 200);
+        assertThat(template.propertyNames())
+                .containsExactlyInAnyOrder("id", "name", "description", "version", "template");
+        assertThat(template.at("/template/cells/0/id").asString()).isEqualTo("c-a1");
+        assertThat(template.at("/template/cells/0/leftParent/mode").asString()).isEqualTo("AUTO");
+        assertThat(template.at("/template/sources/0/filters/0/values/0").asString()).isEqualTo("secret-value");
+        assertThat(JSON.readTree(jdbc.sql("SELECT template::text FROM report WHERE id = ?").param(id)
+                .query(String.class).single())).isEqualTo(template.get("template"));
+        assertThat(jdbc.sql("SELECT template_version FROM report WHERE id = ?").param(id).query(Integer.class).single())
+                .isOne();
+        assertThat(datasetsOf(id)).containsExactly(dataset.id());
+        assertThat(fieldsOf(id)).containsExactly(dataset.city(), dataset.amount(), dataset.day());
+    }
+
+    @Test
+    void anUpdateReplacesEverythingButTheVisibility() throws Exception {
+        Dataset before = openDataset();
+        Dataset after = openDataset();
+        long id = createReport(before, adminId);
+        publish(id);
+        String name = uniqueName();
+        Map<String, Object> moved = template(after.id(), List.of(Map.of("id", "x", "row", 2, "column", 3, "content",
+                Map.of("type", "VALUE", "sourceId", "s1", "fieldId", after.day()))), List.of());
+
+        JsonNode updated = json(admin.send(request("/api/reports/" + id).PUT(body(Map.of("name", name, "visibility",
+                "UNPUBLISHED", "template", moved, "version", 0)))), 200);
+
+        assertThat(updated.propertyNames()).containsExactlyInAnyOrderElementsOf(KEYS);
+        assertThat(updated.get("version").asLong()).isOne();
+        assertThat(updated.get("name").asString()).isEqualTo(name);
+        assertThat(updated.get("description").isNull()).isTrue();
+        assertThat(updated.get("visibility").asString()).isEqualTo("ALL_USERS");
+        assertThat(json(admin.send(get(id)), 200)).isEqualTo(updated);
+        assertThat(datasetsOf(id)).containsExactly(after.id());
+        assertThat(fieldsOf(id)).containsExactly(after.day());
+
+        // Emptied: nothing is in use any more.
+        Map<String, Object> empty = Map.of("templateVersion", 1, "rowCount", 1, "columnCount", 1, "sources", List.of(),
+                "cells", List.of());
+        json(admin.send(update(id, name, empty, 1)), 200);
+        assertThat(datasetsOf(id)).isEmpty();
+        assertThat(fieldsOf(id)).isEmpty();
+    }
+
+    @Test
+    void anEmptyTemplateCanBeSavedAndAReportDeleted() throws Exception {
+        long id = json(admin.send(create(uniqueName(), Map.of("templateVersion", 1, "rowCount", 5, "columnCount", 5,
+                "sources", List.of(), "cells", List.of()))), 201).get("id").asLong();
+        long used = createReport(openDataset(), adminId);
+
+        for (long report : List.of(id, used)) {
+            assertThat(admin.send(delete(report)).statusCode()).isEqualTo(204);
+            assertThat(datasetsOf(report)).isEmpty();
+            assertThat(fieldsOf(report)).isEmpty();
+            for (HttpRequest.Builder request : List.of(get(report), getTemplate(report), delete(report))) {
+                assertThat(assertError(admin.send(request), 404, "NOT_FOUND").at("/details/resourceType").asString())
+                        .isEqualTo("REPORT");
+            }
+        }
+    }
+
+    /** It stays readable when it does not pass the checks any more, so that it can be mended. */
+    @Test
+    void aStoredTemplateThatIsNotValidIsStillReturned() throws Exception {
+        long id = createReport(openDataset(), adminId);
+        jdbc.sql("UPDATE report SET template = '{\"templateVersion\": 9, \"old\": true}' WHERE id = ?").param(id)
+                .update();
+
+        assertThat(json(admin.send(getTemplate(id)), 200).at("/template/old").asBoolean()).isTrue();
+        json(admin.send(update(id, uniqueName(), template(openDataset()), 0)), 200);
+    }
+
+    // ---- refused requests ------------------------------------------------------------------------------
+
+    @Test
+    void theRequestAroundTheTemplate() throws Exception {
+        long id = createReport(openDataset(), adminId);
+        Map<String, Object> valid = Map.of("name", uniqueName(), "template", template(openDataset()), "version", 0);
+
+        for (HttpRequest.Builder target : List.of(request("/api/reports"), request("/api/reports/" + id))) {
+            boolean create = target.copy().GET().build().uri().getPath().equals("/api/reports");
+            String method = create ? "POST" : "PUT";
+            Map<String, Map<String, Object>> bodies = new LinkedHashMap<>();
+            bodies.put("name", with(valid, "name", "  "));
+            bodies.put("name ", with(valid, "name", "x".repeat(65)));
+            bodies.put("name  ", with(valid, "name", "a\u0000b"));
+            bodies.put("description", with(valid, "description", "x".repeat(501)));
+            bodies.put("description ", with(valid, "description", "a\u0000b"));
+            bodies.put("template", without(valid, "template"));
+            if (!create) {
+                bodies.put("version", without(valid, "version"));
+            }
+            for (Map.Entry<String, Map<String, Object>> body : bodies.entrySet()) {
+                JsonNode error = assertRefused(admin, target.copy().method(method, body(body.getValue())), 400,
+                        "VALIDATION_FAILED");
+                assertThat(error.at("/fieldErrors/0/field").asString()).isEqualTo(body.getKey().strip());
+            }
+            assertRefused(admin, target.copy().method(method, HttpRequest.BodyPublishers.ofString("{")), 400,
+                    "BAD_REQUEST");
+            assertRefused(admin, target.copy().setHeader("Content-Type", "text/plain").method(method, body(valid)), 415,
+                    "UNSUPPORTED_MEDIA_TYPE");
+        }
+        assertError(admin.send(request("/api/reports/abc").GET()), 400, "BAD_REQUEST");
+        assertError(admin.send(request("/api/reports/0").GET()), 404, "NOT_FOUND");
+        assertError(admin.send(request("/api/reports?sort=visibility,asc").GET()), 400, "VALIDATION_FAILED");
+    }
+
+    private static Map<String, Object> without(Map<String, Object> map, String key) {
+        Map<String, Object> changed = new LinkedHashMap<>(map);
+        changed.remove(key);
+        return changed;
+    }
+
+    @Test
+    void problemsOfTheTemplateAre422WithDetails() throws Exception {
+        Dataset dataset = openDataset();
+        long id = createReport(dataset, adminId);
+        List<Map<String, Object>> cells = List.of(
+                Map.of("id", "low", "row", 2, "column", 1, "numberFormat", "0.00", "content",
+                        Map.of("type", "TEXT", "text", "")),
+                Map.of("id", "high", "row", 1, "column", 9, "content", Map.of("type", "TEXT", "text", "")));
+
+        for (HttpRequest.Builder request : List.of(create(uniqueName(), template(dataset.id(), cells, List.of())),
+                update(id, uniqueName(), template(dataset.id(), cells, List.of()), 0))) {
+            JsonNode error = assertRefused(admin, request, 422, "REPORT_INVALID");
+            assertThat(error.at("/details/problems").valueStream().map(problem -> problem.get("path").asString() + " "
+                    + problem.get("cellId").asString() + " " + problem.get("reason").asString()))
+                    .containsExactly("cells[1] high OUT_OF_GRID", "cells[0].numberFormat low INVALID_STRUCTURE");
+            assertThat(error.get("message")).isEqualTo(error.at("/details/problems/0/message"));
+            // Left out, not null.
+            assertThat(error.at("/details/problems/0").propertyNames())
+                    .containsExactlyInAnyOrder("path", "cellId", "reason", "message");
+        }
+
+        JsonNode large = assertRefused(admin, create(uniqueName(), with(template(dataset), "rowCount", 201)), 422,
+                "REPORT_TOO_LARGE");
+        assertThat(large.get("details")).isEqualTo(JSON.readTree("{\"limit\":\"TEMPLATE_ROWS\",\"max\":200}"));
+
+        JsonNode missing = assertRefused(admin, create(uniqueName(), template(MISSING, List.of(), List.of())), 422,
+                "REPORT_INVALID");
+        assertThat(missing.at("/details/problems")).hasSize(1);
+        assertThat(missing.at("/details/problems/0/reason").asString()).isEqualTo("DATASET_NOT_FOUND");
+        assertThat(missing.at("/details/problems/0/path").asString()).isEqualTo("sources[0].datasetId");
+        assertThat(missing.at("/details/problems/0/sourceId").asString()).isEqualTo("s1");
+    }
+
+    /** PostgreSQL stores none of them; without the checks each would be a 500. */
+    @ParameterizedTest
+    @ValueSource(strings = {"invalid/source-name-nul.json", "invalid/text-nul.json", "invalid/filter-value-nul.json"})
+    void nulCharactersAre422(String name) throws Exception {
+        Templates.Sample sample = Templates.samples("invalid").stream().filter(s -> s.name().equals(name)).findFirst()
+                .orElseThrow();
+        String template = JSON.writeValueAsString(sample.template())
+                .replaceAll("\"datasetId\":\\d+", "\"datasetId\":" + openDataset().id());
+
+        JsonNode error = assertRefused(admin, create(uniqueName(), JSON.readTree(template)), 422, "REPORT_INVALID");
+
+        assertThat(error.at("/details/problems/0/reason")).isEqualTo(sample.expect().get("reason"));
+    }
+
+    /** Neither may reach the {@code jsonb} column, on create or on update, and nothing is saved. */
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "{}", "{\"a\":1}", "[1]", "1e2000", "-1e2000", "1e-2000", "1e999999999"})
+    void filterValuesThatAreNoStorableScalarAre422(String value) throws Exception {
+        Dataset dataset = openDataset();
+        long id = createReport(dataset, adminId);
+
+        // Replaced in the text: a Java number would not keep the notation.
+        HttpRequest.BodyPublisher body = HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of("name",
+                uniqueName(), "version", 0, "template", template(dataset, "VALUE"))).replace("\"VALUE\"", value));
+
+        for (HttpRequest.Builder request : List.of(request("/api/reports").POST(body),
+                request("/api/reports/" + id).PUT(body))) {
+            JsonNode error = assertRefused(admin, request, 422, "REPORT_INVALID");
+            assertThat(error.at("/details/problems")).hasSize(1);
+            assertThat(error.at("/details/problems/0/reason").asString()).isEqualTo("INVALID_STRUCTURE");
+            assertThat(error.at("/details/problems/0/path").asString()).isEqualTo("sources[0].filters[0].values[0]");
+        }
+    }
+
+    /** Until #533 looks fields up, the foreign key does. */
+    @Test
+    void fieldsOfAnotherDatasetAreRefusedAndNothingIsSaved() throws Exception {
+        Dataset dataset = openDataset();
+        Dataset other = openDataset();
+        long id = createReport(dataset, adminId);
+        Map<String, Object> mixed = template(new Dataset(dataset.id(), dataset.city(), other.amount(), dataset.day()));
+
+        for (HttpRequest.Builder request : List.of(create(uniqueName(), mixed), update(id, uniqueName(), mixed, 0))) {
+            JsonNode error = assertRefused(admin, request, 422, "REPORT_INVALID");
+            assertThat(error.at("/details/problems/0/reason").asString()).isEqualTo("FIELD_NOT_FOUND");
+        }
+    }
+
+    @Test
+    void staleVersionsAreConflicts() throws Exception {
+        Dataset dataset = openDataset();
+        long id = createReport(dataset, adminId);
+        json(admin.send(update(id, uniqueName(), template(dataset), 0)), 200);
+
+        assertThat(assertRefused(admin, update(id, uniqueName(), template(dataset), 0), 409, "VERSION_CONFLICT")
+                .at("/details/currentVersion").asLong()).isOne();
+    }
+
+    /** Both read version 0; the second one waits for the first and must not overwrite it or its derived rows. */
+    @Test
+    void anUpdateThatLosesTheRaceIsAConflict() throws Exception {
+        Dataset dataset = openDataset();
+        long id = createReport(dataset, adminId);
+        try (ExecutorService requests = Executors.newSingleThreadExecutor()) {
+            Future<HttpResponse<String>> late = new TransactionTemplate(transactionManager).execute(status -> {
+                jdbc.sql("UPDATE report SET visibility = 'ALL_USERS', version = version + 1 WHERE id = ?").param(id)
+                        .update();
+                Future<HttpResponse<String>> started = requests.submit(
+                        () -> admin.send(update(id, uniqueName(), template(openDataset()), 0)));
+                awaitLockWaiters(1);
+                return started;
+            });
+
+            JsonNode error = assertError(late.get(30, TimeUnit.SECONDS), 409, "VERSION_CONFLICT");
+            assertThat(error.at("/details/currentVersion").asLong()).isOne();
+        }
+        assertThat(datasetsOf(id)).containsExactly(dataset.id());
+        assertThat(json(admin.send(get(id)), 200).get("visibility").asString()).isEqualTo("ALL_USERS");
+    }
+
+    // ---- who sees which ----------------------------------------------------------------------------------
+
+    /** The list, {@code total}, the detail and {@link ReportAccess#canSee} agree for every combination. */
+    @ParameterizedTest
+    @EnumSource(Role.class)
+    void listAndDetailShowTheSameReports(Role role) throws Exception {
+        String prefix = uniqueName();
+        long readerId = insertUser(role);
+        long otherId = insertUser(Role.EDITOR);
+        Dataset dataset = openDataset();
+        ApiClient reader = loginAs(readerId);
+        List<Long> visible = new ArrayList<>();
+        int n = 0;
+        for (long owner : List.of(readerId, otherId)) {
+            for (ReportVisibility visibility : ReportVisibility.values()) {
+                long id = createReport(prefix + n++, dataset, owner);
+                if (visibility != ReportVisibility.UNPUBLISHED) {
+                    publish(id);
+                }
+                if (ReportAccess.canSee(new CurrentUser(readerId, role), visibility, owner)) {
+                    visible.add(id);
+                    assertThat(json(reader.send(get(id)), 200).get("visibility").asString())
+                            .isEqualTo(visibility.name());
+                } else {
+                    JsonNode error = assertError(reader.send(get(id)), 403, "REPORT_NOT_PUBLISHED");
+                    assertThat(error.get("message").asString()).isEqualTo("这份报表还没有发布，只有所有者和管理员能看");
+                    assertThat(error.has("details")).isFalse();
+                }
+            }
+        }
+        assertThat(visible).hasSize(switch (role) {
+            case ADMIN -> 4;
+            case EDITOR -> 3;
+            case VIEWER -> 2;
+        });
+
+        JsonNode page = json(reader.send(request("/api/reports?sort=name,asc&q=" + prefix).GET()), 200);
+        assertThat(ids(page)).isEqualTo(visible);
+        assertThat(page.get("total").asInt()).isEqualTo(visible.size());
+        assertThat(page.at("/items/0").propertyNames()).containsExactlyInAnyOrderElementsOf(KEYS);
+        assertThat(page.at("/items/0")).isEqualTo(json(reader.send(get(visible.getFirst())), 200));
+
+        JsonNode second = json(reader.send(request("/api/reports?sort=name,desc&size=1&page=2&q=" + prefix).GET()), 200);
+        assertThat(ids(second)).containsExactly(visible.get(visible.size() - 2));
+        assertThat(second.get("total").asInt()).isEqualTo(visible.size());
+
+        // Without a search text the condition is the only one.
+        JsonNode all = json(reader.send(request("/api/reports?sort=createdAt,desc&size=100").GET()), 200);
+        assertThat(ids(all)).containsAll(visible);
+        assertThat(all.get("items").valueStream()).allSatisfy(item -> assertThat(ReportAccess.canSee(
+                new CurrentUser(readerId, role), ReportVisibility.valueOf(item.get("visibility").asString()),
+                item.get("ownerId").asLong())).isTrue());
+    }
+
+    /** From the next request of the same session on. */
+    @Test
+    void anOwnerWhoBecomesAViewerLosesTheirUnpublishedReports() throws Exception {
+        long ownerId = insertUser(Role.EDITOR);
+        String prefix = uniqueName();
+        Dataset dataset = openDataset();
+        long unpublished = createReport(prefix + "a", dataset, ownerId);
+        long published = createReport(prefix + "b", dataset, ownerId);
+        publish(published);
+        ApiClient owner = loginAs(ownerId);
+        json(owner.send(getTemplate(unpublished)), 200);
+
+        jdbc.sql("UPDATE app_user SET role = 'VIEWER' WHERE id = ?").param(ownerId).update();
+
+        assertError(owner.send(get(unpublished)), 403, "REPORT_NOT_PUBLISHED");
+        json(owner.send(get(published)), 200);
+        JsonNode page = json(owner.send(request("/api/reports?q=" + prefix).GET()), 200);
+        assertThat(ids(page)).containsExactly(published);
+        assertThat(page.get("total").asInt()).isOne();
+        for (long report : List.of(unpublished, published)) {
+            for (HttpRequest.Builder request : List.of(getTemplate(report),
+                    update(report, uniqueName(), template(dataset), 0), delete(report))) {
+                assertRefused(owner, request, 403, "FORBIDDEN");
+            }
+        }
+    }
+
+    // ---- who may do what ----------------------------------------------------------------------------------
+
+    /** PRD §2.3, cases 1 to 5, for the writes and for reading the template. */
+    @ParameterizedTest
+    @CsvSource({"PUT", "DELETE", "GET"})
+    void onlyTheOwnerAndAdministrators(String method) throws Exception {
+        Dataset dataset = openDataset();
+        long ownerId = insertUser(Role.EDITOR);
+        long id = createReport(dataset, ownerId);
+        HttpRequest.Builder request = switch (method) {
+            case "PUT" -> update(id, uniqueName(), template(dataset), 0);
+            case "DELETE" -> delete(id);
+            default -> getTemplate(id);
+        };
+        ApiClient viewer = loginAs(insertUser(Role.VIEWER));
+        ApiClient otherEditor = loginAs(insertUser(Role.EDITOR));
+
+        assertRefused(new ApiClient(port).withCsrf(), request, 401, "UNAUTHENTICATED");
+        if (!method.equals("GET")) {
+            assertRefused(new ApiClient(port), request, 403, "CSRF_INVALID");
+        }
+        assertRefused(viewer, request, 403, "FORBIDDEN");
+        assertRefused(otherEditor, request, 403, "REPORT_NOT_PUBLISHED");
+        publish(id);
+        assertRefused(viewer, request, 403, "FORBIDDEN");
+        assertRefused(otherEditor, request, 403, "FORBIDDEN");
+        assertRefused(otherEditor, update(MISSING, uniqueName(), template(dataset), 0), 404, "NOT_FOUND");
+
+        assertThat(loginAs(ownerId).send(request).statusCode()).isIn(200, 204);
+        long another = createReport(dataset, ownerId);
+        assertThat(admin.send(switch (method) {
+            case "PUT" -> update(another, uniqueName(), template(dataset), 0);
+            case "DELETE" -> delete(another);
+            default -> getTemplate(another);
+        }).statusCode()).isIn(200, 204);
+        if (method.equals("PUT")) {
+            assertThat(jdbc.sql("SELECT owner_id FROM report WHERE id = ?").param(another).query(Long.class).single())
+                    .isEqualTo(ownerId);
+        }
+    }
+
+    @Test
+    void viewersAndStrangersCreateNothing() throws Exception {
+        HttpRequest.Builder request = create(uniqueName(), template(openDataset()));
+
+        assertRefused(new ApiClient(port).withCsrf(), request, 401, "UNAUTHENTICATED");
+        assertRefused(new ApiClient(port), request, 403, "CSRF_INVALID");
+        assertRefused(loginAs(insertUser(Role.VIEWER)), request, 403, "FORBIDDEN");
+        assertError(new ApiClient(port).send(request("/api/reports").GET()), 401, "UNAUTHENTICATED");
+        assertError(new ApiClient(port).send(request("/api/reports/1").GET()), 401, "UNAUTHENTICATED");
+    }
+}

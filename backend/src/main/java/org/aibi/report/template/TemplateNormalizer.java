@@ -1,0 +1,82 @@
+package org.aibi.report.template;
+
+import java.io.OutputStream;
+import java.util.Comparator;
+import java.util.List;
+
+import org.aibi.query.spec.SortDirection;
+import org.aibi.report.template.ReportTooLargeDetails.Limit;
+
+import tools.jackson.core.StreamWriteFeature;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * The form a template is stored in (数据模型 §3.15): defaults written out, source names trimmed, cells by row and column.
+ * Default parents stay {@code AUTO}, they change with the template. Empty lists are filled in by the parser already.
+ */
+public final class TemplateNormalizer {
+
+    /** Bytes of the normal form as compact JSON (openapi {@code TEMPLATE_BYTES}). */
+    static final int MAX_BYTES = 512 * 1024;
+
+    /** jsonb writes numbers out without an exponent; counted the same way, or a stored template could be over the limit. */
+    private static final JsonMapper JSON = JsonMapper.builder().enable(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN)
+            .build();
+
+    private TemplateNormalizer() {
+    }
+
+    /**
+     * @param template from {@link TemplateParser#parse}
+     * @throws org.aibi.common.error.ApiException 422 {@code REPORT_TOO_LARGE} when the normal form is over 512 KB
+     */
+    public static ReportTemplate normalize(ReportTemplate template) {
+        List<ReportTemplate.Source> sources = template.sources().stream()
+                .map(source -> new ReportTemplate.Source(source.id(), source.name().strip(), source.datasetId(),
+                        source.filters()))
+                .toList();
+        List<ReportTemplate.Cell> cells = template.cells().stream()
+                .map(TemplateNormalizer::normalize)
+                .sorted(Comparator.comparingInt(ReportTemplate.Cell::row)
+                        .thenComparingInt(ReportTemplate.Cell::column))
+                .toList();
+        ReportTemplate normalized = new ReportTemplate(template.templateVersion(), template.rowCount(),
+                template.columnCount(), sources, cells);
+        if (bytes(normalized) > MAX_BYTES) {
+            throw ReportTooLargeDetails.exception(Limit.TEMPLATE_BYTES, MAX_BYTES,
+                    "报表模板超过 512 KB，请减少格子、文字或筛选值");
+        }
+        return normalized;
+    }
+
+    private static ReportTemplate.Cell normalize(ReportTemplate.Cell cell) {
+        ReportTemplate.Parent parent = cell.leftParent() == null ? ReportTemplate.Parent.AUTO : cell.leftParent();
+        ReportTemplate.Content content = cell.content();
+        if (content instanceof ReportTemplate.Group group && group.direction() == null) {
+            content = new ReportTemplate.Group(group.sourceId(), group.fieldId(), group.timeGrain(), SortDirection.ASC);
+        }
+        return new ReportTemplate.Cell(cell.id(), cell.row(), cell.column(), cell.expand(), parent, content);
+    }
+
+    static long bytes(ReportTemplate template) {
+        // Counted without keeping them: written out, 1e300 has 301 digits.
+        CountingStream out = new CountingStream();
+        JSON.writeValue(out, template);
+        return out.count;
+    }
+
+    private static final class CountingStream extends OutputStream {
+
+        private long count;
+
+        @Override
+        public void write(int b) {
+            count++;
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) {
+            count += len;
+        }
+    }
+}

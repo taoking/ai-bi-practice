@@ -1,0 +1,33 @@
+package org.aibi.report.template;
+
+import java.util.Objects;
+
+import org.aibi.common.error.ApiException;
+import org.aibi.common.error.ErrorCode;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+
+/**
+ * {@code details} of {@code REPORT_TOO_LARGE} (openapi {@code ReportTooLargeDetails}).
+ *
+ * @param max      the limit as it is now
+ * @param sourceId only for {@link Limit#QUERY_ROWS}, else {@code null} (left out)
+ */
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public record ReportTooLargeDetails(Limit limit, long max, String sourceId) {
+
+    /** Same values as {@code limit} in openapi.yaml. */
+    public enum Limit {
+        TEMPLATE_BYTES, TEMPLATE_ROWS, TEMPLATE_COLUMNS, TEMPLATE_CELLS, QUERIES, QUERY_ROWS, RESULT_CELLS,
+        RESULT_COLUMNS
+    }
+
+    public ReportTooLargeDetails {
+        Objects.requireNonNull(limit, "limit");
+    }
+
+    /** 422 {@code REPORT_TOO_LARGE} for a limit of the template. */
+    static ApiException exception(Limit limit, long max, String message) {
+        return new ApiException(ErrorCode.REPORT_TOO_LARGE, message, new ReportTooLargeDetails(limit, max, null));
+    }
+}

@@ -176,7 +176,18 @@ class AuditCoverageIT {
                         Map.of("name", "Renamed", "layout", List.of(), "filters", List.of(), "version", 0)),
                 "DASHBOARD_UPDATED"),
         DELETE_DASHBOARD("DELETE /api/dashboards/{id}",
-                (test, sender) -> new Sample(test.createDashboard(), null), "DASHBOARD_DELETED");
+                (test, sender) -> new Sample(test.createDashboard(), null), "DASHBOARD_DELETED"),
+
+        CREATE_REPORT("POST /api/reports",
+                (test, sender) -> new Sample(null, reportBody(test.createTableDataset())), "REPORT_CREATED"),
+        UPDATE_REPORT("PUT /api/reports/{id}", (test, sender) -> {
+            Map<String, Object> body = reportBody(test.createTableDataset());
+            long id = id(test.create("POST /api/reports", body));
+            return new Sample(id, with(with(body, "name", "Renamed"), "version", 0));
+        }, "REPORT_UPDATED"),
+        DELETE_REPORT("DELETE /api/reports/{id}",
+                (test, sender) -> new Sample(id(test.create("POST /api/reports",
+                        reportBody(test.createTableDataset()))), null), "REPORT_DELETED");
 
         final String endpoint;
         final Arrangement arrangement;
@@ -207,7 +218,7 @@ class AuditCoverageIT {
     void cleanUp() throws Exception {
         syncThread.shutdownNow();
         boolean ended = syncThread.awaitTermination(SYNC_SECONDS, TimeUnit.SECONDS);
-        for (String table : List.of("dashboard", "chart", "dataset")) {
+        for (String table : List.of("dashboard", "chart", "report", "dataset")) {
             jdbc.sql("DELETE FROM " + table + " WHERE owner_id IN (SELECT id FROM app_user WHERE username LIKE ?)")
                     .param(PREFIX + "%").update();
         }
@@ -230,7 +241,7 @@ class AuditCoverageIT {
         // Also fails for an entry whose endpoint is gone, listed twice, or both audited and exempt.
         assertThat(decided).as("audited (Write) and exempt (EXEMPT) endpoints against those of the application")
                 .containsExactlyInAnyOrderElementsOf(writeEndpoints());
-        assertThat(Write.values()).hasSize(24);
+        assertThat(Write.values()).hasSize(27);
     }
 
     @ParameterizedTest
@@ -344,6 +355,13 @@ class AuditCoverageIT {
     private static Map<String, Object> chartBody(JsonNode dataset) {
         return Map.of("name", "Before", "spec", Map.of("specVersion", 1, "chartType", "TABLE", "datasetId", id(dataset),
                 "mode", "DETAIL", "columns", List.of(Map.of("fieldId", dataset.at("/fields/0/id").asLong()))));
+    }
+
+    private static Map<String, Object> reportBody(JsonNode dataset) {
+        return Map.of("name", "Before", "template", Map.of("templateVersion", 1, "rowCount", 1, "columnCount", 1,
+                "sources", List.of(Map.of("id", "s1", "name", "Regions", "datasetId", id(dataset))),
+                "cells", List.of(Map.of("id", "c1", "row", 1, "column", 1, "content", Map.of("type", "AGGREGATE",
+                        "sourceId", "s1", "fieldId", dataset.at("/fields/0/id").asLong(), "aggregation", "COUNT")))));
     }
 
     private static Map<String, Object> with(Map<String, Object> body, String key, Object value) {
