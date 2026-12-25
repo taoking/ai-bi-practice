@@ -53,6 +53,7 @@ const DashboardListView = () => import('../views/dashboards/DashboardListView.vu
 const DashboardView = () => import('../views/dashboards/DashboardView.vue')
 const ReportListView = () => import('../views/reports/ReportListView.vue')
 const ReportView = () => import('../views/reports/ReportView.vue')
+const ReportEditorView = () => import('../views/reports/ReportEditorView.vue')
 const AuditLogView = () => import('../views/audit/AuditLogView.vue')
 const Empty = { render: () => null }
 
@@ -142,14 +143,22 @@ export const routes: RouteRecordRaw[] = [
         meta: { roles: ALL, title: '仪表盘' },
       },
 
-      // US-97: report list and view page (designer routes arrive with #536).
+      // US-96, US-97: report list, designer and view pages.
       { path: 'reports', name: 'reports', component: ReportListView, meta: { roles: ALL, title: '报表', menu: true } },
+      { path: 'reports/new', name: 'report-new', component: ReportEditorView, meta: { roles: WRITERS, title: '新建报表' } },
       {
         path: `reports/${ID}`,
         name: 'report-view',
         component: ReportView,
         props: (route) => ({ reportId: Number(route.params.id) }),
         meta: { roles: ALL, title: '查看报表' },
+      },
+      {
+        path: `reports/${ID}/edit`,
+        name: 'report-edit',
+        component: ReportEditorView,
+        props: (route) => ({ reportId: Number(route.params.id) }),
+        meta: { roles: WRITERS, title: '编辑报表' },
       },
 
       { path: 'users', name: 'users', component: UserListView, meta: { roles: ADMIN, title: '用户管理', menu: true } },

@@ -96,29 +96,48 @@ describe('ReportListView (US-70, US-97)', () => {
     expect(api.listReports).toHaveBeenLastCalledWith({ page: 1, size: 20, sort: 'name,asc' }, expect.any(AbortSignal))
   })
 
-  it('navigates to /reports/:id when clicking name or "查看"', async () => {
+  it('navigates to /reports/:id when clicking name or "查看", and /reports/new or /reports/:id/edit for create/edit', async () => {
     await mountView('VIEWER')
+    expect(wrapper.find('[data-test="report-create"]').exists()).toBe(false)
     await row(publishedReportSummary.name).get('[data-test="open-view"]').trigger('click')
     expect(ui.push).toHaveBeenLastCalledWith(`/reports/${publishedReportSummary.id}`)
 
     await row(publishedReportSummary.name).get('[data-test="view"]').trigger('click')
     expect(ui.push).toHaveBeenLastCalledWith(`/reports/${publishedReportSummary.id}`)
+
+    wrapper.unmount()
+    await mountView('EDITOR')
+    await wrapper.get('[data-test="report-create"]').trigger('click')
+    expect(ui.push).toHaveBeenLastCalledWith('/reports/new')
+
+    await row(unpublishedReportSummary.name).get('[data-test="edit"]').trigger('click')
+    expect(ui.push).toHaveBeenLastCalledWith(`/reports/${unpublishedReportSummary.id}/edit`)
   })
 
-  it('enforces delete permissions: ADMIN all, EDITOR own only, VIEWER none', async () => {
+  it('enforces create, edit and delete permissions: ADMIN all, EDITOR own only, VIEWER none', async () => {
     await mountView('ADMIN')
+    expect(wrapper.find('[data-test="report-create"]').exists()).toBe(true)
+    expect(row(unpublishedReportSummary.name).find('[data-test="edit"]').exists()).toBe(true)
+    expect(row(publishedReportSummary.name).find('[data-test="edit"]').exists()).toBe(true)
+    expect(row(otherEditorReportSummary.name).find('[data-test="edit"]').exists()).toBe(true)
     expect(row(unpublishedReportSummary.name).find('[data-test="delete"]').exists()).toBe(true)
     expect(row(publishedReportSummary.name).find('[data-test="delete"]').exists()).toBe(true)
     expect(row(otherEditorReportSummary.name).find('[data-test="delete"]').exists()).toBe(true)
 
     wrapper.unmount()
     await mountView('EDITOR')
+    expect(wrapper.find('[data-test="report-create"]').exists()).toBe(true)
+    expect(row(unpublishedReportSummary.name).find('[data-test="edit"]').exists()).toBe(true)
+    expect(row(publishedReportSummary.name).find('[data-test="edit"]').exists()).toBe(false)
+    expect(row(otherEditorReportSummary.name).find('[data-test="edit"]').exists()).toBe(false)
     expect(row(unpublishedReportSummary.name).find('[data-test="delete"]').exists()).toBe(true)
     expect(row(publishedReportSummary.name).find('[data-test="delete"]').exists()).toBe(false)
     expect(row(otherEditorReportSummary.name).find('[data-test="delete"]').exists()).toBe(false)
 
     wrapper.unmount()
     await mountView('VIEWER')
+    expect(wrapper.find('[data-test="report-create"]').exists()).toBe(false)
+    expect(row(publishedReportSummary.name).find('[data-test="edit"]').exists()).toBe(false)
     expect(row(publishedReportSummary.name).find('[data-test="delete"]').exists()).toBe(false)
   })
 
