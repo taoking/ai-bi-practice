@@ -172,7 +172,8 @@ class QueryServiceAccessTest {
     @CsvSource({ "CHART_PREVIEW, GRANT_REQUIRED", "CHART_DATA, PUBLISHED", "DASHBOARD_CHART_DATA, PUBLISHED",
             "DATASET_PREVIEW, GRANT_REQUIRED", "TABLE_PREVIEW, GRANT_REQUIRED", "FIELD_VALUES, GRANT_REQUIRED",
             "DASHBOARD_FILTER_VALUES, PUBLISHED", "SQL_DRY_RUN, GRANT_REQUIRED", "SQL_FIELD_INFERENCE, GRANT_REQUIRED",
-            "REPORT_PREVIEW, GRANT_REQUIRED", "REPORT_DATA, PUBLISHED", "REPORT_PARAMETER_VALUES, PUBLISHED" })
+            "REPORT_PREVIEW, GRANT_REQUIRED", "REPORT_DATA, PUBLISHED", "REPORT_EXPORT, PUBLISHED",
+            "REPORT_PARAMETER_VALUES, PUBLISHED" })
     void onlyRunningWhatIsPublishedNeedsNoGrant(QueryEntry entry, AccessRule rule) {
         assertThat(AccessRule.toRun(entry)).isEqualTo(rule);
     }
@@ -430,6 +431,8 @@ class QueryServiceAccessTest {
         FILTER_VALUES_OF_A_SQL_DATASET(QueryEntry.DASHBOARD_FILTER_VALUES, SQL_DATASET),
         REPORT(QueryEntry.REPORT_DATA, TABLE_DATASET),
         REPORT_ON_A_SQL_DATASET(QueryEntry.REPORT_DATA, SQL_DATASET),
+        REPORT_FILE(QueryEntry.REPORT_EXPORT, TABLE_DATASET),
+        REPORT_FILE_ON_A_SQL_DATASET(QueryEntry.REPORT_EXPORT, SQL_DATASET),
         REPORT_PARAMETER_VALUES(QueryEntry.REPORT_PARAMETER_VALUES, TABLE_DATASET),
         REPORT_PARAMETER_VALUES_ON_A_SQL_DATASET(QueryEntry.REPORT_PARAMETER_VALUES, SQL_DATASET);
 
@@ -439,6 +442,10 @@ class QueryServiceAccessTest {
         Published(QueryEntry entry, long dataset) {
             this.entry = entry;
             this.dataset = dataset;
+        }
+
+        boolean report() {
+            return entry == QueryEntry.REPORT_DATA || entry == QueryEntry.REPORT_EXPORT;
         }
 
         boolean pivot() {
@@ -452,7 +459,7 @@ class QueryServiceAccessTest {
         } else if (request.entry == QueryEntry.REPORT_PARAMETER_VALUES) {
             service.listFieldValues(FieldValuesQuery.reportParameter(request.entry, request.dataset, 102, null, false),
                     ctx);
-        } else if (request.entry == QueryEntry.REPORT_DATA) {
+        } else if (request.report()) {
             service.runReport(report(request.entry, request.dataset), ctx);
         } else {
             service.run(new ChartQuery(request.entry, spec(request.pivot() ? "PIVOT" : "BAR", request.dataset, 102),
@@ -463,7 +470,7 @@ class QueryServiceAccessTest {
     private void verifyExecutedAs(Role errorRole, Published request) {
         if (request.pivot()) {
             verify(executor).executePivot(any(), any(), any(), eq(errorRole), any(), any());
-        } else if (request.entry == QueryEntry.REPORT_DATA) {
+        } else if (request.report()) {
             verify(executor).executeReport(any(), any(), any(), any(), eq(errorRole), any(), any());
         } else {
             verify(executor).execute(any(), any(), any(), anyInt(), any(), eq(errorRole), any());

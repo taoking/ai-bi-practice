@@ -1,12 +1,14 @@
 package org.aibi.report;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -39,6 +41,8 @@ import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
 import org.aibi.dataset.api.DatasetDirectory;
+import org.aibi.export.CellTextTooLongException;
+import org.aibi.export.ExcelExporter;
 import org.aibi.query.QueryService;
 import org.aibi.query.request.FieldValuesQuery;
 import org.aibi.query.request.QueryContext;
@@ -104,7 +108,7 @@ class ReportServiceTest {
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
     private final ReportSlots slots = new ReportSlots(4, 2, 5);
     private final ReportRenderer renderer = new ReportRenderer(queryService, slots, new ReportProperties(100_000, 4, 2),
-            CLOCK);
+            CLOCK, new ExcelExporter());
     private final ReportService service = new ReportService(repository, queries, usageWriter, datasets, datasetLookup,
             mock(UserDirectory.class), new OwnershipGuard(),
             new TransactionTemplate(transactionManager), CLOCK, JSON, audit, renderer, queryService);
@@ -526,7 +530,7 @@ class ReportServiceTest {
     void slotsAreAlwaysReleasedWhenQueryThrows() {
         ReportSlots tightSlots = new ReportSlots(1, 1, 5);
         ReportRenderer tightRenderer = new ReportRenderer(queryService, tightSlots,
-                new ReportProperties(100_000, 1, 1), CLOCK);
+                new ReportProperties(100_000, 1, 1), CLOCK, new ExcelExporter());
         ReportService tightService = new ReportService(repository, queries, usageWriter, datasets, datasetLookup,
                 mock(UserDirectory.class), new OwnershipGuard(),
                 new TransactionTemplate(mock(PlatformTransactionManager.class)), CLOCK, JSON, audit, tightRenderer,
@@ -550,7 +554,7 @@ class ReportServiceTest {
     void interpolatesTextsOnlyWhileHoldingASlotAndMasksAndReleasesWhenTheyAreTooLong() {
         ReportSlots tightSlots = new ReportSlots(1, 1, 5);
         ReportRenderer tightRenderer = new ReportRenderer(queryService, tightSlots,
-                new ReportProperties(100_000, 1, 1), CLOCK);
+                new ReportProperties(100_000, 1, 1), CLOCK, new ExcelExporter());
         ReportService tightService = new ReportService(repository, queries, usageWriter, datasets, datasetLookup,
                 mock(UserDirectory.class), new OwnershipGuard(),
                 new TransactionTemplate(mock(PlatformTransactionManager.class)), CLOCK, JSON, audit, tightRenderer,
@@ -599,6 +603,109 @@ class ReportServiceTest {
         ReportResult ok = tightService.render(1L, Map.of("p1", JSON.readTree("[\"上海\",\"北京\"]")), VIEWER);
         assertThat(ok.cells()).hasSize(12);
         assertThat(ok.cells().getFirst().value()).isEqualTo("上海、北京");
+    }
+
+    // ---- export ------------------------------------------------------------------------------------
+
+    /** One global slot, and an exporter that shows what is going on while the file is written. */
+    private ReportService exportService(ReportSlots tightSlots, ExcelExporter exporter) {
+        return new ReportService(repository, queries, usageWriter, datasets, datasetLookup,
+                mock(UserDirectory.class), new OwnershipGuard(), new TransactionTemplate(transactionManager), CLOCK,
+                JSON, audit, new ReportRenderer(queryService, tightSlots, new ReportProperties(100_000, 1, 1), CLOCK,
+                        exporter), queryService);
+    }
+
+    private void returnsCity() {
+        when(queryService.runReport(any(), any())).thenReturn(new ReportRows(
+                List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
+                Map.of()));
+    }
+
+    @Test
+    void exportHoldsItsSlotUntilTheFileIsCompleteAndThenCommitsTheAuditRow() {
+        ReportSlots tightSlots = new ReportSlots(1, 1, 5);
+        ExcelExporter exporter = mock(ExcelExporter.class);
+        when(exporter.exportXlsx(any())).thenAnswer(call -> {
+            assertThat(refused(() -> tightSlots.acquire(List.of())).code()).isEqualTo(ErrorCode.QUERY_BUSY);
+            verifyNoInteractions(audit);
+            return new byte[] {1, 2, 3};
+        });
+        doAnswer(call -> {
+            tightSlots.acquire(List.of()).close();
+            return null;
+        }).when(audit).record(any());
+        stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
+        returnsCity();
+
+        ReportService.ReportFile file = exportService(tightSlots, exporter).export(1L, null, VIEWER);
+
+        assertThat(file.content()).containsExactly(1, 2, 3);
+        InOrder order = inOrder(queryService, exporter, transactionManager, audit);
+        ArgumentCaptor<ReportQuery> query = ArgumentCaptor.forClass(ReportQuery.class);
+        order.verify(queryService).runReport(query.capture(),
+                eq(QueryContext.ofReport(VIEWER.id(), Role.VIEWER, QueryEntry.REPORT_EXPORT, 1L)));
+        assertThat(query.getValue().entry()).isEqualTo(QueryEntry.REPORT_EXPORT);
+        assertThat(query.getValue().genericErrors()).isTrue();
+        order.verify(exporter).exportXlsx(any());
+        order.verify(transactionManager).getTransaction(any());
+        ArgumentCaptor<AuditEvent> event = ArgumentCaptor.forClass(AuditEvent.class);
+        order.verify(audit).record(event.capture());
+        order.verify(transactionManager).commit(any());
+        assertThat(event.getValue().action()).isEqualTo(AuditAction.REPORT_EXPORTED);
+        assertThat(event.getValue().details()).isEqualTo(Map.of("rowCount", 1, "columnCount", 1, "cellCount", 1,
+                "parameterNames", List.of(), "fileBytes", 3));
+    }
+
+    @Test
+    void exportOfAnUnpublishedReportNeedsTheGrantsAndRunsAsAPreview() {
+        stubReport(ReportVisibility.UNPUBLISHED, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
+        when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
+        returnsCity();
+
+        service.export(1L, null, OWNER);
+
+        verify(datasets).requireUsable(OWNER, NEW_DATASET);
+        verify(queryService).runReport(any(),
+                eq(QueryContext.ofReport(OWNER.id(), Role.EDITOR, QueryEntry.REPORT_PREVIEW, 1L)));
+    }
+
+    @Test
+    void exportHandsOutNothingWhenTheAuditRowCannotBeWritten() {
+        stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
+        returnsCity();
+        IllegalStateException broken = new IllegalStateException("audit");
+        doThrow(broken).when(audit).record(any());
+
+        assertThatThrownBy(() -> service.export(1L, null, ADMIN)).isSameAs(broken);
+    }
+
+    /** Whatever goes wrong while the file is written: no audit row, and the slot is free again. */
+    @Test
+    void aFailureWhileWritingTheFileReleasesTheSlotAndLeavesNoAuditRow() {
+        ReportSlots tightSlots = new ReportSlots(1, 1, 5);
+        ExcelExporter exporter = mock(ExcelExporter.class);
+        ReportService tightService = exportService(tightSlots, exporter);
+        stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
+        returnsCity();
+        when(exporter.exportXlsx(any())).thenThrow(new CellTextTooLongException(7, 2, 40_000, 32_767));
+
+        ApiException admin = refused(() -> tightService.export(1L, null, ADMIN));
+        assertThat(admin.code()).isEqualTo(ErrorCode.REPORT_TOO_LARGE);
+        assertThat(admin.getMessage()).contains("第 7 行第 2 列").contains("32767");
+        assertThat(admin.details()).isEqualTo(new ReportTooLargeDetails(
+                ReportTooLargeDetails.Limit.CELL_TEXT_LENGTH, 32_767, null, 7, 2));
+        ApiException viewer = refused(() -> tightService.export(1L, null, VIEWER));
+        assertThat(viewer.code()).isEqualTo(ErrorCode.REPORT_TOO_LARGE);
+        assertThat(viewer.getMessage()).isEqualTo("数据太多，请缩小参数范围");
+        assertThat(viewer.details()).isNull();
+        assertThat(viewer.getCause()).isNull();
+
+        OutOfMemoryError error = new OutOfMemoryError("test");
+        doThrow(error).when(exporter).exportXlsx(any());
+        assertThatThrownBy(() -> tightService.export(1L, null, ADMIN)).isSameAs(error);
+
+        tightSlots.acquire(List.of(1L)).close();
+        verifyNoInteractions(audit);
     }
 
     @Test

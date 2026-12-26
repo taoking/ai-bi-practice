@@ -221,7 +221,8 @@ class ReportLevelsTest {
                     .isInstanceOf(IllegalArgumentException.class);
         }
         for (QueryEntry entry : QueryEntry.values()) {
-            if (entry != QueryEntry.REPORT_PREVIEW && entry != QueryEntry.REPORT_DATA) {
+            if (entry != QueryEntry.REPORT_PREVIEW && entry != QueryEntry.REPORT_DATA
+                    && entry != QueryEntry.REPORT_EXPORT) {
                 assertThatThrownBy(() -> new ReportQuery(entry, 9, List.of(), List.of(), List.of(), false))
                         .isInstanceOf(IllegalArgumentException.class);
             }

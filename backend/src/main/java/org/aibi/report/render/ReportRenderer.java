@@ -8,9 +8,13 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.BiFunction;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
+import org.aibi.export.CellTextTooLongException;
+import org.aibi.export.ExcelExporter;
 import org.aibi.query.QueryService;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.result.QueryRowsLimitDetails;
@@ -35,7 +39,7 @@ import tools.jackson.databind.JsonNode;
  * Renders a validated report template: resolves parameters, acquires {@link ReportSlots}, runs each source's
  * {@link QueryPlan} through {@link QueryService#runReport}, enriches {@code REPORT_DATA_INVALID} /
  * {@code REPORT_TOO_LARGE} with source and cell details, and lays out the result via {@link VerticalLayout}
- * (架构 §2.15.4～§2.15.6).
+ * (架构 §2.15.4～§2.15.6). An export takes the same way and writes its file before the slots are given back.
  */
 @Component
 public class ReportRenderer {
@@ -44,12 +48,23 @@ public class ReportRenderer {
     private final ReportSlots slots;
     private final ReportProperties properties;
     private final Clock clock;
+    private final ExcelExporter exporter;
 
-    public ReportRenderer(QueryService queryService, ReportSlots slots, ReportProperties properties, Clock clock) {
+    public ReportRenderer(QueryService queryService, ReportSlots slots, ReportProperties properties, Clock clock,
+            ExcelExporter exporter) {
         this.queryService = queryService;
         this.slots = slots;
         this.properties = properties;
         this.clock = clock;
+        this.exporter = exporter;
+    }
+
+    /**
+     * An exported report.
+     *
+     * @param parameterNames of the parameters that had a value, also a default one; ascending
+     */
+    public record Export(int rowCount, int columnCount, List<String> parameterNames, byte[] xlsx) {
     }
 
     /**
@@ -62,6 +77,38 @@ public class ReportRenderer {
      */
     public ReportResult render(ReportTemplate template, Parents parents, Map<Long, DatasetLookup.Dataset> datasets,
             Map<String, JsonNode> rawParameters, QueryContext ctx, boolean genericErrors) {
+        return render(template, parents, datasets, rawParameters, ctx, genericErrors, (resolved, result) -> result);
+    }
+
+    /**
+     * {@link #render(ReportTemplate, Parents, Map, Map, QueryContext, boolean) Renders} the report into an
+     * {@code .xlsx} file, complete in memory. The slots are held until then (架构 §2.15.6).
+     *
+     * @throws ApiException also 422 {@code REPORT_TOO_LARGE} ({@code CELL_TEXT_LENGTH}) for a text Excel cannot hold
+     */
+    public Export export(String reportName, ReportTemplate template, Parents parents,
+            Map<Long, DatasetLookup.Dataset> datasets, Map<String, JsonNode> rawParameters, QueryContext ctx,
+            boolean genericErrors) {
+        return render(template, parents, datasets, rawParameters, ctx, genericErrors, (resolved, result) -> {
+            List<String> parameterNames = template.parameters().stream()
+                    .filter(parameter -> Objects.nonNull(resolved.values().get(parameter.id())))
+                    .map(ReportTemplate.Parameter::name).sorted().toList();
+            return new Export(result.rowCount(), result.columnCount(), parameterNames, toXlsx(reportName, result));
+        });
+    }
+
+    private byte[] toXlsx(String reportName, ReportResult result) {
+        try {
+            return exporter.exportXlsx(ReportExportAdapter.toSheet(reportName, result));
+        } catch (CellTextTooLongException e) {
+            throw ReportTooLargeDetails.cellTextLength(e.maxLength(), e.row(), e.column());
+        }
+    }
+
+    /** @param finish what makes the answer of the result, still holding the slots */
+    private <T> T render(ReportTemplate template, Parents parents, Map<Long, DatasetLookup.Dataset> datasets,
+            Map<String, JsonNode> rawParameters, QueryContext ctx, boolean genericErrors,
+            BiFunction<ParameterResolver.Resolved, ReportResult, T> finish) {
         ParameterResolver.Resolved resolved = ParameterResolver.resolve(template, datasets, rawParameters, clock);
         QueryPlan plan = QueryPlan.of(template, parents, resolved.sourceFilters());
         List<Long> datasourceIds = new ArrayList<>(plan.sources().size());
@@ -80,8 +127,8 @@ public class ReportRenderer {
                 ReportRows rows = runSource(sourcePlan, template, datasets, ctx, genericErrors);
                 rowsBySource.put(sourcePlan.source().id(), rows);
             }
-            return VerticalLayout.layout(template, parents, plan, rowsBySource, datasets, textValues,
-                    properties.maxCells(), generatedAt);
+            return finish.apply(resolved, VerticalLayout.layout(template, parents, plan, rowsBySource, datasets,
+                    textValues, properties.maxCells(), generatedAt));
         }
     }
 

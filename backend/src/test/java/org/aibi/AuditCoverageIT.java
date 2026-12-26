@@ -199,7 +199,12 @@ class AuditCoverageIT {
             assertThat(send(test.owner, "POST /api/reports/{id}/publish", new Sample(id, Map.of("version", 0)))
                     .statusCode()).isEqualTo(200);
             return new Sample(id, Map.of("version", 1));
-        }, "REPORT_UNPUBLISHED");
+        }, "REPORT_UNPUBLISHED"),
+        /** Not a write, but what leaves the system is audited (CR-008 §6.3). */
+        EXPORT_REPORT("POST /api/reports/{id}/export",
+                (test, sender) -> new Sample(id(test.create("POST /api/reports",
+                        reportBody(test.createTableDataset()))), Map.of()),
+                "REPORT_EXPORTED");
 
         final String endpoint;
         final Arrangement arrangement;
@@ -253,7 +258,7 @@ class AuditCoverageIT {
         // Also fails for an entry whose endpoint is gone, listed twice, or both audited and exempt.
         assertThat(decided).as("audited (Write) and exempt (EXEMPT) endpoints against those of the application")
                 .containsExactlyInAnyOrderElementsOf(writeEndpoints());
-        assertThat(Write.values()).hasSize(29);
+        assertThat(Write.values()).hasSize(30);
     }
 
     @ParameterizedTest

@@ -1,0 +1,426 @@
+package org.aibi.report;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
+
+import java.io.ByteArrayInputStream;
+import java.net.URLDecoder;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+
+import org.aibi.common.security.Role;
+import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.report.render.ReportSlots;
+import org.aibi.support.ApiClient;
+import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.xssf.usermodel.XSSFCell;
+import org.apache.poi.xssf.usermodel.XSSFSheet;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * {@code POST /api/reports/{id}/export} over real HTTP (PRD US-93, US-95, US-97, CR-008 §6.3, §7.2): the file is read
+ * back and compared with what {@code render} answers, and a request that gets no file leaves no audit row.
+ */
+@ExtendWith(OutputCaptureExtension.class)
+class ReportExportIT extends SalesReportHttp {
+
+    private static final String XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    private static final Duration TIMEOUT = Duration.ofSeconds(60);
+
+    @Autowired
+    ReportSlots slots;
+
+    // ---- the file ------------------------------------------------------------------------------------
+
+    @ParameterizedTest
+    @EnumSource(DatabaseKind.class)
+    void theFileHoldsWhatThePageShowsOnAllThreeDatabases(DatabaseKind kind) throws Exception {
+        SalesDataset sales = sales(kind);
+        long orders = createPublished(remapSample(sample("t1-group-detail-subtotal.json").template(), sales));
+        ApiClient viewer = loginAs(insertUser(Role.VIEWER));
+
+        JsonNode rendered = json(viewer.send(post(orders, "render", Map.of())), 200);
+        assertThat(rendered.get("rowCount").asInt()).isEqualTo(150);
+        XSSFSheet sheet = sheet(export(viewer, orders, Map.of()));
+        assertSameAsRendered(sheet, rendered);
+        // The group cells: 43, 41, 51 and 8 order lines (CR-008 §3.5).
+        assertThat(sheet.getMergedRegions()).filteredOn(region -> region.getFirstColumn() == 0
+                && region.getLastColumn() == 0).extracting(region -> region.getLastRow() - region.getFirstRow() + 1)
+                .containsExactlyInAnyOrder(43, 41, 51, 8);
+        assertThat(sheet.getRow(149).getCell(4).getNumericCellValue()).isEqualTo(103974.7);
+
+        // MySQL and MariaDB return averages with 30 decimals (ADR-007): numbers all the same, not texts.
+        long averages = createPublished(averageByCity(sales));
+        XSSFSheet averageSheet = sheet(export(viewer, averages, Map.of()));
+        assertSameAsRendered(averageSheet, json(viewer.send(post(averages, "render", Map.of())), 200));
+        List<Double> values = new ArrayList<>();
+        for (int row = 0; averageSheet.getRow(row) != null; row++) {
+            XSSFCell cell = averageSheet.getRow(row).getCell(1);
+            assertThat(cell.getCellType()).as("average in row %d", row + 1).isEqualTo(CellType.NUMERIC);
+            values.add(cell.getNumericCellValue());
+        }
+        // Subtotal / order lines of each city.
+        assertThat(values).hasSize(4);
+        for (double expected : new double[] {29638.8 / 43, 23104.3 / 41, 39595.2 / 51, 11636.4 / 8}) {
+            assertThat(values).anySatisfy(value -> assertThat(value).isCloseTo(expected, within(1e-7)));
+        }
+    }
+
+    private static Map<String, Object> averageByCity(SalesDataset sales) {
+        Map<String, Long> fields = sales.fieldsByColumn();
+        return Map.of("templateVersion", 1, "rowCount", 1, "columnCount", 2,
+                "sources", List.of(Map.of("id", "s1", "name", "订单", "datasetId", sales.datasetId(), "filters",
+                        List.of(Map.of("fieldId", fields.get("region"), "operator", "EQ", "values", List.of("华东")),
+                                Map.of("fieldId", fields.get("order_date"), "operator", "BETWEEN", "values",
+                                        List.of("2026-06-01", "2026-06-30"))))),
+                "cells", List.of(
+                        Map.of("id", "c-a1", "row", 1, "column", 1, "expand", "DOWN", "content",
+                                Map.of("type", "GROUP", "sourceId", "s1", "fieldId", fields.get("city"))),
+                        Map.of("id", "c-b1", "row", 1, "column", 2, "content", Map.of("type", "AGGREGATE",
+                                "sourceId", "s1", "fieldId", fields.get("amount"), "aggregation", "AVG"))));
+    }
+
+    /** Every cell of the page is at the same place with the same value and type, and the file has no others. */
+    private static void assertSameAsRendered(XSSFSheet sheet, JsonNode rendered) {
+        Set<String> merges = new TreeSet<>();
+        int cells = 0;
+        for (JsonNode expected : rendered.get("cells")) {
+            int row = expected.get("row").asInt();
+            int column = expected.get("column").asInt();
+            XSSFCell actual = sheet.getRow(row - 1).getCell(column - 1);
+            JsonNode value = expected.get("value");
+            String place = row + ":" + column;
+            switch (rendered.at("/styles/" + expected.get("style").asInt() + "/dataType").asString()) {
+                case String ignored when value.isNull() ->
+                        assertThat(actual.getCellType()).as(place).isEqualTo(CellType.BLANK);
+                case "INTEGER", "DECIMAL" -> {
+                    assertThat(actual.getCellType()).as(place).isEqualTo(CellType.NUMERIC);
+                    assertThat(actual.getNumericCellValue()).as(place).isEqualTo(Double.parseDouble(value.asString()));
+                }
+                case "DATE" -> assertThat(actual.getLocalDateTimeCellValue().toLocalDate()).as(place)
+                        .hasToString(value.asString());
+                default -> {
+                    assertThat(actual.getCellType()).as(place).isEqualTo(CellType.STRING);
+                    assertThat(actual.getStringCellValue()).as(place).isEqualTo(value.asString());
+                }
+            }
+            int rowSpan = expected.has("rowSpan") ? expected.get("rowSpan").asInt() : 1;
+            int columnSpan = expected.has("columnSpan") ? expected.get("columnSpan").asInt() : 1;
+            if (rowSpan > 1 || columnSpan > 1) {
+                merges.add(row + ":" + column + "-" + (row + rowSpan - 1) + ":" + (column + columnSpan - 1));
+            }
+            cells++;
+        }
+        int rowCount = rendered.get("rowCount").asInt();
+        int written = 0;
+        for (int row = 0; row < rowCount; row++) {
+            written += sheet.getRow(row) == null ? 0 : sheet.getRow(row).getPhysicalNumberOfCells();
+        }
+        assertThat(written).isEqualTo(cells);
+        assertThat(new TreeSet<>(sheet.getMergedRegions().stream().map(region -> (region.getFirstRow() + 1) + ":"
+                + (region.getFirstColumn() + 1) + "-" + (region.getLastRow() + 1) + ":" + (region.getLastColumn() + 1))
+                .toList())).isEqualTo(merges);
+        // One empty row, then the query time, which is that of this request and not of the page.
+        assertThat((Object) sheet.getRow(rowCount)).isNull();
+        assertThat(sheet.getRow(rowCount + 1).getCell(0).getStringCellValue())
+                .matches("取数时间：\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d UTC");
+        assertThat(sheet.getLastRowNum()).isEqualTo(rowCount + 1);
+    }
+
+    // ---- parameters, the headers and the audit row -----------------------------------------------------
+
+    @Test
+    void aViewerExportsWithParametersAndTheAuditRowNamesThemWithoutTheirValues(CapturedOutput output)
+            throws Exception {
+        SalesDataset sales = sales(DatabaseKind.POSTGRESQL);
+        long report = createPublished(parameterized(sales));
+        String name = jdbc.sql("SELECT name FROM report WHERE id = ?").param(report).query(String.class).single();
+        long viewerId = insertUser(Role.VIEWER);
+        ApiClient viewer = loginAs(viewerId);
+        long rowsBefore = state().auditRows();
+        int logStart = output.getAll().length();
+        Map<String, Object> parameters = Map.of("p-region", "华北", "p-text", "=1+1", "p-empty", List.of());
+
+        HttpResponse<byte[]> response = export(viewer, report, parameters);
+
+        assertThat(response.headers().firstValue("Content-Type")).contains(XLSX);
+        assertThat(response.headers().allValues("Cache-Control")).containsExactly("no-store");
+        assertThat(response.headers().firstValue("Content-Length")).contains(Integer.toString(response.body().length));
+        assertThat(response.headers().firstValue("Content-Disposition"))
+                .contains("attachment; filename=\"" + name + ".xlsx\"; filename*=UTF-8''" + name + ".xlsx");
+        JsonNode rendered = json(viewer.send(post(report, "render", parameters)), 200);
+        XSSFSheet sheet = sheet(response);
+        assertSameAsRendered(sheet, rendered);
+        assertThat(sheet.getSheetName()).isEqualTo(name);
+        // The user's text stays a text that Excel does not calculate.
+        XSSFCell text = sheet.getRow(0).getCell(0);
+        assertThat(text.getStringCellValue()).isEqualTo("=1+1 华北");
+        assertThat(text.getCellStyle().getQuotePrefixed()).isTrue();
+        assertThat(sheet.getRow(0).getCell(1).getNumericCellValue()).isPositive();
+
+        assertThat(state().auditRows()).isEqualTo(rowsBefore + 1);
+        Map<String, Object> row = auditRow(response);
+        assertThat(row).containsEntry("action", "REPORT_EXPORTED").containsEntry("actor_id", viewerId)
+                .containsEntry("actor_role", "VIEWER").containsEntry("target_type", "REPORT")
+                .containsEntry("target_id", report).containsEntry("target_name", name);
+        // "月份" has a default, "空" has no value; ascending.
+        assertThat(JSON.readTree(row.get("details").toString())).isEqualTo(JSON.valueToTree(Map.of("rowCount", 1,
+                "columnCount", 2, "cellCount", 2, "parameterNames", List.of("区域", "文字", "月份"),
+                "fileBytes", response.body().length)));
+        assertThat(row.toString()).doesNotContain("华北", "=1+1", "2026-06");
+        assertThat(output.getAll().substring(logStart)).contains("entry=REPORT_EXPORT", "report exported id=" + report)
+                .doesNotContain("华北", "=1+1");
+    }
+
+    /** One row: a text with two parameters, and a sum filtered by region and month. */
+    private static Map<String, Object> parameterized(SalesDataset sales) {
+        Map<String, Long> fields = sales.fieldsByColumn();
+        return Map.of("templateVersion", 1, "rowCount", 1, "columnCount", 2,
+                "parameters", List.of(
+                        Map.of("id", "p-text", "name", "文字", "type", "SINGLE_SELECT", "valueType", "STRING"),
+                        Map.of("id", "p-region", "name", "区域", "type", "SINGLE_SELECT", "valueType", "STRING"),
+                        Map.of("id", "p-month", "name", "月份", "type", "MONTH",
+                                "defaultValue", Map.of("mode", "FIXED", "value", "2026-06")),
+                        Map.of("id", "p-empty", "name", "空", "type", "MULTI_SELECT", "valueType", "STRING")),
+                "sources", List.of(Map.of("id", "s1", "name", "订单", "datasetId", sales.datasetId(), "filters",
+                        List.of(Map.of("fieldId", fields.get("region"), "operator", "EQ", "parameterId", "p-region"),
+                                Map.of("fieldId", fields.get("order_date"), "operator", "BETWEEN",
+                                        "parameterId", "p-month")))),
+                "cells", List.of(
+                        Map.of("id", "c-a1", "row", 1, "column", 1, "content", Map.of("type", "TEXT", "text", "",
+                                "parts", List.of(Map.of("type", "PARAMETER", "parameterId", "p-text"),
+                                        Map.of("type", "LITERAL", "text", " "),
+                                        Map.of("type", "PARAMETER", "parameterId", "p-region")))),
+                        Map.of("id", "c-b1", "row", 1, "column", 2, "content", Map.of("type", "AGGREGATE",
+                                "sourceId", "s1", "fieldId", fields.get("amount"), "aggregation", "SUM"))));
+    }
+
+    @Test
+    void anUnsafeNameCannotAddHeadersOrBreakTheFileName() throws Exception {
+        long report = createPublished(textOnly(sales(DatabaseKind.POSTGRESQL)));
+        String name = jdbc.sql("SELECT name FROM report WHERE id = ?").param(report).query(String.class).single();
+        Map<String, String> fileNames = new LinkedHashMap<>();
+        fileNames.put("季度\"报表\"; a/b\\c", "季度 报表   a b c.xlsx");
+        fileNames.put("报表\r\nX-Injected: yes\r\n\r\nbody", "报表  X-Injected: yes    body.xlsx");
+        fileNames.put("/\\;\"\r\n", "report.xlsx");
+        try {
+            for (Map.Entry<String, String> fileName : fileNames.entrySet()) {
+                jdbc.sql("UPDATE report SET name = ? WHERE id = ?").params(fileName.getKey(), report).update();
+
+                HttpResponse<byte[]> response = export(admin, report, Map.of());
+
+                String header = response.headers().firstValue("Content-Disposition").orElseThrow();
+                assertThat(header).matches("attachment; filename=\"[^\"\\\\;/]+\\.xlsx\"; filename\\*=UTF-8''[^\"; ]+");
+                assertThat(URLDecoder.decode(header.substring(header.indexOf("''") + 2), StandardCharsets.UTF_8))
+                        .isEqualTo(fileName.getValue());
+                assertThat(response.headers().firstValue("X-Injected")).isEmpty();
+                assertThat(sheet(response).getRow(0).getCell(0).getStringCellValue()).isEqualTo("ok");
+            }
+        } finally {
+            // cleanUp finds it by its name.
+            jdbc.sql("UPDATE report SET name = ? WHERE id = ?").params(name, report).update();
+        }
+    }
+
+    // ---- who ------------------------------------------------------------------------------------------
+
+    @Test
+    void whoMayExportIsWhoMayView() throws Exception {
+        SalesDataset sales = sales(DatabaseKind.POSTGRESQL);
+        long ownerId = insertUser(Role.EDITOR);
+        insertGrant(sales.datasourceId(), ownerId);
+        ApiClient owner = loginAs(ownerId);
+        ApiClient otherEditor = loginAs(insertUser(Role.EDITOR));
+        ApiClient viewer = loginAs(insertUser(Role.VIEWER));
+        long report = json(owner.send(create(uniqueName(), textOnly(sales))), 201).get("id").asLong();
+
+        assertNoFile(new ApiClient(port).withCsrf(), report, Map.of(), 401, "UNAUTHENTICATED");
+        assertNoFile(new ApiClient(port), report, Map.of(), 403, "CSRF_INVALID");
+        assertNoFile(admin, MISSING, Map.of(), 404, "NOT_FOUND");
+        assertNoFile(viewer, report, Map.of(), 403, "REPORT_NOT_PUBLISHED");
+        assertNoFile(otherEditor, report, Map.of(), 403, "REPORT_NOT_PUBLISHED");
+        for (ApiClient allowed : List.of(owner, admin)) {
+            assertThat(sheet(export(allowed, report, Map.of())).getRow(0).getCell(0).getStringCellValue())
+                    .isEqualTo("ok");
+        }
+        // The source has no cell, but its grant counts.
+        revokeGrants(ownerId);
+        assertNoFile(owner, report, Map.of(), 403, "DATASOURCE_NOT_GRANTED");
+
+        publish(report);
+        for (ApiClient allowed : List.of(viewer, otherEditor, owner, admin)) {
+            assertThat(sheet(export(allowed, report, Map.of())).getRow(0).getCell(0).getStringCellValue())
+                    .isEqualTo("ok");
+        }
+    }
+
+    // ---- no file, no audit row --------------------------------------------------------------------------
+
+    @Test
+    void aBadRequestGetsJsonEvenFromAClientThatOnlyAcceptsTheFile() throws Exception {
+        long report = createPublished(parameterized(sales(DatabaseKind.POSTGRESQL)));
+
+        JsonNode unknown = assertNoFile(admin, report, Map.of("p-unknown", "x"), 400, "VALIDATION_FAILED");
+        assertThat(unknown.at("/fieldErrors/0/field").asString()).isEqualTo("parameters.p-unknown");
+        assertRefused(admin, request("/api/reports/" + report + "/export").header("Accept", XLSX)
+                .POST(HttpRequest.BodyPublishers.ofString("[]")), 400, "BAD_REQUEST");
+        assertRefused(admin, request("/api/reports/" + report + "/export").setHeader("Content-Type", "text/plain")
+                .POST(HttpRequest.BodyPublishers.ofString("{}")), 415, "UNSUPPORTED_MEDIA_TYPE");
+    }
+
+    @Test
+    void returns503WhileTheSlotsAreFullAndRecovers() throws Exception {
+        SalesDataset sales = sales(DatabaseKind.POSTGRESQL);
+        long report = createPublished(averageByCity(sales));
+
+        try (var first = slots.acquire(List.of(sales.datasourceId()));
+             var second = slots.acquire(List.of(sales.datasourceId()))) {
+            assertNoFile(admin, report, Map.of(), 503, "QUERY_BUSY");
+        }
+
+        // More often than there are slots: each export gives its own back.
+        for (int i = 0; i < 5; i++) {
+            export(admin, report, Map.of());
+        }
+    }
+
+    @Test
+    void aTextTooLongForExcelIs422OnlyForTheExportAndItsPlaceIsShownToWhoMaySeeIt() throws Exception {
+        SalesDataset sales = sales(DatabaseKind.POSTGRESQL);
+        ObjectNode template = (ObjectNode) JSON.readTree(JSON.writeValueAsString(textOnly(sales)));
+        template.put("rowCount", 3).put("columnCount", 2);
+        template.set("parameters", JSON.readTree(
+                "[{\"id\":\"p1\",\"name\":\"城市\",\"type\":\"MULTI_SELECT\",\"valueType\":\"STRING\"}]"));
+        template.withArray("/cells").add(JSON.readTree("""
+                {"id":"c-b3","row":3,"column":2,"content":{"type":"TEXT","text":"",
+                 "parts":[{"type":"PARAMETER","parameterId":"p1"}]}}"""));
+        long report = createPublished(template);
+        long ownerId = insertUser(Role.EDITOR);
+        jdbc.sql("UPDATE report SET owner_id = ? WHERE id = ?").params(ownerId, report).update();
+        ApiClient owner = loginAs(ownerId);
+        ApiClient viewer = loginAs(insertUser(Role.VIEWER));
+        List<String> values = new ArrayList<>();
+        for (int i = 0; i < 33; i++) {
+            values.add((char) ('A' + i) + "z".repeat(999));
+        }
+        Map<String, Object> tooLong = Map.of("p1", values);
+
+        assertThat(json(viewer.send(post(report, "render", tooLong)), 200).at("/cells/1/value").asString())
+                .hasSizeGreaterThan(32_767);
+        for (ApiClient masked : List.of(viewer, owner)) {
+            JsonNode error = assertNoFile(masked, report, tooLong, 422, "REPORT_TOO_LARGE");
+            assertThat(error.get("message").asString()).isEqualTo("数据太多，请缩小参数范围");
+            assertThat(error.has("details")).isFalse();
+        }
+        insertGrant(sales.datasourceId(), ownerId);
+        for (ApiClient privileged : List.of(owner, admin)) {
+            JsonNode error = assertNoFile(privileged, report, tooLong, 422, "REPORT_TOO_LARGE");
+            assertThat(error.get("message").asString()).contains("第 3 行第 2 列").doesNotContain("zzz");
+            assertThat(error.get("details")).isEqualTo(JSON.readTree(
+                    "{\"limit\":\"CELL_TEXT_LENGTH\",\"max\":32767,\"row\":3,\"column\":2}"));
+        }
+    }
+
+    @Test
+    void queryErrorsAndLimitsAreThoseOfTheViewAndMaskedAlike() throws Exception {
+        SalesDataset sales = sales(DatabaseKind.POSTGRESQL);
+        ApiClient viewer = loginAs(insertUser(Role.VIEWER));
+
+        // 10,952 orders, QUERY_ROWS allows 10,000.
+        long tooMany = createPublished(Map.of("templateVersion", 1, "rowCount", 1, "columnCount", 1,
+                "sources", List.of(Map.of("id", "s1", "name", "订单", "datasetId", sales.datasetId())),
+                "cells", List.of(Map.of("id", "c1", "row", 1, "column", 1, "expand", "DOWN", "content",
+                        Map.of("type", "DETAIL", "sourceId", "s1",
+                                "fieldId", sales.fieldsByColumn().get("order_id"), "sorts",
+                                List.of(Map.of("fieldId", sales.fieldsByColumn().get("order_id"), "direction",
+                                        "ASC")))))));
+        assertThat(assertNoFile(admin, tooMany, Map.of(), 422, "REPORT_TOO_LARGE").at("/details/limit").asString())
+                .isEqualTo("QUERY_ROWS");
+        JsonNode masked = assertNoFile(viewer, tooMany, Map.of(), 422, "REPORT_TOO_LARGE");
+        assertThat(masked.get("message").asString()).isEqualTo("数据太多，请缩小参数范围");
+        assertThat(masked.has("details")).isFalse();
+
+        long broken = createPublished(averageByCity(sales));
+        jdbc.sql("UPDATE dataset SET source_table = 'no_such_table' WHERE id = ?").param(sales.datasetId()).update();
+        assertThat(assertNoFile(admin, broken, Map.of(), 502, "QUERY_FAILED").at("/details/dbCode").asString())
+                .isEqualTo("42P01");
+        JsonNode maskedFailure = assertNoFile(viewer, broken, Map.of(), 502, "QUERY_FAILED");
+        assertThat(maskedFailure.get("message").asString()).isEqualTo("报表取数失败，请联系报表所有者");
+        assertThat(maskedFailure.has("details")).isFalse();
+    }
+
+    @Test
+    void withoutItsAuditRowThereIsNoFile() throws Exception {
+        long report = createPublished(textOnly(sales(DatabaseKind.POSTGRESQL)));
+        // NOT VALID: rows of earlier tests stay. cleanUp drops it.
+        jdbc.sql("ALTER TABLE audit_log ADD CONSTRAINT ck_test_reject CHECK (action NOT LIKE 'REPORT%') NOT VALID")
+                .update();
+
+        assertNoFile(admin, report, Map.of(), 500, "INTERNAL_ERROR");
+    }
+
+    // ---- helpers ----------------------------------------------------------------------------------------
+
+    /** The text {@code ok}, and a source that no cell uses. */
+    private static Map<String, Object> textOnly(SalesDataset sales) {
+        return Map.of("templateVersion", 1, "rowCount", 1, "columnCount", 1,
+                "sources", List.of(Map.of("id", "s1", "name", "订单", "datasetId", sales.datasetId())),
+                "cells", List.of(Map.of("id", "c1", "row", 1, "column", 1,
+                        "content", Map.of("type", "TEXT", "text", "ok"))));
+    }
+
+    private long createPublished(Object template) throws Exception {
+        long report = json(admin.send(create(uniqueName(), template)), 201).get("id").asLong();
+        publish(report);
+        return report;
+    }
+
+    private HttpRequest.Builder post(long report, String action, Map<String, ?> parameters) {
+        return request("/api/reports/" + report + "/" + action).timeout(TIMEOUT)
+                .POST(body(Map.of("parameters", parameters)));
+    }
+
+    private HttpResponse<byte[]> export(ApiClient client, long report, Map<String, ?> parameters) throws Exception {
+        HttpResponse<byte[]> response = client.send(post(report, "export", parameters).header("Accept", XLSX),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(response.statusCode()).as(() -> new String(response.body(), StandardCharsets.UTF_8)).isEqualTo(200);
+        assertThat(auditRow(response)).containsEntry("action", "REPORT_EXPORTED");
+        return response;
+    }
+
+    /** The error as JSON, and neither an audit row nor any other change. */
+    private JsonNode assertNoFile(ApiClient client, long report, Map<String, ?> parameters, int status, String code)
+            throws Exception {
+        return assertRefused(client, post(report, "export", parameters).header("Accept", XLSX), status, code);
+    }
+
+    private Map<String, Object> auditRow(HttpResponse<?> response) {
+        return jdbc.sql("SELECT * FROM audit_log WHERE request_id = ?")
+                .param(response.headers().firstValue("X-Request-Id").orElseThrow()).query().singleRow();
+    }
+
+    private static XSSFSheet sheet(HttpResponse<byte[]> response) throws Exception {
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(response.body()))) {
+            assertThat(workbook.getNumberOfSheets()).isOne();
+            return workbook.getSheetAt(0);
+        }
+    }
+}

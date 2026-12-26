@@ -35,6 +35,7 @@ import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.result.FieldValues;
 import org.aibi.query.spi.DatasetLookup;
+import org.aibi.report.render.ReportExportAdapter;
 import org.aibi.report.render.ReportRenderer;
 import org.aibi.report.render.ReportResult;
 import org.aibi.report.template.Parents;
@@ -284,7 +285,39 @@ public class ReportService {
      * {@code QueryService}.
      */
     public ReportResult render(long id, Map<String, JsonNode> parameters, CurrentUser reader) {
+        return runStored(loadSnapshot(id), reader, QueryEntry.REPORT_DATA, (validated, ctx, genericErrors) ->
+                renderer.render(validated.template(), validated.parents(), validated.datasets(), parameters, ctx,
+                        genericErrors));
+    }
+
+    /**
+     * openapi {@code exportReport}: the same access, checks, limits and masked errors as {@link #render}, with fresh
+     * data; a published report runs under {@link QueryEntry#REPORT_EXPORT}. The file is handed out only once
+     * {@code REPORT_EXPORTED} is committed (CR-008 §6.3).
+     */
+    public ReportFile export(long id, Map<String, JsonNode> parameters, CurrentUser reader) {
         StoredReport snapshot = loadSnapshot(id);
+        Report report = snapshot.report();
+        ReportRenderer.Export export = runStored(snapshot, reader, QueryEntry.REPORT_EXPORT,
+                (validated, ctx, genericErrors) -> renderer.export(report.name(), validated.template(),
+                        validated.parents(), validated.datasets(), parameters, ctx, genericErrors));
+        transactions.executeWithoutResult(status -> recordExportAudit(report, export));
+        log.info("report exported id={} rows={} columns={} fileBytes={}", id, export.rowCount(),
+                export.columnCount(), export.xlsx().length);
+        return new ReportFile(ReportExportAdapter.contentDisposition(report.name()), export.xlsx());
+    }
+
+    /** An {@code .xlsx} file and the {@code Content-Disposition} that names it. */
+    record ReportFile(String contentDisposition, byte[] content) {
+    }
+
+    @FunctionalInterface
+    private interface StoredRun<T> {
+        T run(ValidatedTemplate validated, QueryContext ctx, boolean genericErrors);
+    }
+
+    /** What viewing and exporting share, see {@link #render}. */
+    private <T> T runStored(StoredReport snapshot, CurrentUser reader, QueryEntry publishedEntry, StoredRun<T> run) {
         Report report = snapshot.report();
         ReportAccess.requireVisible(report, reader);
         List<Long> storedDatasetIds = snapshot.datasetIds();
@@ -293,13 +326,11 @@ public class ReportService {
             requireUsable(reader, storedDatasetIds);
         }
         boolean seesDetails = ReportAccess.seesDetails(reader, report.ownerId(), storedDatasetIds, datasets);
-        QueryEntry entry = unpublished ? QueryEntry.REPORT_PREVIEW : QueryEntry.REPORT_DATA;
+        QueryEntry entry = unpublished ? QueryEntry.REPORT_PREVIEW : publishedEntry;
         Set<Long> alreadyChecked = unpublished ? Set.copyOf(storedDatasetIds) : Set.of();
-        return maskIfHidden(seesDetails, () -> {
-            ValidatedTemplate validated = checked(report.template().value(), reader, unpublished, alreadyChecked);
-            return renderer.render(validated.template(), validated.parents(), validated.datasets(), parameters,
-                    QueryContext.ofReport(reader.id(), reader.role(), entry, id), !seesDetails);
-        });
+        return maskIfHidden(seesDetails, () -> run.run(
+                checked(report.template().value(), reader, unpublished, alreadyChecked),
+                QueryContext.ofReport(reader.id(), reader.role(), entry, report.id()), !seesDetails));
     }
 
     /**
@@ -497,6 +528,18 @@ public class ReportService {
             details.put("datasetIds", List.copyOf(datasetIds));
         }
         audit.record(AuditEvent.of(action, AuditTargetType.REPORT, report.id(), report.name(), details));
+    }
+
+    /** Names of parameters, not their values, and nothing of the data (openapi {@code AuditLog.details}). */
+    private void recordExportAudit(Report report, ReportRenderer.Export export) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("rowCount", export.rowCount());
+        details.put("columnCount", export.columnCount());
+        details.put("cellCount", export.rowCount() * export.columnCount());
+        details.put("parameterNames", export.parameterNames());
+        details.put("fileBytes", export.xlsx().length);
+        audit.record(AuditEvent.of(AuditAction.REPORT_EXPORTED, AuditTargetType.REPORT, report.id(), report.name(),
+                details));
     }
 
     /** Request field names whose stored value changed; empty when the report was saved as it was. */

@@ -172,7 +172,7 @@ class QueryServiceReportTest {
     // ---- the policy --------------------------------------------------------------------------------------------------
 
     @ParameterizedTest
-    @EnumSource(value = QueryEntry.class, names = {"REPORT_PREVIEW", "REPORT_DATA"})
+    @EnumSource(value = QueryEntry.class, names = {"REPORT_PREVIEW", "REPORT_DATA", "REPORT_EXPORT"})
     void thePolicyRunsOnceOnSourceAndFilterAndItsRewriteReachesEveryStatement(QueryEntry entry) {
         executorStopsAt(0, rows(1, 1, 1));
         QueryPolicy policy = mock(QueryPolicy.class);

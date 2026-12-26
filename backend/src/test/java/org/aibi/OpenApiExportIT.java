@@ -89,6 +89,8 @@ class OpenApiExportIT {
     /** Its {@code value} is a raw {@link JsonNode}, to tell a missing value from {@code null}. */
     static final String CROSS_FILTER_SELECTION = "org.aibi.dashboard.DashboardRequests.CrossFilterSelectionInput";
 
+    private static final String XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
     @LocalServerPort
     int port;
 
@@ -139,6 +141,9 @@ class OpenApiExportIT {
         assertThat(api.at("/paths/~1api~1reports~1{id}~1publish/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1reports~1{id}~1unpublish/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1reports~1{id}~1render/post").isMissingNode()).isFalse();
+        JsonNode exportedFile = api.at("/paths/~1api~1reports~1{id}~1export/post/responses/200/content");
+        assertThat(exportedFile.propertyNames()).containsExactly(XLSX);
+        assertThat(exportedFile.get(XLSX).at("/schema/format").asString()).isEqualTo("binary");
         assertThat(api.at("/paths/~1api~1reports~1{id}~1parameters~1{parameterId}~1values/get").isMissingNode())
                 .isFalse();
         assertThat(api.at("/paths/~1api~1audit-logs/get").isMissingNode()).isFalse();
@@ -151,7 +156,7 @@ class OpenApiExportIT {
                 }
             }
         }
-        assertThat(operationCount).isEqualTo(64);
+        assertThat(operationCount).isEqualTo(65);
         for (Class<?> rows : List.of(QueryResult.class, PivotTotals.class)) {
             JsonNode cell = api.at("/components/schemas/" + rows.getName() + "/properties/rows/items/items/type");
             assertThat(cell.isArray()).as("%s cell type: %s", rows.getSimpleName(), cell).isTrue();
@@ -262,6 +267,15 @@ class OpenApiExportIT {
                     }
                 }
             };
+        }
+
+        /** springdoc takes a {@code byte[]} body for Base64 text; it is the file itself. */
+        @Bean
+        OpenApiCustomizer fileResponses() {
+            return api -> api.getPaths().values().stream().flatMap(path -> path.readOperations().stream())
+                    .flatMap(operation -> operation.getResponses().values().stream())
+                    .filter(response -> response.getContent() != null && response.getContent().containsKey(XLSX))
+                    .forEach(response -> response.getContent().get(XLSX).getSchema().setFormat("binary"));
         }
 
         /**

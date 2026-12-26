@@ -38,7 +38,7 @@ class RowLimitsTest {
 
     /** Every query of a report has {@code BI_QUERY_MAX_ROWS} as its limit. */
     @ParameterizedTest
-    @EnumSource(value = QueryEntry.class, names = {"REPORT_PREVIEW", "REPORT_DATA"})
+    @EnumSource(value = QueryEntry.class, names = {"REPORT_PREVIEW", "REPORT_DATA", "REPORT_EXPORT"})
     void reportsHaveNoDefault(QueryEntry entry) {
         assertThatThrownBy(() -> RowLimits.defaultFor(entry)).isInstanceOf(IllegalArgumentException.class);
     }
