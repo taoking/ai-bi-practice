@@ -13,6 +13,7 @@ import org.aibi.export.TabularMerge;
 import org.aibi.export.TabularNumberFormat;
 import org.aibi.export.TabularSheet;
 import org.aibi.export.TabularTimeGrain;
+import org.aibi.report.template.ReportTemplate.NumberFormat;
 
 /**
  * Turns a {@link ReportResult} into the input of {@code export}, and a report name into the header that names the
@@ -52,7 +53,7 @@ public final class ReportExportAdapter {
     }
 
     private static TabularCellStyle style(ReportResult.Style style) {
-        ReportResult.NumberFormat format = style.numberFormat();
+        NumberFormat format = style.numberFormat();
         return new TabularCellStyle(style.dataType(),
                 style.timeGrain() == null ? null : TabularTimeGrain.valueOf(style.timeGrain().name()),
                 format == null ? null : new TabularNumberFormat(

@@ -4,23 +4,30 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
 import java.io.ByteArrayInputStream;
+import java.math.BigDecimal;
 import java.net.URLDecoder;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
 import org.aibi.common.security.Role;
 import org.aibi.datasource.api.DatabaseKind;
+import org.aibi.export.ExcelExporter;
 import org.aibi.report.render.ReportSlots;
 import org.aibi.support.ApiClient;
 import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.ss.usermodel.HorizontalAlignment;
+import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFCell;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -84,6 +91,62 @@ class ReportExportIT extends SalesReportHttp {
         }
     }
 
+    /** The sample T2 with widths and formats set: down and right at once, the file as a reader opens it. */
+    @ParameterizedTest
+    @EnumSource(DatabaseKind.class)
+    void aCrosstabKeepsItsMergesWidthsAndFormatsInTheFile(DatabaseKind kind) throws Exception {
+        ObjectNode template = (ObjectNode) remapSample(sample("t2-crosstab.json").template(), sales(kind));
+        template.putArray("columnWidths").add(JSON.readTree("{\"column\":1,\"width\":140}"))
+                .add(JSON.readTree("{\"column\":3,\"width\":90}"));
+        for (JsonNode cell : template.get("cells")) {
+            String style = switch (cell.get("id").asString()) {
+                case "c-a1" -> "{\"align\":\"CENTER\"}";
+                case "c-c3" -> "{\"numberFormat\":{\"type\":\"PERCENT\",\"decimals\":1}}";
+                case "c-d5" -> "{\"numberFormat\":{\"type\":\"DECIMAL\",\"decimals\":2,\"grouping\":true}}";
+                default -> null;
+            };
+            if (style != null) {
+                ((ObjectNode) cell).set("style", JSON.readTree(style));
+            }
+        }
+        long report = createPublished(template);
+        ApiClient viewer = loginAs(insertUser(Role.VIEWER));
+
+        JsonNode rendered = json(viewer.send(post(report, "render", Map.of())), 200);
+        XSSFSheet sheet = sheet(export(viewer, report, Map.of()));
+
+        // Values, places and merged regions.
+        assertSameAsRendered(sheet, rendered);
+        assertThat(sheet.getMergedRegions()).extracting(CellRangeAddress::formatAsString).contains("A1:K1");
+        assertThat(sheet.getMergedRegions()).filteredOn(region -> region.getFirstRow() > 0).isNotEmpty()
+                .allSatisfy(region -> assertThat(region.getFirstColumn()).isZero())
+                .allSatisfy(region -> assertThat(region.getLastColumn()).isZero());
+        XSSFCell total = sheet.getRow(23).getCell(10);
+        assertThat(total.getNumericCellValue()).isEqualTo(7802233.5);
+
+        // Column C of the template is the 8 quarters.
+        for (int column = 0; column < 11; column++) {
+            int expected = column == 0 ? width(140) : column >= 2 && column <= 9 ? width(90)
+                    : ExcelExporter.DEFAULT_COLUMN_WIDTH;
+            assertThat(sheet.getColumnWidth(column)).as("width of column %d", column + 1).isEqualTo(expected);
+        }
+
+        DataFormatter formatter = new DataFormatter(Locale.ROOT);
+        assertThat(total.getCellStyle().getDataFormatString()).isEqualTo("#,##0.00");
+        assertThat(formatter.formatCellValue(total)).isEqualTo("7,802,233.50");
+        // A percentage stays the number it is, only shown a hundred times as large.
+        XSSFCell percent = sheet.getRow(2).getCell(2);
+        assertThat(percent.getCellStyle().getDataFormatString()).isEqualTo("0.0%");
+        assertThat(formatter.formatCellValue(percent)).isEqualTo(
+                BigDecimal.valueOf(percent.getNumericCellValue()).movePointRight(2).setScale(1).toPlainString() + "%");
+        assertThat(sheet.getRow(0).getCell(0).getCellStyle().getAlignment()).isEqualTo(HorizontalAlignment.CENTER);
+    }
+
+    /** As ExcelExporter sets it, from pixels to 1/256 of a character. */
+    private static int width(int pixels) {
+        return (int) Math.round(pixels * 36.57);
+    }
+
     private static Map<String, Object> averageByCity(SalesDataset sales) {
         Map<String, Long> fields = sales.fieldsByColumn();
         return Map.of("templateVersion", 1, "rowCount", 1, "columnCount", 2,
@@ -114,6 +177,13 @@ class ReportExportIT extends SalesReportHttp {
                 case "INTEGER", "DECIMAL" -> {
                     assertThat(actual.getCellType()).as(place).isEqualTo(CellType.NUMERIC);
                     assertThat(actual.getNumericCellValue()).as(place).isEqualTo(Double.parseDouble(value.asString()));
+                }
+                // Excel has no format for quarters: a text.
+                case String type when type.equals("DATE") && rendered.at(
+                        "/styles/" + expected.get("style").asInt() + "/timeGrain").asString("").equals("QUARTER") -> {
+                    LocalDate start = LocalDate.parse(value.asString());
+                    assertThat(actual.getStringCellValue()).as(place)
+                            .isEqualTo(start.getYear() + " Q" + (start.getMonthValue() / 3 + 1));
                 }
                 case "DATE" -> assertThat(actual.getLocalDateTimeCellValue().toLocalDate()).as(place)
                         .hasToString(value.asString());

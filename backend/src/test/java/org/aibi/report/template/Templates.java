@@ -62,7 +62,7 @@ public final class Templates {
         return samples(directory).stream().filter(s -> s.availableFrom() <= maxSprint).toList();
     }
 
-    static Sample sample(String directory, String file) {
+    public static Sample sample(String directory, String file) {
         return samples(directory).stream().filter(sample -> sample.name().equals(directory + "/" + file)).findFirst()
                 .orElseThrow();
     }
@@ -82,7 +82,7 @@ public final class Templates {
                 + "],'cells':[]}");
     }
 
-    static ReportTemplate normalized(JsonNode template) {
+    public static ReportTemplate normalized(JsonNode template) {
         return TemplateNormalizer.normalize(TemplateParser.parse(template));
     }
 

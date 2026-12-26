@@ -38,7 +38,7 @@ import tools.jackson.databind.JsonNode;
 /**
  * Renders a validated report template: resolves parameters, acquires {@link ReportSlots}, runs each source's
  * {@link QueryPlan} through {@link QueryService#runReport}, enriches {@code REPORT_DATA_INVALID} /
- * {@code REPORT_TOO_LARGE} with source and cell details, and lays out the result via {@link VerticalLayout}
+ * {@code REPORT_TOO_LARGE} with source and cell details, and lays out the result via {@link ReportLayout}
  * (架构 §2.15.4～§2.15.6). An export takes the same way and writes its file before the slots are given back.
  */
 @Component
@@ -127,7 +127,7 @@ public class ReportRenderer {
                 ReportRows rows = runSource(sourcePlan, template, datasets, ctx, genericErrors);
                 rowsBySource.put(sourcePlan.source().id(), rows);
             }
-            return finish.apply(resolved, VerticalLayout.layout(template, parents, plan, rowsBySource, datasets,
+            return finish.apply(resolved, ReportLayout.layout(template, parents, plan, rowsBySource, datasets,
                     textValues, properties.maxCells(), generatedAt));
         }
     }

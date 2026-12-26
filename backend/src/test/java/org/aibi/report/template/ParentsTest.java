@@ -3,9 +3,12 @@ package org.aibi.report.template;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.aibi.query.result.Aggregation;
+import org.aibi.query.result.TimeGrain;
 import org.aibi.query.spec.SortDirection;
 import org.aibi.report.template.Parents.Block;
 import org.aibi.report.template.ReportTemplate.Aggregate;
@@ -63,7 +66,12 @@ class ParentsTest {
 
         Parents parents = Parents.resolve(t);
 
-        assertThat(parents.leftParentIds())
+        Map<String, String> leftParents = new HashMap<>();
+        for (Cell cell : t.cells()) {
+            Cell parent = parents.leftParent(cell.id());
+            leftParents.put(cell.id(), parent == null ? null : parent.id());
+        }
+        assertThat(leftParents)
                 .containsEntry("a3", null)
                 .containsEntry("b3", "a3")
                 .containsEntry("c3", "b3")
@@ -182,15 +190,15 @@ class ParentsTest {
         assertThat(parents.anchors("d5")).extracting(Cell::id).containsExactly("a3");
         assertThat(parents.anchors("d6")).isEmpty();
 
-        Block blockA = parents.block("a3");
-        Block blockB = parents.block("b3");
-        assertThat(blockA.startRow()).isEqualTo(2);
-        assertThat(blockA.endRow()).isEqualTo(5);
-        assertThat(blockA.contains(4)).isTrue();
-        assertThat(blockB.startRow()).isEqualTo(3);
-        assertThat(blockB.endRow()).isEqualTo(3);
-        assertThat(parents.block("c3")).isNull();
-        assertThat(parents.blocks()).extracting(b -> b.expander().id()).containsExactly("a3", "b3");
+        Block blockA = parents.block(Axis.ROWS, "a3");
+        Block blockB = parents.block(Axis.ROWS, "b3");
+        assertThat(blockA.first()).isEqualTo(2);
+        assertThat(blockA.last()).isEqualTo(5);
+        assertThat(blockA.contains(4, 4)).isTrue();
+        assertThat(blockB.first()).isEqualTo(3);
+        assertThat(blockB.last()).isEqualTo(3);
+        assertThat(parents.block(Axis.ROWS, "c3")).isNull();
+        assertThat(parents.blocks(Axis.ROWS)).extracting(b -> b.expander().id()).containsExactly("a3", "b3");
     }
 
     @Test
@@ -205,5 +213,86 @@ class ParentsTest {
                 group("b1", 1, 2, new Parent(Mode.CELL, "a1")));
         assertThatThrownBy(() -> Parents.resolve(mutualCycle))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    // ---- up parents ---------------------------------------------------------------------------------
+
+    private static Cell right(String id, int row, int col, Parent upParent) {
+        return new Cell(id, row, col, null, null, Expand.RIGHT, Parent.AUTO, upParent, null,
+                new Group("s1", 102L, TimeGrain.QUARTER, SortDirection.ASC));
+    }
+
+    private static String upParent(Parents parents, String id) {
+        Cell parent = parents.upParent(id);
+        return parent == null ? null : parent.id();
+    }
+
+    @Test
+    void autoTakesNearestRightExpanderAboveInTheSameColumn() {
+        Parents parents = Parents.resolve(template(
+                right("c1", 1, 3, Parent.AUTO),
+                right("c2", 2, 3, Parent.AUTO),
+                agg("c4", 4, 3, Parent.AUTO),
+                agg("d4", 4, 4, Parent.AUTO),
+                text("c5", 5, 3, Parent.AUTO)));
+
+        assertThat(upParent(parents, "c1")).isNull();
+        assertThat(upParent(parents, "c2")).isEqualTo("c1");
+        assertThat(upParent(parents, "c4")).isEqualTo("c2");
+        assertThat(upParent(parents, "d4")).isNull();
+        assertThat(upParent(parents, "c5")).isEqualTo("c2");
+        assertThat(parents.anchors("c4")).extracting(Cell::id).containsExactly("c1", "c2");
+        assertThat(parents.block(Axis.COLUMNS, "c1").first()).isEqualTo(3);
+    }
+
+    @Test
+    void textFollowsTheUpParentOfTheNearestBoundCellBelow() {
+        Cell d4 = new Cell("d4", 4, 4, null, null, null, Parent.AUTO, new Parent(Mode.CELL, "c2"), null,
+                new Aggregate("s1", 110L, Aggregation.SUM));
+        Parents parents = Parents.resolve(template(
+                text("d1", 1, 4, Parent.AUTO),
+                right("c2", 2, 3, Parent.AUTO),
+                text("d2", 2, 4, Parent.AUTO),
+                text("d3", 3, 4, Parent.AUTO),
+                d4,
+                text("d5", 5, 4, Parent.AUTO)));
+
+        // d1 is above the parent of d4, d5 has nothing bound below.
+        assertThat(upParent(parents, "d1")).isNull();
+        assertThat(upParent(parents, "d2")).isEqualTo("c2");
+        assertThat(upParent(parents, "d3")).isEqualTo("c2");
+        assertThat(upParent(parents, "d5")).isNull();
+    }
+
+    @Test
+    void downExpandersAndValuesOfDetailsGetNoUpParentByDefault() {
+        Parents parents = Parents.resolve(template(
+                right("b1", 1, 2, Parent.AUTO),
+                right("c1", 1, 3, Parent.AUTO),
+                right("d1", 1, 4, Parent.AUTO),
+                detail("b3", 3, 2, Parent.AUTO),
+                value("c3", 3, 3, Parent.AUTO),
+                value("d4", 4, 4, Parent.AUTO)));
+
+        assertThat(upParent(parents, "b3")).isNull();
+        assertThat(upParent(parents, "c3")).isNull();
+        assertThat(upParent(parents, "d4")).isEqualTo("d1");
+        // Nor does a RIGHT expander get a left parent.
+        assertThat(parents.leftParent("c1")).isNull();
+    }
+
+    /** Only the top left corner of a merged cell counts for the defaults, all of it for the block. */
+    @Test
+    void mergedCellsWidenTheBlock() {
+        Parents parents = Parents.resolve(template(
+                new Cell("c1", 1, 3, 1, 2, Expand.RIGHT, Parent.AUTO, Parent.AUTO, null,
+                        new Group("s1", 102L, TimeGrain.QUARTER, SortDirection.ASC)),
+                agg("c2", 2, 3, Parent.AUTO),
+                agg("d2", 2, 4, Parent.AUTO)));
+
+        assertThat(upParent(parents, "c2")).isEqualTo("c1");
+        assertThat(upParent(parents, "d2")).isNull();
+        assertThat(parents.block(Axis.COLUMNS, "c1").first()).isEqualTo(3);
+        assertThat(parents.block(Axis.COLUMNS, "c1").last()).isEqualTo(4);
     }
 }

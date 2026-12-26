@@ -212,7 +212,7 @@ class TemplateValidatorTest {
                 group("c1", 1, 1, Parent.AUTO, F_DATE, TimeGrain.DAY),
                 group("c2", 2, 1, new Parent(Mode.NONE, null), F_DATETIME, TimeGrain.MONTH));
 
-        assertThat(TemplateValidator.validate(t, DATASETS).blocks()).hasSize(2);
+        assertThat(TemplateValidator.validate(t, DATASETS).blocks(Axis.ROWS)).hasSize(2);
     }
 
     @ParameterizedTest
@@ -601,5 +601,89 @@ class TemplateValidatorTest {
 
         assertThat(resolved.parameters().getFirst().valueType())
                 .isEqualTo(ReportTemplate.ParameterValueType.INTEGER);
+    }
+
+    // ---- both directions and merged cells: paths and messages; the rest is in the samples and the exhaustive test ---
+
+    private static Cell right(String id, int row, int col) {
+        return new Cell(id, row, col, Expand.RIGHT, Parent.AUTO,
+                new Group("s1", F_STRING, null, SortDirection.ASC));
+    }
+
+    private static Cell withUpParent(Cell c, Parent upParent) {
+        return new Cell(c.id(), c.row(), c.column(), c.rowSpan(), c.columnSpan(), c.expand(), c.leftParent(), upParent,
+                c.style(), c.content());
+    }
+
+    private static Cell merged(Cell c, int rows, int columns) {
+        return new Cell(c.id(), c.row(), c.column(), rows, columns, c.expand(), c.leftParent(), c.upParent(), c.style(),
+                c.content());
+    }
+
+    private static ReportProblem onlyProblem(Cell... cells) {
+        List<ReportProblem> problems = Templates.problems(() -> TemplateValidator.validate(ofCells(cells), DATASETS));
+        assertThat(problems).hasSize(1);
+        return problems.getFirst();
+    }
+
+    @Test
+    void crossParentPointsToTheParentWhenSetAndToTheCellWhenItOnlyStandsThere() {
+        ReportProblem set = onlyProblem(right("r", 1, 3),
+                withUpParent(group("g", 3, 1, Parent.AUTO, F_STRING2, null), new Parent(Mode.CELL, "r")));
+        assertThat(set).extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::relatedCellId)
+                .containsExactly("cells[1].upParent", ReportInvalidReason.CROSS_PARENT, "r");
+        assertThat(set.message()).startsWith("A3").contains("上父格");
+
+        ReportProblem standing = onlyProblem(right("r", 1, 3), group("g", 3, 3, Parent.AUTO, F_STRING2, null));
+        assertThat(standing).extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::relatedCellId)
+                .containsExactly("cells[1]", ReportInvalidReason.CROSS_PARENT, "r");
+        assertThat(standing.message()).startsWith("C3").contains("C1").contains("列");
+    }
+
+    @Test
+    void upParentsAreCheckedLikeLeftParents() {
+        ReportProblem direction = onlyProblem(group("g", 3, 1, Parent.AUTO, F_STRING2, null),
+                withUpParent(agg("a", 3, 2, Parent.AUTO, F_DECIMAL, Aggregation.SUM), new Parent(Mode.CELL, "g")));
+        assertThat(direction).extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::relatedCellId)
+                .containsExactly("cells[1].upParent", ReportInvalidReason.PARENT_DIRECTION, "g");
+        assertThat(direction.message()).contains("上父格").contains("向右");
+
+        assertThat(onlyProblem(withUpParent(right("r", 1, 3), new Parent(Mode.CELL, "r"))))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly("cells[0].upParent", ReportInvalidReason.PARENT_CYCLE);
+
+        ReportProblem required = onlyProblem(right("r", 1, 3),
+                withUpParent(agg("a", 3, 3, Parent.AUTO, F_DECIMAL, Aggregation.SUM), new Parent(Mode.NONE, null)));
+        assertThat(required).extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::relatedCellId)
+                .containsExactly("cells[1].upParent", ReportInvalidReason.PARENT_REQUIRED, "r");
+    }
+
+    @Test
+    void mergedCellMayContainABlockOrBeInItButNotCrossIt() {
+        Cell g = group("g", 2, 1, Parent.AUTO, F_STRING, null);
+        Cell under = text("under", 3, 1, new Parent(Mode.CELL, "g"));
+
+        ReportProblem crossing = onlyProblem(g, under, merged(text("m", 3, 3, new Parent(Mode.NONE, null)), 2, 1));
+        assertThat(crossing).extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::relatedCellId)
+                .containsExactly("cells[2]", ReportInvalidReason.MERGE_CROSSES_BLOCK, "g");
+        assertThat(crossing.message()).startsWith("C3").contains("A2");
+
+        Cell total = agg("m", 1, 3, new Parent(Mode.NONE, null), F_DECIMAL, Aggregation.SUM);
+        TemplateValidator.validate(ofCells(g, under, merged(total, 4, 1)), DATASETS);
+        // The same without the merge around the block needs a parent.
+        assertThat(onlyProblem(g, under, agg("m", 2, 3, new Parent(Mode.NONE, null), F_DECIMAL, Aggregation.SUM))
+                .reason()).isEqualTo(ReportInvalidReason.PARENT_REQUIRED);
+    }
+
+    @Test
+    void resolvingTheTypesOfParametersKeepsTheColumnWidths() {
+        ReportTemplate parsed = Templates.normalized(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,'columnWidths':[{'column':1,'width':90}],
+                 'parameters':[{'id':'p','name':'数量','type':'SINGLE_SELECT',
+                                'optionSource':{'datasetId':1,'fieldId':109}}],
+                 'sources':[],'cells':[]}"""));
+
+        assertThat(TemplateValidator.resolveParameterValueTypes(parsed, DATASETS).columnWidths())
+                .containsExactly(new ReportTemplate.ColumnWidth(1, 90));
     }
 }

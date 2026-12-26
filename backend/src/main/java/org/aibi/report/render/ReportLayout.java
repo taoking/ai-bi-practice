@@ -1,0 +1,222 @@
+package org.aibi.report.render;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+import org.aibi.common.error.ApiException;
+import org.aibi.common.type.DataType;
+import org.aibi.query.result.ReportRows;
+import org.aibi.query.result.TimeGrain;
+import org.aibi.query.spi.DatasetLookup;
+import org.aibi.report.render.AxisLayout.Placement;
+import org.aibi.report.render.AxisLayout.Slot;
+import org.aibi.report.render.ReportResult.Style;
+import org.aibi.report.template.Axis;
+import org.aibi.report.template.Parents;
+import org.aibi.report.template.ReportTemplate;
+import org.aibi.report.template.ReportTemplate.Aggregate;
+import org.aibi.report.template.ReportTemplate.Bound;
+import org.aibi.report.template.ReportTemplate.Cell;
+import org.aibi.report.template.ReportTemplate.CellStyle;
+import org.aibi.report.template.ReportTemplate.ColumnWidth;
+import org.aibi.report.template.ReportTemplate.Detail;
+import org.aibi.report.template.ReportTemplate.Group;
+import org.aibi.report.template.ReportTemplate.Source;
+import org.aibi.report.template.ReportTemplate.Text;
+import org.aibi.report.template.ReportTemplate.Value;
+import org.aibi.report.template.ReportTooLargeDetails;
+import org.aibi.report.template.ReportTooLargeDetails.Limit;
+
+/**
+ * Lays a report out in both directions (CR-008 §3.3, §3.4, 架构 §2.15.5): {@link AxisLayout} gives the rows and the columns
+ * of every cell, and a cell appears once for each of its row copies in each of its column copies.
+ *
+ * <p>The size is known before any cell of the result is made, so what is too large fails with 422
+ * {@code REPORT_TOO_LARGE} first: {@code RESULT_COLUMNS}, then {@code RESULT_CELLS}, then {@code RESULT_TEXT_LENGTH}.
+ */
+public final class ReportLayout {
+
+    /** Maximum columns in a rendered report (openapi {@code ReportTooLargeDetails.RESULT_COLUMNS}). */
+    public static final int MAX_RESULT_COLUMNS = 200;
+
+    private static final Comparator<ReportResult.Cell> RESULT_ORDER = Comparator
+            .comparingInt(ReportResult.Cell::row)
+            .thenComparingInt(ReportResult.Cell::column);
+
+    private ReportLayout() {
+    }
+
+    /**
+     * Lays out a validated template with what its queries returned.
+     *
+     * @param rowsBySource by source ID, for every source of {@code plan}
+     * @param textValues   by cell ID: the text of each {@code TEXT} cell with {@code parts}
+     * @throws ApiException 422 {@code REPORT_TOO_LARGE}
+     */
+    static ReportResult layout(ReportTemplate template, Parents parents, QueryPlan plan,
+            Map<String, ReportRows> rowsBySource, Map<Long, DatasetLookup.Dataset> datasets,
+            Map<String, String> textValues, int maxCells, Instant generatedAt) {
+        return layout(template, parents, ReportRowsData.from(plan, rowsBySource), datasets, textValues, maxCells,
+                generatedAt);
+    }
+
+    static ReportResult layout(ReportTemplate template, Parents parents, LayoutData data,
+            Map<Long, DatasetLookup.Dataset> datasets, Map<String, String> textValues, int maxCells,
+            Instant generatedAt) {
+        Objects.requireNonNull(generatedAt, "generatedAt");
+        if (maxCells < 1) {
+            throw new IllegalArgumentException("maxCells must be >= 1");
+        }
+
+        Map<Axis, AxisLayout> axes = AxisLayout.of(template, parents);
+        int columnCount = axes.get(Axis.COLUMNS).measure(data, MAX_RESULT_COLUMNS,
+                () -> ReportTooLargeDetails.exception(Limit.RESULT_COLUMNS, MAX_RESULT_COLUMNS,
+                        "报表结果超过 " + MAX_RESULT_COLUMNS + " 列上限，请缩小范围"));
+        // Rows × columns stays within maxCells exactly when the rows stay within the quotient; nothing can overflow.
+        int rowCount = axes.get(Axis.ROWS).measure(data, maxCells / columnCount,
+                () -> ReportTooLargeDetails.exception(Limit.RESULT_CELLS, maxCells,
+                        "报表结果超过 " + maxCells + " 格上限，请缩小筛选范围"));
+        Placement columns = axes.get(Axis.COLUMNS).place(data, columnCount);
+        Placement rows = axes.get(Axis.ROWS).place(data, rowCount);
+
+        checkTextLength(template, rows, columns, textValues);
+
+        Map<String, Style> cellStyles = resolveCellStyles(template, datasets);
+        Map<Style, Integer> styles = new LinkedHashMap<>();
+        List<ReportResult.Cell> cells = new ArrayList<>();
+        List<Cell> byPosition = template.cells().stream()
+                .sorted(Comparator.comparingInt(Cell::row).thenComparingInt(Cell::column)).toList();
+        for (Cell cell : byPosition) {
+            for (Slot row : rows.slots().getOrDefault(cell.id(), List.of())) {
+                for (Slot column : columns.slots().getOrDefault(cell.id(), List.of())) {
+                    int style = styles.computeIfAbsent(cellStyles.get(cell.id()), ignored -> styles.size());
+                    cells.add(new ReportResult.Cell(row.start(), column.start(), span(row), span(column),
+                            evaluate(cell, row, column, data, textValues), style));
+                }
+            }
+        }
+        cells.sort(RESULT_ORDER);
+        return new ReportResult(rowCount, columnCount, columnWidths(template, columns), cells,
+                List.copyOf(styles.keySet()), List.of(), generatedAt);
+    }
+
+    private static Integer span(Slot slot) {
+        return slot.size() >= 2 ? slot.size() : null;
+    }
+
+    /** Every copy of an interpolated text counts, a merged cell once (架构 §2.15.4). */
+    private static void checkTextLength(ReportTemplate template, Placement rows, Placement columns,
+            Map<String, String> textValues) {
+        ResultTextBudget budget = new ResultTextBudget();
+        for (Cell cell : template.cells()) {
+            if (cell.content() instanceof Text text && !text.parts().isEmpty()) {
+                long copies = (long) rows.slots().getOrDefault(cell.id(), List.of()).size()
+                        * columns.slots().getOrDefault(cell.id(), List.of()).size();
+                budget.add(copies * textOf(cell, text, textValues).length());
+            }
+        }
+    }
+
+    /** {@code null} without any width set, then every column has the default one. */
+    private static List<Integer> columnWidths(ReportTemplate template, Placement columns) {
+        if (template.columnWidths().isEmpty()) {
+            return null;
+        }
+        Map<Integer, Integer> widthByTemplateColumn = new HashMap<>();
+        for (ColumnWidth width : template.columnWidths()) {
+            widthByTemplateColumn.put(width.column(), width.width());
+        }
+        return Arrays.stream(columns.templateLines()).mapToObj(widthByTemplateColumn::get).toList();
+    }
+
+    // ---- values ------------------------------------------------------------------------------------
+
+    private static Object evaluate(Cell cell, Slot row, Slot column, LayoutData data, Map<String, String> textValues) {
+        return switch (cell.content()) {
+            case Text text -> textOf(cell, text, textValues);
+            case Group ignored -> {
+                int[] numbers = groupNumbers(row, column);
+                yield data.groupValue(cell.id(), numbers[numbers.length - 1]);
+            }
+            case Detail ignored -> data.detailColumnValue(row.detailId(), row.detailRow(), cell.id());
+            case Value ignored -> row.detailId() != null
+                    ? data.detailColumnValue(row.detailId(), row.detailRow(), cell.id())
+                    : data.uniqueValue(cell.id(), groupNumbers(row, column));
+            case Aggregate agg -> data.aggregateValue(cell.id(), agg.aggregation(), groupNumbers(row, column));
+        };
+    }
+
+    /** In the order of the {@code groupKeys} of the queries: the anchors along the rows, then along the columns. */
+    private static int[] groupNumbers(Slot row, Slot column) {
+        int[] ofRow = row.groupNumbers();
+        int[] ofColumn = column.groupNumbers();
+        int[] all = Arrays.copyOf(ofRow, ofRow.length + ofColumn.length);
+        System.arraycopy(ofColumn, 0, all, ofRow.length, ofColumn.length);
+        return all;
+    }
+
+    /** @throws IllegalStateException when the text of a cell with {@code parts} was not interpolated: a bug, 500 */
+    private static String textOf(Cell cell, Text text, Map<String, String> textValues) {
+        if (text.parts().isEmpty()) {
+            return text.text();
+        }
+        String interpolated = textValues.get(cell.id());
+        if (interpolated == null) {
+            throw new IllegalStateException("Missing interpolated text of cell " + cell.id());
+        }
+        return interpolated;
+    }
+
+    // ---- styles ------------------------------------------------------------------------------------
+
+    private static Map<String, Style> resolveCellStyles(ReportTemplate template,
+            Map<Long, DatasetLookup.Dataset> datasets) {
+        Map<String, Map<Long, DatasetLookup.Field>> fieldsBySource = new HashMap<>(template.sources().size() * 2);
+        for (Source source : template.sources()) {
+            DatasetLookup.Dataset ds = datasets.get(source.datasetId());
+            if (ds != null) {
+                Map<Long, DatasetLookup.Field> fieldMap = new HashMap<>(ds.fields().size() * 2);
+                for (DatasetLookup.Field f : ds.fields()) {
+                    fieldMap.put(f.id(), f);
+                }
+                fieldsBySource.put(source.id(), fieldMap);
+            }
+        }
+        Map<String, Style> result = new HashMap<>(template.cells().size() * 2);
+        for (Cell cell : template.cells()) {
+            result.put(cell.id(), switch (cell.content()) {
+                case Text ignored -> style(cell, DataType.STRING, null);
+                case Group g -> g.timeGrain() != null
+                        ? style(cell, DataType.DATE, g.timeGrain())
+                        : style(cell, fieldType(fieldsBySource, g), null);
+                case Detail d -> style(cell, fieldType(fieldsBySource, d), null);
+                case Value v -> style(cell, fieldType(fieldsBySource, v), null);
+                case Aggregate a -> style(cell, a.aggregation().resultType(fieldType(fieldsBySource, a)), null);
+            });
+        }
+        return result;
+    }
+
+    private static Style style(Cell cell, DataType dataType, TimeGrain timeGrain) {
+        CellStyle style = cell.style();
+        return style == null ? new Style(dataType, timeGrain)
+                : new Style(dataType, timeGrain, style.numberFormat(), style.align());
+    }
+
+    private static DataType fieldType(Map<String, Map<Long, DatasetLookup.Field>> fieldsBySource, Bound bound) {
+        Map<Long, DatasetLookup.Field> fields = fieldsBySource.get(bound.sourceId());
+        DatasetLookup.Field field = fields == null ? null : fields.get(bound.fieldId());
+        if (field == null) {
+            throw new IllegalArgumentException(
+                    "Missing field " + bound.fieldId() + " in source " + bound.sourceId());
+        }
+        return field.dataType();
+    }
+}

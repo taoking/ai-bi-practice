@@ -80,6 +80,28 @@ class ReportTemplateJsonTest {
         assertOnlySprint1Keys(write(Templates.normalized(sent)));
     }
 
+    /** What Sprint 2 added, sent but saying nothing, leaves every sample as it is without. */
+    @Test
+    void unusedNewFieldsAreNotWritten() {
+        for (Templates.Sample sample : Templates.samples("valid", 1)) {
+            JsonNode expected = write(Templates.normalized(sample.template()));
+            ObjectNode sent = sample.template().deepCopy();
+            sent.putArray("parameters");
+            sent.putArray("columnWidths");
+            int i = 0;
+            for (JsonNode node : sent.get("cells")) {
+                ObjectNode cell = ((ObjectNode) node).put("rowSpan", 1).put("columnSpan", 1);
+                cell.putObject("upParent").put("mode", "AUTO");
+                ObjectNode style = cell.putObject("style");
+                if (i++ % 2 == 0) {
+                    style.putObject("numberFormat").put("type", "AUTO").put("grouping", true);
+                }
+            }
+
+            assertThat(write(Templates.normalized(sent))).as(sample.name()).isEqualTo(expected);
+        }
+    }
+
     /** Stored before there were parameters, or written now without any: the same template either way. */
     @Test
     void readsATemplateWithoutTheNewKeys() {
@@ -105,6 +127,34 @@ class ReportTemplateJsonTest {
         JsonNode written = write(template);
         assertThat(written).isEqualTo(sent);
         assertThat(Templates.normalized(written)).isEqualTo(template);
+    }
+
+    @Test
+    void widthsSpansUpParentsAndStylesAreWrittenAndReadAgain() {
+        ObjectNode sent = Templates.json("""
+                {'templateVersion':1,'rowCount':3,'columnCount':3,
+                 'columnWidths':[{'column':1,'width':40},{'column':3,'width':120}],
+                 'sources':[{'id':'s1','name':'订单','datasetId':1,'filters':[]}],
+                 'cells':[
+                   {'id':'g','row':1,'column':2,'columnSpan':2,'expand':'RIGHT','leftParent':{'mode':'AUTO'},
+                    'content':{'type':'GROUP','sourceId':'s1','fieldId':10,'direction':'ASC'}},
+                   {'id':'t','row':2,'column':1,'rowSpan':2,'leftParent':{'mode':'AUTO'},'upParent':{'mode':'NONE'},
+                    'style':{'align':'CENTER'},'content':{'type':'TEXT','text':'x'}},
+                   {'id':'a','row':2,'column':3,'leftParent':{'mode':'AUTO'},'upParent':{'mode':'CELL','cellId':'g'},
+                    'style':{'numberFormat':{'type':'DECIMAL','decimals':0,'grouping':false},'align':'LEFT'},
+                    'content':{'type':'AGGREGATE','sourceId':'s1','fieldId':13,'aggregation':'SUM'}},
+                   {'id':'b','row':3,'column':3,'leftParent':{'mode':'AUTO'},'upParent':{'mode':'CELL','cellId':'g'},
+                    'style':{'numberFormat':{'type':'PERCENT'}},
+                    'content':{'type':'AGGREGATE','sourceId':'s1','fieldId':13,'aggregation':'AVG'}}]}""");
+        ReportTemplate template = Templates.normalized(sent);
+
+        assertThat(write(template)).isEqualTo(sent);
+        assertThat(Templates.normalized(write(template))).isEqualTo(template);
+
+        // Widths by column, whatever the order sent.
+        ObjectNode reversed = sent.deepCopy();
+        reversed.putArray("columnWidths").add(sent.at("/columnWidths/1")).add(sent.at("/columnWidths/0"));
+        assertThat(Templates.normalized(reversed)).isEqualTo(template);
     }
 
     /** Through text, as it goes into and comes out of the database. */

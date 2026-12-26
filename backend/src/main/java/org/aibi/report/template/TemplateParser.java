@@ -4,10 +4,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -16,10 +14,14 @@ import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.query.spec.FilterOperator;
 import org.aibi.query.spec.SortDirection;
+import org.aibi.report.template.ReportTemplate.CellStyle;
+import org.aibi.report.template.ReportTemplate.ColumnWidth;
 import org.aibi.report.template.ReportTemplate.DateOffset;
 import org.aibi.report.template.ReportTemplate.DateOffsetUnit;
 import org.aibi.report.template.ReportTemplate.FixedDefault;
 import org.aibi.report.template.ReportTemplate.LiteralPart;
+import org.aibi.report.template.ReportTemplate.NumberFormat;
+import org.aibi.report.template.ReportTemplate.NumberFormatType;
 import org.aibi.report.template.ReportTemplate.OptionSource;
 import org.aibi.report.template.ReportTemplate.Parameter;
 import org.aibi.report.template.ReportTemplate.ParameterDefault;
@@ -29,6 +31,7 @@ import org.aibi.report.template.ReportTemplate.ParameterValueType;
 import org.aibi.report.template.ReportTemplate.Parent;
 import org.aibi.report.template.ReportTemplate.RelativeDefault;
 import org.aibi.report.template.ReportTemplate.RelativePreset;
+import org.aibi.report.template.ReportTemplate.TextAlign;
 import org.aibi.report.template.ReportTemplate.TextPart;
 import org.aibi.report.template.ReportTooLargeDetails.Limit;
 
@@ -63,6 +66,7 @@ public final class TemplateParser {
 
     private final JsonNode root;
     private final Scope template = new Scope("模板", null, null, ReportInvalidDetails.MAX_PROBLEMS);
+    private final Scope columnWidths = new Scope("列宽", null, null, ReportInvalidDetails.MAX_PROBLEMS);
     private final List<Scope> parameterScopes = new ArrayList<>();
     private final List<Scope> sourceScopes = new ArrayList<>();
     private final List<CellScope> cellScopes = new ArrayList<>();
@@ -131,26 +135,59 @@ public final class TemplateParser {
 
     private ReportTemplate read() {
         Item item = new Item(template, root, "");
-        item.refuseUnknownFields("templateVersion", "rowCount", "columnCount", "parameters", "sources", "cells");
+        item.refuseUnknownFields("templateVersion", "rowCount", "columnCount", "parameters", "columnWidths", "sources",
+                "cells");
         if (!root.has("templateVersion")) {
             item.invalid("templateVersion", "缺少 templateVersion");
         }
         Integer rowCount = item.positiveInt("rowCount");
         Integer columnCount = item.positiveInt("columnCount");
+        List<ColumnWidth> widths = readColumnWidths(columnCount);
         List<Parameter> parameters = readParameters(item);
         List<ReportTemplate.Source> sources = readSources(item);
         List<ReportTemplate.Cell> cells = readCells(item, rowCount, columnCount);
 
         List<ReportProblem> problems = new ArrayList<>(template.problems);
+        problems.addAll(columnWidths.problems);
         parameterScopes.forEach(scope -> problems.addAll(scope.problems));
         sourceScopes.forEach(scope -> problems.addAll(scope.problems));
         cellScopes.stream()
-                .sorted(Comparator.comparingInt((CellScope scope) -> scope.row).thenComparingInt(scope -> scope.column))
+                .sorted(CellScope.BY_POSITION)
                 .forEach(scope -> problems.addAll(scope.problems));
         if (!problems.isEmpty()) {
             throw ReportInvalidDetails.exception(problems);
         }
-        return new ReportTemplate(ReportTemplate.VERSION, rowCount, columnCount, parameters, sources, cells);
+        return new ReportTemplate(ReportTemplate.VERSION, rowCount, columnCount, parameters, widths, sources, cells);
+    }
+
+    private List<ColumnWidth> readColumnWidths(Integer columnCount) {
+        Item parent = new Item(columnWidths, root, "");
+        JsonNode array = parent.array("columnWidths", false);
+        if (array == null) {
+            return List.of();
+        }
+        if (array.size() > MAX_COLUMNS) {
+            parent.invalid("columnWidths", "最多设置 " + MAX_COLUMNS + " 列");
+        }
+        List<ColumnWidth> widths = new ArrayList<>();
+        Set<Integer> columns = new HashSet<>();
+        for (Item item : parent.items("columnWidths")) {
+            item.refuseUnknownFields("column", "width");
+            Integer column = item.intBetween("column", 1, MAX_COLUMNS, true);
+            Integer width = item.intBetween("width", ColumnWidth.MIN_WIDTH, ColumnWidth.MAX_WIDTH, true);
+            if (column != null && !columns.add(column)) {
+                columnWidths.add(item.at("column"), ReportInvalidReason.DUPLICATE,
+                        "第 " + column + " 列的列宽设置了两次，请删掉一个");
+            }
+            if (column != null && columnCount != null && column > columnCount) {
+                columnWidths.add(item.at("column"), ReportInvalidReason.OUT_OF_GRID,
+                        "列宽设置在第 " + column + " 列，超出了模板的 " + columnCount + " 列");
+            }
+            if (column != null && width != null) {
+                widths.add(new ColumnWidth(column, width));
+            }
+        }
+        return widths;
     }
 
     private enum DefaultMode { FIXED, RELATIVE }
@@ -379,7 +416,7 @@ public final class TemplateParser {
         }
         List<ReportTemplate.Cell> cells = new ArrayList<>();
         Set<String> ids = new HashSet<>();
-        Map<String, CellScope> positions = new HashMap<>();
+        List<CellScope> placed = new ArrayList<>();
         for (int i = 0; i < array.size(); i++) {
             JsonNode node = array.get(i);
             CellScope scope = CellScope.of(node, i);
@@ -389,24 +426,35 @@ public final class TemplateParser {
             if (item == null) {
                 continue;
             }
-            item.refuseUnknownFields("id", "row", "column", "expand", "leftParent", "content");
+            item.refuseUnknownFields("id", "row", "column", "rowSpan", "columnSpan", "expand", "leftParent", "upParent",
+                    "style", "content");
             item.itemId("id");
             Integer row = item.positiveInt("row");
             Integer column = item.positiveInt("column");
+            Integer rowSpan = item.intBetween("rowSpan", 1, MAX_ROWS, false);
+            Integer columnSpan = item.intBetween("columnSpan", 1, MAX_COLUMNS, false);
             ReportTemplate.Expand expand = item.enumValue("expand", ReportTemplate.Expand.class, false);
-            Parent leftParent = readParent(item);
+            Parent leftParent = readParent(item, Axis.ROWS);
+            Parent upParent = readParent(item, Axis.COLUMNS);
+            CellStyle style = readStyle(item);
             ReportTemplate.Content content = readContent(item);
 
             if (scope.cellId != null && !ids.add(scope.cellId)) {
                 scope.add(item.at("id"), ReportInvalidReason.DUPLICATE, scope.label + " 和另一个格子的 ID 相同");
             }
             if (row != null && column != null) {
-                CellScope other = positions.putIfAbsent(row + ":" + column, scope);
+                scope.lastRow = (long) row + (rowSpan == null ? 1 : rowSpan) - 1;
+                scope.lastColumn = (long) column + (columnSpan == null ? 1 : columnSpan) - 1;
+                CellScope other = firstOverlapping(scope, placed);
+                placed.add(scope);
                 if (other != null) {
-                    scope.add(item.at(""), ReportInvalidReason.DUPLICATE, scope.label + " 有两个格子，请删掉一个",
-                            other.cellId);
+                    boolean samePlace = other.row == scope.row && other.column == scope.column;
+                    scope.add(item.at(""), ReportInvalidReason.DUPLICATE, samePlace
+                            ? scope.label + " 有两个格子，请删掉一个"
+                            : scope.label + " 和 " + other.label + " 占的位置重叠，请移开或取消合并", other.cellId);
                 }
-                if (rowCount != null && columnCount != null && (row > rowCount || column > columnCount)) {
+                if (rowCount != null && columnCount != null
+                        && (scope.lastRow > rowCount || scope.lastColumn > columnCount)) {
                     scope.add(item.at(""), ReportInvalidReason.OUT_OF_GRID, scope.label + " 超出了模板的 " + rowCount
                             + " 行 " + columnCount + " 列");
                 }
@@ -417,26 +465,78 @@ public final class TemplateParser {
                         scope.label + " 用的数据来源不存在，请重新选择");
             }
             if (scope.problems.isEmpty()) {
-                cells.add(new ReportTemplate.Cell(scope.cellId, row, column, expand, leftParent, content));
+                cells.add(new ReportTemplate.Cell(scope.cellId, row, column, rowSpan, columnSpan, expand, leftParent,
+                        upParent, style, content));
             }
-            scope.parentId = leftParent == null ? null : leftParent.cellId();
+            scope.leftParentId = leftParent == null ? null : leftParent.cellId();
+            scope.upParentId = upParent == null ? null : upParent.cellId();
         }
         // The parent may come later in the list.
         for (int i = 0; allCellIdsKnown && i < cellScopes.size(); i++) {
             CellScope scope = cellScopes.get(i);
-            if (scope.parentId != null && !ids.contains(scope.parentId)) {
-                scope.add("cells[" + i + "].leftParent.cellId", ReportInvalidReason.PARENT_NOT_FOUND,
-                        scope.label + " 的左父格不存在，请重新选择");
+            for (Axis axis : Axis.values()) {
+                String parentId = axis == Axis.ROWS ? scope.leftParentId : scope.upParentId;
+                if (parentId != null && !ids.contains(parentId)) {
+                    scope.add("cells[" + i + "]." + axis.parentKey() + ".cellId", ReportInvalidReason.PARENT_NOT_FOUND,
+                            scope.label + " 的" + axis.parentLabel() + "不存在，请重新选择");
+                }
             }
         }
         return cells;
     }
 
-    private static Parent readParent(Item cell) {
-        if (!cell.node.has("leftParent")) {
+    /** The first by row and column of the cells read before that cover a place this one covers too, or {@code null}. */
+    private static CellScope firstOverlapping(CellScope cell, List<CellScope> before) {
+        CellScope first = null;
+        for (CellScope other : before) {
+            if (other.row <= cell.lastRow && cell.row <= other.lastRow && other.column <= cell.lastColumn
+                    && cell.column <= other.lastColumn && (first == null || CellScope.BY_POSITION.compare(other, first) < 0)) {
+                first = other;
+            }
+        }
+        return first;
+    }
+
+    private static CellStyle readStyle(Item cell) {
+        if (!cell.node.has("style")) {
             return null;
         }
-        Item item = Item.of(cell.scope, cell.node.get("leftParent"), cell.at("leftParent"));
+        Item item = Item.of(cell.scope, cell.node.get("style"), cell.at("style"));
+        if (item == null) {
+            return null;
+        }
+        item.refuseUnknownFields("numberFormat", "align");
+        TextAlign align = item.enumValue("align", TextAlign.class, false);
+        return new CellStyle(readNumberFormat(item), align);
+    }
+
+    private static NumberFormat readNumberFormat(Item style) {
+        if (!style.node.has("numberFormat")) {
+            return null;
+        }
+        Item item = Item.of(style.scope, style.node.get("numberFormat"), style.at("numberFormat"));
+        if (item == null) {
+            return null;
+        }
+        item.refuseUnknownFields("type", "decimals", "grouping");
+        NumberFormatType type = item.enumValue("type", NumberFormatType.class, true);
+        Integer decimals = item.intBetween("decimals", 0, NumberFormat.MAX_DECIMALS, false);
+        Boolean grouping = item.optionalBoolean("grouping");
+        if (type == null) {
+            return null;
+        }
+        if ((type == NumberFormatType.AUTO || type == NumberFormatType.INTEGER) && item.node.has("decimals")) {
+            item.invalid("decimals", "只有小数和百分比格式可以设置小数位数");
+        }
+        return new NumberFormat(type, decimals, grouping);
+    }
+
+    private static Parent readParent(Item cell, Axis axis) {
+        String key = axis.parentKey();
+        if (!cell.node.has(key)) {
+            return null;
+        }
+        Item item = Item.of(cell.scope, cell.node.get(key), cell.at(key));
         if (item == null) {
             return null;
         }
@@ -614,9 +714,16 @@ public final class TemplateParser {
     /** Keeps the first problem only. Its row and column order it, last when they cannot be read. */
     private static final class CellScope extends Scope {
 
+        static final Comparator<CellScope> BY_POSITION = Comparator.comparingInt((CellScope scope) -> scope.row)
+                .thenComparingInt(scope -> scope.column);
+
         final int row;
         final int column;
-        String parentId;
+        /** Inclusive; set once the place is known. */
+        long lastRow;
+        long lastColumn;
+        String leftParentId;
+        String upParentId;
 
         private CellScope(String label, String cellId, int row, int column) {
             super(label, cellId, null, 1);
@@ -709,6 +816,22 @@ public final class TemplateParser {
                 invalid(key, node.has(key) ? key + " 必须是正整数" : "缺少 " + key);
             }
             return value;
+        }
+
+        /** {@code null} also when it is left out and not required. */
+        Integer intBetween(String key, int min, int max, boolean required) {
+            if (!node.has(key)) {
+                if (required) {
+                    invalid(key, "缺少 " + key);
+                }
+                return null;
+            }
+            Long value = integer(node.get(key));
+            if (value == null || value < min || value > max) {
+                invalid(key, key + " 必须是 " + min + "～" + max + " 的整数");
+                return null;
+            }
+            return value.intValue();
         }
 
         <E extends Enum<E>> E enumValue(String key, Class<E> type, boolean required) {

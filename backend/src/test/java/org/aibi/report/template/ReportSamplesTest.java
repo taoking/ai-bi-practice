@@ -9,7 +9,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.function.Function;
 
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.render.ParameterResolver;
@@ -20,7 +20,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The shared samples in docs/03-设计/report-samples against steps 1 to 7 (excluding step 3 dataset existence):
@@ -28,28 +27,15 @@ import tools.jackson.databind.node.ObjectNode;
  */
 class ReportSamplesTest {
 
-    /**
-     * Sprint 1 samples plus pure parameter samples unlocked in #560. Horizontal expand / manual merge / columnWidths /
-     * numberFormat samples remain gated until #563.
-     */
-    private static final int SUPPORTED_SPRINT = 1;
-    private static final Set<String> UNLOCKED_S2_VALID = Set.of("valid/parameter-date-offset.json");
-    private static final Set<String> UNLOCKED_S2_INVALID = Set.of(
-            "invalid/parameter-not-found.json",
-            "invalid/parameter-type-mismatch.json",
-            "invalid/offset-not-allowed.json");
+    private static final int SUPPORTED_SPRINT = 2;
     private static final Map<Long, DatasetLookup.Dataset> DATASETS = Templates.fixtureDatasets();
 
     static List<Sample> valid() {
-        return Templates.samples("valid").stream()
-                .filter(s -> s.availableFrom() <= SUPPORTED_SPRINT || UNLOCKED_S2_VALID.contains(s.name()))
-                .toList();
+        return Templates.samples("valid", SUPPORTED_SPRINT);
     }
 
     static List<Sample> invalid() {
-        return Templates.samples("invalid").stream()
-                .filter(s -> s.availableFrom() <= SUPPORTED_SPRINT || UNLOCKED_S2_INVALID.contains(s.name()))
-                .toList();
+        return Templates.samples("invalid", SUPPORTED_SPRINT);
     }
 
     static List<Sample> planned() {
@@ -58,32 +44,22 @@ class ReportSamplesTest {
 
     @Test
     void thereAreSamplesOfEachKind() {
-        assertThat(valid()).hasSizeGreaterThanOrEqualTo(8);
-        assertThat(invalid()).hasSizeGreaterThanOrEqualTo(28);
-        assertThat(Templates.samples("valid")).hasSizeGreaterThanOrEqualTo(13);
-        assertThat(Templates.samples("invalid")).hasSizeGreaterThanOrEqualTo(40);
+        assertThat(valid()).hasSizeGreaterThanOrEqualTo(13);
+        assertThat(invalid()).hasSizeGreaterThanOrEqualTo(40);
         assertThat(planned()).isNotEmpty();
     }
 
-    /** Valid samples pass all checks, match {@code expect.leftParents}, {@code expect.datasetIds} and {@code queryCount}. */
+    /** Valid samples pass all checks, match the parents, {@code datasetIds} and {@code queryCount} of {@code expect}. */
     @ParameterizedTest
     @MethodSource("valid")
     void validSamplesPassAndMatchExpectedParentsAndQueryCount(Sample sample) {
         assertValidSample(sample.template(), sample.expect());
     }
 
-    /**
-     * {@code valid/t1-with-parameter.json} also includes {@code c-a1.columnSpan = 5} (pending #563). Stripping only
-     * that field validates all parameter definitions, {@code datasetIds = [1, 2]}, parents, query count and default
-     * title interpolation.
-     */
     @Test
-    void t1WithParameterSampleMatchesParametersUsageParentsQueryCountAndDefaultTitle() {
+    void t1WithParameterSampleReadsItsOptionsAndInterpolatesTheTitle() {
         Sample sample = Templates.sample("valid", "t1-with-parameter.json");
-        ObjectNode copy = sample.template().deepCopy();
-        ((ObjectNode) copy.at("/cells/0")).remove("columnSpan");
-
-        ReportTemplate template = assertValidSample(copy, sample.expect());
+        ReportTemplate template = Templates.normalized(sample.template());
         assertThat(TemplateUsage.fields(template)).contains(new TemplateUsage.FieldRef(2, 202));
 
         ParameterResolver.Resolved resolved = ParameterResolver.resolve(template, DATASETS, null,
@@ -92,7 +68,7 @@ class ReportSamplesTest {
                 .isEqualTo(sample.expect().get("titleWithDefaults").asString());
     }
 
-    private static ReportTemplate assertValidSample(JsonNode rawTemplate, JsonNode expect) {
+    private static void assertValidSample(JsonNode rawTemplate, JsonNode expect) {
         ReportTemplate template = Templates.normalized(rawTemplate);
         Parents parents = Templates.validate(rawTemplate, DATASETS);
 
@@ -106,25 +82,32 @@ class ReportSamplesTest {
             assertThat(TemplateUsage.datasetIds(template)).containsExactlyElementsOf(expectedIds);
         }
 
-        Map<String, String> actualLeftParents = new LinkedHashMap<>();
-        for (Cell cell : template.cells()) {
-            Cell parent = parents.leftParent(cell.id());
-            actualLeftParents.put(TemplateParser.cellName(cell.row(), cell.column()),
-                    parent == null ? null : TemplateParser.cellName(parent.row(), parent.column()));
+        assertParents(template, parents::leftParent, expect.get("leftParents"));
+        if (expect.has("upParents")) {
+            assertParents(template, parents::upParent, expect.get("upParents"));
+        } else {
+            assertThat(template.cells()).allSatisfy(cell -> assertThat(parents.upParent(cell.id())).isNull());
         }
-        Map<String, String> expectedLeftParents = new LinkedHashMap<>();
-        JsonNode expectedNode = expect.get("leftParents");
-        for (String key : expectedNode.propertyNames()) {
-            JsonNode value = expectedNode.get(key);
-            expectedLeftParents.put(key, value.isNull() ? null : value.asString());
-        }
-        assertThat(actualLeftParents).isEqualTo(expectedLeftParents);
 
         if (expect.has("queryCount")) {
             assertThat(TemplateValidator.queryCount(template, parents))
                     .isEqualTo(expect.get("queryCount").asInt());
         }
-        return template;
+    }
+
+    private static void assertParents(ReportTemplate template, Function<String, Cell> parentOf, JsonNode expected) {
+        Map<String, String> actual = new LinkedHashMap<>();
+        for (Cell cell : template.cells()) {
+            Cell parent = parentOf.apply(cell.id());
+            actual.put(TemplateParser.cellName(cell.row(), cell.column()),
+                    parent == null ? null : TemplateParser.cellName(parent.row(), parent.column()));
+        }
+        Map<String, String> names = new LinkedHashMap<>();
+        for (String key : expected.propertyNames()) {
+            JsonNode value = expected.get(key);
+            names.put(key, value.isNull() ? null : value.asString());
+        }
+        assertThat(actual).isEqualTo(names);
     }
 
     @ParameterizedTest

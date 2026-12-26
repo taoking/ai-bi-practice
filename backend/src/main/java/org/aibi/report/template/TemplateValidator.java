@@ -16,6 +16,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import org.aibi.common.type.DataType;
@@ -108,13 +110,14 @@ public final class TemplateValidator {
         // Step 4: parameters, fields, aggregations, time grains, filters.
         checkStep4(template, ordered, datasets, originalCellIndices);
 
-        // Step 5: expand direction, detail sort keys, parent direction, parent cycles, under DETAIL.
-        Map<String, Cell> directParents = Parents.resolveDirectLeftParents(ordered, cellsById);
+        // Step 5: expand direction, detail sort keys, parents of the other direction, parent direction, cycles, under DETAIL.
+        Map<Axis, Map<String, Cell>> directParents = Parents.resolveDirect(ordered, cellsById);
         checkStep5(ordered, directParents, originalCellIndices);
 
         Parents parents = Parents.build(ordered, directParents);
 
-        // Step 6: bound cells inside a block must have at least one anchor.
+        // Step 6: expanding cells in blocks of the other direction, merged cells crossing a block, bound cells inside a
+        // block without an anchor of that direction.
         checkStep6(ordered, parents, originalCellIndices);
 
         // Step 7: overlapping blocks, overlapping cells, and query count limit.
@@ -149,7 +152,7 @@ public final class TemplateValidator {
             resolved.add(param);
         }
         return changed ? new ReportTemplate(template.templateVersion(), template.rowCount(), template.columnCount(),
-                resolved, template.sources(), template.cells()) : template;
+                resolved, template.columnWidths(), template.sources(), template.cells()) : template;
     }
 
     private static ParameterValueType inferValueType(Parameter param, Map<Long, DatasetLookup.Dataset> datasets) {
@@ -670,7 +673,7 @@ public final class TemplateValidator {
 
     // ---- step 5 ------------------------------------------------------------------------------------
 
-    private static void checkStep5(List<Cell> ordered, Map<String, Cell> directParents,
+    private static void checkStep5(List<Cell> ordered, Map<Axis, Map<String, Cell>> directParents,
             Map<String, Integer> originalIndices) {
         List<ReportProblem> problems = new ArrayList<>();
         for (Cell cell : ordered) {
@@ -684,19 +687,22 @@ public final class TemplateValidator {
         }
     }
 
-    private static ReportProblem checkCellStep5(Cell cell, Map<String, Cell> directParents, String basePath) {
-        String name = TemplateParser.cellName(cell.row(), cell.column());
+    private static ReportProblem checkCellStep5(Cell cell, Map<Axis, Map<String, Cell>> directParents,
+            String basePath) {
+        String name = nameOf(cell);
         Content content = cell.content();
 
         // 1. EXPAND_INVALID
-        boolean mustExpand = Parents.canExpand(content);
-        if (mustExpand && cell.expand() != Expand.DOWN) {
+        String expandMessage = switch (content) {
+            case Group ignored when cell.expand() == null -> " 是分组格，必须设置扩展方向，请选择向下或向右";
+            case Detail ignored when cell.expand() != Expand.DOWN -> " 是明细格，只能向下扩展，请把扩展方向设为向下";
+            case Group ignored -> null;
+            case Detail ignored -> null;
+            default -> cell.expand() == null ? null : " 不能扩展，请取消扩展方向";
+        };
+        if (expandMessage != null) {
             return cellProblem(basePath + ".expand", cell, null, ReportInvalidReason.EXPAND_INVALID,
-                    name + " 必须向下扩展，请把扩展方向设为向下");
-        }
-        if (!mustExpand && cell.expand() != null) {
-            return cellProblem(basePath + ".expand", cell, null, ReportInvalidReason.EXPAND_INVALID,
-                    name + " 不能扩展，请取消扩展方向");
+                    name + expandMessage);
         }
 
         // 2. SORT_REQUIRED
@@ -705,38 +711,67 @@ public final class TemplateValidator {
                     name + " 是明细格，至少需要 1 个排序键，请添加排序键");
         }
 
-        // 3. PARENT_DIRECTION
-        Cell parent = directParents.get(cell.id());
-        if (parent != null && !Parents.isValidDownExpander(parent)) {
-            String parentName = TemplateParser.cellName(parent.row(), parent.column());
-            return cellProblem(basePath + ".leftParent", cell, parent.id(), ReportInvalidReason.PARENT_DIRECTION,
-                    name + " 的左父格 " + parentName + " 不是向下扩展的格子，请改选向下扩展的格子或设为无");
-        }
-
-        // 4. PARENT_CYCLE
-        if (parent != null && inCycle(cell, directParents)) {
-            return cellProblem(basePath + ".leftParent", cell, null, ReportInvalidReason.PARENT_CYCLE,
-                    name + " 的左父格形成了循环引用，请修改左父格");
-        }
-
-        // 5. UNDER_DETAIL (GROUP, DETAIL or AGGREGATE with a DETAIL ancestor, excluding self)
-        if (content instanceof Group || content instanceof Detail || content instanceof Aggregate) {
-            Cell detailAncestor = firstDetailAncestor(cell, directParents);
-            if (detailAncestor != null) {
-                String detailName = TemplateParser.cellName(detailAncestor.row(), detailAncestor.column());
-                String kind = content instanceof Group ? "分组" : content instanceof Detail ? "明细" : "汇总";
-                return cellProblem(basePath + ".leftParent", cell, detailAncestor.id(),
-                        ReportInvalidReason.UNDER_DETAIL,
-                        name + " 在明细格 " + detailName + " 下面，不能放" + kind + "，请修改左父格或改用取值");
+        // 3. CROSS_PARENT, before the next ones: it holds whatever the parent is. A default is never of the wrong direction.
+        Cell detailAncestor = Parents.firstDetailAncestor(cell, directParents.get(Axis.ROWS));
+        Axis own = ownAxis(cell, detailAncestor != null);
+        if (own != null) {
+            Axis cross = own.other();
+            Cell parent = directParents.get(cross).get(cell.id());
+            if (parent != null) {
+                return cellProblem(basePath + "." + cross.parentKey(), cell, parent.id(),
+                        ReportInvalidReason.CROSS_PARENT, name + ownAxisLabel(cell, own) + "，不能设置"
+                                + cross.parentLabel() + "，请把" + cross.parentLabel() + "设为无");
             }
+        }
+
+        // 4. PARENT_DIRECTION
+        for (Axis axis : Axis.values()) {
+            Cell parent = directParents.get(axis).get(cell.id());
+            if (parent != null && !axis.expands(parent)) {
+                return cellProblem(basePath + "." + axis.parentKey(), cell, parent.id(),
+                        ReportInvalidReason.PARENT_DIRECTION, name + " 的" + axis.parentLabel() + " " + nameOf(parent)
+                                + " 不是" + axis.directionLabel() + "扩展的格子，请改选" + axis.directionLabel()
+                                + "扩展的格子或设为无");
+            }
+        }
+
+        // 5. PARENT_CYCLE
+        for (Axis axis : Axis.values()) {
+            if (inCycle(axis, cell, directParents.get(axis))) {
+                return cellProblem(basePath + "." + axis.parentKey(), cell, null, ReportInvalidReason.PARENT_CYCLE,
+                        name + " 的" + axis.parentLabel() + "形成了循环引用，请修改" + axis.parentLabel());
+            }
+        }
+
+        // 6. UNDER_DETAIL (GROUP, DETAIL or AGGREGATE with a DETAIL ancestor, excluding self)
+        if (detailAncestor != null
+                && (content instanceof Group || content instanceof Detail || content instanceof Aggregate)) {
+            String kind = content instanceof Group ? "分组" : content instanceof Detail ? "明细" : "汇总";
+            return cellProblem(basePath + ".leftParent", cell, detailAncestor.id(), ReportInvalidReason.UNDER_DETAIL,
+                    name + " 在明细格 " + nameOf(detailAncestor) + " 下面，不能放" + kind + "，请修改左父格或改用取值");
         }
         return null;
     }
 
-    private static boolean inCycle(Cell start, Map<String, Cell> directParents) {
+    /**
+     * The only axis along which the cell may have parents and be in a block, or {@code null} when both are fine: rows and
+     * columns must not depend on each other. A {@code VALUE} below a {@code DETAIL} belongs to its rows.
+     */
+    private static Axis ownAxis(Cell cell, boolean underDetail) {
+        if (cell.expand() != null) {
+            return cell.expand() == Expand.DOWN ? Axis.ROWS : Axis.COLUMNS;
+        }
+        return underDetail && cell.content() instanceof ReportTemplate.Value ? Axis.ROWS : null;
+    }
+
+    private static String ownAxisLabel(Cell cell, Axis own) {
+        return cell.expand() == null ? " 是明细行里的取值" : " " + own.directionLabel() + "扩展";
+    }
+
+    private static boolean inCycle(Axis axis, Cell start, Map<String, Cell> directParents) {
         Set<String> visited = new HashSet<>();
         Cell cursor = directParents.get(start.id());
-        while (cursor != null && Parents.isValidDownExpander(cursor)) {
+        while (cursor != null && axis.expands(cursor)) {
             if (cursor.id().equals(start.id())) {
                 return true;
             }
@@ -748,43 +783,85 @@ public final class TemplateValidator {
         return false;
     }
 
-    private static Cell firstDetailAncestor(Cell start, Map<String, Cell> directParents) {
-        Set<String> visited = new HashSet<>();
-        visited.add(start.id());
-        Cell cursor = directParents.get(start.id());
-        while (cursor != null && Parents.isValidDownExpander(cursor) && visited.add(cursor.id())) {
-            if (cursor.content() instanceof Detail) {
-                return cursor;
-            }
-            cursor = directParents.get(cursor.id());
-        }
-        return null;
-    }
-
     // ---- step 6 ------------------------------------------------------------------------------------
 
     private static void checkStep6(List<Cell> ordered, Parents parents, Map<String, Integer> originalIndices) {
         List<ReportProblem> problems = new ArrayList<>();
-        List<Block> blocks = parents.blocks();
         for (Cell cell : ordered) {
-            if (!(cell.content() instanceof Bound) || !parents.anchors(cell.id()).isEmpty()) {
-                continue;
-            }
-            // blocks is ordered by expander's (row, column), so the first match is the earliest.
-            for (Block block : blocks) {
-                if (block.contains(cell.row())) {
-                    String name = TemplateParser.cellName(cell.row(), cell.column());
-                    String blockName = TemplateParser.cellName(block.expander().row(), block.expander().column());
-                    problems.add(cellProblem(cellPath(cell, originalIndices) + ".leftParent", cell,
-                            block.expander().id(), ReportInvalidReason.PARENT_REQUIRED,
-                            name + " 位于 " + blockName + " 展开的行里，必须设置左父格，请把左父格设到该块内或移到块外"));
-                    break;
-                }
+            ReportProblem problem = checkCellStep6(cell, parents, cellPath(cell, originalIndices));
+            if (problem != null) {
+                problems.add(problem);
             }
         }
         if (!problems.isEmpty()) {
             throw ReportInvalidDetails.exception(problems);
         }
+    }
+
+    private static ReportProblem checkCellStep6(Cell cell, Parents parents, String basePath) {
+        String name = nameOf(cell);
+
+        // 1. CROSS_PARENT: in the lines of a block of the other direction, with or without being its child.
+        boolean underDetail = parents.anchors(Axis.ROWS, cell.id()).stream()
+                .anyMatch(anchor -> anchor != cell && anchor.content() instanceof Detail);
+        Axis own = ownAxis(cell, underDetail);
+        if (own != null) {
+            Axis cross = own.other();
+            Block block = firstBlock(cross, parents, b -> b.overlaps(cross.first(cell), cross.last(cell)));
+            if (block != null) {
+                return cellProblem(basePath, cell, block.expander().id(), ReportInvalidReason.CROSS_PARENT,
+                        name + ownAxisLabel(cell, own) + "，不能放在 " + nameOf(block.expander()) + " "
+                                + cross.directionLabel() + "展开的" + cross.unitLabel() + "里，请移到这些"
+                                + cross.unitLabel() + "以外");
+            }
+        }
+
+        // 2. MERGE_CROSSES_BLOCK: a block that is not all in the merged cell, nor the merged cell in it, nor apart.
+        if (cell.manuallyMerged()) {
+            Block block = firstInBothAxes(axis -> firstBlock(axis, parents,
+                    b -> b.overlaps(axis.first(cell), axis.last(cell)) && !b.contains(axis.first(cell), axis.last(cell))
+                            && !b.isWithin(axis.first(cell), axis.last(cell))));
+            if (block != null) {
+                Axis axis = Axis.ROWS.expands(block.expander()) ? Axis.ROWS : Axis.COLUMNS;
+                return cellProblem(basePath, cell, block.expander().id(), ReportInvalidReason.MERGE_CROSSES_BLOCK,
+                        name + " 合并的范围只占了 " + nameOf(block.expander()) + " " + axis.directionLabel() + "展开的一部分"
+                                + axis.unitLabel() + "，请改成包含这些" + axis.unitLabel() + "的全部，或都在其中，或都在外面");
+            }
+        }
+
+        // 3. PARENT_REQUIRED: a merged cell with a whole block in it is around the block, not in it.
+        if (cell.content() instanceof Bound) {
+            Block block = firstInBothAxes(axis -> !parents.anchors(axis, cell.id()).isEmpty() ? null
+                    : firstBlock(axis, parents, b -> b.contains(axis.first(cell), axis.last(cell))
+                            && !(cell.manuallyMerged() && b.isWithin(axis.first(cell), axis.last(cell)))));
+            if (block != null) {
+                Axis axis = Axis.ROWS.expands(block.expander()) ? Axis.ROWS : Axis.COLUMNS;
+                return cellProblem(basePath + "." + axis.parentKey(), cell, block.expander().id(),
+                        ReportInvalidReason.PARENT_REQUIRED, name + " 位于 " + nameOf(block.expander()) + " 展开的"
+                                + axis.unitLabel() + "里，必须设置" + axis.parentLabel() + "，请把" + axis.parentLabel()
+                                + "设到该块内或移到块外");
+            }
+        }
+        return null;
+    }
+
+    /** The earliest by the position of its expander, {@code null} when there is none. */
+    private static Block firstBlock(Axis axis, Parents parents, Predicate<Block> condition) {
+        for (Block block : parents.blocks(axis)) {
+            if (condition.test(block)) {
+                return block;
+            }
+        }
+        return null;
+    }
+
+    private static Block firstInBothAxes(Function<Axis, Block> firstInAxis) {
+        Block byRows = firstInAxis.apply(Axis.ROWS);
+        Block byColumns = firstInAxis.apply(Axis.COLUMNS);
+        if (byRows == null || byColumns == null) {
+            return byRows == null ? byColumns : byRows;
+        }
+        return Parents.BY_POSITION.compare(byRows.expander(), byColumns.expander()) <= 0 ? byRows : byColumns;
     }
 
     // ---- step 7 ------------------------------------------------------------------------------------
@@ -793,48 +870,42 @@ public final class TemplateValidator {
             Map<String, Integer> originalIndices) {
         Map<String, ReportProblem> problemsByCell = new HashMap<>();
 
-        // 1. BLOCKS_OVERLAP: two expanders with the same direct left parent whose blocks overlap but are not identical.
-        List<Block> blocks = parents.blocks();
-        for (int j = 1; j < blocks.size(); j++) {
-            Block later = blocks.get(j);
-            Cell laterParent = parents.leftParent(later.expander().id());
-            for (int i = 0; i < j; i++) {
-                Block earlier = blocks.get(i);
-                if (!sameCell(laterParent, parents.leftParent(earlier.expander().id()))) {
-                    continue;
-                }
-                if (blocksOverlap(earlier, later)) {
-                    String laterName = TemplateParser.cellName(later.expander().row(), later.expander().column());
-                    String earlierName = TemplateParser.cellName(earlier.expander().row(), earlier.expander().column());
-                    problemsByCell.put(later.expander().id(), cellProblem(cellPath(later.expander(), originalIndices),
-                            later.expander(), earlier.expander().id(), ReportInvalidReason.BLOCKS_OVERLAP,
-                            laterName + " 和 " + earlierName + " 两个块占的模板行不一致且有重叠，请补齐空文字格使行数相同，或分开放在不同行"));
-                    break;
+        // 1. BLOCKS_OVERLAP: two expanders with the same direct parent whose blocks overlap but are not identical.
+        for (Axis axis : Axis.values()) {
+            List<Block> blocks = parents.blocks(axis);
+            for (int j = 1; j < blocks.size(); j++) {
+                Block later = blocks.get(j);
+                Cell laterParent = parents.parent(axis, later.expander().id());
+                for (int i = 0; i < j; i++) {
+                    Block earlier = blocks.get(i);
+                    if (sameCell(laterParent, parents.parent(axis, earlier.expander().id()))
+                            && blocksOverlap(earlier, later)) {
+                        String unit = axis.unitLabel();
+                        problemsByCell.put(later.expander().id(), cellProblem(
+                                cellPath(later.expander(), originalIndices), later.expander(), earlier.expander().id(),
+                                ReportInvalidReason.BLOCKS_OVERLAP, nameOf(later.expander()) + " 和 "
+                                        + nameOf(earlier.expander()) + " 两个块占的模板" + unit + "不一致且有重叠，请补齐空文字格使"
+                                        + unit + "数相同，或分开放在不同" + unit));
+                        break;
+                    }
                 }
             }
         }
 
-        // 2. CELLS_OVERLAP: two cells in the same column that may expand to the same result row.
-        Map<Integer, List<Cell>> byColumn = new LinkedHashMap<>();
-        for (Cell cell : ordered) {
-            byColumn.computeIfAbsent(cell.column(), ignored -> new ArrayList<>()).add(cell);
-        }
-        for (List<Cell> columnCells : byColumn.values()) {
-            for (int j = 1; j < columnCells.size(); j++) {
-                Cell later = columnCells.get(j);
-                if (problemsByCell.containsKey(later.id())) {
-                    continue;
-                }
-                for (int i = 0; i < j; i++) {
-                    Cell earlier = columnCells.get(i);
-                    if (cellsOverlap(earlier, later, parents)) {
-                        String laterName = TemplateParser.cellName(later.row(), later.column());
-                        String earlierName = TemplateParser.cellName(earlier.row(), earlier.column());
-                        problemsByCell.put(later.id(), cellProblem(cellPath(later, originalIndices), later,
-                                earlier.id(), ReportInvalidReason.CELLS_OVERLAP,
-                                laterName + " 会和 " + earlierName + " 展开的行重叠，请调整左父格或移到其他位置"));
-                        break;
-                    }
+        // 2. CELLS_OVERLAP: two cells that may expand to the same result row and the same result column.
+        for (int j = 1; j < ordered.size(); j++) {
+            Cell later = ordered.get(j);
+            if (problemsByCell.containsKey(later.id())) {
+                continue;
+            }
+            for (int i = 0; i < j; i++) {
+                Cell earlier = ordered.get(i);
+                if (parents.mayShareLine(Axis.COLUMNS, earlier, later)
+                        && parents.mayShareLine(Axis.ROWS, earlier, later)) {
+                    problemsByCell.put(later.id(), cellProblem(cellPath(later, originalIndices), later, earlier.id(),
+                            ReportInvalidReason.CELLS_OVERLAP, nameOf(later) + " 会和 " + nameOf(earlier)
+                                    + " 展开的行、列重叠，请调整左父格、上父格或移到其他位置"));
+                    break;
                 }
             }
         }
@@ -858,32 +929,8 @@ public final class TemplateValidator {
     }
 
     private static boolean blocksOverlap(Block a, Block b) {
-        boolean same = a.startRow() == b.startRow() && a.endRow() == b.endRow();
-        boolean disjoint = a.endRow() < b.startRow() || b.endRow() < a.startRow();
-        return !same && !disjoint;
-    }
-
-    private static boolean cellsOverlap(Cell first, Cell second, Parents parents) {
-        List<Cell> a1 = parents.anchors(first.id());
-        List<Cell> a2 = parents.anchors(second.id());
-        int common = 0;
-        while (common < a1.size() && common < a2.size() && a1.get(common).id().equals(a2.get(common).id())) {
-            common++;
-        }
-        Cell e1 = common < a1.size() ? a1.get(common) : null;
-        Cell e2 = common < a2.size() ? a2.get(common) : null;
-        if (e1 == null && e2 == null) {
-            return first.row() == second.row();
-        }
-        if (e1 != null && e2 != null) {
-            Block b1 = parents.block(e1.id());
-            Block b2 = parents.block(e2.id());
-            return b1.startRow() == b2.startRow() && b1.endRow() == b2.endRow();
-        }
-        if (e1 != null) {
-            return parents.block(e1.id()).contains(second.row());
-        }
-        return parents.block(e2.id()).contains(first.row());
+        boolean same = a.first() == b.first() && a.last() == b.last();
+        return !same && a.overlaps(b.first(), b.last());
     }
 
     /**
@@ -966,6 +1013,10 @@ public final class TemplateValidator {
             return a == b;
         }
         return a.id().equals(b.id());
+    }
+
+    private static String nameOf(Cell cell) {
+        return TemplateParser.cellName(cell.row(), cell.column());
     }
 
     private static String cellPath(Cell cell, Map<String, Integer> originalIndices) {

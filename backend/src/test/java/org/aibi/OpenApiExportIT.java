@@ -416,7 +416,7 @@ class OpenApiExportIT {
                     reportResult.getProperties().get("columnWidths")
                             .setItems(new JsonSchema().types(new LinkedHashSet<>(List.of("integer", "null"))));
                 }
-                Schema<?> numberFormat = schemas.get(ReportResult.NumberFormat.class.getCanonicalName());
+                Schema<?> numberFormat = schemas.get(ReportTemplate.NumberFormat.class.getCanonicalName());
                 if (numberFormat != null) {
                     numberFormat.setAdditionalProperties(false);
                 }
@@ -587,12 +587,12 @@ class OpenApiExportIT {
             Schema parent = closedObject(Map.of("mode", enumSchema(ReportTemplate.Parent.Mode.values()),
                     "cellId", stringSchema()), List.of("mode"));
             Schema numberFormat = closedObject(Map.of(
-                    "type", enumSchema(ReportResult.NumberFormatType.values()),
+                    "type", enumSchema(ReportTemplate.NumberFormatType.values()),
                     "decimals", intSchema(),
                     "grouping", boolSchema()), List.of("type"));
             Schema cellStyle = closedObject(Map.of(
                     "numberFormat", numberFormat,
-                    "align", enumSchema(ReportResult.TextAlign.values())), List.of());
+                    "align", enumSchema(ReportTemplate.TextAlign.values())), List.of());
 
             Map<String, Schema> cellProps = new LinkedHashMap<>();
             cellProps.put("id", stringSchema());

@@ -6,8 +6,13 @@ import static org.assertj.core.api.Assertions.within;
 import java.math.BigDecimal;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -21,6 +26,7 @@ import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.report.render.ReportSlots;
 import org.aibi.report.template.Templates.Sample;
 import org.aibi.support.ApiClient;
+import org.aibi.support.SamplePg;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -175,6 +181,135 @@ class ReportRenderIT extends SalesReportHttp {
                     .isEqualTo(s.expect().get("columnCount").asInt());
             assertNoOverlapAndOrdered(res);
         }
+    }
+
+    // ---- 2b. T2: down and right at once, on all three databases (CR-008 §3.5) -----------------------
+
+    /** Every number against a {@code GROUP BY} of its own on the sample data; null regions and cities included. */
+    @ParameterizedTest
+    @EnumSource(DatabaseKind.class)
+    void t2NumbersMatchCr35OnAllThreeDatabases(DatabaseKind kind) throws Exception {
+        Sample sample = sample("t2-crosstab.json");
+        JsonNode result = json(admin.send(preview(remapSample(sample.template(), sales(kind)))), 200);
+
+        assertThat(result.get("rowCount").asInt()).isEqualTo(24).isEqualTo(sample.expect().get("rowCount").asInt());
+        assertThat(result.get("columnCount").asInt()).isEqualTo(11)
+                .isEqualTo(sample.expect().get("columnCount").asInt());
+        assertNoOverlapAndOrdered(result);
+        Map<String, JsonNode> cells = indexCells(result);
+        assertThat(cells.get("1:1").get("columnSpan").asInt()).isEqualTo(11);
+        assertThat(cells.get("24:1").get("value").asString()).isEqualTo("总计");
+        assertThat(cells.get("24:11").get("value").decimalValue()).isEqualByComparingTo("7802233.5")
+                .isEqualByComparingTo(sample.expect().get("total").decimalValue());
+
+        List<String> quarters = new ArrayList<>();
+        for (int column = 3; column <= 10; column++) {
+            quarters.add(cells.get("2:" + column).get("value").asString());
+        }
+        assertThat(quarters).isSorted().hasSize(8).doesNotHaveDuplicates();
+        assertThat(cells.get("2:11").get("value").asString()).isEqualTo("合计");
+
+        Map<List<String>, BigDecimal> expected = salesByRegionCityAndQuarter();
+        int numbers = 0;
+        String region = null;
+        for (int row = 3; row <= 24; row++) {
+            JsonNode regionCell = cells.get(row + ":1");
+            if (regionCell != null) {
+                region = text(regionCell);
+            }
+            // "*" for all of them.
+            String city = row == 24 ? "*" : text(cells.get(row + ":2"));
+            city = "小计".equals(city) ? "*" : city;
+            for (int column = 3; column <= 11; column++) {
+                List<String> key = Arrays.asList(row == 24 ? "*" : region, city,
+                        column == 11 ? "*" : quarters.get(column - 3));
+                JsonNode value = cells.get(row + ":" + column).get("value");
+                BigDecimal sum = expected.get(key);
+                if (sum == null) {
+                    assertThat(value.isNull()).as("%s", key).isTrue();
+                } else {
+                    assertThat(value.decimalValue()).as("%s", key).isEqualByComparingTo(sum);
+                    numbers++;
+                }
+            }
+        }
+        // None is left out.
+        assertThat(numbers).isEqualTo(expected.size());
+    }
+
+    private static String text(JsonNode cell) {
+        return cell.get("value").isNull() ? null : cell.get("value").asString();
+    }
+
+    private static Map<List<String>, BigDecimal> salesByRegionCityAndQuarter() throws SQLException {
+        Map<List<String>, BigDecimal> sums = new HashMap<>();
+        try (Connection connection = SamplePg.raw(SamplePg.READER, SamplePg.READER_PASSWORD);
+                Statement statement = connection.createStatement();
+                ResultSet rows = statement.executeQuery("""
+                        SELECT CASE WHEN GROUPING(region) = 1 THEN '*' ELSE region END,
+                               CASE WHEN GROUPING(city) = 1 THEN '*' ELSE city END,
+                               CASE WHEN GROUPING(date_trunc('quarter', order_date)) = 1 THEN '*'
+                                    ELSE to_char(date_trunc('quarter', order_date), 'YYYY-MM-DD') END,
+                               SUM(amount)
+                        FROM sample.sales_orders
+                        GROUP BY GROUPING SETS ((region, city, date_trunc('quarter', order_date)), (region, city),
+                                 (region, date_trunc('quarter', order_date)), (region),
+                                 (date_trunc('quarter', order_date)), ())""")) {
+            while (rows.next()) {
+                sums.put(Arrays.asList(rows.getString(1), rows.getString(2), rows.getString(3)), rows.getBigDecimal(4));
+            }
+        }
+        return sums;
+    }
+
+    @Test
+    void sprint2SamplesWithTextsCategoriesAndStyles() throws Exception {
+        SalesDataset sales = sales(DatabaseKind.POSTGRESQL);
+
+        // Two measures for each of 8 quarters; D1 and D7 once, above and below the first "订单数".
+        Sample texts = sample("t2-with-text-and-submetrics.json");
+        JsonNode withTexts = json(admin.send(preview(remapSample(texts.template(), sales))), 200);
+        assertThat(withTexts.get("columnCount").asInt()).isEqualTo(texts.expect().get("columnCount").asInt());
+        assertNoOverlapAndOrdered(withTexts);
+        int firstOrders = columnsOf(withTexts, "订单数").getFirst();
+        assertThat(columnsOf(withTexts, "订单数")).hasSize(8);
+        assertThat(columnsOf(withTexts, "单位：元")).containsExactly(firstOrders);
+        assertThat(columnsOf(withTexts, "制表人：报表组")).containsExactly(firstOrders);
+        assertThat(withTexts.get("cells").valueStream().filter(cell -> cell.get("row").asInt() == 2
+                && cell.get("column").asInt() >= 3)).hasSize(8)
+                .allSatisfy(quarter -> assertThat(quarter.get("columnSpan").asInt()).isEqualTo(2));
+
+        // Below the crosstab, out of its quarters: 6 categories that sum up to the total.
+        Sample below = sample("t2-below-category-block.json");
+        JsonNode withCategories = json(admin.send(preview(remapSample(below.template(), sales))), 200);
+        assertThat(withCategories.get("columnCount").asInt()).isEqualTo(below.expect().get("columnCount").asInt());
+        assertNoOverlapAndOrdered(withCategories);
+        int last = withCategories.get("rowCount").asInt();
+        // Row 24 is the total, 25 is empty.
+        assertThat(last).isEqualTo(25 + 6 + 1);
+        Map<String, JsonNode> cells = indexCells(withCategories);
+        BigDecimal sum = BigDecimal.ZERO;
+        for (int row = 26; row < last; row++) {
+            sum = sum.add(cells.get(row + ":2").get("value").decimalValue());
+        }
+        assertThat(sum).isEqualByComparingTo("7802233.5");
+        assertThat(cells.get(last + ":1").get("value").asString()).isEqualTo("品类合计");
+        assertThat(cells.get(last + ":2").get("value").decimalValue()).isEqualByComparingTo("7802233.5");
+
+        JsonNode styled = json(admin.send(preview(remapSample(sample("manual-merge-and-styles.json").template(),
+                sales))), 200);
+        assertNoOverlapAndOrdered(styled);
+        assertThat(styled.get("columnWidths").valueStream().map(JsonNode::asInt)).containsExactly(140, 110, 130, 100);
+        Map<String, JsonNode> styledCells = indexCells(styled);
+        assertThat(styledCells.get("2:1").get("rowSpan").asInt()).isEqualTo(2);
+        assertThat(styledCells.get("2:2").get("columnSpan").asInt()).isEqualTo(3);
+        assertThat(styled.at("/styles/" + styledCells.get("4:4").get("style").asInt())).isEqualTo(JSON.readTree(
+                "{\"dataType\":\"DECIMAL\",\"numberFormat\":{\"type\":\"PERCENT\",\"decimals\":1},\"align\":\"RIGHT\"}"));
+    }
+
+    private static List<Integer> columnsOf(JsonNode result, String text) {
+        return result.get("cells").valueStream().filter(cell -> cell.get("value").isString()
+                && cell.get("value").asString().equals(text)).map(cell -> cell.get("column").asInt()).toList();
     }
 
     // ---- 3. Decimal rounding (max 8 places, trailing zeros stripped) across all 3 DBs -------------
@@ -479,9 +614,8 @@ class ReportRenderIT extends SalesReportHttp {
         long regionNameFieldId = jdbc.sql("SELECT id FROM dataset_field WHERE dataset_id = ? AND column_name = 'region_name'")
                 .param(regionsDatasetId).query(Long.class).single();
 
-        // 1. Remap valid/t1-with-parameter.json (strip columnSpan pending #563) and run with defaults & overrides.
+        // 1. Remap valid/t1-with-parameter.json and run with defaults & overrides.
         ObjectNode t1Param = (ObjectNode) remapSample(sample("t1-with-parameter.json").template(), sales);
-        ((ObjectNode) t1Param.at("/cells/0")).remove("columnSpan");
         ObjectNode optSource = (ObjectNode) t1Param.at("/parameters/1/optionSource");
         optSource.put("datasetId", regionsDatasetId);
         optSource.put("fieldId", regionNameFieldId);
@@ -491,6 +625,8 @@ class ReportRenderIT extends SalesReportHttp {
         assertThat(previewDefault.get("columnCount").asInt()).isEqualTo(5);
         Map<String, JsonNode> defaultCells = indexCells(previewDefault);
         assertThat(defaultCells.get("1:1").get("value").asString()).isEqualTo("华东 2026-06 订单明细");
+        assertThat(defaultCells.get("1:1").get("columnSpan").asInt()).isEqualTo(5);
+        assertNoOverlapAndOrdered(previewDefault);
         assertThat(defaultCells.get("150:4").get("value").asLong()).isEqualTo(12L);
         assertThat(defaultCells.get("150:5").get("value").asString()).isEqualTo("103974.7");
 
@@ -710,12 +846,16 @@ class ReportRenderIT extends SalesReportHttp {
             assertThat(r > prevRow || (r == prevRow && c > prevCol)).isTrue();
             prevRow = r;
             prevCol = c;
-            int span = cell.has("rowSpan") ? cell.get("rowSpan").asInt() : 1;
+            int rowSpan = cell.has("rowSpan") ? cell.get("rowSpan").asInt() : 1;
+            int columnSpan = cell.has("columnSpan") ? cell.get("columnSpan").asInt() : 1;
             assertThat(r).isBetween(1, rows);
             assertThat(c).isBetween(1, cols);
-            assertThat(r + span - 1).isLessThanOrEqualTo(rows);
-            for (int rr = r; rr < r + span; rr++) {
-                assertThat(occupied.add(rr + ":" + c)).as("overlap at %d:%d", rr, c).isTrue();
+            assertThat(r + rowSpan - 1).isLessThanOrEqualTo(rows);
+            assertThat(c + columnSpan - 1).isLessThanOrEqualTo(cols);
+            for (int rr = r; rr < r + rowSpan; rr++) {
+                for (int cc = c; cc < c + columnSpan; cc++) {
+                    assertThat(occupied.add(rr + ":" + cc)).as("overlap at %d:%d", rr, cc).isTrue();
+                }
             }
         }
     }
