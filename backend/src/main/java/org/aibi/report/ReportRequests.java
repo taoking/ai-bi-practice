@@ -53,4 +53,9 @@ final class ReportRequests {
     /** openapi {@code ReportRenderRequest}: optional parameter values ({@code {}} when there are none). */
     record Render(Map<String, JsonNode> parameters) {
     }
+
+    /** openapi {@code ReportVisibilityActionRequest}: publish or unpublish with optimistic lock version. */
+    record VisibilityAction(
+            @NotNull(message = "缺少版本号") @PositiveOrZero(message = "版本号不能为负数") Long version) {
+    }
 }

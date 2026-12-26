@@ -40,7 +40,9 @@ class ReportAccessIT extends ReportHttp {
         UPDATE_UNREADABLE_TEMPLATE(422, "REPORT_INVALID"),
         UPDATE_TO_NOTHING(200, null),
         UPDATE_UNKNOWN_FIELD(422, "REPORT_INVALID"),
-        READ_TEMPLATE(200, null);
+        READ_TEMPLATE(200, null),
+        PUBLISH(200, null),
+        PUBLISH_STALE(409, "VERSION_CONFLICT");
 
         final int status;
         final String code;
@@ -65,6 +67,8 @@ class ReportAccessIT extends ReportHttp {
                         "columnCount", 1, "sources", List.of(), "cells", List.of()), 0);
                 case UPDATE_UNKNOWN_FIELD -> test.update(report, uniqueName(), unknownField, 0);
                 case READ_TEMPLATE -> test.getTemplate(report);
+                case PUBLISH -> test.publishReport(report, 0);
+                case PUBLISH_STALE -> test.publishReport(report, 7);
             };
         }
     }
@@ -185,14 +189,50 @@ class ReportAccessIT extends ReportHttp {
         assertRefused(editor, create(uniqueName(), template(MISSING, List.of(), List.of())), 422, "REPORT_INVALID");
     }
 
-    /** CR-008 §7.2: the owner whose grant was revoked still sees that the report exists and can delete it. */
+    /**
+     * CR-008 §7.2: publishing checks EVERY dataset in {@code report_dataset} (e.g., source dataset + parameter
+     * optionSource dataset) in ascending order; missing any one grant refuses with 403 {@code DATASOURCE_NOT_GRANTED}.
+     */
     @Test
-    void anOwnerWithoutAGrantSeesTheNameAndDeletes(CapturedOutput output) throws Exception {
+    void publishingChecksEveryInvolvedDatasetInReportDataset(CapturedOutput output) throws Exception {
+        long ds1 = insertDatasource("GRANTED");
+        long ds2 = insertDatasource("GRANTED");
+        Dataset dataset1 = insertDataset(ds1);
+        Dataset dataset2 = insertDataset(ds2);
+        long editorId = insertUser(Role.EDITOR);
+        long report = createReport(dataset1, editorId);
+        jdbc.sql("INSERT INTO report_dataset (report_id, dataset_id) VALUES (?, ?)").params(report, dataset2.id())
+                .update();
+        ApiClient editor = loginAs(editorId);
+
+        // Granted on dataset1 only -> refused on dataset2 (even with stale version).
+        insertGrant(ds1, editorId);
+        assertNotGranted(editor, publishReport(report, 0));
+        assertNotGranted(editor, publishReport(report, 99));
+        assertThat(output.getAll()).contains("datasource.access_denied datasourceId=" + ds2 + " entry=-");
+
+        // Granted on dataset2 only -> refused on dataset1.
+        revokeGrants(editorId);
+        insertGrant(ds2, editorId);
+        assertNotGranted(editor, publishReport(report, 0));
+        assertThat(output.getAll()).contains("datasource.access_denied datasourceId=" + ds1 + " entry=-");
+
+        // Granted on both -> succeeds.
+        insertGrant(ds1, editorId);
+        JsonNode published = json(editor.send(publishReport(report, 0)), 200);
+        assertThat(published.get("visibility").asString()).isEqualTo("ALL_USERS");
+        assertThat(published.get("version").asLong()).isOne();
+    }
+
+    /** CR-008 §7.2: the owner whose grant was revoked still sees that the report exists, can unpublish it, and delete it. */
+    @Test
+    void anOwnerWithoutAGrantSeesTheNameUnpublishesAndDeletes(CapturedOutput output) throws Exception {
         long datasource = insertDatasource("GRANTED");
         Dataset dataset = insertDataset(datasource);
         long editorId = insertUser(Role.EDITOR);
         String name = uniqueName();
         long report = createReport(name, dataset, editorId);
+        publish(report);
         ApiClient editor = loginAs(editorId);
 
         HttpResponse<String> detail = editor.send(get(report));
@@ -202,6 +242,15 @@ class ReportAccessIT extends ReportHttp {
         for (HttpResponse<String> response : List.of(detail, list)) {
             assertThat(response.body()).doesNotContain("secret", "template", "sources", "dataset", "field");
         }
+        // Unpublish needs no grant: narrows visibility from ALL_USERS -> UNPUBLISHED (version 0 -> 1).
+        JsonNode unpublished = json(editor.send(unpublishReport(report, 0)), 200);
+        assertThat(unpublished.get("visibility").asString()).isEqualTo("UNPUBLISHED");
+        assertThat(unpublished.get("version").asLong()).isOne();
+        // Unpublishing an already unpublished report still needs no grant (version 1 -> 2).
+        JsonNode reunpublished = json(editor.send(unpublishReport(report, 1)), 200);
+        assertThat(reunpublished.get("visibility").asString()).isEqualTo("UNPUBLISHED");
+        assertThat(reunpublished.get("version").asLong()).isEqualTo(2);
+
         assertThat(editor.send(delete(report)).statusCode()).isEqualTo(204);
         assertThat(output.getAll()).doesNotContain("datasource.access_denied datasourceId=" + datasource + " ");
     }

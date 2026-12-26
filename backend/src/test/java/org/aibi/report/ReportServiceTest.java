@@ -24,7 +24,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import org.aibi.common.audit.AuditAction;
+import org.aibi.common.audit.AuditEvent;
 import org.aibi.common.audit.AuditRecorder;
+import org.aibi.common.audit.AuditTargetType;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.NotFoundDetails;
@@ -555,5 +558,156 @@ class ReportServiceTest {
                 ReportTemplateJson.of(JSON.createObjectNode()), OWNER.id(), 0L, CLOCK.instant(), CLOCK.instant());
         ReportResponse response = ReportResponse.from(report, "所有者");
         assertThat(response.parameters()).isEmpty();
+    }
+
+    // ---- publish & unpublish -----------------------------------------------------------------------
+
+    @Test
+    void publishChecksSnapshotThenAllDatasetsAscendingThenVersionAndWritesAudit() {
+        when(queries.findDatasetIds(1L)).thenReturn(List.of(OLD_DATASET, NEW_DATASET));
+
+        ReportResponse result = service.publish(1L, new ReportRequests.VisibilityAction(3L), OWNER);
+
+        assertThat(result.visibility()).isEqualTo(ReportVisibility.ALL_USERS);
+        assertThat(result.version()).isEqualTo(4L);
+
+        ArgumentCaptor<TransactionDefinition> defs = ArgumentCaptor.forClass(TransactionDefinition.class);
+        ArgumentCaptor<Report> savedCap = ArgumentCaptor.forClass(Report.class);
+        ArgumentCaptor<AuditEvent> auditCap = ArgumentCaptor.forClass(AuditEvent.class);
+        InOrder order = inOrder(transactionManager, repository, queries, datasets, audit);
+        order.verify(transactionManager).getTransaction(defs.capture());
+        order.verify(repository).findById(1L);
+        order.verify(queries).findDatasetIds(1L);
+        order.verify(transactionManager).commit(any());
+        order.verify(datasets).requireUsable(OWNER, OLD_DATASET);
+        order.verify(datasets).requireUsable(OWNER, NEW_DATASET);
+        order.verify(transactionManager).getTransaction(defs.capture());
+        order.verify(repository).save(savedCap.capture());
+        order.verify(audit).record(auditCap.capture());
+        order.verify(transactionManager).commit(any());
+
+        assertThat(defs.getAllValues()).hasSize(2);
+        assertThat(defs.getAllValues().get(0).isReadOnly()).isTrue();
+        assertThat(defs.getAllValues().get(0).getIsolationLevel())
+                .isEqualTo(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        assertThat(defs.getAllValues().get(1).isReadOnly()).isFalse();
+        assertThat(savedCap.getValue().visibility()).isEqualTo(ReportVisibility.ALL_USERS);
+        assertThat(savedCap.getValue().version()).isEqualTo(3L);
+        assertThat(savedCap.getValue().updatedAt()).isEqualTo(CLOCK.instant());
+        assertThat(auditCap.getValue().action()).isEqualTo(AuditAction.REPORT_PUBLISHED);
+        assertThat(auditCap.getValue().targetType()).isEqualTo(AuditTargetType.REPORT);
+        assertThat(auditCap.getValue().details()).containsExactlyInAnyOrderEntriesOf(Map.of(
+                "visibilityFrom", "UNPUBLISHED",
+                "visibilityTo", "ALL_USERS",
+                "datasetIds", List.of(OLD_DATASET, NEW_DATASET)));
+    }
+
+    @Test
+    void publishChecksGrantsBeforeVersionAndRefusesMissingOrStaleOrConcurrentConflict() {
+        doThrow(new ApiException(ErrorCode.DATASOURCE_NOT_GRANTED)).when(datasets).requireUsable(OWNER, OLD_DATASET);
+        assertThat(refused(() -> service.publish(1L, new ReportRequests.VisibilityAction(99L), OWNER)).code())
+                .isEqualTo(ErrorCode.DATASOURCE_NOT_GRANTED);
+        verify(repository, never()).save(any());
+        verifyNoInteractions(audit);
+
+        when(repository.findById(99L)).thenReturn(Optional.empty());
+        assertThat(refused(() -> service.publish(99L, new ReportRequests.VisibilityAction(0L), OWNER)).code())
+                .isEqualTo(ErrorCode.NOT_FOUND);
+
+        // Stale version when granted.
+        org.mockito.Mockito.reset(datasets);
+        assertThat(refused(() -> service.publish(1L, new ReportRequests.VisibilityAction(2L), OWNER)))
+                .isInstanceOf(VersionConflictException.class);
+        verify(repository, never()).save(any());
+
+        // Concurrent save or delete in between.
+        doThrow(new OptimisticLockingFailureException("stale")).when(repository).save(any());
+        when(queries.findVersion(1L)).thenReturn(Optional.of(5L), Optional.empty());
+        assertThat(refused(() -> service.publish(1L, new ReportRequests.VisibilityAction(3L), OWNER)).code())
+                .isEqualTo(ErrorCode.VERSION_CONFLICT);
+        assertThat(refused(() -> service.publish(1L, new ReportRequests.VisibilityAction(3L), OWNER)).code())
+                .isEqualTo(ErrorCode.NOT_FOUND);
+        verifyNoInteractions(audit);
+    }
+
+    @Test
+    void publishWhenAlreadyPublishedStillChecksGrantsVersionAndRecordsAudit() {
+        when(repository.findById(1L)).thenReturn(Optional.of(new Report(1L, "Before", null,
+                ReportVisibility.ALL_USERS, 1, new ReportTemplateJson(template(OLD_DATASET)), OWNER.id(), 3L,
+                Instant.EPOCH, Instant.EPOCH)));
+
+        ReportResponse result = service.publish(1L, new ReportRequests.VisibilityAction(3L), OWNER);
+
+        assertThat(result.visibility()).isEqualTo(ReportVisibility.ALL_USERS);
+        assertThat(result.version()).isEqualTo(4L);
+        verify(datasets).requireUsable(OWNER, OLD_DATASET);
+        ArgumentCaptor<AuditEvent> auditCap = ArgumentCaptor.forClass(AuditEvent.class);
+        verify(audit).record(auditCap.capture());
+        assertThat(auditCap.getValue().action()).isEqualTo(AuditAction.REPORT_PUBLISHED);
+        assertThat(auditCap.getValue().details()).containsExactlyInAnyOrderEntriesOf(Map.of(
+                "visibilityFrom", "ALL_USERS",
+                "visibilityTo", "ALL_USERS",
+                "datasetIds", List.of(OLD_DATASET)));
+    }
+
+    @Test
+    void unpublishSkipsDatasourceGrantsChecksVersionAndAuditsWithoutDatasetIds() {
+        when(repository.findById(1L)).thenReturn(Optional.of(new Report(1L, "Before", null,
+                ReportVisibility.ALL_USERS, 1, new ReportTemplateJson(template(OLD_DATASET)), OWNER.id(), 3L,
+                Instant.EPOCH, Instant.EPOCH)));
+
+        ReportResponse result = service.unpublish(1L, new ReportRequests.VisibilityAction(3L), OWNER);
+
+        assertThat(result.visibility()).isEqualTo(ReportVisibility.UNPUBLISHED);
+        assertThat(result.version()).isEqualTo(4L);
+        verifyNoInteractions(datasets);
+        ArgumentCaptor<AuditEvent> auditCap = ArgumentCaptor.forClass(AuditEvent.class);
+        verify(audit).record(auditCap.capture());
+        assertThat(auditCap.getValue().action()).isEqualTo(AuditAction.REPORT_UNPUBLISHED);
+        assertThat(auditCap.getValue().details()).containsExactlyInAnyOrderEntriesOf(Map.of(
+                "visibilityFrom", "ALL_USERS",
+                "visibilityTo", "UNPUBLISHED"));
+    }
+
+    @Test
+    void unpublishWhenAlreadyUnpublishedUpdatesVersionAndHandlesConflicts() {
+        ReportResponse result = service.unpublish(1L, new ReportRequests.VisibilityAction(3L), OWNER);
+        assertThat(result.visibility()).isEqualTo(ReportVisibility.UNPUBLISHED);
+        assertThat(result.version()).isEqualTo(4L);
+        ArgumentCaptor<AuditEvent> auditCap = ArgumentCaptor.forClass(AuditEvent.class);
+        verify(audit).record(auditCap.capture());
+        assertThat(auditCap.getValue().details()).containsExactlyInAnyOrderEntriesOf(Map.of(
+                "visibilityFrom", "UNPUBLISHED",
+                "visibilityTo", "UNPUBLISHED"));
+
+        assertThat(refused(() -> service.unpublish(1L, new ReportRequests.VisibilityAction(2L), OWNER)))
+                .isInstanceOf(VersionConflictException.class);
+
+        doThrow(new OptimisticLockingFailureException("stale")).when(repository).save(any());
+        when(queries.findVersion(1L)).thenReturn(Optional.of(9L), Optional.empty());
+        assertThat(refused(() -> service.unpublish(1L, new ReportRequests.VisibilityAction(3L), OWNER)).code())
+                .isEqualTo(ErrorCode.VERSION_CONFLICT);
+        assertThat(refused(() -> service.unpublish(1L, new ReportRequests.VisibilityAction(3L), OWNER)).code())
+                .isEqualTo(ErrorCode.NOT_FOUND);
+        verifyNoInteractions(datasets);
+    }
+
+    @Test
+    void publishAndUnpublishCheckVisibilityBeforeOwnership() {
+        // UNPUBLISHED report: non-owner EDITOR -> 403 REPORT_NOT_PUBLISHED.
+        assertThat(refused(() -> service.publish(1L, new ReportRequests.VisibilityAction(3L), OTHER_EDITOR)).code())
+                .isEqualTo(ErrorCode.REPORT_NOT_PUBLISHED);
+        assertThat(refused(() -> service.unpublish(1L, new ReportRequests.VisibilityAction(3L), OTHER_EDITOR)).code())
+                .isEqualTo(ErrorCode.REPORT_NOT_PUBLISHED);
+
+        // ALL_USERS report: non-owner EDITOR -> 403 FORBIDDEN (owner check).
+        when(repository.findById(1L)).thenReturn(Optional.of(new Report(1L, "Before", null,
+                ReportVisibility.ALL_USERS, 1, new ReportTemplateJson(template(OLD_DATASET)), OWNER.id(), 3L,
+                Instant.EPOCH, Instant.EPOCH)));
+        assertThat(refused(() -> service.publish(1L, new ReportRequests.VisibilityAction(3L), OTHER_EDITOR)).code())
+                .isEqualTo(ErrorCode.FORBIDDEN);
+        assertThat(refused(() -> service.unpublish(1L, new ReportRequests.VisibilityAction(3L), OTHER_EDITOR)).code())
+                .isEqualTo(ErrorCode.FORBIDDEN);
+        verifyNoInteractions(datasets, audit);
     }
 }

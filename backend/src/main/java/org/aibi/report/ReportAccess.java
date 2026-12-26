@@ -5,6 +5,8 @@ import java.util.Collection;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.persistence.Paging;
+import org.aibi.common.reference.ResourceRef;
+import org.aibi.common.reference.ResourceType;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.Role;
 import org.aibi.dataset.api.DatasetDirectory;
@@ -14,15 +16,30 @@ import org.aibi.dataset.api.DatasetDirectory;
  * decides both. {@link #canSee} and the condition of the list say the same and are tested with the same cases; change
  * both together.
  */
-final class ReportAccess {
+public final class ReportAccess {
+
+    /** Masked name in 409/422 reference lists when the viewer cannot see the report (按人可见范围设计 §6.4, Q5). */
+    public static final String MASKED_NAME = "（无权查看的报表）";
 
     private ReportAccess() {
     }
 
     /** An owner who has become a VIEWER is not the owner any more in this sense. */
-    static boolean canSee(CurrentUser user, ReportVisibility visibility, long ownerId) {
+    public static boolean canSee(CurrentUser user, ReportVisibility visibility, long ownerId) {
         return visibility == ReportVisibility.ALL_USERS || user.role() == Role.ADMIN
                 || (user.role() == Role.EDITOR && ownerId == user.id());
+    }
+
+    /**
+     * Builds a {@link ResourceRef} for a report referrer (按人可见范围设计 §6.4, Q5): invisible reports keep their ID
+     * and owner so the caller knows whom to contact, while their name is masked to {@value #MASKED_NAME} and
+     * {@code accessible} is {@code false}.
+     */
+    public static ResourceRef toResourceRef(CurrentUser viewer, long reportId, String reportName,
+            ReportVisibility visibility, long ownerId, String ownerName) {
+        boolean accessible = canSee(viewer, visibility, ownerId);
+        return new ResourceRef(ResourceType.REPORT, reportId, accessible ? reportName : MASKED_NAME, ownerId,
+                ownerName == null ? "" : ownerName, accessible);
     }
 
     /** {@link #canSee} as a condition on the {@code report} table, for the rows and for {@code total} alike. */

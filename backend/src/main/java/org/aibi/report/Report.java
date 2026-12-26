@@ -41,4 +41,10 @@ record Report(
         return new Report(id, newName, newDescription, visibility, newTemplateVersion, newTemplate, ownerId,
                 requestVersion, createdAt, now);
     }
+
+    /** Visibility changed by publish/unpublish, with the request's version. Name, description and template stay. */
+    Report withVisibility(ReportVisibility newVisibility, long requestVersion, Instant now) {
+        return new Report(id, name, description, newVisibility, templateVersion, template, ownerId,
+                requestVersion, createdAt, now);
+    }
 }

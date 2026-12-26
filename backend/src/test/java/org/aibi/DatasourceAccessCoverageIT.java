@@ -69,7 +69,8 @@ class DatasourceAccessCoverageIT {
             "GET /api/auth/me",
             "DELETE /api/charts/{id}",
             "DELETE /api/dashboards/{id}",
-            "DELETE /api/reports/{id}");
+            "DELETE /api/reports/{id}",
+            "POST /api/reports/{id}/unpublish");
 
     /** 403 {@code FORBIDDEN} for every EDITOR, tested with the roles of each module. */
     private static final Set<String> ADMIN_ONLY = Set.of(
@@ -102,8 +103,6 @@ class DatasourceAccessCoverageIT {
      * here to the decisions; {@link #notYetImplementedEndpointsAreReallyMissing} fails until it does.
      */
     private static final Map<String, NotYet> NOT_YET = Map.of(
-            "POST /api/reports/{id}/publish", new NotYet(Access.REQUIRED, "#558"),
-            "POST /api/reports/{id}/unpublish", new NotYet(Access.NONE, "#558"),
             "GET /api/reports/{id}/parameters/{parameterId}/values",
             new NotYet(Access.REQUIRED_UNLESS_PUBLISHED, "#560"),
             "POST /api/reports/{id}/export", new NotYet(Access.REQUIRED_UNLESS_PUBLISHED, "#562"));
@@ -222,6 +221,8 @@ class DatasourceAccessCoverageIT {
         }),
         GET_REPORT_TEMPLATE("GET /api/reports/{id}/template", Access.REQUIRED,
                 test -> Sample.get("", test.own("report", test.createReport()))),
+        PUBLISH_REPORT("POST /api/reports/{id}/publish", Access.REQUIRED,
+                test -> Sample.with(Map.of("version", 0), test.own("report", test.createReport()))),
 
         RENDER_REPORT("POST /api/reports/{id}/render", Access.REQUIRED_UNLESS_PUBLISHED,
                 test -> Sample.with(Map.of(), test.own("report", test.createQueriedReport())),

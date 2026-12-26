@@ -233,6 +233,14 @@ abstract class ReportHttp {
         return request("/api/reports/" + report + "/template").GET();
     }
 
+    HttpRequest.Builder publishReport(long report, long version) {
+        return request("/api/reports/" + report + "/publish").POST(body(Map.of("version", version)));
+    }
+
+    HttpRequest.Builder unpublishReport(long report, long version) {
+        return request("/api/reports/" + report + "/unpublish").POST(body(Map.of("version", version)));
+    }
+
     static Map<String, Object> with(Map<String, Object> map, String key, Object value) {
         Map<String, Object> changed = new LinkedHashMap<>(map);
         changed.put(key, value);

@@ -200,6 +200,50 @@ public class ReportService {
     }
 
     /**
+     * openapi {@code publishReport}: sets visibility to {@code ALL_USERS} (PRD US-96, US-97, CR-008 §7.2). Requires
+     * grants for every dataset in {@code report_dataset} (ascending), checks {@code version}, increments it and records
+     * {@code REPORT_PUBLISHED} even when the report is already {@code ALL_USERS}.
+     */
+    public ReportResponse publish(long id, ReportRequests.VisibilityAction request, CurrentUser actor) {
+        StoredReport snapshot = loadSnapshot(id);
+        Report current = snapshot.report();
+        ReportAccess.requireVisible(current, actor);
+        ownership.requireCanModify(current, actor);
+        requireUsable(actor, snapshot.datasetIds());
+        OptimisticLocks.requireVersion(request.version(), current.version());
+        Report changed = current.withVisibility(ReportVisibility.ALL_USERS, request.version(), now());
+        return transactions.execute(status -> {
+            Report saved = OptimisticLocks.save(() -> saveRoot(changed), () -> queries.findVersion(id),
+                    NotFoundDetails.ResourceType.REPORT);
+            recordVisibilityAudit(AuditAction.REPORT_PUBLISHED, saved, current.visibility(), snapshot.datasetIds());
+            log.info("report published id={} visibilityFrom={} visibilityTo={} datasetIds={}", id,
+                    current.visibility(), saved.visibility(), snapshot.datasetIds());
+            return response(saved);
+        });
+    }
+
+    /**
+     * openapi {@code unpublishReport}: sets visibility to {@code UNPUBLISHED} (PRD US-96, US-97, CR-008 §7.2). Only
+     * narrows visibility, so no datasource grant is required; checks {@code version}, increments it and records
+     * {@code REPORT_UNPUBLISHED} even when the report is already {@code UNPUBLISHED}.
+     */
+    public ReportResponse unpublish(long id, ReportRequests.VisibilityAction request, CurrentUser actor) {
+        Report current = load(id);
+        ReportAccess.requireVisible(current, actor);
+        ownership.requireCanModify(current, actor);
+        OptimisticLocks.requireVersion(request.version(), current.version());
+        Report changed = current.withVisibility(ReportVisibility.UNPUBLISHED, request.version(), now());
+        return transactions.execute(status -> {
+            Report saved = OptimisticLocks.save(() -> saveRoot(changed), () -> queries.findVersion(id),
+                    NotFoundDetails.ResourceType.REPORT);
+            recordVisibilityAudit(AuditAction.REPORT_UNPUBLISHED, saved, current.visibility(), null);
+            log.info("report unpublished id={} visibilityFrom={} visibilityTo={}", id, current.visibility(),
+                    saved.visibility());
+            return response(saved);
+        });
+    }
+
+    /**
      * openapi {@code previewReport}: validates, queries and renders an unsaved template. The caller is the designer, so
      * full template/data/limit details are returned; database errors follow {@code QueryFailedDetails} by role and source.
      */
@@ -373,6 +417,18 @@ public class ReportService {
         details.put("cellCount", report.template().cellCount());
         if (changedFields != null) {
             details.put("changedFields", changedFields);
+        }
+        audit.record(AuditEvent.of(action, AuditTargetType.REPORT, report.id(), report.name(), details));
+    }
+
+    /** Audit details for {@code REPORT_PUBLISHED} and {@code REPORT_UNPUBLISHED} (openapi {@code AuditLog.details}). */
+    private void recordVisibilityAudit(AuditAction action, Report report, ReportVisibility visibilityFrom,
+            Collection<Long> datasetIds) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("visibilityFrom", visibilityFrom.name());
+        details.put("visibilityTo", report.visibility().name());
+        if (datasetIds != null) {
+            details.put("datasetIds", List.copyOf(datasetIds));
         }
         audit.record(AuditEvent.of(action, AuditTargetType.REPORT, report.id(), report.name(), details));
     }
