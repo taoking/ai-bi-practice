@@ -218,6 +218,45 @@ class SqlDatasetServiceTest {
         verify(references, never()).countDistinctFieldReferrers(anyList());
     }
 
+    @Test
+    void updateSqlPassesViewerToReferenceRegistryAndPreservesMaskedRefsAndOrder() {
+        CurrentUser editor = new CurrentUser(2L, Role.EDITOR);
+        Dataset sqlDs = new Dataset(DATASET_ID, "SQL", null, DatasetKind.SQL, DS_ID, null, null,
+                "SELECT region, amount FROM \"sample\".\"sales_orders\"", 1L, 0L, NOW, NOW);
+        when(repository.findById(DATASET_ID)).thenReturn(Optional.of(sqlDs));
+        DatasetField region = new DatasetField(101L, DATASET_ID, "region", 1, "varchar", DataType.STRING, false,
+                "大区", FieldRole.DIMENSION, null, false, null);
+        DatasetField amount = new DatasetField(102L, DATASET_ID, "amount", 2, "numeric", DataType.DECIMAL, false,
+                "金额", FieldRole.MEASURE, Aggregation.SUM, false, null);
+        when(queries.fields(DATASET_ID)).thenReturn(List.of(region, amount));
+        when(queryService.inferSqlColumns(any(), any())).thenReturn(new InferredSql(
+                "SELECT 1 AS x", DatabaseKind.POSTGRESQL,
+                List.of(new InferredColumn("x", 1, "int4", DataType.INTEGER, false))));
+
+        ResourceRef chartRef = new ResourceRef(ResourceType.CHART, 55L, "大区销售额", 3L, "另一编辑者", true);
+        ResourceRef maskedReport = new ResourceRef(ResourceType.REPORT, 60L, "（无权查看的报表）", 3L, "另一编辑者", false);
+        ResourceRef publishedReport = new ResourceRef(ResourceType.REPORT, 61L, "公开月报", 3L, "另一编辑者", true);
+        when(references.find(ReferencedType.DATASET_FIELD, 101L, editor))
+                .thenReturn(new References(List.of(publishedReport, maskedReport), 2L));
+        when(references.find(ReferencedType.DATASET_FIELD, 102L, editor))
+                .thenReturn(new References(List.of(chartRef, maskedReport), 2L));
+
+        assertThatThrownBy(() -> service.updateSql(DATASET_ID,
+                new DatasetRequests.UpdateSql("SELECT 1 AS x", 0L), editor))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.DATASET_FIELD_IN_USE);
+                    assertThat(e.details()).isEqualTo(new DatasetFieldInUseDetails(
+                            List.of(new DatasetFieldInUseDetails.FieldRef(101L, "region"),
+                                    new DatasetFieldInUseDetails.FieldRef(102L, "amount")),
+                            List.of(chartRef, maskedReport, publishedReport),
+                            3L));
+                });
+        verify(references).find(ReferencedType.DATASET_FIELD, 101L, editor);
+        verify(references).find(ReferencedType.DATASET_FIELD, 102L, editor);
+        verify(repository, never()).save(any());
+        verifyNoInteractions(fieldWriter, audit);
+    }
+
     @ParameterizedTest
     @CsvSource({"50, 0, 50", "51, 51, 51", "51, 49, 50"})
     void updateSqlCountsSharedReferrersOnceAcrossDisappearingFields(
