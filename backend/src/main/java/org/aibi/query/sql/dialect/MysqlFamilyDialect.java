@@ -1,7 +1,9 @@
 package org.aibi.query.sql.dialect;
 
 import java.sql.SQLException;
+import java.util.List;
 import java.util.Objects;
+import java.util.StringJoiner;
 
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.type.DataType;
@@ -102,6 +104,20 @@ abstract class MysqlFamilyDialect implements Dialect {
             case ASC -> " ASC";
             case DESC -> " DESC";
         };
+    }
+
+    /**
+     * The collation. {@code UNION} would not complain about two that differ: a case-insensitive column and a
+     * {@code _bin} one are compared by the latter. {@code COLLATION} needs a row, so there is none for a key without.
+     */
+    @Override
+    public String renderKeyRules(List<Key> keys) {
+        StringJoiner rules = new StringJoiner(" UNION ALL ", "", " ORDER BY `key_no`");
+        for (int i = 0; i < keys.size(); i++) {
+            rules.add("SELECT " + i + " AS `key_no`, (SELECT COLLATION(" + keys.get(i).column() + ")" + keys.get(i).rows()
+                    + " LIMIT 1) AS `rule`");
+        }
+        return rules.toString();
     }
 
     /** {@code TRUE} / {@code FALSE} are MySQL keywords for 1 / 0. */

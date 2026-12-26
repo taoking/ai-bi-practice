@@ -24,7 +24,7 @@ public final class ReportTimeBudget {
         return remaining;
     }
 
-    /** Only {@code QueryService} calls it. Spending more than is left leaves zero. */
+    /** Only the query module calls it, for the time from borrowing a connection to giving it back. Spending more than is left leaves zero. */
     public void spend(Duration used) {
         if (used.isNegative()) {
             throw new IllegalArgumentException("used must not be negative");

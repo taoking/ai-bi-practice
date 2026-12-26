@@ -89,7 +89,7 @@ class ReportMatcherTest {
                     .filter(key -> levels.stream().anyMatch(l -> l.groupKeys().contains(key)))
                     .map(key -> new ReportQuery.Group(key, "abc".indexOf(key) + 1, null, SortDirection.ASC)).toList();
             ReportQuery request = new ReportQuery(QueryEntry.REPORT_DATA, 9, List.of(), groups, levels, false);
-            ReportMatcher matcher = new ReportMatcher();
+            ReportMatcher matcher = new ReportMatcher(null);
             for (ReportLevel level : ReportLevels.of(request, DATASET.fields(),
                     ReportLevels.base(request, DATASET, new Source.Table("s", "t"), limit), countLongTexts)) {
                 List<List<Object>> all = rows.get(level.index());
@@ -263,6 +263,32 @@ class ReportMatcherTest {
     void notUniqueComesBeforeTooMany() {
         assertNotUnique(new Run(1, false).with(C_OF_A, row("x", "red", 1L), row("x", "blue", 1L)));
         assertNotUnique(new Run(2, false).with(C_OF_A, row("w", "c", 1L), row("x", "red", 2L), row("x", "blue", 2L)));
+    }
+
+    /** Which combinations the report shows is not known here, so none may fail. The row stays: it may be one without a match. */
+    @Test
+    void aCombinationToBeMarkedIsKeptWithoutItsValues() {
+        ReportQuery.UniqueValue marked = new ReportQuery.UniqueValue(List.of("a", "b"), "cell-c", C, true);
+        ReportRows result = run().with(BY_AB, row("x", "p", 1L, 1L, 1L), row("x", "q", 2L, 1L, 2L), row("y", "p", 4L, 2L, 1L))
+                .with(marked, row("x", "p", "red", 1L, 1L), row("x", "q", "blue", 1L, 2L), row("x", "q", "red", 1L, 2L),
+                        row("x", "q", null, 1L, 2L), row("y", "p", null, 2L, 1L)).match();
+
+        List<ReportRows.Row> rows = result.levels().get(1).rows();
+        assertThat(rows).extracting(ReportRows.Row::notUnique).containsExactly(false, true, false);
+        assertThat(rows).extracting(ReportRows.Row::numbers)
+                .containsExactly(new int[] {1, 1}, new int[] {1, 2}, new int[] {2, 1});
+        assertThat(rows).extracting(ReportRows.Row::values)
+                .containsExactly(new Object[] {"red"}, new Object[0], new Object[] {null});
+    }
+
+    /** What was not read might be about a combination that is shown. */
+    @Test
+    void tooManyRowsAreTooManyWhetherMarkedOrNot() {
+        ReportQuery.UniqueValue marked = new ReportQuery.UniqueValue(List.of("a"), "cell-c", C, true);
+        for (List<Object> second : List.of(row("x", "blue", 1L), row("y", "blue", 2L))) {
+            assertFails(ErrorCode.REPORT_TOO_LARGE, "数据太多，请缩小参数范围", new QueryRowsLimitDetails(1),
+                    new Run(1, false).with(marked, row("x", "red", 1L), second)::match);
+        }
     }
 
     /** The counts come after the numbers; the database has the same in every row. */
