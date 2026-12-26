@@ -11,6 +11,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -62,6 +63,8 @@ import org.mockito.InOrder;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.JsonNode;
@@ -89,15 +92,17 @@ class ReportServiceTest {
     private final DatasetLookup datasetLookup = mock(DatasetLookup.class);
     private final AuditRecorder audit = mock(AuditRecorder.class);
     private final QueryService queryService = mock(QueryService.class);
+    private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
     private final ReportSlots slots = new ReportSlots(4, 2, 5);
     private final ReportRenderer renderer = new ReportRenderer(queryService, slots, new ReportProperties(100_000, 4, 2),
             CLOCK);
     private final ReportService service = new ReportService(repository, queries, usageWriter, datasets, datasetLookup,
             mock(UserDirectory.class), new OwnershipGuard(),
-            new TransactionTemplate(mock(PlatformTransactionManager.class)), CLOCK, JSON, audit, renderer);
+            new TransactionTemplate(transactionManager), CLOCK, JSON, audit, renderer);
 
     @BeforeEach
     void setUp() {
+        when(transactionManager.getTransaction(any())).thenAnswer(call -> new SimpleTransactionStatus());
         when(repository.findById(1L)).thenReturn(Optional.of(new Report(1L, "Before", null,
                 ReportVisibility.UNPUBLISHED, 1, new ReportTemplateJson(template(OLD_DATASET)), OWNER.id(), 3L,
                 Instant.EPOCH, Instant.EPOCH)));
@@ -140,14 +145,50 @@ class ReportServiceTest {
     void updateChecksTheOldDatasetsThenTheVersionThenTheNewOnesAndWritesTheRootFirst() {
         update(3, template(NEW_DATASET));
 
-        InOrder order = inOrder(datasets, datasetLookup, repository, usageWriter, audit);
+        ArgumentCaptor<TransactionDefinition> defs = ArgumentCaptor.forClass(TransactionDefinition.class);
+        InOrder order = inOrder(transactionManager, repository, queries, datasets, datasetLookup, usageWriter, audit);
+        order.verify(transactionManager).getTransaction(defs.capture());
+        order.verify(repository).findById(1L);
+        order.verify(queries).findDatasetIds(1L);
+        order.verify(transactionManager).commit(any());
         order.verify(datasets).requireUsable(OWNER, OLD_DATASET);
         order.verify(datasets).findNames(anyCollection());
         order.verify(datasets).requireUsable(OWNER, NEW_DATASET);
         order.verify(datasetLookup).find(NEW_DATASET);
+        order.verify(transactionManager).getTransaction(defs.capture());
         order.verify(repository).save(any());
         order.verify(usageWriter).replace(eq(1L), any());
         order.verify(audit).record(any());
+        order.verify(transactionManager).commit(any());
+
+        assertThat(defs.getAllValues()).hasSize(2);
+        TransactionDefinition readDef = defs.getAllValues().get(0);
+        assertThat(readDef.isReadOnly()).isTrue();
+        assertThat(readDef.getIsolationLevel()).isEqualTo(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        TransactionDefinition writeDef = defs.getAllValues().get(1);
+        assertThat(writeDef.isReadOnly()).isFalse();
+        assertThat(writeDef.getIsolationLevel()).isEqualTo(TransactionDefinition.ISOLATION_DEFAULT);
+    }
+
+    @Test
+    void missingReportRollsBackReadOnlySnapshotWithoutQueryingDatasets() {
+        when(repository.findById(99L)).thenReturn(Optional.empty());
+
+        assertThat(refused(() -> service.render(99L, OWNER)).code()).isEqualTo(ErrorCode.NOT_FOUND);
+        assertThat(refused(() -> service.update(99L,
+                new ReportRequests.Update("After", null, template(NEW_DATASET), 0L), OWNER)).code())
+                .isEqualTo(ErrorCode.NOT_FOUND);
+
+        ArgumentCaptor<TransactionDefinition> defs = ArgumentCaptor.forClass(TransactionDefinition.class);
+        verify(transactionManager, times(2)).getTransaction(defs.capture());
+        assertThat(defs.getAllValues()).allSatisfy(def -> {
+            assertThat(def.isReadOnly()).isTrue();
+            assertThat(def.getIsolationLevel()).isEqualTo(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        });
+        verify(transactionManager, times(2)).rollback(any());
+        verify(transactionManager, never()).commit(any());
+        verify(queries, never()).findDatasetIds(99L);
+        verifyNoInteractions(datasets, datasetLookup, queryService);
     }
 
     @Test
@@ -353,6 +394,60 @@ class ReportServiceTest {
         assertThat(queryCap.getValue().genericErrors()).isFalse();
         assertThat(ctxCap.getValue().entry()).isEqualTo(QueryEntry.REPORT_PREVIEW);
         assertThat(ctxCap.getValue().reportId()).isEqualTo(1L);
+    }
+
+    @Test
+    void renderUnpublishedReadsSnapshotInRepeatableReadTransactionBeforeChecksAndQuery() {
+        stubReport(ReportVisibility.UNPUBLISHED, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
+        when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
+        when(queryService.runReport(any(), any())).thenReturn(new ReportRows(
+                List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
+                Map.of()));
+
+        service.render(1L, OWNER);
+
+        ArgumentCaptor<TransactionDefinition> defCap = ArgumentCaptor.forClass(TransactionDefinition.class);
+        InOrder order = inOrder(transactionManager, repository, queries, datasets, datasetLookup, queryService);
+        order.verify(transactionManager).getTransaction(defCap.capture());
+        order.verify(repository).findById(1L);
+        order.verify(queries).findDatasetIds(1L);
+        order.verify(transactionManager).commit(any());
+        order.verify(datasets).requireUsable(OWNER, NEW_DATASET);
+        order.verify(datasets).findUsable(OWNER, List.of(NEW_DATASET));
+        order.verify(datasets).findNames(anyCollection());
+        order.verify(datasetLookup).find(NEW_DATASET);
+        order.verify(queryService).runReport(any(), any());
+
+        assertThat(defCap.getValue().isReadOnly()).isTrue();
+        assertThat(defCap.getValue().getIsolationLevel()).isEqualTo(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        verify(transactionManager, times(1)).getTransaction(any());
+    }
+
+    @Test
+    void renderPublishedReadsSnapshotInRepeatableReadTransactionBeforeSeesDetailsAndQuery() {
+        stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
+        when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of());
+        when(queryService.runReport(any(), any())).thenReturn(new ReportRows(
+                List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
+                Map.of()));
+
+        service.render(1L, OWNER);
+
+        ArgumentCaptor<TransactionDefinition> defCap = ArgumentCaptor.forClass(TransactionDefinition.class);
+        InOrder order = inOrder(transactionManager, repository, queries, datasets, datasetLookup, queryService);
+        order.verify(transactionManager).getTransaction(defCap.capture());
+        order.verify(repository).findById(1L);
+        order.verify(queries).findDatasetIds(1L);
+        order.verify(transactionManager).commit(any());
+        order.verify(datasets).findUsable(OWNER, List.of(NEW_DATASET));
+        order.verify(datasets).findNames(anyCollection());
+        order.verify(datasetLookup).find(NEW_DATASET);
+        order.verify(queryService).runReport(any(), any());
+
+        assertThat(defCap.getValue().isReadOnly()).isTrue();
+        assertThat(defCap.getValue().getIsolationLevel()).isEqualTo(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        verify(transactionManager, times(1)).getTransaction(any());
+        verify(datasets, never()).requireUsable(any(), anyLong());
     }
 
     @Test
