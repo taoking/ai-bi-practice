@@ -325,6 +325,6 @@ export async function exportReport(api: Api, id: number, parameters?: ReportPara
   expect(encoded, res.headers()['content-disposition']).not.toBeNull()
   const exported = readExport(body)
   // Whole seconds in the file. Backend and host clocks are the same machine; allow for a little drift of its VM.
-  expect(Math.abs(exported.generatedAt.getTime() - from), 'query time of the file, in UTC').toBeLessThan(60_000)
+  expect(Math.abs(exported.generatedAt.getTime() - from), 'query time of the file').toBeLessThan(60_000)
   return { ...exported, res, filename: decodeURIComponent(encoded![1]), bytes: body.length }
 }

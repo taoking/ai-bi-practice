@@ -91,6 +91,13 @@ export function monthInput(scope: Locator): Locator {
   return scope.locator('[data-test="param-input"] input')
 }
 
+/** Start and end of a date range as shown in its control. */
+export async function dateRange(scope: Locator): Promise<string[]> {
+  const inputs = scope.locator('[data-test="param-input"] input')
+  await expect(inputs).toHaveCount(2)
+  return inputs.evaluateAll((els) => els.map((el) => (el as HTMLInputElement).value))
+}
+
 /** Fills the control of a month or a choice, both in the designer and on the view page. */
 export async function setParameterValue(scope: Locator, type: NewParameter['type'], value: string): Promise<void> {
   const page = scope.page()
