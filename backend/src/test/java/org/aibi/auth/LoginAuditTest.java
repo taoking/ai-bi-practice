@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -23,6 +24,7 @@ import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.Role;
+import org.aibi.common.time.ServerTimeZone;
 import org.aibi.support.MutableClock;
 import org.aibi.user.api.LoginCheck;
 import org.aibi.user.api.UserDirectory;
@@ -55,12 +57,15 @@ class LoginAuditTest {
     private static final UserProfile ALICE = new UserProfile(7, "Alice", "Alice Wang", Role.EDITOR);
     private static final UserProfile BOB = new UserProfile(8, "bob", "Bob", Role.VIEWER);
 
+    private static final ServerTimeZone TIME_ZONE = new ServerTimeZone(ZoneId.of("Asia/Shanghai"));
+
     private final MutableClock clock = new MutableClock(Instant.parse("2026-12-01T08:00:00Z"));
     private final UserDirectory users = Mockito.mock(UserDirectory.class);
     private final RecordingAuditRecorder recorder = new RecordingAuditRecorder();
     private final LoginProperties limits = new LoginProperties(3, 100, 10);
     private final AuthService auth = new AuthService(users, new LoginRateLimiter(limits, clock),
-            new LoginAudit(recorder, limits, clock), SecurityConfig.csrfTokenRepository(false), clock, "BI_SESSION", false);
+            new LoginAudit(recorder, limits, clock), SecurityConfig.csrfTokenRepository(false), clock, TIME_ZONE,
+            "BI_SESSION", false);
 
     @BeforeEach
     @AfterEach
@@ -208,7 +213,7 @@ class LoginAuditTest {
 
         CurrentUserResponse response = auth.login(new LoginRequest(TYPED, "x"), request, new MockHttpServletResponse());
 
-        assertThat(response).isEqualTo(CurrentUserResponse.of(ALICE));
+        assertThat(response).isEqualTo(CurrentUserResponse.of(ALICE, TIME_ZONE));
         assertThat(request.getSession(false).getAttribute("SPRING_SECURITY_CONTEXT")).isNotNull();
         assertWriteFailed(output, "LOGIN_SUCCEEDED", "7", "-", captureThrows);
     }

@@ -57,6 +57,9 @@ server:
         secure: ${BI_COOKIE_SECURE:false}
 
 bi:
+  # Time zone of the server, IANA name (架构 §2.8.6): only for "today" in reports and the query time of exports, checked
+  # at startup (common.time.TimeConfig). Empty: the system default, which is always UTC in the image; compose requires it.
+  time-zone: ${BI_TIME_ZONE:}
   # First start only (PRD US-01): read when app_user is empty, ignored afterwards.
   bootstrap:
     admin-username: ${BI_ADMIN_USERNAME:}

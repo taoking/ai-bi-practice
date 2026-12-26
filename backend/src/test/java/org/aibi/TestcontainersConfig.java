@@ -20,6 +20,11 @@ public class TestcontainersConfig {
     public static final String ADMIN_PASSWORD = "Admin-pass-1";
     /** {@code BI_ENCRYPTION_KEY} of every integration test context: Base64 of 32 bytes (架构 §2.9). Test-only value. */
     public static final String ENCRYPTION_KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+    /**
+     * {@code BI_TIME_ZONE} of every integration test context, so that results do not depend on the machine. Not UTC on
+     * purpose: tests that expect UTC timestamps or a datasource's zone show that it does not reach them (架构 §2.8.6).
+     */
+    public static final String TIME_ZONE = "Asia/Shanghai";
 
     @Bean
     PostgreSQLContainer metadb() {
@@ -37,6 +42,7 @@ public class TestcontainersConfig {
             registry.add("BI_ADMIN_PASSWORD", () -> ADMIN_PASSWORD);
             // Required at startup (PRD US-13).
             registry.add("BI_ENCRYPTION_KEY", () -> ENCRYPTION_KEY);
+            registry.add("BI_TIME_ZONE", () -> TIME_ZONE);
         };
     }
 }

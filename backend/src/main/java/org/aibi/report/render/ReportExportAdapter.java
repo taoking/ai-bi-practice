@@ -1,7 +1,7 @@
 package org.aibi.report.render;
 
 import java.nio.charset.StandardCharsets;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,15 +26,22 @@ public final class ReportExportAdapter {
     private static final String DEFAULT_NAME = "report";
     /** Besides letters and digits, what RFC 5987 lets through without encoding ({@code attr-char}). */
     private static final String ATTR_CHARS = "!#$&+-.^_`|~";
-    /** The browser shows its own local time; the file cannot know it, so it names the zone. */
+    /**
+     * The browser shows its own local time; the file cannot know it, so it names the zone. With the offset too: when
+     * daylight saving time ends, an hour comes twice.
+     */
     private static final DateTimeFormatter GENERATED_AT =
-            DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss 'UTC'").withZone(ZoneOffset.UTC);
+            DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss'（'VV'，UTC'xxx'）'");
 
     private ReportExportAdapter() {
     }
 
-    /** Cells, merges and column widths one to one; below them the query time, then the notices of the result. */
-    static TabularSheet toSheet(String reportName, ReportResult result) {
+    /**
+     * Cells, merges and column widths one to one; below them the query time, then the notices of the result.
+     *
+     * @param zone of the query time (架构 §2.8.6)
+     */
+    static TabularSheet toSheet(String reportName, ReportResult result, ZoneId zone) {
         List<TabularCellStyle> styles = result.styles().stream().map(ReportExportAdapter::style).toList();
         List<TabularCell> cells = new ArrayList<>(result.cells().size());
         List<TabularMerge> merges = new ArrayList<>();
@@ -46,7 +53,7 @@ public final class ReportExportAdapter {
             }
         }
         List<String> footer = new ArrayList<>(1 + result.notices().size());
-        footer.add("取数时间：" + GENERATED_AT.format(result.generatedAt()));
+        footer.add("取数时间：" + GENERATED_AT.format(result.generatedAt().atZone(zone)));
         result.notices().forEach(notice -> footer.add(notice.message()));
         return new TabularSheet(reportName, result.rowCount(), result.columnCount(), result.columnWidths(), cells,
                 merges, footer);

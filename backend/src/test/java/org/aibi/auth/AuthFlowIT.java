@@ -114,11 +114,13 @@ class AuthFlowIT {
 
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         JsonNode body = JSON.readTree(response.body());
-        assertThat(fieldNames(body)).containsExactlyInAnyOrder("id", "username", "displayName", "role");
+        assertThat(fieldNames(body)).containsExactlyInAnyOrder("id", "username", "displayName", "role",
+                "serverTimeZone");
         assertThat(body.get("id").asLong()).isEqualTo(id);
         assertThat(body.get("username").asString()).isEqualTo(username);
         assertThat(body.get("displayName").asString()).isEqualTo("Alice Wang");
         assertThat(body.get("role").asString()).isEqualTo("EDITOR");
+        assertThat(body.get("serverTimeZone").asString()).isEqualTo(TestcontainersConfig.TIME_ZONE);
 
         HttpResponse<String> me = client.send(client.request("/api/auth/me").GET());
         assertThat(me.statusCode()).isEqualTo(200);

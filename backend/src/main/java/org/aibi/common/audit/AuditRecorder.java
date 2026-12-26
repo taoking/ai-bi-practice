@@ -14,6 +14,9 @@ public interface AuditRecorder {
      * <p>Call it outside a transaction. Inside one it needs a second metadata database connection while the caller
      * holds the first; when the pool is exhausted, it waits until the connection timeout and the row is lost.
      *
+     * <p>Once it has a connection, the write is given up after 3 seconds, for example when {@code audit_log} is
+     * locked: the row is lost like in any other failure. Waiting for the connection is not part of the 3 seconds.
+     *
      * <p>Only this call is protected. Exceptions from {@link #captureOrigin} or from building the {@link AuditEvent}
      * are thrown in the caller, which must handle them itself if they must not affect the operation.
      */

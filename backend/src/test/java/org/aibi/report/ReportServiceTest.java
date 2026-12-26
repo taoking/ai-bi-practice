@@ -20,6 +20,7 @@ import static org.mockito.Mockito.when;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +40,7 @@ import org.aibi.common.error.VersionConflictException;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.security.Role;
+import org.aibi.common.time.ServerTimeZone;
 import org.aibi.common.type.DataType;
 import org.aibi.dataset.api.DatasetDirectory;
 import org.aibi.export.CellTextTooLongException;
@@ -97,6 +99,7 @@ class ReportServiceTest {
     private static final long OLD_DATASET = 5;
     private static final long NEW_DATASET = 6;
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-25T00:00:00Z"), ZoneOffset.UTC);
+    private static final ServerTimeZone TIME_ZONE = new ServerTimeZone(ZoneId.of("Asia/Shanghai"));
 
     private final ReportRepository repository = mock(ReportRepository.class);
     private final ReportQueries queries = mock(ReportQueries.class);
@@ -108,7 +111,7 @@ class ReportServiceTest {
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
     private final ReportSlots slots = new ReportSlots(4, 2, 5);
     private final ReportRenderer renderer = new ReportRenderer(queryService, slots, new ReportProperties(100_000, 4, 2),
-            CLOCK, new ExcelExporter());
+            CLOCK, TIME_ZONE, new ExcelExporter());
     private final ReportService service = new ReportService(repository, queries, usageWriter, datasets, datasetLookup,
             mock(UserDirectory.class), new OwnershipGuard(),
             new TransactionTemplate(transactionManager), CLOCK, JSON, audit, renderer, queryService);
@@ -530,7 +533,7 @@ class ReportServiceTest {
     void slotsAreAlwaysReleasedWhenQueryThrows() {
         ReportSlots tightSlots = new ReportSlots(1, 1, 5);
         ReportRenderer tightRenderer = new ReportRenderer(queryService, tightSlots,
-                new ReportProperties(100_000, 1, 1), CLOCK, new ExcelExporter());
+                new ReportProperties(100_000, 1, 1), CLOCK, TIME_ZONE, new ExcelExporter());
         ReportService tightService = new ReportService(repository, queries, usageWriter, datasets, datasetLookup,
                 mock(UserDirectory.class), new OwnershipGuard(),
                 new TransactionTemplate(mock(PlatformTransactionManager.class)), CLOCK, JSON, audit, tightRenderer,
@@ -554,7 +557,7 @@ class ReportServiceTest {
     void interpolatesTextsOnlyWhileHoldingASlotAndMasksAndReleasesWhenTheyAreTooLong() {
         ReportSlots tightSlots = new ReportSlots(1, 1, 5);
         ReportRenderer tightRenderer = new ReportRenderer(queryService, tightSlots,
-                new ReportProperties(100_000, 1, 1), CLOCK, new ExcelExporter());
+                new ReportProperties(100_000, 1, 1), CLOCK, TIME_ZONE, new ExcelExporter());
         ReportService tightService = new ReportService(repository, queries, usageWriter, datasets, datasetLookup,
                 mock(UserDirectory.class), new OwnershipGuard(),
                 new TransactionTemplate(mock(PlatformTransactionManager.class)), CLOCK, JSON, audit, tightRenderer,
@@ -612,7 +615,7 @@ class ReportServiceTest {
         return new ReportService(repository, queries, usageWriter, datasets, datasetLookup,
                 mock(UserDirectory.class), new OwnershipGuard(), new TransactionTemplate(transactionManager), CLOCK,
                 JSON, audit, new ReportRenderer(queryService, tightSlots, new ReportProperties(100_000, 1, 1), CLOCK,
-                        exporter), queryService);
+                        TIME_ZONE, exporter), queryService);
     }
 
     private void returnsCity() {
