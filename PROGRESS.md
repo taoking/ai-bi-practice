@@ -3,7 +3,7 @@
 新会话接手：在本目录启动，先读本文件和 [CLAUDE.md](CLAUDE.md)，再 `gh issue list` / `gh pr list` 看看板。
 
 ## 当前状态
-- 阶段：**F 变更与演进 · v1.4.0 已发布，下一个版本 v2.0（单元格级报表），CR-008 已接受，Sprint 1 进行中**（共 6 个 Sprint）。
+- 阶段：**F 变更与演进 · v1.4.0 已发布，下一个版本 v2.0（单元格级报表），CR-008 已接受，Sprint 1 G3 已通过，Sprint 2 前置 R-10 设计中**（共 6 个 Sprint）。
 - **v1.4.0 于 2026-12-25 发布**（提交 `23e62dd`，tag + [GitHub Release](https://github.com/taoking/ai-bi-practice/releases/tag/v1.4.0)，不推镜像）：数据源使用授权（[CR-007](docs/06-变更/CR-007-资源级授权.md)），14 张子单、13.5 当量。#478、#524 和 Milestone `v1.4` 已关闭。内容见 [CHANGELOG](CHANGELOG.md)，过程、代做的决策和发布验证见 [v1.4 Sprint 1](docs/05-迭代/v1.4-Sprint-1.md)。
 - **产品负责人 2026-12-24 授权**：四项待定都按推荐，其余由统筹者全权决定，可以新开 Sprint；收尾时列出代做的决策和还要产品负责人决定的事项，见下面。
 - **演示环境**：本机 `aibi`（`http://localhost:18100`）2026-12-25 升到 v1.4.0，73 组取数结果前后一致，两个演示数据源保持“所有编辑者可用”；升级前就是停止状态，升级后也停着，在仓库根执行 `docker compose start` 启动。备份在仓库外的 `../backups/`（`aibi-20261225-pre-v1.4.0/`、`aibi-20261224-pre-v1.3.0/`、`aibi-20261223-pre-v1.2.0/`、`aibi-20261222-pre-v1.1.0/`，含 `.env`）。演示用户的密码在本机 `.env` 的 `DEMO_USER_PASSWORD`；演示数据由 `scripts/seed_demo.py` 建立，见[用户手册](docs/08-用户手册.md) §10。
@@ -18,24 +18,18 @@
 | G2 | 设计评审 | ✅ 2026-11-30（通过，遗留 #19） |
 | D Sprint | 见 docs/05-迭代/ | Sprint 1 ✅（G3 2026-12-02）；Sprint 2 ✅（G3 2026-12-04）；Sprint 3 ✅（G3 2026-12-06）；Sprint 4 ✅（G3 2026-12-07） |
 | G4 / E | 发布 v1.0 | ✅ 2026-12-07（tag `v1.0.0` + GitHub Release，不推镜像） |
-| F | 变更与演进 | 🔄 CR-001 ✅；v1.1 Sprint 1、Sprint 2 G3 ✅；v1.1.0 已发布 ✅ 2026-12-22；v1.2 Sprint 1 G3 ✅、v1.2.0 已发布 ✅ 2026-12-23；v1.3 Sprint 1 G3 ✅、v1.3.0 已发布 ✅ 2026-12-24；v1.4 Sprint 1 G3 ✅、v1.4.0 已发布 ✅ 2026-12-25 |
+| F | 变更与演进 | 🔄 CR-001 ✅；v1.1 Sprint 1、Sprint 2 G3 ✅；v1.1.0 已发布 ✅ 2026-12-22；v1.2 Sprint 1 G3 ✅、v1.2.0 已发布 ✅ 2026-12-23；v1.3 Sprint 1 G3 ✅、v1.3.0 已发布 ✅ 2026-12-24；v1.4 Sprint 1 G3 ✅、v1.4.0 已发布 ✅ 2026-12-25；v2.0 Sprint 1 G3 ✅ 2026-12-26 |
 
 ## 下一步
-1. **v2.0 Sprint 1 进行中**（[迭代计划](docs/05-迭代/v2.0-Sprint-1.md)，Milestone `v2.0`，子单 #530～#538，起点 `c0ae0e4`；决定见 [CR-008](docs/06-变更/CR-008-单元格级报表.md) §12.1）：
-   - 第 1 批 #530（PR #539，`043da8a`）已合并；
-   - 第 2 批全部完成：#531（PR #540 `ccb8e4a` + PR #542 `0fbdb36`）、#532（PR #541 `631108b`）、#533（PR #543 `b7a4aad`）均已合并（已合并子单 4 / 9，6.5 / 13.25 当量）；
-   - **第 3 批进行中**：
-     - **#534**（`org.aibi.report`，纵向布局、取值与预览、查看接口）：开发中；
-     - **#535**（`frontend/`，报表列表、查看页与结果表格组件）：开发中（对着契约开发，#534 合并后再合并）；后续接 #536 → #537；
-   - 本批契约说明、架构回写与进度记录随分支 `docs/527-sprint1-progress` 单独提文档 PR 合并；
-   - 不砍功能，放不下就加 Sprint（CR-008 §10.6）；
-   - Sprint 2 开始前，architect 完成按人可见范围的设计（R-10）；Sprint 4～6 开始前补估缺的单（§10.5）。
+1. **v2.0 Sprint 1 G3 已通过**（2026-12-26，见 [v2.0 Sprint 1](docs/05-迭代/v2.0-Sprint-1.md) 和 [关口记录](docs/07-工作流/关口记录.md)，终点提交 `06b52a1`；9/9 子单 + 2 个整体评审修复单 #550/#551 全合并，空卷全量 E2E 281 passed / 0 failed / 1 skipped；**v2.0 全部 6 个 Sprint 完成前不从 `main` 发版**）：
+   - **Sprint 2 前置 R-10 进行中（#554）**：`architect` 编写按人可见范围设计（CR-008 §7.1、§9），完成后单独评审，待产品负责人对 R-10 待定事项拍板后拆 Sprint 2（R-11～R-21，11.5 当量）开工；
+   - 不砍功能，放不下就加 Sprint（CR-008 §10.6）；Sprint 4～6 开始前补估缺的单（§10.5）；
    - 主目录拉 `main` 前：`docs/调研/报表功能调研.md` 是未跟踪的旧稿，已由 PR #528 入库，先移走；调度日志有一行未提交的改动，内容也已入库，可以还原；`scripts/seed_demo.py`、`scripts/test_seed_demo.py` 的改动只留本地，不提交、不还原。
 2. 派活和合并时注意：
    - 合并前除了 CI 和评审，也看一遍 PR 上 Codex 的自动评审意见（#519 就是漏处理的）。
    - 派活时写明：清理测试环境只用 `npm run env:down`；直接执行 `docker compose … down` 会被 settings 拒绝（#498）。
-3. **#449**（Jackson）：等带 3.1.10 的 Spring Boot 4.1.x。2026-12-25 查过，4.1.x 最新仍是 4.1.4（自带 3.1.9），已写进 v1.4.0 的已知限制。下次发布前再查。
-4. 顺带小事：`recordBestEffort` 的 Javadoc 补 3 秒上限（`common/audit/AuditRecorder.java`，下次改 `common` 时做）；`ci.yml` 的 `e2e` 依赖缓存处补一句为什么没命中时不会写坏缓存（PR #506 评审，下次改 `ci.yml` 时做）；测试支持类 `DatasourcePoolCleanup` 的注释补一句，类结束时还在跑的元数据同步会被关池中断、日志有一条 `metadata.sync failed`（PR #510 评审，下次改它时做）；契约的 `Filter` STRING、R10 和筛选值、联动值说明补“不能含 NUL 字符”，并重新生成前端类型（PR #516 评审，下次改契约时做）；新建 SQL 数据集页的下拉框固定写“没有数据源”，改成和其他页一样区分搜索无结果和加载失败（PR #523 评审，只限管理员的页面，下次改它时做）。
+3. **#449**（Jackson）：等带 3.1.10 的 Spring Boot 4.1.x。2026-12-26 查过 Maven Central，4.1.x 最新仍是 4.1.4（自带 3.1.9），下个 G3 / 发布前再查。
+4. 顺带小事：`recordBestEffort` 的 Javadoc 补 3 秒上限（`common/audit/AuditRecorder.java`，下次改 `common` 时做）；`ci.yml` 的 `e2e` 依赖缓存处补一句为什么没命中时不会写坏缓存（PR #506 评审，下次改 `ci.yml` 时做）；测试支持类 `DatasourcePoolCleanup` 的注释补一句，类结束时还在跑的元数据同步会被关池中断、日志有一条 `metadata.sync failed`（PR #510 评审，下次改它时做）；契约的 `Filter` STRING、R10 和筛选值、联动值说明补“不能含 NUL 字符”，并重新生成前端类型（PR #516 评审，下次改契约时做）；新建 SQL 数据集页的下拉框固定写“没有数据源”，改成和其他页一样区分搜索无结果和加载失败（PR #523 评审，只限管理员的页面，下次改它时做）；`query/sql/ast/Select.java` 无 `GROUP BY` 时 `numbered` 排除 `DenseRank`/`LongTextCount` 自身防 AST 误拼嵌套窗口函数（PR #542 评审，下次改 `query/sql/ast` 时做）；`ReportIT.java` 并发写测试超时 catch 里显式 `shutdownNow()`（PR #553 评审，下次改 `ReportIT` 时做）。
 5. 带进度的 PR 的评审发生在提交之后，评审行容易漏记，合并后按 GitHub 评审记录补到调度日志。
 6. 派后端单时，按包过滤单测写 `-Dtest='org/aibi/<模块>/**/*Test,!*IT'`，原因见 `backend-dev.md`。
 
