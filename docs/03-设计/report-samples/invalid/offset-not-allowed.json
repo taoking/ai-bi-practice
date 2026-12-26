@@ -1,0 +1,51 @@
+{
+  "description": "MONTH 参数的筛选条件使用 DAY 偏移（只允许 MONTH 或 YEAR）→ OFFSET_NOT_ALLOWED",
+  "availableFrom": 2,
+  "expect": {
+    "reason": "OFFSET_NOT_ALLOWED",
+    "sourceId": "s1"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 1,
+    "columnCount": 1,
+    "parameters": [
+      {
+        "id": "p-month",
+        "name": "月份",
+        "type": "MONTH"
+      }
+    ],
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "parameterId": "p-month",
+            "dateOffset": {
+              "unit": "DAY",
+              "amount": -1
+            }
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

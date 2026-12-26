@@ -1,53 +1,47 @@
 {
-  "description": "T2 行列双向交叉：行是区域、城市，列是季度，带区域小计、行合计、列合计",
+  "description": "CR-008 §3.4 横向文字格例子：C2 季度向右跨两列，C4/D4 为双指标；D3 跟随 D4 的上父格 C2 每季度出现一次，D1（父格在下方）与 D7（下方无绑定格）上父格为无、横向只出现一次",
   "availableFrom": 2,
-  "notYet": [
-    "C2 的 expand: RIGHT（以及由它得到的上父格）",
-    "A1 的 columnSpan"
-  ],
   "expect": {
     "leftParents": {
       "A1": null,
+      "D1": null,
       "A2": null,
-      "B2": null,
       "C2": null,
-      "D2": null,
-      "A3": null,
-      "B3": "A3",
-      "C3": "B3",
-      "D3": "B3",
-      "B4": "A3",
-      "C4": "A3",
-      "D4": "A3",
+      "C3": null,
+      "D3": null,
+      "A4": null,
+      "C4": "A4",
+      "D4": "A4",
       "A5": null,
       "C5": null,
-      "D5": null
+      "D5": null,
+      "D7": null
     },
     "upParents": {
       "A1": null,
+      "D1": null,
       "A2": null,
-      "B2": null,
       "C2": null,
-      "D2": null,
-      "A3": null,
-      "B3": null,
       "C3": "C2",
-      "D3": null,
-      "B4": null,
+      "D3": "C2",
+      "A4": null,
       "C4": "C2",
-      "D4": null,
+      "D4": "C2",
       "A5": null,
       "C5": "C2",
-      "D5": null
+      "D5": "C2",
+      "D7": null
     },
-    "queryCount": 6,
-    "rowCount": 24,
-    "columnCount": 11,
-    "total": 7802233.5
+    "upOnce": {
+      "D1": "D3",
+      "D7": "D3"
+    },
+    "queryCount": 2,
+    "columnCount": 18
   },
   "template": {
     "templateVersion": 1,
-    "rowCount": 5,
+    "rowCount": 7,
     "columnCount": 4,
     "sources": [
       {
@@ -62,34 +56,36 @@
         "id": "c-a1",
         "row": 1,
         "column": 1,
-        "columnSpan": 4,
+        "columnSpan": 2,
         "content": {
           "type": "TEXT",
-          "text": "各区域、城市分季度销售额"
+          "text": "各区域季度指标"
+        }
+      },
+      {
+        "id": "c-d1",
+        "row": 1,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "单位：元"
         }
       },
       {
         "id": "c-a2",
         "row": 2,
         "column": 1,
+        "rowSpan": 2,
         "content": {
           "type": "TEXT",
           "text": "区域"
         }
       },
       {
-        "id": "c-b2",
-        "row": 2,
-        "column": 2,
-        "content": {
-          "type": "TEXT",
-          "text": "城市"
-        }
-      },
-      {
         "id": "c-c2",
         "row": 2,
         "column": 3,
+        "columnSpan": 2,
         "expand": "RIGHT",
         "content": {
           "type": "GROUP",
@@ -100,17 +96,26 @@
         }
       },
       {
-        "id": "c-d2",
-        "row": 2,
-        "column": 4,
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
         "content": {
           "type": "TEXT",
-          "text": "合计"
+          "text": "销售额"
         }
       },
       {
-        "id": "c-a3",
+        "id": "c-d3",
         "row": 3,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "订单数"
+        }
+      },
+      {
+        "id": "c-a4",
+        "row": 4,
         "column": 1,
         "expand": "DOWN",
         "content": {
@@ -121,56 +126,9 @@
         }
       },
       {
-        "id": "c-b3",
-        "row": 3,
-        "column": 2,
-        "expand": "DOWN",
-        "content": {
-          "type": "GROUP",
-          "sourceId": "s1",
-          "fieldId": 105,
-          "direction": "ASC"
-        }
-      },
-      {
-        "id": "c-c3",
-        "row": 3,
-        "column": 3,
-        "content": {
-          "type": "AGGREGATE",
-          "sourceId": "s1",
-          "fieldId": 110,
-          "aggregation": "SUM"
-        }
-      },
-      {
-        "id": "c-d3",
-        "row": 3,
-        "column": 4,
-        "content": {
-          "type": "AGGREGATE",
-          "sourceId": "s1",
-          "fieldId": 110,
-          "aggregation": "SUM"
-        }
-      },
-      {
-        "id": "c-b4",
-        "row": 4,
-        "column": 2,
-        "content": {
-          "type": "TEXT",
-          "text": "小计"
-        }
-      },
-      {
         "id": "c-c4",
         "row": 4,
         "column": 3,
-        "leftParent": {
-          "mode": "CELL",
-          "cellId": "c-a3"
-        },
         "content": {
           "type": "AGGREGATE",
           "sourceId": "s1",
@@ -182,15 +140,15 @@
         "id": "c-d4",
         "row": 4,
         "column": 4,
-        "leftParent": {
+        "upParent": {
           "mode": "CELL",
-          "cellId": "c-a3"
+          "cellId": "c-c2"
         },
         "content": {
           "type": "AGGREGATE",
           "sourceId": "s1",
-          "fieldId": 110,
-          "aggregation": "SUM"
+          "fieldId": 101,
+          "aggregation": "COUNT"
         }
       },
       {
@@ -217,11 +175,24 @@
         "id": "c-d5",
         "row": 5,
         "column": 4,
+        "upParent": {
+          "mode": "CELL",
+          "cellId": "c-c2"
+        },
         "content": {
           "type": "AGGREGATE",
           "sourceId": "s1",
-          "fieldId": 110,
-          "aggregation": "SUM"
+          "fieldId": 101,
+          "aggregation": "COUNT"
+        }
+      },
+      {
+        "id": "c-d7",
+        "row": 7,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "制表人：报表组"
         }
       }
     ]

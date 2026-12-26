@@ -1,0 +1,41 @@
+{
+  "description": "来源筛选条件引用不存在的 parameterId → PARAMETER_NOT_FOUND",
+  "availableFrom": 2,
+  "expect": {
+    "reason": "PARAMETER_NOT_FOUND",
+    "sourceId": "s1"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 1,
+    "columnCount": 1,
+    "parameters": [],
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "parameterId": "p-missing"
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

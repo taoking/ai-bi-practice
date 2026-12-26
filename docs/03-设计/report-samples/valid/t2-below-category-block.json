@@ -1,0 +1,274 @@
+{
+  "description": "CR-008 §3.4 正例：T2 交叉表下方 A7/B7 放品类分组块（位于 C2 扩展列以外），可保存并正常展开",
+  "availableFrom": 2,
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "A2": null,
+      "B2": null,
+      "C2": null,
+      "D2": null,
+      "A3": null,
+      "B3": "A3",
+      "C3": "B3",
+      "D3": "B3",
+      "B4": "A3",
+      "C4": "A3",
+      "D4": "A3",
+      "A5": null,
+      "C5": null,
+      "D5": null,
+      "A7": null,
+      "B7": "A7",
+      "A8": null,
+      "B8": null
+    },
+    "upParents": {
+      "A1": null,
+      "A2": null,
+      "B2": null,
+      "C2": null,
+      "D2": null,
+      "A3": null,
+      "B3": null,
+      "C3": "C2",
+      "D3": null,
+      "B4": null,
+      "C4": "C2",
+      "D4": null,
+      "A5": null,
+      "C5": "C2",
+      "D5": null,
+      "A7": null,
+      "B7": null,
+      "A8": null,
+      "B8": null
+    },
+    "queryCount": 7,
+    "columnCount": 11
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 8,
+    "columnCount": 4,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": []
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "columnSpan": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "各区域、城市分季度销售额"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "城市"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "expand": "RIGHT",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 102,
+          "timeGrain": "QUARTER",
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-d2",
+        "row": 2,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "合计"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b3",
+        "row": 3,
+        "column": 2,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 105,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d3",
+        "row": 3,
+        "column": 4,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-b4",
+        "row": 4,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "小计"
+        }
+      },
+      {
+        "id": "c-c4",
+        "row": 4,
+        "column": 3,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d4",
+        "row": 4,
+        "column": 4,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-a5",
+        "row": 5,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "总计"
+        }
+      },
+      {
+        "id": "c-c5",
+        "row": 5,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d5",
+        "row": 5,
+        "column": 4,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-a7",
+        "row": 7,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 108,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b7",
+        "row": 7,
+        "column": 2,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-a8",
+        "row": 8,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "品类合计"
+        }
+      },
+      {
+        "id": "c-b8",
+        "row": 8,
+        "column": 2,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

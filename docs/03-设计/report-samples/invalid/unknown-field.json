@@ -219,7 +219,7 @@
           "fieldId": 110,
           "aggregation": "SUM"
         },
-        "rowSpan": 2
+        "unknownProp": true
       }
     ]
   }

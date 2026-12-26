@@ -1,0 +1,40 @@
+{
+  "description": "INTEGER 数字格式不允许写 decimals（解析检查拒绝）→ INVALID_STRUCTURE",
+  "availableFrom": 2,
+  "expect": {
+    "reason": "INVALID_STRUCTURE",
+    "cellId": "c-a1"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 1,
+    "columnCount": 1,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": []
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "style": {
+          "numberFormat": {
+            "type": "INTEGER",
+            "decimals": 2
+          }
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 101,
+          "aggregation": "COUNT"
+        }
+      }
+    ]
+  }
+}

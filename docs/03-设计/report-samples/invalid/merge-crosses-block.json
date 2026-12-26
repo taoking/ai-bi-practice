@@ -1,0 +1,74 @@
+{
+  "description": "手动合并格 B1:C1（列 2..3）与 C2 向右扩展块（占列 3..4）部分相交 → MERGE_CROSSES_BLOCK",
+  "availableFrom": 2,
+  "expect": {
+    "reason": "MERGE_CROSSES_BLOCK",
+    "cellId": "c-b1",
+    "relatedCellId": "c-c2"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 3,
+    "columnCount": 4,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": []
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "columnSpan": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "跨块合并"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "columnSpan": 2,
+        "expand": "RIGHT",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 102,
+          "timeGrain": "QUARTER",
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d3",
+        "row": 3,
+        "column": 4,
+        "upParent": {
+          "mode": "CELL",
+          "cellId": "c-c2"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 101,
+          "aggregation": "COUNT"
+        }
+      }
+    ]
+  }
+}

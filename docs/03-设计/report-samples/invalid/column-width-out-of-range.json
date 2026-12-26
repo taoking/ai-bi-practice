@@ -1,0 +1,27 @@
+{
+  "description": "列宽小于最小值 40（结构校验拒绝）→ INVALID_STRUCTURE",
+  "availableFrom": 2,
+  "expect": {
+    "reason": "INVALID_STRUCTURE"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 1,
+    "columnCount": 1,
+    "columnWidths": [
+      { "column": 1, "width": 10 }
+    ],
+    "sources": [],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "窄列"
+        }
+      }
+    ]
+  }
+}

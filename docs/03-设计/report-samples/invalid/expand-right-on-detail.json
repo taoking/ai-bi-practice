@@ -1,0 +1,37 @@
+{
+  "description": "DETAIL 只能向下扩展，写成 RIGHT → EXPAND_INVALID",
+  "availableFrom": 2,
+  "expect": {
+    "reason": "EXPAND_INVALID",
+    "cellId": "c-a1"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 1,
+    "columnCount": 1,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": []
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "expand": "RIGHT",
+        "content": {
+          "type": "DETAIL",
+          "sourceId": "s1",
+          "fieldId": 101,
+          "sorts": [
+            { "fieldId": 101, "direction": "ASC" }
+          ]
+        }
+      }
+    ]
+  }
+}
