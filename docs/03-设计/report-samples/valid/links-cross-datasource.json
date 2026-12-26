@@ -1,0 +1,150 @@
+{
+  "description": "两个数据源之间关联：区域表在另一个数据源，按原文逐字匹配，没有对齐查询",
+  "availableFrom": 3,
+  "requires": [
+    "LINKS"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "B1": null,
+      "C1": null,
+      "A2": null,
+      "B2": "A2",
+      "C2": "A2",
+      "A3": null,
+      "C3": null
+    },
+    "queryCount": 4,
+    "rowCount": 7,
+    "columnCount": 3,
+    "notices": [],
+    "rows": {
+      "A2": {
+        "华东": {
+          "B2": "王 经理",
+          "C2": 103974.7
+        }
+      }
+    },
+    "cells": {
+      "C3": 333891.7
+    }
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 3,
+    "columnCount": 3,
+    "sources": [
+      {
+        "id": "r",
+        "name": "区域",
+        "datasetId": 3,
+        "filters": []
+      },
+      {
+        "id": "cur",
+        "name": "本月",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-06-01",
+              "2026-06-30"
+            ]
+          }
+        ],
+        "links": [
+          {
+            "fieldId": 104,
+            "cellId": "c-a2"
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "负责人"
+        }
+      },
+      {
+        "id": "c-c1",
+        "row": 1,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "本月"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "r",
+          "fieldId": 302,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "VALUE",
+          "sourceId": "r",
+          "fieldId": 303
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "cur",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "合计"
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "cur",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,122 @@
+{
+  "description": "CR-008 §5.5.5 反例：交叉表里没有写明沿哪个方向",
+  "availableFrom": 3,
+  "requires": [
+    "FORMULA"
+  ],
+  "expect": {
+    "reason": "DIRECTION_REQUIRED",
+    "cellId": "c-d4",
+    "relatedCellId": "c-c4"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 4,
+    "columnCount": 4,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": []
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": ""
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "columnSpan": 2,
+        "expand": "RIGHT",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 102,
+          "timeGrain": "QUARTER",
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": ""
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "销售额"
+        }
+      },
+      {
+        "id": "c-d3",
+        "row": 3,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "环比"
+        }
+      },
+      {
+        "id": "c-a4",
+        "row": 4,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-c4",
+        "row": 4,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d4",
+        "row": 4,
+        "column": 4,
+        "upParent": {
+          "mode": "CELL",
+          "cellId": "c-c2"
+        },
+        "content": {
+          "type": "FORMULA",
+          "expression": "PREV_PERIOD({c-c4})"
+        }
+      }
+    ]
+  }
+}

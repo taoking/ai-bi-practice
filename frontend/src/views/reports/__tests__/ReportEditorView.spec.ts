@@ -333,7 +333,7 @@ describe('ReportEditorView: unknown template syntax read-only mode (架构 §3.7
     expect(notice.text()).toContain('page')
     expect(notice.text()).toContain('FORMULA')
     expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.get('td[data-coord="D1"]').text()).toContain('FORMULA')
+    expect(wrapper.get('td[data-coord="D1"]').text()).toContain('公式')
   })
 })
 

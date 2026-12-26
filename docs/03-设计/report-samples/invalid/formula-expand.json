@@ -1,0 +1,36 @@
+{
+  "description": "公式格不能扩展",
+  "availableFrom": 3,
+  "requires": [
+    "FORMULA"
+  ],
+  "expect": {
+    "reason": "EXPAND_INVALID",
+    "cellId": "c-a2"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 2,
+    "columnCount": 1,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": []
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "FORMULA",
+          "expression": "1 + 1"
+        }
+      }
+    ]
+  }
+}

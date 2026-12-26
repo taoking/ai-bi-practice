@@ -60,6 +60,8 @@ import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.request.QueryRequest;
 import org.aibi.query.request.ReportQuery;
+import org.aibi.query.request.ReportSourcesQuery;
+import org.aibi.query.request.ReportTimeBudget;
 import org.aibi.query.request.RowLimits;
 import org.aibi.query.request.SqlDryRunQuery;
 import org.aibi.query.request.SqlFieldInferenceQuery;
@@ -103,7 +105,7 @@ import tools.jackson.databind.JsonNode;
  * generation (4) → execution in the read-only session (5) → result mapping (6) → the {@code query.executed} log
  * line (7). The IR stays internal (ADR-002 rule 1). {@link #generateSql} shares steps 1 to 4 and stops there. A pivot
  * table takes several statements in steps 3 to 7 (架构 §2.6.5), and so does a report, which has a request and a result of
- * its own ({@link #runReport}, 架构 §2.6.7).
+ * its own ({@link #runReport(ReportQuery, QueryContext)}, 架构 §2.6.7).
  *
  * <p>The public methods also decide whether the right to use the datasource is needed ({@link AccessRule}, 架构
  * §2.14.3). It is looked up once per request, by {@link #findDatasource} or {@link #findDataset}, as soon as the
@@ -566,8 +568,9 @@ public class QueryService {
      *                                  a checked template does not
      */
     public ReportRows runReport(ReportQuery request, QueryContext ctx) {
-        if (request.entry() != ctx.entry()) {
-            throw new IllegalArgumentException("request of " + request.entry() + " run as " + ctx.entry());
+        checkEntry(request, ctx);
+        if (request.levels().stream().anyMatch(l -> l instanceof ReportQuery.UniqueValue u && u.markNotUnique())) {
+            throw new UnsupportedOperationException("marking values that are not unique is not implemented yet (#589)");
         }
         Accessed<DatasetLookup.Dataset> found = findDataset(request.datasetId(), AccessRule.toRun(ctx.entry()), user(ctx),
                 ctx.entry()).orElseThrow(QueryService::datasetNotFound);
@@ -584,6 +587,35 @@ public class QueryService {
                     () -> datasourceOf(accessed), ctx);
         } catch (ApiException e) {
             throw resyncHint(e, dataset.schema(), dataset.table());
+        }
+    }
+
+    /**
+     * Reads everything a report needs from the sources in one datasource (架构 §2.6.7), by source key.
+     *
+     * <p>Until #589 only what {@link #runReport(ReportQuery, QueryContext)} can do: one source without alignments. It
+     * gets the full timeout and does not count against the {@code budget}. Nothing calls it yet.
+     *
+     * @throws IllegalArgumentException      when {@code ctx} names another entry than the sources
+     * @throws UnsupportedOperationException for several sources, an alignment or a unique value to be marked
+     */
+    public Map<String, ReportRows> runReport(ReportSourcesQuery request, QueryContext ctx) {
+        ReportSourcesQuery.SourceQuery first = request.sources().getFirst();
+        checkEntry(first.query(), ctx);
+        if (request.sources().size() > 1 || !request.alignments().isEmpty()) {
+            throw new UnsupportedOperationException("several sources in one report are not implemented yet (#589)");
+        }
+        return Map.of(first.key(), runReport(first.query(), ctx));
+    }
+
+    /** A new budget of {@code BI_QUERY_TIMEOUT_SECONDS} for the queries of one report. */
+    public ReportTimeBudget reportTimeBudget() {
+        return new ReportTimeBudget(properties.timeout());
+    }
+
+    private static void checkEntry(ReportQuery request, QueryContext ctx) {
+        if (request.entry() != ctx.entry()) {
+            throw new IllegalArgumentException("request of " + request.entry() + " run as " + ctx.entry());
         }
     }
 

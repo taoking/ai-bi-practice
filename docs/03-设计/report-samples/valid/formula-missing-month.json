@@ -1,0 +1,162 @@
+{
+  "description": "CR-008 §5.5.5：成都 + 存储没有 2 月，3 月的环比为空，不会拿 1 月算出 +40.0%；4 月照常。换到下一个品类时没有上一期",
+  "availableFrom": 3,
+  "requires": [
+    "FORMULA"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "B1": null,
+      "C1": null,
+      "D1": null,
+      "A2": null,
+      "B2": "A2",
+      "C2": "B2",
+      "D2": "B2"
+    },
+    "queryCount": 1,
+    "rowCount": 5,
+    "columnCount": 4,
+    "notices": [],
+    "rows": {
+      "B2": {
+        "2026-01-01": {
+          "C2": 1995,
+          "D2": null
+        },
+        "2026-03-01": {
+          "C2": 2793,
+          "D2": null
+        },
+        "2026-04-01": {
+          "C2": 2788,
+          "D2": -0.00179019
+        },
+        "2026-05-01": {
+          "C2": 1995,
+          "D2": -0.28443329
+        }
+      }
+    }
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 2,
+    "columnCount": 4,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-01-01",
+              "2026-12-31"
+            ]
+          },
+          {
+            "fieldId": 105,
+            "operator": "EQ",
+            "values": [
+              "成都"
+            ]
+          },
+          {
+            "fieldId": 108,
+            "operator": "EQ",
+            "values": [
+              "存储"
+            ]
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "品类"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "月份"
+        }
+      },
+      {
+        "id": "c-c1",
+        "row": 1,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "销售额"
+        }
+      },
+      {
+        "id": "c-d1",
+        "row": 1,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "环比"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 108,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 102,
+          "timeGrain": "MONTH",
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d2",
+        "row": 2,
+        "column": 4,
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-c2} / PREV_PERIOD({c-c2}) - 1"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "description": "引用自己，隔着 PREV_ROW 也不行",
+  "availableFrom": 3,
+  "requires": [
+    "FORMULA"
+  ],
+  "expect": {
+    "reason": "FORMULA_CYCLE",
+    "cellId": "c-c2",
+    "relatedCellId": "c-c2"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 2,
+    "columnCount": 3,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-01-01",
+              "2026-12-31"
+            ]
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-b2} + PREV_ROW({c-c2})"
+        }
+      }
+    ]
+  }
+}

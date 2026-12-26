@@ -185,7 +185,9 @@ class OpenApiExportIT {
         }
         assertThat(api.at("/components/schemas/ChartSpec/oneOf")).hasSize(6);
         assertThat(api.at("/components/schemas/ReportTemplate/properties/cells/items/properties/content/oneOf"))
-                .hasSize(5);
+                .hasSize(6);
+        assertThat(api.at("/components/schemas/ReportTemplate/properties/sources/items/properties/links/items/$ref")
+                .asString()).isEqualTo("#/components/schemas/ReportSourceLink");
         assertThat(api.at("/components/schemas/org.aibi.report.ReportResponse/properties/parameters/items/$ref")
                 .asString()).isEqualTo("#/components/schemas/org.aibi.report.ReportResponse.ParameterSummary");
         assertThat(api.at("/components/schemas/org.aibi.report.ReportRequests.Preview/properties/parameters/$ref")
@@ -362,6 +364,11 @@ class OpenApiExportIT {
                 schemas.put("ReportValueContent", reportBoundContent(Map.of(), List.of()));
                 schemas.put("ReportAggregateContent", reportBoundContent(
                         Map.of("aggregation", enumSchema(Aggregation.values())), List.of("aggregation")));
+                // Neither is accepted yet: the parser refuses links (#590) and formulas (#588).
+                schemas.put("ReportFormulaContent", reportContent(Map.of("expression", stringSchema()),
+                        List.of("expression")));
+                schemas.put("ReportSourceLink", closedObject(Map.of("fieldId", intSchema(), "cellId", stringSchema()),
+                        List.of("fieldId", "cellId")));
                 schemas.put("ReportFixedParameterDefault", closedObject(Map.of(
                         "mode", stringSchema(),
                         "value", new JsonSchema().oneOf(List.of(
@@ -572,7 +579,8 @@ class OpenApiExportIT {
             Schema filter = closedObject(filterProps, List.of("fieldId", "operator"));
 
             Schema source = closedObject(Map.of("id", stringSchema(), "name", stringSchema(), "datasetId", intSchema(),
-                    "filters", arrayOf(filter)), List.of("id", "name", "datasetId"));
+                    "filters", arrayOf(filter), "links", arrayOf(ref("ReportSourceLink"))),
+                    List.of("id", "name", "datasetId"));
 
             Map<String, String> mapping = new LinkedHashMap<>();
             mapping.put("TEXT", "#/components/schemas/ReportTextContent");
@@ -580,9 +588,10 @@ class OpenApiExportIT {
             mapping.put("DETAIL", "#/components/schemas/ReportDetailContent");
             mapping.put("VALUE", "#/components/schemas/ReportValueContent");
             mapping.put("AGGREGATE", "#/components/schemas/ReportAggregateContent");
+            mapping.put("FORMULA", "#/components/schemas/ReportFormulaContent");
             Schema content = new JsonSchema()
                     .oneOf(List.of(ref("ReportTextContent"), ref("ReportGroupContent"), ref("ReportDetailContent"),
-                            ref("ReportValueContent"), ref("ReportAggregateContent")))
+                            ref("ReportValueContent"), ref("ReportAggregateContent"), ref("ReportFormulaContent")))
                     .discriminator(new Discriminator().propertyName("type").mapping(mapping));
             Schema parent = closedObject(Map.of("mode", enumSchema(ReportTemplate.Parent.Mode.values()),
                     "cellId", stringSchema()), List.of("mode"));

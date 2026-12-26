@@ -184,7 +184,7 @@ final class ReportMatcher {
 
     private static ReportRows.LevelRows rows(ReportLevel level, LevelRows result) {
         int first = level.projection().firstValueOutput();
-        return new ReportRows.LevelRows(result.rows().stream().map(row -> new ReportRows.Row(
+        return new ReportRows.LevelRows(level.level().groupKeys(), result.rows().stream().map(row -> new ReportRows.Row(
                 numbers(level, row).stream().mapToInt(n -> ((Number) n).intValue()).toArray(),
                 row.subList(first, first + level.valueCount()).toArray())).toList());
     }

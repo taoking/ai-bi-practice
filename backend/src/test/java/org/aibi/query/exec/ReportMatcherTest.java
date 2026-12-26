@@ -128,6 +128,8 @@ class ReportMatcherTest {
                 .with(TOTAL, row(7L)).match();
 
         assertThat(result.levels()).hasSize(4);
+        assertThat(result.levels()).extracting(ReportRows.LevelRows::groupKeys)
+                .containsExactly(List.of("a"), List.of("a"), List.of("a"), List.of());
         assertThat(result.levels().get(0).rows()).extracting(ReportRows.Row::numbers)
                 .containsExactly(new int[] {1}, new int[] {1}, new int[] {2});
         assertThat(result.levels().get(0).rows()).extracting(ReportRows.Row::values)
@@ -170,6 +172,18 @@ class ReportMatcherTest {
 
         assertThat(run.with(aggregates("b", "a"), row("p", "x", 1L, 1L, 1L), row("q", "x", 2L, 2L, 1L),
                 row("q", "y", 4L, 2L, 2L)).match().groupValues().get("b")).containsExactly("p", "q");
+    }
+
+    /** {@code groupKeys} tells which number is of which group: here "b" is the second one, then the first. */
+    @Test
+    void aLevelKeepsTheOrderOfItsOwnGroups() {
+        ReportRows result = run().with(BY_AB, row("x", "p", 1L, 1L, 1L), row("x", "q", 2L, 1L, 2L))
+                .with(aggregates("b"), row("p", 1L, 1L), row("q", 2L, 2L)).match();
+
+        assertThat(result.levels()).extracting(ReportRows.LevelRows::groupKeys)
+                .containsExactly(List.of("a", "b"), List.of("b"));
+        assertThat(result.levels().get(0).rows().get(1).numbers()).containsExactly(1, 2);
+        assertThat(result.levels().get(1).rows().get(1).numbers()).containsExactly(2);
     }
 
     // ---- levels that do not fit ------------------------------------------------------------------------------------------

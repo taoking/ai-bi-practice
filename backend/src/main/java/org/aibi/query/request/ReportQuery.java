@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Objects;
 
 import org.aibi.query.result.Aggregation;
+import org.aibi.query.result.ReportRows;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.query.spec.FilterOperator;
 import org.aibi.query.spec.SortDirection;
@@ -99,12 +100,22 @@ public record ReportQuery(QueryEntry entry, long datasetId, List<Filter> filters
         }
     }
 
-    /** The only value a field has per combination; more than one is an error. */
-    public record UniqueValue(List<String> groupKeys, String key, long fieldId) implements Level {
+    /**
+     * The only value a field has per combination.
+     *
+     * @param markNotUnique what to do about a combination with more than one value: {@code false} fails with 422
+     *                      {@code VALUE_NOT_UNIQUE}; {@code true} returns it {@link ReportRows.Row#notUnique() marked}, for
+     *                      a level that names a group of another source, since the report may not show it
+     */
+    public record UniqueValue(List<String> groupKeys, String key, long fieldId, boolean markNotUnique) implements Level {
 
         public UniqueValue {
             groupKeys = List.copyOf(groupKeys);
             Objects.requireNonNull(key, "key");
+        }
+
+        public UniqueValue(List<String> groupKeys, String key, long fieldId) {
+            this(groupKeys, key, fieldId, false);
         }
     }
 

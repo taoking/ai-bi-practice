@@ -16,7 +16,7 @@ public record ReportDataInvalidDetails(Reason reason, String cellId, String sour
 
     /** Same values as {@code ReportDataInvalidDetails.reason} in openapi.yaml. */
     public enum Reason {
-        VALUE_NOT_UNIQUE
+        VALUE_NOT_UNIQUE, KEY_COLLATION_MISMATCH, KEY_AMBIGUOUS, FORMULA_OVERFLOW
     }
 
     public ReportDataInvalidDetails {

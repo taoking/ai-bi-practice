@@ -1,0 +1,175 @@
+{
+  "description": "CR-008 §5.4 反例（能出表，带提示）：区域表里没有“西部”。占比用合计格做分母，占比之和是 88.5%，看得出来",
+  "availableFrom": 3,
+  "requires": [
+    "LINKS",
+    "FORMULA"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "B1": null,
+      "C1": null,
+      "A2": null,
+      "B2": "A2",
+      "C2": "A2",
+      "A3": null,
+      "B3": null,
+      "C3": null
+    },
+    "queryCount": 4,
+    "rowCount": 6,
+    "columnCount": 3,
+    "cells": {
+      "B3": 333891.7,
+      "C3": 0.88544369
+    },
+    "sums": {
+      "B2": 295642.3
+    },
+    "notices": [
+      {
+        "sourceId": "cur",
+        "groups": 1,
+        "fields": [
+          "region"
+        ],
+        "values": [
+          "西部"
+        ]
+      }
+    ]
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 3,
+    "columnCount": 3,
+    "sources": [
+      {
+        "id": "r",
+        "name": "区域",
+        "datasetId": 2,
+        "filters": [
+          {
+            "fieldId": 202,
+            "operator": "NE",
+            "values": [
+              "西部"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "cur",
+        "name": "本月",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-06-01",
+              "2026-06-30"
+            ]
+          }
+        ],
+        "links": [
+          {
+            "fieldId": 104,
+            "cellId": "c-a2"
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "本月"
+        }
+      },
+      {
+        "id": "c-c1",
+        "row": 1,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "占比"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "r",
+          "fieldId": 202,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "cur",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-b2} / {c-b3}"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "合计"
+        }
+      },
+      {
+        "id": "c-b3",
+        "row": 3,
+        "column": 2,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "cur",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "content": {
+          "type": "FORMULA",
+          "expression": "SUM({c-b2}) / {c-b3}"
+        }
+      }
+    ]
+  }
+}

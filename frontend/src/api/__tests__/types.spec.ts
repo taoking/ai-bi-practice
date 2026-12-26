@@ -39,7 +39,7 @@ describe('api/types aliases', () => {
 
   it('narrow report cell contents by their type', () => {
     expectTypeOf<ReportCellContent['type']>().toEqualTypeOf<
-      'TEXT' | 'GROUP' | 'DETAIL' | 'VALUE' | 'AGGREGATE'
+      'TEXT' | 'GROUP' | 'DETAIL' | 'VALUE' | 'AGGREGATE' | 'FORMULA'
     >()
     expectTypeOf<Extract<ReportCellContent, { type: 'GROUP' }>>().toEqualTypeOf<ReportGroupContent>()
   })

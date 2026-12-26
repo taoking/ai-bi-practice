@@ -38,7 +38,7 @@ class ReportContractTest {
     @Test
     void reasonsAreThoseOfTheContract() {
         assertThat(names(ReportInvalidReason.values()))
-                .hasSize(28)
+                .hasSize(43)
                 .isEqualTo(at(schemas, "ReportInvalidReason").get("enum"));
         assertThat(names(ReportDataInvalidDetails.Reason.values()))
                 .isEqualTo(at(schemas, "ReportDataInvalidDetails", "properties", "reason").get("enum"));

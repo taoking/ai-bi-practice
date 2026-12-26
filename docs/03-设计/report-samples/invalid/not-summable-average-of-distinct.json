@@ -1,7 +1,13 @@
 {
-  "description": "Sprint 1 只能有 1 个来源（Sprint 3 放开后移到 valid/）",
+  "description": "AVG 和 SUM 一样检查可不可以相加",
+  "availableFrom": 3,
+  "requires": [
+    "FORMULA"
+  ],
   "expect": {
-    "reason": "INVALID_STRUCTURE"
+    "reason": "NOT_SUMMABLE",
+    "cellId": "c-e4",
+    "relatedCellId": "c-d3"
   },
   "template": {
     "templateVersion": 1,
@@ -17,43 +23,21 @@
             "fieldId": 102,
             "operator": "BETWEEN",
             "values": [
-              "2026-06-01",
-              "2026-06-30"
-            ]
-          },
-          {
-            "fieldId": 104,
-            "operator": "EQ",
-            "values": [
-              "华东"
+              "2026-01-01",
+              "2026-12-31"
             ]
           }
         ]
-      },
-      {
-        "id": "s2",
-        "name": "第二个来源",
-        "datasetId": 1,
-        "filters": []
       }
     ],
     "cells": [
-      {
-        "id": "c-a1",
-        "row": 1,
-        "column": 1,
-        "content": {
-          "type": "TEXT",
-          "text": "华东区 2026 年 6 月订单明细"
-        }
-      },
       {
         "id": "c-a2",
         "row": 2,
         "column": 1,
         "content": {
           "type": "TEXT",
-          "text": "城市"
+          "text": "区域"
         }
       },
       {
@@ -62,7 +46,7 @@
         "column": 2,
         "content": {
           "type": "TEXT",
-          "text": "订单号"
+          "text": "城市"
         }
       },
       {
@@ -71,7 +55,7 @@
         "column": 3,
         "content": {
           "type": "TEXT",
-          "text": "日期"
+          "text": "销售额"
         }
       },
       {
@@ -80,16 +64,7 @@
         "column": 4,
         "content": {
           "type": "TEXT",
-          "text": "客户"
-        }
-      },
-      {
-        "id": "c-e2",
-        "row": 2,
-        "column": 5,
-        "content": {
-          "type": "TEXT",
-          "text": "金额"
+          "text": "客户数"
         }
       },
       {
@@ -100,7 +75,7 @@
         "content": {
           "type": "GROUP",
           "sourceId": "s1",
-          "fieldId": 105,
+          "fieldId": 104,
           "direction": "ASC"
         }
       },
@@ -110,19 +85,10 @@
         "column": 2,
         "expand": "DOWN",
         "content": {
-          "type": "DETAIL",
+          "type": "GROUP",
           "sourceId": "s1",
-          "fieldId": 101,
-          "sorts": [
-            {
-              "fieldId": 102,
-              "direction": "ASC"
-            },
-            {
-              "fieldId": 101,
-              "direction": "ASC"
-            }
-          ]
+          "fieldId": 105,
+          "direction": "ASC"
         }
       },
       {
@@ -130,9 +96,10 @@
         "row": 3,
         "column": 3,
         "content": {
-          "type": "VALUE",
+          "type": "AGGREGATE",
           "sourceId": "s1",
-          "fieldId": 102
+          "fieldId": 110,
+          "aggregation": "SUM"
         }
       },
       {
@@ -140,28 +107,38 @@
         "row": 3,
         "column": 4,
         "content": {
-          "type": "VALUE",
+          "type": "AGGREGATE",
           "sourceId": "s1",
-          "fieldId": 107
-        }
-      },
-      {
-        "id": "c-e3",
-        "row": 3,
-        "column": 5,
-        "content": {
-          "type": "VALUE",
-          "sourceId": "s1",
-          "fieldId": 110
+          "fieldId": 107,
+          "aggregation": "COUNT_DISTINCT"
         }
       },
       {
         "id": "c-b4",
         "row": 4,
         "column": 2,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
         "content": {
           "type": "TEXT",
           "text": "小计"
+        }
+      },
+      {
+        "id": "c-c4",
+        "row": 4,
+        "column": 3,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
         }
       },
       {
@@ -188,10 +165,8 @@
           "cellId": "c-a3"
         },
         "content": {
-          "type": "AGGREGATE",
-          "sourceId": "s1",
-          "fieldId": 110,
-          "aggregation": "SUM"
+          "type": "FORMULA",
+          "expression": "AVG({c-d3})"
         }
       },
       {
@@ -204,20 +179,9 @@
         }
       },
       {
-        "id": "c-d5",
+        "id": "c-c5",
         "row": 5,
-        "column": 4,
-        "content": {
-          "type": "AGGREGATE",
-          "sourceId": "s1",
-          "fieldId": 107,
-          "aggregation": "COUNT_DISTINCT"
-        }
-      },
-      {
-        "id": "c-e5",
-        "row": 5,
-        "column": 5,
+        "column": 3,
         "content": {
           "type": "AGGREGATE",
           "sourceId": "s1",

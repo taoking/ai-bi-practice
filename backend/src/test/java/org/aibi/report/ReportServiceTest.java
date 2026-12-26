@@ -358,7 +358,7 @@ class ReportServiceTest {
                 DatasetKind.TABLE, "sample", "orders", null, List.of(
                         new DatasetLookup.Field(10L, "city", 1, DataType.STRING, false, "城市", FieldRole.DIMENSION,
                                 null, false)))));
-        when(queryService.runReport(any(), any()))
+        when(queryService.runReport(any(ReportQuery.class), any()))
                 .thenThrow(new ApiException(ErrorCode.REPORT_DATA_INVALID, null, new ValueNotUniqueDetails("c-a1")));
 
         ApiException refused = refused(() -> service.preview(new ReportRequests.Preview(tpl, null), OWNER));
@@ -393,8 +393,8 @@ class ReportServiceTest {
     void renderUnpublishedWithBoundCellsUsesReportPreviewEntryWithoutGenericErrors() {
         stubReport(ReportVisibility.UNPUBLISHED, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
         when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
-        when(queryService.runReport(any(), any())).thenReturn(new ReportRows(
-                List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
+        when(queryService.runReport(any(ReportQuery.class), any())).thenReturn(new ReportRows(
+                List.of(new ReportRows.LevelRows(List.of(), List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
                 Map.of()));
 
         ReportResult result = service.render(1L, null, OWNER);
@@ -416,8 +416,8 @@ class ReportServiceTest {
     void renderUnpublishedReadsSnapshotInRepeatableReadTransactionBeforeChecksAndQuery() {
         stubReport(ReportVisibility.UNPUBLISHED, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
         when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
-        when(queryService.runReport(any(), any())).thenReturn(new ReportRows(
-                List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
+        when(queryService.runReport(any(ReportQuery.class), any())).thenReturn(new ReportRows(
+                List.of(new ReportRows.LevelRows(List.of(), List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
                 Map.of()));
 
         service.render(1L, null, OWNER);
@@ -432,7 +432,7 @@ class ReportServiceTest {
         order.verify(datasets).findUsable(OWNER, List.of(NEW_DATASET));
         order.verify(datasets).findNames(anyCollection());
         order.verify(datasetLookup).find(NEW_DATASET);
-        order.verify(queryService).runReport(any(), any());
+        order.verify(queryService).runReport(any(ReportQuery.class), any());
 
         assertThat(defCap.getValue().isReadOnly()).isTrue();
         assertThat(defCap.getValue().getIsolationLevel()).isEqualTo(TransactionDefinition.ISOLATION_REPEATABLE_READ);
@@ -443,8 +443,8 @@ class ReportServiceTest {
     void renderPublishedReadsSnapshotInRepeatableReadTransactionBeforeSeesDetailsAndQuery() {
         stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
         when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of());
-        when(queryService.runReport(any(), any())).thenReturn(new ReportRows(
-                List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
+        when(queryService.runReport(any(ReportQuery.class), any())).thenReturn(new ReportRows(
+                List.of(new ReportRows.LevelRows(List.of(), List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
                 Map.of()));
 
         service.render(1L, null, OWNER);
@@ -458,7 +458,7 @@ class ReportServiceTest {
         order.verify(datasets).findUsable(OWNER, List.of(NEW_DATASET));
         order.verify(datasets).findNames(anyCollection());
         order.verify(datasetLookup).find(NEW_DATASET);
-        order.verify(queryService).runReport(any(), any());
+        order.verify(queryService).runReport(any(ReportQuery.class), any());
 
         assertThat(defCap.getValue().isReadOnly()).isTrue();
         assertThat(defCap.getValue().getIsolationLevel()).isEqualTo(TransactionDefinition.ISOLATION_REPEATABLE_READ);
@@ -490,7 +490,7 @@ class ReportServiceTest {
 
         // 2. REPORT_DATA_INVALID (VALUE_NOT_UNIQUE) masked for non-owner EDITOR and VIEWER, full for granted owner.
         stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
-        when(queryService.runReport(any(), any()))
+        when(queryService.runReport(any(ReportQuery.class), any()))
                 .thenThrow(new ApiException(ErrorCode.REPORT_DATA_INVALID, null, new ValueNotUniqueDetails("c-a1")));
 
         ApiException otherEditorData = refused(() -> service.render(1L, null, OTHER_EDITOR));
@@ -514,7 +514,7 @@ class ReportServiceTest {
 
         // 3. REPORT_TOO_LARGE (QUERY_ROWS) enriched with sourceId for ADMIN, masked for VIEWER.
         doThrow(new ApiException(ErrorCode.REPORT_TOO_LARGE, null, new QueryRowsLimitDetails(10_000)))
-                .when(queryService).runReport(any(), any());
+                .when(queryService).runReport(any(ReportQuery.class), any());
 
         ApiException viewerTooLarge = refused(() -> service.render(1L, null, VIEWER));
         assertThat(viewerTooLarge.code()).isEqualTo(ErrorCode.REPORT_TOO_LARGE);
@@ -540,9 +540,9 @@ class ReportServiceTest {
                 queryService);
 
         stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
-        when(queryService.runReport(any(), any()))
+        when(queryService.runReport(any(ReportQuery.class), any()))
                 .thenThrow(new ApiException(ErrorCode.QUERY_FAILED, "boom"))
-                .thenReturn(new ReportRows(List.of(new ReportRows.LevelRows(List.of(
+                .thenReturn(new ReportRows(List.of(new ReportRows.LevelRows(List.of(), List.of(
                         new ReportRows.Row(new int[0], new Object[] {"上海"})))), Map.of()));
 
         assertThat(refused(() -> tightService.render(1L, null, ADMIN)).code()).isEqualTo(ErrorCode.QUERY_FAILED);
@@ -577,8 +577,8 @@ class ReportServiceTest {
                  "sources":[{"id":"s1","name":"订单","datasetId":%d}]}""".formatted(NEW_DATASET));
         template.set("cells", cells);
         stubReport(ReportVisibility.ALL_USERS, template, NEW_DATASET);
-        when(queryService.runReport(any(), any())).thenReturn(new ReportRows(
-                List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
+        when(queryService.runReport(any(ReportQuery.class), any())).thenReturn(new ReportRows(
+                List.of(new ReportRows.LevelRows(List.of(), List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
                 Map.of()));
         ArrayNode longest = JSON.createArrayNode();
         for (int i = 0; i < 1000; i++) {
@@ -619,8 +619,8 @@ class ReportServiceTest {
     }
 
     private void returnsCity() {
-        when(queryService.runReport(any(), any())).thenReturn(new ReportRows(
-                List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
+        when(queryService.runReport(any(ReportQuery.class), any())).thenReturn(new ReportRows(
+                List.of(new ReportRows.LevelRows(List.of(), List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
                 Map.of()));
     }
 
@@ -668,7 +668,7 @@ class ReportServiceTest {
         service.export(1L, null, OWNER);
 
         verify(datasets).requireUsable(OWNER, NEW_DATASET);
-        verify(queryService).runReport(any(),
+        verify(queryService).runReport(any(ReportQuery.class),
                 eq(QueryContext.ofReport(OWNER.id(), Role.EDITOR, QueryEntry.REPORT_PREVIEW, 1L)));
     }
 

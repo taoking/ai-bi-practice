@@ -1,54 +1,19 @@
 {
-  "description": "T3 同表多个来源，带环比和占比：负责人来自 regions，本月、上月是 sales_orders 的两次取数",
+  "description": "CR-008 §5.5.4 必测反例：增长额 C3 - D3 有一边为空时整行会漏掉，合计正负号都会反",
   "availableFrom": 3,
-  "notYet": [
-    "第 2、3 个来源",
-    "来源的 links（region 对应 A3）",
+  "requires": [
+    "LINKS",
     "FORMULA"
   ],
   "expect": {
-    "leftParents": {
-      "A1": null,
-      "A2": null,
-      "B2": null,
-      "C2": null,
-      "D2": null,
-      "E2": null,
-      "F2": null,
-      "G2": null,
-      "A3": null,
-      "B3": "A3",
-      "C3": "A3",
-      "D3": "A3",
-      "E3": "A3",
-      "F3": "A3",
-      "G3": "A3",
-      "A4": null,
-      "C4": null,
-      "D4": null,
-      "E4": null,
-      "G4": null
-    },
-    "queryCount": 7,
-    "rowCount": 8,
-    "columnCount": 7,
-    "华东": {
-      "B3": "王 经理",
-      "C3": 103974.7,
-      "D3": 80159.9,
-      "G3": 12
-    },
-    "total": {
-      "C4": 333891.7,
-      "D4": 328788.5,
-      "G4": 12
-    },
-    "_note": "queryCount 不含 MySQL、MariaDB 上的排序规则检查"
+    "reason": "NOT_SUMMABLE",
+    "cellId": "c-h4",
+    "relatedCellId": "c-h3"
   },
   "template": {
     "templateVersion": 1,
     "rowCount": 4,
-    "columnCount": 7,
+    "columnCount": 8,
     "sources": [
       {
         "id": "r",
@@ -67,6 +32,13 @@
             "values": [
               "2026-06-01",
               "2026-06-30"
+            ]
+          },
+          {
+            "fieldId": 104,
+            "operator": "NE",
+            "values": [
+              "华中"
             ]
           }
         ],
@@ -173,6 +145,15 @@
         }
       },
       {
+        "id": "c-h2",
+        "row": 2,
+        "column": 8,
+        "content": {
+          "type": "TEXT",
+          "text": "增长额"
+        }
+      },
+      {
         "id": "c-a3",
         "row": 3,
         "column": 1,
@@ -220,6 +201,12 @@
         "id": "c-e3",
         "row": 3,
         "column": 5,
+        "style": {
+          "numberFormat": {
+            "type": "PERCENT",
+            "decimals": 1
+          }
+        },
         "content": {
           "type": "FORMULA",
           "expression": "{c-c3} / {c-d3} - 1"
@@ -229,6 +216,12 @@
         "id": "c-f3",
         "row": 3,
         "column": 6,
+        "style": {
+          "numberFormat": {
+            "type": "PERCENT",
+            "decimals": 1
+          }
+        },
         "content": {
           "type": "FORMULA",
           "expression": "{c-c3} / {c-c4}"
@@ -243,6 +236,15 @@
           "sourceId": "cur",
           "fieldId": 107,
           "aggregation": "COUNT_DISTINCT"
+        }
+      },
+      {
+        "id": "c-h3",
+        "row": 3,
+        "column": 8,
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-c3} - {c-d3}"
         }
       },
       {
@@ -280,6 +282,12 @@
         "id": "c-e4",
         "row": 4,
         "column": 5,
+        "style": {
+          "numberFormat": {
+            "type": "PERCENT",
+            "decimals": 1
+          }
+        },
         "content": {
           "type": "FORMULA",
           "expression": "{c-c4} / {c-d4} - 1"
@@ -294,6 +302,15 @@
           "sourceId": "cur",
           "fieldId": 107,
           "aggregation": "COUNT_DISTINCT"
+        }
+      },
+      {
+        "id": "c-h4",
+        "row": 4,
+        "column": 8,
+        "content": {
+          "type": "FORMULA",
+          "expression": "SUM({c-h3})"
         }
       }
     ]

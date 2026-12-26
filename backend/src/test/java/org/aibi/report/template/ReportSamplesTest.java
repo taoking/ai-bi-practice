@@ -25,26 +25,25 @@ import tools.jackson.databind.JsonNode;
  */
 class ReportSamplesTest {
 
-    private static final int SUPPORTED_SPRINT = 2;
     private static final Map<Long, DatasetLookup.Dataset> DATASETS = Templates.fixtureDatasets();
 
     static List<Sample> valid() {
-        return Templates.samples("valid", SUPPORTED_SPRINT);
+        return Templates.implementedSamples("valid");
     }
 
     static List<Sample> invalid() {
-        return Templates.samples("invalid", SUPPORTED_SPRINT);
+        return Templates.implementedSamples("invalid");
     }
 
-    static List<Sample> planned() {
-        return Templates.samples("planned");
+    static List<Sample> validButNotImplemented() {
+        return Templates.samples("valid").stream().filter(sample -> !sample.isImplemented()).toList();
     }
 
     @Test
     void thereAreSamplesOfEachKind() {
         assertThat(valid()).hasSizeGreaterThanOrEqualTo(13);
         assertThat(invalid()).hasSizeGreaterThanOrEqualTo(40);
-        assertThat(planned()).isNotEmpty();
+        assertThat(validButNotImplemented()).hasSize(13);
     }
 
     /** Valid samples pass all checks, match the parents, {@code datasetIds} and {@code queryCount} of {@code expect}. */
@@ -127,11 +126,15 @@ class ReportSamplesTest {
         if (sample.expect().has("sourceId")) {
             assertThat(problem.sourceId()).isEqualTo(sample.expect().get("sourceId").asString());
         }
+        if (sample.expect().has("path")) {
+            assertThat(problem.path()).isEqualTo(sample.expect().get("path").asString());
+        }
     }
 
+    /** Until links and formulas work, a template with them is refused rather than read without them. */
     @ParameterizedTest
-    @MethodSource("planned")
-    void plannedSamplesAreRefusedForTheirStructure(Sample sample) {
+    @MethodSource("validButNotImplemented")
+    void samplesOfWhatIsNotImplementedAreRefusedForTheirStructure(Sample sample) {
         assertThat(Templates.problems(() -> TemplateParser.parse(sample.template())))
                 .extracting(ReportProblem::reason).containsOnly(ReportInvalidReason.INVALID_STRUCTURE);
     }

@@ -27,7 +27,7 @@ class QueryPlanTest {
     private static final Map<Long, DatasetLookup.Dataset> DATASETS = Templates.fixtureDatasets();
 
     static List<Sample> validSamples() {
-        return Templates.samples("valid", 2);
+        return Templates.implementedSamples("valid");
     }
 
     @ParameterizedTest
