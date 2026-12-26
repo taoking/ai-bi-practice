@@ -153,7 +153,7 @@ abstract class ReportHttp {
         return createReport(uniqueName(), dataset, ownerId);
     }
 
-    /** Until Sprint 2 has the endpoint. */
+    /** Straight in the database: no login, no version, no audit row. For the endpoint see {@link #publishReport}. */
     void publish(long report) {
         jdbc.sql("UPDATE report SET visibility = 'ALL_USERS' WHERE id = ?").param(report).update();
     }

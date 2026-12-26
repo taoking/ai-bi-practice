@@ -20,6 +20,7 @@ import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.template.ReportTemplate;
 import org.aibi.report.template.ReportTemplate.Cell;
 import org.aibi.report.template.ReportTemplate.DateOffset;
+import org.aibi.report.template.ReportTemplate.DateOffsetUnit;
 import org.aibi.report.template.ReportTemplate.Filter;
 import org.aibi.report.template.ReportTemplate.FixedDefault;
 import org.aibi.report.template.ReportTemplate.LiteralPart;
@@ -478,6 +479,9 @@ public final class ParameterResolver {
             DateRange range, List<FieldErrorItem> errors) {
         LocalDate start = applyDateOffset(range.start(), filter.dateOffset());
         LocalDate end = applyDateOffset(range.end(), filter.dateOffset());
+        if (staysWholeMonths(range, filter.dateOffset())) {
+            end = end.withDayOfMonth(end.lengthOfMonth());
+        }
         if ((start != null && !yearInRange(start.getYear())) || (end != null && !yearInRange(end.getYear()))) {
             errors.add(new FieldErrorItem("parameters." + param.id(), FieldErrorItem.RANGE,
                     "参数“" + param.name() + "”偏移后的日期超出允许范围（0001～9999 年）"));
@@ -514,6 +518,16 @@ public final class ParameterResolver {
                     List.of(StringNode.valueOf(lastDay)), path);
             default -> throw new IllegalStateException("Unexpected MONTH operator: " + filter.operator());
         };
+    }
+
+    /**
+     * Whole months stay whole when shifted by months or years: June minus one month is all of May, not May 1 to 30.
+     * Decided by the range before the offset.
+     */
+    private static boolean staysWholeMonths(DateRange range, DateOffset offset) {
+        return offset != null && offset.unit() != DateOffsetUnit.DAY && range.start() != null && range.end() != null
+                && range.start().getDayOfMonth() == 1
+                && range.end().getDayOfMonth() == range.end().lengthOfMonth();
     }
 
     private static LocalDate applyDateOffset(LocalDate date, DateOffset offset) {
@@ -590,10 +604,15 @@ public final class ParameterResolver {
 
     private static String formatScalar(Object value) {
         return switch (value) {
-            case Boolean b -> b ? "是" : "否";
+            case Boolean b -> formatBoolean(b);
             case BigDecimal d -> d.toPlainString();
             default -> value.toString();
         };
+    }
+
+    /** As the page shows a boolean cell. */
+    static String formatBoolean(boolean value) {
+        return value ? "是" : "否";
     }
 
     private static String formatDate(LocalDate date) {

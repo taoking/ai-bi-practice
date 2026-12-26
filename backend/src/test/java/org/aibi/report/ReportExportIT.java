@@ -146,6 +146,48 @@ class ReportExportIT extends SalesReportHttp {
         assertThat(sheet.getRow(0).getCell(0).getCellStyle().getAlignment()).isEqualTo(HorizontalAlignment.CENTER);
     }
 
+    /** June minus one month is all of May, with the 31st, and the same in all three places (#584). */
+    @ParameterizedTest
+    @EnumSource(DatabaseKind.class)
+    void aWholeMonthShiftedByAMonthIsWholeInPreviewPageAndFile(DatabaseKind kind) throws Exception {
+        SalesDataset sales = sales(kind);
+        long orderDate = sales.fieldsByColumn().get("order_date");
+        Map<String, Object> shifted = paidAndUnpaid(sales, Map.of("fieldId", orderDate, "operator", "BETWEEN",
+                "parameterId", "p-days", "dateOffset", Map.of("unit", "MONTH", "amount", -1)));
+        Map<String, Object> may = paidAndUnpaid(sales, Map.of("fieldId", orderDate, "operator", "BETWEEN",
+                "values", List.of("2026-05-01", "2026-05-31")));
+        Map<String, Object> june = Map.of("p-days", List.of("2026-06-01", "2026-06-30"));
+        long report = createPublished(shifted);
+        ApiClient viewer = loginAs(insertUser(Role.VIEWER));
+
+        JsonNode expected = json(admin.send(preview(may, Map.of())), 200).get("cells");
+        JsonNode rendered = json(viewer.send(post(report, "render", june)), 200);
+        assertThat(rendered.get("cells")).isEqualTo(expected);
+        assertThat(json(admin.send(preview(shifted, june)), 200).get("cells")).isEqualTo(expected);
+
+        XSSFSheet sheet = sheet(export(viewer, report, june));
+        assertSameAsRendered(sheet, rendered);
+        assertThat(sheet.getRow(0).getCell(0).getStringCellValue()).isEqualTo("否");
+        assertThat(sheet.getRow(1).getCell(0).getStringCellValue()).isEqualTo("是");
+        assertThat(sheet.getRow(1).getCell(1).getLocalDateTimeCellValue().toLocalDate()).hasToString("2026-05-31");
+    }
+
+    /** Per value of "已付款" the last order date and the amount. */
+    private static Map<String, Object> paidAndUnpaid(SalesDataset sales, Map<String, Object> filter) {
+        Map<String, Long> fields = sales.fieldsByColumn();
+        return Map.of("templateVersion", 1, "rowCount", 1, "columnCount", 3,
+                "parameters", List.of(Map.of("id", "p-days", "name", "日期", "type", "DATE_RANGE")),
+                "sources", List.of(Map.of("id", "s1", "name", "订单", "datasetId", sales.datasetId(),
+                        "filters", List.of(filter))),
+                "cells", List.of(
+                        Map.of("id", "c-a1", "row", 1, "column", 1, "expand", "DOWN", "content",
+                                Map.of("type", "GROUP", "sourceId", "s1", "fieldId", fields.get("is_paid"))),
+                        Map.of("id", "c-b1", "row", 1, "column", 2, "content", Map.of("type", "AGGREGATE",
+                                "sourceId", "s1", "fieldId", fields.get("order_date"), "aggregation", "MAX")),
+                        Map.of("id", "c-c1", "row", 1, "column", 3, "content", Map.of("type", "AGGREGATE",
+                                "sourceId", "s1", "fieldId", fields.get("amount"), "aggregation", "SUM"))));
+    }
+
     /** As ExcelExporter sets it, from pixels to 1/256 of a character. */
     private static int width(int pixels) {
         return (int) Math.round(pixels * 36.57);
@@ -188,6 +230,11 @@ class ReportExportIT extends SalesReportHttp {
                     LocalDate start = LocalDate.parse(value.asString());
                     assertThat(actual.getStringCellValue()).as(place)
                             .isEqualTo(start.getYear() + " Q" + (start.getMonthValue() / 3 + 1));
+                }
+                // The text that the page shows, not Excel's own TRUE.
+                case "BOOLEAN" -> {
+                    assertThat(actual.getCellType()).as(place).isEqualTo(CellType.STRING);
+                    assertThat(actual.getStringCellValue()).as(place).isEqualTo(value.booleanValue() ? "是" : "否");
                 }
                 case "DATE" -> assertThat(actual.getLocalDateTimeCellValue().toLocalDate()).as(place)
                         .hasToString(value.asString());
@@ -474,6 +521,11 @@ class ReportExportIT extends SalesReportHttp {
     private HttpRequest.Builder post(long report, String action, Map<String, ?> parameters) {
         return request("/api/reports/" + report + "/" + action).timeout(TIMEOUT)
                 .POST(body(Map.of("parameters", parameters)));
+    }
+
+    private HttpRequest.Builder preview(Object template, Map<String, ?> parameters) {
+        return request("/api/reports/preview").timeout(TIMEOUT)
+                .POST(body(Map.of("template", template, "parameters", parameters)));
     }
 
     private HttpResponse<byte[]> export(ApiClient client, long report, Map<String, ?> parameters) throws Exception {
