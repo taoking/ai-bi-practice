@@ -1116,7 +1116,7 @@ export interface paths {
          * @description 按请求体里的参数重新取数并展开（不复用页面缓存），在后端使用 Apache POI（SXSSF）生成 `.xlsx` 文件返回（CR-008 §6.3、ADR-009）。
          *     - **权限、名额、超时、报错口径**：与 `renderReport` 完全相同。已发布报表允许 VIEWER 与无数据源授权的 EDITOR 导出；未发布报表走 `REPORT_PREVIEW` 入口并校验全部涉及数据集授权；已发布报表走 `REPORT_EXPORT` 入口，免数据源授权。
          *     - **先写审计再返回文件**：写出工作簿并校验通过后、返回响应流之前同步记一条 `REPORT_EXPORTED` 审计（记行数、列数、格子数、参数名和文件字节数，**不记参数值与数据原文**）；审计写不进去则失败，不返回文件。
-         *     - **Excel 特殊处理**：数值按真正数字写（不写公式，最多 8 位小数），保留合并格、列宽、对齐与数字格式；以 `=`、`+`、`-`、`@`、Tab、CR 开头的文本单元格强制按文本写并启用 `quotePrefix` 防公式注入；任一文本格超过 32,767 字符 → 422 `REPORT_TOO_LARGE`（`limit = CELL_TEXT_LENGTH`）；超过 15 位整数按文本写，超过 15 位总位数的小数截短小数位至 15 位并在页脚提示；1900 年以前的日期按文本写；XML 非法控制字符替换为 `?` 并在页脚提示。报表正文从第 1 行第 1 列 1:1 写出，末尾空一行附取数时间、`notices`（按导出人身份脱敏）与导出提示行。
+         *     - **Excel 特殊处理**：数值按真正数字写（不写公式，最多 8 位小数），保留合并格、列宽、对齐与数字格式；以 `=`、`+`、`-`、`@`、Tab、CR 开头的文本单元格强制按文本写并启用 `quotePrefix` 防公式注入；任一文本格超过 32,767 字符 → 422 `REPORT_TOO_LARGE`（`limit = CELL_TEXT_LENGTH`）；超过 15 位整数按文本写，超过 15 位总位数的小数截短小数位至 15 位并在页脚提示；1900 年以前的日期按文本写；XML 非法控制字符替换为 `?` 并在页脚提示。报表正文从第 1 行第 1 列 1:1 写出，末尾空一行附取数时间（UTC，并标明）、`notices`（按导出人身份脱敏）与导出提示行。
          *     - **响应头**：`Content-Disposition` 含安全清理后的 ASCII 回退名与 RFC 5987 UTF-8 编码名（防 Header 注入），并带 `Cache-Control: no-store`。
          */
         post: operations["exportReport"];
@@ -2885,7 +2885,7 @@ export interface components {
             styles: components["schemas"]["ReportResultStyle"][];
             /** @description 要给看的人说明的情况，没有时为空数组。Sprint 3 用来说明来源之间对不上的行。前端逐条显示 `message`，不看 `code`。 */
             notices: components["schemas"]["ReportNotice"][];
-            /** @description 取数时间（开始取数的时刻），页面和导出文件都要显示。 */
+            /** @description 取数时间（开始取数的时刻），页面和导出文件都要显示。页面按浏览器本地时间显示，导出文件里按 UTC 写并标明“UTC”，两处数字可能不同。 */
             generatedAt: components["schemas"]["Timestamp"];
         };
         ReportResultCell: {
