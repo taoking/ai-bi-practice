@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { reportResultWithNotices, t1ReportResult } from '../../test/fixtures/reports'
+import type { ReportResult } from '../../api/types'
 import ReportTable from '../ReportTable.vue'
 
 describe('ReportTable (架构 §3.7, US-97)', () => {
@@ -82,5 +83,45 @@ describe('ReportTable (架构 §3.7, US-97)', () => {
     // Row 3 has boolean "是"
     const row3Tds = trs[2].findAll('td')
     expect(row3Tds.map((td) => td.text())).toEqual(['华东', '上海', '103974.7', '是'])
+  })
+
+  it('has the configured widths, the default one where there is none, and formats and aligns by style (#567)', () => {
+    const result: ReportResult = {
+      rowCount: 2,
+      columnCount: 3,
+      columnWidths: [140, null, 40],
+      styles: [
+        { dataType: 'STRING', align: 'CENTER' },
+        { dataType: 'DECIMAL', numberFormat: { type: 'DECIMAL' } },
+        { dataType: 'DECIMAL', align: 'LEFT', numberFormat: { type: 'PERCENT', decimals: 1 } },
+      ],
+      cells: [
+        { row: 1, column: 1, columnSpan: 3, value: '标题', style: 0 },
+        { row: 2, column: 1, value: null, style: 1 },
+        { row: 2, column: 2, value: 1234.5, style: 1 },
+        { row: 2, column: 3, value: 0.297, style: 2 },
+      ],
+      notices: [],
+      generatedAt: '2026-12-26T00:00:00Z',
+    }
+    const wrapper = mount(ReportTable, { props: { result } })
+    expect(wrapper.findAll('col').map((c) => c.attributes('style'))).toEqual(['width: 140px;', 'width: 98px;', 'width: 40px;'])
+    const table = wrapper.get('table')
+    expect(table.classes()).toContain('report-table__table--fixed')
+    expect(table.attributes('style')).toContain('278px')
+    expect(wrapper.findAll('td').map((td) => [td.text(), td.attributes('data-align')])).toEqual([
+      ['标题', 'center'],
+      ['', 'right'],
+      ['1,234.50', 'right'],
+      ['29.7%', 'left'],
+    ])
+  })
+
+  it('leaves the widths to the contents when none is set', () => {
+    for (const columnWidths of [undefined, [null, null, null, null, null]]) {
+      const wrapper = mount(ReportTable, { props: { result: { ...t1ReportResult, columnWidths } } })
+      expect(wrapper.find('colgroup').exists()).toBe(false)
+      expect(wrapper.get('table').classes()).not.toContain('report-table__table--fixed')
+    }
   })
 })

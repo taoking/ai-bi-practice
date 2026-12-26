@@ -3,12 +3,23 @@
 // - Cell-to-cell references always use stable `cell.id` (`ReportItemId`); spreadsheet coordinates
 //   like `C4` are computed on the fly from `row` and `column`, never persisted.
 // - Inserting/deleting rows or columns updates `rowCount` / `columnCount` and shifts `row` / `column`
-//   on surviving cells while keeping `leftParent.cellId` intact. When a removed cell (via row/column
-//   deletion or clearing a cell) was referenced as another cell's `CELL` `leftParent`, that reference
-//   falls back to `{ mode: 'AUTO' }` and is reported back for user notification.
-import type { Aggregation, ReportCell, ReportCellContent, ReportTemplate } from '../api/types'
+//   on surviving cells and in `columnWidths` while keeping parent `cellId`s intact; a merged cell the
+//   line goes through grows or shrinks. When a removed cell (via row/column deletion or clearing a cell)
+//   was referenced as another cell's `CELL` `leftParent` / `upParent`, that reference falls back to
+//   `AUTO` and is reported back for user notification.
+import type {
+  Aggregation,
+  ReportCell,
+  ReportCellContent,
+  ReportColumnWidth,
+  ReportNumberFormat,
+  ReportParent,
+  ReportTemplate,
+  ReportTextContent,
+} from '../api/types'
 import { charCount } from '../views/datasources/validation'
 import { SUPPORTED_TEMPLATE_VERSION } from './compatibility'
+import { DEFAULT_DECIMAL_PLACES, DEFAULT_PERCENT_PLACES } from './styleLimits'
 import { formatTextParts, textPartsOf } from './textParts'
 
 export const MIN_ROWS = 1
@@ -29,9 +40,29 @@ export interface CellCoord {
   column: number
 }
 
+/** `left`: `leftParent`, cells expanding `DOWN`, rows. `up`: `upParent`, cells expanding `RIGHT`, columns. */
+export type ParentAxis = 'left' | 'up'
+
+export const PARENT_LABELS: Readonly<Record<ParentAxis, string>> = { left: '左父格', up: '上父格' }
+
+/** The axis a cell expanding this way is a parent along. */
+export function axisOfExpand(expand: ReportCell['expand']): ParentAxis | undefined {
+  if (expand === 'DOWN') return 'left'
+  return expand === 'RIGHT' ? 'up' : undefined
+}
+
+/** `undefined` is `AUTO`. */
+export function declaredParent(cell: ReportCell, axis: ParentAxis): ReportParent | undefined {
+  return axis === 'left' ? cell.leftParent : cell.upParent
+}
+
 export interface ParentResetNotice {
-  /** Surviving cell whose explicit `CELL` leftParent was reset to `AUTO`. */
+  /** Surviving cell whose explicit `CELL` parent was reset to `AUTO`. */
   cellId: string
+  /** Which of its parents. */
+  axis: ParentAxis
+  /** The parent is still there, but does not expand that way any more, or the cell cannot follow it. */
+  parentKept?: true
   /** Display coordinate of the surviving cell AFTER the mutation (e.g. `D3`). */
   cellLabel: string
   /** ID of the removed parent cell. */
@@ -44,7 +75,7 @@ export interface GridMutationResult {
   template: ReportTemplate
   /** Updated selection coordinate clamped within grid bounds. */
   selection: CellCoord
-  /** Surviving cells whose `leftParent` fell back to `AUTO` because their parent cell was deleted. */
+  /** Surviving cells whose `leftParent` or `upParent` fell back to `AUTO` because their parent cell was deleted. */
   resetParents: ParentResetNotice[]
   /** Present when the operation could not be applied (e.g. grid size or cell count limit). */
   blockedReason?: string
@@ -97,26 +128,102 @@ export function sortCellsByPosition(cells: readonly ReportCell[]): ReportCell[] 
 }
 
 /**
- * Produces a canonical template copy ready for saving: cells sorted by row then column, and no empty
- * `parameters` or `parts` (the same as leaving them out, openapi.yaml `ReportTemplate`).
+ * Produces a canonical template copy ready for saving: cells sorted by row then column, widths by column,
+ * and nothing after Sprint 1 that says no more than leaving it out (openapi.yaml `ReportTemplate`): empty
+ * `parameters`, `parts`, `columnWidths` and `style`, `upParent` AUTO, spans of 1, number format AUTO.
  */
 export function canonicalizeTemplate(template: ReportTemplate): ReportTemplate {
   const cloned = cloneTemplate(template)
   if (cloned.parameters?.length === 0) delete cloned.parameters
+  if (cloned.columnWidths) setColumnWidths(cloned, cloned.columnWidths)
   cloned.cells = sortCellsByPosition(cloned.cells)
   for (const cell of cloned.cells) {
     if (cell.content?.type === 'TEXT' && cell.content.parts?.length === 0) delete cell.content.parts
+    if (cell.upParent?.mode === 'AUTO') delete cell.upParent
+    if (cell.rowSpan === 1) delete cell.rowSpan
+    if (cell.columnSpan === 1) delete cell.columnSpan
+    if (cell.style?.numberFormat?.type === 'AUTO') delete cell.style.numberFormat
+    if (cell.style && Object.keys(cell.style).length === 0) delete cell.style
   }
   return cloned
 }
 
+/** Sorts them in; an empty list is left out. */
+function setColumnWidths(template: ReportTemplate, widths: readonly ReportColumnWidth[]): void {
+  if (widths.length === 0) delete template.columnWidths
+  else template.columnWidths = [...widths].sort((a, b) => a.column - b.column)
+}
+
+/**
+ * The number format without what it would be anyway, `undefined` for AUTO. Templates are saved as they were
+ * loaded; this is for formats set here, and for telling whether something changed.
+ */
+export function compactNumberFormat(format: ReportNumberFormat): ReportNumberFormat | undefined {
+  const { type, decimals, grouping } = format
+  if (type === 'AUTO') return undefined
+  const compact: ReportNumberFormat = { type }
+  if (type !== 'INTEGER' && decimals !== undefined) {
+    const places = type === 'DECIMAL' ? DEFAULT_DECIMAL_PLACES : DEFAULT_PERCENT_PLACES
+    if (decimals !== places) compact.decimals = decimals
+  }
+  if (type !== 'PERCENT' && grouping === false) compact.grouping = false
+  return compact
+}
+
+/** Same content, same string: object keys do not come in the order they were set. */
+function sortKeys(_key: string, value: unknown): unknown {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return value
+  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+}
+
 /** Builds a stable comparison string for dirty-state checks. */
 export function snapshotReportDraft(name: string, description: string, template: ReportTemplate): string {
-  return JSON.stringify({
-    name: name.trim(),
-    description: description.trim(),
-    template: canonicalizeTemplate(template),
-  })
+  const canonical = canonicalizeTemplate(template)
+  for (const cell of canonical.cells) {
+    if (cell.style?.numberFormat) cell.style.numberFormat = compactNumberFormat(cell.style.numberFormat)
+  }
+  return JSON.stringify({ name: name.trim(), description: description.trim(), template: canonical }, sortKeys)
+}
+
+// ---- Merged cells: spans ----
+
+type SpanKey = 'rowSpan' | 'columnSpan'
+
+/** How many template rows (columns) a cell takes. Tolerates what a template shown read-only may have there. */
+export function spanOf(cell: ReportCell, key: SpanKey): number {
+  const span = cell[key]
+  return Number.isInteger(span) && span! > 1 ? span! : 1
+}
+
+export function isMerged(cell: ReportCell): boolean {
+  return spanOf(cell, 'rowSpan') > 1 || spanOf(cell, 'columnSpan') > 1
+}
+
+/** With spans of 1 left out. */
+export function withSpans(cell: ReportCell, rowSpan: number, columnSpan: number): ReportCell {
+  const next = { ...cell, rowSpan, columnSpan }
+  if (rowSpan <= 1) delete (next as ReportCell).rowSpan
+  if (columnSpan <= 1) delete (next as ReportCell).columnSpan
+  return next
+}
+
+/** For a new empty line `at`: what is there or after it moves on, a merged cell around it grows. */
+function insertLine(cell: ReportCell, key: 'row' | 'column', at: number): ReportCell {
+  if (cell[key] >= at) return { ...cell, [key]: cell[key] + 1 }
+  const spanKey = key === 'row' ? 'rowSpan' : 'columnSpan'
+  const span = spanOf(cell, spanKey)
+  return cell[key] + span > at ? { ...cell, [spanKey]: span + 1 } : cell
+}
+
+/** Without the line `at`: `null` when the cell was only there; a merged cell shrinks and keeps its content. */
+function removeLine(cell: ReportCell, key: 'row' | 'column', at: number): ReportCell | null {
+  if (cell[key] > at) return { ...cell, [key]: cell[key] - 1 }
+  const rows = spanOf(cell, 'rowSpan')
+  const columns = spanOf(cell, 'columnSpan')
+  const span = key === 'row' ? rows : columns
+  if (cell[key] + span <= at) return cell
+  if (span === 1) return null
+  return key === 'row' ? withSpans(cell, rows - 1, columns) : withSpans(cell, rows, columns - 1)
 }
 
 export function findCellAt(template: ReportTemplate, row: number, column: number): ReportCell | undefined {
@@ -148,43 +255,109 @@ export function validateTextCellValue(text: string): string | null {
 /** Shown when plain text editing is tried on a cell with `parts`: it would throw the parameters away. */
 export const TEXT_HAS_PARAMETERS_MESSAGE = '该文字格插入了参数，请在右侧「当前单元格」面板中编辑'
 
-function resetDanglingParents(
+function withAutoParent(cell: ReportCell, axis: ParentAxis): ReportCell {
+  if (axis === 'left') return { ...cell, leftParent: { mode: 'AUTO' } }
+  const next = { ...cell }
+  delete next.upParent
+  return next
+}
+
+/**
+ * Sets explicit parents that are gone back to `AUTO`.
+ * @param axes along which `parents` are none any more; both when the cells are removed
+ */
+export function resetDanglingParents(
   survivingCells: ReportCell[],
-  removedById: ReadonlyMap<string, { label: string }>,
+  parents: ReadonlyMap<string, { label: string }>,
+  axes: readonly ParentAxis[] = ['left', 'up'],
 ): { cells: ReportCell[]; resetParents: ParentResetNotice[] } {
-  if (removedById.size === 0) {
+  if (parents.size === 0) {
     return { cells: survivingCells, resetParents: [] }
   }
+  const kept = new Set(survivingCells.map((c) => c.id))
   const resetParents: ParentResetNotice[] = []
   const nextCells = survivingCells.map((cell) => {
-    const parentId = cell.leftParent?.mode === 'CELL' ? cell.leftParent.cellId : undefined
-    if (parentId !== undefined && removedById.has(parentId)) {
-      const removed = removedById.get(parentId)!
+    let next = cell
+    for (const axis of axes) {
+      const parent = declaredParent(cell, axis)
+      const parentId = parent?.mode === 'CELL' ? parent.cellId : undefined
+      const removed = parentId === undefined ? undefined : parents.get(parentId)
+      if (parentId === undefined || !removed) continue
       resetParents.push({
         cellId: cell.id,
         cellLabel: cellLabel(cell.row, cell.column),
+        axis,
         removedParentId: parentId,
         removedParentLabel: removed.label,
+        ...(kept.has(parentId) ? { parentKept: true } : {}),
       })
-      return {
-        ...cell,
-        leftParent: { mode: 'AUTO' as const },
-      }
+      next = withAutoParent(next, axis)
     }
-    return cell
+    return next
   })
   return { cells: nextCells, resetParents }
 }
 
 /**
+ * Puts `next` in the place of the cell with the same ID. When it does not expand the way it did, explicit
+ * references to it go back to `AUTO`; so does its own parent along the other axis when it expands now, which
+ * it may not have (openapi.yaml `CROSS_PARENT`).
+ */
+export function replaceCell(template: ReportTemplate, next: ReportCell): GridMutationResult {
+  const selection = { row: next.row, column: next.column }
+  const before = findCellById(template, next.id)
+  if (!before) return { template, selection, resetParents: [] }
+  const cloned = cloneTemplate(template)
+  const own: ParentResetNotice[] = []
+  let replacement = next
+  const axis = axisOfExpand(next.expand)
+  if (axis) {
+    const cross = axis === 'left' ? 'up' : 'left'
+    const parent = declaredParent(next, cross)
+    if (parent?.mode === 'CELL' && parent.cellId !== undefined) {
+      const target = findCellById(template, parent.cellId)
+      own.push({
+        cellId: next.id,
+        cellLabel: cellLabel(next.row, next.column),
+        axis: cross,
+        removedParentId: parent.cellId,
+        removedParentLabel: target ? cellLabel(target.row, target.column) : parent.cellId,
+        parentKept: true,
+      })
+      replacement = withAutoParent(next, cross)
+    }
+  }
+  const formerAxis = axisOfExpand(before.expand)
+  const { cells, resetParents } = resetDanglingParents(
+    cloned.cells.map((c) => (c.id === next.id ? replacement : c)),
+    new Map([[before.id, { label: cellLabel(before.row, before.column) }]]),
+    formerAxis && formerAxis !== axis ? [formerAxis] : [],
+  )
+  cloned.cells = sortCellsByPosition(cells)
+  return { template: cloned, selection, resetParents: [...own, ...resetParents] }
+}
+
+/** The cell with a text instead of what it had: no expansion and no number format, which a text does not use. */
+export function toTextCell(cell: ReportCell, content: ReportTextContent): ReportCell {
+  const next: ReportCell = { ...cell, content }
+  delete next.expand
+  if (cell.content?.type !== 'TEXT' && cell.style) {
+    const { align } = cell.style
+    if (align) next.style = { align }
+    else delete next.style
+  }
+  return next
+}
+
+/**
  * Sets or clears a `TEXT` cell at `coord`:
  * - Empty text on an empty coordinate: no-op.
- * - Empty text on an existing cell: removes the cell and resets any `CELL` leftParent pointing to it.
+ * - Empty text on an existing cell: `clearCell`.
  * - A `TEXT` cell with `parts`: refused, plain text would drop them.
- * - Non-empty text on an existing `TEXT` cell: preserves `id` and `leftParent`, updates `text`.
+ * - Non-empty text on an existing `TEXT` cell: updates `text`, everything else stays.
  * - Non-empty text on an empty coordinate: allocates a new stable `cell.id` and creates a `TEXT` cell.
  * - Non-empty text on a non-TEXT cell: replaces content with `TEXT`, removes `expand`, and if other
- *   cells referenced it as a `CELL` leftParent (no longer expandable), resets them to `AUTO`.
+ *   cells referenced it as a `CELL` parent (no longer expandable), resets them to `AUTO`.
  */
 export function setTextCell(
   template: ReportTemplate,
@@ -228,37 +401,21 @@ export function setTextCell(
     return { template: next, selection: coord, resetParents: [] }
   }
 
-  const wasExpandable = existing.expand !== undefined
-  const removedAsParent = new Map<string, { label: string }>()
-  if (wasExpandable) {
-    removedAsParent.set(existing.id, { label: cellLabel(existing.row, existing.column) })
-  }
-
-  const updatedCells: ReportCell[] = next.cells.map((c) => {
-    if (c.id !== existing.id) return c
-    const nextCell: ReportCell = {
-      id: c.id,
-      row: c.row,
-      column: c.column,
-      ...(c.leftParent ? { leftParent: c.leftParent } : {}),
-      content: { type: 'TEXT', text },
-    }
-    return nextCell
-  })
-
-  const { cells, resetParents } = resetDanglingParents(updatedCells, removedAsParent)
-  next.cells = sortCellsByPosition(cells)
-  return { template: next, selection: coord, resetParents }
+  return { ...replaceCell(template, toTextCell(existing, { type: 'TEXT', text })), selection: coord }
 }
 
 /**
- * Removes the cell at `coord` (if any). If other cells reference it via `leftParent.mode === 'CELL'`,
- * their `leftParent` is reset to `{ mode: 'AUTO' }` and returned in `resetParents`.
+ * Removes the cell at `coord` (if any). Explicit parents of other cells that point to it are reset to `AUTO`
+ * and returned in `resetParents`. A merged cell stays, with an empty text: emptying it to type something else
+ * must not undo the merge.
  */
 export function clearCell(template: ReportTemplate, coord: CellCoord): GridMutationResult {
   const existing = findCellAt(template, coord.row, coord.column)
   if (!existing) {
     return { template, selection: coord, resetParents: [] }
+  }
+  if (isMerged(existing)) {
+    return { ...replaceCell(template, toTextCell(existing, { type: 'TEXT', text: '' })), selection: coord }
   }
   const next = cloneTemplate(template)
   const removedById = new Map<string, { label: string }>([
@@ -288,7 +445,7 @@ export function insertRowAbove(
   const next = cloneTemplate(template)
   next.rowCount += 1
   next.cells = sortCellsByPosition(
-    next.cells.map((c) => (c.row >= target ? { ...c, row: c.row + 1 } : c)),
+    next.cells.map((c) => insertLine(c, 'row', target)),
   )
   return {
     template: next,
@@ -315,7 +472,7 @@ export function insertRowBelow(
   const next = cloneTemplate(template)
   next.rowCount += 1
   next.cells = sortCellsByPosition(
-    next.cells.map((c) => (c.row > target ? { ...c, row: c.row + 1 } : c)),
+    next.cells.map((c) => insertLine(c, 'row', target + 1)),
   )
   return {
     template: next,
@@ -325,8 +482,8 @@ export function insertRowBelow(
 }
 
 /**
- * Deletes `row` (1-based). Cells in that row are removed, cells below shift up by 1, and any
- * surviving cell whose `CELL` leftParent was in the deleted row falls back to `{ mode: 'AUTO' }`.
+ * Deletes `row` (1-based). Cells only in that row are removed, cells below shift up by 1, and any
+ * surviving cell whose `CELL` parent was in the deleted row falls back to `AUTO`.
  */
 export function deleteRow(
   template: ReportTemplate,
@@ -346,11 +503,9 @@ export function deleteRow(
   const removedById = new Map<string, { label: string }>()
   const surviving: ReportCell[] = []
   for (const c of next.cells) {
-    if (c.row === target) {
-      removedById.set(c.id, { label: cellLabel(c.row, c.column) })
-    } else {
-      surviving.push(c.row > target ? { ...c, row: c.row - 1 } : c)
-    }
+    const moved = removeLine(c, 'row', target)
+    if (moved) surviving.push(moved)
+    else removedById.set(c.id, { label: cellLabel(c.row, c.column) })
   }
   const { cells, resetParents } = resetDanglingParents(surviving, removedById)
   next.rowCount -= 1
@@ -363,6 +518,12 @@ export function deleteRow(
     },
     resetParents,
   }
+}
+
+/** Widths move with their columns; the new one has the default. */
+function insertWidthColumn(template: ReportTemplate, at: number): void {
+  if (!template.columnWidths) return
+  template.columnWidths = template.columnWidths.map((w) => (w.column >= at ? { ...w, column: w.column + 1 } : w))
 }
 
 /** Inserts an empty column to the left of `column` (1-based). Cells at `c >= column` shift right by 1. */
@@ -383,8 +544,9 @@ export function insertColumnLeft(
   const next = cloneTemplate(template)
   next.columnCount += 1
   next.cells = sortCellsByPosition(
-    next.cells.map((c) => (c.column >= target ? { ...c, column: c.column + 1 } : c)),
+    next.cells.map((c) => insertLine(c, 'column', target)),
   )
+  insertWidthColumn(next, target)
   return {
     template: next,
     selection: { row: clamp(selection.row, MIN_ROWS, next.rowCount), column: target },
@@ -410,8 +572,9 @@ export function insertColumnRight(
   const next = cloneTemplate(template)
   next.columnCount += 1
   next.cells = sortCellsByPosition(
-    next.cells.map((c) => (c.column > target ? { ...c, column: c.column + 1 } : c)),
+    next.cells.map((c) => insertLine(c, 'column', target + 1)),
   )
+  insertWidthColumn(next, target + 1)
   return {
     template: next,
     selection: { row: clamp(selection.row, MIN_ROWS, next.rowCount), column: target + 1 },
@@ -420,8 +583,8 @@ export function insertColumnRight(
 }
 
 /**
- * Deletes `column` (1-based). Cells in that column are removed, cells to the right shift left by 1,
- * and any surviving cell whose `CELL` leftParent was in the deleted column falls back to `AUTO`.
+ * Deletes `column` (1-based). Cells only in that column are removed, cells to the right shift left by 1,
+ * and any surviving cell whose `CELL` parent was in the deleted column falls back to `AUTO`.
  */
 export function deleteColumn(
   template: ReportTemplate,
@@ -441,14 +604,20 @@ export function deleteColumn(
   const removedById = new Map<string, { label: string }>()
   const surviving: ReportCell[] = []
   for (const c of next.cells) {
-    if (c.column === target) {
-      removedById.set(c.id, { label: cellLabel(c.row, c.column) })
-    } else {
-      surviving.push(c.column > target ? { ...c, column: c.column - 1 } : c)
-    }
+    const moved = removeLine(c, 'column', target)
+    if (moved) surviving.push(moved)
+    else removedById.set(c.id, { label: cellLabel(c.row, c.column) })
   }
   const { cells, resetParents } = resetDanglingParents(surviving, removedById)
   next.columnCount -= 1
+  if (next.columnWidths) {
+    setColumnWidths(
+      next,
+      next.columnWidths
+        .filter((w) => w.column !== target)
+        .map((w) => (w.column > target ? { ...w, column: w.column - 1 } : w)),
+    )
+  }
   next.cells = sortCellsByPosition(cells)
   return {
     template: next,
@@ -460,19 +629,23 @@ export function deleteColumn(
   }
 }
 
-/** Formats a clear Chinese notice when deleting a row, column or cell resets child leftParents to AUTO. */
+/** Formats a clear Chinese notice when explicit parents were reset to AUTO. */
 export function formatParentResetMessage(resets: readonly ParentResetNotice[]): string {
   if (resets.length === 0) return ''
-  const byParent = new Map<string, string[]>()
+  const groups = new Map<string, { of: ParentResetNotice; cells: string[] }>()
   for (const item of resets) {
-    const list = byParent.get(item.removedParentLabel)
-    if (list) list.push(item.cellLabel)
-    else byParent.set(item.removedParentLabel, [item.cellLabel])
+    const key = `${item.axis}:${item.parentKept ?? false}:${item.removedParentLabel}`
+    const group = groups.get(key)
+    if (group) group.cells.push(item.cellLabel)
+    else groups.set(key, { of: item, cells: [item.cellLabel] })
   }
-  const parts: string[] = []
-  for (const [parentLabel, childLabels] of byParent) {
-    parts.push(`父格 ${parentLabel} 已移除，格子 ${childLabels.join('、')} 的左父格已自动改回默认（自动）`)
-  }
+  const parts = [...groups.values()].map(({ of, cells }) => {
+    const label = PARENT_LABELS[of.axis]
+    const names = cells.join('、')
+    return of.parentKept
+      ? `格子 ${names} 不能再用 ${of.removedParentLabel} 作${label}，已自动改回默认（自动）`
+      : `父格 ${of.removedParentLabel} 已移除，格子 ${names} 的${label}已自动改回默认（自动）`
+  })
   return `${parts.join('；')}。`
 }
 
@@ -505,6 +678,11 @@ export function cellTypeLabel(content: ReportCellContent | { type?: unknown } | 
   }
 }
 
+export function expandArrow(cell: ReportCell): string {
+  if (cell.expand === 'DOWN') return '↓'
+  return cell.expand === 'RIGHT' ? '→' : ''
+}
+
 /**
  * Default display label inside a designer grid cell. Extension point: #537 can pass a richer
  * `cellDisplayLabel` formatter with dataset field display names.
@@ -527,11 +705,11 @@ export function describeCellContent(cell: ReportCell, template?: ReportTemplate)
     }
     case 'GROUP': {
       const c = content as Extract<ReportCellContent, { type: 'GROUP' }>
-      return `↓分组 · 字段 #${c.fieldId}`
+      return `${expandArrow(cell) || '↓'}分组 · 字段 #${c.fieldId}`
     }
     case 'DETAIL': {
       const c = content as Extract<ReportCellContent, { type: 'DETAIL' }>
-      return `↓明细 · 字段 #${c.fieldId}`
+      return `${expandArrow(cell) || '↓'}明细 · 字段 #${c.fieldId}`
     }
     case 'VALUE': {
       const c = content as Extract<ReportCellContent, { type: 'VALUE' }>

@@ -1,5 +1,5 @@
 // Pure template mutation and display helpers for report sources, filters, cell bindings,
-// detail sorts and leftParent editing (PRD US-96, CR-008 §3.4, openapi.yaml `ReportTemplate`).
+// detail sorts and parent editing (PRD US-96, CR-008 §3.4, openapi.yaml `ReportTemplate`).
 import type {
   Aggregation,
   DatasetField,
@@ -19,15 +19,19 @@ import {
   cellLabel,
   clearCell,
   cloneTemplate,
+  expandArrow,
   findCellAt,
   generateCellId,
   MAX_CELLS,
+  replaceCell,
+  resetDanglingParents,
   sortCellsByPosition,
   TEXT_HAS_PARAMETERS_MESSAGE,
+  toTextCell,
   validateTextCellValue,
   type CellCoord,
   type GridMutationResult,
-  type ParentResetNotice,
+  type ParentAxis,
 } from './gridModel'
 import { formatTextParts, textPartsOf } from './textParts'
 
@@ -37,7 +41,7 @@ export const MAX_SOURCE_FILTERS = MAX_FILTERS
 export const MAX_DETAIL_SORTS = MAX_SORTS
 
 export type CellEditorKind = 'EMPTY' | 'TEXT' | 'GROUP' | 'DETAIL' | 'VALUE' | 'AGGREGATE'
-export type ExpandOption = 'DOWN' | 'NONE'
+export type ExpandOption = 'DOWN' | 'RIGHT' | 'NONE'
 
 export type DatasetFieldsLookup = (datasetId: number) => readonly DatasetField[] | undefined
 
@@ -151,31 +155,6 @@ export function validateSourceName(
   return null
 }
 
-function resetDanglingParents(
-  survivingCells: ReportCell[],
-  removedById: ReadonlyMap<string, { label: string }>,
-): { cells: ReportCell[]; resetParents: ParentResetNotice[] } {
-  if (removedById.size === 0) {
-    return { cells: survivingCells, resetParents: [] }
-  }
-  const resetParents: ParentResetNotice[] = []
-  const nextCells = survivingCells.map((cell) => {
-    const parentId = cell.leftParent?.mode === 'CELL' ? cell.leftParent.cellId : undefined
-    if (parentId !== undefined && removedById.has(parentId)) {
-      const removed = removedById.get(parentId)!
-      resetParents.push({
-        cellId: cell.id,
-        cellLabel: cellLabel(cell.row, cell.column),
-        removedParentId: parentId,
-        removedParentLabel: removed.label,
-      })
-      return { ...cell, leftParent: { mode: 'AUTO' as const } }
-    }
-    return cell
-  })
-  return { cells: nextCells, resetParents }
-}
-
 // ---- Source operations ----
 
 export function countCellsUsingSource(template: ReportTemplate, sourceId: string): SourceUsageSummary {
@@ -274,7 +253,7 @@ export function changeSourceDataset(
 
 /**
  * Removes `sourceId`, removes every cell bound to that source, and resets any surviving cell whose
- * explicit `CELL` leftParent pointed to a removed cell back to `AUTO`.
+ * explicit `CELL` parent pointed to a removed cell back to `AUTO`.
  */
 export function removeSource(
   template: ReportTemplate,
@@ -371,7 +350,7 @@ function buildContentForKind(
   kind: Exclude<CellEditorKind, 'EMPTY'>,
   existing: ReportCell | undefined,
   defaults: BindingDefaults | undefined,
-): { content: ReportCellContent; expand?: 'DOWN' } | { error: string } {
+): { content: ReportCellContent; expand?: ReportCell['expand'] } | { error: string } {
   if (kind === 'TEXT') {
     return { content: existing?.content.type === 'TEXT' ? existing.content : { type: 'TEXT', text: '' } }
   }
@@ -402,7 +381,7 @@ function buildContentForKind(
         ? (existingGroup?.timeGrain ?? 'DAY')
         : undefined
       return {
-        expand: 'DOWN',
+        expand: (existingGroup && existing?.expand) || 'DOWN',
         content: {
           type: 'GROUP',
           sourceId,
@@ -454,10 +433,9 @@ function buildContentForKind(
 
 /**
  * Switches the cell at `coord` to `kind`.
- * - Switching to `EMPTY` removes the cell (and resets dangling `CELL` leftParents).
+ * - Switching to `EMPTY` clears the cell, see `clearCell`.
  * - Switching to `TEXT` creates/keeps a `TEXT` cell (allowing empty string `""` as a placeholder).
- * - Switching from an expanding cell (`GROUP`/`DETAIL`) to a non-expanding cell removes `expand`
- *   and resets any other cell referencing it as a `CELL` leftParent back to `AUTO`.
+ * - Its place, merging, parents and style stay; explicit parents that no longer fit are reset, see `replaceCell`.
  */
 export function setCellContentKind(
   template: ReportTemplate,
@@ -497,28 +475,14 @@ export function setCellContentKind(
     return { template: next, selection: coord, resetParents: [] }
   }
 
-  const wasExpandable = existing.expand === 'DOWN'
-  const nowExpandable = built.expand === 'DOWN'
-  const removedAsParent = new Map<string, { label: string }>()
-  if (wasExpandable && !nowExpandable) {
-    removedAsParent.set(existing.id, { label: cellLabel(existing.row, existing.column) })
-  }
+  if (built.content.type === 'TEXT') return replaceCell(template, toTextCell(existing, built.content))
+  return replaceCell(template, withExpand({ ...existing, content: built.content }, built.expand))
+}
 
-  const updatedCells = next.cells.map((c): ReportCell => {
-    if (c.id !== existing.id) return c
-    return {
-      id: c.id,
-      row: c.row,
-      column: c.column,
-      ...(built.expand ? { expand: built.expand } : {}),
-      ...(c.leftParent ? { leftParent: c.leftParent } : {}),
-      content: built.content,
-    }
-  })
-
-  const { cells, resetParents } = resetDanglingParents(updatedCells, removedAsParent)
-  next.cells = sortCellsByPosition(cells)
-  return { template: next, selection: coord, resetParents }
+function withExpand(cell: ReportCell, expand: ReportCell['expand']): ReportCell {
+  const next = { ...cell, expand }
+  if (!expand) delete next.expand
+  return next
 }
 
 /**
@@ -749,53 +713,28 @@ export function updateCellExpand(
   const existing = findCellAt(template, coord.row, coord.column)
   if (!existing) return { template, selection: coord, resetParents: [] }
 
-  const wasExpandable = existing.expand === 'DOWN'
-  const nowExpandable = expand === 'DOWN'
-  if (wasExpandable === nowExpandable) {
-    return { template, selection: coord, resetParents: [] }
-  }
-
-  const next = cloneTemplate(template)
-  const removedAsParent = new Map<string, { label: string }>()
-  if (wasExpandable && !nowExpandable) {
-    removedAsParent.set(existing.id, { label: cellLabel(existing.row, existing.column) })
-  }
-
-  const updated = next.cells.map((c): ReportCell => {
-    if (c.id !== existing.id) return c
-    const copy: ReportCell = {
-      id: c.id,
-      row: c.row,
-      column: c.column,
-      ...(nowExpandable ? { expand: 'DOWN' } : {}),
-      ...(c.leftParent ? { leftParent: c.leftParent } : {}),
-      content: c.content,
-    }
-    return copy
-  })
-  const { cells, resetParents } = resetDanglingParents(updated, removedAsParent)
-  next.cells = sortCellsByPosition(cells)
-  return { template: next, selection: coord, resetParents }
+  const next = expand === 'NONE' ? undefined : expand
+  if (existing.expand === next) return { template, selection: coord, resetParents: [] }
+  return replaceCell(template, withExpand(existing, next))
 }
 
-export function updateCellLeftParent(
+/** An up parent `AUTO` is left out, as the backend does; a left parent is written out. */
+export function updateCellParent(
   template: ReportTemplate,
   coord: CellCoord,
-  leftParent: ReportParent,
+  axis: ParentAxis,
+  parent: ReportParent,
 ): GridMutationResult {
   const existing = findCellAt(template, coord.row, coord.column)
   if (!existing) return { template, selection: coord, resetParents: [] }
 
   const normalized: ReportParent =
-    leftParent.mode === 'CELL'
-      ? { mode: 'CELL', cellId: leftParent.cellId }
-      : { mode: leftParent.mode }
-
-  const next = cloneTemplate(template)
-  next.cells = sortCellsByPosition(
-    next.cells.map((c) => (c.id === existing.id ? { ...c, leftParent: normalized } : c)),
-  )
-  return { template: next, selection: coord, resetParents: [] }
+    parent.mode === 'CELL' ? { mode: 'CELL', cellId: parent.cellId } : { mode: parent.mode }
+  const cell: ReportCell = { ...existing }
+  if (axis === 'left') cell.leftParent = normalized
+  else if (normalized.mode === 'AUTO') delete cell.upParent
+  else cell.upParent = normalized
+  return replaceCell(template, cell)
 }
 
 // ---- Readable cell summaries ----
@@ -837,14 +776,12 @@ export function formatCellSummary(
       const fieldName = resolveFieldName(template, c.sourceId, c.fieldId, fieldsLookup)
       const grain = c.timeGrain ? `(${TIME_GRAIN_SHORT_LABELS[c.timeGrain] ?? c.timeGrain})` : ''
       const dir = c.direction === 'DESC' ? ' 降' : ''
-      const arrow = cell.expand === 'DOWN' ? '↓' : ''
-      return `${arrow}分组 · ${fieldName}${grain}${dir}`
+      return `${expandArrow(cell)}分组 · ${fieldName}${grain}${dir}`
     }
     case 'DETAIL': {
       const c = content as Extract<ReportCellContent, { type: 'DETAIL' }>
       const fieldName = resolveFieldName(template, c.sourceId, c.fieldId, fieldsLookup)
-      const arrow = cell.expand === 'DOWN' ? '↓' : ''
-      return `${arrow}明细 · ${fieldName}`
+      return `${expandArrow(cell)}明细 · ${fieldName}`
     }
     case 'VALUE': {
       const c = content as Extract<ReportCellContent, { type: 'VALUE' }>

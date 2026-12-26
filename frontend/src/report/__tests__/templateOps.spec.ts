@@ -13,7 +13,7 @@ import {
   updateAggregateOptions,
   updateBoundCellField,
   updateCellExpand,
-  updateCellLeftParent,
+  updateCellParent,
   updateDetailSorts,
   updateGroupOptions,
   updateSourceFilters,
@@ -74,7 +74,7 @@ describe('templateOps: field filtering, source lifecycle & filter editing', () =
     const a3Id = tpl.cells.find((c) => c.row === 3 && c.column === 1)!.id
     tpl = setCellContentKind(tpl, { row: 4, column: 2 }, 'TEXT').template
     tpl = updateTextCellValue(tpl, { row: 4, column: 2 }, '小计').template
-    tpl = updateCellLeftParent(tpl, { row: 4, column: 2 }, { mode: 'CELL', cellId: a3Id }).template
+    tpl = updateCellParent(tpl, { row: 4, column: 2 }, 'left', { mode: 'CELL', cellId: a3Id }).template
 
     expect(countCellsUsingSource(tpl, 's1')).toEqual({
       count: 1,
@@ -202,7 +202,7 @@ describe('templateOps: cell bindings, detail sorts, expand, leftParent and displ
     tpl = setCellContentKind(tpl, { row: 3, column: 1 }, 'GROUP', { sourceId: 's1', field: FIELDS[3] }).template
     const a3Id = tpl.cells.find((c) => c.row === 3 && c.column === 1)!.id
     tpl = setCellContentKind(tpl, { row: 4, column: 5 }, 'AGGREGATE', { sourceId: 's1', field: FIELDS[5] }).template
-    tpl = updateCellLeftParent(tpl, { row: 4, column: 5 }, { mode: 'CELL', cellId: a3Id }).template
+    tpl = updateCellParent(tpl, { row: 4, column: 5 }, 'left', { mode: 'CELL', cellId: a3Id }).template
 
     const res = updateCellExpand(tpl, { row: 3, column: 1 }, 'NONE')
     expect(res.resetParents).toHaveLength(1)
@@ -247,5 +247,72 @@ describe('templateOps: cell bindings, detail sorts, expand, leftParent and displ
       fieldId: 999,
       aggregation: 'SUM',
     })
+  })
+
+  it('changing what a cell is keeps its merge, parents and alignment; a text has no number format (#567)', () => {
+    const cell: ReportTemplate['cells'][number] = {
+      id: 'c',
+      row: 2,
+      column: 2,
+      rowSpan: 2,
+      columnSpan: 2,
+      leftParent: { mode: 'NONE' },
+      upParent: { mode: 'NONE' },
+      style: { align: 'CENTER', numberFormat: { type: 'PERCENT' } },
+      content: { type: 'AGGREGATE', sourceId: 's1', fieldId: 110, aggregation: 'SUM' },
+    }
+    const tpl: ReportTemplate = {
+      templateVersion: 1,
+      rowCount: 4,
+      columnCount: 4,
+      sources: [{ id: 's1', name: '订单', datasetId: 1, filters: [] }],
+      cells: [cell],
+    }
+    const at = { row: 2, column: 2 }
+    const field = { sourceId: 's1', field: FIELDS[5] }
+    const value = setCellContentKind(tpl, at, 'VALUE', field).template
+    expect(value.cells[0]).toEqual({ ...cell, content: { type: 'VALUE', sourceId: 's1', fieldId: 110 } })
+    expect(setCellContentKind(tpl, at, 'TEXT').template.cells[0]).toEqual({
+      ...cell,
+      style: { align: 'CENTER' },
+      content: { type: 'TEXT', text: '' },
+    })
+    expect(setCellContentKind(tpl, at, 'GROUP', field).template.cells[0]).toMatchObject({ rowSpan: 2, expand: 'DOWN' })
+  })
+
+  it('expanding the other way resets who followed it, and its own parent of the wrong direction (#567)', () => {
+    const group = { type: 'GROUP' as const, sourceId: 's1', fieldId: 105 }
+    const tpl: ReportTemplate = {
+      templateVersion: 1,
+      rowCount: 4,
+      columnCount: 4,
+      sources: [{ id: 's1', name: '订单', datasetId: 1, filters: [] }],
+      cells: [
+        { id: 'region', row: 3, column: 1, expand: 'DOWN', content: group },
+        { id: 'city', row: 3, column: 2, expand: 'DOWN', leftParent: { mode: 'CELL', cellId: 'region' }, content: group },
+        { id: 'sub', row: 4, column: 3, leftParent: { mode: 'CELL', cellId: 'city' }, content: { type: 'TEXT', text: '小计' } },
+      ],
+    }
+    const at = { row: 3, column: 2 }
+    const right = updateCellExpand(tpl, at, 'RIGHT')
+    expect(right.template.cells[1]).toMatchObject({ expand: 'RIGHT', leftParent: { mode: 'AUTO' } })
+    expect(right.template.cells[2].leftParent).toEqual({ mode: 'AUTO' })
+    expect(right.resetParents.map((r) => [r.cellLabel, r.axis, r.removedParentLabel])).toEqual([
+      ['B3', 'left', 'A3'],
+      ['C4', 'left', 'B3'],
+    ])
+    expect(formatCellSummary(right.template, right.template.cells[1], lookup)).toBe('→分组 · 城市')
+
+    // Now something follows it upwards; a DETAIL only expands down, which takes that away again.
+    const followed = updateCellParent(right.template, { row: 4, column: 3 }, 'up', { mode: 'CELL', cellId: 'city' }).template
+    expect(followed.cells[2].upParent).toEqual({ mode: 'CELL', cellId: 'city' })
+    const detail = setCellContentKind(followed, at, 'DETAIL', { sourceId: 's1', field: FIELDS[3] })
+    expect(detail.template.cells[1].expand).toBe('DOWN')
+    expect(detail.template.cells[2]).not.toHaveProperty('upParent')
+    expect(detail.resetParents).toMatchObject([{ cellLabel: 'C4', axis: 'up' }])
+
+    // AUTO is not written out for up parents.
+    const auto = updateCellParent(followed, { row: 4, column: 3 }, 'up', { mode: 'AUTO' }).template
+    expect(auto.cells[2]).not.toHaveProperty('upParent')
   })
 })

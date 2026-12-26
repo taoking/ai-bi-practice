@@ -212,7 +212,7 @@ async function onRemoveSource(source: ReportSource): Promise<void> {
     const suffix = usage.coords.length > 8 ? ` 等共 ${usage.count} 个绑定格` : `（共 ${usage.count} 个绑定格）`
     try {
       await ElMessageBox.confirm(
-        `来源「${source.name}」正被格子 ${previewCoords}${suffix} 引用。删除该来源将同时清空这些绑定格，并把引用它们的左父格改回自动。确定删除吗？`,
+        `来源「${source.name}」正被格子 ${previewCoords}${suffix} 引用。删除该来源将同时清空这些绑定格，并把引用它们的父格改回自动。确定删除吗？`,
         '删除数据来源',
         { confirmButtonText: '确定删除', cancelButtonText: '取消', type: 'warning' },
       )

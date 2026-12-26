@@ -11,7 +11,8 @@ import ErrorNotice from '../components/common/ErrorNotice.vue'
 import NotGrantedNotice from '../components/common/NotGrantedNotice.vue'
 import { formatDateTimeSeconds } from '../utils/format'
 import { cellLabel, findCellById } from './gridModel'
-import { getDataInvalidReasonAdvice, getInvalidReasonAdvice } from './problemAdvice'
+import { analyzeTemplateParents } from './parents'
+import { getDataInvalidReasonAdvice, getProblemAdvice } from './problemAdvice'
 import type { ReportViewError } from './renderError'
 import ReportTable from './ReportTable.vue'
 
@@ -33,6 +34,11 @@ const emit = defineEmits<{
 }>()
 
 const problems = computed<readonly ReportProblem[]>(() => props.error?.problems ?? [])
+
+const parentAnalysis = computed(() => analyzeTemplateParents(props.template))
+function adviceFor(problem: ReportProblem) {
+  return getProblemAdvice(problem, props.template, parentAnalysis.value)
+}
 
 const dataInvalidAdvice = computed(() =>
   props.error?.dataInvalid ? getDataInvalidReasonAdvice(props.error.dataInvalid.reason) : null,
@@ -233,7 +239,7 @@ function coordOfCellId(cellId: string | undefined): string | null {
           >
             <div class="preview-panel__problem-main">
               <span class="preview-panel__reason-tag">
-                {{ getInvalidReasonAdvice(problem.reason).label }}
+                {{ adviceFor(problem).label }}
               </span>
               <span>{{ problem.message }}</span>
               <el-button
@@ -261,7 +267,7 @@ function coordOfCellId(cellId: string | undefined): string | null {
               class="preview-panel__problem-advice"
               data-test="preview-problem-advice"
             >
-              改法建议：{{ getInvalidReasonAdvice(problem.reason).advice }}
+              改法建议：{{ adviceFor(problem).advice }}
             </p>
           </li>
         </ul>

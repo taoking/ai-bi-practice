@@ -1,7 +1,10 @@
 // Chinese labels and actionable fix instructions for every `ReportInvalidReason` and
 // `ReportDataInvalidDetails['reason']` defined in `docs/03-设计/openapi.yaml`.
 // Future reasons added by newer backends gracefully fall back to the server-provided `message`.
-import type { ReportDataInvalidDetails, ReportInvalidReason } from '../api/types'
+import type { ReportDataInvalidDetails, ReportInvalidReason, ReportProblem, ReportTemplate } from '../api/types'
+import { axisOfExpand, cellLabel, declaredParent, findCellById, PARENT_LABELS } from './gridModel'
+import { cellRange, rangeLabel } from './mergeOps'
+import { blockLinesText, type TemplateParentAnalysis } from './parents'
 
 export interface ReportReasonAdvice {
   /** Short Chinese category label for the reason code. */
@@ -26,11 +29,11 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
   },
   DUPLICATE: {
     label: '存在重复配置',
-    advice: '请检查来源名称、格子位置或明细排序键是否重复，删掉重复项后重试。',
+    advice: '请检查来源名称、参数名称、格子位置（含合并范围）或明细排序键是否重复，删掉重复项后重试。',
   },
   OUT_OF_GRID: {
     label: '格子超出网格范围',
-    advice: '请扩大模板的行数或列数，或将超出范围的格子移回网格内。',
+    advice: '请扩大模板的行数或列数，或将超出范围的格子、合并范围移回网格内。',
   },
   SOURCE_NOT_FOUND: {
     label: '数据来源不存在',
@@ -90,7 +93,7 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
   },
   EXPAND_INVALID: {
     label: '扩展方向与取法不符',
-    advice: '分组格和明细格必须设为「向下扩展」，取值格、汇总格和文字格必须设为「不扩展」。',
+    advice: '分组格要设为「向下扩展」或「向右扩展」，明细格只能「向下扩展」，取值格、汇总格和文字格必须设为「不扩展」。',
   },
   SORT_REQUIRED: {
     label: '明细格缺少排序键',
@@ -98,15 +101,16 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
   },
   CROSS_PARENT: {
     label: '跨方向父格或扩展块冲突',
-    advice: '扩展格和明细下的取值格不能挂到另一方向的父格，也不能落在另一方向扩展块占用的行或列内，请调整位置或父格。',
+    advice:
+      '向下扩展的格子和明细行里的取值格不能有上父格，也不能放在向右扩展块占的列里，请移到这些列以外；向右扩展的格子不能有左父格，也不能放在向下扩展块占的行里，请移到这些行以外。',
   },
   PARENT_CYCLE: {
-    label: '左父格形成循环引用',
-    advice: '格子的左父格不能直接或间接指向自己，请将成环格子的左父格改回「自动」或改为更外层的扩展格。',
+    label: '父格形成循环引用',
+    advice: '格子的左父格、上父格不能直接或间接指向自己，请将成环格子的父格改回「自动」或改为更外层的扩展格。',
   },
   PARENT_DIRECTION: {
-    label: '左父格不是向下扩展格',
-    advice: '左父格只能指向向下扩展的分组格或明细格，请修改左父格或改回「自动」。',
+    label: '父格的扩展方向不对',
+    advice: '左父格只能是向下扩展的分组格或明细格，上父格只能是向右扩展的分组格，请改选父格或改回「自动」。',
   },
   UNDER_DETAIL: {
     label: '明细格下不能再放分组、明细或汇总',
@@ -114,19 +118,19 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
   },
   MERGE_CROSSES_BLOCK: {
     label: '合并格跨过扩展块边界',
-    advice: '手动合并格不能与扩展块部分相交，请缩小合并范围使其完全落在块内，或调整到扩展块之外。',
+    advice: '合并格不能只占扩展块的一部分，请让合并范围包含整个块，或完全放在块里，或完全移到块外。',
   },
   PARENT_REQUIRED: {
     label: '扩展块内的绑定格缺少父格',
-    advice: '该绑定格位于某个扩展块占的行内，却没有任何固定格，请手动指定它的左父格，或将该格移到扩展块之外的行。',
+    advice: '该绑定格位于某个扩展块占的行（列）里，却不随它重复，请手动指定左父格（上父格），或移到这些行（列）以外。',
   },
   BLOCKS_OVERLAP: {
-    label: '并排扩展块占的行数不一致',
-    advice: '左父格相同的两个扩展块占用的模板行不能部分重叠或相互包含；如需左右并排，请让两块占相同的模板行（短的一块可用空文字格补齐并挂到该块父格下）。',
+    label: '扩展块占的行或列部分重叠',
+    advice: '父格相同、方向相同的两个扩展块，占的模板行（向右扩展的看列）不能部分重叠或相互包含；如需并排，请让两块占相同的行（列），短的一块可用空文字格补齐并挂到该块的扩展格下；否则请放到不同的行（列）。',
   },
   CELLS_OVERLAP: {
     label: '格子展开后位置重叠',
-    advice: '两个格子展开后可能落到同一行同一列，请调整其中一格的左父格（如改到正确的分组格）或移到其他行/列。',
+    advice: '两个格子展开后可能落到同一行同一列，请调整其中一格的左父格、上父格（如改到正确的分组格）或移到其他行/列。',
   },
 }
 
@@ -147,6 +151,46 @@ export function getInvalidReasonAdvice(reason: string): ReportReasonAdvice {
   return {
     label: reason,
     advice: '请根据上方错误说明调整对应格子或数据来源的配置后重试。',
+  }
+}
+
+/**
+ * The same for one problem. Where the fix is to move the cell out of a block of the other cell, or to follow it,
+ * says which rows or columns the block takes now (PRD US-96).
+ */
+export function getProblemAdvice(
+  problem: ReportProblem,
+  template: ReportTemplate,
+  analysis: TemplateParentAnalysis,
+): ReportReasonAdvice {
+  const general = getInvalidReasonAdvice(problem.reason)
+  const cell = problem.cellId ? findCellById(template, problem.cellId) : undefined
+  const related = problem.relatedCellId ? findCellById(template, problem.relatedCellId) : undefined
+  if (!cell || !related) return general
+  const name = rangeLabel(cellRange(cell))
+
+  if (problem.reason === 'CROSS_PARENT') {
+    const ownAxis = axisOfExpand(cell.expand) ?? 'left' // without expansion it is a VALUE below a DETAIL
+    const crossAxis = ownAxis === 'left' ? 'up' : 'left'
+    if (declaredParent(cell, crossAxis)?.mode === 'CELL') {
+      return { ...general, advice: `${name} 只能有${PARENT_LABELS[ownAxis]}，请把它的${PARENT_LABELS[crossAxis]}改回「自动」。` }
+    }
+  }
+
+  const axis = axisOfExpand(related.expand)
+  const block = axis && analysis.blocks[axis].find((b) => b.expander.id === related.id)
+  if (!axis || !block) return general
+  const lines = `${axis === 'up' ? ' ' : ''}${blockLinesText(axis, block)}`
+  const where = `${cellLabel(related.row, related.column)} ${axis === 'left' ? '向下' : '向右'}展开的块占${lines}`
+  switch (problem.reason) {
+    case 'CROSS_PARENT':
+      return { ...general, advice: `${where}，请把 ${name} 移到${lines}以外。` }
+    case 'MERGE_CROSSES_BLOCK':
+      return { ...general, advice: `${where}，请让 ${name} 的合并范围包含${lines}的全部，或都在其中，或移到外面。` }
+    case 'PARENT_REQUIRED':
+      return { ...general, advice: `${where}，请给 ${name} 指定这个块里的${PARENT_LABELS[axis]}，或把它移到${lines}以外。` }
+    default:
+      return general
   }
 }
 

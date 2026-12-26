@@ -1,17 +1,20 @@
 <script setup lang="ts">
 // Interactive HTML-table designer grid for reports (架构 §3.7, CR-008 §4.2, #536).
 // Pure presentation + interaction over `ReportTemplate` and `selection`:
-// - Selection by click or arrow keys; inline double-click or top formula bar text editing;
+// - Selection by click or arrow keys, a range by dragging, Shift+click or Shift+arrow keys;
+//   inline double-click or top formula bar text editing;
+// - Merging and splitting cells, column widths (#567); a merged cell is one <td> at its top left corner;
 // - Row/column insert & delete buttons bounded by contract limits (1..200 rows, 1..50 cols);
 // - Error highlighting by `cellId` (`errorCellIds`) and optional `cellDisplayLabel` hook for #537.
 // Never uses `v-html`: all text is rendered as plain text.
-import { computed, nextTick, ref, watch } from 'vue'
-import { ElButton, ElInput } from 'element-plus'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { ElButton, ElInput, ElInputNumber } from 'element-plus'
 import type { ReportCell, ReportTemplate } from '../api/types'
 import {
-  cellLabel,
   cellTypeLabel,
+  cellLabel,
   columnLabel,
+  declaredParent,
   describeCellContent,
   MAX_COLUMNS,
   MAX_ROWS,
@@ -20,24 +23,33 @@ import {
   MIN_ROWS,
   validateTextCellValue,
   type CellCoord,
+  type ParentAxis,
 } from './gridModel'
+import { anchorCoord, canMerge, canSplit, rangeLabel, selectedRange, type GridRange } from './mergeOps'
+import { reportCellAlign } from './format'
+import { MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH } from './styleLimits'
+import { columnWidthsOf, numberFormatPattern } from './styleOps'
+import { designGridRows, type DesignGridSlot } from './designGrid'
 import { textPartsOf } from './textParts'
 
 const props = withDefaults(
   defineProps<{
     template: ReportTemplate
     selection: CellCoord
+    /** The other corner of a selected range; `null` when only `selection` is selected. */
+    rangeEnd?: CellCoord | null
     readonly?: boolean
     /** Cell IDs flagged by save/preview validation errors (highlighted in red). */
     errorCellIds?: ReadonlySet<string>
     /** Related conflict cell IDs from `problems[].relatedCellId` (secondary highlight). */
     relatedErrorCellIds?: ReadonlySet<string>
-    /** Text cell IDs that sit inside an expansion block with no anchors (appear only once). */
+    /** Text cell IDs that sit inside an expansion block without repeating with it. */
     textOnceCellIds?: ReadonlySet<string>
     /** Optional formatter for cell display text (extension point for #537 field labels). */
     cellDisplayLabel?: (cell: ReportCell) => string
   }>(),
   {
+    rangeEnd: null,
     readonly: false,
     errorCellIds: undefined,
     relatedErrorCellIds: undefined,
@@ -48,6 +60,12 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   select: [coord: CellCoord]
+  /** Selects from `selection` to here. */
+  'extend-selection': [coord: CellCoord]
+  'merge-cells': [range: GridRange]
+  'split-cells': [range: GridRange]
+  /** For the columns from `first` to `last`; `null` for the default width. */
+  'set-column-width': [first: number, last: number, width: number | null]
   'edit-text': [coord: CellCoord, text: string]
   'clear-cell': [coord: CellCoord]
   'insert-row-above': [row: number]
@@ -58,15 +76,15 @@ const emit = defineEmits<{
   'delete-column': [column: number]
 }>()
 
-const rowIndices = computed(() => Array.from({ length: props.template.rowCount }, (_, i) => i + 1))
+const gridRows = computed(() => designGridRows(props.template))
 const colIndices = computed(() => Array.from({ length: props.template.columnCount }, (_, i) => i + 1))
 
 const cellByPos = computed(() => {
   const map = new Map<string, ReportCell>()
-  if (!Array.isArray(props.template?.cells)) return map
-  for (const cell of props.template.cells) {
-    if (!cell || typeof cell !== 'object') continue
-    map.set(`${cell.row}:${cell.column}`, cell)
+  for (const row of gridRows.value) {
+    for (const { cell } of row.slots) {
+      if (cell) map.set(`${cell.row}:${cell.column}`, cell)
+    }
   }
   return map
 })
@@ -98,7 +116,16 @@ function cellTextValue(cell: ReportCell | undefined): string {
 }
 
 const selectedCell = computed(() => cellAt(props.selection.row, props.selection.column))
-const selectedCoordLabel = computed(() => cellLabel(props.selection.row, props.selection.column))
+/**
+ * A range being dragged. Only selected once the button is released: until then nothing else on the page may change
+ * its height, or the grid would move away under the pointer.
+ */
+const drag = shallowRef<{ from: CellCoord; to: CellCoord } | null>(null)
+const range = computed(() => {
+  const { from, to } = drag.value ?? { from: props.selection, to: props.rangeEnd ?? props.selection }
+  return selectedRange(props.template, from, to)
+})
+const selectedCoordLabel = computed(() => rangeLabel(range.value))
 const selectedTypeText = computed(() => (selectedCell.value ? cellTypeLabel(selectedCell.value.content) : '空白'))
 /** Cells with `parts` are edited in the cell panel only: plain text would drop their parameters. */
 function isPlainTextOrEmpty(cell: ReportCell | undefined): boolean {
@@ -112,6 +139,44 @@ const canDeleteRow = computed(() => !props.readonly && props.template.rowCount >
 const canInsertColumn = computed(() => !props.readonly && props.template.columnCount < MAX_COLUMNS)
 const canDeleteColumn = computed(() => !props.readonly && props.template.columnCount > MIN_COLUMNS)
 const canClearCell = computed(() => !props.readonly && selectedCell.value !== undefined)
+const canMergeRange = computed(() => !props.readonly && canMerge(props.template, range.value))
+const canSplitRange = computed(() => !props.readonly && canSplit(props.template, range.value))
+const showsRange = computed(() => canMerge(props.template, range.value))
+
+// ---- Column widths ----
+
+const ROW_HEADER_WIDTH = 44
+/** For the summaries of bound cells; the result has a narrower default (`tableGrid.ts`). */
+const DEFAULT_DESIGN_COLUMN_WIDTH = 132
+
+const configuredWidths = computed(() => columnWidthsOf(props.template))
+const shownWidths = computed(() =>
+  colIndices.value.map((column) => configuredWidths.value.get(column) ?? DEFAULT_DESIGN_COLUMN_WIDTH),
+)
+const tableWidth = computed(() => shownWidths.value.reduce((sum, width) => sum + width, ROW_HEADER_WIDTH))
+const widthColumnsText = computed(() => {
+  const { left, right } = range.value
+  return left === right ? `${columnLabel(left)} 列宽` : `${columnLabel(left)}～${columnLabel(right)} 列宽`
+})
+/** Of all selected columns; `undefined` when it is the default one or they differ. */
+const selectedWidth = computed(() => {
+  const { left, right } = range.value
+  const width = configuredWidths.value.get(left)
+  for (let column = left + 1; column <= right; column++) {
+    if (configuredWidths.value.get(column) !== width) return undefined
+  }
+  return width
+})
+const widthsDiffer = computed(() => {
+  if (selectedWidth.value !== undefined) return false
+  const { left, right } = range.value
+  return colIndices.value.some((c) => c >= left && c <= right && configuredWidths.value.has(c))
+})
+
+function onWidthChange(width: number | null | undefined): void {
+  if (props.readonly) return
+  emit('set-column-width', range.value.left, range.value.right, width ?? null)
+}
 
 // ---- Top text edit bar & inline editor state ----
 
@@ -208,10 +273,29 @@ function displayCellText(cell: ReportCell | undefined): string {
   return props.cellDisplayLabel ? props.cellDisplayLabel(cell) : describeCellContent(cell, props.template)
 }
 
-function cellParentBadge(cell: ReportCell | undefined): string | null {
-  if (!cell || cell.leftParent?.mode !== 'CELL' || !cell.leftParent.cellId) return null
-  const parent = cellById.value.get(cell.leftParent.cellId)
-  return parent ? cellLabel(parent.row, parent.column) : '?'
+const PARENT_ARROWS: Readonly<Record<ParentAxis, string>> = { left: '←', up: '↑' }
+
+function cellParentBadge(cell: ReportCell | undefined, axis: ParentAxis): string | null {
+  const declared = cell && declaredParent(cell, axis)
+  if (declared?.mode !== 'CELL' || !declared.cellId) return null
+  const parent = cellById.value.get(declared.cellId)
+  return `${PARENT_ARROWS[axis]} ${parent ? cellLabel(parent.row, parent.column) : '?'}`
+}
+
+function isSelected({ row, column }: DesignGridSlot): boolean {
+  const active = drag.value?.from ?? props.selection
+  return active.row === row && active.column === column
+}
+
+function isInRange({ row, column }: DesignGridSlot): boolean {
+  if (!showsRange.value) return false
+  const { top, left, bottom, right } = range.value
+  return row >= top && row <= bottom && column >= left && column <= right
+}
+
+function textAlignOf(cell: ReportCell | undefined): 'left' | 'center' | 'right' | undefined {
+  const align = cell?.style?.align
+  return align ? reportCellAlign(undefined, align) : undefined
 }
 
 function isErrorCell(cell: ReportCell | undefined): boolean {
@@ -242,29 +326,98 @@ function selectCoord(row: number, column: number): void {
   if (inlineCoord.value && (row !== inlineCoord.value.row || column !== inlineCoord.value.column)) {
     commitInlineEdit()
   }
-  emit('select', { row, column })
+  emit('select', anchorCoord(props.template, { row, column }))
+}
+
+/** A cell alone in its row or column where there is one: the title over all columns is not in the way. */
+function selectHeader(kind: 'row' | 'column', index: number): void {
+  const { rowCount, columnCount } = props.template
+  const current = kind === 'row' ? props.selection.column : props.selection.row
+  const count = kind === 'row' ? columnCount : rowCount
+  for (const other of [current, ...Array.from({ length: count }, (_, i) => i + 1)]) {
+    const coord = kind === 'row' ? { row: index, column: other } : { row: other, column: index }
+    const { top, left, bottom, right } = selectedRange(props.template, coord)
+    if (kind === 'row' ? top === bottom : left === right) {
+      selectCoord(coord.row, coord.column)
+      return
+    }
+  }
+  selectCoord(kind === 'row' ? index : current, kind === 'row' ? current : index)
+}
+
+function extendTo(row: number, column: number): void {
+  if (inlineCoord.value) commitInlineEdit()
+  emit('extend-selection', { row, column })
+}
+
+/** Where the button went down; it is a drag once it reaches another cell. */
+let dragStart: CellCoord | null = null
+
+function onCellMousedown(event: MouseEvent, { row, column }: DesignGridSlot): void {
+  dragStart = event.button === 0 && !event.shiftKey ? { row, column } : null
+}
+
+function onCellMouseenter(event: MouseEvent, { row, column }: DesignGridSlot): void {
+  if (!dragStart || inlineCoord.value) return
+  if ((event.buttons & 1) === 0) {
+    endDrag()
+    return
+  }
+  drag.value = { from: dragStart, to: { row, column } }
+}
+
+function endDrag(): void {
+  const done = drag.value
+  dragStart = null
+  drag.value = null
+  if (!done) return
+  emit('select', done.from)
+  emit('extend-selection', done.to)
+}
+
+// Also when it is released outside the grid.
+onMounted(() => window.addEventListener('mouseup', endDrag))
+onBeforeUnmount(() => window.removeEventListener('mouseup', endDrag))
+
+function onCellClick(event: MouseEvent, { row, column }: DesignGridSlot): void {
+  if (event.shiftKey) extendTo(row, column)
+  else selectCoord(row, column)
+}
+
+const ARROWS: Readonly<Record<string, readonly [rows: number, columns: number]>> = {
+  ArrowUp: [-1, 0],
+  ArrowDown: [1, 0],
+  ArrowLeft: [0, -1],
+  ArrowRight: [0, 1],
+}
+
+function onArrow([rows, columns]: readonly [number, number], extend: boolean): void {
+  const { rowCount, columnCount } = props.template
+  let from = props.selection
+  if (extend) {
+    from = props.rangeEnd ?? props.selection
+  } else {
+    // From the far side of a merged cell, not into what it covers.
+    const cell = selectedRange(props.template, props.selection)
+    from = { row: rows > 0 ? cell.bottom : cell.top, column: columns > 0 ? cell.right : cell.left }
+  }
+  const row = from.row + rows
+  const column = from.column + columns
+  if (row < 1 || row > rowCount || column < 1 || column > columnCount) return
+  if (extend) extendTo(row, column)
+  else selectCoord(row, column)
 }
 
 function onGridKeydown(event: KeyboardEvent): void {
   if (inlineCoord.value) return
   const { row, column } = props.selection
+  const arrow = ARROWS[event.key]
+  if (arrow) {
+    event.preventDefault()
+    onArrow(arrow, event.shiftKey)
+    return
+  }
   switch (event.key) {
-    case 'ArrowUp':
-      event.preventDefault()
-      if (row > 1) selectCoord(row - 1, column)
-      break
-    case 'ArrowDown':
-      event.preventDefault()
-      if (row < props.template.rowCount) selectCoord(row + 1, column)
-      break
-    case 'ArrowLeft':
-      event.preventDefault()
-      if (column > 1) selectCoord(row, column - 1)
-      break
-    case 'ArrowRight':
-      event.preventDefault()
-      if (column < props.template.columnCount) selectCoord(row, column + 1)
-      break
     case 'Enter':
       if (canEditSelectedAsText.value) {
         event.preventDefault()
@@ -297,7 +450,7 @@ function onGridKeydown(event: KeyboardEvent): void {
           size="small"
           :disabled="!canInsertRow"
           data-test="insert-row-above"
-          @click="emit('insert-row-above', selection.row)"
+          @click="emit('insert-row-above', range.top)"
         >
           上方插入行
         </el-button>
@@ -305,7 +458,7 @@ function onGridKeydown(event: KeyboardEvent): void {
           size="small"
           :disabled="!canInsertRow"
           data-test="insert-row-below"
-          @click="emit('insert-row-below', selection.row)"
+          @click="emit('insert-row-below', range.bottom)"
         >
           下方插入行
         </el-button>
@@ -323,7 +476,7 @@ function onGridKeydown(event: KeyboardEvent): void {
           size="small"
           :disabled="!canInsertColumn"
           data-test="insert-col-left"
-          @click="emit('insert-column-left', selection.column)"
+          @click="emit('insert-column-left', range.left)"
         >
           左侧插入列
         </el-button>
@@ -331,7 +484,7 @@ function onGridKeydown(event: KeyboardEvent): void {
           size="small"
           :disabled="!canInsertColumn"
           data-test="insert-col-right"
-          @click="emit('insert-column-right', selection.column)"
+          @click="emit('insert-column-right', range.right)"
         >
           右侧插入列
         </el-button>
@@ -353,7 +506,44 @@ function onGridKeydown(event: KeyboardEvent): void {
         >
           清空单元格
         </el-button>
+        <el-button
+          size="small"
+          :disabled="!canMergeRange"
+          title="拖动、按住 Shift 点击或按 Shift+方向键选中多个格子后合并"
+          data-test="merge-cells"
+          @click="emit('merge-cells', range)"
+        >
+          合并单元格
+        </el-button>
+        <el-button
+          size="small"
+          :disabled="!canSplitRange"
+          data-test="split-cells"
+          @click="emit('split-cells', range)"
+        >
+          拆分单元格
+        </el-button>
       </div>
+      <label
+        class="report-design-grid__tool-group report-design-grid__width"
+        :title="`${MIN_COLUMN_WIDTH}～${MAX_COLUMN_WIDTH} 像素，清空为默认宽度`"
+      >
+        <span data-test="column-width-label">{{ widthColumnsText }}</span>
+        <el-input-number
+          :model-value="selectedWidth"
+          class="report-design-grid__width-input"
+          size="small"
+          :min="MIN_COLUMN_WIDTH"
+          :max="MAX_COLUMN_WIDTH"
+          :precision="0"
+          :controls="false"
+          :disabled="readonly"
+          :placeholder="widthsDiffer ? '不同' : '默认'"
+          aria-label="列宽（像素）"
+          data-test="column-width-input"
+          @change="onWidthChange"
+        />
+      </label>
       <span class="report-design-grid__spacer" />
       <span
         class="report-design-grid__dimensions"
@@ -417,8 +607,17 @@ function onGridKeydown(event: KeyboardEvent): void {
     >
       <table
         class="report-design-grid__table"
+        :style="{ width: `${tableWidth}px` }"
         data-testid="report-design-table"
       >
+        <colgroup>
+          <col :style="{ width: `${ROW_HEADER_WIDTH}px` }">
+          <col
+            v-for="(width, i) in shownWidths"
+            :key="i"
+            :style="{ width: `${width}px` }"
+          >
+        </colgroup>
         <thead>
           <tr>
             <th
@@ -430,9 +629,9 @@ function onGridKeydown(event: KeyboardEvent): void {
               :key="col"
               scope="col"
               class="report-design-grid__col-header"
-              :class="{ 'report-design-grid__header--active': selection.column === col }"
+              :class="{ 'report-design-grid__header--active': col >= range.left && col <= range.right }"
               :data-col-header="columnLabel(col)"
-              @click="selectCoord(selection.row, col)"
+              @click="selectHeader('column', col)"
             >
               {{ columnLabel(col) }}
             </th>
@@ -440,41 +639,46 @@ function onGridKeydown(event: KeyboardEvent): void {
         </thead>
         <tbody>
           <tr
-            v-for="row in rowIndices"
+            v-for="{ row, slots } in gridRows"
             :key="row"
             :data-row-index="row"
           >
             <th
               scope="row"
               class="report-design-grid__row-header"
-              :class="{ 'report-design-grid__header--active': selection.row === row }"
+              :class="{ 'report-design-grid__header--active': row >= range.top && row <= range.bottom }"
               :data-row-header="row"
-              @click="selectCoord(row, selection.column)"
+              @click="selectHeader('row', row)"
             >
               {{ row }}
             </th>
             <td
-              v-for="col in colIndices"
-              :key="col"
+              v-for="slot in slots"
+              :key="slot.column"
               class="report-design-grid__cell"
               :class="[
-                cellKindClass(cellAt(row, col)),
+                cellKindClass(slot.cell),
                 {
-                  'report-design-grid__cell--selected': selection.row === row && selection.column === col,
-                  'report-design-grid__cell--error': isErrorCell(cellAt(row, col)),
-                  'report-design-grid__cell--related-error': isRelatedErrorCell(cellAt(row, col)),
+                  'report-design-grid__cell--selected': isSelected(slot),
+                  'report-design-grid__cell--in-range': isInRange(slot),
+                  'report-design-grid__cell--error': isErrorCell(slot.cell),
+                  'report-design-grid__cell--related-error': isRelatedErrorCell(slot.cell),
                 },
               ]"
+              :rowspan="slot.rowSpan > 1 ? slot.rowSpan : undefined"
+              :colspan="slot.columnSpan > 1 ? slot.columnSpan : undefined"
               :data-row="row"
-              :data-col="col"
-              :data-coord="cellLabel(row, col)"
-              :data-cell-id="cellAt(row, col)?.id"
-              :data-cell-type="cellContentType(cellAt(row, col))"
-              @click="selectCoord(row, col)"
-              @dblclick="startInlineEdit(row, col)"
+              :data-col="slot.column"
+              :data-coord="cellLabel(row, slot.column)"
+              :data-cell-id="slot.cell?.id"
+              :data-cell-type="cellContentType(slot.cell)"
+              @mousedown="onCellMousedown($event, slot)"
+              @mouseenter="onCellMouseenter($event, slot)"
+              @click="onCellClick($event, slot)"
+              @dblclick="startInlineEdit(row, slot.column)"
             >
               <input
-                v-if="isInlineTarget(row, col)"
+                v-if="isInlineTarget(row, slot.column)"
                 :ref="setInlineInputRef"
                 v-model="inlineText"
                 type="text"
@@ -492,20 +696,35 @@ function onGridKeydown(event: KeyboardEvent): void {
               >
                 <span
                   class="report-design-grid__cell-text"
+                  :style="{ textAlign: textAlignOf(slot.cell) }"
                   data-test="cell-text"
-                >{{ displayCellText(cellAt(row, col)) }}</span>
-                <span
-                  v-if="cellParentBadge(cellAt(row, col))"
-                  class="report-design-grid__parent-badge"
-                  :title="`左父格：${cellParentBadge(cellAt(row, col))}`"
-                  data-test="cell-parent-badge"
-                >← {{ cellParentBadge(cellAt(row, col)) }}</span>
-                <span
-                  v-if="isTextOnceCell(cellAt(row, col))"
-                  class="report-design-grid__once-badge"
-                  title="该文字格没有固定格，在扩展块行内只会出现一次"
-                  data-test="cell-once-badge"
-                >仅1次</span>
+                >{{ displayCellText(slot.cell) }}</span>
+                <template v-if="slot.cell">
+                  <span
+                    v-if="numberFormatPattern(slot.cell.style?.numberFormat)"
+                    class="report-design-grid__format-badge"
+                    :title="`数字格式：${numberFormatPattern(slot.cell.style?.numberFormat)}`"
+                    data-test="cell-format-badge"
+                  >{{ numberFormatPattern(slot.cell.style?.numberFormat).replace('#,##0', '0') }}</span>
+                  <span
+                    v-if="cellParentBadge(slot.cell, 'left')"
+                    class="report-design-grid__parent-badge"
+                    title="指定的左父格"
+                    data-test="cell-parent-badge"
+                  >{{ cellParentBadge(slot.cell, 'left') }}</span>
+                  <span
+                    v-if="cellParentBadge(slot.cell, 'up')"
+                    class="report-design-grid__parent-badge"
+                    title="指定的上父格"
+                    data-test="cell-up-parent-badge"
+                  >{{ cellParentBadge(slot.cell, 'up') }}</span>
+                  <span
+                    v-if="isTextOnceCell(slot.cell)"
+                    class="report-design-grid__once-badge"
+                    title="该文字格在扩展块里，但不随它重复，只会出现一次"
+                    data-test="cell-once-badge"
+                  >仅1次</span>
+                </template>
               </div>
             </td>
           </tr>
@@ -542,6 +761,20 @@ function onGridKeydown(event: KeyboardEvent): void {
 
 .report-design-grid__spacer {
   flex: 1;
+}
+
+.report-design-grid__width {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.report-design-grid__width > span {
+  min-width: 72px;
+  text-align: right;
+}
+
+.report-design-grid__width-input {
+  width: 72px;
 }
 
 .report-design-grid__dimensions {
@@ -613,8 +846,6 @@ function onGridKeydown(event: KeyboardEvent): void {
   border-collapse: separate;
   border-spacing: 0;
   table-layout: fixed;
-  width: max-content;
-  min-width: 100%;
   font-size: 13px;
   color: var(--el-text-color-primary);
 }
@@ -637,8 +868,6 @@ function onGridKeydown(event: KeyboardEvent): void {
   top: 0;
   left: 0;
   z-index: 3;
-  width: 44px;
-  min-width: 44px;
   cursor: default;
 }
 
@@ -646,8 +875,6 @@ function onGridKeydown(event: KeyboardEvent): void {
   position: sticky;
   top: 0;
   z-index: 2;
-  width: 132px;
-  min-width: 132px;
   height: 28px;
   text-align: center;
 }
@@ -656,8 +883,6 @@ function onGridKeydown(event: KeyboardEvent): void {
   position: sticky;
   left: 0;
   z-index: 1;
-  width: 44px;
-  min-width: 44px;
   height: 34px;
   text-align: center;
 }
@@ -676,6 +901,7 @@ function onGridKeydown(event: KeyboardEvent): void {
   border-bottom: 1px solid var(--el-border-color-lighter);
   background: var(--el-bg-color);
   cursor: cell;
+  user-select: none;
   vertical-align: middle;
 }
 
@@ -685,6 +911,10 @@ function onGridKeydown(event: KeyboardEvent): void {
 
 .report-design-grid__cell--bound {
   background: var(--el-color-primary-light-9);
+}
+
+.report-design-grid__cell--in-range {
+  background: var(--el-color-primary-light-8);
 }
 
 .report-design-grid__cell--unknown {
@@ -725,6 +955,8 @@ function onGridKeydown(event: KeyboardEvent): void {
 }
 
 .report-design-grid__cell-text {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -738,6 +970,16 @@ function onGridKeydown(event: KeyboardEvent): void {
   color: var(--el-color-warning-dark-2);
   font-size: 11px;
   line-height: 18px;
+}
+
+.report-design-grid__format-badge {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--el-color-success-light-9);
+  color: var(--el-color-success-dark-2);
+  font-size: 10px;
+  line-height: 16px;
 }
 
 .report-design-grid__once-badge {
