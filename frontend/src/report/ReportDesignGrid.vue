@@ -3,7 +3,7 @@
 // Pure presentation + interaction over `ReportTemplate` and `selection`:
 // - Selection by click or arrow keys, a range by dragging, Shift+click or Shift+arrow keys;
 //   inline double-click or top formula bar text editing;
-// - Merging and splitting cells, column widths (#567); a merged cell is one <td> at its top left corner;
+// - Merging, splitting and clearing the selected cells, column widths (#567); a merged cell is one <td> at its top left corner;
 // - Row/column insert & delete buttons bounded by contract limits (1..200 rows, 1..50 cols);
 // - Error highlighting by `cellId` (`errorCellIds`) and optional `cellDisplayLabel` hook for #537.
 // Never uses `v-html`: all text is rendered as plain text.
@@ -25,7 +25,7 @@ import {
   type CellCoord,
   type ParentAxis,
 } from './gridModel'
-import { anchorCoord, canMerge, canSplit, rangeLabel, selectedRange, type GridRange } from './mergeOps'
+import { anchorCoord, canClear, canMerge, canSplit, rangeLabel, selectedRange, type GridRange } from './mergeOps'
 import { reportCellAlign } from './format'
 import { MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH } from './styleLimits'
 import { columnWidthsOf, numberFormatPattern } from './styleOps'
@@ -67,7 +67,7 @@ const emit = defineEmits<{
   /** For the columns from `first` to `last`; `null` for the default width. */
   'set-column-width': [first: number, last: number, width: number | null]
   'edit-text': [coord: CellCoord, text: string]
-  'clear-cell': [coord: CellCoord]
+  'clear-cells': [range: GridRange]
   'insert-row-above': [row: number]
   'insert-row-below': [row: number]
   'delete-row': [row: number]
@@ -138,7 +138,7 @@ const canInsertRow = computed(() => !props.readonly && props.template.rowCount <
 const canDeleteRow = computed(() => !props.readonly && props.template.rowCount > MIN_ROWS)
 const canInsertColumn = computed(() => !props.readonly && props.template.columnCount < MAX_COLUMNS)
 const canDeleteColumn = computed(() => !props.readonly && props.template.columnCount > MIN_COLUMNS)
-const canClearCell = computed(() => !props.readonly && selectedCell.value !== undefined)
+const canClearRange = computed(() => !props.readonly && canClear(props.template, range.value))
 const canMergeRange = computed(() => !props.readonly && canMerge(props.template, range.value))
 const canSplitRange = computed(() => !props.readonly && canSplit(props.template, range.value))
 const showsRange = computed(() => canMerge(props.template, range.value))
@@ -426,9 +426,9 @@ function onGridKeydown(event: KeyboardEvent): void {
       break
     case 'Delete':
     case 'Backspace':
-      if (canClearCell.value) {
+      if (canClearRange.value) {
         event.preventDefault()
-        emit('clear-cell', { row, column })
+        emit('clear-cells', range.value)
       }
       break
   }
@@ -500,9 +500,9 @@ function onGridKeydown(event: KeyboardEvent): void {
       <div class="report-design-grid__tool-group">
         <el-button
           size="small"
-          :disabled="!canClearCell"
+          :disabled="!canClearRange"
           data-test="clear-cell"
-          @click="emit('clear-cell', { row: selection.row, column: selection.column })"
+          @click="emit('clear-cells', range)"
         >
           清空单元格
         </el-button>

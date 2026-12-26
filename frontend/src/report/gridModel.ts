@@ -405,26 +405,35 @@ export function setTextCell(
 }
 
 /**
- * Removes the cell at `coord` (if any). Explicit parents of other cells that point to it are reset to `AUTO`
- * and returned in `resetParents`. A merged cell stays, with an empty text: emptying it to type something else
+ * Clears the cells with these IDs. Explicit parents of other cells that point to them are reset to `AUTO` and
+ * returned in `resetParents`. A merged cell stays, with an empty text: emptying it to put something else there
  * must not undo the merge.
  */
+export function clearCellsById(
+  template: ReportTemplate,
+  ids: ReadonlySet<string>,
+): Pick<GridMutationResult, 'template' | 'resetParents'> {
+  const next = cloneTemplate(template)
+  const cleared = new Map<string, { label: string }>()
+  const surviving: ReportCell[] = []
+  for (const cell of next.cells) {
+    if (!ids.has(cell.id)) {
+      surviving.push(cell)
+      continue
+    }
+    cleared.set(cell.id, { label: cellLabel(cell.row, cell.column) })
+    if (isMerged(cell)) surviving.push(toTextCell(cell, { type: 'TEXT', text: '' }))
+  }
+  const { cells, resetParents } = resetDanglingParents(surviving, cleared)
+  next.cells = sortCellsByPosition(cells)
+  return { template: next, resetParents }
+}
+
+/** Clears the cell at `coord` (if any), see `clearCellsById`. */
 export function clearCell(template: ReportTemplate, coord: CellCoord): GridMutationResult {
   const existing = findCellAt(template, coord.row, coord.column)
-  if (!existing) {
-    return { template, selection: coord, resetParents: [] }
-  }
-  if (isMerged(existing)) {
-    return { ...replaceCell(template, toTextCell(existing, { type: 'TEXT', text: '' })), selection: coord }
-  }
-  const next = cloneTemplate(template)
-  const removedById = new Map<string, { label: string }>([
-    [existing.id, { label: cellLabel(existing.row, existing.column) }],
-  ])
-  const surviving = next.cells.filter((c) => c.id !== existing.id)
-  const { cells, resetParents } = resetDanglingParents(surviving, removedById)
-  next.cells = sortCellsByPosition(cells)
-  return { template: next, selection: coord, resetParents }
+  if (!existing) return { template, selection: coord, resetParents: [] }
+  return { ...clearCellsById(template, new Set([existing.id])), selection: coord }
 }
 
 /** Inserts an empty row above `row` (1-based). All cells at `r >= row` shift down by 1. */

@@ -14,7 +14,7 @@ import {
   MAX_CELLS,
   setTextCell,
 } from '../gridModel'
-import { anchorCoord, canMerge, canSplit, cellsClearedByMerge, mergeCells, rangeLabel, selectedRange, splitCells } from '../mergeOps'
+import { anchorCoord, canClear, canMerge, canSplit, cellsClearedByMerge, clearRange, filledCells, mergeCells, rangeLabel, selectedRange, splitCells } from '../mergeOps'
 
 const text = (id: string, row: number, column: number, patch: Partial<ReportCell> = {}): ReportCell => ({
   id,
@@ -46,6 +46,12 @@ describe('selected range', () => {
     expect(selectedRange(tpl, { row: 1, column: 3 }, { row: 2, column: 3 })).toEqual({ top: 1, left: 1, bottom: 3, right: 3 })
     expect(rangeLabel({ top: 1, left: 1, bottom: 3, right: 3 })).toBe('A1:C3')
     expect(rangeLabel({ top: 2, left: 2, bottom: 2, right: 2 })).toBe('B2')
+  })
+
+  it('grows again when it reaches another merged cell by growing', () => {
+    // A3:C3 touches B2:C3 only; with row 2 in, A1:A2 comes along.
+    const chain = template([text('a', 1, 1, { rowSpan: 2 }), text('b', 2, 2, { rowSpan: 2, columnSpan: 2 })])
+    expect(selectedRange(chain, { row: 3, column: 1 }, { row: 3, column: 3 })).toEqual({ top: 1, left: 1, bottom: 3, right: 3 })
   })
 
   it('a covered position belongs to the merged cell', () => {
@@ -82,6 +88,14 @@ describe('mergeCells and splitCells', () => {
     const split = splitCells(res.template, range).template
     expect(split.cells).toEqual([tpl.cells[0], text('x', 5, 5, { leftParent: { mode: 'AUTO' } })])
     expect(canSplit(split, range)).toBe(false)
+  })
+
+  it('a text with parameters is a loss, though its `text` is empty', () => {
+    const parts = [{ type: 'PARAMETER' as const, parameterId: 'p1' }]
+    const tpl = template([text('a', 1, 1), text('b', 1, 2, { content: { type: 'TEXT', text: '', parts } })])
+    const range = { top: 1, left: 1, bottom: 1, right: 2 }
+    expect(cellsClearedByMerge(tpl, range).map((c) => c.id)).toEqual(['b'])
+    expect(filledCells(tpl, range).map((c) => c.id)).toEqual(['a', 'b'])
   })
 
   it('merges over merged cells and only empty positions', () => {
@@ -157,6 +171,35 @@ describe('rows, columns and clearing with merged cells (#567)', () => {
       id: 'g', row: 1, column: 1, columnSpan: 2, style: { align: 'RIGHT' }, content: { type: 'TEXT', text: '' },
     })
     expect(formatParentResetMessage(res.resetParents)).toBe('格子 A2 不能再用 A1 作左父格，已自动改回默认（自动）。')
+  })
+})
+
+describe('clearRange', () => {
+  it('clears all cells in it, keeps merges and resets the parents that pointed to them', () => {
+    const tpl = template([
+      text('a', 1, 1),
+      { ...down('city', 2, 1), columnSpan: 2, style: { align: 'CENTER', numberFormat: { type: 'INTEGER' } } },
+      right('quarter', 3, 1),
+      // In the range as well, merged, and following a cell that goes.
+      text('m', 4, 1, { columnSpan: 2, upParent: { mode: 'CELL', cellId: 'quarter' } }),
+      text('x', 5, 5, { leftParent: { mode: 'CELL', cellId: 'city' }, upParent: { mode: 'CELL', cellId: 'quarter' } }),
+    ])
+    const range = { top: 2, left: 1, bottom: 4, right: 2 }
+    const empty = { type: 'TEXT', text: '' }
+    const res = clearRange(tpl, range)
+    expect(res.template.cells).toEqual([
+      text('a', 1, 1),
+      { id: 'city', row: 2, column: 1, columnSpan: 2, style: { align: 'CENTER' }, content: empty },
+      { id: 'm', row: 4, column: 1, columnSpan: 2, content: empty },
+      text('x', 5, 5, { leftParent: { mode: 'AUTO' } }),
+    ])
+    expect(res.resetParents.map((r) => [r.cellLabel, r.axis, r.removedParentLabel, r.parentKept])).toEqual([
+      ['A4', 'up', 'A3', undefined],
+      ['E5', 'left', 'A2', true],
+      ['E5', 'up', 'A3', undefined],
+    ])
+    expect(filledCells(res.template, range)).toEqual([])
+    expect(canClear(tpl, { top: 6, left: 1, bottom: 6, right: 6 })).toBe(false)
   })
 })
 

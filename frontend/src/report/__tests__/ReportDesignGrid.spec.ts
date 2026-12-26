@@ -104,7 +104,7 @@ describe('ReportDesignGrid (#536)', () => {
     expect(wrapper.emitted('edit-text')?.[2]).toEqual([{ row: 2, column: 4 }, '另一格文字'])
   })
 
-  it('emits row/column insert, delete and clear-cell events from toolbar buttons', async () => {
+  it('emits row/column insert, delete and clear-cells events from toolbar buttons', async () => {
     wrapper = mount(ReportDesignGrid, {
       props: {
         template: sampleTemplate(),
@@ -126,7 +126,7 @@ describe('ReportDesignGrid (#536)', () => {
     expect(wrapper.emitted('insert-column-left')?.[0]).toEqual([1])
     expect(wrapper.emitted('insert-column-right')?.[0]).toEqual([1])
     expect(wrapper.emitted('delete-column')?.[0]).toEqual([1])
-    expect(wrapper.emitted('clear-cell')?.[0]).toEqual([{ row: 2, column: 1 }])
+    expect(wrapper.emitted('clear-cells')?.[0]).toEqual([{ top: 2, left: 1, bottom: 2, right: 1 }])
   })
 
   it('disables destructive actions at 1x1 minimum and disables all editing in readonly mode', () => {
@@ -266,6 +266,32 @@ describe('merged cells, ranges and widths (#567)', () => {
     expect(wrapper.emitted('extend-selection')).toHaveLength(count)
   })
 
+  it('a drag ends where it was when the pointer comes back with the button released', async () => {
+    mountGrid({ row: 1, column: 1 })
+    await td('B2').trigger('mousedown', { button: 0 })
+    await td('B3').trigger('mouseenter', { buttons: 1 })
+    // Released outside the window: no mouseup.
+    await td('D3').trigger('mouseenter', { buttons: 0 })
+    expect(wrapper.emitted('select')).toEqual([[{ row: 2, column: 2 }]])
+    expect(wrapper.emitted('extend-selection')).toEqual([[{ row: 3, column: 2 }]])
+    await td('D2').trigger('mouseenter', { buttons: 1 })
+    expect(wrapper.findAll('.report-design-grid__cell--in-range')).toHaveLength(0)
+  })
+
+  it('clears the whole range by the button and the keys, also when the active cell is empty', async () => {
+    mountGrid({ row: 3, column: 1 }, { row: 2, column: 2 })
+    const range = { top: 2, left: 1, bottom: 3, right: 2 }
+    await button('clear-cell').trigger('click')
+    await press('Delete')
+    await press('Backspace')
+    expect(wrapper.emitted('clear-cells')).toEqual([[range], [range], [range]])
+    wrapper.unmount()
+    mountGrid({ row: 2, column: 2 }, { row: 2, column: 4 })
+    expect(disabled('clear-cell')).toBe(true)
+    await press('Delete')
+    expect(wrapper.emitted('clear-cells')).toBeUndefined()
+  })
+
   it('arrow keys step over a merged cell; headers find a cell of that column alone', async () => {
     mountGrid({ row: 1, column: 1 })
     await press('ArrowRight')
@@ -306,9 +332,13 @@ describe('merged cells, ranges and widths (#567)', () => {
     expect(input().props()).toMatchObject({ modelValue: undefined, placeholder: '不同' })
   })
 
-  it('inserts next to a merged cell, not into it', async () => {
+  it('inserts next to a merged cell or range, not into it', async () => {
     mountGrid({ row: 1, column: 1 })
     await button('insert-col-right').trigger('click')
     expect(last('insert-column-right')).toEqual([3])
+    wrapper.unmount()
+    mountGrid({ row: 2, column: 1 }, { row: 3, column: 1 })
+    await button('insert-row-below').trigger('click')
+    expect(last('insert-row-below')).toEqual([3])
   })
 })

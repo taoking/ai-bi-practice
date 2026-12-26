@@ -1,8 +1,9 @@
-// Selected ranges, and merging and splitting cells in the designer grid (PRD US-96, openapi.yaml `ReportCell`
+// Selected ranges, and merging, splitting and clearing the cells of one in the designer grid (PRD US-96, openapi.yaml `ReportCell`
 // `rowSpan` / `columnSpan`). A merged cell is one cell at its top left corner; the positions it covers have none.
 import type { ReportCell, ReportTemplate } from '../api/types'
 import {
   cellLabel,
+  clearCellsById,
   cloneTemplate,
   findCellAt,
   generateCellId,
@@ -98,12 +99,27 @@ export function canSplit(template: ReportTemplate, range: GridRange): boolean {
   return mergedCells(template).some((c) => intersects(cellRange(c), range))
 }
 
-/** Cells whose content merging the range throws away: all but the top left one, empty texts not counted. */
+/** Cells of the range with something in them: a cell with an empty text has nothing to lose. */
+export function filledCells(template: ReportTemplate, range: GridRange): ReportCell[] {
+  // The `text` of one with parameters is empty, too.
+  return cellsIn(template, range).filter(
+    ({ content }) => content.type !== 'TEXT' || content.text !== '' || textPartsOf(content).length > 0,
+  )
+}
+
+/** Cells whose content merging the range throws away: all but the top left one. */
 export function cellsClearedByMerge(template: ReportTemplate, range: GridRange): ReportCell[] {
-  return cellsIn(template, range).filter((c) => {
-    if (c.row === range.top && c.column === range.left) return false
-    return c.content.type !== 'TEXT' || c.content.text !== '' || textPartsOf(c.content).length > 0
-  })
+  return filledCells(template, range).filter((c) => c.row !== range.top || c.column !== range.left)
+}
+
+export function canClear(template: ReportTemplate, range: GridRange): boolean {
+  return cellsIn(template, range).length > 0
+}
+
+/** Clears all cells of the range; merged ones stay merged. */
+export function clearRange(template: ReportTemplate, range: GridRange): GridMutationResult {
+  const ids = new Set(cellsIn(template, range).map((c) => c.id))
+  return { ...clearCellsById(template, ids), selection: { row: range.top, column: range.left } }
 }
 
 /**

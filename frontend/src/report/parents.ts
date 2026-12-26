@@ -90,7 +90,7 @@ export function expandsAlong(axis: ParentAxis, cell: ReportCell): boolean {
 
 const BOUND_TYPES: ReadonlySet<string | undefined> = new Set(['GROUP', 'DETAIL', 'VALUE', 'AGGREGATE', 'FORMULA'])
 
-/** The first `DETAIL` above the cell along its left parents, itself not counted. */
+/** Whether there is a `DETAIL` among the left parents of the cell, direct or not. */
 function isUnderDetail(cell: ReportCell, leftParents: ReadonlyMap<string, ReportCell | null>): boolean {
   const seen = new Set([cell.id])
   let cursor = leftParents.get(cell.id) ?? null

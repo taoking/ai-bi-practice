@@ -43,7 +43,6 @@ import { inspectTemplateCompatibility } from '../../report/compatibility'
 import {
   canonicalizeTemplate,
   cellLabel,
-  clearCell,
   cloneTemplate,
   createEmptyTemplate,
   deleteColumn,
@@ -64,6 +63,8 @@ import {
 import {
   anchorCoord,
   cellsClearedByMerge,
+  clearRange,
+  filledCells,
   mergeCells,
   rangeLabel,
   splitCells,
@@ -734,24 +735,30 @@ function onExtendSelection(coord: CellCoord): void {
   rangeEnd.value = coord
 }
 
+function cellNames(cells: readonly ReportCell[]): string {
+  const names = cells.slice(0, 8).map((c) => cellLabel(c.row, c.column)).join('、')
+  return cells.length > 8 ? `${names} 等 ${cells.length} 个格子` : names
+}
+
+/** Whether to go on: confirmed, and the template asked about is still the one being edited. */
+async function confirmForTemplate(message: string, title: string, confirmButtonText: string): Promise<boolean> {
+  const current = template.value
+  try {
+    await ElMessageBox.confirm(message, title, { confirmButtonText, cancelButtonText: '取消', type: 'warning' })
+  } catch {
+    return false
+  }
+  return !disposed && !editingDisabled.value && template.value === current
+}
+
 async function onMergeCells(range: GridRange): Promise<void> {
   if (editingDisabled.value) return
-  const current = template.value
-  const cleared = cellsClearedByMerge(current, range).map((c) => cellLabel(c.row, c.column))
+  const cleared = cellsClearedByMerge(template.value, range)
   if (cleared.length > 0) {
-    const names = cleared.length > 8 ? `${cleared.slice(0, 8).join('、')} 等 ${cleared.length} 个格子` : cleared.join('、')
-    try {
-      await ElMessageBox.confirm(
-        `合并 ${rangeLabel(range)} 只保留左上角 ${cellLabel(range.top, range.left)} 的内容，将清空 ${names}。确定合并吗？`,
-        '合并单元格',
-        { confirmButtonText: '确定合并', cancelButtonText: '取消', type: 'warning' },
-      )
-    } catch {
-      return
-    }
-    if (disposed || editingDisabled.value || template.value !== current) return
+    const message = `合并 ${rangeLabel(range)} 只保留左上角 ${cellLabel(range.top, range.left)} 的内容，将清空 ${cellNames(cleared)}。确定合并吗？`
+    if (!(await confirmForTemplate(message, '合并单元格', '确定合并'))) return
   }
-  applyMutation(mergeCells(current, range))
+  applyMutation(mergeCells(template.value, range))
 }
 
 function onSplitCells(range: GridRange): void {
@@ -769,9 +776,14 @@ function onEditText(coord: CellCoord, text: string): void {
   applyMutation(setTextCell(template.value, coord, text))
 }
 
-function onClearCell(coord: CellCoord): void {
+async function onClearCells(range: GridRange): Promise<void> {
   if (editingDisabled.value) return
-  applyMutation(clearCell(template.value, coord))
+  const filled = filledCells(template.value, range)
+  if (filled.length > 1) {
+    const message = `将清空 ${rangeLabel(range)} 里 ${cellNames(filled)} 的内容。确定清空吗？`
+    if (!(await confirmForTemplate(message, '清空单元格', '确定清空'))) return
+  }
+  applyMutation(clearRange(template.value, range), true)
 }
 
 function onInsertRowAbove(row: number): void {
@@ -1412,7 +1424,7 @@ function openView(): void {
             @split-cells="onSplitCells"
             @set-column-width="onSetColumnWidth"
             @edit-text="onEditText"
-            @clear-cell="onClearCell"
+            @clear-cells="onClearCells"
             @insert-row-above="onInsertRowAbove"
             @insert-row-below="onInsertRowBelow"
             @delete-row="onDeleteRow"

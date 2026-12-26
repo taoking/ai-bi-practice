@@ -105,10 +105,10 @@ describe('ReportTable (架构 §3.7, US-97)', () => {
       generatedAt: '2026-12-26T00:00:00Z',
     }
     const wrapper = mount(ReportTable, { props: { result } })
-    expect(wrapper.findAll('col').map((c) => c.attributes('style'))).toEqual(['width: 140px;', 'width: 98px;', 'width: 40px;'])
+    expect(wrapper.findAll('col').map((c) => c.attributes('style'))).toEqual(['width: 140px;', 'width: 120px;', 'width: 40px;'])
     const table = wrapper.get('table')
     expect(table.classes()).toContain('report-table__table--fixed')
-    expect(table.attributes('style')).toContain('278px')
+    expect(table.attributes('style')).toContain('300px')
     expect(wrapper.findAll('td').map((td) => [td.text(), td.attributes('data-align')])).toEqual([
       ['标题', 'center'],
       ['', 'right'],

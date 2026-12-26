@@ -24,10 +24,10 @@ export interface RenderReportRow {
 }
 
 /**
- * Width of a column without one when others have one: the 14 characters of the exported file
- * (`ExcelExporter.DEFAULT_COLUMN_WIDTH`) in pixels.
+ * Width of a column without one when others have one. Holds the 14 characters of the exported file
+ * (`ExcelExporter.DEFAULT_COLUMN_WIDTH`, 98px) besides the padding, so that `1,234,567.89` stays on one line.
  */
-export const DEFAULT_RESULT_COLUMN_WIDTH = 98
+export const DEFAULT_RESULT_COLUMN_WIDTH = 120
 
 /** Widths of all columns, or `null` when none is set and the contents decide. */
 export function resultColumnWidths(result: ReportResult): number[] | null {

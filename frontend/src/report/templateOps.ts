@@ -18,13 +18,13 @@ import { charCount } from '../views/datasources/validation'
 import {
   cellLabel,
   clearCell,
+  clearCellsById,
   cloneTemplate,
   expandArrow,
   findCellAt,
   generateCellId,
   MAX_CELLS,
   replaceCell,
-  resetDanglingParents,
   sortCellsByPosition,
   TEXT_HAS_PARAMETERS_MESSAGE,
   toTextCell,
@@ -52,7 +52,7 @@ export interface SourceUsageSummary {
 }
 
 export interface SourceMutationResult extends GridMutationResult {
-  /** Coordinates of bound cells that were removed when deleting or switching a source's dataset. */
+  /** Coordinates of bound cells that were cleared when deleting or switching a source's dataset. */
   removedCellCoords: string[]
 }
 
@@ -217,9 +217,19 @@ export function updateSourceName(
   return { template: next, selection, resetParents: [], removedCellCoords: [] }
 }
 
+/** Clears the cells bound to `sourceId`; merged ones stay merged, as when they are cleared by hand. */
+function clearSourceCells(template: ReportTemplate, sourceId: string, selection: CellCoord): SourceMutationResult {
+  const bound = template.cells.filter((c) => isBoundContent(c.content) && c.content.sourceId === sourceId)
+  return {
+    ...clearCellsById(template, new Set(bound.map((c) => c.id))),
+    selection,
+    removedCellCoords: bound.map((c) => cellLabel(c.row, c.column)),
+  }
+}
+
 /**
  * Changes the dataset of an existing source. Clears the source's filters (their `fieldId`s belong
- * to the old dataset) and removes cells bound to that source (resetting dangling `CELL` parents).
+ * to the old dataset) and the cells bound to that source (resetting dangling `CELL` parents).
  */
 export function changeSourceDataset(
   template: ReportTemplate,
@@ -233,27 +243,12 @@ export function changeSourceDataset(
   }
   const next = cloneTemplate(template)
   next.sources[idx] = { ...next.sources[idx], datasetId, filters: [] }
-
-  const removedById = new Map<string, { label: string }>()
-  const removedCellCoords: string[] = []
-  const surviving: ReportCell[] = []
-  for (const cell of next.cells) {
-    if (isBoundContent(cell.content) && cell.content.sourceId === sourceId) {
-      const label = cellLabel(cell.row, cell.column)
-      removedById.set(cell.id, { label })
-      removedCellCoords.push(label)
-    } else {
-      surviving.push(cell)
-    }
-  }
-  const { cells, resetParents } = resetDanglingParents(surviving, removedById)
-  next.cells = sortCellsByPosition(cells)
-  return { template: next, selection, resetParents, removedCellCoords }
+  return clearSourceCells(next, sourceId, selection)
 }
 
 /**
- * Removes `sourceId`, removes every cell bound to that source, and resets any surviving cell whose
- * explicit `CELL` parent pointed to a removed cell back to `AUTO`.
+ * Removes `sourceId`, clears every cell bound to that source, and resets any other cell whose
+ * explicit `CELL` parent pointed to a cleared cell back to `AUTO`.
  */
 export function removeSource(
   template: ReportTemplate,
@@ -265,22 +260,7 @@ export function removeSource(
   }
   const next = cloneTemplate(template)
   next.sources = next.sources.filter((s) => s.id !== sourceId)
-
-  const removedById = new Map<string, { label: string }>()
-  const removedCellCoords: string[] = []
-  const surviving: ReportCell[] = []
-  for (const cell of next.cells) {
-    if (isBoundContent(cell.content) && cell.content.sourceId === sourceId) {
-      const label = cellLabel(cell.row, cell.column)
-      removedById.set(cell.id, { label })
-      removedCellCoords.push(label)
-    } else {
-      surviving.push(cell)
-    }
-  }
-  const { cells, resetParents } = resetDanglingParents(surviving, removedById)
-  next.cells = sortCellsByPosition(cells)
-  return { template: next, selection, resetParents, removedCellCoords }
+  return clearSourceCells(next, sourceId, selection)
 }
 
 /** A filter with a parameter carries no `values`; a fixed one always has the list. */

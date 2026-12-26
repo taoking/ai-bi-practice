@@ -1792,6 +1792,42 @@ describe('ReportEditorView: crosstabs, merged cells and formats (#567)', () => {
     expect((await saved()).cells[0]).toEqual({ id: 'c-a1', row: 1, column: 1, content: { type: 'TEXT', text: '标题' } })
   })
 
+  it('clears a selected range, asking first when more than one cell has contents', async () => {
+    await mountRoute('/reports/21/edit') // A1 text, A2 group, C3 sum following A2
+    await selectRange('B1', 'A2')
+    const cancelled = uiMock.confirm.mockRejectedValueOnce('cancel')
+    await click('clear-cell')
+    expect(cancelled.mock.calls[0][0]).toBe('将清空 A1:B2 里 A1、A2 的内容。确定清空吗？')
+    expect(wrapper.find('[data-test="dirty-indicator"]').exists()).toBe(false)
+
+    uiMock.confirm.mockResolvedValueOnce('confirm')
+    await wrapper.get('[data-test="grid-table-container"]').trigger('keydown', { key: 'Delete' })
+    await flushPromises()
+    expect(uiMock.confirm).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-test="parent-reset-notice"]').text()).toContain('父格 A2 已移除，格子 C3 的左父格')
+    expect(wrapper.get('[data-test="selected-coord"]').text()).toBe('A1:B2')
+    expect((await saved()).cells).toMatchObject([{ id: 'c-c3', leftParent: { mode: 'AUTO' } }])
+  })
+
+  it('does not ask for a single cell, nor for a range with one cell that has contents', async () => {
+    await mountRoute('/reports/21/edit')
+    await td('A2').trigger('click')
+    await click('clear-cell')
+    await selectRange('A1', 'B2')
+    await click('clear-cell')
+    expect(uiMock.confirm).not.toHaveBeenCalled()
+    expect((await saved()).cells.map((c) => c.id)).toEqual(['c-c3'])
+  })
+
+  it('keeps the range when its columns get a width', async () => {
+    await mountRoute('/reports/21/edit')
+    await selectRange('A2', 'B3')
+    wrapper.findAllComponents({ name: 'ElInputNumber' }).find((c) => c.attributes('data-test') === 'column-width-input')!.vm.$emit('change', 140)
+    await flushPromises()
+    expect(wrapper.get('[data-test="selected-coord"]').text()).toBe('A2:B3')
+    expect((await saved()).columnWidths).toEqual([{ column: 1, width: 140 }, { column: 2, width: 140 }])
+  })
+
   it('does not merge into a template that changed while asking', async () => {
     await mountRoute('/reports/21/edit')
     await selectRange('A1', 'B2')

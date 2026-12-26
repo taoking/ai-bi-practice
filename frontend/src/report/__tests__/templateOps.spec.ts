@@ -315,4 +315,28 @@ describe('templateOps: cell bindings, detail sorts, expand, leftParent and displ
     const auto = updateCellParent(followed, { row: 4, column: 3 }, 'up', { mode: 'AUTO' }).template
     expect(auto.cells[2]).not.toHaveProperty('upParent')
   })
+
+  it.each([
+    ['changing the dataset', (t: ReportTemplate) => changeSourceDataset(t, 's1', 2, { row: 1, column: 1 })],
+    ['removing the source', (t: ReportTemplate) => removeSource(t, 's1', { row: 1, column: 1 })],
+  ])('%s clears its cells but keeps their merges (#567)', (_name, change) => {
+    const group = { type: 'GROUP' as const, sourceId: 's1', fieldId: 105 }
+    const res = change({
+      templateVersion: 1,
+      rowCount: 4,
+      columnCount: 4,
+      sources: [{ id: 's1', name: '订单', datasetId: 1, filters: [] }],
+      cells: [
+        { id: 'quarter', row: 2, column: 1, columnSpan: 2, expand: 'RIGHT', style: { align: 'CENTER' }, content: group },
+        { id: 'city', row: 3, column: 1, expand: 'DOWN', content: group },
+        { id: 'note', row: 4, column: 1, upParent: { mode: 'CELL', cellId: 'quarter' }, content: { type: 'TEXT', text: '注' } },
+      ],
+    })
+    expect(res.template.cells).toEqual([
+      { id: 'quarter', row: 2, column: 1, columnSpan: 2, style: { align: 'CENTER' }, content: { type: 'TEXT', text: '' } },
+      { id: 'note', row: 4, column: 1, content: { type: 'TEXT', text: '注' } },
+    ])
+    expect(res.removedCellCoords).toEqual(['A2', 'A3'])
+    expect(res.resetParents).toMatchObject([{ cellLabel: 'A4', axis: 'up', removedParentLabel: 'A2' }])
+  })
 })
