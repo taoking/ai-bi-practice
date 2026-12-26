@@ -53,6 +53,17 @@ class TemplateNormalizerTest {
                 .isEqualTo(Templates.JSON.createArrayNode());
     }
 
+    /** White space around a formula goes, the rest stays as written. Nothing else is stored, and nothing printed. */
+    @Test
+    void aFormulaIsStoredAsWrittenButTrimmed() {
+        ReportTemplate template = Templates.normalized(Templates.withCells("{'id':'f','row':1,'column':1,"
+                + "'content':{'type':'FORMULA','expression':' \\n(1  +2)*  3\\t\u3000'}}"));
+
+        assertThat(Templates.JSON.<ObjectNode>valueToTree(template).at("/cells/0/content"))
+                .isEqualTo(Templates.json("{'type':'FORMULA','expression':'(1  +2)*  3'}"));
+        assertThat(template.toString()).contains("Formula[***]").doesNotContain("(1");
+    }
+
     /** UTF-8 bytes of the normal form, not of the request. */
     @Test
     void atMost512KilobytesInUtf8() {

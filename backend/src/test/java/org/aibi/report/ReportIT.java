@@ -372,7 +372,8 @@ class ReportIT extends ReportHttp {
 
     /** PostgreSQL stores none of them; without the checks each would be a 500. */
     @ParameterizedTest
-    @ValueSource(strings = {"invalid/source-name-nul.json", "invalid/text-nul.json", "invalid/filter-value-nul.json"})
+    @ValueSource(strings = {"invalid/source-name-nul.json", "invalid/text-nul.json", "invalid/filter-value-nul.json",
+            "invalid/formula-nul.json"})
     void nulCharactersAre422(String name) throws Exception {
         Templates.Sample sample = Templates.samples("invalid").stream().filter(s -> s.name().equals(name)).findFirst()
                 .orElseThrow();
@@ -484,6 +485,46 @@ class ReportIT extends ReportHttp {
                 "cells", tooManyQueriesCells);
         JsonNode tooLarge = assertRefused(admin, create(uniqueName(), tooManyQueries), 422, "REPORT_TOO_LARGE");
         assertThat(tooLarge.get("details")).isEqualTo(JSON.readTree("{\"limit\":\"QUERIES\",\"max\":30}"));
+    }
+
+    /** Step 9, and until #591 a report with a formula can be saved and published but not shown. */
+    @Test
+    void aFormulaIsCheckedStoredAndNotCalculatedYet() throws Exception {
+        Dataset dataset = openDataset();
+        Map<String, Object> group = Map.of("id", "c-a1", "row", 1, "column", 1, "expand", "DOWN", "content",
+                Map.of("type", "GROUP", "sourceId", "s1", "fieldId", dataset.city()));
+        Map<String, Object> sum = Map.of("id", "c-b1", "row", 1, "column", 2, "content",
+                Map.of("type", "AGGREGATE", "sourceId", "s1", "fieldId", dataset.amount(), "aggregation", "SUM"));
+
+        JsonNode error = assertRefused(admin, create(uniqueName(), template(dataset.id(), List.of(formula("{c-b1}"),
+                sum, group), List.of())), 422, "REPORT_INVALID");
+        assertThat(error.at("/details/problems")).hasSize(1);
+        assertThat(error.at("/details/problems/0/reason").asString()).isEqualTo("REFERENCE_AMBIGUOUS");
+        assertThat(error.at("/details/problems/0/path").asString()).isEqualTo("cells[0].content.expression");
+        assertThat(error.at("/details/problems/0/relatedCellId").asString()).isEqualTo("c-b1");
+        assertThat(error.get("message").asString()).isEqualTo(error.at("/details/problems/0/message").asString())
+                .contains("SUM(B1)");
+
+        Map<String, Object> template = template(dataset.id(), List.of(formula("  SUM( {c-b1} )\n"), sum, group),
+                List.of());
+        long id = json(admin.send(create(uniqueName(), template)), 201).get("id").asLong();
+
+        assertThat(json(admin.send(getTemplate(id)), 200).at("/template/cells/2/content"))
+                .isEqualTo(JSON.readTree("{\"type\":\"FORMULA\",\"expression\":\"SUM( {c-b1} )\"}"));
+        assertThat(fieldsOf(id)).containsExactly(dataset.city(), dataset.amount());
+        for (HttpRequest.Builder request : List.of(request("/api/reports/preview").POST(body(Map.of("template",
+                template))), request("/api/reports/" + id + "/render").POST(body(Map.of())),
+                request("/api/reports/" + id + "/export").POST(body(Map.of())))) {
+            JsonNode refused = assertError(admin.send(request), 422, "REPORT_INVALID");
+            assertThat(refused.at("/details/problems/0/reason").asString()).isEqualTo("INVALID_STRUCTURE");
+            assertThat(refused.get("message").asString()).isEqualTo("公式还不能计算");
+        }
+    }
+
+    /** In {@code B2}, below the block of the group. */
+    private static Map<String, Object> formula(String expression) {
+        return Map.of("id", "c-b2", "row", 2, "column", 2, "content",
+                Map.of("type", "FORMULA", "expression", expression));
     }
 
     @Test

@@ -20,7 +20,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 
 /**
- * The shared samples in docs/03-设计/report-samples against steps 1 to 7 (excluding step 3 dataset existence):
+ * The shared samples in docs/03-设计/report-samples against steps 1 to 9 (excluding step 3 dataset existence):
  * parsing, normalizing, {@link Parents}, {@link TemplateValidator}, {@link TemplateUsage} and query count.
  */
 class ReportSamplesTest {
@@ -41,9 +41,9 @@ class ReportSamplesTest {
 
     @Test
     void thereAreSamplesOfEachKind() {
-        assertThat(valid()).hasSizeGreaterThanOrEqualTo(13);
-        assertThat(invalid()).hasSizeGreaterThanOrEqualTo(40);
-        assertThat(validButNotImplemented()).hasSize(13);
+        assertThat(valid()).hasSizeGreaterThanOrEqualTo(19);
+        assertThat(invalid()).hasSizeGreaterThanOrEqualTo(70);
+        assertThat(validButNotImplemented()).hasSize(7);
     }
 
     /** Valid samples pass all checks, match the parents, {@code datasetIds} and {@code queryCount} of {@code expect}. */
@@ -131,7 +131,7 @@ class ReportSamplesTest {
         }
     }
 
-    /** Until links and formulas work, a template with them is refused rather than read without them. */
+    /** Until links work, a template with them is refused rather than read without them. */
     @ParameterizedTest
     @MethodSource("validButNotImplemented")
     void samplesOfWhatIsNotImplementedAreRefusedForTheirStructure(Sample sample) {

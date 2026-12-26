@@ -36,8 +36,8 @@ public final class Templates {
     private static final Path SAMPLES = Path.of("..", "docs", "03-设计", "report-samples");
 
     private static final int SPRINT = 3;
-    /** Grows with #588 ({@code FORMULA}) and #590 ({@code LINKS}). */
-    private static final Set<Feature> IMPLEMENTED = EnumSet.noneOf(Feature.class);
+    /** Grows with #590 ({@code LINKS}). */
+    private static final Set<Feature> IMPLEMENTED = EnumSet.of(Feature.FORMULA);
 
     private Templates() {
     }
@@ -88,7 +88,12 @@ public final class Templates {
                 .orElseThrow();
     }
 
-    static ObjectNode json(String singleQuoted) {
+    /** {@code formulas.json}: the syntax of formulas, shared with the frontend. */
+    public static JsonNode formulas() {
+        return JSON.readTree(SAMPLES.resolve("formulas.json").toFile());
+    }
+
+    public static ObjectNode json(String singleQuoted) {
         return (ObjectNode) JSON.readTree(singleQuoted.replace('\'', '"'));
     }
 
@@ -107,8 +112,8 @@ public final class Templates {
         return TemplateNormalizer.normalize(TemplateParser.parse(template));
     }
 
-    /** Parses, normalizes and validates (steps 4 to 7) while keeping the pre-normalization cell indices for paths. */
-    static Parents validate(JsonNode raw, Map<Long, DatasetLookup.Dataset> datasets) {
+    /** Parses, normalizes and validates (steps 4 to 9) while keeping the pre-normalization cell indices for paths. */
+    public static Parents validate(JsonNode raw, Map<Long, DatasetLookup.Dataset> datasets) {
         ReportTemplate parsed = TemplateParser.parse(raw);
         Map<String, Integer> indices = new HashMap<>(parsed.cells().size() * 2);
         for (int i = 0; i < parsed.cells().size(); i++) {
@@ -142,7 +147,7 @@ public final class Templates {
         return Map.copyOf(datasets);
     }
 
-    static List<ReportProblem> problems(Runnable check) {
+    public static List<ReportProblem> problems(Runnable check) {
         ApiException refused = refused(check, ErrorCode.REPORT_INVALID);
         List<ReportProblem> problems = ((ReportInvalidDetails) refused.details()).problems();
         assertThat(refused).hasMessage(problems.getFirst().message());

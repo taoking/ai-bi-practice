@@ -21,6 +21,7 @@ import org.aibi.report.template.ReportTemplate.Cell;
 import org.aibi.report.template.ReportTemplate.Content;
 import org.aibi.report.template.ReportTemplate.Detail;
 import org.aibi.report.template.ReportTemplate.Expand;
+import org.aibi.report.template.ReportTemplate.Formula;
 import org.aibi.report.template.ReportTemplate.Group;
 import org.aibi.report.template.ReportTemplate.Parent;
 import org.aibi.report.template.ReportTemplate.Parent.Mode;
@@ -49,7 +50,9 @@ class TemplateValidatorExhaustiveTest {
     private static final Parent NONE = new Parent(Mode.NONE, null);
 
     private enum Kind {
-        GROUP_DOWN(Expand.DOWN), GROUP_RIGHT(Expand.RIGHT), DETAIL(Expand.DOWN), VALUE(null), AGGREGATE(null), TEXT(null);
+        GROUP_DOWN(Expand.DOWN), GROUP_RIGHT(Expand.RIGHT), DETAIL(Expand.DOWN), VALUE(null), AGGREGATE(null), TEXT(null),
+        /** Last: three cells are enumerated without it, there it would be like the aggregates. */
+        FORMULA(null);
 
         final Expand expand;
 
@@ -64,6 +67,7 @@ class TemplateValidatorExhaustiveTest {
                 case VALUE -> new Value("s1", 107L);
                 case AGGREGATE -> new Aggregate("s1", 110L, Aggregation.SUM);
                 case TEXT -> new Text("t");
+                case FORMULA -> new Formula("1 + 1");
             };
         }
     }
@@ -75,7 +79,8 @@ class TemplateValidatorExhaustiveTest {
     @Test
     void allContentDirectionParentCombinationsMatchCr34Matrix() {
         int checked = 0;
-        for (Kind kind : List.of(Kind.GROUP_DOWN, Kind.DETAIL, Kind.VALUE, Kind.AGGREGATE, Kind.TEXT)) {
+        for (Kind kind : List.of(Kind.GROUP_DOWN, Kind.DETAIL, Kind.VALUE, Kind.AGGREGATE, Kind.TEXT,
+                Kind.FORMULA)) {
             for (Expand expand : new Expand[] {null, Expand.DOWN, Expand.RIGHT}) {
                 for (LeftParent left : LeftParent.values()) {
                     for (boolean up : new boolean[] {false, true}) {
@@ -85,7 +90,7 @@ class TemplateValidatorExhaustiveTest {
                 }
             }
         }
-        assertThat(checked).isEqualTo(120);
+        assertThat(checked).isEqualTo(144);
     }
 
     private static void checkMatrixCase(Kind kind, Expand expand, LeftParent left, boolean up) {
@@ -129,7 +134,8 @@ class TemplateValidatorExhaustiveTest {
         if (expand == Expand.RIGHT && left != LeftParent.NONE) {
             return "CROSS_PARENT " + (left == LeftParent.DETAIL ? "detail" : "left");
         }
-        return underDetail && kind != Kind.VALUE && kind != Kind.TEXT ? "UNDER_DETAIL detail" : "ok";
+        return underDetail && kind != Kind.VALUE && kind != Kind.TEXT && kind != Kind.FORMULA
+                ? "UNDER_DETAIL detail" : "ok";
     }
 
     // ---- 2. small templates against the oracle -----------------------------------------------------
@@ -155,7 +161,7 @@ class TemplateValidatorExhaustiveTest {
             }
         }
 
-        assertThat(stats.total).isEqualTo(9 * 6 * 9 + 36 * 36 * 256);
+        assertThat(stats.total).isEqualTo(9 * 7 * 9 + 36 * 49 * 256);
         assertThat(stats.accepted).isPositive();
         // Two cells have no two overlapping blocks, and what would overlap otherwise lacks a parent.
         assertThat(stats.reasons.keySet()).containsExactlyInAnyOrder(ReportInvalidReason.CROSS_PARENT,
@@ -242,7 +248,7 @@ class TemplateValidatorExhaustiveTest {
         }
         places.sort(Comparator.comparingInt((int[] place) -> place[0]).thenComparingInt(place -> place[1]));
         Kind[] kinds = new Kind[places.size()];
-        Arrays.setAll(kinds, i -> Kind.values()[random.nextInt(6)]);
+        Arrays.setAll(kinds, i -> Kind.values()[random.nextInt(7)]);
         Cell[] cells = new Cell[places.size()];
         for (int i = 0; i < cells.length; i++) {
             int[] place = places.get(i);
@@ -449,7 +455,8 @@ class TemplateValidatorExhaustiveTest {
                 return problem(i, -1, ReportInvalidReason.PARENT_CYCLE);
             }
             Content content = cells[i].content();
-            if (detailAbove(i) != -1 && !(content instanceof Text) && !(content instanceof Value)) {
+            if (detailAbove(i) != -1 && !(content instanceof Text) && !(content instanceof Value)
+                    && !(content instanceof Formula)) {
                 return problem(i, detailAbove(i), ReportInvalidReason.UNDER_DETAIL);
             }
             return null;
