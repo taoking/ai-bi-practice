@@ -1,0 +1,323 @@
+{
+  "description": "CR-008 §5.5.2、§5.5.3 正例：城市占区域的比，小计行按份汇总，ALL 取整张表，RUNNING 换到下一个区域重新开始",
+  "availableFrom": 3,
+  "requires": [
+    "FORMULA"
+  ],
+  "expect": {
+    "leftParents": {
+      "A2": null,
+      "B2": null,
+      "C2": null,
+      "D2": null,
+      "A3": null,
+      "B3": "A3",
+      "C3": "B3",
+      "D3": "B3",
+      "E3": "B3",
+      "F3": "B3",
+      "G3": "B3",
+      "B4": "A3",
+      "C4": "A3",
+      "D4": "A3",
+      "E4": "A3",
+      "F4": "A3",
+      "H4": "A3",
+      "I4": "A3",
+      "A5": null,
+      "C5": null,
+      "E5": null,
+      "F5": null
+    },
+    "queryCount": 3,
+    "columnCount": 9,
+    "rowCount": 24,
+    "notices": [],
+    "copies": [
+      {
+        "A3": "华东",
+        "B3": "上海",
+        "C3": 176657.5,
+        "E3": 0.32553831,
+        "G3": 0.09192367
+      },
+      {
+        "A3": "华东",
+        "E4": 542662.7,
+        "F4": 4,
+        "H4": 20943.4,
+        "I4": 185356.1
+      }
+    ],
+    "cells": {
+      "E5": 1921784.6,
+      "F5": 16
+    }
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 5,
+    "columnCount": 9,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-01-01",
+              "2026-12-31"
+            ]
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "城市"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "销售额"
+        }
+      },
+      {
+        "id": "c-d2",
+        "row": 2,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "客户数"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b3",
+        "row": 3,
+        "column": 2,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 105,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d3",
+        "row": 3,
+        "column": 4,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 107,
+          "aggregation": "COUNT_DISTINCT"
+        }
+      },
+      {
+        "id": "c-e3",
+        "row": 3,
+        "column": 5,
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-c3} / {c-c4}"
+        }
+      },
+      {
+        "id": "c-f3",
+        "row": 3,
+        "column": 6,
+        "content": {
+          "type": "FORMULA",
+          "expression": "RUNNING({c-c3})"
+        }
+      },
+      {
+        "id": "c-g3",
+        "row": 3,
+        "column": 7,
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-c3} / SUM({c-c3}, ALL)"
+        }
+      },
+      {
+        "id": "c-b4",
+        "row": 4,
+        "column": 2,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "TEXT",
+          "text": "小计"
+        }
+      },
+      {
+        "id": "c-c4",
+        "row": 4,
+        "column": 3,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d4",
+        "row": 4,
+        "column": 4,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 107,
+          "aggregation": "COUNT_DISTINCT"
+        }
+      },
+      {
+        "id": "c-e4",
+        "row": 4,
+        "column": 5,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "FORMULA",
+          "expression": "SUM({c-c3})"
+        }
+      },
+      {
+        "id": "c-f4",
+        "row": 4,
+        "column": 6,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "FORMULA",
+          "expression": "COUNT({c-c3})"
+        }
+      },
+      {
+        "id": "c-h4",
+        "row": 4,
+        "column": 8,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "FORMULA",
+          "expression": "MIN({c-c3})"
+        }
+      },
+      {
+        "id": "c-i4",
+        "row": 4,
+        "column": 9,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "FORMULA",
+          "expression": "MAX({c-c3})"
+        }
+      },
+      {
+        "id": "c-a5",
+        "row": 5,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "总计"
+        }
+      },
+      {
+        "id": "c-c5",
+        "row": 5,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-e5",
+        "row": 5,
+        "column": 5,
+        "content": {
+          "type": "FORMULA",
+          "expression": "SUM({c-e4})"
+        }
+      },
+      {
+        "id": "c-f5",
+        "row": 5,
+        "column": 6,
+        "content": {
+          "type": "FORMULA",
+          "expression": "SUM({c-f4})"
+        }
+      }
+    ]
+  }
+}

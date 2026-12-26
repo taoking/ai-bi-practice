@@ -1,0 +1,156 @@
+{
+  "description": "CR-008 §5.5.5 正例：区域 × 季度，沿季度方向取上一期。华东 2024 年第 4 季度 +25.4%，第 3 季度前面没有数据，为空",
+  "availableFrom": 3,
+  "requires": [
+    "FORMULA"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "A2": null,
+      "C2": null,
+      "A3": null,
+      "C3": null,
+      "D3": null,
+      "A4": null,
+      "C4": "A4",
+      "D4": "A4"
+    },
+    "upParents": {
+      "A1": null,
+      "A2": null,
+      "C2": null,
+      "A3": null,
+      "C3": "C2",
+      "D3": "C2",
+      "A4": null,
+      "C4": "C2",
+      "D4": "C2"
+    },
+    "queryCount": 1,
+    "rowCount": 8,
+    "columnCount": 18,
+    "notices": [],
+    "firstRow": {
+      "C4": [
+        254143.3,
+        318795.2
+      ],
+      "D4": [
+        null,
+        0.25439152
+      ]
+    },
+    "_note": "firstRow：展开后第一个区域（按 PostgreSQL 的顺序是华东）从左到右前两份"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 4,
+    "columnCount": 4,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": []
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": ""
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "columnSpan": 2,
+        "expand": "RIGHT",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 102,
+          "timeGrain": "QUARTER",
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": ""
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "销售额"
+        }
+      },
+      {
+        "id": "c-d3",
+        "row": 3,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "环比"
+        }
+      },
+      {
+        "id": "c-a4",
+        "row": 4,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-c4",
+        "row": 4,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d4",
+        "row": 4,
+        "column": 4,
+        "upParent": {
+          "mode": "CELL",
+          "cellId": "c-c2"
+        },
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-c4} / PREV_PERIOD({c-c4}, {c-c2}) - 1"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,314 @@
+{
+  "description": "公式语法的正反例，前后端各自的解析器都要全部通过。tree 是语法树的文字写法：运算和函数写成 (名称 参数 …)，一元负号是 neg，没有写的方向是 auto，没有写的期数补成 1，数字和文字照原样；括号不出现在树里。cells 是 display 用的位置 [行, 列]。invalid 的原因码都是 FORMULA_SYNTAX。",
+  "requires": [
+    "FORMULA"
+  ],
+  "cells": {
+    "c-a3": [
+      3,
+      1
+    ],
+    "c-b3": [
+      3,
+      2
+    ],
+    "c-c2": [
+      2,
+      3
+    ],
+    "c-c3": [
+      3,
+      3
+    ],
+    "c-d3": [
+      3,
+      4
+    ],
+    "c-aa10": [
+      10,
+      27
+    ]
+  },
+  "valid": [
+    {
+      "expression": "{c-c3} / {c-d3} - 1",
+      "display": "C3 / D3 - 1",
+      "tree": "(- (/ {c-c3} {c-d3}) 1)"
+    },
+    {
+      "expression": "{c-b3}/PREV_PERIOD({c-b3})-1",
+      "display": "B3/PREV_PERIOD(B3)-1",
+      "tree": "(- (/ {c-b3} (PREV_PERIOD {c-b3} auto 1)) 1)"
+    },
+    {
+      "expression": "1 - 2 - 3",
+      "display": "1 - 2 - 3",
+      "tree": "(- (- 1 2) 3)"
+    },
+    {
+      "expression": "1 + 2 * 3",
+      "display": "1 + 2 * 3",
+      "tree": "(+ 1 (* 2 3))"
+    },
+    {
+      "expression": "(1 + 2) * 3",
+      "display": "(1 + 2) * 3",
+      "tree": "(* (+ 1 2) 3)"
+    },
+    {
+      "expression": "-{c-c3} * -2",
+      "display": "-C3 * -2",
+      "tree": "(* (neg {c-c3}) (neg 2))"
+    },
+    {
+      "expression": "--1",
+      "display": "--1",
+      "tree": "(neg (neg 1))"
+    },
+    {
+      "expression": "{c-c3} + 1 >= {c-d3} * 2",
+      "display": "C3 + 1 >= D3 * 2",
+      "tree": "(>= (+ {c-c3} 1) (* {c-d3} 2))"
+    },
+    {
+      "expression": "({c-c3} = 1) <> ({c-d3} = 1)",
+      "display": "(C3 = 1) <> (D3 = 1)",
+      "tree": "(<> (= {c-c3} 1) (= {c-d3} 1))"
+    },
+    {
+      "expression": "SUM({c-c3})",
+      "display": "SUM(C3)",
+      "tree": "(SUM {c-c3})"
+    },
+    {
+      "expression": "COUNT( {c-c3} , ALL )",
+      "display": "COUNT( C3 , ALL )",
+      "tree": "(COUNT {c-c3} ALL)"
+    },
+    {
+      "expression": "PREV_PERIOD({c-c3}, 12)",
+      "display": "PREV_PERIOD(C3, 12)",
+      "tree": "(PREV_PERIOD {c-c3} auto 12)"
+    },
+    {
+      "expression": "PREV_PERIOD({c-c3}, {c-c2})",
+      "display": "PREV_PERIOD(C3, C2)",
+      "tree": "(PREV_PERIOD {c-c3} {c-c2} 1)"
+    },
+    {
+      "expression": "PREV_PERIOD({c-c3}, {c-c2}, 4)",
+      "display": "PREV_PERIOD(C3, C2, 4)",
+      "tree": "(PREV_PERIOD {c-c3} {c-c2} 4)"
+    },
+    {
+      "expression": "PREV_ROW({c-c3})",
+      "display": "PREV_ROW(C3)",
+      "tree": "(PREV_ROW {c-c3} auto)"
+    },
+    {
+      "expression": "RUNNING({c-c3}, {c-a3})",
+      "display": "RUNNING(C3, A3)",
+      "tree": "(RUNNING {c-c3} {c-a3})"
+    },
+    {
+      "expression": "IF(ISNULL({c-a3}), \"没有 \"\"区域\"\"，{c-a3}\", {c-a3})",
+      "display": "IF(ISNULL(A3), \"没有 \"\"区域\"\"，{c-a3}\", A3)",
+      "tree": "(IF (ISNULL {c-a3}) \"没有 \"\"区域\"\"，{c-a3}\" {c-a3})"
+    },
+    {
+      "expression": "ROUND(IFNULL({c-aa10}, 0.50), 2)",
+      "display": "ROUND(IFNULL(AA10, 0.50), 2)",
+      "tree": "(ROUND (IFNULL {c-aa10} 0.50) 2)"
+    },
+    {
+      "expression": "ABS(-1)",
+      "display": "ABS(-1)",
+      "tree": "(ABS (neg 1))"
+    },
+    {
+      "expression": "\"\"",
+      "display": "\"\"",
+      "tree": "\"\""
+    },
+    {
+      "expression": "1\n+\t2",
+      "display": "1\n+\t2",
+      "tree": "(+ 1 2)"
+    },
+    {
+      "expression": "((((((((((((((((((((1))))))))))))))))))))",
+      "display": "((((((((((((((((((((1))))))))))))))))))))",
+      "tree": "1"
+    }
+  ],
+  "invalid": [
+    {
+      "expression": "",
+      "why": "空的"
+    },
+    {
+      "expression": "={c-c3}",
+      "why": "开头的等号由前端去掉，不存"
+    },
+    {
+      "expression": "C3 + 1",
+      "why": "存的公式里引用必须写成 {ID}"
+    },
+    {
+      "expression": "{c-c3",
+      "why": "引用没有写完"
+    },
+    {
+      "expression": "{c c3}",
+      "why": "ID 里有不允许的字符"
+    },
+    {
+      "expression": "{c-c3} {c-d3}",
+      "why": "两个引用之间没有运算符"
+    },
+    {
+      "expression": "1 +",
+      "why": "缺右边"
+    },
+    {
+      "expression": "+1",
+      "why": "没有一元加号"
+    },
+    {
+      "expression": "1 = 1 = 1",
+      "why": "比较不能连写，要加括号"
+    },
+    {
+      "expression": "(1",
+      "why": "括号没有配对"
+    },
+    {
+      "expression": "sum({c-c3})",
+      "why": "函数名必须大写，前端输入时转换"
+    },
+    {
+      "expression": "SUM({c-c3}, all)",
+      "why": "ALL 必须大写"
+    },
+    {
+      "expression": "SUM({c-c3}, {c-d3})",
+      "why": "汇总函数只能带一个格子"
+    },
+    {
+      "expression": "SUM(1)",
+      "why": "参数只能是格子"
+    },
+    {
+      "expression": "SUM()",
+      "why": "缺参数"
+    },
+    {
+      "expression": "SUM",
+      "why": "函数名后面必须有括号"
+    },
+    {
+      "expression": "ALL",
+      "why": "ALL 只能写在汇总函数里"
+    },
+    {
+      "expression": "TRUE",
+      "why": "没有 TRUE、FALSE"
+    },
+    {
+      "expression": "AND(1 = 1, 2 = 2)",
+      "why": "没有 AND"
+    },
+    {
+      "expression": "PREV_PERIOD({c-c3}, 0)",
+      "why": "期数从 1 开始"
+    },
+    {
+      "expression": "PREV_PERIOD({c-c3}, 367)",
+      "why": "期数最多 366"
+    },
+    {
+      "expression": "PREV_PERIOD({c-c3}, 1.0)",
+      "why": "期数是整数"
+    },
+    {
+      "expression": "PREV_PERIOD({c-c3}, 1, {c-c2})",
+      "why": "方向写在期数前面"
+    },
+    {
+      "expression": "PREV_ROW({c-c3}, 1)",
+      "why": "PREV_ROW 没有期数"
+    },
+    {
+      "expression": "IF({c-c3} > 0, 1)",
+      "why": "IF 必须写满三个参数"
+    },
+    {
+      "expression": "IFNULL({c-c3})",
+      "why": "IFNULL 要两个参数"
+    },
+    {
+      "expression": "ROUND({c-c3})",
+      "why": "ROUND 要写位数"
+    },
+    {
+      "expression": "ROUND({c-c3}, -1)",
+      "why": "位数是 0～8"
+    },
+    {
+      "expression": "ROUND({c-c3}, {c-d3})",
+      "why": "位数必须是写死的整数"
+    },
+    {
+      "expression": "1e3",
+      "why": "没有科学计数法"
+    },
+    {
+      "expression": ".5",
+      "why": "小数点前面要有数字"
+    },
+    {
+      "expression": "1.",
+      "why": "小数点后面要有数字"
+    },
+    {
+      "expression": "12345678901234567890123456789012345",
+      "why": "数字最多 34 位"
+    },
+    {
+      "expression": "10%",
+      "why": "没有百分号"
+    },
+    {
+      "expression": "2 ^ 3",
+      "why": "没有乘方"
+    },
+    {
+      "expression": "1，2",
+      "why": "全角标点由前端转换"
+    },
+    {
+      "expression": "\"abc",
+      "why": "引号没有配对"
+    },
+    {
+      "expression": "'abc'",
+      "why": "文字用双引号"
+    },
+    {
+      "expression": "\"a\" & \"b\"",
+      "why": "没有文字拼接"
+    },
+    {
+      "expression": "{c-c3}.class",
+      "why": "没有属性"
+    },
+    {
+      "expression": "T(java.lang.Runtime)",
+      "why": "不是白名单里的函数"
+    },
+    {
+      "expression": "(((((((((((((((((((((1)))))))))))))))))))))",
+      "why": "嵌套 21 层"
+    }
+  ]
+}

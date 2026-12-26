@@ -1,0 +1,64 @@
+{
+  "description": "DATE 分组格和 DATETIME 字段的类型不同，粒度相同也不行",
+  "availableFrom": 3,
+  "requires": [
+    "LINKS"
+  ],
+  "expect": {
+    "reason": "LINK_TYPE_MISMATCH",
+    "path": "sources[1].links[0].fieldId",
+    "relatedCellId": "c-a2",
+    "sourceId": "b"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 2,
+    "columnCount": 2,
+    "sources": [
+      {
+        "id": "a",
+        "name": "按下单日",
+        "datasetId": 1,
+        "filters": []
+      },
+      {
+        "id": "b",
+        "name": "按下单时间",
+        "datasetId": 1,
+        "filters": [],
+        "links": [
+          {
+            "fieldId": 103,
+            "cellId": "c-a2"
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "a",
+          "fieldId": 102,
+          "timeGrain": "MONTH",
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "b",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

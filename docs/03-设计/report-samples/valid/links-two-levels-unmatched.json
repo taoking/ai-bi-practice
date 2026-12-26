@@ -1,0 +1,210 @@
+{
+  "description": "CR-008 §5.4 反例（能出表，带提示）：上月按城市、品类两级关联。城市和品类单独看都在，但有 4 个组合本月没有。合计包含它们，各行之和不包含",
+  "availableFrom": 3,
+  "requires": [
+    "LINKS"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "B1": null,
+      "C1": null,
+      "D1": null,
+      "A2": null,
+      "B2": "A2",
+      "C2": "B2",
+      "D2": "B2",
+      "A3": null,
+      "C3": null,
+      "D3": null
+    },
+    "queryCount": 6,
+    "rowCount": 70,
+    "columnCount": 4,
+    "cells": {
+      "C3": 333891.7,
+      "D3": 328788.5
+    },
+    "sums": {
+      "D2": 326549.7
+    },
+    "notices": [
+      {
+        "sourceId": "prev",
+        "groups": 4,
+        "fields": [
+          "city",
+          "category"
+        ],
+        "values": [
+          "成都 / 存储",
+          "杭州 / 配件",
+          "空 / 服务",
+          "空 / 配件"
+        ]
+      }
+    ]
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 3,
+    "columnCount": 4,
+    "sources": [
+      {
+        "id": "cur",
+        "name": "本月",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-06-01",
+              "2026-06-30"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "prev",
+        "name": "上月",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-05-01",
+              "2026-05-31"
+            ]
+          }
+        ],
+        "links": [
+          {
+            "fieldId": 105,
+            "cellId": "c-a2"
+          },
+          {
+            "fieldId": 108,
+            "cellId": "c-b2"
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "城市"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "品类"
+        }
+      },
+      {
+        "id": "c-c1",
+        "row": 1,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "本月"
+        }
+      },
+      {
+        "id": "c-d1",
+        "row": 1,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "上月"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "cur",
+          "fieldId": 105,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "cur",
+          "fieldId": 108,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "cur",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d2",
+        "row": 2,
+        "column": 4,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "prev",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "合计"
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "cur",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d3",
+        "row": 3,
+        "column": 4,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "prev",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

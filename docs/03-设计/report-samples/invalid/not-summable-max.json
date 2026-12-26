@@ -1,0 +1,205 @@
+{
+  "description": "CR-008 §5.5.4 反例：对最大值求和",
+  "availableFrom": 3,
+  "requires": [
+    "FORMULA"
+  ],
+  "expect": {
+    "reason": "NOT_SUMMABLE",
+    "cellId": "c-e4",
+    "relatedCellId": "c-e3"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 5,
+    "columnCount": 5,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-01-01",
+              "2026-12-31"
+            ]
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "城市"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "销售额"
+        }
+      },
+      {
+        "id": "c-d2",
+        "row": 2,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "客户数"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b3",
+        "row": 3,
+        "column": 2,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 105,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d3",
+        "row": 3,
+        "column": 4,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 107,
+          "aggregation": "COUNT_DISTINCT"
+        }
+      },
+      {
+        "id": "c-e3",
+        "row": 3,
+        "column": 5,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "MAX"
+        }
+      },
+      {
+        "id": "c-b4",
+        "row": 4,
+        "column": 2,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "TEXT",
+          "text": "小计"
+        }
+      },
+      {
+        "id": "c-c4",
+        "row": 4,
+        "column": 3,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d4",
+        "row": 4,
+        "column": 4,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 107,
+          "aggregation": "COUNT_DISTINCT"
+        }
+      },
+      {
+        "id": "c-e4",
+        "row": 4,
+        "column": 5,
+        "leftParent": {
+          "mode": "CELL",
+          "cellId": "c-a3"
+        },
+        "content": {
+          "type": "FORMULA",
+          "expression": "SUM({c-e3})"
+        }
+      },
+      {
+        "id": "c-a5",
+        "row": 5,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "总计"
+        }
+      },
+      {
+        "id": "c-c5",
+        "row": 5,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

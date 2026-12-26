@@ -1,0 +1,256 @@
+{
+  "description": "“对不上的行”按块分别报：来源“上月”在左右并排的两块里各有一处对不上，提示两条；左块两级，只报最细的“城市、品类”，不再单独报“城市”",
+  "availableFrom": 3,
+  "requires": [
+    "LINKS"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "B1": null,
+      "C1": null,
+      "E1": null,
+      "F1": null,
+      "A2": null,
+      "B2": "A2",
+      "C2": "B2",
+      "D2": "B2",
+      "E2": null,
+      "F2": "E2",
+      "C3": null,
+      "F3": null
+    },
+    "queryCount": 8,
+    "columnCount": 6,
+    "notices": [
+      {
+        "sourceId": "prev",
+        "groups": 4,
+        "fields": [
+          "city",
+          "category"
+        ]
+      },
+      {
+        "sourceId": "prev",
+        "groups": 1,
+        "fields": [
+          "region"
+        ],
+        "values": [
+          "西部"
+        ]
+      }
+    ]
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 3,
+    "columnCount": 6,
+    "sources": [
+      {
+        "id": "cur",
+        "name": "本月",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-06-01",
+              "2026-06-30"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "r",
+        "name": "区域",
+        "datasetId": 2,
+        "filters": [
+          {
+            "fieldId": 202,
+            "operator": "NE",
+            "values": [
+              "西部"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "prev",
+        "name": "上月",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-05-01",
+              "2026-05-31"
+            ]
+          }
+        ],
+        "links": [
+          {
+            "fieldId": 105,
+            "cellId": "c-a2"
+          },
+          {
+            "fieldId": 108,
+            "cellId": "c-b2"
+          },
+          {
+            "fieldId": 104,
+            "cellId": "c-e2"
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "城市"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "品类"
+        }
+      },
+      {
+        "id": "c-c1",
+        "row": 1,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "上月"
+        }
+      },
+      {
+        "id": "c-e1",
+        "row": 1,
+        "column": 5,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-f1",
+        "row": 1,
+        "column": 6,
+        "content": {
+          "type": "TEXT",
+          "text": "上月"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "cur",
+          "fieldId": 105,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "cur",
+          "fieldId": 108,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "prev",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d2",
+        "row": 2,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": ""
+        }
+      },
+      {
+        "id": "c-e2",
+        "row": 2,
+        "column": 5,
+        "expand": "DOWN",
+        "leftParent": {
+          "mode": "NONE"
+        },
+        "content": {
+          "type": "GROUP",
+          "sourceId": "r",
+          "fieldId": 202,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-f2",
+        "row": 2,
+        "column": 6,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "prev",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "leftParent": {
+          "mode": "NONE"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "prev",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-f3",
+        "row": 3,
+        "column": 6,
+        "leftParent": {
+          "mode": "NONE"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "prev",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

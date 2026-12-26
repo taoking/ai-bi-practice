@@ -1,0 +1,92 @@
+{
+  "description": "来源最多 10 个（Sprint 3 之前最多 1 个，两种上限都拒绝）",
+  "expect": {
+    "reason": "INVALID_STRUCTURE"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 1,
+    "columnCount": 1,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "来源1",
+        "datasetId": 1,
+        "filters": []
+      },
+      {
+        "id": "s2",
+        "name": "来源2",
+        "datasetId": 1,
+        "filters": []
+      },
+      {
+        "id": "s3",
+        "name": "来源3",
+        "datasetId": 1,
+        "filters": []
+      },
+      {
+        "id": "s4",
+        "name": "来源4",
+        "datasetId": 1,
+        "filters": []
+      },
+      {
+        "id": "s5",
+        "name": "来源5",
+        "datasetId": 1,
+        "filters": []
+      },
+      {
+        "id": "s6",
+        "name": "来源6",
+        "datasetId": 1,
+        "filters": []
+      },
+      {
+        "id": "s7",
+        "name": "来源7",
+        "datasetId": 1,
+        "filters": []
+      },
+      {
+        "id": "s8",
+        "name": "来源8",
+        "datasetId": 1,
+        "filters": []
+      },
+      {
+        "id": "s9",
+        "name": "来源9",
+        "datasetId": 1,
+        "filters": []
+      },
+      {
+        "id": "s10",
+        "name": "来源10",
+        "datasetId": 1,
+        "filters": []
+      },
+      {
+        "id": "s11",
+        "name": "来源11",
+        "datasetId": 1,
+        "filters": []
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

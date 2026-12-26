@@ -1,0 +1,83 @@
+{
+  "description": "CR-008 §5.5.2 反例：引用并排的另一块",
+  "availableFrom": 3,
+  "requires": [
+    "FORMULA"
+  ],
+  "expect": {
+    "reason": "REFERENCE_AMBIGUOUS",
+    "cellId": "c-e2",
+    "relatedCellId": "c-b2"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 2,
+    "columnCount": 5,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-01-01",
+              "2026-12-31"
+            ]
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d2",
+        "row": 2,
+        "column": 4,
+        "expand": "DOWN",
+        "leftParent": {
+          "mode": "NONE"
+        },
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 108,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-e2",
+        "row": 2,
+        "column": 5,
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-b2} * 2"
+        }
+      }
+    ]
+  }
+}

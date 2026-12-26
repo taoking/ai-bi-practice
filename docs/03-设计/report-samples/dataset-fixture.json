@@ -1,9 +1,10 @@
 {
-  "description": "样例引用的数据集和字段。后端单测用它模拟 DatasetLookup，前端单测用它当字段列表。前两个数据集的列名、类型与示例库 sales_orders、regions 相同（raw 除外，它只用来测 UNKNOWN 类型）；E2E 按 columnName 换成真实的字段 ID。",
+  "description": "样例引用的数据集和字段。后端单测用它模拟 DatasetLookup，前端单测用它当字段列表。前两个数据集的列名、类型与示例库 sales_orders、regions 相同（raw 除外，它只用来测 UNKNOWN 类型）；第三个是另一个数据源里的 regions，用来测跨数据源关联。E2E 按 columnName 换成真实的字段 ID。",
   "datasets": [
     {
       "id": 1,
       "name": "订单",
+      "datasourceId": 1,
       "kind": "TABLE",
       "table": "sales_orders",
       "fields": [
@@ -72,6 +73,7 @@
     {
       "id": 2,
       "name": "区域",
+      "datasourceId": 1,
       "kind": "TABLE",
       "table": "regions",
       "fields": [
@@ -87,6 +89,30 @@
         },
         {
           "id": 203,
+          "columnName": "manager",
+          "dataType": "STRING"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "区域（另一个数据源）",
+      "datasourceId": 2,
+      "kind": "TABLE",
+      "table": "regions",
+      "fields": [
+        {
+          "id": 301,
+          "columnName": "region_code",
+          "dataType": "STRING"
+        },
+        {
+          "id": 302,
+          "columnName": "region_name",
+          "dataType": "STRING"
+        },
+        {
+          "id": 303,
           "columnName": "manager",
           "dataType": "STRING"
         }

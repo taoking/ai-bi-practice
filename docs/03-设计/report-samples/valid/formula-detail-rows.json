@@ -1,0 +1,219 @@
+{
+  "description": "明细行里的公式：数量 × 金额逐行相乘后可以相加（等于 SQL 的 SUM(quantity * amount)），上一行、累计按城市重新开始，IF 和文字比较",
+  "availableFrom": 3,
+  "requires": [
+    "FORMULA"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "B1": null,
+      "C1": null,
+      "D1": null,
+      "A2": null,
+      "B2": "A2",
+      "C2": "B2",
+      "D2": "B2",
+      "E2": "B2",
+      "F2": "B2",
+      "G2": "B2",
+      "H2": "B2",
+      "E3": null,
+      "F3": null,
+      "G3": null
+    },
+    "queryCount": 1,
+    "rowCount": 145,
+    "columnCount": 8,
+    "notices": [],
+    "cells": {
+      "E3": 405098.7,
+      "F3": 143,
+      "G3": 727.0958042
+    },
+    "_note": "第一个城市是上海时，前两行 F2 为空、2598，G2 为 2598、7784"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 3,
+    "columnCount": 8,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-06-01",
+              "2026-06-30"
+            ]
+          },
+          {
+            "fieldId": 104,
+            "operator": "EQ",
+            "values": [
+              "华东"
+            ]
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "城市"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "订单号"
+        }
+      },
+      {
+        "id": "c-c1",
+        "row": 1,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "数量"
+        }
+      },
+      {
+        "id": "c-d1",
+        "row": 1,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "金额"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 105,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "expand": "DOWN",
+        "content": {
+          "type": "DETAIL",
+          "sourceId": "s1",
+          "fieldId": 101,
+          "sorts": [
+            {
+              "fieldId": 102,
+              "direction": "ASC"
+            },
+            {
+              "fieldId": 101,
+              "direction": "ASC"
+            }
+          ]
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "content": {
+          "type": "VALUE",
+          "sourceId": "s1",
+          "fieldId": 109
+        }
+      },
+      {
+        "id": "c-d2",
+        "row": 2,
+        "column": 4,
+        "content": {
+          "type": "VALUE",
+          "sourceId": "s1",
+          "fieldId": 110
+        }
+      },
+      {
+        "id": "c-e2",
+        "row": 2,
+        "column": 5,
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-c2} * {c-d2}"
+        }
+      },
+      {
+        "id": "c-f2",
+        "row": 2,
+        "column": 6,
+        "content": {
+          "type": "FORMULA",
+          "expression": "PREV_ROW({c-d2})"
+        }
+      },
+      {
+        "id": "c-g2",
+        "row": 2,
+        "column": 7,
+        "content": {
+          "type": "FORMULA",
+          "expression": "RUNNING({c-d2})"
+        }
+      },
+      {
+        "id": "c-h2",
+        "row": 2,
+        "column": 8,
+        "content": {
+          "type": "FORMULA",
+          "expression": "IF(ISNULL({c-a2}), \"未填城市\", IF({c-a2} = \"上海\", \"本地\", \"外地\"))"
+        }
+      },
+      {
+        "id": "c-e3",
+        "row": 3,
+        "column": 5,
+        "content": {
+          "type": "FORMULA",
+          "expression": "SUM({c-e2})"
+        }
+      },
+      {
+        "id": "c-f3",
+        "row": 3,
+        "column": 6,
+        "content": {
+          "type": "FORMULA",
+          "expression": "COUNT({c-d2})"
+        }
+      },
+      {
+        "id": "c-g3",
+        "row": 3,
+        "column": 7,
+        "content": {
+          "type": "FORMULA",
+          "expression": "ROUND(AVG({c-d2}), 8)"
+        }
+      }
+    ]
+  }
+}

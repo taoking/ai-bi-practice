@@ -1,0 +1,72 @@
+{
+  "description": "用整数字段关联文字分组格",
+  "availableFrom": 3,
+  "requires": [
+    "LINKS"
+  ],
+  "expect": {
+    "reason": "LINK_TYPE_MISMATCH",
+    "path": "sources[1].links[0].fieldId",
+    "relatedCellId": "c-a2",
+    "sourceId": "cur"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 2,
+    "columnCount": 2,
+    "sources": [
+      {
+        "id": "r",
+        "name": "区域",
+        "datasetId": 2,
+        "filters": []
+      },
+      {
+        "id": "cur",
+        "name": "本月",
+        "datasetId": 1,
+        "filters": [],
+        "links": [
+          {
+            "fieldId": 109,
+            "cellId": "c-a2"
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "r",
+          "fieldId": 202,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "cur",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

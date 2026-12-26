@@ -1,0 +1,334 @@
+{
+  "description": "T3 同表多个来源，带环比和占比：负责人来自 regions，本月、上月是 sales_orders 的两次取数，都按区域关联到 A3",
+  "availableFrom": 3,
+  "requires": [
+    "LINKS",
+    "FORMULA"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "A2": null,
+      "B2": null,
+      "C2": null,
+      "D2": null,
+      "E2": null,
+      "F2": null,
+      "G2": null,
+      "A3": null,
+      "B3": "A3",
+      "C3": "A3",
+      "D3": "A3",
+      "E3": "A3",
+      "F3": "A3",
+      "G3": "A3",
+      "A4": null,
+      "C4": null,
+      "D4": null,
+      "E4": null,
+      "G4": null
+    },
+    "queryCount": 7,
+    "rowCount": 8,
+    "columnCount": 7,
+    "notices": [],
+    "rows": {
+      "A3": {
+        "华东": {
+          "B3": "王 经理",
+          "C3": 103974.7,
+          "D3": 80159.9,
+          "E3": 0.29709119,
+          "F3": 0.31140247,
+          "G3": 12
+        },
+        "华中": {
+          "B3": "赵 \"老\" 经理",
+          "C3": 51948.1,
+          "D3": 69414.7,
+          "E3": -0.25162682,
+          "F3": 0.15558368,
+          "G3": 12
+        }
+      }
+    },
+    "cells": {
+      "C4": 333891.7,
+      "D4": 328788.5,
+      "E4": 0.01552122,
+      "G4": 12
+    },
+    "_note": "queryCount 含 A3 的 1 条对齐查询，不含 MySQL、MariaDB 上的排序规则检查"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 4,
+    "columnCount": 7,
+    "sources": [
+      {
+        "id": "r",
+        "name": "区域",
+        "datasetId": 2,
+        "filters": []
+      },
+      {
+        "id": "cur",
+        "name": "本月",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-06-01",
+              "2026-06-30"
+            ]
+          }
+        ],
+        "links": [
+          {
+            "fieldId": 104,
+            "cellId": "c-a3"
+          }
+        ]
+      },
+      {
+        "id": "prev",
+        "name": "上月",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-05-01",
+              "2026-05-31"
+            ]
+          }
+        ],
+        "links": [
+          {
+            "fieldId": 104,
+            "cellId": "c-a3"
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域经营对比"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "负责人"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "本月"
+        }
+      },
+      {
+        "id": "c-d2",
+        "row": 2,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "上月"
+        }
+      },
+      {
+        "id": "c-e2",
+        "row": 2,
+        "column": 5,
+        "content": {
+          "type": "TEXT",
+          "text": "环比"
+        }
+      },
+      {
+        "id": "c-f2",
+        "row": 2,
+        "column": 6,
+        "content": {
+          "type": "TEXT",
+          "text": "占比"
+        }
+      },
+      {
+        "id": "c-g2",
+        "row": 2,
+        "column": 7,
+        "content": {
+          "type": "TEXT",
+          "text": "客户数"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "r",
+          "fieldId": 202,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b3",
+        "row": 3,
+        "column": 2,
+        "content": {
+          "type": "VALUE",
+          "sourceId": "r",
+          "fieldId": 203
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "cur",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d3",
+        "row": 3,
+        "column": 4,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "prev",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-e3",
+        "row": 3,
+        "column": 5,
+        "style": {
+          "numberFormat": {
+            "type": "PERCENT",
+            "decimals": 1
+          }
+        },
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-c3} / {c-d3} - 1"
+        }
+      },
+      {
+        "id": "c-f3",
+        "row": 3,
+        "column": 6,
+        "style": {
+          "numberFormat": {
+            "type": "PERCENT",
+            "decimals": 1
+          }
+        },
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-c3} / {c-c4}"
+        }
+      },
+      {
+        "id": "c-g3",
+        "row": 3,
+        "column": 7,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "cur",
+          "fieldId": 107,
+          "aggregation": "COUNT_DISTINCT"
+        }
+      },
+      {
+        "id": "c-a4",
+        "row": 4,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "合计"
+        }
+      },
+      {
+        "id": "c-c4",
+        "row": 4,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "cur",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d4",
+        "row": 4,
+        "column": 4,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "prev",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-e4",
+        "row": 4,
+        "column": 5,
+        "style": {
+          "numberFormat": {
+            "type": "PERCENT",
+            "decimals": 1
+          }
+        },
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-c4} / {c-d4} - 1"
+        }
+      },
+      {
+        "id": "c-g4",
+        "row": 4,
+        "column": 7,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "cur",
+          "fieldId": 107,
+          "aggregation": "COUNT_DISTINCT"
+        }
+      }
+    ]
+  }
+}

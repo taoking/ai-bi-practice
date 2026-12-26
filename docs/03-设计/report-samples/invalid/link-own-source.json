@@ -1,0 +1,57 @@
+{
+  "description": "关联到自己来源的分组格",
+  "availableFrom": 3,
+  "requires": [
+    "LINKS"
+  ],
+  "expect": {
+    "reason": "LINK_INVALID",
+    "path": "sources[0].links[0].cellId",
+    "relatedCellId": "c-a2",
+    "sourceId": "cur"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 2,
+    "columnCount": 2,
+    "sources": [
+      {
+        "id": "cur",
+        "name": "本月",
+        "datasetId": 1,
+        "filters": [],
+        "links": [
+          {
+            "fieldId": 105,
+            "cellId": "c-a2"
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "cur",
+          "fieldId": 105,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "cur",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

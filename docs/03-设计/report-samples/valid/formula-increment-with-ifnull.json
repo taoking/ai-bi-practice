@@ -1,0 +1,358 @@
+{
+  "description": "CR-008 §5.5.4：本月没有华中。增长额写成 IFNULL 在加减里面，按行相加得 -46844.90，与 C4 - D4 相同",
+  "availableFrom": 3,
+  "requires": [
+    "LINKS",
+    "FORMULA"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "A2": null,
+      "B2": null,
+      "C2": null,
+      "D2": null,
+      "E2": null,
+      "F2": null,
+      "G2": null,
+      "H2": null,
+      "A3": null,
+      "B3": "A3",
+      "C3": "A3",
+      "D3": "A3",
+      "E3": "A3",
+      "F3": "A3",
+      "G3": "A3",
+      "H3": "A3",
+      "A4": null,
+      "C4": null,
+      "D4": null,
+      "E4": null,
+      "G4": null,
+      "H4": null
+    },
+    "queryCount": 7,
+    "rowCount": 8,
+    "columnCount": 8,
+    "notices": [],
+    "rows": {
+      "A3": {
+        "华中": {
+          "C3": null,
+          "D3": 69414.7,
+          "E3": null,
+          "G3": 0,
+          "H3": -69414.7
+        }
+      }
+    },
+    "cells": {
+      "H4": -46844.9
+    }
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 4,
+    "columnCount": 8,
+    "sources": [
+      {
+        "id": "r",
+        "name": "区域",
+        "datasetId": 2,
+        "filters": []
+      },
+      {
+        "id": "cur",
+        "name": "本月",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-06-01",
+              "2026-06-30"
+            ]
+          },
+          {
+            "fieldId": 104,
+            "operator": "NE",
+            "values": [
+              "华中"
+            ]
+          }
+        ],
+        "links": [
+          {
+            "fieldId": 104,
+            "cellId": "c-a3"
+          }
+        ]
+      },
+      {
+        "id": "prev",
+        "name": "上月",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-05-01",
+              "2026-05-31"
+            ]
+          }
+        ],
+        "links": [
+          {
+            "fieldId": 104,
+            "cellId": "c-a3"
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域经营对比"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "负责人"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "本月"
+        }
+      },
+      {
+        "id": "c-d2",
+        "row": 2,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "上月"
+        }
+      },
+      {
+        "id": "c-e2",
+        "row": 2,
+        "column": 5,
+        "content": {
+          "type": "TEXT",
+          "text": "环比"
+        }
+      },
+      {
+        "id": "c-f2",
+        "row": 2,
+        "column": 6,
+        "content": {
+          "type": "TEXT",
+          "text": "占比"
+        }
+      },
+      {
+        "id": "c-g2",
+        "row": 2,
+        "column": 7,
+        "content": {
+          "type": "TEXT",
+          "text": "客户数"
+        }
+      },
+      {
+        "id": "c-h2",
+        "row": 2,
+        "column": 8,
+        "content": {
+          "type": "TEXT",
+          "text": "增长额"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "r",
+          "fieldId": 202,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b3",
+        "row": 3,
+        "column": 2,
+        "content": {
+          "type": "VALUE",
+          "sourceId": "r",
+          "fieldId": 203
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "cur",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d3",
+        "row": 3,
+        "column": 4,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "prev",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-e3",
+        "row": 3,
+        "column": 5,
+        "style": {
+          "numberFormat": {
+            "type": "PERCENT",
+            "decimals": 1
+          }
+        },
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-c3} / {c-d3} - 1"
+        }
+      },
+      {
+        "id": "c-f3",
+        "row": 3,
+        "column": 6,
+        "style": {
+          "numberFormat": {
+            "type": "PERCENT",
+            "decimals": 1
+          }
+        },
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-c3} / {c-c4}"
+        }
+      },
+      {
+        "id": "c-g3",
+        "row": 3,
+        "column": 7,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "cur",
+          "fieldId": 107,
+          "aggregation": "COUNT_DISTINCT"
+        }
+      },
+      {
+        "id": "c-h3",
+        "row": 3,
+        "column": 8,
+        "content": {
+          "type": "FORMULA",
+          "expression": "IFNULL({c-c3}, 0) - IFNULL({c-d3}, 0)"
+        }
+      },
+      {
+        "id": "c-a4",
+        "row": 4,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "合计"
+        }
+      },
+      {
+        "id": "c-c4",
+        "row": 4,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "cur",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d4",
+        "row": 4,
+        "column": 4,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "prev",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-e4",
+        "row": 4,
+        "column": 5,
+        "style": {
+          "numberFormat": {
+            "type": "PERCENT",
+            "decimals": 1
+          }
+        },
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-c4} / {c-d4} - 1"
+        }
+      },
+      {
+        "id": "c-g4",
+        "row": 4,
+        "column": 7,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "cur",
+          "fieldId": 107,
+          "aggregation": "COUNT_DISTINCT"
+        }
+      },
+      {
+        "id": "c-h4",
+        "row": 4,
+        "column": 8,
+        "content": {
+          "type": "FORMULA",
+          "expression": "SUM({c-h3})"
+        }
+      }
+    ]
+  }
+}

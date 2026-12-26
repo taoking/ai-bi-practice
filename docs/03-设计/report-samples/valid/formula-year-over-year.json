@@ -1,0 +1,111 @@
+{
+  "description": "CR-008 §5.5.5 正例：同比，往前第 12 期。2026 年 6 月约 -2.35%，头 12 个月为空",
+  "availableFrom": 3,
+  "requires": [
+    "FORMULA"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "B1": null,
+      "C1": null,
+      "A2": null,
+      "B2": "A2",
+      "C2": "A2"
+    },
+    "queryCount": 1,
+    "rowCount": 25,
+    "columnCount": 3,
+    "notices": [],
+    "rows": {
+      "A2": {
+        "2024-07-01": {
+          "C2": null
+        },
+        "2025-06-01": {
+          "B2": 341914.8,
+          "C2": null
+        },
+        "2026-06-01": {
+          "B2": 333891.7,
+          "C2": -0.0234652
+        }
+      }
+    }
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 2,
+    "columnCount": 3,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": []
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "月份"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "销售额"
+        }
+      },
+      {
+        "id": "c-c1",
+        "row": 1,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "同比"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 102,
+          "timeGrain": "MONTH",
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-b2} / PREV_PERIOD({c-b2}, 12) - 1"
+        }
+      }
+    ]
+  }
+}
