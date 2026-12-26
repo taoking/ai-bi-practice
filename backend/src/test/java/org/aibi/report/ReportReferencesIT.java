@@ -250,7 +250,8 @@ class ReportReferencesIT {
         assertThat(error.at("/details/total").asLong()).isOne();
         assertThat(error.at("/details/references")).hasSize(1);
         assertThat(error.at("/details/references/0")).isEqualTo(JSON.valueToTree(Map.of("type", "REPORT", "id",
-                (int) report, "name", REPORT_NAME, "ownerId", (int) owner, "ownerName", "Report owner")));
+                (int) report, "name", REPORT_NAME, "ownerId", (int) owner, "ownerName", "Report owner",
+                "accessible", true)));
     }
 
     private static JsonNode assertNoList(HttpResponse<String> response, int status, String code) {

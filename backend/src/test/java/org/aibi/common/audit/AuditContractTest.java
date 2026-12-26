@@ -37,7 +37,7 @@ class AuditContractTest {
 
     @Test
     void actionsMatchTheContractInOrder() {
-        assertThat(names(AuditAction.values())).hasSize(31).isEqualTo(contractEnum("AuditAction"));
+        assertThat(names(AuditAction.values())).hasSize(34).isEqualTo(contractEnum("AuditAction"));
     }
 
     @Test

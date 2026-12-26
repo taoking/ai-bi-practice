@@ -7,6 +7,7 @@ import org.aibi.common.reference.ReferencedType;
 import org.aibi.common.reference.References;
 import org.aibi.common.reference.ResourceRef;
 import org.aibi.common.reference.ResourceType;
+import org.aibi.common.security.CurrentUser;
 import org.aibi.user.api.UserDirectory;
 import org.springframework.stereotype.Component;
 
@@ -28,14 +29,14 @@ class DatasourceUserReferences implements ReferenceProvider {
     }
 
     @Override
-    public References find(long userId, int limit) {
+    public References find(long userId, int limit, CurrentUser viewer) {
         List<DatasourceQueries.OwnedRow> rows = queries.findOwnedBy(userId, limit);
         if (rows.isEmpty()) {
             return References.NONE;
         }
         String ownerName = users.findDisplayNames(List.of(userId)).getOrDefault(userId, "");
         List<ResourceRef> refs = rows.stream()
-                .map(r -> new ResourceRef(ResourceType.DATASOURCE, r.id(), r.name(), userId, ownerName))
+                .map(r -> new ResourceRef(ResourceType.DATASOURCE, r.id(), r.name(), userId, ownerName, true))
                 .toList();
         long total = rows.size() < limit ? rows.size() : queries.countOwnedBy(userId);
         return new References(refs, total);

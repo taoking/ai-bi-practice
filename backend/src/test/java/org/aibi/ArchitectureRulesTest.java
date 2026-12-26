@@ -33,7 +33,7 @@ class ArchitectureRulesTest {
     @Test
     void moduleDependencyTable() {
         assertViolators(Rules.common(ROOT), "common.BadCommon");
-        assertViolators(Rules.user(ROOT), "user.BadAuditCaller", "user.BadReportCaller");
+        assertViolators(Rules.user(ROOT), "user.BadAuditCaller", "user.BadReportCaller", "user.BadExportCaller");
         assertViolators(Rules.auth(ROOT), "auth.BadAuth");
         assertViolators(Rules.datasource(ROOT), "datasource.QueryCaller");
         assertViolators(Rules.query(ROOT));
@@ -41,6 +41,7 @@ class ArchitectureRulesTest {
         assertViolators(Rules.chart(ROOT), "chart.BadChartQueryUser");
         assertViolators(Rules.audit(ROOT), "audit.BadAudit");
         assertViolators(Rules.report(ROOT), "report.BadReport");
+        assertViolators(Rules.export(ROOT), "export.BadExport");
         // Only this fixture deliberately omits the dashboard module.
         assertViolators(Rules.dashboard(ROOT).allowEmptyShould(true));
     }
@@ -54,6 +55,11 @@ class ArchitectureRulesTest {
     @Test
     void noModuleDependsOnReport() {
         assertViolators(Rules.reportUsers(ROOT), "user.BadReportCaller", "RootReportCaller");
+    }
+
+    @Test
+    void onlyReportDependsOnExport() {
+        assertViolators(Rules.exportUsers(ROOT), "user.BadExportCaller", "RootExportCaller");
     }
 
     @Test
@@ -115,6 +121,12 @@ class ArchitectureRulesTest {
     @Test
     void reportExecutesNoCode() {
         assertViolators(Rules.reportExecutesNoCode(ROOT), "report.ScriptFormula", "report.SpelFormula");
+    }
+
+    @Test
+    void apachePoiOnlyInExport() {
+        // POI dependency and violation fixture are added in #561; verify the rule evaluates cleanly today.
+        assertViolators(Rules.poiOnlyInExport(ROOT));
     }
 
     /** The rule must report exactly the given fixture classes (relative to the fixture root), no more. */

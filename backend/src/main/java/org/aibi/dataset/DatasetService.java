@@ -187,7 +187,7 @@ public class DatasetService {
         Dataset dataset = load(id);
         ownership.requireCanModify(dataset, actor);
         access.requireUsable(actor, dataset.datasourceId());
-        references.requireUnreferenced(ReferencedType.DATASET, id, IN_USE_MESSAGE);
+        references.requireUnreferenced(ReferencedType.DATASET, id, actor, IN_USE_MESSAGE);
         try {
             repository.deleteById(id);
         } catch (DataIntegrityViolationException e) {

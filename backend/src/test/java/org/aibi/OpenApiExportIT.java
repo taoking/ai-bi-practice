@@ -177,6 +177,13 @@ class OpenApiExportIT {
         assertThat(api.at("/components/schemas/ChartSpec/oneOf")).hasSize(6);
         assertThat(api.at("/components/schemas/ReportTemplate/properties/cells/items/properties/content/oneOf"))
                 .hasSize(5);
+        assertThat(api.at("/components/schemas/org.aibi.report.ReportResponse/properties/parameters/items/$ref")
+                .asString()).isEqualTo("#/components/schemas/org.aibi.report.ReportResponse.ParameterSummary");
+        assertThat(api.at("/components/schemas/org.aibi.report.ReportRequests.Preview/properties/parameters/$ref")
+                .asString()).isEqualTo("#/components/schemas/ReportParameterValues");
+        assertThat(api.at("/components/schemas/org.aibi.report.ReportRequests.Render/properties/parameters/$ref")
+                .asString()).isEqualTo("#/components/schemas/ReportParameterValues");
+        assertThat(response.body()).doesNotContain("tools.jackson.databind.JsonNode");
 
         Files.createDirectories(EXPORT.getParent());
         Files.writeString(EXPORT, response.body());
@@ -328,6 +335,43 @@ class OpenApiExportIT {
                     if (schema != null && schema.getProperties() != null
                             && schema.getProperties().containsKey("template")) {
                         schema.getProperties().put("template", ref("ReportTemplate"));
+                    }
+                }
+                schemas.put("ReportFixedParameterDefault", closedObject(Map.of(
+                        "mode", stringSchema(),
+                        "value", new JsonSchema().oneOf(List.of(
+                                new JsonSchema().types(new LinkedHashSet<>(SCALAR_TYPES)),
+                                arrayOf(new JsonSchema().types(new LinkedHashSet<>(CELL_TYPES)))))),
+                        List.of("mode", "value")));
+                schemas.put("ReportRelativeParameterDefault", closedObject(Map.of(
+                        "mode", stringSchema(),
+                        "preset", stringEnum(List.of("TODAY", "YESTERDAY", "THIS_MONTH", "LAST_MONTH",
+                                "THIS_YEAR", "LAST_YEAR", "LAST_7_DAYS", "LAST_30_DAYS"))),
+                        List.of("mode", "preset")));
+                Map<String, String> defaultMapping = new LinkedHashMap<>();
+                defaultMapping.put("FIXED", "#/components/schemas/ReportFixedParameterDefault");
+                defaultMapping.put("RELATIVE", "#/components/schemas/ReportRelativeParameterDefault");
+                schemas.put("ReportParameterDefault", new JsonSchema()
+                        .oneOf(List.of(ref("ReportFixedParameterDefault"), ref("ReportRelativeParameterDefault")))
+                        .discriminator(new Discriminator().propertyName("mode").mapping(defaultMapping)));
+                schemas.put("ReportParameterValues", new JsonSchema()
+                        .types(new LinkedHashSet<>(List.of("object")))
+                        .additionalProperties(new JsonSchema().oneOf(List.of(
+                                new JsonSchema().types(new LinkedHashSet<>(SCALAR_TYPES)),
+                                arrayOf(new JsonSchema().types(new LinkedHashSet<>(CELL_TYPES))),
+                                new JsonSchema().types(new LinkedHashSet<>(List.of("null")))))));
+
+                Schema<?> paramSummary = schemas.get("org.aibi.report.ReportResponse.ParameterSummary");
+                if (paramSummary != null && paramSummary.getProperties() != null) {
+                    paramSummary.getProperties().put("defaultValue", ref("ReportParameterDefault"));
+                }
+                for (String holder : List.of(
+                        "org.aibi.report.ReportRequests.Preview",
+                        "org.aibi.report.ReportRequests.Render")) {
+                    Schema<?> schema = schemas.get(holder);
+                    if (schema != null && schema.getProperties() != null
+                            && schema.getProperties().containsKey("parameters")) {
+                        schema.getProperties().put("parameters", ref("ReportParameterValues"));
                     }
                 }
                 Schema<?> renderRequest = schemas.get("org.aibi.report.ReportRequests.Render");
@@ -575,8 +619,13 @@ class OpenApiExportIT {
 
         @SuppressWarnings({"rawtypes", "unchecked"})
         private static Schema enumSchema(Enum<?>[] values) {
+            return stringEnum(Arrays.stream(values).map(Enum::name).toList());
+        }
+
+        @SuppressWarnings({"rawtypes", "unchecked"})
+        private static Schema stringEnum(List<String> values) {
             Schema schema = stringSchema();
-            schema.setEnum(Arrays.stream(values).map(Enum::name).toList());
+            schema.setEnum(values);
             return schema;
         }
 

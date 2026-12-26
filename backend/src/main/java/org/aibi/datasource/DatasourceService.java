@@ -226,13 +226,13 @@ public class DatasourceService {
     }
 
     /** openapi {@code deleteDatasource}: 404 → 409 {@code RESOURCE_IN_USE}; the pool closes after commit (US-14). */
-    public void delete(long id) {
+    public void delete(long id, CurrentUser actor) {
         transactions.executeWithoutResult(status -> {
             // Lock before reading: of two concurrent deletes only one deletes and leaves a row, and the audited name
             // is the last one.
             queries.lockForDelete(id);
             Datasource last = load(id);
-            references.requireUnreferenced(ReferencedType.DATASOURCE, id, IN_USE_MESSAGE);
+            references.requireUnreferenced(ReferencedType.DATASOURCE, id, actor, IN_USE_MESSAGE);
             try {
                 repository.deleteById(id);
             } catch (DataIntegrityViolationException e) {

@@ -17,6 +17,9 @@ import org.junit.jupiter.api.Test;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
 /** The enums and limits of templates and results against docs/03-设计/openapi.yaml. */
 class ReportContractTest {
 
@@ -35,6 +38,7 @@ class ReportContractTest {
     @Test
     void reasonsAreThoseOfTheContract() {
         assertThat(names(ReportInvalidReason.values()))
+                .hasSize(28)
                 .isEqualTo(at(schemas, "ReportInvalidReason").get("enum"));
         assertThat(names(ReportDataInvalidDetails.Reason.values()))
                 .isEqualTo(at(schemas, "ReportDataInvalidDetails", "properties", "reason").get("enum"));
@@ -43,6 +47,7 @@ class ReportContractTest {
     @Test
     void limitsAreThoseOfTheContract() {
         assertThat(names(ReportTooLargeDetails.Limit.values()))
+                .hasSize(9)
                 .isEqualTo(at(schemas, "ReportTooLargeDetails", "properties", "limit").get("enum"));
         Map<String, Object> template = at(schemas, "ReportTemplate", "properties");
         assertThat(at(template, "rowCount")).containsEntry("maximum", TemplateParser.MAX_ROWS);
@@ -51,6 +56,22 @@ class ReportContractTest {
         assertThat(at(schemas, "ReportInvalidDetails", "properties", "problems"))
                 .containsEntry("maxItems", ReportInvalidDetails.MAX_PROBLEMS);
         assertThat(VerticalLayout.MAX_RESULT_COLUMNS).isEqualTo(200);
+    }
+
+    @Test
+    void tooLargeDetailsSerializesRowAndColumnOnlyWhenPresent() {
+        JsonMapper json = JsonMapper.builder().build();
+        JsonNode cellText = json.valueToTree(new ReportTooLargeDetails(
+                ReportTooLargeDetails.Limit.CELL_TEXT_LENGTH, 32_767, null, 3, 4));
+        assertThat(cellText.propertyNames()).containsExactlyInAnyOrder("limit", "max", "row", "column");
+        assertThat(cellText.get("limit").asString()).isEqualTo("CELL_TEXT_LENGTH");
+        assertThat(cellText.get("max").asLong()).isEqualTo(32_767);
+        assertThat(cellText.get("row").asInt()).isEqualTo(3);
+        assertThat(cellText.get("column").asInt()).isEqualTo(4);
+
+        JsonNode queryRows = json.valueToTree(new ReportTooLargeDetails(
+                ReportTooLargeDetails.Limit.QUERY_ROWS, 10_000, "s1"));
+        assertThat(queryRows.propertyNames()).containsExactlyInAnyOrder("limit", "max", "sourceId");
     }
 
     private static List<String> names(Enum<?>[] values) {

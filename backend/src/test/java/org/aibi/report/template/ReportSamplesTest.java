@@ -21,14 +21,16 @@ import tools.jackson.databind.JsonNode;
  */
 class ReportSamplesTest {
 
+    /** Sprint 2 samples ({@code availableFrom: 2}) are enabled as #560/#563 land; {@code planned/} stays unfiltered. */
+    private static final int SUPPORTED_SPRINT = 1;
     private static final Map<Long, DatasetLookup.Dataset> DATASETS = Templates.fixtureDatasets();
 
     static List<Sample> valid() {
-        return Templates.samples("valid");
+        return Templates.samples("valid", SUPPORTED_SPRINT);
     }
 
     static List<Sample> invalid() {
-        return Templates.samples("invalid");
+        return Templates.samples("invalid", SUPPORTED_SPRINT);
     }
 
     static List<Sample> planned() {
@@ -39,6 +41,8 @@ class ReportSamplesTest {
     void thereAreSamplesOfEachKind() {
         assertThat(valid()).hasSizeGreaterThanOrEqualTo(7);
         assertThat(invalid()).hasSizeGreaterThanOrEqualTo(25);
+        assertThat(Templates.samples("valid")).hasSizeGreaterThanOrEqualTo(13);
+        assertThat(Templates.samples("invalid")).hasSizeGreaterThanOrEqualTo(40);
         assertThat(planned()).isNotEmpty();
     }
 

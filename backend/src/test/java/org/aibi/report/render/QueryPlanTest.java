@@ -21,10 +21,11 @@ import org.junit.jupiter.params.provider.MethodSource;
 /** Unit tests for {@link QueryPlan} against {@code report-samples/valid} and edge cases (架构 §2.15.4). */
 class QueryPlanTest {
 
+    private static final int SUPPORTED_SPRINT = 1;
     private static final Map<Long, DatasetLookup.Dataset> DATASETS = Templates.fixtureDatasets();
 
     static List<Sample> validSamples() {
-        return Templates.samples("valid");
+        return Templates.samples("valid", SUPPORTED_SPRINT);
     }
 
     @ParameterizedTest

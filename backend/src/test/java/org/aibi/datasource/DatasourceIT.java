@@ -886,12 +886,14 @@ class DatasourceIT {
         assertThat(body.get("message").asString()).contains("禁用");
         assertThat(body.at("/details/total").asLong()).isEqualTo(1);
         JsonNode ref = body.at("/details/references/0");
-        assertThat(fieldNames(ref)).containsExactlyInAnyOrder("type", "id", "name", "ownerId", "ownerName");
+        assertThat(fieldNames(ref)).containsExactlyInAnyOrder("type", "id", "name", "ownerId", "ownerName",
+                "accessible");
         assertThat(ref.get("type").asString()).isEqualTo("DATASOURCE");
         assertThat(ref.get("id").asLong()).isEqualTo(datasource);
         assertThat(ref.get("name").asString()).isEqualTo(name);
         assertThat(ref.get("ownerId").asLong()).isEqualTo(owner);
         assertThat(ref.get("ownerName").asString()).isEqualTo(displayName(owner));
+        assertThat(ref.get("accessible").asBoolean()).isTrue();
         assertThat(jdbc.sql("SELECT count(*) FROM app_user WHERE id = ?").param(owner).query(Long.class).single()).isOne();
 
         assertThat(admin.send(builder("/api/datasources/" + datasource).DELETE()).statusCode()).isEqualTo(204);

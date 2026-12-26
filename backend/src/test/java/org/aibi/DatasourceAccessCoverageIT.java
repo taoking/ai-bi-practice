@@ -98,10 +98,15 @@ class DatasourceAccessCoverageIT {
     }
 
     /**
-     * Compared with the contract like the others (架构 §2.15.8). The issue that adds the endpoint moves it from here to
-     * the decisions; {@link #notYetImplementedEndpointsAreReallyMissing} fails until it does.
+     * Compared with the contract like the others (架构 §2.15.8, §2.15.9). The issue that adds the endpoint moves it from
+     * here to the decisions; {@link #notYetImplementedEndpointsAreReallyMissing} fails until it does.
      */
-    private static final Map<String, NotYet> NOT_YET = Map.of();
+    private static final Map<String, NotYet> NOT_YET = Map.of(
+            "POST /api/reports/{id}/publish", new NotYet(Access.REQUIRED, "#558"),
+            "POST /api/reports/{id}/unpublish", new NotYet(Access.NONE, "#558"),
+            "GET /api/reports/{id}/parameters/{parameterId}/values",
+            new NotYet(Access.REQUIRED_UNLESS_PUBLISHED, "#560"),
+            "POST /api/reports/{id}/export", new NotYet(Access.REQUIRED_UNLESS_PUBLISHED, "#562"));
 
     /** Not API operations and not in openapi.yaml, and why. */
     private static final Map<String, String> EXEMPT = Map.of(

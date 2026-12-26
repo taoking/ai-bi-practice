@@ -12,18 +12,24 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  *
  * @param max      the limit as it is now
  * @param sourceId only for {@link Limit#QUERY_ROWS}, else {@code null} (left out)
+ * @param row      only for {@link Limit#CELL_TEXT_LENGTH}, 1-based result row, else {@code null} (left out)
+ * @param column   only for {@link Limit#CELL_TEXT_LENGTH}, 1-based result column, else {@code null} (left out)
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
-public record ReportTooLargeDetails(Limit limit, long max, String sourceId) {
+public record ReportTooLargeDetails(Limit limit, long max, String sourceId, Integer row, Integer column) {
 
     /** Same values as {@code limit} in openapi.yaml. */
     public enum Limit {
         TEMPLATE_BYTES, TEMPLATE_ROWS, TEMPLATE_COLUMNS, TEMPLATE_CELLS, QUERIES, QUERY_ROWS, RESULT_CELLS,
-        RESULT_COLUMNS
+        RESULT_COLUMNS, CELL_TEXT_LENGTH
     }
 
     public ReportTooLargeDetails {
         Objects.requireNonNull(limit, "limit");
+    }
+
+    public ReportTooLargeDetails(Limit limit, long max, String sourceId) {
+        this(limit, max, sourceId, null, null);
     }
 
     /** 422 {@code REPORT_TOO_LARGE} without a specific source. */

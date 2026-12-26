@@ -83,7 +83,7 @@ class DatasourceServiceTest {
         DataIntegrityViolationException fk = Violations.foreignKey("fk_dataset_datasource_id");
         doThrow(fk).when(repository).deleteById(ID);
 
-        ApiException ex = catchThrowableOfType(ApiException.class, () -> service.delete(ID));
+        ApiException ex = catchThrowableOfType(ApiException.class, () -> service.delete(ID, ADMIN));
 
         assertThat(ex.code()).isEqualTo(ErrorCode.RESOURCE_IN_USE);
         assertThat(ex.getMessage()).isEqualTo(DatasourceService.IN_USE_MESSAGE);
@@ -99,7 +99,7 @@ class DatasourceServiceTest {
         DataIntegrityViolationException check = Violations.of("23514", "ck_something");
         doThrow(check).when(repository).deleteById(ID);
 
-        assertThatThrownBy(() -> service.delete(ID)).isSameAs(check);
+        assertThatThrownBy(() -> service.delete(ID, ADMIN)).isSameAs(check);
         verify(pools, never()).evict(anyLong());
     }
 
@@ -109,7 +109,7 @@ class DatasourceServiceTest {
         DataIntegrityViolationException fk = Violations.foreignKey("fk_dataset_datasource_id");
         doThrow(fk).when(audit).record(any());
 
-        assertThatThrownBy(() -> service.delete(ID)).isSameAs(fk);
+        assertThatThrownBy(() -> service.delete(ID, ADMIN)).isSameAs(fk);
         verify(repository).deleteById(ID);
         verify(pools, never()).evict(anyLong());
     }

@@ -189,7 +189,7 @@ public class ChartService {
         queries.lock(id);
         Chart chart = load(id);
         ownership.requireCanModify(chart, actor);
-        references.requireUnreferenced(ReferencedType.CHART, id, IN_USE_MESSAGE);
+        references.requireUnreferenced(ReferencedType.CHART, id, actor, IN_USE_MESSAGE);
         try {
             repository.deleteById(id);
         } catch (DataIntegrityViolationException e) {

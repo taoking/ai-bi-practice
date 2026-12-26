@@ -145,7 +145,7 @@ class UserService {
         if (id == actor.id()) {
             throw selfOperation("id");
         }
-        references.requireUnreferenced(ReferencedType.USER, id, IN_USE_MESSAGE);
+        references.requireUnreferenced(ReferencedType.USER, id, actor, IN_USE_MESSAGE);
         if (isEnabledAdmin(user)) {
             requireAnotherEnabledAdmin(id);
         }
