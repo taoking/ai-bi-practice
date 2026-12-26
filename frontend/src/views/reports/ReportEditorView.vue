@@ -11,16 +11,18 @@
 //   `leftParent` AUTO/NONE/CELL + default left-parent hints from `report/parents.ts`).
 // - Preserves read-only protection on unknown template syntax, unsaved leave guard, 409 conflict
 //   reload, save/preview race isolation, and in-place `DATASOURCE_NOT_GRANTED` notices.
+// - Publish / unpublish (#566) act on the saved report: with unsaved changes, publishing asks to save first.
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteUpdate, useRouter } from 'vue-router'
-import { ElAlert, ElButton, ElInput, ElMessage } from 'element-plus'
+import { ElAlert, ElButton, ElInput, ElMessage, ElTag } from 'element-plus'
 import { getDataset, listDatasetFieldValues } from '../../api/endpoints/datasets'
-import { createReport, getReportTemplate, previewReport, updateReport } from '../../api/endpoints/reports'
+import { createReport, getReport, getReportTemplate, previewReport, updateReport } from '../../api/endpoints/reports'
 import { isAbortError, isApiError } from '../../api/errors'
 import type {
   Aggregation,
   Dataset,
   FieldValues,
+  Report,
   ReportCell,
   ReportDetailSort,
   ReportFilter,
@@ -103,11 +105,18 @@ import {
   type SourceMutationResult,
 } from '../../report/templateOps'
 import { useReportParameters } from '../../report/useReportParameters'
+import { reportVisibilityLabel, reportVisibilityTagType } from '../../report/visibility'
 import { useAuthStore } from '../../stores/auth'
 import { isNotGranted } from '../../utils/datasourceAccess'
 import { handleApiError } from '../../utils/handleError'
 import ForbiddenView from '../ForbiddenView.vue'
 import { checkDescription, checkName, DESCRIPTION_MAX, NAME_MAX } from '../datasources/validation'
+import {
+  confirmVisibilityAction,
+  runVisibilityAction,
+  VISIBILITY_ACTION_LABELS,
+  visibilityActionFor,
+} from './reportLabels'
 
 const props = defineProps<{
   /** Present on `/reports/:id/edit`; undefined on `/reports/new`. */
@@ -125,6 +134,8 @@ const { fieldErrors: serverErrors, onFieldErrors, clearFieldErrors } = useFieldE
 )
 
 const loadedReportId = ref<number | null>(null)
+/** As saved; the input may already say something else. */
+const savedName = ref('')
 const version = ref<number | null>(null)
 const form = reactive({ name: '', description: '' })
 const template = shallowRef<ReportTemplate>(createEmptyTemplate())
@@ -134,7 +145,7 @@ const savedSnapshot = ref<string>(snapshotReportDraft('', '', template.value))
 const loading = ref(false)
 const saving = ref(false)
 const forbidden = ref(false)
-const notGranted = ref<'open' | 'save' | null>(null)
+const notGranted = ref<'open' | 'save' | 'publish' | null>(null)
 const loadError = ref<ReportViewError | null>(null)
 const saveError = ref<ReportViewError | null>(null)
 const parentResetNotice = ref<string | null>(null)
@@ -216,6 +227,7 @@ const canSubmitSave = computed(
     canRenderGrid.value &&
     !readonly.value &&
     !saving.value &&
+    !changingVisibility.value && // it changes the version
     localNameError.value === null &&
     localDescriptionError.value === null,
 )
@@ -481,6 +493,61 @@ function closePreview(): void {
   previewVisible.value = false
 }
 
+// ---- Publishing (#566) ----
+
+/** Of the saved report; not part of the template detail, so it is read on its own. `null`: not known (yet). */
+const publication = shallowRef<Pick<Report, 'visibility' | 'ownerId'> | null>(null)
+const publicationFailed = ref(false)
+const changingVisibility = ref(false)
+let publicationController: AbortController | null = null
+
+const canPublish = computed(() => publication.value !== null && auth.can('report.publish', publication.value))
+const visibilityAction = computed(() => visibilityActionFor(publication.value?.visibility ?? ''))
+/** Publishing the saved version while another one is on the page would mislead; taking it back is always fine. */
+const publishNeedsSave = computed(() => visibilityAction.value === 'publish' && dirty.value)
+
+/** `null` forgets it. Either way an answer still on its way is outdated. */
+function setPublication(saved: Pick<Report, 'visibility' | 'ownerId'> | null): void {
+  publicationController?.abort()
+  publicationController = null
+  publicationFailed.value = false
+  publication.value = saved && { visibility: saved.visibility, ownerId: saved.ownerId }
+}
+
+async function loadPublication(id: number): Promise<void> {
+  setPublication(null)
+  const c = new AbortController()
+  publicationController = c
+  try {
+    const loaded = await getReport(id, c.signal)
+    if (publicationController === c) setPublication(loaded)
+  } catch {
+    if (publicationController === c) publicationFailed.value = true
+  }
+}
+
+async function changeVisibility(): Promise<void> {
+  const id = loadedReportId.value
+  const currentVersion = version.value
+  if (id === null || currentVersion === null || saving.value || changingVisibility.value || publishNeedsSave.value) return
+  const session = editorSessionKey.value
+  const stillHere = () => !disposed && editorSessionKey.value === session
+  const action = visibilityAction.value
+  const name = savedName.value
+  if (!(await confirmVisibilityAction(action, name)) || !stillHere()) return
+  changingVisibility.value = true
+  notGranted.value = null
+  const outcome = await runVisibilityAction(action, { id, name, version: currentVersion }, stillHere)
+  if (!stillHere()) return
+  changingVisibility.value = false
+  if (outcome.kind === 'done') {
+    version.value = outcome.report.version
+    setPublication(outcome.report)
+  } else if (outcome.kind === 'not-granted') {
+    notGranted.value = 'publish'
+  }
+}
+
 // ---- Lifecycle & loading ----
 
 function resetTransientState(): void {
@@ -492,6 +559,8 @@ function resetTransientState(): void {
   unsupportedReasons.value = []
   clearFieldErrors()
   resetPreviewState()
+  setPublication(null)
+  changingVisibility.value = false
 }
 
 function initNewReport(): void {
@@ -568,6 +637,8 @@ async function load(): Promise<void> {
       savedSnapshot.value = ''
     }
     selection.value = { row: 1, column: 1 }
+    savedName.value = detail.name
+    void loadPublication(detail.id)
   } catch (e) {
     if (disposed || loadController !== c) return
     if (isAbortError(e)) return
@@ -601,7 +672,7 @@ watch(() => props.reportId, () => void load(), { immediate: true })
 
 watch([() => form.name, () => form.description], () => {
   clearFieldErrors()
-  if (notGranted.value === 'save') notGranted.value = null
+  if (notGranted.value === 'save' || notGranted.value === 'publish') notGranted.value = null
 })
 
 onBeforeUnmount(() => {
@@ -610,6 +681,7 @@ onBeforeUnmount(() => {
   loadController = null
   previewController?.abort()
   previewController = null
+  setPublication(null)
   abortAllDatasetLoads()
 })
 
@@ -623,7 +695,7 @@ function applyMutation(result: GridMutationResult): void {
   template.value = result.template
   selection.value = result.selection
   saveError.value = null
-  if (notGranted.value === 'save') notGranted.value = null
+  if (notGranted.value === 'save' || notGranted.value === 'publish') notGranted.value = null
   if (previewing.value) cancelPreview()
   if (previewResult.value) previewStale.value = true
   if (previewError.value) previewError.value = null
@@ -871,6 +943,8 @@ async function save(): Promise<void> {
       if (disposed || seq !== saveSeq || props.reportId !== targetId) return
       loadedReportId.value = saved.id
       version.value = saved.version
+      savedName.value = saved.name
+      setPublication(saved)
       form.name = saved.name
       form.description = saved.description ?? ''
       template.value = canonical
@@ -885,6 +959,8 @@ async function save(): Promise<void> {
       if (disposed || seq !== saveSeq || props.reportId !== undefined) return
       loadedReportId.value = saved.id
       version.value = saved.version
+      savedName.value = saved.name
+      setPublication(saved)
       form.name = saved.name
       form.description = saved.description ?? ''
       template.value = canonical
@@ -954,7 +1030,48 @@ function openView(): void {
       >
         未保存
       </span>
+      <el-tag
+        v-if="publication"
+        size="small"
+        :type="reportVisibilityTagType(publication.visibility)"
+        data-test="editor-visibility"
+      >
+        {{ reportVisibilityLabel(publication.visibility) }}
+      </el-tag>
       <span class="report-editor__spacer" />
+      <span
+        v-if="publicationFailed && loadedReportId !== null"
+        class="report-editor__hint"
+        data-test="publication-error"
+      >
+        发布状态加载失败
+        <el-button
+          link
+          type="primary"
+          size="small"
+          data-test="publication-retry"
+          @click="loadPublication(loadedReportId)"
+        >
+          重试
+        </el-button>
+      </span>
+      <span
+        v-if="canPublish && publishNeedsSave"
+        class="report-editor__hint"
+        data-test="publish-needs-save"
+      >
+        有未保存的修改，保存后才能发布
+      </span>
+      <el-button
+        v-if="canPublish"
+        size="small"
+        :loading="changingVisibility"
+        :disabled="changingVisibility || saving || publishNeedsSave"
+        :data-test="visibilityAction"
+        @click="changeVisibility"
+      >
+        {{ VISIBILITY_ACTION_LABELS[visibilityAction] }}
+      </el-button>
       <el-button
         v-if="canRenderGrid && !isUnsupportedTemplate"
         size="small"
@@ -1089,6 +1206,15 @@ function openView(): void {
       >
         <p class="report-editor__notice-text">
           没有数据源使用授权，未能保存修改。当前草稿已保留在页面上。
+        </p>
+      </not-granted-notice>
+
+      <not-granted-notice
+        v-if="notGranted === 'publish'"
+        data-test="publish-not-granted"
+      >
+        <p class="report-editor__notice-text">
+          未能发布：发布需要有这张报表用到的全部数据源的使用授权。
         </p>
       </not-granted-notice>
 
@@ -1348,6 +1474,11 @@ function openView(): void {
   background: var(--el-color-warning-light-9);
   color: var(--el-color-warning-dark-2);
   font-size: 12px;
+}
+
+.report-editor__hint {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 
 .report-editor__spacer {

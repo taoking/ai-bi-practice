@@ -3,11 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createReport,
   deleteReport,
+  exportReport,
   getReport,
   getReportTemplate,
   listReports,
   previewReport,
+  publishReport,
   renderReport,
+  unpublishReport,
   updateReport,
 } from '../reports'
 import {
@@ -18,11 +21,12 @@ import {
   unpublishedReportDetail,
 } from '../../../test/fixtures/reports'
 
-const { request } = vi.hoisted(() => ({ request: vi.fn() }))
-vi.mock('../../http', () => ({ request }))
+const { request, requestFile } = vi.hoisted(() => ({ request: vi.fn(), requestFile: vi.fn() }))
+vi.mock('../../http', () => ({ request, requestFile }))
 
 beforeEach(() => {
   request.mockReset()
+  requestFile.mockReset()
 })
 
 describe('reports API endpoints', () => {
@@ -91,5 +95,27 @@ describe('reports API endpoints', () => {
     const res = await renderReport(21, undefined, signal)
     expect(res).toBe(t1ReportResult)
     expect(request).toHaveBeenCalledWith('POST', '/reports/21/render', { body: {}, signal })
+  })
+
+  it.each([
+    ['publish', publishReport],
+    ['unpublish', unpublishReport],
+  ] as const)('%s sends POST with the version', async (path, call) => {
+    request.mockResolvedValue(unpublishedReportDetail)
+    expect(await call(21, { version: 3 })).toBe(unpublishedReportDetail)
+    expect(request).toHaveBeenCalledWith('POST', `/reports/21/${path}`, { body: { version: 3 } })
+  })
+
+  it('exportReport asks for an .xlsx file with the parameters and signal', async () => {
+    const file = { blob: new Blob(), filename: 'a.xlsx' }
+    requestFile.mockResolvedValue(file)
+    const signal = new AbortController().signal
+    expect(await exportReport(21, { parameters: { p: 1 } }, signal)).toBe(file)
+    expect(requestFile).toHaveBeenCalledWith(
+      'POST',
+      '/reports/21/export',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      { body: { parameters: { p: 1 } }, signal },
+    )
   })
 })

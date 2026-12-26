@@ -8,6 +8,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { ApiError } from '../../../api/errors'
 import type { CurrentUser, Report, ReportParameterSummary } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
+import { useUiStore } from '../../../stores/ui'
 import {
   publishedReportDetail,
   reportResultWithNotices,
@@ -15,7 +16,7 @@ import {
   unpublishedReportDetail,
 } from '../../../test/fixtures/reports'
 import { currentUsers } from '../../../test/fixtures/users'
-import { NOT_GRANTED_NOTICE } from '../../../utils/datasourceAccess'
+import { NOT_GRANTED_NOTICE, REPORT_PUBLISH_NOTICE } from '../../../utils/datasourceAccess'
 import { formatDateTimeSeconds } from '../../../utils/format'
 import ReportParameterBar from '../../../report/ReportParameterBar.vue'
 import ReportView from '../ReportView.vue'
@@ -25,6 +26,9 @@ const api = vi.hoisted(() => ({
   renderReport: vi.fn(),
   listReportParameterValues: vi.fn(),
   deleteReport: vi.fn(),
+  exportReport: vi.fn(),
+  publishReport: vi.fn(),
+  unpublishReport: vi.fn(),
 }))
 vi.mock('../../../api/endpoints/reports', () => api)
 
@@ -32,6 +36,8 @@ const ui = vi.hoisted(() => ({
   confirm: vi.fn(),
   success: vi.fn(),
   handleApiError: vi.fn(),
+  showErrorToast: vi.fn(),
+  saveBlob: vi.fn(),
   push: vi.fn(),
 }))
 vi.mock('element-plus', async (importOriginal) => ({
@@ -39,7 +45,11 @@ vi.mock('element-plus', async (importOriginal) => ({
   ElMessageBox: { confirm: ui.confirm },
   ElMessage: { success: ui.success },
 }))
-vi.mock('../../../utils/handleError', () => ({ handleApiError: ui.handleApiError }))
+vi.mock('../../../utils/handleError', () => ({ handleApiError: ui.handleApiError, showErrorToast: ui.showErrorToast }))
+vi.mock('../../../utils/download', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../utils/download')>()),
+  saveBlob: ui.saveBlob,
+}))
 vi.mock('vue-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-router')>()),
   useRouter: () => ({ push: ui.push }),
@@ -716,5 +726,281 @@ describe('ReportView: parameters (#565)', () => {
     api.renderReport.mockRejectedValue(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: '没有授权' }))
     await mountView(22, currentUsers.EDITOR)
     expect(wrapper.find('[data-test="report-parameter-bar"]').exists()).toBe(false)
+  })
+})
+
+describe('ReportView: publish and unpublish (#566)', () => {
+  const conflict = new ApiError(409, { code: 'VERSION_CONFLICT', message: 'x' })
+  const button = (action: string) => wrapper.find(`[data-test="${action}"]`)
+  async function click(action: string): Promise<void> {
+    await wrapper.get(`[data-test="${action}"]`).trigger('click')
+    await flushPromises()
+  }
+
+  it.each<[string, Report, CurrentUser, string | null]>([
+    ['owner, unpublished', unpublishedReportDetail, currentUsers.EDITOR, 'publish'],
+    ['ADMIN, published', publishedReportDetail, currentUsers.ADMIN, 'unpublish'],
+    ['other EDITOR', publishedReportDetail, currentUsers.EDITOR, null],
+    ['VIEWER', publishedReportDetail, currentUsers.VIEWER, null],
+    ['VIEWER who used to own it', { ...publishedReportDetail, ownerId: currentUsers.VIEWER.id }, currentUsers.VIEWER, null],
+  ])('%s', async (_, detail, user, action) => {
+    api.getReport.mockResolvedValue(detail)
+    await mountView(detail.id, user)
+    expect(['publish', 'unpublish'].filter((a) => button(a).exists())).toEqual(action ? [action] : [])
+  })
+
+  it('publishes after the notice, then unpublishes with the new version; the result stays', async () => {
+    await mountView()
+    api.publishReport.mockResolvedValue({ ...unpublishedReportDetail, visibility: 'ALL_USERS', version: 4 })
+    await click('publish')
+    expect(ui.confirm.mock.calls[0][0]).toContain(REPORT_PUBLISH_NOTICE)
+    expect(api.publishReport).toHaveBeenCalledExactlyOnceWith(21, { version: 3 })
+    expect(wrapper.get('[data-test="visibility"]').text()).toBe('已发布')
+    expect(api.renderReport).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(true)
+
+    api.unpublishReport.mockResolvedValue({ ...unpublishedReportDetail, version: 5 })
+    await click('unpublish')
+    expect(ui.confirm).toHaveBeenCalledTimes(2)
+    expect(api.unpublishReport).toHaveBeenCalledExactlyOnceWith(21, { version: 4 })
+    expect(wrapper.get('[data-test="visibility"]').text()).toBe('未发布')
+  })
+
+  it('sends nothing when cancelled', async () => {
+    ui.confirm.mockRejectedValue('cancel')
+    await mountView()
+    await click('publish')
+    expect(api.publishReport).not.toHaveBeenCalled()
+  })
+
+  it('403 without a datasource grant is explained in place; unpublishing stays possible', async () => {
+    api.publishReport.mockRejectedValue(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: 'x' }))
+    await mountView()
+    await click('publish')
+    expect(wrapper.get('[data-test="publish-not-granted"]').text()).toContain(NOT_GRANTED_NOTICE)
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(button('publish').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+
+    // The grant was revoked after publishing: the owner still gets the button.
+    api.getReport.mockResolvedValue({ ...unpublishedReportDetail, visibility: 'ALL_USERS' })
+    await mountView()
+    expect(button('unpublish').exists()).toBe(true)
+  })
+
+  it('409 goes to the conflict dialog and its reload reads this report again', async () => {
+    api.publishReport.mockRejectedValue(conflict)
+    await mountView()
+    await click('publish')
+    expect(ui.handleApiError).toHaveBeenCalledWith(conflict)
+    useUiStore().openConflict(conflict)
+    await useUiStore().conflict?.reload()
+    expect(api.getReport).toHaveBeenCalledTimes(2)
+  })
+
+  it('an answer for the report that was left changes nothing on the next one; a failure is a toast', async () => {
+    let fail!: (e: unknown) => void
+    api.publishReport.mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    await mountView()
+    await click('publish')
+    expect(button('publish').attributes('disabled')).toBeDefined()
+    expect(button('delete').attributes('disabled')).toBeDefined()
+    api.getReport.mockResolvedValue({ ...unpublishedReportDetail, id: 24, name: '另一张' })
+    await wrapper.setProps({ reportId: 24 })
+    await flushPromises()
+    expect(button('publish').attributes('disabled')).toBeUndefined()
+    fail(conflict)
+    await flushPromises()
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(ui.showErrorToast).toHaveBeenCalledOnce()
+    expect(api.getReport).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('ReportView: Excel export (#566)', () => {
+  const MIN: ReportParameterSummary = {
+    id: 'p-min',
+    name: '最低金额',
+    type: 'SINGLE_SELECT',
+    valueType: 'DECIMAL',
+    required: true,
+    hasOptions: true,
+    defaultValue: { mode: 'FIXED', value: 10 },
+  }
+  const withMin = { ...publishedReportDetail, parameters: [MIN] }
+  const blob = new Blob(['x'])
+  const bar = () => wrapper.getComponent(ReportParameterBar)
+  const exportButton = () => wrapper.get('[data-test="export"]')
+  const error = () => wrapper.find('[data-test="export-error"]')
+  const apiError = (status: number, code: ApiError['code'], extra: Partial<ApiError> = {}) =>
+    new ApiError(status, { code, message: `msg ${code}`, requestId: 'req-x', ...extra } as ConstructorParameters<typeof ApiError>[1])
+
+  async function clickExport(): Promise<void> {
+    await exportButton().trigger('click')
+    await flushPromises()
+  }
+  async function setMin(value: ReportParameterSummary['defaultValue'] | number | string | null): Promise<void> {
+    bar().vm.$emit('change', 'p-min', value as number)
+    await flushPromises()
+  }
+
+  beforeEach(() => {
+    api.getReport.mockResolvedValue(withMin)
+    api.exportReport.mockResolvedValue({ blob, filename: '后端给的名.xlsx' })
+  })
+
+  it('a VIEWER exports with the values in the bar, not those of the shown result, and is told so', async () => {
+    await mountView(22, currentUsers.VIEWER)
+    expect(wrapper.find('[data-test="export-differs"]').exists()).toBe(false)
+    await clickExport()
+    expect(api.exportReport).toHaveBeenLastCalledWith(22, {}, expect.any(AbortSignal))
+    expect(ui.saveBlob).toHaveBeenLastCalledWith(blob, '后端给的名.xlsx')
+
+    await setMin(20)
+    expect(wrapper.get('[data-test="export-differs"]').text()).toContain('将按当前参数导出')
+    await clickExport()
+    expect(api.exportReport).toHaveBeenLastCalledWith(22, { parameters: { 'p-min': 20 } }, expect.any(AbortSignal))
+    expect(api.renderReport).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(true)
+
+    await bar().get('[data-test="param-query"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="export-differs"]').exists()).toBe(false)
+  })
+
+  it('names the file after the report when the header gave no name', async () => {
+    api.getReport.mockResolvedValue({ ...withMin, name: '6/7 月: 汇总' })
+    api.exportReport.mockResolvedValue({ blob, filename: undefined })
+    await mountView(22, currentUsers.VIEWER)
+    await clickExport()
+    expect(ui.saveBlob).toHaveBeenCalledWith(blob, '6 7 月  汇总.xlsx')
+  })
+
+  it.each([
+    ['missing', null, '请填写必填参数'],
+    ['not a number', 'abc', '不是数字'],
+    ['a candidate that may have been rounded', 9007199254740992, '可能已被舍入'],
+  ])('sends nothing while a value is %s', async (_, value, message) => {
+    await mountView(22, currentUsers.VIEWER)
+    await setMin(value)
+    await clickExport()
+    expect(api.exportReport).not.toHaveBeenCalled()
+    expect(bar().get('[data-test="param-error"]').text()).toContain(message)
+    expect(error().attributes('data-error-kind')).toBe('parameters')
+    await setMin(5)
+    expect(error().exists()).toBe(false)
+  })
+
+  it('sends a typed 1e20 as a number', async () => {
+    await mountView(22, currentUsers.VIEWER)
+    bar().getComponent({ name: 'ElSelect' }).vm.$emit('update:modelValue', '1e20')
+    await flushPromises()
+    await clickExport()
+    expect(api.exportReport.mock.calls[0][1]).toEqual({ parameters: { 'p-min': 1e20 } })
+  })
+
+  it('takes one click at a time', async () => {
+    let done!: (v: unknown) => void
+    api.exportReport.mockReturnValueOnce(new Promise((resolve) => (done = resolve)))
+    await mountView(22, currentUsers.VIEWER)
+    await clickExport()
+    expect(exportButton().attributes('disabled')).toBeDefined()
+    expect(exportButton().text()).toContain('正在导出')
+    await clickExport()
+    expect(api.exportReport).toHaveBeenCalledTimes(1)
+    done({ blob, filename: 'a.xlsx' })
+    await flushPromises()
+    expect(exportButton().attributes('disabled')).toBeUndefined()
+    expect(ui.saveBlob).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['switch', 'unmount'])('%s aborts the export; a file that still arrives is not saved', async (how) => {
+    let done!: (v: unknown) => void
+    api.exportReport.mockReturnValueOnce(new Promise((resolve) => (done = resolve)))
+    await mountView(22, currentUsers.VIEWER)
+    await clickExport()
+    const signal: AbortSignal = api.exportReport.mock.calls[0][2]
+    if (how === 'switch') await wrapper.setProps({ reportId: 24 })
+    else wrapper.unmount()
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    done({ blob, filename: 'a.xlsx' })
+    await flushPromises()
+    expect(ui.saveBlob).not.toHaveBeenCalled()
+    if (how === 'switch') expect(exportButton().attributes('disabled')).toBeUndefined()
+  })
+
+  it('503 busy: in place with a retry, the result stays', async () => {
+    api.exportReport.mockRejectedValueOnce(apiError(503, 'QUERY_BUSY'))
+    await mountView(22, currentUsers.VIEWER)
+    await clickExport()
+    expect(error().attributes('data-error-kind')).toBe('busy')
+    expect(error().text()).toContain('msg QUERY_BUSY')
+    expect(error().text()).toContain('req-x')
+    expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(true)
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    await wrapper.get('[data-test="export-retry"]').trigger('click')
+    await flushPromises()
+    expect(error().exists()).toBe(false)
+    expect(ui.saveBlob).toHaveBeenCalledOnce()
+  })
+
+  it('422 too large: says which limit, no retry', async () => {
+    api.exportReport.mockRejectedValue(
+      apiError(422, 'REPORT_TOO_LARGE', { details: { limit: 'CELL_TEXT_LENGTH', max: 32767, row: 3, column: 2 } } as Partial<ApiError>),
+    )
+    await mountView(22, currentUsers.ADMIN)
+    await clickExport()
+    expect(error().attributes('data-error-kind')).toBe('too-large')
+    expect(wrapper.get('[data-test="export-limit-detail"]').text()).toContain('32767')
+    expect(wrapper.find('[data-test="export-retry"]').exists()).toBe(false)
+  })
+
+  it.each([
+    ['REPORT_NOT_PUBLISHED', 'not-published', '不再发布'],
+    ['DATASOURCE_NOT_GRANTED', 'not-granted', NOT_GRANTED_NOTICE],
+  ] as const)('403 %s: in place', async (code, kind, text) => {
+    api.exportReport.mockRejectedValue(apiError(403, code))
+    await mountView(22, currentUsers.EDITOR)
+    await clickExport()
+    expect(error().attributes('data-error-kind')).toBe(kind)
+    expect(error().text()).toContain(text)
+  })
+
+  it('422 invalid template: lists the problems', async () => {
+    const problems = ['A1 不对', 'B2 不对'].map((message, i) => ({ path: `cells[${i}]`, reason: 'FIELD_NOT_FOUND', message }))
+    api.exportReport.mockRejectedValue(apiError(422, 'REPORT_INVALID', { details: { problems } } as Partial<ApiError>))
+    await mountView(22, currentUsers.ADMIN)
+    await clickExport()
+    expect(wrapper.get('[data-test="export-problems"]').text()).toContain('B2 不对')
+  })
+
+  it('400 on a value is shown at the control; on a parameter the page does not know, with a reload', async () => {
+    const bad = (field: string) =>
+      apiError(400, 'VALIDATION_FAILED', { fieldErrors: [{ field, code: 'RANGE', message: '超出范围' }] } as Partial<ApiError>)
+    api.exportReport.mockRejectedValueOnce(bad('parameters.p-min')).mockRejectedValueOnce(bad('parameters.p-new'))
+    await mountView(22, currentUsers.VIEWER)
+    await clickExport()
+    expect(bar().get('[data-test="param-error"]').text()).toBe('超出范围')
+    expect(error().text()).toContain('超出范围')
+
+    await clickExport()
+    await wrapper.get('[data-test="export-reload"]').trigger('click')
+    await flushPromises()
+    expect(api.getReport).toHaveBeenCalledTimes(2)
+    expect(error().exists()).toBe(false)
+  })
+
+  it('401 shows nothing here: http.ts already goes to the login page', async () => {
+    api.exportReport.mockRejectedValue(apiError(401, 'UNAUTHENTICATED'))
+    await mountView(22, currentUsers.VIEWER)
+    await clickExport()
+    expect(error().exists()).toBe(false)
+  })
+
+  it('is not offered to somebody who cannot get a result', async () => {
+    api.renderReport.mockRejectedValueOnce(apiError(403, 'DATASOURCE_NOT_GRANTED'))
+    await mountView(22, currentUsers.EDITOR)
+    expect(wrapper.find('[data-test="export"]').exists()).toBe(false)
   })
 })

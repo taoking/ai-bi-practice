@@ -170,6 +170,33 @@ describe('ReferencesDialog (US-72)', () => {
     expect(document.querySelector('[data-test="reference-owner"]')?.textContent?.trim()).toBe('其他编辑者')
   })
 
+  it.each([
+    ['RESOURCE_IN_USE', 409, {}],
+    ['DATASET_FIELD_IN_USE', 422, { fields: [{ fieldId: 5, columnName: 'amount' }] }],
+  ] as const)('%s: an entry the user may not see has no link and does not show its ID, the others keep theirs', async (code, status, extra) => {
+    await mountDialog()
+    handleApiError(
+      new ApiError(status, {
+        code,
+        message: 'x',
+        details: {
+          ...extra,
+          references: [
+            { type: 'CHART', id: 7, name: '销售额', ownerId: 2, ownerName: '编辑者', accessible: true },
+            { type: 'REPORT', id: 987654, name: '（无权查看的报表）', ownerId: 876543, ownerName: '其他编辑者', accessible: false },
+          ],
+          total: 2,
+        },
+      } as ConstructorParameters<typeof ApiError>[1]),
+    )
+    await flushPromises()
+
+    const items = [...document.querySelectorAll('[data-test="reference-item"]')]
+    expect(items.map((li) => li.querySelectorAll('a, button, [role="link"], [tabindex]').length)).toEqual([1, 0])
+    expect(items[1].textContent).toContain('（无权查看的报表）')
+    expect(document.body.innerHTML).not.toMatch(/987654|876543/)
+  })
+
   it('unregisters the handleApiError hook on unmount so errors fall back to toast', async () => {
     await mountDialog()
     wrapper?.unmount()

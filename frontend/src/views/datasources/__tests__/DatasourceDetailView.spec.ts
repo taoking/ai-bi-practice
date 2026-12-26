@@ -49,10 +49,11 @@ vi.mock('vue-router', async (importOriginal) => ({
   useRouter: () => ({ push: ui.push }),
 }))
 
-const lists = vi.hoisted(() => ({ listUsers: vi.fn(), listCharts: vi.fn(), listDashboards: vi.fn() }))
+const lists = vi.hoisted(() => ({ listUsers: vi.fn(), listCharts: vi.fn(), listDashboards: vi.fn(), listReports: vi.fn() }))
 vi.mock('../../../api/endpoints/users', () => ({ listUsers: lists.listUsers }))
 vi.mock('../../../api/endpoints/charts', () => ({ listCharts: lists.listCharts }))
 vi.mock('../../../api/endpoints/dashboards', () => ({ listDashboards: lists.listDashboards }))
+vi.mock('../../../api/endpoints/reports', () => ({ listReports: lists.listReports }))
 
 const withSync = (sync: DatasourceSync): Datasource => ({ ...readerDatasource, sync })
 
@@ -500,7 +501,7 @@ describe('DatasourceDetailView: usage grants (US-95)', () => {
 
   describe('what is public is read again (CR-007 §5)', () => {
     const published = (w: VueWrapper) => w.get('[data-test="published-content"]').text()
-    const reads = () => [lists.listCharts.mock.calls.length, lists.listDashboards.mock.calls.length]
+    const reads = () => [lists.listCharts, lists.listDashboards, lists.listReports].map((fn) => fn.mock.calls.length)
     const conflict = () => new ApiError(409, { code: 'VERSION_CONFLICT', message: 'x' })
 
     /** Opens the tab, then an editor saves a chart and a dashboard. */
@@ -508,7 +509,7 @@ describe('DatasourceDetailView: usage grants (US-95)', () => {
       api.getDatasourceAccess.mockResolvedValue(settings('GRANTED', 0))
       const w = await mountView()
       await openAccessTab(w)
-      expect(reads()).toEqual([1, 1])
+      expect(reads()).toEqual([1, 1, 1])
       lists.listCharts.mockResolvedValue({ ...chartPage, items: [{ ...chartPage.items[0], name: '新图表' }], total: 1 })
       lists.listDashboards.mockResolvedValue({
         ...dashboardPage,
@@ -525,11 +526,11 @@ describe('DatasourceDetailView: usage grants (US-95)', () => {
       await flushPromises()
     }
 
-    it('after a save: both lists once more, with the new content', async () => {
+    it('after a save: all lists once more, with the new content', async () => {
       api.updateDatasourceAccess.mockResolvedValue(settings('ALL_EDITORS', 1))
       const w = await openThenPublish()
       await save(w)
-      expect(reads()).toEqual([2, 2])
+      expect(reads()).toEqual([2, 2, 2])
       expect(published(w)).toContain('新图表')
       expect(published(w)).toContain('新看板')
       w.unmount()
@@ -543,7 +544,7 @@ describe('DatasourceDetailView: usage grants (US-95)', () => {
       const w = await openThenPublish()
       await save(w)
       expect(api.updateDatasourceAccess).toHaveBeenCalledTimes(1)
-      expect(reads()).toEqual([1, 1])
+      expect(reads()).toEqual([1, 1, 1])
       expect(ui.success).not.toHaveBeenCalled()
       w.unmount()
     })
@@ -551,9 +552,9 @@ describe('DatasourceDetailView: usage grants (US-95)', () => {
     it('when the tab is opened again', async () => {
       const w = await openThenPublish()
       await w.get('#tab-schema').trigger('click')
-      expect(reads()).toEqual([1, 1])
+      expect(reads()).toEqual([1, 1, 1])
       await openAccessTab(w)
-      expect(reads()).toEqual([2, 2])
+      expect(reads()).toEqual([2, 2, 2])
       expect(published(w)).toContain('新图表')
       expect(published(w)).toContain('新看板')
       w.unmount()

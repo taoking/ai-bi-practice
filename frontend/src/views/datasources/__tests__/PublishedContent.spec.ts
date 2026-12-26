@@ -1,15 +1,23 @@
-// What a datasource has public already (US-95): charts, dashboard filters and cross-filters.
+// What a datasource has public already (US-95): charts, dashboard filters and cross-filters, reports.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ApiError } from '../../../api/errors'
 import type { DashboardDatasourceUsage } from '../../../api/types'
 import { chartPage } from '../../../test/fixtures/charts'
 import { adminDashboardSummary } from '../../../test/fixtures/dashboards'
+import { publishedReportSummary, reportPage, unpublishedReportSummary } from '../../../test/fixtures/reports'
 import PublishedContent from '../PublishedContent.vue'
 
-const mocks = vi.hoisted(() => ({ listCharts: vi.fn(), listDashboards: vi.fn(), push: vi.fn(), handleApiError: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  listCharts: vi.fn(),
+  listDashboards: vi.fn(),
+  listReports: vi.fn(),
+  push: vi.fn(),
+  handleApiError: vi.fn(),
+}))
 vi.mock('../../../api/endpoints/charts', () => ({ listCharts: mocks.listCharts }))
 vi.mock('../../../api/endpoints/dashboards', () => ({ listDashboards: mocks.listDashboards }))
+vi.mock('../../../api/endpoints/reports', () => ({ listReports: mocks.listReports }))
 vi.mock('../../../utils/handleError', () => ({ handleApiError: mocks.handleApiError }))
 vi.mock('vue-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-router')>()),
@@ -43,6 +51,7 @@ beforeEach(() => {
     size: 10,
     total: 12,
   })
+  mocks.listReports.mockResolvedValue({ ...reportPage, size: 10, total: 15 })
   document.body.innerHTML = ''
 })
 
@@ -73,27 +82,50 @@ describe('PublishedContent', () => {
     w.unmount()
   })
 
+  it('lists the reports of this datasource, unpublished ones included and marked, with their own pager', async () => {
+    const w = await mountContent()
+    expect(mocks.listReports).toHaveBeenCalledExactlyOnceWith({ page: 1, size: 10, datasourceId: 7 }, expect.any(AbortSignal))
+    const status = (id: number) => w.get(`[data-test="report-visibility-${id}"]`).text()
+    expect(status(publishedReportSummary.id)).toBe('已发布')
+    expect(status(unpublishedReportSummary.id)).toBe('未发布')
+    expect(w.get('[data-test="published-reports"]').text()).toContain(unpublishedReportSummary.ownerName)
+
+    await w.get('[data-test="published-reports"] .btn-next').trigger('click')
+    await flushPromises()
+    expect(mocks.listReports.mock.lastCall?.[0]).toMatchObject({ page: 2, datasourceId: 7 })
+    expect(mocks.listCharts).toHaveBeenCalledTimes(1)
+    await w.get('[data-test="published-refresh"]').trigger('click')
+    expect(mocks.listReports.mock.lastCall?.[0]).toMatchObject({ page: 1 })
+    expect(w.find('[data-test="published-reports-loading"]').exists()).toBe(true)
+    w.unmount()
+  })
+
   it('every entry opens its page', async () => {
     const w = await mountContent()
     await w.get(`[data-test="published-chart-${chartPage.items[0].id}"]`).trigger('click')
     expect(mocks.push).toHaveBeenLastCalledWith(`/charts/${chartPage.items[0].id}`)
     await w.get('[data-test="published-dashboard-3"]').trigger('click')
     expect(mocks.push).toHaveBeenLastCalledWith('/dashboards/3')
+    await w.get(`[data-test="published-report-${publishedReportSummary.id}"]`).trigger('click')
+    expect(mocks.push).toHaveBeenLastCalledWith(`/reports/${publishedReportSummary.id}`)
     w.unmount()
   })
 
   it('empty lists say so', async () => {
     mocks.listCharts.mockResolvedValue(empty)
     mocks.listDashboards.mockResolvedValue(empty)
+    mocks.listReports.mockResolvedValue(empty)
     const w = await mountContent()
     expect(w.get('[data-test="published-charts"]').text()).toContain('还没有用这个数据源的图表')
     expect(w.get('[data-test="published-dashboards"]').text()).toContain('还没有公开了这个数据源取值的仪表盘')
+    expect(w.get('[data-test="published-reports"]').text()).toContain('还没有用这个数据源的报表')
     w.unmount()
   })
 
   it.each([
     ['listCharts', 'published-charts'],
     ['listDashboards', 'published-dashboards'],
+    ['listReports', 'published-reports'],
   ] as const)('%s failing shows an error with a retry, not an empty list', async (name, section) => {
     mocks[name].mockRejectedValueOnce(new ApiError(500, { code: 'INTERNAL_ERROR', message: 'boom' }))
     const w = await mountContent()

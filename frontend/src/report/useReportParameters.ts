@@ -5,6 +5,7 @@ import {
   checkParameterValue,
   effectiveValue,
   isEmptyParameterValue,
+  toRequestValue,
   type ReportParameterValue,
 } from './parameterValues'
 
@@ -80,7 +81,7 @@ export function useReportParameters(parameters: () => readonly ReportParameterSu
   function requestBody(): { parameters?: ReportParameterValues } {
     const known = parameters().filter((p) => Object.hasOwn(overrides.value, p.id))
     if (known.length === 0) return {}
-    return { parameters: Object.fromEntries(known.map((p) => [p.id, overrides.value[p.id]])) }
+    return { parameters: Object.fromEntries(known.map((p) => [p.id, toRequestValue(p, overrides.value[p.id])])) }
   }
 
   /** Call before sending: shows what is missing, forgets old backend errors. Returns whether to send. */

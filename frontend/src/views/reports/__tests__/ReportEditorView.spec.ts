@@ -12,11 +12,14 @@ import { inspectTemplateCompatibility } from '../../../report/compatibility'
 import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
 import { currentUsers } from '../../../test/fixtures/users'
-import { NOT_GRANTED_NOTICE } from '../../../utils/datasourceAccess'
+import { NOT_GRANTED_NOTICE, REPORT_PUBLISH_NOTICE } from '../../../utils/datasourceAccess'
 import ReportParameterBar from '../../../report/ReportParameterBar.vue'
 import ReportEditorView from '../ReportEditorView.vue'
 
 const api = vi.hoisted(() => ({
+  getReport: vi.fn(),
+  publishReport: vi.fn(),
+  unpublishReport: vi.fn(),
   getReportTemplate: vi.fn(),
   createReport: vi.fn(),
   updateReport: vi.fn(),
@@ -36,13 +39,17 @@ const uiMock = vi.hoisted(() => ({
   success: vi.fn(),
   warning: vi.fn(),
   handleApiError: vi.fn(),
+  showErrorToast: vi.fn(),
 }))
 vi.mock('element-plus', async (importOriginal) => ({
   ...(await importOriginal<typeof import('element-plus')>()),
   ElMessageBox: { confirm: uiMock.confirm },
   ElMessage: { success: uiMock.success, warning: uiMock.warning },
 }))
-vi.mock('../../../utils/handleError', () => ({ handleApiError: uiMock.handleApiError }))
+vi.mock('../../../utils/handleError', () => ({
+  handleApiError: uiMock.handleApiError,
+  showErrorToast: uiMock.showErrorToast,
+}))
 
 const DummyView = { template: '<div data-test="dummy-route">other</div>' }
 
@@ -184,6 +191,7 @@ beforeEach(() => {
   for (const fn of [...Object.values(api), ...Object.values(datasetApi), ...Object.values(uiMock)]) {
     fn.mockReset()
   }
+  api.getReport.mockImplementation((id: number) => Promise.resolve(makeSavedReport({ id, version: 3 })))
   api.getReportTemplate.mockResolvedValue(makeTemplateDetail())
   api.createReport.mockResolvedValue(makeSavedReport({ id: 55, name: '新报表', description: '说明', version: 1 }))
   api.updateReport.mockResolvedValue(makeSavedReport({ version: 4 }))
@@ -1542,5 +1550,133 @@ describe('ReportEditorView: report parameters (#565)', () => {
     await flushPromises()
     expect(bar().props('values')).toMatchObject({ 'p-month': null })
     expect(bar().props('changed')).toBe(false)
+  })
+})
+
+describe('ReportEditorView: publish and unpublish (#566)', () => {
+  const button = (test: string) => wrapper.get(`[data-test="${test}"]`)
+  const disabled = (test: string) => button(test).attributes('disabled') !== undefined
+  const has = (test: string) => wrapper.find(`[data-test="${test}"]`).exists()
+  const rename = (name: string) => wrapper.get('input[data-test="report-name-input"]').setValue(name)
+  async function click(test: string): Promise<void> {
+    await button(test).trigger('click')
+    await flushPromises()
+  }
+
+  it('unsaved changes have to be saved before publishing; the saved version is what is published', async () => {
+    await mountRoute('/reports/21/edit')
+    expect(button('editor-visibility').text()).toBe('未发布')
+    expect(disabled('publish')).toBe(false)
+    expect(has('publish-needs-save')).toBe(false)
+
+    await rename('新名称')
+    expect(disabled('publish')).toBe(true)
+    expect(button('publish-needs-save').text()).toContain('保存后才能发布')
+    await click('publish')
+    expect(uiMock.confirm).not.toHaveBeenCalled()
+
+    api.updateReport.mockResolvedValueOnce(makeSavedReport({ name: '新名称', version: 4 }))
+    await click('save')
+    api.publishReport.mockResolvedValue(makeSavedReport({ name: '新名称', visibility: 'ALL_USERS', version: 5 }))
+    await click('publish')
+    expect(uiMock.confirm.mock.calls[0][0]).toContain('「新名称」')
+    expect(uiMock.confirm.mock.calls[0][0]).toContain(REPORT_PUBLISH_NOTICE)
+    expect(api.publishReport).toHaveBeenCalledExactlyOnceWith(21, { version: 4 })
+    expect(button('editor-visibility').text()).toBe('已发布')
+
+    // Publishing raised the version: the next save must not conflict with it.
+    await rename('再改')
+    await click('save')
+    expect(api.updateReport).toHaveBeenLastCalledWith(21, expect.objectContaining({ version: 5 }))
+  })
+
+  it('unpublishing works with unsaved changes and keeps them', async () => {
+    api.getReport.mockResolvedValue(makeSavedReport({ visibility: 'ALL_USERS', version: 3 }))
+    api.unpublishReport.mockResolvedValue(makeSavedReport({ version: 4 }))
+    await mountRoute('/reports/21/edit')
+    await rename('草稿名')
+    await click('unpublish')
+    expect(uiMock.confirm.mock.calls[0][0]).toContain('「华东区订单明细」')
+    expect(api.unpublishReport).toHaveBeenCalledExactlyOnceWith(21, { version: 3 })
+    expect(wrapper.get<HTMLInputElement>('input[data-test="report-name-input"]').element.value).toBe('草稿名')
+    expect(has('dirty-indicator')).toBe(true)
+    await click('save')
+    expect(api.updateReport).toHaveBeenLastCalledWith(21, expect.objectContaining({ version: 4 }))
+  })
+
+  it('a new report can be published once it is saved', async () => {
+    await mountRoute('/reports/new')
+    expect(has('publish')).toBe(false)
+    await rename('新报表')
+    expect(has('publish')).toBe(false)
+    await click('save')
+    expect(disabled('publish')).toBe(false)
+    expect(api.getReport).not.toHaveBeenCalled()
+    api.publishReport.mockResolvedValue(makeSavedReport({ id: 55, visibility: 'ALL_USERS', version: 2 }))
+    await click('publish')
+    expect(api.publishReport).toHaveBeenCalledWith(55, { version: 1 })
+  })
+
+  it('saving and publishing do not run at the same time', async () => {
+    await mountRoute('/reports/21/edit')
+    let done!: (r: Report) => void
+    api.publishReport.mockReturnValue(new Promise((resolve) => (done = resolve)))
+    await click('publish')
+    expect(disabled('publish')).toBe(true)
+    expect(disabled('save')).toBe(true)
+    done(makeSavedReport({ visibility: 'ALL_USERS' }))
+    await flushPromises()
+    expect(disabled('save')).toBe(false)
+
+    api.updateReport.mockReturnValue(new Promise(() => {}))
+    await click('save')
+    expect(disabled('unpublish')).toBe(true)
+  })
+
+  it('403 without a grant is explained in place, 409 goes to the conflict dialog', async () => {
+    await mountRoute('/reports/21/edit')
+    api.publishReport.mockRejectedValueOnce(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: 'x' }))
+    await click('publish')
+    expect(button('publish-not-granted').text()).toContain(NOT_GRANTED_NOTICE)
+    expect(uiMock.handleApiError).not.toHaveBeenCalled()
+
+    const conflict = new ApiError(409, { code: 'VERSION_CONFLICT', message: 'x' })
+    api.publishReport.mockRejectedValueOnce(conflict)
+    await click('publish')
+    expect(has('publish-not-granted')).toBe(false)
+    expect(uiMock.handleApiError).toHaveBeenCalledWith(conflict)
+    expect(button('editor-visibility').text()).toBe('未发布')
+  })
+
+  it('an answer that comes after switching to another report does not touch it', async () => {
+    await mountRoute('/reports/21/edit')
+    let done!: (r: Report) => void
+    api.publishReport.mockReturnValue(new Promise((resolve) => (done = resolve)))
+    await click('publish')
+    api.getReportTemplate.mockResolvedValueOnce(makeTemplateDetail({ id: 22, name: '报表22', version: 7 }))
+    await router.push('/reports/22/edit')
+    await flushPromises()
+    done(makeSavedReport({ visibility: 'ALL_USERS', version: 4 }))
+    await flushPromises()
+    expect(button('editor-visibility').text()).toBe('未发布')
+    await click('save')
+    expect(api.updateReport).toHaveBeenCalledWith(22, expect.objectContaining({ version: 7 }))
+  })
+
+  it('without the publication state there is no button, but a retry; a late answer does not undo a newer one', async () => {
+    api.getReport.mockRejectedValueOnce(new ApiError(500, { code: 'INTERNAL_ERROR', message: 'x' }))
+    await mountRoute('/reports/21/edit')
+    expect(has('publish')).toBe(false)
+    expect(has('publication-error')).toBe(true)
+    let late!: (r: Report) => void
+    api.getReport.mockReturnValueOnce(new Promise((resolve) => (late = resolve)))
+    await click('publication-retry')
+    expect(has('publication-error')).toBe(false)
+    api.updateReport.mockResolvedValueOnce(makeSavedReport({ visibility: 'ALL_USERS' }))
+    await click('save')
+    expect(button('editor-visibility').text()).toBe('已发布')
+    late(makeSavedReport({ visibility: 'UNPUBLISHED' }))
+    await flushPromises()
+    expect(button('editor-visibility').text()).toBe('已发布')
   })
 })
