@@ -94,6 +94,22 @@ class ReportController {
         return ResponseEntity.noContent().build();
     }
 
+    /** {@code publishReport}: the owner and ADMINs; requires datasource grants on all involved datasets. */
+    @EditorOrAdmin
+    @PostMapping(path = "/api/reports/{id}/publish", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ReportResponse publish(@PathVariable("id") long id, @Valid @RequestBody ReportRequests.VisibilityAction body,
+            @AuthenticationPrincipal CurrentUser user) {
+        return service.publish(id, body, user);
+    }
+
+    /** {@code unpublishReport}: the owner and ADMINs; requires no datasource grant. */
+    @EditorOrAdmin
+    @PostMapping(path = "/api/reports/{id}/unpublish", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ReportResponse unpublish(@PathVariable("id") long id, @Valid @RequestBody ReportRequests.VisibilityAction body,
+            @AuthenticationPrincipal CurrentUser user) {
+        return service.unpublish(id, body, user);
+    }
+
     /** {@code previewReport}: ADMIN and EDITOR; 200. */
     @EditorOrAdmin
     @PostMapping(path = "/api/reports/preview", consumes = MediaType.APPLICATION_JSON_VALUE)

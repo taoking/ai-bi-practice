@@ -59,6 +59,10 @@ class ReportAuditIT extends ReportHttp {
         MOVE("REPORT_UPDATED", "[\"template\"]"),
         /** Compared as stored: trimmed name, normal form of the template. */
         UPDATE_NOTHING("REPORT_UPDATED", "[]"),
+        PUBLISH("REPORT_PUBLISHED", null),
+        REPUBLISH("REPORT_PUBLISHED", null),
+        UNPUBLISH("REPORT_UNPUBLISHED", null),
+        REUNPUBLISH("REPORT_UNPUBLISHED", null),
         DELETE("REPORT_DELETED", null);
 
         final String action;
@@ -80,7 +84,33 @@ class ReportAuditIT extends ReportHttp {
                         test.update(test.report, test.name, template(test.dataset, "secret-other"), 0);
                 case MOVE -> test.update(test.report, test.name, template(test.otherDataset), 0);
                 case UPDATE_NOTHING -> test.update(test.report, " " + test.name + " ", template, 0);
+                case PUBLISH -> test.publishReport(test.report, 0);
+                case REPUBLISH -> {
+                    test.publish(test.report);
+                    yield test.publishReport(test.report, 0);
+                }
+                case UNPUBLISH -> {
+                    test.publish(test.report);
+                    yield test.unpublishReport(test.report, 0);
+                }
+                case REUNPUBLISH -> test.unpublishReport(test.report, 0);
                 case DELETE -> test.delete(test.report);
+            };
+        }
+
+        JsonNode expectedDetails(ReportAuditIT test) {
+            long datasetId = this == MOVE ? test.otherDataset.id() : test.dataset.id();
+            return switch (this) {
+                case PUBLISH -> JSON.readTree("{\"visibilityFrom\":\"UNPUBLISHED\",\"visibilityTo\":\"ALL_USERS\","
+                        + "\"datasetIds\":[" + datasetId + "]}");
+                case REPUBLISH -> JSON.readTree("{\"visibilityFrom\":\"ALL_USERS\",\"visibilityTo\":\"ALL_USERS\","
+                        + "\"datasetIds\":[" + datasetId + "]}");
+                case UNPUBLISH -> JSON.readTree(
+                        "{\"visibilityFrom\":\"ALL_USERS\",\"visibilityTo\":\"UNPUBLISHED\"}");
+                case REUNPUBLISH -> JSON.readTree(
+                        "{\"visibilityFrom\":\"UNPUBLISHED\",\"visibilityTo\":\"UNPUBLISHED\"}");
+                default -> JSON.readTree("{\"datasetIds\":[" + datasetId + "],\"cellCount\":2"
+                        + (changedFields == null ? "" : ",\"changedFields\":" + changedFields) + "}");
             };
         }
     }
@@ -88,10 +118,11 @@ class ReportAuditIT extends ReportHttp {
     @ParameterizedTest
     @EnumSource(Write.class)
     void aWriteLeavesOneRowWithoutAnythingOfTheTemplate(Write write, CapturedOutput output) throws Exception {
+        HttpRequest.Builder req = write.request(this);
         long rowsBefore = state().auditRows();
         int logStart = output.getAll().length();
 
-        HttpResponse<String> response = editor.send(write.request(this));
+        HttpResponse<String> response = editor.send(req);
 
         assertThat(response.statusCode()).as(response.body()).isBetween(200, 204);
         assertThat(state().auditRows()).isEqualTo(rowsBefore + 1);
@@ -101,27 +132,51 @@ class ReportAuditIT extends ReportHttp {
         assertThat(row).containsEntry("action", write.action).containsEntry("actor_id", editorId)
                 .containsEntry("target_type", "REPORT").containsEntry("target_id", target)
                 .containsEntry("target_name", write == Write.UPDATE_NAME ? name + "new" : name);
-        long datasetId = write == Write.MOVE ? otherDataset.id() : dataset.id();
-        JsonNode expected = JSON.readTree("{\"datasetIds\":[" + datasetId + "],\"cellCount\":2"
-                + (write.changedFields == null ? "" : ",\"changedFields\":" + write.changedFields) + "}");
-        assertThat(JSON.readTree(row.get("details").toString())).isEqualTo(expected);
+        assertThat(JSON.readTree(row.get("details").toString())).isEqualTo(write.expectedDetails(this));
         assertThat(row.toString()).doesNotContain("secret");
         assertThat(output.getAll().substring(logStart)).doesNotContain("secret-");
+    }
+
+    /** Publish records all involved datasets in ascending order, or an empty list for an empty template. */
+    @Test
+    void publishAuditRecordsAllDatasetIdsAscendingAndEmptyListForEmptyTemplate() throws Exception {
+        long minDs = Math.min(dataset.id(), otherDataset.id());
+        long maxDs = Math.max(dataset.id(), otherDataset.id());
+        jdbc.sql("INSERT INTO report_dataset (report_id, dataset_id) VALUES (?, ?)").params(report, otherDataset.id())
+                .update();
+
+        HttpResponse<String> multi = editor.send(publishReport(report, 0));
+        assertThat(multi.statusCode()).isEqualTo(200);
+        String multiDetails = jdbc.sql("SELECT details::text FROM audit_log WHERE request_id = ?")
+                .param(multi.headers().firstValue("X-Request-Id").orElseThrow()).query(String.class).single();
+        assertThat(JSON.readTree(multiDetails)).isEqualTo(JSON.readTree(
+                "{\"visibilityFrom\":\"UNPUBLISHED\",\"visibilityTo\":\"ALL_USERS\",\"datasetIds\":["
+                        + minDs + "," + maxDs + "]}"));
+
+        long emptyId = json(editor.send(create(uniqueName(), Map.of("templateVersion", 1, "rowCount", 1,
+                "columnCount", 1, "sources", List.of(), "cells", List.of()))), 201).get("id").asLong();
+        HttpResponse<String> emptyPub = editor.send(publishReport(emptyId, 0));
+        assertThat(emptyPub.statusCode()).isEqualTo(200);
+        String emptyDetails = jdbc.sql("SELECT details::text FROM audit_log WHERE request_id = ?")
+                .param(emptyPub.headers().firstValue("X-Request-Id").orElseThrow()).query(String.class).single();
+        assertThat(JSON.readTree(emptyDetails)).isEqualTo(JSON.readTree(
+                "{\"visibilityFrom\":\"UNPUBLISHED\",\"visibilityTo\":\"ALL_USERS\",\"datasetIds\":[]}"));
     }
 
     /** No change without its row: the audit row cannot be written, so nothing is. */
     @ParameterizedTest
     @EnumSource(Write.class)
     void aFailedAuditInsertRollsTheWriteBack(Write write, CapturedOutput output) throws Exception {
+        HttpRequest.Builder req = write.request(this);
         // NOT VALID: rows of earlier tests stay.
         jdbc.sql("ALTER TABLE audit_log ADD CONSTRAINT ck_test_reject CHECK (action NOT LIKE 'REPORT%') NOT VALID")
                 .update();
         int logStart = output.getAll().length();
 
-        assertRefused(editor, write.request(this), 500, "INTERNAL_ERROR");
+        assertRefused(editor, req, 500, "INTERNAL_ERROR");
 
         assertThat(output.getAll().substring(logStart)).doesNotContain("secret-", "report created id=",
-                "report updated id=", "report deleted id=");
+                "report updated id=", "report published id=", "report unpublished id=", "report deleted id=");
     }
 
     /** Two deletes wait behind an uncommitted rename: one deletes and records the new name, the other finds nothing. */

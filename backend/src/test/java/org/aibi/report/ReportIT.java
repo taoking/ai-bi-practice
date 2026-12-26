@@ -185,6 +185,108 @@ class ReportIT extends ReportHttp {
         json(admin.send(update(id, uniqueName(), template(openDataset()), 0)), 200);
     }
 
+    @Test
+    void publishAndUnpublishToggleVisibilityAndIncrementVersionEvenWhenUnchanged() throws Exception {
+        long editorId = insertUser(Role.EDITOR);
+        ApiClient editor = loginAs(editorId);
+        ApiClient viewer = loginAs(insertUser(Role.VIEWER));
+        ApiClient otherEditor = loginAs(insertUser(Role.EDITOR));
+        Dataset dataset = openDataset();
+        String name = uniqueName();
+        long id = createReport(name, dataset, editorId);
+
+        assertError(viewer.send(get(id)), 403, "REPORT_NOT_PUBLISHED");
+        assertError(otherEditor.send(get(id)), 403, "REPORT_NOT_PUBLISHED");
+
+        // UNPUBLISHED -> ALL_USERS (version 0 -> 1)
+        JsonNode published = json(editor.send(publishReport(id, 0)), 200);
+        assertThat(published.propertyNames()).containsExactlyInAnyOrderElementsOf(DETAIL_KEYS);
+        assertThat(published.get("visibility").asString()).isEqualTo("ALL_USERS");
+        assertThat(published.get("version").asLong()).isEqualTo(1);
+        assertThat(json(viewer.send(get(id)), 200)).isEqualTo(published);
+        assertThat(json(otherEditor.send(get(id)), 200)).isEqualTo(published);
+        assertThat(ids(json(viewer.send(request("/api/reports?q=" + name).GET()), 200))).containsExactly(id);
+
+        // Already ALL_USERS -> still checks version, increments version to 2
+        JsonNode republished = json(editor.send(publishReport(id, 1)), 200);
+        assertThat(republished.get("visibility").asString()).isEqualTo("ALL_USERS");
+        assertThat(republished.get("version").asLong()).isEqualTo(2);
+        assertThat(republished.get("updatedAt").asString()).isGreaterThanOrEqualTo(published.get("updatedAt").asString());
+
+        // ALL_USERS -> UNPUBLISHED (version 2 -> 3)
+        JsonNode unpublished = json(editor.send(unpublishReport(id, 2)), 200);
+        assertThat(unpublished.propertyNames()).containsExactlyInAnyOrderElementsOf(DETAIL_KEYS);
+        assertThat(unpublished.get("visibility").asString()).isEqualTo("UNPUBLISHED");
+        assertThat(unpublished.get("version").asLong()).isEqualTo(3);
+        assertError(viewer.send(get(id)), 403, "REPORT_NOT_PUBLISHED");
+        assertError(otherEditor.send(get(id)), 403, "REPORT_NOT_PUBLISHED");
+        assertThat(ids(json(viewer.send(request("/api/reports?q=" + name).GET()), 200))).isEmpty();
+        assertThat(json(editor.send(get(id)), 200)).isEqualTo(unpublished);
+
+        // Already UNPUBLISHED -> still checks version, increments version to 4
+        JsonNode reunpublished = json(editor.send(unpublishReport(id, 3)), 200);
+        assertThat(reunpublished.get("visibility").asString()).isEqualTo("UNPUBLISHED");
+        assertThat(reunpublished.get("version").asLong()).isEqualTo(4);
+
+        // Empty-template report (no datasets) can be published and unpublished too.
+        long emptyId = json(editor.send(create(uniqueName(), Map.of("templateVersion", 1, "rowCount", 1,
+                "columnCount", 1, "sources", List.of(), "cells", List.of()))), 201).get("id").asLong();
+        assertThat(json(editor.send(publishReport(emptyId, 0)), 200).get("visibility").asString())
+                .isEqualTo("ALL_USERS");
+        assertThat(json(editor.send(unpublishReport(emptyId, 1)), 200).get("visibility").asString())
+                .isEqualTo("UNPUBLISHED");
+    }
+
+    @Test
+    void publishAndUnpublishValidateRequestBodyAndRejectStaleVersionsAndConcurrentRaces() throws Exception {
+        Dataset dataset = openDataset();
+        long id = createReport(dataset, adminId);
+
+        for (String action : List.of("publish", "unpublish")) {
+            String path = "/api/reports/" + id + "/" + action;
+            JsonNode missingVer = assertRefused(admin, request(path).POST(body(Map.of())), 400, "VALIDATION_FAILED");
+            assertThat(missingVer.at("/fieldErrors/0/field").asString()).isEqualTo("version");
+            JsonNode negVer = assertRefused(admin, request(path).POST(body(Map.of("version", -1))),
+                    400, "VALIDATION_FAILED");
+            assertThat(negVer.at("/fieldErrors/0/field").asString()).isEqualTo("version");
+            assertRefused(admin, request(path).POST(HttpRequest.BodyPublishers.ofString("{")), 400, "BAD_REQUEST");
+            assertRefused(admin, request(path).setHeader("Content-Type", "text/plain").POST(body(Map.of("version", 0))),
+                    415, "UNSUPPORTED_MEDIA_TYPE");
+            assertRefused(admin, request("/api/reports/abc/" + action).POST(body(Map.of("version", 0))),
+                    400, "BAD_REQUEST");
+            assertThat(assertRefused(admin, request("/api/reports/" + MISSING + "/" + action)
+                    .POST(body(Map.of("version", 0))), 404, "NOT_FOUND").at("/details/resourceType").asString())
+                    .isEqualTo("REPORT");
+        }
+
+        // Stale versions -> 409 VERSION_CONFLICT with currentVersion.
+        json(admin.send(publishReport(id, 0)), 200);
+        assertThat(assertRefused(admin, publishReport(id, 0), 409, "VERSION_CONFLICT")
+                .at("/details/currentVersion").asLong()).isOne();
+        assertThat(assertRefused(admin, unpublishReport(id, 0), 409, "VERSION_CONFLICT")
+                .at("/details/currentVersion").asLong()).isOne();
+
+        // Concurrent race: unpublish waits for uncommitted update, then loses with 409 VERSION_CONFLICT.
+        ExecutorService requests = Executors.newSingleThreadExecutor();
+        try {
+            Future<HttpResponse<String>> late = new TransactionTemplate(transactionManager).execute(status -> {
+                jdbc.sql("UPDATE report SET name = ?, version = version + 1 WHERE id = ?").params(uniqueName(), id)
+                        .update();
+                Future<HttpResponse<String>> started = requests.submit(() -> admin.send(unpublishReport(id, 1)));
+                awaitLockWaiters(1);
+                return started;
+            });
+            JsonNode error = assertError(late.get(30, TimeUnit.SECONDS), 409, "VERSION_CONFLICT");
+            assertThat(error.at("/details/currentVersion").asLong()).isEqualTo(2);
+        } catch (Exception e) {
+            requests.shutdownNow();
+            throw e;
+        } finally {
+            requests.close();
+        }
+        assertThat(json(admin.send(get(id)), 200).get("visibility").asString()).isEqualTo("ALL_USERS");
+    }
+
     // ---- refused requests ------------------------------------------------------------------------------
 
     @Test
@@ -472,6 +574,36 @@ class ReportIT extends ReportHttp {
         assertThat(datasetsOf(id)).containsExactly(newDataset.id());
     }
 
+    /**
+     * Concurrent replacement of {@code report_dataset} between reading {@code report} and {@code report_dataset}
+     * must not skip the grant check in {@code publish()} (REPEATABLE READ snapshot consistency).
+     */
+    @Test
+    void publishKeepsRepeatableReadSnapshotAcrossConcurrentEditAndReleasesTransactionBeforeChecks() throws Exception {
+        Dataset oldDataset = insertDataset(insertDatasource("GRANTED"));
+        Dataset newDataset = openDataset();
+        long ownerId = insertUser(Role.EDITOR);
+        long id = createReport(oldDataset, ownerId);
+
+        AtomicInteger snapshotReads = new AtomicInteger();
+        AtomicInteger datasetChecksOutsideTx = new AtomicInteger();
+        ReportService service = serviceWithConcurrentWriteBeforeDatasetIds(snapshotReads, datasetChecksOutsideTx, () -> {
+            jdbc.sql("UPDATE report SET version = version + 1 WHERE id = ?").param(id).update();
+            jdbc.sql("DELETE FROM report_dataset WHERE report_id = ?").param(id).update();
+            jdbc.sql("INSERT INTO report_dataset (report_id, dataset_id) VALUES (?, ?)")
+                    .params(id, newDataset.id()).update();
+        });
+
+        ApiException refused = catchThrowableOfType(ApiException.class, () -> service.publish(id,
+                new ReportRequests.VisibilityAction(0L), new CurrentUser(ownerId, Role.EDITOR)));
+
+        assertThat(refused).isNotNull();
+        assertThat(refused.code()).isEqualTo(ErrorCode.DATASOURCE_NOT_GRANTED);
+        assertThat(snapshotReads.get()).isEqualTo(1);
+        assertThat(datasetChecksOutsideTx.get()).isGreaterThanOrEqualTo(1);
+        assertThat(datasetsOf(id)).containsExactly(newDataset.id());
+    }
+
     private ReportService serviceWithConcurrentWriteBeforeDatasetIds(AtomicInteger snapshotReads,
             AtomicInteger datasetChecksOutsideTx, Runnable concurrentWrite) {
         ReportQueries interceptingQueries = new ReportQueries(jdbc) {
@@ -482,11 +614,15 @@ class ReportIT extends ReportHttp {
                 assertThat(TransactionSynchronizationManager.isCurrentTransactionReadOnly()).isTrue();
                 assertThat(TransactionSynchronizationManager.getCurrentTransactionIsolationLevel())
                         .isEqualTo(TransactionDefinition.ISOLATION_REPEATABLE_READ);
-                try (ExecutorService concurrent = Executors.newSingleThreadExecutor()) {
+                ExecutorService concurrent = Executors.newSingleThreadExecutor();
+                try {
                     concurrent.submit(() -> new TransactionTemplate(transactionManager)
                             .executeWithoutResult(status -> concurrentWrite.run())).get(10, TimeUnit.SECONDS);
                 } catch (Exception e) {
+                    concurrent.shutdownNow();
                     throw new IllegalStateException("concurrent write failed", e);
+                } finally {
+                    concurrent.close();
                 }
                 return super.findDatasetIds(reportId);
             }
@@ -606,7 +742,8 @@ class ReportIT extends ReportHttp {
         assertThat(page.get("total").asInt()).isOne();
         for (long report : List.of(unpublished, published)) {
             for (HttpRequest.Builder request : List.of(getTemplate(report),
-                    update(report, uniqueName(), template(dataset), 0), delete(report))) {
+                    update(report, uniqueName(), template(dataset), 0), delete(report),
+                    publishReport(report, 0), unpublishReport(report, 0))) {
                 assertRefused(owner, request, 403, "FORBIDDEN");
             }
         }
@@ -614,9 +751,9 @@ class ReportIT extends ReportHttp {
 
     // ---- who may do what ----------------------------------------------------------------------------------
 
-    /** PRD §2.3, cases 1 to 5, for the writes and for reading the template. */
+    /** PRD §2.3, cases 1 to 5, for the writes, publish/unpublish, and reading the template. */
     @ParameterizedTest
-    @CsvSource({"PUT", "DELETE", "GET"})
+    @CsvSource({"PUT", "DELETE", "GET", "PUBLISH", "UNPUBLISH"})
     void onlyTheOwnerAndAdministrators(String method) throws Exception {
         Dataset dataset = openDataset();
         long ownerId = insertUser(Role.EDITOR);
@@ -624,6 +761,8 @@ class ReportIT extends ReportHttp {
         HttpRequest.Builder request = switch (method) {
             case "PUT" -> update(id, uniqueName(), template(dataset), 0);
             case "DELETE" -> delete(id);
+            case "PUBLISH" -> publishReport(id, 0);
+            case "UNPUBLISH" -> unpublishReport(id, 0);
             default -> getTemplate(id);
         };
         ApiClient viewer = loginAs(insertUser(Role.VIEWER));
@@ -638,16 +777,22 @@ class ReportIT extends ReportHttp {
         publish(id);
         assertRefused(viewer, request, 403, "FORBIDDEN");
         assertRefused(otherEditor, request, 403, "FORBIDDEN");
-        assertRefused(otherEditor, update(MISSING, uniqueName(), template(dataset), 0), 404, "NOT_FOUND");
+        assertRefused(otherEditor, switch (method) {
+            case "PUBLISH" -> publishReport(MISSING, 0);
+            case "UNPUBLISH" -> unpublishReport(MISSING, 0);
+            default -> update(MISSING, uniqueName(), template(dataset), 0);
+        }, 404, "NOT_FOUND");
 
         assertThat(loginAs(ownerId).send(request).statusCode()).isIn(200, 204);
         long another = createReport(dataset, ownerId);
         assertThat(admin.send(switch (method) {
             case "PUT" -> update(another, uniqueName(), template(dataset), 0);
             case "DELETE" -> delete(another);
+            case "PUBLISH" -> publishReport(another, 0);
+            case "UNPUBLISH" -> unpublishReport(another, 0);
             default -> getTemplate(another);
         }).statusCode()).isIn(200, 204);
-        if (method.equals("PUT")) {
+        if (method.equals("PUT") || method.equals("PUBLISH") || method.equals("UNPUBLISH")) {
             assertThat(jdbc.sql("SELECT owner_id FROM report WHERE id = ?").param(another).query(Long.class).single())
                     .isEqualTo(ownerId);
         }

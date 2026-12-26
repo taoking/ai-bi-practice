@@ -470,17 +470,33 @@ class ReportRenderIT extends ReportHttp {
         // ADMIN can render another user's unpublished report.
         assertThat(json(admin.send(render(reportId)), 200).at("/cells/0/value").asString()).isEqualTo("ok");
 
-        // Publish -> VIEWER, other EDITOR and revoked owner can all render!
-        publish(reportId);
+        // Publish via real API (owner needs grant first) -> VIEWER, ungranted EDITOR and revoked owner can all render!
+        assertError(owner.send(publishReport(reportId, 0)), 403, "DATASOURCE_NOT_GRANTED");
+        insertGrant(sales.datasourceId(), ownerId);
+        assertThat(json(owner.send(publishReport(reportId, 0)), 200).get("visibility").asString())
+                .isEqualTo("ALL_USERS");
+        revokeGrants(ownerId);
         assertThat(json(viewer.send(render(reportId)), 200).at("/cells/0/value").asString()).isEqualTo("ok");
         assertThat(json(otherEditor.send(render(reportId)), 200).at("/cells/0/value").asString()).isEqualTo("ok");
         assertThat(json(owner.send(render(reportId)), 200).at("/cells/0/value").asString()).isEqualTo("ok");
+
+        // Unpublish via real API (revoked owner needs no grant) -> VIEWER & other EDITOR lose access, revoked owner
+        // is refused with DATASOURCE_NOT_GRANTED again!
+        assertThat(json(owner.send(unpublishReport(reportId, 1)), 200).get("visibility").asString())
+                .isEqualTo("UNPUBLISHED");
+        assertError(viewer.send(render(reportId)), 403, "REPORT_NOT_PUBLISHED");
+        assertError(otherEditor.send(render(reportId)), 403, "REPORT_NOT_PUBLISHED");
+        assertError(owner.send(render(reportId)), 403, "DATASOURCE_NOT_GRANTED");
+        // Re-publish as ADMIN so subsequent bad-request check works.
+        assertThat(json(admin.send(publishReport(reportId, 2)), 200).get("visibility").asString())
+                .isEqualTo("ALL_USERS");
 
         // Bad request body on render -> 400 BAD_REQUEST.
         assertError(admin.send(request("/api/reports/" + reportId + "/render")
                 .POST(HttpRequest.BodyPublishers.ofString("[]"))), 400, "BAD_REQUEST");
 
-        // Database execution error (division by zero on a SQL dataset) -> genericErrors=true masks for VIEWER & revoked owner.
+        // Database execution error (division by zero on a SQL dataset) -> genericErrors=true masks for VIEWER,
+        // non-owner EDITOR (even with grant), and revoked owner.
         long sqlDatasetId = jdbc.sql("""
                 INSERT INTO dataset (name, kind, datasource_id, sql_text, owner_id, created_at, updated_at)
                 VALUES (?, 'SQL', ?, 'SELECT 1 / 0 AS boom', ?, now(), now()) RETURNING id""")
@@ -496,17 +512,33 @@ class ReportRenderIT extends ReportHttp {
                         "content", Map.of("type", "AGGREGATE", "sourceId", "s1",
                                 "fieldId", boomFieldId, "aggregation", "SUM"))));
         long boomReportId = json(admin.send(create(uniqueName(), boomTpl)), 201).get("id").asLong();
-        jdbc.sql("UPDATE report SET owner_id = ?, visibility = 'ALL_USERS' WHERE id = ?")
-                .params(ownerId, boomReportId).update();
+        jdbc.sql("UPDATE report SET owner_id = ? WHERE id = ?").params(ownerId, boomReportId).update();
+        json(admin.send(publishReport(boomReportId, 0)), 200);
 
         // ADMIN gets dbCode 22012.
         JsonNode adminDbErr = assertError(admin.send(render(boomReportId)), 502, "QUERY_FAILED");
         assertThat(adminDbErr.at("/details/dbCode").asString()).isEqualTo("22012");
 
-        // VIEWER and revoked owner get fixed report viewer message with no details.
-        for (ApiClient masked : List.of(viewer, owner)) {
+        // VIEWER, non-owner EDITOR (without and with grant), and revoked owner get fixed report viewer message with no details.
+        for (ApiClient masked : List.of(viewer, otherEditor, owner)) {
             JsonNode err = assertError(masked.send(render(boomReportId)), 502, "QUERY_FAILED");
             assertThat(err.get("message").asString()).isEqualTo("报表取数失败，请联系报表所有者");
+            assertThat(err.has("details")).isFalse();
+        }
+        insertGrant(sales.datasourceId(), otherEditorId);
+        JsonNode grantedOtherEditorDbErr = assertError(otherEditor.send(render(boomReportId)), 502, "QUERY_FAILED");
+        assertThat(grantedOtherEditorDbErr.get("message").asString()).isEqualTo("报表取数失败，请联系报表所有者");
+        assertThat(grantedOtherEditorDbErr.has("details")).isFalse();
+
+        // Stored SQL validation error (SQL_PARSE_ERROR) -> ADMIN sees line/column details, VIEWER / non-owner EDITOR /
+        // revoked owner get fixed message with no details.
+        jdbc.sql("UPDATE dataset SET sql_text = 'SELECT FROM' WHERE id = ?")
+                .param(sqlDatasetId).update();
+        JsonNode adminSqlErr = assertError(admin.send(render(boomReportId)), 422, "SQL_PARSE_ERROR");
+        assertThat(adminSqlErr.at("/details/line").asInt()).isPositive();
+        for (ApiClient masked : List.of(viewer, otherEditor, owner)) {
+            JsonNode err = assertError(masked.send(render(boomReportId)), 422, "SQL_PARSE_ERROR");
+            assertThat(err.get("message").asString()).isEqualTo("SQL 数据集的查询语句没有通过安全校验，请联系管理员处理");
             assertThat(err.has("details")).isFalse();
         }
     }

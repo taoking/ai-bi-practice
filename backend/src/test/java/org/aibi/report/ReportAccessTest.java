@@ -8,6 +8,8 @@ import static org.mockito.Mockito.when;
 import java.util.List;
 import java.util.Set;
 
+import org.aibi.common.reference.ResourceRef;
+import org.aibi.common.reference.ResourceType;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.Role;
 import org.aibi.dataset.api.DatasetDirectory;
@@ -34,6 +36,48 @@ class ReportAccessTest {
             "VIEWER, true,  ALL_USERS,   true"})
     void canSee(Role role, boolean owner, ReportVisibility visibility, boolean expected) {
         assertThat(ReportAccess.canSee(new CurrentUser(7, role), visibility, owner ? 7 : 8)).isEqualTo(expected);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "ADMIN,  false, UNPUBLISHED, true",
+            "ADMIN,  true,  UNPUBLISHED, true",
+            "EDITOR, false, UNPUBLISHED, false",
+            "EDITOR, true,  UNPUBLISHED, true",
+            "VIEWER, false, UNPUBLISHED, false",
+            "VIEWER, true,  UNPUBLISHED, false",
+            "ADMIN,  false, ALL_USERS,   true",
+            "ADMIN,  true,  ALL_USERS,   true",
+            "EDITOR, false, ALL_USERS,   true",
+            "EDITOR, true,  ALL_USERS,   true",
+            "VIEWER, false, ALL_USERS,   true",
+            "VIEWER, true,  ALL_USERS,   true"})
+    void toResourceRefMasksInvisibleReportsWithoutLeakingStatus(Role role, boolean owner, ReportVisibility visibility,
+            boolean expectedAccessible) {
+        long ownerId = owner ? 7 : 8;
+        ResourceRef ref = ReportAccess.toResourceRef(new CurrentUser(7, role), 42L, "机密财务报表", visibility, ownerId,
+                "所有者姓名");
+
+        assertThat(ref.type()).isEqualTo(ResourceType.REPORT);
+        assertThat(ref.id()).isEqualTo(42L);
+        assertThat(ref.ownerId()).isEqualTo(ownerId);
+        assertThat(ref.ownerName()).isEqualTo("所有者姓名");
+        assertThat(ref.accessible()).isEqualTo(expectedAccessible);
+        if (expectedAccessible) {
+            assertThat(ref.name()).isEqualTo("机密财务报表");
+        } else {
+            assertThat(ref.name()).isEqualTo("（无权查看的报表）");
+            assertThat(ref.name()).doesNotContain("机密", "未发布");
+        }
+    }
+
+    @Test
+    void toResourceRefNormalizesNullOwnerNameToEmptyString() {
+        ResourceRef ref = ReportAccess.toResourceRef(new CurrentUser(7, Role.EDITOR), 9L, "Draft",
+                ReportVisibility.UNPUBLISHED, 8L, null);
+        assertThat(ref.ownerName()).isEmpty();
+        assertThat(ref.accessible()).isFalse();
+        assertThat(ref.name()).isEqualTo(ReportAccess.MASKED_NAME);
     }
 
     @Test
