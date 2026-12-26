@@ -47,18 +47,21 @@ class ReportRendererTest {
     private static final Parents PARENTS = Parents.resolve(TODAY);
     private static final QueryContext CONTEXT = QueryContext.ofReport(1, Role.ADMIN, QueryEntry.REPORT_PREVIEW, null);
 
-    /** The last microsecond of June 30 in Shanghai; a second later at every further reading. */
-    private final TickingClock clock = new TickingClock(Instant.parse("2026-06-30T15:59:59.999999Z"));
+    /**
+     * The last microsecond of June 30 in New York, already July 1 in UTC, so that a "today" in UTC fails here; a second
+     * later at every further reading.
+     */
+    private final TickingClock clock = new TickingClock(Instant.parse("2026-07-01T03:59:59.999999Z"));
     private final ExcelExporter exporter = mock(ExcelExporter.class);
     private final ReportRenderer renderer = new ReportRenderer(mock(QueryService.class), new ReportSlots(1, 1, 5),
-            new ReportProperties(100_000, 1, 1), clock, new ServerTimeZone(ZoneId.of("Asia/Shanghai")), exporter);
+            new ReportProperties(100_000, 1, 1), clock, new ServerTimeZone(ZoneId.of("America/New_York")), exporter);
 
     @Test
     void theDefaultDateAndTheQueryTimeComeFromOneReadingOfTheClock() {
         ReportResult result = renderer.render(TODAY, PARENTS, Map.of(), null, CONTEXT, false);
 
         assertThat(result.cells().getFirst().value()).isEqualTo("2026-06-30 ~ 2026-06-30");
-        assertThat(result.generatedAt()).isEqualTo(Instant.parse("2026-06-30T15:59:59.999999Z"));
+        assertThat(result.generatedAt()).isEqualTo(Instant.parse("2026-07-01T03:59:59.999999Z"));
         assertThat(clock.readings).hasValue(1);
     }
 
@@ -72,7 +75,7 @@ class ReportRendererTest {
         verify(exporter).exportXlsx(sheet.capture());
         assertThat(sheet.getValue().cells().getFirst().value()).isEqualTo("2026-06-30 ~ 2026-06-30");
         assertThat(sheet.getValue().footerLines())
-                .containsExactly("取数时间：2026-06-30 23:59:59（Asia/Shanghai，UTC+08:00）");
+                .containsExactly("取数时间：2026-06-30 23:59:59（America/New_York，UTC-04:00）");
         assertThat(clock.readings).hasValue(1);
     }
 
