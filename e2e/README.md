@@ -75,6 +75,19 @@ E2E_PIVOT_SAMPLES=40 npm test -- --project=chromium tests/pivot.spec.ts --grep "
 
 表格单元格的高亮看 `aria-pressed`，不比截图。
 
+## 报表（`report-*`）
+
+| 文件 | 内容 |
+|---|---|
+| `support/report.ts` | T1 的契约样例、接口建报表、读页面表格、设计页的基本操作（#538） |
+| `support/reportCases.ts` | 把 `docs/03-设计/report-samples/` 的模板换成真实数据集和字段 ID（`onDatasets()`），发布、查看、导出接口，以及期望值 |
+| `support/reportDesigner.ts` | 参数、交叉表、合并、列宽、数字格式的页面操作，查看页的查询和下载 |
+| `support/xlsx.ts` | 解析导出的 `.xlsx`：直接读里面的 XML，核对类型、数字格式、`quotePrefix`、合并区、列宽，文件里有公式、链接或宏就失败 |
+
+- 期望值由 `expectedT1()`、`expectedT2()` 等在 `sample-pg` 里另跑 SQL 得到，不从报表接口取。三库数据相同由 `sample-data/verify.py` 保证，所以 MySQL、MariaDB 的报表也和它比。
+- `readT1()`、`readT2()` 把页面表格或文件还原成数据，顺带核对版式（合并、“小计”“总计”的位置、空城市在最后）。中文的排序三库不同，所以按城市、区域的名字比，不比顺序。
+- 解析 `.xlsx` 只用 `fflate`（解压）和 `fast-xml-parser`。不用现成的表格库：它们不给 `quotePrefix`，也分不清“文字 `=1+1`”和公式缓存值。
+
 ## 安全规则（`scripts/env.sh`）
 
 - 项目名不匹配上面的正则 → 退出码 2，不执行任何 docker 命令。

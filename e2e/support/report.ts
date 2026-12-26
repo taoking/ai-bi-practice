@@ -81,6 +81,18 @@ export interface ReportFilterDto {
   fieldId: number
   operator: string
   values?: (string | number | boolean)[]
+  parameterId?: string
+  dateOffset?: { unit: 'DAY' | 'MONTH' | 'YEAR'; amount: number }
+}
+
+export interface ReportParameterDto {
+  id: string
+  name: string
+  type: 'SINGLE_SELECT' | 'MULTI_SELECT' | 'DATE_RANGE' | 'MONTH'
+  valueType?: 'STRING' | 'INTEGER' | 'DECIMAL' | 'BOOLEAN'
+  required?: boolean
+  optionSource?: { datasetId: number; fieldId: number }
+  defaultValue?: { mode: 'FIXED'; value: unknown } | { mode: 'RELATIVE'; preset: string }
 }
 
 export interface ReportSourceDto {
@@ -90,8 +102,10 @@ export interface ReportSourceDto {
   filters?: ReportFilterDto[]
 }
 
+export type ReportTextPartDto = { type: 'LITERAL'; text: string } | { type: 'PARAMETER'; parameterId: string }
+
 export type ReportCellContentDto =
-  | { type: 'TEXT'; text: string }
+  | { type: 'TEXT'; text: string; parts?: ReportTextPartDto[] }
   | { type: 'GROUP'; sourceId: string; fieldId: number; timeGrain?: string; direction?: 'ASC' | 'DESC' }
   | { type: 'DETAIL'; sourceId: string; fieldId: number; sorts: { fieldId: number; direction: 'ASC' | 'DESC' }[] }
   | { type: 'VALUE'; sourceId: string; fieldId: number }
@@ -101,8 +115,12 @@ export interface ReportCellDto {
   id: string
   row: number
   column: number
-  expand?: 'DOWN'
+  rowSpan?: number
+  columnSpan?: number
+  expand?: 'DOWN' | 'RIGHT'
   leftParent?: ReportParentDto
+  upParent?: ReportParentDto
+  style?: { numberFormat?: { type: string; decimals?: number; grouping?: boolean }; align?: string }
   content: ReportCellContentDto
 }
 
@@ -110,6 +128,8 @@ export interface ReportTemplateDto {
   templateVersion: 1
   rowCount: number
   columnCount: number
+  columnWidths?: { column: number; width: number }[]
+  parameters?: ReportParameterDto[]
   sources: ReportSourceDto[]
   cells: ReportCellDto[]
 }
@@ -125,6 +145,7 @@ export interface ReportTemplateDetailDto {
 export interface ReportResultDto {
   rowCount: number
   columnCount: number
+  columnWidths?: (number | null)[]
   cells: {
     row: number
     column: number
@@ -133,7 +154,7 @@ export interface ReportResultDto {
     value: string | number | boolean | null
     style: number
   }[]
-  styles: { dataType: string; timeGrain?: string }[]
+  styles: { dataType: string; timeGrain?: string; numberFormat?: { type: string; decimals?: number }; align?: string }[]
   notices: { code: string; message: string }[]
   generatedAt: string
 }
@@ -386,15 +407,25 @@ export async function readReportTable(scope: Page | Locator): Promise<RenderedRe
     return { rowCount: trs.length, columnCount: maxCol, cells }
   })
 
+  return tableOf(raw.rowCount, raw.columnCount, raw.cells)
+}
+
+/** Same shape for what the page shows, what the API returns and what a file holds. */
+export function tableOf(rowCount: number, columnCount: number, cells: RenderedCell[]): RenderedReportTable {
   const anchors = new Map<string, RenderedCell>()
-  const matrix: (string | null)[][] = Array.from({ length: raw.rowCount }, () =>
-    Array.from({ length: raw.columnCount }, () => null),
+  const matrix: (string | null)[][] = Array.from({ length: rowCount }, () =>
+    Array.from({ length: columnCount }, () => null),
   )
-  for (const cell of raw.cells) {
+  for (const cell of cells) {
     anchors.set(`${cell.row}:${cell.col}`, cell)
     matrix[cell.row - 1][cell.col - 1] = cell.text
   }
-  return { rowCount: raw.rowCount, columnCount: raw.columnCount, anchors, matrix }
+  return { rowCount, columnCount, anchors, matrix }
+}
+
+/** `3` → `C` */
+export function columnName(column: number): string {
+  return column > 26 ? columnName(Math.floor((column - 1) / 26)) + columnName(((column - 1) % 26) + 1) : String.fromCharCode(64 + column)
 }
 
 export interface T1DetailRow {
@@ -513,7 +544,7 @@ export async function setGridTextCell(page: Page, coord: string, text: string): 
   await expect(page.locator(`[data-testid="report-design-table"] td[data-coord="${coord}"] [data-test="cell-text"]`)).toHaveText(text)
 }
 
-async function pickVisibleOption(page: Page, locator: Locator): Promise<void> {
+export async function pickVisibleOption(page: Page, locator: Locator): Promise<void> {
   await expect(locator).toBeVisible()
   await locator.click()
 }

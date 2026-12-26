@@ -4,7 +4,7 @@ import type { Api, Role } from './api'
 import { metadbSql } from './env'
 
 export const AUDIT_LOGS = '/api/audit-logs'
-export type AuditTargetType = 'USER' | 'DATASOURCE' | 'DATASET' | 'CHART' | 'DASHBOARD'
+export type AuditTargetType = 'USER' | 'DATASOURCE' | 'DATASET' | 'CHART' | 'DASHBOARD' | 'REPORT'
 
 export interface AuditLogDto {
   id: number
