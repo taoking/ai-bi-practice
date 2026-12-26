@@ -2692,7 +2692,7 @@ export interface components {
             rowCount: number;
             columnCount: number;
             /**
-             * @description 报表参数列表，最多 10 个。规范化时未填补成 `[]`。
+             * @description 报表参数列表，最多 10 个。没有参数时，规范化后和响应里都不带这个字段，等同 `[]`。
              * @default []
              */
             parameters?: components["schemas"]["ReportParameter"][];
