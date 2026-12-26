@@ -55,12 +55,18 @@ public final class ApiClient {
 
     /** Sends with cookies; adds {@code X-XSRF-TOKEN} to non-GET requests unless the test set it. */
     public HttpResponse<String> send(HttpRequest.Builder builder) throws IOException, InterruptedException {
+        return send(builder, HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** {@link #send(HttpRequest.Builder)} for a body that is not text. */
+    public <T> HttpResponse<T> send(HttpRequest.Builder builder, HttpResponse.BodyHandler<T> bodyHandler)
+            throws IOException, InterruptedException {
         HttpRequest request = builder.build();
         Optional<String> token = cookie(CSRF_COOKIE);
         if (!"GET".equals(request.method()) && token.isPresent() && request.headers().firstValue(CSRF_HEADER).isEmpty()) {
             request = HttpRequest.newBuilder(request, (name, value) -> true).header(CSRF_HEADER, token.get()).build();
         }
-        return http.send(request, HttpResponse.BodyHandlers.ofString());
+        return http.send(request, bodyHandler);
     }
 
     /** Sends exactly what the builder holds, without adding a CSRF header. */

@@ -15,6 +15,8 @@ public enum QueryEntry {
     REPORT_PREVIEW,
     /** A published report. */
     REPORT_DATA,
+    /** The Excel file of a published report. */
+    REPORT_EXPORT,
     /** Parameter option values of a published report. */
     REPORT_PARAMETER_VALUES
 }

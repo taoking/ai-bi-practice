@@ -102,8 +102,7 @@ class DatasourceAccessCoverageIT {
      * Compared with the contract like the others (架构 §2.15.8, §2.15.9). The issue that adds the endpoint moves it from
      * here to the decisions; {@link #notYetImplementedEndpointsAreReallyMissing} fails until it does.
      */
-    private static final Map<String, NotYet> NOT_YET = Map.of(
-            "POST /api/reports/{id}/export", new NotYet(Access.REQUIRED_UNLESS_PUBLISHED, "#562"));
+    private static final Map<String, NotYet> NOT_YET = Map.of();
 
     /** Not API operations and not in openapi.yaml, and why. */
     private static final Map<String, String> EXEMPT = Map.of(
@@ -223,6 +222,9 @@ class DatasourceAccessCoverageIT {
                 test -> Sample.with(Map.of("version", 0), test.own("report", test.createReport()))),
 
         RENDER_REPORT("POST /api/reports/{id}/render", Access.REQUIRED_UNLESS_PUBLISHED,
+                test -> Sample.with(Map.of(), test.own("report", test.createQueriedReport())),
+                test -> Sample.with(Map.of(), test.publishReport(test.createQueriedReport()))),
+        EXPORT_REPORT("POST /api/reports/{id}/export", Access.REQUIRED_UNLESS_PUBLISHED,
                 test -> Sample.with(Map.of(), test.own("report", test.createQueriedReport())),
                 test -> Sample.with(Map.of(), test.publishReport(test.createQueriedReport()))),
         LIST_REPORT_PARAMETER_VALUES("GET /api/reports/{id}/parameters/{parameterId}/values",
@@ -382,6 +384,12 @@ class DatasourceAccessCoverageIT {
                     .isBetween(200, 204);
             assertThat(withPublished.statusCode()).as("published with a grant: " + withPublished.body())
                     .isEqualTo(200);
+            if (checked == Checked.EXPORT_REPORT) {
+                // Files, not JSON. ReportExportIT compares what is in them.
+                assertThat(List.of(withoutPublished, withUnpublished, withPublished))
+                        .allSatisfy(file -> assertThat(file.body()).startsWith("PK"));
+                return;
+            }
             assertThat(withoutGeneratedAt(withoutPublished.body()))
                     .isNotEmpty()
                     .isEqualTo(withoutGeneratedAt(withPublished.body()));

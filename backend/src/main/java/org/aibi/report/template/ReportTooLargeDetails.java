@@ -41,4 +41,11 @@ public record ReportTooLargeDetails(Limit limit, long max, String sourceId, Inte
     public static ApiException exception(Limit limit, long max, String sourceId, String message) {
         return new ApiException(ErrorCode.REPORT_TOO_LARGE, message, new ReportTooLargeDetails(limit, max, sourceId));
     }
+
+    /** 422 {@code REPORT_TOO_LARGE} for the text of one result cell ({@link Limit#CELL_TEXT_LENGTH}). */
+    public static ApiException cellTextLength(int max, int row, int column) {
+        return new ApiException(ErrorCode.REPORT_TOO_LARGE,
+                "结果第 " + row + " 行第 " + column + " 列的文字超过 Excel 单格 " + max + " 个字符的上限，请缩短内容后再导出",
+                new ReportTooLargeDetails(Limit.CELL_TEXT_LENGTH, max, null, row, column));
+    }
 }

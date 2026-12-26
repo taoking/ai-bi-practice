@@ -12,6 +12,8 @@ import org.aibi.common.web.PageResult;
 import org.aibi.common.web.SortWhitelist;
 import org.aibi.query.result.FieldValues;
 import org.aibi.report.render.ReportResult;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -33,6 +35,8 @@ import jakarta.validation.constraints.Positive;
 /** {@code /api/reports/**} (openapi tag {@code reports}, PRD US-96, US-97). */
 @RestController
 class ReportController {
+
+    static final String XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
     private final ReportService service;
 
@@ -125,6 +129,16 @@ class ReportController {
     ReportResult render(@PathVariable("id") long id, @Valid @RequestBody ReportRequests.Render body,
             @AuthenticationPrincipal CurrentUser user) {
         return service.render(id, body.parameters(), user);
+    }
+
+    /** {@code exportReport}: whoever may {@link #render}; an {@code .xlsx} file, errors are JSON as everywhere. */
+    @AnyRole
+    @PostMapping(path = "/api/reports/{id}/export", consumes = MediaType.APPLICATION_JSON_VALUE, produces = XLSX)
+    ResponseEntity<byte[]> export(@PathVariable("id") long id, @Valid @RequestBody ReportRequests.Render body,
+            @AuthenticationPrincipal CurrentUser user) {
+        ReportService.ReportFile file = service.export(id, body.parameters(), user);
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(XLSX)).cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.CONTENT_DISPOSITION, file.contentDisposition()).body(file.content());
     }
 
     /** {@code listReportParameterValues}: distinct non-null option values of a report parameter; 200. */
