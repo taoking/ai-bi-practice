@@ -159,7 +159,7 @@ function onCellChange(cellId: string): void {
       <p
         v-if="info?.autoSource === 'bound'"
         class="parent-editor__hint"
-        :data-test="testId('auto-parent-bound-hint')"
+        :data-test="axis === 'left' ? 'auto-parent-right-bound-hint' : 'up-auto-parent-below-bound-hint'"
       >
         文字格自动跟随{{ words.nextTo }}最近绑定格的{{ label }}（模板仍保存为自动）。
       </p>

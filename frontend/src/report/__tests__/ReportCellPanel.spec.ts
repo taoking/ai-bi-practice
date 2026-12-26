@@ -70,7 +70,7 @@ describe('ReportCellPanel (#537)', () => {
     mountCellPanel(template, { row: 4, column: 2 })
     expect(wrapper.get('[data-test="auto-parent-info"]').text()).toContain('A3')
     expect(wrapper.get('[data-test="auto-parent-info"]').text()).toContain('城市')
-    expect(wrapper.find('[data-test="auto-parent-bound-hint"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="auto-parent-right-bound-hint"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="text-once-warning"]').exists()).toBe(false)
 
     wrapper.unmount()
