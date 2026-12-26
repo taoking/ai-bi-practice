@@ -20,6 +20,17 @@ public record ReportRows(List<LevelRows> levels, Map<String, Object[]> groupValu
         groupValues = Collections.unmodifiableMap(new LinkedHashMap<>(groupValues));
     }
 
+    /**
+     * Renumbers {@code groupKey} by value, for an owner of the group in another datasource (架构 §2.6.7): its groups
+     * keep their numbers, those only found here come after them. Not implemented until #589; nothing calls it.
+     *
+     * @param ownerValues the owner's {@code groupValues} of {@code groupKey}
+     * @param sourceKey   of these rows, only for {@link ReportKeyDetails}
+     */
+    public ReportRows alignedByValue(String groupKey, Object[] ownerValues, String sourceKey) {
+        throw new UnsupportedOperationException("aligning the sources of a report is not implemented yet (#589)");
+    }
+
     /** @param rows sorted by their numbers; the rows of a detail level then as it asked for */
     public record LevelRows(List<Row> rows) {
 

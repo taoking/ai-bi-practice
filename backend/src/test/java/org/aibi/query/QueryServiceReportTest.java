@@ -49,6 +49,9 @@ import org.aibi.query.policy.QueryPolicy;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.request.ReportQuery;
+import org.aibi.query.request.ReportSourcesQuery;
+import org.aibi.query.request.ReportSourcesQuery.Alignment;
+import org.aibi.query.request.ReportSourcesQuery.SourceQuery;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.ReportRows;
 import org.aibi.query.spec.FilterOperator;
@@ -351,5 +354,59 @@ class QueryServiceReportTest {
         verifyNoInteractions(executor);
         assertThat(logLine(output, "query.failed")).contains("error=IllegalStateException sqlState= paramCount=0"
                 + " sqlLength=0 sqlSha256=- statementIndex=2 reportId=501");
+    }
+
+    // ---- several sources (#589 implements them) ----------------------------------------------------------------------
+
+    @Test
+    void oneSourceWithoutAlignmentsIsReadAsBefore() {
+        ReportRows rows = rows(1, 1, 1);
+        executorStopsAt(0, rows);
+        QueryService service = service();
+
+        Map<String, ReportRows> bySource = service.runReport(new ReportSourcesQuery(
+                List.of(new SourceQuery("s1", request(TABLE_DATASET))), List.of(), service.reportTimeBudget()), CTX);
+
+        assertThat(bySource).containsOnlyKeys("s1");
+        assertThat(bySource.get("s1")).isSameAs(rows);
+    }
+
+    @Test
+    void severalSourcesAndAlignmentsAreRefusedBeforeAnythingIsRead() {
+        List<SourceQuery> sources = List.of(new SourceQuery("s1", request(TABLE_DATASET)),
+                new SourceQuery("s2", request(TABLE_DATASET)));
+        QueryService service = service();
+
+        for (List<Alignment> alignments : List.of(List.<Alignment>of(),
+                List.of(new Alignment("a3", "s1", List.of("s2"))))) {
+            ReportSourcesQuery request = new ReportSourcesQuery(sources, alignments, service.reportTimeBudget());
+            assertThatThrownBy(() -> service.runReport(request, CTX)).isInstanceOf(UnsupportedOperationException.class);
+        }
+        verifyNoInteractions(datasets, catalog, executor);
+    }
+
+    @Test
+    void sourcesOfAnotherEntryThanTheContextAreABug() {
+        ReportQuery preview = request(QueryEntry.REPORT_PREVIEW, TABLE_DATASET, false);
+        QueryService service = service();
+        ReportSourcesQuery request = new ReportSourcesQuery(List.of(new SourceQuery("s1", preview)), List.of(),
+                service.reportTimeBudget());
+
+        assertThatThrownBy(() -> service.runReport(request, CTX)).isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(datasets, catalog, executor);
+    }
+
+    @Test
+    void theBudgetOfAReportIsTheQueryTimeoutAndNewEachTime() {
+        QueryService service = service();
+        service.reportTimeBudget().spend(Duration.ofSeconds(5));
+
+        assertThat(service.reportTimeBudget().remaining()).isEqualTo(Duration.ofSeconds(17));
+    }
+
+    @Test
+    void renumberingByValueIsNotThereYet() {
+        assertThatThrownBy(() -> rows(1).alignedByValue("a3", new Object[] {"x"}, "s2"))
+                .isInstanceOf(UnsupportedOperationException.class);
     }
 }

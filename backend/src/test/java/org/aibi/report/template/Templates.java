@@ -7,10 +7,13 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.aibi.common.error.ApiException;
@@ -32,10 +35,21 @@ public final class Templates {
     static final JsonMapper JSON = JsonMapper.builder().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
     private static final Path SAMPLES = Path.of("..", "docs", "03-设计", "report-samples");
 
+    private static final int SPRINT = 3;
+    /** Grows with #588 ({@code FORMULA}) and #590 ({@code LINKS}). */
+    private static final Set<Feature> IMPLEMENTED = EnumSet.noneOf(Feature.class);
+
     private Templates() {
     }
 
-    public record Sample(String name, int availableFrom, JsonNode expect, ObjectNode template) {
+    /** What a sample may name in {@code requires}. */
+    public enum Feature { LINKS, FORMULA }
+
+    public record Sample(String name, int availableFrom, Set<Feature> requires, JsonNode expect, ObjectNode template) {
+
+        boolean isImplemented() {
+            return availableFrom <= SPRINT && IMPLEMENTED.containsAll(requires);
+        }
 
         @Override
         public String toString() {
@@ -43,13 +57,15 @@ public final class Templates {
         }
     }
 
-    /** @param directory {@code valid}, {@code invalid} or {@code planned} */
+    /** @param directory {@code valid} or {@code invalid} */
     public static List<Sample> samples(String directory) {
         try (Stream<Path> files = Files.list(SAMPLES.resolve(directory))) {
             return files.filter(file -> file.toString().endsWith(".json")).sorted().map(file -> {
                 JsonNode root = JSON.readTree(file.toFile());
                 int availableFrom = root.has("availableFrom") ? root.get("availableFrom").asInt() : 1;
-                return new Sample(directory + "/" + file.getFileName(), availableFrom, root.get("expect"),
+                Set<Feature> requires = root.path("requires").valueStream()
+                        .map(feature -> Feature.valueOf(feature.asString())).collect(Collectors.toUnmodifiableSet());
+                return new Sample(directory + "/" + file.getFileName(), availableFrom, requires, root.get("expect"),
                         (ObjectNode) root.get("template"));
             }).toList();
         } catch (IOException e) {
@@ -60,6 +76,11 @@ public final class Templates {
     /** Samples in {@code directory} with {@code availableFrom <= maxSprint}. */
     public static List<Sample> samples(String directory, int maxSprint) {
         return samples(directory).stream().filter(s -> s.availableFrom() <= maxSprint).toList();
+    }
+
+    /** Samples in {@code directory} that need nothing but what is implemented. */
+    public static List<Sample> implementedSamples(String directory) {
+        return samples(directory).stream().filter(Sample::isImplemented).toList();
     }
 
     public static Sample sample(String directory, String file) {
@@ -115,7 +136,8 @@ public final class Templates {
                 fields.add(new DatasetLookup.Field(fieldId, columnName, ordinal++, type, false, columnName, role, null,
                         false));
             }
-            datasets.put(id, new DatasetLookup.Dataset(id, 1L, kind, "sample", table, null, fields));
+            datasets.put(id, new DatasetLookup.Dataset(id, ds.get("datasourceId").asLong(), kind, "sample",
+                    table, null, fields));
         }
         return Map.copyOf(datasets);
     }
