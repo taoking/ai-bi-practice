@@ -174,6 +174,46 @@ class ReportCrossLayoutTest {
         assertThat(describe(empty)).containsExactly("B2 m 2x1");
     }
 
+    /**
+     * Two blocks side by side: 3 rows a copy, and 5 as the inner group of the second has 3 values. What appears once goes
+     * into the first copy of the block before it, merged (m) or not (p); p0 has none before it and takes the next one.
+     */
+    private static final Cell[] SIDE_BY_SIDE = {
+            child(text("p0", 3, 1), "NONE", null),
+            group("g", 1, 2, Expand.DOWN),
+            child(text("g-second", 2, 2), "g", null),
+            child(text("g-third", 3, 2), "g", null),
+            child(merged(text("m1", 2, 3), 2, 1), "NONE", null),
+            child(text("p1", 2, 4), "NONE", null),
+            child(group("h", 1, 5, Expand.DOWN), "NONE", null),
+            child(text("h-second", 2, 5), "h", null),
+            child(text("h-third", 3, 5), "h", null),
+            child(group("d", 1, 6, Expand.DOWN), "h", null),
+            child(merged(text("m2", 2, 7), 2, 1), "NONE", null),
+            child(text("p2", 2, 8), "NONE", null)};
+
+    @Test
+    void whatAppearsOnceGoesIntoTheNearestBlockOnTheLeft() {
+        ReportResult result = layout(template(3, 8, SIDE_BY_SIDE),
+                new Data().group("g", 2).group("h", 2).group("d", 3));
+
+        assertThat(describe(result)).filteredOn(cell -> cell.matches(".* (p\\d|m\\d|g-second|h-second)( .*)?"))
+                .containsExactly("B2 g-second", "C2 m1 2x1", "D2 p1", "A3 p0",
+                        "E4 h-second", "G4 m2 2x1", "H4 p2", "B5 g-second", "E9 h-second");
+    }
+
+    /** The same with rows and columns swapped. */
+    @Test
+    void whatAppearsOnceGoesIntoTheNearestBlockAbove() {
+        ReportResult result = layout(
+                template(8, 3, Arrays.stream(SIDE_BY_SIDE).map(ReportCrossLayoutTest::swapped).toArray(Cell[]::new)),
+                new Data().group("g", 2).group("h", 2).group("d", 3));
+
+        assertThat(describe(result)).filteredOn(cell -> cell.matches(".* (p\\d|m\\d|g-second|h-second)( .*)?"))
+                .containsExactly("C1 p0", "B2 g-second", "E2 g-second", "B3 m1 1x2", "B4 p1",
+                        "D5 h-second", "I5 h-second", "D7 m2 1x2", "D8 p2");
+    }
+
     /** Merged over all copies both ways, "x" and "y" would cover each other. */
     @Test
     void twoCellsOnADiagonalOfTheSameBlocksAreNotMerged() {
@@ -216,6 +256,27 @@ class ReportCrossLayoutTest {
                 .containsExactly(90, null, 130, null, 130, null, 130, null);
         // The one column left for the empty block is its first.
         assertThat(layout(template, new Data().group("r", 0)).columnWidths()).containsExactly(90, null, null);
+    }
+
+    /** One above the other in columns B and C: as B, C and as B, B, B, C. The upper one has the say as far as it goes. */
+    @Test
+    void widthsAreThoseOfTheFirstBlockThatReachesTheColumn() {
+        ColumnWidth[] widths = {new ColumnWidth(2, 50), new ColumnWidth(3, 60)};
+        Data data = new Data().group("short", 1).group("long", 1).group("inner", 3);
+
+        ReportTemplate shortFirst = template(3, 3,
+                merged(group("short", 1, 2, Expand.RIGHT), 1, 2),
+                child(group("long", 2, 2, Expand.RIGHT), null, "NONE"),
+                child(group("inner", 3, 2, Expand.RIGHT), null, "long"),
+                child(text("u", 3, 3), null, "long"));
+        assertThat(layout(withWidths(shortFirst, widths), data).columnWidths()).containsExactly(null, 50, 60, 50, 60);
+
+        ReportTemplate longFirst = template(3, 3,
+                group("long", 1, 2, Expand.RIGHT),
+                child(group("inner", 2, 2, Expand.RIGHT), null, "long"),
+                child(text("u", 2, 3), null, "long"),
+                child(merged(group("short", 3, 2, Expand.RIGHT), 1, 2), null, "NONE"));
+        assertThat(layout(withWidths(longFirst, widths), data).columnWidths()).containsExactly(null, 50, 50, 50, 60);
     }
 
     @Test
@@ -338,6 +399,12 @@ class ReportCrossLayoutTest {
 
     private static Parent parent(String id) {
         return id == null ? Parent.AUTO : id.equals("NONE") ? NONE : new Parent(Mode.CELL, id);
+    }
+
+    private static Cell swapped(Cell c) {
+        return new Cell(c.id(), c.column(), c.row(), c.columnSpan(), c.rowSpan(),
+                c.expand() == null ? null : c.expand() == Expand.DOWN ? Expand.RIGHT : Expand.DOWN, c.upParent(),
+                c.leftParent(), c.style(), c.content());
     }
 
     private static Cell merged(Cell c, int rows, int columns) {

@@ -59,7 +59,8 @@ import org.junit.jupiter.api.Test;
  *   <li>a cell has as many copies as its anchors have combinations of values: those along the rows times those along the
  *       columns, in rows and columns of their own and in order;</li>
  *   <li>the value of every copy;</li>
- *   <li>the copies of a block follow each other without mixing, and a merged cell goes around all that is in it.</li>
+ *   <li>the copies of a block follow each other without mixing, and a merged cell goes around all that is in it;</li>
+ *   <li>what is in the lines of a block without repeating with it is in the first copy of the nearest one.</li>
  * </ol>
  *
  * <p>With {@code -Dreport.exhaustive=<n>}, {@code n} > 1, three merged cells are enumerated completely and {@code n} times
@@ -204,6 +205,49 @@ class ReportLayoutExhaustiveTest {
         }
 
         stats.assertAccepted(5_000);
+    }
+
+    /**
+     * Two blocks next to each other, the second one with a group inside so that the first copies differ in size, and every
+     * one or two cells before, between and after them that belong to neither. In both directions.
+     */
+    @Test
+    void cellsNextToTwoBlocksWithoutBeingOfThem() {
+        List<Place> blocks = List.of(new Place(1, 2, 1, 1), new Place(2, 2, 1, 1), new Place(3, 2, 1, 1),
+                new Place(1, 4, 1, 1), new Place(2, 4, 1, 1), new Place(3, 4, 1, 1), new Place(1, 5, 1, 1));
+        Parent[] parents = {NONE, child(0), child(0), NONE, child(3), child(3), child(3)};
+        List<Place> beside = places(true).stream().filter(place -> place.columns == 1)
+                .map(place -> new Place(place.row, List.of(1, 3, 6).get(place.column - 1), place.rows, 1)).toList();
+        List<List<Place>> placements = new ArrayList<>();
+        choosePlaces(1, beside, 0, new ArrayList<>(), placements);
+        choosePlaces(2, beside, 0, new ArrayList<>(), placements);
+        Stats stats = new Stats();
+        for (List<Place> chosen : placements) {
+            for (int code = 0; code < 1 << chosen.size(); code++) {
+                List<Place> all = new ArrayList<>(blocks);
+                all.addAll(chosen);
+                Parent[] own = Arrays.copyOf(parents, all.size());
+                Parent[] none = new Parent[all.size()];
+                Arrays.fill(none, NONE);
+                Arrays.fill(own, blocks.size(), own.length, NONE);
+                for (Kind group : List.of(Kind.GROUP_DOWN, Kind.GROUP_RIGHT)) {
+                    Kind[] kinds = new Kind[all.size()];
+                    Arrays.fill(kinds, Kind.TEXT);
+                    kinds[0] = kinds[3] = kinds[6] = group;
+                    for (int i = 0; i < chosen.size(); i++) {
+                        kinds[blocks.size() + i] = (code >> i & 1) == 0 ? Kind.TEXT : Kind.AGGREGATE;
+                    }
+                    if (group == Kind.GROUP_DOWN) {
+                        check(3, 6, cells(all, kinds, own, none), stats);
+                    } else {
+                        check(6, 3, cells(all.stream().map(place -> new Place(place.column, place.row, place.columns,
+                                place.rows)).toList(), kinds, none, own), stats);
+                    }
+                }
+            }
+        }
+
+        stats.assertAccepted(300);
     }
 
     private static Parent child(int parent) {
@@ -426,6 +470,7 @@ class ReportLayoutExhaustiveTest {
         }
         for (Axis axis : Axis.values()) {
             verifyLines(axis, template, parents, linesByAxis.get(axis));
+            verifyNearestBlock(axis, template, parents, linesByAxis.get(axis));
         }
     }
 
@@ -489,6 +534,72 @@ class ReportLayoutExhaustiveTest {
                 });
             }
         }
+    }
+
+    /**
+     * A cell that is never merged automatically, in the lines of a block without being of it: it starts on the same line as
+     * the cells of the block it ends up in that are on the same template line, in their first copy.
+     */
+    private static void verifyNearestBlock(Axis axis, ReportTemplate template, Parents parents,
+            List<Map<List<Object>, int[]>> linesByCell) {
+        for (Cell cell : template.cells()) {
+            List<Cell> anchors = parents.anchors(axis, cell.id());
+            if (!cell.manuallyMerged() && !anchors.isEmpty()) {
+                continue;
+            }
+            List<Cell> home = anchors;
+            for (Cell next = nearestBlockAround(axis, parents, cell, home); next != null;
+                    next = nearestBlockAround(axis, parents, cell, home)) {
+                home = parents.anchors(axis, next.id());
+            }
+            if (home.size() == anchors.size()) {
+                continue;
+            }
+            for (Cell other : template.cells()) {
+                if (axis.first(other) != axis.first(cell) || !parents.anchors(axis, other.id()).equals(home)
+                        || hasBlockAt(axis, parents, home, axis.first(other))) {
+                    continue;
+                }
+                linesByCell.get(index(cell)).forEach((key, lines) -> {
+                    int first = linesByCell.get(index(other)).entrySet().stream()
+                            .filter(entry -> entry.getKey().subList(0, key.size()).equals(key))
+                            .mapToInt(entry -> entry.getValue()[0]).min().orElse(lines[0]);
+                    require(lines[0] == first, cell.id() + " is not in line with the first copy of " + other.id()
+                            + " along " + axis);
+                });
+            }
+        }
+    }
+
+    /** Of the blocks right below {@code anchors}: the last one before the cell across the axis, or the first after it. */
+    private static Cell nearestBlockAround(Axis axis, Parents parents, Cell cell, List<Cell> anchors) {
+        Cell before = null;
+        Cell after = null;
+        for (Parents.Block block : parents.blocks(axis)) {
+            boolean whole = block.first() == axis.first(cell) && block.last() == axis.last(cell);
+            if (!isRightBelow(axis, parents, block, anchors) || !block.contains(axis.first(cell), axis.last(cell))
+                    || whole && cell.manuallyMerged()) {
+                continue;
+            }
+            Cell expander = block.expander();
+            int place = axis.other().first(expander);
+            if (place < axis.other().first(cell)) {
+                before = before == null || place > axis.other().first(before) ? expander : before;
+            } else {
+                after = after == null || place < axis.other().first(after) ? expander : after;
+            }
+        }
+        return before == null ? after : before;
+    }
+
+    private static boolean hasBlockAt(Axis axis, Parents parents, List<Cell> anchors, int line) {
+        return parents.blocks(axis).stream()
+                .anyMatch(block -> isRightBelow(axis, parents, block, anchors) && block.contains(line, line));
+    }
+
+    private static boolean isRightBelow(Axis axis, Parents parents, Parents.Block block, List<Cell> anchors) {
+        List<Cell> ofBlock = parents.anchors(axis, block.expander().id());
+        return ofBlock.subList(0, ofBlock.size() - 1).equals(anchors);
     }
 
     /** In the order the template was made, not in that of the normal form. */
