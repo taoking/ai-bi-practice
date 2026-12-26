@@ -118,6 +118,9 @@ class ReportIT extends ReportHttp {
         JsonNode template = json(editor.send(getTemplate(id)), 200);
         assertThat(template.propertyNames())
                 .containsExactlyInAnyOrder("id", "name", "description", "version", "template");
+        // No key a template without parameters did not have before: the designer would open it read-only.
+        assertThat(template.get("template").propertyNames())
+                .containsExactlyInAnyOrder("templateVersion", "rowCount", "columnCount", "sources", "cells");
         assertThat(template.at("/template/cells/0/id").asString()).isEqualTo("c-a1");
         assertThat(template.at("/template/cells/0/leftParent/mode").asString()).isEqualTo("AUTO");
         assertThat(template.at("/template/sources/0/filters/0/values/0").asString()).isEqualTo("secret-value");

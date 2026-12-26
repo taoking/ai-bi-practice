@@ -22,10 +22,14 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
  * normalizing only {@link Cell#expand()}, {@link Parent#cellId()}, {@link Group#timeGrain()},
  * {@link Parameter#valueType()} (before step 4 inference), {@link Parameter#optionSource()},
  * {@link Parameter#defaultValue()}, {@link Filter#parameterId()} and {@link Filter#dateOffset()} may be.
+ *
+ * <p>Empty {@code parameters} and {@link Text#parts()} are not written, so a template without them reads as it did in
+ * Sprint 1: a client that does not know a key opens the template read-only (架构 §3.7). Left out means empty.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
-public record ReportTemplate(int templateVersion, int rowCount, int columnCount, List<Parameter> parameters,
-        List<Source> sources, List<Cell> cells) {
+public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Parameter> parameters, List<Source> sources,
+        List<Cell> cells) {
 
     public static final int VERSION = 1;
 
