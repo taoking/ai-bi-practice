@@ -334,6 +334,11 @@ class SqlRendererTest {
         }
 
         @Override
+        public String renderKeyRules(List<Key> keys) {
+            return PG.renderKeyRules(keys);
+        }
+
+        @Override
         public String renderBoolean(boolean value) {
             return PG.renderBoolean(value);
         }

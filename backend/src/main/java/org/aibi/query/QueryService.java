@@ -3,7 +3,9 @@ package org.aibi.query;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -36,10 +38,12 @@ import org.aibi.query.exec.PivotRows;
 import org.aibi.query.exec.PivotStatement;
 import org.aibi.query.exec.QueryExecutor;
 import org.aibi.query.exec.QueryFailedDetails;
+import org.aibi.query.exec.ReportSource;
 import org.aibi.query.exec.ReportStatement;
 import org.aibi.query.exec.SqlLocationContext;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
+import org.aibi.query.ir.KeyAlignment;
 import org.aibi.query.ir.PivotLevel;
 import org.aibi.query.ir.PivotLevels;
 import org.aibi.query.ir.Projection;
@@ -80,6 +84,7 @@ import org.aibi.query.spec.ChartSpec;
 import org.aibi.query.spec.ChartSpecParser;
 import org.aibi.query.spec.ChartType;
 import org.aibi.query.spec.ResolvedSpec;
+import org.aibi.query.spec.SortDirection;
 import org.aibi.query.spec.SpecValidator;
 import org.aibi.query.spec.TableMode;
 import org.aibi.query.spi.DatasetKind;
@@ -119,7 +124,7 @@ public class QueryService {
     private static final Logger log = LoggerFactory.getLogger(QueryService.class);
 
     static final String TABLE_NOT_SYNCED_MESSAGE = "表不在元数据里，请先同步元数据";
-    static final String RESYNC_MESSAGE = "表 %s.%s 在数据源里已不存在或结构已变化，请重新同步元数据";
+    static final String RESYNC_MESSAGE = "表 %s 在数据源里已不存在或结构已变化，请重新同步元数据";
     static final String UNSUPPORTED_FIELD_VALUES_TYPE_MESSAGE = "不支持查询该字段的取值";
     static final String SQL_DATASET_SQL_FORBIDDEN_MESSAGE = "SQL 数据集的查询语句只有管理员能查看";
     static final String STORED_SQL_REJECTED_MESSAGE = "SQL 数据集的查询语句没有通过安全校验，请联系管理员处理";
@@ -544,7 +549,7 @@ public class QueryService {
                 statements.stream().filter(s -> !s.level().finest()).map(PivotStatement::sql));
     }
 
-    private static String statementFields(int count, Stream<RenderedSql> others) {
+    static String statementFields(int count, Stream<RenderedSql> others) {
         String fingerprints = others.map(sql -> SqlFingerprint.of(sql.sql()).sha256()).collect(Collectors.joining(","));
         return " statementCount=" + count + " extraSqlSha256=" + (fingerprints.isEmpty() ? "-" : fingerprints);
     }
@@ -568,10 +573,132 @@ public class QueryService {
      *                                  a checked template does not
      */
     public ReportRows runReport(ReportQuery request, QueryContext ctx) {
-        checkEntry(request, ctx);
-        if (request.levels().stream().anyMatch(l -> l instanceof ReportQuery.UniqueValue u && u.markNotUnique())) {
-            throw new UnsupportedOperationException("marking values that are not unique is not implemented yet (#589)");
+        String key = "";
+        return runReport(new ReportSourcesQuery(List.of(new ReportSourcesQuery.SourceQuery(key, request)), List.of(),
+                reportTimeBudget()), false, ctx).get(key);
+    }
+
+    /**
+     * Reads everything a report needs from the sources in one datasource (架构 §2.6.7), all in one snapshot and what is left of
+     * the {@code budget}, and gives the linked sources of each alignment the owner's numbers for the group. Every source needs
+     * the right to use the datasource, passes the policy and has a log line as in {@link #runReport(ReportQuery, QueryContext)};
+     * nothing is read unless all of them may be.
+     *
+     * @return by source key, in the order of the request
+     * @throws ApiException             as {@link #runReport(ReportQuery, QueryContext)}; also 422 {@code REPORT_DATA_INVALID}
+     *                                  with {@link org.aibi.query.result.ReportKeyDetails}
+     * @throws IllegalArgumentException when {@code ctx} names another entry than the sources, their datasets are in different
+     *                                  datasources, or an alignment has fields of different types
+     */
+    public Map<String, ReportRows> runReport(ReportSourcesQuery request, QueryContext ctx) {
+        return runReport(request, true, ctx);
+    }
+
+    /** @param named whether the details of errors name the source */
+    private Map<String, ReportRows> runReport(ReportSourcesQuery request, boolean named, QueryContext ctx) {
+        // The request has checked that all sources have the same entry.
+        ReportQuery first = request.sources().getFirst().query();
+        if (first.entry() != ctx.entry()) {
+            throw new IllegalArgumentException("request of " + first.entry() + " run as " + ctx.entry());
         }
+        List<String> keys = request.sources().stream().map(ReportSourcesQuery.SourceQuery::key).toList();
+        List<ReportPlan> plans = new ArrayList<>(keys.size());
+        for (ReportSourcesQuery.SourceQuery source : request.sources()) {
+            ReportPlan plan = planReport(source.query(), named ? source.key() : null, ctx);
+            plans.add(plan);
+            if (plan.datasource().id() != plans.getFirst().datasource().id()) {
+                throw new IllegalArgumentException("sources in different datasources");
+            }
+        }
+        List<KeyAlignment> texts = new ArrayList<>();
+        List<ReportSourcesQuery.Alignment> others = new ArrayList<>();
+        for (ReportSourcesQuery.Alignment alignment : request.alignments()) {
+            KeyAlignment byDatabase = textAlignment(alignment, keys, plans);
+            if (byDatabase == null) {
+                others.add(alignment);
+            } else {
+                texts.add(byDatabase);
+            }
+        }
+
+        ReportLog progress = new ReportLog(ctx, plans);
+        try {
+            List<ReportRows> rows = new ArrayList<>(executor.executeReport(plans.getFirst().datasource(),
+                    plans.stream().map(ReportPlan::source).toList(), texts, properties.timeout(), request.budget(),
+                    progress));
+            for (ReportSourcesQuery.Alignment alignment : others) {
+                int owner = keys.indexOf(alignment.ownerKey());
+                for (String linkedKey : alignment.linkedKeys()) {
+                    int linked = keys.indexOf(linkedKey);
+                    progress.matching(linked);
+                    rows.set(linked, rows.get(linked).alignedByValue(alignment.groupKey(),
+                            rows.get(owner).groupValues().get(alignment.groupKey()), linkedKey));
+                }
+            }
+            progress.executed();
+            Map<String, ReportRows> byKey = new LinkedHashMap<>();
+            for (int i = 0; i < keys.size(); i++) {
+                byKey.put(keys.get(i), rows.get(i));
+            }
+            return Collections.unmodifiableMap(byKey);
+        } catch (RuntimeException e) {
+            progress.failed(e);
+            throw e instanceof ApiException api ? resyncHint(api, progress.reads()) : e;
+        }
+    }
+
+    /** What the database has to do for an alignment; {@code null} when it is no text and the values tell. */
+    private static KeyAlignment textAlignment(ReportSourcesQuery.Alignment alignment, List<String> keys,
+            List<ReportPlan> plans) {
+        List<KeyAlignment.Member> members = new ArrayList<>();
+        SortDirection direction = null;
+        DataType type = null;
+        for (String key : Stream.concat(Stream.of(alignment.ownerKey()), alignment.linkedKeys().stream()).toList()) {
+            int position = keys.indexOf(key);
+            ReportPlan plan = plans.get(position);
+            ReportQuery.Group group = plan.source().groups().stream()
+                    .filter(g -> g.key().equals(alignment.groupKey())).findFirst().orElseThrow();
+            // The levels have been made with it, so it is there.
+            DatasetLookup.Field field = plan.dataset().fields().stream().filter(f -> f.id() == group.fieldId())
+                    .findFirst().orElseThrow();
+            if (type == null) {
+                type = field.dataType();
+                direction = group.direction();
+            } else if (field.dataType() != type) {
+                throw new IllegalArgumentException("group " + alignment.groupKey() + " is " + type + " in its owner but "
+                        + field.dataType() + " in source " + key);
+            }
+            if (type == DataType.STRING) {
+                members.add(new KeyAlignment.Member(position, key, plan.base(),
+                        ColumnRef.of(field.columnName(), field.dataType())));
+            }
+        }
+        return type != DataType.STRING ? null : new KeyAlignment(alignment.groupKey(),
+                direction == SortDirection.ASC ? SortKey.Direction.ASC : SortKey.Direction.DESC, members);
+    }
+
+    /** A new budget of {@code BI_QUERY_TIMEOUT_SECONDS} for the queries of one report. */
+    public ReportTimeBudget reportTimeBudget() {
+        return new ReportTimeBudget(properties.timeout());
+    }
+
+    /**
+     * One source of a report, ready to run.
+     *
+     * @param base  what the policy let through, see {@link ReportLevels#base}
+     * @param nanos how long the policy and the SQL took
+     */
+    record ReportPlan(DatasetLookup.Dataset dataset, DatasourceHandle datasource, QueryIr base, ReportSource source,
+            long nanos) {
+    }
+
+    /**
+     * Steps 1 to 4 for one source: the right to use the datasource, the stored SQL, the filters, the policy, which sees the
+     * source and the filters, exactly once, and the levels, which are derived from what it returns.
+     *
+     * @param key for the details of errors, or {@code null}
+     */
+    private ReportPlan planReport(ReportQuery request, String key, QueryContext ctx) {
         Accessed<DatasetLookup.Dataset> found = findDataset(request.datasetId(), AccessRule.toRun(ctx.entry()), user(ctx),
                 ctx.entry()).orElseThrow(QueryService::datasetNotFound);
         DatasetLookup.Dataset dataset = found.value();
@@ -580,51 +707,13 @@ public class QueryService {
             Accessed<DatasourceHandle> datasource = datasourceOf(accessed);
             Source source = new Source.SqlDataset(
                     revalidateStoredSql(dataset, datasource.value(), accessed.errorRole()));
-            return runReport(request, dataset, source, () -> datasource, ctx);
+            return planReport(request, key, dataset, source, () -> datasource, ctx);
         }
-        try {
-            return runReport(request, dataset, new Source.Table(dataset.schema(), dataset.table()),
-                    () -> datasourceOf(accessed), ctx);
-        } catch (ApiException e) {
-            throw resyncHint(e, dataset.schema(), dataset.table());
-        }
+        return planReport(request, key, dataset, new Source.Table(dataset.schema(), dataset.table()),
+                () -> datasourceOf(accessed), ctx);
     }
 
-    /**
-     * Reads everything a report needs from the sources in one datasource (架构 §2.6.7), by source key.
-     *
-     * <p>Until #589 only what {@link #runReport(ReportQuery, QueryContext)} can do: one source without alignments. It
-     * gets the full timeout and does not count against the {@code budget}. Nothing calls it yet.
-     *
-     * @throws IllegalArgumentException      when {@code ctx} names another entry than the sources
-     * @throws UnsupportedOperationException for several sources, an alignment or a unique value to be marked
-     */
-    public Map<String, ReportRows> runReport(ReportSourcesQuery request, QueryContext ctx) {
-        ReportSourcesQuery.SourceQuery first = request.sources().getFirst();
-        checkEntry(first.query(), ctx);
-        if (request.sources().size() > 1 || !request.alignments().isEmpty()) {
-            throw new UnsupportedOperationException("several sources in one report are not implemented yet (#589)");
-        }
-        return Map.of(first.key(), runReport(first.query(), ctx));
-    }
-
-    /** A new budget of {@code BI_QUERY_TIMEOUT_SECONDS} for the queries of one report. */
-    public ReportTimeBudget reportTimeBudget() {
-        return new ReportTimeBudget(properties.timeout());
-    }
-
-    private static void checkEntry(ReportQuery request, QueryContext ctx) {
-        if (request.entry() != ctx.entry()) {
-            throw new IllegalArgumentException("request of " + request.entry() + " run as " + ctx.entry());
-        }
-    }
-
-    /**
-     * Steps 3 to 8: the policy sees the source and the filters, exactly once, and the levels are derived from what it
-     * returns. One log line for all of them. A failure is logged with the statement it is about; one that is about none
-     * with the first one's and {@code statementIndex=0}, as for a pivot table.
-     */
-    private ReportRows runReport(ReportQuery request, DatasetLookup.Dataset dataset, Source source,
+    private ReportPlan planReport(ReportQuery request, String key, DatasetLookup.Dataset dataset, Source source,
             Supplier<Accessed<DatasourceHandle>> lookup, QueryContext ctx) {
         long started = System.nanoTime();
         QueryIr base = ReportLevels.base(request, dataset, source, properties.maxRows());
@@ -635,31 +724,36 @@ public class QueryService {
         DatasourceHandle datasource = policed.datasource();
         List<ReportLevel> levels = ReportLevels.of(request, dataset.fields(), policed.ir(),
                 Dialect.forKind(datasource.kind()).capabilities().sortsTextPrefix());
-        Source policedSource = policed.ir().source();
         List<ReportStatement> statements = new ArrayList<>(levels.size());
-        AtomicInteger current = new AtomicInteger();
-        String reportId = " reportId=" + formatOptionalId(ctx.reportId());
         try {
             for (ReportLevel level : levels) {
-                current.set(statements.size() + 1);
                 statements.add(new ReportStatement(level, sqlGenerator.generate(level.ir(), datasource.kind())));
             }
-            current.set(0);
-            ReportRows rows = executor.executeReport(datasource, statements, request.groups(), properties.timeout(),
-                    policed.errorRole(), policedSource, current::set);
-            int rowCount = rows.levels().stream().mapToInt(level -> level.rows().size()).sum();
-            logExecuted(ctx, datasource.id(), policedSource, dataset.id(), started, rowCount, false,
-                    statements.getFirst().sql(), statementFields(statements.size(),
-                            statements.stream().skip(1).map(ReportStatement::sql)) + reportId);
-            return rows;
         } catch (RuntimeException e) {
-            int index = current.get();
-            int failed = Math.max(index - 1, 0);
-            logFailed(ctx, datasource.id(), policedSource, dataset.id(), started, e,
-                    failed < statements.size() ? statements.get(failed).sql() : null,
-                    " statementIndex=" + index + reportId);
+            logFailed(ctx, datasource.id(), policed.ir().source(), dataset.id(), started, e, null,
+                    " statementIndex=" + (statements.size() + 1) + reportId(ctx));
             throw e;
         }
+        return new ReportPlan(dataset, datasource, policed.ir(),
+                new ReportSource(key, statements, request.groups(), policed.errorRole(), policed.ir().source()),
+                System.nanoTime() - started);
+    }
+
+    /** What the lines of a report have at the end. */
+    static String reportId(QueryContext ctx) {
+        return " reportId=" + formatOptionalId(ctx.reportId());
+    }
+
+    /**
+     * {@link #resyncHint(ApiException, String, String)} for a statement that may have read several sources. With a SQL dataset
+     * among them it is not known that a table is to blame.
+     */
+    private static ApiException resyncHint(ApiException e, List<ReportPlan> read) {
+        if (read.stream().anyMatch(plan -> plan.dataset().kind() != DatasetKind.TABLE)) {
+            return e;
+        }
+        return resyncHint(e, read.stream().map(plan -> plan.dataset().schema() + "." + plan.dataset().table()).distinct()
+                .collect(Collectors.joining(" 或 ")));
     }
 
     /**
@@ -831,9 +925,13 @@ public class QueryService {
      * keeping {@code details.dbCode}. Other errors pass unchanged.
      */
     private static ApiException resyncHint(ApiException e, String schema, String table) {
+        return resyncHint(e, schema + "." + table);
+    }
+
+    private static ApiException resyncHint(ApiException e, String table) {
         if (e.code() == ErrorCode.QUERY_FAILED && e.details() instanceof QueryFailedDetails details
                 && MISSING_OBJECT_CODES.contains(details.dbCode())) {
-            return new ApiException(ErrorCode.QUERY_FAILED, RESYNC_MESSAGE.formatted(schema, table), details, Map.of(),
+            return new ApiException(ErrorCode.QUERY_FAILED, RESYNC_MESSAGE.formatted(table), details, Map.of(),
                     e.getCause());
         }
         return e;
@@ -1056,7 +1154,7 @@ public class QueryService {
      * @param moreFields what a pivot table or report adds to the line (架构 §2.6.5, §2.6.7), each with a space in front;
      *                   empty for others
      */
-    private static void logExecuted(QueryContext ctx, long datasourceId, Source source, Long datasetId,
+    static void logExecuted(QueryContext ctx, long datasourceId, Source source, Long datasetId,
             long started, int rowCount, boolean truncated, RenderedSql sql, String moreFields) {
         SqlFingerprint fingerprint = SqlFingerprint.of(sql.sql());
         log.info("query.executed entry={} datasourceId={} sourceKind={} datasetId={} chartId={} dashboardId={}"
@@ -1066,7 +1164,7 @@ public class QueryService {
                 rowCount, truncated, sql.params().size(), fingerprint.length(), fingerprint.sha256(), moreFields);
     }
 
-    private static void logFailed(QueryContext ctx, long datasourceId, Source source, Long datasetId,
+    static void logFailed(QueryContext ctx, long datasourceId, Source source, Long datasetId,
             long started, RuntimeException e, RenderedSql sql, String moreFields) {
         int paramCount = sql == null ? 0 : sql.params().size();
         SqlFingerprint fingerprint = sql == null ? new SqlFingerprint(0, "-") : SqlFingerprint.of(sql.sql());

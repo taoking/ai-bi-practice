@@ -11,21 +11,26 @@ import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
+import java.util.stream.IntStream;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.security.Role;
+import org.aibi.common.type.DataType;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.pool.DatasourcePoolRegistry;
 import org.aibi.datasource.session.ReadOnlySession;
 import org.aibi.query.ir.ColumnRef;
+import org.aibi.query.ir.KeyAlignment;
 import org.aibi.query.ir.PivotLevel;
 import org.aibi.query.ir.Projection;
 import org.aibi.query.ir.QueryIr;
 import org.aibi.query.ir.Source;
-import org.aibi.query.request.ReportQuery;
+import org.aibi.query.plan.KeyAlignmentSql;
+import org.aibi.query.request.ReportTimeBudget;
 import org.aibi.query.result.ColumnKind;
 import org.aibi.query.result.InferredColumn;
 import org.aibi.query.result.ReportRows;
+import org.aibi.query.sql.dialect.Dialect;
 import org.aibi.query.sql.render.RenderedSql;
 import org.springframework.stereotype.Component;
 
@@ -114,6 +119,7 @@ public class QueryExecutor {
         Objects.requireNonNull(timeout, "timeout");
         Objects.requireNonNull(role, "role");
         List<LevelRows> results = new ArrayList<>(statements.size());
+        statements.forEach(statement -> checkStatement(statement.sql(), statement.level().ir().limit()));
         List<Step> steps = statements.stream().map(statement -> {
             PivotLevel level = statement.level();
             return new Step(level.ir(), statement.sql(), result -> {
@@ -125,74 +131,238 @@ public class QueryExecutor {
                 results.add(result);
             });
         }).toList();
-        runInOneSnapshot(datasource, steps, timeout, progress,
-                e -> ExecutionErrors.of(e, datasource, source, role, timeout, null));
+        runInOneSnapshot(datasource, timeout, timeout, spent -> { },
+                e -> ExecutionErrors.of(e, datasource, source, role, timeout, null), snapshot -> {
+                    for (int i = 0; i < steps.size(); i++) {
+                        Step step = steps.get(i);
+                        progress.accept(i + 1);
+                        step.check().accept(snapshot.read(step.sql(), step.ir()));
+                    }
+                    snapshot.checkTime();
+                    return null;
+                });
+        progress.accept(0);
         return PivotMatcher.match(statements.stream().map(PivotStatement::level).toList(), results);
-    }
-
-    /**
-     * Runs the statements of a report's source like those of a pivot table: one connection, one snapshot, one timeout.
-     * Each is checked before the next one runs ({@link ReportMatcher}, 架构 §2.6.7).
-     *
-     * @param statements in execution order, see {@link org.aibi.query.ir.ReportLevels#of}
-     * @param groups     of the request
-     * @param role       as in {@link #execute}, but a VIEWER is told to ask the owner of the report
-     * @param source     as in {@link #execute}
-     * @param progress   as in {@link #executePivot}
-     * @throws ApiException as {@link #execute}; for a statement, before the next one runs: 502 {@code QUERY_FAILED} when its
-     *                      groups have long texts, 422 {@code REPORT_DATA_INVALID} when a value is not unique, 422
-     *                      {@code REPORT_TOO_LARGE} when it has more rows than its limit; 502 {@code QUERY_FAILED} when the
-     *                      levels do not fit together
-     */
-    public ReportRows executeReport(DatasourceHandle datasource, List<ReportStatement> statements,
-            List<ReportQuery.Group> groups, Duration timeout, Role role, Source source, IntConsumer progress) {
-        Objects.requireNonNull(timeout, "timeout");
-        Objects.requireNonNull(role, "role");
-        ReportMatcher matcher = new ReportMatcher();
-        List<Step> steps = statements.stream().map(statement -> new Step(statement.level().ir(), statement.sql(),
-                result -> matcher.add(statement.level(), result))).toList();
-        runInOneSnapshot(datasource, steps, timeout, progress,
-                e -> ExecutionErrors.ofReport(e, datasource, source, role, timeout));
-        return matcher.match(groups);
     }
 
     /** One of several statements; {@code check} gets its rows and may refuse them before the next one runs. */
     private record Step(QueryIr ir, RenderedSql sql, Consumer<LevelRows> check) {
     }
 
-    private void runInOneSnapshot(DatasourceHandle datasource, List<Step> steps, Duration timeout, IntConsumer progress,
-            Function<SQLException, ApiException> error) {
-        steps.forEach(step -> checkStatement(step.sql(), step.ir().limit()));
+    /**
+     * Runs the statements of a report's sources in one datasource like those of a pivot table: one connection, one snapshot,
+     * one timeout. Each is checked before the next one runs ({@link ReportMatcher}, 架构 §2.6.7). Around them come those that
+     * read several sources ({@link KeyAlignmentSql}, {@link KeyMatcher}): first one that tells whether the texts to be aligned
+     * are compared by the same rule, and at the end one per alignment.
+     *
+     * @param alignments text groups; the linked sources get the owner's numbers for them
+     * @param timeout    as configured, for messages
+     * @param budget     the time that is left, also across datasources. What is used from borrowing the connection to giving it
+     *                   back is taken off, whatever happens
+     * @return the rows of each source, in the order of {@code sources}
+     * @throws ApiException as {@link #execute}; for a statement, before the next one runs: 502 {@code QUERY_FAILED} when its
+     *                      groups have long texts, 422 {@code REPORT_DATA_INVALID} when a value is not unique or texts cannot
+     *                      be aligned, 422 {@code REPORT_TOO_LARGE} when it has more rows than its limit; 502
+     *                      {@code QUERY_FAILED} when the levels do not fit together
+     */
+    public List<ReportRows> executeReport(DatasourceHandle datasource, List<ReportSource> sources,
+            List<KeyAlignment> alignments, Duration timeout, ReportTimeBudget budget, ReportProgress progress) {
+        Objects.requireNonNull(timeout, "timeout");
+        sources.forEach(source -> source.statements()
+                .forEach(statement -> checkStatement(statement.sql(), statement.level().ir().limit())));
+        if (budget.remaining().isZero()) {
+            throw ExecutionErrors.timedOut(timeout, null);
+        }
+        ReportRun run = new ReportRun(datasource, sources, alignments, timeout, progress);
+        runInOneSnapshot(datasource, timeout, budget.remaining(), budget::spend,
+                run.errors(IntStream.range(0, sources.size()).boxed().toList()), snapshot -> {
+                    run.all(snapshot);
+                    return null;
+                });
+        return List.of(run.rows);
+    }
+
+    /** What {@link #executeReport} does in its snapshot. */
+    private static final class ReportRun {
+        final DatasourceHandle datasource;
+        final List<ReportSource> sources;
+        final List<KeyAlignment> alignments;
+        final Duration timeout;
+        final ReportProgress progress;
+        final ReportRows[] rows;
+
+        ReportRun(DatasourceHandle datasource, List<ReportSource> sources, List<KeyAlignment> alignments,
+                Duration timeout, ReportProgress progress) {
+            this.datasource = datasource;
+            this.sources = sources;
+            this.alignments = alignments;
+            this.timeout = timeout;
+            this.progress = progress;
+            this.rows = new ReportRows[sources.size()];
+        }
+
+        /**
+         * Errors of a statement that reads all of {@code reads}: as strict as for any of them, since the text may be about each
+         * (架构 §2.6.7).
+         */
+        Function<SQLException, ApiException> errors(List<Integer> reads) {
+            List<ReportSource> read = reads.stream().map(sources::get).toList();
+            Role role = read.stream().map(ReportSource::role).filter(r -> r == Role.VIEWER).findFirst()
+                    .orElse(read.getFirst().role());
+            Source source = read.stream().map(ReportSource::source).filter(s -> !(s instanceof Source.Table)).findFirst()
+                    .orElse(read.getFirst().source());
+            return e -> ExecutionErrors.ofReport(e, datasource, source, role, timeout);
+        }
+
+        void all(Snapshot snapshot) {
+            List<List<String>> rules = alignments.isEmpty() ? List.of() : checkedRules(snapshot);
+            for (int i = 0; i < sources.size(); i++) {
+                readSource(snapshot, i);
+            }
+            for (int i = 0; i < alignments.size(); i++) {
+                align(snapshot, alignments.get(i), rules.get(i));
+            }
+        }
+
+        private void readSource(Snapshot snapshot, int position) {
+            ReportSource source = sources.get(position);
+            ReportMatcher matcher = new ReportMatcher(source.key());
+            List<Integer> itself = List.of(position);
+            for (ReportStatement statement : source.statements()) {
+                progress.running(position, itself, statement.sql());
+                matcher.add(statement.level(), snapshot.read(statement.sql(), statement.level().ir(), errors(itself)));
+            }
+            snapshot.checkTime();
+            progress.matching(position);
+            rows[position] = matcher.match(source.groups());
+            progress.read(position, rows[position]);
+        }
+
+        /** Per alignment, the rules of its members; {@code null} for one without data. */
+        private List<List<String>> checkedRules(Snapshot snapshot) {
+            List<KeyAlignment.Member> members = alignments.stream().flatMap(a -> a.members().stream()).toList();
+            List<Integer> reads = members.stream().map(KeyAlignment.Member::source).distinct().toList();
+            RenderedSql sql = KeyAlignmentSql.rules(alignments, datasource.kind());
+            progress.running(alignments.getFirst().owner().source(), reads, sql);
+            LevelRows result = snapshot.read(sql, KEY_RULES, members.size(), errors(reads));
+            snapshot.checkTime();
+            if (result.truncated() || result.rows().size() != members.size()) {
+                throw new IllegalStateException(result.rows().size() + " rules for " + members.size() + " keys");
+            }
+            List<List<String>> rules = new ArrayList<>();
+            int next = 0;
+            for (KeyAlignment alignment : alignments) {
+                List<String> own = result.rows().subList(next, next += alignment.members().size()).stream()
+                        .map(row -> (String) row.get(1)).toList();
+                KeyMatcher.checkRules(alignment, own);
+                rules.add(own);
+            }
+            return rules;
+        }
+
+        private void align(Snapshot snapshot, KeyAlignment alignment, List<String> rules) {
+            // MySQL and MariaDB: a column without data may have another collation, which would then be used for all.
+            List<KeyAlignment.Member> withData = IntStream.range(0, rules.size()).filter(i -> rules.get(i) != null)
+                    .mapToObj(alignment.members()::get).toList();
+            LevelRows result = new LevelRows(List.of(), null);
+            if (!withData.isEmpty()) {
+                Dialect dialect = Dialect.forKind(datasource.kind());
+                boolean asText = rules.stream().filter(Objects::nonNull).noneMatch(dialect::comparesByType);
+                // The levels have no more groups than rows.
+                int limit = withData.stream().mapToInt(m -> m.base().limit()).reduce(0, Math::addExact);
+                RenderedSql sql = KeyAlignmentSql.match(withData, alignment.direction(), asText, limit, datasource.kind());
+                progress.running(alignment.owner().source(), alignment.sources(), sql);
+                Function<SQLException, ApiException> errors = errors(alignment.sources());
+                result = snapshot.read(sql, KEY_MATCH, limit, e -> ExecutionErrors.isCollationConflict(e, datasource.kind())
+                        ? ExecutionErrors.keyCollationMismatch(alignment.groupKey(), alignment.firstLinked().sourceKey(), e)
+                        : errors.apply(e));
+                snapshot.checkTime();
+            }
+            KeyMatcher.align(alignment, withData, result, rows);
+        }
+    }
+
+    /** The columns of {@link KeyAlignmentSql#rules}. */
+    private static final List<Projection.Output> KEY_RULES = List.of(output("key_no", DataType.INTEGER),
+            output("rule", DataType.STRING));
+    /** The columns of {@link KeyAlignmentSql#match}. */
+    private static final List<Projection.Output> KEY_MATCH = List.of(output("src", DataType.INTEGER),
+            output("local_no", DataType.INTEGER), output("no", DataType.INTEGER));
+
+    private static Projection.Output output(String name, DataType type) {
+        return new Projection.Output(name, ColumnKind.COLUMN, ColumnRef.of(name, type), type, false, null, null);
+    }
+
+    /**
+     * @param timeout as configured, for messages
+     * @param left    how much of it there is for all statements together
+     * @param spent   told how long the connection was used, whatever happened
+     * @param error   for what goes wrong outside of a statement that has its own
+     */
+    private void runInOneSnapshot(DatasourceHandle datasource, Duration timeout, Duration left, Consumer<Duration> spent,
+            Function<SQLException, ApiException> error, Function<Snapshot, Void> work) {
         try (Connection connection = pools.borrow(datasource.id())) {
-            long deadline = System.nanoTime() + timeout.toNanos();
-            ReadOnlySession.withMetadataSnapshot(connection, datasource.kind(), timeout, datasource.timezone(), c -> {
-                runSteps(c, datasource, steps, timeout, deadline, progress);
-                return null;
-            });
+            long started = System.nanoTime();
+            try {
+                ReadOnlySession.withMetadataSnapshot(connection, datasource.kind(), left, datasource.timezone(),
+                        c -> work.apply(new Snapshot(c, datasource, timeout, started + left.toNanos(), error)));
+            } finally {
+                spent.accept(Duration.ofNanos(System.nanoTime() - started));
+            }
         } catch (SQLException e) {
             throw error.apply(e);
         }
-        progress.accept(0);
     }
 
-    private void runSteps(Connection connection, DatasourceHandle datasource, List<Step> steps, Duration timeout,
-            long deadline, IntConsumer progress) throws SQLException {
-        int position = 0;
-        for (Step step : steps) {
-            progress.accept(++position);
+    /** One connection in a read-only transaction whose statements all see the same data and share one deadline. */
+    private final class Snapshot {
+        private final Connection connection;
+        private final DatasourceHandle datasource;
+        private final Duration timeout;
+        private final long deadline;
+        private final Function<SQLException, ApiException> error;
+
+        Snapshot(Connection connection, DatasourceHandle datasource, Duration timeout, long deadline,
+                Function<SQLException, ApiException> error) {
+            this.connection = connection;
+            this.datasource = datasource;
+            this.timeout = timeout;
+            this.deadline = deadline;
+            this.error = error;
+        }
+
+        LevelRows read(RenderedSql sql, QueryIr ir) {
+            return read(sql, ir, error);
+        }
+
+        LevelRows read(RenderedSql sql, QueryIr ir, Function<SQLException, ApiException> error) {
+            return read(sql, ir.projection().outputs(), ir.limit(), error);
+        }
+
+        LevelRows read(RenderedSql sql, List<Projection.Output> columns, int limit,
+                Function<SQLException, ApiException> error) {
+            checkStatement(sql, limit);
+            long left = checkTime();
+            try {
+                return QueryExecutor.this.read(connection, datasource, sql, columns, limit, Duration.ofNanos(left),
+                        (rs, rows) -> new LevelRows(rows, rs.next() ? readRow(rs, columns, datasource) : null));
+            } catch (SQLException e) {
+                throw error.apply(e);
+            }
+        }
+
+        /**
+         * To be called after the last statement too: the database cancels one up to 3 seconds late (whole seconds, + 2), so it
+         * may have ended after the deadline.
+         *
+         * @return the nanoseconds that are left
+         */
+        long checkTime() {
             long left = deadline - System.nanoTime();
             if (left <= 0) {
                 throw ExecutionErrors.timedOut(timeout, null);
             }
-            List<Projection.Output> columns = step.ir().projection().outputs();
-            step.check().accept(read(connection, datasource, step.sql(), columns, step.ir().limit(),
-                    Duration.ofNanos(left),
-                    (rs, rows) -> new LevelRows(rows, rs.next() ? readRow(rs, columns, datasource) : null)));
-        }
-        // The database cancels a statement up to 3 seconds late (whole seconds, + 2), so the last one may have ended after
-        // the deadline.
-        if (deadline - System.nanoTime() <= 0) {
-            throw ExecutionErrors.timedOut(timeout, null);
+            return left;
         }
     }
 

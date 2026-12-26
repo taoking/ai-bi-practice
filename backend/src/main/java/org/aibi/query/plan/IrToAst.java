@@ -108,7 +108,7 @@ public final class IrToAst {
         };
     }
 
-    private static FromItem from(Source source) {
+    static FromItem from(Source source) {
         return switch (source) {
             case Source.Table table -> new FromItem.TableSource(table.schema(), table.table());
             case Source.SqlDataset sqlDataset -> new FromItem.SubquerySource(sqlDataset.sql(), SUBQUERY_ALIAS);

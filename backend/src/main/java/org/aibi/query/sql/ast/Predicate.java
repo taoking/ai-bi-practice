@@ -8,6 +8,11 @@ import java.util.Objects;
 /** A WHERE condition (ADR-003). Values only appear as {@link Param}s. */
 public sealed interface Predicate {
 
+    /** Whether {@code predicate} is an {@link And} of nothing, which needs no WHERE clause. */
+    static boolean isAlwaysTrue(Predicate predicate) {
+        return predicate instanceof And and && and.predicates().isEmpty();
+    }
+
     enum Comparison {
         EQ, NE, GT, GTE, LT, LTE
     }

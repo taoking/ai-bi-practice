@@ -48,6 +48,7 @@ import org.aibi.query.ir.ReportLevels;
 import org.aibi.query.ir.Source;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.request.ReportQuery;
+import org.aibi.query.request.ReportTimeBudget;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.QueryRowsLimitDetails;
 import org.aibi.query.result.ReportRows;
@@ -651,8 +652,74 @@ class QueryExecutorTest {
 
     ReportRows runReport(FakePivot fake, Duration timeout, Role role, Source source) throws SQLException {
         doReturn(fake.connection).when(pools).borrow(3);
-        return executor.executeReport(HANDLE, fake.reportStatements, REPORT_GROUPS, timeout, role, source,
-                fake.progress::add);
+        return runReport(fake, timeout, new ReportTimeBudget(timeout), role, source);
+    }
+
+    ReportRows runReport(FakePivot fake, Duration timeout, ReportTimeBudget budget, Role role, Source source)
+            throws SQLException {
+        doReturn(fake.connection).when(pools).borrow(3);
+        ReportProgress progress = new ReportProgress() {
+            @Override
+            public void running(int position, List<Integer> reads, RenderedSql sql) {
+                assertThat(position).isZero();
+                assertThat(reads).containsExactly(0);
+                fake.progress.add(Integer.parseInt(sql.sql().substring(6)));
+            }
+
+            @Override
+            public void matching(int position) {
+                fake.progress.add(0);
+            }
+
+            @Override
+            public void read(int position, ReportRows rows) {
+                assertThat(fake.progress).endsWith(0);
+            }
+        };
+        return executor.executeReport(HANDLE, List.of(new ReportSource(null, fake.reportStatements, REPORT_GROUPS, role,
+                source)), List.of(), timeout, budget, progress).getFirst();
+    }
+
+    /** From the connection on, and also when it fails; the message is about the configured time all the same. */
+    @Test
+    void aReportOnlyHasWhatIsLeftOfItsBudget() throws SQLException {
+        ReportTimeBudget budget = new ReportTimeBudget(TIMEOUT);
+        budget.spend(Duration.ofMillis(3_500));
+        FakePivot fake = fakeReport();
+        fake.millisPerStatement = 700;
+        fake.rows.put(2, 1);
+
+        assertThatThrownBy(() -> runReport(fake, TIMEOUT, budget, Role.VIEWER, TABLE))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.QUERY_TIMEOUT);
+                    assertThat(e.details()).isEqualTo(new QueryTimeoutDetails(5));
+                });
+
+        // 1.5 and 0.8 seconds left, rounded up, + 2; 0.1 for the third, which is late.
+        verify(fake.prepared.get(0)).setQueryTimeout(4);
+        verify(fake.prepared.get(1)).setQueryTimeout(3);
+        verify(fake.settings).execute("SET LOCAL statement_timeout = 1500");
+        assertThat(budget.remaining()).isZero();
+        verify(fake.connection).rollback();
+        verify(fake.connection).close();
+
+        FakePivot next = fakeReport();
+        assertThatThrownBy(() -> runReport(next, TIMEOUT, budget, Role.VIEWER, TABLE))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.QUERY_TIMEOUT));
+        verify(pools, times(1)).borrow(3);
+        verifyNoInteractions(next.connection);
+    }
+
+    @Test
+    void aFailedReportHasUsedItsTimeToo() throws SQLException {
+        ReportTimeBudget budget = new ReportTimeBudget(TIMEOUT);
+        FakePivot fake = fakeReport();
+        fake.millisPerStatement = 50;
+        fake.failures.put(1, new SQLException("ERROR", "42703"));
+
+        assertThatThrownBy(() -> runReport(fake, TIMEOUT, budget, Role.VIEWER, TABLE)).isInstanceOf(ApiException.class);
+
+        assertThat(budget.remaining()).isPositive().isLessThanOrEqualTo(TIMEOUT.minusMillis(50));
     }
 
     @Test

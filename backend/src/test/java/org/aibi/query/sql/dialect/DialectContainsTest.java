@@ -130,6 +130,11 @@ class DialectContainsTest {
         }
 
         @Override
+        public String renderKeyRules(List<Key> keys) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public String renderBoolean(boolean value) {
             throw new UnsupportedOperationException();
         }
