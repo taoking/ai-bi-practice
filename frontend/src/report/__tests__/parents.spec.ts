@@ -7,12 +7,16 @@ import { analyzeTemplateParents, resolveLeftParentLabels } from '../parents'
 
 interface ValidSampleFile {
   description: string
+  availableFrom?: number
   expect: {
     leftParents: Record<string, string | null>
     once?: Record<string, string>
   }
   template: ReportTemplate
 }
+
+// #557 placeholder: only verify samples implemented up to Sprint 1 until #567 adds `upParent` support.
+const IMPLEMENTED_SPRINT = 1
 
 const sampleEntries = Object.entries(
   import.meta.glob<ValidSampleFile>('../../../../docs/03-设计/report-samples/valid/*.json', {
@@ -21,6 +25,7 @@ const sampleEntries = Object.entries(
   }),
 )
   .map(([path, sample]) => [path.split('/').pop() ?? path, sample] as const)
+  .filter(([, sample]) => (sample.availableFrom ?? 1) <= IMPLEMENTED_SPRINT)
   .sort(([a], [b]) => a.localeCompare(b))
 
 describe('report/parents.ts against docs/03-设计/report-samples/valid/*.json', () => {

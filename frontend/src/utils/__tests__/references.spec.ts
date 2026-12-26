@@ -28,18 +28,34 @@ describe('references helpers (US-72)', () => {
     expect(
       extractResourceInUse({
         total: 2,
-        references: [{ type: 'CHART', id: 7, name: '销售额', ownerId: 2, ownerName: '编辑者' }],
+        references: [
+          { type: 'CHART', id: 7, name: '销售额', ownerId: 2, ownerName: '编辑者', accessible: true },
+          { type: 'REPORT', id: 9, name: '（无权查看的报表）', ownerId: 3, ownerName: '另一位编辑者', accessible: false },
+        ],
       }),
     ).toEqual({
       total: 2,
-      references: [{ type: 'CHART', id: 7, name: '销售额', ownerId: 2, ownerName: '编辑者' }],
+      references: [
+        { type: 'CHART', id: 7, name: '销售额', ownerId: 2, ownerName: '编辑者', accessible: true },
+        { type: 'REPORT', id: 9, name: '（无权查看的报表）', ownerId: 3, ownerName: '另一位编辑者', accessible: false },
+      ],
+    })
+    // Missing accessible defaults to true for backward compatibility.
+    expect(
+      extractResourceInUse({
+        total: 1,
+        references: [{ type: 'CHART', id: 7, name: '销售额', ownerId: 2, ownerName: '编辑者' }],
+      }),
+    ).toEqual({
+      total: 1,
+      references: [{ type: 'CHART', id: 7, name: '销售额', ownerId: 2, ownerName: '编辑者', accessible: true }],
     })
     expect(extractResourceInUse({ total: 0 })).toEqual({ total: 0, references: [] })
     expect(extractResourceInUse(undefined)).toEqual({ total: 0, references: [] })
   })
 
   it('keeps references of every known type and drops unknown ones', () => {
-    const ref = { id: 1, name: 'n', ownerId: 2, ownerName: '编辑者' }
+    const ref = { id: 1, name: 'n', ownerId: 2, ownerName: '编辑者', accessible: true }
     const known = Object.keys(RESOURCE_TYPE_LABELS).map((type) => ({ ...ref, type }))
     const unknown = ['WIDGET', 'constructor', 1, null].map((type) => ({ ...ref, type }))
     expect(extractResourceInUse({ total: 9, references: [...known, ...unknown] })).toEqual({
@@ -52,12 +68,12 @@ describe('references helpers (US-72)', () => {
     expect(
       extractDatasetFieldInUse({
         fields: [{ fieldId: 101, columnName: 'region' }],
-        references: [{ type: 'DASHBOARD', id: 5, name: '经营看板', ownerId: 1, ownerName: '管理员' }],
+        references: [{ type: 'DASHBOARD', id: 5, name: '经营看板', ownerId: 1, ownerName: '管理员', accessible: true }],
         total: 1,
       }),
     ).toEqual({
       fields: [{ fieldId: 101, columnName: 'region' }],
-      references: [{ type: 'DASHBOARD', id: 5, name: '经营看板', ownerId: 1, ownerName: '管理员' }],
+      references: [{ type: 'DASHBOARD', id: 5, name: '经营看板', ownerId: 1, ownerName: '管理员', accessible: true }],
       total: 1,
     })
   })
@@ -69,7 +85,7 @@ describe('references helpers (US-72)', () => {
         message: '被引用',
         details: {
           total: 1,
-          references: [{ type: 'DATASET', id: 11, name: '订单', ownerId: 2, ownerName: '编辑者' }],
+          references: [{ type: 'DATASET', id: 11, name: '订单', ownerId: 2, ownerName: '编辑者', accessible: true }],
         },
       }),
     )
@@ -83,7 +99,7 @@ describe('references helpers (US-72)', () => {
         message: '字段被引用',
         details: {
           fields: [{ fieldId: 101, columnName: 'region' }],
-          references: [{ type: 'CHART', id: 7, name: '区域分布', ownerId: 2, ownerName: '编辑者' }],
+          references: [{ type: 'CHART', id: 7, name: '区域分布', ownerId: 2, ownerName: '编辑者', accessible: true }],
           total: 1,
         },
       }),

@@ -10,6 +10,7 @@ import type {
   DatasetKind,
 } from '../../api/types'
 import { chartTypes } from '../../charts/index'
+import { REPORT_VISIBILITY_LABELS } from '../../report/visibility'
 import { ROLE_LABELS } from '../../stores/auth'
 import { ACCESS_MODE_LABELS } from '../../utils/datasourceAccess'
 import { EMPTY_CELL, formatDateTimeSeconds } from '../../utils/format'
@@ -45,6 +46,9 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   DASHBOARD_DELETED: '删除仪表盘',
   REPORT_CREATED: '新建报表',
   REPORT_UPDATED: '修改报表',
+  REPORT_PUBLISHED: '发布报表',
+  REPORT_UNPUBLISHED: '取消发布报表',
+  REPORT_EXPORTED: '导出报表',
   REPORT_DELETED: '删除报表',
   AUDIT_PURGED: '清理到期审计日志',
 }
@@ -149,10 +153,17 @@ const users: Format = (v) => {
   return v.map((u) => (isObject(u) && typeof u.username === 'string' ? u.username : rawText(u))).join('、')
 }
 
-/** `[3, 8]` → `3、8`. */
-const ids: Format = (v) => {
+/** `[3, 8]` → `3、8`; `['月份', '区域']` → `月份、区域`. */
+const list: Format = (v) => {
   if (!Array.isArray(v)) return rawText(v)
   return v.length === 0 ? '无' : v.map(rawText).join('、')
+}
+
+const byteSize: Format = (v) => {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return rawText(v)
+  if (v < 1024) return `${v} B`
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`
+  return `${(v / (1024 * 1024)).toFixed(1)} MB`
 }
 
 const KIND_LABELS: Readonly<Record<DatasetKind, string>> = { TABLE: '单表', SQL: 'SQL' }
@@ -204,11 +215,25 @@ const DETAILS: Readonly<Record<string, readonly [label: string, format?: Format]
   datasetId: ['数据集 ID'],
   chartCount: ['图表数'],
   filterCount: ['筛选器数'],
-  datasetIds: ['涉及的数据集 ID', ids],
+  datasetIds: ['涉及的数据集 ID', list],
   cellCount: ['格子数'],
+  visibilityFrom: ['原可见范围', enumText(REPORT_VISIBILITY_LABELS)],
+  visibilityTo: ['新可见范围', enumText(REPORT_VISIBILITY_LABELS)],
+  parameterNames: ['使用的参数', list],
+  fileBytes: ['文件大小', byteSize],
   retentionDays: ['保留天数'],
   cutoff: ['截止时间（清理早于它的记录）', time],
   rowCount: ['到期行数'],
+}
+
+/** Action-specific overrides when two audit actions share a detail key with different meanings. */
+const ACTION_DETAIL_OVERRIDES: Readonly<
+  Partial<Record<AuditAction, Readonly<Record<string, readonly [label: string, format?: Format]>>>>
+> = {
+  REPORT_EXPORTED: {
+    rowCount: ['行数'],
+    columnCount: ['列数'],
+  },
 }
 
 export interface DetailRow {
@@ -218,9 +243,19 @@ export interface DetailRow {
 }
 
 /** `details` as text rows, in the order received. Unknown keys and values are shown as they are. */
-export function detailRows(details: Readonly<Record<string, unknown>>): DetailRow[] {
+export function detailRows(details: Readonly<Record<string, unknown>>, action?: string): DetailRow[] {
+  const overrides =
+    action && Object.hasOwn(ACTION_DETAIL_OVERRIDES, action)
+      ? ACTION_DETAIL_OVERRIDES[action as AuditAction]
+      : undefined
   return Object.entries(details).map(([key, value]) => {
-    const [label, format = rawText] = Object.hasOwn(DETAILS, key) ? DETAILS[key] : [key]
+    const entry =
+      overrides && Object.hasOwn(overrides, key)
+        ? overrides[key]
+        : Object.hasOwn(DETAILS, key)
+          ? DETAILS[key]
+          : undefined
+    const [label, format = rawText] = entry ?? [key]
     return { key, label, value: format(value) }
   })
 }

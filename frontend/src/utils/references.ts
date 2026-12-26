@@ -78,6 +78,7 @@ function parseReferences(raw: unknown): ResourceRef[] {
         name: r.name,
         ownerId: typeof r.ownerId === 'number' ? r.ownerId : 0,
         ownerName: typeof r.ownerName === 'string' ? r.ownerName : '',
+        accessible: typeof r.accessible === 'boolean' ? r.accessible : true,
       })
     }
   }

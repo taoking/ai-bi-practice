@@ -200,7 +200,7 @@ describe('ChartListView (US-51, US-70, AC-01)', () => {
         message: '资源正在使用中',
         details: {
           total: 1,
-          references: [{ type: 'DASHBOARD', id: 3, name: '销售总览', ownerId: 1, ownerName: '管理员' }],
+          references: [{ type: 'DASHBOARD', id: 3, name: '销售总览', ownerId: 1, ownerName: '管理员', accessible: true }],
         },
       }),
     )

@@ -49,6 +49,7 @@ const TOO_LARGE_LABELS: Readonly<Record<ReportTooLargeDetails['limit'], (max: nu
   QUERY_ROWS: (max) => `单条查询结果超过上限（最多 ${max} 行）`,
   RESULT_CELLS: (max) => `报表结果格子数超过上限（最多 ${max} 格）`,
   RESULT_COLUMNS: (max) => `报表结果列数超过上限（最多 ${max} 列）`,
+  CELL_TEXT_LENGTH: (max) => `单格文字长度超过 Excel 上限（最多 ${max} 个字符）`,
 }
 
 function extractProblems(details: unknown): ReportProblem[] | undefined {

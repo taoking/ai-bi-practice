@@ -10,7 +10,7 @@ import { detailRows } from './auditLabels'
 
 const props = defineProps<{ log: AuditLog }>()
 
-const rows = computed(() => detailRows(props.log.details))
+const rows = computed(() => detailRows(props.log.details, props.log.action))
 const copyState = ref<'idle' | 'copied' | 'failed'>('idle')
 
 async function copy(): Promise<void> {

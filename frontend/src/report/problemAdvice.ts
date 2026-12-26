@@ -37,8 +37,12 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
     advice: '该格子引用的数据来源已被删除，请重新选择有效的数据来源或清空该格子。',
   },
   PARENT_NOT_FOUND: {
-    label: '指定的左父格不存在',
-    advice: '该格子指定的左父格已被删除，请将左父格改回「自动」或重新选择其他扩展格。',
+    label: '指定的父格不存在',
+    advice: '该格子指定的父格已被删除，请将父格改回「自动」或重新选择其他扩展格。',
+  },
+  PARAMETER_NOT_FOUND: {
+    label: '引用的参数不存在',
+    advice: '筛选条件或文字格引用的参数已被删除，请重新选择有效参数或移除该引用。',
   },
   DATASET_NOT_FOUND: {
     label: '数据集不存在',
@@ -51,6 +55,14 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
   FIELD_TYPE_UNSUPPORTED: {
     label: '字段类型不支持',
     advice: '报表不支持未知类型（UNKNOWN）的字段，请改用其他类型的字段。',
+  },
+  PARAMETER_TYPE_MISMATCH: {
+    label: '参数类型不匹配',
+    advice: '参数的候选项字段、默认值或所绑定的筛选字段类型不兼容，请检查参数类型、候选项来源和字段类型。',
+  },
+  OFFSET_NOT_ALLOWED: {
+    label: '不允许设置该日期偏移',
+    advice: '仅月份和日期范围参数支持日期偏移，且月份参数只能按月或按年偏移，请调整偏移单位或清除偏移。',
   },
   AGGREGATION_NOT_ALLOWED: {
     label: '汇总方式与字段类型不符',
@@ -84,6 +96,10 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
     label: '明细格缺少排序键',
     advice: '明细格（DETAIL）必须配置 1～3 个排序键以保证行顺序稳定，请在右侧面板添加排序键。',
   },
+  CROSS_PARENT: {
+    label: '跨方向父格或扩展块冲突',
+    advice: '扩展格和明细下的取值格不能挂到另一方向的父格，也不能落在另一方向扩展块占用的行或列内，请调整位置或父格。',
+  },
   PARENT_CYCLE: {
     label: '左父格形成循环引用',
     advice: '格子的左父格不能直接或间接指向自己，请将成环格子的左父格改回「自动」或改为更外层的扩展格。',
@@ -95,6 +111,10 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
   UNDER_DETAIL: {
     label: '明细格下不能再放分组、明细或汇总',
     advice: '明细格下面只能放同一来源的取值格（VALUE）或文字格，请改为取值格或将其左父格改到明细格之外的分组格。',
+  },
+  MERGE_CROSSES_BLOCK: {
+    label: '合并格跨过扩展块边界',
+    advice: '手动合并格不能与扩展块部分相交，请缩小合并范围使其完全落在块内，或调整到扩展块之外。',
   },
   PARENT_REQUIRED: {
     label: '扩展块内的绑定格缺少父格',
