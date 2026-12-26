@@ -1116,7 +1116,7 @@ export interface paths {
          * @description 按请求体里的参数重新取数并展开（不复用页面缓存），在后端使用 Apache POI（SXSSF）生成 `.xlsx` 文件返回（CR-008 §6.3、ADR-009）。
          *     - **权限、名额、超时、报错口径**：与 `renderReport` 完全相同。已发布报表允许 VIEWER 与无数据源授权的 EDITOR 导出；未发布报表走 `REPORT_PREVIEW` 入口并校验全部涉及数据集授权；已发布报表走 `REPORT_EXPORT` 入口，免数据源授权。
          *     - **先写审计再返回文件**：写出工作簿并校验通过后、返回响应流之前同步记一条 `REPORT_EXPORTED` 审计（记行数、列数、格子数、参数名和文件字节数，**不记参数值与数据原文**）；审计写不进去则失败，不返回文件。
-         *     - **Excel 特殊处理**：数值按真正数字写（不写公式，最多 8 位小数），保留合并格、列宽、对齐与数字格式；以 `=`、`+`、`-`、`@`、Tab、CR 开头的文本单元格强制按文本写并启用 `quotePrefix` 防公式注入；任一文本格超过 32,767 字符 → 422 `REPORT_TOO_LARGE`（`limit = CELL_TEXT_LENGTH`）；超过 15 位整数按文本写，超过 15 位总位数的小数截短小数位至 15 位并在页脚提示；1900 年以前的日期按文本写；XML 非法控制字符替换为 `?` 并在页脚提示。报表正文从第 1 行第 1 列 1:1 写出，末尾空一行附取数时间、`notices`（按导出人身份脱敏）与导出提示行。取数时间按服务器时区写，固定为 `取数时间：2026-07-01 01:00:00（Asia/Shanghai，UTC+08:00）`：时区名称同 `CurrentUser.serverTimeZone`，后面是那一刻的偏移量（夏令时期间不同；时区是 `UTC` 时写 `（UTC，UTC+00:00）`）。
+         *     - **Excel 特殊处理**：数值按真正数字写（不写公式，最多 8 位小数），保留合并格、列宽、对齐与数字格式；以 `=`、`+`、`-`、`@`、Tab、CR 开头的文本单元格强制按文本写并启用 `quotePrefix` 防公式注入；任一文本格超过 32,767 字符 → 422 `REPORT_TOO_LARGE`（`limit = CELL_TEXT_LENGTH`）；超过 15 位整数按文本写，超过 15 位总位数的小数截短小数位至 15 位并在页脚提示；1900 年以前的日期按文本写；布尔值与页面一致，写文本 `是` / `否`，不写 Excel 的 TRUE / FALSE；空值留空；XML 非法控制字符替换为 `?` 并在页脚提示。报表正文从第 1 行第 1 列 1:1 写出，末尾空一行附取数时间、`notices`（按导出人身份脱敏）与导出提示行。取数时间按服务器时区写，固定为 `取数时间：2026-07-01 01:00:00（Asia/Shanghai，UTC+08:00）`：时区名称同 `CurrentUser.serverTimeZone`，后面是那一刻的偏移量（夏令时期间不同；时区是 `UTC` 时写 `（UTC，UTC+00:00）`）。
          *     - **响应头**：`Content-Disposition` 含安全清理后的 ASCII 回退名与 RFC 5987 UTF-8 编码名（防 Header 注入），并带 `Cache-Control: no-store`。
          */
         post: operations["exportReport"];
@@ -2527,6 +2527,7 @@ export interface components {
          * @description 来源筛选条件对日期类参数的偏移（CR-008 §6.1）。仅在筛选条件写了 `parameterId` 且目标参数为 `MONTH` 或 `DATE_RANGE` 时允许。
          *     - `MONTH` 参数仅允许 `unit = MONTH` 或 `YEAR`（`DAY` → `OFFSET_NOT_ALLOWED`），按 `YearMonth.plusMonths/plusYears(amount)` 偏移；
          *     - `DATE_RANGE` 参数允许 `DAY`、`MONTH`、`YEAR`，对 `[start, end]` 每个非空端点按 `LocalDate.plusDays/plusMonths/plusYears(amount)` 偏移（月末自动夹紧）。
+         *       **整月范围按 `MONTH`、`YEAR` 偏移后仍是整月**：偏移前两端都有值、开始是某月 1 日、结束是某月最后一天（可以跨多个月）时，结束日取偏移后那个月的最后一天。例：`2026-06-01`～`2026-06-30` 减 1 个月是 `2026-05-01`～`2026-05-31`；`2026-06-15`～`2026-06-30` 减 1 个月是 `2026-05-15`～`2026-05-30`。
          */
         ReportDateOffset: {
             /** @enum {string} */

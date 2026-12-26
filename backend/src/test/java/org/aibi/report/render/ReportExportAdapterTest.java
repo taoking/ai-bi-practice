@@ -67,6 +67,21 @@ class ReportExportAdapterTest {
                 List.of("取数时间：2026-12-26 00:05:09（Asia/Shanghai，UTC+08:00）", "第一条提示", "第二条提示")));
     }
 
+    /** As on the page, not Excel's own TRUE and FALSE (openapi {@code exportReport}). */
+    @Test
+    void booleansBecomeTheTextOfThePageAndAnEmptyOneStaysEmpty() {
+        ReportResult result = new ReportResult(3, 1, null,
+                List.of(new ReportResult.Cell(1, 1, null, null, true, 0),
+                        new ReportResult.Cell(2, 1, null, null, false, 0),
+                        new ReportResult.Cell(3, 1, null, null, null, 0)),
+                List.of(new ReportResult.Style(DataType.BOOLEAN, null)), List.of(), GENERATED_AT);
+
+        assertThat(ReportExportAdapter.toSheet("x", result, ZoneOffset.UTC).cells()).containsExactly(
+                new TabularCell(1, 1, "是", TabularCellStyle.DEFAULT_BOOLEAN),
+                new TabularCell(2, 1, "否", TabularCellStyle.DEFAULT_BOOLEAN),
+                new TabularCell(3, 1, null, TabularCellStyle.DEFAULT_BOOLEAN));
+    }
+
     /** The last two are the hour that comes twice when daylight saving time ends. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """

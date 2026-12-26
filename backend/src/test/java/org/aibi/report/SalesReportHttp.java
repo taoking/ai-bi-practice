@@ -70,7 +70,8 @@ abstract class SalesReportHttp extends ReportHttp {
                 new String[] {"customer_name", "STRING", "客户"},
                 new String[] {"category", "STRING", "品类"},
                 new String[] {"quantity", "INTEGER", "数量"},
-                new String[] {"amount", "DECIMAL", "金额"});
+                new String[] {"amount", "DECIMAL", "金额"},
+                new String[] {"is_paid", "BOOLEAN", "已付款"});
         int ordinal = 1;
         for (String[] col : cols) {
             long fid = jdbc.sql("""

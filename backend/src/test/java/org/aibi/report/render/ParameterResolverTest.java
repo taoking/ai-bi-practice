@@ -317,12 +317,68 @@ class ParameterResolverTest {
             "DAY,    1,  9999-12-29, 9999-12-30, 9999-12-30, 9999-12-31"})
     void dateRangeOffsetsByDayAndYear(DateOffsetUnit unit, int amount, String start, String end, String expectedStart,
             String expectedEnd) {
+        assertShifted(unit, amount, start, end, expectedStart, expectedEnd);
+    }
+
+    private static void assertShifted(DateOffsetUnit unit, int amount, String start, String end, String expectedStart,
+            String expectedEnd) {
         ReportQuery.Filter filter = ParameterResolver.resolve(rangeTemplate(unit, amount), DATASETS,
                 params("{\"p-range\":[\"" + start + "\",\"" + end + "\"]}"), TODAY).sourceFilters().get("s1")
                 .getFirst();
 
         assertThat(filter.operator()).isEqualTo(FilterOperator.BETWEEN);
         assertThat(filter.values()).extracting(JsonNode::asString).containsExactly(expectedStart, expectedEnd);
+    }
+
+    /** From the 1st to the last day of a month, one month or more: the end is again the last day (#584). */
+    @ParameterizedTest
+    @CsvSource({
+            "MONTH, -1,  2026-06-01, 2026-06-30, 2026-05-01, 2026-05-31",
+            "MONTH, -1,  2026-02-01, 2026-02-28, 2026-01-01, 2026-01-31",
+            "MONTH, -1,  2026-03-01, 2026-03-31, 2026-02-01, 2026-02-28",
+            "MONTH,  1,  2024-01-01, 2024-01-31, 2024-02-01, 2024-02-29",
+            "MONTH, -3,  2026-04-01, 2026-06-30, 2026-01-01, 2026-03-31",
+            "MONTH,  2,  2025-11-01, 2026-02-28, 2026-01-01, 2026-04-30",
+            "YEAR,  -1,  2024-02-01, 2024-02-29, 2023-02-01, 2023-02-28",
+            "YEAR,   1,  2024-02-01, 2024-02-29, 2025-02-01, 2025-02-28",
+            "YEAR,   1,  2023-02-01, 2023-02-28, 2024-02-01, 2024-02-29",
+            "YEAR,  -1,  2025-02-01, 2025-02-28, 2024-02-01, 2024-02-29",
+            "MONTH,  0,  2026-06-01, 2026-06-30, 2026-06-01, 2026-06-30",
+            "MONTH,  1,  9999-11-01, 9999-11-30, 9999-12-01, 9999-12-31"})
+    void wholeMonthsStayWholeWhenShiftedByMonthsOrYears(DateOffsetUnit unit, int amount, String start, String end,
+            String expectedStart, String expectedEnd) {
+        assertShifted(unit, amount, start, end, expectedStart, expectedEnd);
+    }
+
+    /**
+     * Each end on its own, clamped to the length of the month. 29 February in a leap year is the last day, 28 February
+     * is not; a range that only becomes whole by the offset does not count.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "MONTH, -1,  2026-06-01, 2026-06-15, 2026-05-01, 2026-05-15",
+            "MONTH, -1,  2026-06-15, 2026-06-30, 2026-05-15, 2026-05-30",
+            "MONTH, -1,  2026-06-02, 2026-06-30, 2026-05-02, 2026-05-30",
+            "MONTH, -1,  2024-02-01, 2024-02-28, 2024-01-01, 2024-01-28",
+            "MONTH,  1,  2026-01-01, 2026-01-28, 2026-02-01, 2026-02-28",
+            "MONTH, -3,  2026-04-15, 2026-06-30, 2026-01-15, 2026-03-30",
+            "YEAR,   1,  2023-02-02, 2023-02-28, 2024-02-02, 2024-02-28",
+            "DAY,   -1,  2026-06-01, 2026-06-30, 2026-05-31, 2026-06-29",
+            "DAY,  -30,  2026-07-01, 2026-07-31, 2026-06-01, 2026-07-01",
+            "DAY,   30,  2026-06-01, 2026-06-30, 2026-07-01, 2026-07-30"})
+    void otherRangesAreShiftedEndByEnd(DateOffsetUnit unit, int amount, String start, String end,
+            String expectedStart, String expectedEnd) {
+        assertShifted(unit, amount, start, end, expectedStart, expectedEnd);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"MONTH, -1, 2026-05-30", "YEAR, -1, 2025-06-30"})
+    void aRangeWithoutAStartIsNotAWholeMonth(DateOffsetUnit unit, int amount, String expectedEnd) {
+        ReportQuery.Filter filter = ParameterResolver.resolve(rangeTemplate(unit, amount), DATASETS,
+                params("{\"p-range\":[null,\"2026-06-30\"]}"), TODAY).sourceFilters().get("s1").getFirst();
+
+        assertThat(filter.operator()).isEqualTo(FilterOperator.LTE);
+        assertThat(filter.values()).extracting(JsonNode::asString).containsExactly(expectedEnd);
     }
 
     @ParameterizedTest

@@ -37,7 +37,8 @@ public final class ReportExportAdapter {
     }
 
     /**
-     * Cells, merges and column widths one to one; below them the query time, then the notices of the result.
+     * Cells, merges and column widths one to one, only booleans become the text that the page shows; below them the
+     * query time, then the notices of the result.
      *
      * @param zone of the query time (架构 §2.8.6)
      */
@@ -46,7 +47,7 @@ public final class ReportExportAdapter {
         List<TabularCell> cells = new ArrayList<>(result.cells().size());
         List<TabularMerge> merges = new ArrayList<>();
         for (ReportResult.Cell cell : result.cells()) {
-            cells.add(new TabularCell(cell.row(), cell.column(), cell.value(), styles.get(cell.style())));
+            cells.add(new TabularCell(cell.row(), cell.column(), value(cell.value()), styles.get(cell.style())));
             if (cell.rowSpan() != null || cell.columnSpan() != null) {
                 merges.add(TabularMerge.ofSpan(cell.row(), cell.column(), cell.rowSpan() == null ? 1 : cell.rowSpan(),
                         cell.columnSpan() == null ? 1 : cell.columnSpan()));
@@ -57,6 +58,10 @@ public final class ReportExportAdapter {
         result.notices().forEach(notice -> footer.add(notice.message()));
         return new TabularSheet(reportName, result.rowCount(), result.columnCount(), result.columnWidths(), cells,
                 merges, footer);
+    }
+
+    private static Object value(Object value) {
+        return value instanceof Boolean b ? ParameterResolver.formatBoolean(b) : value;
     }
 
     private static TabularCellStyle style(ReportResult.Style style) {
