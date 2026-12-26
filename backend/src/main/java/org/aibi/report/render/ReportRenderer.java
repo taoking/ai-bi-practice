@@ -29,10 +29,13 @@ import org.aibi.report.template.ReportTooLargeDetails.Limit;
 import org.aibi.report.template.TemplateParser;
 import org.springframework.stereotype.Component;
 
+import tools.jackson.databind.JsonNode;
+
 /**
- * Renders a validated report template: acquires {@link ReportSlots}, runs each source's {@link QueryPlan} through
- * {@link QueryService#runReport}, enriches {@code REPORT_DATA_INVALID} / {@code REPORT_TOO_LARGE} with source and cell
- * details, and lays out the result via {@link VerticalLayout} (架构 §2.15.4～§2.15.6).
+ * Renders a validated report template: resolves parameters, acquires {@link ReportSlots}, runs each source's
+ * {@link QueryPlan} through {@link QueryService#runReport}, enriches {@code REPORT_DATA_INVALID} /
+ * {@code REPORT_TOO_LARGE} with source and cell details, and lays out the result via {@link VerticalLayout}
+ * (架构 §2.15.4～§2.15.6).
  */
 @Component
 public class ReportRenderer {
@@ -50,14 +53,17 @@ public class ReportRenderer {
     }
 
     /**
-     * Executes queries and lays out a template that has already passed steps 1～7.
+     * Resolves parameters, executes queries and lays out a template that has already passed steps 1～7. Parameters are
+     * checked before the slots are acquired (400 before 503); their texts, which can be large, are built after.
      *
+     * @param rawParameters runtime parameter values submitted by the caller, or {@code null}
      * @param genericErrors passed to {@code ReportQuery}; when {@code true}, database and stored-SQL errors are
      *                      rendered as for a VIEWER
      */
     public ReportResult render(ReportTemplate template, Parents parents, Map<Long, DatasetLookup.Dataset> datasets,
-            QueryContext ctx, boolean genericErrors) {
-        QueryPlan plan = QueryPlan.of(template, parents);
+            Map<String, JsonNode> rawParameters, QueryContext ctx, boolean genericErrors) {
+        ParameterResolver.Resolved resolved = ParameterResolver.resolve(template, datasets, rawParameters, clock);
+        QueryPlan plan = QueryPlan.of(template, parents, resolved.sourceFilters());
         List<Long> datasourceIds = new ArrayList<>(plan.sources().size());
         for (SourcePlan sourcePlan : plan.sources()) {
             DatasetLookup.Dataset ds = datasets.get(sourcePlan.source().datasetId());
@@ -67,14 +73,15 @@ public class ReportRenderer {
         }
 
         try (ReportSlots.Lease ignored = slots.acquire(datasourceIds)) {
+            Map<String, String> textValues = ParameterResolver.interpolateTexts(template, resolved);
             Instant generatedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
             Map<String, ReportRows> rowsBySource = new LinkedHashMap<>(plan.sources().size() * 2);
             for (SourcePlan sourcePlan : plan.sources()) {
                 ReportRows rows = runSource(sourcePlan, template, datasets, ctx, genericErrors);
                 rowsBySource.put(sourcePlan.source().id(), rows);
             }
-            return VerticalLayout.layout(template, parents, plan, rowsBySource, datasets, properties.maxCells(),
-                    generatedAt);
+            return VerticalLayout.layout(template, parents, plan, rowsBySource, datasets, textValues,
+                    properties.maxCells(), generatedAt);
         }
     }
 

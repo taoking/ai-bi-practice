@@ -843,6 +843,9 @@ class QueryServiceTest {
             case FIELD_VALUES -> service.listFieldValues(FieldValuesQuery.dataset(DATASET, 101, null), ctx);
             case DASHBOARD_FILTER_VALUES ->
                     service.listFieldValues(FieldValuesQuery.dashboardFilter(DATASET, 101, null), ctx);
+            case REPORT_PARAMETER_VALUES -> service.listFieldValues(
+                    FieldValuesQuery.reportParameter(QueryEntry.REPORT_PARAMETER_VALUES, DATASET, 101, null, false),
+                    QueryContext.ofReport(ctx.userId(), ctx.role(), QueryEntry.REPORT_PARAMETER_VALUES, 9L));
             default -> throw new IllegalArgumentException("does not query a saved dataset: " + ctx.entry());
         }
     }
@@ -1190,5 +1193,35 @@ class QueryServiceTest {
                 metadata, datasets);
         service.listFieldValues(FieldValuesQuery.dataset(DATASET, 102L, null), editor(QueryEntry.FIELD_VALUES));
         verify(executor).execute(any(), any(), any(), eq(15), any(), any(), any());
+    }
+
+    @Test
+    void reportParameterValuesWithGenericErrorsMasksDatabaseAndSqlErrors(CapturedOutput output) {
+        when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), eq(Role.VIEWER), any()))
+                .thenThrow(new ApiException(ErrorCode.QUERY_FAILED, "图表取数失败，请联系图表所有者"));
+
+        QueryContext ctx = QueryContext.ofReport(7L, Role.EDITOR, QueryEntry.REPORT_PARAMETER_VALUES, 55L);
+        assertThatThrownBy(() -> service.listFieldValues(
+                FieldValuesQuery.reportParameter(QueryEntry.REPORT_PARAMETER_VALUES, DATASET, 102L, null, true), ctx))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+                    assertThat(e.getMessage()).isEqualTo("报表取数失败，请联系报表所有者");
+                    assertThat(e.details()).isNull();
+                });
+        assertThat(output.getAll()).contains("entry=REPORT_PARAMETER_VALUES").contains("reportId=55");
+
+        DatasetLookup.Dataset brokenSql = new DatasetLookup.Dataset(DATASET, DATASOURCE, DatasetKind.SQL, null, null,
+                "SELECT FROM sample.orders", ORDERS_DATASET.fields());
+        when(datasets.find(DATASET)).thenReturn(Optional.of(brokenSql));
+        QueryContext adminCtx = QueryContext.ofReport(1L, Role.ADMIN, QueryEntry.REPORT_PARAMETER_VALUES, 55L);
+        assertThatThrownBy(() -> service.listFieldValues(
+                FieldValuesQuery.reportParameter(QueryEntry.REPORT_PARAMETER_VALUES, DATASET, 102L, null, true),
+                adminCtx))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.SQL_PARSE_ERROR);
+                    assertThat(e.getMessage()).isEqualTo("SQL 数据集的查询语句没有通过安全校验，请联系管理员处理");
+                    assertThat(e.details()).isNull();
+                });
     }
 }

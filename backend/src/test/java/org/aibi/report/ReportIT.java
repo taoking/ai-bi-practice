@@ -26,6 +26,7 @@ import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.security.Role;
 import org.aibi.dataset.api.DatasetDirectory;
+import org.aibi.query.QueryService;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.render.ReportRenderer;
 import org.aibi.report.template.Templates;
@@ -85,6 +86,9 @@ class ReportIT extends ReportHttp {
     @Autowired
     ReportRenderer reportRenderer;
 
+    @Autowired
+    QueryService queryService;
+
     // ---- create, read, update, delete -------------------------------------------------------------------
 
     @Test
@@ -114,6 +118,9 @@ class ReportIT extends ReportHttp {
         JsonNode template = json(editor.send(getTemplate(id)), 200);
         assertThat(template.propertyNames())
                 .containsExactlyInAnyOrder("id", "name", "description", "version", "template");
+        // No key a template without parameters did not have before: the designer would open it read-only.
+        assertThat(template.get("template").propertyNames())
+                .containsExactlyInAnyOrder("templateVersion", "rowCount", "columnCount", "sources", "cells");
         assertThat(template.at("/template/cells/0/id").asString()).isEqualTo("c-a1");
         assertThat(template.at("/template/cells/0/leftParent/mode").asString()).isEqualTo("AUTO");
         assertThat(template.at("/template/sources/0/filters/0/values/0").asString()).isEqualTo("secret-value");
@@ -531,7 +538,7 @@ class ReportIT extends ReportHttp {
                 () -> jdbc.sql("DELETE FROM report WHERE id = ?").param(id).update());
 
         ApiException refused = catchThrowableOfType(ApiException.class,
-                () -> service.render(id, new CurrentUser(ownerId, Role.EDITOR)));
+                () -> service.render(id, null, new CurrentUser(ownerId, Role.EDITOR)));
 
         assertThat(refused).isNotNull();
         assertThat(refused.code()).isEqualTo(ErrorCode.REPORT_INVALID);
@@ -659,7 +666,7 @@ class ReportIT extends ReportHttp {
         };
         return new ReportService(reportRepository, interceptingQueries, reportUsageWriter, assertingDatasets,
                 datasetLookup, userDirectory, ownershipGuard, transactionTemplate, clock, JSON, auditRecorder,
-                reportRenderer);
+                reportRenderer, queryService);
     }
 
     // ---- who sees which ----------------------------------------------------------------------------------
@@ -807,5 +814,51 @@ class ReportIT extends ReportHttp {
         assertRefused(loginAs(insertUser(Role.VIEWER)), request, 403, "FORBIDDEN");
         assertError(new ApiClient(port).send(request("/api/reports").GET()), 401, "UNAUTHENTICATED");
         assertError(new ApiClient(port).send(request("/api/reports/1").GET()), 401, "UNAUTHENTICATED");
+    }
+
+    @Test
+    void savesParametersReturnsSafeParameterSummariesAndPersistsOptionSourceUsage() throws Exception {
+        Dataset sourceDs = openDataset();
+        Dataset optionDs = openDataset();
+        Map<String, Object> tpl = Map.of(
+                "templateVersion", 1,
+                "rowCount", 1,
+                "columnCount", 1,
+                "parameters", List.of(
+                        Map.of("id", "p-amt", "name", " 金额 ", "type", "SINGLE_SELECT", "required", true,
+                                "optionSource", Map.of("datasetId", optionDs.id(), "fieldId", optionDs.amount()),
+                                "defaultValue", Map.of("mode", "FIXED", "value", 100)),
+                        Map.of("id", "p-month", "name", "月份", "type", "MONTH", "required", false,
+                                "defaultValue", Map.of("mode", "RELATIVE", "preset", "LAST_MONTH"))),
+                "sources", List.of(Map.of("id", "s1", "name", "订单", "datasetId", sourceDs.id())),
+                "cells", List.of());
+
+        HttpResponse<String> createdResp = admin.send(create(uniqueName(), tpl));
+        JsonNode created = json(createdResp, 201);
+        long reportId = created.get("id").asLong();
+
+        // Parameter summaries include inferred valueType and hasOptions, but NEVER expose optionSource IDs.
+        assertThat(createdResp.body()).doesNotContain("optionSource", "datasetId", "fieldId");
+        JsonNode params = created.get("parameters");
+        assertThat(params).hasSize(2);
+        assertThat(params.get(0).get("id").asString()).isEqualTo("p-amt");
+        assertThat(params.get(0).get("name").asString()).isEqualTo("金额");
+        assertThat(params.get(0).get("type").asString()).isEqualTo("SINGLE_SELECT");
+        assertThat(params.get(0).get("valueType").asString()).isEqualTo("DECIMAL");
+        assertThat(params.get(0).get("required").asBoolean()).isTrue();
+        assertThat(params.get(0).get("hasOptions").asBoolean()).isTrue();
+        assertThat(params.get(0).at("/defaultValue/mode").asString()).isEqualTo("FIXED");
+        assertThat(params.get(0).at("/defaultValue/value").asInt()).isEqualTo(100);
+
+        assertThat(params.get(1).get("id").asString()).isEqualTo("p-month");
+        assertThat(params.get(1).has("valueType")).isFalse();
+        assertThat(params.get(1).get("required").asBoolean()).isFalse();
+        assertThat(params.get(1).get("hasOptions").asBoolean()).isFalse();
+        assertThat(params.get(1).at("/defaultValue/preset").asString()).isEqualTo("LAST_MONTH");
+
+        // GET /api/reports/{id} matches and report_dataset + report_field_usage cover optionSource.
+        assertThat(json(admin.send(get(reportId)), 200)).isEqualTo(created);
+        assertThat(datasetsOf(reportId)).containsExactlyInAnyOrder(sourceDs.id(), optionDs.id());
+        assertThat(fieldsOf(reportId)).containsExactly(optionDs.amount());
     }
 }

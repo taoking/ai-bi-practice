@@ -284,4 +284,186 @@ class ReportAccessIT extends ReportHttp {
         assertThat(json(admin.send(request("/api/reports?datasourceId=" + datasource).GET()), 200).has("items"))
                 .isTrue();
     }
+
+    /**
+     * CR-008 §7.2 required counter-example: source dataset IS granted, while a parameter {@code optionSource} points
+     * to an ungranted datasource. Create, update, preview, publish, unpublished render and unpublished parameter-values
+     * must ALL refuse with 403 {@code DATASOURCE_NOT_GRANTED}.
+     */
+    @Test
+    void sourceGrantedButOptionSourceNotGrantedIsRefusedAcrossAllOutlets(CapturedOutput output) throws Exception {
+        long grantedDs = insertDatasource("GRANTED");
+        long restrictedDs = insertDatasource("GRANTED");
+        Dataset sourceDataset = insertDataset(grantedDs);
+        Dataset optionDataset = insertDataset(restrictedDs);
+        long editorId = insertUser(Role.EDITOR);
+        insertGrant(grantedDs, editorId);
+        ApiClient editor = loginAs(editorId);
+
+        Map<String, Object> withRestrictedOption = Map.of(
+                "templateVersion", 1,
+                "rowCount", 1,
+                "columnCount", 1,
+                "parameters", List.of(Map.of(
+                        "id", "p-city",
+                        "name", "城市",
+                        "type", "SINGLE_SELECT",
+                        "optionSource", Map.of("datasetId", optionDataset.id(), "fieldId", optionDataset.city()))),
+                "sources", List.of(Map.of("id", "s1", "name", "订单", "datasetId", sourceDataset.id())),
+                "cells", List.of());
+
+        // 1. Create & Preview refused before step 4
+        assertNotGranted(editor, create(uniqueName(), withRestrictedOption));
+        assertNotGranted(editor, request("/api/reports/preview").POST(body(Map.of("template", withRestrictedOption))));
+
+        // 2. Update from a granted-only report to one referencing the restricted optionSource -> refused
+        long grantedReport = createReport(sourceDataset, editorId);
+        assertNotGranted(editor, update(grantedReport, uniqueName(), withRestrictedOption, 0));
+
+        // 3. Admin creates the report and hands it to the editor: publish, unpublished render, unpublished values -> refused
+        long paramReport = json(admin.send(create(uniqueName(), withRestrictedOption)), 201).get("id").asLong();
+        jdbc.sql("UPDATE report SET owner_id = ? WHERE id = ?").params(editorId, paramReport).update();
+        assertThat(datasetsOf(paramReport)).containsExactlyInAnyOrder(sourceDataset.id(), optionDataset.id());
+
+        assertNotGranted(editor, publishReport(paramReport, 0));
+        assertNotGranted(editor, request("/api/reports/" + paramReport + "/render").POST(body(Map.of())));
+        assertNotGranted(editor, request("/api/reports/" + paramReport + "/parameters/p-city/values").GET());
+        assertThat(output.getAll()).contains("datasource.access_denied datasourceId=" + restrictedDs + " ");
+
+        // Once granted on restrictedDs too, create/update/publish all succeed.
+        insertGrant(restrictedDs, editorId);
+        json(editor.send(create(uniqueName(), withRestrictedOption)), 201);
+        json(editor.send(publishReport(paramReport, 0)), 200);
+    }
+
+    /**
+     * ADMIN {@code GET /api/reports?datasourceId=} matches reports referencing the datasource via either sources or
+     * parameter {@code optionSource}, includes unpublished reports, deduplicates, combines with {@code q}, and returns
+     * an empty page for a missing datasource (CR-008 §7.2).
+     */
+    @Test
+    void adminFiltersReportsByDatasourceIncludingSourcesOptionSourcesAndUnpublished() throws Exception {
+        String tag = uniqueName();
+        long dsA = insertDatasource("GRANTED");
+        long dsB = insertDatasource("GRANTED");
+        long dsC = insertDatasource("GRANTED");
+        Dataset datasetA = insertDataset(dsA);
+        Dataset datasetB = insertDataset(dsB);
+        Dataset datasetC = insertDataset(dsC);
+        long editorId = insertUser(Role.EDITOR);
+
+        // r1: unpublished, source on dsA only
+        long r1 = createReport(tag + "r1", datasetA, editorId);
+        // r2: published, source on dsB, parameter optionSource on dsA
+        Map<String, Object> r2Tpl = Map.of(
+                "templateVersion", 1, "rowCount", 1, "columnCount", 1,
+                "parameters", List.of(Map.of("id", "p1", "name", "城市", "type", "SINGLE_SELECT",
+                        "optionSource", Map.of("datasetId", datasetA.id(), "fieldId", datasetA.city()))),
+                "sources", List.of(Map.of("id", "s1", "name", "s", "datasetId", datasetB.id())),
+                "cells", List.of());
+        long r2 = json(admin.send(create(tag + "r2", r2Tpl)), 201).get("id").asLong();
+        publish(r2);
+        // r3: unpublished, both source and parameter optionSource on dsA (must not duplicate!)
+        Map<String, Object> r3Tpl = Map.of(
+                "templateVersion", 1, "rowCount", 1, "columnCount", 1,
+                "parameters", List.of(Map.of("id", "p1", "name", "城市", "type", "SINGLE_SELECT",
+                        "optionSource", Map.of("datasetId", datasetA.id(), "fieldId", datasetA.city()))),
+                "sources", List.of(Map.of("id", "s1", "name", "s", "datasetId", datasetA.id())),
+                "cells", List.of());
+        long r3 = json(admin.send(create(tag + "r3", r3Tpl)), 201).get("id").asLong();
+        // r4: source on dsC only (unrelated)
+        createReport(tag + "r4", datasetC, editorId);
+
+        JsonNode onA = json(admin.send(request("/api/reports?datasourceId=" + dsA + "&q=" + tag).GET()), 200);
+        assertThat(ids(onA)).containsExactlyInAnyOrder(r1, r2, r3);
+        assertThat(onA.get("total").asLong()).isEqualTo(3);
+
+        JsonNode onB = json(admin.send(request("/api/reports?datasourceId=" + dsB + "&q=" + tag).GET()), 200);
+        assertThat(ids(onB)).containsExactly(r2);
+        assertThat(onB.get("total").asLong()).isOne();
+
+        // Missing datasource -> 200 empty page, never 404.
+        JsonNode missing = json(admin.send(request("/api/reports?datasourceId=" + MISSING).GET()), 200);
+        assertThat(missing.get("items")).isEmpty();
+        assertThat(missing.get("total").asLong()).isZero();
+    }
+
+    /**
+     * Checks the full validation & error order chain of {@code GET /api/reports/{id}/parameters/{parameterId}/values}
+     * (openapi {@code listReportParameterValues}): 401 -> 400 format/q -> 404 REPORT -> 403 REPORT_NOT_PUBLISHED ->
+     * 403 DATASOURCE_NOT_GRANTED (unpublished) -> 422 REPORT_INVALID (masked) -> 404 REPORT_PARAMETER ->
+     * 400 VALIDATION_FAILED (unsupported type / no optionSource).
+     */
+    @Test
+    void parameterValuesEndpointEnforcesOrderValidationVisibilityAndMasking() throws Exception {
+        long ds = insertDatasource("GRANTED");
+        Dataset dataset = insertDataset(ds);
+        long ownerId = insertUser(Role.EDITOR);
+        ApiClient owner = loginAs(ownerId);
+        ApiClient otherEditor = loginAs(insertUser(Role.EDITOR));
+        ApiClient viewer = loginAs(insertUser(Role.VIEWER));
+
+        Map<String, Object> tpl = Map.of(
+                "templateVersion", 1, "rowCount", 1, "columnCount", 1,
+                "parameters", List.of(
+                        Map.of("id", "p-city", "name", "城市", "type", "SINGLE_SELECT",
+                                "optionSource", Map.of("datasetId", dataset.id(), "fieldId", dataset.city())),
+                        Map.of("id", "p-month", "name", "月份", "type", "MONTH"),
+                        Map.of("id", "p-free", "name", "自由", "type", "SINGLE_SELECT")),
+                "sources", List.of(), "cells", List.of());
+        long report = json(admin.send(create(uniqueName(), tpl)), 201).get("id").asLong();
+        jdbc.sql("UPDATE report SET owner_id = ? WHERE id = ?").params(ownerId, report).update();
+
+        // 401 unauthenticated
+        assertRefused(new ApiClient(port), request("/api/reports/" + report + "/parameters/p-city/values").GET(),
+                401, "UNAUTHENTICATED");
+
+        // 400 invalid parameterId pattern or q > 64 chars (checked before 404 REPORT)
+        assertRefused(viewer, request("/api/reports/" + MISSING + "/parameters/bad!id/values").GET(),
+                400, "VALIDATION_FAILED");
+        assertRefused(viewer, request("/api/reports/" + MISSING + "/parameters/p-city/values?q=" + "a".repeat(65)).GET(),
+                400, "VALIDATION_FAILED");
+
+        // 404 missing report
+        JsonNode missingReport = assertRefused(viewer,
+                request("/api/reports/" + MISSING + "/parameters/p-city/values").GET(), 404, "NOT_FOUND");
+        assertThat(missingReport.at("/details/resourceType").asString()).isEqualTo("REPORT");
+
+        // 403 REPORT_NOT_PUBLISHED for viewer & other editor on unpublished report
+        assertRefused(viewer, request("/api/reports/" + report + "/parameters/p-city/values").GET(),
+                403, "REPORT_NOT_PUBLISHED");
+        assertRefused(otherEditor, request("/api/reports/" + report + "/parameters/p-city/values").GET(),
+                403, "REPORT_NOT_PUBLISHED");
+
+        // 403 DATASOURCE_NOT_GRANTED for owner without grant on unpublished report (before 404 REPORT_PARAMETER)
+        assertNotGranted(owner, request("/api/reports/" + report + "/parameters/no-such-param/values").GET());
+
+        // Publish -> viewer passes visibility and grant checks, hits 404 REPORT_PARAMETER and 400 TYPE_MISMATCH
+        publish(report);
+        JsonNode missingParam = assertRefused(viewer,
+                request("/api/reports/" + report + "/parameters/no-such-param/values").GET(), 404, "NOT_FOUND");
+        assertThat(missingParam.at("/details/resourceType").asString()).isEqualTo("REPORT_PARAMETER");
+
+        for (String unsupported : List.of("p-month", "p-free")) {
+            JsonNode err = assertRefused(viewer,
+                    request("/api/reports/" + report + "/parameters/" + unsupported + "/values").GET(),
+                    400, "VALIDATION_FAILED");
+            assertThat(err.at("/fieldErrors/0/field").asString()).isEqualTo("parameterId");
+            assertThat(err.at("/fieldErrors/0/code").asString()).isEqualTo("TYPE_MISMATCH");
+        }
+
+        // Break the stored template (missing field): ADMIN gets details, VIEWER and ungranted owner get masked 422.
+        jdbc.sql("UPDATE report SET template = jsonb_set(template, '{parameters,0,optionSource,fieldId}', '999999') "
+                + "WHERE id = ?").param(report).update();
+        JsonNode adminInvalid = assertRefused(admin,
+                request("/api/reports/" + report + "/parameters/p-city/values").GET(), 422, "REPORT_INVALID");
+        assertThat(adminInvalid.at("/details/problems/0/reason").asString()).isEqualTo("FIELD_NOT_FOUND");
+
+        for (ApiClient masked : List.of(viewer, owner)) {
+            JsonNode err = assertRefused(masked,
+                    request("/api/reports/" + report + "/parameters/p-city/values").GET(), 422, "REPORT_INVALID");
+            assertThat(err.get("message").asString()).isEqualTo("报表需要所有者处理");
+            assertThat(err.has("details")).isFalse();
+        }
+    }
 }

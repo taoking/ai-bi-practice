@@ -1392,11 +1392,12 @@ export interface components {
          *     | `QUERY_ROWS` | 一条查询的行数，`BI_QUERY_MAX_ROWS`（默认 1 万），多取一行判断 | 预览、查看、导出 |
          *     | `RESULT_CELLS` | 结果的行数 × 列数，`BI_REPORT_MAX_CELLS`（默认 10 万），空格子也算 | 预览、查看、导出 |
          *     | `RESULT_COLUMNS` | 结果 200 列 | 预览、查看、导出 |
+         *     | `RESULT_TEXT_LENGTH` | 插了参数的文字格（`parts` 非空）在结果里的文字合计 1000 万个 UTF-16 字符，重复几份就算几份 | 预览、查看、导出 |
          *     | `CELL_TEXT_LENGTH` | 单格文本超过 Excel 上限 32,767 个 UTF-16 字符（CR-008 §6.3）；页面查看不受影响 | 仅导出 |
          */
         ReportTooLargeDetails: {
             /** @enum {string} */
-            limit: "TEMPLATE_BYTES" | "TEMPLATE_ROWS" | "TEMPLATE_COLUMNS" | "TEMPLATE_CELLS" | "QUERIES" | "QUERY_ROWS" | "RESULT_CELLS" | "RESULT_COLUMNS" | "CELL_TEXT_LENGTH";
+            limit: "TEMPLATE_BYTES" | "TEMPLATE_ROWS" | "TEMPLATE_COLUMNS" | "TEMPLATE_CELLS" | "QUERIES" | "QUERY_ROWS" | "RESULT_CELLS" | "RESULT_COLUMNS" | "RESULT_TEXT_LENGTH" | "CELL_TEXT_LENGTH";
             /** @description 这一项现在的上限。 */
             max: number;
             /** @description 只在 `QUERY_ROWS` 时有：哪个来源。 */
@@ -2692,12 +2693,12 @@ export interface components {
             rowCount: number;
             columnCount: number;
             /**
-             * @description 报表参数列表，最多 10 个。规范化时未填补成 `[]`。
+             * @description 报表参数列表，最多 10 个。没有参数时，规范化后和响应里都不带这个字段，等同 `[]`。
              * @default []
              */
             parameters?: components["schemas"]["ReportParameter"][];
             /**
-             * @description 模板列宽配置（按 `column` 升序规范化，未配置的列用默认宽）。
+             * @description 模板列宽配置（按 `column` 升序规范化，未配置的列用默认宽）。没有配置时，规范化后和响应里都不带这个字段，等同 `[]`。
              * @default []
              */
             columnWidths?: components["schemas"]["ReportColumnWidth"][];
@@ -2810,7 +2811,7 @@ export interface components {
             /** @description 按纯文本原样显示，可以是空串，不能含 NUL 字符（`INVALID_STRUCTURE`）。当 `parts` 非空时，`text` 必须为空串 `""`（否则 `INVALID_STRUCTURE`）。 */
             text: string;
             /**
-             * @description 结构化文本与参数拼接片段（可选）。非空时按顺序拼接输出，所有 `LITERAL` 片段总长度不超过 1000 字符；为空时按 `text` 输出。
+             * @description 结构化文本与参数拼接片段（可选）。非空时按顺序拼接输出，所有 `LITERAL` 片段总长度不超过 1000 字符；为空时按 `text` 输出，规范化后和响应里都不带这个字段。
              * @default []
              */
             parts?: components["schemas"]["ReportTextPart"][];

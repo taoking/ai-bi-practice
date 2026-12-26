@@ -3,16 +3,20 @@ package org.aibi.report.template;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 import org.aibi.common.type.DataType;
+import org.aibi.query.QueryService;
+import org.aibi.query.request.ReportQuery;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.query.spec.FilterOperator;
 import org.aibi.query.spec.SortDirection;
 import org.aibi.query.spi.DatasetLookup;
+import org.aibi.report.render.ParameterResolver;
 import org.aibi.report.template.ReportTemplate.Aggregate;
 import org.aibi.report.template.ReportTemplate.Cell;
 import org.aibi.report.template.ReportTemplate.Detail;
@@ -469,5 +473,133 @@ class TemplateValidatorTest {
                 value("b1", 1, 2, Parent.AUTO, F_STRING2));
         Parents p3 = TemplateValidator.validate(groupWithUniqueValue, DATASETS);
         assertThat(TemplateValidator.queryCount(groupWithUniqueValue, p3)).isEqualTo(2);
+    }
+
+    // ---- step 4: parameters & parameterized filters ------------------------------------------------
+
+    /** The limit of filter values: UTF-16 characters, of which an emoji has two. Longer ones would fail in the query. */
+    @ParameterizedTest
+    @CsvSource({"SINGLE_SELECT, EQ", "MULTI_SELECT, IN"})
+    void stringDefaultsHaveTheLengthLimitOfFilterValues(String type, FilterOperator operator) {
+        String longest = "😀".repeat(500);
+
+        ReportTemplate accepted = TemplateNormalizer.normalize(
+                TemplateParser.parse(withStringDefault(type, operator, longest)));
+        TemplateValidator.validate(accepted, DATASETS);
+        List<ReportQuery.Filter> filters = ParameterResolver.resolve(accepted, DATASETS, null, Clock.systemUTC())
+                .sourceFilters().get("s1");
+        assertThat(filters).singleElement().satisfies(filter -> assertThat(filter.values()).isNotEmpty());
+        assertThat(QueryService.checkFilters(DATASETS.get(1L).fields(), filters)).isEmpty();
+
+        assertThat(Templates.problems(
+                () -> Templates.validate(withStringDefault(type, operator, longest + "a"), DATASETS)))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly(tuple("parameters[0].defaultValue.value", ReportInvalidReason.PARAMETER_TYPE_MISMATCH));
+    }
+
+    private static ObjectNode withStringDefault(String type, FilterOperator operator, String value) {
+        String json = type.equals("MULTI_SELECT") ? "['华东','" + value + "']" : "'" + value + "'";
+        return Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,
+                 'parameters':[{'id':'p1','name':'区域','type':'%s','valueType':'STRING',
+                                'defaultValue':{'mode':'FIXED','value':%s}}],
+                 'sources':[{'id':'s1','name':'订单','datasetId':1,
+                             'filters':[{'fieldId':104,'operator':'%s','parameterId':'p1'}]}],
+                 'cells':[]}""".formatted(type, json, operator));
+    }
+
+    @Test
+    void rejectsInvalidParameterOptionSourceDefaultsAndParameterizedFilters() {
+        // MULTI_SELECT with BOOLEAN valueType -> PARAMETER_TYPE_MISMATCH
+        assertThat(Templates.problems(() -> Templates.validate(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,
+                 'parameters':[{'id':'p1','name':'多选布尔','type':'MULTI_SELECT','valueType':'BOOLEAN'}],
+                 'sources':[],'cells':[]}"""), DATASETS)))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly(tuple("parameters[0].valueType", ReportInvalidReason.PARAMETER_TYPE_MISMATCH));
+
+        // optionSource pointing to DATE field -> PARAMETER_TYPE_MISMATCH
+        assertThat(Templates.problems(() -> Templates.validate(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,
+                 'parameters':[{'id':'p1','name':'日期选项','type':'SINGLE_SELECT',
+                                'optionSource':{'datasetId':1,'fieldId':102}}],
+                 'sources':[],'cells':[]}"""), DATASETS)))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly(tuple("parameters[0].optionSource.fieldId", ReportInvalidReason.PARAMETER_TYPE_MISMATCH));
+
+        // optionSource pointing to missing field -> FIELD_NOT_FOUND
+        assertThat(Templates.problems(() -> Templates.validate(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,
+                 'parameters':[{'id':'p1','name':'缺失字段','type':'SINGLE_SELECT',
+                                'optionSource':{'datasetId':1,'fieldId':999}}],
+                 'sources':[],'cells':[]}"""), DATASETS)))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly(tuple("parameters[0].optionSource.fieldId", ReportInvalidReason.FIELD_NOT_FOUND));
+
+        // MONTH parameter with TODAY relative preset -> PARAMETER_TYPE_MISMATCH
+        assertThat(Templates.problems(() -> Templates.validate(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,
+                 'parameters':[{'id':'p1','name':'月','type':'MONTH',
+                                'defaultValue':{'mode':'RELATIVE','preset':'TODAY'}}],
+                 'sources':[],'cells':[]}"""), DATASETS)))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly(tuple("parameters[0].defaultValue.preset", ReportInvalidReason.PARAMETER_TYPE_MISMATCH));
+
+        // DATE_RANGE fixed default with invalid calendar date -> PARAMETER_TYPE_MISMATCH
+        assertThat(Templates.problems(() -> Templates.validate(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,
+                 'parameters':[{'id':'p1','name':'范围','type':'DATE_RANGE',
+                                'defaultValue':{'mode':'FIXED','value':['2026-02-30','2026-03-01']}}],
+                 'sources':[],'cells':[]}"""), DATASETS)))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly(tuple("parameters[0].defaultValue.value", ReportInvalidReason.PARAMETER_TYPE_MISMATCH));
+
+        // MONTH with EQ operator -> OPERATOR_NOT_ALLOWED
+        assertThat(Templates.problems(() -> Templates.validate(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,
+                 'parameters':[{'id':'p1','name':'月','type':'MONTH'}],
+                 'sources':[{'id':'s1','name':'订单','datasetId':1,
+                   'filters':[{'fieldId':102,'operator':'EQ','parameterId':'p1'}]}],
+                 'cells':[]}"""), DATASETS)))
+                .extracting(ReportProblem::path, ReportProblem::sourceId, ReportProblem::reason)
+                .containsExactly(tuple("sources[0].filters[0].operator", "s1",
+                        ReportInvalidReason.OPERATOR_NOT_ALLOWED));
+
+        // SINGLE_SELECT with dateOffset -> OFFSET_NOT_ALLOWED
+        assertThat(Templates.problems(() -> Templates.validate(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,
+                 'parameters':[{'id':'p1','name':'区域','type':'SINGLE_SELECT','valueType':'STRING'}],
+                 'sources':[{'id':'s1','name':'订单','datasetId':1,
+                   'filters':[{'fieldId':104,'operator':'EQ','parameterId':'p1',
+                               'dateOffset':{'unit':'DAY','amount':-1}}]}],
+                 'cells':[]}"""), DATASETS)))
+                .extracting(ReportProblem::path, ReportProblem::sourceId, ReportProblem::reason)
+                .containsExactly(tuple("sources[0].filters[0].dateOffset", "s1",
+                        ReportInvalidReason.OFFSET_NOT_ALLOWED));
+
+        // Fixed filter with dateOffset -> OFFSET_NOT_ALLOWED
+        assertThat(Templates.problems(() -> Templates.validate(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,'parameters':[],
+                 'sources':[{'id':'s1','name':'订单','datasetId':1,
+                   'filters':[{'fieldId':102,'operator':'EQ','values':['2026-06-01'],
+                               'dateOffset':{'unit':'DAY','amount':-1}}]}],
+                 'cells':[]}"""), DATASETS)))
+                .extracting(ReportProblem::path, ReportProblem::sourceId, ReportProblem::reason)
+                .containsExactly(tuple("sources[0].filters[0].dateOffset", "s1",
+                        ReportInvalidReason.OFFSET_NOT_ALLOWED));
+    }
+
+    @Test
+    void infersValueTypeFromOptionSourceFieldWhenOmitted() {
+        ReportTemplate parsed = Templates.normalized(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,
+                 'parameters':[{'id':'p-qty','name':'数量','type':'SINGLE_SELECT',
+                                'optionSource':{'datasetId':1,'fieldId':109}}],
+                 'sources':[],'cells':[]}"""));
+        TemplateValidator.validate(parsed, DATASETS);
+        ReportTemplate resolved = TemplateValidator.resolveParameterValueTypes(parsed, DATASETS);
+
+        assertThat(resolved.parameters().getFirst().valueType())
+                .isEqualTo(ReportTemplate.ParameterValueType.INTEGER);
     }
 }

@@ -51,4 +51,24 @@ class TemplateUsageTest {
         assertThat(TemplateUsage.datasetIds(empty)).isEmpty();
         assertThat(TemplateUsage.fields(empty)).isEmpty();
     }
+
+    @Test
+    void includesParameterOptionSourceDatasetsAndFields() {
+        ReportTemplate withParams = new ReportTemplate(1, 1, 1,
+                List.of(
+                        new ReportTemplate.Parameter("p1", "区域", ReportTemplate.ParameterType.SINGLE_SELECT,
+                                ReportTemplate.ParameterValueType.STRING, false,
+                                new ReportTemplate.OptionSource(2, 202), null),
+                        new ReportTemplate.Parameter("p2", "同来源字段", ReportTemplate.ParameterType.MULTI_SELECT,
+                                ReportTemplate.ParameterValueType.STRING, false,
+                                new ReportTemplate.OptionSource(9, 99), null),
+                        new ReportTemplate.Parameter("p3", "月份", ReportTemplate.ParameterType.MONTH,
+                                null, false, null, null)),
+                List.of(new ReportTemplate.Source("s1", "订单", 9, List.of())),
+                List.of());
+
+        assertThat(TemplateUsage.datasetIds(withParams)).containsExactly(2L, 9L);
+        assertThat(TemplateUsage.fields(withParams)).containsExactlyInAnyOrder(
+                new FieldRef(2, 202), new FieldRef(9, 99));
+    }
 }

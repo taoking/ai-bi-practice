@@ -435,4 +435,48 @@ class ReportReferencesIT {
         assertThat(resp.statusCode()).as(resp.body()).isEqualTo(200);
         return client.withCsrf();
     }
+
+    /**
+     * CR-008 §7.2: a dataset and field referenced ONLY by a report parameter's {@code optionSource} block deleting the
+     * dataset (409) and dropping the SQL dataset field (422), and mask the unpublished report's name for other editors.
+     */
+    @Test
+    void parameterOptionSourceDatasetAndFieldBlockDeleteAndDropWithMasking() throws Exception {
+        // Delete the pre-created report so only our optionSource-only report references datasetId / region_code.
+        assertThat(send("DELETE", "/api/reports/" + report, null).statusCode()).isEqualTo(204);
+
+        long regionCodeFieldId = dataset.at("/fields/0/id").asLong();
+        String secretName = "t530-param-only-" + SEQUENCE.incrementAndGet();
+        Map<String, Object> tpl = Map.of(
+                "templateVersion", 1, "rowCount", 1, "columnCount", 1,
+                "parameters", List.of(Map.of(
+                        "id", "p-code", "name", "区域码", "type", "SINGLE_SELECT",
+                        "optionSource", Map.of("datasetId", datasetId, "fieldId", regionCodeFieldId))),
+                "sources", List.of(), "cells", List.of());
+        long paramReportId = created("/api/reports", Map.of("name", secretName, "template", tpl)).get("id").asLong();
+        jdbc.sql("UPDATE report SET owner_id = ? WHERE id = ?").params(owner, paramReportId).update();
+        // Hand the dataset to otherEditor so they can attempt DELETE and observe masking.
+        jdbc.sql("UPDATE dataset SET owner_id = ? WHERE id = ?").params(otherEditor, datasetId).update();
+
+        // 1. Admin sees real name on 409 DELETE dataset and 422 drop SQL field.
+        JsonNode delAdmin = refused(send("DELETE", "/api/datasets/" + datasetId, null), 409, "RESOURCE_IN_USE");
+        assertThat(delAdmin.at("/details/references/0/id").asLong()).isEqualTo(paramReportId);
+        assertThat(delAdmin.at("/details/references/0/name").asString()).isEqualTo(secretName);
+        assertThat(delAdmin.at("/details/references/0/accessible").asBoolean()).isTrue();
+
+        JsonNode dropAdmin = refused(send("PUT", "/api/datasets/" + datasetId + "/sql",
+                Map.of("sql", "SELECT region_name FROM \"sample\".\"regions\"", "version", 0)),
+                422, "DATASET_FIELD_IN_USE");
+        assertThat(dropAdmin.at("/details/fields/0/fieldId").asLong()).isEqualTo(regionCodeFieldId);
+        assertThat(dropAdmin.at("/details/references/0/id").asLong()).isEqualTo(paramReportId);
+
+        // 2. Other editor cannot see the unpublished report -> masked name & accessible = false.
+        ApiClient otherClient = login(otherEditor);
+        JsonNode delOther = refused(sendAs(otherClient, "DELETE", "/api/datasets/" + datasetId, null),
+                409, "RESOURCE_IN_USE");
+        assertThat(delOther.at("/details/references/0/id").asLong()).isEqualTo(paramReportId);
+        assertThat(delOther.at("/details/references/0/name").asString()).isEqualTo(ReportAccess.MASKED_NAME);
+        assertThat(delOther.at("/details/references/0/accessible").asBoolean()).isFalse();
+        assertThat(delOther.toString()).doesNotContain(secretName);
+    }
 }

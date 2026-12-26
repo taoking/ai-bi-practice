@@ -114,7 +114,8 @@ class TemplateParserTest {
             cells       | null
             cells       | 'x'
             page        | {}
-            parameters  | []
+            parameters  | null
+            parameters  | {}
             """, quoteCharacter = '"')
     void badFieldsOfTheTemplateItself(String key, String value) {
         ObjectNode template = Templates.withCells("");
@@ -372,5 +373,91 @@ class TemplateParserTest {
         assertThat(TemplateParser.cellName(1, 26)).isEqualTo("Z1");
         assertThat(TemplateParser.cellName(1, 27)).isEqualTo("AA1");
         assertThat(TemplateParser.cellName(200, 50)).isEqualTo("AX200");
+    }
+
+    @Test
+    void rejectsInvalidParametersFiltersWithParametersAndTextParts() {
+        // More than 10 parameters -> INVALID_STRUCTURE
+        String elevenParams = IntStream.rangeClosed(1, 11)
+                .mapToObj(i -> "{'id':'p" + i + "','name':'参数" + i + "','type':'MONTH'}")
+                .collect(Collectors.joining(","));
+        assertThat(onlyProblem(Templates.json(
+                "{'templateVersion':1,'rowCount':1,'columnCount':1,'parameters':[" + elevenParams
+                        + "],'sources':[],'cells':[]}")))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly("parameters", INVALID_STRUCTURE);
+
+        // Duplicate parameter id & name
+        assertThat(problems(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,
+                 'parameters':[{'id':'p1','name':'月份','type':'MONTH'},{'id':'p1','name':' 月份 ','type':'MONTH'}],
+                 'sources':[],'cells':[]}""")))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple("parameters[1].id", ReportInvalidReason.DUPLICATE),
+                        org.assertj.core.groups.Tuple.tuple("parameters[1].name", ReportInvalidReason.DUPLICATE));
+
+        // MONTH with optionSource or valueType -> INVALID_STRUCTURE
+        assertThat(onlyProblem(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,
+                 'parameters':[{'id':'p1','name':'月','type':'MONTH','optionSource':{'datasetId':1,'fieldId':1}}],
+                 'sources':[],'cells':[]}""")))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly("parameters[0].optionSource", INVALID_STRUCTURE);
+
+        assertThat(onlyProblem(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,
+                 'parameters':[{'id':'p1','name':'范围','type':'DATE_RANGE','valueType':'STRING'}],
+                 'sources':[],'cells':[]}""")))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly("parameters[0].valueType", INVALID_STRUCTURE);
+
+        // Parameter name with NUL
+        assertThat(onlyProblem(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,
+                 'parameters':[{'id':'p1','name':'a\\u0000b','type':'MONTH'}],
+                 'sources':[],'cells':[]}""")))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly("parameters[0].name", INVALID_STRUCTURE);
+
+        // Filter with both parameterId and non-empty values -> INVALID_STRUCTURE
+        assertThat(onlyProblem(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,
+                 'parameters':[{'id':'p1','name':'区域','type':'SINGLE_SELECT'}],
+                 'sources':[{'id':'s1','name':'订单','datasetId':1,
+                   'filters':[{'fieldId':104,'operator':'EQ','parameterId':'p1','values':['华东']}]}],
+                 'cells':[]}""")))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly("sources[0].filters[0].values", INVALID_STRUCTURE);
+
+        // DateOffset out of [-3660, 3660] -> INVALID_STRUCTURE
+        assertThat(onlyProblem(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,
+                 'parameters':[{'id':'p1','name':'月','type':'MONTH'}],
+                 'sources':[{'id':'s1','name':'订单','datasetId':1,
+                   'filters':[{'fieldId':102,'operator':'BETWEEN','parameterId':'p1',
+                               'dateOffset':{'unit':'MONTH','amount':3661}}]}],
+                 'cells':[]}""")))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly("sources[0].filters[0].dateOffset.amount", INVALID_STRUCTURE);
+
+        // Text with non-empty text AND non-empty parts -> INVALID_STRUCTURE
+        assertThat(onlyProblem(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,
+                 'parameters':[{'id':'p1','name':'月','type':'MONTH'}],
+                 'sources':[],
+                 'cells':[{'id':'c1','row':1,'column':1,'content':{'type':'TEXT','text':'冲突',
+                   'parts':[{'type':'PARAMETER','parameterId':'p1'}]}}]}""")))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly("cells[0].content.text", INVALID_STRUCTURE);
+
+        // Text parts referencing missing parameter -> PARAMETER_NOT_FOUND
+        assertThat(onlyProblem(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':1,'parameters':[],'sources':[],
+                 'cells':[{'id':'c1','row':1,'column':1,'content':{'type':'TEXT','text':'',
+                   'parts':[{'type':'PARAMETER','parameterId':'missing'}]}}]}""")))
+                .extracting(ReportProblem::path, ReportProblem::cellId, ReportProblem::reason)
+                .containsExactly("cells[0].content.parts[0].parameterId", "c1",
+                        ReportInvalidReason.PARAMETER_NOT_FOUND);
     }
 }

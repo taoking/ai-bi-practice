@@ -543,14 +543,224 @@ class ReportRenderIT extends ReportHttp {
         }
     }
 
+    // ---- 7. Parameters, date offsets, text interpolation & live option values across all 3 DBs -----
+
+    @ParameterizedTest
+    @EnumSource(DatabaseKind.class)
+    void t1WithParametersAndDateOffsetWorkAcrossAllThreeDatabases(DatabaseKind kind) throws Exception {
+        SalesDataset sales = sales(kind);
+        long regionsDatasetId = insertRegionsDataset(sales.datasourceId());
+        long regionNameFieldId = jdbc.sql("SELECT id FROM dataset_field WHERE dataset_id = ? AND column_name = 'region_name'")
+                .param(regionsDatasetId).query(Long.class).single();
+
+        // 1. Remap valid/t1-with-parameter.json (strip columnSpan pending #563) and run with defaults & overrides.
+        ObjectNode t1Param = (ObjectNode) remapSample(sample("t1-with-parameter.json").template(), sales);
+        ((ObjectNode) t1Param.at("/cells/0")).remove("columnSpan");
+        ObjectNode optSource = (ObjectNode) t1Param.at("/parameters/1/optionSource");
+        optSource.put("datasetId", regionsDatasetId);
+        optSource.put("fieldId", regionNameFieldId);
+
+        JsonNode previewDefault = json(admin.send(preview(t1Param, Map.of())), 200);
+        assertThat(previewDefault.get("rowCount").asInt()).isEqualTo(150);
+        assertThat(previewDefault.get("columnCount").asInt()).isEqualTo(5);
+        Map<String, JsonNode> defaultCells = indexCells(previewDefault);
+        assertThat(defaultCells.get("1:1").get("value").asString()).isEqualTo("华东 2026-06 订单明细");
+        assertThat(defaultCells.get("150:4").get("value").asLong()).isEqualTo(12L);
+        assertThat(defaultCells.get("150:5").get("value").asString()).isEqualTo("103974.7");
+
+        long reportId = json(admin.send(create(uniqueName(), t1Param)), 201).get("id").asLong();
+        publish(reportId);
+        ApiClient viewer = loginAs(insertUser(Role.VIEWER));
+        JsonNode viewerOverride = json(viewer.send(render(reportId,
+                Map.of("p-month", "2026-05", "p-region", "华北"))), 200);
+        Map<String, JsonNode> overrideCells = indexCells(viewerOverride);
+        assertThat(overrideCells.get("1:1").get("value").asString()).isEqualTo("华北 2026-05 订单明细");
+        assertThat(viewerOverride.get("rowCount").asInt()).isGreaterThan(4);
+
+        // Runtime validation failures -> 400 VALIDATION_FAILED (not masked for VIEWER).
+        JsonNode missingReq = assertError(viewer.send(render(reportId, Map.of("p-month", JSON.nullNode()))),
+                400, "VALIDATION_FAILED");
+        assertThat(missingReq.at("/fieldErrors/0/field").asString()).isEqualTo("parameters.p-month");
+        assertThat(missingReq.at("/fieldErrors/0/code").asString()).isEqualTo("REQUIRED");
+
+        JsonNode unknownParam = assertError(viewer.send(render(reportId, Map.of("p-unknown", "x"))),
+                400, "VALIDATION_FAILED");
+        assertThat(unknownParam.at("/fieldErrors/0/field").asString()).isEqualTo("parameters.p-unknown");
+        assertThat(unknownParam.at("/fieldErrors/0/code").asString()).isEqualTo("NOT_FOUND");
+
+        // 600 emoji are 1200 UTF-16 characters: over the limit of filter values, not a 500 from the query.
+        JsonNode tooLong = assertError(viewer.send(render(reportId,
+                Map.of("p-month", "2026-05", "p-region", "😀".repeat(600)))), 400, "VALIDATION_FAILED");
+        assertThat(tooLong.at("/fieldErrors/0/field").asString()).isEqualTo("parameters.p-region");
+        assertThat(tooLong.at("/fieldErrors/0/code").asString()).isEqualTo("SIZE");
+
+        // 2. MONTH parameter with dateOffset = -1 MONTH: passing "2026-07" queries 2026-06 East China = 103974.7.
+        Map<String, Object> offsetTpl = Map.of(
+                "templateVersion", 1, "rowCount", 1, "columnCount", 2,
+                "parameters", List.of(
+                        Map.of("id", "p-month", "name", "月份", "type", "MONTH", "required", true),
+                        Map.of("id", "p-region", "name", "区域", "type", "SINGLE_SELECT", "valueType", "STRING",
+                                "required", false)),
+                "sources", List.of(Map.of("id", "s1", "name", "上月订单", "datasetId", sales.datasetId(),
+                        "filters", List.of(
+                                Map.of("fieldId", sales.fieldsByColumn().get("order_date"), "operator", "BETWEEN",
+                                        "parameterId", "p-month",
+                                        "dateOffset", Map.of("unit", "MONTH", "amount", -1)),
+                                Map.of("fieldId", sales.fieldsByColumn().get("region"), "operator", "EQ",
+                                        "parameterId", "p-region")))),
+                "cells", List.of(
+                        Map.of("id", "c1", "row", 1, "column", 1, "content", Map.of("type", "TEXT", "text", "",
+                                "parts", List.of(Map.of("type", "PARAMETER", "parameterId", "p-month")))),
+                        Map.of("id", "c2", "row", 1, "column", 2, "content", Map.of("type", "AGGREGATE",
+                                "sourceId", "s1", "fieldId", sales.fieldsByColumn().get("amount"),
+                                "aggregation", "SUM"))));
+        JsonNode shifted = json(admin.send(preview(offsetTpl, Map.of("p-month", "2026-07", "p-region", "华东"))), 200);
+        Map<String, JsonNode> shiftedCells = indexCells(shifted);
+        assertThat(shiftedCells.get("1:1").get("value").asString()).isEqualTo("2026-07");
+        assertThat(shiftedCells.get("1:2").get("value").asString()).isEqualTo("103974.7");
+
+        // Offset year overflow (0001-01 minus 1 month) -> 400 VALIDATION_FAILED (RANGE).
+        JsonNode overflow = assertError(admin.send(preview(offsetTpl, Map.of("p-month", "0001-01"))),
+                400, "VALIDATION_FAILED");
+        assertThat(overflow.at("/fieldErrors/0/field").asString()).isEqualTo("parameters.p-month");
+        assertThat(overflow.at("/fieldErrors/0/code").asString()).isEqualTo("RANGE");
+    }
+
+    @Test
+    void parameterValuesEndpointQueriesLiveOptionsWithSearchAndMasksErrors() throws Exception {
+        SalesDataset sales = sales(DatabaseKind.POSTGRESQL);
+        long regionsDatasetId = insertRegionsDataset(sales.datasourceId());
+        long regionNameFieldId = jdbc.sql("SELECT id FROM dataset_field WHERE dataset_id = ? AND column_name = 'region_name'")
+                .param(regionsDatasetId).query(Long.class).single();
+
+        long ownerId = insertUser(Role.EDITOR);
+        long otherEditorId = insertUser(Role.EDITOR);
+        long viewerId = insertUser(Role.VIEWER);
+        ApiClient owner = loginAs(ownerId);
+        ApiClient otherEditor = loginAs(otherEditorId);
+        ApiClient viewer = loginAs(viewerId);
+        insertGrant(sales.datasourceId(), ownerId);
+
+        // Source is filtered to 华东 only, but option values must return ALL distinct regions in regions table.
+        Map<String, Object> tpl = Map.of(
+                "templateVersion", 1, "rowCount", 1, "columnCount", 1,
+                "parameters", List.of(Map.of(
+                        "id", "p-region", "name", "区域", "type", "SINGLE_SELECT",
+                        "optionSource", Map.of("datasetId", regionsDatasetId, "fieldId", regionNameFieldId))),
+                "sources", List.of(Map.of("id", "s1", "name", "订单", "datasetId", sales.datasetId(),
+                        "filters", List.of(Map.of("fieldId", sales.fieldsByColumn().get("region"),
+                                "operator", "EQ", "values", List.of("华东"))))),
+                "cells", List.of());
+        long reportId = json(owner.send(create(uniqueName(), tpl)), 201).get("id").asLong();
+
+        // Unpublished with grant -> returns all regions, supports q search.
+        JsonNode allRegions = json(owner.send(request("/api/reports/" + reportId + "/parameters/p-region/values").GET()),
+                200);
+        assertThat(allRegions.get("truncated").asBoolean()).isFalse();
+        assertThat(allRegions.get("values").valueStream().map(JsonNode::asString).toList())
+                .contains("华东", "华北", "华南", "华中");
+
+        JsonNode searched = json(owner.send(request("/api/reports/" + reportId + "/parameters/p-region/values?q=东").GET()),
+                200);
+        assertThat(searched.get("values").valueStream().map(JsonNode::asString).toList()).containsExactly("华东");
+
+        // Revoke owner's grant on unpublished report -> 403 DATASOURCE_NOT_GRANTED.
+        revokeGrants(ownerId);
+        assertError(owner.send(request("/api/reports/" + reportId + "/parameters/p-region/values").GET()),
+                403, "DATASOURCE_NOT_GRANTED");
+
+        // Publish -> VIEWER and ungranted EDITOR succeed without grant.
+        json(admin.send(publishReport(reportId, 0)), 200);
+        JsonNode viewerValues = json(viewer.send(request("/api/reports/" + reportId + "/parameters/p-region/values").GET()),
+                200);
+        assertThat(viewerValues).isEqualTo(allRegions);
+        JsonNode editorValues = json(otherEditor.send(request("/api/reports/" + reportId + "/parameters/p-region/values").GET()),
+                200);
+        assertThat(editorValues).isEqualTo(allRegions);
+
+        // Error masking on SQL dataset parameter optionSource (division by zero -> 502; broken SQL -> 422).
+        long sqlDatasetId = jdbc.sql("""
+                INSERT INTO dataset (name, kind, datasource_id, sql_text, owner_id, created_at, updated_at)
+                VALUES (?, 'SQL', ?, 'SELECT 1 / 0 AS boom FROM "sample"."regions"', ?, now(), now())
+                RETURNING id""").params(uniqueName(), sales.datasourceId(), adminId).query(Long.class).single();
+        long boomFieldId = jdbc.sql("""
+                INSERT INTO dataset_field (dataset_id, column_name, ordinal, db_type, data_type, tz_aware,
+                                           display_name, role, hidden)
+                VALUES (?, 'boom', 1, 'int4', 'INTEGER', false, '除零', 'MEASURE', false) RETURNING id""")
+                .param(sqlDatasetId).query(Long.class).single();
+        Map<String, Object> boomTpl = Map.of(
+                "templateVersion", 1, "rowCount", 1, "columnCount", 1,
+                "parameters", List.of(Map.of(
+                        "id", "p-boom", "name", "除零", "type", "SINGLE_SELECT",
+                        "optionSource", Map.of("datasetId", sqlDatasetId, "fieldId", boomFieldId))),
+                "sources", List.of(), "cells", List.of());
+        long boomReportId = json(admin.send(create(uniqueName(), boomTpl)), 201).get("id").asLong();
+        jdbc.sql("UPDATE report SET owner_id = ? WHERE id = ?").params(ownerId, boomReportId).update();
+        json(admin.send(publishReport(boomReportId, 0)), 200);
+        insertGrant(sales.datasourceId(), otherEditorId);
+
+        JsonNode adminDbErr = assertError(admin.send(
+                request("/api/reports/" + boomReportId + "/parameters/p-boom/values").GET()), 502, "QUERY_FAILED");
+        assertThat(adminDbErr.at("/details/dbCode").asString()).isEqualTo("22012");
+
+        // VIEWER, non-owner EDITOR (even WITH grant!), and revoked owner get fixed report viewer message, no details.
+        for (ApiClient masked : List.of(viewer, otherEditor, owner)) {
+            JsonNode err = assertError(masked.send(
+                    request("/api/reports/" + boomReportId + "/parameters/p-boom/values").GET()), 502, "QUERY_FAILED");
+            assertThat(err.get("message").asString()).isEqualTo("报表取数失败，请联系报表所有者");
+            assertThat(err.has("details")).isFalse();
+        }
+
+        // Stored SQL parse error -> ADMIN gets line/column, others get masked generic SQL error.
+        jdbc.sql("UPDATE dataset SET sql_text = 'SELECT FROM' WHERE id = ?").param(sqlDatasetId).update();
+        JsonNode adminSqlErr = assertError(admin.send(
+                request("/api/reports/" + boomReportId + "/parameters/p-boom/values").GET()), 422, "SQL_PARSE_ERROR");
+        assertThat(adminSqlErr.at("/details/line").asInt()).isPositive();
+        for (ApiClient masked : List.of(viewer, otherEditor, owner)) {
+            JsonNode err = assertError(masked.send(
+                    request("/api/reports/" + boomReportId + "/parameters/p-boom/values").GET()),
+                    422, "SQL_PARSE_ERROR");
+            assertThat(err.get("message").asString()).isEqualTo("SQL 数据集的查询语句没有通过安全校验，请联系管理员处理");
+            assertThat(err.has("details")).isFalse();
+        }
+    }
+
+    private long insertRegionsDataset(long datasourceId) {
+        long datasetId = jdbc.sql("""
+                INSERT INTO dataset (name, kind, datasource_id, source_schema, source_table, owner_id, created_at,
+                                     updated_at)
+                VALUES (?, 'TABLE', ?, 'sample', 'regions', ?, now(), now()) RETURNING id""")
+                .params(uniqueName(), datasourceId, adminId).query(Long.class).single();
+        jdbc.sql("""
+                INSERT INTO dataset_field (dataset_id, column_name, ordinal, db_type, data_type, tz_aware,
+                                           display_name, role, hidden)
+                VALUES (?, 'region_code', 1, 'x', 'STRING', false, '区域码', 'DIMENSION', false),
+                       (?, 'region_name', 2, 'x', 'STRING', false, '区域', 'DIMENSION', false),
+                       (?, 'manager', 3, 'x', 'STRING', false, '负责人', 'DIMENSION', false)""")
+                .params(datasetId, datasetId, datasetId).update();
+        return datasetId;
+    }
+
     // ---- helpers -----------------------------------------------------------------------------------
 
     private HttpRequest.Builder preview(Object template) {
         return request("/api/reports/preview").timeout(TIMEOUT).POST(body(Map.of("template", template)));
     }
 
+    private HttpRequest.Builder preview(Object template, Map<String, Object> parameters) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("template", template);
+        payload.put("parameters", parameters);
+        return request("/api/reports/preview").timeout(TIMEOUT).POST(body(payload));
+    }
+
     private HttpRequest.Builder render(long reportId) {
         return request("/api/reports/" + reportId + "/render").timeout(TIMEOUT).POST(body(Map.of()));
+    }
+
+    private HttpRequest.Builder render(long reportId, Map<String, Object> parameters) {
+        return request("/api/reports/" + reportId + "/render").timeout(TIMEOUT)
+                .POST(body(Map.of("parameters", parameters)));
     }
 
     private static Sample sample(String fileName) {

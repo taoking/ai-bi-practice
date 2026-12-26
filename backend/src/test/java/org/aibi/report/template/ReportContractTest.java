@@ -47,17 +47,26 @@ class ReportContractTest {
                 .isEqualTo(at(schemas, "ReportNumberFormatType").get("enum"));
         assertThat(names(ReportResult.TextAlign.values()))
                 .isEqualTo(at(schemas, "ReportTextAlign").get("enum"));
+        assertThat(names(ReportTemplate.ParameterType.values()))
+                .isEqualTo(at(schemas, "ReportParameterType").get("enum"));
+        assertThat(names(ReportTemplate.ParameterValueType.values()))
+                .isEqualTo(at(schemas, "ReportParameterValueType").get("enum"));
+        assertThat(names(ReportTemplate.RelativePreset.values()))
+                .isEqualTo(at(schemas, "ReportRelativePreset").get("enum"));
+        assertThat(names(ReportTemplate.DateOffsetUnit.values()))
+                .isEqualTo(at(schemas, "ReportDateOffset", "properties", "unit").get("enum"));
     }
 
     @Test
     void limitsAreThoseOfTheContract() {
         assertThat(names(ReportTooLargeDetails.Limit.values()))
-                .hasSize(9)
+                .hasSize(10)
                 .isEqualTo(at(schemas, "ReportTooLargeDetails", "properties", "limit").get("enum"));
         Map<String, Object> template = at(schemas, "ReportTemplate", "properties");
         assertThat(at(template, "rowCount")).containsEntry("maximum", TemplateParser.MAX_ROWS);
         assertThat(at(template, "columnCount")).containsEntry("maximum", TemplateParser.MAX_COLUMNS);
         assertThat(at(template, "cells")).containsEntry("maxItems", TemplateParser.MAX_CELLS);
+        assertThat(at(template, "parameters")).containsEntry("maxItems", TemplateParser.MAX_PARAMETERS);
         assertThat(at(schemas, "ReportInvalidDetails", "properties", "problems"))
                 .containsEntry("maxItems", ReportInvalidDetails.MAX_PROBLEMS);
         assertThat(VerticalLayout.MAX_RESULT_COLUMNS).isEqualTo(200);

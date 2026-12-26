@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import org.aibi.common.persistence.Paging;
 import org.aibi.common.security.CurrentUser;
@@ -44,10 +45,25 @@ class ReportQueries {
 
     /** PRD §2.6, US-97: only what {@code user} may see; {@code q} matches the name. */
     PageResult<SummaryRow> list(PageQuery query, CurrentUser user) {
-        return ReportAccess.onlyVisible(Paging.from("report", LIST_COLUMNS), user)
-                .search(query.q(), "name")
-                .build(query)
-                .fetch(jdbc, ReportQueries::summaryRow);
+        return list(query, null, user);
+    }
+
+    /**
+     * PRD §2.6, US-97, CR-008 §7.2: only what {@code user} may see; {@code q} matches the name.
+     *
+     * @param onDatasets when non-null, only reports referencing at least one of these datasets in {@code report_dataset}
+     *                   (sources + parameter optionSources); empty set matches nothing
+     */
+    PageResult<SummaryRow> list(PageQuery query, Set<Long> onDatasets, CurrentUser user) {
+        Paging paging = ReportAccess.onlyVisible(Paging.from("report", LIST_COLUMNS), user)
+                .search(query.q(), "name");
+        if (onDatasets != null) {
+            paging.where("""
+                    EXISTS (SELECT 1 FROM report_dataset d
+                             WHERE d.report_id = report.id AND d.dataset_id = ANY (?))""",
+                    (Object) onDatasets.toArray(Long[]::new));
+        }
+        return paging.build(query).fetch(jdbc, ReportQueries::summaryRow);
     }
 
     /** The datasets of the stored template, ascending (架构 §2.15.3). */

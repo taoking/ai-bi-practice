@@ -1,6 +1,7 @@
 package org.aibi.report.render;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 import java.math.BigDecimal;
@@ -290,6 +291,57 @@ class VerticalLayoutTest {
         assertThat(result.columnCount()).isEqualTo(2);
         assertThat(result.cells()).hasSize(1);
         assertThat(cellAt(result, 1, 1).value()).isEqualTo("只有文字，没有来源");
+    }
+
+    /** Of {@code g} × 5: {@code m} is merged over the copies, {@code n} is not, {@code plain} has no parts. */
+    @Test
+    void countsInterpolatedTextOncePerCopyPlacedAndAMergedCellOnce() {
+        List<ReportTemplate.TextPart> parts = List.of(new ReportTemplate.LiteralPart("x"));
+        ReportTemplate template = new ReportTemplate(1, 2, 4,
+                List.of(new Source("s1", "订单", 1L, List.of())),
+                List.of(
+                        new ReportTemplate.Cell("g", 1, 1, Expand.DOWN, Parent.AUTO,
+                                new Group("s1", 105L, null, SortDirection.ASC)),
+                        new ReportTemplate.Cell("d", 1, 2, Expand.DOWN, new Parent(Mode.CELL, "g"),
+                                new Detail("s1", 101L, List.of(new Sort(101L, SortDirection.ASC)))),
+                        new ReportTemplate.Cell("m", 1, 3, null, new Parent(Mode.CELL, "g"), new Text("", parts)),
+                        new ReportTemplate.Cell("n", 1, 4, null, new Parent(Mode.CELL, "d"), new Text("", parts)),
+                        new ReportTemplate.Cell("plain", 2, 1, null, new Parent(Mode.NONE, null),
+                                new Text("不计入".repeat(300)))));
+        Parents parents = TemplateValidator.validate(template, DATASETS);
+        QueryPlan plan = QueryPlan.of(template, parents);
+        ReportRows rows = new ReportRows(List.of(new ReportRows.LevelRows(List.of(
+                new ReportRows.Row(new int[] {1}, new Object[] {1L}), new ReportRows.Row(new int[] {1}, new Object[] {2L}),
+                new ReportRows.Row(new int[] {1}, new Object[] {3L}),
+                new ReportRows.Row(new int[] {1}, new Object[] {4L})))), Map.of("g", new Object[] {"上海"}));
+        assertThat(plan.sources().getFirst().levels()).hasSize(1);
+
+        // m once + n four times: 2,000,000 + 4 × 2,000,000 is exactly the limit. One string, shared by all copies.
+        String text = "x".repeat(2_000_000);
+        ReportResult result = VerticalLayout.layout(template, parents, plan, Map.of("s1", rows), DATASETS,
+                Map.of("m", text, "n", text), 100_000, NOW);
+        assertThat(result.rowCount()).isEqualTo(5);
+        assertThat(cellAt(result, 1, 3).rowSpan()).isEqualTo(4);
+        assertThat(result.cells()).filteredOn(c -> c.value() == text).hasSize(5);
+
+        ApiException refused = catchThrowableOfType(ApiException.class,
+                () -> VerticalLayout.layout(template, parents, plan, Map.of("s1", rows), DATASETS,
+                        Map.of("m", text + "x", "n", text), 100_000, NOW));
+        assertThat(refused).isNotNull();
+        assertThat(refused.code()).isEqualTo(ErrorCode.REPORT_TOO_LARGE);
+        assertThat(refused.details()).isEqualTo(
+                new ReportTooLargeDetails(ReportTooLargeDetails.Limit.RESULT_TEXT_LENGTH, 10_000_000, null));
+    }
+
+    @Test
+    void refusesToLayOutPartsThatWereNotInterpolated() {
+        ReportTemplate template = new ReportTemplate(1, 1, 1, List.of(),
+                List.of(new ReportTemplate.Cell("c1", 1, 1, null, Parent.AUTO,
+                        new Text("旧标题", List.of(new ReportTemplate.LiteralPart("新标题"))))));
+        Parents parents = TemplateValidator.validate(template, DATASETS);
+
+        assertThatThrownBy(() -> VerticalLayout.layout(template, parents, QueryPlan.of(template, parents), Map.of(),
+                DATASETS, 100_000, NOW)).isInstanceOf(IllegalStateException.class).hasMessageContaining("c1");
     }
 
     // ---- helpers -----------------------------------------------------------------------------------

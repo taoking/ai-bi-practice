@@ -710,14 +710,18 @@ public class QueryService {
     }
 
     /**
-     * Field values enumeration (PRD US-35, openapi {@code listDatasetFieldValues} / {@code listDashboardFilterValues}):
-     * single-dimension aggregation with no measures, {@code IS NOT NULL}, optional case-insensitive substring search
-     * {@code q}, ascending order, capped at {@code BI_FIELD_VALUES_LIMIT} (and {@code BI_QUERY_MAX_ROWS}).
+     * Field values enumeration (PRD US-35, openapi {@code listDatasetFieldValues} / {@code listDashboardFilterValues} /
+     * {@code listReportParameterValues}): single-dimension aggregation with no measures, {@code IS NOT NULL}, optional
+     * case-insensitive substring search {@code q}, ascending order, capped at {@code BI_FIELD_VALUES_LIMIT} (and
+     * {@code BI_QUERY_MAX_ROWS}).
      */
     private QueryResult runFieldValues(FieldValuesQuery request, AccessRule rule, QueryContext ctx) {
-        Accessed<DatasetLookup.Dataset> accessed = findDataset(request.datasetId(), rule, user(ctx), ctx.entry())
+        Accessed<DatasetLookup.Dataset> found = findDataset(request.datasetId(), rule, user(ctx), ctx.entry())
                 .orElseThrow(QueryService::datasetNotFound);
-        DatasetLookup.Dataset dataset = accessed.value();
+        DatasetLookup.Dataset dataset = found.value();
+        Accessed<DatasetLookup.Dataset> accessed = request.genericErrors()
+                ? new Accessed<>(dataset, Role.VIEWER)
+                : found;
         DatasetLookup.Field field = dataset.fields().stream()
                 .filter(f -> f.id() == request.fieldId())
                 .findFirst()
@@ -735,21 +739,37 @@ public class QueryService {
         int limit = RowLimits.capped(properties.fieldValuesLimit(), properties.maxRows());
         Projection projection = new Projection.Aggregated(List.of(Projection.Dimension.of(column)), List.of());
         List<SortKey> sorts = List.of(SortKey.asc(0));
+        boolean reportEntry = request.entry() == QueryEntry.REPORT_PREVIEW
+                || request.entry() == QueryEntry.REPORT_PARAMETER_VALUES;
+        String moreFields = reportEntry ? " reportId=" + formatOptionalId(ctx.reportId()) : "";
         if (dataset.kind() == DatasetKind.SQL) {
             Accessed<DatasourceHandle> datasource = datasourceOf(accessed);
-            ValidatedSql validated = revalidateStoredSql(dataset, datasource.value(), ctx.role());
+            ValidatedSql validated = revalidateStoredSql(dataset, datasource.value(), accessed.errorRole());
             QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.SqlDataset(validated), projection, filter, sorts,
                     limit);
-            return run(ir, ctx, request.datasetId(), () -> datasource, outputs -> datasetColumns(outputs, List.of(field)));
+            try {
+                return run(ir, ctx, request.datasetId(), () -> datasource,
+                        outputs -> datasetColumns(outputs, List.of(field)), moreFields);
+            } catch (ApiException e) {
+                throw reportViewerError(e, reportEntry, accessed.errorRole());
+            }
         }
         QueryIr ir = new QueryIr(dataset.datasourceId(), new Source.Table(dataset.schema(), dataset.table()), projection,
                 filter, sorts, limit);
         try {
             return run(ir, ctx, request.datasetId(), () -> datasourceOf(accessed),
-                    outputs -> datasetColumns(outputs, List.of(field)));
+                    outputs -> datasetColumns(outputs, List.of(field)), moreFields);
         } catch (ApiException e) {
-            throw resyncHint(e, dataset.schema(), dataset.table());
+            throw resyncHint(reportViewerError(e, reportEntry, accessed.errorRole()), dataset.schema(), dataset.table());
         }
+    }
+
+    private static ApiException reportViewerError(ApiException e, boolean reportEntry, Role errorRole) {
+        if (reportEntry && errorRole == Role.VIEWER && e.code() == ErrorCode.QUERY_FAILED && e.details() == null) {
+            return new ApiException(ErrorCode.QUERY_FAILED, "报表取数失败，请联系报表所有者", null, Map.of(),
+                    e.getCause());
+        }
+        return e;
     }
 
     /**
@@ -832,6 +852,12 @@ public class QueryService {
     private QueryResult run(QueryIr ir, QueryContext ctx, Long datasetId,
             Supplier<Accessed<DatasourceHandle>> lookup,
             Function<List<Projection.Output>, List<ResultColumn>> columnMapper) {
+        return run(ir, ctx, datasetId, lookup, columnMapper, "");
+    }
+
+    private QueryResult run(QueryIr ir, QueryContext ctx, Long datasetId,
+            Supplier<Accessed<DatasourceHandle>> lookup,
+            Function<List<Projection.Output>, List<ResultColumn>> columnMapper, String moreFields) {
         long started = System.nanoTime();
         PolicedQuery query = applyPolicy(ir, ctx, lookup);
         QueryIr policed = query.ir();
@@ -845,10 +871,10 @@ public class QueryService {
             QueryResult result = new QueryResult(columnMapper.apply(outputs), rows.rows(), rows.truncated(),
                     policed.limit());
             logExecuted(ctx, datasource.id(), policed.source(), datasetId, started, result.rowCount(),
-                    result.truncated(), sql, "");
+                    result.truncated(), sql, moreFields);
             return result;
         } catch (RuntimeException e) {
-            logFailed(ctx, datasource.id(), policed.source(), datasetId, started, e, sql, "");
+            logFailed(ctx, datasource.id(), policed.source(), datasetId, started, e, sql, moreFields);
             throw e;
         }
     }

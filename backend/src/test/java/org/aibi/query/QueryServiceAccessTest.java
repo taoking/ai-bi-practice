@@ -172,7 +172,7 @@ class QueryServiceAccessTest {
     @CsvSource({ "CHART_PREVIEW, GRANT_REQUIRED", "CHART_DATA, PUBLISHED", "DASHBOARD_CHART_DATA, PUBLISHED",
             "DATASET_PREVIEW, GRANT_REQUIRED", "TABLE_PREVIEW, GRANT_REQUIRED", "FIELD_VALUES, GRANT_REQUIRED",
             "DASHBOARD_FILTER_VALUES, PUBLISHED", "SQL_DRY_RUN, GRANT_REQUIRED", "SQL_FIELD_INFERENCE, GRANT_REQUIRED",
-            "REPORT_PREVIEW, GRANT_REQUIRED", "REPORT_DATA, PUBLISHED" })
+            "REPORT_PREVIEW, GRANT_REQUIRED", "REPORT_DATA, PUBLISHED", "REPORT_PARAMETER_VALUES, PUBLISHED" })
     void onlyRunningWhatIsPublishedNeedsNoGrant(QueryEntry entry, AccessRule rule) {
         assertThat(AccessRule.toRun(entry)).isEqualTo(rule);
     }
@@ -269,6 +269,13 @@ class QueryServiceAccessTest {
             @Override
             void send(QueryService service) {
                 service.runReport(report(entry, SQL_DATASET), editor());
+            }
+        },
+        REPORT_PREVIEW_PARAMETER_VALUES(QueryEntry.REPORT_PREVIEW, ErrorCode.NOT_FOUND) {
+            @Override
+            void send(QueryService service) {
+                service.listFieldValues(FieldValuesQuery.reportParameter(entry, TABLE_DATASET, NO_FIELD, null, false),
+                        QueryContext.ofReport(EDITOR.id(), Role.EDITOR, entry, 9L));
             }
         },
         SAVING_A_CHART(null, ErrorCode.CHART_SPEC_INVALID) {
@@ -422,7 +429,9 @@ class QueryServiceAccessTest {
         FILTER_VALUES(QueryEntry.DASHBOARD_FILTER_VALUES, TABLE_DATASET),
         FILTER_VALUES_OF_A_SQL_DATASET(QueryEntry.DASHBOARD_FILTER_VALUES, SQL_DATASET),
         REPORT(QueryEntry.REPORT_DATA, TABLE_DATASET),
-        REPORT_ON_A_SQL_DATASET(QueryEntry.REPORT_DATA, SQL_DATASET);
+        REPORT_ON_A_SQL_DATASET(QueryEntry.REPORT_DATA, SQL_DATASET),
+        REPORT_PARAMETER_VALUES(QueryEntry.REPORT_PARAMETER_VALUES, TABLE_DATASET),
+        REPORT_PARAMETER_VALUES_ON_A_SQL_DATASET(QueryEntry.REPORT_PARAMETER_VALUES, SQL_DATASET);
 
         final QueryEntry entry;
         final long dataset;
@@ -440,6 +449,9 @@ class QueryServiceAccessTest {
     private void run(Published request, QueryContext ctx) {
         if (request.entry == QueryEntry.DASHBOARD_FILTER_VALUES) {
             service.listFieldValues(FieldValuesQuery.dashboardFilter(request.dataset, 102, null), ctx);
+        } else if (request.entry == QueryEntry.REPORT_PARAMETER_VALUES) {
+            service.listFieldValues(FieldValuesQuery.reportParameter(request.entry, request.dataset, 102, null, false),
+                    ctx);
         } else if (request.entry == QueryEntry.REPORT_DATA) {
             service.runReport(report(request.entry, request.dataset), ctx);
         } else {

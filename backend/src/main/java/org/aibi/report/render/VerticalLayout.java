@@ -45,7 +45,9 @@ import org.aibi.report.template.ReportTooLargeDetails.Limit;
  *       {@code maxCells}.</li>
  *   <li>Emit: places every cell copy (including {@code null} values), merges sole anchored outer cells across child
  *       segments, aligns unmerged / anchorless outer cells with the first copy of their nearest block, deduplicates
- *       styles, rounds numbers on write into {@link ReportResult}, and sorts cells by {@code (row, column)}.</li>
+ *       styles, rounds numbers on write into {@link ReportResult}, and sorts cells by {@code (row, column)}. Fails with
+ *       422 {@code REPORT_TOO_LARGE} ({@code RESULT_TEXT_LENGTH}) once the interpolated texts placed exceed
+ *       {@link ResultTextBudget#MAX}.</li>
  * </ol>
  */
 public final class VerticalLayout {
@@ -89,16 +91,32 @@ public final class VerticalLayout {
     public static ReportResult layout(ReportTemplate template, Parents parents, QueryPlan plan,
             Map<String, ReportRows> rowsBySource, Map<Long, DatasetLookup.Dataset> datasets, int maxCells,
             Instant generatedAt) {
-        return layout(template, parents, ReportRowsData.from(plan, rowsBySource), datasets, maxCells, generatedAt);
+        return layout(template, parents, plan, rowsBySource, datasets, Map.of(), maxCells, generatedAt);
+    }
+
+    /** Lays out a validated template using fetched {@link ReportRows} and resolved interpolated text values. */
+    public static ReportResult layout(ReportTemplate template, Parents parents, QueryPlan plan,
+            Map<String, ReportRows> rowsBySource, Map<Long, DatasetLookup.Dataset> datasets,
+            Map<String, String> textValues, int maxCells, Instant generatedAt) {
+        return layout(template, parents, ReportRowsData.from(plan, rowsBySource), datasets, textValues, maxCells,
+                generatedAt);
     }
 
     /** Lays out a validated template against any {@link LayoutData} implementation. */
     public static ReportResult layout(ReportTemplate template, Parents parents, LayoutData data,
             Map<Long, DatasetLookup.Dataset> datasets, int maxCells, Instant generatedAt) {
+        return layout(template, parents, data, datasets, Map.of(), maxCells, generatedAt);
+    }
+
+    /** Lays out a validated template against any {@link LayoutData} implementation and resolved text values. */
+    public static ReportResult layout(ReportTemplate template, Parents parents, LayoutData data,
+            Map<Long, DatasetLookup.Dataset> datasets, Map<String, String> textValues, int maxCells,
+            Instant generatedAt) {
         Objects.requireNonNull(template, "template");
         Objects.requireNonNull(parents, "parents");
         Objects.requireNonNull(data, "data");
         Objects.requireNonNull(datasets, "datasets");
+        Objects.requireNonNull(textValues, "textValues");
         Objects.requireNonNull(generatedAt, "generatedAt");
         if (maxCells < 1) {
             throw new IllegalArgumentException("maxCells must be >= 1");
@@ -126,7 +144,7 @@ public final class VerticalLayout {
         List<Style> styles = new ArrayList<>();
         List<ReportResult.Cell> out = new ArrayList<>();
 
-        Emitter emitter = new Emitter(data, cellStyles, styleIndices, styles, out);
+        Emitter emitter = new Emitter(data, textValues, cellStyles, styleIndices, styles, out);
         int emittedRows = emitter.emit(root, 1, EMPTY_NUMBERS, null, null, List.of());
         if (emittedRows != totalRows) {
             throw new IllegalStateException("Measured " + totalRows + " rows but emitted " + emittedRows);
@@ -243,14 +261,17 @@ public final class VerticalLayout {
     private static final class Emitter {
 
         private final LayoutData data;
+        private final Map<String, String> textValues;
         private final Map<String, Style> cellStyles;
         private final Map<Style, Integer> styleIndices;
         private final List<Style> styles;
         private final List<ReportResult.Cell> out;
+        private final ResultTextBudget textBudget = new ResultTextBudget();
 
-        Emitter(LayoutData data, Map<String, Style> cellStyles, Map<Style, Integer> styleIndices, List<Style> styles,
-                List<ReportResult.Cell> out) {
+        Emitter(LayoutData data, Map<String, String> textValues, Map<String, Style> cellStyles,
+                Map<Style, Integer> styleIndices, List<Style> styles, List<ReportResult.Cell> out) {
             this.data = data;
+            this.textValues = textValues;
             this.cellStyles = cellStyles;
             this.styleIndices = styleIndices;
             this.styles = styles;
@@ -304,8 +325,7 @@ public final class VerticalLayout {
                     Integer rowSpan = segHeight >= 2 ? segHeight : null;
                     for (Cell merged : seg.mergedOuterCells) {
                         Object value = evaluate(merged, groupNumbers, detailId, detailRow);
-                        out.add(new ReportResult.Cell(cursorRow, merged.column(), rowSpan, null, value,
-                                styleIndex(merged)));
+                        place(merged, cursorRow, rowSpan, value);
                     }
 
                     cursorRow += segHeight;
@@ -313,12 +333,11 @@ public final class VerticalLayout {
                 } else {
                     for (Cell cell : scope.plainRowCells.getOrDefault(row, List.of())) {
                         Object value = evaluate(cell, groupNumbers, detailId, detailRow);
-                        out.add(new ReportResult.Cell(cursorRow, cell.column(), null, null, value, styleIndex(cell)));
+                        place(cell, cursorRow, null, value);
                     }
                     for (CarriedCell cc : carriedCells) {
                         if (cc.cell().row() == row) {
-                            out.add(new ReportResult.Cell(cursorRow, cc.cell().column(), null, null, cc.value(),
-                                    styleIndex(cc.cell())));
+                            place(cc.cell(), cursorRow, null, cc.value());
                         }
                     }
                     cursorRow++;
@@ -353,15 +372,34 @@ public final class VerticalLayout {
             for (CarriedCell cc : routed) {
                 int offset = cc.cell().row() - segStartRow;
                 height = Math.max(height, offset + 1);
-                out.add(new ReportResult.Cell(segmentStartResultRow + offset, cc.cell().column(), null, null,
-                        cc.value(), styleIndex(cc.cell())));
+                place(cc.cell(), segmentStartResultRow + offset, null, cc.value());
             }
             return height;
         }
 
+        /** The only way into the result, so that every copy of an interpolated text is counted, a merged cell once. */
+        private void place(Cell cell, int resultRow, Integer rowSpan, Object value) {
+            if (cell.content() instanceof Text text && !text.parts().isEmpty()) {
+                textBudget.add(((String) value).length());
+            }
+            out.add(new ReportResult.Cell(resultRow, cell.column(), rowSpan, null, value, styleIndex(cell)));
+        }
+
+        /** @throws IllegalStateException when the text of a cell with {@code parts} was not interpolated: a bug, 500 */
+        private String textOf(Cell cell, Text text) {
+            if (text.parts().isEmpty()) {
+                return text.text();
+            }
+            String interpolated = textValues.get(cell.id());
+            if (interpolated == null) {
+                throw new IllegalStateException("Missing interpolated text of cell " + cell.id());
+            }
+            return interpolated;
+        }
+
         private Object evaluate(Cell cell, int[] groupNumbers, String detailId, Object[] detailRow) {
             return switch (cell.content()) {
-                case Text text -> text.text();
+                case Text text -> textOf(cell, text);
                 case Group ignored -> data.groupValue(cell.id(), groupNumbers[groupNumbers.length - 1]);
                 case Detail ignored -> data.detailColumnValue(detailId, detailRow, cell.id());
                 case Value ignored -> detailId != null

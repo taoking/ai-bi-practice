@@ -1,6 +1,11 @@
 package org.aibi.report.template;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -11,22 +16,33 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.aibi.common.type.DataType;
 import org.aibi.query.QueryService;
 import org.aibi.query.request.FilterProblem;
 import org.aibi.query.request.ReportQuery;
 import org.aibi.query.spec.ChartSpecErrorReason;
+import org.aibi.query.spec.FilterOperator;
+import org.aibi.query.spec.SpecValidator;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.template.Parents.Block;
 import org.aibi.report.template.ReportTemplate.Aggregate;
 import org.aibi.report.template.ReportTemplate.Bound;
 import org.aibi.report.template.ReportTemplate.Cell;
 import org.aibi.report.template.ReportTemplate.Content;
+import org.aibi.report.template.ReportTemplate.DateOffsetUnit;
 import org.aibi.report.template.ReportTemplate.Detail;
 import org.aibi.report.template.ReportTemplate.Expand;
 import org.aibi.report.template.ReportTemplate.Filter;
+import org.aibi.report.template.ReportTemplate.FixedDefault;
 import org.aibi.report.template.ReportTemplate.Group;
+import org.aibi.report.template.ReportTemplate.OptionSource;
+import org.aibi.report.template.ReportTemplate.Parameter;
+import org.aibi.report.template.ReportTemplate.ParameterType;
+import org.aibi.report.template.ReportTemplate.ParameterValueType;
+import org.aibi.report.template.ReportTemplate.RelativeDefault;
+import org.aibi.report.template.ReportTemplate.RelativePreset;
 import org.aibi.report.template.ReportTemplate.Sort;
 import org.aibi.report.template.ReportTemplate.Source;
 import org.aibi.report.template.ReportTooLargeDetails.Limit;
@@ -41,12 +57,20 @@ import tools.jackson.databind.node.StringNode;
 /**
  * Steps 4 to 7 of the template checks (openapi {@code ReportTemplate}, CR-008 §3.4, 架构 §2.15.1), run after the
  * datasets are known to exist and be usable. A step stops as soon as it finds any problem: at most one per cell,
- * source/filter problems first, cell problems ordered by row and column.
+ * parameter and source/filter problems first, cell problems ordered by row and column.
  */
 public final class TemplateValidator {
 
     /** Maximum number of SQL queries one report may execute (openapi {@code ReportTooLargeDetails.QUERIES}). */
     public static final int MAX_QUERIES = 30;
+    private static final int MAX_FILTERS = 20;
+    private static final int MAX_MULTI_VALUES = 1000;
+    private static final Pattern DATE_PATTERN = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
+    private static final Pattern MONTH_PATTERN = Pattern.compile("\\d{4}-\\d{2}");
+    private static final DateTimeFormatter STRICT_DATE = DateTimeFormatter.ofPattern("uuuu-MM-dd")
+            .withResolverStyle(ResolverStyle.STRICT);
+    private static final DateTimeFormatter STRICT_MONTH = DateTimeFormatter.ofPattern("uuuu-MM")
+            .withResolverStyle(ResolverStyle.STRICT);
 
     private TemplateValidator() {
     }
@@ -81,7 +105,7 @@ public final class TemplateValidator {
         List<Cell> ordered = Parents.orderedCells(template);
         Map<String, Cell> cellsById = Parents.indexById(ordered);
 
-        // Step 4: fields, aggregations, time grains, filters.
+        // Step 4: parameters, fields, aggregations, time grains, filters.
         checkStep4(template, ordered, datasets, originalCellIndices);
 
         // Step 5: expand direction, detail sort keys, parent direction, parent cycles, under DETAIL.
@@ -99,14 +123,108 @@ public final class TemplateValidator {
         return parents;
     }
 
+    /**
+     * Fills in inferred {@code valueType} on {@code SINGLE_SELECT} / {@code MULTI_SELECT} parameters that omitted it
+     * and configured an {@code optionSource}, using the already-validated dataset fields so stored templates and
+     * {@code ReportParameterSummary} always carry the resolved value type.
+     */
+    public static ReportTemplate resolveParameterValueTypes(ReportTemplate template,
+            Map<Long, DatasetLookup.Dataset> datasets) {
+        if (template.parameters().isEmpty()) {
+            return template;
+        }
+        boolean changed = false;
+        List<Parameter> resolved = new ArrayList<>(template.parameters().size());
+        for (Parameter param : template.parameters()) {
+            if ((param.type() == ParameterType.SINGLE_SELECT || param.type() == ParameterType.MULTI_SELECT)
+                    && param.valueType() == null) {
+                ParameterValueType inferred = inferValueType(param, datasets);
+                if (inferred != null) {
+                    resolved.add(new Parameter(param.id(), param.name(), param.type(), inferred, param.required(),
+                            param.optionSource(), param.defaultValue()));
+                    changed = true;
+                    continue;
+                }
+            }
+            resolved.add(param);
+        }
+        return changed ? new ReportTemplate(template.templateVersion(), template.rowCount(), template.columnCount(),
+                resolved, template.sources(), template.cells()) : template;
+    }
+
+    private static ParameterValueType inferValueType(Parameter param, Map<Long, DatasetLookup.Dataset> datasets) {
+        if (param.optionSource() == null) {
+            return ParameterValueType.STRING;
+        }
+        DatasetLookup.Dataset ds = datasets.get(param.optionSource().datasetId());
+        if (ds == null) {
+            return null;
+        }
+        for (DatasetLookup.Field f : ds.fields()) {
+            if (f.id() == param.optionSource().fieldId()) {
+                return toParameterValueType(f.dataType());
+            }
+        }
+        return null;
+    }
+
+    /** Strictly parses {@code YYYY-MM-DD} in year range 0001..9999; returns {@code null} when invalid. */
+    public static LocalDate parseStrictDate(String text) {
+        if (text == null || !DATE_PATTERN.matcher(text).matches()) {
+            return null;
+        }
+        try {
+            LocalDate date = LocalDate.parse(text, STRICT_DATE);
+            return date.getYear() >= 1 && date.getYear() <= 9999 ? date : null;
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    /** Strictly parses {@code YYYY-MM} in year range 0001..9999; returns {@code null} when invalid. */
+    public static YearMonth parseStrictMonth(String text) {
+        if (text == null || !MONTH_PATTERN.matcher(text).matches()) {
+            return null;
+        }
+        try {
+            YearMonth ym = YearMonth.parse(text, STRICT_MONTH);
+            return ym.getYear() >= 1 && ym.getYear() <= 9999 ? ym : null;
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    /** Maps a dataset field {@link DataType} to a parameter scalar {@link ParameterValueType}, or {@code null}. */
+    public static ParameterValueType toParameterValueType(DataType type) {
+        return switch (type) {
+            case STRING -> ParameterValueType.STRING;
+            case INTEGER -> ParameterValueType.INTEGER;
+            case DECIMAL -> ParameterValueType.DECIMAL;
+            case BOOLEAN -> ParameterValueType.BOOLEAN;
+            case DATE, DATETIME, UNKNOWN -> null;
+        };
+    }
+
     // ---- step 4 ------------------------------------------------------------------------------------
 
     private static void checkStep4(ReportTemplate template, List<Cell> ordered,
             Map<Long, DatasetLookup.Dataset> datasets, Map<String, Integer> originalIndices) {
         List<ReportProblem> problems = new ArrayList<>();
-        Map<String, Map<Long, DatasetLookup.Field>> fieldsBySource = new HashMap<>(template.sources().size() * 2);
 
-        // Source-level filter checks come first, in source & filter path order.
+        // 1. Parameter checks (ordered by parameter index).
+        Map<String, Parameter> paramsById = new LinkedHashMap<>(template.parameters().size() * 2);
+        Map<String, ParameterValueType> effectiveValueTypes = new HashMap<>(template.parameters().size() * 2);
+        for (int i = 0; i < template.parameters().size(); i++) {
+            Parameter param = template.parameters().get(i);
+            paramsById.put(param.id(), param);
+            ParameterValueType resolvedType = checkParameterStep4(i, param, datasets, problems);
+            if (resolvedType != null) {
+                effectiveValueTypes.put(param.id(), resolvedType);
+            }
+        }
+
+        // 2. Source-level filter checks, in source & filter path order.
+        Map<String, Map<Long, DatasetLookup.Field>> fieldsBySource = new HashMap<>(template.sources().size() * 2);
         for (int i = 0; i < template.sources().size(); i++) {
             Source source = template.sources().get(i);
             DatasetLookup.Dataset dataset = requireDataset(datasets, source);
@@ -116,16 +234,10 @@ public final class TemplateValidator {
             }
             fieldsBySource.put(source.id(), fieldMap);
 
-            if (!source.filters().isEmpty()) {
-                List<ReportQuery.Filter> queryFilters = toQueryFilters(i, source.filters());
-                for (FilterProblem fp : QueryService.checkFilters(dataset.fields(), queryFilters)) {
-                    problems.add(ReportProblem.ofSource(fp.path(), source.id(), mapFilterReason(fp.reason()),
-                            "来源“" + source.name() + "”：" + fp.message()));
-                }
-            }
+            checkSourceFiltersStep4(i, source, dataset, fieldMap, paramsById, effectiveValueTypes, problems);
         }
 
-        // Cell-level checks, ordered by row and column; at most one problem per cell.
+        // 3. Cell-level checks, ordered by row and column; at most one problem per cell.
         for (Cell cell : ordered) {
             if (!(cell.content() instanceof Bound bound)) {
                 continue;
@@ -140,6 +252,319 @@ public final class TemplateValidator {
         if (!problems.isEmpty()) {
             throw ReportInvalidDetails.exception(problems);
         }
+    }
+
+    private static ParameterValueType checkParameterStep4(int index, Parameter param,
+            Map<Long, DatasetLookup.Dataset> datasets, List<ReportProblem> problems) {
+        String base = "parameters[" + index + "]";
+        ParameterValueType effectiveType = null;
+        boolean typeValid = true;
+
+        if (param.type() == ParameterType.SINGLE_SELECT || param.type() == ParameterType.MULTI_SELECT) {
+            if (param.type() == ParameterType.MULTI_SELECT && param.valueType() == ParameterValueType.BOOLEAN) {
+                problems.add(ReportProblem.ofTemplate(base + ".valueType", ReportInvalidReason.PARAMETER_TYPE_MISMATCH,
+                        "参数“" + param.name() + "”是多选参数，不支持布尔类型"));
+                typeValid = false;
+            }
+            OptionSource optionSource = param.optionSource();
+            if (optionSource != null) {
+                DatasetLookup.Dataset ds = datasets.get(optionSource.datasetId());
+                if (ds == null) {
+                    throw new IllegalArgumentException(
+                            "Missing dataset " + optionSource.datasetId() + " for parameter " + param.id());
+                }
+                DatasetLookup.Field field = ds.fields().stream()
+                        .filter(f -> f.id() == optionSource.fieldId())
+                        .findFirst().orElse(null);
+                if (field == null) {
+                    problems.add(ReportProblem.ofTemplate(base + ".optionSource.fieldId",
+                            ReportInvalidReason.FIELD_NOT_FOUND,
+                            "参数“" + param.name() + "”的候选值字段不属于该数据集，请重新选择"));
+                    typeValid = false;
+                } else if (field.dataType() == DataType.UNKNOWN) {
+                    problems.add(ReportProblem.ofTemplate(base + ".optionSource.fieldId",
+                            ReportInvalidReason.FIELD_TYPE_UNSUPPORTED,
+                            "参数“" + param.name() + "”的候选值字段是未知类型，报表不支持未知类型字段"));
+                    typeValid = false;
+                } else {
+                    ParameterValueType fieldType = toParameterValueType(field.dataType());
+                    if (fieldType == null) {
+                        problems.add(ReportProblem.ofTemplate(base + ".optionSource.fieldId",
+                                ReportInvalidReason.PARAMETER_TYPE_MISMATCH,
+                                "参数“" + param.name() + "”的候选值字段类型 " + field.dataType() + " 不能用于选择型参数"));
+                        typeValid = false;
+                    } else if (param.type() == ParameterType.MULTI_SELECT && fieldType == ParameterValueType.BOOLEAN) {
+                        problems.add(ReportProblem.ofTemplate(base + ".optionSource.fieldId",
+                                ReportInvalidReason.PARAMETER_TYPE_MISMATCH,
+                                "参数“" + param.name() + "”是多选参数，不能绑定布尔类型的候选值字段"));
+                        typeValid = false;
+                    } else if (param.valueType() != null && param.valueType() != fieldType) {
+                        problems.add(ReportProblem.ofTemplate(base + ".optionSource.fieldId",
+                                ReportInvalidReason.PARAMETER_TYPE_MISMATCH,
+                                "参数“" + param.name() + "”的值类型与候选值字段类型不一致"));
+                        typeValid = false;
+                    } else {
+                        effectiveType = fieldType;
+                    }
+                }
+            } else if (typeValid) {
+                effectiveType = param.valueType() != null ? param.valueType() : ParameterValueType.STRING;
+            }
+        }
+
+        if (param.defaultValue() != null) {
+            checkParameterDefaultStep4(base, param, effectiveType, typeValid, problems);
+        }
+        return effectiveType;
+    }
+
+    private static void checkParameterDefaultStep4(String base, Parameter param, ParameterValueType effectiveType,
+            boolean typeValid, List<ReportProblem> problems) {
+        if (param.defaultValue() instanceof RelativeDefault rel) {
+            if (param.type() == ParameterType.SINGLE_SELECT || param.type() == ParameterType.MULTI_SELECT) {
+                problems.add(ReportProblem.ofTemplate(base + ".defaultValue.mode",
+                        ReportInvalidReason.PARAMETER_TYPE_MISMATCH,
+                        "参数“" + param.name() + "”不支持相对时间默认值，请改用固定默认值"));
+            } else if (param.type() == ParameterType.MONTH
+                    && rel.preset() != RelativePreset.THIS_MONTH && rel.preset() != RelativePreset.LAST_MONTH) {
+                problems.add(ReportProblem.ofTemplate(base + ".defaultValue.preset",
+                        ReportInvalidReason.PARAMETER_TYPE_MISMATCH,
+                        "月份参数“" + param.name() + "”的相对默认值只能是本月或上月"));
+            }
+            return;
+        }
+        if (!(param.defaultValue() instanceof FixedDefault fixed)) {
+            return;
+        }
+        if (!typeValid) {
+            return;
+        }
+        Object value = fixed.value();
+        switch (param.type()) {
+            case SINGLE_SELECT -> {
+                if (value instanceof List<?> || !matchesScalarType(value, effectiveType)) {
+                    problems.add(ReportProblem.ofTemplate(base + ".defaultValue.value",
+                            ReportInvalidReason.PARAMETER_TYPE_MISMATCH,
+                            "参数“" + param.name() + "”的默认值与参数类型不匹配"));
+                }
+            }
+            case MULTI_SELECT -> {
+                if (!(value instanceof List<?> list) || list.isEmpty() || list.size() > MAX_MULTI_VALUES
+                        || list.stream().anyMatch(v -> v == null || !matchesScalarType(v, effectiveType))) {
+                    problems.add(ReportProblem.ofTemplate(base + ".defaultValue.value",
+                            ReportInvalidReason.PARAMETER_TYPE_MISMATCH,
+                            "参数“" + param.name() + "”的默认值必须是 1～" + MAX_MULTI_VALUES + " 个匹配类型的取值"));
+                }
+            }
+            case DATE_RANGE -> {
+                if (!isValidDateRange(value)) {
+                    problems.add(ReportProblem.ofTemplate(base + ".defaultValue.value",
+                            ReportInvalidReason.PARAMETER_TYPE_MISMATCH,
+                            "日期范围参数“" + param.name() + "”的默认值须为 [开始, 结束]（YYYY-MM-DD 或 null，不能全空且开始不能晚于结束）"));
+                }
+            }
+            case MONTH -> {
+                if (!(value instanceof String s) || parseStrictMonth(s) == null) {
+                    problems.add(ReportProblem.ofTemplate(base + ".defaultValue.value",
+                            ReportInvalidReason.PARAMETER_TYPE_MISMATCH,
+                            "月份参数“" + param.name() + "”的默认值必须是合法的 YYYY-MM 格式"));
+                }
+            }
+        }
+    }
+
+    private static boolean matchesScalarType(Object value, ParameterValueType valueType) {
+        if (value == null || valueType == null) {
+            return false;
+        }
+        return switch (valueType) {
+            case STRING -> value instanceof String s && s.indexOf('\u0000') < 0
+                    && s.length() <= SpecValidator.MAX_STRING_VALUE_LENGTH;
+            case INTEGER -> isWholeNumber(value);
+            case DECIMAL -> value instanceof Long || value instanceof Integer || value instanceof BigDecimal;
+            case BOOLEAN -> value instanceof Boolean;
+        };
+    }
+
+    private static boolean isWholeNumber(Object value) {
+        if (value instanceof Long || value instanceof Integer) {
+            return true;
+        }
+        if (value instanceof BigDecimal d) {
+            try {
+                d.longValueExact();
+                return true;
+            } catch (ArithmeticException e) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isValidDateRange(Object value) {
+        if (!(value instanceof List<?> list) || list.size() != 2) {
+            return false;
+        }
+        Object rawStart = list.get(0);
+        Object rawEnd = list.get(1);
+        if (rawStart == null && rawEnd == null) {
+            return false;
+        }
+        LocalDate start = null;
+        if (rawStart != null) {
+            if (!(rawStart instanceof String s) || (start = parseStrictDate(s)) == null) {
+                return false;
+            }
+        }
+        LocalDate end = null;
+        if (rawEnd != null) {
+            if (!(rawEnd instanceof String s) || (end = parseStrictDate(s)) == null) {
+                return false;
+            }
+        }
+        return start == null || end == null || !start.isAfter(end);
+    }
+
+    private static void checkSourceFiltersStep4(int sourceIndex, Source source, DatasetLookup.Dataset dataset,
+            Map<Long, DatasetLookup.Field> fieldMap, Map<String, Parameter> paramsById,
+            Map<String, ParameterValueType> effectiveValueTypes, List<ReportProblem> problems) {
+        List<Filter> filters = source.filters();
+        if (filters.isEmpty()) {
+            return;
+        }
+        if (filters.size() > MAX_FILTERS) {
+            problems.add(ReportProblem.ofSource("sources[" + sourceIndex + "].filters", source.id(),
+                    ReportInvalidReason.VALUE_COUNT, "来源“" + source.name() + "”：筛选条件最多 " + MAX_FILTERS + " 个"));
+        }
+        for (int j = 0; j < filters.size(); j++) {
+            Filter filter = filters.get(j);
+            String path = "sources[" + sourceIndex + "].filters[" + j + "]";
+            if (filter.parameterId() == null) {
+                if (filter.dateOffset() != null) {
+                    problems.add(ReportProblem.ofSource(path + ".dateOffset", source.id(),
+                            ReportInvalidReason.OFFSET_NOT_ALLOWED,
+                            "来源“" + source.name() + "”：只有引用日期类参数的筛选条件才能设置时间偏移"));
+                    continue;
+                }
+                ReportQuery.Filter qf = toQueryFilter(path, filter);
+                for (FilterProblem fp : QueryService.checkFilters(dataset.fields(), List.of(qf))) {
+                    problems.add(ReportProblem.ofSource(fp.path(), source.id(), mapFilterReason(fp.reason()),
+                            "来源“" + source.name() + "”：" + fp.message()));
+                }
+            } else {
+                ReportProblem problem = checkParameterizedFilterStep4(path, source, filter, fieldMap, paramsById,
+                        effectiveValueTypes);
+                if (problem != null) {
+                    problems.add(problem);
+                }
+            }
+        }
+    }
+
+    private static ReportProblem checkParameterizedFilterStep4(String path, Source source, Filter filter,
+            Map<Long, DatasetLookup.Field> fieldMap, Map<String, Parameter> paramsById,
+            Map<String, ParameterValueType> effectiveValueTypes) {
+        DatasetLookup.Field field = fieldMap.get(filter.fieldId());
+        if (field == null) {
+            return ReportProblem.ofSource(path + ".fieldId", source.id(), ReportInvalidReason.FIELD_NOT_FOUND,
+                    "来源“" + source.name() + "”：筛选条件的字段不属于该数据集");
+        }
+        if (field.dataType() == DataType.UNKNOWN) {
+            return ReportProblem.ofSource(path + ".fieldId", source.id(), ReportInvalidReason.FIELD_TYPE_UNSUPPORTED,
+                    "来源“" + source.name() + "”：不支持用未知类型的字段筛选");
+        }
+        FilterOperator op = filter.operator();
+        if (op == FilterOperator.IS_NULL || op == FilterOperator.IS_NOT_NULL) {
+            return ReportProblem.ofSource(path + ".operator", source.id(), ReportInvalidReason.OPERATOR_NOT_ALLOWED,
+                    "来源“" + source.name() + "”：IS_NULL 和 IS_NOT_NULL 运算符不能引用参数");
+        }
+        Parameter param = paramsById.get(filter.parameterId());
+        if (param == null) {
+            return ReportProblem.ofSource(path + ".parameterId", source.id(), ReportInvalidReason.PARAMETER_NOT_FOUND,
+                    "来源“" + source.name() + "”：引用的参数不存在");
+        }
+        switch (param.type()) {
+            case SINGLE_SELECT -> {
+                ParameterValueType vt = effectiveValueTypes.get(param.id());
+                if (vt != null && toParameterValueType(field.dataType()) != vt) {
+                    return ReportProblem.ofSource(path + ".parameterId", source.id(),
+                            ReportInvalidReason.PARAMETER_TYPE_MISMATCH,
+                            "来源“" + source.name() + "”：参数“" + param.name() + "”的类型与字段类型不匹配");
+                }
+                if (!op.accepts(field.dataType()) || !isSingleSelectOperator(op)) {
+                    return ReportProblem.ofSource(path + ".operator", source.id(),
+                            ReportInvalidReason.OPERATOR_NOT_ALLOWED,
+                            "来源“" + source.name() + "”：单选参数不支持 " + op + " 运算符");
+                }
+                if (filter.dateOffset() != null) {
+                    return ReportProblem.ofSource(path + ".dateOffset", source.id(),
+                            ReportInvalidReason.OFFSET_NOT_ALLOWED,
+                            "来源“" + source.name() + "”：单选参数不能设置时间偏移");
+                }
+            }
+            case MULTI_SELECT -> {
+                ParameterValueType vt = effectiveValueTypes.get(param.id());
+                if (vt != null && toParameterValueType(field.dataType()) != vt) {
+                    return ReportProblem.ofSource(path + ".parameterId", source.id(),
+                            ReportInvalidReason.PARAMETER_TYPE_MISMATCH,
+                            "来源“" + source.name() + "”：参数“" + param.name() + "”的类型与字段类型不匹配");
+                }
+                if (!op.accepts(field.dataType()) || !op.isListOperator()) {
+                    return ReportProblem.ofSource(path + ".operator", source.id(),
+                            ReportInvalidReason.OPERATOR_NOT_ALLOWED,
+                            "来源“" + source.name() + "”：多选参数不支持 " + op + " 运算符");
+                }
+                if (filter.dateOffset() != null) {
+                    return ReportProblem.ofSource(path + ".dateOffset", source.id(),
+                            ReportInvalidReason.OFFSET_NOT_ALLOWED,
+                            "来源“" + source.name() + "”：多选参数不能设置时间偏移");
+                }
+            }
+            case DATE_RANGE -> {
+                if (!field.dataType().isTemporal()) {
+                    return ReportProblem.ofSource(path + ".parameterId", source.id(),
+                            ReportInvalidReason.PARAMETER_TYPE_MISMATCH,
+                            "来源“" + source.name() + "”：日期范围参数只能绑定到日期或日期时间字段");
+                }
+                if (op != FilterOperator.BETWEEN) {
+                    return ReportProblem.ofSource(path + ".operator", source.id(),
+                            ReportInvalidReason.OPERATOR_NOT_ALLOWED,
+                            "来源“" + source.name() + "”：日期范围参数只允许使用 BETWEEN 运算符");
+                }
+            }
+            case MONTH -> {
+                if (!field.dataType().isTemporal()) {
+                    return ReportProblem.ofSource(path + ".parameterId", source.id(),
+                            ReportInvalidReason.PARAMETER_TYPE_MISMATCH,
+                            "来源“" + source.name() + "”：月份参数只能绑定到日期或日期时间字段");
+                }
+                if (!isMonthOperator(op)) {
+                    return ReportProblem.ofSource(path + ".operator", source.id(),
+                            ReportInvalidReason.OPERATOR_NOT_ALLOWED,
+                            "来源“" + source.name() + "”：月份参数只允许使用 BETWEEN、GTE、LTE、GT、LT 运算符");
+                }
+                if (filter.dateOffset() != null && filter.dateOffset().unit() == DateOffsetUnit.DAY) {
+                    return ReportProblem.ofSource(path + ".dateOffset", source.id(),
+                            ReportInvalidReason.OFFSET_NOT_ALLOWED,
+                            "来源“" + source.name() + "”：月份参数的时间偏移单位只能是 MONTH 或 YEAR");
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isSingleSelectOperator(FilterOperator op) {
+        return switch (op) {
+            case EQ, NE, GT, GTE, LT, LTE, CONTAINS -> true;
+            case BETWEEN, IN, NOT_IN, IS_NULL, IS_NOT_NULL -> false;
+        };
+    }
+
+    private static boolean isMonthOperator(FilterOperator op) {
+        return switch (op) {
+            case BETWEEN, GTE, LTE, GT, LT -> true;
+            case EQ, NE, IN, NOT_IN, CONTAINS, IS_NULL, IS_NOT_NULL -> false;
+        };
     }
 
     private static ReportProblem checkBoundCellStep4(Cell cell, Bound bound, Map<Long, DatasetLookup.Field> fields,
@@ -204,18 +629,12 @@ public final class TemplateValidator {
         return null;
     }
 
-    private static List<ReportQuery.Filter> toQueryFilters(int sourceIndex, List<Filter> filters) {
-        List<ReportQuery.Filter> result = new ArrayList<>(filters.size());
-        for (int j = 0; j < filters.size(); j++) {
-            Filter f = filters.get(j);
-            List<JsonNode> values = new ArrayList<>(f.values().size());
-            for (Object v : f.values()) {
-                values.add(toJsonNode(v));
-            }
-            result.add(new ReportQuery.Filter(f.fieldId(), f.operator(), values,
-                    "sources[" + sourceIndex + "].filters[" + j + "]"));
+    private static ReportQuery.Filter toQueryFilter(String path, Filter f) {
+        List<JsonNode> values = new ArrayList<>(f.values().size());
+        for (Object v : f.values()) {
+            values.add(toJsonNode(v));
         }
-        return result;
+        return new ReportQuery.Filter(f.fieldId(), f.operator(), values, path);
     }
 
     private static JsonNode toJsonNode(Object value) {
@@ -469,11 +888,6 @@ public final class TemplateValidator {
 
     /**
      * Number of SQL queries this template will execute across all sources (架构 §2.15.4).
-     *
-     * <p>Per source: one {@code Detail} per {@code DETAIL} cell, one {@code Aggregates} per distinct group-key list of
-     * {@code AGGREGATE} cells, one {@code UniqueValue} per {@code VALUE} cell not under any {@code DETAIL}, plus a
-     * measure-less {@code Aggregates} for each {@code GROUP} cell whose group-key list is not already covered by an
-     * {@code Aggregates} or {@code Detail} query (deepest first).
      */
     static int queryCount(ReportTemplate template, Parents parents) {
         Map<String, List<Cell>> boundBySource = new LinkedHashMap<>();

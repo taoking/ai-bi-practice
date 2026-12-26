@@ -5,14 +5,18 @@ import java.util.Comparator;
 import java.util.List;
 
 import org.aibi.query.spec.SortDirection;
+import org.aibi.report.template.ReportTemplate.Parameter;
+import org.aibi.report.template.ReportTemplate.ParameterType;
+import org.aibi.report.template.ReportTemplate.ParameterValueType;
 import org.aibi.report.template.ReportTooLargeDetails.Limit;
 
 import tools.jackson.core.StreamWriteFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The form a template is stored in (数据模型 §3.15): defaults written out, source names trimmed, cells by row and column.
- * Default parents stay {@code AUTO}, they change with the template. Empty lists are filled in by the parser already.
+ * The form a template is stored in (数据模型 §3.15): defaults written out, parameter and source names trimmed, cells by
+ * row and column. Default parents stay {@code AUTO}, they change with the template. Empty lists are filled in by the
+ * parser already.
  */
 public final class TemplateNormalizer {
 
@@ -31,6 +35,9 @@ public final class TemplateNormalizer {
      * @throws org.aibi.common.error.ApiException 422 {@code REPORT_TOO_LARGE} when the normal form is over 512 KB
      */
     public static ReportTemplate normalize(ReportTemplate template) {
+        List<Parameter> parameters = template.parameters().stream()
+                .map(TemplateNormalizer::normalizeParameter)
+                .toList();
         List<ReportTemplate.Source> sources = template.sources().stream()
                 .map(source -> new ReportTemplate.Source(source.id(), source.name().strip(), source.datasetId(),
                         source.filters()))
@@ -41,12 +48,22 @@ public final class TemplateNormalizer {
                         .thenComparingInt(ReportTemplate.Cell::column))
                 .toList();
         ReportTemplate normalized = new ReportTemplate(template.templateVersion(), template.rowCount(),
-                template.columnCount(), sources, cells);
+                template.columnCount(), parameters, sources, cells);
         if (bytes(normalized) > MAX_BYTES) {
             throw ReportTooLargeDetails.exception(Limit.TEMPLATE_BYTES, MAX_BYTES,
                     "报表模板超过 512 KB，请减少格子、文字或筛选值");
         }
         return normalized;
+    }
+
+    private static Parameter normalizeParameter(Parameter param) {
+        ParameterValueType valueType = param.valueType();
+        if (valueType == null && param.optionSource() == null
+                && (param.type() == ParameterType.SINGLE_SELECT || param.type() == ParameterType.MULTI_SELECT)) {
+            valueType = ParameterValueType.STRING;
+        }
+        return new Parameter(param.id(), param.name().strip(), param.type(), valueType, param.required(),
+                param.optionSource(), param.defaultValue());
     }
 
     private static ReportTemplate.Cell normalize(ReportTemplate.Cell cell) {

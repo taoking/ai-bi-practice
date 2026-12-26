@@ -14,5 +14,7 @@ public enum QueryEntry {
     /** A report's preview, and a saved one that is not published. */
     REPORT_PREVIEW,
     /** A published report. */
-    REPORT_DATA
+    REPORT_DATA,
+    /** Parameter option values of a published report. */
+    REPORT_PARAMETER_VALUES
 }

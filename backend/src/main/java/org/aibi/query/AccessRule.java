@@ -17,7 +17,8 @@ enum AccessRule {
     /** The rule for running the requests of {@code entry}. No {@code default}: a new entry has to be decided on here. */
     static AccessRule toRun(QueryEntry entry) {
         return switch (entry) {
-            case CHART_DATA, DASHBOARD_CHART_DATA, DASHBOARD_FILTER_VALUES, REPORT_DATA -> PUBLISHED;
+            case CHART_DATA, DASHBOARD_CHART_DATA, DASHBOARD_FILTER_VALUES, REPORT_DATA,
+                REPORT_PARAMETER_VALUES -> PUBLISHED;
             case CHART_PREVIEW, DATASET_PREVIEW, TABLE_PREVIEW, FIELD_VALUES, SQL_DRY_RUN, SQL_FIELD_INFERENCE,
                 REPORT_PREVIEW -> GRANT_REQUIRED;
         };

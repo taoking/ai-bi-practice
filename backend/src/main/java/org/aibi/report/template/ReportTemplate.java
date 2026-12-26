@@ -1,5 +1,7 @@
 package org.aibi.report.template;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
@@ -17,17 +19,122 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
  * unknown fields. Written by Jackson, in the normal form of {@link TemplateNormalizer} (数据模型 §3.15).
  *
  * <p>Straight from the parser the cells are in the order sent, and what may be left out is {@code null}; after
- * normalizing only {@link Cell#expand()}, {@link Parent#cellId()} and {@link Group#timeGrain()} may be.
+ * normalizing only {@link Cell#expand()}, {@link Parent#cellId()}, {@link Group#timeGrain()},
+ * {@link Parameter#valueType()} (before step 4 inference), {@link Parameter#optionSource()},
+ * {@link Parameter#defaultValue()}, {@link Filter#parameterId()} and {@link Filter#dateOffset()} may be.
+ *
+ * <p>Empty {@code parameters} and {@link Text#parts()} are not written, so a template without them reads as it did in
+ * Sprint 1: a client that does not know a key opens the template read-only (架构 §3.7). Left out means empty.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
-public record ReportTemplate(int templateVersion, int rowCount, int columnCount, List<Source> sources,
+public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Parameter> parameters, List<Source> sources,
         List<Cell> cells) {
 
     public static final int VERSION = 1;
 
     public ReportTemplate {
+        parameters = parameters == null ? List.of() : List.copyOf(parameters);
         sources = List.copyOf(sources);
         cells = List.copyOf(cells);
+    }
+
+    public ReportTemplate(int templateVersion, int rowCount, int columnCount, List<Source> sources, List<Cell> cells) {
+        this(templateVersion, rowCount, columnCount, List.of(), sources, cells);
+    }
+
+    /** openapi {@code ReportParameterType}. */
+    public enum ParameterType { SINGLE_SELECT, MULTI_SELECT, DATE_RANGE, MONTH }
+
+    /** openapi {@code ReportParameterValueType}. */
+    public enum ParameterValueType { STRING, INTEGER, DECIMAL, BOOLEAN }
+
+    /** openapi {@code ReportRelativePreset}. */
+    public enum RelativePreset {
+        TODAY, YESTERDAY, THIS_MONTH, LAST_MONTH, THIS_YEAR, LAST_YEAR, LAST_7_DAYS, LAST_30_DAYS
+    }
+
+    /** openapi {@code ReportParameterDefault}. */
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "mode")
+    @JsonSubTypes({
+            @JsonSubTypes.Type(value = FixedDefault.class, name = "FIXED"),
+            @JsonSubTypes.Type(value = RelativeDefault.class, name = "RELATIVE")})
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public sealed interface ParameterDefault {
+    }
+
+    /**
+     * openapi {@code ReportFixedParameterDefault}.
+     *
+     * @param value scalar ({@code String}, {@code Long}, {@code BigDecimal}, {@code Boolean}) or list of cells (may
+     *              contain {@code null} for open-ended {@code DATE_RANGE})
+     */
+    public record FixedDefault(Object value) implements ParameterDefault {
+
+        public FixedDefault {
+            Objects.requireNonNull(value, "value");
+            if (value instanceof List<?> list) {
+                value = Collections.unmodifiableList(new ArrayList<>(list));
+            }
+        }
+
+        /** Leaves the fixed value out: user values must not reach a log (架构 §2.10). */
+        @Override
+        public String toString() {
+            return "FixedDefault[***]";
+        }
+    }
+
+    /** openapi {@code ReportRelativeParameterDefault}. */
+    public record RelativeDefault(RelativePreset preset) implements ParameterDefault {
+
+        public RelativeDefault {
+            Objects.requireNonNull(preset, "preset");
+        }
+    }
+
+    /** openapi {@code ReportParameterOptionSource}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record OptionSource(long datasetId, long fieldId) {
+    }
+
+    /** openapi {@code ReportParameter}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Parameter(
+            String id,
+            String name,
+            ParameterType type,
+            ParameterValueType valueType,
+            boolean required,
+            OptionSource optionSource,
+            ParameterDefault defaultValue) {
+
+        public Parameter {
+            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(type, "type");
+        }
+
+        /** Leaves default values out: they must not reach a log (架构 §2.10). */
+        @Override
+        public String toString() {
+            return "Parameter[id=" + id + ", type=" + type + ", valueType=" + valueType + ", required=" + required
+                    + ", hasOptions=" + (optionSource != null) + "]";
+        }
+    }
+
+    /** openapi {@code ReportDateOffset.unit}. */
+    public enum DateOffsetUnit { DAY, MONTH, YEAR }
+
+    /** openapi {@code ReportDateOffset}. */
+    public record DateOffset(DateOffsetUnit unit, int amount) {
+
+        public static final int MIN_AMOUNT = -3660;
+        public static final int MAX_AMOUNT = 3660;
+
+        public DateOffset {
+            Objects.requireNonNull(unit, "unit");
+        }
     }
 
     /** openapi {@code ReportSource}. */
@@ -47,17 +154,23 @@ public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
      * @param values each a {@code String}, {@code Long}, {@code BigDecimal} or {@code Boolean}
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Filter(long fieldId, FilterOperator operator, List<Object> values) {
+    public record Filter(long fieldId, FilterOperator operator, List<Object> values, String parameterId,
+            DateOffset dateOffset) {
 
         public Filter {
             Objects.requireNonNull(operator, "operator");
-            values = List.copyOf(values);
+            values = values == null ? List.of() : List.copyOf(values);
+        }
+
+        public Filter(long fieldId, FilterOperator operator, List<Object> values) {
+            this(fieldId, operator, values, null, null);
         }
 
         /** Leaves the values out: they must not reach a log (架构 §2.10). */
         @Override
         public String toString() {
-            return "Filter[fieldId=" + fieldId + ", operator=" + operator + ", values=" + values.size() + "]";
+            return "Filter[fieldId=" + fieldId + ", operator=" + operator + ", values=" + values.size()
+                    + ", parameterId=" + parameterId + "]";
         }
     }
 
@@ -108,7 +221,42 @@ public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
         long fieldId();
     }
 
-    public record Text(String text) implements Content {
+    /** openapi {@code ReportTextPart}. */
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "type")
+    @JsonSubTypes({
+            @JsonSubTypes.Type(value = LiteralPart.class, name = "LITERAL"),
+            @JsonSubTypes.Type(value = ParameterPart.class, name = "PARAMETER")})
+    public sealed interface TextPart {
+    }
+
+    /** openapi {@code ReportTextLiteralPart}. */
+    public record LiteralPart(String text) implements TextPart {
+
+        public LiteralPart {
+            Objects.requireNonNull(text, "text");
+        }
+    }
+
+    /** openapi {@code ReportTextParameterPart}. */
+    public record ParameterPart(String parameterId) implements TextPart {
+
+        public ParameterPart {
+            Objects.requireNonNull(parameterId, "parameterId");
+        }
+    }
+
+    /** openapi {@code ReportTextContent}. */
+    public record Text(String text, @JsonInclude(JsonInclude.Include.NON_EMPTY) List<TextPart> parts)
+            implements Content {
+
+        public Text {
+            Objects.requireNonNull(text, "text");
+            parts = parts == null ? List.of() : List.copyOf(parts);
+        }
+
+        public Text(String text) {
+            this(text, List.of());
+        }
     }
 
     /** {@code timeGrain} is {@code null} when none was chosen. */
