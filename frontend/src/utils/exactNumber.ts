@@ -34,6 +34,14 @@ export function isUnsafeInteger(value: unknown): boolean {
   return typeof value === 'number' && Number.isInteger(value) && !Number.isSafeInteger(value)
 }
 
+function isIntegerLiteral(raw: string): boolean {
+  const canonical = canonicalDecimal(raw)
+  return canonical !== null && !/e-/.test(canonical)
+}
+
+/** Why a number is refused: an integer has a fixed limit, anything else has too many digits. */
 export function inexactNumberMessage(value: unknown): string {
-  return `“${String(value)}”超出能准确处理的范围，请减少位数`
+  const raw = String(value)
+  const advice = isIntegerLiteral(raw) ? `整数不能超出 ±${Number.MAX_SAFE_INTEGER}` : '请减少位数'
+  return `“${raw}”超出能准确处理的范围，${advice}`
 }

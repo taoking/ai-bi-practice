@@ -40,6 +40,7 @@ export type Action =
   | 'report.create' // create, preview (US-96)
   | 'report.edit' // read template, update (owner rule, US-96)
   | 'report.delete' // (owner rule, US-96)
+  | 'report.publish' // publish, unpublish (owner rule, US-97)
   | 'audit.view' // audit log list (US-93)
 
 interface Rule {
@@ -76,6 +77,7 @@ const RULES: Record<Action, Rule> = {
   'report.create': { roles: WRITERS },
   'report.edit': { roles: WRITERS, ownerOnlyForEditor: true },
   'report.delete': { roles: WRITERS, ownerOnlyForEditor: true },
+  'report.publish': { roles: WRITERS, ownerOnlyForEditor: true },
   'audit.view': { roles: ADMIN_ONLY },
 }
 

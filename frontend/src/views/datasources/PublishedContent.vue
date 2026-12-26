@@ -1,7 +1,8 @@
 <script setup lang="ts">
-// "已经公开的内容" of a datasource (PRD US-95, 架构 §3.6), ADMIN only: the charts on it, and the dashboards whose
-// filters or cross-filters expose its values. Tightening the access takes none of this back, so both lists are
-// always shown, stopped cross-filters included: they may come back by themselves.
+// "已经公开的内容" of a datasource (PRD US-95, 架构 §3.6), ADMIN only: the charts on it, the dashboards whose
+// filters or cross-filters expose its values, and the reports that use it (#566). Tightening the access takes none
+// of this back, so all lists are always shown, stopped cross-filters included: they may come back by themselves.
+// Reports are listed unpublished as well, marked as such: their owner may be about to publish them.
 //
 // Nothing locks out an editor who saves while the access is tightened (CR-007 §5): the admin finds what slipped
 // through by looking here again. So a refresh hides the old lists until the new ones are there, or says it failed.
@@ -10,10 +11,12 @@ import { useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElTableColumn, ElTag } from 'element-plus'
 import { listCharts } from '../../api/endpoints/charts'
 import { listDashboards } from '../../api/endpoints/dashboards'
-import type { ChartSummary, ChartType, DashboardSummary, Id, ListParams, Page } from '../../api/types'
+import { listReports } from '../../api/endpoints/reports'
+import type { ChartSummary, ChartType, DashboardSummary, Id, ListParams, Page, ReportSummary } from '../../api/types'
 import { chartTypes } from '../../charts/index'
 import ResourceList from '../../components/common/ResourceList.vue'
 import { useList, type UseList } from '../../composables/useList'
+import { reportVisibilityLabel, reportVisibilityTagType } from '../../report/visibility'
 import { EMPTY_CELL, formatDateTime } from '../../utils/format'
 
 const props = defineProps<{ datasourceId: Id }>()
@@ -67,11 +70,15 @@ const charts = usePublished<ChartSummary>((params, signal) =>
 const dashboards = usePublished<DashboardSummary>((params, signal) =>
   listDashboards({ ...params, datasourceId: props.datasourceId }, signal),
 )
+const reports = usePublished<ReportSummary>((params, signal) =>
+  listReports({ ...params, datasourceId: props.datasourceId }, signal),
+)
 
-/** Reads both lists again. The page calls it after a save and when its tab is opened again. */
+/** Reads all lists again. The page calls it after a save and when its tab is opened again. */
 function refresh(): void {
   charts.refresh()
   dashboards.refresh()
+  reports.refresh()
 }
 
 defineExpose({ refresh })
@@ -101,6 +108,10 @@ function openChart(id: Id): void {
 function openDashboard(id: Id): void {
   void router.push(`/dashboards/${id}`)
 }
+
+function openReport(id: Id): void {
+  void router.push(`/reports/${id}`)
+}
 </script>
 
 <template>
@@ -121,7 +132,7 @@ function openDashboard(id: Id): void {
       </el-button>
     </div>
     <p class="published-content__text">
-      下面这些内容，所有登录用户都能看、能用，修改使用范围不会收回。要收回，请点进去修改或删除。保存授权时可能有编辑者正在保存，收紧后请稍等再刷新看一遍。
+      下面这些内容，除了未发布的报表，所有登录用户都能看、能用，修改使用范围不会收回。要收回，请点进去修改、取消发布或删除。保存授权时可能有编辑者正在保存，收紧后请稍等再刷新看一遍。
     </p>
 
     <div data-test="published-charts">
@@ -271,6 +282,90 @@ function openDashboard(id: Id): void {
                 其中 {{ staleCount(row as DashboardSummary) }} 项联动已停用
               </el-tag>
             </span>
+          </template>
+        </el-table-column>
+        <el-table-column
+          prop="ownerName"
+          label="所有者"
+          min-width="100"
+        />
+        <el-table-column
+          prop="updatedAt"
+          label="更新时间"
+          sortable="custom"
+          width="170"
+        >
+          <template #default="{ row }">
+            {{ formatDateTime(row.updatedAt) }}
+          </template>
+        </el-table-column>
+      </resource-list>
+    </div>
+
+    <div data-test="published-reports">
+      <h4 class="published-content__subtitle">
+        报表
+      </h4>
+      <p class="published-content__text">
+        来源或参数候选值用到这个数据源的报表。已发布的，所有登录用户都能看数据、导出 Excel，并能看到参数候选值字段的全部取值；未发布的只有所有者和管理员能看，也列在这里。
+      </p>
+      <el-alert
+        v-if="reports.failed.value"
+        type="error"
+        show-icon
+        :closable="false"
+        :title="reports.current.value ? '报表加载失败，下面是上一次取到的内容' : '报表加载失败，还不知道现在公开了哪些报表'"
+        data-test="published-reports-error"
+      >
+        <el-button
+          size="small"
+          data-test="published-reports-retry"
+          @click="reports.refresh()"
+        >
+          重试
+        </el-button>
+      </el-alert>
+      <p
+        v-else-if="!reports.current.value"
+        class="published-content__text"
+        data-test="published-reports-loading"
+      >
+        加载中…
+      </p>
+      <resource-list
+        v-if="reports.current.value"
+        :list="reports.list"
+        resource-name="用这个数据源的报表"
+      >
+        <el-table-column
+          prop="name"
+          label="名称"
+          sortable="custom"
+          min-width="180"
+        >
+          <template #default="{ row }">
+            <el-button
+              link
+              type="primary"
+              :data-test="`published-report-${row.id}`"
+              @click="openReport(row.id)"
+            >
+              {{ row.name }}
+            </el-button>
+          </template>
+        </el-table-column>
+        <el-table-column
+          label="状态"
+          width="110"
+        >
+          <template #default="{ row }">
+            <el-tag
+              size="small"
+              :type="reportVisibilityTagType(row.visibility)"
+              :data-test="`report-visibility-${row.id}`"
+            >
+              {{ reportVisibilityLabel(row.visibility) }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column

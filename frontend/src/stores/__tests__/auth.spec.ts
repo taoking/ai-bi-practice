@@ -67,6 +67,7 @@ describe('can(): PRD §1 matrix', () => {
     'report.create': [Y, Y, Y, N],
     'report.edit': [Y, Y, N, N],
     'report.delete': [Y, Y, N, N],
+    'report.publish': [Y, Y, N, N],
     'report.view': [Y, Y, Y, Y],
     // 审计日志：查看
     'audit.view': [Y, N, N, N],

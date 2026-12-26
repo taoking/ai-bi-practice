@@ -6,6 +6,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { ApiError } from '../../../api/errors'
 import type { Role } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
+import { useUiStore } from '../../../stores/ui'
 import {
   otherEditorReportSummary,
   publishedReportSummary,
@@ -13,12 +14,15 @@ import {
   unpublishedReportSummary,
 } from '../../../test/fixtures/reports'
 import { currentUsers } from '../../../test/fixtures/users'
+import { NOT_GRANTED_NOTICE, REPORT_PUBLISH_NOTICE } from '../../../utils/datasourceAccess'
 import { formatDateTime } from '../../../utils/format'
 import ReportListView from '../ReportListView.vue'
 
 const api = vi.hoisted(() => ({
   listReports: vi.fn(),
   deleteReport: vi.fn(),
+  publishReport: vi.fn(),
+  unpublishReport: vi.fn(),
 }))
 vi.mock('../../../api/endpoints/reports', () => api)
 
@@ -26,6 +30,7 @@ const ui = vi.hoisted(() => ({
   confirm: vi.fn(),
   success: vi.fn(),
   handleApiError: vi.fn(),
+  showErrorToast: vi.fn(),
   push: vi.fn(),
 }))
 vi.mock('element-plus', async (importOriginal) => ({
@@ -33,7 +38,7 @@ vi.mock('element-plus', async (importOriginal) => ({
   ElMessageBox: { confirm: ui.confirm },
   ElMessage: { success: ui.success },
 }))
-vi.mock('../../../utils/handleError', () => ({ handleApiError: ui.handleApiError }))
+vi.mock('../../../utils/handleError', () => ({ handleApiError: ui.handleApiError, showErrorToast: ui.showErrorToast }))
 vi.mock('vue-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-router')>()),
   useRouter: () => ({ push: ui.push }),
@@ -172,5 +177,108 @@ describe('ReportListView (US-70, US-97)', () => {
     await flushPromises()
 
     expect(api.deleteReport).not.toHaveBeenCalled()
+  })
+})
+
+describe('ReportListView: publish and unpublish (#566)', () => {
+  const click = async (name: string, action: 'publish' | 'unpublish') => {
+    await row(name).get(`[data-test="${action}"]`).trigger('click')
+    await flushPromises()
+  }
+  const has = (name: string, action: string) => row(name).find(`[data-test="${action}"]`).exists()
+
+  it('offers the action that fits the visibility: ADMIN on all, EDITOR on own, VIEWER on none', async () => {
+    await mountView('ADMIN')
+    expect([has(unpublishedReportSummary.name, 'publish'), has(unpublishedReportSummary.name, 'unpublish')]).toEqual([true, false])
+    expect([has(publishedReportSummary.name, 'publish'), has(publishedReportSummary.name, 'unpublish')]).toEqual([false, true])
+    expect(has(otherEditorReportSummary.name, 'publish')).toBe(true)
+    wrapper.unmount()
+
+    await mountView('EDITOR')
+    expect(has(unpublishedReportSummary.name, 'publish')).toBe(true)
+    expect(has(publishedReportSummary.name, 'unpublish')).toBe(false)
+    expect(has(otherEditorReportSummary.name, 'publish')).toBe(false)
+    wrapper.unmount()
+
+    await mountView('VIEWER')
+    expect(wrapper.find('[data-test="publish"], [data-test="unpublish"]').exists()).toBe(false)
+  })
+
+  it('a visibility it does not know can be taken back but not widened', async () => {
+    api.listReports.mockResolvedValue({ ...reportPage, items: [{ ...unpublishedReportSummary, visibility: 'SPECIFIC_USERS' }] })
+    await mountView('ADMIN')
+    expect(has(unpublishedReportSummary.name, 'publish')).toBe(false)
+    expect(has(unpublishedReportSummary.name, 'unpublish')).toBe(true)
+  })
+
+  it('publishing says first who will see what, sends the version, and updates the row before the list answers', async () => {
+    await mountView('EDITOR')
+    api.publishReport.mockResolvedValue({ ...unpublishedReportSummary, visibility: 'ALL_USERS', version: 4, parameters: [] })
+    api.listReports.mockReturnValue(new Promise(() => {}))
+    await click(unpublishedReportSummary.name, 'publish')
+    expect(ui.confirm.mock.calls[0][0]).toContain(REPORT_PUBLISH_NOTICE)
+    expect(REPORT_PUBLISH_NOTICE).toMatch(/所有登录用户.*包括没有数据源使用授权的人/)
+    expect(api.publishReport).toHaveBeenCalledExactlyOnceWith(unpublishedReportSummary.id, { version: 3 })
+    expect(ui.success).toHaveBeenCalledWith(`已发布「${unpublishedReportSummary.name}」`)
+    expect(api.listReports).toHaveBeenCalledTimes(2)
+    expect(row(unpublishedReportSummary.name).get('[data-test="visibility"]').text()).toBe('已发布')
+
+    api.unpublishReport.mockResolvedValue({ ...unpublishedReportSummary, version: 5, parameters: [] })
+    await click(unpublishedReportSummary.name, 'unpublish')
+    expect(ui.confirm.mock.calls[1][0]).toContain('只有所有者和管理员能看到')
+    expect(api.unpublishReport).toHaveBeenCalledExactlyOnceWith(unpublishedReportSummary.id, { version: 4 })
+  })
+
+  it('sends nothing when the confirmation is cancelled', async () => {
+    ui.confirm.mockRejectedValue('cancel')
+    await mountView('ADMIN')
+    await click(unpublishedReportSummary.name, 'publish')
+    await click(publishedReportSummary.name, 'unpublish')
+    expect(api.publishReport).not.toHaveBeenCalled()
+    expect(api.unpublishReport).not.toHaveBeenCalled()
+  })
+
+  it('explains a missing datasource grant in place, naming the report', async () => {
+    api.publishReport.mockRejectedValue(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: 'x' }))
+    await mountView('EDITOR')
+    await click(unpublishedReportSummary.name, 'publish')
+    const notice = wrapper.get('[data-test="publish-not-granted"]').text()
+    expect(notice).toContain(NOT_GRANTED_NOTICE)
+    expect(notice).toContain(unpublishedReportSummary.name)
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(ui.success).not.toHaveBeenCalled()
+    expect(row(unpublishedReportSummary.name).get('[data-test="publish"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('409 goes to the conflict dialog, whose reload reads the list again; 404 reloads at once', async () => {
+    const conflict = new ApiError(409, { code: 'VERSION_CONFLICT', message: 'x' })
+    api.publishReport.mockRejectedValueOnce(conflict)
+    await mountView('ADMIN')
+    await click(unpublishedReportSummary.name, 'publish')
+    expect(ui.handleApiError).toHaveBeenLastCalledWith(conflict)
+    expect(api.listReports).toHaveBeenCalledTimes(1)
+    useUiStore().openConflict(conflict)
+    await useUiStore().conflict?.reload()
+    expect(api.listReports).toHaveBeenCalledTimes(2)
+
+    api.publishReport.mockRejectedValueOnce(new ApiError(404, { code: 'NOT_FOUND', message: 'x' }))
+    await click(unpublishedReportSummary.name, 'publish')
+    expect(api.listReports).toHaveBeenCalledTimes(3)
+  })
+
+  it('a failure after the page was left is still told, without the conflict dialog', async () => {
+    let fail!: (e: unknown) => void
+    api.unpublishReport.mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    await mountView('ADMIN')
+    await click(publishedReportSummary.name, 'unpublish')
+    expect(row(publishedReportSummary.name).get('[data-test="unpublish"]').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+    fail(new ApiError(409, { code: 'VERSION_CONFLICT', message: '版本冲突', requestId: 'req-1' }))
+    await flushPromises()
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(ui.showErrorToast).toHaveBeenCalledExactlyOnceWith({
+      message: `「${publishedReportSummary.name}」取消发布失败：版本冲突`,
+      requestId: 'req-1',
+    })
   })
 })

@@ -1,8 +1,8 @@
 // /api/reports/* (openapi.yaml tag `reports`, PRD US-96, US-97). One function per operation.
-// list, get, render, listReportParameterValues: all roles (unpublished visibility and datasource grants enforced by backend);
-// create, preview: ADMIN & EDITOR; getTemplate, update, delete: owner or ADMIN (PRD §1).
-import { request } from '../http'
-import type { PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
+// list, get, render, export, listReportParameterValues: all roles (unpublished visibility and datasource grants enforced by backend);
+// create, preview: ADMIN & EDITOR; getTemplate, update, delete, publish, unpublish: owner or ADMIN (PRD §1).
+import { request, requestFile, type FileResponse } from '../http'
+import type { operations, PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
 
 type ReportId = PathParams<'getReport'>['id']
 type ParameterId = PathParams<'listReportParameterValues'>['parameterId']
@@ -61,6 +61,35 @@ export function renderReport(
   signal?: AbortSignal,
 ): Promise<SuccessResponse<'renderReport'>> {
   return request<SuccessResponse<'renderReport'>>('POST', `/reports/${id}/render`, { body, signal })
+}
+
+/** POST /api/reports/{id}/publish (operationId `publishReport`): visible to every logged-in user from now on (US-97). */
+export function publishReport(
+  id: ReportId,
+  body: RequestBody<'publishReport'>,
+): Promise<SuccessResponse<'publishReport'>> {
+  return request<SuccessResponse<'publishReport'>>('POST', `/reports/${id}/publish`, { body })
+}
+
+/** POST /api/reports/{id}/unpublish (operationId `unpublishReport`): owner and ADMIN only again (US-97). */
+export function unpublishReport(
+  id: ReportId,
+  body: RequestBody<'unpublishReport'>,
+): Promise<SuccessResponse<'unpublishReport'>> {
+  return request<SuccessResponse<'unpublishReport'>>('POST', `/reports/${id}/unpublish`, { body })
+}
+
+/** The only 2xx media type of `exportReport`. */
+export const XLSX_MEDIA_TYPE: keyof operations['exportReport']['responses'][200]['content'] =
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+
+/** POST /api/reports/{id}/export (operationId `exportReport`): queries again and answers with an `.xlsx` file (US-97). */
+export function exportReport(
+  id: ReportId,
+  body: RequestBody<'exportReport'> = {},
+  signal?: AbortSignal,
+): Promise<FileResponse> {
+  return requestFile('POST', `/reports/${id}/export`, XLSX_MEDIA_TYPE, { body, signal })
 }
 
 /** GET /api/reports/{id}/parameters/{parameterId}/values (operationId `listReportParameterValues`): candidates (US-97). */

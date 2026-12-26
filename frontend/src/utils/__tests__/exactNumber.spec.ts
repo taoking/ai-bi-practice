@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isNumericLiteral, isUnsafeInteger, parseExactNumber } from '../exactNumber'
+import { inexactNumberMessage, isNumericLiteral, isUnsafeInteger, parseExactNumber } from '../exactNumber'
 
 describe('parseExactNumber', () => {
   it.each<[string, number]>([
@@ -40,4 +40,14 @@ describe('parseExactNumber', () => {
 it('isUnsafeInteger', () => {
   expect([9007199254740992, -9007199254740992, 1e300].every(isUnsafeInteger)).toBe(true)
   expect([Number.MAX_SAFE_INTEGER, 0, 0.5, 12345678901234.12, '9007199254740993', null].some(isUnsafeInteger)).toBe(false)
+})
+
+it.each([
+  ['1e20', '整数不能超出 ±9007199254740991'],
+  ['-9007199254740993.0', '整数不能超出 ±9007199254740991'],
+  [1e20, '整数不能超出 ±9007199254740991'],
+  ['12345678901234567891.12', '请减少位数'],
+  ['0.12345678901234567891', '请减少位数'],
+])('inexactNumberMessage(%s) says what the limit is', (value, advice) => {
+  expect(inexactNumberMessage(value)).toBe(`“${value}”超出能准确处理的范围，${advice}`)
 })

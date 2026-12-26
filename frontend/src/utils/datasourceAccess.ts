@@ -42,6 +42,10 @@ export const CHART_PUBLISH_NOTICE = '保存后，所有登录用户都能看到�
 export const DASHBOARD_PUBLISH_NOTICE =
   '保存后，所有登录用户都能看到筛选器字段的全部取值（不受图表自身条件限制），并能按筛选器和联动字段任意切分图表数据，包括没有该数据源授权的人。'
 
+/** Asked before a report is published (US-97, CR-008 §7.2). */
+export const REPORT_PUBLISH_NOTICE =
+  '发布后，所有登录用户都能看到这张报表的数据、导出 Excel，并能看到参数候选值字段的全部取值，包括没有数据源使用授权的人。以后保存的修改也会立即对他们生效。'
+
 /** The user may not use the datasource. Pages say so in place instead of a toast (架构 §3.6). */
 export function isNotGranted(e: unknown): boolean {
   return isApiError(e) && e.code === 'DATASOURCE_NOT_GRANTED'

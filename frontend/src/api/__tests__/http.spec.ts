@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, BACKEND_UNAVAILABLE_MESSAGE } from '../errors'
-import { fetchCsrfToken, readCsrfCookie, request, setHttpHooks } from '../http'
+import { fetchCsrfToken, readCsrfCookie, request, requestFile, setHttpHooks } from '../http'
 import type { ErrorBody, ErrorCode } from '../types'
 
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response>
@@ -327,5 +327,69 @@ describe('request: network and abort', () => {
       return res
     })
     await expect(request('GET', '/charts/1/data')).rejects.toBe(abort)
+  })
+})
+
+describe('requestFile', () => {
+  const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  const fileResponse = (headers: Record<string, string> = {}) =>
+    new Response('PK-data', { status: 200, headers: { 'Content-Type': XLSX, ...headers } })
+  const exportIt = (signal?: AbortSignal) => requestFile('POST', '/reports/1/export', XLSX, { body: { a: 1 }, signal })
+
+  it('asks for the media type, sends JSON and the CSRF token, and returns the bytes and the name', async () => {
+    setCookie('t')
+    route(() => fileResponse({ 'Content-Disposition': `attachment; filename="_.xlsx"; filename*=UTF-8''%E6%9C%88%E6%8A%A5.xlsx` }))
+    const file = await exportIt()
+    expect(await file.blob.text()).toBe('PK-data')
+    expect(file.filename).toBe('月报.xlsx')
+    const [c] = apiCalls()
+    expect(c.headers.Accept).toBe(XLSX)
+    expect(c.headers['Content-Type']).toBe('application/json')
+    expect(c.headers['X-XSRF-TOKEN']).toBe('t')
+    expect(c.init.body).toBe('{"a":1}')
+  })
+
+  it('reads errors as JSON', async () => {
+    setCookie('t')
+    route(() => json(503, errorBody('QUERY_BUSY')))
+    await expect(exportIt()).rejects.toMatchObject({ status: 503, code: 'QUERY_BUSY', requestId: 'req-QUERY_BUSY' })
+  })
+
+  it('refreshes the CSRF token once and retries with the same media type', async () => {
+    setCookie('old')
+    let n = 0
+    route(() => (++n === 1 ? json(403, errorBody('CSRF_INVALID')) : fileResponse()))
+    await expect(exportIt()).resolves.toMatchObject({ filename: undefined })
+    expect(csrfCalls()).toHaveLength(1)
+    expect(apiCalls().map((c) => c.headers.Accept)).toEqual([XLSX, XLSX])
+  })
+
+  it('calls onUnauthenticated for an expired session', async () => {
+    const onUnauthenticated = vi.fn()
+    setHttpHooks({ onUnauthenticated })
+    setCookie('t')
+    route(() => json(401, errorBody('UNAUTHENTICATED')))
+    await expect(exportIt()).rejects.toMatchObject({ code: 'UNAUTHENTICATED' })
+    expect(onUnauthenticated).toHaveBeenCalledOnce()
+  })
+
+  it('does not take a page of a proxy for the file', async () => {
+    setCookie('t')
+    route(() => new Response('<html>', { status: 200, headers: { 'Content-Type': 'text/html' } }))
+    await expect(exportIt()).rejects.toMatchObject({ code: 'BACKEND_UNAVAILABLE' })
+  })
+
+  it('a connection lost while reading is an error, an abort stays an abort', async () => {
+    setCookie('t')
+    const broken = (e: unknown) => {
+      const res = fileResponse()
+      vi.spyOn(res, 'blob').mockRejectedValue(e)
+      return res
+    }
+    route(() => broken(new TypeError('network')))
+    await expect(exportIt()).rejects.toMatchObject({ code: 'BACKEND_UNAVAILABLE' })
+    const abort = new DOMException('aborted', 'AbortError')
+    route(() => broken(abort))
+    expect(await rejection(exportIt())).toBe(abort)
   })
 })

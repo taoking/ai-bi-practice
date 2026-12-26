@@ -14,7 +14,7 @@ import type {
   ScalarValue,
 } from '../api/types'
 import { MAX_LIST_VALUES, MAX_STRING_VALUE_LENGTH } from '../spec/rules'
-import { inexactNumberMessage, isNumericLiteral, parseExactNumber } from '../utils/exactNumber'
+import { inexactNumberMessage, isNumericLiteral, isUnsafeInteger, parseExactNumber } from '../utils/exactNumber'
 
 /** One parameter's value as sent to the backend; `null` or `[]` = no value. */
 export type ReportParameterValue = ReportParameterValues[string]
@@ -144,12 +144,28 @@ export function effectiveValue(
 /**
  * Parses typed text. Text of the wrong type, or a number JavaScript would change, is kept as is, so that the
  * check below can point at it.
+ *
+ * A DECIMAL that is an integer beyond the safe range, but exact (`1e20`), stays text too, in one spelling. That
+ * tells it from the same number read from JSON (a candidate value), which may have been rounded on the way in.
+ * `toRequestValue` turns it into a number.
  */
 export function parseTypedScalar(raw: string, valueType: ReportParameterValueType): ScalarValue | null {
   if (valueType === 'STRING') return raw === '' ? null : raw
   if (raw.trim() === '') return null
-  if (valueType === 'DECIMAL') return parseExactNumber(raw) ?? raw
+  if (valueType === 'DECIMAL') {
+    const n = parseExactNumber(raw)
+    if (n === null) return raw
+    return isUnsafeInteger(n) ? String(n) : n
+  }
   return parseSelectValueForType(raw, valueType) ?? raw
+}
+
+/** A checked value as the backend takes it: a DECIMAL kept as text by `parseTypedScalar` becomes a number. */
+export function toRequestValue(shape: ParameterShape, value: ReportParameterValue): ReportParameterValue {
+  const isSelect = shape.type === 'SINGLE_SELECT' || shape.type === 'MULTI_SELECT'
+  if (!isSelect || valueTypeOf(shape) !== 'DECIMAL') return value
+  const toNumber = <T extends CellValue>(v: T): T | number => (typeof v === 'string' ? (parseExactNumber(v) ?? v) : v)
+  return Array.isArray(value) ? (value.map(toNumber) as ReportParameterValue) : toNumber(value)
 }
 
 function checkScalar(value: CellValue, valueType: ReportParameterValueType): string | null {
@@ -164,7 +180,11 @@ function checkScalar(value: CellValue, valueType: ReportParameterValueType): str
         ? `“${value}”超出支持的整数范围`
         : `“${value}”不是整数`
     case 'DECIMAL':
+      if (isUnsafeInteger(value)) {
+        return `“${value}”读入时可能已被舍入，不能使用：整数不能超出 ±${Number.MAX_SAFE_INTEGER}`
+      }
       if (typeof value === 'number' && Number.isFinite(value)) return null
+      if (typeof value === 'string' && parseExactNumber(value) !== null) return null
       return isNumericLiteral(String(value)) ? inexactNumberMessage(value) : `“${value}”不是数字`
     case 'BOOLEAN':
       return typeof value === 'boolean' ? null : '请选择“是”或“否”'

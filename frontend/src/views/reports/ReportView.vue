@@ -8,22 +8,35 @@
 // Reports with parameters (#565) get a parameter bar. The first result uses the defaults; when a required
 // parameter has none, nothing is fetched until the user fills it in. "查询", "刷新" and "重试" all use the
 // values in the bar.
+// "导出 Excel" (#566) queries again on the backend, also with the values in the bar; a note says so when the shown
+// result was made with others. Errors of an export have their own place and leave the shown result alone.
+// Owner and ADMIN publish and unpublish here.
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElMessage, ElTag } from 'element-plus'
-import { deleteReport, getReport, listReportParameterValues, renderReport } from '../../api/endpoints/reports'
+import { deleteReport, exportReport, getReport, listReportParameterValues, renderReport } from '../../api/endpoints/reports'
 import { isAbortError } from '../../api/errors'
 import type { FieldValues, Report, ReportResult } from '../../api/types'
 import ErrorNotice from '../../components/common/ErrorNotice.vue'
 import NotGrantedNotice from '../../components/common/NotGrantedNotice.vue'
+import { useConflictReload } from '../../composables/useConflictReload'
+import ReportExportError from '../../report/ReportExportError.vue'
 import ReportParameterBar from '../../report/ReportParameterBar.vue'
 import ReportTable from '../../report/ReportTable.vue'
 import { useReportParameters } from '../../report/useReportParameters'
 import { classifyReportError, type ReportViewError } from '../../report/renderError'
 import { reportVisibilityLabel, reportVisibilityTagType } from '../../report/visibility'
 import { useAuthStore } from '../../stores/auth'
+import { saveBlob, toSafeFilename } from '../../utils/download'
 import { formatDateTime, formatDateTimeSeconds } from '../../utils/format'
-import { confirmDeleteReport, explainReportDeleteError } from './reportLabels'
+import {
+  confirmDeleteReport,
+  confirmVisibilityAction,
+  explainReportDeleteError,
+  runVisibilityAction,
+  VISIBILITY_ACTION_LABELS,
+  visibilityActionFor,
+} from './reportLabels'
 
 const props = defineProps<{ reportId: number }>()
 
@@ -39,6 +52,10 @@ const loadingResult = ref(false)
 const metaError = ref<ReportViewError | null>(null)
 const renderError = ref<ReportViewError | null>(null)
 const deleting = ref(false)
+const changingVisibility = ref(false)
+const publishRefused = ref(false)
+const exporting = ref(false)
+const exportError = ref<ReportViewError | null>(null)
 
 const params = useReportParameters(() => report.value?.parameters ?? [])
 /** `params.requestKey` of the shown result, and of the request under way: only a success replaces the former. */
@@ -47,10 +64,13 @@ const pendingKey = ref<string | null>(null)
 
 let metaController: AbortController | null = null
 let renderController: AbortController | null = null
+let exportController: AbortController | null = null
 let disposed = false
 
 const canEdit = computed(() => report.value !== null && auth.can('report.edit', report.value))
 const canDelete = computed(() => report.value !== null && auth.can('report.delete', report.value))
+const canPublish = computed(() => report.value !== null && auth.can('report.publish', report.value))
+const visibilityAction = computed(() => visibilityActionFor(report.value?.visibility ?? ''))
 
 const bodyState = computed<'loading' | 'error' | 'needs-parameters' | 'needs-query' | 'ready'>(() => {
   if (loadingMeta.value || loadingResult.value) return 'loading'
@@ -66,21 +86,27 @@ const awaitingQuery = computed(
 )
 const missingNames = computed(() => params.missing.value.map((p) => `「${p.name}」`).join('、'))
 
-/** A parameter bar is no use to somebody who cannot get a result at all. */
-const showParameterBar = computed(
+/** Otherwise neither the parameter bar nor an export is of any use. */
+const canGetResult = computed(
   () => !['not-granted', 'not-published', 'not-found'].includes(renderError.value?.kind ?? ''),
 )
 const parametersStale = computed(() => {
   if (loadingResult.value) return pendingKey.value !== params.requestKey.value
   return result.value !== null && resultKey.value !== params.requestKey.value
 })
+/** The shown result was made with other values than an export started now would use. */
+const exportDiffers = computed(
+  () => result.value !== null && resultKey.value !== params.requestKey.value && params.canQuery.value,
+)
 /** Backend messages about parameters that are not in the bar: the report was changed after this page was opened. */
-const unknownParameterErrors = computed(() => {
+function unknownParameterMessages(error: ReportViewError | null): string[] {
   const known = new Set((report.value?.parameters ?? []).map((p) => p.id))
-  return Object.entries(renderError.value?.parameterErrors ?? {})
+  return Object.entries(error?.parameterErrors ?? {})
     .filter(([id]) => !known.has(id))
     .map(([, message]) => message)
-})
+}
+const unknownParameterErrors = computed(() => unknownParameterMessages(renderError.value))
+const unknownExportParameterErrors = computed(() => unknownParameterMessages(exportError.value))
 
 const showProblemsList = computed(() => {
   const err = renderError.value
@@ -96,6 +122,7 @@ function abortRender(): void {
 
 async function fetchResult(id: number): Promise<void> {
   if (!params.prepareQuery()) return
+  exportError.value = null
   abortRender()
   const c = new AbortController()
   renderController = c
@@ -121,14 +148,63 @@ async function fetchResult(id: number): Promise<void> {
   }
 }
 
+function abortExport(): void {
+  exportController?.abort()
+  exportController = null
+  exporting.value = false
+}
+
+async function exportExcel(): Promise<void> {
+  const current = report.value
+  if (!current || exporting.value) return
+  exportError.value = null
+  if (!params.prepareQuery()) {
+    exportError.value = { kind: 'parameters', message: '请按参数栏里的提示填写或修改后再导出。', retryable: false }
+    return
+  }
+  const c = new AbortController()
+  exportController = c
+  exporting.value = true
+  const requestKey = params.requestKey.value
+  try {
+    const file = await exportReport(current.id, params.requestBody(), c.signal)
+    // An aborted request may still answer; its file must not pop up on another page.
+    if (disposed || exportController !== c) return
+    saveBlob(file.blob, toSafeFilename(file.filename ?? current.name, '.xlsx', '报表'))
+  } catch (e) {
+    if (disposed || exportController !== c || isAbortError(e)) return
+    const classified = classifyReportError(e, '报表导出失败')
+    if (!classified) return
+    const invalid = classified.parameterErrors
+    if (invalid && requestKey === params.requestKey.value) {
+      params.setServerErrors(invalid)
+    } else if (invalid && unknownParameterMessages(classified).length === 0) {
+      // The bar has other values by now, so the control is not marked; say what this was about.
+      const wrong = current.parameters.filter((p) => Object.hasOwn(invalid, p.id)).map((p) => `「${p.name}」（${invalid[p.id]}）`)
+      classified.message = `导出时用的${wrong.join('、')}不符合要求，之后参数已修改，请重新导出。`
+      delete classified.parameterErrors
+    }
+    exportError.value = classified
+  } finally {
+    if (exportController === c) {
+      exportController = null
+      exporting.value = false
+    }
+  }
+}
+
 async function load(): Promise<void> {
   metaController?.abort()
   abortRender()
+  abortExport()
   metaController = null
   report.value = null
   result.value = null
   metaError.value = null
   renderError.value = null
+  exportError.value = null
+  publishRefused.value = false
+  changingVisibility.value = false
   resultKey.value = null
   pendingKey.value = null
   params.reset()
@@ -160,6 +236,12 @@ function loadCandidates(parameterId: string, q: string, signal: AbortSignal): Pr
 }
 
 watch(() => props.reportId, () => void load(), { immediate: true })
+// What was wrong with the old values says nothing about the new ones.
+watch(params.requestKey, () => {
+  if (exportError.value?.kind === 'parameters') exportError.value = null
+})
+
+useConflictReload(() => load())
 
 onBeforeUnmount(() => {
   disposed = true
@@ -167,6 +249,7 @@ onBeforeUnmount(() => {
   renderController?.abort()
   metaController = null
   renderController = null
+  abortExport()
 })
 
 function refresh(): void {
@@ -185,9 +268,25 @@ function openEdit(): void {
   if (report.value) void router.push(`/reports/${report.value.id}/edit`)
 }
 
+async function changeVisibility(): Promise<void> {
+  const current = report.value
+  if (!current || changingVisibility.value || deleting.value) return
+  const stillHere = () => !disposed && report.value === current
+  const action = visibilityAction.value
+  if (!(await confirmVisibilityAction(action, current.name)) || !stillHere()) return
+  changingVisibility.value = true
+  publishRefused.value = false
+  const outcome = await runVisibilityAction(action, current, stillHere)
+  if (!stillHere()) return
+  changingVisibility.value = false
+  if (outcome.kind === 'done') report.value = outcome.report
+  else if (outcome.kind === 'not-granted') publishRefused.value = true
+  else if (outcome.kind === 'outdated') void load()
+}
+
 async function remove(): Promise<void> {
   const current = report.value
-  if (!current || deleting.value) return
+  if (!current || deleting.value || changingVisibility.value) return
   if (!(await confirmDeleteReport(current.name))) return
   if (disposed) return
   deleting.value = true
@@ -243,6 +342,16 @@ async function remove(): Promise<void> {
           刷新
         </el-button>
         <el-button
+          v-if="canGetResult"
+          size="small"
+          :loading="exporting"
+          :disabled="exporting"
+          data-test="export"
+          @click="exportExcel"
+        >
+          {{ exporting ? '正在导出…' : '导出 Excel' }}
+        </el-button>
+        <el-button
           v-if="canEdit"
           type="primary"
           size="small"
@@ -252,12 +361,22 @@ async function remove(): Promise<void> {
           编辑
         </el-button>
         <el-button
+          v-if="canPublish"
+          size="small"
+          :loading="changingVisibility"
+          :disabled="changingVisibility || deleting"
+          :data-test="visibilityAction"
+          @click="changeVisibility"
+        >
+          {{ VISIBILITY_ACTION_LABELS[visibilityAction] }}
+        </el-button>
+        <el-button
           v-if="canDelete"
           type="danger"
           plain
           size="small"
           :loading="deleting"
-          :disabled="deleting"
+          :disabled="deleting || changingVisibility"
           data-test="delete"
           @click="remove"
         >
@@ -339,8 +458,15 @@ async function remove(): Promise<void> {
         </template>
       </dl>
 
+      <not-granted-notice
+        v-if="publishRefused"
+        data-test="publish-not-granted"
+      >
+        未能发布：发布需要有这张报表用到的全部数据源的使用授权。
+      </not-granted-notice>
+
       <report-parameter-bar
-        v-if="showParameterBar"
+        v-if="canGetResult"
         :parameters="report.parameters ?? []"
         :values="params.values.value"
         :errors="params.errors.value"
@@ -352,6 +478,23 @@ async function remove(): Promise<void> {
         @change="params.setValue"
         @reset="params.restoreDefaults()"
         @query="refresh"
+      />
+
+      <p
+        v-if="canGetResult && exportDiffers"
+        class="report-view__export-note"
+        data-test="export-differs"
+      >
+        下面的结果是按之前的参数查询的，「导出 Excel」将按当前参数导出。
+      </p>
+
+      <report-export-error
+        v-if="exportError"
+        :error="exportError"
+        :unknown-parameter-messages="unknownExportParameterErrors"
+        @retry="exportExcel"
+        @reload="retryLoad"
+        @close="exportError = null"
       />
 
       <div
@@ -633,6 +776,12 @@ async function remove(): Promise<void> {
 
 .report-view__meta dd {
   margin: 0 12px 0 0;
+}
+
+.report-view__export-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--el-color-warning-dark-2);
 }
 
 .report-view__notices {

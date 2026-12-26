@@ -1,5 +1,6 @@
 // fetch wrapper used by every api/endpoints/* function (架构 §3.3, PRD §2.2, US-71).
 // Shared file (架构 §5.4): one frontend issue at a time.
+import { filenameFromContentDisposition } from '../utils/download'
 import { ApiError, backendUnavailable, isAbortError, isApiError, isErrorBody } from './errors'
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -57,7 +58,7 @@ let csrfInFlight: Promise<void> | null = null
  */
 export function fetchCsrfToken(): Promise<void> {
   if (!csrfInFlight) {
-    csrfInFlight = send<undefined>('GET', '/auth/csrf', {})
+    csrfInFlight = send<undefined>('GET', '/auth/csrf', {}, jsonReader())
       .then(() => undefined)
       .finally(() => {
         csrfInFlight = null
@@ -71,30 +72,78 @@ export function fetchCsrfToken(): Promise<void> {
  * Rejects with ApiError, or with the original AbortError when `signal` is aborted
  * (callers ignore those, see isAbortError).
  */
-export async function request<T>(
+export function request<T>(method: HttpMethod, path: string, options: RequestOptions = {}): Promise<T> {
+  return withAuthHook(() => sendWithCsrf<T>(method, path, options, jsonReader<T>()))
+}
+
+export interface FileResponse {
+  blob: Blob
+  /** From `Content-Disposition`, not cleaned; `undefined` when there is none. */
+  filename: string | undefined
+}
+
+/**
+ * One API call that answers with a file of type `mediaType`. Errors are JSON like everywhere else, and CSRF,
+ * 401 and abort work as in `request`.
+ */
+export function requestFile(
   method: HttpMethod,
   path: string,
+  mediaType: string,
   options: RequestOptions = {},
-): Promise<T> {
+): Promise<FileResponse> {
+  return withAuthHook(() => sendWithCsrf<FileResponse>(method, path, options, fileReader(mediaType)))
+}
+
+/** How to ask for and read the body of a 2xx response. `read` may throw when it is not what was asked for. */
+interface ResponseReader<T> {
+  accept: string
+  read(res: Response): Promise<T>
+}
+
+function jsonReader<T>(): ResponseReader<T> {
+  return {
+    accept: 'application/json',
+    read: async (res) => (res.status === 204 ? undefined : await res.json()) as T,
+  }
+}
+
+function fileReader(mediaType: string): ResponseReader<FileResponse> {
+  return {
+    accept: mediaType,
+    async read(res) {
+      const type = res.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
+      if (type !== mediaType) throw new TypeError(`unexpected Content-Type: ${type}`)
+      return { blob: await res.blob(), filename: filenameFromContentDisposition(res.headers.get('Content-Disposition')) }
+    },
+  }
+}
+
+async function withAuthHook<T>(call: () => Promise<T>): Promise<T> {
   try {
-    return await sendWithCsrf<T>(method, path, options)
+    return await call()
   } catch (e) {
     if (isApiError(e) && e.code === 'UNAUTHENTICATED') hooks.onUnauthenticated?.()
     throw e
   }
 }
 
-async function sendWithCsrf<T>(method: HttpMethod, path: string, options: RequestOptions): Promise<T> {
-  if (method === 'GET') return send<T>(method, path, options)
+async function sendWithCsrf<T>(
+  method: HttpMethod,
+  path: string,
+  options: RequestOptions,
+  reader: ResponseReader<T>,
+): Promise<T> {
+  if (method === 'GET') return send<T>(method, path, options, reader)
 
   if (readCsrfCookie() === undefined) await fetchCsrfToken()
   try {
-    return await send<T>(method, path, options, readCsrfCookie())
+    return await send<T>(method, path, options, reader, readCsrfCookie())
   } catch (e) {
     if (!isApiError(e) || e.code !== 'CSRF_INVALID') throw e
     // PRD §2.2: refresh the token and retry exactly once; a second failure is thrown.
     await fetchCsrfToken()
-    return send<T>(method, path, options, readCsrfCookie())
+    return send<T>(method, path, options, reader, readCsrfCookie())
   }
 }
 
@@ -115,9 +164,10 @@ async function send<T>(
   method: HttpMethod,
   path: string,
   options: RequestOptions,
+  reader: ResponseReader<T>,
   csrfToken?: string,
 ): Promise<T> {
-  const headers: Record<string, string> = { Accept: 'application/json' }
+  const headers: Record<string, string> = { Accept: reader.accept }
   const init: RequestInit = { method, headers, credentials: 'same-origin', signal: options.signal }
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json'
@@ -137,12 +187,11 @@ async function send<T>(
   const headerRequestId = res.headers.get(REQUEST_ID_HEADER) ?? undefined
 
   if (res.ok) {
-    if (res.status === 204) return undefined as T
     try {
-      return (await res.json()) as T
+      return await reader.read(res)
     } catch (e) {
       if (isAbortError(e)) throw e
-      // A 2xx that is not JSON did not come from the API (e.g. a proxy page).
+      // A 2xx that is not what was asked for did not come from the API (e.g. a proxy page).
       throw backendUnavailable(res.status, headerRequestId)
     }
   }

@@ -7,6 +7,7 @@ import {
   isEmptyParameterValue,
   parseTypedScalar,
   resolveRelativePreset,
+  toRequestValue,
 } from '../parameterValues'
 
 describe('resolveRelativePreset (openapi.yaml `ReportRelativePreset`)', () => {
@@ -87,10 +88,40 @@ describe('checkParameterValue', () => {
     expect(checkParameterValue({ type: 'SINGLE_SELECT', valueType: 'DECIMAL' }, value)).toBeNull()
   })
 
-  it.each(['12345678901234567891.12', '0.12345678901234567891', '1e999'])('refuses DECIMAL %s instead of rounding it', (raw) => {
+  it('DECIMAL: takes a typed 1e20, but not the same number read from JSON, which may have been rounded', () => {
+    const single = { type: 'SINGLE_SELECT', valueType: 'DECIMAL' } as const
+    const multi = { type: 'MULTI_SELECT', valueType: 'DECIMAL' } as const
+    const typed = parseTypedScalar('1e20', 'DECIMAL')
+    expect(parseTypedScalar('100000000000000000000', 'DECIMAL')).toBe(typed)
+    expect(checkParameterValue(single, typed)).toBeNull()
+    expect(checkParameterValue(multi, [1.5, typed as string])).toBeNull()
+    expect(toRequestValue(single, typed)).toBe(1e20)
+    expect(toRequestValue(multi, [1.5, typed as string])).toEqual([1.5, 1e20])
+
+    const candidate = JSON.parse('9007199254740993') as number
+    for (const bad of [candidate, -candidate, 1e20]) {
+      expect(checkParameterValue(single, bad)).toContain('可能已被舍入')
+      expect(checkParameterValue(multi, [1.5, bad])).toContain('±9007199254740991')
+    }
+    expect(checkParameterValue(single, Number.MAX_SAFE_INTEGER)).toBeNull()
+    expect(checkParameterValue(single, 12345678901234.12)).toBeNull()
+  })
+
+  it('toRequestValue leaves text of other types alone', () => {
+    expect(toRequestValue({ type: 'SINGLE_SELECT', valueType: 'STRING' }, '100')).toBe('100')
+    expect(toRequestValue({ type: 'SINGLE_SELECT' }, '100')).toBe('100')
+    expect(toRequestValue({ type: 'MONTH' }, '2026-06')).toBe('2026-06')
+    expect(toRequestValue({ type: 'SINGLE_SELECT', valueType: 'DECIMAL' }, null)).toBeNull()
+  })
+
+  it.each([
+    ['12345678901234567891.12', '请减少位数'],
+    ['0.12345678901234567891', '请减少位数'],
+    ['1e999', '整数不能超出 ±9007199254740991'],
+  ])('refuses DECIMAL %s instead of rounding it', (raw, advice) => {
     const value = parseTypedScalar(raw, 'DECIMAL')
     expect(value).toBe(raw)
-    const message = `“${raw}”超出能准确处理的范围，请减少位数`
+    const message = `“${raw}”超出能准确处理的范围，${advice}`
     expect(checkParameterValue({ type: 'SINGLE_SELECT', valueType: 'DECIMAL' }, value)).toBe(message)
     expect(checkParameterValue({ type: 'MULTI_SELECT', valueType: 'DECIMAL' }, [1.5, value])).toBe(message)
   })
