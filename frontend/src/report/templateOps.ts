@@ -1,4 +1,4 @@
-// Pure template mutation and display helpers for report sources, fixed filters, cell bindings,
+// Pure template mutation and display helpers for report sources, filters, cell bindings,
 // detail sorts and leftParent editing (PRD US-96, CR-008 §3.4, openapi.yaml `ReportTemplate`).
 import type {
   Aggregation,
@@ -23,11 +23,13 @@ import {
   generateCellId,
   MAX_CELLS,
   sortCellsByPosition,
+  TEXT_HAS_PARAMETERS_MESSAGE,
   validateTextCellValue,
   type CellCoord,
   type GridMutationResult,
   type ParentResetNotice,
 } from './gridModel'
+import { formatTextParts, textPartsOf } from './textParts'
 
 export const MAX_SOURCES = 1
 export const MAX_SOURCE_NAME_LENGTH = 64
@@ -302,6 +304,11 @@ export function removeSource(
   return { template: next, selection, resetParents, removedCellCoords }
 }
 
+/** A filter with a parameter carries no `values`; a fixed one always has the list. */
+function cloneFilter(f: ReportFilter): ReportFilter {
+  return f.parameterId !== undefined ? { ...f } : { ...f, values: [...(f.values ?? [])] }
+}
+
 export function updateSourceFilters(
   template: ReportTemplate,
   sourceId: string,
@@ -315,11 +322,11 @@ export function updateSourceFilters(
       template,
       selection,
       resetParents: [],
-      blockedReason: `每个数据来源最多配置 ${MAX_SOURCE_FILTERS} 条固定筛选条件`,
+      blockedReason: `每个数据来源最多配置 ${MAX_SOURCE_FILTERS} 条筛选条件`,
     }
   }
   const next = cloneTemplate(template)
-  next.sources[idx] = { ...next.sources[idx], filters: filters.map((f) => ({ ...f, values: [...(f.values ?? [])] })) }
+  next.sources[idx] = { ...next.sources[idx], filters: filters.map(cloneFilter) }
   return { template: next, selection, resetParents: [] }
 }
 
@@ -337,7 +344,7 @@ export function addSourceFilter(
       template,
       selection,
       resetParents: [],
-      blockedReason: `每个数据来源最多配置 ${MAX_SOURCE_FILTERS} 条固定筛选条件`,
+      blockedReason: `每个数据来源最多配置 ${MAX_SOURCE_FILTERS} 条筛选条件`,
     }
   }
   const operator = OPERATORS_BY_TYPE[field.dataType][0]
@@ -366,8 +373,7 @@ function buildContentForKind(
   defaults: BindingDefaults | undefined,
 ): { content: ReportCellContent; expand?: 'DOWN' } | { error: string } {
   if (kind === 'TEXT') {
-    const text = existing?.content.type === 'TEXT' ? existing.content.text : ''
-    return { content: { type: 'TEXT', text } }
+    return { content: existing?.content.type === 'TEXT' ? existing.content : { type: 'TEXT', text: '' } }
   }
 
   // Reuse existing sourceId & fieldId when switching between binding kinds if compatible.
@@ -530,6 +536,9 @@ export function updateTextCellValue(
   const existing = findCellAt(template, coord.row, coord.column)
   if (!existing || existing.content.type !== 'TEXT') {
     return { template, selection: coord, resetParents: [] }
+  }
+  if (textPartsOf(existing.content).length > 0) {
+    return { template, selection: coord, resetParents: [], blockedReason: TEXT_HAS_PARAMETERS_MESSAGE }
   }
   const next = cloneTemplate(template)
   next.cells = sortCellsByPosition(
@@ -818,6 +827,8 @@ export function formatCellSummary(
   }
   switch (content.type) {
     case 'TEXT': {
+      const parts = textPartsOf(content)
+      if (parts.length > 0) return formatTextParts(parts, template)
       const text = (content as Partial<Extract<ReportCellContent, { type: 'TEXT' }>>).text
       return typeof text === 'string' ? text : ''
     }

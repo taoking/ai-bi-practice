@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
-import type { Dataset, ReportTemplate } from '../../api/types'
+import type { Dataset, ReportTemplate, ReportTextContent } from '../../api/types'
 import { analyzeTemplateParents } from '../parents'
 import ReportCellPanel from '../ReportCellPanel.vue'
 
@@ -145,5 +145,68 @@ describe('ReportCellPanel (#537)', () => {
 
     modeSelect.vm.$emit('update:modelValue', 'AUTO')
     expect(wrapper.emitted('set-left-parent')![2]).toEqual([{ mode: 'AUTO' }])
+  })
+})
+
+describe('text cells with parameters (#565)', () => {
+  const templateWith = (content: ReportTextContent): ReportTemplate => ({
+    templateVersion: 1,
+    rowCount: 1,
+    columnCount: 1,
+    parameters: [
+      { id: 'p1', name: '区域', type: 'SINGLE_SELECT', valueType: 'STRING' },
+      { id: 'p2', name: '月份', type: 'MONTH' },
+    ],
+    sources: [],
+    cells: [{ id: 'c1', row: 1, column: 1, content }],
+  })
+  const PARTS: ReportTextContent = {
+    type: 'TEXT',
+    text: '',
+    parts: [
+      { type: 'LITERAL', text: '截至 ' },
+      { type: 'PARAMETER', parameterId: 'p2' },
+      { type: 'LITERAL', text: ' 明细' },
+    ],
+  }
+  const at = { row: 1, column: 1 }
+  const insert = (id: string) =>
+    wrapper
+      .findAllComponents({ name: 'ElSelect' })
+      .find((c) => c.attributes('data-test') === 'insert-text-parameter')!
+      .vm.$emit('update:modelValue', id)
+  const last = () => wrapper.emitted('set-text-content')?.at(-1)?.[0]
+
+  it('inserts a parameter after the plain text, or alone into an empty cell', () => {
+    mountCellPanel(templateWith({ type: 'TEXT', text: '明细 ' }), at)
+    expect(wrapper.find('[data-test="text-parts"]').exists()).toBe(false)
+    insert('p1')
+    expect(last()).toEqual({
+      type: 'TEXT',
+      text: '',
+      parts: [{ type: 'LITERAL', text: '明细 ' }, { type: 'PARAMETER', parameterId: 'p1' }],
+    })
+    wrapper.unmount()
+    mountCellPanel(templateWith({ type: 'TEXT', text: '' }), at)
+    insert('p1')
+    expect(last()).toEqual({ type: 'TEXT', text: '', parts: [{ type: 'PARAMETER', parameterId: 'p1' }] })
+  })
+
+  it('edits, moves and removes parts; without a parameter left it is plain text', async () => {
+    mountCellPanel(templateWith(PARTS), at)
+    expect(wrapper.find('[data-test="cell-text-input"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="inspector-content"]').text()).toBe('截至 {月份} 明细')
+    await wrapper.findAll('input[data-test="text-part-literal"]')[1].setValue(' 汇总')
+    expect(last()).toEqual({ ...PARTS, parts: [...PARTS.parts!.slice(0, 2), { type: 'LITERAL', text: ' 汇总' }] })
+    await wrapper.findAll('[data-test="text-part-down"]')[0].trigger('click')
+    expect(last()).toEqual({ ...PARTS, parts: [PARTS.parts![1], PARTS.parts![0], PARTS.parts![2]] })
+    await wrapper.findAll('[data-test="text-part-remove"]')[1].trigger('click')
+    expect(last()).toEqual({ type: 'TEXT', text: '截至  明细' })
+    expect(wrapper.emitted('edit-text')).toBeUndefined()
+  })
+
+  it('offers nothing to insert without parameters', () => {
+    mountCellPanel({ ...templateWith({ type: 'TEXT', text: 'x' }), parameters: undefined }, at)
+    expect(wrapper.find('[data-test="insert-text-parameter"]').exists()).toBe(false)
   })
 })

@@ -13,6 +13,7 @@ import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
 import { currentUsers } from '../../../test/fixtures/users'
 import { NOT_GRANTED_NOTICE } from '../../../utils/datasourceAccess'
+import ReportParameterBar from '../../../report/ReportParameterBar.vue'
 import ReportEditorView from '../ReportEditorView.vue'
 
 const api = vi.hoisted(() => ({
@@ -310,7 +311,7 @@ describe('ReportEditorView: unknown template syntax read-only mode (架构 §3.7
       ...base,
       template: {
         ...base.template,
-        parameters: [{ id: 'p1', name: '月份' }],
+        columnWidths: [{ column: 1, width: 120 }],
         cells: [
           ...base.template.cells,
           { id: 'c-f1', row: 1, column: 4, content: { type: 'FORMULA', expression: 'C3*2' } },
@@ -321,7 +322,7 @@ describe('ReportEditorView: unknown template syntax read-only mode (架构 §3.7
     await mountRoute('/reports/21/edit')
 
     const notice = wrapper.get('[data-test="unsupported-template-notice"]')
-    expect(notice.text()).toContain('parameters')
+    expect(notice.text()).toContain('columnWidths')
     expect(notice.text()).toContain('FORMULA')
     expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('td[data-coord="D1"]').text()).toContain('FORMULA')
@@ -1271,5 +1272,203 @@ describe('ReportEditorView: source, binding, parent panels, T1 workflow & previe
     expect(datasetApi.getDataset).toHaveBeenCalledWith(2, expect.any(AbortSignal))
     expect(wrapper.get('td[data-coord="A1"] [data-test="cell-text"]').text()).toBe('↓分组 · 省份')
     expect(wrapper.find('[data-test="dirty-indicator"]').exists()).toBe(false)
+  })
+})
+
+describe('ReportEditorView: report parameters (#565)', () => {
+  const PARAMETERS: ReportTemplateDetail['template']['parameters'] = [
+    { id: 'p-month', name: '月份', type: 'MONTH', required: true },
+    {
+      id: 'p-region',
+      name: '区域',
+      type: 'SINGLE_SELECT',
+      valueType: 'STRING',
+      required: false,
+      optionSource: { datasetId: 2, fieldId: 201 },
+      defaultValue: { mode: 'FIXED', value: '华东' },
+    },
+  ]
+
+  function parameterDetail(): ReportTemplateDetail {
+    const base = makeTemplateDetail()
+    return {
+      ...base,
+      template: {
+        ...base.template,
+        parameters: PARAMETERS,
+        sources: [
+          {
+            id: 's1',
+            name: '订单',
+            datasetId: 1,
+            filters: [
+              { fieldId: 102, operator: 'BETWEEN', values: [], parameterId: 'p-month', dateOffset: { unit: 'MONTH', amount: -1 } },
+              { fieldId: 104, operator: 'EQ', values: [], parameterId: 'p-region' },
+            ],
+          },
+        ],
+        cells: [
+          {
+            id: 'c-a1',
+            row: 1,
+            column: 1,
+            content: {
+              type: 'TEXT',
+              text: '',
+              parts: [{ type: 'PARAMETER', parameterId: 'p-month' }, { type: 'LITERAL', text: ' 明细' }],
+            },
+          },
+          ...base.template.cells.slice(1),
+        ],
+      },
+    }
+  }
+
+  beforeEach(() => {
+    api.getReportTemplate.mockImplementation(() => Promise.resolve(parameterDetail()))
+    datasetApi.getDataset.mockImplementation((id: number) =>
+      Promise.resolve(
+        id === 1
+          ? SALES_DATASET
+          : {
+              ...SALES_DATASET,
+              id: 2,
+              name: 'regions',
+              fields: [{ ...SALES_DATASET.fields[2], id: 201, displayName: '区域名' }],
+            },
+      ),
+    )
+  })
+
+  const bar = () => wrapper.getComponent(ReportParameterBar)
+
+  it('opens a template with parameters for editing and saves an unrelated edit without losing any of them', async () => {
+    await mountRoute('/reports/21/edit')
+    expect(wrapper.find('[data-test="unsupported-template-notice"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="dirty-indicator"]').exists()).toBe(false)
+    expect(wrapper.get('td[data-coord="A1"]').text()).toBe('{月份} 明细')
+    // Fields of the option source are loaded too, for its name and type.
+    expect(datasetApi.getDataset.mock.calls.map((c) => c[0])).toEqual([1, 2])
+
+    await wrapper.get('input[data-test="report-name-input"]').setValue('改名')
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(api.updateReport.mock.calls[0][1].template).toEqual(parameterDetail().template)
+  })
+
+  it('does not write parameters or parts into a template that has none', async () => {
+    api.getReportTemplate.mockResolvedValue(makeTemplateDetail())
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('input[data-test="report-name-input"]').setValue('改名')
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(JSON.stringify(api.updateReport.mock.calls[0][1])).not.toMatch(/parameters|parts/)
+  })
+
+  it('a cell with parameters is not editable as plain text in the grid, only in the cell panel', async () => {
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('td[data-coord="A1"]').trigger('click')
+    expect(wrapper.find('[data-test="text-editor-input"]').exists()).toBe(false)
+    await wrapper.get('td[data-coord="A1"]').trigger('dblclick')
+    expect(wrapper.find('[data-test="inline-text-input"]').exists()).toBe(false)
+
+    await wrapper.get('input[data-test="text-part-literal"]').setValue(' 订单')
+    findSelectByTestId(wrapper, 'insert-text-parameter').vm.$emit('update:modelValue', 'p-region')
+    await flushPromises()
+    expect(wrapper.get('td[data-coord="A1"]').text()).toBe('{月份} 订单{区域}')
+  })
+
+  it('adds a parameter, uses it in a filter and removes it again with a confirmation', async () => {
+    api.getReportTemplate.mockResolvedValue(makeTemplateDetail())
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('[data-test="add-parameter"]').trigger('click')
+    await wrapper.get('input[data-test="parameter-name"]').setValue('城市')
+    findSelectByTestId(wrapper, 'add-source-filter-select').vm.$emit('update:modelValue', 105)
+    await flushPromises()
+    findSelectByTestId(wrapper, 'source-filter-parameter').vm.$emit('update:modelValue', 'p1')
+    await flushPromises()
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    const saved = api.updateReport.mock.calls[0][1].template
+    expect(saved.parameters).toEqual([
+      { id: 'p1', name: '城市', type: 'SINGLE_SELECT', valueType: 'STRING', required: false },
+    ])
+    expect(saved.sources[0].filters).toEqual([{ fieldId: 105, operator: 'EQ', parameterId: 'p1' }])
+
+    uiMock.confirm.mockRejectedValueOnce('cancel')
+    await wrapper.get('[data-test="remove-parameter"]').trigger('click')
+    await flushPromises()
+    expect(uiMock.confirm.mock.calls[0][0]).toContain('订单 · 城市')
+    expect(wrapper.find('[data-test="parameter-editor"]').exists()).toBe(true)
+
+    await wrapper.get('[data-test="remove-parameter"]').trigger('click')
+    await flushPromises()
+    expect(uiMock.warning).toHaveBeenCalledWith(expect.stringContaining('1 条引用它的筛选条件'))
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    const after = api.updateReport.mock.calls[1][1].template
+    expect(after).not.toHaveProperty('parameters')
+    expect(after.sources[0].filters).toEqual([])
+  })
+
+  it('previews with the values of the bar, and asks for a missing required one before sending anything', async () => {
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('[data-test="preview"]').trigger('click')
+    await flushPromises()
+    expect(api.previewReport).not.toHaveBeenCalled()
+    expect(bar().get('[data-parameter-id="p-month"] [data-test="param-error"]').text()).toBe('请填写必填参数')
+    expect(wrapper.get('[data-test="preview-empty"]').text()).toContain('请先填好')
+
+    bar().vm.$emit('change', 'p-month', '2026-06')
+    await flushPromises()
+    expect(bar().find('[data-test="param-error"]').exists()).toBe(false)
+    await bar().get('[data-test="param-query"]').trigger('click')
+    await flushPromises()
+    expect(api.previewReport).toHaveBeenCalledTimes(1)
+    // The region was not touched: left out, so its default applies.
+    expect(api.previewReport.mock.calls[0][0].parameters).toEqual({ 'p-month': '2026-06' })
+    expect(bar().find('[data-test="param-stale"]').exists()).toBe(false)
+
+    bar().vm.$emit('change', 'p-region', null)
+    await flushPromises()
+    expect(bar().get('[data-test="param-stale"]').text()).toContain('参数已修改')
+    await bar().get('[data-test="param-query"]').trigger('click')
+    await flushPromises()
+    expect(api.previewReport.mock.calls[1][0].parameters).toEqual({ 'p-month': '2026-06', 'p-region': null })
+  })
+
+  it('candidates of the preview come from the dataset field', async () => {
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('[data-test="preview"]').trigger('click')
+    await flushPromises()
+    const select = bar()
+      .findAllComponents({ name: 'ElSelect' })
+      .find((c) => c.attributes('data-test') === 'param-select')
+    select!.vm.$emit('visible-change', true)
+    await flushPromises()
+    expect(datasetApi.listDatasetFieldValues).toHaveBeenCalledWith(2, 201, {}, expect.any(AbortSignal))
+  })
+
+  it('shows a 400 of the backend at the control, and forgets a value when the type of its parameter changes', async () => {
+    api.previewReport.mockRejectedValueOnce(
+      new ApiError(400, {
+        code: 'VALIDATION_FAILED',
+        message: '请求参数有误',
+        fieldErrors: [{ field: 'parameters.p-month', code: 'RANGE', message: '偏移后超出年份范围' }],
+      }),
+    )
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('[data-test="preview"]').trigger('click')
+    bar().vm.$emit('change', 'p-month', '0001-01')
+    await flushPromises()
+    await bar().get('[data-test="param-query"]').trigger('click')
+    await flushPromises()
+    expect(bar().get('[data-parameter-id="p-month"] [data-test="param-error"]').text()).toBe('偏移后超出年份范围')
+    expect(wrapper.get('[data-test="preview-error"]').attributes('data-error-kind')).toBe('parameters')
+
+    findSelectByTestId(wrapper, 'parameter-type').vm.$emit('update:modelValue', 'DATE_RANGE')
+    await flushPromises()
+    expect(bar().props('values')).toMatchObject({ 'p-month': null })
+    expect(bar().props('changed')).toBe(false)
   })
 })

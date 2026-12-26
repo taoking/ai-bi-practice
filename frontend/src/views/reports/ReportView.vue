@@ -5,15 +5,20 @@
 // Shows name, visibility ("未发布" badge when unpublished), description, fetch timestamp, refresh
 // button, and result `notices`. All loading, permission, template/data, limit, busy and query
 // errors are explained in place without toasts or popups.
+// Reports with parameters (#565) get a parameter bar. The first result uses the defaults; when a required
+// parameter has none, nothing is fetched until the user fills it in. "查询", "刷新" and "重试" all use the
+// values in the bar.
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElMessage, ElTag } from 'element-plus'
-import { deleteReport, getReport, renderReport } from '../../api/endpoints/reports'
+import { deleteReport, getReport, listReportParameterValues, renderReport } from '../../api/endpoints/reports'
 import { isAbortError } from '../../api/errors'
-import type { Report, ReportResult } from '../../api/types'
+import type { FieldValues, Report, ReportResult } from '../../api/types'
 import ErrorNotice from '../../components/common/ErrorNotice.vue'
 import NotGrantedNotice from '../../components/common/NotGrantedNotice.vue'
+import ReportParameterBar from '../../report/ReportParameterBar.vue'
 import ReportTable from '../../report/ReportTable.vue'
+import { useReportParameters } from '../../report/useReportParameters'
 import { classifyReportError, type ReportViewError } from '../../report/renderError'
 import { reportVisibilityLabel, reportVisibilityTagType } from '../../report/visibility'
 import { useAuthStore } from '../../stores/auth'
@@ -35,6 +40,10 @@ const metaError = ref<ReportViewError | null>(null)
 const renderError = ref<ReportViewError | null>(null)
 const deleting = ref(false)
 
+const params = useReportParameters(() => report.value?.parameters ?? [])
+/** `params.requestKey` of the shown result, or of the request under way. */
+const queriedKey = ref<string | null>(null)
+
 let metaController: AbortController | null = null
 let renderController: AbortController | null = null
 let disposed = false
@@ -42,10 +51,32 @@ let disposed = false
 const canEdit = computed(() => report.value !== null && auth.can('report.edit', report.value))
 const canDelete = computed(() => report.value !== null && auth.can('report.delete', report.value))
 
-const bodyState = computed<'loading' | 'error' | 'ready'>(() => {
+const bodyState = computed<'loading' | 'error' | 'needs-parameters' | 'ready'>(() => {
   if (loadingMeta.value || loadingResult.value) return 'loading'
   if (metaError.value || renderError.value) return 'error'
+  if (needsParameters.value) return 'needs-parameters'
   return result.value ? 'ready' : 'loading'
+})
+
+/** Nothing has been fetched because a required parameter is empty or a value has the wrong format. */
+const needsParameters = computed(
+  () => !loadingResult.value && !renderError.value && !result.value && !params.canQuery.value,
+)
+const missingNames = computed(() => params.missing.value.map((p) => `「${p.name}」`).join('、'))
+
+/** A parameter bar is no use to somebody who cannot get a result at all. */
+const showParameterBar = computed(
+  () => !['not-granted', 'not-published', 'not-found'].includes(renderError.value?.kind ?? ''),
+)
+const parametersStale = computed(
+  () => (result.value !== null || loadingResult.value) && queriedKey.value !== params.requestKey.value,
+)
+/** Backend messages about parameters that are not in the bar: the report was changed after this page was opened. */
+const unknownParameterErrors = computed(() => {
+  const known = new Set((report.value?.parameters ?? []).map((p) => p.id))
+  return Object.entries(renderError.value?.parameterErrors ?? {})
+    .filter(([id]) => !known.has(id))
+    .map(([, message]) => message)
 })
 
 const showProblemsList = computed(() => {
@@ -61,13 +92,15 @@ function abortRender(): void {
 }
 
 async function fetchResult(id: number): Promise<void> {
+  if (!params.prepareQuery()) return
   abortRender()
   const c = new AbortController()
   renderController = c
   loadingResult.value = true
   renderError.value = null
+  queriedKey.value = params.requestKey.value
   try {
-    const rendered = await renderReport(id, {}, c.signal)
+    const rendered = await renderReport(id, params.requestBody(), c.signal)
     if (disposed || renderController !== c) return
     result.value = rendered
   } catch (e) {
@@ -77,6 +110,7 @@ async function fetchResult(id: number): Promise<void> {
     if (!classified) return
     result.value = null
     renderError.value = classified
+    params.setServerErrors(classified.parameterErrors ?? {})
   } finally {
     if (renderController === c) loadingResult.value = false
   }
@@ -90,6 +124,8 @@ async function load(): Promise<void> {
   result.value = null
   metaError.value = null
   renderError.value = null
+  queriedKey.value = null
+  params.reset()
 
   const id = props.reportId
   const c = new AbortController()
@@ -109,7 +145,12 @@ async function load(): Promise<void> {
     if (metaController === c) loadingMeta.value = false
   }
 
-  await fetchResult(id)
+  // Not an attempt of the user: a missing value is asked for, not marked as an error.
+  if (params.canQuery.value) await fetchResult(id)
+}
+
+function loadCandidates(parameterId: string, q: string, signal: AbortSignal): Promise<FieldValues> {
+  return listReportParameterValues(props.reportId, parameterId, q ? { q } : {}, signal)
 }
 
 watch(() => props.reportId, () => void load(), { immediate: true })
@@ -292,6 +333,21 @@ async function remove(): Promise<void> {
         </template>
       </dl>
 
+      <report-parameter-bar
+        v-if="showParameterBar"
+        :parameters="report.parameters ?? []"
+        :values="params.values.value"
+        :errors="params.errors.value"
+        :load-candidates="loadCandidates"
+        :candidate-key="() => String(reportId)"
+        :changed="params.hasOverrides.value"
+        :stale="parametersStale"
+        :loading="loadingResult && !parametersStale"
+        @change="params.setValue"
+        @reset="params.restoreDefaults()"
+        @query="refresh"
+      />
+
       <div
         v-if="result && result.notices.length > 0"
         class="report-view__notices"
@@ -319,6 +375,19 @@ async function remove(): Promise<void> {
         >
           正在取数…
         </div>
+
+        <p
+          v-else-if="needsParameters"
+          class="report-view__loading"
+          data-test="needs-parameters"
+        >
+          <template v-if="missingNames">
+            请先填写必填参数{{ missingNames }}，再点击「查询」。
+          </template>
+          <template v-else>
+            请改正参数后点击「查询」。
+          </template>
+        </p>
 
         <div
           v-else-if="renderError"
@@ -415,6 +484,32 @@ async function remove(): Promise<void> {
                 @click="refresh"
               >
                 重试
+              </el-button>
+            </div>
+          </el-alert>
+
+          <el-alert
+            v-else-if="renderError.kind === 'parameters'"
+            type="warning"
+            :closable="false"
+            show-icon
+            title="参数有误，未能取数"
+          >
+            <error-notice
+              :message="unknownParameterErrors.length > 0 ? unknownParameterErrors.join('；') : '请按参数栏里的提示修改后重新查询。'"
+              :request-id="renderError.requestId"
+            />
+            <div
+              v-if="unknownParameterErrors.length > 0"
+              class="report-view__error-actions"
+            >
+              <el-button
+                size="small"
+                type="primary"
+                data-test="reload-report"
+                @click="retryLoad"
+              >
+                参数已变更，重新加载报表
               </el-button>
             </div>
           </el-alert>

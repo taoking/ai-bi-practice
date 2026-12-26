@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import type { Dataset, ReportTemplate } from '../../api/types'
+import type { Dataset, ReportFilter, ReportTemplate } from '../../api/types'
 import { useAuthStore } from '../../stores/auth'
 import { currentUsers } from '../../test/fixtures/users'
 import { GRANTED_ONLY_NOTICE, NOT_GRANTED_NOTICE } from '../../utils/datasourceAccess'
@@ -187,7 +187,7 @@ describe('ReportSourcePanel (#537)', () => {
     }
     await wrapper.setProps({ template: fullTpl })
     await flushPromises()
-    expect(wrapper.text()).toContain('固定筛选条件（20/20）')
+    expect(wrapper.text()).toContain('筛选条件（20/20）')
     const fullAddSelect = wrapper
       .findAllComponents({ name: 'ElSelect' })
       .find((c) => c.attributes('data-test') === 'add-source-filter-select')!
@@ -288,5 +288,87 @@ describe('ReportSourcePanel (#537)', () => {
     await wrapper.get('[data-test="remove-source-btn"]').trigger('click')
     await flushPromises()
     expect(wrapper.emitted('remove-source')).toEqual([['s1']])
+  })
+})
+
+describe('filters that take their value from a parameter (#565)', () => {
+  const PARAMETERS: ReportTemplate['parameters'] = [
+    { id: 'p-region', name: '区域', type: 'SINGLE_SELECT', valueType: 'STRING' },
+    { id: 'p-month', name: '月份', type: 'MONTH' },
+    { id: 'p-range', name: '日期', type: 'DATE_RANGE' },
+  ]
+  const withFilter = (filter: ReportFilter): ReportTemplate => ({
+    templateVersion: 1,
+    rowCount: 1,
+    columnCount: 1,
+    parameters: PARAMETERS,
+    sources: [{ id: 's1', name: '订单', datasetId: 1, filters: [filter] }],
+    cells: [],
+  })
+  const select = (testId: string) =>
+    wrapper.findAllComponents({ name: 'ElSelect' }).find((c) => c.attributes('data-test') === testId)!
+  const optionsOf = (testId: string) =>
+    select(testId)
+      .findAllComponents({ name: 'ElOption' })
+      .map((o) => o.props('value'))
+  const lastFilters = () => wrapper.emitted('update-filters')?.at(-1)?.[1]
+
+  it('offers no parameters while the report has none', () => {
+    mountPanel({ ...withFilter({ fieldId: 104, operator: 'EQ', values: [] }), parameters: undefined })
+    expect(wrapper.find('[data-test="source-filter-parameter"]').exists()).toBe(false)
+  })
+
+  it('offers the parameters that fit the field, and switches between fixed value and parameter', async () => {
+    mountPanel(withFilter({ fieldId: 102, operator: 'EQ', values: ['2026-06-01'] }))
+    expect(optionsOf('source-filter-parameter')).toEqual(['', 'p-month', 'p-range'])
+    select('source-filter-parameter').vm.$emit('update:modelValue', 'p-month')
+    expect(lastFilters()).toEqual([{ fieldId: 102, operator: 'BETWEEN', parameterId: 'p-month' }])
+
+    await wrapper.setProps({ template: withFilter({ fieldId: 102, operator: 'BETWEEN', parameterId: 'p-month' }) })
+    expect(wrapper.findComponent({ name: 'FilterControl' }).exists()).toBe(false)
+    expect(optionsOf('source-filter-parameter-operator')).toEqual(['BETWEEN', 'GTE', 'LTE', 'GT', 'LT'])
+    select('source-filter-parameter').vm.$emit('update:modelValue', '')
+    expect(lastFilters()).toEqual([{ fieldId: 102, operator: 'BETWEEN', values: [] }])
+  })
+
+  it('sets, changes and removes the offset; a month cannot be shifted by days', async () => {
+    const filter: ReportFilter = { fieldId: 102, operator: 'BETWEEN', parameterId: 'p-month' }
+    mountPanel(withFilter(filter))
+    select('date-offset-direction').vm.$emit('update:modelValue', 'BACK')
+    expect(lastFilters()).toEqual([{ ...filter, dateOffset: { unit: 'MONTH', amount: -1 } }])
+
+    await wrapper.setProps({ template: withFilter({ ...filter, dateOffset: { unit: 'MONTH', amount: -1 } }) })
+    expect(optionsOf('date-offset-unit')).toEqual(['MONTH', 'YEAR'])
+    wrapper.getComponent({ name: 'ElInputNumber' }).vm.$emit('update:modelValue', 12)
+    expect(lastFilters()).toEqual([{ ...filter, dateOffset: { unit: 'MONTH', amount: -12 } }])
+    select('date-offset-unit').vm.$emit('update:modelValue', 'YEAR')
+    expect(lastFilters()).toEqual([{ ...filter, dateOffset: { unit: 'YEAR', amount: -1 } }])
+    select('date-offset-direction').vm.$emit('update:modelValue', 'NONE')
+    expect(lastFilters()).toEqual([filter])
+
+    await wrapper.setProps({ template: withFilter({ ...filter, parameterId: 'p-range', dateOffset: { unit: 'DAY', amount: 0 } }) })
+    expect(optionsOf('date-offset-unit')).toEqual(['DAY', 'MONTH', 'YEAR'])
+  })
+
+  it('showing a filter does not change it, whatever offset it has', async () => {
+    for (const amount of [0, 3660, -3660]) {
+      mountPanel(withFilter({ fieldId: 102, operator: 'BETWEEN', parameterId: 'p-range', dateOffset: { unit: 'DAY', amount } }))
+      await flushPromises()
+      expect(wrapper.emitted('update-filters')).toBeUndefined()
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps the parameter on a field it fits, and goes back to fixed values otherwise', () => {
+    mountPanel(withFilter({ fieldId: 104, operator: 'EQ', parameterId: 'p-region' }))
+    select('source-filter-field').vm.$emit('update:modelValue', 102)
+    expect(lastFilters()).toEqual([{ fieldId: 102, operator: 'EQ', values: [] }])
+  })
+
+  it('marks a parameter that does not fit the field, and one that is missing', async () => {
+    mountPanel(withFilter({ fieldId: 104, operator: 'EQ', parameterId: 'p-month' }))
+    expect(wrapper.get('[data-test="source-filter-parameter-error"]').text()).toContain('类型与字段类型不符')
+    await wrapper.setProps({ template: withFilter({ fieldId: 104, operator: 'EQ', parameterId: 'p-gone' }) })
+    expect(wrapper.get('[data-test="source-filter-parameter-error"]').text()).toContain('不存在')
   })
 })

@@ -15,6 +15,8 @@ import type {
   ReportDetailSort,
   ReportParent,
   ReportTemplate,
+  ReportTextContent,
+  ReportTextPart,
   SortDirection,
   TimeGrain,
 } from '../api/types'
@@ -31,6 +33,7 @@ import {
   validateTextCellValue,
   type CellCoord,
 } from './gridModel'
+import { MAX_TEXT_PARTS, parametersOf } from './parameterOps'
 import { isValidDownExpander, type TemplateParentAnalysis } from './parents'
 import {
   allowedAggregationsFor,
@@ -45,6 +48,8 @@ import {
   type DatasetFieldsLookup,
   type ExpandOption,
 } from './templateOps'
+import { textPartsOf } from './textParts'
+import TextPartsEditor from './TextPartsEditor.vue'
 
 const props = defineProps<{
   template: ReportTemplate
@@ -58,6 +63,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   'set-kind': [kind: CellEditorKind]
   'edit-text': [text: string]
+  /** For text cells with parameters (#565); `edit-text` is for plain text. */
+  'set-text-content': [content: ReportTextContent]
   'set-source': [sourceId: string]
   'set-field': [fieldId: number]
   'set-expand': [expand: ExpandOption]
@@ -162,6 +169,20 @@ const textValue = computed(() =>
   selectedCell.value?.content.type === 'TEXT' ? selectedCell.value.content.text : '',
 )
 const textError = computed(() => validateTextCellValue(textValue.value))
+
+const parameters = computed(() => parametersOf(props.template))
+const textParts = computed(() => textPartsOf(selectedCell.value?.content))
+
+function insertParameter(parameterId: string): void {
+  if (!parameterId) return
+  const before: readonly ReportTextPart[] =
+    textParts.value.length > 0
+      ? textParts.value
+      : textValue.value === ''
+        ? []
+        : [{ type: 'LITERAL', text: textValue.value }]
+  emit('set-text-content', { type: 'TEXT', text: '', parts: [...before, { type: 'PARAMETER', parameterId }] })
+}
 
 // ---- Detail sorts ----
 
@@ -407,7 +428,17 @@ function formatFieldOptionLabel(field: DatasetField): string {
       class="cell-panel__group"
       data-test="text-config"
     >
-      <label class="cell-panel__field">
+      <text-parts-editor
+        v-if="textParts.length > 0"
+        :parts="textParts"
+        :parameters="parameters"
+        :readonly="readonly"
+        @change="(content) => emit('set-text-content', content)"
+      />
+      <label
+        v-else
+        class="cell-panel__field"
+      >
         <span class="cell-panel__label">文字内容（允许留空占位）</span>
         <el-input
           :model-value="textValue"
@@ -424,6 +455,23 @@ function formatFieldOptionLabel(field: DatasetField): string {
           class="cell-panel__error"
         >{{ textError }}</span>
       </label>
+      <el-select
+        v-if="parameters.length > 0"
+        model-value=""
+        size="small"
+        :disabled="readonly || textParts.length >= MAX_TEXT_PARTS"
+        placeholder="在末尾插入参数"
+        aria-label="插入参数"
+        data-test="insert-text-parameter"
+        @update:model-value="insertParameter"
+      >
+        <el-option
+          v-for="p in parameters"
+          :key="p.id"
+          :value="p.id"
+          :label="`参数：${p.name}`"
+        />
+      </el-select>
     </div>
 
     <!-- Bound content editor -->

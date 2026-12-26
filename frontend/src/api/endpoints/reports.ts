@@ -1,10 +1,11 @@
 // /api/reports/* (openapi.yaml tag `reports`, PRD US-96, US-97). One function per operation.
-// list, get, render: all roles (unpublished visibility and datasource grants enforced by backend);
+// list, get, render, listReportParameterValues: all roles (unpublished visibility and datasource grants enforced by backend);
 // create, preview: ADMIN & EDITOR; getTemplate, update, delete: owner or ADMIN (PRD §1).
 import { request } from '../http'
 import type { PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
 
 type ReportId = PathParams<'getReport'>['id']
+type ParameterId = PathParams<'listReportParameterValues'>['parameterId']
 
 /** GET /api/reports (operationId `listReports`): paged report summaries visible to the current user. */
 export function listReports(
@@ -60,4 +61,18 @@ export function renderReport(
   signal?: AbortSignal,
 ): Promise<SuccessResponse<'renderReport'>> {
   return request<SuccessResponse<'renderReport'>>('POST', `/reports/${id}/render`, { body, signal })
+}
+
+/** GET /api/reports/{id}/parameters/{parameterId}/values (operationId `listReportParameterValues`): candidates (US-97). */
+export function listReportParameterValues(
+  id: ReportId,
+  parameterId: ParameterId,
+  query: QueryParams<'listReportParameterValues'> = {},
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'listReportParameterValues'>> {
+  return request<SuccessResponse<'listReportParameterValues'>>(
+    'GET',
+    `/reports/${id}/parameters/${encodeURIComponent(parameterId)}/values`,
+    { query, signal },
+  )
 }

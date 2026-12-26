@@ -2,7 +2,7 @@
 // (架构 §3.7, openapi.yaml `getReport`, `renderReport`, `ReportInvalidDetails`,
 // `ReportDataInvalidDetails`, `ReportTooLargeDetails`).
 // Report view errors are shown in place rather than via toasts / modal popups.
-import { isApiError } from '../api/errors'
+import { fieldErrorMap, isApiError, type ApiError } from '../api/errors'
 import type {
   ReportDataInvalidDetails,
   ReportInvalidDetails,
@@ -18,6 +18,7 @@ export type ReportErrorKind =
   | 'data-invalid'
   | 'too-large'
   | 'busy'
+  | 'parameters'
   | 'general'
 
 export interface ReportDataInvalidDetail {
@@ -36,6 +37,8 @@ export interface ReportViewError {
   dataInvalid?: ReportDataInvalidDetail
   /** Human-readable limit explanation (only present for ADMIN / granted owner on REPORT_TOO_LARGE). */
   limitDetail?: string
+  /** 400 on parameter values: message by parameter ID, shown at that parameter's control (#565). */
+  parameterErrors?: Readonly<Record<string, string>>
   /** Whether the user can retry in place (e.g. busy / transient failures). */
   retryable: boolean
 }
@@ -96,6 +99,17 @@ function formatTooLargeDetail(details: unknown): string | undefined {
   return `超出上限（${d.limit}：最多 ${d.max}）`
 }
 
+const PARAMETER_FIELD_PREFIX = 'parameters.'
+
+/** `fieldErrors` on `parameters.<id>`, by parameter ID; `undefined` when there are none. */
+function extractParameterErrors(e: ApiError): Record<string, string> | undefined {
+  const out: Record<string, string> = {}
+  for (const [field, message] of Object.entries(fieldErrorMap(e.fieldErrors))) {
+    if (field.startsWith(PARAMETER_FIELD_PREFIX)) out[field.slice(PARAMETER_FIELD_PREFIX.length)] = message
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 /**
  * Classifies an error caught during `getReport` / `renderReport` / `previewReport` for in-place
  * display. Returns `null` for `UNAUTHENTICATED` (already handled globally by `http.ts`).
@@ -111,6 +125,16 @@ export function classifyReportError(e: unknown, fallbackMessage = '报表加载�
   if (e.code === 'UNAUTHENTICATED') return null
 
   switch (e.code) {
+    case 'VALIDATION_FAILED': {
+      const parameterErrors = extractParameterErrors(e)
+      return {
+        kind: parameterErrors ? 'parameters' : 'general',
+        message: e.message || fallbackMessage,
+        requestId: e.requestId,
+        ...(parameterErrors ? { parameterErrors } : {}),
+        retryable: !parameterErrors,
+      }
+    }
     case 'REPORT_NOT_PUBLISHED':
       return {
         kind: 'not-published',
