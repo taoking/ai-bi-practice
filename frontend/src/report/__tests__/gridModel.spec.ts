@@ -174,9 +174,9 @@ describe('text cell editing and clearing', () => {
     expect(findCellById(res.template, 'c-c3')?.leftParent).toEqual({ mode: 'CELL', cellId: 'c-b3' })
 
     expect(res.resetParents).toEqual([
-      { cellId: 'c-b3', cellLabel: 'B3', removedParentId: 'c-a3', removedParentLabel: 'A3' },
-      { cellId: 'c-d4', cellLabel: 'D4', removedParentId: 'c-a3', removedParentLabel: 'A3' },
-      { cellId: 'c-e4', cellLabel: 'E4', removedParentId: 'c-a3', removedParentLabel: 'A3' },
+      { cellId: 'c-b3', cellLabel: 'B3', axis: 'left', removedParentId: 'c-a3', removedParentLabel: 'A3' },
+      { cellId: 'c-d4', cellLabel: 'D4', axis: 'left', removedParentId: 'c-a3', removedParentLabel: 'A3' },
+      { cellId: 'c-e4', cellLabel: 'E4', axis: 'left', removedParentId: 'c-a3', removedParentLabel: 'A3' },
     ])
     expect(formatParentResetMessage(res.resetParents)).toContain('父格 A3 已移除')
     expect(formatParentResetMessage(res.resetParents)).toContain('B3、D4、E4')
@@ -297,8 +297,8 @@ describe('row and column insert/delete keep ID-based parent references intact', 
     expect(e3.leftParent).toEqual({ mode: 'AUTO' })
 
     expect(res.resetParents).toEqual([
-      { cellId: 'c-d4', cellLabel: 'D3', removedParentId: 'c-a3', removedParentLabel: 'A3' },
-      { cellId: 'c-e4', cellLabel: 'E3', removedParentId: 'c-a3', removedParentLabel: 'A3' },
+      { cellId: 'c-d4', cellLabel: 'D3', axis: 'left', removedParentId: 'c-a3', removedParentLabel: 'A3' },
+      { cellId: 'c-e4', cellLabel: 'E3', axis: 'left', removedParentId: 'c-a3', removedParentLabel: 'A3' },
     ])
     expect(formatParentResetMessage(res.resetParents)).toBe(
       '父格 A3 已移除，格子 D3、E3 的左父格已自动改回默认（自动）。',
@@ -327,9 +327,9 @@ describe('row and column insert/delete keep ID-based parent references intact', 
     expect(explicitLeftParentLabel(res.template, c3NowB3)).toBe('A3')
 
     expect(res.resetParents).toEqual([
-      { cellId: 'c-b3', cellLabel: 'A3', removedParentId: 'c-a3', removedParentLabel: 'A3' },
-      { cellId: 'c-d4', cellLabel: 'C4', removedParentId: 'c-a3', removedParentLabel: 'A3' },
-      { cellId: 'c-e4', cellLabel: 'D4', removedParentId: 'c-a3', removedParentLabel: 'A3' },
+      { cellId: 'c-b3', cellLabel: 'A3', axis: 'left', removedParentId: 'c-a3', removedParentLabel: 'A3' },
+      { cellId: 'c-d4', cellLabel: 'C4', axis: 'left', removedParentId: 'c-a3', removedParentLabel: 'A3' },
+      { cellId: 'c-e4', cellLabel: 'D4', axis: 'left', removedParentId: 'c-a3', removedParentLabel: 'A3' },
     ])
   })
 

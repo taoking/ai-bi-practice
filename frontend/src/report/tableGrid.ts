@@ -24,6 +24,19 @@ export interface RenderReportRow {
 }
 
 /**
+ * Width of a column without one when others have one. Holds the 14 characters of the exported file
+ * (`ExcelExporter.DEFAULT_COLUMN_WIDTH`, 98px) besides the padding, so that `1,234,567.89` stays on one line.
+ */
+export const DEFAULT_RESULT_COLUMN_WIDTH = 120
+
+/** Widths of all columns, or `null` when none is set and the contents decide. */
+export function resultColumnWidths(result: ReportResult): number[] | null {
+  const { columnWidths, columnCount } = result
+  if (!columnWidths?.some((width) => width !== null)) return null
+  return Array.from({ length: columnCount }, (_, i) => columnWidths[i] ?? DEFAULT_RESULT_COLUMN_WIDTH)
+}
+
+/**
  * Builds the grid of `<td>` cells row by row from a sparse `ReportResult`.
  * - Positions not listed in `result.cells` become blank `1 × 1` cells unless covered by a merge.
  * - Cells outside `1..rowCount` × `1..columnCount` or whose anchor is already covered are ignored.
@@ -102,7 +115,7 @@ export function buildReportGrid(result: ReportResult): RenderReportRow[] {
           rowSpan: cell.rowSpan ?? 1,
           columnSpan: cell.columnSpan ?? 1,
           text,
-          align: reportCellAlign(style?.dataType),
+          align: reportCellAlign(style?.dataType, style?.align),
           empty: cell.value === null && style?.dataType !== 'UNKNOWN',
           dataType: style?.dataType,
         })

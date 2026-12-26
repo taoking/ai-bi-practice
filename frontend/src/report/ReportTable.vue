@@ -2,17 +2,21 @@
 // Shared plain-<table> renderer for report results (架构 §3.7, PRD US-97).
 // Used by the report view page, designer preview, and (later) print layout.
 // - Plain <table> with rowspan / colspan; covered slots emit no <td>.
-// - Aligns by styles[].dataType, formats time-grain dates via formatTimeGrain, never rounds numbers.
+// - Aligns by styles[].align or dataType, formats time-grain dates via formatTimeGrain and numbers by
+//   styles[].numberFormat; without one numbers are never rounded.
+// - With columnWidths the table has exactly these widths, otherwise the contents decide.
 // - Never uses v-html: every cell is rendered as plain text.
 import { computed } from 'vue'
 import type { ReportResult } from '../api/types'
-import { buildReportGrid } from './tableGrid'
+import { buildReportGrid, resultColumnWidths } from './tableGrid'
 
 const props = defineProps<{
   result: ReportResult
 }>()
 
 const rows = computed(() => buildReportGrid(props.result))
+const columnWidths = computed(() => resultColumnWidths(props.result))
+const tableWidth = computed(() => columnWidths.value?.reduce((sum, width) => sum + width, 0))
 </script>
 
 <template>
@@ -22,8 +26,17 @@ const rows = computed(() => buildReportGrid(props.result))
   >
     <table
       class="report-table__table"
+      :class="{ 'report-table__table--fixed': columnWidths }"
+      :style="columnWidths ? { '--report-table-width': `${tableWidth}px` } : undefined"
       data-testid="report-table"
     >
+      <colgroup v-if="columnWidths">
+        <col
+          v-for="(width, i) in columnWidths"
+          :key="i"
+          :style="{ width: `${width}px` }"
+        >
+      </colgroup>
       <tbody>
         <tr
           v-for="row in rows"
@@ -72,6 +85,12 @@ const rows = computed(() => buildReportGrid(props.result))
   color: var(--el-text-color-primary);
 }
 
+.report-table__table--fixed {
+  width: var(--report-table-width);
+  min-width: 0;
+  table-layout: fixed;
+}
+
 .report-table__cell {
   min-width: 64px;
   height: 30px;
@@ -83,8 +102,16 @@ const rows = computed(() => buildReportGrid(props.result))
   vertical-align: middle;
 }
 
+.report-table__table--fixed .report-table__cell {
+  min-width: 0;
+}
+
 .report-table__cell--left {
   text-align: left;
+}
+
+.report-table__cell--center {
+  text-align: center;
 }
 
 .report-table__cell--right {
@@ -105,7 +132,8 @@ const rows = computed(() => buildReportGrid(props.result))
     overflow: visible;
   }
 
-  .report-table__table {
+  .report-table__table,
+  .report-table__table--fixed {
     width: 100%;
     font-size: 11px;
   }

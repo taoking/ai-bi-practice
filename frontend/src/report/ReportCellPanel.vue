@@ -1,12 +1,10 @@
 <script setup lang="ts">
-// Cell binding, property and left-parent inspector panel (PRD US-96, CR-008 §3.4, 架构 §3.7, #537).
+// Cell binding, style and parent inspector panel (PRD US-96, CR-008 §3.4, 架构 §3.7, #537, #567).
 // Allows switching the selected cell among EMPTY / TEXT / GROUP / DETAIL / VALUE / AGGREGATE,
-// configuring source, field, expand direction (Sprint 1: DOWN / NONE), GROUP timeGrain & direction,
-// AGGREGATE function, DETAIL sorts (1..3 keys), and leftParent (AUTO / NONE / CELL by cell.id).
-// Uses `parents.ts` solely to display the resolved default left parent and warn when a TEXT cell
-// sits inside a block without anchors (appears only once); persisted `leftParent` stays `AUTO`.
+// configuring source, field, expand direction, GROUP timeGrain & direction, AGGREGATE function,
+// DETAIL sorts (1..3 keys), alignment and number format, and both parents (ReportParentEditor.vue).
 import { computed } from 'vue'
-import { ElAlert, ElButton, ElInput, ElOption, ElSelect } from 'element-plus'
+import { ElButton, ElInput, ElOption, ElSelect } from 'element-plus'
 import type {
   Aggregation,
   Dataset,
@@ -27,14 +25,18 @@ import {
   cellLabel,
   cellTypeLabel,
   findCellAt,
-  findCellById,
   MAX_TEXT_LENGTH,
-  sortCellsByPosition,
+  PARENT_LABELS,
   validateTextCellValue,
   type CellCoord,
+  type ParentAxis,
 } from './gridModel'
+import { cellRange, rangeLabel } from './mergeOps'
 import { MAX_TEXT_PARTS, parametersOf } from './parameterOps'
-import { isValidDownExpander, type TemplateParentAnalysis } from './parents'
+import { PARENT_AXES, type TemplateParentAnalysis } from './parents'
+import ReportCellStyleEditor from './ReportCellStyleEditor.vue'
+import ReportParentEditor from './ReportParentEditor.vue'
+import type { CellStylePatch } from './styleOps'
 import {
   allowedAggregationsFor,
   formatCellSummary,
@@ -71,7 +73,8 @@ const emit = defineEmits<{
   'set-group-options': [patch: { timeGrain?: TimeGrain | null; direction?: SortDirection }]
   'set-aggregate': [aggregation: Aggregation]
   'set-detail-sorts': [sorts: ReportDetailSort[]]
-  'set-left-parent': [leftParent: ReportParent]
+  'set-parent': [axis: ParentAxis, parent: ReportParent]
+  'set-style': [patch: CellStylePatch]
 }>()
 
 const fieldsLookup: DatasetFieldsLookup = (datasetId) => props.datasetsById.get(datasetId)?.fields
@@ -79,7 +82,11 @@ const fieldsLookup: DatasetFieldsLookup = (datasetId) => props.datasetsById.get(
 const selectedCell = computed<ReportCell | undefined>(() =>
   findCellAt(props.template, props.selection.row, props.selection.column),
 )
-const coordText = computed(() => cellLabel(props.selection.row, props.selection.column))
+const coordText = computed(() =>
+  selectedCell.value
+    ? rangeLabel(cellRange(selectedCell.value))
+    : cellLabel(props.selection.row, props.selection.column),
+)
 
 const currentKind = computed<CellEditorKind | 'UNKNOWN'>(() => {
   const cell = selectedCell.value
@@ -157,11 +164,12 @@ const allowedAggregations = computed<readonly Aggregation[]>(() =>
 )
 
 const currentExpand = computed<ExpandOption>(() =>
-  selectedCell.value?.expand === 'DOWN' ? 'DOWN' : 'NONE',
+  selectedCell.value?.expand ?? 'NONE',
 )
 
 const expandAllowedForKind = computed<readonly ExpandOption[]>(() => {
-  if (currentKind.value === 'GROUP' || currentKind.value === 'DETAIL') return ['DOWN']
+  if (currentKind.value === 'GROUP') return ['DOWN', 'RIGHT']
+  if (currentKind.value === 'DETAIL') return ['DOWN']
   return ['NONE']
 })
 
@@ -256,90 +264,19 @@ function moveDetailSort(index: number, delta: -1 | 1): void {
   emit('set-detail-sorts', copy)
 }
 
-// ---- Left parent ----
+// ---- Parents ----
 
 const parentInfo = computed(() =>
   selectedCell.value ? props.parentAnalysis.byCellId.get(selectedCell.value.id) : undefined,
 )
 
-const leftParentMode = computed<'AUTO' | 'NONE' | 'CELL'>(() => {
-  const lp = selectedCell.value?.leftParent
-  if (lp?.mode === 'NONE' || lp?.mode === 'CELL') return lp.mode
-  return 'AUTO'
-})
-
-const parentCandidates = computed<Array<{ id: string; label: string }>>(() => {
-  const current = selectedCell.value
-  if (!current) return []
-  const candidates: Array<{ id: string; label: string }> = []
-  const seen = new Set<string>()
-  for (const cell of sortCellsByPosition(props.template.cells)) {
-    if (cell.id === current.id) continue
-    if (!isValidDownExpander(cell)) continue
-    seen.add(cell.id)
-    const coord = cellLabel(cell.row, cell.column)
-    const summary = formatCellSummary(props.template, cell, fieldsLookup)
-    candidates.push({ id: cell.id, label: `${coord} · ${summary}` })
-  }
-  // Preserve an already-stored explicit CELL id even if it currently points to a non-expanding or missing cell
-  if (current.leftParent?.mode === 'CELL' && current.leftParent.cellId && !seen.has(current.leftParent.cellId)) {
-    const existingTarget = findCellById(props.template, current.leftParent.cellId)
-    candidates.unshift({
-      id: current.leftParent.cellId,
-      label: existingTarget
-        ? `${cellLabel(existingTarget.row, existingTarget.column)} · ${formatCellSummary(props.template, existingTarget, fieldsLookup)}（不可扩展）`
-        : `未知格子 (${current.leftParent.cellId})`,
-    })
-  }
-  return candidates
-})
-
-const resolvedAutoParentText = computed(() => {
-  const info = parentInfo.value
-  if (!info) return '无'
-  if (!info.leftParent) return '无'
-  const coord = cellLabel(info.leftParent.row, info.leftParent.column)
-  const summary = formatCellSummary(props.template, info.leftParent, fieldsLookup)
-  return `${coord}（${summary}）`
-})
-
-const parentSummaryText = computed(() => {
-  const cell = selectedCell.value
-  if (!cell) return '—'
-  if (leftParentMode.value === 'AUTO') {
-    const target = parentInfo.value?.leftParent
-    return target ? `默认（自动 → ${cellLabel(target.row, target.column)}）` : '默认（自动 → 无）'
-  }
-  if (leftParentMode.value === 'NONE') return '无（手动）'
-  const targetId = cell.leftParent?.mode === 'CELL' ? cell.leftParent.cellId : undefined
-  const target = targetId ? findCellById(props.template, targetId) : undefined
-  return target ? `指定格子 ${cellLabel(target.row, target.column)}` : '指定格子（未选择）'
-})
-
-const enclosingExpandersText = computed(() => {
-  const expanders = parentInfo.value?.enclosingBlockExpanders ?? []
-  return expanders.map((c) => cellLabel(c.row, c.column)).join('、')
-})
-
-function onLeftParentModeChange(mode: 'AUTO' | 'NONE' | 'CELL'): void {
-  if (props.readonly || !selectedCell.value) return
-  if (mode === 'AUTO') {
-    emit('set-left-parent', { mode: 'AUTO' })
-  } else if (mode === 'NONE') {
-    emit('set-left-parent', { mode: 'NONE' })
-  } else {
-    const currentId =
-      selectedCell.value.leftParent?.mode === 'CELL' ? selectedCell.value.leftParent.cellId : undefined
-    const fallbackId = currentId ?? parentInfo.value?.leftParent?.id ?? parentCandidates.value[0]?.id
-    if (fallbackId) {
-      emit('set-left-parent', { mode: 'CELL', cellId: fallbackId })
-    }
-  }
-}
-
-function onLeftParentCellChange(cellId: string): void {
-  if (props.readonly || !selectedCell.value || !cellId) return
-  emit('set-left-parent', { mode: 'CELL', cellId })
+function parentSummaryText(axis: ParentAxis): string {
+  const info = parentInfo.value?.[axis]
+  if (!info) return '—'
+  const target = info.parent ? cellLabel(info.parent.row, info.parent.column) : null
+  if (info.mode === 'NONE') return '无（手动）'
+  if (info.mode === 'CELL') return target ? `指定格子 ${target}` : '指定格子（未选择）'
+  return `默认（自动 → ${target ?? '无'}）`
 }
 
 function formatFieldOptionLabel(field: DatasetField): string {
@@ -368,13 +305,17 @@ function formatFieldOptionLabel(field: DatasetField): string {
       </span>
     </div>
 
-    <div class="cell-panel__summary-row">
-      <span class="cell-panel__summary-label">左父格</span>
+    <div
+      v-for="axis in PARENT_AXES"
+      :key="axis"
+      class="cell-panel__summary-row"
+    >
+      <span class="cell-panel__summary-label">{{ PARENT_LABELS[axis] }}</span>
       <span
         class="cell-panel__summary-val"
-        data-test="inspector-parent"
+        :data-test="axis === 'left' ? 'inspector-parent' : 'inspector-up-parent'"
       >
-        {{ parentSummaryText }}
+        {{ parentSummaryText(axis) }}
       </span>
     </div>
 
@@ -532,7 +473,7 @@ function formatFieldOptionLabel(field: DatasetField): string {
       </label>
 
       <label class="cell-panel__field">
-        <span class="cell-panel__label">扩展方向（当前支持向下 / 不扩展）</span>
+        <span class="cell-panel__label">扩展方向</span>
         <el-select
           :model-value="currentExpand"
           size="small"
@@ -545,6 +486,13 @@ function formatFieldOptionLabel(field: DatasetField): string {
             value="DOWN"
             label="向下扩展（DOWN）"
             :disabled="!expandAllowedForKind.includes('DOWN')"
+            data-test="expand-opt-DOWN"
+          />
+          <el-option
+            value="RIGHT"
+            label="向右扩展（RIGHT）"
+            :disabled="!expandAllowedForKind.includes('RIGHT')"
+            data-test="expand-opt-RIGHT"
           />
           <el-option
             value="NONE"
@@ -745,96 +693,28 @@ function formatFieldOptionLabel(field: DatasetField): string {
       </div>
     </div>
 
-    <!-- Left parent settings (for any non-empty cell) -->
-    <div
-      v-if="selectedCell"
-      class="cell-panel__group cell-panel__parent-section"
-      data-test="left-parent-panel"
-    >
-      <label class="cell-panel__field">
-        <span class="cell-panel__label">左父格设置</span>
-        <el-select
-          :model-value="leftParentMode"
-          size="small"
-          :disabled="readonly"
-          aria-label="左父格模式"
-          data-test="left-parent-mode-select"
-          @update:model-value="onLeftParentModeChange"
-        >
-          <el-option
-            value="AUTO"
-            label="自动（默认规则）"
-            data-test="parent-mode-AUTO"
-          />
-          <el-option
-            value="NONE"
-            label="无（手动独立）"
-            data-test="parent-mode-NONE"
-          />
-          <el-option
-            value="CELL"
-            label="指定其他格子"
-            :disabled="parentCandidates.length === 0"
-            data-test="parent-mode-CELL"
-          />
-        </el-select>
-      </label>
+    <template v-if="selectedCell">
+      <report-cell-style-editor
+        class="cell-panel__group"
+        :cell-style="selectedCell.style"
+        :with-number-format="boundContent !== undefined"
+        :readonly="readonly"
+        @change="(patch) => emit('set-style', patch)"
+      />
 
-      <div
-        v-if="leftParentMode === 'AUTO'"
-        class="cell-panel__auto-parent"
-        data-test="auto-parent-info"
-      >
-        <p class="cell-panel__hint">
-          当前自动跟随：<strong>{{ resolvedAutoParentText }}</strong>
-        </p>
-        <p
-          v-if="parentInfo?.autoSource === 'right-bound'"
-          class="cell-panel__hint"
-          data-test="auto-parent-right-bound-hint"
-        >
-          文字格自动跟随同行右侧最近绑定格的左父格（模板仍保存为 AUTO）。
-        </p>
-      </div>
-
-      <label
-        v-else-if="leftParentMode === 'CELL'"
-        class="cell-panel__field"
-      >
-        <span class="cell-panel__label">指定父格（仅向下扩展格）</span>
-        <el-select
-          :model-value="selectedCell.leftParent?.mode === 'CELL' ? selectedCell.leftParent.cellId : undefined"
-          size="small"
-          filterable
-          :disabled="readonly"
-          placeholder="选择左父格"
-          aria-label="指定左父格"
-          data-test="left-parent-cell-select"
-          @update:model-value="onLeftParentCellChange"
-        >
-          <el-option
-            v-for="cand in parentCandidates"
-            :key="cand.id"
-            :value="cand.id"
-            :label="cand.label"
-            :data-test="`parent-cell-opt-${cand.id}`"
-          />
-        </el-select>
-      </label>
-
-      <el-alert
-        v-if="parentInfo?.textAppearsOnce"
-        type="warning"
-        :closable="false"
-        show-icon
-        title="该文字格没有固定格，在扩展块行内只会出现一次"
-        data-test="text-once-warning"
-      >
-        <p class="cell-panel__alert-text">
-          当前格子位于扩展格 {{ enclosingExpandersText }} 所占的行内，但没有左父格，运行时只在第一份中显示一次。如需随每组重复，请将左父格改为指定格子或在右侧放置绑定格。
-        </p>
-      </el-alert>
-    </div>
+      <report-parent-editor
+        v-for="axis in PARENT_AXES"
+        :key="axis"
+        class="cell-panel__group"
+        :axis="axis"
+        :template="template"
+        :cell="selectedCell"
+        :info="parentInfo?.[axis]"
+        :readonly="readonly"
+        :fields-lookup="fieldsLookup"
+        @change="(parent) => emit('set-parent', axis, parent)"
+      />
+    </template>
   </section>
 </template>
 
@@ -917,12 +797,6 @@ function formatFieldOptionLabel(field: DatasetField): string {
   color: var(--el-color-danger);
 }
 
-.cell-panel__alert-text {
-  margin: 4px 0 0;
-  font-size: 12px;
-  line-height: 1.5;
-}
-
 .cell-panel__sorts {
   display: flex;
   flex-direction: column;
@@ -958,11 +832,5 @@ function formatFieldOptionLabel(field: DatasetField): string {
 .cell-panel__sort-dir {
   flex: none;
   width: 72px;
-}
-
-.cell-panel__auto-parent {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 </style>

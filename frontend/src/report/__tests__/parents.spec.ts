@@ -3,20 +3,22 @@
 // (text-appears-once detection, parent cycles, non-expanding parents, right-bound text rule).
 import { describe, expect, it } from 'vitest'
 import type { ReportTemplate } from '../../api/types'
-import { analyzeTemplateParents, resolveLeftParentLabels } from '../parents'
+import { cellLabel, findCellById, type ParentAxis } from '../gridModel'
+import { analyzeTemplateParents, blockLinesText, resolveParentLabels } from '../parents'
 
 interface ValidSampleFile {
   description: string
   availableFrom?: number
   expect: {
     leftParents: Record<string, string | null>
+    upParents?: Record<string, string | null>
     once?: Record<string, string>
+    upOnce?: Record<string, string>
   }
   template: ReportTemplate
 }
 
-// #557 placeholder: only verify samples implemented up to Sprint 1 until #567 adds `upParent` support.
-const IMPLEMENTED_SPRINT = 1
+const IMPLEMENTED_SPRINT = 2
 
 const sampleEntries = Object.entries(
   import.meta.glob<ValidSampleFile>('../../../../docs/03-设计/report-samples/valid/*.json', {
@@ -31,27 +33,30 @@ const sampleEntries = Object.entries(
 describe('report/parents.ts against docs/03-设计/report-samples/valid/*.json', () => {
   it('loads all valid contract samples', () => {
     const names = sampleEntries.map(([name]) => name)
-    expect(names.length).toBeGreaterThanOrEqual(7)
+    expect(names.length).toBeGreaterThanOrEqual(13)
     expect(names).toContain('t1-group-detail-subtotal.json')
     expect(names).toContain('t1-text-once.json')
     expect(names).toContain('text-follows-right-block.json')
+    expect(names).toContain('t2-crosstab.json')
+    expect(sampleEntries.filter(([, sample]) => sample.expect.upParents)).not.toHaveLength(0)
   })
 
   for (const [filename, sample] of sampleEntries) {
-    it(`matches expect.leftParents for ${filename}`, () => {
-      const actual = resolveLeftParentLabels(sample.template)
-      expect(actual).toEqual(sample.expect.leftParents)
+    it(`matches the expected parents for ${filename}`, () => {
+      const { template, expect: expected } = sample
+      expect(resolveParentLabels(template, 'left')).toEqual(expected.leftParents)
+      // Samples from Sprint 1 say nothing about up parents: nothing expands right there.
+      const noUpParents = Object.fromEntries(Object.keys(expected.leftParents).map((coord) => [coord, null]))
+      expect(resolveParentLabels(template, 'up')).toEqual(expected.upParents ?? noUpParents)
 
-      // Cross-check text-appears-once detection against sample `expect.once`
-      const analysis = analyzeTemplateParents(sample.template)
-      const expectedOnceCoords = Object.keys(sample.expect.once ?? {}).sort()
-      const actualOnceCoords = [...analysis.textOnceCellIds]
-        .map((id) => {
-          const info = analysis.byCellId.get(id)!
-          return `${String.fromCharCode(64 + info.cell.column)}${info.cell.row}`
-        })
-        .sort()
-      expect(actualOnceCoords).toEqual(expectedOnceCoords)
+      const { byCellId } = analyzeTemplateParents(template)
+      const once = (axis: ParentAxis) =>
+        template.cells
+          .filter((c) => byCellId.get(c.id)![axis].appearsOnceIn.length > 0)
+          .map((c) => cellLabel(c.row, c.column))
+          .sort()
+      expect(once('left')).toEqual(Object.keys(expected.once ?? {}).sort())
+      expect(once('up')).toEqual(Object.keys(expected.upOnce ?? {}).sort())
     })
   }
 })
@@ -90,14 +95,14 @@ describe('report/parents.ts: text-cell rules and malformed draft safety', () => 
     }
 
     const analysis = analyzeTemplateParents(template)
-    expect(analysis.leftParentLabelsByCoord).toEqual({
+    expect(resolveParentLabels(template, 'left')).toEqual({
       B3: null,
       A4: null,
       C4: 'B3',
     })
     // A4 is inside B3's block (rows 3..4) with no anchors -> flagged as textAppearsOnce
-    expect(analysis.byCellId.get('c-a4')?.textAppearsOnce).toBe(true)
-    expect(analysis.byCellId.get('c-a4')?.autoSource).toBe('none')
+    expect(analysis.byCellId.get('c-a4')?.left.appearsOnceIn).not.toEqual([])
+    expect(analysis.byCellId.get('c-a4')?.left.autoSource).toBe('none')
   })
 
   it('respects explicit NONE on a text cell even when a right bound cell has a left parent', () => {
@@ -132,12 +137,12 @@ describe('report/parents.ts: text-cell rules and malformed draft safety', () => 
     }
 
     const analysis = analyzeTemplateParents(template)
-    expect(analysis.leftParentLabelsByCoord.B4).toBeNull()
-    expect(analysis.byCellId.get('c-b4')?.mode).toBe('NONE')
-    expect(analysis.byCellId.get('c-b4')?.textAppearsOnce).toBe(true)
+    expect(resolveParentLabels(template, 'left').B4).toBeNull()
+    expect(analysis.byCellId.get('c-b4')?.left.mode).toBe('NONE')
+    expect(analysis.byCellId.get('c-b4')?.left.appearsOnceIn).not.toEqual([])
   })
 
-  it('marks AUTO text cell borrowing from right bound cell with autoSource = right-bound', () => {
+  it('marks AUTO text cell borrowing from right bound cell with autoSource = bound', () => {
     const template: ReportTemplate = {
       templateVersion: 1,
       rowCount: 4,
@@ -168,9 +173,9 @@ describe('report/parents.ts: text-cell rules and malformed draft safety', () => 
     }
 
     const analysis = analyzeTemplateParents(template)
-    expect(analysis.leftParentLabelsByCoord.B4).toBe('A3')
-    expect(analysis.byCellId.get('c-b4')?.autoSource).toBe('right-bound')
-    expect(analysis.byCellId.get('c-b4')?.textAppearsOnce).toBe(false)
+    expect(resolveParentLabels(template, 'left').B4).toBe('A3')
+    expect(analysis.byCellId.get('c-b4')?.left.autoSource).toBe('bound')
+    expect(analysis.byCellId.get('c-b4')?.left.appearsOnceIn).toEqual([])
   })
 
   it('terminates safely on parent cycles, missing parent IDs and non-expanding explicit parents', () => {
@@ -214,11 +219,54 @@ describe('report/parents.ts: text-cell rules and malformed draft safety', () => 
     }
 
     const analysis = analyzeTemplateParents(template)
-    expect(analysis.leftParentLabelsByCoord.A1).toBe('B1')
-    expect(analysis.leftParentLabelsByCoord.B1).toBe('A1')
-    expect(analysis.leftParentLabelsByCoord.A2).toBeNull()
-    expect(analysis.leftParentLabelsByCoord.B2).toBe('A2')
+    expect(resolveParentLabels(template, 'left').A1).toBe('B1')
+    expect(resolveParentLabels(template, 'left').B1).toBe('A1')
+    expect(resolveParentLabels(template, 'left').A2).toBeNull()
+    expect(resolveParentLabels(template, 'left').B2).toBe('A2')
     // Non-expanding explicit parent stops anchor traversal cleanly
-    expect(analysis.byCellId.get('c-b2')?.anchors).toEqual([])
+    expect(analysis.byCellId.get('c-b2')?.left.anchors).toEqual([])
+  })
+})
+
+describe('report/parents.ts: along columns', () => {
+  const bound = { sourceId: 's1', fieldId: 1 }
+  const template: ReportTemplate = {
+    templateVersion: 1,
+    rowCount: 6,
+    columnCount: 5,
+    sources: [{ id: 's1', name: '订单', datasetId: 1, filters: [] }],
+    cells: [
+      { id: 'title', row: 1, column: 1, columnSpan: 5, content: { type: 'TEXT', text: '标题' } },
+      { id: 'quarter', row: 2, column: 3, columnSpan: 2, expand: 'RIGHT', content: { type: 'GROUP', ...bound } },
+      { id: 'order', row: 4, column: 1, expand: 'DOWN', content: { type: 'DETAIL', ...bound, sorts: [] } },
+      { id: 'value', row: 4, column: 3, content: { type: 'VALUE', ...bound } },
+      { id: 'group', row: 5, column: 3, expand: 'DOWN', content: { type: 'GROUP', ...bound } },
+      { id: 'sum', row: 6, column: 3, content: { type: 'AGGREGATE', ...bound, aggregation: 'SUM' } },
+      { id: 'note', row: 6, column: 4, content: { type: 'TEXT', text: '注' } },
+    ],
+  }
+  const { byCellId, blocks, textOnceCellIds } = analyzeTemplateParents(template)
+  const up = (id: string) => byCellId.get(id)!.up
+
+  it('the span of a merged cell counts in the block, its position for the parent', () => {
+    expect(blocks.up).toMatchObject([{ expander: { id: 'quarter' }, first: 3, last: 4 }])
+    expect(blockLinesText('up', blocks.up[0])).toBe('C～D 列')
+    expect(blockLinesText('left', { first: 3, last: 3 })).toBe('第 3 行')
+    expect(up('sum').parent?.id).toBe('quarter')
+  })
+
+  it('says why a cell has no up parent', () => {
+    expect(up('group')).toMatchObject({ parent: null, noParentReason: 'expands-across' })
+    expect(up('value')).toMatchObject({ parent: null, noParentReason: 'value-under-detail' })
+    expect(byCellId.get('quarter')!.left).toMatchObject({ parent: null, noParentReason: 'expands-across' })
+    expect(up('sum').noParentReason).toBeUndefined()
+  })
+
+  it('a text in the block appears once, a merged title around the block does not count', () => {
+    expect(up('note').appearsOnceIn.map((c) => c.id)).toEqual(['quarter'])
+    expect([...textOnceCellIds]).toEqual(['note'])
+    const narrow = { ...findCellById(template, 'title')!, columnSpan: 3 } // only a part of the block
+    const cells = template.cells.map((c) => (c.id === 'title' ? narrow : c))
+    expect(analyzeTemplateParents({ ...template, cells }).byCellId.get('title')!.up.appearsOnceIn).toHaveLength(1)
   })
 })

@@ -7,14 +7,14 @@
 //   summaries, error highlighting and text-appears-once badges) + inline `ReportPreviewPanel`
 //   (`POST /api/reports/preview` rendered via shared `ReportTable.vue`).
 // - Side panels: `ReportSourcePanel` (dataset picker + filters + delete confirmation),
-//   `ReportParameterPanel` (report parameters, #565) and `ReportCellPanel` (content kind, bindings, expand, timeGrain, aggregation, detail sorts,
-//   `leftParent` AUTO/NONE/CELL + default left-parent hints from `report/parents.ts`).
+//   `ReportParameterPanel` (report parameters, #565) and `ReportCellPanel` (content kind, bindings, expand, timeGrain,
+//   aggregation, detail sorts, alignment and number format, both parents + default parent hints from `report/parents.ts`).
 // - Preserves read-only protection on unknown template syntax, unsaved leave guard, 409 conflict
 //   reload, save/preview race isolation, and in-place `DATASOURCE_NOT_GRANTED` notices.
 // - Publish / unpublish (#566) act on the saved report: with unsaved changes, publishing asks to save first.
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteUpdate, useRouter } from 'vue-router'
-import { ElAlert, ElButton, ElInput, ElMessage, ElTag } from 'element-plus'
+import { ElAlert, ElButton, ElInput, ElMessage, ElMessageBox, ElTag } from 'element-plus'
 import { getDataset, listDatasetFieldValues } from '../../api/endpoints/datasets'
 import { createReport, getReport, getReportTemplate, previewReport, updateReport } from '../../api/endpoints/reports'
 import { isAbortError, isApiError } from '../../api/errors'
@@ -43,7 +43,6 @@ import { inspectTemplateCompatibility } from '../../report/compatibility'
 import {
   canonicalizeTemplate,
   cellLabel,
-  clearCell,
   cloneTemplate,
   createEmptyTemplate,
   deleteColumn,
@@ -59,7 +58,18 @@ import {
   snapshotReportDraft,
   type CellCoord,
   type GridMutationResult,
+  type ParentAxis,
 } from '../../report/gridModel'
+import {
+  anchorCoord,
+  cellsClearedByMerge,
+  clearRange,
+  filledCells,
+  mergeCells,
+  rangeLabel,
+  splitCells,
+  type GridRange,
+} from '../../report/mergeOps'
 import {
   addParameter,
   parametersOf,
@@ -72,7 +82,7 @@ import {
 } from '../../report/parameterOps'
 import type { ReportParameterValue } from '../../report/parameterValues'
 import { analyzeTemplateParents } from '../../report/parents'
-import { getInvalidReasonAdvice } from '../../report/problemAdvice'
+import { getProblemAdvice, type ReportReasonAdvice } from '../../report/problemAdvice'
 import { classifyReportError, type ReportViewError } from '../../report/renderError'
 import ReportCellPanel from '../../report/ReportCellPanel.vue'
 import ReportDesignGrid from '../../report/ReportDesignGrid.vue'
@@ -81,6 +91,7 @@ import ReportParameterPanel from '../../report/ReportParameterPanel.vue'
 import ReportPreviewPanel from '../../report/ReportPreviewPanel.vue'
 import ReportSourcePanel from '../../report/ReportSourcePanel.vue'
 import { templateNumberError } from '../../report/storedNumbers'
+import { setColumnWidth, updateCellStyle, type CellStylePatch } from '../../report/styleOps'
 import {
   addSource,
   changeSourceDataset,
@@ -92,7 +103,7 @@ import {
   updateBoundCellField,
   updateBoundCellSource,
   updateCellExpand,
-  updateCellLeftParent,
+  updateCellParent,
   updateDetailSorts,
   updateGroupOptions,
   updateSourceFilters,
@@ -140,6 +151,12 @@ const version = ref<number | null>(null)
 const form = reactive({ name: '', description: '' })
 const template = shallowRef<ReportTemplate>(createEmptyTemplate())
 const selection = ref<CellCoord>({ row: 1, column: 1 })
+/** The other corner of a selected range (#567). */
+const rangeEnd = ref<CellCoord | null>(null)
+function selectCell(coord: CellCoord): void {
+  selection.value = anchorCoord(template.value, coord)
+  rangeEnd.value = null
+}
 const savedSnapshot = ref<string>(snapshotReportDraft('', '', template.value))
 
 const loading = ref(false)
@@ -270,6 +287,9 @@ const relatedErrorCellIds = computed<ReadonlySet<string>>(() => {
 })
 
 const saveProblems = computed<readonly ReportProblem[]>(() => saveError.value?.problems ?? [])
+function adviceFor(problem: ReportProblem): ReportReasonAdvice {
+  return getProblemAdvice(problem, template.value, parentAnalysis.value)
+}
 
 const pageTitle = computed(() => {
   if (loadedReportId.value !== null) {
@@ -576,7 +596,7 @@ function initNewReport(): void {
   const blank = createEmptyTemplate()
   template.value = blank
   gridRenderable.value = true
-  selection.value = { row: 1, column: 1 }
+  selectCell({ row: 1, column: 1 })
   savedSnapshot.value = snapshotReportDraft('', '', blank)
   loading.value = false
 }
@@ -636,7 +656,7 @@ async function load(): Promise<void> {
       }
       savedSnapshot.value = ''
     }
-    selection.value = { row: 1, column: 1 }
+    selectCell({ row: 1, column: 1 })
     savedName.value = detail.name
     void loadPublication(detail.id)
   } catch (e) {
@@ -687,13 +707,13 @@ onBeforeUnmount(() => {
 
 // ---- Template mutations ----
 
-function applyMutation(result: GridMutationResult): void {
+function applyMutation(result: GridMutationResult, keepRange = false): void {
   if (result.blockedReason) {
     ElMessage.warning(result.blockedReason)
     return
   }
   template.value = result.template
-  selection.value = result.selection
+  if (!keepRange) selectCell(result.selection)
   saveError.value = null
   if (notGranted.value === 'save' || notGranted.value === 'publish') notGranted.value = null
   if (previewing.value) cancelPreview()
@@ -711,8 +731,44 @@ function applySourceMutation(result: SourceMutationResult): void {
   }
 }
 
-function onSelect(coord: CellCoord): void {
-  selection.value = coord
+function onExtendSelection(coord: CellCoord): void {
+  rangeEnd.value = coord
+}
+
+function cellNames(cells: readonly ReportCell[]): string {
+  const names = cells.slice(0, 8).map((c) => cellLabel(c.row, c.column)).join('、')
+  return cells.length > 8 ? `${names} 等 ${cells.length} 个格子` : names
+}
+
+/** Whether to go on: confirmed, and the template asked about is still the one being edited. */
+async function confirmForTemplate(message: string, title: string, confirmButtonText: string): Promise<boolean> {
+  const current = template.value
+  try {
+    await ElMessageBox.confirm(message, title, { confirmButtonText, cancelButtonText: '取消', type: 'warning' })
+  } catch {
+    return false
+  }
+  return !disposed && !editingDisabled.value && template.value === current
+}
+
+async function onMergeCells(range: GridRange): Promise<void> {
+  if (editingDisabled.value) return
+  const cleared = cellsClearedByMerge(template.value, range)
+  if (cleared.length > 0) {
+    const message = `合并 ${rangeLabel(range)} 只保留左上角 ${cellLabel(range.top, range.left)} 的内容，将清空 ${cellNames(cleared)}。确定合并吗？`
+    if (!(await confirmForTemplate(message, '合并单元格', '确定合并'))) return
+  }
+  applyMutation(mergeCells(template.value, range))
+}
+
+function onSplitCells(range: GridRange): void {
+  if (editingDisabled.value) return
+  applyMutation(splitCells(template.value, range))
+}
+
+function onSetColumnWidth(first: number, last: number, width: number | null): void {
+  if (editingDisabled.value) return
+  applyMutation(setColumnWidth(template.value, first, last, width, selection.value), true)
 }
 
 function onEditText(coord: CellCoord, text: string): void {
@@ -720,9 +776,14 @@ function onEditText(coord: CellCoord, text: string): void {
   applyMutation(setTextCell(template.value, coord, text))
 }
 
-function onClearCell(coord: CellCoord): void {
+async function onClearCells(range: GridRange): Promise<void> {
   if (editingDisabled.value) return
-  applyMutation(clearCell(template.value, coord))
+  const filled = filledCells(template.value, range)
+  if (filled.length > 1) {
+    const message = `将清空 ${rangeLabel(range)} 里 ${cellNames(filled)} 的内容。确定清空吗？`
+    if (!(await confirmForTemplate(message, '清空单元格', '确定清空'))) return
+  }
+  applyMutation(clearRange(template.value, range), true)
 }
 
 function onInsertRowAbove(row: number): void {
@@ -892,17 +953,20 @@ function onSetDetailSorts(sorts: ReportDetailSort[]): void {
   applyMutation(updateDetailSorts(template.value, selection.value, sorts))
 }
 
-function onSetLeftParent(leftParent: ReportParent): void {
+function onSetParent(axis: ParentAxis, parent: ReportParent): void {
   if (editingDisabled.value) return
-  applyMutation(updateCellLeftParent(template.value, selection.value, leftParent))
+  applyMutation(updateCellParent(template.value, selection.value, axis, parent))
+}
+
+function onSetStyle(patch: CellStylePatch): void {
+  if (editingDisabled.value) return
+  applyMutation(updateCellStyle(template.value, selection.value, patch))
 }
 
 function locateCellById(cellId: string | undefined): void {
   if (!cellId) return
   const cell = findCellById(template.value, cellId)
-  if (cell) {
-    selection.value = { row: cell.row, column: cell.column }
-  }
+  if (cell) selectCell({ row: cell.row, column: cell.column })
 }
 
 function coordOfCellId(cellId: string | undefined): string | null {
@@ -1262,7 +1326,7 @@ function openView(): void {
                 class="report-editor__reason-tag"
                 data-test="save-problem-reason"
               >
-                {{ getInvalidReasonAdvice(problem.reason).label }}
+                {{ adviceFor(problem).label }}
               </span>
               <span>{{ problem.message }}</span>
               <el-button
@@ -1290,7 +1354,7 @@ function openView(): void {
               class="report-editor__problem-advice"
               data-test="save-problem-advice"
             >
-              改法建议：{{ getInvalidReasonAdvice(problem.reason).advice }}
+              改法建议：{{ adviceFor(problem).advice }}
             </p>
           </li>
         </ul>
@@ -1348,14 +1412,19 @@ function openView(): void {
           <report-design-grid
             :template="template"
             :selection="selection"
+            :range-end="rangeEnd"
             :readonly="editingDisabled"
             :error-cell-ids="errorCellIds"
             :related-error-cell-ids="relatedErrorCellIds"
             :text-once-cell-ids="parentAnalysis.textOnceCellIds"
             :cell-display-label="formatGridCellLabel"
-            @select="onSelect"
+            @select="selectCell"
+            @extend-selection="onExtendSelection"
+            @merge-cells="onMergeCells"
+            @split-cells="onSplitCells"
+            @set-column-width="onSetColumnWidth"
             @edit-text="onEditText"
-            @clear-cell="onClearCell"
+            @clear-cells="onClearCells"
             @insert-row-above="onInsertRowAbove"
             @insert-row-below="onInsertRowBelow"
             @delete-row="onDeleteRow"
@@ -1442,7 +1511,8 @@ function openView(): void {
             @set-group-options="onSetGroupOptions"
             @set-aggregate="onSetAggregate"
             @set-detail-sorts="onSetDetailSorts"
-            @set-left-parent="onSetLeftParent"
+            @set-parent="onSetParent"
+            @set-style="onSetStyle"
           />
         </aside>
       </div>

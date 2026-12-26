@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { UNSUPPORTED_CELL } from '../../utils/format'
-import { formatReportCell, formatReportNumber, reportCellAlign } from '../format'
+import type { ReportNumberFormat } from '../../api/types'
+import { formatReportCell, formatReportNumber, formatWithNumberFormat, reportCellAlign } from '../format'
 
 describe('formatReportNumber (架构 §3.7, US-97)', () => {
   it('keeps backend-rounded decimals (up to 8 places) without rounding again', () => {
@@ -60,5 +61,50 @@ describe('reportCellAlign', () => {
     expect(reportCellAlign('BOOLEAN')).toBe('left')
     expect(reportCellAlign('UNKNOWN')).toBe('left')
     expect(reportCellAlign(undefined)).toBe('left')
+  })
+
+  it('a configured alignment comes first', () => {
+    expect(reportCellAlign('DECIMAL', 'CENTER')).toBe('center')
+    expect(reportCellAlign('DECIMAL', 'LEFT')).toBe('left')
+    expect(reportCellAlign('STRING', 'RIGHT')).toBe('right')
+  })
+})
+
+describe('number formats (#567)', () => {
+  it.each<[number, ReportNumberFormat, string]>([
+    [1234.5, { type: 'INTEGER' }, '1,235'],
+    [-1234.5, { type: 'INTEGER' }, '-1,235'],
+    [1234567, { type: 'INTEGER', grouping: false }, '1234567'],
+    [999.999, { type: 'DECIMAL' }, '1,000.00'],
+    [1234.5, { type: 'DECIMAL' }, '1,234.50'],
+    [1234.5678, { type: 'DECIMAL', decimals: 0 }, '1,235'],
+    [1234567.12345678, { type: 'DECIMAL', decimals: 8 }, '1,234,567.12345678'],
+    [0, { type: 'DECIMAL' }, '0.00'],
+    [-0, { type: 'DECIMAL' }, '0.00'],
+    // toFixed() gives 1.00: the binary number is a little less than 1.005.
+    [1.005, { type: 'DECIMAL' }, '1.01'],
+    [0.00000001, { type: 'DECIMAL', decimals: 8 }, '0.00000001'],
+    [0.297, { type: 'PERCENT' }, '29.7%'],
+    // 0.07 * 100 is 7.000000000000001, 1.005 * 100 is 100.49999999999999, 0.285 * 100 is 28.499999999999996.
+    [0.07, { type: 'PERCENT', decimals: 8 }, '7.00000000%'],
+    [1.005, { type: 'PERCENT', decimals: 0 }, '101%'],
+    [0.285, { type: 'PERCENT', decimals: 0 }, '29%'],
+    [0.00000001, { type: 'PERCENT', decimals: 6 }, '0.000001%'],
+    [12.5, { type: 'PERCENT' }, '1250.0%'],
+    [-0.0004, { type: 'PERCENT' }, '-0.0%'],
+    [1e21, { type: 'INTEGER' }, '1,000,000,000,000,000,000,000'],
+    [1234.5678, { type: 'AUTO' }, '1234.5678'],
+  ])('%d as %j is %s', (value, format, text) => {
+    expect(formatWithNumberFormat(value, format)).toBe(text)
+  })
+
+  it('leaves empty cells and everything that is not a number alone', () => {
+    const numberFormat = { type: 'PERCENT' as const }
+    expect(formatReportCell(null, { dataType: 'DECIMAL', numberFormat })).toBe('')
+    expect(formatReportCell('0.5', { dataType: 'STRING', numberFormat })).toBe('0.5')
+    expect(formatReportCell(true, { dataType: 'BOOLEAN', numberFormat })).toBe('是')
+    expect(formatReportCell('2026-06-01', { dataType: 'DATE', timeGrain: 'MONTH', numberFormat })).toBe('2026-06')
+    expect(formatReportCell(0.5, { dataType: 'DECIMAL', numberFormat })).toBe('50.0%')
+    expect(formatWithNumberFormat(Number.NaN, numberFormat)).toBe('NaN')
   })
 })

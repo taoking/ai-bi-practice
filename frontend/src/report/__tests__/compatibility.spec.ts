@@ -101,11 +101,10 @@ describe('inspectTemplateCompatibility (架构 §3.7)', () => {
     expect(res.reasons.some((r) => r.includes('templateVersion = 2'))).toBe(true)
   })
 
-  it('rejects unrecognized top-level fields (e.g. column widths, left to #567, or page settings)', () => {
-    const template = { ...makeT1Template(), columnWidths: [], page: { orientation: 'LANDSCAPE' } }
-    const res = inspectTemplateCompatibility(template)
+  it('rejects unrecognized top-level fields (e.g. page settings)', () => {
+    const res = inspectTemplateCompatibility({ ...makeT1Template(), page: { orientation: 'LANDSCAPE' } })
     expect(res.supported).toBe(false)
-    expect(res.reasons.some((r) => r.includes('columnWidths') && r.includes('page'))).toBe(true)
+    expect(res.reasons.some((r) => r.includes('page'))).toBe(true)
   })
 
   it('rejects unrecognized cell content type (e.g. future FORMULA)', () => {
@@ -120,28 +119,6 @@ describe('inspectTemplateCompatibility (架构 §3.7)', () => {
     const res = inspectTemplateCompatibility(template)
     expect(res.supported).toBe(false)
     expect(res.reasons.some((r) => r.includes('FORMULA'))).toBe(true)
-  })
-
-  it('rejects future cell properties (expand: RIGHT, upParent, rowSpan, style)', () => {
-    const base = makeT1Template()
-    const template = {
-      ...base,
-      cells: [
-        {
-          id: 'c-c2',
-          row: 2,
-          column: 3,
-          expand: 'RIGHT',
-          upParent: { mode: 'NONE' },
-          rowSpan: 2,
-          content: { type: 'GROUP', sourceId: 's1', fieldId: 102, timeGrain: 'QUARTER' },
-        },
-      ],
-    }
-    const res = inspectTemplateCompatibility(template)
-    expect(res.supported).toBe(false)
-    expect(res.reasons.some((r) => r.includes('upParent') && r.includes('rowSpan'))).toBe(true)
-    expect(res.reasons.some((r) => r.includes('RIGHT'))).toBe(true)
   })
 
   it('rejects future source / filter / content extra fields', () => {
@@ -259,9 +236,9 @@ describe('inspectTemplateCompatibility (架构 §3.7)', () => {
 })
 
 describe('parameters, text parts, parameterId and dateOffset (#565)', () => {
-  it.each(['t1-with-parameter', 'parameter-date-offset'])('accepts sample %s and writes it back unchanged', (name) => {
+  const names = Object.keys(samples).map((path) => path.split('/').pop()!.replace('.json', ''))
+  it.each(names)('accepts sample %s and writes it back unchanged', (name) => {
     const template = sampleTemplate(name)
-    for (const cell of template.cells) delete cell.columnSpan // left to #567
     expect(inspectTemplateCompatibility(template)).toEqual({ supported: true, reasons: [] })
     const written = canonicalizeTemplate(cloneTemplate(template))
     const byId = (t: ReportTemplate) => ({ ...t, cells: [...t.cells].sort((a, b) => a.id.localeCompare(b.id)) })
@@ -365,8 +342,52 @@ describe('parameters, text parts, parameterId and dateOffset (#565)', () => {
       inspectTemplateCompatibility(withParameter({ defaultValue: { mode: 'FIXED', value: '9007199254740993' } })).supported,
     ).toBe(true)
   })
+})
 
-  it.each(['t2-crosstab', 'manual-merge-and-styles'])('still goes read-only on sample %s (#567)', (name) => {
-    expect(inspectTemplateCompatibility(sampleTemplate(name)).supported).toBe(false)
+describe('widths, spans, up parents, styles and expanding right (#567)', () => {
+  const withCell = (patch: object) => {
+    const base = makeT1Template()
+    return { ...base, cells: [{ ...base.cells[0], ...patch }] }
+  }
+
+  it.each<[string, unknown, string]>([
+    ['widths that are not a list', { ...makeT1Template(), columnWidths: { 1: 100 } }, '列宽列表'],
+    ['malformed width', { ...makeT1Template(), columnWidths: [100] }, '列宽 #1结构'],
+    ['unknown width field', { ...makeT1Template(), columnWidths: [{ column: 1, width: 100, unit: 'cm' }] }, 'unit'],
+    ['width out of range', { ...makeT1Template(), columnWidths: [{ column: 1, width: 900 }] }, '900'],
+    ['malformed column', { ...makeT1Template(), columnWidths: [{ column: 'A', width: 90 }] }, '列号'],
+    ['unknown expansion', withCell({ expand: 'BOTH' }), 'BOTH'],
+    ['unknown up parent mode', withCell({ upParent: { mode: 'NEAREST' } }), '不支持的上父格模式：NEAREST'],
+    ['unknown up parent field', withCell({ upParent: { mode: 'NONE', offset: 1 } }), 'offset'],
+    ['malformed up parent', withCell({ upParent: 'c-a3' }), '上父格结构'],
+    ['malformed row span', withCell({ rowSpan: 0 }), '合并行数'],
+    ['malformed column span', withCell({ columnSpan: '2' }), '合并列数'],
+    ['unknown style field', withCell({ style: { bold: true } }), 'bold'],
+    ['malformed style', withCell({ style: 'bold' }), '样式结构'],
+    ['unknown alignment', withCell({ style: { align: 'JUSTIFY' } }), 'JUSTIFY'],
+    ['malformed number format', withCell({ style: { numberFormat: '0.0%' } }), '数字格式结构'],
+    ['unknown number format', withCell({ style: { numberFormat: { type: 'CURRENCY' } } }), 'CURRENCY'],
+    ['unknown number format field', withCell({ style: { numberFormat: { type: 'DECIMAL', prefix: '¥' } } }), 'prefix'],
+    ['too many decimals', withCell({ style: { numberFormat: { type: 'DECIMAL', decimals: 9 } } }), '小数位数：9'],
+    ['decimals of an integer', withCell({ style: { numberFormat: { type: 'INTEGER', decimals: 0 } } }), 'INTEGER'],
+    ['malformed grouping', withCell({ style: { numberFormat: { type: 'DECIMAL', grouping: 'yes' } } }), '千分位'],
+  ])('goes read-only on %s', (_name, template, reason) => {
+    const res = inspectTemplateCompatibility(template)
+    expect(res.supported).toBe(false)
+    expect(res.reasons.join('\n')).toContain(reason)
+  })
+
+  it('writes nothing that only says the default', () => {
+    const base = makeT1Template()
+    const [cell] = base.cells
+    const template: ReportTemplate = {
+      ...base,
+      columnWidths: [],
+      cells: [
+        { ...cell, rowSpan: 1, columnSpan: 1, upParent: { mode: 'AUTO' }, style: { numberFormat: { type: 'AUTO' } } },
+      ],
+    }
+    expect(inspectTemplateCompatibility(template)).toEqual({ supported: true, reasons: [] })
+    expect(canonicalizeTemplate(template)).toEqual({ ...base, cells: [cell] })
   })
 })

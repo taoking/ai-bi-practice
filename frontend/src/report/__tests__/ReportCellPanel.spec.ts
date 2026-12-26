@@ -138,13 +138,13 @@ describe('ReportCellPanel (#537)', () => {
       .find((c) => c.attributes('data-test') === 'left-parent-mode-select')!
 
     modeSelect.vm.$emit('update:modelValue', 'CELL')
-    expect(wrapper.emitted('set-left-parent')![0]).toEqual([{ mode: 'CELL', cellId: 'c-a3' }])
+    expect(wrapper.emitted('set-parent')![0]).toEqual(['left', { mode: 'CELL', cellId: 'c-a3' }])
 
     modeSelect.vm.$emit('update:modelValue', 'NONE')
-    expect(wrapper.emitted('set-left-parent')![1]).toEqual([{ mode: 'NONE' }])
+    expect(wrapper.emitted('set-parent')![1]).toEqual(['left', { mode: 'NONE' }])
 
     modeSelect.vm.$emit('update:modelValue', 'AUTO')
-    expect(wrapper.emitted('set-left-parent')![2]).toEqual([{ mode: 'AUTO' }])
+    expect(wrapper.emitted('set-parent')![2]).toEqual(['left', { mode: 'AUTO' }])
   })
 })
 
@@ -208,5 +208,96 @@ describe('text cells with parameters (#565)', () => {
   it('offers nothing to insert without parameters', () => {
     mountCellPanel({ ...templateWith({ type: 'TEXT', text: 'x' }), parameters: undefined }, at)
     expect(wrapper.find('[data-test="insert-text-parameter"]').exists()).toBe(false)
+  })
+})
+
+describe('expanding right, up parents and styles (#567)', () => {
+  const bound = { sourceId: 's1', fieldId: 110 }
+  const template: ReportTemplate = {
+    templateVersion: 1,
+    rowCount: 5,
+    columnCount: 4,
+    sources: [{ id: 's1', name: '订单', datasetId: 1, filters: [] }],
+    cells: [
+      { id: 'quarter', row: 2, column: 3, expand: 'RIGHT', content: { type: 'GROUP', sourceId: 's1', fieldId: 102, timeGrain: 'QUARTER' } },
+      { id: 'city', row: 3, column: 1, expand: 'DOWN', content: { type: 'GROUP', sourceId: 's1', fieldId: 105 } },
+      { id: 'order', row: 4, column: 1, expand: 'DOWN', content: { type: 'DETAIL', sourceId: 's1', fieldId: 101, sorts: [{ fieldId: 101, direction: 'ASC' }] } },
+      { id: 'value', row: 4, column: 2, content: { type: 'VALUE', ...bound } },
+      { id: 'sum', row: 3, column: 3, style: { numberFormat: { type: 'DECIMAL', decimals: 3 } }, content: { type: 'AGGREGATE', ...bound, aggregation: 'SUM' } },
+      { id: 'note', row: 5, column: 3, content: { type: 'TEXT', text: '注' } },
+    ],
+  }
+  const select = (test: string) =>
+    wrapper.findAllComponents({ name: 'ElSelect' }).find((c) => c.attributes('data-test') === test)!
+  const options = (test: string) =>
+    Object.fromEntries(
+      select(test)
+        .findAllComponents({ name: 'ElOption' })
+        .map((o) => [o.props('value'), !o.props('disabled')]),
+    )
+  const last = (event: string) => wrapper.emitted(event)?.at(-1)
+  const open = (id: string) => {
+    wrapper?.unmount()
+    const { row, column } = template.cells.find((c) => c.id === id)!
+    mountCellPanel(template, { row, column })
+  }
+
+  it('only a group can expand right', () => {
+    open('city')
+    expect(options('cell-expand-select')).toEqual({ DOWN: true, RIGHT: true, NONE: false })
+    select('cell-expand-select').vm.$emit('update:modelValue', 'RIGHT')
+    expect(last('set-expand')).toEqual(['RIGHT'])
+    open('order')
+    expect(options('cell-expand-select')).toEqual({ DOWN: true, RIGHT: false, NONE: false })
+  })
+
+  it('a cell follows either direction; parents of the other one are listed but cannot be chosen', () => {
+    open('sum')
+    expect(wrapper.get('[data-test="inspector-parent"]').text()).toContain('A3')
+    expect(wrapper.get('[data-test="inspector-up-parent"]').text()).toContain('C2')
+    select('up-parent-mode-select').vm.$emit('update:modelValue', 'CELL')
+    expect(last('set-parent')).toEqual(['up', { mode: 'CELL', cellId: 'quarter' }])
+
+    const cells = template.cells.map((c) => (c.id === 'sum' ? { ...c, upParent: { mode: 'CELL' as const, cellId: 'quarter' } } : c))
+    wrapper.unmount()
+    mountCellPanel({ ...template, cells }, { row: 3, column: 3 })
+    expect(options('up-parent-cell-select')).toEqual({ quarter: true, city: false, order: false })
+  })
+
+  it.each([
+    ['city', 'up', '向下扩展的格子不能有上父格，也不能放在向右扩展的块占的列里，请放到这些列以外'],
+    ['value', 'up', '明细行里的取值格不能有上父格'],
+    ['quarter', 'left', '向右扩展的格子不能有左父格，也不能放在向下扩展的块占的行里，请放到这些行以外'],
+  ])('%s cannot be given a parent along %s, and it says where to put it', (id, axis, hint) => {
+    open(id)
+    expect(options(`${axis}-parent-mode-select`)).toEqual({ AUTO: true, NONE: true, CELL: false })
+    expect(wrapper.get(`[data-test="${axis === 'up' ? 'up-' : ''}no-parent-hint"]`).text()).toContain(hint)
+    select(`${axis}-parent-mode-select`).vm.$emit('update:modelValue', 'CELL')
+    expect(wrapper.emitted('set-parent')).toBeUndefined()
+  })
+
+  it('warns when a text appears only once along the columns', () => {
+    const cells = template.cells.map((c) => (c.id === 'note' ? { ...c, upParent: { mode: 'NONE' as const } } : c))
+    mountCellPanel({ ...template, cells }, { row: 5, column: 3 })
+    expect(wrapper.get('[data-test="up-text-once-warning"]').text()).toMatch(/扩展格 C2 占的列里/)
+    expect(wrapper.find('[data-test="text-once-warning"]').exists()).toBe(false)
+  })
+
+  it('sets alignment and number format, the latter for bound cells only', async () => {
+    open('sum')
+    expect(wrapper.get('[data-test="number-format-example"]').text()).toContain('1,234.568')
+    select('cell-align-select').vm.$emit('update:modelValue', 'CENTER')
+    expect(last('set-style')).toEqual([{ align: 'CENTER' }])
+    select('cell-align-select').vm.$emit('update:modelValue', 'DEFAULT')
+    expect(last('set-style')).toEqual([{ align: null }])
+    wrapper.getComponent({ name: 'ElInputNumber' }).vm.$emit('change', 4, 3)
+    expect(last('set-style')).toEqual([{ numberFormat: { type: 'DECIMAL', decimals: 4 } }])
+    wrapper.getComponent({ name: 'ElCheckbox' }).vm.$emit('update:modelValue', false)
+    expect(last('set-style')).toEqual([{ numberFormat: { type: 'DECIMAL', decimals: 3, grouping: false } }])
+    select('number-format-select').vm.$emit('update:modelValue', 'PERCENT')
+    expect(last('set-style')).toEqual([{ numberFormat: { type: 'PERCENT' } }])
+    open('note')
+    expect(wrapper.find('[data-test="number-format-select"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="cell-align-select"]').exists()).toBe(true)
   })
 })

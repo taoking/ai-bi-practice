@@ -1,24 +1,29 @@
 // Forward-compatibility check for loaded ReportTemplate payloads (架构 §3.7, openapi.yaml `ReportTemplate`).
 // When the backend is newer than this frontend (e.g. templateVersion > 1, future content.type
-// like FORMULA, expand: RIGHT, upParent, rowSpan/columnSpan, source links, styles),
+// like FORMULA, source links, fonts and borders),
 // the designer switches to read-only mode and disables saving so unknown fields are never lost.
-// Parameters, text `parts`, filter `parameterId` and `dateOffset` are understood (#565) and checked
-// level by level: an unknown field or value inside them still means read-only.
+// What came in Sprint 2 is understood and checked level by level, an unknown field or value inside still
+// means read-only: parameters, text `parts`, filter `parameterId` and `dateOffset` (#565); `columnWidths`,
+// `upParent`, `rowSpan`, `columnSpan`, `style` and expanding `RIGHT` (#567).
 import type {
   Aggregation,
   FilterOperator,
+  ReportCell,
   ReportDateOffset,
+  ReportNumberFormatType,
   ReportParameterType,
   ReportParameterValueType,
+  ReportTextAlign,
   SortDirection,
   TimeGrain,
 } from '../api/types'
 import { isUnsafeInteger } from '../utils/exactNumber'
 import { MAX_PARAMETERS, RELATIVE_PRESETS_BY_TYPE } from './parameterValues'
+import { MAX_COLUMN_WIDTH, MAX_NUMBER_DECIMALS, MIN_COLUMN_WIDTH } from './styleLimits'
 
 export const SUPPORTED_TEMPLATE_VERSION = 1
 
-const TEMPLATE_KEYS = new Set(['templateVersion', 'rowCount', 'columnCount', 'parameters', 'sources', 'cells'])
+const TEMPLATE_KEYS = new Set(['templateVersion', 'rowCount', 'columnCount', 'parameters', 'columnWidths', 'sources', 'cells'])
 const PARAMETER_KEYS = new Set(['id', 'name', 'type', 'valueType', 'required', 'optionSource', 'defaultValue'])
 const OPTION_SOURCE_KEYS = new Set(['datasetId', 'fieldId'])
 const FIXED_DEFAULT_KEYS = new Set(['mode', 'value'])
@@ -26,7 +31,21 @@ const RELATIVE_DEFAULT_KEYS = new Set(['mode', 'preset'])
 const SOURCE_KEYS = new Set(['id', 'name', 'datasetId', 'filters'])
 const FILTER_KEYS = new Set(['fieldId', 'operator', 'values', 'parameterId', 'dateOffset'])
 const DATE_OFFSET_KEYS = new Set(['unit', 'amount'])
-const CELL_KEYS = new Set(['id', 'row', 'column', 'expand', 'leftParent', 'content'])
+const COLUMN_WIDTH_KEYS = new Set(['column', 'width'])
+const CELL_KEYS = new Set([
+  'id',
+  'row',
+  'column',
+  'rowSpan',
+  'columnSpan',
+  'expand',
+  'leftParent',
+  'upParent',
+  'style',
+  'content',
+])
+const STYLE_KEYS = new Set(['numberFormat', 'align'])
+const NUMBER_FORMAT_KEYS = new Set(['type', 'decimals', 'grouping'])
 const PARENT_KEYS = new Set(['mode', 'cellId'])
 const SORT_KEYS = new Set(['fieldId', 'direction'])
 
@@ -38,7 +57,14 @@ const DETAIL_CONTENT_KEYS = new Set(['type', 'sourceId', 'fieldId', 'sorts'])
 const VALUE_CONTENT_KEYS = new Set(['type', 'sourceId', 'fieldId'])
 const AGGREGATE_CONTENT_KEYS = new Set(['type', 'sourceId', 'fieldId', 'aggregation'])
 
-const SUPPORTED_EXPAND = new Set(['DOWN'])
+const SUPPORTED_EXPAND: ReadonlySet<string> = new Set<NonNullable<ReportCell['expand']>>(['DOWN', 'RIGHT'])
+const SUPPORTED_ALIGNS: ReadonlySet<string> = new Set<ReportTextAlign>(['LEFT', 'CENTER', 'RIGHT'])
+const SUPPORTED_NUMBER_FORMATS: ReadonlySet<string> = new Set<ReportNumberFormatType>([
+  'AUTO',
+  'INTEGER',
+  'DECIMAL',
+  'PERCENT',
+])
 const SUPPORTED_PARENT_MODES = new Set(['AUTO', 'NONE', 'CELL'])
 const SUPPORTED_CONTENT_TYPES = new Set(['TEXT', 'GROUP', 'DETAIL', 'VALUE', 'AGGREGATE'])
 const SUPPORTED_PARAMETER_TYPES: ReadonlySet<string> = new Set<ReportParameterType>([
@@ -262,14 +288,67 @@ function inspectSource(raw: unknown, index: number, reasons: string[]): void {
   }
 }
 
-function inspectLeftParent(raw: unknown, scope: string, reasons: string[]): void {
-  if (!isPlainObject(raw)) {
-    reasons.push(`${scope}的左父格结构无法识别`)
+function isIntegerBetween(value: unknown, min: number, max: number): boolean {
+  return Number.isInteger(value) && (value as number) >= min && (value as number) <= max
+}
+
+function inspectColumnWidths(raw: unknown, reasons: string[]): void {
+  if (!Array.isArray(raw)) {
+    reasons.push('模板列宽列表结构无法识别')
     return
   }
-  collectUnknownKeys(raw, PARENT_KEYS, `${scope}的左父格`, reasons)
+  raw.forEach((item: unknown, i) => {
+    const scope = `列宽 #${i + 1}`
+    if (!isPlainObject(item)) {
+      reasons.push(`${scope}结构无法识别`)
+      return
+    }
+    collectUnknownKeys(item, COLUMN_WIDTH_KEYS, scope, reasons)
+    if (!isIntegerBetween(item.column, 1, Infinity)) reasons.push(`${scope}的列号无法识别`)
+    if (!isIntegerBetween(item.width, MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH)) {
+      reasons.push(`${scope}包含不支持的宽度：${String(item.width)}`)
+    }
+  })
+}
+
+function inspectParent(raw: unknown, label: string, scope: string, reasons: string[]): void {
+  if (!isPlainObject(raw)) {
+    reasons.push(`${scope}的${label}结构无法识别`)
+    return
+  }
+  collectUnknownKeys(raw, PARENT_KEYS, `${scope}的${label}`, reasons)
   if (typeof raw.mode !== 'string' || !SUPPORTED_PARENT_MODES.has(raw.mode)) {
-    reasons.push(`${scope}包含不支持的左父格模式：${String(raw.mode)}`)
+    reasons.push(`${scope}包含不支持的${label}模式：${String(raw.mode)}`)
+  }
+}
+
+function inspectStyle(raw: unknown, scope: string, reasons: string[]): void {
+  if (!isPlainObject(raw)) {
+    reasons.push(`${scope}的样式结构无法识别`)
+    return
+  }
+  collectUnknownKeys(raw, STYLE_KEYS, `${scope}的样式`, reasons)
+  if (raw.align !== undefined && (typeof raw.align !== 'string' || !SUPPORTED_ALIGNS.has(raw.align))) {
+    reasons.push(`${scope}包含不支持的对齐方式：${String(raw.align)}`)
+  }
+  const format = raw.numberFormat
+  if (format === undefined) return
+  if (!isPlainObject(format)) {
+    reasons.push(`${scope}的数字格式结构无法识别`)
+    return
+  }
+  collectUnknownKeys(format, NUMBER_FORMAT_KEYS, `${scope}的数字格式`, reasons)
+  if (typeof format.type !== 'string' || !SUPPORTED_NUMBER_FORMATS.has(format.type)) {
+    reasons.push(`${scope}包含不支持的数字格式：${String(format.type)}`)
+  } else if (format.decimals !== undefined) {
+    if (format.type === 'AUTO' || format.type === 'INTEGER') {
+      reasons.push(`${scope}的数字格式 ${format.type} 写了小数位数`)
+    } else if (!isIntegerBetween(format.decimals, 0, MAX_NUMBER_DECIMALS)) {
+      reasons.push(`${scope}包含不支持的小数位数：${String(format.decimals)}`)
+    }
+  }
+  if (format.grouping !== undefined && typeof format.grouping !== 'boolean') {
+    reasons.push(`${scope}的千分位设置无法识别`)
   }
 }
 
@@ -338,9 +417,14 @@ function inspectCell(raw: unknown, index: number, reasons: string[]): void {
   if (raw.expand !== undefined && (typeof raw.expand !== 'string' || !SUPPORTED_EXPAND.has(raw.expand))) {
     reasons.push(`${scope}包含不支持的扩展方向：${String(raw.expand)}`)
   }
-  if (raw.leftParent !== undefined) {
-    inspectLeftParent(raw.leftParent, scope, reasons)
+  for (const [key, label] of [['rowSpan', '合并行数'], ['columnSpan', '合并列数']] as const) {
+    if (raw[key] !== undefined && !isIntegerBetween(raw[key], 1, Infinity)) {
+      reasons.push(`${scope}的${label}无法识别`)
+    }
   }
+  if (raw.leftParent !== undefined) inspectParent(raw.leftParent, '左父格', scope, reasons)
+  if (raw.upParent !== undefined) inspectParent(raw.upParent, '上父格', scope, reasons)
+  if (raw.style !== undefined) inspectStyle(raw.style, scope, reasons)
   inspectContent(raw.content, scope, reasons)
 }
 
@@ -378,6 +462,8 @@ export function inspectTemplateCompatibility(raw: unknown): TemplateCompatibilit
       raw.parameters.forEach((p, i) => inspectParameter(p, i, reasons))
     }
   }
+
+  if (raw.columnWidths !== undefined) inspectColumnWidths(raw.columnWidths, reasons)
 
   if (!Array.isArray(raw.sources)) {
     reasons.push('模板来源列表结构无法识别')

@@ -1,9 +1,12 @@
 // Verifies that `problemAdvice.ts` covers EVERY `ReportInvalidReason` and
 // `ReportDataInvalidDetails.reason` defined in `docs/03-设计/openapi.yaml` without omissions.
 import { describe, expect, it } from 'vitest'
+import type { ReportCell, ReportProblem, ReportTemplate } from '../../api/types'
+import { analyzeTemplateParents } from '../parents'
 import {
   getDataInvalidReasonAdvice,
   getInvalidReasonAdvice,
+  getProblemAdvice,
   REPORT_DATA_INVALID_REASON_ADVICE,
   REPORT_INVALID_REASON_ADVICE,
 } from '../problemAdvice'
@@ -66,5 +69,35 @@ describe('report/problemAdvice.ts parity with openapi.yaml', () => {
     const futureData = getDataInvalidReasonAdvice('KEY_COLLATION_MISMATCH')
     expect(futureData.label).toBe('KEY_COLLATION_MISMATCH')
     expect(futureData.advice.length).toBeGreaterThan(0)
+  })
+})
+
+describe('getProblemAdvice (#567)', () => {
+  const samples = import.meta.glob<{ template: ReportTemplate; expect: Omit<ReportProblem, 'path' | 'message'> }>(
+    '../../../../docs/03-设计/report-samples/invalid/*.json',
+    { eager: true, import: 'default' },
+  )
+  function adviceForSample(name: string): string {
+    const { template, expect: problem } = Object.entries(samples).find(([path]) => path.endsWith(`/${name}.json`))![1]
+    return getProblemAdvice({ path: '', message: '', ...problem }, template, analyzeTemplateParents(template)).advice
+  }
+
+  it.each([
+    ['cross-parent-down-in-right-block', 'C2 向右展开的块占 C 列，请把 C7 移到 C 列以外。'],
+    ['cross-parent-right-in-down-block', 'A3 向下展开的块占第 3 行，请把 B3 移到第 3 行以外。'],
+    ['cross-parent-explicit-up-on-down', '只能有左父格，请把它的上父格改回「自动」。'],
+    ['cross-parent-detail-value-up', '只能有左父格，请把它的上父格改回「自动」。'],
+    ['merge-crosses-block', '的合并范围包含'],
+    ['parent-required-under-right-block', '指定这个块里的上父格，或把它移到'],
+    ['parent-required', '指定这个块里的左父格，或把它移到第'],
+  ])('says where to move the cell of %s', (name, text) => {
+    expect(adviceForSample(name)).toContain(text)
+  })
+
+  it('falls back to the general advice without the other cell', () => {
+    const cell: ReportCell = { id: 'a', row: 1, column: 1, content: { type: 'TEXT', text: '' } }
+    const template: ReportTemplate = { templateVersion: 1, rowCount: 1, columnCount: 1, sources: [], cells: [cell] }
+    const problem: ReportProblem = { path: 'cells[0]', cellId: 'a', reason: 'CROSS_PARENT', message: '' }
+    expect(getProblemAdvice(problem, template, analyzeTemplateParents(template))).toEqual(getInvalidReasonAdvice('CROSS_PARENT'))
   })
 })

@@ -319,7 +319,7 @@ describe('ReportEditorView: unknown template syntax read-only mode (架构 §3.7
       ...base,
       template: {
         ...base.template,
-        columnWidths: [{ column: 1, width: 120 }],
+        page: { orientation: 'LANDSCAPE' },
         cells: [
           ...base.template.cells,
           { id: 'c-f1', row: 1, column: 4, content: { type: 'FORMULA', expression: 'C3*2' } },
@@ -330,7 +330,7 @@ describe('ReportEditorView: unknown template syntax read-only mode (架构 §3.7
     await mountRoute('/reports/21/edit')
 
     const notice = wrapper.get('[data-test="unsupported-template-notice"]')
-    expect(notice.text()).toContain('columnWidths')
+    expect(notice.text()).toContain('page')
     expect(notice.text()).toContain('FORMULA')
     expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('td[data-coord="D1"]').text()).toContain('FORMULA')
@@ -1678,5 +1678,188 @@ describe('ReportEditorView: publish and unpublish (#566)', () => {
     late(makeSavedReport({ visibility: 'UNPUBLISHED' }))
     await flushPromises()
     expect(button('editor-visibility').text()).toBe('已发布')
+  })
+})
+
+describe('ReportEditorView: crosstabs, merged cells and formats (#567)', () => {
+  const samples = import.meta.glob<{ template: ReportTemplateDetail['template'] }>(
+    '../../../../../docs/03-设计/report-samples/valid/*.json',
+    { eager: true, import: 'default' },
+  )
+  const sample = (name: string) =>
+    structuredClone(Object.entries(samples).find(([path]) => path.endsWith(`/${name}.json`))![1].template)
+  /** As stored: cells in order. */
+  const inOrder = (t: ReportTemplateDetail['template']) => ({
+    ...t,
+    cells: [...t.cells].sort((a, b) => a.row - b.row || a.column - b.column),
+  })
+  async function openSample(name: string): Promise<void> {
+    api.getReportTemplate.mockResolvedValue(makeTemplateDetail({ template: sample(name) }))
+    await mountRoute('/reports/21/edit')
+  }
+  const td = (coord: string) => wrapper.get(`td[data-coord="${coord}"]`)
+  async function click(test: string): Promise<void> {
+    await wrapper.get(`[data-test="${test}"]`).trigger('click')
+    await flushPromises()
+  }
+  async function selectRange(from: string, to: string): Promise<void> {
+    await td(from).trigger('click')
+    await td(to).trigger('click', { shiftKey: true })
+  }
+  async function saved(): Promise<ReportTemplateDetail['template']> {
+    await click('save')
+    return api.updateReport.mock.calls.at(-1)![1].template
+  }
+
+  it.each(['t2-crosstab', 't2-with-text-and-submetrics', 't2-below-category-block', 'manual-merge-and-styles', 't1-with-parameter'])(
+    'opens %s for editing and saves an unrelated edit without losing anything',
+    async (name) => {
+      await openSample(name)
+      expect(wrapper.find('[data-test="unsupported-template-notice"]').exists()).toBe(false)
+      expect(wrapper.find('[data-test="dirty-indicator"]').exists()).toBe(false)
+      await wrapper.get('input[data-test="report-name-input"]').setValue('改名')
+      expect(await saved()).toEqual(inOrder(sample(name)))
+    },
+  )
+
+  it('builds T2 from an empty report', async () => {
+    await mountRoute('/reports/new')
+    await wrapper.get('input[data-test="report-name-input"]').setValue('交叉表')
+    await click('add-source-btn')
+    findSelectByTestId(wrapper, 'new-source-dataset-select').vm.$emit('update:modelValue', 1)
+    await flushPromises()
+    await click('confirm-add-source')
+    const setCell = async (coord: string, kind: string, fieldId?: number): Promise<void> => {
+      await td(coord).trigger('click')
+      findSelectByTestId(wrapper, 'cell-kind-select').vm.$emit('update:modelValue', kind)
+      await flushPromises()
+      if (fieldId === undefined) return
+      findSelectByTestId(wrapper, 'cell-field-select').vm.$emit('update:modelValue', fieldId)
+      await flushPromises()
+    }
+    await td('A1').trigger('click')
+    await wrapper.get('input[data-test="text-editor-input"]').setValue('各区域分季度销售额')
+    await setCell('C2', 'GROUP', 102)
+    findSelectByTestId(wrapper, 'cell-expand-select').vm.$emit('update:modelValue', 'RIGHT')
+    findSelectByTestId(wrapper, 'group-time-grain-select').vm.$emit('update:modelValue', 'QUARTER')
+    await setCell('A3', 'GROUP', 104)
+    await setCell('B3', 'GROUP', 105)
+    await setCell('C3', 'AGGREGATE', 110)
+    expect(wrapper.get('[data-test="inspector-parent"]').text()).toContain('B3')
+    expect(wrapper.get('[data-test="inspector-up-parent"]').text()).toContain('C2')
+    findSelectByTestId(wrapper, 'number-format-select').vm.$emit('update:modelValue', 'DECIMAL')
+    await flushPromises()
+
+    await selectRange('A1', 'D1')
+    await click('merge-cells')
+    expect(uiMock.confirm).not.toHaveBeenCalled()
+    expect(td('A1').attributes('colspan')).toBe('4')
+    await td('A2').trigger('click')
+    wrapper.findAllComponents({ name: 'ElInputNumber' }).find((c) => c.attributes('data-test') === 'column-width-input')!.vm.$emit('change', 140)
+    await click('save')
+
+    const { template } = api.createReport.mock.calls[0][0]
+    const source = { sourceId: 's1' }
+    expect(template.columnWidths).toEqual([{ column: 1, width: 140 }])
+    expect(template.cells.map((c: object) => ({ ...c, id: undefined }))).toEqual([
+      { row: 1, column: 1, columnSpan: 4, content: { type: 'TEXT', text: '各区域分季度销售额' } },
+      { row: 2, column: 3, expand: 'RIGHT', content: { type: 'GROUP', ...source, fieldId: 102, timeGrain: 'QUARTER', direction: 'ASC' } },
+      { row: 3, column: 1, expand: 'DOWN', content: { type: 'GROUP', ...source, fieldId: 104, direction: 'ASC' } },
+      { row: 3, column: 2, expand: 'DOWN', content: { type: 'GROUP', ...source, fieldId: 105, direction: 'ASC' } },
+      { row: 3, column: 3, style: { numberFormat: { type: 'DECIMAL' } }, content: { type: 'AGGREGATE', ...source, fieldId: 110, aggregation: 'SUM' } },
+    ])
+  })
+
+  it('asks before merging away contents, resets the parents that go and splits again', async () => {
+    await mountRoute('/reports/21/edit') // A1 text, A2 group, C3 sum following A2
+    await selectRange('A1', 'B2')
+    uiMock.confirm.mockRejectedValueOnce('cancel')
+    await click('merge-cells')
+    expect(uiMock.confirm.mock.calls[0][0]).toContain('将清空 A2')
+    expect(wrapper.find('[data-test="dirty-indicator"]').exists()).toBe(false)
+
+    uiMock.confirm.mockResolvedValueOnce('confirm')
+    await click('merge-cells')
+    expect(td('A1').attributes()).toMatchObject({ rowspan: '2', colspan: '2' })
+    expect(wrapper.get('[data-test="parent-reset-notice"]').text()).toContain('父格 A2 已移除，格子 C3 的左父格')
+    const merged = await saved()
+    expect(merged.cells).toMatchObject([
+      { id: 'c-a1', rowSpan: 2, columnSpan: 2 },
+      { id: 'c-c3', leftParent: { mode: 'AUTO' } },
+    ])
+
+    await click('split-cells')
+    expect((await saved()).cells[0]).toEqual({ id: 'c-a1', row: 1, column: 1, content: { type: 'TEXT', text: '标题' } })
+  })
+
+  it('clears a selected range, asking first when more than one cell has contents', async () => {
+    await mountRoute('/reports/21/edit') // A1 text, A2 group, C3 sum following A2
+    await selectRange('B1', 'A2')
+    const cancelled = uiMock.confirm.mockRejectedValueOnce('cancel')
+    await click('clear-cell')
+    expect(cancelled.mock.calls[0][0]).toBe('将清空 A1:B2 里 A1、A2 的内容。确定清空吗？')
+    expect(wrapper.find('[data-test="dirty-indicator"]').exists()).toBe(false)
+
+    uiMock.confirm.mockResolvedValueOnce('confirm')
+    await wrapper.get('[data-test="grid-table-container"]').trigger('keydown', { key: 'Delete' })
+    await flushPromises()
+    expect(uiMock.confirm).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-test="parent-reset-notice"]').text()).toContain('父格 A2 已移除，格子 C3 的左父格')
+    expect(wrapper.get('[data-test="selected-coord"]').text()).toBe('A1:B2')
+    expect((await saved()).cells).toMatchObject([{ id: 'c-c3', leftParent: { mode: 'AUTO' } }])
+  })
+
+  it('does not ask for a single cell, nor for a range with one cell that has contents', async () => {
+    await mountRoute('/reports/21/edit')
+    await td('A2').trigger('click')
+    await click('clear-cell')
+    await selectRange('A1', 'B2')
+    await click('clear-cell')
+    expect(uiMock.confirm).not.toHaveBeenCalled()
+    expect((await saved()).cells.map((c) => c.id)).toEqual(['c-c3'])
+  })
+
+  it('keeps the range when its columns get a width', async () => {
+    await mountRoute('/reports/21/edit')
+    await selectRange('A2', 'B3')
+    wrapper.findAllComponents({ name: 'ElInputNumber' }).find((c) => c.attributes('data-test') === 'column-width-input')!.vm.$emit('change', 140)
+    await flushPromises()
+    expect(wrapper.get('[data-test="selected-coord"]').text()).toBe('A2:B3')
+    expect((await saved()).columnWidths).toEqual([{ column: 1, width: 140 }, { column: 2, width: 140 }])
+  })
+
+  it('does not merge into a template that changed while asking', async () => {
+    await mountRoute('/reports/21/edit')
+    await selectRange('A1', 'B2')
+    let confirm!: (v: string) => void
+    uiMock.confirm.mockReturnValueOnce(new Promise((resolve) => (confirm = resolve)))
+    await click('merge-cells')
+    await router.push('/reports/22/edit')
+    await flushPromises()
+    confirm('confirm')
+    await flushPromises()
+    expect(td('A1').attributes('colspan')).toBeUndefined()
+    expect(wrapper.find('[data-test="dirty-indicator"]').exists()).toBe(false)
+  })
+
+  it('marks a cell in a block of the other direction and says where to move it', async () => {
+    await openSample('t2-crosstab')
+    api.updateReport.mockRejectedValueOnce(
+      new ApiError(422, {
+        code: 'REPORT_INVALID',
+        message: 'C5 向下扩展，不能放在 C2 向右展开的列里，请移到这些列以外',
+        details: {
+          problems: [
+            { path: 'cells[12]', cellId: 'c-c5', relatedCellId: 'c-c2', reason: 'CROSS_PARENT', message: 'C5 向下扩展，不能放在 C2 向右展开的列里，请移到这些列以外' },
+          ],
+        },
+      }),
+    )
+    await td('C5').trigger('click')
+    findSelectByTestId(wrapper, 'cell-kind-select').vm.$emit('update:modelValue', 'GROUP')
+    await click('save')
+    expect(td('C5').classes()).toContain('report-design-grid__cell--error')
+    expect(td('C2').classes()).toContain('report-design-grid__cell--related-error')
+    expect(wrapper.get('[data-test="save-problem-advice"]').text()).toContain('C2 向右展开的块占 C 列，请把 C5 移到 C 列以外')
   })
 })
