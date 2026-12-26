@@ -590,8 +590,14 @@ describe('ReportView: parameters (#565)', () => {
 
     bar().vm.$emit('change', 'p-month', '2026-06')
     await flushPromises()
+    // Filled in, but not queried yet: the page says what to do next and is not "loading".
+    expect(api.renderReport).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-test="needs-parameters"]').text()).toBe('点击「查询」查看结果。')
+    expect(wrapper.get('[data-test="report-view"]').attributes('data-render-state')).toBe('needs-query')
+
     await bar().get('[data-test="param-query"]').trigger('click')
     await flushPromises()
+    expect(wrapper.find('[data-test="needs-parameters"]').exists()).toBe(false)
     expect(api.renderReport).toHaveBeenCalledWith(22, { parameters: { 'p-month': '2026-06' } }, expect.any(AbortSignal))
     expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(true)
   })
@@ -605,6 +611,34 @@ describe('ReportView: parameters (#565)', () => {
     await bar().get('[data-test="param-query"]').trigger('click')
     expect(api.renderReport).toHaveBeenCalledTimes(1)
     expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(true)
+  })
+
+  it('does not send a DECIMAL that would be rounded', async () => {
+    api.getReport.mockResolvedValue(
+      withParameters({ id: 'p-min', name: '最低金额', type: 'SINGLE_SELECT', valueType: 'DECIMAL', required: false, hasOptions: false }),
+    )
+    await mountView(22, currentUsers.VIEWER)
+    const input = bar().get('input[data-test="param-text"]')
+    await input.setValue('12345678901234567891.12')
+    await bar().get('[data-test="param-query"]').trigger('click')
+    expect(bar().get('[data-test="param-error"]').text()).toContain('超出能准确处理的范围')
+    expect(api.renderReport).toHaveBeenCalledTimes(1)
+    await input.setValue('1.50')
+    await bar().get('[data-test="param-query"]').trigger('click')
+    await flushPromises()
+    expect(api.renderReport).toHaveBeenLastCalledWith(22, { parameters: { 'p-min': 1.5 } }, expect.any(AbortSignal))
+  })
+
+  it('an aborted query leaves the old result marked as not made with the values in the bar', async () => {
+    api.getReport.mockResolvedValue(withParameters(MONTH))
+    await mountView(22, currentUsers.VIEWER)
+    api.renderReport.mockRejectedValueOnce(new DOMException('aborted', 'AbortError'))
+    bar().vm.$emit('change', 'p-month', '2026-01')
+    await flushPromises()
+    await bar().get('[data-test="param-query"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(true)
+    expect(bar().find('[data-test="param-stale"]').exists()).toBe(true)
   })
 
   it('shows a 400 at the control until that value changes', async () => {

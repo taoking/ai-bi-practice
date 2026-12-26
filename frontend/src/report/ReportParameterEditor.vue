@@ -38,6 +38,7 @@ import {
 } from './parameterValues'
 import type { ReportViewError } from './renderError'
 import ReportParameterInput from './ReportParameterInput.vue'
+import { storedNumberError } from './storedNumbers'
 import { usableReportFields, type DatasetFieldsLookup } from './templateOps'
 import { useDatasetSearch } from './useDatasetSearch'
 
@@ -183,8 +184,10 @@ const relativePreset = computed(() =>
   props.parameter.defaultValue?.mode === 'RELATIVE' ? props.parameter.defaultValue.preset : undefined,
 )
 const presets = computed(() => RELATIVE_PRESETS_BY_TYPE[props.parameter.type] ?? [])
-const fixedError = computed(() =>
-  checkParameterValue({ type: props.parameter.type, valueType: valueType.value }, fixedValue.value),
+const fixedError = computed(
+  () =>
+    checkParameterValue({ type: props.parameter.type, valueType: valueType.value }, fixedValue.value) ??
+    storedNumberError([fixedValue.value].flat(), valueType.value),
 )
 
 function presetHint(preset: ReportRelativePreset): string {

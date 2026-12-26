@@ -326,6 +326,21 @@ describe('parameters, text parts, parameterId and dateOffset (#565)', () => {
       { ...makeT1Template(), parameters: Array.from({ length: 11 }, (_, i) => ({ ...parameter, id: `p${i}` })) },
       '11 个参数',
     ],
+    [
+      'integer default that may have been rounded',
+      withParameter({ valueType: 'INTEGER', defaultValue: { mode: 'FIXED', value: JSON.parse('9007199254740993') } }),
+      '参数 #1的默认值包含超出安全范围',
+    ],
+    [
+      'the same inside a multi select default',
+      withParameter({ type: 'MULTI_SELECT', valueType: 'DECIMAL', defaultValue: { mode: 'FIXED', value: [1.5, -1e20] } }),
+      '参数 #1的默认值包含超出安全范围',
+    ],
+    [
+      'integer filter value that may have been rounded',
+      withFilter({ parameterId: undefined, operator: 'IN', values: [1, JSON.parse('9007199254740993')] }),
+      '来源 #1的筛选条件 #1包含超出安全范围',
+    ],
     ['parameterId with values', withFilter({ values: ['华东'] }), '同时写了参数和筛选值'],
     ['non-string parameterId', withFilter({ parameterId: { id: 'p1' } }), '引用的参数'],
     ['unknown offset unit', withFilter({ dateOffset: { unit: 'WEEK', amount: -1 } }), 'WEEK'],
@@ -341,6 +356,14 @@ describe('parameters, text parts, parameterId and dateOffset (#565)', () => {
     const res = inspectTemplateCompatibility(template)
     expect(res.supported).toBe(false)
     expect(res.reasons.join('\n')).toContain(reason)
+  })
+
+  it('stays editable with safe integers, fractions and digits in text', () => {
+    const values = [Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER, 12345678901234.12]
+    expect(inspectTemplateCompatibility(withFilter({ parameterId: undefined, operator: 'IN', values })).supported).toBe(true)
+    expect(
+      inspectTemplateCompatibility(withParameter({ defaultValue: { mode: 'FIXED', value: '9007199254740993' } })).supported,
+    ).toBe(true)
   })
 
   it.each(['t2-crosstab', 'manual-merge-and-styles'])('still goes read-only on sample %s (#567)', (name) => {

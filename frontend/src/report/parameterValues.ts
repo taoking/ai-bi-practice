@@ -14,6 +14,7 @@ import type {
   ScalarValue,
 } from '../api/types'
 import { MAX_LIST_VALUES, MAX_STRING_VALUE_LENGTH } from '../spec/rules'
+import { inexactNumberMessage, isNumericLiteral, parseExactNumber } from '../utils/exactNumber'
 
 /** One parameter's value as sent to the backend; `null` or `[]` = no value. */
 export type ReportParameterValue = ReportParameterValues[string]
@@ -140,10 +141,14 @@ export function effectiveValue(
   return resolveDefault(param.type, param.defaultValue, now)
 }
 
-/** Parses typed text; text of the wrong type is kept as is, so that the check below can point at it. */
+/**
+ * Parses typed text. Text of the wrong type, or a number JavaScript would change, is kept as is, so that the
+ * check below can point at it.
+ */
 export function parseTypedScalar(raw: string, valueType: ReportParameterValueType): ScalarValue | null {
   if (valueType === 'STRING') return raw === '' ? null : raw
   if (raw.trim() === '') return null
+  if (valueType === 'DECIMAL') return parseExactNumber(raw) ?? raw
   return parseSelectValueForType(raw, valueType) ?? raw
 }
 
@@ -159,7 +164,8 @@ function checkScalar(value: CellValue, valueType: ReportParameterValueType): str
         ? `“${value}”超出支持的整数范围`
         : `“${value}”不是整数`
     case 'DECIMAL':
-      return typeof value === 'number' && Number.isFinite(value) ? null : `“${value}”不是数字`
+      if (typeof value === 'number' && Number.isFinite(value)) return null
+      return isNumericLiteral(String(value)) ? inexactNumberMessage(value) : `“${value}”不是数字`
     case 'BOOLEAN':
       return typeof value === 'boolean' ? null : '请选择“是”或“否”'
   }

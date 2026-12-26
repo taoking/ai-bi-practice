@@ -171,7 +171,10 @@ export function parameterOperators(
 ): readonly FilterOperator[] {
   const byParameter = FILTER_OPERATORS_BY_PARAMETER_TYPE[param.type] ?? []
   if (!field) return byParameter
-  if (isSelectType(param.type) && field.dataType !== effectiveValueType(param, fieldsLookup)) return []
+  const fits = isSelectType(param.type)
+    ? field.dataType === effectiveValueType(param, fieldsLookup)
+    : field.dataType === 'DATE' || field.dataType === 'DATETIME' // numbers have BETWEEN and GTE too
+  if (!fits) return []
   return byParameter.filter((op) => OPERATORS_BY_TYPE[field.dataType].includes(op))
 }
 

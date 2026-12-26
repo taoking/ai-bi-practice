@@ -32,6 +32,7 @@ import {
   parametersOf,
 } from './parameterOps'
 import type { ReportViewError } from './renderError'
+import { parseStoredScalar, storedNumberError } from './storedNumbers'
 import DateOffsetInput from './DateOffsetInput.vue'
 import {
   countCellsUsingSource,
@@ -314,6 +315,10 @@ function filterParameterError(filter: ReportFilter): string | null {
     return `参数「${param.name}」的类型与字段类型不符，请改用其他参数或字段`
   }
   return null
+}
+
+function filterNumberError(filter: ReportFilter): string | null {
+  return storedNumberError(filter.values ?? [], fieldById(filter.fieldId)?.dataType)
 }
 
 function operatorOptionsFor(filter: ReportFilter): readonly FilterOperator[] {
@@ -742,9 +747,16 @@ function formatFallbackFilter(filter: ReportFilter): string {
               :field="fieldById(filter.fieldId)"
               :dataset-id="activeSource.datasetId"
               :readonly="readonly"
+              :parse="parseStoredScalar"
               @operator="(op) => onFilterOperatorChange(idx, op)"
               @values="(vals) => onFilterValuesChange(idx, vals)"
             />
+            <span
+              v-if="filterNumberError(filter)"
+              class="source-panel__error"
+              role="alert"
+              data-test="source-filter-number-error"
+            >{{ filterNumberError(filter) }}</span>
           </li>
         </ul>
 

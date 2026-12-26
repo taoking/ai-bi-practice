@@ -1437,6 +1437,78 @@ describe('ReportEditorView: report parameters (#565)', () => {
     expect(api.previewReport.mock.calls[1][0].parameters).toEqual({ 'p-month': '2026-06', 'p-region': null })
   })
 
+  it('a cancelled preview does not pass the old result off as made with the new values', async () => {
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('[data-test="preview"]').trigger('click')
+    const query = async (month: string) => {
+      bar().vm.$emit('change', 'p-month', month)
+      await flushPromises()
+      await bar().get('[data-test="param-query"]').trigger('click')
+      await flushPromises()
+    }
+    const stale = () => bar().find('[data-test="param-stale"]').exists()
+    await query('2026-06')
+    expect(stale()).toBe(false)
+
+    let answer!: (v: unknown) => void
+    api.previewReport.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+    await query('2026-07')
+    expect(stale()).toBe(false) // under way with just these values
+    await wrapper.get('[data-test="preview-cancel"]').trigger('click')
+    expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(true)
+    expect(stale()).toBe(true)
+    answer(makePreviewResult())
+    await flushPromises()
+    expect(stale()).toBe(true)
+
+    // Back to the values of the shown result: nothing to query.
+    bar().vm.$emit('change', 'p-month', '2026-06')
+    await flushPromises()
+    expect(stale()).toBe(false)
+
+    // Saving stops a preview as well.
+    api.previewReport.mockImplementationOnce(() => new Promise(() => {}))
+    await query('2026-08')
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(stale()).toBe(true)
+  })
+
+  it('neither previews nor saves a filter value or default that would be rounded', async () => {
+    api.getReportTemplate.mockResolvedValue(makeTemplateDetail())
+    await mountRoute('/reports/21/edit')
+    findSelectByTestId(wrapper, 'add-source-filter-select').vm.$emit('update:modelValue', 110)
+    await flushPromises()
+    const input = () => wrapper.get('input[data-test="filter-value-input"]')
+    await input().setValue('12345678901234567891.12')
+    await wrapper.get('[data-test="preview"]').trigger('click')
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(uiMock.warning).toHaveBeenCalledTimes(2)
+    expect(uiMock.warning.mock.calls[0][0]).toMatch(/来源「订单.*」中「.+」的筛选值“12345678901234567891\.12”超出/)
+    await input().setValue('1.50')
+
+    await wrapper.get('[data-test="add-parameter"]').trigger('click')
+    findSelectByTestId(wrapper, 'parameter-value-type').vm.$emit('update:modelValue', 'DECIMAL')
+    await flushPromises()
+    findSelectByTestId(wrapper, 'parameter-default-mode').vm.$emit('update:modelValue', 'FIXED')
+    await flushPromises()
+    const fallback = wrapper.get('[data-test="parameter-editor"] input[data-test="param-text"]')
+    await fallback.setValue('0.12345678901234567891')
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(uiMock.warning.mock.calls[2][0]).toContain('的默认值“0.12345678901234567891”超出')
+    expect(api.updateReport).not.toHaveBeenCalled()
+    expect(api.previewReport).not.toHaveBeenCalled()
+
+    await fallback.setValue('0.5')
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    const saved = api.updateReport.mock.calls[0][1].template
+    expect(saved.sources[0].filters[0].values).toEqual([1.5])
+    expect(saved.parameters[0].defaultValue).toEqual({ mode: 'FIXED', value: 0.5 })
+  })
+
   it('candidates of the preview come from the dataset field', async () => {
     await mountRoute('/reports/21/edit')
     await wrapper.get('[data-test="preview"]').trigger('click')

@@ -81,6 +81,20 @@ describe('checkParameterValue', () => {
     expect(checkParameterValue({ type: 'SINGLE_SELECT', valueType: 'BOOLEAN' }, false)).toBeNull()
   })
 
+  it.each(['1.50', '1e2', '0.1', '12345678901234.12', '-0.00', '1.'])('takes DECIMAL %s, whose value does not change', (raw) => {
+    const value = parseTypedScalar(raw, 'DECIMAL')
+    expect(value).toBe(Number(raw) || 0)
+    expect(checkParameterValue({ type: 'SINGLE_SELECT', valueType: 'DECIMAL' }, value)).toBeNull()
+  })
+
+  it.each(['12345678901234567891.12', '0.12345678901234567891', '1e999'])('refuses DECIMAL %s instead of rounding it', (raw) => {
+    const value = parseTypedScalar(raw, 'DECIMAL')
+    expect(value).toBe(raw)
+    const message = `“${raw}”超出能准确处理的范围，请减少位数`
+    expect(checkParameterValue({ type: 'SINGLE_SELECT', valueType: 'DECIMAL' }, value)).toBe(message)
+    expect(checkParameterValue({ type: 'MULTI_SELECT', valueType: 'DECIMAL' }, [1.5, value])).toBe(message)
+  })
+
   it('checks date ranges and months', () => {
     const range = { type: 'DATE_RANGE' } as const
     expect(checkParameterValue(range, ['2026-06-01', null])).toBeNull()

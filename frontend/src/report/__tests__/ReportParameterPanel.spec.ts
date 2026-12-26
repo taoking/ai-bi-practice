@@ -128,6 +128,21 @@ describe('ReportParameterPanel', () => {
     expect(wrapper.find('[data-test="param-input"]').exists()).toBe(false)
   })
 
+  it('points out a fixed default that cannot be stored exactly', async () => {
+    mountPanel({ ...SINGLE, valueType: 'DECIMAL' })
+    await choose('parameter-default-mode', 'FIXED')
+    const input = wrapper.get<HTMLInputElement>('input[data-test="param-text"]')
+    // 1e20 is exact, but the template would open read-only afterwards (compatibility.ts).
+    for (const raw of ['12345678901234567891.12', '1e20']) {
+      await input.setValue(raw)
+      expect(wrapper.get('[data-test="parameter-default-error"]').text()).toContain('超出能准确处理的范围')
+      expect(input.element.value).toBe(raw)
+    }
+    await input.setValue('1e2')
+    expect(wrapper.find('[data-test="parameter-default-error"]').exists()).toBe(false)
+    expect(current().defaultValue).toEqual({ mode: 'FIXED', value: 100 })
+  })
+
   it('offers relative defaults for dates only, with the presets of the type', async () => {
     mountPanel(SINGLE)
     const modes = () =>

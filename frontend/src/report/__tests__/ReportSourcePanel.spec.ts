@@ -372,3 +372,63 @@ describe('filters that take their value from a parameter (#565)', () => {
     expect(wrapper.get('[data-test="source-filter-parameter-error"]').text()).toContain('不存在')
   })
 })
+
+describe('numbers in fixed filters (#565)', () => {
+  const FIELDS = [...SALES_DATASET.fields, { ...SALES_DATASET.fields[2], id: 112, displayName: '数量', dataType: 'INTEGER' as const }]
+  const withFilter = (filter: ReportFilter, parameters?: ReportTemplate['parameters']): ReportTemplate => ({
+    templateVersion: 1,
+    rowCount: 1,
+    columnCount: 1,
+    ...(parameters ? { parameters } : {}),
+    sources: [{ id: 's1', name: '订单', datasetId: 1, filters: [filter] }],
+    cells: [],
+  })
+  const datasetsById = new Map([[1, { ...SALES_DATASET, fields: FIELDS }]])
+  const lastValues = () => (wrapper.emitted('update-filters')?.at(-1)?.[1] as ReportFilter[])[0].values
+  /** Types, then hands the result back like the page does. */
+  async function type(testId: string, raw: string): Promise<void> {
+    await wrapper.get(`input[data-test="${testId}"]`).setValue(raw)
+    await wrapper.setProps({ template: withFilter((wrapper.emitted('update-filters')!.at(-1)![1] as ReportFilter[])[0]) })
+  }
+  const error = () => wrapper.find('[data-test="source-filter-number-error"]')
+
+  it('keeps a number that would be rounded as text and points it out; equal spellings are fine', async () => {
+    mountPanel(withFilter({ fieldId: 110, operator: 'EQ', values: [] }), { datasetsById })
+    await type('filter-value-input', '12345678901234567891.12')
+    expect(lastValues()).toEqual(['12345678901234567891.12'])
+    expect(error().text()).toBe('“12345678901234567891.12”超出能准确处理的范围，请减少位数')
+    for (const [raw, value] of [['1.50', 1.5], ['1e2', 100]] as const) {
+      await type('filter-value-input', raw)
+      expect(lastValues()).toEqual([value])
+      expect(error().exists()).toBe(false)
+      expect(wrapper.get<HTMLInputElement>('input[data-test="filter-value-input"]').element.value).toBe(raw)
+    }
+    // Exact, but such a template would open read-only.
+    await type('filter-value-input', '1e20')
+    expect(error().exists()).toBe(true)
+  })
+
+  it('checks both ends of a range and every item of a list, integers too', async () => {
+    mountPanel(withFilter({ fieldId: 110, operator: 'BETWEEN', values: [1, 2] }), { datasetsById })
+    await type('filter-between-end', '0.12345678901234567891')
+    expect(lastValues()).toEqual([1, '0.12345678901234567891'])
+    expect(error().exists()).toBe(true)
+    wrapper.unmount()
+    mountPanel(withFilter({ fieldId: 112, operator: 'IN', values: [] }), { datasetsById })
+    await type('filter-list-input', '1, 9007199254740993,')
+    expect(lastValues()).toEqual([1, '9007199254740993'])
+    expect(error().text()).toContain('9007199254740993')
+    expect(wrapper.get<HTMLInputElement>('input[data-test="filter-list-input"]').element.value).toBe('1, 9007199254740993,')
+  })
+
+  it('marks a numeric field whose parameter has become a month, and does not offer it elsewhere', () => {
+    const month: ReportTemplate['parameters'] = [{ id: 'p1', name: '数量', type: 'MONTH' }]
+    mountPanel(withFilter({ fieldId: 112, operator: 'GTE', parameterId: 'p1' }, month), { datasetsById })
+    expect(wrapper.get('[data-test="source-filter-parameter-error"]').text()).toContain('类型与字段类型不符')
+    wrapper.unmount()
+    mountPanel(withFilter({ fieldId: 112, operator: 'GTE', values: [] }, month), { datasetsById })
+    expect(wrapper.findAll('[data-test="source-filter-parameter-option"]')).toHaveLength(0)
+    const select = wrapper.findAllComponents({ name: 'ElSelect' }).find((c) => c.attributes('data-test') === 'source-filter-parameter')!
+    expect(select.findAllComponents({ name: 'ElOption' }).map((o) => o.props('value'))).toEqual([''])
+  })
+})

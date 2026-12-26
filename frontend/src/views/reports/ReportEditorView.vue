@@ -78,6 +78,7 @@ import ReportParameterBar from '../../report/ReportParameterBar.vue'
 import ReportParameterPanel from '../../report/ReportParameterPanel.vue'
 import ReportPreviewPanel from '../../report/ReportPreviewPanel.vue'
 import ReportSourcePanel from '../../report/ReportSourcePanel.vue'
+import { templateNumberError } from '../../report/storedNumbers'
 import {
   addSource,
   changeSourceDataset,
@@ -376,11 +377,13 @@ const previewParameterList = computed(() =>
   parametersOf(template.value).map((p) => toParameterSummary(p, fieldsLookup)),
 )
 const previewParams = useReportParameters(() => previewParameterList.value)
-/** `requestKey` of the shown preview, or of the one under way. */
-const previewQueriedKey = ref<string | null>(null)
-const previewParamsStale = computed(
-  () => (previewResult.value !== null || previewing.value) && previewQueriedKey.value !== previewParams.requestKey.value,
-)
+/** `requestKey` of the shown preview, and of the one under way: a cancelled one leaves the former as it was. */
+const previewResultKey = ref<string | null>(null)
+const previewPendingKey = ref<string | null>(null)
+const previewParamsStale = computed(() => {
+  if (previewing.value) return previewPendingKey.value !== previewParams.requestKey.value
+  return previewResult.value !== null && previewResultKey.value !== previewParams.requestKey.value
+})
 
 // A value entered for a parameter that is gone, or that now has another type, means nothing any more.
 watch(previewParameterList, (next, prev) => {
@@ -417,12 +420,20 @@ function resetPreviewState(): void {
   previewResult.value = null
   previewError.value = null
   previewStale.value = false
-  previewQueriedKey.value = null
+  previewResultKey.value = null
+  previewPendingKey.value = null
   previewParams.reset()
 }
 
+/** The control shows the same message; this one says why nothing happens. */
+function refuseInexactNumbers(): boolean {
+  const message = templateNumberError(template.value, fieldsLookup)
+  if (message) ElMessage.warning(message)
+  return message !== null
+}
+
 async function runPreview(): Promise<void> {
-  if (!canRunPreview.value) return
+  if (!canRunPreview.value || refuseInexactNumbers()) return
   previewVisible.value = true
   // The panel asks for what is missing; nothing is sent until then.
   if (!previewParams.prepareQuery()) return
@@ -433,12 +444,14 @@ async function runPreview(): Promise<void> {
 
   previewing.value = true
   previewError.value = null
-  previewQueriedKey.value = previewParams.requestKey.value
+  const requestKey = previewParams.requestKey.value
+  previewPendingKey.value = requestKey
   try {
     const canonical = canonicalizeTemplate(template.value)
     const rendered = await previewReport({ template: canonical, ...previewParams.requestBody() }, c.signal)
     if (disposed || seq !== previewSeq || previewController !== c) return
     previewResult.value = rendered
+    previewResultKey.value = requestKey
     previewStale.value = false
   } catch (e) {
     if (disposed || seq !== previewSeq || previewController !== c) return
@@ -829,7 +842,7 @@ function coordOfCellId(cellId: string | undefined): string | null {
 // ---- Save & navigation ----
 
 async function save(): Promise<void> {
-  if (!canSubmitSave.value) return
+  if (!canSubmitSave.value || refuseInexactNumbers()) return
   if (previewing.value) {
     previewSeq += 1
     previewController?.abort()

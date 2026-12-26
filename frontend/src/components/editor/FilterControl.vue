@@ -35,8 +35,11 @@ const props = withDefaults(
     /** Dataset ID for fetching string `IN`/`NOT_IN` candidate values (US-35). */
     datasetId?: number
     readonly?: boolean
+    /** Turns typed text into a value; reports pass one that refuses to round numbers (#565). */
+    parse?: (raw: string, dataType: DataType) => ScalarValue | null
   }>(),
-  { field: undefined, datasetId: undefined, readonly: false },
+  // A function prop's default is the function itself, not a factory.
+  { field: undefined, datasetId: undefined, readonly: false, parse: parseScalarInput },
 )
 
 const emit = defineEmits<{
@@ -238,14 +241,14 @@ watch(
   () => [props.filter.fieldId, props.filter.operator, values.value, dataType.value] as const,
   ([fieldId, , vals, type], old) => {
     const fieldChanged = old !== undefined && fieldId !== old[0]
-    const parsedSingle = parseScalarInput(singleDraft.value, type)
+    const parsedSingle = props.parse(singleDraft.value, type)
     if (fieldChanged || !sameValues(parsedSingle === null ? [] : [parsedSingle], vals)) {
       singleDraft.value = formatScalarValue(vals[0])
     }
-    if (fieldChanged || !sameValues(parseListInput(listDraft.value, type), vals)) {
+    if (fieldChanged || !sameValues(parseListInput(listDraft.value, type, props.parse), vals)) {
       listDraft.value = formatListValues(vals)
     }
-    if (fieldChanged || !sameValues(parseBetweenInputs(betweenStartDraft.value, betweenEndDraft.value, type), vals)) {
+    if (fieldChanged || !sameValues(parseBetweenInputs(betweenStartDraft.value, betweenEndDraft.value, type, props.parse), vals)) {
       betweenStartDraft.value = formatScalarValue(vals[0])
       betweenEndDraft.value = formatScalarValue(vals[1])
     }
@@ -254,19 +257,19 @@ watch(
 
 function onSingleInput(raw: string): void {
   singleDraft.value = raw
-  const parsed = parseScalarInput(raw, dataType.value)
+  const parsed = props.parse(raw, dataType.value)
   emit('values', parsed === null ? [] : [parsed])
 }
 
 function onListInput(raw: string): void {
   listDraft.value = raw
-  emit('values', parseListInput(raw, dataType.value))
+  emit('values', parseListInput(raw, dataType.value, props.parse))
 }
 
 function onBetweenInput(which: 'start' | 'end', raw: string): void {
   if (which === 'start') betweenStartDraft.value = raw
   else betweenEndDraft.value = raw
-  emit('values', parseBetweenInputs(betweenStartDraft.value, betweenEndDraft.value, dataType.value))
+  emit('values', parseBetweenInputs(betweenStartDraft.value, betweenEndDraft.value, dataType.value, props.parse))
 }
 
 function onBooleanChange(v: boolean | '' | undefined): void {
@@ -280,7 +283,7 @@ function onDateSingleChange(v: string | null): void {
 function onDateBetweenChange(which: 'start' | 'end', v: string | null): void {
   if (which === 'start') betweenStartDraft.value = v ?? ''
   else betweenEndDraft.value = v ?? ''
-  emit('values', parseBetweenInputs(betweenStartDraft.value, betweenEndDraft.value, dataType.value))
+  emit('values', parseBetweenInputs(betweenStartDraft.value, betweenEndDraft.value, dataType.value, props.parse))
 }
 
 const isNumeric = computed(() => dataType.value === 'INTEGER' || dataType.value === 'DECIMAL')

@@ -13,6 +13,7 @@ import type {
   SortDirection,
   TimeGrain,
 } from '../api/types'
+import { isUnsafeInteger } from '../utils/exactNumber'
 import { MAX_PARAMETERS, RELATIVE_PRESETS_BY_TYPE } from './parameterValues'
 
 export const SUPPORTED_TEMPLATE_VERSION = 1
@@ -104,6 +105,16 @@ function isScalarValue(value: unknown): boolean {
   return typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))
 }
 
+/**
+ * An integer beyond the safe range may have been rounded by `JSON.parse` already; saving would write the
+ * rounded value. The original text is gone, so a value that happens to be exact goes read-only as well.
+ */
+function inspectNumbers(values: readonly unknown[], scope: string, reasons: string[]): void {
+  if (values.some(isUnsafeInteger)) {
+    reasons.push(`${scope}包含超出安全范围（±${Number.MAX_SAFE_INTEGER}）的整数，在这里保存可能改变它的值`)
+  }
+}
+
 function inspectFilter(raw: unknown, path: string, reasons: string[]): void {
   if (!isPlainObject(raw)) {
     reasons.push(`${path}结构无法识别`)
@@ -118,6 +129,8 @@ function inspectFilter(raw: unknown, path: string, reasons: string[]): void {
       reasons.push(`${path}的筛选值列表结构无法识别`)
     } else if (raw.values.some((v) => !isScalarValue(v))) {
       reasons.push(`${path}包含不支持的筛选值写法`)
+    } else {
+      inspectNumbers(raw.values, path, reasons)
     }
   }
   if (raw.parameterId !== undefined) {
@@ -167,6 +180,7 @@ function inspectParameterDefault(raw: unknown, type: ReportParameterType, scope:
   if (raw.mode === 'FIXED') {
     collectUnknownKeys(raw, FIXED_DEFAULT_KEYS, `${scope}的默认值`, reasons)
     if (!isFixedDefaultShape(type, raw.value)) reasons.push(`${scope}包含不支持的默认值写法`)
+    inspectNumbers([raw.value].flat(), `${scope}的默认值`, reasons)
   } else if (raw.mode === 'RELATIVE') {
     collectUnknownKeys(raw, RELATIVE_DEFAULT_KEYS, `${scope}的默认值`, reasons)
     if (!(RELATIVE_PRESETS_BY_TYPE[type] as readonly unknown[]).includes(raw.preset)) {

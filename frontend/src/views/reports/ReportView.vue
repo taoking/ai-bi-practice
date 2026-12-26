@@ -41,8 +41,9 @@ const renderError = ref<ReportViewError | null>(null)
 const deleting = ref(false)
 
 const params = useReportParameters(() => report.value?.parameters ?? [])
-/** `params.requestKey` of the shown result, or of the request under way. */
-const queriedKey = ref<string | null>(null)
+/** `params.requestKey` of the shown result, and of the request under way: only a success replaces the former. */
+const resultKey = ref<string | null>(null)
+const pendingKey = ref<string | null>(null)
 
 let metaController: AbortController | null = null
 let renderController: AbortController | null = null
@@ -51,16 +52,17 @@ let disposed = false
 const canEdit = computed(() => report.value !== null && auth.can('report.edit', report.value))
 const canDelete = computed(() => report.value !== null && auth.can('report.delete', report.value))
 
-const bodyState = computed<'loading' | 'error' | 'needs-parameters' | 'ready'>(() => {
+const bodyState = computed<'loading' | 'error' | 'needs-parameters' | 'needs-query' | 'ready'>(() => {
   if (loadingMeta.value || loadingResult.value) return 'loading'
   if (metaError.value || renderError.value) return 'error'
-  if (needsParameters.value) return 'needs-parameters'
+  if (awaitingQuery.value) return params.canQuery.value ? 'needs-query' : 'needs-parameters'
   return result.value ? 'ready' : 'loading'
 })
 
-/** Nothing has been fetched because a required parameter is empty or a value has the wrong format. */
-const needsParameters = computed(
-  () => !loadingResult.value && !renderError.value && !result.value && !params.canQuery.value,
+/** Nothing has been fetched yet: a required parameter was empty when the page opened. It waits for "查询". */
+const awaitingQuery = computed(
+  () =>
+    (report.value?.parameters ?? []).length > 0 && !loadingResult.value && !renderError.value && !result.value,
 )
 const missingNames = computed(() => params.missing.value.map((p) => `「${p.name}」`).join('、'))
 
@@ -68,9 +70,10 @@ const missingNames = computed(() => params.missing.value.map((p) => `「${p.name
 const showParameterBar = computed(
   () => !['not-granted', 'not-published', 'not-found'].includes(renderError.value?.kind ?? ''),
 )
-const parametersStale = computed(
-  () => (result.value !== null || loadingResult.value) && queriedKey.value !== params.requestKey.value,
-)
+const parametersStale = computed(() => {
+  if (loadingResult.value) return pendingKey.value !== params.requestKey.value
+  return result.value !== null && resultKey.value !== params.requestKey.value
+})
 /** Backend messages about parameters that are not in the bar: the report was changed after this page was opened. */
 const unknownParameterErrors = computed(() => {
   const known = new Set((report.value?.parameters ?? []).map((p) => p.id))
@@ -98,11 +101,13 @@ async function fetchResult(id: number): Promise<void> {
   renderController = c
   loadingResult.value = true
   renderError.value = null
-  queriedKey.value = params.requestKey.value
+  const requestKey = params.requestKey.value
+  pendingKey.value = requestKey
   try {
     const rendered = await renderReport(id, params.requestBody(), c.signal)
     if (disposed || renderController !== c) return
     result.value = rendered
+    resultKey.value = requestKey
   } catch (e) {
     if (disposed || renderController !== c) return
     if (isAbortError(e)) return
@@ -124,7 +129,8 @@ async function load(): Promise<void> {
   result.value = null
   metaError.value = null
   renderError.value = null
-  queriedKey.value = null
+  resultKey.value = null
+  pendingKey.value = null
   params.reset()
 
   const id = props.reportId
@@ -377,12 +383,15 @@ async function remove(): Promise<void> {
         </div>
 
         <p
-          v-else-if="needsParameters"
+          v-else-if="awaitingQuery"
           class="report-view__loading"
           data-test="needs-parameters"
         >
           <template v-if="missingNames">
             请先填写必填参数{{ missingNames }}，再点击「查询」。
+          </template>
+          <template v-else-if="params.canQuery.value">
+            点击「查询」查看结果。
           </template>
           <template v-else>
             请改正参数后点击「查询」。

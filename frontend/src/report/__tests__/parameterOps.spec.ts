@@ -26,7 +26,7 @@ const field = (id: number, dataType: DatasetField['dataType'], displayName: stri
   ordinal: id,
   hidden: false,
 })
-const FIELDS = [field(102, 'DATE', '日期'), field(104, 'STRING', '区域'), field(108, 'INTEGER', '数量'), field(109, 'BOOLEAN', '有效')]
+const FIELDS = [field(102, 'DATE', '日期'), field(104, 'STRING', '区域'), field(108, 'INTEGER', '数量'), field(109, 'BOOLEAN', '有效'), field(110, 'DECIMAL', '金额'), field(103, 'DATETIME', '下单时间')]
 const lookup = (id: number) => (id === 1 ? FIELDS : undefined)
 const SEL = { row: 1, column: 1 }
 
@@ -159,6 +159,15 @@ describe('updateParameter', () => {
     expect(toMulti.template.parameters?.[1]).not.toHaveProperty('defaultValue')
   })
 
+  it.each(['MONTH', 'DATE_RANGE'] as const)('an integer parameter turned into %s: filters on numbers stay and are reported', (type) => {
+    const t = template()
+    t.parameters = [{ id: 'p-qty', name: '数量', type: 'SINGLE_SELECT', valueType: 'INTEGER' }]
+    t.sources[0].filters = [{ fieldId: 108, operator: 'GTE', parameterId: 'p-qty' }]
+    const res = updateParameter(t, 'p-qty', { type }, SEL, lookup)
+    expect(res.template.sources[0].filters).toEqual([{ fieldId: 108, operator: 'GTE', parameterId: 'p-qty' }])
+    expect(res.notice).toBe('有 1 条引用「数量」的筛选条件与新类型不符，请在「数据来源」中修改')
+  })
+
   it('a boolean parameter turned into a multi select loses its boolean options', () => {
     const t = template()
     t.parameters = [
@@ -213,7 +222,14 @@ describe('filters with a parameter', () => {
     [{ ...REGION, type: 'MULTI_SELECT' }, 104, ['IN', 'NOT_IN']],
     [MONTH, 102, ['BETWEEN', 'GTE', 'LTE', 'GT', 'LT']],
     [MONTH, 104, []],
+    [MONTH, 103, ['BETWEEN', 'GTE', 'LTE', 'GT', 'LT']],
     [{ ...MONTH, type: 'DATE_RANGE' }, 102, ['BETWEEN']],
+    [{ ...MONTH, type: 'DATE_RANGE' }, 103, ['BETWEEN']],
+    // Numeric fields have BETWEEN and comparisons too, but not with dates.
+    [MONTH, 108, []],
+    [MONTH, 110, []],
+    [{ ...MONTH, type: 'DATE_RANGE' }, 108, []],
+    [{ ...MONTH, type: 'DATE_RANGE' }, 110, []],
   ])('operators of %o on field %i', (param, fieldId, expected) => {
     expect(parameterOperators(param, FIELDS.find((f) => f.id === fieldId), lookup)).toEqual(expected)
   })
