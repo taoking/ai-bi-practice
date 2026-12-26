@@ -16,7 +16,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * The form a template is stored in (数据模型 §3.15): defaults written out, parameter and source names trimmed, cells by
  * row and column. Default parents stay {@code AUTO}, they change with the template. Empty lists are filled in by the
- * parser already.
+ * parser already. What came after Sprint 1 is left out where it says nothing, see {@link ReportTemplate}.
  */
 public final class TemplateNormalizer {
 
@@ -47,8 +47,11 @@ public final class TemplateNormalizer {
                 .sorted(Comparator.comparingInt(ReportTemplate.Cell::row)
                         .thenComparingInt(ReportTemplate.Cell::column))
                 .toList();
+        List<ReportTemplate.ColumnWidth> columnWidths = template.columnWidths().stream()
+                .sorted(Comparator.comparingInt(ReportTemplate.ColumnWidth::column))
+                .toList();
         ReportTemplate normalized = new ReportTemplate(template.templateVersion(), template.rowCount(),
-                template.columnCount(), parameters, sources, cells);
+                template.columnCount(), parameters, columnWidths, sources, cells);
         if (bytes(normalized) > MAX_BYTES) {
             throw ReportTooLargeDetails.exception(Limit.TEMPLATE_BYTES, MAX_BYTES,
                     "报表模板超过 512 KB，请减少格子、文字或筛选值");
@@ -67,12 +70,29 @@ public final class TemplateNormalizer {
     }
 
     private static ReportTemplate.Cell normalize(ReportTemplate.Cell cell) {
-        ReportTemplate.Parent parent = cell.leftParent() == null ? ReportTemplate.Parent.AUTO : cell.leftParent();
+        ReportTemplate.Parent leftParent = cell.leftParent() == null ? ReportTemplate.Parent.AUTO : cell.leftParent();
+        ReportTemplate.Parent upParent = ReportTemplate.Parent.AUTO.equals(cell.upParent()) ? null : cell.upParent();
         ReportTemplate.Content content = cell.content();
         if (content instanceof ReportTemplate.Group group && group.direction() == null) {
             content = new ReportTemplate.Group(group.sourceId(), group.fieldId(), group.timeGrain(), SortDirection.ASC);
         }
-        return new ReportTemplate.Cell(cell.id(), cell.row(), cell.column(), cell.expand(), parent, content);
+        return new ReportTemplate.Cell(cell.id(), cell.row(), cell.column(), normalizeSpan(cell.rowSpan()),
+                normalizeSpan(cell.columnSpan()), cell.expand(), leftParent, upParent, normalize(cell.style()), content);
+    }
+
+    private static Integer normalizeSpan(Integer span) {
+        return span == null || span == 1 ? null : span;
+    }
+
+    private static ReportTemplate.CellStyle normalize(ReportTemplate.CellStyle style) {
+        if (style == null) {
+            return null;
+        }
+        ReportTemplate.NumberFormat format = style.numberFormat();
+        if (format != null && format.type() == ReportTemplate.NumberFormatType.AUTO) {
+            format = null;
+        }
+        return format == null && style.align() == null ? null : new ReportTemplate.CellStyle(format, style.align());
     }
 
     static long bytes(ReportTemplate template) {

@@ -16,7 +16,7 @@ final class ResultTextBudget {
     private long used;
 
     /** @throws org.aibi.common.error.ApiException 422 {@code REPORT_TOO_LARGE} when the sum exceeds {@link #MAX} */
-    void add(int length) {
+    void add(long length) {
         used += length;
         if (used > MAX) {
             throw ReportTooLargeDetails.exception(Limit.RESULT_TEXT_LENGTH, MAX,

@@ -11,6 +11,8 @@ import java.util.Objects;
 import org.aibi.common.type.DataType;
 import org.aibi.query.result.RowsSerializer;
 import org.aibi.query.result.TimeGrain;
+import org.aibi.report.template.ReportTemplate.NumberFormat;
+import org.aibi.report.template.ReportTemplate.TextAlign;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 
@@ -121,25 +123,6 @@ public record ReportResult(
         public Style(DataType dataType, TimeGrain timeGrain) {
             this(dataType, timeGrain, null, null);
         }
-    }
-
-    /** openapi {@code ReportNumberFormatType}. */
-    public enum NumberFormatType {
-        AUTO, INTEGER, DECIMAL, PERCENT
-    }
-
-    /** openapi {@code ReportNumberFormat}. */
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record NumberFormat(NumberFormatType type, Integer decimals, Boolean grouping) {
-
-        public NumberFormat {
-            Objects.requireNonNull(type, "type");
-        }
-    }
-
-    /** openapi {@code ReportTextAlign}. */
-    public enum TextAlign {
-        LEFT, CENTER, RIGHT
     }
 
     /** openapi {@code ReportNotice}. */

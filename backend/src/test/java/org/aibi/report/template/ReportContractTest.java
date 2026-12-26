@@ -11,8 +11,7 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 import org.aibi.report.render.ReportDataInvalidDetails;
-import org.aibi.report.render.ReportResult;
-import org.aibi.report.render.VerticalLayout;
+import org.aibi.report.render.ReportLayout;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.yaml.snakeyaml.LoaderOptions;
@@ -43,9 +42,11 @@ class ReportContractTest {
                 .isEqualTo(at(schemas, "ReportInvalidReason").get("enum"));
         assertThat(names(ReportDataInvalidDetails.Reason.values()))
                 .isEqualTo(at(schemas, "ReportDataInvalidDetails", "properties", "reason").get("enum"));
-        assertThat(names(ReportResult.NumberFormatType.values()))
+        assertThat(names(ReportTemplate.NumberFormatType.values()))
                 .isEqualTo(at(schemas, "ReportNumberFormatType").get("enum"));
-        assertThat(names(ReportResult.TextAlign.values()))
+        assertThat(names(ReportTemplate.Expand.values()))
+                .isEqualTo(at(schemas, "ReportCell", "properties", "expand").get("enum"));
+        assertThat(names(ReportTemplate.TextAlign.values()))
                 .isEqualTo(at(schemas, "ReportTextAlign").get("enum"));
         assertThat(names(ReportTemplate.ParameterType.values()))
                 .isEqualTo(at(schemas, "ReportParameterType").get("enum"));
@@ -67,9 +68,18 @@ class ReportContractTest {
         assertThat(at(template, "columnCount")).containsEntry("maximum", TemplateParser.MAX_COLUMNS);
         assertThat(at(template, "cells")).containsEntry("maxItems", TemplateParser.MAX_CELLS);
         assertThat(at(template, "parameters")).containsEntry("maxItems", TemplateParser.MAX_PARAMETERS);
+        assertThat(at(template, "columnWidths")).containsEntry("maxItems", TemplateParser.MAX_COLUMNS);
+        assertThat(at(schemas, "ReportColumnWidth", "properties", "width"))
+                .containsEntry("minimum", ReportTemplate.ColumnWidth.MIN_WIDTH)
+                .containsEntry("maximum", ReportTemplate.ColumnWidth.MAX_WIDTH);
+        assertThat(at(schemas, "ReportCell", "properties", "rowSpan")).containsEntry("maximum", TemplateParser.MAX_ROWS);
+        assertThat(at(schemas, "ReportCell", "properties", "columnSpan"))
+                .containsEntry("maximum", TemplateParser.MAX_COLUMNS);
+        assertThat(at(schemas, "ReportNumberFormat", "properties", "decimals"))
+                .containsEntry("maximum", ReportTemplate.NumberFormat.MAX_DECIMALS);
         assertThat(at(schemas, "ReportInvalidDetails", "properties", "problems"))
                 .containsEntry("maxItems", ReportInvalidDetails.MAX_PROBLEMS);
-        assertThat(VerticalLayout.MAX_RESULT_COLUMNS).isEqualTo(200);
+        assertThat(ReportLayout.MAX_RESULT_COLUMNS).isEqualTo(200);
     }
 
     @Test

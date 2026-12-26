@@ -24,14 +24,10 @@ import org.junit.jupiter.params.provider.MethodSource;
 /** Unit tests for {@link QueryPlan} against {@code report-samples/valid} and edge cases (架构 §2.15.4). */
 class QueryPlanTest {
 
-    private static final int SUPPORTED_SPRINT = 1;
     private static final Map<Long, DatasetLookup.Dataset> DATASETS = Templates.fixtureDatasets();
 
     static List<Sample> validSamples() {
-        return Templates.samples("valid").stream()
-                .filter(s -> s.availableFrom() <= SUPPORTED_SPRINT
-                        || s.name().equals("valid/parameter-date-offset.json"))
-                .toList();
+        return Templates.samples("valid", 2);
     }
 
     @ParameterizedTest
@@ -93,7 +89,7 @@ class QueryPlanTest {
     void refusesUnresolvedParameterFilters() {
         ReportTemplate template = new ReportTemplate(1, 1, 1,
                 List.of(new ReportTemplate.Parameter("p1", "区域", ReportTemplate.ParameterType.SINGLE_SELECT,
-                        ReportTemplate.ParameterValueType.STRING, false, null, null)),
+                        ReportTemplate.ParameterValueType.STRING, false, null, null)), List.of(),
                 List.of(new ReportTemplate.Source("s1", "订单", 1L, List.of(
                         new ReportTemplate.Filter(104, FilterOperator.EQ, List.of("华东"), null, null),
                         new ReportTemplate.Filter(104, FilterOperator.EQ, List.of(), "p1", null)))),

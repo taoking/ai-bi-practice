@@ -64,6 +64,7 @@ class TemplateUsageTest {
                                 new ReportTemplate.OptionSource(9, 99), null),
                         new ReportTemplate.Parameter("p3", "月份", ReportTemplate.ParameterType.MONTH,
                                 null, false, null, null)),
+                List.of(),
                 List.of(new ReportTemplate.Source("s1", "订单", 9, List.of())),
                 List.of());
 

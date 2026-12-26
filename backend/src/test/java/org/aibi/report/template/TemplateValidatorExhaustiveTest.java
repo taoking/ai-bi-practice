@@ -4,13 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.EnumMap;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.Random;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
@@ -18,7 +17,6 @@ import org.aibi.query.result.Aggregation;
 import org.aibi.query.spec.SortDirection;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.template.ReportTemplate.Aggregate;
-import org.aibi.report.template.ReportTemplate.Bound;
 import org.aibi.report.template.ReportTemplate.Cell;
 import org.aibi.report.template.ReportTemplate.Content;
 import org.aibi.report.template.ReportTemplate.Detail;
@@ -33,675 +31,553 @@ import org.aibi.report.template.ReportTemplate.Value;
 import org.junit.jupiter.api.Test;
 
 /**
- * Exhaustive verification required by CR-008 §3.4 and #533:
+ * Exhaustive verification of steps 5 to 7 required by CR-008 §3.4:
  * <ol>
- *   <li>Every (content × expand direction × vertical parent) combination against the CR §3.4 matrix.</li>
- *   <li>Enumeration of 1 to 3 cells on a 3 × 3 grid (including text-cell default left parents), checking every refusal's
- *       reason codes / {@code cellId} / {@code relatedCellId} against an independent oracle AND simulating vertical
- *       expansion on every accepted template to confirm zero cell collisions and exact copy counts.</li>
+ *   <li>Every (content × expand direction × parent) combination against the matrix of the CR.</li>
+ *   <li>Small templates, with and without merged cells, against an independent oracle: same cells, reasons and related
+ *       cells. That what is accepted can be laid out is checked by {@code ReportLayoutExhaustiveTest}.</li>
  * </ol>
+ *
+ * <p>What is too many to enumerate on every build is drawn with a fixed seed; {@code -Dreport.exhaustive=<n>} draws
+ * {@code n} times as many.
  */
 class TemplateValidatorExhaustiveTest {
 
     private static final Map<Long, DatasetLookup.Dataset> DATASETS = Templates.fixtureDatasets();
     private static final List<Source> SOURCES = List.of(new Source("s1", "订单", 1L, List.of()));
+    private static final int FACTOR = Integer.getInteger("report.exhaustive", 1);
+    private static final Parent NONE = new Parent(Mode.NONE, null);
 
     private enum Kind {
-        GROUP, DETAIL, VALUE, AGGREGATE, TEXT;
+        GROUP_DOWN(Expand.DOWN), GROUP_RIGHT(Expand.RIGHT), DETAIL(Expand.DOWN), VALUE(null), AGGREGATE(null), TEXT(null);
 
-        boolean expands() {
-            return this == GROUP || this == DETAIL;
+        final Expand expand;
+
+        Kind(Expand expand) {
+            this.expand = expand;
         }
 
         Content content() {
             return switch (this) {
-                case GROUP -> new Group("s1", 105L, null, SortDirection.ASC);
+                case GROUP_DOWN, GROUP_RIGHT -> new Group("s1", 105L, null, SortDirection.ASC);
                 case DETAIL -> new Detail("s1", 101L, List.of(new Sort(101L, SortDirection.ASC)));
                 case VALUE -> new Value("s1", 107L);
                 case AGGREGATE -> new Aggregate("s1", 110L, Aggregation.SUM);
                 case TEXT -> new Text("t");
             };
         }
-
-        Expand validExpand() {
-            return expands() ? Expand.DOWN : null;
-        }
     }
 
-    private enum MatrixParent { NONE, LEFT_GROUP, LEFT_DETAIL, LEFT_GROUP_UNDER_DETAIL }
+    // ---- 1. content × direction × parent matrix (CR-008 §3.4) --------------------------------------
 
-    // ---- 1. content × direction × parent matrix (CR-008 §3.4 vertical slice) -----------------------
+    private enum LeftParent { NONE, GROUP, DETAIL, GROUP_UNDER_DETAIL }
 
     @Test
     void allContentDirectionParentCombinationsMatchCr34Matrix() {
         int checked = 0;
-        for (Kind kind : Kind.values()) {
-            for (Expand expand : new Expand[] {null, Expand.DOWN}) {
-                for (MatrixParent parentCase : MatrixParent.values()) {
-                    checked++;
-                    List<Cell> cells = new ArrayList<>();
-                    Parent targetParent;
-                    String expectedDetailId = null;
-                    switch (parentCase) {
-                        case NONE -> targetParent = new Parent(Mode.NONE, null);
-                        case LEFT_GROUP -> {
-                            cells.add(cell("p-g", 1, 1, Kind.GROUP, Expand.DOWN, new Parent(Mode.NONE, null)));
-                            targetParent = new Parent(Mode.CELL, "p-g");
-                        }
-                        case LEFT_DETAIL -> {
-                            cells.add(cell("p-d", 1, 1, Kind.DETAIL, Expand.DOWN, new Parent(Mode.NONE, null)));
-                            targetParent = new Parent(Mode.CELL, "p-d");
-                            expectedDetailId = "p-d";
-                        }
-                        case LEFT_GROUP_UNDER_DETAIL -> {
-                            // Indirect chain: p-d (DETAIL) -> p-g (GROUP) -> target.
-                            // p-g itself reports UNDER_DETAIL too, so we verify target's problem specifically.
-                            cells.add(cell("p-d", 1, 1, Kind.DETAIL, Expand.DOWN, new Parent(Mode.NONE, null)));
-                            cells.add(cell("p-g", 1, 2, Kind.GROUP, Expand.DOWN, new Parent(Mode.CELL, "p-d")));
-                            targetParent = new Parent(Mode.CELL, "p-g");
-                            expectedDetailId = "p-d";
-                        }
-                        default -> throw new AssertionError();
-                    }
-                    // Place target on row 2 col 2 (outside row 1's block unless parented to it) so step 6/7 don't interfere.
-                    cells.add(cell("target", 2, 2, kind, expand, targetParent));
-                    ReportTemplate template = new ReportTemplate(1, 3, 3, SOURCES, cells);
-
-                    ReportInvalidReason expected = expectedMatrixReason(kind, expand, parentCase);
-                    ApiException refused = catchThrowableOfType(ApiException.class,
-                            () -> TemplateValidator.validate(template, DATASETS));
-
-                    if (expected == null && parentCase != MatrixParent.LEFT_GROUP_UNDER_DETAIL) {
-                        assertThat(refused).as("%s expand=%s parent=%s", kind, expand, parentCase).isNull();
-                    } else {
-                        assertThat(refused).as("%s expand=%s parent=%s", kind, expand, parentCase).isNotNull();
-                        assertThat(refused.code()).isEqualTo(ErrorCode.REPORT_INVALID);
-                        List<ReportProblem> problems = ((ReportInvalidDetails) refused.details()).problems();
-                        ReportProblem targetProblem = problems.stream()
-                                .filter(p -> "target".equals(p.cellId())).findFirst().orElse(null);
-                        if (expected == null) {
-                            assertThat(targetProblem).as("%s expand=%s parent=%s", kind, expand, parentCase).isNull();
-                        } else {
-                            assertThat(targetProblem).as("%s expand=%s parent=%s", kind, expand, parentCase).isNotNull();
-                            assertThat(targetProblem.reason()).isEqualTo(expected);
-                            if (expected == ReportInvalidReason.UNDER_DETAIL) {
-                                assertThat(targetProblem.relatedCellId()).isEqualTo(expectedDetailId);
-                            }
-                        }
+        for (Kind kind : List.of(Kind.GROUP_DOWN, Kind.DETAIL, Kind.VALUE, Kind.AGGREGATE, Kind.TEXT)) {
+            for (Expand expand : new Expand[] {null, Expand.DOWN, Expand.RIGHT}) {
+                for (LeftParent left : LeftParent.values()) {
+                    for (boolean up : new boolean[] {false, true}) {
+                        checked++;
+                        checkMatrixCase(kind, expand, left, up);
                     }
                 }
             }
         }
-        assertThat(checked).isEqualTo(40);
+        assertThat(checked).isEqualTo(120);
     }
 
-    private static ReportInvalidReason expectedMatrixReason(Kind kind, Expand expand, MatrixParent parentCase) {
-        if (kind.validExpand() != expand) {
-            return ReportInvalidReason.EXPAND_INVALID;
+    private static void checkMatrixCase(Kind kind, Expand expand, LeftParent left, boolean up) {
+        // The parents are out of the rows and columns of the target, so steps 6 and 7 find nothing else.
+        List<Cell> cells = new ArrayList<>();
+        cells.add(cell("up", 1, 4, Expand.RIGHT, NONE, null, Kind.GROUP_RIGHT));
+        if (left == LeftParent.GROUP) {
+            cells.add(cell("left", 2, 1, Expand.DOWN, NONE, null, Kind.GROUP_DOWN));
+        } else if (left != LeftParent.NONE) {
+            cells.add(cell("detail", 2, 1, Expand.DOWN, NONE, null, Kind.DETAIL));
+            if (left == LeftParent.GROUP_UNDER_DETAIL) {
+                cells.add(cell("left", 2, 2, Expand.DOWN, new Parent(Mode.CELL, "detail"), null, Kind.GROUP_DOWN));
+            }
         }
-        boolean underDetail = parentCase == MatrixParent.LEFT_DETAIL
-                || parentCase == MatrixParent.LEFT_GROUP_UNDER_DETAIL;
-        if (underDetail && (kind == Kind.GROUP || kind == Kind.DETAIL || kind == Kind.AGGREGATE)) {
-            return ReportInvalidReason.UNDER_DETAIL;
+        Parent leftParent = left == LeftParent.NONE ? NONE
+                : new Parent(Mode.CELL, left == LeftParent.DETAIL ? "detail" : "left");
+        cells.add(cell("target", 3, 3, expand, leftParent, up ? new Parent(Mode.CELL, "up") : NONE, kind));
+
+        String expected = expectedInMatrix(kind, expand, left, up);
+        ApiException refused = catchThrowableOfType(ApiException.class,
+                () -> TemplateValidator.validate(new ReportTemplate(1, 4, 5, SOURCES, cells), DATASETS));
+        String actual = refused == null ? "ok" : ((ReportInvalidDetails) refused.details()).problems().stream()
+                .filter(p -> "target".equals(p.cellId())).findFirst()
+                .map(p -> p.reason() + (p.relatedCellId() == null ? "" : " " + p.relatedCellId())).orElse("ok");
+
+        assertThat(actual).as("%s expand=%s left=%s up=%s", kind, expand, left, up).isEqualTo(expected);
+        if (left != LeftParent.GROUP_UNDER_DETAIL) {
+            assertThat(refused == null).isEqualTo(expected.equals("ok"));
         }
-        return null;
     }
 
-    // ---- 2. 1 to 3 cells on a 3 × 3 grid -----------------------------------------------------------
+    private static String expectedInMatrix(Kind kind, Expand expand, LeftParent left, boolean up) {
+        boolean group = kind == Kind.GROUP_DOWN;
+        if (group ? expand == null : expand != kind.expand) {
+            return "EXPAND_INVALID";
+        }
+        boolean underDetail = left == LeftParent.DETAIL || left == LeftParent.GROUP_UNDER_DETAIL;
+        if (up && (expand == Expand.DOWN || kind == Kind.VALUE && underDetail)) {
+            return "CROSS_PARENT up";
+        }
+        if (expand == Expand.RIGHT && left != LeftParent.NONE) {
+            return "CROSS_PARENT " + (left == LeftParent.DETAIL ? "detail" : "left");
+        }
+        return underDetail && kind != Kind.VALUE && kind != Kind.TEXT ? "UNDER_DETAIL detail" : "ok";
+    }
 
+    // ---- 2. small templates against the oracle -----------------------------------------------------
+
+    /** Also with parents that do not expand, or that are the cell itself. Without merged cells. */
     @Test
-    void exhaustiveOneAndTwoCellsOn3x3Grid() {
+    void everyTemplateOfOneOrTwoCells() {
         Stats stats = new Stats();
-
-        // 1 cell: 9 positions × 5 kinds × 3 parent choices (AUTO, NONE, CELL(0)) = 135
         for (int p0 = 0; p0 < 9; p0++) {
             for (Kind k0 : Kind.values()) {
-                for (int par0 = -2; par0 <= 0; par0++) {
-                    Cell[] cells = {buildCell("c0", p0, k0, parentOf(par0))};
-                    verifyEnumerated(cells, stats);
+                for (int parents = 0; parents < 9; parents++) {
+                    verify(3, stats, cell(0, p0, k0, parents % 3 - 2, parents / 3 - 2));
                 }
-            }
-        }
-
-        // 2 cells: C(9,2)=36 positions × 25 kinds × 16 parent choices = 14,400
-        for (int p0 = 0; p0 < 9; p0++) {
-            for (int p1 = p0 + 1; p1 < 9; p1++) {
-                for (Kind k0 : Kind.values()) {
+                for (int p1 = p0 + 1; p1 < 9; p1++) {
                     for (Kind k1 : Kind.values()) {
-                        for (int par0 = -2; par0 <= 1; par0++) {
-                            for (int par1 = -2; par1 <= 1; par1++) {
-                                Cell[] cells = {
-                                        buildCell("c0", p0, k0, parentOf(par0)),
-                                        buildCell("c1", p1, k1, parentOf(par1))};
-                                verifyEnumerated(cells, stats);
-                            }
+                        for (int parents = 0; parents < 256; parents++) {
+                            verify(3, stats,
+                                    cell(0, p0, k0, parents % 4 - 2, parents / 4 % 4 - 2),
+                                    cell(1, p1, k1, parents / 16 % 4 - 2, parents / 64 - 2));
                         }
                     }
                 }
             }
         }
 
-        assertThat(stats.total).isEqualTo(135 + 14_400);
+        assertThat(stats.total).isEqualTo(9 * 6 * 9 + 36 * 36 * 256);
         assertThat(stats.accepted).isPositive();
-        assertThat(stats.rejected).isPositive();
-        // With at most 2 cells, blocks always span 1 row unless the second cell is under the first, so
-        // BLOCKS_OVERLAP and CELLS_OVERLAP require >= 3 cells and are asserted in the 3-cell test.
-        assertThat(stats.reasons.keySet()).containsExactlyInAnyOrder(
-                ReportInvalidReason.PARENT_DIRECTION,
-                ReportInvalidReason.PARENT_CYCLE,
-                ReportInvalidReason.UNDER_DETAIL,
-                ReportInvalidReason.PARENT_REQUIRED);
+        // Two cells have no two overlapping blocks, and what would overlap otherwise lacks a parent.
+        assertThat(stats.reasons.keySet()).containsExactlyInAnyOrder(ReportInvalidReason.CROSS_PARENT,
+                ReportInvalidReason.PARENT_DIRECTION, ReportInvalidReason.PARENT_CYCLE,
+                ReportInvalidReason.UNDER_DETAIL, ReportInvalidReason.PARENT_REQUIRED);
     }
 
-    /**
-     * 3 cells on a 3 × 3 grid (84 position triples). Covers:
-     * <ul>
-     *   <li>All templates with at least one expanding cell under all-AUTO parents (incl. text-cell right-following).</li>
-     *   <li>All templates with at least one expanding cell and at most one TEXT cell under every manual parent choice
-     *       (matching CR-008 §3.4's enumeration scope).</li>
-     *   <li>Mixed AUTO + manual parents whenever a TEXT cell is AUTO and the other two cells take every manual parent,
-     *       specifically stressing CR-008 §3.4's text-cell default left parent rule in 3-cell layouts.</li>
-     * </ul>
-     */
+    /** Every left parent with the default up parent, and the other way round. Without merged cells. */
     @Test
-    void exhaustiveThreeCellsOn3x3Grid() {
+    void everyTemplateOfThreeCellsWithParentsOfOneDirection() {
         Stats stats = new Stats();
-
         for (int p0 = 0; p0 < 9; p0++) {
             for (int p1 = p0 + 1; p1 < 9; p1++) {
                 for (int p2 = p1 + 1; p2 < 9; p2++) {
-                    for (Kind k0 : Kind.values()) {
-                        for (Kind k1 : Kind.values()) {
-                            for (Kind k2 : Kind.values()) {
-                                if (!k0.expands() && !k1.expands() && !k2.expands()) {
-                                    continue;
-                                }
-                                // (a) All AUTO parents (always included, even with 2 TEXT cells).
-                                verifyEnumerated(new Cell[] {
-                                        buildCell("c0", p0, k0, Parent.AUTO),
-                                        buildCell("c1", p1, k1, Parent.AUTO),
-                                        buildCell("c2", p2, k2, Parent.AUTO)}, stats);
-
-                                int textCount = (k0 == Kind.TEXT ? 1 : 0) + (k1 == Kind.TEXT ? 1 : 0)
-                                        + (k2 == Kind.TEXT ? 1 : 0);
-                                if (textCount <= 1) {
-                                    // (b) Every manual parent combination (NONE, CELL(0), CELL(1), CELL(2)).
-                                    for (int par0 = -1; par0 <= 2; par0++) {
-                                        for (int par1 = -1; par1 <= 2; par1++) {
-                                            for (int par2 = -1; par2 <= 2; par2++) {
-                                                verifyEnumerated(new Cell[] {
-                                                        buildCell("c0", p0, k0, parentOf(par0)),
-                                                        buildCell("c1", p1, k1, parentOf(par1)),
-                                                        buildCell("c2", p2, k2, parentOf(par2))}, stats);
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // (c) Mixed: each TEXT cell stays AUTO while the other two cells try every manual parent;
-                                // also covers two TEXT cells (one AUTO, one manual) + one expander.
-                                if (textCount == 1) {
-                                    int textIdx = k0 == Kind.TEXT ? 0 : k1 == Kind.TEXT ? 1 : 2;
-                                    for (int a = -1; a <= 2; a++) {
-                                        for (int b = -1; b <= 2; b++) {
-                                            int par0 = textIdx == 0 ? -2 : a;
-                                            int par1 = textIdx == 1 ? -2 : (textIdx == 0 ? a : b);
-                                            int par2 = textIdx == 2 ? -2 : b;
-                                            verifyEnumerated(new Cell[] {
-                                                    buildCell("c0", p0, k0, parentOf(par0)),
-                                                    buildCell("c1", p1, k1, parentOf(par1)),
-                                                    buildCell("c2", p2, k2, parentOf(par2))}, stats);
-                                        }
-                                    }
-                                } else if (textCount == 2) {
-                                    for (int par0 = -2; par0 <= 2; par0++) {
-                                        for (int par1 = -2; par1 <= 2; par1++) {
-                                            for (int par2 = -2; par2 <= 2; par2++) {
-                                                verifyEnumerated(new Cell[] {
-                                                        buildCell("c0", p0, k0, parentOf(par0)),
-                                                        buildCell("c1", p1, k1, parentOf(par1)),
-                                                        buildCell("c2", p2, k2, parentOf(par2))}, stats);
-                                            }
-                                        }
-                                    }
-                                }
+                    for (int kinds = 0; kinds < 216; kinds++) {
+                        Kind k0 = Kind.values()[kinds % 6];
+                        Kind k1 = Kind.values()[kinds / 6 % 6];
+                        Kind k2 = Kind.values()[kinds / 36];
+                        if (k0.expand == null && k1.expand == null && k2.expand == null) {
+                            continue;
+                        }
+                        // -2 (AUTO), -1 (NONE), 0 to 2; a cell as its own parent is covered by two cells.
+                        for (int parents = 0; parents < 125; parents++) {
+                            int a = parents % 5 - 2;
+                            int b = parents / 5 % 5 - 2;
+                            int c = parents / 25 - 2;
+                            if (a == 0 || b == 1 || c == 2) {
+                                continue;
                             }
+                            verify(3, stats, cell(0, p0, k0, a, -2), cell(1, p1, k1, b, -2), cell(2, p2, k2, c, -2));
+                            verify(3, stats, cell(0, p0, k0, -2, a), cell(1, p1, k1, -2, b), cell(2, p2, k2, -2, c));
                         }
                     }
                 }
             }
         }
 
-        assertThat(stats.total).isGreaterThan(400_000);
+        assertThat(stats.total).isEqualTo(84 * (216 - 27) * 64 * 2);
         assertThat(stats.accepted).isPositive();
-        assertThat(stats.rejected).isPositive();
-        assertThat(stats.textFollowedRight).isPositive();
-        assertThat(stats.reasons.keySet()).containsAll(List.of(
-                ReportInvalidReason.PARENT_DIRECTION,
-                ReportInvalidReason.PARENT_CYCLE,
-                ReportInvalidReason.UNDER_DETAIL,
-                ReportInvalidReason.PARENT_REQUIRED,
-                ReportInvalidReason.BLOCKS_OVERLAP,
-                ReportInvalidReason.CELLS_OVERLAP));
+        assertThat(stats.textsFollowing[0]).isPositive();
+        assertThat(stats.textsFollowing[1]).isPositive();
+        assertThat(stats.reasons.keySet()).contains(ReportInvalidReason.BLOCKS_OVERLAP,
+                ReportInvalidReason.CELLS_OVERLAP, ReportInvalidReason.CROSS_PARENT);
     }
 
-    // ---- verification harness: independent oracle + vertical layout collision check ----------------
+    /** 3 to 6 cells on 4 × 4, many of them merged, with every kind of parent. */
+    @Test
+    void randomTemplatesWithMergedCells() {
+        Random random = new Random(563);
+        Stats stats = new Stats();
+        for (int i = 0; i < 400_000 * FACTOR; i++) {
+            verify(4, stats, randomCells(random));
+        }
 
-    private static void verifyEnumerated(Cell[] cells, Stats stats) {
+        assertThat(stats.accepted).isGreaterThan(10_000);
+        assertThat(stats.reasons.keySet()).containsExactlyInAnyOrder(ReportInvalidReason.CROSS_PARENT,
+                ReportInvalidReason.PARENT_DIRECTION, ReportInvalidReason.PARENT_CYCLE,
+                ReportInvalidReason.UNDER_DETAIL, ReportInvalidReason.MERGE_CROSSES_BLOCK,
+                ReportInvalidReason.PARENT_REQUIRED, ReportInvalidReason.BLOCKS_OVERLAP,
+                ReportInvalidReason.CELLS_OVERLAP);
+    }
+
+    private static Cell[] randomCells(Random random) {
+        boolean[][] taken = new boolean[5][5];
+        List<int[]> places = new ArrayList<>();
+        int wanted = 3 + random.nextInt(4);
+        for (int tries = 0; places.size() < wanted && tries < 30; tries++) {
+            int row = 1 + random.nextInt(4);
+            int column = 1 + random.nextInt(4);
+            int rows = random.nextInt(3) == 0 ? 1 + random.nextInt(5 - row) : 1;
+            int columns = random.nextInt(3) == 0 ? 1 + random.nextInt(5 - column) : 1;
+            boolean free = true;
+            for (int r = row; r < row + rows; r++) {
+                for (int c = column; c < column + columns; c++) {
+                    free &= !taken[r][c];
+                }
+            }
+            if (free) {
+                for (int r = row; r < row + rows; r++) {
+                    Arrays.fill(taken[r], column, column + columns, true);
+                }
+                places.add(new int[] {row, column, rows, columns});
+            }
+        }
+        places.sort(Comparator.comparingInt((int[] place) -> place[0]).thenComparingInt(place -> place[1]));
+        Kind[] kinds = new Kind[places.size()];
+        Arrays.setAll(kinds, i -> Kind.values()[random.nextInt(6)]);
+        Cell[] cells = new Cell[places.size()];
+        for (int i = 0; i < cells.length; i++) {
+            int[] place = places.get(i);
+            cells[i] = new Cell("c" + i, place[0], place[1], place[2] == 1 ? null : place[2],
+                    place[3] == 1 ? null : place[3], kinds[i].expand, randomParent(random, kinds, Expand.DOWN),
+                    randomParent(random, kinds, Expand.RIGHT), null, kinds[i].content());
+        }
+        return cells;
+    }
+
+    /** Mostly one that expands the right way: most others stop at step 5. */
+    private static Parent randomParent(Random random, Kind[] kinds, Expand expand) {
+        int choice = random.nextInt(10);
+        if (choice < 5) {
+            return Parent.AUTO;
+        }
+        if (choice < 7) {
+            return NONE;
+        }
+        int index = random.nextInt(kinds.length);
+        for (int i = 0; choice < 9 && i < kinds.length && kinds[index].expand != expand; i++) {
+            index = (index + 1) % kinds.length;
+        }
+        return choice < 9 && kinds[index].expand != expand ? Parent.AUTO : new Parent(Mode.CELL, "c" + index);
+    }
+
+    private static void verify(int size, Stats stats, Cell... cells) {
         stats.total++;
-        ReportTemplate template = new ReportTemplate(1, 3, 3, SOURCES, List.of(cells));
-        List<ExpectedProblem> expected = oracle(cells, stats);
-
+        List<Problem> expected = new Oracle(cells, stats).problems();
         ApiException refused = null;
-        Parents parents = null;
         try {
-            parents = TemplateValidator.validate(template, DATASETS);
+            TemplateValidator.validate(new ReportTemplate(1, size, size, SOURCES, List.of(cells)), DATASETS);
         } catch (ApiException e) {
             refused = e;
         }
 
-        if (expected.isEmpty()) {
-            assertThat(refused).as("Expected valid template: %s", List.of(cells)).isNull();
-            stats.accepted++;
-            simulateAndCheckZeroCollisions(cells, parents, 2);
-            simulateAndCheckZeroCollisions(cells, parents, 0);
-        } else {
-            assertThat(refused).as("Expected invalid template %s -> %s", List.of(cells), expected).isNotNull();
+        List<Problem> actual = List.of();
+        if (refused != null) {
             assertThat(refused.code()).isEqualTo(ErrorCode.REPORT_INVALID);
-            List<ReportProblem> actual = ((ReportInvalidDetails) refused.details()).problems();
-            assertThat(actual).as("Problems for %s", List.of(cells)).hasSize(expected.size());
-            for (int i = 0; i < expected.size(); i++) {
-                ReportProblem a = actual.get(i);
-                ExpectedProblem e = expected.get(i);
-                assertThat(a.cellId()).as("cellId for %s", List.of(cells)).isEqualTo(e.cellId);
-                assertThat(a.relatedCellId()).as("relatedCellId for %s", List.of(cells)).isEqualTo(e.relatedCellId);
-                assertThat(a.reason()).as("reason for %s", List.of(cells)).isEqualTo(e.reason);
-                stats.reasons.merge(a.reason(), 1, Integer::sum);
-            }
-            stats.rejected++;
+            actual = ((ReportInvalidDetails) refused.details()).problems().stream()
+                    .map(p -> new Problem(p.cellId(), p.relatedCellId(), p.reason())).toList();
         }
+        if (!actual.equals(expected)) {
+            assertThat(actual).as("problems of %s", List.of(cells)).isEqualTo(expected);
+        }
+        if (expected.isEmpty()) {
+            stats.accepted++;
+        }
+        expected.forEach(p -> stats.reasons.merge(p.reason, 1, Integer::sum));
     }
 
-    private record ExpectedProblem(String cellId, String relatedCellId, ReportInvalidReason reason) {
-    }
-
-    /** Independent first-principles implementation of CR-008 §3.4 / openapi steps 5-7 for 1..3 cells. */
-    private static List<ExpectedProblem> oracle(Cell[] cells, Stats stats) {
-        int n = cells.length;
-        // Direct parent index: -1 means none.
-        int[] parent = new int[n];
-        for (int i = 0; i < n; i++) {
-            Parent lp = cells[i].leftParent();
-            if (lp.mode() == Mode.NONE) {
-                parent[i] = -1;
-            } else if (lp.mode() == Mode.CELL) {
-                parent[i] = indexOf(cells, lp.cellId());
-            } else {
-                // AUTO: nearest left downward expander on same row.
-                int best = -1;
-                for (int j = 0; j < n; j++) {
-                    if (cells[j].row() == cells[i].row() && cells[j].column() < cells[i].column()
-                            && cells[j].expand() == Expand.DOWN) {
-                        if (best == -1 || cells[j].column() > cells[best].column()) {
-                            best = j;
-                        }
-                    }
-                }
-                parent[i] = best;
-            }
-        }
-        // Pass 2: AUTO text cells without a left expander follow the nearest right bound cell's left parent.
-        for (int i = 0; i < n; i++) {
-            if (cells[i].content() instanceof Text && cells[i].leftParent().mode() == Mode.AUTO && parent[i] == -1) {
-                int rightBound = -1;
-                for (int j = 0; j < n; j++) {
-                    if (cells[j].row() == cells[i].row() && cells[j].column() > cells[i].column()
-                            && cells[j].content() instanceof Bound) {
-                        if (rightBound == -1 || cells[j].column() < cells[rightBound].column()) {
-                            rightBound = j;
-                        }
-                    }
-                }
-                if (rightBound != -1) {
-                    int cand = parent[rightBound];
-                    if (cand != -1 && cells[cand].expand() == Expand.DOWN && cells[cand].column() <= cells[i].column()) {
-                        parent[i] = cand;
-                        stats.textFollowedRight++;
-                    }
-                }
-            }
-        }
-
-        // Step 5: PARENT_DIRECTION, PARENT_CYCLE, UNDER_DETAIL (valid expand & sorts already guaranteed by builder).
-        List<ExpectedProblem> step5 = new ArrayList<>();
-        for (int i = 0; i < n; i++) {
-            int p = parent[i];
-            if (p != -1 && cells[p].expand() != Expand.DOWN) {
-                step5.add(new ExpectedProblem(cells[i].id(), cells[p].id(), ReportInvalidReason.PARENT_DIRECTION));
-                continue;
-            }
-            if (p != -1 && reachesSelf(i, parent, cells)) {
-                step5.add(new ExpectedProblem(cells[i].id(), null, ReportInvalidReason.PARENT_CYCLE));
-                continue;
-            }
-            Content c = cells[i].content();
-            if (c instanceof Group || c instanceof Detail || c instanceof Aggregate) {
-                int detailAnc = findDetailAncestor(i, parent, cells);
-                if (detailAnc != -1) {
-                    step5.add(new ExpectedProblem(cells[i].id(), cells[detailAnc].id(),
-                            ReportInvalidReason.UNDER_DETAIL));
-                }
-            }
-        }
-        if (!step5.isEmpty()) {
-            return step5;
-        }
-
-        // Build anchors and blocks [minRow, maxRow] for each expander.
-        int[][] anchors = new int[n][];
-        int[] minRow = new int[n];
-        int[] maxRow = new int[n];
-        for (int i = 0; i < n; i++) {
-            minRow[i] = Integer.MAX_VALUE;
-            maxRow[i] = Integer.MIN_VALUE;
-        }
-        for (int i = 0; i < n; i++) {
-            List<Integer> chain = new ArrayList<>();
-            if (cells[i].expand() == Expand.DOWN) {
-                chain.add(i);
-            }
-            for (int cur = parent[i]; cur != -1; cur = parent[cur]) {
-                chain.add(cur);
-            }
-            anchors[i] = new int[chain.size()];
-            for (int k = 0; k < chain.size(); k++) {
-                int anc = chain.get(chain.size() - 1 - k);
-                anchors[i][k] = anc;
-                minRow[anc] = Math.min(minRow[anc], cells[i].row());
-                maxRow[anc] = Math.max(maxRow[anc], cells[i].row());
-            }
-        }
-
-        // Step 6: PARENT_REQUIRED.
-        List<ExpectedProblem> step6 = new ArrayList<>();
-        for (int i = 0; i < n; i++) {
-            if (cells[i].content() instanceof Bound && anchors[i].length == 0) {
-                for (int e = 0; e < n; e++) {
-                    if (cells[e].expand() == Expand.DOWN && cells[i].row() >= minRow[e] && cells[i].row() <= maxRow[e]) {
-                        step6.add(new ExpectedProblem(cells[i].id(), cells[e].id(), ReportInvalidReason.PARENT_REQUIRED));
-                        break;
-                    }
-                }
-            }
-        }
-        if (!step6.isEmpty()) {
-            return step6;
-        }
-
-        // Step 7: BLOCKS_OVERLAP then CELLS_OVERLAP.
-        ExpectedProblem[] step7 = new ExpectedProblem[n];
-        for (int j = 0; j < n; j++) {
-            if (cells[j].expand() != Expand.DOWN) {
-                continue;
-            }
-            for (int i = 0; i < j; i++) {
-                if (cells[i].expand() != Expand.DOWN || parent[i] != parent[j]) {
-                    continue;
-                }
-                boolean same = minRow[i] == minRow[j] && maxRow[i] == maxRow[j];
-                boolean disjoint = maxRow[i] < minRow[j] || maxRow[j] < minRow[i];
-                if (!same && !disjoint) {
-                    step7[j] = new ExpectedProblem(cells[j].id(), cells[i].id(), ReportInvalidReason.BLOCKS_OVERLAP);
-                    break;
-                }
-            }
-        }
-        for (int j = 0; j < n; j++) {
-            if (step7[j] != null) {
-                continue;
-            }
-            for (int i = 0; i < j; i++) {
-                if (cells[i].column() != cells[j].column()) {
-                    continue;
-                }
-                int[] a1 = anchors[i];
-                int[] a2 = anchors[j];
-                int k = 0;
-                while (k < a1.length && k < a2.length && a1[k] == a2[k]) {
-                    k++;
-                }
-                int e1 = k < a1.length ? a1[k] : -1;
-                int e2 = k < a2.length ? a2[k] : -1;
-                boolean overlap;
-                if (e1 == -1 && e2 == -1) {
-                    overlap = cells[i].row() == cells[j].row();
-                } else if (e1 != -1 && e2 != -1) {
-                    overlap = minRow[e1] == minRow[e2] && maxRow[e1] == maxRow[e2];
-                } else if (e1 != -1) {
-                    overlap = cells[j].row() >= minRow[e1] && cells[j].row() <= maxRow[e1];
-                } else {
-                    overlap = cells[i].row() >= minRow[e2] && cells[i].row() <= maxRow[e2];
-                }
-                if (overlap) {
-                    step7[j] = new ExpectedProblem(cells[j].id(), cells[i].id(), ReportInvalidReason.CELLS_OVERLAP);
-                    break;
-                }
-            }
-        }
-        List<ExpectedProblem> result = new ArrayList<>();
-        for (ExpectedProblem p : step7) {
-            if (p != null) {
-                result.add(p);
-            }
-        }
-        return result;
-    }
-
-    private static boolean reachesSelf(int start, int[] parent, Cell[] cells) {
-        int seen = 0;
-        int cur = parent[start];
-        while (cur != -1 && cells[cur].expand() == Expand.DOWN) {
-            if (cur == start) {
-                return true;
-            }
-            int bit = 1 << cur;
-            if ((seen & bit) != 0) {
-                return false;
-            }
-            seen |= bit;
-            cur = parent[cur];
-        }
-        return false;
-    }
-
-    private static int findDetailAncestor(int start, int[] parent, Cell[] cells) {
-        int seen = 1 << start;
-        int cur = parent[start];
-        while (cur != -1 && cells[cur].expand() == Expand.DOWN) {
-            if (cells[cur].content() instanceof Detail) {
-                return cur;
-            }
-            int bit = 1 << cur;
-            if ((seen & bit) != 0) {
-                return -1;
-            }
-            seen |= bit;
-            cur = parent[cur];
-        }
-        return -1;
-    }
-
-    // ---- vertical layout simulator (架构 §2.15.5) to confirm zero collisions -----------------------
-
-    /** Simulates vertical expansion when every expander has {@code copiesPerExpander} values and asserts zero collisions. */
-    private static void simulateAndCheckZeroCollisions(Cell[] cells, Parents parents, int copiesPerExpander) {
-        Set<Long> occupied = new HashSet<>();
-        Map<String, Integer> copies = new HashMap<>();
-        layoutScope(null, 1, 3, 1, cells, parents, copiesPerExpander, occupied, copies);
-
-        if (copiesPerExpander > 0) {
-            for (Cell cell : cells) {
-                int expectedCopies = 1;
-                for (int k = 0; k < parents.anchors(cell.id()).size(); k++) {
-                    expectedCopies *= copiesPerExpander;
-                }
-                assertThat(copies.getOrDefault(cell.id(), 0))
-                        .as("copy count of %s in %s", cell.id(), List.of(cells))
-                        .isEqualTo(expectedCopies);
-            }
-        }
+    private record Problem(String cellId, String relatedCellId, ReportInvalidReason reason) {
     }
 
     /**
-     * Lays out template rows {@code [fromRow, toRow]} for one copy of {@code scopeParent} (null = root).
-     *
-     * @return the number of result rows occupied by this scope
+     * First-principles implementation of openapi {@code ReportTemplate} steps 5 to 7. Axis 0 are rows with left parents,
+     * axis 1 columns with up parents. Cells are in order of their position, and expand as their content allows.
      */
-    private static int layoutScope(Cell scopeParent, int fromRow, int toRow, int startResultRow, Cell[] cells,
-            Parents parents, int copiesPerExpander, Set<Long> occupied, Map<String, Integer> copyCounts) {
-        // Direct child blocks of scopeParent, grouped into segments by their [startRow, endRow] (disjoint by BLOCKS_OVERLAP).
-        List<Parents.Block> directBlocks = new ArrayList<>();
-        for (Parents.Block b : parents.blocks()) {
-            Cell p = parents.leftParent(b.expander().id());
-            boolean sameScope = scopeParent == null ? p == null : (p != null && p.id().equals(scopeParent.id()));
-            if (sameScope) {
-                directBlocks.add(b);
+    private static final class Oracle {
+
+        final Cell[] cells;
+        final int n;
+        final int[][] from;
+        final int[][] to;
+        final boolean[][] expands;
+        /** -1 for none. */
+        final int[][] parent;
+        final Stats stats;
+
+        Oracle(Cell[] cells, Stats stats) {
+            this.cells = cells;
+            this.stats = stats;
+            this.n = cells.length;
+            from = new int[2][n];
+            to = new int[2][n];
+            expands = new boolean[2][n];
+            parent = new int[2][n];
+            for (int i = 0; i < n; i++) {
+                Cell c = cells[i];
+                from[0][i] = c.row();
+                from[1][i] = c.column();
+                to[0][i] = c.row() + (c.rowSpan() == null ? 0 : c.rowSpan() - 1);
+                to[1][i] = c.column() + (c.columnSpan() == null ? 0 : c.columnSpan() - 1);
+                expands[0][i] = c.expand() == Expand.DOWN;
+                expands[1][i] = c.expand() == Expand.RIGHT;
             }
-        }
-        // Group blocks with identical [startRow, endRow] into segments sorted by startRow.
-        Map<Integer, List<Parents.Block>> segmentsByStart = new HashMap<>();
-        for (Parents.Block b : directBlocks) {
-            segmentsByStart.computeIfAbsent(b.startRow(), ignored -> new ArrayList<>()).add(b);
-        }
-        List<List<Parents.Block>> segments = segmentsByStart.values().stream()
-                .sorted(Comparator.comparingInt(list -> list.getFirst().startRow()))
-                .toList();
-
-        // Outer cells belonging directly to this scope: cells whose leftParent is scopeParent and are NOT expanders,
-        // plus scopeParent itself (if non-null).
-        List<Cell> scopeCells = new ArrayList<>();
-        if (scopeParent != null) {
-            scopeCells.add(scopeParent);
-        }
-        for (Cell c : cells) {
-            if (c.expand() == Expand.DOWN) {
-                continue;
-            }
-            Cell p = parents.leftParent(c.id());
-            boolean sameScope = scopeParent == null ? p == null : (p != null && p.id().equals(scopeParent.id()));
-            if (sameScope) {
-                scopeCells.add(c);
-            }
+            resolveParents(0);
+            resolveParents(1);
         }
 
-        int cursorResultRow = startResultRow;
-        int row = fromRow;
-        int segIdx = 0;
-        while (row <= toRow) {
-            if (segIdx < segments.size() && segments.get(segIdx).getFirst().startRow() == row) {
-                List<Parents.Block> segBlocks = segments.get(segIdx++);
-                int segStart = segBlocks.getFirst().startRow();
-                int segEnd = segBlocks.getFirst().endRow();
-
-                int maxHeight = 1;
-                // Expand each parallel block in this segment.
-                for (Parents.Block b : segBlocks) {
-                    if (copiesPerExpander == 0) {
-                        maxHeight = Math.max(maxHeight, 1);
-                    } else {
-                        int blockCursor = cursorResultRow;
-                        for (int copy = 0; copy < copiesPerExpander; copy++) {
-                            int h = layoutScope(b.expander(), segStart, segEnd, blockCursor, cells, parents,
-                                    copiesPerExpander, occupied, copyCounts);
-                            blockCursor += h;
-                        }
-                        maxHeight = Math.max(maxHeight, blockCursor - cursorResultRow);
-                    }
-                }
-
-                // Place outer cells whose template row falls inside [segStart, segEnd].
-                Map<Integer, List<Cell>> outerByCol = new HashMap<>();
-                for (Cell c : scopeCells) {
-                    if (c.row() >= segStart && c.row() <= segEnd) {
-                        outerByCol.computeIfAbsent(c.column(), ignored -> new ArrayList<>()).add(c);
-                    }
-                }
-                for (List<Cell> colCells : outerByCol.values()) {
-                    if (colCells.size() == 1 && !parents.anchors(colCells.getFirst().id()).isEmpty()) {
-                        // Single anchored outer cell merges the entire segment height.
-                        Cell c = colCells.getFirst();
-                        for (int r = cursorResultRow; r < cursorResultRow + maxHeight; r++) {
-                            claim(occupied, r, c.column(), c, cells);
-                        }
-                        copyCounts.merge(c.id(), 1, Integer::sum);
-                    } else {
-                        // Unmerged (multiple outer cells in column, or anchorless text cell): placed by template row
-                        // offset inside the first copy (exact alignment row when copies=0 needs height >= offset+1).
-                        for (Cell c : colCells) {
-                            int offset = c.row() - segStart;
-                            maxHeight = Math.max(maxHeight, offset + 1);
-                            claim(occupied, cursorResultRow + offset, c.column(), c, cells);
-                            copyCounts.merge(c.id(), 1, Integer::sum);
+        void resolveParents(int axis) {
+            int across = 1 - axis;
+            for (int i = 0; i < n; i++) {
+                Parent declared = declared(axis, i);
+                parent[axis][i] = -1;
+                if (declared.mode() == Mode.CELL) {
+                    parent[axis][i] = Integer.parseInt(declared.cellId().substring(1));
+                } else if (declared.mode() == Mode.AUTO && !expands[across][i]
+                        && !(axis == 1 && cells[i].content() instanceof Value && detailAbove(i) != -1)) {
+                    for (int j = 0; j < n; j++) {
+                        if (expands[axis][j] && from[axis][j] == from[axis][i] && from[across][j] < from[across][i]
+                                && (parent[axis][i] == -1 || from[across][j] > from[across][parent[axis][i]])) {
+                            parent[axis][i] = j;
                         }
                     }
                 }
-                cursorResultRow += maxHeight;
-                row = segEnd + 1;
-            } else {
-                // Template row outside any child segment occupies 1 result row.
-                for (Cell c : scopeCells) {
-                    if (c.row() == row) {
-                        claim(occupied, cursorResultRow, c.column(), c, cells);
-                        copyCounts.merge(c.id(), 1, Integer::sum);
+            }
+            for (int i = 0; i < n; i++) {
+                if (!(cells[i].content() instanceof Text) || declared(axis, i).mode() != Mode.AUTO
+                        || parent[axis][i] != -1) {
+                    continue;
+                }
+                int bound = -1;
+                for (int j = 0; j < n; j++) {
+                    if (!(cells[j].content() instanceof Text) && from[axis][j] == from[axis][i]
+                            && from[across][j] > from[across][i]
+                            && (bound == -1 || from[across][j] < from[across][bound])) {
+                        bound = j;
                     }
                 }
-                cursorResultRow++;
-                row++;
+                int candidate = bound == -1 ? -1 : parent[axis][bound];
+                if (candidate != -1 && expands[axis][candidate] && from[across][candidate] <= from[across][i]) {
+                    parent[axis][i] = candidate;
+                    stats.textsFollowing[axis]++;
+                }
             }
         }
-        return cursorResultRow - startResultRow;
-    }
 
-    private static void claim(Set<Long> occupied, int resultRow, int col, Cell cell, Cell[] templateCells) {
-        long key = (((long) resultRow) << 32) | (col & 0xffffffffL);
-        assertThat(occupied.add(key))
-                .as("Collision at result row %d col %d placing %s in template %s",
-                        resultRow, col, cell.id(), List.of(templateCells))
-                .isTrue();
+        Parent declared(int axis, int i) {
+            return axis == 0 ? cells[i].leftParent() : cells[i].upParent();
+        }
+
+        /** The first detail cell above {@code start} along the left parents, or -1. */
+        int detailAbove(int start) {
+            int cursor = parent[0][start];
+            for (int steps = 0; steps < n && cursor != -1 && cursor != start && expands[0][cursor]; steps++) {
+                if (cells[cursor].content() instanceof Detail) {
+                    return cursor;
+                }
+                cursor = parent[0][cursor];
+            }
+            return -1;
+        }
+
+        boolean inCycle(int axis, int start) {
+            int cursor = parent[axis][start];
+            for (int steps = 0; steps < n && cursor != -1 && expands[axis][cursor]; steps++) {
+                if (cursor == start) {
+                    return true;
+                }
+                cursor = parent[axis][cursor];
+            }
+            return false;
+        }
+
+        /** The axis a cell must stay out of the blocks of, or -1. */
+        int forbiddenAxis(int i) {
+            boolean rowsOnly = expands[0][i] || cells[i].content() instanceof Value && detailAbove(i) != -1;
+            return rowsOnly ? 1 : expands[1][i] ? 0 : -1;
+        }
+
+        List<Problem> problems() {
+            List<Problem> problems = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                add(problems, step5(i));
+            }
+            if (!problems.isEmpty()) {
+                return problems;
+            }
+            measureBlocks();
+            for (int i = 0; i < n; i++) {
+                add(problems, step6(i));
+            }
+            if (!problems.isEmpty()) {
+                return problems;
+            }
+            for (int i = 0; i < n; i++) {
+                add(problems, step7(i));
+            }
+            return problems;
+        }
+
+        static void add(List<Problem> problems, Problem problem) {
+            if (problem != null) {
+                problems.add(problem);
+            }
+        }
+
+        Problem problem(int cell, int related, ReportInvalidReason reason) {
+            return new Problem(cells[cell].id(), related == -1 ? null : cells[related].id(), reason);
+        }
+
+        Problem step5(int i) {
+            int forbidden = forbiddenAxis(i);
+            if (forbidden != -1 && parent[forbidden][i] != -1) {
+                return problem(i, parent[forbidden][i], ReportInvalidReason.CROSS_PARENT);
+            }
+            for (int axis = 0; axis < 2; axis++) {
+                if (parent[axis][i] != -1 && !expands[axis][parent[axis][i]]) {
+                    return problem(i, parent[axis][i], ReportInvalidReason.PARENT_DIRECTION);
+                }
+            }
+            if (inCycle(0, i) || inCycle(1, i)) {
+                return problem(i, -1, ReportInvalidReason.PARENT_CYCLE);
+            }
+            Content content = cells[i].content();
+            if (detailAbove(i) != -1 && !(content instanceof Text) && !(content instanceof Value)) {
+                return problem(i, detailAbove(i), ReportInvalidReason.UNDER_DETAIL);
+            }
+            return null;
+        }
+
+        /** For expanding cells: the lines of their block. */
+        int[][] blockFrom;
+        int[][] blockTo;
+
+        void measureBlocks() {
+            blockFrom = new int[2][n];
+            blockTo = new int[2][n];
+            for (int axis = 0; axis < 2; axis++) {
+                Arrays.fill(blockFrom[axis], 99);
+                for (int i = 0; i < n; i++) {
+                    for (int e : chain(axis, i)) {
+                        blockFrom[axis][e] = Math.min(blockFrom[axis][e], from[axis][i]);
+                        blockTo[axis][e] = Math.max(blockTo[axis][e], to[axis][i]);
+                    }
+                }
+            }
+        }
+
+        /** Anchors along an axis, innermost first. */
+        List<Integer> chain(int axis, int i) {
+            List<Integer> chain = new ArrayList<>();
+            for (int cursor = expands[axis][i] ? i : parent[axis][i]; cursor != -1; cursor = parent[axis][cursor]) {
+                chain.add(cursor);
+            }
+            return chain;
+        }
+
+        Problem step6(int i) {
+            int forbidden = forbiddenAxis(i);
+            for (int e = 0; e < n; e++) {
+                if (forbidden != -1 && expands[forbidden][e] && meetsBlock(forbidden, i, e)) {
+                    return problem(i, e, ReportInvalidReason.CROSS_PARENT);
+                }
+            }
+            boolean merged = to[0][i] > from[0][i] || to[1][i] > from[1][i];
+            for (int e = 0; e < n; e++) {
+                int axis = expands[0][e] ? 0 : 1;
+                if (merged && expands[axis][e] && meetsBlock(axis, i, e) && !inBlock(axis, i, e)
+                        && !aroundBlock(axis, i, e)) {
+                    return problem(i, e, ReportInvalidReason.MERGE_CROSSES_BLOCK);
+                }
+            }
+            for (int e = 0; e < n; e++) {
+                int axis = expands[0][e] ? 0 : 1;
+                if (!(cells[i].content() instanceof Text) && expands[axis][e] && chain(axis, i).isEmpty()
+                        && inBlock(axis, i, e) && !(merged && aroundBlock(axis, i, e))) {
+                    return problem(i, e, ReportInvalidReason.PARENT_REQUIRED);
+                }
+            }
+            return null;
+        }
+
+        boolean meetsBlock(int axis, int i, int e) {
+            return from[axis][i] <= blockTo[axis][e] && to[axis][i] >= blockFrom[axis][e];
+        }
+
+        boolean inBlock(int axis, int i, int e) {
+            return from[axis][i] >= blockFrom[axis][e] && to[axis][i] <= blockTo[axis][e];
+        }
+
+        boolean aroundBlock(int axis, int i, int e) {
+            return from[axis][i] <= blockFrom[axis][e] && to[axis][i] >= blockTo[axis][e];
+        }
+
+        Problem step7(int j) {
+            for (int i = 0; i < j; i++) {
+                int axis = expands[0][j] ? 0 : 1;
+                if (expands[axis][j] && expands[axis][i] && parent[axis][i] == parent[axis][j]) {
+                    boolean same = blockFrom[axis][i] == blockFrom[axis][j] && blockTo[axis][i] == blockTo[axis][j];
+                    boolean apart = blockTo[axis][i] < blockFrom[axis][j] || blockTo[axis][j] < blockFrom[axis][i];
+                    if (!same && !apart) {
+                        return problem(j, i, ReportInvalidReason.BLOCKS_OVERLAP);
+                    }
+                }
+            }
+            for (int i = 0; i < j; i++) {
+                if (mayMeet(0, i, j) && mayMeet(1, i, j)) {
+                    return problem(j, i, ReportInvalidReason.CELLS_OVERLAP);
+                }
+            }
+            return null;
+        }
+
+        boolean mayMeet(int axis, int i, int j) {
+            List<Integer> a = new ArrayList<>(chain(axis, i));
+            List<Integer> b = new ArrayList<>(chain(axis, j));
+            while (!a.isEmpty() && !b.isEmpty() && a.getLast().equals(b.getLast())) {
+                a.removeLast();
+                b.removeLast();
+            }
+            if (!a.isEmpty() && !b.isEmpty()) {
+                return blockFrom[axis][a.getLast()] == blockFrom[axis][b.getLast()]
+                        && blockTo[axis][a.getLast()] == blockTo[axis][b.getLast()];
+            }
+            if (!a.isEmpty()) {
+                return meetsBlock(axis, j, a.getLast());
+            }
+            if (!b.isEmpty()) {
+                return meetsBlock(axis, i, b.getLast());
+            }
+            return from[axis][i] <= to[axis][j] && from[axis][j] <= to[axis][i];
+        }
     }
 
     // ---- builders ----------------------------------------------------------------------------------
 
-    private static Cell buildCell(String id, int pos, Kind kind, Parent parent) {
-        return cell(id, pos / 3 + 1, pos % 3 + 1, kind, kind.validExpand(), parent);
+    /** On 3 × 3; parents: -2 for {@code AUTO}, -1 for {@code NONE}, otherwise the index of a cell. */
+    private static Cell cell(int index, int position, Kind kind, int left, int up) {
+        return cell("c" + index, position / 3 + 1, position % 3 + 1, kind.expand, parentOf(left), parentOf(up), kind);
     }
 
-    private static Cell cell(String id, int row, int col, Kind kind, Expand expand, Parent parent) {
-        return new Cell(id, row, col, expand, parent, kind.content());
+    private static Cell cell(String id, int row, int column, Expand expand, Parent left, Parent up, Kind kind) {
+        return new Cell(id, row, column, null, null, expand, left, up, null, kind.content());
     }
 
     private static Parent parentOf(int code) {
-        return switch (code) {
-            case -2 -> Parent.AUTO;
-            case -1 -> new Parent(Mode.NONE, null);
-            default -> new Parent(Mode.CELL, "c" + code);
-        };
-    }
-
-    private static int indexOf(Cell[] cells, String id) {
-        for (int i = 0; i < cells.length; i++) {
-            if (cells[i].id().equals(id)) {
-                return i;
-            }
-        }
-        throw new AssertionError("Unknown cell id " + id);
+        return code == -2 ? Parent.AUTO : code == -1 ? NONE : new Parent(Mode.CELL, "c" + code);
     }
 
     private static final class Stats {
         int total;
         int accepted;
-        int rejected;
-        int textFollowedRight;
+        final int[] textsFollowing = new int[2];
         final Map<ReportInvalidReason, Integer> reasons = new EnumMap<>(ReportInvalidReason.class);
     }
 }

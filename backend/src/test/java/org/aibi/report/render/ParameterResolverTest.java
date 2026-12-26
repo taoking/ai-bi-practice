@@ -62,7 +62,7 @@ class ParameterResolverTest {
 
     @Test
     void rejectsUnknownParameterIds() {
-        ReportTemplate tpl = new ReportTemplate(1, 1, 1, List.of(), List.of(), List.of());
+        ReportTemplate tpl = new ReportTemplate(1, 1, 1, List.of(), List.of());
 
         ValidationFailedException ex = catchThrowableOfType(ValidationFailedException.class,
                 () -> ParameterResolver.resolve(tpl, DATASETS, params("{\"ghost\":\"x\"}"), FIXED_CLOCK));
@@ -468,7 +468,7 @@ class ParameterResolverTest {
     }
 
     private static ReportTemplate templateWith(List<Parameter> parameters, List<Filter> filters, List<Cell> cells) {
-        return new ReportTemplate(1, 1, 1, parameters,
+        return new ReportTemplate(1, 1, 1, parameters, List.of(),
                 List.of(new Source("s1", "订单", 1, filters)), cells);
     }
 

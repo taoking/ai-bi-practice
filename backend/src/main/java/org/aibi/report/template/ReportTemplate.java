@@ -19,28 +19,39 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
  * unknown fields. Written by Jackson, in the normal form of {@link TemplateNormalizer} (数据模型 §3.15).
  *
  * <p>Straight from the parser the cells are in the order sent, and what may be left out is {@code null}; after
- * normalizing only {@link Cell#expand()}, {@link Parent#cellId()}, {@link Group#timeGrain()},
+ * normalizing only {@link Cell#expand()}, {@link Cell#rowSpan()}, {@link Cell#columnSpan()}, {@link Cell#upParent()},
+ * {@link Cell#style()} and what is in it, {@link Parent#cellId()}, {@link Group#timeGrain()},
  * {@link Parameter#valueType()} (before step 4 inference), {@link Parameter#optionSource()},
  * {@link Parameter#defaultValue()}, {@link Filter#parameterId()} and {@link Filter#dateOffset()} may be.
  *
- * <p>Empty {@code parameters} and {@link Text#parts()} are not written, so a template without them reads as it did in
- * Sprint 1: a client that does not know a key opens the template read-only (架构 §3.7). Left out means empty.
+ * <p>What came after Sprint 1 is not written when unused (empty {@code parameters}, {@code columnWidths} and
+ * {@link Text#parts()}; spans of 1; an {@code AUTO} up parent; a style that changes nothing), so a template without them
+ * reads as it did then: a client that does not know a key opens the template read-only (架构 §3.7).
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
-        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Parameter> parameters, List<Source> sources,
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Parameter> parameters,
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<ColumnWidth> columnWidths, List<Source> sources,
         List<Cell> cells) {
 
     public static final int VERSION = 1;
 
     public ReportTemplate {
         parameters = parameters == null ? List.of() : List.copyOf(parameters);
+        columnWidths = columnWidths == null ? List.of() : List.copyOf(columnWidths);
         sources = List.copyOf(sources);
         cells = List.copyOf(cells);
     }
 
     public ReportTemplate(int templateVersion, int rowCount, int columnCount, List<Source> sources, List<Cell> cells) {
-        this(templateVersion, rowCount, columnCount, List.of(), sources, cells);
+        this(templateVersion, rowCount, columnCount, List.of(), List.of(), sources, cells);
+    }
+
+    /** openapi {@code ReportColumnWidth}, in pixels. */
+    public record ColumnWidth(int column, int width) {
+
+        public static final int MIN_WIDTH = 40;
+        public static final int MAX_WIDTH = 800;
     }
 
     /** openapi {@code ReportParameterType}. */
@@ -174,17 +185,67 @@ public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
         }
     }
 
-    /** openapi {@code ReportCell}; {@code expand} is {@code null} for a cell that does not expand. */
+    /**
+     * openapi {@code ReportCell}.
+     *
+     * @param rowSpan    {@code null} means 1, as does {@code columnSpan}
+     * @param expand     {@code null} for a cell that does not expand
+     * @param leftParent {@code null} means {@code AUTO}, as does {@code upParent}
+     * @param style      {@code null} when nothing is set
+     */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Cell(String id, int row, int column, Expand expand, Parent leftParent, Content content) {
+    public record Cell(String id, int row, int column, Integer rowSpan, Integer columnSpan, Expand expand,
+            Parent leftParent, Parent upParent, CellStyle style, Content content) {
 
         public Cell {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(content, "content");
         }
+
+        /** One row and column, {@code AUTO} up parent, no style. */
+        public Cell(String id, int row, int column, Expand expand, Parent leftParent, Content content) {
+            this(id, row, column, null, null, expand, leftParent, null, null, content);
+        }
+
+        /** Inclusive. */
+        public int lastRow() {
+            return row + (rowSpan == null ? 1 : rowSpan) - 1;
+        }
+
+        /** Inclusive. */
+        public int lastColumn() {
+            return column + (columnSpan == null ? 1 : columnSpan) - 1;
+        }
+
+        /** Merged by the user: takes more than one template row or column. */
+        public boolean manuallyMerged() {
+            return lastRow() > row || lastColumn() > column;
+        }
     }
 
-    public enum Expand { DOWN }
+    public enum Expand { DOWN, RIGHT }
+
+    /** openapi {@code ReportCellStyle}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record CellStyle(NumberFormat numberFormat, TextAlign align) {
+    }
+
+    /** openapi {@code ReportNumberFormatType}. */
+    public enum NumberFormatType { AUTO, INTEGER, DECIMAL, PERCENT }
+
+    /** openapi {@code ReportNumberFormat}; {@code null} means the default of the type. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record NumberFormat(NumberFormatType type, Integer decimals, Boolean grouping) {
+
+        public static final int MAX_DECIMALS = 8;
+
+        public NumberFormat {
+            Objects.requireNonNull(type, "type");
+        }
+    }
+
+    /** openapi {@code ReportTextAlign}. */
+    public enum TextAlign { LEFT, CENTER, RIGHT }
 
     /** openapi {@code ReportParent}; {@code cellId} is set exactly for {@link Mode#CELL}. */
     @JsonInclude(JsonInclude.Include.NON_NULL)

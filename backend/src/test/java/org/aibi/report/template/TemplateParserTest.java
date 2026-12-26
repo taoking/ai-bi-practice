@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import org.aibi.common.error.ApiException;
 import org.aibi.report.template.ReportTooLargeDetails.Limit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -191,9 +192,26 @@ class TemplateParserTest {
     /** What a cell says besides its position, and the path of the problem below {@code cells[0]}. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '"', textBlock = """
-            'content':{'type':'TEXT','text':'x'},'upParent':{'mode':'NONE'}                              | upParent
-            'content':{'type':'TEXT','text':'x'},'columnSpan':2                                          | columnSpan
-            'content':{'type':'TEXT','text':'x'},'expand':'RIGHT'                                        | expand
+            'content':{'type':'TEXT','text':'x'},'border':'THIN'                                         | border
+            'content':{'type':'TEXT','text':'x'},'rowSpan':0                                             | rowSpan
+            'content':{'type':'TEXT','text':'x'},'rowSpan':201                                           | rowSpan
+            'content':{'type':'TEXT','text':'x'},'columnSpan':1.5                                        | columnSpan
+            'content':{'type':'TEXT','text':'x'},'columnSpan':51                                         | columnSpan
+            'content':{'type':'TEXT','text':'x'},'columnSpan':null                                       | columnSpan
+            'content':{'type':'TEXT','text':'x'},'expand':'UP'                                           | expand
+            'content':{'type':'TEXT','text':'x'},'upParent':null                                         | upParent
+            'content':{'type':'TEXT','text':'x'},'upParent':{'mode':'CELL'}                              | upParent.cellId
+            'content':{'type':'TEXT','text':'x'},'upParent':{'mode':'NONE','cellId':'c1'}                | upParent.cellId
+            'content':{'type':'TEXT','text':'x'},'style':null                                            | style
+            'content':{'type':'TEXT','text':'x'},'style':{'color':'red'}                                 | style.color
+            'content':{'type':'TEXT','text':'x'},'style':{'align':'MIDDLE'}                              | style.align
+            'content':{'type':'TEXT','text':'x'},'style':{'numberFormat':{}}                             | style.numberFormat.type
+            'content':{'type':'TEXT','text':'x'},'style':{'numberFormat':{'type':'DATE'}}                | style.numberFormat.type
+            'content':{'type':'TEXT','text':'x'},'style':{'numberFormat':{'type':'AUTO','decimals':0}}   | style.numberFormat.decimals
+            'content':{'type':'TEXT','text':'x'},'style':{'numberFormat':{'type':'INTEGER','decimals':0}} | style.numberFormat.decimals
+            'content':{'type':'TEXT','text':'x'},'style':{'numberFormat':{'type':'DECIMAL','decimals':9}} | style.numberFormat.decimals
+            'content':{'type':'TEXT','text':'x'},'style':{'numberFormat':{'type':'PERCENT','decimals':-1}} | style.numberFormat.decimals
+            'content':{'type':'TEXT','text':'x'},'style':{'numberFormat':{'type':'PERCENT','grouping':1}} | style.numberFormat.grouping
             'content':{'type':'TEXT','text':'x'},'expand':null                                           | expand
             'content':{'type':'TEXT','text':'x'},'leftParent':null                                       | leftParent
             'content':{'type':'TEXT','text':'x'},'leftParent':'c1'                                       | leftParent
@@ -293,6 +311,66 @@ class TemplateParserTest {
                 .containsExactly("cells[1]", DUPLICATE, "c2", "c1");
     }
 
+    /** Reported at the later one in the list, with the first by row and column of those it covers. */
+    @Test
+    void mergedCellsThatOverlap() {
+        String merged = cell("m", 2, 2).replace("'column':2", "'column':2,'rowSpan':2,'columnSpan':3");
+
+        assertThat(onlyProblem(Templates.withCells(merged + "," + cell("inside", 3, 4) + "," + cell("beside", 3, 5)
+                + "," + cell("below", 4, 2)))).satisfies(problem -> {
+                    assertThat(problem).extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::cellId,
+                            ReportProblem::relatedCellId).containsExactly("cells[1]", DUPLICATE, "inside", "m");
+                    assertThat(problem.message()).contains("D3").contains("B2");
+                });
+        assertThat(onlyProblem(Templates.withCells(cell("b", 3, 3) + "," + cell("a", 2, 4) + "," + merged)))
+                .extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::cellId,
+                        ReportProblem::relatedCellId).containsExactly("cells[2]", DUPLICATE, "m", "a");
+    }
+
+    @Test
+    void columnWidths() {
+        assertThat(widthProblems("{'column':1,'width':40},{'column':5,'width':800}")).isEmpty();
+        assertThat(widthProblems("{'column':1,'width':39},{'column':2,'width':801},{'column':0,'width':100},"
+                + "{'column':51,'width':100},{'column':3},{'column':4,'width':100,'unit':'px'},5"))
+                .containsExactlyInAnyOrder("columnWidths[0].width INVALID_STRUCTURE", "columnWidths[1].width INVALID_STRUCTURE",
+                        "columnWidths[2].column INVALID_STRUCTURE", "columnWidths[3].column INVALID_STRUCTURE",
+                        "columnWidths[4].width INVALID_STRUCTURE", "columnWidths[5].unit INVALID_STRUCTURE",
+                        "columnWidths[6] INVALID_STRUCTURE");
+        assertThat(widthProblems("{'column':2,'width':100},{'column':2,'width':120},{'column':6,'width':100}"))
+                .containsExactly("columnWidths[1].column DUPLICATE", "columnWidths[2].column OUT_OF_GRID");
+        assertThat(widthProblems(IntStream.range(0, 51).mapToObj(i -> "{'column':1,'width':100}")
+                .collect(Collectors.joining(",")))).first().isEqualTo("columnWidths INVALID_STRUCTURE");
+
+        ObjectNode notAList = Templates.withCells("");
+        notAList.putObject("columnWidths");
+        assertThat(onlyProblem(notAList)).extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly("columnWidths", INVALID_STRUCTURE);
+    }
+
+    private static List<String> widthProblems(String widths) {
+        ObjectNode template = Templates.withCells("");
+        template.set("columnWidths", Templates.json("{'a':[" + widths + "]}").get("a"));
+        try {
+            TemplateParser.parse(template);
+            return List.of();
+        } catch (ApiException e) {
+            return ((ReportInvalidDetails) e.details()).problems().stream()
+                    .map(problem -> problem.path() + " " + problem.reason()).toList();
+        }
+    }
+
+    @Test
+    void mergedCellsMustEndInsideTheGridToo() {
+        String wide = cell("c1", 1, 4).replace("'column':4", "'column':4,'columnSpan':%d");
+        TemplateParser.parse(Templates.withCells(wide.formatted(2)));
+        assertThat(onlyProblem(Templates.withCells(wide.formatted(3))).reason()).isEqualTo(OUT_OF_GRID);
+        String tall = cell("c1", 5, 1).replace("'column':1", "'column':1,'rowSpan':2");
+        assertThat(onlyProblem(Templates.withCells(tall)).reason()).isEqualTo(OUT_OF_GRID);
+        // The largest row number there can be, and more: no overflow.
+        assertThat(onlyProblem(Templates.withCells(tall.replace("'row':5", "'row':2147483647"))).reason())
+                .isEqualTo(OUT_OF_GRID);
+    }
+
     @Test
     void cellsOutsideTheGrid() {
         String huge = cell("c3", 1, 1).replace("'row':1", "'row':99999999999");
@@ -313,6 +391,9 @@ class TemplateParserTest {
                 .extracting(problem -> problem.path() + " " + problem.reason())
                 .containsExactly("cells[0].content.sourceId " + SOURCE_NOT_FOUND,
                         "cells[1].leftParent.cellId " + PARENT_NOT_FOUND);
+        assertThat(onlyProblem(Templates.withCells(child.formatted("gone").replace("leftParent", "upParent"))))
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly("cells[0].upParent.cellId", PARENT_NOT_FOUND);
         // The parent may come after the cell.
         TemplateParser.parse(Templates.withCells(child.formatted("c3") + "," + cell("c3", 2, 1)));
     }
