@@ -175,8 +175,14 @@ async function exportExcel(): Promise<void> {
     if (disposed || exportController !== c || isAbortError(e)) return
     const classified = classifyReportError(e, '报表导出失败')
     if (!classified) return
-    if (classified.parameterErrors && requestKey === params.requestKey.value) {
-      params.setServerErrors(classified.parameterErrors)
+    const invalid = classified.parameterErrors
+    if (invalid && requestKey === params.requestKey.value) {
+      params.setServerErrors(invalid)
+    } else if (invalid && unknownParameterMessages(classified).length === 0) {
+      // The bar has other values by now, so the control is not marked; say what this was about.
+      const wrong = current.parameters.filter((p) => Object.hasOwn(invalid, p.id)).map((p) => `「${p.name}」（${invalid[p.id]}）`)
+      classified.message = `导出时用的${wrong.join('、')}不符合要求，之后参数已修改，请重新导出。`
+      delete classified.parameterErrors
     }
     exportError.value = classified
   } finally {

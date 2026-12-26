@@ -798,6 +798,21 @@ describe('ReportView: publish and unpublish (#566)', () => {
     expect(api.getReport).toHaveBeenCalledTimes(2)
   })
 
+  it.each([
+    [404, 'NOT_FOUND', 'not-found'],
+    [403, 'REPORT_NOT_PUBLISHED', 'not-published'],
+  ] as const)('%s %s: what is shown is outdated, so the report is read again', async (status, code, kind) => {
+    const err = new ApiError(status, { code, message: 'x' })
+    await mountView()
+    api.publishReport.mockRejectedValue(err)
+    api.getReport.mockRejectedValue(err)
+    await click('publish')
+    expect(ui.handleApiError).toHaveBeenCalledWith(err)
+    expect(api.getReport).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-test="meta-error"]').attributes('data-error-kind')).toBe(kind)
+    expect(button('publish').exists()).toBe(false)
+  })
+
   it('an answer for the report that was left changes nothing on the next one; a failure is a toast', async () => {
     let fail!: (e: unknown) => void
     api.publishReport.mockReturnValue(new Promise((_, reject) => (fail = reject)))
@@ -945,6 +960,17 @@ describe('ReportView: Excel export (#566)', () => {
     expect(ui.saveBlob).toHaveBeenCalledOnce()
   })
 
+  it.each(['refresh', 'param-query'])('%s clears the error of the last export', async (trigger) => {
+    api.exportReport.mockRejectedValueOnce(apiError(503, 'QUERY_BUSY'))
+    await mountView(22, currentUsers.VIEWER)
+    await clickExport()
+    expect(error().exists()).toBe(true)
+    await wrapper.get(`[data-test="${trigger}"]`).trigger('click')
+    await flushPromises()
+    expect(api.renderReport).toHaveBeenCalledTimes(2)
+    expect(error().exists()).toBe(false)
+  })
+
   it('422 too large: says which limit, no retry', async () => {
     api.exportReport.mockRejectedValue(
       apiError(422, 'REPORT_TOO_LARGE', { details: { limit: 'CELL_TEXT_LENGTH', max: 32767, row: 3, column: 2 } } as Partial<ApiError>),
@@ -989,6 +1015,24 @@ describe('ReportView: Excel export (#566)', () => {
     await flushPromises()
     expect(api.getReport).toHaveBeenCalledTimes(2)
     expect(error().exists()).toBe(false)
+  })
+
+  it('400 on a value that was changed meanwhile: names the parameter and leaves the control alone', async () => {
+    let fail!: (e: unknown) => void
+    api.exportReport.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+    await mountView(22, currentUsers.VIEWER)
+    await clickExport()
+    await setMin(20)
+    fail(
+      apiError(400, 'VALIDATION_FAILED', {
+        fieldErrors: [{ field: 'parameters.p-min', code: 'RANGE', message: '超出范围' }],
+      } as Partial<ApiError>),
+    )
+    await flushPromises()
+    expect(error().text()).toContain('导出时用的「最低金额」（超出范围）不符合要求，之后参数已修改，请重新导出')
+    expect(error().text()).toContain('req-x')
+    expect(bar().find('[data-test="param-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="export-reload"]').exists()).toBe(false)
   })
 
   it('401 shows nothing here: http.ts already goes to the login page', async () => {
