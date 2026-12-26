@@ -779,4 +779,45 @@
 | 2026-12-26 | v2.0 Sprint 2 前置 | architect（续用） | 返工 PR #556（R-10 设计） | #554 / PR #556 | 完成 93fc72d | 2 | 无 | 5 必须 + 3 建议 + 1 疑问全部修订，509 链接与 140 脚本测试全过 |
 | 2026-12-26 | v2.0 Sprint 2 前置 | reviewer（续用） | 复审 PR #556（R-10 设计） | #554 / PR #556 | PASS（0 / 0 / 0），已合并 0acc3f0 | 2 | 无 | 增量复审 bc0a288..93fc72d；CI 全绿合并 |
 | 2026-12-26 | v2.0 Sprint 2 | 统筹者 | 记录 R-10 Q1～Q6 关口决定、拆 Sprint 2 子单并写迭代计划 | #554、#557～#567 | 完成 | 1 | 无 | Q1～Q6 全按推荐选 A；11 张子单（11.5 当量），起点 `0acc3f0` |
-| 2026-12-26 | v2.0 Sprint 2 | architect（新开） | #557（R-11）契约、设计文档与 report-samples | #557 | 进行中 | 1 | 无 | 在 `feat/557-report-s2-contract` 先完成 `docs/` 部分，随后交 backend-dev / frontend-dev 补占位 |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（新开） | 审 PR #568（Sprint 2 准备文档） | #527 / PR #568 | PASS（0 / 2 / 0），已合并 740d43d | 1 | 无 | 2 条纯措辞建议不阻塞；CI 7/7 绿，Codex 无发现 |
+| 2026-12-26 | v2.0 Sprint 2 | architect（新开） | #557（R-11）契约、设计文档与 report-samples | #557 | 完成 b7378e6 | 1 | 无 | 补齐 4 个新接口、ResourceRef.accessible、3 审计动作、5 模板原因码、T2 定稿与 20 个 Sprint 2 正反例，docs 校验全绿 |
+| 2026-12-26 | v2.0 Sprint 2 | backend-dev（新开） | #557（R-11）后端共享占位与 ArchUnit | #557 | 完成 b0b6d15 | 1 | 无 | 5 处调用方 + 13 个 Provider 适配、枚举/错误细节/报表占位、export 骨架与 ArchUnit 规则 1/10；verify 全绿（单测 2464 + IT 1604） |
+| 2026-12-26 | v2.0 Sprint 2 | frontend-dev（新开） | #557（R-11）前端类型生成与占位 | #557 | 完成 7746b72 | 1 | 无 | 重生 `schema.d.ts`、补 20 个类型别名/审计标签/原因码与 `ReferencesDialog` 兜底，138 测试文件 2043 用例全绿 |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（新开） | 初审 PR #569（#557 契约与占位） | #557 / PR #569 | PASS（0 / 3 / 0） | 1 | `openapi.yaml:2792` 校验顺序缺 `422 REPORT_INVALID`（涉及行为）；另 `CI/contract` 发现既有报表接口缺 Sprint 2 占位字段 | 2 条纯文案建议（`架构.md:1172` 顺手修，`problemAdvice.ts` 留 #567）；Codex 无发现；本 PR 修完行为建议与 `CI/contract` 后复审 |
+| 2026-12-26 | v2.0 Sprint 2 | architect（续用） | 返工 PR #569 文档（补校验顺序与文案） | #557 / PR #569 | 完成 331e980 | 2 | 无 | 修 `openapi.yaml:2792`、`架构.md:1172` 与 §2.15.9 占位表，统筹者同步重跑 `gen:api`（`8e34cb8`） |
+| 2026-12-26 | v2.0 Sprint 2 | backend-dev（续用） | 返工 PR #569 修复 `CI/contract` 占位差异 | #557 / PR #569 | 完成 2b071c3 | 2 | 无 | 补 `listReports?datasourceId=` 400/403 校验与测试、`ReportResult` 可选列宽/样式字段与 `OpenApiExportIT` 同步，61 共有操作零差异；verify 全绿（单测 2465 + IT 1606） |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（续用） | 复审 PR #569（增量 `a47e3d6..2b071c3`） | #557 / PR #569 | PASS（0 / 0 / 0），已合并 cb61110 | 2 | 无 | 行为建议与 `CI/contract` 占位增量全部通过，CI 7/7 绿，Codex 无发现 |
+| 2026-12-26 | v2.0 Sprint 2 | backend-dev（新开） | #558（R-12）报表发布/取消发布、权限脱敏与引用遮名 | #558 / PR #570 | 完成 c303fbe | 1 | 无 | 实现 publish/unpublish、§7.2 报错脱敏与 3 个报表引用 Provider 遮名；verify 全绿（单测 2484 + IT 1632） |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（新开） | 初审 PR #570（#558 发布/权限/遮名） | #558 / PR #570 | PASS（0 / 1 / 0），已合并 c2b4a08 | 1 | 无 | 仅 1 条纯注释建议（`ReportHttp.java:158`）；CI 7/7 绿（Codex 达额度未运行） |
+| 2026-12-26 | v2.0 Sprint 2 | backend-dev（新开） | #561（R-15）`export` 模块 Apache POI Excel 写出 | #561 / PR #571 | 完成 c0c7857 | 1 | 无 | 引入 poi-ooxml 6.0.1，实现 TabularSheet/ExcelExporter、防公式注入、§6.3 四种特殊情况与 ArchUnit 规则 10 夹具；verify 全绿（单测 2482 + IT 1606） |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（新开） | 初审 PR #571（#561 `export` Excel 写出） | #561 / PR #571 | PASS（0 / 1 / 0），已合并 1d4e2b4 | 1 | 无 | 仅 1 条纯可维护性建议（`ExcelExporter` 构造器 `@Autowired`）；CI 7/7 绿（Codex 达额度未运行） |
+| 2026-12-26 | v2.0 Sprint 2 | backend-dev（新开） | #560（R-14）报表参数、时间偏移、候选值与按数据源筛选 | #560 / PR #573 | 完成 9a66ab7 | 1 | `CI/e2e` 失败 2 条（无参数报表输出 `"parameters": []` 触发 Sprint 1 `compatibility.ts` 降级） | 实现参数/偏移/文字插参、TemplateUsage 含候选值授权、候选值查询接口与 ADMIN datasourceId 筛选；verify 全绿（单测 2519 + IT 1642）；CI 其余 5 项均绿 |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（新开） | 初审 PR #573（#560 参数/候选值/按数据源筛选） | #560 / PR #573 | 已回收（未提交评审） | 1 | 无 | 因配额紧张按产品负责人指示回收；待新会话先修 `ReportTemplate.parameters` 序列化再重新派 reviewer 初审 |
+| 2026-12-26 | v2.0 Sprint 2 | backend-dev（新开） | #559（R-13）数据集 409/422 引用遮名集成验证 | #559 / PR #572 | 完成 | 1 | 无 | 核实 `DatasetService`/`SqlDatasetService` 透传 `CurrentUser` 无遗漏，新增 `DatasetReferenceMaskingIT` 与单测；verify 全绿（单测 2486 + IT 1635） |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（新开） | 初审 PR #572（#559 数据集引用遮名验证） | #559 / PR #572 | PASS（0 / 0 / 0），已合并 341fd7f | 1 | 无 | 生产透传与 409/422 遮名全栈断言全部通过，CI 7/7 绿 |
+| 2026-12-26 | v2.0 Sprint 2 | backend-dev（新开） | 返工 PR #573（无参数模板不输出 `parameters`） | #560 / PR #573 | 完成 1905c7f | 2 | 无 | `parameters` 加 NON_EMPTY，补 `ReportTemplateJsonTest`；verify 全绿（单测 2523 + IT 1642），本机 `report-limits-refs.spec.ts` 3/3；统筹者补 d069c95，把契约和《数据模型》§3.15 对齐为空时省略 |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（新开） | 初审 PR #573（`d069c95`，#560 参数/候选值/按数据源筛选） | #560 / PR #573 | CHANGES_REQUESTED（1 / 6 / 1） | 1 | 字符串 1000 字上限按码点数，取数按 UTF-16，emoji 值会 500 | 统筹者定：新增 `RESULT_TEXT_LENGTH`（1000 万 UTF-16 字符，422）、`valueType` 保存时固定是有意的，契约和设计文档由统筹者改；其余建议都在本 PR 修 |
+| 2026-12-26 | v2.0 Sprint 2 | backend-dev（新开） | 返工 PR #573 初审意见 | #560 / PR #573 | 完成 dc8db5c | 3 | 无 | 统一字符串上限计法、新增 `ResultTextBudget`（拼接和展开两处累计）、补齐测试缺口，`QueryPlan.of` 误用时抛异常；verify 全绿（单测 2549 + IT 1642） |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（续用） | 复审 PR #573（增量 `d069c95..dc8db5c`） | #560 / PR #573 | PASS（0 / 1 / 0），已合并 f689faf | 2 | 无 | 上轮意见全部解决；1 条纯文档建议（PRD 上限表补 `RESULT_TEXT_LENGTH`）随 #562 补 |
+| 2026-12-26 | v2.0 Sprint 2 | backend-dev（新开） | #562（R-16）报表导出接口、审计与并发上限接入 | #562 / PR #574 | 完成 e7288c4 | 1 | 无 | 导出与查看共用授权、参数、上限和脱敏；三库用 POI 读回核对；verify 全绿（单测 2607 + IT 1658）。统筹者认可页脚取数时间用 UTC 并标明 |
+| 2026-12-26 | v2.0 Sprint 2 | frontend-dev（新开） | #565（R-18）报表参数面板与查看页参数栏 | #565 / PR #575 | 完成 467c426 | 1 | 无 | 第 3 批开发位 2；参数相关 4 个字段的只读白名单由 #567 提前到本单 |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（新开） | 初审 PR #574（#562 报表导出） | #562 / PR #574 | PASS（0 / 2 / 0），已合并 62c85ef | 1 | 无 | 2 条纯措辞、备忘建议：契约和 PRD 补“文件里取数时间为 UTC”（随批末文档 PR），`Accept` 头提醒已写到 #566 评论 |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（新开） | 初审 PR #575（#565 参数面板与参数栏） | #565 / PR #575 | CHANGES_REQUESTED（2 / 3 / 0） | 1 | 日期类参数能绑数值字段；取消预览后旧结果被当成新参数的结果 | 必须的 2 条与 Codex 意见相同；报表的精度问题在本 PR 修，图表、仪表盘的另开 issue，候选值重构后移 |
+| 2026-12-26 | v2.0 Sprint 2 | backend-dev（新开） | #563（R-17）横向扩展、双向交叉表、合并格 | #563 / PR #577 | 完成 4c05243 | 1 | 无 | 纵横共用 `AxisLayout`，T2 三库逐格核对、导出用 POI 读回；verify 全绿（单测 2679 + IT 1665），穷举另在本地跑完整。`upParent` 为 AUTO 时省略；4 处布局规则没写清，统筹者认可其处理并补进契约和 §2.15.5 |
+| 2026-12-26 | v2.0 Sprint 2 | frontend-dev（续用） | 返工 PR #575 初审意见 | #565 / PR #575 | 完成 19969dc | 2 | 无 | 2 条必须和 2 条建议都修，查看页同类问题一并修；最终代码上前端 2212 例全过，CI 除 review-gate 外全绿 |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（续用） | 复审 PR #575（增量 `467c426..19969dc`） | #565 / PR #575 | PASS（0 / 2 / 0），已合并 c13d5ea | 2 | 无 | 新提 2 条（DECIMAL 候选值超 2^53 已被舍入仍能发送，Codex 也提了；提示措辞）随 #566 修 |
+| 2026-12-26 | v2.0 Sprint 2 | frontend-dev（新开） | #566（R-19）发布、导出按钮与数据源面板报表引用 | #566 / PR #578 | 完成 db45d30 | 1 | 无 | `http.ts` 新增 `requestFile`；导出按参数栏当前值；顺手修 PR #575 复审 2 条；前端 2296 例全过，未连真实后端导出，留给 #564 |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（新开） | 初审 PR #577（#563 横向扩展与合并格） | #563 / PR #577 | PASS（0 / 4 / 0） | 1 | 无 | 2 条测试缺口（最近的块、列宽取哪一块）在本 PR 补完再复审；2 条措辞由统筹者改 |
+| 2026-12-26 | v2.0 Sprint 2 | backend-dev（续用） | 补 PR #577 两条测试缺口 | #563 / PR #577 | 完成 30aea04 | 2 | 无 | 只加测试：定向用例 + 一组并排块穷举，改坏实现后都会失败；report 单测 442 全过 |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（新开） | 初审 PR #578（#566 发布与导出按钮） | #566 / PR #578 | PASS（0 / 1 / 1） | 1 | 无 | `ReportView.vue` 两处行为缺用例，在本 PR 补完再复审；导出中改参数后报错提示不清，顺带改 |
+| 2026-12-26 | v2.0 Sprint 2 | frontend-dev（续用） | 补 PR #578 测试缺口与导出报错提示 | #566 / PR #578 | 完成 7663281 | 2 | 无 | 补 `ReportView.vue` 用例；导出中改参数后旧值 400 说明是哪个参数；前端 2301 例全过 |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（续用） | 复审 PR #577（增量 `c198c43..30aea04`） | #563 / PR #577 | PASS（0 / 1 / 0），已合并 7c7f3a8 | 2 | 无 | 测试缺口补齐；对角规则措辞又写宽了（同方向合并时代码仍合并），随批末文档 PR 改 |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（续用） | 复审 PR #578（增量 `db45d30..7663281`） | #566 / PR #578 | PASS（0 / 0 / 0），已合并 9765c9e | 2 | 无 | 上轮意见全部解决 |
+| 2026-12-26 | v2.0 Sprint 2 | frontend-dev（新开） | #567（R-20）横向扩展、合并拆分、列宽与数字格式 | #567 / PR #579 | 完成 8254bbb | 1 | 首次提交 e2e 挂 1 条（拆组件时改了 `data-test` 名），已恢复 | 第 3 批最后一张；前端 2420 例全过，本地报表 E2E 11/11，10 万格渲染约 0.7～0.85 秒 |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（新开） | 初审 PR #579（#567 横向扩展界面） | #567 / PR #579 | PASS（0 / 6 / 1） | 1 | 无 | 默认父格与后端随机对拍 2 万份一致；默认列宽偏窄会断数字、几处测试缺口，在本 PR 修完再复审。统筹者定：Delete 清空整个选区，多于 1 格先确认 |
+| 2026-12-26 | v2.0 Sprint 2 | frontend-dev（续用） | 返工 PR #579 初审建议 | #567 / PR #579 | 完成 26a6d2c | 2 | 无 | 默认列宽 120px、清空整个选区、合并一律保留、补齐测试缺口（改坏 15 处都会失败）；前端 2430 例全过，本地报表 E2E 11/11 |
+| 2026-12-26 | v2.0 Sprint 2 | reviewer（续用） | 复审 PR #579（增量 `8254bbb..26a6d2c`） | #567 / PR #579 | PASS（0 / 1 / 0），已合并 fd82459 | 2 | 无 | 剩 1 条原有代码的测试缺口（格内编辑时按 Delete / Backspace 不清格子），并入 #564 用 E2E 覆盖 |
+| 2026-12-26 | v2.0 Sprint 2 | qa（新开） | #564（R-21）报表 Sprint 2 验收 | #564 / PR #580 | 完成 dc66217 | 1 | 无 | 新增 15 条 E2E；本机空卷与 CI 全量均 296 通过 / 0 失败 / 1 跳过，没有发现业务缺陷；CI 的 e2e 作业 17 分 6 秒 |
+| 2026-12-27 | v2.0 Sprint 2 | reviewer（新开） | 初审 PR #580（#564 报表 Sprint 2 验收） | #564 / PR #580 | PASS（0 / 3 / 0） | 1 | 无 | 临时改坏 10 处业务代码都被用例抓到；权限矩阵有 2 种身份没测全、T1 表头没核对，在本 PR 补完再复审。评审曾误在主会话的 worktree 里切换分支，已切回，未影响改动 |
+| 2026-12-27 | v2.0 Sprint 2 | qa（新开） | 补 PR #580 初审 3 条建议 | #564 / PR #580 | 完成 469e67d | 2 | 无 | 权限矩阵补全、核对 T1 表头、加 `actionTimeout`；CI 全量 296 通过 / 1 跳过；原 qa 上下文约 35 万，改为新开 |
+| 2026-12-27 | v2.0 Sprint 2 | reviewer（续用） | 复审 PR #580（增量 `dc66217..469e67d`） | #564 / PR #580 | PASS（0 / 0 / 0），已合并 eb7c6d2 | 2 | 无 | 上轮 3 条建议全部解决 |
