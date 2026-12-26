@@ -30,8 +30,13 @@ import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.error.NotFoundDetails;
 import org.aibi.common.error.VersionConflictException;
+import org.aibi.common.reference.ReferenceProvider;
 import org.aibi.common.reference.ReferenceRegistry;
+import org.aibi.common.reference.ReferencedType;
+import org.aibi.common.reference.References;
 import org.aibi.common.reference.ResourceInUseDetails;
+import org.aibi.common.reference.ResourceRef;
+import org.aibi.common.reference.ResourceType;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.security.Role;
@@ -229,6 +234,41 @@ class DatasetServiceTest {
         assertThat(ex.getMessage()).isEqualTo(DatasetService.IN_USE_MESSAGE);
         assertThat(ex.details()).isSameAs(ResourceInUseDetails.UNKNOWN);
         assertThat(ex.getCause()).isSameAs(fk);
+        verifyNoInteractions(audit);
+    }
+
+    @Test
+    void deletePassesViewerToReferenceRegistryAndPropagatesMaskedRefs() {
+        Dataset stored = new Dataset(DATASET_ID, "订单", null, DatasetKind.TABLE, DATASOURCE_ID, "sample", "orders", null,
+                OWNER_ID, 0L, NOW, NOW);
+        when(repository.findById(DATASET_ID)).thenReturn(Optional.of(stored));
+        ResourceRef maskedReport = new ResourceRef(ResourceType.REPORT, 70L, "（无权查看的报表）", 21L, "其他编辑者", false);
+        ResourceRef visibleReport = new ResourceRef(ResourceType.REPORT, 70L, "机密报表", 21L, "其他编辑者", true);
+        ReferenceProvider provider = new ReferenceProvider() {
+            @Override
+            public ReferencedType referencedType() {
+                return ReferencedType.DATASET;
+            }
+
+            @Override
+            public References find(long referencedId, int limit, CurrentUser viewer) {
+                assertThat(referencedId).isEqualTo(DATASET_ID);
+                return new References(List.of(viewer.role() == Role.ADMIN ? visibleReport : maskedReport), 1L);
+            }
+        };
+        DatasetService withRefs = new DatasetService(repository, queries, fieldWriter, datasources, access, metadata,
+                users, new OwnershipGuard(), new ReferenceRegistry(List.of(provider)), Clock.fixed(NOW, ZoneOffset.UTC),
+                audit);
+
+        ApiException editorEx = catchThrowableOfType(ApiException.class, () -> withRefs.delete(DATASET_ID, OWNER));
+        assertThat(editorEx.code()).isEqualTo(ErrorCode.RESOURCE_IN_USE);
+        assertThat(editorEx.details()).isEqualTo(new ResourceInUseDetails(List.of(maskedReport), 1L));
+
+        ApiException adminEx = catchThrowableOfType(ApiException.class, () -> withRefs.delete(DATASET_ID, ADMIN));
+        assertThat(adminEx.code()).isEqualTo(ErrorCode.RESOURCE_IN_USE);
+        assertThat(adminEx.details()).isEqualTo(new ResourceInUseDetails(List.of(visibleReport), 1L));
+
+        verify(repository, never()).deleteById(any());
         verifyNoInteractions(audit);
     }
 
