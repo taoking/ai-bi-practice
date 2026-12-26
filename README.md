@@ -40,7 +40,7 @@ A 立项 → B 方案探索 →【G1 取舍定版本】→ C 设计 →【G2 设
 ## 本地运行（Docker Compose）
 只需要 Docker。
 ```sh
-cp .env.example .env        # 把 change-me 都换掉；BI_ENCRYPTION_KEY 用 openssl rand -base64 32 生成
+cp .env.example .env        # 把 change-me 都换掉；BI_ENCRYPTION_KEY 用 openssl rand -base64 32 生成；BI_TIME_ZONE 填服务器时区，如 Asia/Shanghai
 docker compose up -d --build --wait
 ```
 - 打开 `http://localhost:8080`（端口改 `.env` 里的 `BI_HTTP_PORT`）。只有 Nginx 对宿主机开放端口，后端和数据库只在 compose 内部网络。
