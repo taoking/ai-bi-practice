@@ -195,3 +195,28 @@ describe('classifyReportError (架构 §3.7, openapi.yaml `renderReport`)', () =
     })
   })
 })
+
+describe('classifyReportError: parameter values (#565)', () => {
+  it('maps `parameters.<id>` errors by parameter ID, other validation errors stay general', () => {
+    const error = (fields: string[]) =>
+      new ApiError(400, {
+        code: 'VALIDATION_FAILED',
+        message: '请求参数有误',
+        requestId: 'req-p',
+        fieldErrors: fields.map((field) => ({ field, code: 'RANGE', message: `${field} 有误` })),
+      })
+    expect(classifyReportError(error(['parameters.p-1', 'parameters.p-2', 'other']))).toEqual({
+      kind: 'parameters',
+      message: '请求参数有误',
+      requestId: 'req-p',
+      parameterErrors: { 'p-1': 'parameters.p-1 有误', 'p-2': 'parameters.p-2 有误' },
+      retryable: false,
+    })
+    expect(classifyReportError(error(['template']))).toEqual({
+      kind: 'general',
+      message: '请求参数有误',
+      requestId: 'req-p',
+      retryable: true,
+    })
+  })
+})

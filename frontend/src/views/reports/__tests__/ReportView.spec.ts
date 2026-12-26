@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { ApiError } from '../../../api/errors'
-import type { CurrentUser } from '../../../api/types'
+import type { CurrentUser, Report, ReportParameterSummary } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
 import {
   publishedReportDetail,
@@ -17,11 +17,13 @@ import {
 import { currentUsers } from '../../../test/fixtures/users'
 import { NOT_GRANTED_NOTICE } from '../../../utils/datasourceAccess'
 import { formatDateTimeSeconds } from '../../../utils/format'
+import ReportParameterBar from '../../../report/ReportParameterBar.vue'
 import ReportView from '../ReportView.vue'
 
 const api = vi.hoisted(() => ({
   getReport: vi.fn(),
   renderReport: vi.fn(),
+  listReportParameterValues: vi.fn(),
   deleteReport: vi.fn(),
 }))
 vi.mock('../../../api/endpoints/reports', () => api)
@@ -496,5 +498,223 @@ describe('ReportView: in-place error handling without toasts (架构 §3.7)', ()
 
     wrapper.unmount()
     expect(capturedSignal?.aborted).toBe(true)
+  })
+})
+
+describe('ReportView: parameters (#565)', () => {
+  const MONTH: ReportParameterSummary = {
+    id: 'p-month',
+    name: '月份',
+    type: 'MONTH',
+    required: true,
+    hasOptions: false,
+    defaultValue: { mode: 'RELATIVE', preset: 'LAST_MONTH' },
+  }
+  const REGION: ReportParameterSummary = {
+    id: 'p-region',
+    name: '区域',
+    type: 'MULTI_SELECT',
+    valueType: 'STRING',
+    required: false,
+    hasOptions: true,
+    defaultValue: { mode: 'FIXED', value: ['华东'] },
+  }
+
+  function withParameters(...parameters: ReportParameterSummary[]): Report {
+    return { ...publishedReportDetail, parameters }
+  }
+
+  const bar = () => wrapper.getComponent(ReportParameterBar)
+
+  function badParameter(field: string, message: string): ApiError {
+    return new ApiError(400, {
+      code: 'VALIDATION_FAILED',
+      message: '请求参数有误',
+      requestId: 'req-400',
+      fieldErrors: [{ field, code: 'RANGE', message }],
+    })
+  }
+
+  it('shows no parameter bar without parameters', async () => {
+    await mountView()
+    expect(wrapper.find('[data-test="report-parameter-bar"]').exists()).toBe(false)
+  })
+
+  it('shows the defaults (UTC) and leaves them out of the request; sends changes, and null / [] for cleared ones', async () => {
+    vi.useFakeTimers({ now: new Date('2026-06-30T23:30:00Z'), toFake: ['Date'] })
+    try {
+      api.getReport.mockResolvedValue(withParameters(MONTH, REGION))
+      await mountView(22, currentUsers.VIEWER)
+      expect(bar().props('values')).toEqual({ 'p-month': '2026-05', 'p-region': ['华东'] })
+      expect(api.renderReport).toHaveBeenLastCalledWith(22, {}, expect.any(AbortSignal))
+
+      bar().vm.$emit('change', 'p-region', [])
+      await flushPromises()
+      expect(api.renderReport).toHaveBeenCalledTimes(1)
+      expect(bar().find('[data-test="param-stale"]').exists()).toBe(true)
+      await bar().get('[data-test="param-query"]').trigger('click')
+      await flushPromises()
+      expect(api.renderReport).toHaveBeenLastCalledWith(22, { parameters: { 'p-region': [] } }, expect.any(AbortSignal))
+      expect(bar().find('[data-test="param-stale"]').exists()).toBe(false)
+
+      bar().vm.$emit('change', 'p-month', '2026-01')
+      await flushPromises()
+      await wrapper.get('[data-test="refresh"]').trigger('click')
+      await flushPromises()
+      expect(api.renderReport).toHaveBeenLastCalledWith(
+        22,
+        { parameters: { 'p-month': '2026-01', 'p-region': [] } },
+        expect.any(AbortSignal),
+      )
+
+      await bar().get('[data-test="param-reset"]').trigger('click')
+      await bar().get('[data-test="param-query"]').trigger('click')
+      await flushPromises()
+      expect(api.renderReport).toHaveBeenLastCalledWith(22, {}, expect.any(AbortSignal))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('waits for a required value without a default, then marks it when queried anyway', async () => {
+    api.getReport.mockResolvedValue(withParameters({ ...MONTH, defaultValue: undefined }))
+    await mountView(22, currentUsers.VIEWER)
+    expect(api.renderReport).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-test="report-view"]').attributes('data-render-state')).toBe('needs-parameters')
+    expect(wrapper.get('[data-test="needs-parameters"]').text()).toContain('「月份」')
+    expect(bar().find('[data-test="param-error"]').exists()).toBe(false)
+
+    await bar().get('[data-test="param-query"]').trigger('click')
+    expect(api.renderReport).not.toHaveBeenCalled()
+    expect(bar().get('[data-test="param-error"]').text()).toBe('请填写必填参数')
+
+    bar().vm.$emit('change', 'p-month', '2026-06')
+    await flushPromises()
+    // Filled in, but not queried yet: the page says what to do next and is not "loading".
+    expect(api.renderReport).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-test="needs-parameters"]').text()).toBe('点击「查询」查看结果。')
+    expect(wrapper.get('[data-test="report-view"]').attributes('data-render-state')).toBe('needs-query')
+
+    await bar().get('[data-test="param-query"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="needs-parameters"]').exists()).toBe(false)
+    expect(api.renderReport).toHaveBeenCalledWith(22, { parameters: { 'p-month': '2026-06' } }, expect.any(AbortSignal))
+    expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(true)
+  })
+
+  it('does not send a wrongly formatted value and keeps the last result', async () => {
+    api.getReport.mockResolvedValue(withParameters({ ...MONTH, type: 'DATE_RANGE', required: false, defaultValue: undefined }))
+    await mountView(22, currentUsers.VIEWER)
+    bar().vm.$emit('change', 'p-month', ['2026-06-30', '2026-06-01'])
+    await flushPromises()
+    expect(bar().get('[data-test="param-error"]').text()).toBe('开始日期不能晚于结束日期')
+    await bar().get('[data-test="param-query"]').trigger('click')
+    expect(api.renderReport).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(true)
+  })
+
+  it('does not send a DECIMAL that would be rounded', async () => {
+    api.getReport.mockResolvedValue(
+      withParameters({ id: 'p-min', name: '最低金额', type: 'SINGLE_SELECT', valueType: 'DECIMAL', required: false, hasOptions: false }),
+    )
+    await mountView(22, currentUsers.VIEWER)
+    const input = bar().get('input[data-test="param-text"]')
+    await input.setValue('12345678901234567891.12')
+    await bar().get('[data-test="param-query"]').trigger('click')
+    expect(bar().get('[data-test="param-error"]').text()).toContain('超出能准确处理的范围')
+    expect(api.renderReport).toHaveBeenCalledTimes(1)
+    await input.setValue('1.50')
+    await bar().get('[data-test="param-query"]').trigger('click')
+    await flushPromises()
+    expect(api.renderReport).toHaveBeenLastCalledWith(22, { parameters: { 'p-min': 1.5 } }, expect.any(AbortSignal))
+  })
+
+  it('an aborted query leaves the old result marked as not made with the values in the bar', async () => {
+    api.getReport.mockResolvedValue(withParameters(MONTH))
+    await mountView(22, currentUsers.VIEWER)
+    api.renderReport.mockRejectedValueOnce(new DOMException('aborted', 'AbortError'))
+    bar().vm.$emit('change', 'p-month', '2026-01')
+    await flushPromises()
+    await bar().get('[data-test="param-query"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(true)
+    expect(bar().find('[data-test="param-stale"]').exists()).toBe(true)
+  })
+
+  it('shows a 400 at the control until that value changes', async () => {
+    api.getReport.mockResolvedValue(withParameters(MONTH, REGION))
+    api.renderReport.mockRejectedValueOnce(badParameter('parameters.p-month', '偏移后超出年份范围'))
+    await mountView(22, currentUsers.VIEWER)
+    expect(wrapper.get('[data-test="render-error"]').attributes('data-error-kind')).toBe('parameters')
+    expect(bar().get('[data-parameter-id="p-month"] [data-test="param-error"]').text()).toBe('偏移后超出年份范围')
+    expect(wrapper.find('[data-test="reload-report"]').exists()).toBe(false)
+
+    bar().vm.$emit('change', 'p-region', ['华北'])
+    await flushPromises()
+    expect(bar().find('[data-test="param-error"]').exists()).toBe(true)
+    bar().vm.$emit('change', 'p-month', '2026-06')
+    await flushPromises()
+    expect(bar().find('[data-test="param-error"]').exists()).toBe(false)
+  })
+
+  it('offers to reload when the backend names a parameter the page does not know', async () => {
+    api.getReport.mockResolvedValue(withParameters(REGION))
+    api.renderReport.mockRejectedValueOnce(badParameter('parameters.p-new', '请填写必填参数“月份”'))
+    await mountView(22, currentUsers.VIEWER)
+    expect(wrapper.get('[data-test="render-error"]').text()).toContain('请填写必填参数“月份”')
+    api.getReport.mockResolvedValue(withParameters(REGION, { ...MONTH, id: 'p-new' }))
+    await wrapper.get('[data-test="reload-report"]').trigger('click')
+    await flushPromises()
+    expect(bar().findAll('[data-test="report-parameter"]')).toHaveLength(2)
+    expect(wrapper.find('[data-test="render-error"]').exists()).toBe(false)
+  })
+
+  it('a new query replaces the one under way; its late answer is dropped', async () => {
+    api.getReport.mockResolvedValue(withParameters(MONTH))
+    await mountView(22, currentUsers.VIEWER)
+    const answers: Array<(v: typeof t1ReportResult) => void> = []
+    api.renderReport.mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
+
+    bar().vm.$emit('change', 'p-month', '2026-01')
+    await flushPromises()
+    await bar().get('[data-test="param-query"]').trigger('click')
+    const firstSignal: AbortSignal = api.renderReport.mock.calls[1][2]
+    bar().vm.$emit('change', 'p-month', '2026-02')
+    await flushPromises()
+    await bar().get('[data-test="param-query"]').trigger('click')
+    expect(firstSignal.aborted).toBe(true)
+    expect(api.renderReport.mock.calls[2][1]).toEqual({ parameters: { 'p-month': '2026-02' } })
+
+    answers[1]({ ...t1ReportResult, generatedAt: '2026-12-26T02:00:00Z' })
+    await flushPromises()
+    answers[0]({ ...t1ReportResult, generatedAt: '2026-12-26T01:00:00Z' })
+    await flushPromises()
+    expect(wrapper.get('[data-test="generated-at"]').text()).toBe(formatDateTimeSeconds('2026-12-26T02:00:00Z'))
+    expect(bar().find('[data-test="param-stale"]').exists()).toBe(false)
+  })
+
+  it('loads candidates through the report, and drops values and candidates when another report is opened', async () => {
+    api.getReport.mockResolvedValue(withParameters(REGION))
+    api.listReportParameterValues.mockResolvedValue({ values: ['华东', '华北'], truncated: false })
+    await mountView(22, currentUsers.VIEWER)
+    const select = () => bar().getComponent({ name: 'ElSelect' })
+    select().vm.$emit('visible-change', true)
+    await flushPromises()
+    expect(api.listReportParameterValues).toHaveBeenCalledWith(22, 'p-region', {}, expect.any(AbortSignal))
+
+    bar().vm.$emit('change', 'p-region', ['华北'])
+    await wrapper.setProps({ reportId: 23 })
+    await flushPromises()
+    expect(api.renderReport).toHaveBeenLastCalledWith(23, {}, expect.any(AbortSignal))
+    select().vm.$emit('visible-change', true)
+    await flushPromises()
+    expect(api.listReportParameterValues).toHaveBeenLastCalledWith(23, 'p-region', {}, expect.any(AbortSignal))
+  })
+
+  it('hides the bar when the user cannot get a result at all', async () => {
+    api.getReport.mockResolvedValue(withParameters(REGION))
+    api.renderReport.mockRejectedValue(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: '没有授权' }))
+    await mountView(22, currentUsers.EDITOR)
+    expect(wrapper.find('[data-test="report-parameter-bar"]').exists()).toBe(false)
   })
 })

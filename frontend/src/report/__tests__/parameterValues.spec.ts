@@ -1,0 +1,117 @@
+import { describe, expect, it } from 'vitest'
+import type { ReportParameterSummary } from '../../api/types'
+import {
+  checkParameterValue,
+  effectiveValue,
+  formatParameterValue,
+  isEmptyParameterValue,
+  parseTypedScalar,
+  resolveRelativePreset,
+} from '../parameterValues'
+
+describe('resolveRelativePreset (openapi.yaml `ReportRelativePreset`)', () => {
+  // 2026-02-28T23:30 in UTC, already March 1st in UTC+8; months of different length around it.
+  const now = new Date('2026-02-28T23:30:00Z')
+
+  it.each([
+    ['TODAY', ['2026-02-28', '2026-02-28']],
+    ['YESTERDAY', ['2026-02-27', '2026-02-27']],
+    ['THIS_MONTH', ['2026-02-01', '2026-02-28']],
+    ['LAST_MONTH', ['2026-01-01', '2026-01-31']],
+    ['THIS_YEAR', ['2026-01-01', '2026-12-31']],
+    ['LAST_YEAR', ['2025-01-01', '2025-12-31']],
+    ['LAST_7_DAYS', ['2026-02-22', '2026-02-28']],
+    ['LAST_30_DAYS', ['2026-01-30', '2026-02-28']],
+  ] as const)('DATE_RANGE %s counts from the UTC date', (preset, expected) => {
+    expect(resolveRelativePreset('DATE_RANGE', preset, now)).toEqual(expected)
+  })
+
+  it('MONTH crosses the year and uses the UTC month', () => {
+    const newYear = new Date('2026-01-01T00:00:00Z')
+    expect(resolveRelativePreset('MONTH', 'THIS_MONTH', newYear)).toBe('2026-01')
+    expect(resolveRelativePreset('MONTH', 'LAST_MONTH', newYear)).toBe('2025-12')
+    expect(resolveRelativePreset('MONTH', 'THIS_MONTH', new Date(newYear.getTime() - 1))).toBe('2025-12')
+    // The 31st must not skip a short month.
+    expect(resolveRelativePreset('MONTH', 'LAST_MONTH', new Date('2026-03-31T12:00:00Z'))).toBe('2026-02')
+  })
+})
+
+describe('effectiveValue', () => {
+  const param: Pick<ReportParameterSummary, 'id' | 'type' | 'defaultValue'> = {
+    id: 'p1',
+    type: 'MULTI_SELECT',
+    defaultValue: { mode: 'FIXED', value: ['华东'] },
+  }
+  const now = new Date()
+
+  it('shows the default until the user changes it, and nothing once it is cleared', () => {
+    expect(effectiveValue(param, {}, now)).toEqual(['华东'])
+    expect(effectiveValue(param, { p1: ['华北'] }, now)).toEqual(['华北'])
+    expect(effectiveValue(param, { p1: [] }, now)).toEqual([])
+    expect(effectiveValue(param, { p1: null }, now)).toBeNull()
+  })
+})
+
+describe('checkParameterValue', () => {
+  it('leaves empty values to the required check', () => {
+    for (const v of [null, [], [null, null]]) {
+      expect(isEmptyParameterValue(v)).toBe(true)
+      expect(checkParameterValue({ type: 'DATE_RANGE' }, v)).toBeNull()
+    }
+    expect(isEmptyParameterValue('')).toBe(false)
+    expect(isEmptyParameterValue(false)).toBe(false)
+    expect(isEmptyParameterValue([null, '2026-01-01'])).toBe(false)
+  })
+
+  it('limits strings to 1000 UTF-16 characters', () => {
+    const shape = { type: 'SINGLE_SELECT', valueType: 'STRING' } as const
+    expect(checkParameterValue(shape, 'x'.repeat(1000))).toBeNull()
+    expect(checkParameterValue(shape, '😀'.repeat(500))).toBeNull()
+    expect(checkParameterValue(shape, '😀'.repeat(500) + 'x')).toContain('1000')
+    expect(checkParameterValue({ type: 'MULTI_SELECT', valueType: 'STRING' }, ['ok', 'x'.repeat(1001)])).toContain('1000')
+  })
+
+  it('refuses numbers JavaScript would send rounded, and text that is not a number', () => {
+    const shape = { type: 'SINGLE_SELECT', valueType: 'INTEGER' } as const
+    expect(checkParameterValue(shape, Number.MAX_SAFE_INTEGER)).toBeNull()
+    expect(checkParameterValue(shape, parseTypedScalar('9007199254740993', 'INTEGER'))).toContain('超出支持的整数范围')
+    expect(checkParameterValue(shape, parseTypedScalar('1.5', 'INTEGER'))).toContain('不是整数')
+    expect(checkParameterValue({ type: 'SINGLE_SELECT', valueType: 'DECIMAL' }, parseTypedScalar('1.5', 'DECIMAL'))).toBeNull()
+    expect(checkParameterValue({ type: 'SINGLE_SELECT', valueType: 'DECIMAL' }, 'abc')).toContain('不是数字')
+    expect(checkParameterValue({ type: 'SINGLE_SELECT', valueType: 'BOOLEAN' }, false)).toBeNull()
+  })
+
+  it.each(['1.50', '1e2', '0.1', '12345678901234.12', '-0.00', '1.'])('takes DECIMAL %s, whose value does not change', (raw) => {
+    const value = parseTypedScalar(raw, 'DECIMAL')
+    expect(value).toBe(Number(raw) || 0)
+    expect(checkParameterValue({ type: 'SINGLE_SELECT', valueType: 'DECIMAL' }, value)).toBeNull()
+  })
+
+  it.each(['12345678901234567891.12', '0.12345678901234567891', '1e999'])('refuses DECIMAL %s instead of rounding it', (raw) => {
+    const value = parseTypedScalar(raw, 'DECIMAL')
+    expect(value).toBe(raw)
+    const message = `“${raw}”超出能准确处理的范围，请减少位数`
+    expect(checkParameterValue({ type: 'SINGLE_SELECT', valueType: 'DECIMAL' }, value)).toBe(message)
+    expect(checkParameterValue({ type: 'MULTI_SELECT', valueType: 'DECIMAL' }, [1.5, value])).toBe(message)
+  })
+
+  it('checks date ranges and months', () => {
+    const range = { type: 'DATE_RANGE' } as const
+    expect(checkParameterValue(range, ['2026-06-01', null])).toBeNull()
+    expect(checkParameterValue(range, ['0001-01-01', '9999-12-31'])).toBeNull()
+    expect(checkParameterValue(range, ['2026-06-02', '2026-06-01'])).toBe('开始日期不能晚于结束日期')
+    expect(checkParameterValue(range, ['2026-02-30', null])).toContain('有效的日期')
+    expect(checkParameterValue(range, ['0000-01-01', null])).toContain('有效的日期')
+    expect(checkParameterValue({ type: 'MONTH' }, '2026-06')).toBeNull()
+    expect(checkParameterValue({ type: 'MONTH' }, '2026-13')).toContain('有效的月份')
+    expect(checkParameterValue({ type: 'MONTH' }, '0000-01')).toContain('有效的月份')
+  })
+})
+
+it('formatParameterValue', () => {
+  expect(formatParameterValue(null)).toBe('')
+  expect(formatParameterValue('2026-06')).toBe('2026-06')
+  expect(formatParameterValue(['2026-06-01', '2026-06-30'])).toBe('2026-06-01 ~ 2026-06-30')
+  expect(formatParameterValue(['2026-06-01', '2026-06-01'])).toBe('2026-06-01')
+  expect(formatParameterValue(['华东', '华北'])).toBe('华东、华北')
+})

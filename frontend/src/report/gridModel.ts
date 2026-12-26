@@ -9,6 +9,7 @@
 import type { Aggregation, ReportCell, ReportCellContent, ReportTemplate } from '../api/types'
 import { charCount } from '../views/datasources/validation'
 import { SUPPORTED_TEMPLATE_VERSION } from './compatibility'
+import { formatTextParts, textPartsOf } from './textParts'
 
 export const MIN_ROWS = 1
 export const MAX_ROWS = 200
@@ -95,10 +96,17 @@ export function sortCellsByPosition(cells: readonly ReportCell[]): ReportCell[] 
   return [...cells].sort((a, b) => (a.row !== b.row ? a.row - b.row : a.column - b.column))
 }
 
-/** Produces a canonical template copy ready for saving (cells sorted by row then column). */
+/**
+ * Produces a canonical template copy ready for saving: cells sorted by row then column, and no empty
+ * `parameters` or `parts` (the same as leaving them out, openapi.yaml `ReportTemplate`).
+ */
 export function canonicalizeTemplate(template: ReportTemplate): ReportTemplate {
   const cloned = cloneTemplate(template)
+  if (cloned.parameters?.length === 0) delete cloned.parameters
   cloned.cells = sortCellsByPosition(cloned.cells)
+  for (const cell of cloned.cells) {
+    if (cell.content?.type === 'TEXT' && cell.content.parts?.length === 0) delete cell.content.parts
+  }
   return cloned
 }
 
@@ -137,6 +145,9 @@ export function validateTextCellValue(text: string): string | null {
   return null
 }
 
+/** Shown when plain text editing is tried on a cell with `parts`: it would throw the parameters away. */
+export const TEXT_HAS_PARAMETERS_MESSAGE = '该文字格插入了参数，请在右侧「当前单元格」面板中编辑'
+
 function resetDanglingParents(
   survivingCells: ReportCell[],
   removedById: ReadonlyMap<string, { label: string }>,
@@ -169,6 +180,7 @@ function resetDanglingParents(
  * Sets or clears a `TEXT` cell at `coord`:
  * - Empty text on an empty coordinate: no-op.
  * - Empty text on an existing cell: removes the cell and resets any `CELL` leftParent pointing to it.
+ * - A `TEXT` cell with `parts`: refused, plain text would drop them.
  * - Non-empty text on an existing `TEXT` cell: preserves `id` and `leftParent`, updates `text`.
  * - Non-empty text on an empty coordinate: allocates a new stable `cell.id` and creates a `TEXT` cell.
  * - Non-empty text on a non-TEXT cell: replaces content with `TEXT`, removes `expand`, and if other
@@ -185,6 +197,9 @@ export function setTextCell(
   }
 
   const existing = findCellAt(template, coord.row, coord.column)
+  if (existing && textPartsOf(existing.content).length > 0) {
+    return { template, selection: coord, resetParents: [], blockedReason: TEXT_HAS_PARAMETERS_MESSAGE }
+  }
   if (text === '') {
     if (!existing) {
       return { template, selection: coord, resetParents: [] }
@@ -494,7 +509,7 @@ export function cellTypeLabel(content: ReportCellContent | { type?: unknown } | 
  * Default display label inside a designer grid cell. Extension point: #537 can pass a richer
  * `cellDisplayLabel` formatter with dataset field display names.
  */
-export function describeCellContent(cell: ReportCell): string {
+export function describeCellContent(cell: ReportCell, template?: ReportTemplate): string {
   const content = (cell && typeof cell === 'object' ? cell.content : undefined) as
     | ReportCellContent
     | { type?: unknown }
@@ -505,6 +520,8 @@ export function describeCellContent(cell: ReportCell): string {
   }
   switch (content.type) {
     case 'TEXT': {
+      const parts = textPartsOf(content)
+      if (parts.length > 0) return formatTextParts(parts, template)
       const text = (content as Partial<Extract<ReportCellContent, { type: 'TEXT' }>>).text
       return typeof text === 'string' ? text : ''
     }

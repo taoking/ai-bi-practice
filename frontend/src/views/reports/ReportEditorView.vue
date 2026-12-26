@@ -6,20 +6,21 @@
 // - Main area: `ReportDesignGrid` (selection, inline text edit, row/column ops, readable bound cell
 //   summaries, error highlighting and text-appears-once badges) + inline `ReportPreviewPanel`
 //   (`POST /api/reports/preview` rendered via shared `ReportTable.vue`).
-// - Side panels: `ReportSourcePanel` (dataset picker + fixed filters + delete confirmation) and
-//   `ReportCellPanel` (content kind, bindings, expand, timeGrain, aggregation, detail sorts,
+// - Side panels: `ReportSourcePanel` (dataset picker + filters + delete confirmation),
+//   `ReportParameterPanel` (report parameters, #565) and `ReportCellPanel` (content kind, bindings, expand, timeGrain, aggregation, detail sorts,
 //   `leftParent` AUTO/NONE/CELL + default left-parent hints from `report/parents.ts`).
 // - Preserves read-only protection on unknown template syntax, unsaved leave guard, 409 conflict
 //   reload, save/preview race isolation, and in-place `DATASOURCE_NOT_GRANTED` notices.
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElInput, ElMessage } from 'element-plus'
-import { getDataset } from '../../api/endpoints/datasets'
+import { getDataset, listDatasetFieldValues } from '../../api/endpoints/datasets'
 import { createReport, getReportTemplate, previewReport, updateReport } from '../../api/endpoints/reports'
 import { isAbortError, isApiError } from '../../api/errors'
 import type {
   Aggregation,
   Dataset,
+  FieldValues,
   ReportCell,
   ReportDetailSort,
   ReportFilter,
@@ -27,6 +28,7 @@ import type {
   ReportProblem,
   ReportResult,
   ReportTemplate,
+  ReportTextContent,
   SortDirection,
   TimeGrain,
 } from '../../api/types'
@@ -56,13 +58,27 @@ import {
   type CellCoord,
   type GridMutationResult,
 } from '../../report/gridModel'
+import {
+  addParameter,
+  parametersOf,
+  removeParameter,
+  setTextCellContent,
+  toParameterSummary,
+  updateParameter,
+  type ParameterMutationResult,
+  type ParameterPatch,
+} from '../../report/parameterOps'
+import type { ReportParameterValue } from '../../report/parameterValues'
 import { analyzeTemplateParents } from '../../report/parents'
 import { getInvalidReasonAdvice } from '../../report/problemAdvice'
 import { classifyReportError, type ReportViewError } from '../../report/renderError'
 import ReportCellPanel from '../../report/ReportCellPanel.vue'
 import ReportDesignGrid from '../../report/ReportDesignGrid.vue'
+import ReportParameterBar from '../../report/ReportParameterBar.vue'
+import ReportParameterPanel from '../../report/ReportParameterPanel.vue'
 import ReportPreviewPanel from '../../report/ReportPreviewPanel.vue'
 import ReportSourcePanel from '../../report/ReportSourcePanel.vue'
+import { templateNumberError } from '../../report/storedNumbers'
 import {
   addSource,
   changeSourceDataset,
@@ -86,6 +102,7 @@ import {
   type ExpandOption,
   type SourceMutationResult,
 } from '../../report/templateOps'
+import { useReportParameters } from '../../report/useReportParameters'
 import { useAuthStore } from '../../stores/auth'
 import { isNotGranted } from '../../utils/datasourceAccess'
 import { handleApiError } from '../../utils/handleError'
@@ -332,17 +349,18 @@ async function fetchDatasetFields(datasetId: number, force = false): Promise<voi
   }
 }
 
-const sourceDatasetIdsKey = computed(() =>
-  Array.isArray(template.value?.sources)
-    ? template.value.sources
-        .map((s) => s.datasetId)
-        .filter((id): id is number => typeof id === 'number')
-        .join(',')
-    : '',
-)
+/** Datasets of the sources and of the parameters' options: their fields are needed for names and types. */
+const usedDatasetIdsKey = computed(() => {
+  const sources = Array.isArray(template.value?.sources) ? template.value.sources : []
+  const ids = [
+    ...sources.map((s) => s.datasetId),
+    ...parametersOf(template.value).map((p) => p.optionSource?.datasetId),
+  ]
+  return [...new Set(ids.filter((id): id is number => typeof id === 'number'))].join(',')
+})
 
 watch(
-  () => [sourceDatasetIdsKey.value, canRenderGrid.value] as const,
+  () => [usedDatasetIdsKey.value, canRenderGrid.value] as const,
   ([key, renderable]) => {
     if (!renderable || key === '') return
     for (const part of key.split(',')) {
@@ -352,6 +370,44 @@ watch(
   },
   { immediate: true },
 )
+
+// ---- Preview parameters (#565) ----
+
+const previewParameterList = computed(() =>
+  parametersOf(template.value).map((p) => toParameterSummary(p, fieldsLookup)),
+)
+const previewParams = useReportParameters(() => previewParameterList.value)
+/** `requestKey` of the shown preview, and of the one under way: a cancelled one leaves the former as it was. */
+const previewResultKey = ref<string | null>(null)
+const previewPendingKey = ref<string | null>(null)
+const previewParamsStale = computed(() => {
+  if (previewing.value) return previewPendingKey.value !== previewParams.requestKey.value
+  return previewResult.value !== null && previewResultKey.value !== previewParams.requestKey.value
+})
+
+// A value entered for a parameter that is gone, or that now has another type, means nothing any more.
+watch(previewParameterList, (next, prev) => {
+  const outdated = prev.filter((old) => {
+    const now = next.find((p) => p.id === old.id)
+    return !now || now.type !== old.type || now.valueType !== old.valueType
+  })
+  if (outdated.length > 0) previewParams.restoreDefaults(outdated.map((p) => p.id))
+})
+
+function onPreviewParameterChange(parameterId: string, value: ReportParameterValue): void {
+  previewParams.setValue(parameterId, value)
+}
+
+function loadPreviewCandidates(parameterId: string, q: string, signal: AbortSignal): Promise<FieldValues> {
+  const source = parametersOf(template.value).find((p) => p.id === parameterId)?.optionSource
+  if (!source) return Promise.resolve({ values: [], truncated: false })
+  return listDatasetFieldValues(source.datasetId, source.fieldId, q ? { q } : {}, signal)
+}
+
+function previewCandidateKey(parameterId: string): string {
+  const source = parametersOf(template.value).find((p) => p.id === parameterId)?.optionSource
+  return `${editorSessionKey.value}:${source ? `${source.datasetId}:${source.fieldId}` : ''}`
+}
 
 // ---- Preview execution ----
 
@@ -364,11 +420,23 @@ function resetPreviewState(): void {
   previewResult.value = null
   previewError.value = null
   previewStale.value = false
+  previewResultKey.value = null
+  previewPendingKey.value = null
+  previewParams.reset()
+}
+
+/** The control shows the same message; this one says why nothing happens. */
+function refuseInexactNumbers(): boolean {
+  const message = templateNumberError(template.value, fieldsLookup)
+  if (message) ElMessage.warning(message)
+  return message !== null
 }
 
 async function runPreview(): Promise<void> {
-  if (!canRunPreview.value) return
+  if (!canRunPreview.value || refuseInexactNumbers()) return
   previewVisible.value = true
+  // The panel asks for what is missing; nothing is sent until then.
+  if (!previewParams.prepareQuery()) return
   previewController?.abort()
   const c = new AbortController()
   previewController = c
@@ -376,11 +444,14 @@ async function runPreview(): Promise<void> {
 
   previewing.value = true
   previewError.value = null
+  const requestKey = previewParams.requestKey.value
+  previewPendingKey.value = requestKey
   try {
     const canonical = canonicalizeTemplate(template.value)
-    const rendered = await previewReport({ template: canonical }, c.signal)
+    const rendered = await previewReport({ template: canonical, ...previewParams.requestBody() }, c.signal)
     if (disposed || seq !== previewSeq || previewController !== c) return
     previewResult.value = rendered
+    previewResultKey.value = requestKey
     previewStale.value = false
   } catch (e) {
     if (disposed || seq !== previewSeq || previewController !== c) return
@@ -389,6 +460,7 @@ async function runPreview(): Promise<void> {
     if (!classified) return
     previewResult.value = null
     previewError.value = classified
+    previewParams.setServerErrors(classified.parameterErrors ?? {})
   } finally {
     if (!disposed && seq === previewSeq && previewController === c) {
       previewing.value = false
@@ -646,6 +718,28 @@ function onUpdateSourceFilters(sourceId: string, filters: ReportFilter[]): void 
   applyMutation(updateSourceFilters(template.value, sourceId, filters, selection.value))
 }
 
+// ---- Parameter panel handlers ----
+
+function applyParameterMutation(result: ParameterMutationResult): void {
+  applyMutation(result)
+  if (!result.blockedReason && result.notice) ElMessage.warning(result.notice)
+}
+
+function onAddParameter(): void {
+  if (editingDisabled.value) return
+  applyParameterMutation(addParameter(template.value, selection.value))
+}
+
+function onUpdateParameter(parameterId: string, patch: ParameterPatch): void {
+  if (editingDisabled.value) return
+  applyParameterMutation(updateParameter(template.value, parameterId, patch, selection.value, fieldsLookup))
+}
+
+function onRemoveParameter(parameterId: string): void {
+  if (editingDisabled.value) return
+  applyParameterMutation(removeParameter(template.value, parameterId, selection.value))
+}
+
 // ---- Cell panel handlers ----
 
 function onSetCellKind(kind: CellEditorKind): void {
@@ -678,6 +772,11 @@ function onSetCellKind(kind: CellEditorKind): void {
 function onPanelEditText(text: string): void {
   if (editingDisabled.value) return
   applyMutation(updateTextCellValue(template.value, selection.value, text))
+}
+
+function onSetTextContent(content: ReportTextContent): void {
+  if (editingDisabled.value) return
+  applyMutation(setTextCellContent(template.value, selection.value, content))
 }
 
 function onSetCellSource(sourceId: string): void {
@@ -743,7 +842,7 @@ function coordOfCellId(cellId: string | undefined): string | null {
 // ---- Save & navigation ----
 
 async function save(): Promise<void> {
-  if (!canSubmitSave.value) return
+  if (!canSubmitSave.value || refuseInexactNumbers()) return
   if (previewing.value) {
     previewSeq += 1
     previewController?.abort()
@@ -1146,11 +1245,28 @@ function openView(): void {
             :result="previewResult"
             :error="previewError"
             :stale="previewStale"
+            :parameters-incomplete="!previewParams.canQuery.value"
             @refresh="runPreview"
             @cancel="cancelPreview"
             @close="closePreview"
             @locate-cell="locateCellById"
-          />
+          >
+            <template #parameters>
+              <report-parameter-bar
+                :parameters="previewParameterList"
+                :values="previewParams.values.value"
+                :errors="previewParams.errors.value"
+                :load-candidates="loadPreviewCandidates"
+                :candidate-key="previewCandidateKey"
+                :changed="previewParams.hasOverrides.value"
+                :stale="previewParamsStale"
+                :loading="previewing && !previewParamsStale"
+                @change="onPreviewParameterChange"
+                @reset="previewParams.restoreDefaults()"
+                @query="runPreview"
+              />
+            </template>
+          </report-preview-panel>
         </div>
 
         <aside class="report-editor__side">
@@ -1170,6 +1286,20 @@ function openView(): void {
             @retry-dataset="(id) => void fetchDatasetFields(id, true)"
           />
 
+          <report-parameter-panel
+            :template="template"
+            :readonly="editingDisabled"
+            :datasets-by-id="datasetsById"
+            :dataset-loading-ids="datasetLoadingIds"
+            :dataset-not-granted-ids="datasetNotGrantedIds"
+            :dataset-errors="datasetErrors"
+            :session-key="editorSessionKey"
+            @add="onAddParameter"
+            @update="onUpdateParameter"
+            @remove="onRemoveParameter"
+            @load-dataset="(id, force) => void fetchDatasetFields(id, force)"
+          />
+
           <report-cell-panel
             :template="template"
             :selection="selection"
@@ -1179,6 +1309,7 @@ function openView(): void {
             :dataset-not-granted-ids="datasetNotGrantedIds"
             @set-kind="onSetCellKind"
             @edit-text="onPanelEditText"
+            @set-text-content="onSetTextContent"
             @set-source="onSetCellSource"
             @set-field="onSetCellField"
             @set-expand="onSetCellExpand"

@@ -53,14 +53,14 @@ export function parseScalarInput(raw: string, dataType: DataType): ScalarValue |
  * Splits a comma-separated manual list (`IN` / `NOT_IN`, US-52) on ASCII `,` or Chinese `，` into
  * typed values; blank segments are dropped.
  */
-export function parseListInput(raw: string, dataType: DataType): ScalarValue[] {
+export function parseListInput(raw: string, dataType: DataType, parse = parseScalarInput): ScalarValue[] {
   const parts = raw
     .split(/[,，]/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0)
   if (dataType === 'STRING') return parts
   return parts
-    .map((part) => parseScalarInput(part, dataType))
+    .map((part) => parse(part, dataType))
     .filter((v): v is ScalarValue => v !== null)
 }
 
@@ -75,9 +75,14 @@ export function formatScalarValue(value: ScalarValue | undefined): string {
 }
 
 /** Builds the `values` array from a `BETWEEN` pair of text inputs. */
-export function parseBetweenInputs(startRaw: string, endRaw: string, dataType: DataType): ScalarValue[] {
-  const start = parseScalarInput(startRaw, dataType)
-  const end = parseScalarInput(endRaw, dataType)
+export function parseBetweenInputs(
+  startRaw: string,
+  endRaw: string,
+  dataType: DataType,
+  parse = parseScalarInput,
+): ScalarValue[] {
+  const start = parse(startRaw, dataType)
+  const end = parse(endRaw, dataType)
   const out: ScalarValue[] = []
   if (start !== null) out.push(start)
   if (end !== null) out.push(end)

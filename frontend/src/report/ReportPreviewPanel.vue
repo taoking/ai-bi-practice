@@ -21,6 +21,8 @@ const props = defineProps<{
   result: ReportResult | null
   error: ReportViewError | null
   stale: boolean
+  /** Required parameters are empty or a value has the wrong format, so there is nothing to preview yet. */
+  parametersIncomplete?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -94,6 +96,9 @@ function coordOfCellId(cellId: string | undefined): string | null {
       </el-button>
     </header>
 
+    <!-- Parameter bar (#565). -->
+    <slot name="parameters" />
+
     <p
       v-if="loading && !result && !error"
       class="preview-panel__loading"
@@ -135,6 +140,19 @@ function coordOfCellId(cellId: string | undefined): string | null {
         >
           {{ error.limitDetail }}
         </p>
+      </el-alert>
+
+      <el-alert
+        v-else-if="error.kind === 'parameters'"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="参数有误，未能生成预览"
+      >
+        <error-notice
+          message="请按参数栏里的提示修改后重新查询。"
+          :request-id="error.requestId"
+        />
       </el-alert>
 
       <el-alert
@@ -313,7 +331,12 @@ function coordOfCellId(cellId: string | undefined): string | null {
       class="preview-panel__empty"
       data-test="preview-empty"
     >
-      暂无预览结果，请点击「重新预览」生成当前模板的报表结果。
+      <template v-if="parametersIncomplete">
+        请先填好上面的参数，再点击「查询」。
+      </template>
+      <template v-else>
+        暂无预览结果，请点击「重新预览」生成当前模板的报表结果。
+      </template>
     </p>
   </section>
 </template>

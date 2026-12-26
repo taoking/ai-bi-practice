@@ -1,19 +1,19 @@
 <script setup lang="ts">
-// Report data source & fixed filter panel (PRD US-96, US-95, CR-008 §3.4, #537).
-// Sprint 1 supports at most 1 source (`MAX_SOURCES = 1`) and up to 20 fixed filters per source.
+// Report data source & filter panel (PRD US-96, US-95, CR-008 §3.4, #537, #565).
+// Supports at most 1 source (`MAX_SOURCES = 1`) and up to 20 filters per source. A filter compares with fixed
+// values, or takes its value from a report parameter (`parameterId`), for dates with an optional `dateOffset`.
 // Reuses `FilterControl.vue` (chart filter operator & typed value controls + candidate values),
 // `usePickerState` (`GRANTED_ONLY_NOTICE` for EDITOR with no granted datasets), and
 // `NotGrantedNotice` when a source's dataset returns 403 `DATASOURCE_NOT_GRANTED`.
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElButton, ElInput, ElMessageBox, ElOption, ElSelect } from 'element-plus'
-import { listDatasets } from '../api/endpoints/datasets'
-import { isAbortError } from '../api/errors'
 import type {
   Dataset,
   DatasetField,
-  DatasetSummary,
   FilterOperator,
+  ReportDateOffset,
   ReportFilter,
+  ReportParameter,
   ReportSource,
   ReportTemplate,
   ScalarValue,
@@ -23,11 +23,17 @@ import NotGrantedNotice from '../components/common/NotGrantedNotice.vue'
 import { OPERATOR_LABELS, operatorsFor } from '../components/editor/fieldZoneState'
 import FilterControl from '../components/editor/FilterControl.vue'
 import { withFilterOperator, withFilterValues } from '../components/editor/filterState'
-import { normalizeSearch } from '../composables/useList'
-import { usePickerState } from '../composables/usePickerState'
 import { GRANTED_ONLY_NOTICE } from '../utils/datasourceAccess'
-import { handleApiError } from '../utils/handleError'
+import {
+  allowedOffsetUnits,
+  bindFilterToParameter,
+  parameterOperatorLabel,
+  parameterOperators,
+  parametersOf,
+} from './parameterOps'
 import type { ReportViewError } from './renderError'
+import { parseStoredScalar, storedNumberError } from './storedNumbers'
+import DateOffsetInput from './DateOffsetInput.vue'
 import {
   countCellsUsingSource,
   MAX_SOURCE_FILTERS,
@@ -36,9 +42,9 @@ import {
   selectableFieldsFor,
   usableReportFields,
   validateSourceName,
+  type DatasetFieldsLookup,
 } from './templateOps'
-
-const DATASET_PAGE_SIZE = 100
+import { useDatasetSearch } from './useDatasetSearch'
 
 const props = withDefaults(
   defineProps<{
@@ -65,49 +71,11 @@ const emit = defineEmits<{
 
 // ---- Dataset picker (on-demand search, shared GRANTED_ONLY_NOTICE via usePickerState) ----
 
-const datasets = shallowRef<DatasetSummary[]>([])
-const datasetsLoading = ref(false)
-const datasetsLoaded = ref(false)
-const picker = usePickerState('数据集')
-const { showGrantedOnly, noDataText } = picker
-let lastQuery = ''
-let searchController: AbortController | null = null
-
-onBeforeUnmount(() => {
-  searchController?.abort()
-  searchController = null
-})
-
-async function searchDatasets(q = ''): Promise<void> {
-  searchController?.abort()
-  const c = new AbortController()
-  searchController = c
-  datasetsLoading.value = true
-  try {
-    const query = normalizeSearch(q)
-    const page = await listDatasets(
-      { page: 1, size: DATASET_PAGE_SIZE, sort: 'name,asc', ...(query ? { q: query } : {}) },
-      c.signal,
-    )
-    if (searchController !== c) return
-    datasets.value = page.items
-    datasetsLoaded.value = true
-    lastQuery = query
-    picker.succeeded(query, page.total)
-  } catch (e) {
-    if (searchController !== c || isAbortError(e)) return
-    picker.failed()
-    handleApiError(e)
-  } finally {
-    if (searchController === c) datasetsLoading.value = false
-  }
-}
+const { datasets, datasetsLoading, showGrantedOnly, noDataText, searchDatasets, ensureDatasets, datasetOptions } =
+  useDatasetSearch()
 
 function onPickerVisibleChange(visible: boolean): void {
-  if (!visible) return
-  if ((!datasetsLoaded.value || lastQuery !== '') && !datasetsLoading.value) {
-    void searchDatasets('')
-  }
+  if (visible) ensureDatasets()
 }
 
 // ---- Add source form (when no source configured yet) ----
@@ -144,9 +112,7 @@ function openAddSource(): void {
   addingSource.value = true
   newSourceName.value = ''
   newSourceDatasetId.value = undefined
-  if ((!datasetsLoaded.value || lastQuery !== '') && !datasetsLoading.value) {
-    void searchDatasets('')
-  }
+  ensureDatasets()
 }
 
 function cancelAddSource(): void {
@@ -207,22 +173,9 @@ function onNameBlur(): void {
   }
 }
 
-const datasetOptionsForActive = computed<Array<{ id: number; name: string }>>(() => {
-  const seen = new Set<number>()
-  const out: Array<{ id: number; name: string }> = []
-  for (const item of datasets.value) {
-    seen.add(item.id)
-    out.push({ id: item.id, name: item.name })
-  }
-  const source = activeSource.value
-  if (source && !seen.has(source.datasetId)) {
-    const loaded = props.datasetsById.get(source.datasetId)
-    out.unshift({
-      id: source.datasetId,
-      name: loaded ? loaded.name : `数据集 #${source.datasetId}`,
-    })
-  }
-  return out
+const datasetOptionsForActive = computed(() => {
+  const id = activeSource.value?.datasetId
+  return datasetOptions(id, id === undefined ? undefined : props.datasetsById.get(id)?.name)
 })
 
 async function onChangeDataset(nextDatasetId: number): Promise<void> {
@@ -232,7 +185,7 @@ async function onChangeDataset(nextDatasetId: number): Promise<void> {
   const filterCount = source.filters?.length ?? 0
   if (usage.count > 0 || filterCount > 0) {
     const parts: string[] = []
-    if (filterCount > 0) parts.push(`清空该来源的 ${filterCount} 条固定筛选条件`)
+    if (filterCount > 0) parts.push(`清空该来源的 ${filterCount} 条筛选条件`)
     if (usage.count > 0) {
       const previewCoords = usage.coords.slice(0, 6).join('、')
       const suffix = usage.coords.length > 6 ? ` 等 ${usage.count} 个格子` : `（共 ${usage.count} 个格子）`
@@ -324,10 +277,92 @@ function onFilterFieldChange(index: number, nextFieldId: number): void {
   if (allowed.length === 0) return
   const next = activeFilters.value.map((f, i): ReportFilter => {
     if (i !== index) return f
+    const param = parameterOf(f)
+    const paramOperators = param ? parameterOperators(param, nextField, fieldsLookup) : []
+    if (param && paramOperators.length > 0) {
+      return bindFilterToParameter({ ...f, fieldId: nextFieldId }, param, paramOperators)
+    }
     const operator = allowed.includes(f.operator) ? f.operator : allowed[0]
     return { fieldId: nextFieldId, operator, values: [] }
   })
   emit('update-filters', source.id, next)
+}
+
+// ---- Filters with a parameter (#565) ----
+
+const FIXED_VALUE = ''
+const fieldsLookup: DatasetFieldsLookup = (datasetId) => props.datasetsById.get(datasetId)?.fields
+const parameters = computed(() => parametersOf(props.template))
+
+function parameterOf(filter: ReportFilter): ReportParameter | undefined {
+  return filter.parameterId === undefined ? undefined : parameters.value.find((p) => p.id === filter.parameterId)
+}
+
+/** Parameters that fit the field of `filter`, plus the one it refers to now. */
+function parameterOptionsFor(filter: ReportFilter): ReportParameter[] {
+  const field = fieldById(filter.fieldId)
+  return parameters.value.filter(
+    (p) => p.id === filter.parameterId || (field && parameterOperators(p, field, fieldsLookup).length > 0),
+  )
+}
+
+function filterParameterError(filter: ReportFilter): string | null {
+  if (filter.parameterId === undefined) return null
+  const param = parameterOf(filter)
+  if (!param) return '引用的参数不存在，请重新选择'
+  const field = fieldById(filter.fieldId)
+  if (field && parameterOperators(param, field, fieldsLookup).length === 0) {
+    return `参数「${param.name}」的类型与字段类型不符，请改用其他参数或字段`
+  }
+  return null
+}
+
+function filterNumberError(filter: ReportFilter): string | null {
+  return storedNumberError(filter.values ?? [], fieldById(filter.fieldId)?.dataType)
+}
+
+function operatorOptionsFor(filter: ReportFilter): readonly FilterOperator[] {
+  const param = parameterOf(filter)
+  const allowed = param ? parameterOperators(param, fieldById(filter.fieldId), fieldsLookup) : []
+  return allowed.includes(filter.operator) ? allowed : [filter.operator, ...allowed]
+}
+
+function replaceFilter(index: number, next: ReportFilter): void {
+  const source = activeSource.value
+  if (!source || props.readonly) return
+  emit('update-filters', source.id, activeFilters.value.map((f, i) => (i === index ? next : f)))
+}
+
+function onFilterParameterChange(index: number, parameterId: string): void {
+  const filter = activeFilters.value[index]
+  if (!filter) return
+  if (parameterId === FIXED_VALUE) {
+    const field = fieldById(filter.fieldId)
+    const allowed = field ? operatorsFor(field) : []
+    const operator = allowed.length === 0 || allowed.includes(filter.operator) ? filter.operator : allowed[0]
+    replaceFilter(index, { fieldId: filter.fieldId, operator, values: [] })
+    return
+  }
+  const param = parameters.value.find((p) => p.id === parameterId)
+  if (!param) return
+  replaceFilter(
+    index,
+    bindFilterToParameter(filter, param, parameterOperators(param, fieldById(filter.fieldId), fieldsLookup)),
+  )
+}
+
+function onParameterOperatorChange(index: number, operator: FilterOperator): void {
+  const filter = activeFilters.value[index]
+  if (filter) replaceFilter(index, { ...filter, operator })
+}
+
+function onOffsetChange(index: number, offset: ReportDateOffset | null): void {
+  const filter = activeFilters.value[index]
+  if (!filter) return
+  const next: ReportFilter = { ...filter }
+  delete next.dateOffset
+  if (offset) next.dateOffset = offset
+  replaceFilter(index, next)
 }
 
 function onFilterOperatorChange(index: number, operator: FilterOperator): void {
@@ -356,6 +391,9 @@ function removeFilterAt(index: number): void {
 
 function formatFallbackFilter(filter: ReportFilter): string {
   const op = OPERATOR_LABELS[filter.operator] ?? filter.operator
+  if (filter.parameterId !== undefined) {
+    return `字段 #${filter.fieldId} ${op} 参数「${parameterOf(filter)?.name ?? filter.parameterId}」`
+  }
   const vals = filter.values && filter.values.length > 0 ? ` ${filter.values.join(', ')}` : ''
   return `字段 #${filter.fieldId} ${op}${vals}`
 }
@@ -525,7 +563,7 @@ function formatFallbackFilter(filter: ReportFilter): string {
         >
           <el-option
             v-for="item in datasetOptionsForActive"
-            :key="item.id"
+            :key="`${item.id}:${item.name}`"
             :value="item.id"
             :label="item.name"
           />
@@ -577,14 +615,14 @@ function formatFallbackFilter(filter: ReportFilter): string {
         </el-button>
       </div>
 
-      <!-- Fixed filters -->
+      <!-- Filters -->
       <div
         class="source-panel__filters"
         data-test="source-filters"
       >
         <div class="source-panel__filters-head">
           <span class="source-panel__label">
-            固定筛选条件（{{ activeFilters.length }}/{{ MAX_SOURCE_FILTERS }}）
+            筛选条件（{{ activeFilters.length }}/{{ MAX_SOURCE_FILTERS }}）
           </span>
         </div>
 
@@ -639,15 +677,86 @@ function formatFallbackFilter(filter: ReportFilter): string {
                 删除
               </el-button>
             </div>
+            <template v-if="activeDataset">
+              <el-select
+                v-if="parameters.length > 0 || filter.parameterId !== undefined"
+                class="source-panel__filter-param"
+                size="small"
+                :model-value="filter.parameterId ?? FIXED_VALUE"
+                :empty-values="[null, undefined]"
+                :disabled="readonly"
+                aria-label="筛选值来自"
+                data-test="source-filter-parameter"
+                @update:model-value="(id: string) => onFilterParameterChange(idx, id)"
+              >
+                <el-option
+                  :value="FIXED_VALUE"
+                  label="固定值"
+                />
+                <el-option
+                  v-for="p in parameterOptionsFor(filter)"
+                  :key="p.id"
+                  :value="p.id"
+                  :label="`参数：${p.name}`"
+                  data-test="source-filter-parameter-option"
+                />
+                <el-option
+                  v-if="filter.parameterId !== undefined && !parameterOf(filter)"
+                  :value="filter.parameterId"
+                  :label="`缺失参数 (${filter.parameterId})`"
+                />
+              </el-select>
+              <span
+                v-if="filterParameterError(filter)"
+                class="source-panel__error"
+                data-test="source-filter-parameter-error"
+              >{{ filterParameterError(filter) }}</span>
+            </template>
+
+            <div
+              v-if="activeDataset && filter.parameterId !== undefined"
+              class="source-panel__filter-binding"
+              data-test="source-filter-binding"
+            >
+              <el-select
+                size="small"
+                :model-value="filter.operator"
+                :disabled="readonly"
+                aria-label="筛选运算符"
+                data-test="source-filter-parameter-operator"
+                @update:model-value="(op: FilterOperator) => onParameterOperatorChange(idx, op)"
+              >
+                <el-option
+                  v-for="op in operatorOptionsFor(filter)"
+                  :key="op"
+                  :value="op"
+                  :label="parameterOperatorLabel(parameterOf(filter)?.type ?? 'SINGLE_SELECT', op)"
+                />
+              </el-select>
+              <date-offset-input
+                v-if="parameterOf(filter) && allowedOffsetUnits(parameterOf(filter)!.type).length > 0"
+                :offset="filter.dateOffset"
+                :units="allowedOffsetUnits(parameterOf(filter)!.type)"
+                :readonly="readonly"
+                @change="(o) => onOffsetChange(idx, o)"
+              />
+            </div>
             <filter-control
-              v-if="activeDataset"
+              v-else-if="activeDataset"
               :filter="filter"
               :field="fieldById(filter.fieldId)"
               :dataset-id="activeSource.datasetId"
               :readonly="readonly"
+              :parse="parseStoredScalar"
               @operator="(op) => onFilterOperatorChange(idx, op)"
               @values="(vals) => onFilterValuesChange(idx, vals)"
             />
+            <span
+              v-if="filterNumberError(filter)"
+              class="source-panel__error"
+              role="alert"
+              data-test="source-filter-number-error"
+            >{{ filterNumberError(filter) }}</span>
           </li>
         </ul>
 
@@ -664,9 +773,9 @@ function formatFallbackFilter(filter: ReportFilter): string {
             :placeholder="
               activeFilters.length >= MAX_SOURCE_FILTERS
                 ? `已达筛选上限（${MAX_SOURCE_FILTERS} 条）`
-                : '选择字段添加固定筛选条件'
+                : '选择字段添加筛选条件'
             "
-            aria-label="添加固定筛选条件"
+            aria-label="添加筛选条件"
             data-test="add-source-filter-select"
             @update:model-value="addFilterForField"
           >
@@ -824,6 +933,17 @@ function formatFallbackFilter(filter: ReportFilter): string {
 .source-panel__filter-field {
   flex: 1;
   min-width: 0;
+}
+
+.source-panel__filter-param {
+  margin-top: 6px;
+}
+
+.source-panel__filter-binding {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
 }
 
 .source-panel__filter-fallback {

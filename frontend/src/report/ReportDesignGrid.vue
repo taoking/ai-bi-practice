@@ -21,6 +21,7 @@ import {
   validateTextCellValue,
   type CellCoord,
 } from './gridModel'
+import { textPartsOf } from './textParts'
 
 const props = withDefaults(
   defineProps<{
@@ -99,9 +100,12 @@ function cellTextValue(cell: ReportCell | undefined): string {
 const selectedCell = computed(() => cellAt(props.selection.row, props.selection.column))
 const selectedCoordLabel = computed(() => cellLabel(props.selection.row, props.selection.column))
 const selectedTypeText = computed(() => (selectedCell.value ? cellTypeLabel(selectedCell.value.content) : '空白'))
-const canEditSelectedAsText = computed(
-  () => !props.readonly && (!selectedCell.value || cellContentType(selectedCell.value) === 'TEXT'),
-)
+/** Cells with `parts` are edited in the cell panel only: plain text would drop their parameters. */
+function isPlainTextOrEmpty(cell: ReportCell | undefined): boolean {
+  return !cell || (cellContentType(cell) === 'TEXT' && textPartsOf(cell.content).length === 0)
+}
+
+const canEditSelectedAsText = computed(() => !props.readonly && isPlainTextOrEmpty(selectedCell.value))
 
 const canInsertRow = computed(() => !props.readonly && props.template.rowCount < MAX_ROWS)
 const canDeleteRow = computed(() => !props.readonly && props.template.rowCount > MIN_ROWS)
@@ -165,7 +169,7 @@ function isInlineTarget(row: number, column: number): boolean {
 async function startInlineEdit(row: number, column: number): Promise<void> {
   if (props.readonly) return
   const cell = cellAt(row, column)
-  if (cell && cellContentType(cell) !== 'TEXT') return
+  if (!isPlainTextOrEmpty(cell)) return
   emit('select', { row, column })
   inlineCancelled = false
   inlineText.value = cellTextValue(cell)
@@ -201,7 +205,7 @@ function cancelInlineEdit(): void {
 
 function displayCellText(cell: ReportCell | undefined): string {
   if (!cell) return ''
-  return props.cellDisplayLabel ? props.cellDisplayLabel(cell) : describeCellContent(cell)
+  return props.cellDisplayLabel ? props.cellDisplayLabel(cell) : describeCellContent(cell, props.template)
 }
 
 function cellParentBadge(cell: ReportCell | undefined): string | null {
@@ -376,7 +380,7 @@ function onGridKeydown(event: KeyboardEvent): void {
         {{ selectedTypeText }}
       </span>
       <div class="report-design-grid__bar-input-wrap">
-        <template v-if="!selectedCell || cellContentType(selectedCell) === 'TEXT'">
+        <template v-if="isPlainTextOrEmpty(selectedCell)">
           <el-input
             :model-value="barText"
             size="small"
