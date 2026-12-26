@@ -569,6 +569,9 @@ public class QueryService {
      */
     public ReportRows runReport(ReportQuery request, QueryContext ctx) {
         checkEntry(request, ctx);
+        if (request.levels().stream().anyMatch(l -> l instanceof ReportQuery.UniqueValue u && u.markNotUnique())) {
+            throw new UnsupportedOperationException("marking values that are not unique is not implemented yet (#589)");
+        }
         Accessed<DatasetLookup.Dataset> found = findDataset(request.datasetId(), AccessRule.toRun(ctx.entry()), user(ctx),
                 ctx.entry()).orElseThrow(QueryService::datasetNotFound);
         DatasetLookup.Dataset dataset = found.value();
@@ -594,7 +597,7 @@ public class QueryService {
      * gets the full timeout and does not count against the {@code budget}. Nothing calls it yet.
      *
      * @throws IllegalArgumentException      when {@code ctx} names another entry than the sources
-     * @throws UnsupportedOperationException for several sources or an alignment
+     * @throws UnsupportedOperationException for several sources, an alignment or a unique value to be marked
      */
     public Map<String, ReportRows> runReport(ReportSourcesQuery request, QueryContext ctx) {
         ReportSourcesQuery.SourceQuery first = request.sources().getFirst();

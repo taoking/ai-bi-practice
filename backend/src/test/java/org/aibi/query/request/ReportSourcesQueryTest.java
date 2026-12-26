@@ -65,6 +65,22 @@ class ReportSourcesQueryTest {
         }
     }
 
+    /** It is not known here which groups the report shows, so none may fail. */
+    @Test
+    void aUniqueValueByALinkedGroupIsMarked() {
+        ReportQuery.Group city = new ReportQuery.Group("b3", 103, null, SortDirection.ASC);
+        SourceQuery owner = source("s1", List.of(MONTH), new ReportQuery.UniqueValue(List.of("a3"), "c3", 104));
+        Alignment byMonth = new Alignment("a3", "s1", List.of("s2"));
+
+        refused("source s2 has a unique value by the linked group a3", List.of(owner, source("s2", List.of(MONTH, city),
+                new ReportQuery.UniqueValue(List.of("a3", "b3"), "d3", 104))), byMonth);
+        for (ReportQuery.UniqueValue accepted : List.of(
+                new ReportQuery.UniqueValue(List.of("a3", "b3"), "d3", 104, true),
+                new ReportQuery.UniqueValue(List.of("b3"), "d3", 104))) {
+            query(List.of(owner, source("s2", List.of(MONTH, city), accepted)), byMonth);
+        }
+    }
+
     private static void refused(String message, List<SourceQuery> sources, Alignment... alignments) {
         assertThatThrownBy(() -> query(sources, alignments)).isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining(message);
@@ -75,7 +91,11 @@ class ReportSourcesQueryTest {
     }
 
     private static SourceQuery source(String key, ReportQuery.Group... groups) {
+        return source(key, List.of(groups));
+    }
+
+    private static SourceQuery source(String key, List<ReportQuery.Group> groups, ReportQuery.Level... levels) {
         return new SourceQuery(key,
-                new ReportQuery(QueryEntry.REPORT_DATA, 1, List.of(), List.of(groups), List.of(), false));
+                new ReportQuery(QueryEntry.REPORT_DATA, 1, List.of(), groups, List.of(levels), false));
     }
 }

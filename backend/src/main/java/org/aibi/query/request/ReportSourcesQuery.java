@@ -47,6 +47,11 @@ public record ReportSourcesQuery(List<SourceQuery> sources, List<Alignment> alig
                     throw new IllegalArgumentException("group " + alignment.groupKey() + " of source " + linkedKey
                             + " has another grain or direction than its owner's");
                 }
+                if (queries.get(linkedKey).levels().stream().anyMatch(level -> level instanceof ReportQuery.UniqueValue unique
+                        && !unique.markNotUnique() && unique.groupKeys().contains(alignment.groupKey()))) {
+                    throw new IllegalArgumentException("source " + linkedKey + " has a unique value by the linked group "
+                            + alignment.groupKey() + " that would fail for groups the report does not show");
+                }
             }
         }
     }
@@ -71,7 +76,8 @@ public record ReportSourcesQuery(List<SourceQuery> sources, List<Alignment> alig
 
     /**
      * The groups of {@code groupKey} in the linked sources get the numbers they have in the owner; those it does not
-     * have come after them.
+     * have come after them. A {@link ReportQuery.UniqueValue} of a linked source by this group must be
+     * {@link ReportQuery.UniqueValue#markNotUnique() marked} instead of failing.
      *
      * @param linkedKeys one or more, without the owner
      */

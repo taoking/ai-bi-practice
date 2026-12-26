@@ -203,7 +203,7 @@ export const REPORT_DATA_INVALID_REASON_ADVICE: Readonly<
   },
   KEY_COLLATION_MISMATCH: {
     label: '关联字段的排序规则不同',
-    advice: '用来关联的文字字段在数据库里的排序规则不同（如是否区分大小写），对不对得上没有统一的标准。请联系管理员把它们改成一致，或换一个字段关联。',
+    advice: '用来关联的文字字段在数据库里的排序规则或类型不同（如一个区分大小写、一个不区分），对不对得上没有统一的标准。请联系管理员把它们改成一致，或换一个字段关联。',
   },
   KEY_AMBIGUOUS: {
     label: '关联的值对应不止一个分组',

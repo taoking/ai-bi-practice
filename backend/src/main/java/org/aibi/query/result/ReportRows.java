@@ -22,7 +22,8 @@ public record ReportRows(List<LevelRows> levels, Map<String, Object[]> groupValu
 
     /**
      * Renumbers {@code groupKey} by value, for an owner of the group in another datasource (架构 §2.6.7): its groups
-     * keep their numbers, those only found here come after them. Not implemented until #589; nothing calls it.
+     * keep their numbers, those only found here come after them. Every level that names the group is renumbered, wherever
+     * the group is among its {@link LevelRows#groupKeys()}, and sorted again. Not implemented until #589; nothing calls it.
      *
      * @param ownerValues the owner's {@code groupValues} of {@code groupKey}
      * @param sourceKey   of these rows, only for {@link ReportKeyDetails}
@@ -31,19 +32,41 @@ public record ReportRows(List<LevelRows> levels, Map<String, Object[]> groupValu
         throw new UnsupportedOperationException("aligning the sources of a report is not implemented yet (#589)");
     }
 
-    /** @param rows sorted by their numbers; the rows of a detail level then as it asked for */
-    public record LevelRows(List<Row> rows) {
+    /**
+     * @param groupKeys those of the level in the request: which group each of {@link Row#numbers()} is of
+     * @param rows      sorted by their numbers; the rows of a detail level then as it asked for
+     */
+    public record LevelRows(List<String> groupKeys, List<Row> rows) {
 
         public LevelRows {
+            groupKeys = List.copyOf(groupKeys);
             rows = List.copyOf(rows);
+            for (Row row : rows) {
+                if (row.numbers().length != groupKeys.size()) {
+                    throw new IllegalArgumentException(
+                            "a row with " + row.numbers().length + " numbers for the groups " + groupKeys);
+                }
+            }
         }
     }
 
     /**
-     * @param numbers the number, from 1, of the group for each of the level's {@code groupKeys}
-     * @param values  the measures, the columns or the unique value; as in {@link QueryResult#rows()}, and
-     *                {@link RowsSerializer#writeCell} writes them
+     * @param numbers   the number, from 1, of the group for each of the level's {@code groupKeys}
+     * @param values    the measures, the columns or the unique value; as in {@link QueryResult#rows()}, and
+     *                  {@link RowsSerializer#writeCell} writes them. Empty when {@code notUnique}
+     * @param notUnique this combination has more than one value; only for a {@code ReportQuery.UniqueValue} with
+     *                  {@code markNotUnique}
      */
-    public record Row(int[] numbers, Object[] values) {
+    public record Row(int[] numbers, Object[] values, boolean notUnique) {
+
+        public Row {
+            if (notUnique && values.length > 0) {
+                throw new IllegalArgumentException("a row that is not unique has no value");
+            }
+        }
+
+        public Row(int[] numbers, Object[] values) {
+            this(numbers, values, false);
+        }
     }
 }

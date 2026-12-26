@@ -394,7 +394,7 @@ class ReportServiceTest {
         stubReport(ReportVisibility.UNPUBLISHED, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
         when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
         when(queryService.runReport(any(ReportQuery.class), any())).thenReturn(new ReportRows(
-                List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
+                List.of(new ReportRows.LevelRows(List.of(), List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
                 Map.of()));
 
         ReportResult result = service.render(1L, null, OWNER);
@@ -417,7 +417,7 @@ class ReportServiceTest {
         stubReport(ReportVisibility.UNPUBLISHED, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
         when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
         when(queryService.runReport(any(ReportQuery.class), any())).thenReturn(new ReportRows(
-                List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
+                List.of(new ReportRows.LevelRows(List.of(), List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
                 Map.of()));
 
         service.render(1L, null, OWNER);
@@ -444,7 +444,7 @@ class ReportServiceTest {
         stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
         when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of());
         when(queryService.runReport(any(ReportQuery.class), any())).thenReturn(new ReportRows(
-                List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
+                List.of(new ReportRows.LevelRows(List.of(), List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
                 Map.of()));
 
         service.render(1L, null, OWNER);
@@ -542,7 +542,7 @@ class ReportServiceTest {
         stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
         when(queryService.runReport(any(ReportQuery.class), any()))
                 .thenThrow(new ApiException(ErrorCode.QUERY_FAILED, "boom"))
-                .thenReturn(new ReportRows(List.of(new ReportRows.LevelRows(List.of(
+                .thenReturn(new ReportRows(List.of(new ReportRows.LevelRows(List.of(), List.of(
                         new ReportRows.Row(new int[0], new Object[] {"上海"})))), Map.of()));
 
         assertThat(refused(() -> tightService.render(1L, null, ADMIN)).code()).isEqualTo(ErrorCode.QUERY_FAILED);
@@ -578,7 +578,7 @@ class ReportServiceTest {
         template.set("cells", cells);
         stubReport(ReportVisibility.ALL_USERS, template, NEW_DATASET);
         when(queryService.runReport(any(ReportQuery.class), any())).thenReturn(new ReportRows(
-                List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
+                List.of(new ReportRows.LevelRows(List.of(), List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
                 Map.of()));
         ArrayNode longest = JSON.createArrayNode();
         for (int i = 0; i < 1000; i++) {
@@ -620,7 +620,7 @@ class ReportServiceTest {
 
     private void returnsCity() {
         when(queryService.runReport(any(ReportQuery.class), any())).thenReturn(new ReportRows(
-                List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
+                List.of(new ReportRows.LevelRows(List.of(), List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
                 Map.of()));
     }
 

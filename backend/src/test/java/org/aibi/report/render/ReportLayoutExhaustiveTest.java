@@ -693,7 +693,7 @@ class ReportLayoutExhaustiveTest {
                             new Object[] {group.getFirst().get(value.fieldId())}));
                 }
             });
-            levels.add(new ReportRows.LevelRows(rows));
+            levels.add(new ReportRows.LevelRows(level.groupKeys(), rows));
         }
         return Map.of(source.source().id(), new ReportRows(levels, groupValues));
     }

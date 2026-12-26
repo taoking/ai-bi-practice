@@ -61,7 +61,7 @@
   - 两者都用：`links-one-level-unmatched`（占比之和小于 100%）、`formula-increment-with-ifnull`（CR-008 §5.5.4，−46,844.90）；
   - 只用 `FORMULA`：`formula-two-level-totals`、`formula-crosstab-prev-period`、`formula-year-over-year`、`formula-missing-month`、`formula-detail-rows`。
 - **`invalid/`（46 个，另把 `two-sources` 换成 `too-many-sources`）**：新增的 15 个原因码每个至少一例，CR-008 §5.4、§5.5 的保存时反例全部在内；另有 `link-duplicate`、`link-field-not-found`、`formula-expand`、`formula-parent-required`、`formula-nul`、`under-detail-other-source`，核对原有原因码对新写法也有效。
-- 大小写混写、排序规则不同、`KEY_AMBIGUOUS`、`FORMULA_OVERFLOW` 要专门的数据，不写成样例，由 #589～#591 的集成测试造数据（[架构](../架构.md) §2.6.7、§2.15.10、§2.15.11）。
+- 关联来源的 `VALUE` 不唯一（只有表里显示了那一份才报错）、大小写混写（含跨数据源的 `SIMILAR_GROUPS` 提示）、排序规则不同、`KEY_AMBIGUOUS`、`FORMULA_OVERFLOW` 要专门的数据，不写成样例，由 #589～#591 的集成测试造数据（[架构](../架构.md) §2.6.7、§2.15.10、§2.15.11）。
 
 ## 检查过什么
 

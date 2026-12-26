@@ -153,7 +153,7 @@ class QueryServiceReportTest {
     private static ReportRows rows(int... rowsPerLevel) {
         List<ReportRows.LevelRows> levels = new ArrayList<>();
         for (int count : rowsPerLevel) {
-            levels.add(new ReportRows.LevelRows(Collections.nCopies(count,
+            levels.add(new ReportRows.LevelRows(List.of("a3"), Collections.nCopies(count,
                     new ReportRows.Row(new int[] {1}, new Object[] {1L}))));
         }
         return new ReportRows(levels, Map.of("a3", new Object[] {"x"}));
@@ -382,6 +382,19 @@ class QueryServiceReportTest {
             ReportSourcesQuery request = new ReportSourcesQuery(sources, alignments, service.reportTimeBudget());
             assertThatThrownBy(() -> service.runReport(request, CTX)).isInstanceOf(UnsupportedOperationException.class);
         }
+        verifyNoInteractions(datasets, catalog, executor);
+    }
+
+    /** Failing for a group that is not shown would be wrong, and so would ignoring the mark (#589). */
+    @Test
+    void aUniqueValueToBeMarkedIsRefusedBeforeAnythingIsRead() {
+        ReportQuery request = new ReportQuery(QueryEntry.REPORT_DATA, TABLE_DATASET, List.of(), List.of(),
+                List.of(new ReportQuery.UniqueValue(List.of(), "a1", 101, true)), false);
+        QueryService service = service();
+
+        assertThatThrownBy(() -> service.runReport(request, CTX)).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> service.runReport(new ReportSourcesQuery(List.of(new SourceQuery("s1", request)),
+                List.of(), service.reportTimeBudget()), CTX)).isInstanceOf(UnsupportedOperationException.class);
         verifyNoInteractions(datasets, catalog, executor);
     }
 

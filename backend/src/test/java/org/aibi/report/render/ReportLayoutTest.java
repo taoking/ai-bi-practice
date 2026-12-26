@@ -134,7 +134,7 @@ class ReportLayoutTest {
         Parents parents = TemplateValidator.validate(template, DATASETS);
         QueryPlan plan = QueryPlan.of(template, parents);
 
-        ReportRows empty = new ReportRows(List.of(new ReportRows.LevelRows(List.of())), Map.of("a2", new Object[0]));
+        ReportRows empty = new ReportRows(List.of(new ReportRows.LevelRows(List.of("a2"), List.of())), Map.of("a2", new Object[0]));
         ReportResult result = ReportLayout.layout(template, parents, plan, Map.of("s1", empty), DATASETS, Map.of(), 100_000, NOW);
 
         // Segment [2..3] is empty (1 row initially) but raised to 2 rows so c2 (row 2) and c3 (row 3) don't collide.
@@ -165,8 +165,9 @@ class ReportLayoutTest {
 
         // City "上海" has 2 detail rows (each 2 template rows tall -> 4 result rows).
         ReportRows rows = new ReportRows(List.of(
-                new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[] {1}, new Object[] {new BigDecimal("30")}))),
-                new ReportRows.LevelRows(List.of(
+                new ReportRows.LevelRows(List.of("a1"),
+                        List.of(new ReportRows.Row(new int[] {1}, new Object[] {new BigDecimal("30")}))),
+                new ReportRows.LevelRows(List.of("a1"), List.of(
                         new ReportRows.Row(new int[] {1}, new Object[] {101L, new BigDecimal("10")}),
                         new ReportRows.Row(new int[] {1}, new Object[] {102L, new BigDecimal("20")})))),
                 Map.of("a1", new Object[] {"上海"}));
@@ -264,7 +265,7 @@ class ReportLayoutTest {
         Parents parents = TemplateValidator.validate(template, DATASETS);
         QueryPlan plan = QueryPlan.of(template, parents);
 
-        ReportRows rows = new ReportRows(List.of(new ReportRows.LevelRows(List.of(
+        ReportRows rows = new ReportRows(List.of(new ReportRows.LevelRows(List.of("g"), List.of(
                 new ReportRows.Row(new int[] {1}, new Object[] {5L, new BigDecimal("3.333333333333")})))),
                 Map.of("g", new Object[] {"2026-06-01"}));
 
@@ -309,7 +310,7 @@ class ReportLayoutTest {
                                 new Text("不计入".repeat(300)))));
         Parents parents = TemplateValidator.validate(template, DATASETS);
         QueryPlan plan = QueryPlan.of(template, parents);
-        ReportRows rows = new ReportRows(List.of(new ReportRows.LevelRows(List.of(
+        ReportRows rows = new ReportRows(List.of(new ReportRows.LevelRows(List.of("g"), List.of(
                 new ReportRows.Row(new int[] {1}, new Object[] {1L}), new ReportRows.Row(new int[] {1}, new Object[] {2L}),
                 new ReportRows.Row(new int[] {1}, new Object[] {3L}),
                 new ReportRows.Row(new int[] {1}, new Object[] {4L})))), Map.of("g", new Object[] {"上海"}));
@@ -362,11 +363,11 @@ class ReportLayoutTest {
         for (int i = 0; i < sp.levels().size(); i++) {
             var level = sp.levels().get(i);
             if (level instanceof org.aibi.query.request.ReportQuery.Detail) {
-                levels[i] = new ReportRows.LevelRows(detailRows);
+                levels[i] = new ReportRows.LevelRows(level.groupKeys(), detailRows);
             } else if (level.groupKeys().isEmpty()) {
-                levels[i] = new ReportRows.LevelRows(List.of(totalRow));
+                levels[i] = new ReportRows.LevelRows(level.groupKeys(), List.of(totalRow));
             } else {
-                levels[i] = new ReportRows.LevelRows(subtotalRows);
+                levels[i] = new ReportRows.LevelRows(level.groupKeys(), subtotalRows);
             }
         }
         return new ReportRows(List.of(levels), Map.of("c-a3", cities));
