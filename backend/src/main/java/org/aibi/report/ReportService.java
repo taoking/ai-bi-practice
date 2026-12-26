@@ -46,6 +46,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -80,6 +81,7 @@ public class ReportService {
     private final UserDirectory users;
     private final OwnershipGuard ownership;
     private final TransactionTemplate transactions;
+    private final TransactionTemplate readOnlySnapshots;
     private final Clock clock;
     private final JsonMapper json;
     private final AuditRecorder audit;
@@ -97,10 +99,19 @@ public class ReportService {
         this.users = users;
         this.ownership = ownership;
         this.transactions = transactions;
+        this.readOnlySnapshots = readOnlyRepeatableRead(transactions);
         this.clock = clock;
         this.json = json;
         this.audit = audit;
         this.renderer = renderer;
+    }
+
+    private static TransactionTemplate readOnlyRepeatableRead(TransactionTemplate transactions) {
+        TransactionTemplate snapshot = new TransactionTemplate(
+                Objects.requireNonNull(transactions.getTransactionManager(), "transactionManager"));
+        snapshot.setReadOnly(true);
+        snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        return snapshot;
     }
 
     /** openapi {@code listReports}: {@code total} counts only what the reader may see, like the rows. */
@@ -153,10 +164,11 @@ public class ReportService {
      * when only the name changes. A publish or another save in between changes the version, so saving fails with 409.
      */
     public ReportResponse update(long id, ReportRequests.Update request, CurrentUser actor) {
-        Report current = load(id);
+        StoredReport snapshot = loadSnapshot(id);
+        Report current = snapshot.report();
         ReportAccess.requireVisible(current, actor);
         ownership.requireCanModify(current, actor);
-        requireUsable(actor, queries.findDatasetIds(id));
+        requireUsable(actor, snapshot.datasetIds());
         OptimisticLocks.requireVersion(request.version(), current.version());
         ReportTemplate template = checked(request.template(), actor, true).template();
         Report changed = current.withChanges(request.name().strip(), request.description(),
@@ -198,7 +210,10 @@ public class ReportService {
     }
 
     /**
-     * openapi {@code renderReport}: queries and renders a saved report without holding a metadb transaction.
+     * openapi {@code renderReport}: queries and renders a saved report without holding a metadb transaction during
+     * validation or external queries. The report and its {@code report_dataset} rows are read together in one short
+     * read-only {@code REPEATABLE READ} snapshot ({@link #loadSnapshot}) so concurrent edits or deletes cannot mismatch
+     * the template with its stored dataset IDs.
      *
      * <p>Unpublished reports require grants for every involved dataset (including unused sources) and run under
      * {@link QueryEntry#REPORT_PREVIEW}; published reports need no grant and run under {@link QueryEntry#REPORT_DATA}.
@@ -206,9 +221,10 @@ public class ReportService {
      * and {@code genericErrors = true} is passed to {@code QueryService}.
      */
     public ReportResult render(long id, CurrentUser reader) {
-        Report report = load(id);
+        StoredReport snapshot = loadSnapshot(id);
+        Report report = snapshot.report();
         ReportAccess.requireVisible(report, reader);
-        List<Long> storedDatasetIds = queries.findDatasetIds(id);
+        List<Long> storedDatasetIds = snapshot.datasetIds();
         boolean unpublished = report.visibility() == ReportVisibility.UNPUBLISHED;
         if (unpublished) {
             requireUsable(reader, storedDatasetIds);
@@ -374,6 +390,17 @@ public class ReportService {
             changed.add("template");
         }
         return changed;
+    }
+
+    private record StoredReport(Report report, List<Long> datasetIds) {
+    }
+
+    /**
+     * Reads {@code report} and its {@code report_dataset} rows in one short read-only {@code REPEATABLE READ}
+     * transaction, releasing the metadb connection immediately before any grant check, template check, query or write.
+     */
+    private StoredReport loadSnapshot(long id) {
+        return readOnlySnapshots.execute(status -> new StoredReport(load(id), queries.findDatasetIds(id)));
     }
 
     private Report load(long id) {

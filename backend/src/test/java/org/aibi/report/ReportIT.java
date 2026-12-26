@@ -1,23 +1,36 @@
 package org.aibi.report;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Clock;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
+import org.aibi.common.audit.AuditRecorder;
+import org.aibi.common.error.ApiException;
+import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.security.Role;
+import org.aibi.dataset.api.DatasetDirectory;
+import org.aibi.query.spi.DatasetLookup;
+import org.aibi.report.render.ReportRenderer;
 import org.aibi.report.template.Templates;
 import org.aibi.support.ApiClient;
+import org.aibi.user.api.UserDirectory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -25,6 +38,8 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.JsonNode;
@@ -37,6 +52,36 @@ class ReportIT extends ReportHttp {
 
     @Autowired
     PlatformTransactionManager transactionManager;
+
+    @Autowired
+    ReportRepository reportRepository;
+
+    @Autowired
+    ReportUsageWriter reportUsageWriter;
+
+    @Autowired
+    DatasetDirectory datasetDirectory;
+
+    @Autowired
+    DatasetLookup datasetLookup;
+
+    @Autowired
+    UserDirectory userDirectory;
+
+    @Autowired
+    OwnershipGuard ownershipGuard;
+
+    @Autowired
+    TransactionTemplate transactionTemplate;
+
+    @Autowired
+    Clock clock;
+
+    @Autowired
+    AuditRecorder auditRecorder;
+
+    @Autowired
+    ReportRenderer reportRenderer;
 
     // ---- create, read, update, delete -------------------------------------------------------------------
 
@@ -356,6 +401,123 @@ class ReportIT extends ReportHttp {
         }
         assertThat(datasetsOf(id)).containsExactly(dataset.id());
         assertThat(json(admin.send(get(id)), 200).get("visibility").asString()).isEqualTo("ALL_USERS");
+    }
+
+    /**
+     * Concurrent delete between reading {@code report} and {@code report_dataset} must not clear the snapshot's
+     * dataset IDs, so an owner without a grant still gets masked errors on a published report (issue #550).
+     */
+    @Test
+    void renderKeepsRepeatableReadSnapshotAcrossConcurrentDeleteAndReleasesTransactionBeforeChecks() throws Exception {
+        Dataset dataset = insertDataset(insertDatasource("GRANTED"));
+        long ownerId = insertUser(Role.EDITOR);
+        long id = createReport(dataset, ownerId);
+        publish(id);
+        // Break the stored template's first cell fieldId so rendering hits REPORT_INVALID.
+        jdbc.sql("UPDATE report SET template = jsonb_set(template, '{cells,0,content,fieldId}', '999999999') WHERE id = ?")
+                .param(id).update();
+
+        AtomicInteger snapshotReads = new AtomicInteger();
+        AtomicInteger datasetChecksOutsideTx = new AtomicInteger();
+        ReportService service = serviceWithConcurrentWriteBeforeDatasetIds(snapshotReads, datasetChecksOutsideTx,
+                () -> jdbc.sql("DELETE FROM report WHERE id = ?").param(id).update());
+
+        ApiException refused = catchThrowableOfType(ApiException.class,
+                () -> service.render(id, new CurrentUser(ownerId, Role.EDITOR)));
+
+        assertThat(refused).isNotNull();
+        assertThat(refused.code()).isEqualTo(ErrorCode.REPORT_INVALID);
+        assertThat(refused.getMessage()).isEqualTo("报表需要所有者处理");
+        assertThat(refused.details()).isNull();
+        assertThat(refused.getCause()).isNull();
+        assertThat(snapshotReads.get()).isEqualTo(1);
+        assertThat(datasetChecksOutsideTx.get()).isGreaterThanOrEqualTo(1);
+        assertThat(datasetsOf(id)).isEmpty();
+    }
+
+    /**
+     * Concurrent replacement of {@code report_dataset} between reading {@code report} and {@code report_dataset}
+     * must not skip the old template's grant check in {@code update()} (issue #550).
+     */
+    @Test
+    void updateKeepsRepeatableReadSnapshotAcrossConcurrentEditAndReleasesTransactionBeforeChecks() throws Exception {
+        Dataset oldDataset = insertDataset(insertDatasource("GRANTED"));
+        Dataset newDataset = openDataset();
+        long ownerId = insertUser(Role.EDITOR);
+        long id = createReport(oldDataset, ownerId);
+
+        AtomicInteger snapshotReads = new AtomicInteger();
+        AtomicInteger datasetChecksOutsideTx = new AtomicInteger();
+        ReportService service = serviceWithConcurrentWriteBeforeDatasetIds(snapshotReads, datasetChecksOutsideTx, () -> {
+            jdbc.sql("UPDATE report SET version = version + 1 WHERE id = ?").param(id).update();
+            jdbc.sql("DELETE FROM report_dataset WHERE report_id = ?").param(id).update();
+            jdbc.sql("INSERT INTO report_dataset (report_id, dataset_id) VALUES (?, ?)")
+                    .params(id, newDataset.id()).update();
+        });
+
+        ApiException refused = catchThrowableOfType(ApiException.class, () -> service.update(id,
+                new ReportRequests.Update(uniqueName(), null, JSON.valueToTree(template(newDataset)), 0L),
+                new CurrentUser(ownerId, Role.EDITOR)));
+
+        assertThat(refused).isNotNull();
+        assertThat(refused.code()).isEqualTo(ErrorCode.DATASOURCE_NOT_GRANTED);
+        assertThat(snapshotReads.get()).isEqualTo(1);
+        assertThat(datasetChecksOutsideTx.get()).isGreaterThanOrEqualTo(1);
+        assertThat(datasetsOf(id)).containsExactly(newDataset.id());
+    }
+
+    private ReportService serviceWithConcurrentWriteBeforeDatasetIds(AtomicInteger snapshotReads,
+            AtomicInteger datasetChecksOutsideTx, Runnable concurrentWrite) {
+        ReportQueries interceptingQueries = new ReportQueries(jdbc) {
+            @Override
+            List<Long> findDatasetIds(long reportId) {
+                snapshotReads.incrementAndGet();
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
+                assertThat(TransactionSynchronizationManager.isCurrentTransactionReadOnly()).isTrue();
+                assertThat(TransactionSynchronizationManager.getCurrentTransactionIsolationLevel())
+                        .isEqualTo(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+                try (ExecutorService concurrent = Executors.newSingleThreadExecutor()) {
+                    concurrent.submit(() -> new TransactionTemplate(transactionManager)
+                            .executeWithoutResult(status -> concurrentWrite.run())).get(10, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    throw new IllegalStateException("concurrent write failed", e);
+                }
+                return super.findDatasetIds(reportId);
+            }
+        };
+        DatasetDirectory assertingDatasets = new DatasetDirectory() {
+            private void assertNoActiveTransaction() {
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+                datasetChecksOutsideTx.incrementAndGet();
+            }
+
+            @Override
+            public Map<Long, String> findNames(Collection<Long> datasetIds) {
+                assertNoActiveTransaction();
+                return datasetDirectory.findNames(datasetIds);
+            }
+
+            @Override
+            public void requireUsable(CurrentUser user, long datasetId) {
+                assertNoActiveTransaction();
+                datasetDirectory.requireUsable(user, datasetId);
+            }
+
+            @Override
+            public Set<Long> findUsable(CurrentUser user, Collection<Long> datasetIds) {
+                assertNoActiveTransaction();
+                return datasetDirectory.findUsable(user, datasetIds);
+            }
+
+            @Override
+            public Set<Long> findIdsByDatasource(long datasourceId) {
+                assertNoActiveTransaction();
+                return datasetDirectory.findIdsByDatasource(datasourceId);
+            }
+        };
+        return new ReportService(reportRepository, interceptingQueries, reportUsageWriter, assertingDatasets,
+                datasetLookup, userDirectory, ownershipGuard, transactionTemplate, clock, JSON, auditRecorder,
+                reportRenderer);
     }
 
     // ---- who sees which ----------------------------------------------------------------------------------
