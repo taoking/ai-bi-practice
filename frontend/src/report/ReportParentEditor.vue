@@ -15,7 +15,7 @@ import {
   type ParentAxis,
 } from './gridModel'
 import { expandsAlong, type CellParentInfo } from './parents'
-import { formatCellSummary, type DatasetFieldsLookup } from './templateOps'
+import { formatCellSummaryWithSource, type DatasetFieldsLookup } from './templateOps'
 
 const props = defineProps<{
   axis: ParentAxis
@@ -44,7 +44,7 @@ const mode = computed<ReportParent['mode']>(() => declared.value?.mode ?? 'AUTO'
 const declaredCellId = computed(() => (declared.value?.mode === 'CELL' ? declared.value.cellId : undefined))
 
 const summaryOf = (cell: ReportCell) =>
-  `${cellLabel(cell.row, cell.column)} · ${formatCellSummary(props.template, cell, props.fieldsLookup)}`
+  `${cellLabel(cell.row, cell.column)} · ${formatCellSummaryWithSource(props.template, cell, props.fieldsLookup)}`
 
 const candidates = computed(() => {
   const list: Array<{ id: string; label: string; disabled: boolean }> = []
@@ -81,7 +81,7 @@ const noParentText = computed(() => {
 const autoParentText = computed(() => {
   const parent = props.info?.parent
   if (!parent) return '无'
-  return `${cellLabel(parent.row, parent.column)}（${formatCellSummary(props.template, parent, props.fieldsLookup)}）`
+  return `${cellLabel(parent.row, parent.column)}（${formatCellSummaryWithSource(props.template, parent, props.fieldsLookup)}）`
 })
 
 const onceInText = computed(() =>

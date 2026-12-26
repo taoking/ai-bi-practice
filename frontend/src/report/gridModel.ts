@@ -130,12 +130,17 @@ export function sortCellsByPosition(cells: readonly ReportCell[]): ReportCell[] 
 /**
  * Produces a canonical template copy ready for saving: cells sorted by row then column, widths by column,
  * and nothing after Sprint 1 that says no more than leaving it out (openapi.yaml `ReportTemplate`): empty
- * `parameters`, `parts`, `columnWidths` and `style`, `upParent` AUTO, spans of 1, number format AUTO.
+ * `parameters`, `links`, `parts`, `columnWidths` and `style`, `upParent` AUTO, spans of 1, number format AUTO.
+ * `links` are in the order of their `cellId`, as the backend stores them.
  */
 export function canonicalizeTemplate(template: ReportTemplate): ReportTemplate {
   const cloned = cloneTemplate(template)
   if (cloned.parameters?.length === 0) delete cloned.parameters
   if (cloned.columnWidths) setColumnWidths(cloned, cloned.columnWidths)
+  for (const source of cloned.sources) {
+    if (source.links?.length === 0) delete source.links
+    source.links?.sort((a, b) => (a.cellId < b.cellId ? -1 : a.cellId > b.cellId ? 1 : 0))
+  }
   cloned.cells = sortCellsByPosition(cloned.cells)
   for (const cell of cloned.cells) {
     if (cell.content?.type === 'TEXT' && cell.content.parts?.length === 0) delete cell.content.parts

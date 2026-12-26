@@ -81,6 +81,7 @@ import {
   type ParameterPatch,
 } from '../../report/parameterOps'
 import type { ReportParameterValue } from '../../report/parameterValues'
+import { lostLinks, lostLinksText, withoutLinks, type LostLink } from '../../report/lostLinks'
 import { analyzeTemplateParents } from '../../report/parents'
 import { getProblemAdvice, type ReportReasonAdvice } from '../../report/problemAdvice'
 import { classifyReportError, type ReportViewError } from '../../report/renderError'
@@ -90,11 +91,14 @@ import ReportParameterBar from '../../report/ReportParameterBar.vue'
 import ReportParameterPanel from '../../report/ReportParameterPanel.vue'
 import ReportPreviewPanel from '../../report/ReportPreviewPanel.vue'
 import ReportSourcePanel from '../../report/ReportSourcePanel.vue'
+import { setSourceLink } from '../../report/sourceLinks'
 import { templateNumberError } from '../../report/storedNumbers'
 import { setColumnWidth, updateCellStyle, type CellStylePatch } from '../../report/styleOps'
 import {
   addSource,
   changeSourceDataset,
+  defaultFieldFor,
+  defaultSourceOf,
   formatCellSummary,
   isBoundContent,
   removeSource,
@@ -109,7 +113,6 @@ import {
   updateSourceFilters,
   updateSourceName,
   updateTextCellValue,
-  usableReportFields,
   type CellEditorKind,
   type DatasetFieldsLookup,
   type ExpandOption,
@@ -707,11 +710,27 @@ onBeforeUnmount(() => {
 
 // ---- Template mutations ----
 
+/**
+ * Links to a `GROUP` cell go together with it, so ask first (#592). Where a question comes before anyway, it names
+ * them and passes the result without them.
+ */
 function applyMutation(result: GridMutationResult, keepRange = false): void {
   if (result.blockedReason) {
     ElMessage.warning(result.blockedReason)
     return
   }
+  const lost = lostLinks(template.value, result.template)
+  if (lost.length > 0) void applyWithoutLinks(result, lost, keepRange)
+  else commitMutation(result, keepRange)
+}
+
+async function applyWithoutLinks(result: GridMutationResult, lost: LostLink[], keepRange: boolean): Promise<void> {
+  const message = `这样改会同时删掉${lostLinksText(lost)}。确定继续吗？`
+  if (!(await confirmForTemplate(message, '删除来源关联', '确定'))) return
+  commitMutation({ ...result, template: withoutLinks(result.template, lost) }, keepRange)
+}
+
+function commitMutation(result: GridMutationResult, keepRange: boolean): void {
   template.value = result.template
   if (!keepRange) selectCell(result.selection)
   saveError.value = null
@@ -751,14 +770,21 @@ async function confirmForTemplate(message: string, title: string, confirmButtonT
   return !disposed && !editingDisabled.value && template.value === current
 }
 
+function alsoLost(lost: readonly LostLink[]): string {
+  return lost.length > 0 ? `，并删掉${lostLinksText(lost)}` : ''
+}
+
 async function onMergeCells(range: GridRange): Promise<void> {
   if (editingDisabled.value) return
   const cleared = cellsClearedByMerge(template.value, range)
-  if (cleared.length > 0) {
-    const message = `合并 ${rangeLabel(range)} 只保留左上角 ${cellLabel(range.top, range.left)} 的内容，将清空 ${cellNames(cleared)}。确定合并吗？`
+  let result = mergeCells(template.value, range)
+  if (cleared.length > 0 && !result.blockedReason) {
+    const lost = lostLinks(template.value, result.template)
+    const message = `合并 ${rangeLabel(range)} 只保留左上角 ${cellLabel(range.top, range.left)} 的内容，将清空 ${cellNames(cleared)}${alsoLost(lost)}。确定合并吗？`
     if (!(await confirmForTemplate(message, '合并单元格', '确定合并'))) return
+    result = { ...result, template: withoutLinks(result.template, lost) }
   }
-  applyMutation(mergeCells(template.value, range))
+  applyMutation(result)
 }
 
 function onSplitCells(range: GridRange): void {
@@ -779,11 +805,14 @@ function onEditText(coord: CellCoord, text: string): void {
 async function onClearCells(range: GridRange): Promise<void> {
   if (editingDisabled.value) return
   const filled = filledCells(template.value, range)
+  let result = clearRange(template.value, range)
   if (filled.length > 1) {
-    const message = `将清空 ${rangeLabel(range)} 里 ${cellNames(filled)} 的内容。确定清空吗？`
+    const lost = lostLinks(template.value, result.template)
+    const message = `将清空 ${rangeLabel(range)} 里 ${cellNames(filled)} 的内容${alsoLost(lost)}。确定清空吗？`
     if (!(await confirmForTemplate(message, '清空单元格', '确定清空'))) return
+    result = { ...result, template: withoutLinks(result.template, lost) }
   }
-  applyMutation(clearRange(template.value, range), true)
+  applyMutation(result, true)
 }
 
 function onInsertRowAbove(row: number): void {
@@ -846,6 +875,11 @@ function onRemoveSource(sourceId: string): void {
   applySourceMutation(removeSource(template.value, sourceId, selection.value))
 }
 
+function onSetSourceLink(sourceId: string, cellId: string, fieldId: number | null): void {
+  if (editingDisabled.value) return
+  applyMutation(setSourceLink(template.value, sourceId, cellId, fieldId, selection.value), true)
+}
+
 function onUpdateSourceFilters(sourceId: string, filters: ReportFilter[]): void {
   if (editingDisabled.value) return
   applyMutation(updateSourceFilters(template.value, sourceId, filters, selection.value))
@@ -882,15 +916,12 @@ function onSetCellKind(kind: CellEditorKind): void {
   const preferredSource =
     (existingBound
       ? template.value.sources.find((s) => s.id === existingBound.sourceId)
-      : undefined) ?? template.value.sources[0]
+      : undefined) ?? defaultSourceOf(template.value, fieldsLookup)
   const sourceFields = preferredSource ? (datasetsById.value.get(preferredSource.datasetId)?.fields ?? []) : []
   const existingField = existingBound
     ? sourceFields.find((f) => f.id === existingBound.fieldId)
     : undefined
-  const usable = usableReportFields(sourceFields)
-  const preferredDefault =
-    kind === 'AGGREGATE' ? (usable.find((f) => f.role === 'MEASURE') ?? usable[0]) : usable[0]
-  const defaultField = existingField ?? preferredDefault
+  const defaultField = existingField ?? defaultFieldFor(kind, sourceFields)
 
   applyMutation(
     setCellContentKind(
@@ -916,7 +947,8 @@ function onSetCellSource(sourceId: string): void {
   if (editingDisabled.value) return
   const source = template.value.sources.find((s) => s.id === sourceId)
   const fields = source ? (datasetsById.value.get(source.datasetId)?.fields ?? []) : []
-  const fallbackField = usableReportFields(fields)[0]
+  const cell = findCellAt(template.value, selection.value.row, selection.value.column)
+  const fallbackField = cell && isBoundContent(cell.content) ? defaultFieldFor(cell.content.type, fields) : undefined
   applyMutation(updateBoundCellSource(template.value, selection.value, sourceId, fallbackField))
 }
 
@@ -1417,6 +1449,7 @@ function openView(): void {
             :error-cell-ids="errorCellIds"
             :related-error-cell-ids="relatedErrorCellIds"
             :text-once-cell-ids="parentAnalysis.textOnceCellIds"
+            :parent-analysis="parentAnalysis"
             :cell-display-label="formatGridCellLabel"
             @select="selectCell"
             @extend-selection="onExtendSelection"
@@ -1469,6 +1502,7 @@ function openView(): void {
           <report-source-panel
             :template="template"
             :readonly="editingDisabled"
+            :parent-analysis="parentAnalysis"
             :datasets-by-id="datasetsById"
             :dataset-loading-ids="datasetLoadingIds"
             :dataset-not-granted-ids="datasetNotGrantedIds"
@@ -1479,6 +1513,7 @@ function openView(): void {
             @change-dataset="onChangeSourceDataset"
             @remove-source="onRemoveSource"
             @update-filters="onUpdateSourceFilters"
+            @set-link="onSetSourceLink"
             @retry-dataset="(id) => void fetchDatasetFields(id, true)"
           />
 
@@ -1514,6 +1549,7 @@ function openView(): void {
             @set-detail-sorts="onSetDetailSorts"
             @set-parent="onSetParent"
             @set-style="onSetStyle"
+            @set-link="onSetSourceLink"
           />
         </aside>
       </div>
