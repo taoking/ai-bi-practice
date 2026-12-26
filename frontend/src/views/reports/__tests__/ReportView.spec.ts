@@ -133,6 +133,8 @@ describe('ReportView: normal display, refresh and notices (US-97)', () => {
     expect(notices).toHaveLength(2)
     expect(notices[0].text()).toContain('有 4 组数据在表里没有对应的行')
     expect(notices[1].text()).toContain('另一条补充说明')
+    // As the backend words them for this user: nothing added or left out.
+    expect(notices.map((n) => n.text())).toEqual(reportResultWithNotices.notices.map((n) => n.message))
   })
 
   it('refreshes the report result, reflects loading state, and updates generatedAt', async () => {

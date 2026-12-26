@@ -9,8 +9,8 @@ const samples = import.meta.glob<{ requires?: string[]; template: ReportTemplate
   { eager: true, import: 'default' },
 )
 
-/** Values of `requires` in the samples the designer can edit: `LINKS` comes with #592, `FORMULA` with #593. */
-const EDITABLE_FEATURES: ReadonlySet<string> = new Set()
+/** Values of `requires` in the samples the designer can edit; `FORMULA` comes with #593. */
+const EDITABLE_FEATURES: ReadonlySet<string> = new Set(['LINKS'])
 
 function sampleNames(editable: boolean): string[] {
   return Object.entries(samples)
@@ -137,7 +137,7 @@ describe('inspectTemplateCompatibility (架构 §3.7)', () => {
       sources: [
         {
           ...base.sources[0],
-          links: [{ fieldId: 104, cellId: 'c-a3' }],
+          joins: [{ fieldId: 104, cellId: 'c-a3' }],
           filters: [{ fieldId: 102, operator: 'EQ', parameterId: 'p1', caseSensitive: true }],
         },
       ],
@@ -147,7 +147,7 @@ describe('inspectTemplateCompatibility (架构 §3.7)', () => {
     }
     const res = inspectTemplateCompatibility(template)
     expect(res.supported).toBe(false)
-    expect(res.reasons.some((r) => r.includes('links'))).toBe(true)
+    expect(res.reasons.some((r) => r.includes('joins'))).toBe(true)
     expect(res.reasons.some((r) => r.includes('caseSensitive'))).toBe(true)
     expect(res.reasons.some((r) => r.includes('parameterRefs'))).toBe(true)
   })
@@ -175,20 +175,23 @@ describe('inspectTemplateCompatibility (架构 §3.7)', () => {
     expect(res.reasons.some((r) => r.includes('MEDIAN'))).toBe(true)
   })
 
-  it('rejects multi-source templates (sources.length > 1, reserved for Sprint 3)', () => {
-    const template = {
-      templateVersion: 1,
-      rowCount: 3,
-      columnCount: 3,
-      sources: [
-        { id: 's1', name: '本月', datasetId: 1, filters: [] },
-        { id: 's2', name: '上月', datasetId: 1, filters: [] },
-      ],
-      cells: [],
-    }
-    const res = inspectTemplateCompatibility(template)
-    expect(res.supported).toBe(false)
-    expect(res.reasons.some((r) => r.includes('2 个数据来源'))).toBe(true)
+  it('accepts 10 sources with links, rejects more, and links it does not understand (#592)', () => {
+    const base = makeT1Template()
+    const source = (n: number) => ({ id: `s${n}`, name: `来源 ${n}`, datasetId: 1 })
+    const withSources = (count: number, links?: unknown) => ({
+      ...base,
+      sources: [base.sources[0], ...Array.from({ length: count - 1 }, (_, i) => ({ ...source(i + 2), ...(links ? { links } : {}) }))],
+    })
+    const link = { fieldId: 105, cellId: 'c-a3' }
+    expect(inspectTemplateCompatibility(withSources(10, [link])).supported).toBe(true)
+    expect(inspectTemplateCompatibility(withSources(11)).reasons).toEqual(['模板包含 11 个数据来源（当前版本最多支持 10 个）'])
+    expect(inspectTemplateCompatibility(withSources(2, 'c-a3')).supported).toBe(false)
+    expect(inspectTemplateCompatibility(withSources(2, ['c-a3'])).supported).toBe(false)
+    expect(inspectTemplateCompatibility(withSources(2, [{ fieldId: '105', cellId: 'c-a3' }])).supported).toBe(false)
+    expect(inspectTemplateCompatibility(withSources(2, [{ ...link, match: 'LOOSE' }])).reasons).toEqual([
+      '来源 #2的来源关联 #1包含未识别字段：match',
+    ])
+    expect(inspectTemplateCompatibility(withSources(2, Array.from({ length: 21 }, () => link))).supported).toBe(false)
   })
 
   it('rejects non-scalar filter.values (e.g. a parameter reference among the values) while accepting scalar values', () => {
@@ -250,8 +253,9 @@ describe('several sources, links and formulas (#587)', () => {
     const res = inspectTemplateCompatibility(sampleTemplate(name))
     expect(res.supported).toBe(false)
     const reasons = res.reasons.join('\n')
-    if (requires!.includes('LINKS')) expect(reasons).toMatch(/个数据来源[\s\S]*links/)
-    if (requires!.includes('FORMULA')) expect(reasons).toContain('不支持的格子类型：FORMULA')
+    expect(requires).toContain('FORMULA')
+    expect(reasons).toContain('不支持的格子类型：FORMULA')
+    expect(reasons).not.toMatch(/来源|links/)
   })
 })
 
@@ -262,6 +266,16 @@ describe('parameters, text parts, parameterId and dateOffset (#565)', () => {
     const written = canonicalizeTemplate(cloneTemplate(template))
     const byId = (t: ReportTemplate) => ({ ...t, cells: [...t.cells].sort((a, b) => a.id.localeCompare(b.id)) })
     expect(byId(written)).toEqual(byId(template))
+  })
+
+  it('writes links in the order of their cells, and none at all into a template that has none (#592)', () => {
+    const template = sampleTemplate('links-two-levels-unmatched')
+    template.sources[0].links = []
+    template.sources[1].links!.reverse()
+    const written = canonicalizeTemplate(template)
+    expect(written.sources[0]).not.toHaveProperty('links')
+    expect(written.sources[1].links!.map((l) => l.cellId)).toEqual(['c-a2', 'c-b2'])
+    expect(JSON.stringify(canonicalizeTemplate(sampleTemplate('t1-group-detail-subtotal')))).not.toContain('links')
   })
 
   it('writes no empty parameters or parts', () => {

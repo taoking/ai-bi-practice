@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// Report data source & filter panel (PRD US-96, US-95, CR-008 §3.4, #537, #565).
-// Supports at most 1 source (`MAX_SOURCES = 1`) and up to 20 filters per source. A filter compares with fixed
+// Report data source & filter panel (PRD US-96, US-95, CR-008 §3.4, #537, #565, #592).
+// Lists all sources (up to 10); the active one is edited below the list: name, dataset, links to `GROUP` cells of
+// other sources and up to 20 filters. A filter compares with fixed
 // values, or takes its value from a report parameter (`parameterId`), for dates with an optional `dateOffset`.
 // Reuses `FilterControl.vue` (chart filter operator & typed value controls + candidate values),
 // `usePickerState` (`GRANTED_ONLY_NOTICE` for EDITOR with no granted datasets), and
@@ -11,6 +12,7 @@ import type {
   Dataset,
   DatasetField,
   FilterOperator,
+  ReportCell,
   ReportDateOffset,
   ReportFilter,
   ReportParameter,
@@ -34,12 +36,18 @@ import {
 import type { ReportViewError } from './renderError'
 import { parseStoredScalar, storedNumberError } from './storedNumbers'
 import DateOffsetInput from './DateOffsetInput.vue'
+import { sortCellsByPosition } from './gridModel'
+import { linksOfSource, lostLinksText } from './lostLinks'
+import type { TemplateParentAnalysis } from './parents'
+import ReportLinkField from './ReportLinkField.vue'
+import { linkTo, neededLinks } from './sourceLinks'
+import { MAX_SOURCES } from './sourceLimits'
 import {
   countCellsUsingSource,
   MAX_SOURCE_FILTERS,
   MAX_SOURCE_NAME_LENGTH,
-  MAX_SOURCES,
   selectableFieldsFor,
+  uniqueSourceName,
   usableReportFields,
   validateSourceName,
   type DatasetFieldsLookup,
@@ -50,6 +58,7 @@ const props = withDefaults(
   defineProps<{
     template: ReportTemplate
     readonly: boolean
+    parentAnalysis: TemplateParentAnalysis
     datasetsById: ReadonlyMap<number, Dataset>
     datasetLoadingIds: ReadonlySet<number>
     datasetNotGrantedIds: ReadonlySet<number>
@@ -66,6 +75,8 @@ const emit = defineEmits<{
   'change-dataset': [sourceId: string, datasetId: number]
   'remove-source': [sourceId: string]
   'update-filters': [sourceId: string, filters: ReportFilter[]]
+  /** `null` removes the link. */
+  'set-link': [sourceId: string, cellId: string, fieldId: number | null]
   'retry-dataset': [datasetId: number]
 }>()
 
@@ -78,8 +89,10 @@ function onPickerVisibleChange(visible: boolean): void {
   if (visible) ensureDatasets()
 }
 
-// ---- Add source form (when no source configured yet) ----
+// ---- Add source form ----
 
+const activeSourceId = ref<string | undefined>(undefined)
+let addedSource = false
 const addingSource = ref(false)
 const newSourceName = ref('')
 const newSourceDatasetId = ref<number | undefined>(undefined)
@@ -90,6 +103,8 @@ watch(
     addingSource.value = false
     newSourceName.value = ''
     newSourceDatasetId.value = undefined
+    activeSourceId.value = undefined
+    addedSource = false
   },
 )
 
@@ -126,20 +141,38 @@ function onNewDatasetPicked(datasetId: number | undefined): void {
   if (datasetId !== undefined && newSourceName.value.trim() === '') {
     const found = datasets.value.find((d) => d.id === datasetId)
     if (found) {
-      newSourceName.value = found.name.slice(0, MAX_SOURCE_NAME_LENGTH)
+      newSourceName.value = uniqueSourceName(found.name, props.template.sources)
     }
   }
 }
 
 function confirmAddSource(): void {
   if (!canConfirmAddSource.value || newSourceDatasetId.value === undefined) return
+  addedSource = true
   emit('add-source', { name: newSourceName.value.trim(), datasetId: newSourceDatasetId.value })
   cancelAddSource()
 }
 
 // ---- Existing source editing ----
 
-const activeSource = computed<ReportSource | undefined>(() => props.template.sources[0])
+const activeSource = computed<ReportSource | undefined>(
+  () => props.template.sources.find((s) => s.id === activeSourceId.value) ?? props.template.sources[0],
+)
+
+// The one just added is the one to go on with.
+watch(
+  () => props.template.sources.length,
+  (count, before) => {
+    if (addedSource && count > before) activeSourceId.value = props.template.sources[count - 1].id
+    addedSource = false
+  },
+)
+
+function selectSource(sourceId: string): void {
+  activeSourceId.value = sourceId
+  cancelAddSource()
+}
+
 const nameDraft = ref('')
 
 watch(
@@ -183,7 +216,8 @@ async function onChangeDataset(nextDatasetId: number): Promise<void> {
   if (!source || props.readonly || nextDatasetId === source.datasetId) return
   const usage = countCellsUsingSource(props.template, source.id)
   const filterCount = source.filters?.length ?? 0
-  if (usage.count > 0 || filterCount > 0) {
+  const links = linksOfSource(props.template, source.id)
+  if (usage.count > 0 || filterCount > 0 || links.length > 0) {
     const parts: string[] = []
     if (filterCount > 0) parts.push(`清空该来源的 ${filterCount} 条筛选条件`)
     if (usage.count > 0) {
@@ -191,6 +225,7 @@ async function onChangeDataset(nextDatasetId: number): Promise<void> {
       const suffix = usage.coords.length > 6 ? ` 等 ${usage.count} 个格子` : `（共 ${usage.count} 个格子）`
       parts.push(`清空引用该来源的绑定格 ${previewCoords}${suffix}`)
     }
+    if (links.length > 0) parts.push(`删掉${lostLinksText(links)}`)
     try {
       await ElMessageBox.confirm(
         `切换数据集将${parts.join('，并')}。确定继续吗？`,
@@ -207,12 +242,18 @@ async function onChangeDataset(nextDatasetId: number): Promise<void> {
 async function onRemoveSource(source: ReportSource): Promise<void> {
   if (props.readonly) return
   const usage = countCellsUsingSource(props.template, source.id)
-  if (usage.count > 0) {
+  const links = linksOfSource(props.template, source.id)
+  if (usage.count > 0 || links.length > 0) {
     const previewCoords = usage.coords.slice(0, 8).join('、')
     const suffix = usage.coords.length > 8 ? ` 等共 ${usage.count} 个绑定格` : `（共 ${usage.count} 个绑定格）`
+    const cellsText =
+      usage.count > 0
+        ? `来源「${source.name}」正被格子 ${previewCoords}${suffix} 引用。删除该来源将同时清空这些绑定格，并把引用它们的父格改回自动。`
+        : ''
+    const linksText = links.length > 0 ? `${cellsText ? '还' : `删除来源「${source.name}」`}会删掉${lostLinksText(links)}。` : ''
     try {
       await ElMessageBox.confirm(
-        `来源「${source.name}」正被格子 ${previewCoords}${suffix} 引用。删除该来源将同时清空这些绑定格，并把引用它们的父格改回自动。确定删除吗？`,
+        `${cellsText}${linksText}确定删除吗？`,
         '删除数据来源',
         { confirmButtonText: '确定删除', cancelButtonText: '取消', type: 'warning' },
       )
@@ -222,6 +263,36 @@ async function onRemoveSource(source: ReportSource): Promise<void> {
   }
   emit('remove-source', source.id)
 }
+
+// ---- Links to groups of other sources (#592) ----
+
+interface SourceLinkRow {
+  cellId: string
+  usedBy: readonly ReportCell[]
+}
+
+const needed = computed(() => neededLinks(props.template, props.parentAnalysis))
+
+/** Those there are, by the place of the `GROUP` cell, and those still missing. */
+const linkRows = computed<SourceLinkRow[]>(() => {
+  const source = activeSource.value
+  if (!source) return []
+  const own = needed.value.filter((n) => n.sourceId === source.id)
+  const cellIds = new Set([...(source.links ?? []).map((l) => l.cellId), ...own.map((n) => n.target.id)])
+  const positions = new Map(sortCellsByPosition(props.template.cells).map((c, i) => [c.id, i]))
+  return [...cellIds]
+    .sort((a, b) => (positions.get(a) ?? Infinity) - (positions.get(b) ?? Infinity))
+    .map((cellId) => ({ cellId, usedBy: own.find((n) => n.target.id === cellId)?.usedBy ?? [] }))
+})
+
+const sourcesWithoutLink = computed(() => {
+  const ids = new Set<string>()
+  for (const { sourceId, target } of needed.value) {
+    const source = props.template.sources.find((s) => s.id === sourceId)
+    if (source && !linkTo(source, target.id)) ids.add(sourceId)
+  }
+  return ids
+})
 
 // ---- Filters editing ----
 
@@ -413,8 +484,37 @@ function formatFallbackFilter(filter: ReportFilter): string {
       </span>
     </div>
 
-    <!-- Empty state -->
-    <template v-if="!activeSource">
+    <ul
+      v-if="template.sources.length > 1"
+      class="source-panel__list"
+      data-test="source-list"
+    >
+      <li
+        v-for="s in template.sources"
+        :key="s.id"
+      >
+        <button
+          type="button"
+          class="source-panel__item"
+          :class="{ 'source-panel__item--active': !addingSource && s.id === activeSource?.id }"
+          :aria-current="!addingSource && s.id === activeSource?.id ? 'true' : undefined"
+          :title="s.name"
+          :data-source-id="s.id"
+          data-test="source-item"
+          @click="selectSource(s.id)"
+        >
+          <span class="source-panel__item-name">{{ s.name }}</span>
+          <span
+            v-if="sourcesWithoutLink.has(s.id)"
+            class="source-panel__item-warning"
+            data-test="source-item-warning"
+          >还没选对上的字段</span>
+        </button>
+      </li>
+    </ul>
+
+    <!-- Empty state and add form -->
+    <template v-if="!activeSource || addingSource">
       <div
         v-if="!addingSource"
         class="source-panel__empty"
@@ -515,9 +615,22 @@ function formatFallbackFilter(filter: ReportFilter): string {
       </div>
     </template>
 
+    <el-button
+      v-else
+      class="source-panel__add"
+      size="small"
+      :disabled="readonly || template.sources.length >= MAX_SOURCES"
+      :title="template.sources.length >= MAX_SOURCES ? `最多添加 ${MAX_SOURCES} 个数据来源` : undefined"
+      data-test="add-source-btn"
+      @click="openAddSource"
+    >
+      + 添加数据来源
+    </el-button>
+
     <!-- Active source -->
     <div
-      v-else
+      v-if="activeSource && !addingSource"
+      :key="activeSource.id"
       class="source-panel__card"
       :data-source-id="activeSource.id"
       data-test="active-source-card"
@@ -613,6 +726,25 @@ function formatFallbackFilter(filter: ReportFilter): string {
         >
           重试加载字段
         </el-button>
+      </div>
+
+      <div
+        v-if="linkRows.length > 0"
+        class="source-panel__filters"
+        data-test="source-links"
+      >
+        <span class="source-panel__label">来源关联</span>
+        <report-link-field
+          v-for="row in linkRows"
+          :key="row.cellId"
+          :template="template"
+          :source="activeSource"
+          :cell-id="row.cellId"
+          :used-by="row.usedBy"
+          :datasets-by-id="datasetsById"
+          :readonly="readonly"
+          @change="(fieldId) => emit('set-link', activeSource!.id, row.cellId, fieldId)"
+        />
       </div>
 
       <!-- Filters -->
@@ -832,6 +964,55 @@ function formatFallbackFilter(filter: ReportFilter): string {
 .source-panel__limit {
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+
+.source-panel__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.source-panel__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-regular);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.source-panel__item--active {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+}
+
+.source-panel__item-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-panel__item-warning {
+  flex: none;
+  font-size: 12px;
+  color: var(--el-color-danger);
+}
+
+.source-panel__add {
+  align-self: flex-start;
 }
 
 .source-panel__empty,

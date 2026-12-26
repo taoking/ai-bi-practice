@@ -5,6 +5,7 @@ import type { Dataset, ReportFilter, ReportTemplate } from '../../api/types'
 import { useAuthStore } from '../../stores/auth'
 import { currentUsers } from '../../test/fixtures/users'
 import { GRANTED_ONLY_NOTICE, NOT_GRANTED_NOTICE } from '../../utils/datasourceAccess'
+import { analyzeTemplateParents } from '../parents'
 import ReportSourcePanel from '../ReportSourcePanel.vue'
 
 const datasetApi = vi.hoisted(() => ({
@@ -62,6 +63,7 @@ function mountPanel(
     props: {
       template,
       readonly: opts.readonly ?? false,
+      parentAnalysis: analyzeTemplateParents(template),
       datasetsById: opts.datasetsById ?? new Map([[1, SALES_DATASET]]),
       datasetLoadingIds: new Set<number>(),
       datasetNotGrantedIds: opts.datasetNotGrantedIds ?? new Set<number>(),
@@ -430,5 +432,124 @@ describe('numbers in fixed filters (#565)', () => {
     expect(wrapper.findAll('[data-test="source-filter-parameter-option"]')).toHaveLength(0)
     const select = wrapper.findAllComponents({ name: 'ElSelect' }).find((c) => c.attributes('data-test') === 'source-filter-parameter')!
     expect(select.findAllComponents({ name: 'ElOption' }).map((o) => o.props('value'))).toEqual([''])
+  })
+})
+
+describe('several sources (#592)', () => {
+  const LINK = { fieldId: 104, cellId: 'c-a2' }
+  function twoSources(links?: ReportTemplate['sources'][number]['links']): ReportTemplate {
+    return {
+      templateVersion: 1,
+      rowCount: 5,
+      columnCount: 5,
+      sources: [
+        { id: 's1', name: '本月', datasetId: 1, filters: [{ fieldId: 104, operator: 'EQ', values: ['华东'] }] },
+        { id: 's2', name: '上月', datasetId: 1, filters: [], ...(links ? { links } : {}) },
+      ],
+      cells: [
+        { id: 'c-a2', row: 2, column: 1, expand: 'DOWN', content: { type: 'GROUP', sourceId: 's1', fieldId: 104 } },
+        { id: 'c-b2', row: 2, column: 2, content: { type: 'AGGREGATE', sourceId: 's2', fieldId: 110, aggregation: 'SUM' } },
+      ],
+    }
+  }
+  const items = () => wrapper.findAll('[data-test="source-item"]')
+  const activeId = () => wrapper.get('[data-test="active-source-card"]').attributes('data-source-id')
+  const nameInput = () => wrapper.get('input[data-test="source-name-input"]')
+  async function setTemplate(template: ReportTemplate): Promise<void> {
+    await wrapper.setProps({ template, parentAnalysis: analyzeTemplateParents(template) })
+    await flushPromises()
+  }
+
+  it('lists them, marks the one without a link it needs, and edits the one that is picked', async () => {
+    mountPanel(twoSources())
+    expect(items().map((i) => i.text())).toEqual(['本月', '上月还没选对上的字段'])
+    expect(activeId()).toBe('s1')
+    expect(wrapper.findAll('[data-test="source-filter-item"]')).toHaveLength(1)
+
+    await items()[1].trigger('click')
+    expect(activeId()).toBe('s2')
+    expect(wrapper.findAll('[data-test="source-filter-item"]')).toHaveLength(0)
+    await nameInput().setValue('去年')
+    expect(wrapper.emitted('rename-source')).toEqual([['s2', '去年']])
+
+    // The link can be set here as well.
+    const link = wrapper.get('[data-test="source-links"] [data-test="source-link"]')
+    expect(link.text()).toContain('「上月」的哪个字段对上 A2「区域」')
+    wrapper.getComponent({ name: 'ReportLinkField' }).vm.$emit('change', 104)
+    expect(wrapper.emitted('set-link')).toEqual([['s2', 'c-a2', 104]])
+
+    await setTemplate(twoSources([LINK]))
+    expect(wrapper.find('[data-test="source-item-warning"]').exists()).toBe(false)
+  })
+
+  it('goes on with the source just added, and names the same dataset differently', async () => {
+    const one = twoSources()
+    one.sources = [{ id: 's1', name: 'sales_orders', datasetId: 1 }]
+    one.cells = []
+    mountPanel(one)
+    expect(wrapper.find('[data-test="source-list"]').exists()).toBe(false)
+    await wrapper.get('[data-test="add-source-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="active-source-card"]').exists()).toBe(false)
+    wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('update:modelValue', 1)
+    await flushPromises()
+    await wrapper.get('[data-test="confirm-add-source"]').trigger('click')
+    expect(wrapper.emitted('add-source')).toEqual([[{ name: 'sales_orders 2', datasetId: 1 }]])
+    await setTemplate({ ...one, sources: [...one.sources, { id: 's2', name: 'sales_orders 2', datasetId: 1 }] })
+    expect(activeId()).toBe('s2')
+    // Removed again: back to one that is there.
+    await setTemplate(one)
+    expect(activeId()).toBe('s1')
+  })
+
+  it('picks the first one again in another report', async () => {
+    mountPanel(twoSources())
+    await items()[1].trigger('click')
+    await wrapper.setProps({ sessionKey: 2 })
+    expect(activeId()).toBe('s1')
+  })
+
+  it('has room for 10', () => {
+    const template = twoSources()
+    template.sources = Array.from({ length: 10 }, (_, i) => ({ id: `s${i + 1}`, name: `来源 ${i + 1}`, datasetId: 1 }))
+    mountPanel(template)
+    expect(wrapper.text()).toContain('10 / 10')
+    expect(wrapper.get('[data-test="add-source-btn"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('names the links that go before removing a source or changing its dataset', async () => {
+    mountPanel(twoSources([LINK]))
+    boxMock.confirm.mockRejectedValueOnce('cancel')
+    await wrapper.get('[data-test="remove-source-btn"]').trigger('click')
+    await flushPromises()
+    expect(boxMock.confirm.mock.calls[0][0]).toContain('还会删掉「上月」对上 A2 的关联。确定删除吗？')
+    expect(wrapper.emitted('remove-source')).toBeUndefined()
+
+    // A source with nothing but a link asks, too.
+    const linkOnly = twoSources([LINK])
+    linkOnly.cells.pop()
+    await setTemplate(linkOnly)
+    await items()[1].trigger('click')
+    await wrapper.get('[data-test="remove-source-btn"]').trigger('click')
+    await flushPromises()
+    expect(boxMock.confirm.mock.calls[1][0]).toBe('删除来源「上月」会删掉「上月」对上 A2 的关联。确定删除吗？')
+    expect(wrapper.emitted('remove-source')).toEqual([['s2']])
+
+    wrapper
+      .findAllComponents({ name: 'ElSelect' })
+      .find((c) => c.attributes('data-test') === 'source-dataset-select')!
+      .vm.$emit('update:modelValue', 2)
+    await flushPromises()
+    expect(boxMock.confirm.mock.calls[2][0]).toBe('切换数据集将删掉「上月」对上 A2 的关联。确定继续吗？')
+    expect(wrapper.emitted('change-dataset')).toEqual([['s2', 2]])
+  })
+
+  it('a link whose group is gone can still be removed', () => {
+    const template = twoSources([{ fieldId: 104, cellId: 'gone' }])
+    template.sources.reverse()
+    mountPanel(template)
+    const row = wrapper.get('[data-link-cell="gone"]')
+    expect(row.get('[data-test="source-link-error"]').text()).toContain('已经不在了')
+    expect(row.findComponent({ name: 'ElSelect' }).props('disabled')).toBe(false)
   })
 })

@@ -2,7 +2,8 @@
 // Cell binding, style and parent inspector panel (PRD US-96, CR-008 §3.4, 架构 §3.7, #537, #567).
 // Allows switching the selected cell among EMPTY / TEXT / GROUP / DETAIL / VALUE / AGGREGATE,
 // configuring source, field, expand direction, GROUP timeGrain & direction, AGGREGATE function,
-// DETAIL sorts (1..3 keys), alignment and number format, and both parents (ReportParentEditor.vue).
+// DETAIL sorts (1..3 keys), alignment and number format, and both parents (ReportParentEditor.vue). For a GROUP cell
+// and for cells that repeat with one of another source: the links between the sources (#592, ReportLinkField.vue).
 import { computed } from 'vue'
 import { ElButton, ElInput, ElOption, ElSelect } from 'element-plus'
 import type {
@@ -33,13 +34,17 @@ import {
 } from './gridModel'
 import { cellRange, rangeLabel } from './mergeOps'
 import { MAX_TEXT_PARTS, parametersOf } from './parameterOps'
+import { parentEdges } from './parentLines'
 import { PARENT_AXES, type TemplateParentAnalysis } from './parents'
 import ReportCellStyleEditor from './ReportCellStyleEditor.vue'
+import ReportLinkField from './ReportLinkField.vue'
 import ReportParentEditor from './ReportParentEditor.vue'
+import { foreignGroupsOf, neededLinks } from './sourceLinks'
 import type { CellStylePatch } from './styleOps'
 import {
   allowedAggregationsFor,
-  formatCellSummary,
+  defaultSourceOf,
+  formatCellSummaryWithSource,
   isBoundContent,
   isDateField,
   MAX_DETAIL_SORTS,
@@ -75,6 +80,8 @@ const emit = defineEmits<{
   'set-detail-sorts': [sorts: ReportDetailSort[]]
   'set-parent': [axis: ParentAxis, parent: ReportParent]
   'set-style': [patch: CellStylePatch]
+  /** `null` removes the link. */
+  'set-link': [sourceId: string, cellId: string, fieldId: number | null]
 }>()
 
 const fieldsLookup: DatasetFieldsLookup = (datasetId) => props.datasetsById.get(datasetId)?.fields
@@ -103,11 +110,11 @@ const selectedTypeText = computed(() =>
 )
 
 const selectedSummaryText = computed(() =>
-  selectedCell.value ? formatCellSummary(props.template, selectedCell.value, fieldsLookup) : '',
+  selectedCell.value ? formatCellSummaryWithSource(props.template, selectedCell.value, fieldsLookup) : '',
 )
 
 const hasSource = computed(() => props.template.sources.length > 0)
-const defaultSource = computed(() => props.template.sources[0])
+const defaultSource = computed(() => defaultSourceOf(props.template, fieldsLookup))
 const defaultSourceFields = computed<readonly DatasetField[]>(() =>
   defaultSource.value ? (props.datasetsById.get(defaultSource.value.datasetId)?.fields ?? []) : [],
 )
@@ -192,6 +199,28 @@ function insertParameter(parameterId: string): void {
   emit('set-text-content', { type: 'TEXT', text: '', parts: [...before, { type: 'PARAMETER', parameterId }] })
 }
 
+// ---- Links between sources (#592) ----
+
+/**
+ * Links of the source of the selected cell to the groups of other sources it repeats with; for a `GROUP` cell
+ * also those of the other sources to it, needed or not.
+ */
+const links = computed(() => {
+  const cell = selectedCell.value
+  if (!cell || !boundContent.value) return []
+  const needed = neededLinks(props.template, props.parentAnalysis)
+  const own = boundSource.value
+  const usedBy = (sourceId: string, cellId: string) =>
+    needed.find((n) => n.sourceId === sourceId && n.target.id === cellId)?.usedBy ?? []
+  const wanted = own ? foreignGroupsOf(cell, props.parentAnalysis).map((target) => ({ source: own, cellId: target.id })) : []
+  if (boundContent.value.type === 'GROUP') {
+    for (const source of props.template.sources) {
+      if (source.id !== boundContent.value.sourceId) wanted.push({ source, cellId: cell.id })
+    }
+  }
+  return wanted.map((link) => ({ ...link, usedBy: usedBy(link.source.id, link.cellId) }))
+})
+
 // ---- Detail sorts ----
 
 const detailSorts = computed<readonly ReportDetailSort[]>(() =>
@@ -270,6 +299,11 @@ const parentInfo = computed(() =>
   selectedCell.value ? props.parentAnalysis.byCellId.get(selectedCell.value.id) : undefined,
 )
 
+/** Whether the grid draws a line of this kind: the color is explained next to the parent. */
+function hasParentLine(axis: ParentAxis): boolean {
+  return parentEdges(selectedCell.value, props.parentAnalysis).some((edge) => edge.axis === axis)
+}
+
 function parentSummaryText(axis: ParentAxis): string {
   const info = parentInfo.value?.[axis]
   if (!info) return '—'
@@ -310,7 +344,16 @@ function formatFieldOptionLabel(field: DatasetField): string {
       :key="axis"
       class="cell-panel__summary-row"
     >
-      <span class="cell-panel__summary-label">{{ PARENT_LABELS[axis] }}</span>
+      <span class="cell-panel__summary-label">
+        {{ PARENT_LABELS[axis] }}
+        <span
+          v-if="hasParentLine(axis)"
+          class="cell-panel__line-key"
+          :class="`cell-panel__line-key--${axis}`"
+          title="网格里用这种颜色的线连到父格"
+          :data-test="`${axis}-parent-line-key`"
+        />
+      </span>
       <span
         class="cell-panel__summary-val"
         :data-test="axis === 'left' ? 'inspector-parent' : 'inspector-up-parent'"
@@ -693,6 +736,28 @@ function formatFieldOptionLabel(field: DatasetField): string {
       </div>
     </div>
 
+    <div
+      v-if="links.length > 0"
+      class="cell-panel__group"
+      data-test="cell-links"
+    >
+      <span class="cell-panel__label">来源关联</span>
+      <p class="cell-panel__hint">
+        不同来源的数据要排在同一行（列），需要指定用哪个字段对上。
+      </p>
+      <report-link-field
+        v-for="link in links"
+        :key="`${link.source.id}/${link.cellId}`"
+        :template="template"
+        :source="link.source"
+        :cell-id="link.cellId"
+        :used-by="link.usedBy"
+        :datasets-by-id="datasetsById"
+        :readonly="readonly"
+        @change="(fieldId) => emit('set-link', link.source.id, link.cellId, fieldId)"
+      />
+    </div>
+
     <template v-if="selectedCell">
       <report-cell-style-editor
         class="cell-panel__group"
@@ -757,6 +822,18 @@ function formatFieldOptionLabel(field: DatasetField): string {
 .cell-panel__summary-label {
   flex: none;
   color: var(--el-text-color-secondary);
+}
+
+.cell-panel__line-key {
+  display: inline-block;
+  width: 14px;
+  margin-left: 2px;
+  border-top: 2px solid var(--el-color-primary);
+  vertical-align: middle;
+}
+
+.cell-panel__line-key--up {
+  border-top-color: var(--el-color-success);
 }
 
 .cell-panel__summary-val {

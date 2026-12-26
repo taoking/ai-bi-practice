@@ -33,9 +33,10 @@ import {
   type GridMutationResult,
   type ParentAxis,
 } from './gridModel'
+import { lostLinks, withoutLinks } from './lostLinks'
+import { MAX_SOURCES } from './sourceLimits'
 import { formatTextParts, textPartsOf } from './textParts'
 
-export const MAX_SOURCES = 1
 export const MAX_SOURCE_NAME_LENGTH = 64
 export const MAX_SOURCE_FILTERS = MAX_FILTERS
 export const MAX_DETAIL_SORTS = MAX_SORTS
@@ -155,6 +156,18 @@ export function validateSourceName(
   return null
 }
 
+/** `base`, or `base 2`, `base 3`… when that is taken: the same dataset may be added several times. */
+export function uniqueSourceName(base: string, sources: readonly ReportSource[]): string {
+  const taken = new Set(sources.map((s) => s.name.trim()))
+  const chars = [...base.trim()]
+  let name = chars.slice(0, MAX_SOURCE_NAME_LENGTH).join('').trim()
+  for (let i = 2; taken.has(name); i++) {
+    const suffix = ` ${i}`
+    name = `${chars.slice(0, MAX_SOURCE_NAME_LENGTH - suffix.length).join('').trim()}${suffix}`
+  }
+  return name
+}
+
 // ---- Source operations ----
 
 export function countCellsUsingSource(template: ReportTemplate, sourceId: string): SourceUsageSummary {
@@ -180,7 +193,7 @@ export function addSource(
       selection,
       resetParents: [],
       removedCellCoords: [],
-      blockedReason: `当前版本最多添加 ${MAX_SOURCES} 个数据来源`,
+      blockedReason: `最多添加 ${MAX_SOURCES} 个数据来源`,
     }
   }
   const nameErr = validateSourceName(input.name, template.sources)
@@ -217,19 +230,25 @@ export function updateSourceName(
   return { template: next, selection, resetParents: [], removedCellCoords: [] }
 }
 
-/** Clears the cells bound to `sourceId`; merged ones stay merged, as when they are cleared by hand. */
+/**
+ * Clears the cells bound to `sourceId`, and removes the links to them. Merged ones stay merged, as when they are
+ * cleared by hand.
+ */
 function clearSourceCells(template: ReportTemplate, sourceId: string, selection: CellCoord): SourceMutationResult {
   const bound = template.cells.filter((c) => isBoundContent(c.content) && c.content.sourceId === sourceId)
+  const cleared = clearCellsById(template, new Set(bound.map((c) => c.id)))
   return {
-    ...clearCellsById(template, new Set(bound.map((c) => c.id))),
+    template: withoutLinks(cleared.template, lostLinks(template, cleared.template)),
+    resetParents: cleared.resetParents,
     selection,
     removedCellCoords: bound.map((c) => cellLabel(c.row, c.column)),
   }
 }
 
 /**
- * Changes the dataset of an existing source. Clears the source's filters (their `fieldId`s belong
- * to the old dataset) and the cells bound to that source (resetting dangling `CELL` parents).
+ * Changes the dataset of an existing source. Clears the source's filters and links (their `fieldId`s belong
+ * to the old dataset) and the cells bound to that source (resetting dangling `CELL` parents, and removing the
+ * links of other sources to them).
  */
 export function changeSourceDataset(
   template: ReportTemplate,
@@ -243,12 +262,14 @@ export function changeSourceDataset(
   }
   const next = cloneTemplate(template)
   next.sources[idx] = { ...next.sources[idx], datasetId, filters: [] }
+  delete next.sources[idx].links
   return clearSourceCells(next, sourceId, selection)
 }
 
 /**
  * Removes `sourceId`, clears every cell bound to that source, and resets any other cell whose
- * explicit `CELL` parent pointed to a cleared cell back to `AUTO`.
+ * explicit `CELL` parent pointed to a cleared cell back to `AUTO`. Links of the source go with it, and so do those
+ * of other sources to its `GROUP` cells.
  */
 export function removeSource(
   template: ReportTemplate,
@@ -552,6 +573,23 @@ export function updateBoundCellField(
   return { template: next, selection: coord, resetParents: [] }
 }
 
+/** The source new cells get: the first one with fields to choose from. */
+export function defaultSourceOf(template: ReportTemplate, fieldsLookup: DatasetFieldsLookup): ReportSource | undefined {
+  return (
+    template.sources.find((s) => usableReportFields(fieldsLookup(s.datasetId) ?? []).length > 0) ?? template.sources[0]
+  )
+}
+
+/** A measure for aggregates where there is one, otherwise the first field. */
+export function defaultFieldFor(kind: CellEditorKind, fields: readonly DatasetField[]): DatasetField | undefined {
+  const usable = usableReportFields(fields)
+  return (kind === 'AGGREGATE' ? usable.find((f) => f.role === 'MEASURE') : undefined) ?? usable[0]
+}
+
+/**
+ * Binds the cell to another source. Two sources of the same dataset (this month and the last) have the same fields,
+ * so everything else stays; otherwise it starts with `fallbackField`.
+ */
 export function updateBoundCellSource(
   template: ReportTemplate,
   coord: CellCoord,
@@ -562,10 +600,14 @@ export function updateBoundCellSource(
   if (!existing || !isBoundContent(existing.content)) {
     return { template, selection: coord, resetParents: [] }
   }
+  const { sourceId: formerId } = existing.content
+  const datasetOf = (id: string) => template.sources.find((s) => s.id === id)?.datasetId
+  const sameDataset = datasetOf(sourceId) !== undefined && datasetOf(sourceId) === datasetOf(formerId)
   const next = cloneTemplate(template)
   next.cells = sortCellsByPosition(
     next.cells.map((c): ReportCell => {
       if (c.id !== existing.id || !isBoundContent(c.content)) return c
+      if (sameDataset) return { ...c, content: { ...c.content, sourceId } }
       const nextFieldId = fallbackField ? fallbackField.id : c.content.fieldId
       switch (c.content.type) {
         case 'GROUP': {
@@ -729,6 +771,23 @@ export function resolveFieldName(
   const fields = source && fieldsLookup ? fieldsLookup(source.datasetId) : undefined
   const field = fields?.find((f) => f.id === fieldId)
   return field ? field.displayName : `字段 #${fieldId}`
+}
+
+/** Name of the source of a bound cell when there are several: the same field may come from more than one of them. */
+export function sourceNameOf(template: ReportTemplate, cell: ReportCell): string | undefined {
+  if (!Array.isArray(template.sources) || template.sources.length < 2 || !isBoundContent(cell.content)) return undefined
+  const { sourceId } = cell.content
+  return template.sources.find((s) => s.id === sourceId)?.name
+}
+
+/** `formatCellSummary` with the source where it matters. */
+export function formatCellSummaryWithSource(
+  template: ReportTemplate,
+  cell: ReportCell,
+  fieldsLookup?: DatasetFieldsLookup,
+): string {
+  const name = sourceNameOf(template, cell)
+  return `${formatCellSummary(template, cell, fieldsLookup)}${name ? `（${name}）` : ''}`
 }
 
 /**

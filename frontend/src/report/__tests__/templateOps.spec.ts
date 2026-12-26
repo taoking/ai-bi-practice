@@ -6,13 +6,19 @@ import {
   addSourceFilter,
   changeSourceDataset,
   countCellsUsingSource,
+  defaultFieldFor,
+  defaultSourceOf,
   formatCellSummary,
+  formatCellSummaryWithSource,
   isBoundContent,
   removeSource,
+  sourceNameOf,
   selectableFieldsFor,
   setCellContentKind,
+  uniqueSourceName,
   updateAggregateOptions,
   updateBoundCellField,
+  updateBoundCellSource,
   updateCellExpand,
   updateCellParent,
   updateDetailSorts,
@@ -54,9 +60,11 @@ describe('templateOps: field filtering, source lifecycle & filter editing', () =
     expect(r1.template.sources).toEqual([{ id: 's1', name: '订单', datasetId: 1, filters: [] }])
     tpl = r1.template
 
-    // Sprint 1 max 1 source
-    const r2 = addSource(tpl, { name: '第二个', datasetId: 2 }, sel)
-    expect(r2.blockedReason).toContain('最多添加 1 个')
+    // Up to 10 sources, the same dataset as often as wanted
+    let ten = tpl
+    for (let i = 2; i <= 10; i++) ten = addSource(ten, { name: `来源 ${i}`, datasetId: 1 }, sel).template
+    expect(ten.sources.map((s) => s.id)).toEqual(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10'])
+    expect(addSource(ten, { name: '第十一个', datasetId: 2 }, sel).blockedReason).toContain('最多添加 10 个')
 
     // Rename validation (NUL, empty)
     expect(updateSourceName(tpl, 's1', '坏\0名', sel).blockedReason).toContain('空字符')
@@ -347,5 +355,55 @@ describe('templateOps: cell bindings, detail sorts, expand, leftParent and displ
     ])
     expect(res.removedCellCoords).toEqual(['A2', 'A3'])
     expect(res.resetParents).toMatchObject([{ cellLabel: 'A4', axis: 'up', removedParentLabel: 'A2' }])
+  })
+})
+
+describe('templateOps: several sources (#592)', () => {
+  const template: ReportTemplate = {
+    ...createEmptyTemplate(4, 4),
+    sources: [
+      { id: 'cur', name: '本月', datasetId: 1 },
+      { id: 'prev', name: '上月', datasetId: 1 },
+      { id: 'r', name: '区域表', datasetId: 2 },
+    ],
+    cells: [
+      { id: 'c1', row: 2, column: 1, expand: 'DOWN', content: { type: 'GROUP', sourceId: 'cur', fieldId: 102, timeGrain: 'MONTH', direction: 'DESC' } },
+      { id: 'c2', row: 2, column: 2, content: { type: 'AGGREGATE', sourceId: 'cur', fieldId: 110, aggregation: 'AVG' } },
+    ],
+  }
+
+  it('numbers the name of a dataset that is added again, within the limit', () => {
+    expect(uniqueSourceName('订单', template.sources)).toBe('订单')
+    expect(uniqueSourceName('本月', template.sources)).toBe('本月 2')
+    const long = '长'.repeat(70)
+    const first = uniqueSourceName(long, [])
+    expect(first).toHaveLength(64)
+    const second = uniqueSourceName(long, [{ id: 's', name: first, datasetId: 1 }])
+    expect(second).toBe(`${'长'.repeat(62)} 2`)
+  })
+
+  it('keeps field, grain and aggregation when a cell goes to another source of the same dataset', () => {
+    const next = updateBoundCellSource(template, { row: 2, column: 1 }, 'prev', FIELDS[0]).template
+    expect(next.cells[0].content).toEqual({ ...template.cells[0].content, sourceId: 'prev' })
+    const sum = updateBoundCellSource(template, { row: 2, column: 2 }, 'prev', FIELDS[0]).template
+    expect(sum.cells[1].content).toEqual({ ...template.cells[1].content, sourceId: 'prev' })
+    // Another dataset has other fields.
+    const other = updateBoundCellSource(template, { row: 2, column: 2 }, 'r', FIELDS[5]).template
+    expect(other.cells[1].content).toEqual({ type: 'AGGREGATE', sourceId: 'r', fieldId: 110, aggregation: 'SUM' })
+  })
+
+  it('names the source of a cell only when there are several', () => {
+    expect(formatCellSummaryWithSource(template, template.cells[1], lookup)).toBe('平均 · 金额（本月）')
+    const single = { ...template, sources: [template.sources[0]] }
+    expect(formatCellSummaryWithSource(single, template.cells[1], lookup)).toBe('平均 · 金额')
+    expect(sourceNameOf(template, { id: 't', row: 1, column: 1, content: { type: 'TEXT', text: '' } })).toBeUndefined()
+  })
+
+  it('new cells get the first source whose fields can be read', () => {
+    expect(defaultSourceOf(template, lookup)?.id).toBe('cur')
+    expect(defaultSourceOf(template, (id) => (id === 2 ? FIELDS : undefined))?.id).toBe('r')
+    expect(defaultSourceOf(template, () => undefined)?.id).toBe('cur')
+    expect(defaultFieldFor('AGGREGATE', FIELDS)?.id).toBe(110)
+    expect(defaultFieldFor('GROUP', FIELDS)?.id).toBe(101)
   })
 })

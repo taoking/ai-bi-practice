@@ -5,6 +5,7 @@
 //   inline double-click or top formula bar text editing;
 // - Merging, splitting and clearing the selected cells, column widths (#567); a merged cell is one <td> at its top left corner;
 // - Row/column insert & delete buttons bounded by contract limits (1..200 rows, 1..50 cols);
+// - Lines from the parents of the selected cell to it (`parentAnalysis`, #592);
 // - Error highlighting by `cellId` (`errorCellIds`) and optional `cellDisplayLabel` hook for #537.
 // Never uses `v-html`: all text is rendered as plain text.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
@@ -30,6 +31,10 @@ import { reportCellAlign } from './format'
 import { MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH } from './styleLimits'
 import { columnWidthsOf, numberFormatPattern } from './styleOps'
 import { designGridRows, type DesignGridSlot } from './designGrid'
+import { parentEdges } from './parentLines'
+import type { TemplateParentAnalysis } from './parents'
+import ReportParentLines from './ReportParentLines.vue'
+import { sourceNameOf } from './templateOps'
 import { textPartsOf } from './textParts'
 
 const props = withDefaults(
@@ -45,6 +50,8 @@ const props = withDefaults(
     relatedErrorCellIds?: ReadonlySet<string>
     /** Text cell IDs that sit inside an expansion block without repeating with it. */
     textOnceCellIds?: ReadonlySet<string>
+    /** Draws the lines from the parents of the selected cell to it. */
+    parentAnalysis?: TemplateParentAnalysis
     /** Optional formatter for cell display text (extension point for #537 field labels). */
     cellDisplayLabel?: (cell: ReportCell) => string
   }>(),
@@ -54,6 +61,7 @@ const props = withDefaults(
     errorCellIds: undefined,
     relatedErrorCellIds: undefined,
     textOnceCellIds: undefined,
+    parentAnalysis: undefined,
     cellDisplayLabel: undefined,
   },
 )
@@ -116,6 +124,10 @@ function cellTextValue(cell: ReportCell | undefined): string {
 }
 
 const selectedCell = computed(() => cellAt(props.selection.row, props.selection.column))
+const tableRef = ref<HTMLElement | null>(null)
+const selectedEdges = computed(() =>
+  props.parentAnalysis ? parentEdges(selectedCell.value, props.parentAnalysis) : [],
+)
 /**
  * A range being dragged. Only selected once the button is released: until then nothing else on the page may change
  * its height, or the grid would move away under the pointer.
@@ -271,6 +283,11 @@ function cancelInlineEdit(): void {
 function displayCellText(cell: ReportCell | undefined): string {
   if (!cell) return ''
   return props.cellDisplayLabel ? props.cellDisplayLabel(cell) : describeCellContent(cell, props.template)
+}
+
+function fullCellText(cell: ReportCell | undefined): string {
+  const source = cell && sourceNameOf(props.template, cell)
+  return `${displayCellText(cell)}${source ? `（${source}）` : ''}`
 }
 
 const PARENT_ARROWS: Readonly<Record<ParentAxis, string>> = { left: '←', up: '↑' }
@@ -594,7 +611,7 @@ function onGridKeydown(event: KeyboardEvent): void {
           class="report-design-grid__bound-summary"
           data-test="bound-cell-summary"
         >
-          {{ displayCellText(selectedCell) }}
+          {{ fullCellText(selectedCell) }}
         </span>
       </div>
     </div>
@@ -606,6 +623,7 @@ function onGridKeydown(event: KeyboardEvent): void {
       @keydown="onGridKeydown"
     >
       <table
+        ref="tableRef"
         class="report-design-grid__table"
         :style="{ width: `${tableWidth}px` }"
         data-testid="report-design-table"
@@ -697,9 +715,16 @@ function onGridKeydown(event: KeyboardEvent): void {
                 <span
                   class="report-design-grid__cell-text"
                   :style="{ textAlign: textAlignOf(slot.cell) }"
+                  :title="isPlainTextOrEmpty(slot.cell) ? undefined : fullCellText(slot.cell)"
                   data-test="cell-text"
                 >{{ displayCellText(slot.cell) }}</span>
                 <template v-if="slot.cell">
+                  <span
+                    v-if="sourceNameOf(template, slot.cell)"
+                    class="report-design-grid__source-badge"
+                    :title="`数据来源：${sourceNameOf(template, slot.cell)}`"
+                    data-test="cell-source-badge"
+                  >{{ sourceNameOf(template, slot.cell) }}</span>
                   <span
                     v-if="numberFormatPattern(slot.cell.style?.numberFormat)"
                     class="report-design-grid__format-badge"
@@ -730,6 +755,11 @@ function onGridKeydown(event: KeyboardEvent): void {
           </tr>
         </tbody>
       </table>
+      <report-parent-lines
+        :table="tableRef"
+        :template="template"
+        :edges="selectedEdges"
+      />
     </div>
   </div>
 </template>
@@ -834,6 +864,7 @@ function onGridKeydown(event: KeyboardEvent): void {
 }
 
 .report-design-grid__scroll {
+  position: relative;
   overflow: auto;
   max-height: 540px;
   border: 1px solid var(--el-border-color-light);
@@ -980,6 +1011,20 @@ function onGridKeydown(event: KeyboardEvent): void {
   color: var(--el-color-success-dark-2);
   font-size: 10px;
   line-height: 16px;
+}
+
+.report-design-grid__source-badge {
+  flex: none;
+  max-width: 48px;
+  padding: 0 4px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--el-fill-color-dark);
+  color: var(--el-text-color-regular);
+  font-size: 11px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .report-design-grid__once-badge {
