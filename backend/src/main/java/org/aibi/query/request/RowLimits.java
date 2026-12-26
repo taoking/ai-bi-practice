@@ -31,7 +31,7 @@ public final class RowLimits {
     public static int defaultFor(QueryEntry entry) {
         return switch (entry) {
             case DATASET_PREVIEW, TABLE_PREVIEW, SQL_DRY_RUN -> PREVIEW;
-            case FIELD_VALUES, DASHBOARD_FILTER_VALUES -> FIELD_VALUES;
+            case FIELD_VALUES, DASHBOARD_FILTER_VALUES, REPORT_PARAMETER_VALUES -> FIELD_VALUES;
             // Only the result's columns are needed (架构 §2.6.1).
             case SQL_FIELD_INFERENCE -> 0;
             case CHART_PREVIEW, CHART_DATA, DASHBOARD_CHART_DATA ->

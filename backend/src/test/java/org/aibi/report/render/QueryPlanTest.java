@@ -25,7 +25,10 @@ class QueryPlanTest {
     private static final Map<Long, DatasetLookup.Dataset> DATASETS = Templates.fixtureDatasets();
 
     static List<Sample> validSamples() {
-        return Templates.samples("valid", SUPPORTED_SPRINT);
+        return Templates.samples("valid").stream()
+                .filter(s -> s.availableFrom() <= SUPPORTED_SPRINT
+                        || s.name().equals("valid/parameter-date-offset.json"))
+                .toList();
     }
 
     @ParameterizedTest

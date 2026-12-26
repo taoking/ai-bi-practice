@@ -26,6 +26,7 @@ class RowLimitsTest {
         assertThat(RowLimits.defaultFor(QueryEntry.SQL_DRY_RUN)).isEqualTo(100);
         assertThat(RowLimits.defaultFor(QueryEntry.FIELD_VALUES)).isEqualTo(1000);
         assertThat(RowLimits.defaultFor(QueryEntry.DASHBOARD_FILTER_VALUES)).isEqualTo(1000);
+        assertThat(RowLimits.defaultFor(QueryEntry.REPORT_PARAMETER_VALUES)).isEqualTo(1000);
         assertThat(RowLimits.defaultFor(QueryEntry.SQL_FIELD_INFERENCE)).isZero();
     }
 

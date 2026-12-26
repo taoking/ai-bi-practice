@@ -59,8 +59,16 @@ public final class QueryPlan {
         this.bySourceId = Map.copyOf(index);
     }
 
-    /** Plans all queries for a validated template. */
+    /** Plans all queries for a validated template (without runtime parameter resolution). */
     public static QueryPlan of(ReportTemplate template, Parents parents) {
+        return of(template, parents, null);
+    }
+
+    /**
+     * Plans all queries for a validated template using runtime-resolved source filters (from {@link ParameterResolver}).
+     */
+    public static QueryPlan of(ReportTemplate template, Parents parents,
+            Map<String, List<ReportQuery.Filter>> resolvedSourceFilters) {
         Objects.requireNonNull(template, "template");
         Objects.requireNonNull(parents, "parents");
 
@@ -79,7 +87,10 @@ public final class QueryPlan {
             if (cells == null || cells.isEmpty()) {
                 continue;
             }
-            sourcePlans.add(planSource(i, source, cells, parents));
+            List<ReportQuery.Filter> filters = resolvedSourceFilters != null
+                    ? resolvedSourceFilters.getOrDefault(source.id(), List.of())
+                    : toQueryFilters(i, source.filters());
+            sourcePlans.add(planSource(source, filters, cells, parents));
         }
         return new QueryPlan(sourcePlans);
     }
@@ -100,7 +111,8 @@ public final class QueryPlan {
 
     // ---- per-source planning -----------------------------------------------------------------------
 
-    private static SourcePlan planSource(int sourceIndex, Source source, List<Cell> cells, Parents parents) {
+    private static SourcePlan planSource(Source source, List<ReportQuery.Filter> filters, List<Cell> cells,
+            Parents parents) {
         List<ReportQuery.Group> groups = new ArrayList<>();
         Map<List<String>, List<Cell>> aggregatesByKeys = new LinkedHashMap<>();
         List<Cell> detailCells = new ArrayList<>();
@@ -219,7 +231,6 @@ public final class QueryPlan {
             groupBindings.put(spec.cellId(), new GroupBinding(best.levelIndex(), parentPositions, selfPosition));
         }
 
-        List<ReportQuery.Filter> filters = toQueryFilters(sourceIndex, source.filters());
         return new SourcePlan(source, filters, groups, levels, groupBindings, detailBindings, aggregateBindings,
                 uniqueValueLevels);
     }
@@ -247,6 +258,9 @@ public final class QueryPlan {
         List<ReportQuery.Filter> result = new ArrayList<>(filters.size());
         for (int j = 0; j < filters.size(); j++) {
             Filter f = filters.get(j);
+            if (f.parameterId() != null) {
+                continue;
+            }
             List<JsonNode> values = new ArrayList<>(f.values().size());
             for (Object v : f.values()) {
                 values.add(toJsonNode(v));

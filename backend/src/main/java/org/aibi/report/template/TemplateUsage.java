@@ -9,29 +9,43 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * What a template uses (架构 §2.15.3). The only place that computes it: grants, reference protection, the audit log and
- * the lists all go by these sets. A new way to use a dataset or a field is added here and nowhere else.
+ * What a template uses (CR-008 §7.2, 架构 §2.15.3). The only place that computes it: grants, reference protection, the
+ * audit log and the datasource-filtered list all go by these sets. A new way to use a dataset or a field is added here
+ * and nowhere else.
  */
 public final class TemplateUsage {
 
-    /** A field and the dataset of the source it is used with. */
+    /** A field and the dataset of the source or parameter optionSource it is used with. */
     public record FieldRef(long datasetId, long fieldId) {
     }
 
     private TemplateUsage() {
     }
 
-    /** The dataset of every source, also of one no cell uses; ascending. */
+    /** The dataset of every source (also one no cell uses) plus every parameter {@code optionSource}; ascending. */
     public static SortedSet<Long> datasetIds(ReportTemplate template) {
-        return template.sources().stream().map(ReportTemplate.Source::datasetId)
-                .collect(Collectors.toCollection(TreeSet::new));
+        SortedSet<Long> ids = new TreeSet<>();
+        for (ReportTemplate.Source source : template.sources()) {
+            ids.add(source.datasetId());
+        }
+        for (ReportTemplate.Parameter param : template.parameters()) {
+            if (param.optionSource() != null) {
+                ids.add(param.optionSource().datasetId());
+            }
+        }
+        return ids;
     }
 
-    /** Every {@code fieldId} in the template: of cells, sort keys and filters. */
+    /** Every {@code fieldId} in the template: of cells, sort keys, filters and parameter {@code optionSource}s. */
     public static Set<FieldRef> fields(ReportTemplate template) {
         Map<String, ReportTemplate.Source> sources = template.sources().stream()
                 .collect(Collectors.toMap(ReportTemplate.Source::id, Function.identity()));
         Set<FieldRef> fields = new LinkedHashSet<>();
+        for (ReportTemplate.Parameter param : template.parameters()) {
+            if (param.optionSource() != null) {
+                fields.add(new FieldRef(param.optionSource().datasetId(), param.optionSource().fieldId()));
+            }
+        }
         for (ReportTemplate.Source source : template.sources()) {
             source.filters().forEach(filter -> fields.add(new FieldRef(source.datasetId(), filter.fieldId())));
         }

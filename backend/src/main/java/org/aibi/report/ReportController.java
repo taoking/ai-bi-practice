@@ -6,9 +6,11 @@ import org.aibi.common.security.AnyRole;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.EditorOrAdmin;
 import org.aibi.common.security.Role;
+import org.aibi.common.validation.TrimmedLength;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.common.web.SortWhitelist;
+import org.aibi.query.result.FieldValues;
 import org.aibi.report.render.ReportResult;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -25,6 +27,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 
 /** {@code /api/reports/**} (openapi tag {@code reports}, PRD US-96, US-97). */
@@ -39,8 +42,7 @@ class ReportController {
 
     /**
      * {@code listReports}: all roles, each sees only what it may. Only an ADMIN may send {@code datasourceId} (US-95,
-     * CR-008 §7.2); an invalid value fails with 400 before the role check, while the arguments are resolved. Actual
-     * filtering SQL is implemented in #560.
+     * CR-008 §7.2); an invalid value fails with 400 before the role check, while the arguments are resolved.
      */
     @AnyRole
     @GetMapping("/api/reports")
@@ -51,7 +53,7 @@ class ReportController {
         if (datasourceId != null && user.role() != Role.ADMIN) {
             throw new ApiException(ErrorCode.FORBIDDEN);
         }
-        return service.list(query, user);
+        return service.list(query, datasourceId, user);
     }
 
     /** {@code createReport}: ADMIN and EDITOR; 201. */
@@ -122,6 +124,20 @@ class ReportController {
     @PostMapping(path = "/api/reports/{id}/render", consumes = MediaType.APPLICATION_JSON_VALUE)
     ReportResult render(@PathVariable("id") long id, @Valid @RequestBody ReportRequests.Render body,
             @AuthenticationPrincipal CurrentUser user) {
-        return service.render(id, user);
+        return service.render(id, body.parameters(), user);
+    }
+
+    /** {@code listReportParameterValues}: distinct non-null option values of a report parameter; 200. */
+    @AnyRole
+    @GetMapping("/api/reports/{id}/parameters/{parameterId}/values")
+    FieldValues parameterValues(
+            @PathVariable("id") long id,
+            @PathVariable("parameterId")
+            @Pattern(regexp = "[A-Za-z0-9_-]{1,64}", message = "参数 ID 只能是 1～64 个字母、数字、下划线或连字符")
+            String parameterId,
+            @RequestParam(name = "q", required = false)
+            @TrimmedLength(min = 0, max = 64, message = "最长 64 个字符") String q,
+            @AuthenticationPrincipal CurrentUser user) {
+        return service.listParameterValues(id, parameterId, q, user);
     }
 }

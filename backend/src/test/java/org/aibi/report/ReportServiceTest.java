@@ -30,7 +30,9 @@ import org.aibi.common.audit.AuditRecorder;
 import org.aibi.common.audit.AuditTargetType;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.NotFoundDetails;
+import org.aibi.common.error.ValidationFailedException;
 import org.aibi.common.error.VersionConflictException;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnershipGuard;
@@ -38,9 +40,11 @@ import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
 import org.aibi.dataset.api.DatasetDirectory;
 import org.aibi.query.QueryService;
+import org.aibi.query.request.FieldValuesQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.request.ReportQuery;
+import org.aibi.query.result.FieldValues;
 import org.aibi.query.result.QueryRowsLimitDetails;
 import org.aibi.query.result.ReportRows;
 import org.aibi.query.result.ValueNotUniqueDetails;
@@ -101,7 +105,7 @@ class ReportServiceTest {
             CLOCK);
     private final ReportService service = new ReportService(repository, queries, usageWriter, datasets, datasetLookup,
             mock(UserDirectory.class), new OwnershipGuard(),
-            new TransactionTemplate(transactionManager), CLOCK, JSON, audit, renderer);
+            new TransactionTemplate(transactionManager), CLOCK, JSON, audit, renderer, queryService);
 
     @BeforeEach
     void setUp() {
@@ -523,7 +527,8 @@ class ReportServiceTest {
                 new ReportProperties(100_000, 1, 1), CLOCK);
         ReportService tightService = new ReportService(repository, queries, usageWriter, datasets, datasetLookup,
                 mock(UserDirectory.class), new OwnershipGuard(),
-                new TransactionTemplate(mock(PlatformTransactionManager.class)), CLOCK, JSON, audit, tightRenderer);
+                new TransactionTemplate(mock(PlatformTransactionManager.class)), CLOCK, JSON, audit, tightRenderer,
+                queryService);
 
         stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
         when(queryService.runReport(any(), any()))
@@ -709,5 +714,83 @@ class ReportServiceTest {
         assertThat(refused(() -> service.unpublish(1L, new ReportRequests.VisibilityAction(3L), OTHER_EDITOR)).code())
                 .isEqualTo(ErrorCode.FORBIDDEN);
         verifyNoInteractions(datasets, audit);
+    }
+
+    // ---- parameter values & optionSource dataset checks --------------------------------------------
+
+    @Test
+    void listParameterValuesFollowsCheckOrderEntryAndMasking() {
+        JsonNode tpl = JSON.readTree("""
+                {"templateVersion":1,"rowCount":1,"columnCount":1,
+                 "parameters":[
+                   {"id":"p-city","name":"城市","type":"SINGLE_SELECT","valueType":"STRING",
+                    "optionSource":{"datasetId":6,"fieldId":10}},
+                   {"id":"p-month","name":"月份","type":"MONTH"},
+                   {"id":"p-free","name":"自由","type":"SINGLE_SELECT","valueType":"STRING"}],
+                 "sources":[],"cells":[]}""");
+        when(repository.findById(1L)).thenReturn(Optional.of(new Report(1L, "Param", null,
+                ReportVisibility.UNPUBLISHED, 1, new ReportTemplateJson(tpl), OWNER.id(), 0L,
+                Instant.EPOCH, Instant.EPOCH)));
+        when(queries.findDatasetIds(1L)).thenReturn(List.of(NEW_DATASET));
+        when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
+        when(queryService.listFieldValues(any(), any())).thenReturn(new FieldValues(List.of("上海", "杭州"), false));
+
+        // 1. Unpublished: non-owner EDITOR -> 403 REPORT_NOT_PUBLISHED
+        assertThat(refused(() -> service.listParameterValues(1L, "p-city", null, OTHER_EDITOR)).code())
+                .isEqualTo(ErrorCode.REPORT_NOT_PUBLISHED);
+
+        // 2. Unpublished: owner with grant -> REPORT_PREVIEW, genericErrors = false
+        FieldValues values = service.listParameterValues(1L, "p-city", "海", OWNER);
+        assertThat(values.values()).containsExactly("上海", "杭州");
+        verify(queryService).listFieldValues(
+                eq(FieldValuesQuery.reportParameter(QueryEntry.REPORT_PREVIEW, NEW_DATASET, 10L, "海", false)),
+                eq(QueryContext.ofReport(OWNER.id(), Role.EDITOR, QueryEntry.REPORT_PREVIEW, 1L)));
+
+        // 3. Missing parameter -> 404 REPORT_PARAMETER
+        ApiException missingParam = refused(() -> service.listParameterValues(1L, "p-missing", null, OWNER));
+        assertThat(missingParam.code()).isEqualTo(ErrorCode.NOT_FOUND);
+        assertThat(missingParam.details())
+                .isEqualTo(new NotFoundDetails(NotFoundDetails.ResourceType.REPORT_PARAMETER));
+
+        // 4. MONTH or SINGLE_SELECT without optionSource -> 400 VALIDATION_FAILED (parameterId, TYPE_MISMATCH)
+        for (String badParam : List.of("p-month", "p-free")) {
+            ValidationFailedException ex = catchThrowableOfType(ValidationFailedException.class,
+                    () -> service.listParameterValues(1L, badParam, null, OWNER));
+            assertThat(ex.fieldErrors()).extracting(FieldErrorItem::field, FieldErrorItem::code)
+                    .containsExactly(tuple("parameterId", FieldErrorItem.TYPE_MISMATCH));
+        }
+
+        // 5. Published: VIEWER needs no grant -> REPORT_PARAMETER_VALUES, genericErrors = true
+        when(repository.findById(1L)).thenReturn(Optional.of(new Report(1L, "Param", null,
+                ReportVisibility.ALL_USERS, 1, new ReportTemplateJson(tpl), OWNER.id(), 0L,
+                Instant.EPOCH, Instant.EPOCH)));
+        service.listParameterValues(1L, "p-city", null, VIEWER);
+        verify(queryService).listFieldValues(
+                eq(FieldValuesQuery.reportParameter(QueryEntry.REPORT_PARAMETER_VALUES, NEW_DATASET, 10L, null, true)),
+                eq(QueryContext.ofReport(VIEWER.id(), Role.VIEWER, QueryEntry.REPORT_PARAMETER_VALUES, 1L)));
+    }
+
+    @Test
+    void createChecksOptionSourceDatasetExistenceAndGrantsBeforeStep4() {
+        JsonNode tpl = JSON.readTree("""
+                {"templateVersion":1,"rowCount":1,"columnCount":1,
+                 "parameters":[{"id":"p1","name":"城市","type":"SINGLE_SELECT",
+                                "optionSource":{"datasetId":999,"fieldId":10}}],
+                 "sources":[{"id":"s1","name":"订单","datasetId":6}],
+                 "cells":[]}""");
+        // Missing optionSource dataset -> step 3 DATASET_NOT_FOUND without asking for grants
+        ApiException missing = refused(() -> service.create(new ReportRequests.Create("R", null, tpl), OWNER));
+        assertThat(missing.code()).isEqualTo(ErrorCode.REPORT_INVALID);
+        assertThat(((ReportInvalidDetails) missing.details()).problems())
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly(tuple("parameters[0].optionSource.datasetId", ReportInvalidReason.DATASET_NOT_FOUND));
+        verify(datasets, never()).requireUsable(any(), anyLong());
+
+        // Existing optionSource dataset without grant -> 403 DATASOURCE_NOT_GRANTED before step 4
+        when(datasets.findNames(anyCollection())).thenReturn(Map.of(NEW_DATASET, "orders", 999L, "regions"));
+        doThrow(new ApiException(ErrorCode.DATASOURCE_NOT_GRANTED)).when(datasets).requireUsable(OWNER, 999L);
+        assertThat(refused(() -> service.create(new ReportRequests.Create("R", null, tpl), OWNER)).code())
+                .isEqualTo(ErrorCode.DATASOURCE_NOT_GRANTED);
+        verifyNoInteractions(datasetLookup);
     }
 }

@@ -16,7 +16,20 @@ import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.query.spec.FilterOperator;
 import org.aibi.query.spec.SortDirection;
+import org.aibi.report.template.ReportTemplate.DateOffset;
+import org.aibi.report.template.ReportTemplate.DateOffsetUnit;
+import org.aibi.report.template.ReportTemplate.FixedDefault;
+import org.aibi.report.template.ReportTemplate.LiteralPart;
+import org.aibi.report.template.ReportTemplate.OptionSource;
+import org.aibi.report.template.ReportTemplate.Parameter;
+import org.aibi.report.template.ReportTemplate.ParameterDefault;
+import org.aibi.report.template.ReportTemplate.ParameterPart;
+import org.aibi.report.template.ReportTemplate.ParameterType;
+import org.aibi.report.template.ReportTemplate.ParameterValueType;
 import org.aibi.report.template.ReportTemplate.Parent;
+import org.aibi.report.template.ReportTemplate.RelativeDefault;
+import org.aibi.report.template.ReportTemplate.RelativePreset;
+import org.aibi.report.template.ReportTemplate.TextPart;
 import org.aibi.report.template.ReportTooLargeDetails.Limit;
 
 import tools.jackson.databind.JsonNode;
@@ -28,8 +41,9 @@ import tools.jackson.databind.JsonNode;
  * <ul>
  *   <li>Unknown fields, enum values and content types are refused, not ignored: ignoring them would lose the merged cells
  *       or links of a later version and show wrong numbers. {@code null} is not the same as leaving a field out.</li>
- *   <li>Left to step 4, as openapi names {@code VALUE_COUNT} and {@code VALUE_TYPE_MISMATCH} for them: how many filters
- *       and filter values there are, and what the values look like.</li>
+ *   <li>Left to step 4, as openapi names {@code VALUE_COUNT}, {@code VALUE_TYPE_MISMATCH},
+ *       {@code PARAMETER_TYPE_MISMATCH} and {@code OFFSET_NOT_ALLOWED} for them: how many filters and filter values
+ *       there are, what fixed default values look like, and parameter/field/offset compatibility.</li>
  * </ul>
  */
 public final class TemplateParser {
@@ -37,20 +51,25 @@ public final class TemplateParser {
     static final int MAX_ROWS = 200;
     static final int MAX_COLUMNS = 50;
     static final int MAX_CELLS = 2000;
+    static final int MAX_PARAMETERS = 10;
     private static final int MAX_SOURCES = 1;
     private static final int MAX_SORTS = 3;
     private static final int MAX_NAME_LENGTH = 64;
     private static final int MAX_TEXT_LENGTH = 1000;
+    private static final int MAX_TEXT_PARTS = 50;
     private static final Pattern ITEM_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
     /** A name safe to repeat in a path and a message; anything else a client sends as a key may be huge. */
     private static final Pattern PLAIN_KEY = Pattern.compile("\\w{1,64}");
 
     private final JsonNode root;
     private final Scope template = new Scope("模板", null, null, ReportInvalidDetails.MAX_PROBLEMS);
+    private final List<Scope> parameterScopes = new ArrayList<>();
     private final List<Scope> sourceScopes = new ArrayList<>();
     private final List<CellScope> cellScopes = new ArrayList<>();
+    private final Set<String> parameterIds = new HashSet<>();
     private final Set<String> sourceIds = new HashSet<>();
     /** Without a readable ID somewhere, "not found" could be a consequence of that and is not reported. */
+    private boolean allParameterIdsKnown = true;
     private boolean allSourceIdsKnown = true;
     private boolean allCellIdsKnown = true;
 
@@ -112,16 +131,18 @@ public final class TemplateParser {
 
     private ReportTemplate read() {
         Item item = new Item(template, root, "");
-        item.refuseUnknownFields("templateVersion", "rowCount", "columnCount", "sources", "cells");
+        item.refuseUnknownFields("templateVersion", "rowCount", "columnCount", "parameters", "sources", "cells");
         if (!root.has("templateVersion")) {
             item.invalid("templateVersion", "缺少 templateVersion");
         }
         Integer rowCount = item.positiveInt("rowCount");
         Integer columnCount = item.positiveInt("columnCount");
+        List<Parameter> parameters = readParameters(item);
         List<ReportTemplate.Source> sources = readSources(item);
         List<ReportTemplate.Cell> cells = readCells(item, rowCount, columnCount);
 
         List<ReportProblem> problems = new ArrayList<>(template.problems);
+        parameterScopes.forEach(scope -> problems.addAll(scope.problems));
         sourceScopes.forEach(scope -> problems.addAll(scope.problems));
         cellScopes.stream()
                 .sorted(Comparator.comparingInt((CellScope scope) -> scope.row).thenComparingInt(scope -> scope.column))
@@ -129,7 +150,131 @@ public final class TemplateParser {
         if (!problems.isEmpty()) {
             throw ReportInvalidDetails.exception(problems);
         }
-        return new ReportTemplate(ReportTemplate.VERSION, rowCount, columnCount, sources, cells);
+        return new ReportTemplate(ReportTemplate.VERSION, rowCount, columnCount, parameters, sources, cells);
+    }
+
+    private enum DefaultMode { FIXED, RELATIVE }
+
+    private List<Parameter> readParameters(Item parent) {
+        if (!parent.node.has("parameters")) {
+            return List.of();
+        }
+        JsonNode array = parent.array("parameters", false);
+        if (array == null) {
+            allParameterIdsKnown = false;
+            return List.of();
+        }
+        if (array.size() > MAX_PARAMETERS) {
+            parent.invalid("parameters", "报表参数最多 " + MAX_PARAMETERS + " 个");
+        }
+        List<Parameter> parameters = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        for (int i = 0; i < array.size(); i++) {
+            JsonNode node = array.get(i);
+            String id = itemId(node.get("id"));
+            Scope scope = new Scope("第 " + (i + 1) + " 个参数", null, null, ReportInvalidDetails.MAX_PROBLEMS);
+            parameterScopes.add(scope);
+            allParameterIdsKnown &= id != null;
+            Item item = Item.of(scope, node, "parameters[" + i + "]");
+            if (item == null) {
+                continue;
+            }
+            item.refuseUnknownFields("id", "name", "type", "valueType", "required", "optionSource", "defaultValue");
+            item.itemId("id");
+            if (id != null && !parameterIds.add(id)) {
+                scope.add(item.at("id"), ReportInvalidReason.DUPLICATE, "两个参数的 ID 相同：" + id);
+            }
+            String name = item.string("name");
+            if (name != null) {
+                String stripped = name.strip();
+                if (name.indexOf('\u0000') >= 0) {
+                    item.invalid("name", "名称包含不允许的字符");
+                } else if (stripped.isEmpty() || length(stripped) > MAX_NAME_LENGTH) {
+                    item.invalid("name", "名称去掉首尾空白后须为 1～" + MAX_NAME_LENGTH + " 个字符");
+                } else if (!names.add(stripped)) {
+                    scope.add(item.at("name"), ReportInvalidReason.DUPLICATE, "两个参数的名称相同：" + stripped);
+                }
+            }
+            ParameterType type = item.enumValue("type", ParameterType.class, true);
+            Boolean required = item.optionalBoolean("required");
+            boolean temporal = type == ParameterType.DATE_RANGE || type == ParameterType.MONTH;
+            ParameterValueType valueType = null;
+            if (temporal && item.node.has("valueType")) {
+                item.invalid("valueType", "日期范围和月份参数不能设置 valueType");
+            } else {
+                valueType = item.enumValue("valueType", ParameterValueType.class, false);
+            }
+            OptionSource optionSource = null;
+            if (temporal && item.node.has("optionSource")) {
+                item.invalid("optionSource", "日期范围和月份参数不能设置候选值来源");
+            } else if (item.node.has("optionSource")) {
+                optionSource = readOptionSource(item);
+            }
+            ParameterDefault defaultValue = item.node.has("defaultValue") ? readParameterDefault(item) : null;
+            if (scope.problems.isEmpty()) {
+                parameters.add(new Parameter(id, name, type, valueType, Boolean.TRUE.equals(required), optionSource,
+                        defaultValue));
+            }
+        }
+        return parameters;
+    }
+
+    private static OptionSource readOptionSource(Item param) {
+        Item item = Item.of(param.scope, param.node.get("optionSource"), param.at("optionSource"));
+        if (item == null) {
+            return null;
+        }
+        item.refuseUnknownFields("datasetId", "fieldId");
+        Long datasetId = item.resourceId("datasetId");
+        Long fieldId = item.resourceId("fieldId");
+        return datasetId != null && fieldId != null ? new OptionSource(datasetId, fieldId) : null;
+    }
+
+    private static ParameterDefault readParameterDefault(Item param) {
+        Item item = Item.of(param.scope, param.node.get("defaultValue"), param.at("defaultValue"));
+        if (item == null) {
+            return null;
+        }
+        DefaultMode mode = item.enumValue("mode", DefaultMode.class, true);
+        if (mode == null) {
+            return null;
+        }
+        if (mode == DefaultMode.RELATIVE) {
+            item.refuseUnknownFields("mode", "preset");
+            RelativePreset preset = item.enumValue("preset", RelativePreset.class, true);
+            return preset == null ? null : new RelativeDefault(preset);
+        }
+        item.refuseUnknownFields("mode", "value");
+        JsonNode valueNode = item.node.get("value");
+        if (valueNode == null || valueNode.isNull()) {
+            item.invalid("value", valueNode == null ? "缺少 value" : "固定默认值不能为空");
+            return null;
+        }
+        if (valueNode.isArray()) {
+            List<Object> list = new ArrayList<>(valueNode.size());
+            boolean ok = true;
+            for (int i = 0; i < valueNode.size(); i++) {
+                JsonNode elem = valueNode.get(i);
+                if (elem.isNull()) {
+                    list.add(null);
+                } else {
+                    Object scalar = scalar(elem);
+                    if (scalar == null) {
+                        item.invalid("value[" + i + "]", "默认值元素必须是文字、数字、布尔值或空");
+                        ok = false;
+                    } else {
+                        list.add(scalar);
+                    }
+                }
+            }
+            return ok ? new FixedDefault(list) : null;
+        }
+        Object scalar = scalar(valueNode);
+        if (scalar == null) {
+            item.invalid("value", "固定默认值必须是文字、数字、布尔值或数组");
+            return null;
+        }
+        return new FixedDefault(scalar);
     }
 
     private List<ReportTemplate.Source> readSources(Item parent) {
@@ -178,10 +323,10 @@ public final class TemplateParser {
         return sources;
     }
 
-    private static List<ReportTemplate.Filter> readFilters(Item source) {
+    private List<ReportTemplate.Filter> readFilters(Item source) {
         List<ReportTemplate.Filter> filters = new ArrayList<>();
         for (Item item : source.items("filters")) {
-            item.refuseUnknownFields("fieldId", "operator", "values");
+            item.refuseUnknownFields("fieldId", "operator", "values", "parameterId", "dateOffset");
             Long fieldId = item.resourceId("fieldId");
             FilterOperator operator = item.enumValue("operator", FilterOperator.class, true);
             List<Object> values = new ArrayList<>();
@@ -194,11 +339,37 @@ public final class TemplateParser {
                     values.add(value);
                 }
             }
+            String parameterId = item.node.has("parameterId") ? item.itemId("parameterId") : null;
+            DateOffset dateOffset = item.node.has("dateOffset") ? readDateOffset(item) : null;
+            if (parameterId != null && !values.isEmpty()) {
+                item.invalid("values", "筛选条件不能同时设置 parameterId 和 values");
+            }
+            if (parameterId != null && allParameterIdsKnown && !parameterIds.contains(parameterId)) {
+                source.scope.add(item.at("parameterId"), ReportInvalidReason.PARAMETER_NOT_FOUND,
+                        source.scope.label + " 引用的参数不存在，请重新选择");
+            }
             if (fieldId != null && operator != null) {
-                filters.add(new ReportTemplate.Filter(fieldId, operator, values));
+                filters.add(new ReportTemplate.Filter(fieldId, operator, values, parameterId, dateOffset));
             }
         }
         return filters;
+    }
+
+    private static DateOffset readDateOffset(Item filter) {
+        Item item = Item.of(filter.scope, filter.node.get("dateOffset"), filter.at("dateOffset"));
+        if (item == null) {
+            return null;
+        }
+        item.refuseUnknownFields("unit", "amount");
+        DateOffsetUnit unit = item.enumValue("unit", DateOffsetUnit.class, true);
+        Long amount = integer(item.node.get("amount"));
+        if (amount == null || amount < DateOffset.MIN_AMOUNT || amount > DateOffset.MAX_AMOUNT) {
+            item.invalid("amount", item.node.has("amount")
+                    ? "偏移量必须是 " + DateOffset.MIN_AMOUNT + "～" + DateOffset.MAX_AMOUNT + " 的整数"
+                    : "缺少 amount");
+            return null;
+        }
+        return unit == null ? null : new DateOffset(unit, amount.intValue());
     }
 
     private List<ReportTemplate.Cell> readCells(Item parent, Integer rowCount, Integer columnCount) {
@@ -287,22 +458,25 @@ public final class TemplateParser {
 
     private enum ContentType { TEXT, GROUP, DETAIL, VALUE, AGGREGATE }
 
+    private enum TextPartType { LITERAL, PARAMETER }
+
     /** {@code null} after a problem. */
-    private static ReportTemplate.Content readContent(Item cell) {
+    private ReportTemplate.Content readContent(Item cell) {
         Item item = Item.of(cell.scope, cell.node.get("content"), cell.at("content"));
         ContentType type = item == null ? null : item.enumValue("type", ContentType.class, true);
         if (type == null) {
             return null;
         }
         if (type == ContentType.TEXT) {
-            item.refuseUnknownFields("type", "text");
+            item.refuseUnknownFields("type", "text", "parts");
             String text = item.string("text");
             if (text != null && text.indexOf('\u0000') >= 0) {
                 item.invalid("text", "文字包含不允许的字符");
             } else if (text != null && length(text) > MAX_TEXT_LENGTH) {
                 item.invalid("text", "文字最多 " + MAX_TEXT_LENGTH + " 个字符");
             }
-            return text == null ? null : new ReportTemplate.Text(text);
+            List<TextPart> parts = readTextParts(item, text);
+            return text == null ? null : new ReportTemplate.Text(text, parts);
         }
         item.refuseUnknownFields(switch (type) {
             case GROUP -> new String[] {"type", "sourceId", "fieldId", "timeGrain", "direction"};
@@ -329,6 +503,63 @@ public final class TemplateParser {
         };
     }
 
+    private List<TextPart> readTextParts(Item content, String text) {
+        if (!content.node.has("parts")) {
+            return List.of();
+        }
+        JsonNode array = content.array("parts", false);
+        if (array == null) {
+            return List.of();
+        }
+        if (array.size() > MAX_TEXT_PARTS) {
+            content.invalid("parts", "文字格分段最多 " + MAX_TEXT_PARTS + " 项");
+        }
+        if (!array.isEmpty() && text != null && !text.isEmpty()) {
+            content.invalid("text", "使用 parts 插入参数时，text 必须为空串");
+        }
+        List<TextPart> parts = new ArrayList<>(array.size());
+        int literalLength = 0;
+        for (int i = 0; i < array.size(); i++) {
+            Item part = Item.of(content.scope, array.get(i), content.at("parts[" + i + "]"));
+            if (part == null) {
+                continue;
+            }
+            TextPartType partType = part.enumValue("type", TextPartType.class, true);
+            if (partType == null) {
+                continue;
+            }
+            if (partType == TextPartType.LITERAL) {
+                part.refuseUnknownFields("type", "text");
+                String literal = part.string("text");
+                if (literal != null) {
+                    if (literal.indexOf('\u0000') >= 0) {
+                        part.invalid("text", "文字包含不允许的字符");
+                    } else {
+                        int cp = length(literal);
+                        literalLength += cp;
+                        if (cp > MAX_TEXT_LENGTH || literalLength > MAX_TEXT_LENGTH) {
+                            part.invalid("text", "文字最多 " + MAX_TEXT_LENGTH + " 个字符");
+                        } else {
+                            parts.add(new LiteralPart(literal));
+                        }
+                    }
+                }
+            } else {
+                part.refuseUnknownFields("type", "parameterId");
+                String paramId = part.itemId("parameterId");
+                if (paramId != null) {
+                    if (allParameterIdsKnown && !parameterIds.contains(paramId)) {
+                        content.scope.add(part.at("parameterId"), ReportInvalidReason.PARAMETER_NOT_FOUND,
+                                content.scope.label + " 引用的参数不存在，请重新选择");
+                    } else {
+                        parts.add(new ParameterPart(paramId));
+                    }
+                }
+            }
+        }
+        return parts;
+    }
+
     private static List<ReportTemplate.Sort> readSorts(Item content) {
         List<Item> items = content.items("sorts");
         if (items.size() > MAX_SORTS) {
@@ -353,7 +584,7 @@ public final class TemplateParser {
 
     // ---- problems and where they are ---------------------------------------------------------------
 
-    /** What problems belong to: the template, a source or a cell. */
+    /** What problems belong to: the template, a parameter, a source or a cell. */
     private static class Scope {
 
         final String label;
@@ -441,6 +672,18 @@ public final class TemplateParser {
                 return null;
             }
             return value.asString();
+        }
+
+        Boolean optionalBoolean(String key) {
+            JsonNode value = node.get(key);
+            if (value == null) {
+                return null;
+            }
+            if (!value.isBoolean()) {
+                invalid(key, key + " 必须是布尔值");
+                return null;
+            }
+            return value.booleanValue();
         }
 
         String itemId(String key) {

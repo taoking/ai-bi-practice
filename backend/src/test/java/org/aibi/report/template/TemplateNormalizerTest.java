@@ -29,6 +29,7 @@ class TemplateNormalizerTest {
 
         assertThat(Templates.JSON.<ObjectNode>valueToTree(Templates.normalized(sent)).toString()).isEqualTo("""
                 {'templateVersion':1,'rowCount':2,'columnCount':3,\
+                'parameters':[],\
                 'sources':[{'id':'s1','name':'订单','datasetId':1,'filters':[]}],\
                 'cells':[\
                 {'id':'a','row':1,'column':1,'expand':'DOWN','leftParent':{'mode':'AUTO'},\

@@ -89,16 +89,32 @@ public final class VerticalLayout {
     public static ReportResult layout(ReportTemplate template, Parents parents, QueryPlan plan,
             Map<String, ReportRows> rowsBySource, Map<Long, DatasetLookup.Dataset> datasets, int maxCells,
             Instant generatedAt) {
-        return layout(template, parents, ReportRowsData.from(plan, rowsBySource), datasets, maxCells, generatedAt);
+        return layout(template, parents, plan, rowsBySource, datasets, Map.of(), maxCells, generatedAt);
+    }
+
+    /** Lays out a validated template using fetched {@link ReportRows} and resolved interpolated text values. */
+    public static ReportResult layout(ReportTemplate template, Parents parents, QueryPlan plan,
+            Map<String, ReportRows> rowsBySource, Map<Long, DatasetLookup.Dataset> datasets,
+            Map<String, String> textValues, int maxCells, Instant generatedAt) {
+        return layout(template, parents, ReportRowsData.from(plan, rowsBySource), datasets, textValues, maxCells,
+                generatedAt);
     }
 
     /** Lays out a validated template against any {@link LayoutData} implementation. */
     public static ReportResult layout(ReportTemplate template, Parents parents, LayoutData data,
             Map<Long, DatasetLookup.Dataset> datasets, int maxCells, Instant generatedAt) {
+        return layout(template, parents, data, datasets, Map.of(), maxCells, generatedAt);
+    }
+
+    /** Lays out a validated template against any {@link LayoutData} implementation and resolved text values. */
+    public static ReportResult layout(ReportTemplate template, Parents parents, LayoutData data,
+            Map<Long, DatasetLookup.Dataset> datasets, Map<String, String> textValues, int maxCells,
+            Instant generatedAt) {
         Objects.requireNonNull(template, "template");
         Objects.requireNonNull(parents, "parents");
         Objects.requireNonNull(data, "data");
         Objects.requireNonNull(datasets, "datasets");
+        Objects.requireNonNull(textValues, "textValues");
         Objects.requireNonNull(generatedAt, "generatedAt");
         if (maxCells < 1) {
             throw new IllegalArgumentException("maxCells must be >= 1");
@@ -126,7 +142,7 @@ public final class VerticalLayout {
         List<Style> styles = new ArrayList<>();
         List<ReportResult.Cell> out = new ArrayList<>();
 
-        Emitter emitter = new Emitter(data, cellStyles, styleIndices, styles, out);
+        Emitter emitter = new Emitter(data, textValues, cellStyles, styleIndices, styles, out);
         int emittedRows = emitter.emit(root, 1, EMPTY_NUMBERS, null, null, List.of());
         if (emittedRows != totalRows) {
             throw new IllegalStateException("Measured " + totalRows + " rows but emitted " + emittedRows);
@@ -243,14 +259,16 @@ public final class VerticalLayout {
     private static final class Emitter {
 
         private final LayoutData data;
+        private final Map<String, String> textValues;
         private final Map<String, Style> cellStyles;
         private final Map<Style, Integer> styleIndices;
         private final List<Style> styles;
         private final List<ReportResult.Cell> out;
 
-        Emitter(LayoutData data, Map<String, Style> cellStyles, Map<Style, Integer> styleIndices, List<Style> styles,
-                List<ReportResult.Cell> out) {
+        Emitter(LayoutData data, Map<String, String> textValues, Map<String, Style> cellStyles,
+                Map<Style, Integer> styleIndices, List<Style> styles, List<ReportResult.Cell> out) {
             this.data = data;
+            this.textValues = textValues;
             this.cellStyles = cellStyles;
             this.styleIndices = styleIndices;
             this.styles = styles;
@@ -361,7 +379,7 @@ public final class VerticalLayout {
 
         private Object evaluate(Cell cell, int[] groupNumbers, String detailId, Object[] detailRow) {
             return switch (cell.content()) {
-                case Text text -> text.text();
+                case Text text -> textValues.getOrDefault(cell.id(), text.text());
                 case Group ignored -> data.groupValue(cell.id(), groupNumbers[groupNumbers.length - 1]);
                 case Detail ignored -> data.detailColumnValue(detailId, detailRow, cell.id());
                 case Value ignored -> detailId != null

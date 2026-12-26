@@ -103,8 +103,6 @@ class DatasourceAccessCoverageIT {
      * here to the decisions; {@link #notYetImplementedEndpointsAreReallyMissing} fails until it does.
      */
     private static final Map<String, NotYet> NOT_YET = Map.of(
-            "GET /api/reports/{id}/parameters/{parameterId}/values",
-            new NotYet(Access.REQUIRED_UNLESS_PUBLISHED, "#560"),
             "POST /api/reports/{id}/export", new NotYet(Access.REQUIRED_UNLESS_PUBLISHED, "#562"));
 
     /** Not API operations and not in openapi.yaml, and why. */
@@ -227,6 +225,10 @@ class DatasourceAccessCoverageIT {
         RENDER_REPORT("POST /api/reports/{id}/render", Access.REQUIRED_UNLESS_PUBLISHED,
                 test -> Sample.with(Map.of(), test.own("report", test.createQueriedReport())),
                 test -> Sample.with(Map.of(), test.publishReport(test.createQueriedReport()))),
+        LIST_REPORT_PARAMETER_VALUES("GET /api/reports/{id}/parameters/{parameterId}/values",
+                Access.REQUIRED_UNLESS_PUBLISHED,
+                test -> Sample.get("", test.own("report", test.createParameterizedReport()), "p-region"),
+                test -> Sample.get("", test.publishReport(test.createParameterizedReport()), "p-region")),
 
         CREATE_DASHBOARD("POST /api/dashboards", Access.REQUIRED_FOR_NEW,
                 test -> Sample.with(test.dashboardBody(id(test.createChart()), true))),
@@ -527,6 +529,11 @@ class DatasourceAccessCoverageIT {
                 "template", queriedReportTemplate())));
     }
 
+    private JsonNode createParameterizedReport() throws Exception {
+        return create("POST /api/reports", new LinkedHashMap<>(Map.of("name", uniqueName(),
+                "template", parameterizedReportTemplate())));
+    }
+
     private long publishReport(JsonNode created) {
         assertThat(jdbc.sql("UPDATE report SET visibility = 'ALL_USERS' WHERE id = ?").param(id(created)).update())
                 .isOne();
@@ -568,6 +575,15 @@ class DatasourceAccessCoverageIT {
                 "sources", List.of(Map.of("id", "s1", "name", "regions", "datasetId", id(dataset))),
                 "cells", List.of(Map.of("id", "c1", "row", 1, "column", 1, "content",
                         Map.of("type", "AGGREGATE", "sourceId", "s1", "fieldId", fieldId(), "aggregation", "COUNT"))));
+    }
+
+    /** Parameter optionSource uses the dataset without any source, testing parameter-values access rules. */
+    private Map<String, Object> parameterizedReportTemplate() {
+        return Map.of("templateVersion", 1, "rowCount", 1, "columnCount", 1,
+                "parameters", List.of(Map.of("id", "p-region", "name", "区域", "type", "SINGLE_SELECT",
+                        "optionSource", Map.of("datasetId", id(dataset), "fieldId", fieldId()))),
+                "sources", List.of(),
+                "cells", List.of());
     }
 
     private static long chartOf(JsonNode dashboard) {

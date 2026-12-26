@@ -19,7 +19,9 @@ import org.aibi.common.audit.AuditRecorder;
 import org.aibi.common.audit.AuditTargetType;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.NotFoundDetails;
+import org.aibi.common.error.ValidationFailedException;
 import org.aibi.common.persistence.IntegrityViolations;
 import org.aibi.common.persistence.OptimisticLocks;
 import org.aibi.common.security.CurrentUser;
@@ -27,8 +29,11 @@ import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.dataset.api.DatasetDirectory;
+import org.aibi.query.QueryService;
+import org.aibi.query.request.FieldValuesQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
+import org.aibi.query.result.FieldValues;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.render.ReportRenderer;
 import org.aibi.report.render.ReportResult;
@@ -86,11 +91,12 @@ public class ReportService {
     private final JsonMapper json;
     private final AuditRecorder audit;
     private final ReportRenderer renderer;
+    private final QueryService queryService;
 
     ReportService(ReportRepository repository, ReportQueries queries, ReportUsageWriter usageWriter,
             DatasetDirectory datasets, DatasetLookup datasetLookup, UserDirectory users, OwnershipGuard ownership,
             TransactionTemplate transactions, Clock clock, JsonMapper json, AuditRecorder audit,
-            ReportRenderer renderer) {
+            ReportRenderer renderer, QueryService queryService) {
         this.repository = repository;
         this.queries = queries;
         this.usageWriter = usageWriter;
@@ -104,6 +110,7 @@ public class ReportService {
         this.json = json;
         this.audit = audit;
         this.renderer = renderer;
+        this.queryService = queryService;
     }
 
     private static TransactionTemplate readOnlyRepeatableRead(TransactionTemplate transactions) {
@@ -117,7 +124,18 @@ public class ReportService {
     /** openapi {@code listReports}: {@code total} counts only what the reader may see, like the rows. */
     @Transactional(readOnly = true)
     public PageResult<ReportResponse.Summary> list(PageQuery query, CurrentUser reader) {
-        PageResult<ReportQueries.SummaryRow> page = queries.list(query, reader);
+        return list(query, null, reader);
+    }
+
+    /**
+     * openapi {@code listReports} with optional ADMIN-only {@code datasourceId} filter (CR-008 §7.2): matches reports
+     * referencing any dataset on that datasource via {@code report_dataset} (both source datasets and parameter
+     * {@code optionSource} datasets), including unpublished reports. A missing datasource yields an empty page.
+     */
+    @Transactional(readOnly = true)
+    public PageResult<ReportResponse.Summary> list(PageQuery query, Long datasourceId, CurrentUser reader) {
+        Set<Long> onDatasource = datasourceId == null ? null : datasets.findIdsByDatasource(datasourceId);
+        PageResult<ReportQueries.SummaryRow> page = queries.list(query, onDatasource, reader);
         Map<Long, String> owners = users.findDisplayNames(
                 page.items().stream().map(ReportQueries.SummaryRow::ownerId).distinct().toList());
         return page.map(row -> ReportResponse.Summary.from(row, owners.get(row.ownerId())));
@@ -249,8 +267,15 @@ public class ReportService {
      */
     public ReportResult preview(ReportRequests.Preview request, CurrentUser actor) {
         ValidatedTemplate validated = checked(request.template(), actor, true);
-        return renderer.render(validated.template(), validated.parents(), validated.datasets(),
+        return renderer.render(validated.template(), validated.parents(), validated.datasets(), request.parameters(),
                 QueryContext.ofReport(actor.id(), actor.role(), QueryEntry.REPORT_PREVIEW, null), false);
+    }
+
+    /**
+     * openapi {@code renderReport}: queries and renders a saved report with no runtime parameters.
+     */
+    public ReportResult render(long id, CurrentUser reader) {
+        return render(id, null, reader);
     }
 
     /**
@@ -259,12 +284,13 @@ public class ReportService {
      * read-only {@code REPEATABLE READ} snapshot ({@link #loadSnapshot}) so concurrent edits or deletes cannot mismatch
      * the template with its stored dataset IDs.
      *
-     * <p>Unpublished reports require grants for every involved dataset (including unused sources) and run under
-     * {@link QueryEntry#REPORT_PREVIEW}; published reports need no grant and run under {@link QueryEntry#REPORT_DATA}.
-     * When {@link ReportAccess#seesDetails} is {@code false}, report errors are masked in one place ({@link #maskIfHidden})
-     * and {@code genericErrors = true} is passed to {@code QueryService}.
+     * <p>Unpublished reports require grants for every involved dataset (including unused sources and parameter
+     * {@code optionSource} datasets) and run under {@link QueryEntry#REPORT_PREVIEW}; published reports need no grant
+     * and run under {@link QueryEntry#REPORT_DATA}. When {@link ReportAccess#seesDetails} is {@code false}, report
+     * errors are masked in one place ({@link #maskIfHidden}) and {@code genericErrors = true} is passed to
+     * {@code QueryService}.
      */
-    public ReportResult render(long id, CurrentUser reader) {
+    public ReportResult render(long id, Map<String, JsonNode> parameters, CurrentUser reader) {
         StoredReport snapshot = loadSnapshot(id);
         Report report = snapshot.report();
         ReportAccess.requireVisible(report, reader);
@@ -278,9 +304,47 @@ public class ReportService {
         Set<Long> alreadyChecked = unpublished ? Set.copyOf(storedDatasetIds) : Set.of();
         return maskIfHidden(seesDetails, () -> {
             ValidatedTemplate validated = checked(report.template().value(), reader, unpublished, alreadyChecked);
-            return renderer.render(validated.template(), validated.parents(), validated.datasets(),
+            return renderer.render(validated.template(), validated.parents(), validated.datasets(), parameters,
                     QueryContext.ofReport(reader.id(), reader.role(), entry, id), !seesDetails);
         });
+    }
+
+    /**
+     * openapi {@code listReportParameterValues} (CR-008 §6.1, §7.2): enumerates distinct non-null option values of a
+     * saved report's parameter. Order of checks: 404 ({@code REPORT}) → 403 {@code REPORT_NOT_PUBLISHED} → 403
+     * {@code DATASOURCE_NOT_GRANTED} (only when {@code UNPUBLISHED}) → 422 {@code REPORT_INVALID} (masked per
+     * {@link ReportAccess#seesDetails}) → 404 ({@code REPORT_PARAMETER}) → 400 {@code VALIDATION_FAILED} (unsupported
+     * type or missing {@code optionSource}) → query.
+     */
+    public FieldValues listParameterValues(long id, String parameterId, String q, CurrentUser reader) {
+        StoredReport snapshot = loadSnapshot(id);
+        Report report = snapshot.report();
+        ReportAccess.requireVisible(report, reader);
+        List<Long> storedDatasetIds = snapshot.datasetIds();
+        boolean unpublished = report.visibility() == ReportVisibility.UNPUBLISHED;
+        if (unpublished) {
+            requireUsable(reader, storedDatasetIds);
+        }
+        boolean seesDetails = ReportAccess.seesDetails(reader, report.ownerId(), storedDatasetIds, datasets);
+        QueryEntry entry = unpublished ? QueryEntry.REPORT_PREVIEW : QueryEntry.REPORT_PARAMETER_VALUES;
+        Set<Long> alreadyChecked = unpublished ? Set.copyOf(storedDatasetIds) : Set.of();
+        ValidatedTemplate validated = maskIfHidden(seesDetails,
+                () -> checked(report.template().value(), reader, unpublished, alreadyChecked));
+        ReportTemplate.Parameter param = validated.template().parameters().stream()
+                .filter(p -> p.id().equals(parameterId))
+                .findFirst()
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, null,
+                        new NotFoundDetails(NotFoundDetails.ResourceType.REPORT_PARAMETER)));
+        if ((param.type() != ReportTemplate.ParameterType.SINGLE_SELECT
+                && param.type() != ReportTemplate.ParameterType.MULTI_SELECT)
+                || param.optionSource() == null) {
+            throw new ValidationFailedException(List.of(new FieldErrorItem("parameterId", FieldErrorItem.TYPE_MISMATCH,
+                    "只有配置了候选值来源的单选或多选参数支持查询候选值")));
+        }
+        return queryService.listFieldValues(
+                FieldValuesQuery.reportParameter(entry, param.optionSource().datasetId(),
+                        param.optionSource().fieldId(), q, !seesDetails),
+                QueryContext.ofReport(reader.id(), reader.role(), entry, id));
     }
 
     // ---- the template ------------------------------------------------------------------------------
@@ -323,7 +387,8 @@ public class ReportService {
             resolvedDatasets.put(datasetId, dataset);
         }
         Parents parents = TemplateValidator.validate(template, resolvedDatasets, originalCellIndices);
-        return new ValidatedTemplate(template, parents, resolvedDatasets);
+        ReportTemplate resolvedTemplate = TemplateValidator.resolveParameterValueTypes(template, resolvedDatasets);
+        return new ValidatedTemplate(resolvedTemplate, parents, resolvedDatasets);
     }
 
     /**
@@ -350,9 +415,17 @@ public class ReportService {
                 || code == ErrorCode.REPORT_TOO_LARGE;
     }
 
-    /** Step 3. */
+    /** Step 3: checks existence of both parameter {@code optionSource} datasets and source datasets. */
     private static void requireExisting(ReportTemplate template, Set<Long> existing) {
         List<ReportProblem> problems = new ArrayList<>();
+        for (int i = 0; i < template.parameters().size(); i++) {
+            ReportTemplate.Parameter param = template.parameters().get(i);
+            if (param.optionSource() != null && !existing.contains(param.optionSource().datasetId())) {
+                problems.add(ReportProblem.ofTemplate("parameters[" + i + "].optionSource.datasetId",
+                        ReportInvalidReason.DATASET_NOT_FOUND,
+                        "参数“" + param.name() + "”的候选值数据集不存在，请重新选择"));
+            }
+        }
         for (int i = 0; i < template.sources().size(); i++) {
             ReportTemplate.Source source = template.sources().get(i);
             if (!existing.contains(source.datasetId())) {
