@@ -86,7 +86,7 @@ async function listTotal(api: Api, name: string): Promise<number> {
 }
 
 test.describe('报表 Sprint 2：发布与每个出口的权限 (#564)', () => {
-  test('#564 US-97 §7.2 每个出口：未发布时查看者、其他编辑者、授权被撤销的所有者都拿不到；发布后都能看、导出、查候选值，但不能改；取消发布后立即失效', async () => {
+  test('#564 US-97 §7.2 每个出口：未发布时查看者、其他编辑者、授权被撤销的所有者、被改成查看者的所有者都拿不到；发布后都能看、导出、查候选值，但不能改；取消发布后立即失效', async () => {
     const admin = await Api.admin()
     const viewer = await seedUser(admin, 'VIEWER', 'e2e-pa1-')
     const other = await seedUser(admin, 'EDITOR', 'e2e-pa1-')
@@ -127,8 +127,14 @@ test.describe('报表 Sprint 2：发布与每个出口的权限 (#564)', () => {
         expect({ ...body, values: [...body.values].sort() }).toEqual({ values: REGIONS, truncated: false })
       })
     }
+    /** Without this, "has a grant and is refused all the same" could be a refusal for want of the grant. */
+    const expectGranted = async (who: string, api: Api): Promise<void> => {
+      const res = await api.post('/api/reports/preview', { template: f.template })
+      expect(res.status(), `${who} may use both datasources: ${await res.text()}`).toBe(200)
+    }
     try {
       // ---- not published ----
+      const spare = await createReportApi(f.ownerApi, f.template, uniq('e2e-pa1-spare-'))
       const before = await reportDetail(admin, report.id)
       for (const api of [viewerApi, otherApi, strangerApi]) expect(await listTotal(api, report.name)).toBe(0)
       expect(await listTotal(admin, report.name)).toBe(1)
@@ -136,6 +142,7 @@ test.describe('报表 Sprint 2：发布与每个出口的权限 (#564)', () => {
       await allowed('所有者', f.ownerApi)
       await refused('查看者', viewerApi, READING, 'REPORT_NOT_PUBLISHED')
       await refused('查看者', viewerApi, WRITING, 'FORBIDDEN')
+      await expectGranted('有授权的其他编辑者', otherApi)
       await refused('有授权的其他编辑者', otherApi, [...READING, ...WRITING], 'REPORT_NOT_PUBLISHED')
       await refused('没有授权的编辑者', strangerApi, [...READING, ...WRITING], 'REPORT_NOT_PUBLISHED')
 
@@ -148,12 +155,19 @@ test.describe('报表 Sprint 2：发布与每个出口的权限 (#564)', () => {
       }
       expect((await calls.detail(f.ownerApi)).status()).toBe(200)
       expect(await listTotal(f.ownerApi, report.name)).toBe(1)
+      // Taking back needs no grant, also when there is nothing to take back.
+      expect(await unpublishReport(f.ownerApi, spare.id)).toMatchObject({ visibility: 'UNPUBLISHED', version: spare.version + 1 })
       expect(await reportDetail(admin, report.id), 'nothing has changed').toEqual(before)
 
       // ---- published ----
-      await setAccess(admin, f.regionDs.id, 'GRANTED', [f.owner.id])
+      await setAccess(admin, f.regionDs.id, 'GRANTED', [f.owner.id, other.id])
       const published = await publishReport(f.ownerApi, report.id)
+      await publishReport(f.ownerApi, spare.id)
       calls = exitCalls(report.id, published.version, f.template)
+      await expectGranted('有授权的其他编辑者', otherApi)
+      expect(await listTotal(otherApi, report.name)).toBe(1)
+      await allowed('有授权的其他编辑者', otherApi)
+      await refused('有授权的其他编辑者', otherApi, WRITING, 'FORBIDDEN')
       await setAccess(admin, f.regionDs.id, 'GRANTED', [])
       await setAccess(admin, f.orderDs.id, 'GRANTED', [])
       for (const [who, api] of [
@@ -165,24 +179,37 @@ test.describe('报表 Sprint 2：发布与每个出口的权限 (#564)', () => {
       await refused('查看者', viewerApi, WRITING, 'FORBIDDEN')
       await refused('没有授权的编辑者', strangerApi, WRITING, 'FORBIDDEN')
       for (const exit of ['template', 'update', 'publish'] as const) await expectNotGranted(await calls[exit](f.ownerApi), secrets)
-      expect((await reportDetail(admin, report.id)).version).toBe(published.version)
+      expect(await reportDetail(admin, report.id), 'nothing has changed').toEqual(published)
 
-      // ---- taken back, which needs no grant ----
-      await unpublishReport(f.ownerApi, report.id)
+      // ---- taken back or deleted, which needs no grant ----
+      expect((await f.ownerApi.delete(`/api/reports/${spare.id}`)).status(), '授权被撤销的所有者：delete').toBe(204)
+      const takenBack = await unpublishReport(f.ownerApi, report.id)
+      calls = exitCalls(report.id, takenBack.version, f.template)
       for (const [who, api] of [['查看者', viewerApi], ['没有授权的编辑者', strangerApi]] as const) {
         expect(await listTotal(api, report.name), who).toBe(0)
         await refused(who, api, READING, 'REPORT_NOT_PUBLISHED')
       }
       for (const exit of ['render', 'export', 'values'] as const) await expectNotGranted(await calls[exit](f.ownerApi), secrets)
 
-      // An owner who is a viewer by now is like any other viewer.
+      // An owner who is a viewer by now is like any other viewer, whatever the grants were.
+      for (const ds of [f.orderDs, f.regionDs]) await setAccess(admin, ds.id, 'GRANTED', [f.owner.id])
+      await expectGranted('所有者', f.ownerApi)
       const user = await admin.getUser(f.owner.id)
       const demoted = await admin.put(`/api/users/${user.id}`, { displayName: user.displayName, role: 'VIEWER', version: user.version })
       expect(demoted.status(), await demoted.text()).toBe(200)
       const formerOwner = await Api.login(f.owner.username, f.owner.password)
+      apis.push(formerOwner)
       expect(await listTotal(formerOwner, report.name)).toBe(0)
       await refused('被改成查看者的所有者', formerOwner, READING, 'REPORT_NOT_PUBLISHED')
-      await formerOwner.dispose()
+      await refused('被改成查看者的所有者', formerOwner, WRITING, 'FORBIDDEN')
+      expect(await reportDetail(admin, report.id), 'nothing has changed').toEqual(takenBack)
+
+      const again = await publishReport(admin, report.id)
+      calls = exitCalls(report.id, again.version, f.template)
+      expect(await listTotal(formerOwner, report.name)).toBe(1)
+      await allowed('被改成查看者的所有者', formerOwner)
+      await refused('被改成查看者的所有者', formerOwner, WRITING, 'FORBIDDEN')
+      expect(await reportDetail(admin, report.id), 'nothing has changed').toEqual(again)
     } finally {
       await Promise.all([...apis, f.ownerApi, admin].map((a) => a.dispose()))
     }

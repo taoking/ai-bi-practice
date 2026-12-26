@@ -46,6 +46,9 @@ const LAYOUT_MISTAKES = [
   'merge-crosses-block',
 ]
 
+// A key that closes the text field leaves the next step waiting for it: reported soon, not when the test is out of time.
+test.use({ actionTimeout: 15_000 })
+
 async function setup(prefix: string) {
   const admin = await Api.admin()
   const editor = await seedUser(admin, 'EDITOR', prefix)
@@ -234,6 +237,7 @@ test.describe('报表 Sprint 2：扩展规则与设计页操作 (#564)', () => {
       await expect(input).toHaveValue('标题一')
       // The whole text is selected at first. No Home and End: they do nothing in a text field on macOS.
       await input.press('ArrowRight')
+      await expect(input, 'an arrow key while typing stays in the text field').toHaveValue('标题一')
       await input.press('Backspace')
       await expect(input).toHaveValue('标题')
       await input.press('ArrowLeft')

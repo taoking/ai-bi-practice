@@ -142,6 +142,7 @@ export function expectedT1(region: string, month: string): T1Data {
 export function readT1(table: RenderedReportTable, title: string): T1Data {
   expect(table.columnCount).toBe(5)
   expect(table.matrix[0][0]).toBe(title)
+  expect(table.matrix[1], 'headers in row 2').toEqual(['城市', '订单号', '日期', '客户', '金额'])
   const groups: T1Data['groups'] = {}
   let row = 3
   while (row < table.rowCount) {
