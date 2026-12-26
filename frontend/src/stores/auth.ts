@@ -5,6 +5,7 @@ import * as authApi from '../api/endpoints/auth'
 import { isApiError } from '../api/errors'
 import { fetchCsrfToken } from '../api/http'
 import type { CurrentUser, Id, Role } from '../api/types'
+import { FALLBACK_TIME_ZONE } from '../utils/serverTimeZone'
 
 export const ROLE_LABELS: Record<Role, string> = {
   ADMIN: '管理员',
@@ -94,6 +95,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   const role = computed<Role | null>(() => user.value?.role ?? null)
   const isLoggedIn = computed(() => user.value !== null)
+  /** Decides what "today" is in relative dates of reports (架构 §2.8.6). An older backend does not send it. */
+  const serverTimeZone = computed<string>(() => user.value?.serverTimeZone ?? FALLBACK_TIME_ZONE)
 
   /**
    * Restores the session after a page load via GET /api/auth/me (US-03). Called by the
@@ -164,5 +167,5 @@ export const useAuthStore = defineStore('auth', () => {
     return true
   }
 
-  return { user, loaded, role, isLoggedIn, ensureLoaded, login, logout, clear, can }
+  return { user, loaded, role, isLoggedIn, serverTimeZone, ensureLoaded, login, logout, clear, can }
 })

@@ -8,9 +8,9 @@ import { markFixture } from './marker'
 export const FIXTURE_MARKER = '__BI_FIXTURE__:users'
 
 export const currentUsers = markFixture({
-  ADMIN: { id: 1, username: 'admin', displayName: '管理员', role: 'ADMIN' },
-  EDITOR: { id: 2, username: 'editor', displayName: '编辑者', role: 'EDITOR' },
-  VIEWER: { id: 3, username: 'viewer', displayName: '查看者', role: 'VIEWER' },
+  ADMIN: { id: 1, username: 'admin', displayName: '管理员', role: 'ADMIN', serverTimeZone: 'Asia/Shanghai' },
+  EDITOR: { id: 2, username: 'editor', displayName: '编辑者', role: 'EDITOR', serverTimeZone: 'Asia/Shanghai' },
+  VIEWER: { id: 3, username: 'viewer', displayName: '查看者', role: 'VIEWER', serverTimeZone: 'Asia/Shanghai' },
 } satisfies Record<Role, CurrentUser>, FIXTURE_MARKER)
 
 export const userPage = markFixture({

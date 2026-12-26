@@ -11,8 +11,8 @@ import {
 } from '../parameterValues'
 
 describe('resolveRelativePreset (openapi.yaml `ReportRelativePreset`)', () => {
-  // 2026-02-28T23:30 in UTC, already March 1st in UTC+8; months of different length around it.
-  const now = new Date('2026-02-28T23:30:00Z')
+  // Months of different length around it.
+  const today = { year: 2026, month: 2, day: 28 }
 
   it.each([
     ['TODAY', ['2026-02-28', '2026-02-28']],
@@ -23,17 +23,23 @@ describe('resolveRelativePreset (openapi.yaml `ReportRelativePreset`)', () => {
     ['LAST_YEAR', ['2025-01-01', '2025-12-31']],
     ['LAST_7_DAYS', ['2026-02-22', '2026-02-28']],
     ['LAST_30_DAYS', ['2026-01-30', '2026-02-28']],
-  ] as const)('DATE_RANGE %s counts from the UTC date', (preset, expected) => {
-    expect(resolveRelativePreset('DATE_RANGE', preset, now)).toEqual(expected)
+  ] as const)('DATE_RANGE %s counts from the given day', (preset, expected) => {
+    expect(resolveRelativePreset('DATE_RANGE', preset, today)).toEqual(expected)
   })
 
-  it('MONTH crosses the year and uses the UTC month', () => {
-    const newYear = new Date('2026-01-01T00:00:00Z')
+  it('YESTERDAY and LAST_7_DAYS go by the calendar across the DST change of 2026-03-08 in New York', () => {
+    const dayAfter = { year: 2026, month: 3, day: 9 }
+    expect(resolveRelativePreset('DATE_RANGE', 'YESTERDAY', dayAfter)).toEqual(['2026-03-08', '2026-03-08'])
+    expect(resolveRelativePreset('DATE_RANGE', 'LAST_7_DAYS', dayAfter)).toEqual(['2026-03-03', '2026-03-09'])
+  })
+
+  it('MONTH crosses the year', () => {
+    const newYear = { year: 2026, month: 1, day: 1 }
     expect(resolveRelativePreset('MONTH', 'THIS_MONTH', newYear)).toBe('2026-01')
     expect(resolveRelativePreset('MONTH', 'LAST_MONTH', newYear)).toBe('2025-12')
-    expect(resolveRelativePreset('MONTH', 'THIS_MONTH', new Date(newYear.getTime() - 1))).toBe('2025-12')
+    expect(resolveRelativePreset('MONTH', 'THIS_MONTH', { year: 2025, month: 12, day: 31 })).toBe('2025-12')
     // The 31st must not skip a short month.
-    expect(resolveRelativePreset('MONTH', 'LAST_MONTH', new Date('2026-03-31T12:00:00Z'))).toBe('2026-02')
+    expect(resolveRelativePreset('MONTH', 'LAST_MONTH', { year: 2026, month: 3, day: 31 })).toBe('2026-02')
   })
 })
 
@@ -43,13 +49,13 @@ describe('effectiveValue', () => {
     type: 'MULTI_SELECT',
     defaultValue: { mode: 'FIXED', value: ['华东'] },
   }
-  const now = new Date()
+  const today = { year: 2026, month: 6, day: 30 }
 
   it('shows the default until the user changes it, and nothing once it is cleared', () => {
-    expect(effectiveValue(param, {}, now)).toEqual(['华东'])
-    expect(effectiveValue(param, { p1: ['华北'] }, now)).toEqual(['华北'])
-    expect(effectiveValue(param, { p1: [] }, now)).toEqual([])
-    expect(effectiveValue(param, { p1: null }, now)).toBeNull()
+    expect(effectiveValue(param, {}, today)).toEqual(['华东'])
+    expect(effectiveValue(param, { p1: ['华北'] }, today)).toEqual(['华北'])
+    expect(effectiveValue(param, { p1: [] }, today)).toEqual([])
+    expect(effectiveValue(param, { p1: null }, today)).toBeNull()
   })
 })
 

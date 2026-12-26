@@ -57,7 +57,7 @@ const publishRefused = ref(false)
 const exporting = ref(false)
 const exportError = ref<ReportViewError | null>(null)
 
-const params = useReportParameters(() => report.value?.parameters ?? [])
+const params = useReportParameters(() => report.value?.parameters ?? [], () => auth.serverTimeZone)
 /** `params.requestKey` of the shown result, and of the request under way: only a success replaces the former. */
 const resultKey = ref<string | null>(null)
 const pendingKey = ref<string | null>(null)
@@ -469,6 +469,7 @@ async function remove(): Promise<void> {
         v-if="canGetResult"
         :parameters="report.parameters ?? []"
         :values="params.values.value"
+        :time-zone-note="params.timeZoneNote.value"
         :errors="params.errors.value"
         :load-candidates="loadCandidates"
         :candidate-key="() => String(reportId)"

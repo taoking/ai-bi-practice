@@ -4,6 +4,8 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import type { Dataset, DatasetField, ReportParameter, ReportTemplate } from '../../api/types'
 import { updateParameter, type ParameterPatch } from '../parameterOps'
+import { useAuthStore } from '../../stores/auth'
+import { currentUsers } from '../../test/fixtures/users'
 import type { ReportViewError } from '../renderError'
 import ReportParameterPanel from '../ReportParameterPanel.vue'
 
@@ -33,7 +35,12 @@ const REGIONS = {
 let wrapper: VueWrapper
 let template: ReportTemplate
 
-function mountPanel(parameter: ReportParameter, extra: { datasetErrors?: Map<number, ReportViewError>; readonly?: boolean } = {}) {
+function mountPanel(
+  parameter: ReportParameter,
+  extra: { datasetErrors?: Map<number, ReportViewError>; readonly?: boolean; serverTimeZone?: string } = {},
+) {
+  const pinia = createPinia()
+  useAuthStore(pinia).user = { ...currentUsers.EDITOR, serverTimeZone: extra.serverTimeZone ?? 'Asia/Shanghai' }
   template = { templateVersion: 1, rowCount: 1, columnCount: 1, parameters: [parameter], sources: [], cells: [] }
   const datasetsById = new Map([[2, REGIONS]])
   wrapper = mount(ReportParameterPanel, {
@@ -49,7 +56,7 @@ function mountPanel(parameter: ReportParameter, extra: { datasetErrors?: Map<num
         void wrapper.setProps({ template })
       },
     },
-    global: { plugins: [createPinia()] },
+    global: { plugins: [pinia] },
     attachTo: document.body,
   }) as unknown as VueWrapper
 }
@@ -157,7 +164,23 @@ describe('ReportParameterPanel', () => {
     ).toEqual(['THIS_MONTH', 'LAST_MONTH'])
     await choose('parameter-default-preset', 'LAST_MONTH')
     expect(current().defaultValue).toEqual({ mode: 'RELATIVE', preset: 'LAST_MONTH' })
-    expect(wrapper.get('[data-test="parameter-default-preset-hint"]').text()).toMatch(/UTC.*\d{4}-\d{2}/)
+  })
+
+  it.each([
+    ['Asia/Shanghai', '按服务器时区（Asia/Shanghai）计算，现在是 2026-07'],
+    ['UTC', '按服务器时区（UTC）计算，现在是 2026-06'],
+    ['Mars/Olympus', '按服务器时区（Mars/Olympus）计算'], // a zone the browser does not know
+  ])('says what a relative default is now in the server time zone %s', (serverTimeZone, hint) => {
+    vi.useFakeTimers({ now: new Date('2026-06-30T17:00:00Z'), toFake: ['Date'] })
+    try {
+      mountPanel(
+        { id: 'p1', name: '月份', type: 'MONTH', required: false, defaultValue: { mode: 'RELATIVE', preset: 'THIS_MONTH' } },
+        { serverTimeZone },
+      )
+      expect(wrapper.get('[data-test="parameter-default-preset-hint"]').text()).toBe(hint)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('goes back to the stored name when an invalid one is left', async () => {

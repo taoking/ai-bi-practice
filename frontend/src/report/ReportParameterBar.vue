@@ -11,6 +11,8 @@ const props = withDefaults(
     parameters: readonly ReportParameterSummary[]
     /** Value shown for each parameter, by ID (defaults included). */
     values: ReportParameterValues
+    /** Shown under the controls when the prefilled relative dates may be off, see `useReportParameters`. */
+    timeZoneNote?: string | null
     /** Message under a control, by parameter ID. */
     errors: Readonly<Record<string, string>>
     loadCandidates: (parameterId: string, q: string, signal: AbortSignal) => Promise<FieldValues>
@@ -22,7 +24,7 @@ const props = withDefaults(
     stale: boolean
     loading: boolean
   }>(),
-  { candidateKey: undefined },
+  { candidateKey: undefined, timeZoneNote: null },
 )
 
 const emit = defineEmits<{
@@ -104,6 +106,13 @@ function loaderOf(param: ReportParameterSummary) {
         查询
       </el-button>
     </div>
+    <p
+      v-if="timeZoneNote"
+      class="param-bar__note"
+      data-test="param-time-zone-note"
+    >
+      {{ timeZoneNote }}
+    </p>
   </section>
 </template>
 
@@ -167,6 +176,13 @@ function loaderOf(param: ReportParameterSummary) {
 
 .param-bar__actions :deep(.el-button + .el-button) {
   margin-left: 0;
+}
+
+.param-bar__note {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 12px;
+  color: var(--el-color-warning-dark-2);
 }
 
 .param-bar__stale {

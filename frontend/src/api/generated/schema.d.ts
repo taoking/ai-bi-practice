@@ -103,7 +103,7 @@ export interface paths {
         };
         /**
          * 当前用户
-         * @description 返回当前登录用户；前端刷新页面后靠它恢复登录状态。角色以元数据库里的当前值为准（ADR-004 第 7 条）。
+         * @description 返回当前登录用户和服务器时区；前端刷新页面后靠它恢复登录状态。角色以元数据库里的当前值为准（ADR-004 第 7 条）。
          */
         get: operations["getCurrentUser"];
         put?: never;
@@ -1116,7 +1116,7 @@ export interface paths {
          * @description 按请求体里的参数重新取数并展开（不复用页面缓存），在后端使用 Apache POI（SXSSF）生成 `.xlsx` 文件返回（CR-008 §6.3、ADR-009）。
          *     - **权限、名额、超时、报错口径**：与 `renderReport` 完全相同。已发布报表允许 VIEWER 与无数据源授权的 EDITOR 导出；未发布报表走 `REPORT_PREVIEW` 入口并校验全部涉及数据集授权；已发布报表走 `REPORT_EXPORT` 入口，免数据源授权。
          *     - **先写审计再返回文件**：写出工作簿并校验通过后、返回响应流之前同步记一条 `REPORT_EXPORTED` 审计（记行数、列数、格子数、参数名和文件字节数，**不记参数值与数据原文**）；审计写不进去则失败，不返回文件。
-         *     - **Excel 特殊处理**：数值按真正数字写（不写公式，最多 8 位小数），保留合并格、列宽、对齐与数字格式；以 `=`、`+`、`-`、`@`、Tab、CR 开头的文本单元格强制按文本写并启用 `quotePrefix` 防公式注入；任一文本格超过 32,767 字符 → 422 `REPORT_TOO_LARGE`（`limit = CELL_TEXT_LENGTH`）；超过 15 位整数按文本写，超过 15 位总位数的小数截短小数位至 15 位并在页脚提示；1900 年以前的日期按文本写；XML 非法控制字符替换为 `?` 并在页脚提示。报表正文从第 1 行第 1 列 1:1 写出，末尾空一行附取数时间（UTC，并标明）、`notices`（按导出人身份脱敏）与导出提示行。
+         *     - **Excel 特殊处理**：数值按真正数字写（不写公式，最多 8 位小数），保留合并格、列宽、对齐与数字格式；以 `=`、`+`、`-`、`@`、Tab、CR 开头的文本单元格强制按文本写并启用 `quotePrefix` 防公式注入；任一文本格超过 32,767 字符 → 422 `REPORT_TOO_LARGE`（`limit = CELL_TEXT_LENGTH`）；超过 15 位整数按文本写，超过 15 位总位数的小数截短小数位至 15 位并在页脚提示；1900 年以前的日期按文本写；XML 非法控制字符替换为 `?` 并在页脚提示。报表正文从第 1 行第 1 列 1:1 写出，末尾空一行附取数时间、`notices`（按导出人身份脱敏）与导出提示行。取数时间按服务器时区写，固定为 `取数时间：2026-07-01 01:00:00（Asia/Shanghai，UTC+08:00）`：时区名称同 `CurrentUser.serverTimeZone`，后面是那一刻的偏移量（夏令时期间不同；时区是 `UTC` 时写 `（UTC，UTC+00:00）`）。
          *     - **响应头**：`Content-Disposition` 含安全清理后的 ASCII 回退名与 RFC 5987 UTF-8 编码名（防 Header 注入），并带 `Cache-Control: no-store`。
          */
         post: operations["exportReport"];
@@ -1496,11 +1496,17 @@ export interface components {
             /** Format: password */
             password: string;
         };
+        /** @description 当前用户，以及登录后的页面都要用到的服务器设置（`serverTimeZone`）。登录和 `getCurrentUser` 返回的相同。 */
         CurrentUser: {
             id: components["schemas"]["Id"];
             username: string;
             displayName: string;
             role: components["schemas"]["Role"];
+            /**
+             * @description 服务器时区，IANA 名称，如 `Asia/Shanghai`、`UTC`，不会是 `+08:00` 这样的偏移量。来自部署配置 `BI_TIME_ZONE`（《架构》§2.8.6），对所有用户相同，后端重启才会变。
+             *     只决定两件事：报表相对日期里的“今天”是哪一天（`ReportRelativePreset`），以及导出文件里取数时间的写法（`exportReport`）。前端预填相对日期、显示提示时按它算“今天”，不用浏览器时区。它与数据源的 `timezone` 无关，也不影响接口里的时间戳（仍是 UTC、带 `Z`）。
+             */
+            serverTimeZone: string;
         };
         /** @description 3～32 位，字母、数字、`_`、`.`、`-`；全局唯一，不区分大小写；创建后不能改。 */
         Username: string;
@@ -2064,7 +2070,7 @@ export interface components {
         FilterOperator: "EQ" | "NE" | "GT" | "GTE" | "LT" | "LTE" | "BETWEEN" | "IN" | "NOT_IN" | "CONTAINS" | "IS_NULL" | "IS_NOT_NULL";
         /**
          * @description 一个过滤条件，作用于行（WHERE），多个条件之间是 AND（US-52）。值的类型必须与字段类型一致（R10）：
-         *     - `STRING`：字符串，最长 1000；
+         *     - `STRING`：字符串，最长 1000，不能含 NUL 字符（U+0000）；
          *     - `INTEGER`：不带小数的数字；`DECIMAL`：数字；
          *     - `BOOLEAN`：布尔；
          *     - `DATE`：`YYYY-MM-DD`（不接受日期时间）；
@@ -2121,7 +2127,7 @@ export interface components {
          *     | R7 | `timeGrain` 只用于 `DATE`、`DATETIME` 字段 | `TIME_GRAIN_NOT_ALLOWED` |
          *     | R8 | 过滤运算符与字段类型兼容（见 `FilterOperator`） | `OPERATOR_NOT_ALLOWED` |
          *     | R9 | 过滤值的个数符合运算符（见 `FilterOperator`）。`IN` / `NOT_IN` 没有值报在这里，超过 1000 个报 R17 | `VALUE_COUNT` |
-         *     | R10 | 过滤值的类型和格式符合字段类型（见 `Filter`；日期必须真实存在，如 `2026-02-30` 不合法） | `VALUE_TYPE_MISMATCH` |
+         *     | R10 | 过滤值的类型和格式符合字段类型（见 `Filter`；日期必须真实存在，如 `2026-02-30` 不合法；字符串不能含 NUL 字符） | `VALUE_TYPE_MISMATCH` |
          *     | R11 | `limit` 不超过 `BI_QUERY_MAX_ROWS` | `LIMIT_EXCEEDED` |
          *     | R12 | 排序键最多 3 个，每个都对应一个已选的维度、度量或明细列（见 `Sort`）。透视表最多 5 个，只能是行、列维度，且不重复（见 `PivotSorts`）。个数超限时 `path` 为 `sorts`，其余为 `sorts[i]` | `SORT_KEY_INVALID` |
          *     | R13 | 不重复：同一 `fieldId` 不能在 `dimensions` + `series` 里出现两次；同一（`fieldId`, `aggregation`）不能在 `measures` 里出现两次；同一 `fieldId` 不能在 `columns` 里出现两次 | `DUPLICATE_FIELD` |
@@ -2438,7 +2444,7 @@ export interface components {
          */
         ReportParameterValueType: "STRING" | "INTEGER" | "DECIMAL" | "BOOLEAN";
         /**
-         * @description 相对时间默认值（按服务端 `Clock` 的 UTC 日期 `today` 解析）：
+         * @description 相对时间默认值。`today` 是处理这次请求的时刻在**服务器时区**（`CurrentUser.serverTimeZone`）的日期；同一次请求只取一次时刻，所有参数和 `generatedAt` 都用它。之后只按日历加减，不受夏令时影响：
          *     - `MONTH` 允许：`THIS_MONTH`（本月 `YYYY-MM`）、`LAST_MONTH`（上月 `YYYY-MM`）；
          *     - `DATE_RANGE` 允许：`TODAY`（`[today, today]`）、`YESTERDAY`（`[today-1d, today-1d]`）、`THIS_MONTH`（本月首尾日）、`LAST_MONTH`（上月首尾日）、`THIS_YEAR`（今年 `01-01`～`12-31`）、`LAST_YEAR`（去年 `01-01`～`12-31`）、`LAST_7_DAYS`（含今天共 7 天：`[today-6d, today]`）、`LAST_30_DAYS`（含今天共 30 天：`[today-29d, today]`）。
          * @enum {string}
@@ -2508,7 +2514,7 @@ export interface components {
         };
         /**
          * @description 按参数 ID 传入的参数值。
-         *     - 请求里**省略**某个参数键：若该参数有 `defaultValue`，后端自动套用（相对默认值按服务端 UTC 日期解析）；无默认值则视为空。
+         *     - 请求里**省略**某个参数键：若该参数有 `defaultValue`，后端自动套用（相对默认值按服务器时区的日期解析，见 `ReportRelativePreset`）；无默认值则视为空。
          *     - 请求里**显式传 `null` 或空数组 `[]`**（以及 `DATE_RANGE` 传 `[null, null]`）：表示清空该参数，不套用默认值。
          *     - 传了模板里不存在的参数 ID → 400 `VALIDATION_FAILED`（`field = parameters.<id>`，`code = NOT_FOUND`）。
          *     - 必填参数最终无值 → 400 `VALIDATION_FAILED`（`field = parameters.<id>`，`code = REQUIRED`）。
@@ -2885,7 +2891,7 @@ export interface components {
             styles: components["schemas"]["ReportResultStyle"][];
             /** @description 要给看的人说明的情况，没有时为空数组。Sprint 3 用来说明来源之间对不上的行。前端逐条显示 `message`，不看 `code`。 */
             notices: components["schemas"]["ReportNotice"][];
-            /** @description 取数时间（开始取数的时刻），页面和导出文件都要显示。页面按浏览器本地时间显示，导出文件里按 UTC 写并标明“UTC”，两处数字可能不同。 */
+            /** @description 取数时间（开始处理这次请求的时刻），页面和导出文件都要显示。页面按浏览器本地时间显示；导出文件里按服务器时区写并标明时区（格式见 `exportReport`）。浏览器和服务器不在同一时区时，两处数字不同。 */
             generatedAt: components["schemas"]["Timestamp"];
         };
         ReportResultCell: {
@@ -3102,7 +3108,7 @@ export interface components {
              *     1. `filterId` 不属于该仪表盘 → 400 `VALIDATION_FAILED`（`field = filterValues[i].filterId`，`code = NOT_FOUND`；PRD US-63 的越权测试）。前端收到这个错误时重新拉取仪表盘（筛选器可能已被所有者删除）。
              *     2. 同一个 `filterId` 出现两次 → 400（`code = DUPLICATE`）。
              *     3. 筛选器属于该仪表盘，但不作用于这张图表（数据集不同或被排除）→ **不报错**，忽略这一项，并把它的 ID 放进响应的 `ignoredFilterIds`。这样所有者改了作用范围后，查看者没刷新的页面不会一直报错；仍然安全，因为只有已配置且适用的筛选器才会进入查询。
-             *     4. 值的个数和类型不合法 → 400（`field = filterValues[i].values[j]`，`code = SIZE` 或 `TYPE_MISMATCH`）。
+             *     4. 值的个数和类型不合法 → 400（`field = filterValues[i].values[j]`，`code = SIZE` 或 `TYPE_MISMATCH`）。字符串含 NUL 字符也报 `TYPE_MISMATCH`。
              *     筛选条件与图表自身的过滤条件是 AND 关系；筛选值生成的条件同样受 R8～R10 约束。
              * @default []
              */
@@ -3112,7 +3118,7 @@ export interface components {
              *     1. 来源图不在该仪表盘上 → 400 `VALIDATION_FAILED`（`field = crossFilters[i].sourceChartId`，`code = NOT_FOUND`）；同一个来源图出现两次 → 400（`DUPLICATE`）；来源图就是这张图表自己 → 400（`INVALID_VALUE`）。
              *     2. 来源图没开联动、联动已停用（`stale`）、这张图表在 `excludedChartIds` 里，或两张图用的不是同一数据集 → **不报错**，忽略这一项，来源图 ID 放进响应的 `ignoredCrossFilterChartIds`。被忽略的项不再做第 3、4 步。
              *     3. （`fieldId`，`timeGrain`）不在来源图保存的 `crossFilter.fields` 里 → 400（`field = crossFilters[i].selections[j].fieldId`，`code = NOT_FOUND`）；同一字段出现两次 → 400（`DUPLICATE`，`field` 同前）。这一条挡住查看者自己挑字段。
-             *     4. 值与字段类型不符 → 400（`field = crossFilters[i].selections[j].value`，`code = TYPE_MISMATCH`）；带时间粒度的值不是真实存在的 `YYYY-MM-DD`，或不是该区间的第一天，以及字符串超过 1000 个字符（规则 R18），也报这个。
+             *     4. 值与字段类型不符 → 400（`field = crossFilters[i].selections[j].value`，`code = TYPE_MISMATCH`）；带时间粒度的值不是真实存在的 `YYYY-MM-DD`，或不是该区间的第一天，以及字符串超过 1000 个字符（规则 R18）或含 NUL 字符（规则 R10），也报这个。
              *
              *     不检查值是否真的出现在来源图上，与筛选器不检查候选值一致。取数时前端收到 `field` 指向 `crossFilters[i]` 的 400（第 1、3、4 步），或 `ignoredCrossFilterChartIds` 非空，就清掉对应的选择并重新拉取仪表盘。各来源图、筛选器和图表自身的条件之间都是 AND。
              * @default []

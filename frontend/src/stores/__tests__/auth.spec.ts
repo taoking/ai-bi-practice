@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { ApiError, backendUnavailable } from '../../api/errors'
-import type { Role } from '../../api/types'
+import type { CurrentUser, Role } from '../../api/types'
 import { currentUsers } from '../../test/fixtures/users'
 import { useAuthStore, type Action } from '../auth'
 
@@ -142,6 +142,29 @@ describe('ensureLoaded (US-03: restore after refresh)', () => {
     expect(auth.user).toEqual(currentUsers.EDITOR)
     expect(auth.loaded).toBe(true)
     expect(api.getCurrentUser).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('serverTimeZone (架构 §2.8.6)', () => {
+  it('comes with the user, and changes with the next login', async () => {
+    api.getCurrentUser.mockResolvedValue(currentUsers.VIEWER)
+    api.login.mockResolvedValue({ ...currentUsers.VIEWER, serverTimeZone: 'America/New_York' })
+    const auth = useAuthStore()
+    expect(auth.serverTimeZone).toBe('UTC')
+    await auth.ensureLoaded()
+    expect(auth.serverTimeZone).toBe('Asia/Shanghai')
+    auth.clear()
+    await auth.login('viewer', 'pw')
+    expect(auth.serverTimeZone).toBe('America/New_York')
+  })
+
+  it('is UTC with a backend that does not send it yet', async () => {
+    const older: Partial<CurrentUser> = { ...currentUsers.VIEWER }
+    delete older.serverTimeZone
+    api.getCurrentUser.mockResolvedValue(older)
+    const auth = useAuthStore()
+    await auth.ensureLoaded()
+    expect(auth.serverTimeZone).toBe('UTC')
   })
 })
 

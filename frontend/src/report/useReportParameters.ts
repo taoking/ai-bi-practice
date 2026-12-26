@@ -1,6 +1,7 @@
 // State of a parameter bar, shared by the report view page and the designer preview (PRD US-97, 架构 §3.7).
 import { computed, ref, shallowRef, type ComputedRef } from 'vue'
 import type { ReportParameterSummary, ReportParameterValues } from '../api/types'
+import { calendarDay, isKnownTimeZone } from '../utils/serverTimeZone'
 import {
   checkParameterValue,
   effectiveValue,
@@ -11,7 +12,11 @@ import {
 
 const REQUIRED_MESSAGE = '请填写必填参数'
 
-export function useReportParameters(parameters: () => readonly ReportParameterSummary[]) {
+/** `timeZone` is the server's, for relative defaults (架构 §2.8.6). */
+export function useReportParameters(
+  parameters: () => readonly ReportParameterSummary[],
+  timeZone: () => string,
+) {
   /** Only what the user changed; see parameterValues.ts. */
   const overrides = shallowRef<ReportParameterValues>({})
   const serverErrors = shallowRef<Readonly<Record<string, string>>>({})
@@ -19,9 +24,16 @@ export function useReportParameters(parameters: () => readonly ReportParameterSu
   const attempted = ref(false)
   /** Relative defaults are shown as of this moment; taken again at each query, like the backend does. */
   const now = shallowRef(new Date())
+  const today = computed(() => calendarDay(timeZone(), now.value))
+
+  /** Set when relative defaults may be shown a day off because the browser does not know the server's zone. */
+  const timeZoneNote = computed<string | null>(() => {
+    if (!parameters().some((p) => p.defaultValue?.mode === 'RELATIVE') || isKnownTimeZone(timeZone())) return null
+    return `浏览器不认识服务器时区 ${timeZone()}，相对日期按 UTC 预填，查询和导出仍按服务器时区`
+  })
 
   const values: ComputedRef<ReportParameterValues> = computed(() =>
-    Object.fromEntries(parameters().map((p) => [p.id, effectiveValue(p, overrides.value, now.value)])),
+    Object.fromEntries(parameters().map((p) => [p.id, effectiveValue(p, overrides.value, today.value)])),
   )
 
   /** Parameters that must be filled in before a query. */
@@ -101,6 +113,7 @@ export function useReportParameters(parameters: () => readonly ReportParameterSu
 
   return {
     values,
+    timeZoneNote,
     errors,
     missing,
     canQuery,
