@@ -771,3 +771,12 @@
 | 2026-12-26 | v2.0 Sprint 1 | reviewer（新开） | 初审 PR #552 | #551 / PR #552 | PASS（0 / 1 / 0），已合并 96f2ebf | 1 | 无 | 1 条非阻塞单测扩展建议 |
 | 2026-12-26 | v2.0 Sprint 1 | reviewer（续用） | Sprint 整体评审收口复审（6e6cc92..06b52a1） | #527 | PASS（0 / 0 / 0） | 2 | 无 | #550、#551 修复增量核对通过，无新跨模块/并发问题 |
 | 2026-12-26 | v2.0 Sprint 1 | 统筹者 | `06b52a1` 全量 E2E 复验、G3 验收、建 R-10 单并派 architect | #527、#554 | 完成 | 1 | 无 | 空卷全量 E2E 281 passed / 0 failed / 1 skipped；产品负责人 G3 通过，启动 #554（R-10） |
+| 2026-12-26 | v2.0 Sprint 1 | reviewer（新开） | 初审 PR #555 | #527 / PR #555 | CHANGES_REQUESTED（1 / 1 / 0） | 1 | `架构.md` §2.2 `Projection.Numbered` 描述不准确 | 另建议补 `FilterProblem` |
+| 2026-12-26 | v2.0 Sprint 1 | 统筹者 | 返工 PR #555 | #527 / PR #555 | 完成 099fd99 | 2 | 无 | 修正 `Projection.Numbered` 描述并补 `FilterProblem` |
+| 2026-12-26 | v2.0 Sprint 1 | reviewer（续用） | 复审 PR #555 | #527 / PR #555 | PASS（0 / 0 / 0），已合并 b5c4651 | 2 | 无 | Sprint 1 全部收尾 |
+| 2026-12-26 | v2.0 Sprint 2 前置 | architect（新开） | 按人可见范围设计（R-10） | #554 / PR #556 | 完成 | 1 | 无 | 新建 `docs/03-设计/按人可见范围设计.md`、更新 CR-008 §7.1/§9/§10.3/§10.5，列 6 题待拍板 |
+| 2026-12-26 | v2.0 Sprint 2 前置 | reviewer（新开） | 初审 PR #556（R-10 设计） | #554 / PR #556 | CHANGES_REQUESTED（5 / 3 / 1） | 1 | 仪表盘详情/保存响应泄露无权筛选器与图表；`DashboardValidator` 报错侧门与 `users/options` 枚举面；引用遮名与选人器/Q6 矛盾 | 5 必须 + 3 建议 + 1 疑问均在本 PR 返工 |
+| 2026-12-26 | v2.0 Sprint 2 前置 | architect（续用） | 返工 PR #556（R-10 设计） | #554 / PR #556 | 完成 93fc72d | 2 | 无 | 5 必须 + 3 建议 + 1 疑问全部修订，509 链接与 140 脚本测试全过 |
+| 2026-12-26 | v2.0 Sprint 2 前置 | reviewer（续用） | 复审 PR #556（R-10 设计） | #554 / PR #556 | PASS（0 / 0 / 0），已合并 0acc3f0 | 2 | 无 | 增量复审 bc0a288..93fc72d；CI 全绿合并 |
+| 2026-12-26 | v2.0 Sprint 2 | 统筹者 | 记录 R-10 Q1～Q6 关口决定、拆 Sprint 2 子单并写迭代计划 | #554、#557～#567 | 完成 | 1 | 无 | Q1～Q6 全按推荐选 A；11 张子单（11.5 当量），起点 `0acc3f0` |
+| 2026-12-26 | v2.0 Sprint 2 | architect（新开） | #557（R-11）契约、设计文档与 report-samples | #557 | 进行中 | 1 | 无 | 在 `feat/557-report-s2-contract` 先完成 `docs/` 部分，随后交 backend-dev / frontend-dev 补占位 |
