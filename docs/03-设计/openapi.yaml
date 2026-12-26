@@ -2789,7 +2789,7 @@ paths:
         - 参数不是 `SINGLE_SELECT` / `MULTI_SELECT`，或未配置 `optionSource` → 400 `VALIDATION_FAILED`（`field = parameterId`，`code = TYPE_MISMATCH`）。
         - 报错口径同 `renderReport`：非 ADMIN 且非有全部授权的所有者，数据库报错与 SQL 校验报错均按 VIEWER 一列，模板失效仅返回通用提示。
         - 设计页预览未保存报表时，编辑者有数据源授权，直接调 `listDatasetFieldValues` 取候选值。
-        - 顺序：400（参数格式、`q` 长度）→ 404（`REPORT`）→ 403 `REPORT_NOT_PUBLISHED` → 403 `DATASOURCE_NOT_GRANTED`（仅 `UNPUBLISHED`）→ 404（`REPORT_PARAMETER`）→ 400 `VALIDATION_FAILED`（无候选值来源或类型不支持）→ 取数。
+        - 顺序：400（参数格式、`q` 长度）→ 404（`REPORT`）→ 403 `REPORT_NOT_PUBLISHED` → 403 `DATASOURCE_NOT_GRANTED`（仅 `UNPUBLISHED`）→ 422 `REPORT_INVALID`（模板失效，按上条口径决定是否给细节）→ 404（`REPORT_PARAMETER`）→ 400 `VALIDATION_FAILED`（无候选值来源或类型不支持）→ 取数。
       x-roles: [ADMIN, EDITOR, VIEWER]
       x-owner-check: false
       x-datasource-access: REQUIRED_UNLESS_PUBLISHED
