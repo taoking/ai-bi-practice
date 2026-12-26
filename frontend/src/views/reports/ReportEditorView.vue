@@ -131,6 +131,7 @@ const datasetLoadingIds = ref<Set<number>>(new Set())
 const datasetNotGrantedIds = ref<Set<number>>(new Set())
 const datasetErrors = ref<Map<number, ReportViewError>>(new Map())
 const datasetControllers = new Map<number, AbortController>()
+let datasetSeq = 0
 const editorSessionKey = ref(0)
 
 // ---- Preview state ----
@@ -252,6 +253,7 @@ const pageTitle = computed(() => {
 // ---- Dataset fetching ----
 
 function abortAllDatasetLoads(): void {
+  datasetSeq += 1
   for (const c of datasetControllers.values()) {
     c.abort()
   }
@@ -281,6 +283,7 @@ async function fetchDatasetFields(datasetId: number, force = false): Promise<voi
   datasetControllers.get(datasetId)?.abort()
   const c = new AbortController()
   datasetControllers.set(datasetId, c)
+  const seq = datasetSeq
 
   const nextLoading = new Set(datasetLoadingIds.value)
   nextLoading.add(datasetId)
@@ -299,12 +302,12 @@ async function fetchDatasetFields(datasetId: number, force = false): Promise<voi
 
   try {
     const ds = await getDataset(datasetId, c.signal)
-    if (disposed || datasetControllers.get(datasetId) !== c) return
+    if (disposed || seq !== datasetSeq || datasetControllers.get(datasetId) !== c) return
     const nextMap = new Map(datasetsById.value)
     nextMap.set(datasetId, ds)
     datasetsById.value = nextMap
   } catch (e) {
-    if (disposed || datasetControllers.get(datasetId) !== c) return
+    if (disposed || seq !== datasetSeq || datasetControllers.get(datasetId) !== c) return
     if (isAbortError(e)) return
     if (isApiError(e) && e.code === 'UNAUTHENTICATED') return
     if (isNotGranted(e)) {
@@ -320,7 +323,7 @@ async function fetchDatasetFields(datasetId: number, force = false): Promise<voi
       datasetErrors.value = nextErr
     }
   } finally {
-    if (datasetControllers.get(datasetId) === c) {
+    if (!disposed && seq === datasetSeq && datasetControllers.get(datasetId) === c) {
       datasetControllers.delete(datasetId)
       const nextLoadingDone = new Set(datasetLoadingIds.value)
       nextLoadingDone.delete(datasetId)
@@ -341,7 +344,7 @@ const sourceDatasetIdsKey = computed(() =>
 watch(
   () => [sourceDatasetIdsKey.value, canRenderGrid.value] as const,
   ([key, renderable]) => {
-    if ((!renderable && !loading.value) || key === '') return
+    if (!renderable || key === '') return
     for (const part of key.split(',')) {
       const id = Number(part)
       if (Number.isInteger(id)) void fetchDatasetFields(id)
@@ -460,6 +463,7 @@ async function load(): Promise<void> {
   resetDatasetState()
   loadedReportId.value = null
   version.value = null
+  template.value = createEmptyTemplate()
   gridRenderable.value = false
   const c = new AbortController()
   loadController = c

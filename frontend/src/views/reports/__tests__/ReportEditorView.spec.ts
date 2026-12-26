@@ -1062,4 +1062,213 @@ describe('ReportEditorView: source, binding, parent panels, T1 workflow & previe
     wrapper.unmount()
     expect(unmountSignal?.aborted).toBe(true)
   })
+
+  it('does not refetch previous report datasets while switching reports (normal load, 403, 404) and aborts in-flight dataset loads (#551)', async () => {
+    const secondDataset: Dataset = {
+      ...SALES_DATASET,
+      id: 2,
+      name: 'inventory_items',
+      fields: [
+        { id: 201, columnName: 'sku', displayName: 'SKU', dataType: 'STRING', role: 'DIMENSION', ordinal: 1, hidden: false },
+      ],
+    }
+    const report22Detail = makeTemplateDetail({
+      id: 22,
+      name: '库存报表',
+      version: 2,
+      template: {
+        templateVersion: 1,
+        rowCount: 3,
+        columnCount: 3,
+        sources: [{ id: 's1', name: '库存', datasetId: 2, filters: [] }],
+        cells: [
+          {
+            id: 'c-sku',
+            row: 1,
+            column: 1,
+            expand: 'DOWN',
+            content: { type: 'GROUP', sourceId: 's1', fieldId: 201, direction: 'ASC' },
+          },
+        ],
+      },
+    })
+
+    // 1. Open report 21 (uses dataset 1)
+    await mountRoute('/reports/21/edit')
+    expect(datasetApi.getDataset).toHaveBeenCalledTimes(1)
+    expect(datasetApi.getDataset).toHaveBeenCalledWith(1, expect.any(AbortSignal))
+    datasetApi.getDataset.mockClear()
+
+    // 2. Switch to report 22 (uses dataset 2) while getReportTemplate(22) is pending
+    let resolve22!: (v: ReportTemplateDetail) => void
+    api.getReportTemplate.mockImplementationOnce(
+      () =>
+        new Promise<ReportTemplateDetail>((resolve) => {
+          resolve22 = resolve
+        }),
+    )
+    datasetApi.getDataset.mockResolvedValueOnce(secondDataset)
+
+    await router.push('/reports/22/edit')
+    await flushPromises()
+    // Must NOT refetch old dataset 1 while loading report 22
+    expect(datasetApi.getDataset).not.toHaveBeenCalled()
+
+    resolve22(report22Detail)
+    await flushPromises()
+    expect(datasetApi.getDataset).toHaveBeenCalledTimes(1)
+    expect(datasetApi.getDataset).toHaveBeenCalledWith(2, expect.any(AbortSignal))
+    expect(wrapper.get('td[data-coord="A1"] [data-test="cell-text"]').text()).toBe('↓分组 · SKU')
+
+    // 3. Switch from report 22 (dataset 2) to report 23 which returns 403 FORBIDDEN
+    datasetApi.getDataset.mockClear()
+    let reject23!: (err: unknown) => void
+    api.getReportTemplate.mockImplementationOnce(
+      () =>
+        new Promise<ReportTemplateDetail>((_resolve, reject) => {
+          reject23 = reject
+        }),
+    )
+    await router.push('/reports/23/edit')
+    await flushPromises()
+    expect(datasetApi.getDataset).not.toHaveBeenCalled()
+
+    reject23(new ApiError(403, { code: 'FORBIDDEN', message: '无权编辑' }))
+    await flushPromises()
+    expect(wrapper.find('[data-test="report-editor-forbidden"]').exists()).toBe(true)
+    expect(datasetApi.getDataset).not.toHaveBeenCalled()
+
+    // 4. Switch to report 24 (dataset 1) with an in-flight getDataset(1), then switch to report 25 (404 NOT_FOUND)
+    let staleDatasetSignal: AbortSignal | undefined
+    let rejectStaleDataset!: (err: unknown) => void
+    api.getReportTemplate.mockResolvedValueOnce(makeTemplateDetail({ id: 24, name: '报表24', version: 1 }))
+    datasetApi.getDataset.mockImplementationOnce(
+      (_id: number, signal?: AbortSignal) =>
+        new Promise<Dataset>((_resolve, reject) => {
+          staleDatasetSignal = signal
+          rejectStaleDataset = reject
+        }),
+    )
+    await router.push('/reports/24/edit')
+    await flushPromises()
+    expect(datasetApi.getDataset).toHaveBeenCalledTimes(1)
+    expect(datasetApi.getDataset).toHaveBeenCalledWith(1, expect.any(AbortSignal))
+    expect(staleDatasetSignal?.aborted).toBe(false)
+    datasetApi.getDataset.mockClear()
+
+    let reject25!: (err: unknown) => void
+    api.getReportTemplate.mockImplementationOnce(
+      () =>
+        new Promise<ReportTemplateDetail>((_resolve, reject) => {
+          reject25 = reject
+        }),
+    )
+    await router.push('/reports/25/edit')
+    await flushPromises()
+    // In-flight dataset load from report 24 is aborted immediately and no new getDataset is issued
+    expect(staleDatasetSignal?.aborted).toBe(true)
+    expect(datasetApi.getDataset).not.toHaveBeenCalled()
+
+    // Late rejection from the aborted dataset request is discarded cleanly
+    rejectStaleDataset(new ApiError(500, { code: 'INTERNAL_ERROR', message: '旧数据集失败' }))
+    await flushPromises()
+
+    reject25(new ApiError(404, { code: 'NOT_FOUND', message: '报表不存在' }))
+    await flushPromises()
+    expect(wrapper.get('[data-test="load-error"]').attributes('data-error-kind')).toBe('not-found')
+    expect(datasetApi.getDataset).not.toHaveBeenCalled()
+  })
+
+  it('does not refetch old report dataset during 409 conflict reload and aborts in-flight dataset loads (#551)', async () => {
+    const secondDataset: Dataset = {
+      ...SALES_DATASET,
+      id: 2,
+      name: 'orders_v2',
+      fields: [
+        { id: 205, columnName: 'province', displayName: '省份', dataType: 'STRING', role: 'DIMENSION', ordinal: 1, hidden: false },
+      ],
+    }
+
+    // Open report 21 (dataset 1) with getDataset(1) still in-flight to also verify abort + stale discard on 409 reload
+    let staleSignal: AbortSignal | undefined
+    let resolveStaleDataset!: (ds: Dataset) => void
+    datasetApi.getDataset.mockImplementationOnce(
+      (_id: number, signal?: AbortSignal) =>
+        new Promise<Dataset>((resolve) => {
+          staleSignal = signal
+          resolveStaleDataset = resolve
+        }),
+    )
+
+    await mountRoute('/reports/21/edit')
+    expect(datasetApi.getDataset).toHaveBeenCalledTimes(1)
+    expect(datasetApi.getDataset).toHaveBeenCalledWith(1, expect.any(AbortSignal))
+    expect(staleSignal?.aborted).toBe(false)
+
+    // Save hits 409 VERSION_CONFLICT
+    await wrapper.get('input[data-test="report-name-input"]').setValue('本地冲突修改')
+    const conflictErr = new ApiError(409, {
+      code: 'VERSION_CONFLICT',
+      message: '报表已被他人修改，请重新加载',
+    })
+    api.updateReport.mockRejectedValueOnce(conflictErr)
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+
+    datasetApi.getDataset.mockClear()
+
+    // Trigger conflict reload with deferred getReportTemplate(21)
+    let resolveReload!: (v: ReportTemplateDetail) => void
+    api.getReportTemplate.mockImplementationOnce(
+      () =>
+        new Promise<ReportTemplateDetail>((resolve) => {
+          resolveReload = resolve
+        }),
+    )
+    datasetApi.getDataset.mockResolvedValueOnce(secondDataset)
+
+    const uiStore = useUiStore()
+    uiStore.openConflict(conflictErr)
+    const reloadPromise = uiStore.conflict?.reload()
+    await flushPromises()
+
+    // In-flight load for old dataset 1 was aborted and NO stale getDataset(1) was issued while reloading
+    expect(staleSignal?.aborted).toBe(true)
+    expect(datasetApi.getDataset).not.toHaveBeenCalled()
+
+    // Late resolution of old dataset 1 is ignored
+    resolveStaleDataset(SALES_DATASET)
+    await flushPromises()
+
+    // Server's latest version switched source to dataset 2
+    resolveReload(
+      makeTemplateDetail({
+        id: 21,
+        name: '服务端最新版本',
+        version: 9,
+        template: {
+          templateVersion: 1,
+          rowCount: 3,
+          columnCount: 3,
+          sources: [{ id: 's1', name: '新订单', datasetId: 2, filters: [] }],
+          cells: [
+            {
+              id: 'c-prov',
+              row: 1,
+              column: 1,
+              expand: 'DOWN',
+              content: { type: 'GROUP', sourceId: 's1', fieldId: 205, direction: 'ASC' },
+            },
+          ],
+        },
+      }),
+    )
+    await reloadPromise
+    await flushPromises()
+
+    expect(datasetApi.getDataset).toHaveBeenCalledTimes(1)
+    expect(datasetApi.getDataset).toHaveBeenCalledWith(2, expect.any(AbortSignal))
+    expect(wrapper.get('td[data-coord="A1"] [data-test="cell-text"]').text()).toBe('↓分组 · 省份')
+    expect(wrapper.find('[data-test="dirty-indicator"]').exists()).toBe(false)
+  })
 })
