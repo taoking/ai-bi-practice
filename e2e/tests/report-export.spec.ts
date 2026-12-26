@@ -5,7 +5,6 @@ import { expect, test } from '@playwright/test'
 import { Api, expectError, seedUser } from '../support/api'
 import { actionsOfRequest, auditRowsContaining, requestIdOf, targetLogs } from '../support/audit'
 import { createSqlDatasetApi, createSyncedSampleDatasource, type DatasetDto } from '../support/chart'
-import { sampleTableSqlRef } from '../support/chart'
 import { uniq, type SampleDb } from '../support/env'
 import { fieldId } from '../support/pivot'
 import {
@@ -256,7 +255,7 @@ test.describe('报表 Sprint 2：导出的 Excel 文件与审计 (#564)', () => 
         rowCount: file.table.rowCount,
         columnCount: file.table.columnCount,
         cellCount: file.table.rowCount * file.table.columnCount,
-        parameterNames: expect.arrayContaining(['备注', '月份', '区域']),
+        parameterNames: ['备注', '月份', '区域'].sort(),
         fileBytes: file.bytes,
       })
       expect(logs[3].details).toEqual({ visibilityFrom: 'ALL_USERS', visibilityTo: 'UNPUBLISHED' })

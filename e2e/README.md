@@ -86,7 +86,7 @@ E2E_PIVOT_SAMPLES=40 npm test -- --project=chromium tests/pivot.spec.ts --grep "
 
 - 期望值由 `expectedT1()`、`expectedT2()` 等在 `sample-pg` 里另跑 SQL 得到，不从报表接口取。三库数据相同由 `sample-data/verify.py` 保证，所以 MySQL、MariaDB 的报表也和它比。
 - `readT1()`、`readT2()` 把页面表格或文件还原成数据，顺带核对版式（合并、“小计”“总计”的位置、空城市在最后）。中文的排序三库不同，所以按城市、区域的名字比，不比顺序。
-- 解析 `.xlsx` 只用 `fflate`（解压）和 `fast-xml-parser`。不用现成的表格库：它们不给 `quotePrefix`，也分不清“文字 `=1+1`”和公式缓存值。
+- 解析 `.xlsx` 只用 `fflate`（解压）和 `fast-xml-parser`。不用 ExcelJS：它读不出 `quotePrefix`，最近的正式版还是 2023 年的 4.4.0。
 
 ## 安全规则（`scripts/env.sh`）
 
