@@ -3,7 +3,7 @@ package org.aibi.report.template;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
-import java.time.Clock;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -486,7 +486,8 @@ class TemplateValidatorTest {
         ReportTemplate accepted = TemplateNormalizer.normalize(
                 TemplateParser.parse(withStringDefault(type, operator, longest)));
         TemplateValidator.validate(accepted, DATASETS);
-        List<ReportQuery.Filter> filters = ParameterResolver.resolve(accepted, DATASETS, null, Clock.systemUTC())
+        List<ReportQuery.Filter> filters = ParameterResolver.resolve(accepted, DATASETS, null,
+                        LocalDate.of(2026, 6, 15))
                 .sourceFilters().get("s1");
         assertThat(filters).singleElement().satisfies(filter -> assertThat(filter.values()).isNotEmpty());
         assertThat(QueryService.checkFilters(DATASETS.get(1L).fields(), filters)).isEmpty();

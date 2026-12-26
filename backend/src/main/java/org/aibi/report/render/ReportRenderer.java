@@ -13,6 +13,7 @@ import java.util.function.BiFunction;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.time.ServerTimeZone;
 import org.aibi.export.CellTextTooLongException;
 import org.aibi.export.ExcelExporter;
 import org.aibi.query.QueryService;
@@ -48,14 +49,16 @@ public class ReportRenderer {
     private final ReportSlots slots;
     private final ReportProperties properties;
     private final Clock clock;
+    private final ServerTimeZone serverTimeZone;
     private final ExcelExporter exporter;
 
     public ReportRenderer(QueryService queryService, ReportSlots slots, ReportProperties properties, Clock clock,
-            ExcelExporter exporter) {
+            ServerTimeZone serverTimeZone, ExcelExporter exporter) {
         this.queryService = queryService;
         this.slots = slots;
         this.properties = properties;
         this.clock = clock;
+        this.serverTimeZone = serverTimeZone;
         this.exporter = exporter;
     }
 
@@ -99,7 +102,7 @@ public class ReportRenderer {
 
     private byte[] toXlsx(String reportName, ReportResult result) {
         try {
-            return exporter.exportXlsx(ReportExportAdapter.toSheet(reportName, result));
+            return exporter.exportXlsx(ReportExportAdapter.toSheet(reportName, result, serverTimeZone.zone()));
         } catch (CellTextTooLongException e) {
             throw ReportTooLargeDetails.cellTextLength(e.maxLength(), e.row(), e.column());
         }
@@ -109,7 +112,10 @@ public class ReportRenderer {
     private <T> T render(ReportTemplate template, Parents parents, Map<Long, DatasetLookup.Dataset> datasets,
             Map<String, JsonNode> rawParameters, QueryContext ctx, boolean genericErrors,
             BiFunction<ParameterResolver.Resolved, ReportResult, T> finish) {
-        ParameterResolver.Resolved resolved = ParameterResolver.resolve(template, datasets, rawParameters, clock);
+        // Read once: across midnight, "today" and the query time in the result must be of the same day (架构 §2.8.6).
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        ParameterResolver.Resolved resolved = ParameterResolver.resolve(template, datasets, rawParameters,
+                serverTimeZone.today(now));
         QueryPlan plan = QueryPlan.of(template, parents, resolved.sourceFilters());
         List<Long> datasourceIds = new ArrayList<>(plan.sources().size());
         for (SourcePlan sourcePlan : plan.sources()) {
@@ -121,14 +127,13 @@ public class ReportRenderer {
 
         try (ReportSlots.Lease ignored = slots.acquire(datasourceIds)) {
             Map<String, String> textValues = ParameterResolver.interpolateTexts(template, resolved);
-            Instant generatedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
             Map<String, ReportRows> rowsBySource = new LinkedHashMap<>(plan.sources().size() * 2);
             for (SourcePlan sourcePlan : plan.sources()) {
                 ReportRows rows = runSource(sourcePlan, template, datasets, ctx, genericErrors);
                 rowsBySource.put(sourcePlan.source().id(), rows);
             }
             return finish.apply(resolved, ReportLayout.layout(template, parents, plan, rowsBySource, datasets,
-                    textValues, properties.maxCells(), generatedAt));
+                    textValues, properties.maxCells(), now));
         }
     }
 

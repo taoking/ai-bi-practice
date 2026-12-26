@@ -1,10 +1,8 @@
 package org.aibi.report.render;
 
 import java.math.BigDecimal;
-import java.time.Clock;
 import java.time.LocalDate;
 import java.time.YearMonth;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -46,8 +44,8 @@ import tools.jackson.databind.node.StringNode;
  * Resolves runtime report parameter values (CR-008 §6.1, openapi {@code ReportParameterValues}, 架构 §2.15.4):
  * <ol>
  *   <li>Refuses unknown parameter IDs ({@code code = NOT_FOUND}).</li>
- *   <li>Applies {@code FIXED} / {@code RELATIVE} defaults (UTC date from {@link Clock}) when omitted; explicit
- *       {@code null}, {@code []} or {@code [null, null]} clears the parameter without applying defaults.</li>
+ *   <li>Applies {@code FIXED} / {@code RELATIVE} defaults when omitted, relative ones from the caller's {@code today};
+ *       explicit {@code null}, {@code []} or {@code [null, null]} clears the parameter without applying defaults.</li>
  *   <li>Enforces {@code required}, scalar/list/date/month validation, and expands parameterized source filters
  *       (including {@code dateOffset} with 0001～9999 year bounds).</li>
  * </ol>
@@ -82,13 +80,14 @@ public final class ParameterResolver {
      * Resolves {@code rawParams} against a validated {@code template}.
      *
      * @param rawParams request {@code parameters} map, or {@code null} when omitted
+     * @param today     the current date in the {@link org.aibi.common.time.ServerTimeZone} (架构 §2.8.6)
      * @throws ValidationFailedException 400 {@code VALIDATION_FAILED} on any parameter validation or offset range error
      */
     public static Resolved resolve(ReportTemplate template, Map<Long, DatasetLookup.Dataset> datasets,
-            Map<String, JsonNode> rawParams, Clock clock) {
+            Map<String, JsonNode> rawParams, LocalDate today) {
         Objects.requireNonNull(template, "template");
         Objects.requireNonNull(datasets, "datasets");
-        Objects.requireNonNull(clock, "clock");
+        Objects.requireNonNull(today, "today");
 
         Map<String, JsonNode> input = rawParams == null ? Map.of() : rawParams;
         List<FieldErrorItem> errors = new ArrayList<>();
@@ -106,7 +105,6 @@ public final class ParameterResolver {
         }
 
         // 2. Resolve each declared parameter in template order.
-        LocalDate todayUtc = clock.instant().atOffset(ZoneOffset.UTC).toLocalDate();
         Map<String, Object> values = new LinkedHashMap<>(template.parameters().size() * 2);
         for (Parameter param : template.parameters()) {
             String field = "parameters." + param.id();
@@ -114,7 +112,7 @@ public final class ParameterResolver {
             int beforeErrors = errors.size();
             Object resolvedValue;
             if (!input.containsKey(param.id())) {
-                resolvedValue = resolveDefault(param, valueType, todayUtc, field, errors);
+                resolvedValue = resolveDefault(param, valueType, today, field, errors);
             } else {
                 resolvedValue = parseInput(param, valueType, input.get(param.id()), field, errors);
             }
@@ -178,13 +176,13 @@ public final class ParameterResolver {
 
     // ---- defaults ----------------------------------------------------------------------------------
 
-    private static Object resolveDefault(Parameter param, ParameterValueType valueType, LocalDate todayUtc,
+    private static Object resolveDefault(Parameter param, ParameterValueType valueType, LocalDate today,
             String field, List<FieldErrorItem> errors) {
         if (param.defaultValue() == null) {
             return null;
         }
         if (param.defaultValue() instanceof RelativeDefault rel) {
-            return resolveRelative(param, rel, todayUtc, field, errors);
+            return resolveRelative(param, rel, today, field, errors);
         }
         FixedDefault fixed = (FixedDefault) param.defaultValue();
         Object value = fixed.value();

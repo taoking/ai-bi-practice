@@ -17,6 +17,7 @@ RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -q package -DskipTests \
 
 FROM eclipse-temurin:21.0.13_9-jre
 # JVM default time zone is fixed to UTC (架构 §2.8.2); a deployment-level TZ must not change query results.
+# BI_TIME_ZONE (架构 §2.8.6) is a separate setting for reports; it neither reads nor changes TZ.
 ENV TZ=UTC \
     JAVA_TOOL_OPTIONS="-Duser.timezone=UTC"
 RUN groupadd --system bi && useradd --system --gid bi bi

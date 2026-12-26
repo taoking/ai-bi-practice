@@ -2,9 +2,7 @@ package org.aibi.report.template;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.time.Clock;
-import java.time.Instant;
-import java.time.ZoneOffset;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -63,7 +61,7 @@ class ReportSamplesTest {
         assertThat(TemplateUsage.fields(template)).contains(new TemplateUsage.FieldRef(2, 202));
 
         ParameterResolver.Resolved resolved = ParameterResolver.resolve(template, DATASETS, null,
-                Clock.fixed(Instant.parse("2026-06-15T00:00:00Z"), ZoneOffset.UTC));
+                LocalDate.of(2026, 6, 15));
         assertThat(ParameterResolver.interpolateTexts(template, resolved).get("c-a1"))
                 .isEqualTo(sample.expect().get("titleWithDefaults").asString());
     }

@@ -5,10 +5,7 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.assertj.core.api.Assertions.tuple;
 
 import java.math.BigDecimal;
-import java.time.Clock;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
+import java.time.LocalDate;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -58,14 +55,14 @@ class ParameterResolverTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final Map<Long, DatasetLookup.Dataset> DATASETS = Templates.fixtureDatasets();
-    private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-06-15T08:00:00Z"), ZoneOffset.UTC);
+    private static final LocalDate TODAY = LocalDate.of(2026, 6, 15);
 
     @Test
     void rejectsUnknownParameterIds() {
         ReportTemplate tpl = new ReportTemplate(1, 1, 1, List.of(), List.of());
 
         ValidationFailedException ex = catchThrowableOfType(ValidationFailedException.class,
-                () -> ParameterResolver.resolve(tpl, DATASETS, params("{\"ghost\":\"x\"}"), FIXED_CLOCK));
+                () -> ParameterResolver.resolve(tpl, DATASETS, params("{\"ghost\":\"x\"}"), TODAY));
 
         assertThat(ex.fieldErrors()).extracting(FieldErrorItem::field, FieldErrorItem::code)
                 .containsExactly(tuple("parameters.ghost", "NOT_FOUND"));
@@ -82,14 +79,14 @@ class ParameterResolverTest {
             LAST_7_DAYS  | 2026-06-09 | 2026-06-15
             LAST_30_DAYS | 2026-05-17 | 2026-06-15
             """)
-    void resolvesAllRelativeDateRangePresetsInUtc(RelativePreset preset, String expectedStart, String expectedEnd) {
+    void resolvesAllRelativeDateRangePresets(RelativePreset preset, String expectedStart, String expectedEnd) {
         Parameter p = new Parameter("p-range", "日期", ParameterType.DATE_RANGE, null, true, null,
                 new RelativeDefault(preset));
         ReportTemplate tpl = templateWith(List.of(p),
                 List.of(new Filter(102, FilterOperator.BETWEEN, List.of(), "p-range", null)),
                 List.of(textPartsCell("c1", new ParameterPart("p-range"))));
 
-        ParameterResolver.Resolved resolved = ParameterResolver.resolve(tpl, DATASETS, null, FIXED_CLOCK);
+        ParameterResolver.Resolved resolved = ParameterResolver.resolve(tpl, DATASETS, null, TODAY);
 
         ReportQuery.Filter filter = resolved.sourceFilters().get("s1").getFirst();
         assertThat(filter.operator()).isEqualTo(FilterOperator.BETWEEN);
@@ -112,7 +109,7 @@ class ParameterResolverTest {
                 List.of(textPartsCell("c1", new ParameterPart("p-this"), new LiteralPart("/"),
                         new ParameterPart("p-last"))));
 
-        ParameterResolver.Resolved resolved = ParameterResolver.resolve(tpl, DATASETS, null, FIXED_CLOCK);
+        ParameterResolver.Resolved resolved = ParameterResolver.resolve(tpl, DATASETS, null, TODAY);
 
         List<ReportQuery.Filter> filters = resolved.sourceFilters().get("s1");
         // 2026-06 minus 4 months = 2026-02 (28 days)
@@ -142,7 +139,7 @@ class ParameterResolverTest {
 
         // Month-end clamping: 2026-03-31 minus 1 month -> 2026-02-28
         ParameterResolver.Resolved both = ParameterResolver.resolve(tpl, DATASETS,
-                params("{\"p-range\":[\"2026-03-01\",\"2026-03-31\"]}"), FIXED_CLOCK);
+                params("{\"p-range\":[\"2026-03-01\",\"2026-03-31\"]}"), TODAY);
         assertThat(both.sourceFilters().get("s1").getFirst().operator()).isEqualTo(FilterOperator.BETWEEN);
         assertThat(both.sourceFilters().get("s1").getFirst().values()).extracting(JsonNode::asString)
                 .containsExactly("2026-02-01", "2026-02-28");
@@ -150,7 +147,7 @@ class ParameterResolverTest {
 
         // Open-ended start only -> GTE, text "start 起"
         ParameterResolver.Resolved startOnly = ParameterResolver.resolve(tpl, DATASETS,
-                params("{\"p-range\":[\"2026-03-31\",null]}"), FIXED_CLOCK);
+                params("{\"p-range\":[\"2026-03-31\",null]}"), TODAY);
         assertThat(startOnly.sourceFilters().get("s1").getFirst().operator()).isEqualTo(FilterOperator.GTE);
         assertThat(startOnly.sourceFilters().get("s1").getFirst().values()).extracting(JsonNode::asString)
                 .containsExactly("2026-02-28");
@@ -158,7 +155,7 @@ class ParameterResolverTest {
 
         // Open-ended end only -> LTE, text "至 end"
         ParameterResolver.Resolved endOnly = ParameterResolver.resolve(tpl, DATASETS,
-                params("{\"p-range\":[null,\"2026-03-31\"]}"), FIXED_CLOCK);
+                params("{\"p-range\":[null,\"2026-03-31\"]}"), TODAY);
         assertThat(endOnly.sourceFilters().get("s1").getFirst().operator()).isEqualTo(FilterOperator.LTE);
         assertThat(endOnly.sourceFilters().get("s1").getFirst().values()).extracting(JsonNode::asString)
                 .containsExactly("2026-02-28");
@@ -186,7 +183,7 @@ class ParameterResolverTest {
         cleared.put("p-multi", JSON.readTree("[]"));
         cleared.put("p-range", JSON.readTree("[null,null]"));
 
-        ParameterResolver.Resolved resolved = ParameterResolver.resolve(tpl, DATASETS, cleared, FIXED_CLOCK);
+        ParameterResolver.Resolved resolved = ParameterResolver.resolve(tpl, DATASETS, cleared, TODAY);
 
         assertThat(resolved.sourceFilters().get("s1")).isEmpty();
         assertThat(text(tpl, resolved)).isEqualTo("||");
@@ -196,7 +193,7 @@ class ParameterResolverTest {
                 new FixedDefault("2026-06"));
         ReportTemplate reqTpl = templateWith(List.of(pReq), List.of(), List.of());
         ValidationFailedException ex = catchThrowableOfType(ValidationFailedException.class,
-                () -> ParameterResolver.resolve(reqTpl, DATASETS, params("{\"p-req\":null}"), FIXED_CLOCK));
+                () -> ParameterResolver.resolve(reqTpl, DATASETS, params("{\"p-req\":null}"), TODAY));
         assertThat(ex.fieldErrors()).extracting(FieldErrorItem::field, FieldErrorItem::code)
                 .containsExactly(tuple("parameters.p-req", FieldErrorItem.REQUIRED));
     }
@@ -221,7 +218,7 @@ class ParameterResolverTest {
         ValidationFailedException bad1 = catchThrowableOfType(ValidationFailedException.class,
                 () -> ParameterResolver.resolve(tpl, DATASETS, params("""
                         {"p-str": 123, "p-int": 1.5, "p-bool": "true", "p-multi": "x",
-                         "p-range": ["2026-02-30", "2026-03-01"], "p-month": "2026-13"}"""), FIXED_CLOCK));
+                         "p-range": ["2026-02-30", "2026-03-01"], "p-month": "2026-13"}"""), TODAY));
         assertThat(bad1.fieldErrors()).extracting(FieldErrorItem::field, FieldErrorItem::code).containsExactly(
                 tuple("parameters.p-str", FieldErrorItem.TYPE_MISMATCH),
                 tuple("parameters.p-int", FieldErrorItem.TYPE_MISMATCH),
@@ -234,7 +231,7 @@ class ParameterResolverTest {
         ValidationFailedException bad2 = catchThrowableOfType(ValidationFailedException.class,
                 () -> ParameterResolver.resolve(tpl, DATASETS, params("""
                         {"p-str": "a\\u0000b", "p-range": ["2026-06-30", "2026-06-01"], "p-month": "9999-06"}"""),
-                        FIXED_CLOCK));
+                        TODAY));
         assertThat(bad2.fieldErrors()).extracting(FieldErrorItem::field, FieldErrorItem::code).containsExactly(
                 tuple("parameters.p-str", FieldErrorItem.PATTERN),
                 tuple("parameters.p-range", FieldErrorItem.RANGE),
@@ -243,7 +240,7 @@ class ParameterResolverTest {
         // String > 1000 characters -> SIZE; DATE_RANGE wrong length -> SIZE
         ValidationFailedException bad3 = catchThrowableOfType(ValidationFailedException.class,
                 () -> ParameterResolver.resolve(tpl, DATASETS, params(
-                        "{\"p-str\":\"" + "a".repeat(1001) + "\",\"p-range\":[\"2026-06-01\"]}"), FIXED_CLOCK));
+                        "{\"p-str\":\"" + "a".repeat(1001) + "\",\"p-range\":[\"2026-06-01\"]}"), TODAY));
         assertThat(bad3.fieldErrors()).extracting(FieldErrorItem::field, FieldErrorItem::code).containsExactly(
                 tuple("parameters.p-str", FieldErrorItem.SIZE),
                 tuple("parameters.p-range", FieldErrorItem.SIZE));
@@ -263,32 +260,51 @@ class ParameterResolverTest {
                         new LiteralPart(" 区域="), new ParameterPart("p-multi"))));
 
         ParameterResolver.Resolved yes = ParameterResolver.resolve(tpl, DATASETS,
-                params("{\"p-bool\":true}"), FIXED_CLOCK);
+                params("{\"p-bool\":true}"), TODAY);
         assertThat(text(tpl, yes)).isEqualTo("启用=是 阈值=12.50 区域=华东、华北");
 
         ParameterResolver.Resolved no = ParameterResolver.resolve(tpl, DATASETS,
-                params("{\"p-bool\":false}"), FIXED_CLOCK);
+                params("{\"p-bool\":false}"), TODAY);
         assertThat(text(tpl, no)).isEqualTo("启用=否 阈值=12.50 区域=华东、华北");
     }
 
-    // ---- the clock's zone, more offsets, multi-select ----------------------------------------------
+    // ---- month ends and daylight saving time, more offsets, multi-select ----------------------------
 
-    /** 01:00 on July 1 in Shanghai, still June 30 in UTC. */
     @Test
-    void relativeDatesAreInUtcWhateverTheZoneOfTheClock() {
-        Clock shanghai = Clock.fixed(Instant.parse("2026-06-30T17:00:00Z"), ZoneId.of("Asia/Shanghai"));
+    void theMonthsFollowTodayOnTheFirstDayOfAMonth() {
         ReportTemplate tpl = templateWith(List.of(
-                new Parameter("p-today", "今天", ParameterType.DATE_RANGE, null, true, null,
-                        new RelativeDefault(RelativePreset.TODAY)),
-                new Parameter("p-range", "本月", ParameterType.DATE_RANGE, null, true, null,
+                new Parameter("p-this", "本月", ParameterType.DATE_RANGE, null, true, null,
                         new RelativeDefault(RelativePreset.THIS_MONTH)),
+                new Parameter("p-last", "上月", ParameterType.DATE_RANGE, null, true, null,
+                        new RelativeDefault(RelativePreset.LAST_MONTH)),
                 new Parameter("p-month", "月份", ParameterType.MONTH, null, true, null,
-                        new RelativeDefault(RelativePreset.THIS_MONTH))),
-                List.of(), List.of(textPartsCell("c1", new ParameterPart("p-today"), new LiteralPart("|"),
-                        new ParameterPart("p-range"), new LiteralPart("|"), new ParameterPart("p-month"))));
+                        new RelativeDefault(RelativePreset.THIS_MONTH)),
+                new Parameter("p-last-month", "上个月份", ParameterType.MONTH, null, true, null,
+                        new RelativeDefault(RelativePreset.LAST_MONTH))),
+                List.of(), List.of(textPartsCell("c1", new ParameterPart("p-this"), new LiteralPart("|"),
+                        new ParameterPart("p-last"), new LiteralPart("|"), new ParameterPart("p-month"),
+                        new LiteralPart("|"), new ParameterPart("p-last-month"))));
 
-        assertThat(text(tpl, ParameterResolver.resolve(tpl, DATASETS, null, shanghai)))
-                .isEqualTo("2026-06-30 ~ 2026-06-30|2026-06-01 ~ 2026-06-30|2026-06");
+        assertThat(text(tpl, ParameterResolver.resolve(tpl, DATASETS, null, LocalDate.of(2026, 7, 1))))
+                .isEqualTo("2026-07-01 ~ 2026-07-31|2026-06-01 ~ 2026-06-30|2026-07|2026-06");
+    }
+
+    /** The day after New York changed its clocks, a day of 23 or 25 hours: days are counted on the calendar. */
+    @ParameterizedTest
+    @CsvSource({
+            "2026-03-09, 2026-03-08, 2026-03-03",
+            "2026-11-02, 2026-11-01, 2026-10-27"})
+    void daysAreCountedOnTheCalendarAfterAClockChange(LocalDate today, String yesterday, String weekStart) {
+        ReportTemplate tpl = templateWith(List.of(
+                new Parameter("p-yesterday", "昨天", ParameterType.DATE_RANGE, null, true, null,
+                        new RelativeDefault(RelativePreset.YESTERDAY)),
+                new Parameter("p-week", "最近 7 天", ParameterType.DATE_RANGE, null, true, null,
+                        new RelativeDefault(RelativePreset.LAST_7_DAYS))),
+                List.of(), List.of(textPartsCell("c1", new ParameterPart("p-yesterday"), new LiteralPart("|"),
+                        new ParameterPart("p-week"))));
+
+        assertThat(text(tpl, ParameterResolver.resolve(tpl, DATASETS, null, today)))
+                .isEqualTo(yesterday + " ~ " + yesterday + "|" + weekStart + " ~ " + today);
     }
 
     @ParameterizedTest
@@ -302,7 +318,7 @@ class ParameterResolverTest {
     void dateRangeOffsetsByDayAndYear(DateOffsetUnit unit, int amount, String start, String end, String expectedStart,
             String expectedEnd) {
         ReportQuery.Filter filter = ParameterResolver.resolve(rangeTemplate(unit, amount), DATASETS,
-                params("{\"p-range\":[\"" + start + "\",\"" + end + "\"]}"), FIXED_CLOCK).sourceFilters().get("s1")
+                params("{\"p-range\":[\"" + start + "\",\"" + end + "\"]}"), TODAY).sourceFilters().get("s1")
                 .getFirst();
 
         assertThat(filter.operator()).isEqualTo(FilterOperator.BETWEEN);
@@ -320,7 +336,7 @@ class ParameterResolverTest {
     void refusesDateRangeOffsetsBeyondTheSupportedYears(DateOffsetUnit unit, int amount, String start, String end) {
         ValidationFailedException refused = catchThrowableOfType(ValidationFailedException.class,
                 () -> ParameterResolver.resolve(rangeTemplate(unit, amount), DATASETS,
-                        params("{\"p-range\":[" + start + "," + end + "]}"), FIXED_CLOCK));
+                        params("{\"p-range\":[" + start + "," + end + "]}"), TODAY));
 
         assertThat(refused).isNotNull();
         assertThat(refused.fieldErrors()).extracting(FieldErrorItem::field, FieldErrorItem::code)
@@ -376,7 +392,7 @@ class ParameterResolverTest {
     }
 
     private static List<ReportQuery.Filter> filters(ReportTemplate tpl, String value) {
-        return ParameterResolver.resolve(tpl, DATASETS, params("{\"p1\":" + value + "}"), FIXED_CLOCK).sourceFilters()
+        return ParameterResolver.resolve(tpl, DATASETS, params("{\"p1\":" + value + "}"), TODAY).sourceFilters()
                 .get("s1");
     }
 
@@ -457,7 +473,7 @@ class ParameterResolverTest {
     void resolvedLeavesValuesOutOfToString() {
         ReportTemplate tpl = selectTemplate(ParameterType.SINGLE_SELECT, FilterOperator.EQ);
 
-        assertThat(ParameterResolver.resolve(tpl, DATASETS, params("{\"p1\":\"机密客户\"}"), FIXED_CLOCK).toString())
+        assertThat(ParameterResolver.resolve(tpl, DATASETS, params("{\"p1\":\"机密客户\"}"), TODAY).toString())
                 .doesNotContain("机密客户").contains("p1").contains("fieldId=104");
     }
 

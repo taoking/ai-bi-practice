@@ -15,6 +15,7 @@ import type {
 } from '../api/types'
 import { MAX_LIST_VALUES, MAX_STRING_VALUE_LENGTH } from '../spec/rules'
 import { inexactNumberMessage, isNumericLiteral, isUnsafeInteger, parseExactNumber } from '../utils/exactNumber'
+import type { CalendarDay } from '../utils/serverTimeZone'
 
 /** One parameter's value as sent to the backend; `null` or `[]` = no value. */
 export type ReportParameterValue = ReportParameterValues[string]
@@ -73,43 +74,49 @@ function isValidDate(value: unknown): value is string {
   return y >= 1 && date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d
 }
 
-/** `YYYY-MM-DD` of a UTC day. `month` is zero-based and may overflow, like `Date.UTC`. */
-function utcDate(year: number, month: number, day: number): string {
+/**
+ * `YYYY-MM-DD` of a calendar day. `month` is zero-based and may overflow, like `Date.UTC`, which only serves as a
+ * calendar here: no time zone is involved, so there are no DST days.
+ */
+function isoDate(year: number, month: number, day: number): string {
   return new Date(Date.UTC(year, month, day)).toISOString().slice(0, 10)
 }
 
-/** Same rules as the backend's `ParameterResolver.resolveRelative`: everything counts from the UTC date of `now`. */
+/**
+ * Same rules as the backend's `ParameterResolver.resolveRelative`. `today` is the date in the server's time zone,
+ * see `calendarDay`.
+ */
 export function resolveRelativePreset(
   type: ReportParameterType,
   preset: ReportRelativePreset,
-  now: Date,
+  today: CalendarDay,
 ): ReportParameterValue {
-  const y = now.getUTCFullYear()
-  const m = now.getUTCMonth()
-  const d = now.getUTCDate()
+  const y = today.year
+  const m = today.month - 1
+  const d = today.day
   if (type === 'MONTH') {
-    if (preset === 'THIS_MONTH') return utcDate(y, m, 1).slice(0, 7)
-    if (preset === 'LAST_MONTH') return utcDate(y, m - 1, 1).slice(0, 7)
+    if (preset === 'THIS_MONTH') return isoDate(y, m, 1).slice(0, 7)
+    if (preset === 'LAST_MONTH') return isoDate(y, m - 1, 1).slice(0, 7)
     return null
   }
   if (type !== 'DATE_RANGE') return null
   switch (preset) {
     case 'TODAY':
-      return [utcDate(y, m, d), utcDate(y, m, d)]
+      return [isoDate(y, m, d), isoDate(y, m, d)]
     case 'YESTERDAY':
-      return [utcDate(y, m, d - 1), utcDate(y, m, d - 1)]
+      return [isoDate(y, m, d - 1), isoDate(y, m, d - 1)]
     case 'THIS_MONTH':
-      return [utcDate(y, m, 1), utcDate(y, m + 1, 0)]
+      return [isoDate(y, m, 1), isoDate(y, m + 1, 0)]
     case 'LAST_MONTH':
-      return [utcDate(y, m - 1, 1), utcDate(y, m, 0)]
+      return [isoDate(y, m - 1, 1), isoDate(y, m, 0)]
     case 'THIS_YEAR':
-      return [utcDate(y, 0, 1), utcDate(y, 11, 31)]
+      return [isoDate(y, 0, 1), isoDate(y, 11, 31)]
     case 'LAST_YEAR':
-      return [utcDate(y - 1, 0, 1), utcDate(y - 1, 11, 31)]
+      return [isoDate(y - 1, 0, 1), isoDate(y - 1, 11, 31)]
     case 'LAST_7_DAYS':
-      return [utcDate(y, m, d - 6), utcDate(y, m, d)]
+      return [isoDate(y, m, d - 6), isoDate(y, m, d)]
     case 'LAST_30_DAYS':
-      return [utcDate(y, m, d - 29), utcDate(y, m, d)]
+      return [isoDate(y, m, d - 29), isoDate(y, m, d)]
     default:
       return null
   }
@@ -118,10 +125,10 @@ export function resolveRelativePreset(
 export function resolveDefault(
   type: ReportParameterType,
   defaultValue: ReportParameterDefault | undefined,
-  now: Date,
+  today: CalendarDay,
 ): ReportParameterValue {
   if (!defaultValue) return null
-  if (defaultValue.mode === 'RELATIVE') return resolveRelativePreset(type, defaultValue.preset, now)
+  if (defaultValue.mode === 'RELATIVE') return resolveRelativePreset(type, defaultValue.preset, today)
   return defaultValue.value
 }
 
@@ -135,10 +142,10 @@ export function isEmptyParameterValue(value: ReportParameterValue | undefined): 
 export function effectiveValue(
   param: Pick<ReportParameterSummary, 'id' | 'type' | 'defaultValue'>,
   overrides: ReportParameterValues,
-  now: Date,
+  today: CalendarDay,
 ): ReportParameterValue {
   if (Object.hasOwn(overrides, param.id)) return overrides[param.id]
-  return resolveDefault(param.type, param.defaultValue, now)
+  return resolveDefault(param.type, param.defaultValue, today)
 }
 
 /**

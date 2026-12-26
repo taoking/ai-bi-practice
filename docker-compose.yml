@@ -32,6 +32,8 @@ services:
       BI_DB_USERNAME: ${METADB_APP_USER:-bi_app}
       BI_DB_PASSWORD: ${METADB_APP_PASSWORD:?METADB_APP_PASSWORD is required}
       BI_ENCRYPTION_KEY: ${BI_ENCRYPTION_KEY:?BI_ENCRYPTION_KEY is required (openssl rand -base64 32)}
+      # The container cannot see the host's time zone, so it is required (架构 §2.8.6). Not TZ: that stays UTC.
+      BI_TIME_ZONE: ${BI_TIME_ZONE:?BI_TIME_ZONE is required (IANA time zone of the server, e.g. Asia/Shanghai; see .env.example)}
       BI_ADMIN_USERNAME: ${BI_ADMIN_USERNAME:-}
       BI_ADMIN_PASSWORD: ${BI_ADMIN_PASSWORD:-}
       BI_SESSION_IDLE_MINUTES: ${BI_SESSION_IDLE_MINUTES:-30}

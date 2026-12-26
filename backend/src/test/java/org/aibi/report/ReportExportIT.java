@@ -10,7 +10,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -210,8 +214,12 @@ class ReportExportIT extends SalesReportHttp {
                 .toList())).isEqualTo(merges);
         // One empty row, then the query time, which is that of this request and not of the page.
         assertThat((Object) sheet.getRow(rowCount)).isNull();
-        assertThat(sheet.getRow(rowCount + 1).getCell(0).getStringCellValue())
-                .matches("取数时间：\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d UTC");
+        String queryTime = sheet.getRow(rowCount + 1).getCell(0).getStringCellValue();
+        assertThat(queryTime).matches(
+                "取数时间：\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d（Asia/Shanghai，UTC\\+08:00）");
+        // The time is in the zone it names, not only labelled so.
+        assertThat(LocalDateTime.parse(queryTime.substring(5, 24).replace(' ', 'T')).toInstant(ZoneOffset.ofHours(8)))
+                .isCloseTo(Instant.now(), within(5, ChronoUnit.MINUTES));
         assertThat(sheet.getLastRowNum()).isEqualTo(rowCount + 1);
     }
 

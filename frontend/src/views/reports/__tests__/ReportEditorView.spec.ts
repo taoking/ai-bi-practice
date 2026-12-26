@@ -1445,6 +1445,29 @@ describe('ReportEditorView: report parameters (#565)', () => {
     expect(api.previewReport.mock.calls[1][0].parameters).toEqual({ 'p-month': '2026-06', 'p-region': null })
   })
 
+  it.each([
+    ['Pacific/Kiritimati', '2026-07', false],
+    ['Pacific/Pago_Pago', '2026-06', false],
+    ['Mars/Olympus', '2026-06', true], // unknown to the browser: UTC, and a note
+  ])('the preview prefills relative defaults in the server time zone %s', async (serverTimeZone, month, note) => {
+    vi.useFakeTimers({ now: new Date('2026-06-30T17:00:00Z'), toFake: ['Date'] })
+    try {
+      const detail = parameterDetail()
+      detail.template.parameters = PARAMETERS.map((p) =>
+        p.id === 'p-month' ? { ...p, defaultValue: { mode: 'RELATIVE', preset: 'THIS_MONTH' } } : p,
+      )
+      api.getReportTemplate.mockResolvedValue(detail)
+      await mountRoute('/reports/21/edit', { ...currentUsers.EDITOR, serverTimeZone })
+      await wrapper.get('[data-test="preview"]').trigger('click')
+      await flushPromises()
+      expect(bar().props('values')).toMatchObject({ 'p-month': month })
+      expect(bar().find('[data-test="param-time-zone-note"]').exists()).toBe(note)
+      expect(api.previewReport.mock.calls[0][0]).not.toHaveProperty('parameters')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a cancelled preview does not pass the old result off as made with the new values', async () => {
     await mountRoute('/reports/21/edit')
     await wrapper.get('[data-test="preview"]').trigger('click')

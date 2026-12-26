@@ -11,6 +11,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumMap;
@@ -76,7 +78,10 @@ class ReportRenderIT extends SalesReportHttp {
         assertThat(result.get("rowCount").asInt()).isEqualTo(150);
         assertThat(result.get("columnCount").asInt()).isEqualTo(5);
         assertThat(result.get("notices")).isEmpty();
-        assertThat(result.get("generatedAt").asString()).isNotBlank();
+        // UTC, although BI_TIME_ZONE is Asia/Shanghai here (架构 §2.8.6).
+        String generatedAt = result.get("generatedAt").asString();
+        assertThat(generatedAt).endsWith("Z");
+        assertThat(Instant.parse(generatedAt)).isCloseTo(Instant.now(), within(5, ChronoUnit.MINUTES));
 
         Map<String, JsonNode> byPos = indexCells(result);
         assertNoOverlapAndOrdered(result);

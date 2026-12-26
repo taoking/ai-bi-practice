@@ -44,6 +44,15 @@ export const LIMITS = {
   failuresPerIp: Number(required('BI_LOGIN_MAX_FAILURES_PER_IP')),
 }
 
+/** `BI_TIME_ZONE` of the stack, on purpose not the zone of the browsers (see .env.e2e). */
+export const SERVER_TIME_ZONE = required('BI_TIME_ZONE')
+
+/** `YYYY-MM-DD` on the server at that moment (架构 §2.8.6). */
+export function serverDay(at = new Date()): string {
+  // Swedish writes dates like ISO 8601.
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: SERVER_TIME_ZONE, dateStyle: 'short' }).format(at)
+}
+
 export const METADB = {
   db: required('METADB_DB'),
   appUser: required('METADB_APP_USER'),

@@ -7,6 +7,8 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.List;
 
@@ -50,7 +52,7 @@ class ReportExportAdapterTest {
                 List.of(new ReportResult.Notice("A", "第一条提示"), new ReportResult.Notice("B", "第二条提示")),
                 GENERATED_AT);
 
-        TabularSheet sheet = ReportExportAdapter.toSheet("月报", result);
+        TabularSheet sheet = ReportExportAdapter.toSheet("月报", result, ZoneId.of("Asia/Shanghai"));
 
         assertThat(sheet).isEqualTo(new TabularSheet("月报", 4, 3, Arrays.asList(120, null, 80),
                 List.of(new TabularCell(1, 1, "标题",
@@ -62,7 +64,23 @@ class ReportExportAdapterTest {
                         new TabularCell(4, 2, null, new TabularCellStyle(DataType.INTEGER, null,
                                 TabularNumberFormat.integer(false), null))),
                 List.of(new TabularMerge(1, 1, 1, 3), new TabularMerge(2, 4, 1, 1), new TabularMerge(2, 3, 2, 3)),
-                List.of("取数时间：2026-12-25 16:05:09 UTC", "第一条提示", "第二条提示")));
+                List.of("取数时间：2026-12-26 00:05:09（Asia/Shanghai，UTC+08:00）", "第一条提示", "第二条提示")));
+    }
+
+    /** The last two are the hour that comes twice when daylight saving time ends. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            2026-06-30T17:00:00Z | Asia/Shanghai    | 2026-07-01 01:00:00（Asia/Shanghai，UTC+08:00）
+            2026-06-30T17:00:00Z | UTC              | 2026-06-30 17:00:00（UTC，UTC+00:00）
+            2026-06-30T17:00:00Z | Etc/GMT-8        | 2026-07-01 01:00:00（Etc/GMT-8，UTC+08:00）
+            2026-11-01T05:30:00Z | America/New_York | 2026-11-01 01:30:00（America/New_York，UTC-04:00）
+            2026-11-01T06:30:00Z | America/New_York | 2026-11-01 01:30:00（America/New_York，UTC-05:00）
+            """)
+    void theFooterHasTheQueryTimeInTheGivenZoneAndNamesIt(Instant generatedAt, String zone, String expected) {
+        ReportResult result = new ReportResult(1, 1, List.of(), List.of(), List.of(), generatedAt);
+
+        assertThat(ReportExportAdapter.toSheet("x", result, ZoneId.of(zone)).footerLines())
+                .containsExactly("取数时间：" + expected);
     }
 
     /** The enums of {@code export} are its own; a value added on this side only would fail an export. */
@@ -86,7 +104,7 @@ class ReportExportAdapterTest {
         ReportResult result = new ReportResult(1, 1, List.of(new ReportResult.Cell(1, 1, null, null, null, 0)),
                 List.of(new ReportResult.Style(type, null)), List.of(), GENERATED_AT);
 
-        TabularSheet sheet = ReportExportAdapter.toSheet("x", result);
+        TabularSheet sheet = ReportExportAdapter.toSheet("x", result, ZoneOffset.UTC);
 
         assertThat(sheet.cells()).containsExactly(new TabularCell(1, 1, null, TabularCellStyle.of(type)));
         assertThat(sheet.columnWidthsPx()).isNull();

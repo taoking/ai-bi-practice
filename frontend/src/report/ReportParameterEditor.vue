@@ -14,8 +14,10 @@ import type {
 } from '../api/types'
 import ErrorNotice from '../components/common/ErrorNotice.vue'
 import NotGrantedNotice from '../components/common/NotGrantedNotice.vue'
+import { useAuthStore } from '../stores/auth'
 import { GRANTED_ONLY_NOTICE } from '../utils/datasourceAccess'
 import { DATA_TYPE_LABELS } from '../utils/format'
+import { calendarDay, isKnownTimeZone } from '../utils/serverTimeZone'
 import {
   allowedValueTypes,
   effectiveValueType,
@@ -57,6 +59,8 @@ const emit = defineEmits<{
   remove: []
   'load-dataset': [datasetId: number, force: boolean]
 }>()
+
+const auth = useAuthStore()
 
 const fieldsLookup: DatasetFieldsLookup = (datasetId) => props.datasetsById.get(datasetId)?.fields
 
@@ -191,7 +195,11 @@ const fixedError = computed(
 )
 
 function presetHint(preset: ReportRelativePreset): string {
-  return formatParameterValue(resolveRelativePreset(props.parameter.type, preset, new Date()))
+  const timeZone = auth.serverTimeZone
+  const rule = `按服务器时区（${timeZone}）计算`
+  if (!isKnownTimeZone(timeZone)) return rule
+  const value = resolveRelativePreset(props.parameter.type, preset, calendarDay(timeZone, new Date()))
+  return `${rule}，现在是 ${formatParameterValue(value)}`
 }
 
 function onDefaultModeChange(mode: DefaultMode): void {
@@ -489,7 +497,7 @@ const candidateLoader = computed(() => {
       <span
         class="param-editor__hint"
         data-test="parameter-default-preset-hint"
-      >按 UTC 日期计算，现在是 {{ presetHint(relativePreset) }}</span>
+      >{{ presetHint(relativePreset) }}</span>
     </template>
   </li>
 </template>

@@ -408,7 +408,7 @@ watch(
 const previewParameterList = computed(() =>
   parametersOf(template.value).map((p) => toParameterSummary(p, fieldsLookup)),
 )
-const previewParams = useReportParameters(() => previewParameterList.value)
+const previewParams = useReportParameters(() => previewParameterList.value, () => auth.serverTimeZone)
 /** `requestKey` of the shown preview, and of the one under way: a cancelled one leaves the former as it was. */
 const previewResultKey = ref<string | null>(null)
 const previewPendingKey = ref<string | null>(null)
@@ -1450,6 +1450,7 @@ function openView(): void {
               <report-parameter-bar
                 :parameters="previewParameterList"
                 :values="previewParams.values.value"
+                :time-zone-note="previewParams.timeZoneNote.value"
                 :errors="previewParams.errors.value"
                 :load-candidates="loadPreviewCandidates"
                 :candidate-key="previewCandidateKey"

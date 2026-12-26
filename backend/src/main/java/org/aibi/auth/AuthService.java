@@ -13,6 +13,7 @@ import org.aibi.common.audit.AuditEvent;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.CurrentUser;
+import org.aibi.common.time.ServerTimeZone;
 import org.aibi.user.api.LoginCheck;
 import org.aibi.user.api.UserDirectory;
 import org.aibi.user.api.UserProfile;
@@ -63,6 +64,7 @@ class AuthService {
     private final LoginRateLimiter rateLimiter;
     private final LoginAudit audit;
     private final Clock clock;
+    private final ServerTimeZone serverTimeZone;
     private final AuthenticationManager authenticationManager;
     private final SessionAuthenticationStrategy sessionStrategy;
     private final SecurityContextRepository contextRepository = new HttpSessionSecurityContextRepository();
@@ -70,12 +72,14 @@ class AuthService {
     private final List<LogoutHandler> logoutHandlers;
 
     AuthService(UserDirectory users, LoginRateLimiter rateLimiter, LoginAudit audit, CsrfTokenRepository csrfTokens,
-            Clock clock, @Value("${server.servlet.session.cookie.name}") String sessionCookieName,
+            Clock clock, ServerTimeZone serverTimeZone,
+            @Value("${server.servlet.session.cookie.name}") String sessionCookieName,
             @Value("${server.servlet.session.cookie.secure:false}") boolean secureCookies) {
         this.users = users;
         this.rateLimiter = rateLimiter;
         this.audit = audit;
         this.clock = clock;
+        this.serverTimeZone = serverTimeZone;
         this.authenticationManager = new ProviderManager(new DirectoryAuthenticationProvider(users));
         this.sessionStrategy = new CompositeSessionAuthenticationStrategy(List.of(
                 new ChangeSessionIdAuthenticationStrategy(),
@@ -138,7 +142,7 @@ class AuthService {
         contextRepository.saveContext(context, request, response);
         log.info("auth.login_succeeded userId={} ip={}", principal.userId(), ip);
         audit.succeeded(accepted.user());
-        return CurrentUserResponse.of(accepted.user());
+        return CurrentUserResponse.of(accepted.user(), serverTimeZone);
     }
 
     /** {@code POST /api/auth/logout}: invalidates the session, clears the session and CSRF cookies. */
@@ -155,7 +159,7 @@ class AuthService {
 
     /** {@code GET /api/auth/me}: the profile with the role from the database. */
     CurrentUserResponse currentUser(CurrentUser user) {
-        return users.findProfile(user.id()).map(CurrentUserResponse::of)
+        return users.findProfile(user.id()).map(profile -> CurrentUserResponse.of(profile, serverTimeZone))
                 // Deleted between UserReloadFilter and this read.
                 .orElseThrow(() -> new ApiException(ErrorCode.UNAUTHENTICATED));
     }

@@ -86,6 +86,7 @@ E2E_PIVOT_SAMPLES=40 npm test -- --project=chromium tests/pivot.spec.ts --grep "
 
 - 期望值由 `expectedT1()`、`expectedT2()` 等在 `sample-pg` 里另跑 SQL 得到，不从报表接口取。三库数据相同由 `sample-data/verify.py` 保证，所以 MySQL、MariaDB 的报表也和它比。
 - `readT1()`、`readT2()` 把页面表格或文件还原成数据，顺带核对版式（表头、合并、“小计”“总计”的位置、空城市在最后）。中文的排序三库不同，所以按城市、区域的名字比，不比顺序。
+- `.env.e2e` 的 `BI_TIME_ZONE` 故意设为 `Pacific/Kiritimati`（UTC+14），不要改成上海：浏览器默认就是上海（`playwright.config.ts`），页面误用浏览器时区也看不出来。`report-time-zone.spec.ts` 的浏览器再设为 `Pacific/Pago_Pago`（UTC-11），两边任何时刻日期都不同。服务器上的日期用 `support/env.ts` 的 `serverDay()` 算（#582）。误用 UTC 时只有 UTC 10:00～24:00 之间日期不同，其余时间靠前后端单测发现。
 - 解析 `.xlsx` 只用 `fflate`（解压）和 `fast-xml-parser`。不用 ExcelJS：它读不出 `quotePrefix`，最近的正式版还是 2023 年的 4.4.0。
 
 ## 安全规则（`scripts/env.sh`）

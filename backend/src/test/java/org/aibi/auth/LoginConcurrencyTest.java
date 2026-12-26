@@ -3,6 +3,7 @@ package org.aibi.auth;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -16,6 +17,7 @@ import java.util.function.IntFunction;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.time.ServerTimeZone;
 import org.aibi.support.MutableClock;
 import org.aibi.user.api.AuthInfo;
 import org.aibi.user.api.LockedUser;
@@ -42,7 +44,7 @@ class LoginConcurrencyTest {
     private final LoginProperties limits = new LoginProperties(3, 4, 15);
     private final AuthService auth = new AuthService(users, new LoginRateLimiter(limits, clock),
             new LoginAudit(new RecordingAuditRecorder(), limits, clock), SecurityConfig.csrfTokenRepository(false), clock,
-            "BI_SESSION", false);
+            new ServerTimeZone(ZoneId.of("Asia/Shanghai")), "BI_SESSION", false);
     private final ExecutorService pool = Executors.newFixedThreadPool(REQUESTS);
 
     @AfterEach

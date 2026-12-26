@@ -550,12 +550,13 @@ describe('ReportView: parameters (#565)', () => {
     expect(wrapper.find('[data-test="report-parameter-bar"]').exists()).toBe(false)
   })
 
-  it('shows the defaults (UTC) and leaves them out of the request; sends changes, and null / [] for cleared ones', async () => {
-    vi.useFakeTimers({ now: new Date('2026-06-30T23:30:00Z'), toFake: ['Date'] })
+  it('shows the defaults (server time zone) and leaves them out of the request; sends changes, and null / [] for cleared ones', async () => {
+    vi.useFakeTimers({ now: new Date('2026-06-30T17:00:00Z'), toFake: ['Date'] })
     try {
       api.getReport.mockResolvedValue(withParameters(MONTH, REGION))
       await mountView(22, currentUsers.VIEWER)
-      expect(bar().props('values')).toEqual({ 'p-month': '2026-05', 'p-region': ['华东'] })
+      expect(bar().props('values')).toEqual({ 'p-month': '2026-06', 'p-region': ['华东'] })
+      expect(bar().find('[data-test="param-time-zone-note"]').exists()).toBe(false)
       expect(api.renderReport).toHaveBeenLastCalledWith(22, {}, expect.any(AbortSignal))
 
       bar().vm.$emit('change', 'p-region', [])
@@ -581,6 +582,42 @@ describe('ReportView: parameters (#565)', () => {
       await bar().get('[data-test="param-query"]').trigger('click')
       await flushPromises()
       expect(api.renderReport).toHaveBeenLastCalledWith(22, {}, expect.any(AbortSignal))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ['Pacific/Kiritimati', '2026-06'],
+    ['Pacific/Pago_Pago', '2026-05'],
+  ])('counts relative defaults in the server time zone %s, not the browser zone', async (serverTimeZone, month) => {
+    vi.useFakeTimers({ now: new Date('2026-06-30T17:00:00Z'), toFake: ['Date'] })
+    try {
+      api.getReport.mockResolvedValue(withParameters(MONTH))
+      await mountView(22, { ...currentUsers.VIEWER, serverTimeZone })
+      expect(bar().props('values')).toEqual({ 'p-month': month })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a server time zone the browser does not know: prefills in UTC, says so, and still queries', async () => {
+    vi.useFakeTimers({ now: new Date('2026-06-30T17:00:00Z'), toFake: ['Date'] })
+    try {
+      const user = { ...currentUsers.VIEWER, serverTimeZone: 'Mars/Olympus' }
+      api.getReport.mockResolvedValue(withParameters(MONTH))
+      await mountView(22, user)
+      expect(bar().props('values')).toEqual({ 'p-month': '2026-05' })
+      expect(bar().get('[data-test="param-time-zone-note"]').text()).toBe(
+        '浏览器不认识服务器时区 Mars/Olympus，相对日期按 UTC 预填，查询和导出仍按服务器时区',
+      )
+      expect(api.renderReport).toHaveBeenLastCalledWith(22, {}, expect.any(AbortSignal))
+
+      // Nothing relative, nothing to explain.
+      wrapper.unmount()
+      api.getReport.mockResolvedValue(withParameters(REGION))
+      await mountView(22, user)
+      expect(bar().find('[data-test="param-time-zone-note"]').exists()).toBe(false)
     } finally {
       vi.useRealTimers()
     }

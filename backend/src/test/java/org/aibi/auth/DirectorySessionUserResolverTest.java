@@ -6,12 +6,14 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.Optional;
 
 import jakarta.servlet.http.HttpSession;
 
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.Role;
+import org.aibi.common.time.ServerTimeZone;
 import org.aibi.support.MutableClock;
 import org.aibi.user.api.AuthInfo;
 import org.aibi.user.api.LoginCheck;
@@ -79,12 +81,12 @@ class DirectorySessionUserResolverTest {
         MutableClock clock = new MutableClock(Instant.parse("2026-12-01T08:00:00Z"));
         AuthService auth = new AuthService(users, new LoginRateLimiter(limits, clock),
                 new LoginAudit(new RecordingAuditRecorder(), limits, clock), SecurityConfig.csrfTokenRepository(false),
-                clock, "BI_SESSION", false);
+                clock, new ServerTimeZone(ZoneId.of("Asia/Shanghai")), "BI_SESSION", false);
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/auth/login");
 
         CurrentUserResponse response = auth.login(new LoginRequest("alice", "Alice-pass-1"), request, new MockHttpServletResponse());
 
-        assertThat(response).isEqualTo(new CurrentUserResponse(7, "alice", "Alice", Role.EDITOR));
+        assertThat(response).isEqualTo(new CurrentUserResponse(7, "alice", "Alice", Role.EDITOR, "Asia/Shanghai"));
         SessionPrincipal stored = storedPrincipal(request.getSession(false));
         assertThat(stored.userId()).isEqualTo(7);
         assertThat(stored.sessionEpoch()).isZero();

@@ -4,6 +4,7 @@
 import { XMLParser } from 'fast-xml-parser'
 import { strFromU8, unzipSync } from 'fflate'
 import { expect } from '@playwright/test'
+import { SERVER_TIME_ZONE, serverDay } from './env'
 import { columnName, type RenderedReportTable, tableOf } from './report'
 
 export interface XlsxCell {
@@ -138,6 +139,8 @@ export interface ExportedReport {
   footer: string[]
   /** From the footer. */
   generatedAt: Date
+  /** Its date as written in the footer, in the zone of the server. */
+  generatedDay: string
 }
 
 /** Splits the file into the report, which starts at A1, and the lines after the blank row below it (PRD US-97). */
@@ -151,8 +154,11 @@ export function readExport(file: Uint8Array): ExportedReport {
   const footer = cells.filter((c) => c.row >= start)
   for (const cell of footer) expect(cell, 'footer line').toMatchObject({ column: 1, type: 'text' })
 
-  const [, day, time] = /^取数时间：(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) UTC$/.exec(String(first!.value)) ?? []
-  expect(day, `query time with its time zone: ${first!.value}`).toBeTruthy()
+  const [, day, time, zone, offset] =
+    /^取数时间：(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)（([^，]+)，UTC([+-]\d\d:\d\d)）$/.exec(String(first!.value)) ?? []
+  expect(zone, `query time with the time zone of the server: ${first!.value}`).toBe(SERVER_TIME_ZONE)
+  const generatedAt = new Date(`${day}T${time}${offset}`)
+  expect(serverDay(generatedAt), `date and offset belong to that zone: ${first!.value}`).toBe(day)
 
   const spans = new Map(
     sheet.merges.map((ref) => {
@@ -167,7 +173,7 @@ export function readExport(file: Uint8Array): ExportedReport {
     ...(spans.get(`${c.row}:${c.column}`) ?? { rowSpan: 1, colSpan: 1 }),
     text: c.value === null ? '' : c.type === 'number' && c.format === 'yyyy-mm-dd' ? isoDate(c.value as number) : String(c.value),
   })))
-  return { sheet, table, footer: footer.map((c) => String(c.value)), generatedAt: new Date(`${day}T${time}Z`) }
+  return { sheet, table, footer: footer.map((c) => String(c.value)), generatedAt, generatedDay: day }
 }
 
 export function xlsxCell(sheet: XlsxSheet, row: number, column: number): XlsxCell {
