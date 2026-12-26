@@ -14,8 +14,8 @@ import tools.jackson.core.StreamWriteFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The form a template is stored in (数据模型 §3.15): defaults written out, parameter and source names trimmed, cells by
- * row and column. Default parents stay {@code AUTO}, they change with the template. Empty lists are filled in by the
+ * The form a template is stored in (数据模型 §3.15): defaults written out, parameter and source names and formulas trimmed,
+ * cells by row and column. Default parents stay {@code AUTO}, they change with the template. Empty lists are filled in by the
  * parser already. What came after Sprint 1 is left out where it says nothing, see {@link ReportTemplate}.
  */
 public final class TemplateNormalizer {
@@ -75,6 +75,8 @@ public final class TemplateNormalizer {
         ReportTemplate.Content content = cell.content();
         if (content instanceof ReportTemplate.Group group && group.direction() == null) {
             content = new ReportTemplate.Group(group.sourceId(), group.fieldId(), group.timeGrain(), SortDirection.ASC);
+        } else if (content instanceof ReportTemplate.Formula formula) {
+            content = new ReportTemplate.Formula(formula.expression().strip());
         }
         return new ReportTemplate.Cell(cell.id(), cell.row(), cell.column(), normalizeSpan(cell.rowSpan()),
                 normalizeSpan(cell.columnSpan()), cell.expand(), leftParent, upParent, normalize(cell.style()), content);

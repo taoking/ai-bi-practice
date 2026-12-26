@@ -224,7 +224,10 @@ class TemplateParserTest {
             'expand':'DOWN'                                                                              | content
             'content':[]                                                                                 | content
             'content':{'text':'x'}                                                                       | content.type
-            'content':{'type':'FORMULA','formula':'1'}                                                   | content.type
+            'content':{'type':'CHART','text':'x'}                                                        | content.type
+            'content':{'type':'FORMULA'}                                                                 | content.expression
+            'content':{'type':'FORMULA','expression':1}                                                  | content.expression
+            'content':{'type':'FORMULA','expression':'1','sourceId':'s1'}                                | content.sourceId
             'content':{'type':'text','text':'x'}                                                         | content.type
             'content':{'type':'TEXT'}                                                                    | content.text
             'content':{'type':'TEXT','text':1}                                                           | content.text
@@ -247,6 +250,55 @@ class TemplateParserTest {
         assertThat(onlyProblem(Templates.withCells("{'id':'c1','row':2,'column':3," + rest + "}")))
                 .extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::cellId)
                 .containsExactly("cells[0]." + path, INVALID_STRUCTURE, "c1");
+    }
+
+    private static ObjectNode withFormula(String expression) {
+        ObjectNode template = Templates.withCells("{'id':'f','row':2,'column':3,'content':{'type':'FORMULA'}},"
+                + cell("later", 1, 1));
+        ((ObjectNode) template.at("/cells/0/content")).put("expression", expression);
+        return template;
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            1 +                    | FORMULA_SYNTAX
+            ``                     | FORMULA_SYNTAX
+            {gone} + {later} +     | FORMULA_SYNTAX
+            {later} + {gone}       | REFERENCE_NOT_FOUND
+            RUNNING({later},{gone})| REFERENCE_NOT_FOUND
+            """)
+    void aFormulaIsReadFirstAndThenItsReferencesAreLookedUp(String expression, ReportInvalidReason reason) {
+        assertThat(onlyProblem(withFormula(expression)))
+                .extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::cellId)
+                .containsExactly("cells[0].content.expression", reason, "f");
+        TemplateParser.parse(withFormula("{later} + 1"));
+    }
+
+    /** The position is that of the name in the user interface: A1 has two characters, a deleted cell keeps its ID. */
+    @Test
+    void theMessageOfAMissingReferenceSaysWhere() {
+        assertThat(onlyProblem(withFormula("{later} + {gone}")).message())
+                .isEqualTo("C2 的公式第 6 个字符处引用的格子不存在，可能已经删掉了，请重新选择");
+        assertThat(onlyProblem(withFormula("{later} + {gone} + ?")).message()).contains("第 15 个字符");
+    }
+
+    /** Which cell has the missing ID is not known, and it may be this one. */
+    @Test
+    void aMissingReferenceIsNotToldWhileAnotherCellHasNoReadableId() {
+        ObjectNode template = withFormula("{gone}");
+        ((ObjectNode) template.at("/cells/1")).remove("id");
+
+        assertThat(onlyProblem(template)).extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly("cells[1].id", INVALID_STRUCTURE);
+    }
+
+    @Test
+    void aFormulaWithANulCharacterOrOfAHugeSizeIsNoStructure() {
+        assertThat(onlyProblem(withFormula("\"a\u0000")).reason()).isEqualTo(INVALID_STRUCTURE);
+        assertThat(onlyProblem(withFormula("1".repeat(TemplateParser.MAX_EXPRESSION_LENGTH + 1))).reason())
+                .isEqualTo(INVALID_STRUCTURE);
+        assertThat(onlyProblem(withFormula("1".repeat(TemplateParser.MAX_EXPRESSION_LENGTH))).reason())
+                .isEqualTo(ReportInvalidReason.FORMULA_SYNTAX);
     }
 
     @Test

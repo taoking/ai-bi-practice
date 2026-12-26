@@ -643,6 +643,7 @@ class ReportLayoutExhaustiveTest {
             case Detail ignored -> row.key().getLast();
             case Value value -> rows.isEmpty() ? null : rows.getFirst().get(value.fieldId());
             case Aggregate aggregate -> aggregate(aggregate.aggregation(), aggregate.fieldId(), rows);
+            case ReportTemplate.Formula ignored -> throw new UnsupportedOperationException("none in these templates");
         });
     }
 

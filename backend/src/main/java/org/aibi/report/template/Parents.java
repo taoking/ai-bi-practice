@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.aibi.report.template.ReportTemplate.Bound;
 import org.aibi.report.template.ReportTemplate.Cell;
 import org.aibi.report.template.ReportTemplate.Detail;
 import org.aibi.report.template.ReportTemplate.Parent;
@@ -26,8 +25,8 @@ import org.aibi.report.template.ReportTemplate.Value;
  *   <li>None for a cell expanding {@code RIGHT}. (No up parent for a cell expanding {@code DOWN} or a {@code VALUE} below
  *       a {@code DETAIL}.)</li>
  *   <li>Nearest cell expanding {@code DOWN} to the left on the same row.</li>
- *   <li>If none and the cell is {@code TEXT}: the resolved left parent of the nearest bound cell to the right on the
- *       same row, unless that parent sits to the right of the text cell.</li>
+ *   <li>If none and the cell is {@code TEXT}: the resolved left parent of the nearest bound cell or formula to the
+ *       right on the same row, unless that parent sits to the right of the text cell.</li>
  *   <li>Otherwise none ({@code null}).</li>
  * </ol>
  */
@@ -203,15 +202,15 @@ public final class Parents {
                 resolved.put(cell.id(), nearestExpanderBefore(axis, cell, byLine.get(axis.first(cell))));
             }
         }
-        // Pass 2: texts that found nothing before them follow the nearest bound cell after them.
+        // Pass 2: texts that found nothing before them follow the nearest bound cell or formula after them.
         for (Cell cell : ordered) {
             Parent parent = axis.declaredParent(cell);
             boolean auto = parent == null || parent.mode() == Parent.Mode.AUTO;
             if (!auto || !(cell.content() instanceof Text) || resolved.get(cell.id()) != null) {
                 continue;
             }
-            Cell bound = nearestBoundAfter(axis, cell, byLine.get(axis.first(cell)));
-            Cell candidate = bound == null ? null : resolved.get(bound.id());
+            Cell after = nearestValueAfter(axis, cell, byLine.get(axis.first(cell)));
+            Cell candidate = after == null ? null : resolved.get(after.id());
             if (candidate != null && axis.expands(candidate)
                     && axis.other().first(candidate) <= axis.other().first(cell)) {
                 resolved.put(cell.id(), candidate);
@@ -300,9 +299,10 @@ public final class Parents {
         return nearest;
     }
 
-    private static Cell nearestBoundAfter(Axis axis, Cell target, List<Cell> line) {
+    /** The nearest cell after {@code target} that is no text. */
+    private static Cell nearestValueAfter(Axis axis, Cell target, List<Cell> line) {
         for (Cell candidate : line) {
-            if (axis.other().first(candidate) > axis.other().first(target) && candidate.content() instanceof Bound) {
+            if (axis.other().first(candidate) > axis.other().first(target) && !(candidate.content() instanceof Text)) {
                 return candidate;
             }
         }

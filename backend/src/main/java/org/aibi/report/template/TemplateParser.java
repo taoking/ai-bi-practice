@@ -4,8 +4,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -14,6 +16,8 @@ import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.query.spec.FilterOperator;
 import org.aibi.query.spec.SortDirection;
+import org.aibi.report.formula.FormulaParser;
+import org.aibi.report.formula.FormulaSyntaxException;
 import org.aibi.report.template.ReportTemplate.CellStyle;
 import org.aibi.report.template.ReportTemplate.ColumnWidth;
 import org.aibi.report.template.ReportTemplate.DateOffset;
@@ -55,6 +59,8 @@ public final class TemplateParser {
     static final int MAX_COLUMNS = 50;
     static final int MAX_CELLS = 2000;
     static final int MAX_PARAMETERS = 10;
+    /** Against huge requests only; the real limit is that of {@link FormulaParser}. */
+    static final int MAX_EXPRESSION_LENGTH = 6600;
     private static final int MAX_SOURCES = 1;
     private static final int MAX_SORTS = 3;
     private static final int MAX_NAME_LENGTH = 64;
@@ -468,10 +474,13 @@ public final class TemplateParser {
                 cells.add(new ReportTemplate.Cell(scope.cellId, row, column, rowSpan, columnSpan, expand, leftParent,
                         upParent, style, content));
             }
+            if (scope.problems.isEmpty() && content instanceof ReportTemplate.Formula formula) {
+                scope.expression = formula.expression();
+            }
             scope.leftParentId = leftParent == null ? null : leftParent.cellId();
             scope.upParentId = upParent == null ? null : upParent.cellId();
         }
-        // The parent may come later in the list.
+        // The parent, or a cell a formula refers to, may come later in the list.
         for (int i = 0; allCellIdsKnown && i < cellScopes.size(); i++) {
             CellScope scope = cellScopes.get(i);
             for (Axis axis : Axis.values()) {
@@ -482,7 +491,34 @@ public final class TemplateParser {
                 }
             }
         }
+        checkFormulas();
         return cells;
+    }
+
+    /** The syntax of each formula, then the cells it refers to. */
+    private void checkFormulas() {
+        Map<String, String> names = new HashMap<>(cellScopes.size() * 2);
+        for (CellScope scope : cellScopes) {
+            if (scope.cellId != null) {
+                names.put(scope.cellId, scope.label);
+            }
+        }
+        for (int i = 0; i < cellScopes.size(); i++) {
+            CellScope scope = cellScopes.get(i);
+            if (scope.expression == null) {
+                continue;
+            }
+            String path = "cells[" + i + "].content.expression";
+            try {
+                Integer missingAt = FormulaParser.parse(scope.expression, names::get).missingReferenceAt();
+                if (missingAt != null && allCellIdsKnown) {
+                    scope.add(path, ReportInvalidReason.REFERENCE_NOT_FOUND, scope.label + " 的公式第 " + missingAt
+                            + " 个字符处引用的格子不存在，可能已经删掉了，请重新选择");
+                }
+            } catch (FormulaSyntaxException e) {
+                scope.add(path, ReportInvalidReason.FORMULA_SYNTAX, scope.label + " 的" + e.getMessage());
+            }
+        }
     }
 
     /** The first by row and column of the cells read before that cover a place this one covers too, or {@code null}. */
@@ -556,7 +592,7 @@ public final class TemplateParser {
         return new Parent(mode, null);
     }
 
-    private enum ContentType { TEXT, GROUP, DETAIL, VALUE, AGGREGATE }
+    private enum ContentType { TEXT, GROUP, DETAIL, VALUE, AGGREGATE, FORMULA }
 
     private enum TextPartType { LITERAL, PARAMETER }
 
@@ -577,6 +613,16 @@ public final class TemplateParser {
             }
             List<TextPart> parts = readTextParts(item, text);
             return text == null ? null : new ReportTemplate.Text(text, parts);
+        }
+        if (type == ContentType.FORMULA) {
+            item.refuseUnknownFields("type", "expression");
+            String expression = item.string("expression");
+            if (expression != null && expression.indexOf('\u0000') >= 0) {
+                item.invalid("expression", "公式包含不允许的字符");
+            } else if (expression != null && length(expression) > MAX_EXPRESSION_LENGTH) {
+                item.invalid("expression", "公式太长");
+            }
+            return expression == null ? null : new ReportTemplate.Formula(expression);
         }
         item.refuseUnknownFields(switch (type) {
             case GROUP -> new String[] {"type", "sourceId", "fieldId", "timeGrain", "direction"};
@@ -722,6 +768,8 @@ public final class TemplateParser {
         /** Inclusive; set once the place is known. */
         long lastRow;
         long lastColumn;
+        /** The formula, when there was no problem on the way to it. */
+        String expression;
         String leftParentId;
         String upParentId;
 

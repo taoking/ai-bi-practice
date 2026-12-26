@@ -28,6 +28,7 @@ import org.aibi.query.spec.ChartSpecErrorReason;
 import org.aibi.query.spec.FilterOperator;
 import org.aibi.query.spec.SpecValidator;
 import org.aibi.query.spi.DatasetLookup;
+import org.aibi.report.formula.FormulaChecks;
 import org.aibi.report.template.Parents.Block;
 import org.aibi.report.template.ReportTemplate.Aggregate;
 import org.aibi.report.template.ReportTemplate.Bound;
@@ -38,6 +39,7 @@ import org.aibi.report.template.ReportTemplate.Detail;
 import org.aibi.report.template.ReportTemplate.Expand;
 import org.aibi.report.template.ReportTemplate.Filter;
 import org.aibi.report.template.ReportTemplate.FixedDefault;
+import org.aibi.report.template.ReportTemplate.Formula;
 import org.aibi.report.template.ReportTemplate.Group;
 import org.aibi.report.template.ReportTemplate.OptionSource;
 import org.aibi.report.template.ReportTemplate.Parameter;
@@ -47,6 +49,7 @@ import org.aibi.report.template.ReportTemplate.RelativeDefault;
 import org.aibi.report.template.ReportTemplate.RelativePreset;
 import org.aibi.report.template.ReportTemplate.Sort;
 import org.aibi.report.template.ReportTemplate.Source;
+import org.aibi.report.template.ReportTemplate.Text;
 import org.aibi.report.template.ReportTooLargeDetails.Limit;
 
 import tools.jackson.databind.JsonNode;
@@ -57,7 +60,7 @@ import tools.jackson.databind.node.NullNode;
 import tools.jackson.databind.node.StringNode;
 
 /**
- * Steps 4 to 7 of the template checks (openapi {@code ReportTemplate}, CR-008 §3.4, 架构 §2.15.1), run after the
+ * Steps 4 to 9 of the template checks (openapi {@code ReportTemplate}, CR-008 §3.4, 架构 §2.15.1), run after the
  * datasets are known to exist and be usable. A step stops as soon as it finds any problem: at most one per cell,
  * parameter and source/filter problems first, cell problems ordered by row and column.
  */
@@ -122,6 +125,9 @@ public final class TemplateValidator {
 
         // Step 7: overlapping blocks, overlapping cells, and query count limit.
         checkStep7(template, ordered, parents, originalCellIndices);
+
+        // Steps 8 and 9: formulas.
+        FormulaChecks.check(template, parents, datasets, originalCellIndices);
 
         return parents;
     }
@@ -830,7 +836,7 @@ public final class TemplateValidator {
         }
 
         // 3. PARENT_REQUIRED: a merged cell with a whole block in it is around the block, not in it.
-        if (cell.content() instanceof Bound) {
+        if (!(cell.content() instanceof Text)) {
             Block block = firstInBothAxes(axis -> !parents.anchors(axis, cell.id()).isEmpty() ? null
                     : firstBlock(axis, parents, b -> b.contains(axis.first(cell), axis.last(cell))
                             && !(cell.manuallyMerged() && b.isWithin(axis.first(cell), axis.last(cell)))));
@@ -977,8 +983,11 @@ public final class TemplateValidator {
                     }
                 }
                 case Group ignored -> groupKeyLists.add(groupKeys);
-                case ReportTemplate.Text ignored -> {
+                case Text ignored -> {
                     // unreachable for bound cells
+                }
+                case Formula ignored -> {
+                    // unreachable for bound cells: a formula queries nothing
                 }
             }
         }
