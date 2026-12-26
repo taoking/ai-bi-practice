@@ -3,6 +3,7 @@ package org.aibi.report.formula;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashSet;
@@ -27,7 +28,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Random formulas in the three kinds of report of CR-008 §5.5.4: whatever is written is either accepted or refused with a
- * reason, never anything else. That the accepted ones give the right numbers is up to the random test of #591.
+ * reason, never anything else; and totals named in a reason are those of what was to be added up. That the accepted ones give the right numbers is up to the random test of #591.
  */
 class FormulaRandomChecksTest {
 
@@ -43,6 +44,7 @@ class FormulaRandomChecksTest {
     private static final List<Kind> KINDS = List.of(
             new Kind(FormulaTemplates::twoLevels, List.of("E3", "F3", "G3", "E4", "F4", "E5", "F5")),
             new Kind(FormulaTemplates::crosstab, List.of("D4", "F4", "G4", "D5", "F5")),
+            new Kind(FormulaTemplates::twoBlocks, List.of("E3", "F3", "E5", "F5", "E7")),
             new Kind(FormulaTemplates::detailRows, List.of("E2", "F2", "G2", "D3", "E3")));
 
     @ParameterizedTest
@@ -67,8 +69,13 @@ class FormulaRandomChecksTest {
                 }
             }
             ObjectNode template = kind.template().apply(formulas.toArray(String[]::new));
-            if (check(template, formulas, reasons)) {
+            List<ReportProblem> problems = problems(template, formulas);
+            if (problems.isEmpty()) {
                 accepted++;
+            }
+            for (ReportProblem problem : problems) {
+                reasons.merge(problem.reason(), 1, Integer::sum);
+                FormulaHintsTest.checkTotals(template, formulas, problem);
             }
         }
 
@@ -81,8 +88,37 @@ class FormulaRandomChecksTest {
                 ReportInvalidReason.TYPE_MISMATCH, ReportInvalidReason.NOT_SUMMABLE));
     }
 
-    /** @return whether it was accepted */
-    private static boolean check(ObjectNode template, List<String> formulas, Map<ReportInvalidReason, Integer> reasons) {
+    /** Sums of what may be empty, which is where a message names total cells: they are over the same copies. */
+    @ParameterizedTest
+    @ValueSource(longs = {588, 20261227, 42})
+    void totalsNamedCoverWhatTheSumCovers(long seed) {
+        Random random = new Random(seed);
+        int withTotals = 0;
+        for (int i = 0; i < TEMPLATES; i++) {
+            Kind kind = KINDS.get(i % KINDS.size());
+            List<String> places = new ArrayList<>(kind.places());
+            Collections.shuffle(places, random);
+            Generator generator = new Generator(random, FormulaTemplates.cellNames(kind.template().apply(new String[0])));
+            // Most are refused for something else; try some until one could be saved but for its sum.
+            String terms = generator.terms();
+            for (int n = 0; n < 30 && !problems(kind.template().apply(new String[] {places.get(0), terms}),
+                    List.of(places.get(0), terms)).isEmpty(); n++) {
+                terms = generator.terms();
+            }
+            List<String> formulas = List.of(places.get(0), terms, places.get(1), generator.sumOf(places.get(0)));
+            ObjectNode template = kind.template().apply(formulas.toArray(String[]::new));
+            for (ReportProblem problem : problems(template, formulas)) {
+                if (FormulaHintsTest.checkTotals(template, formulas, problem)) {
+                    withTotals++;
+                }
+            }
+        }
+
+        assertThat(withTotals).isGreaterThan(50);
+    }
+
+    /** @return none when it was accepted */
+    private static List<ReportProblem> problems(ObjectNode template, List<String> formulas) {
         List<CheckedFormula> checked;
         try {
             checked = FormulaChecksTest.checked(template);
@@ -95,14 +131,14 @@ class FormulaRandomChecksTest {
                 assertThat(problem.message()).doesNotContain("null");
                 assertThat(problem.path()).endsWith(".content.expression");
             });
-            problems.forEach(problem -> reasons.merge(problem.reason(), 1, Integer::sum));
-            return false;
+            assertThat(problems).isNotEmpty();
+            return problems;
         } catch (RuntimeException | StackOverflowError e) {
             throw new AssertionError("formulas " + formulas, e);
         }
         assertThat(checked).as("%s", formulas).hasSize(formulas.size() / 2);
         assertThat(checked.toString()).doesNotContain(SECRET, SECRET_NUMBER);
-        return true;
+        return List.of();
     }
 
     /** Writes formulas as the user sees them: mostly well formed and of fitting types. */
@@ -120,6 +156,25 @@ class FormulaRandomChecksTest {
                         + formula.substring(until);
             }
             return formula;
+        }
+
+        String terms() {
+            StringBuilder terms = new StringBuilder(term());
+            for (int n = 1 + random.nextInt(2); n > 0; n--) {
+                terms.append(pick(" + ", " - ")).append(term());
+            }
+            return terms.toString();
+        }
+
+        private String term() {
+            String cell = cells.get(random.nextInt(cells.size()));
+            String term = pick(cell, cell, "SUM(" + cell + ")");
+            return pick(term, term, term, "IFNULL(" + term + ", 0)", term + " * 2", "-" + term);
+        }
+
+        String sumOf(String cell) {
+            String sum = "SUM(" + cell + pick(")", ")", ", ALL)");
+            return pick(sum, sum, "1 + " + sum, "IFNULL(" + sum + ", 0) / 2", cell() + " / " + sum);
         }
 
         private String cell() {

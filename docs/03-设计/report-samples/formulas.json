@@ -66,6 +66,11 @@
       "tree": "(neg (neg 1))"
     },
     {
+      "expression": "{c-c3} * --2",
+      "display": "C3 * --2",
+      "tree": "(* {c-c3} (neg (neg 2)))"
+    },
+    {
       "expression": "{c-c3} + 1 >= {c-d3} * 2",
       "display": "C3 + 1 >= D3 * 2",
       "tree": "(>= (+ {c-c3} 1) (* {c-d3} 2))"
@@ -136,15 +141,29 @@
       "tree": "(+ 1 2)"
     },
     {
+      "expression": "1\r\n+\r2",
+      "display": "1\r\n+\r2",
+      "tree": "(+ 1 2)"
+    },
+    {
       "expression": "((((((((((((((((((((1))))))))))))))))))))",
       "display": "((((((((((((((((((((1))))))))))))))))))))",
       "tree": "1"
+    },
+    {
+      "expression": "\"{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}\"",
+      "display": "\"{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}\"",
+      "tree": "\"{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}\""
     }
   ],
   "invalid": [
     {
       "expression": "",
       "why": "空的"
+    },
+    {
+      "expression": " \t\r\n",
+      "why": "只有空白"
     },
     {
       "expression": "={c-c3}",
@@ -309,6 +328,14 @@
     {
       "expression": "(((((((((((((((((((((1)))))))))))))))))))))",
       "why": "嵌套 21 层"
+    },
+    {
+      "expression": "\"{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}{c-a3}x\"",
+      "why": "501 个字符：文字里的 {c-a3} 不是引用，按实际的 6 个算，不按 5 个"
+    },
+    {
+      "expression": "1 + 2",
+      "why": "不换行空格不算空白"
     }
   ]
 }

@@ -70,6 +70,21 @@ final class FormulaTemplates {
                 """, Map.of("D", "'upParent':{'mode':'CELL','cellId':'c-c2'}"), formulas);
     }
 
+    /** Regions in row 3 and, below them and independent of them, cities in row 5; row 7 has the totals of everything. */
+    static ObjectNode twoBlocks(String... formulas) {
+        return template(7, """
+                A1: 'content':{'type':'TEXT','text':'标题'}
+                A3: %1$s'fieldId':104}
+                C3: %2$s'fieldId':110,'aggregation':'SUM'}
+                D3: %2$s'fieldId':109,'aggregation':'SUM'}
+                A5: %1$s'fieldId':105}
+                C5: %2$s'fieldId':110,'aggregation':'SUM'}
+                D5: %2$s'fieldId':109,'aggregation':'SUM'}
+                C7: %2$s'fieldId':110,'aggregation':'SUM'}
+                D7: %2$s'fieldId':109,'aggregation':'SUM'}
+                """, Map.of(), formulas);
+    }
+
     /** City (A2), its orders (B2) with quantity (C2) and amount (D2); row 3 is below everything. */
     static ObjectNode detailRows(String... formulas) {
         return template(3, """

@@ -237,6 +237,54 @@ class FormulaChecksTest {
                 .contains("给加减的每一边补上").doesNotContain("合计格");
     }
 
+    /** Total cells as close as those of the row of the sum, but of something else, are not proposed (#597). */
+    @Test
+    void theTotalsCoverWhatTheSumCovers() {
+        // Cities know nothing of regions: SUM(E3) is that of the whole report, C5 and D5 are those of one city.
+        assertThat(refused(FormulaTemplates.twoBlocks("E3", "C3 - D3", "E5", "SUM(E3)")).message())
+                .contains("或直接用合计格 C7、D7 计算");
+        saved(FormulaTemplates.twoBlocks("E3", "C3 - D3", "E5", "C7 - D7"));
+        assertThat(refused(FormulaTemplates.twoBlocks("E3", "C3 - D3", "E5", "SUM(E3)", "C7", "1")).message())
+                .contains("IFNULL(C3, 0)、IFNULL(D3, 0)").doesNotContain("合计格");
+
+        // A quarter knows nothing of the totals of the regions: C5 is that of one quarter, F5 that of everything.
+        assertThat(refused(FormulaTemplates.crosstab("F4", "SUM(C4) - SUM(C4)", "D5", "SUM(F4)")).message())
+                .contains("或直接用合计格 F5 计算");
+        assertThat(refused(FormulaTemplates.crosstab("F4", "SUM(C4) - SUM(C4)", "D5", "SUM(F4)", "F5", "1")).message())
+                .contains("IFNULL(SUM(C4), 0)").doesNotContain("合计格");
+        assertThat(refused(FormulaTemplates.crosstab("D4", "C4 - C4", "D5", "SUM(D4)")).message())
+                .contains("或直接用合计格 C5 计算");
+    }
+
+    @Test
+    void theTotalsAreAllThatIsAddedUpOrNone() {
+        // C4 and L4 lack the K3 that F3 adds.
+        assertThat(refused(FormulaTemplates.twoLevels("E3", "C3 - L3", "F3", "E3 + K3", "E4", "SUM(F3)")).message())
+                .contains("请把 E3 里的 C3、L3 改成").doesNotContain("合计格");
+    }
+
+    /** No more than five are named, and they are not looked for either: that took most of the time of the checks. */
+    @Test
+    void manyPartsAreNotNamed() {
+        ObjectNode template = FormulaTemplates.twoLevels("E3", "C3 - F3 - G3 - H3 - I3 - J3", "F3", "C3", "G3", "C3",
+                "H3", "C3", "I3", "C3", "J3", "C3", "E4", "SUM(E3)");
+        assertThat(refused(template).message())
+                .isEqualTo("E4：E3 里加减的一边可能没有数据，相加时会漏掉整行。请在 E3 里给加减的每一边补上 IFNULL(…, 0)");
+    }
+
+    /** What is known about F3 is what is known about C3. */
+    @Test
+    void bothSidesAreToldAlsoWhenTheyAreAlike() {
+        assertThat(refused(FormulaTemplates.twoLevels("E3", "C3 - F3", "F3", "C3", "E4", "SUM(E3)")).message())
+                .contains("请把 E3 里的 C3、F3 改成 IFNULL(C3, 0)、IFNULL(F3, 0)");
+    }
+
+    @Test
+    void bothFactorsAreToldAtOnce() {
+        assertThat(refused(FormulaTemplates.detailRows("E2", "(C2 - C2) * (D2 - D2)", "E3", "SUM(E2)")).message())
+                .contains("请把 E2 里的 C2、D2 改成 IFNULL(C2, 0)、IFNULL(D2, 0)");
+    }
+
     @Test
     void theFormulaToChangeIsTheOneWithTheEmptySide() {
         assertThat(refused(FormulaTemplates.twoLevels("E3", "C3 - L3", "F3", "E3 * 2", "E4", "SUM(F3)")).message())
@@ -291,6 +339,20 @@ class FormulaChecksTest {
         assertRefused(FormulaTemplates.crosstab("D5", "C4"), REFERENCE_AMBIGUOUS, "D5", "C4");
     }
 
+    /** Their first parameter has to be a cell, and that cell has to expand along with something they can go along. */
+    @Test
+    void theMessageOfAnAmbiguousFirstParameterSuggestsNoSum() {
+        assertThat(refused(FormulaTemplates.twoLevels("E4", "RUNNING(C3)")).message())
+                .isEqualTo("E4：这里 C3 可能有多份，请改为引用父格是 A3 的汇总格");
+        assertThat(refused(FormulaTemplates.twoLevels("E4", "PREV_ROW(C3)")).message())
+                .isEqualTo("E4：这里 C3 可能有多份，请改为引用父格是 A3 的汇总格");
+        // A3 is no period, D3 cannot be added up, and in E5 there is nothing to go along.
+        assertThat(refused(FormulaTemplates.twoLevels("E4", "PREV_PERIOD(C3)")).message())
+                .isEqualTo("E4：这里 C3 可能有多份，PREV_PERIOD 的第一个参数在这里只能有一份");
+        assertThat(refused(FormulaTemplates.twoLevels("E4", "RUNNING(D3)")).message()).doesNotContain("请");
+        assertThat(refused(FormulaTemplates.twoLevels("E5", "RUNNING(C3)")).message()).doesNotContain("请");
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', nullValues = "-", textBlock = """
             E3 | SUM(C3, ALL)   | -
@@ -318,6 +380,13 @@ class FormulaChecksTest {
         assertThat(refused(FormulaTemplates.twoLevels("E3", "C3 / SUM(C3)")).message()).contains("SUM(C3, ALL)");
         assertThat(refused(FormulaTemplates.twoLevels("E3", "SUM(C5)")).message()).contains("请直接写 C5")
                 .doesNotContain("ALL");
+        // Refused next, or something else than was meant.
+        assertThat(refused(FormulaTemplates.twoLevels("E3", "SUM(D3)")).message())
+                .isEqualTo("E3：D3 在这里只有一份，不用汇总");
+        assertThat(refused(FormulaTemplates.twoLevels("E3", "MAX(B3)")).message()).doesNotContain("ALL");
+        assertThat(refused(FormulaTemplates.twoLevels("E3", "COUNT(D3)")).message()).contains("COUNT(D3, ALL)");
+        assertThat(refused(FormulaTemplates.twoLevels("E3", "COUNT(C5)")).message())
+                .isEqualTo("E3：C5 在整张表里只有一份，不用汇总");
     }
 
     // ---- directions --------------------------------------------------------------------------------
@@ -363,8 +432,26 @@ class FormulaChecksTest {
         assertRefused(FormulaTemplates.twoLevels("E3", "RUNNING(C3, A3)"), DIRECTION_INVALID, "E3", "A3");
         saved(FormulaTemplates.detailRows("E2", "PREV_ROW(D2, B2)"));
         assertRefused(FormulaTemplates.detailRows("E2", "PREV_PERIOD(D2)"), PERIOD_REQUIRED, "E2", "B2");
+    }
+
+    /** Only directions that are not refused next. */
+    @Test
+    void theMessagesOfDirectionsSayWhatCanBeWritten() {
         assertThat(refused(FormulaTemplates.crosstab("D4", "PREV_PERIOD(C4)")).message())
-                .contains("PREV_PERIOD(C4, C2)", "PREV_PERIOD(C4, A4)");
+                .endsWith("请写明沿哪个方向，如 PREV_PERIOD(C4, C2)");
+        assertThat(refused(FormulaTemplates.crosstab("D4", "PREV_PERIOD(C4, 12)")).message())
+                .endsWith("如 PREV_PERIOD(C4, C2, 12)");
+        assertThat(refused(FormulaTemplates.crosstab("D4", "PREV_ROW(C4)")).message()).endsWith("如 PREV_ROW(C4, A4)");
+        assertThat(refused(FormulaTemplates.crosstab("D4", "RUNNING(C4)")).message())
+                .endsWith("如 RUNNING(C4, C2) 或 RUNNING(C4, A4)");
+        assertThat(refused(descending(FormulaTemplates.crosstab("D4", "RUNNING(C4)"), "C2")).message())
+                .endsWith("如 RUNNING(C4, A4)");
+        assertThat(refused(FormulaTemplates.crosstab("D4", "PREV_PERIOD(C4, A4, 12)")).message())
+                .endsWith("要取上一行请改用 PREV_ROW(C4, A4)");
+        assertThat(refused(FormulaTemplates.crosstab("D4", "PREV_ROW(C5)")).message())
+                .endsWith("请改用 PREV_PERIOD(C5, C2)");
+        assertThat(refused(FormulaTemplates.crosstab("D4", "PREV_ROW(C4, A1)")).message()).endsWith("方向只能是 A4");
+        assertThat(refused(FormulaTemplates.crosstab("D4", "PREV_ROW(C5, A4)")).message()).endsWith("它随 C2 展开");
         assertThat(refused(FormulaTemplates.twoLevels("E3", "RUNNING(C3, A3)")).message()).contains("方向只能是 B3");
     }
 
@@ -376,7 +463,7 @@ class FormulaChecksTest {
         saved(descending(FormulaTemplates.crosstab("D4", "RUNNING(C4, A4)"), "A4"));
     }
 
-    private static ObjectNode descending(ObjectNode template, String cell) {
+    static ObjectNode descending(ObjectNode template, String cell) {
         template.get("cells").valueStream().filter(node -> node.get("id").asString().equals(FormulaTemplates.id(cell)))
                 .forEach(node -> ((ObjectNode) node.get("content")).put("direction", "DESC"));
         return template;

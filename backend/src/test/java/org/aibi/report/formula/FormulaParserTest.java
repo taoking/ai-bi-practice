@@ -65,8 +65,8 @@ class FormulaParserTest {
 
     @Test
     void thereAreSamples() {
-        assertThat(valid()).hasSize(22);
-        assertThat(invalid()).hasSize(42);
+        assertThat(valid()).hasSize(25);
+        assertThat(invalid()).hasSize(45);
     }
 
     /** The tree in the notation of {@code formulas.json}. */
