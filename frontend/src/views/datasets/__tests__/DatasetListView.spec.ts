@@ -221,7 +221,7 @@ describe('DatasetListView: delete', () => {
         message: 'x',
         details: {
           total: 3,
-          references: [{ type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者' }],
+          references: [{ type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者', accessible: true }],
         },
       }),
     )
@@ -232,7 +232,9 @@ describe('DatasetListView: delete', () => {
     const refState = useUiStore().references
     expect(refState?.summary).toContain('被 3 个图表、仪表盘筛选器或报表引用')
     expect(refState?.total).toBe(3)
-    expect(refState?.references).toEqual([{ type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者' }])
+    expect(refState?.references).toEqual([
+      { type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者', accessible: true },
+    ])
   })
 
   it('404: already deleted by someone else, the list is reloaded', async () => {

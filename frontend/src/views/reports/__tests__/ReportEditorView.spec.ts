@@ -101,6 +101,7 @@ function makeSavedReport(overrides: Partial<Report> = {}): Report {
     name: '华东区订单明细',
     description: '按城市分组',
     visibility: 'UNPUBLISHED',
+    parameters: [],
     ownerId: 2,
     ownerName: '编辑者',
     version: 4,

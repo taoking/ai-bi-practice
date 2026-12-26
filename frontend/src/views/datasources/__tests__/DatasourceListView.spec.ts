@@ -247,7 +247,7 @@ describe('DatasourceListView: delete', () => {
         message: 'x',
         details: {
           total: 1,
-          references: [{ type: 'DATASET', id: 11, name: '订单明细', ownerId: 2, ownerName: '编辑者' }],
+          references: [{ type: 'DATASET', id: 11, name: '订单明细', ownerId: 2, ownerName: '编辑者', accessible: true }],
         },
       }),
     )

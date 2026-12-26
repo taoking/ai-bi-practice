@@ -345,7 +345,7 @@ class ReportServiceTest {
         when(queryService.runReport(any(), any()))
                 .thenThrow(new ApiException(ErrorCode.REPORT_DATA_INVALID, null, new ValueNotUniqueDetails("c-a1")));
 
-        ApiException refused = refused(() -> service.preview(new ReportRequests.Preview(tpl), OWNER));
+        ApiException refused = refused(() -> service.preview(new ReportRequests.Preview(tpl, null), OWNER));
 
         assertThat(refused.code()).isEqualTo(ErrorCode.REPORT_DATA_INVALID);
         assertThat(refused.getMessage()).contains("A1").contains("城市");
@@ -533,5 +533,27 @@ class ReportServiceTest {
         ReportResult ok = tightService.render(1L, ADMIN);
         assertThat(ok.cells()).hasSize(1);
         assertThat(ok.cells().getFirst().value()).isEqualTo("上海");
+    }
+
+    @Test
+    void requestsBindOptionalParametersAndResponseIncludesEmptyParametersPlaceholder() {
+        ReportRequests.Render emptyRender = JSON.readValue("{}", ReportRequests.Render.class);
+        assertThat(emptyRender.parameters()).isNull();
+
+        ReportRequests.Render withParams = JSON.readValue(
+                "{\"parameters\":{\"p1\":\"华东\",\"p2\":null}}", ReportRequests.Render.class);
+        assertThat(withParams.parameters()).containsKey("p1").containsKey("p2");
+        assertThat(withParams.parameters().get("p1").asString()).isEqualTo("华东");
+
+        ReportRequests.Preview preview = JSON.readValue(
+                "{\"template\":{\"templateVersion\":1},\"parameters\":{\"p1\":[\"A\",\"B\"]}}",
+                ReportRequests.Preview.class);
+        assertThat(preview.template().get("templateVersion").asInt()).isEqualTo(1);
+        assertThat(preview.parameters().get("p1")).hasSize(2);
+
+        Report report = new Report(1L, "月报", null, ReportVisibility.UNPUBLISHED, 1,
+                ReportTemplateJson.of(JSON.createObjectNode()), OWNER.id(), 0L, CLOCK.instant(), CLOCK.instant());
+        ReportResponse response = ReportResponse.from(report, "所有者");
+        assertThat(response.parameters()).isEmpty();
     }
 }

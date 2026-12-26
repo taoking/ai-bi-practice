@@ -70,6 +70,10 @@ class ArchitectureTest {
     static final ArchRule reportDependencies = Rules.report(ROOT);
     @ArchTest
     static final ArchRule noModuleDependsOnReport = Rules.reportUsers(ROOT);
+    @ArchTest
+    static final ArchRule exportDependencies = Rules.export(ROOT);
+    @ArchTest
+    static final ArchRule onlyReportDependsOnExport = Rules.exportUsers(ROOT);
 
     // ---- rule 2: connection access (ADR-002 §6) ------------------------------------------------
 
@@ -100,7 +104,7 @@ class ArchitectureTest {
     @ArchTest
     static final ArchRule publicEndpointOnlyInAuth = Rules.publicEndpointOnlyInAuth(ROOT);
 
-    // ---- rules 7-9 -----------------------------------------------------------------------------
+    // ---- rules 7-10 ----------------------------------------------------------------------------
 
     @ArchTest
     static final ArchRule controllersOnlyCallServices = Rules.controllersOnlyCallServices(ROOT);
@@ -108,6 +112,8 @@ class ArchitectureTest {
     static final ArchRule rawJdbcAndHikariOnlyInDatasourceAndQuery = Rules.rawJdbcOnlyInDatasourceAndQuery(ROOT);
     @ArchTest
     static final ArchRule reportsExecuteNoCode = Rules.reportExecutesNoCode(ROOT);
+    @ArchTest
+    static final ArchRule apachePoiOnlyInExport = Rules.poiOnlyInExport(ROOT);
 
     /** Rule definitions, parameterized by the root package. */
     static final class Rules {
@@ -166,7 +172,7 @@ class ArchitectureTest {
         }
 
         static ArchRule report(String root) {
-            return module(root, "report", queryPublicPart(root), "user.api..", "dataset.api..");
+            return module(root, "report", queryPublicPart(root), "user.api..", "dataset.api..", "export..");
         }
 
         /** Also covers classes outside the module table, e.g. in the root package. */
@@ -174,6 +180,17 @@ class ArchitectureTest {
             return noClasses().that().resideOutsideOfPackage(root + ".report..")
                     .should().dependOnClassesThat().resideInAPackage(root + ".report..")
                     .because("modules learn what a report uses through common.reference (架构 §2.3)");
+        }
+
+        static ArchRule export(String root) {
+            return module(root, "export");
+        }
+
+        /** Also covers classes outside the module table, e.g. in the root package. */
+        static ArchRule exportUsers(String root) {
+            return noClasses().that().resideOutsideOfPackages(root + ".export..", root + ".report..")
+                    .should().dependOnClassesThat().resideInAPackage(root + ".export..")
+                    .because("only report may depend on export in Sprint 2 (架构 §2.3, §2.16)");
         }
 
         /*
@@ -280,6 +297,12 @@ class ArchitectureTest {
                             "org.thymeleaf..", "com.github.mustachejava..", "com.samskivert.mustache..")
                     .allowEmptyShould(false)
                     .because("formulas are evaluated by our own parser, never as code (架构 §2.4 rule 9, ADR-008)");
+        }
+
+        static ArchRule poiOnlyInExport(String root) {
+            return noClasses().that().resideOutsideOfPackage(root + ".export..")
+                    .should().dependOnClassesThat().resideInAPackage("org.apache.poi..")
+                    .because("Apache POI is isolated inside the export module (架构 §2.4 rule 10, ADR-009)");
         }
 
         /**

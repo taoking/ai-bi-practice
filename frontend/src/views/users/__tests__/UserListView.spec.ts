@@ -238,6 +238,7 @@ describe('UserListView: enable / disable / delete', () => {
           name: `图表${i + 1}`,
           ownerId: editor.id,
           ownerName: editor.displayName,
+          accessible: true,
         })),
       },
     })

@@ -1,5 +1,7 @@
 package org.aibi.report;
 
+import java.util.Map;
+
 import org.aibi.common.validation.CodePointLength;
 import org.aibi.common.validation.TrimmedLength;
 
@@ -42,11 +44,13 @@ final class ReportRequests {
             @NotNull(message = "缺少版本号") @PositiveOrZero(message = "版本号不能为负数") Long version) {
     }
 
-    /** openapi {@code ReportPreviewRequest}: Sprint 2 adds parameter values. */
-    record Preview(@NotNull(message = TEMPLATE_MESSAGE) JsonNode template) {
+    /** openapi {@code ReportPreviewRequest}: template with optional parameter values. */
+    record Preview(
+            @NotNull(message = TEMPLATE_MESSAGE) JsonNode template,
+            Map<String, JsonNode> parameters) {
     }
 
-    /** openapi {@code ReportRenderRequest}: empty object {@code {}} in Sprint 1; Sprint 2 adds parameter values. */
-    record Render() {
+    /** openapi {@code ReportRenderRequest}: optional parameter values ({@code {}} when there are none). */
+    record Render(Map<String, JsonNode> parameters) {
     }
 }

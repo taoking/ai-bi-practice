@@ -31,6 +31,7 @@ function onVisibleChange(visible: boolean): void {
 }
 
 function openReference(refItem: ResourceRef): void {
+  if (!refItem.accessible) return
   ui.closeReferences()
   void router.push(resourceRefPath(refItem))
 }
@@ -112,6 +113,7 @@ async function runAction(): Promise<void> {
               {{ RESOURCE_TYPE_LABELS[refItem.type] }}
             </el-tag>
             <el-button
+              v-if="refItem.accessible"
               link
               type="primary"
               class="references-dialog__link"
@@ -120,6 +122,11 @@ async function runAction(): Promise<void> {
             >
               {{ refItem.name }}
             </el-button>
+            <span
+              v-else
+              class="references-dialog__masked"
+              data-test="reference-masked"
+            >{{ refItem.name }}</span>
             <span
               v-if="refItem.ownerName"
               class="references-dialog__owner"
@@ -236,6 +243,15 @@ async function runAction(): Promise<void> {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.references-dialog__masked {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--el-text-color-secondary);
 }
 
 .references-dialog__owner {

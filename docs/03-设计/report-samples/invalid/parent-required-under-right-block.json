@@ -1,0 +1,62 @@
+{
+  "description": "交叉表下方 C5 汇总格落在 C2 向右展开的列内，却手动把上父格设为无 → PARENT_REQUIRED",
+  "availableFrom": 2,
+  "expect": {
+    "reason": "PARENT_REQUIRED",
+    "cellId": "c-c5",
+    "relatedCellId": "c-c2"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 5,
+    "columnCount": 3,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": []
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "expand": "RIGHT",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 102,
+          "timeGrain": "QUARTER",
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-c5",
+        "row": 5,
+        "column": 3,
+        "upParent": {
+          "mode": "NONE"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

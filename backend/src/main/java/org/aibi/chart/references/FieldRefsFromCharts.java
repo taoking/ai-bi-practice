@@ -7,6 +7,7 @@ import org.aibi.common.reference.DatasetFieldReferenceProvider;
 import org.aibi.common.reference.References;
 import org.aibi.common.reference.ResourceRef;
 import org.aibi.common.reference.ResourceType;
+import org.aibi.common.security.CurrentUser;
 import org.aibi.user.api.UserDirectory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -33,7 +34,7 @@ class FieldRefsFromCharts implements DatasetFieldReferenceProvider {
     }
 
     @Override
-    public References find(long fieldId, int limit) {
+    public References find(long fieldId, int limit, CurrentUser viewer) {
         List<Row> rows = jdbc.sql("""
                 SELECT c.id, c.name, c.owner_id
                   FROM chart_field_usage u
@@ -50,7 +51,7 @@ class FieldRefsFromCharts implements DatasetFieldReferenceProvider {
         Map<Long, String> owners = users.findDisplayNames(rows.stream().map(Row::ownerId).distinct().toList());
         List<ResourceRef> refs = rows.stream()
                 .map(r -> new ResourceRef(ResourceType.CHART, r.id(), r.name(), r.ownerId(),
-                        owners.getOrDefault(r.ownerId(), "")))
+                        owners.getOrDefault(r.ownerId(), ""), true))
                 .toList();
         long total = rows.size() < limit ? rows.size()
                 : jdbc.sql("SELECT count(*) FROM chart_field_usage WHERE field_id = ?")

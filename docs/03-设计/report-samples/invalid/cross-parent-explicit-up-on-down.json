@@ -1,0 +1,53 @@
+{
+  "description": "向下扩展格手动指定上父格 → CROSS_PARENT",
+  "availableFrom": 2,
+  "expect": {
+    "reason": "CROSS_PARENT",
+    "cellId": "c-a3",
+    "relatedCellId": "c-c2"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 3,
+    "columnCount": 3,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": []
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "expand": "RIGHT",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 102,
+          "timeGrain": "QUARTER",
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "expand": "DOWN",
+        "upParent": {
+          "mode": "CELL",
+          "cellId": "c-c2"
+        },
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      }
+    ]
+  }
+}

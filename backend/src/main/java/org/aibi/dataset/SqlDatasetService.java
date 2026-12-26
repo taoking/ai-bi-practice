@@ -153,7 +153,7 @@ public class SqlDatasetService {
             SqlFieldAlignment.Plan plan = SqlFieldAlignment.align(existingFields, inferred.columns());
 
             if (!plan.removed().isEmpty()) {
-                checkFieldReferences(plan.removed());
+                checkFieldReferences(plan.removed(), actor);
             }
 
             // Root write first (locks the root row and enforces optimistic locking, 数据模型 §1.1).
@@ -212,7 +212,7 @@ public class SqlDatasetService {
         return inferred;
     }
 
-    private void checkFieldReferences(List<DatasetField> removed) {
+    private void checkFieldReferences(List<DatasetField> removed, CurrentUser actor) {
         record RefKey(ResourceType type, long id) {
         }
 
@@ -221,7 +221,7 @@ public class SqlDatasetService {
         long registryOverflow = 0;
 
         for (DatasetField field : removed) {
-            References found = references.find(ReferencedType.DATASET_FIELD, field.id());
+            References found = references.find(ReferencedType.DATASET_FIELD, field.id(), actor);
             if (!found.isEmpty()) {
                 // The removed fields are already in their original ordinal order.
                 fieldRefs.add(new DatasetFieldInUseDetails.FieldRef(field.id(), field.columnName()));

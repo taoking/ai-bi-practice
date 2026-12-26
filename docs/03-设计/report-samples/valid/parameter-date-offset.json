@@ -1,0 +1,106 @@
+{
+  "description": "参数时间偏移与相对默认值正例：MONTH 参数减 1 个月（上月）、DATE_RANGE 相对默认值 LAST_MONTH、MULTI_SELECT 固定默认值",
+  "availableFrom": 2,
+  "expect": {
+    "datasetIds": [1],
+    "leftParents": {
+      "A1": null,
+      "B1": "A1"
+    },
+    "upParents": {
+      "A1": null,
+      "B1": null
+    },
+    "queryCount": 1
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 1,
+    "columnCount": 2,
+    "parameters": [
+      {
+        "id": "p-month",
+        "name": "目标月份",
+        "type": "MONTH",
+        "required": true,
+        "defaultValue": {
+          "mode": "RELATIVE",
+          "preset": "THIS_MONTH"
+        }
+      },
+      {
+        "id": "p-range",
+        "name": "备选日期范围",
+        "type": "DATE_RANGE",
+        "required": false,
+        "defaultValue": {
+          "mode": "RELATIVE",
+          "preset": "LAST_MONTH"
+        }
+      },
+      {
+        "id": "p-regions",
+        "name": "区域",
+        "type": "MULTI_SELECT",
+        "valueType": "STRING",
+        "required": false,
+        "optionSource": {
+          "datasetId": 1,
+          "fieldId": 104
+        },
+        "defaultValue": {
+          "mode": "FIXED",
+          "value": ["华东", "华北"]
+        }
+      }
+    ],
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "parameterId": "p-month",
+            "dateOffset": {
+              "unit": "MONTH",
+              "amount": -1
+            }
+          },
+          {
+            "fieldId": 104,
+            "operator": "IN",
+            "parameterId": "p-regions"
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

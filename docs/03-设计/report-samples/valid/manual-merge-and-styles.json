@@ -1,0 +1,197 @@
+{
+  "description": "手动合并表头、列宽配置、数字格式（整数/小数/百分比）与对齐样式正例",
+  "availableFrom": 2,
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "A2": null,
+      "B2": null,
+      "B3": null,
+      "C3": null,
+      "D3": null,
+      "A4": null,
+      "B4": "A4",
+      "C4": "A4",
+      "D4": "A4"
+    },
+    "upParents": {
+      "A1": null,
+      "A2": null,
+      "B2": null,
+      "B3": null,
+      "C3": null,
+      "D3": null,
+      "A4": null,
+      "B4": null,
+      "C4": null,
+      "D4": null
+    },
+    "queryCount": 1
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 4,
+    "columnCount": 4,
+    "columnWidths": [
+      { "column": 1, "width": 140 },
+      { "column": 2, "width": 110 },
+      { "column": 3, "width": 130 },
+      { "column": 4, "width": 100 }
+    ],
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": []
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "columnSpan": 4,
+        "style": {
+          "align": "CENTER"
+        },
+        "content": {
+          "type": "TEXT",
+          "text": "各区域销售概览"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "rowSpan": 2,
+        "style": {
+          "align": "CENTER"
+        },
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "columnSpan": 3,
+        "style": {
+          "align": "CENTER"
+        },
+        "content": {
+          "type": "TEXT",
+          "text": "核心指标"
+        }
+      },
+      {
+        "id": "c-b3",
+        "row": 3,
+        "column": 2,
+        "style": {
+          "align": "RIGHT"
+        },
+        "content": {
+          "type": "TEXT",
+          "text": "订单数"
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "style": {
+          "align": "RIGHT"
+        },
+        "content": {
+          "type": "TEXT",
+          "text": "销售额"
+        }
+      },
+      {
+        "id": "c-d3",
+        "row": 3,
+        "column": 4,
+        "style": {
+          "align": "RIGHT"
+        },
+        "content": {
+          "type": "TEXT",
+          "text": "客单率示例"
+        }
+      },
+      {
+        "id": "c-a4",
+        "row": 4,
+        "column": 1,
+        "expand": "DOWN",
+        "style": {
+          "align": "LEFT"
+        },
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b4",
+        "row": 4,
+        "column": 2,
+        "style": {
+          "numberFormat": {
+            "type": "INTEGER",
+            "grouping": true
+          },
+          "align": "RIGHT"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 101,
+          "aggregation": "COUNT"
+        }
+      },
+      {
+        "id": "c-c4",
+        "row": 4,
+        "column": 3,
+        "style": {
+          "numberFormat": {
+            "type": "DECIMAL",
+            "decimals": 2,
+            "grouping": true
+          },
+          "align": "RIGHT"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d4",
+        "row": 4,
+        "column": 4,
+        "style": {
+          "numberFormat": {
+            "type": "PERCENT",
+            "decimals": 1
+          },
+          "align": "RIGHT"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "AVG"
+        }
+      }
+    ]
+  }
+}

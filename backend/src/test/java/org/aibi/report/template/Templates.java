@@ -35,7 +35,7 @@ public final class Templates {
     private Templates() {
     }
 
-    public record Sample(String name, JsonNode expect, ObjectNode template) {
+    public record Sample(String name, int availableFrom, JsonNode expect, ObjectNode template) {
 
         @Override
         public String toString() {
@@ -48,12 +48,18 @@ public final class Templates {
         try (Stream<Path> files = Files.list(SAMPLES.resolve(directory))) {
             return files.filter(file -> file.toString().endsWith(".json")).sorted().map(file -> {
                 JsonNode root = JSON.readTree(file.toFile());
-                return new Sample(directory + "/" + file.getFileName(), root.get("expect"),
+                int availableFrom = root.has("availableFrom") ? root.get("availableFrom").asInt() : 1;
+                return new Sample(directory + "/" + file.getFileName(), availableFrom, root.get("expect"),
                         (ObjectNode) root.get("template"));
             }).toList();
         } catch (IOException e) {
             throw new AssertionError(e);
         }
+    }
+
+    /** Samples in {@code directory} with {@code availableFrom <= maxSprint}. */
+    public static List<Sample> samples(String directory, int maxSprint) {
+        return samples(directory).stream().filter(s -> s.availableFrom() <= maxSprint).toList();
     }
 
     static Sample sample(String directory, String file) {

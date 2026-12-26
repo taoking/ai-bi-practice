@@ -1,0 +1,36 @@
+{
+  "description": "两个格子的模板矩形重叠（A1 columnSpan = 2 与 B1 重叠）→ DUPLICATE",
+  "availableFrom": 2,
+  "expect": {
+    "reason": "DUPLICATE",
+    "cellId": "c-b1",
+    "relatedCellId": "c-a1"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 2,
+    "columnCount": 3,
+    "sources": [],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "columnSpan": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "标题"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "重叠文字"
+        }
+      }
+    ]
+  }
+}

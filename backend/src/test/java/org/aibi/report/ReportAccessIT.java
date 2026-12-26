@@ -205,4 +205,34 @@ class ReportAccessIT extends ReportHttp {
         assertThat(editor.send(delete(report)).statusCode()).isEqualTo(204);
         assertThat(output.getAll()).doesNotContain("datasource.access_denied datasourceId=" + datasource + " ");
     }
+
+    /**
+     * Only ADMIN may send {@code datasourceId} on {@code GET /api/reports} (US-95, CR-008 §7.2); an invalid value
+     * fails with 400 before the role check.
+     */
+    @ParameterizedTest
+    @EnumSource(value = Role.class, names = {"EDITOR", "VIEWER"})
+    void onlyAnAdminMayFilterByDatasource(Role role) throws Exception {
+        long datasource = insertDatasource("GRANTED");
+        long userId = insertUser(role);
+        insertGrant(datasource, userId);
+        ApiClient client = loginAs(userId);
+
+        assertRefused(client, request("/api/reports?datasourceId=" + datasource).GET(), 403, "FORBIDDEN");
+        assertRefused(client, request("/api/reports?datasourceId=" + MISSING).GET(), 403, "FORBIDDEN");
+
+        for (ApiClient any : List.of(client, admin)) {
+            for (String invalid : List.of("0", "-1")) {
+                JsonNode err = assertRefused(any, request("/api/reports?datasourceId=" + invalid).GET(),
+                        400, "VALIDATION_FAILED");
+                assertThat(err.at("/fieldErrors/0/field").asString()).isEqualTo("datasourceId");
+            }
+            assertRefused(any, request("/api/reports?datasourceId=abc").GET(), 400, "BAD_REQUEST");
+        }
+        assertRefused(new ApiClient(port), request("/api/reports?datasourceId=" + datasource).GET(),
+                401, "UNAUTHENTICATED");
+
+        assertThat(json(admin.send(request("/api/reports?datasourceId=" + datasource).GET()), 200).has("items"))
+                .isTrue();
+    }
 }

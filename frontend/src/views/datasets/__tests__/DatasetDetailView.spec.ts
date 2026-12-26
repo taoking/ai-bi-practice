@@ -516,7 +516,7 @@ describe('DatasetDetailView: delete (US-30, US-72)', () => {
         message: 'x',
         details: {
           total: 1,
-          references: [{ type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者' }],
+          references: [{ type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者', accessible: true }],
         },
       }),
     )
@@ -620,8 +620,8 @@ describe('DatasetDetailView: SQL dataset permissions & editing (US-33, US-34, AC
       details: {
         fields: [{ fieldId: 302, columnName: 'total_amount' }],
         references: [
-          { type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者' },
-          { type: 'DASHBOARD', id: 4, name: '经营看板', ownerId: 1, ownerName: '管理员' },
+          { type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者', accessible: true },
+          { type: 'DASHBOARD', id: 4, name: '经营看板', ownerId: 1, ownerName: '管理员', accessible: true },
         ],
         total: 2,
       },

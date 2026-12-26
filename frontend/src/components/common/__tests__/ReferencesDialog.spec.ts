@@ -55,10 +55,10 @@ describe('ReferencesDialog (US-72)', () => {
   it('shows type tags, names, owner names, and total count; clicking navigates and closes', async () => {
     await mountDialog()
     const refs: ResourceRef[] = [
-      { type: 'DATASOURCE', id: 1, name: '主库', ownerId: 1, ownerName: '管理员' },
-      { type: 'DATASET', id: 2, name: '订单明细', ownerId: 2, ownerName: '编辑者' },
-      { type: 'CHART', id: 3, name: '各区域销售额', ownerId: 2, ownerName: '编辑者' },
-      { type: 'DASHBOARD', id: 4, name: '经营总览', ownerId: 1, ownerName: '管理员' },
+      { type: 'DATASOURCE', id: 1, name: '主库', ownerId: 1, ownerName: '管理员', accessible: true },
+      { type: 'DATASET', id: 2, name: '订单明细', ownerId: 2, ownerName: '编辑者', accessible: true },
+      { type: 'CHART', id: 3, name: '各区域销售额', ownerId: 2, ownerName: '编辑者', accessible: true },
+      { type: 'DASHBOARD', id: 4, name: '经营总览', ownerId: 1, ownerName: '管理员', accessible: true },
     ]
     useUiStore().openReferences({
       title: '无法删除',
@@ -110,7 +110,7 @@ describe('ReferencesDialog (US-72)', () => {
     useUiStore().openReferences({
       title: '无法删除',
       summary: '「编辑者」名下还有 1 个资源，不能删除。',
-      references: [{ type: 'CHART', id: 7, name: '销售额', ownerId: 2, ownerName: '编辑者' }],
+      references: [{ type: 'CHART', id: 7, name: '销售额', ownerId: 2, ownerName: '编辑者', accessible: true }],
       total: 1,
       action: { label: '改为禁用', type: 'warning', run },
     })
@@ -136,7 +136,7 @@ describe('ReferencesDialog (US-72)', () => {
             { fieldId: 101, columnName: 'region' },
             { fieldId: 104, columnName: 'amount' },
           ],
-          references: [{ type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者' }],
+          references: [{ type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者', accessible: true }],
           total: 1,
         },
       }),
@@ -151,6 +151,23 @@ describe('ReferencesDialog (US-72)', () => {
     document.querySelector<HTMLButtonElement>('[data-test="reference-link"]')?.click()
     await flushPromises()
     expect(router.currentRoute.value.fullPath).toBe('/charts/7')
+  })
+
+  it('renders inaccessible references as plain text without navigation', async () => {
+    await mountDialog()
+    useUiStore().openReferences({
+      title: '无法删除',
+      summary: '「订单」被 1 个报表引用，不能删除。',
+      references: [
+        { type: 'REPORT', id: 21, name: '（无权查看的报表）', ownerId: 9, ownerName: '其他编辑者', accessible: false },
+      ],
+      total: 1,
+    })
+    await flushPromises()
+
+    expect(document.querySelector('[data-test="reference-link"]')).toBeNull()
+    expect(document.querySelector('[data-test="reference-masked"]')?.textContent?.trim()).toBe('（无权查看的报表）')
+    expect(document.querySelector('[data-test="reference-owner"]')?.textContent?.trim()).toBe('其他编辑者')
   })
 
   it('unregisters the handleApiError hook on unmount so errors fall back to toast', async () => {

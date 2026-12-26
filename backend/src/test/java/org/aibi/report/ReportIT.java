@@ -47,8 +47,10 @@ import tools.jackson.databind.JsonNode;
 /** Reports over real HTTP (PRD US-96, US-97): what is stored, who sees which, and what a request may not do. */
 class ReportIT extends ReportHttp {
 
-    private static final List<String> KEYS = List.of("id", "name", "description", "visibility", "ownerId", "ownerName",
-            "version", "createdAt", "updatedAt");
+    private static final List<String> SUMMARY_KEYS = List.of("id", "name", "description", "visibility", "ownerId",
+            "ownerName", "version", "createdAt", "updatedAt");
+    private static final List<String> DETAIL_KEYS = List.of("id", "name", "description", "visibility", "parameters",
+            "ownerId", "ownerName", "version", "createdAt", "updatedAt");
 
     @Autowired
     PlatformTransactionManager transactionManager;
@@ -97,7 +99,9 @@ class ReportIT extends ReportHttp {
                 template(dataset))))), 201);
 
         // Neither the template nor anything of it, and nobody sees it yet whatever was sent.
-        assertThat(created.propertyNames()).containsExactlyInAnyOrderElementsOf(KEYS);
+        assertThat(created.propertyNames()).containsExactlyInAnyOrderElementsOf(DETAIL_KEYS);
+        assertThat(created.get("parameters").isArray()).isTrue();
+        assertThat(created.get("parameters")).isEmpty();
         long id = created.get("id").asLong();
         assertThat(created.get("name").asString()).isEqualTo(name);
         assertThat(created.get("description").asString()).isEqualTo("about");
@@ -134,7 +138,9 @@ class ReportIT extends ReportHttp {
         JsonNode updated = json(admin.send(request("/api/reports/" + id).PUT(body(Map.of("name", name, "visibility",
                 "UNPUBLISHED", "template", moved, "version", 0)))), 200);
 
-        assertThat(updated.propertyNames()).containsExactlyInAnyOrderElementsOf(KEYS);
+        assertThat(updated.propertyNames()).containsExactlyInAnyOrderElementsOf(DETAIL_KEYS);
+        assertThat(updated.get("parameters").isArray()).isTrue();
+        assertThat(updated.get("parameters")).isEmpty();
         assertThat(updated.get("version").asLong()).isOne();
         assertThat(updated.get("name").asString()).isEqualTo(name);
         assertThat(updated.get("description").isNull()).isTrue();
@@ -559,8 +565,13 @@ class ReportIT extends ReportHttp {
         JsonNode page = json(reader.send(request("/api/reports?sort=name,asc&q=" + prefix).GET()), 200);
         assertThat(ids(page)).isEqualTo(visible);
         assertThat(page.get("total").asInt()).isEqualTo(visible.size());
-        assertThat(page.at("/items/0").propertyNames()).containsExactlyInAnyOrderElementsOf(KEYS);
-        assertThat(page.at("/items/0")).isEqualTo(json(reader.send(get(visible.getFirst())), 200));
+        assertThat(page.at("/items/0").propertyNames()).containsExactlyInAnyOrderElementsOf(SUMMARY_KEYS);
+        JsonNode detail = json(reader.send(get(visible.getFirst())), 200);
+        assertThat(detail.propertyNames()).containsExactlyInAnyOrderElementsOf(DETAIL_KEYS);
+        assertThat(detail.get("parameters")).isEmpty();
+        for (String key : SUMMARY_KEYS) {
+            assertThat(detail.get(key)).as("summary vs detail field %s", key).isEqualTo(page.at("/items/0").get(key));
+        }
 
         JsonNode second = json(reader.send(request("/api/reports?sort=name,desc&size=1&page=2&q=" + prefix).GET()), 200);
         assertThat(ids(second)).containsExactly(visible.get(visible.size() - 2));

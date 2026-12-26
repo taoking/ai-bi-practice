@@ -335,7 +335,7 @@ export interface paths {
         /**
          * 数据源的使用授权
          * @description 返回使用范围和授权名单（US-95），只有 ADMIN 能看。名单不分页（最多 500 人），`accessMode = ALL_EDITORS` 时也照样返回：名单保留，只是不起作用。
-         *     同一个面板里"已经公开的内容"用 `GET /api/charts?datasourceId=` 和 `GET /api/dashboards?datasourceId=` 取。
+         *     同一个面板里"已经公开的内容"用 `GET /api/charts?datasourceId=`、`GET /api/dashboards?datasourceId=` 和 `GET /api/reports?datasourceId=` 取。
          */
         get: operations["getDatasourceAccess"];
         /**
@@ -925,11 +925,12 @@ export interface paths {
         /**
          * 报表列表
          * @description 只返回当前用户能看的报表，`total` 用同样的条件：
-         *     - ADMIN：全部；
+         *     - ADMIN：全部（含未发布）；
          *     - EDITOR：`visibility = ALL_USERS` 的，加上自己的；
          *     - VIEWER：只有 `visibility = ALL_USERS` 的。
          *
-         *     不要数据源使用授权：列表里没有模板、来源和字段。按数据源筛选（`datasourceId`，只限 ADMIN）随 Sprint 2 的契约加。
+         *     不要数据源使用授权：列表里没有模板、来源和字段。
+         *     `datasourceId` 只有 ADMIN 能带，其他角色带了 → 403 `FORBIDDEN`（在 400 之后判断；不带这个参数时不会有 403）。
          */
         get: operations["listReports"];
         put?: never;
@@ -956,8 +957,8 @@ export interface paths {
         put?: never;
         /**
          * 预览未保存的报表
-         * @description 对请求里的模板取数并展开（设计页用），不保存。POST 是因为模板放在请求体里；它不产生写操作。
-         *     顺序同 `createReport`，检查都通过后，先占名额（占不到 → 503 `QUERY_BUSY`），再取数。取数和展开的报错见 `renderReport`；调用的人就是设计的人，所以 `message` 和 `details` 总是完整的。数据库报错仍按 `QueryFailedDetails` 的角色和数据来源决定。
+         * @description 对请求里的模板与参数值取数并展开（设计页用），不保存。POST 是因为模板和参数放在请求体里；它不产生写操作。
+         *     顺序同 `createReport`（校验模板第 1～3 步 → 403 `DATASOURCE_NOT_GRANTED` → 第 4～7 步 → 校验请求参数值 400 `VALIDATION_FAILED`），检查都通过后，先占名额（占不到 → 503 `QUERY_BUSY`），再取数。取数和展开的报错见 `renderReport`；调用的人就是设计的人，所以 `message` 和 `details` 总是完整的。数据库报错仍按 `QueryFailedDetails` 的角色和数据来源决定。
          */
         post: operations["previewReport"];
         delete?: never;
@@ -975,7 +976,7 @@ export interface paths {
         };
         /**
          * 报表详情
-         * @description 查看页用。**不含**模板、来源、字段和筛选值，所以不要数据源使用授权；授权被撤销的所有者仍能打开，以便删除。
+         * @description 查看页用。返回基础信息与参数摘要（`parameters`，只含名称、类型、是否必填、有无候选值与默认值）；**不含**模板、来源、字段、候选值数据集和筛选值，所以不要数据源使用授权；授权被撤销的所有者仍能打开，以便取消发布或删除。
          *     看不到的报表 → 403 `REPORT_NOT_PUBLISHED`，规则见 `ReportVisibility`。
          */
         get: operations["getReport"];
@@ -1019,6 +1020,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/reports/{id}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 发布报表
+         * @description 把报表的 `visibility` 设为 `ALL_USERS`（所有登录用户可看结果、导出和查参数候选值）。只有所有者和 ADMIN 可调用；EDITOR 须对报表**全部**涉及的数据集（来源数据集 + 参数候选值数据集，来自 `report_dataset`）都有数据源使用授权，否则 403 `DATASOURCE_NOT_GRANTED`。
+         *     - 必须带当前 `version`，成功后加 1，`updatedAt` 更新；原来已是 `ALL_USERS` 也照常检查授权与 `version`、更新版本并写审计。
+         *     - 写审计 `REPORT_PUBLISHED`。
+         *     - 顺序：400（请求体）→ 403 角色 → 404 → 403 `REPORT_NOT_PUBLISHED` → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED` → 409 `VERSION_CONFLICT`。
+         */
+        post: operations["publishReport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reports/{id}/unpublish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 取消发布报表
+         * @description 把报表的 `visibility` 设为 `UNPUBLISHED`（仅所有者和 ADMIN 可见）。只会缩小公开范围，**不要**数据源使用授权：授权被撤销的所有者仍能取消发布自己的报表。
+         *     - 必须带当前 `version`，成功后加 1，`updatedAt` 更新；原来已是 `UNPUBLISHED` 也照常检查 `version` 并写审计。
+         *     - 写审计 `REPORT_UNPUBLISHED`。
+         *     - 顺序：400（请求体）→ 403 角色 → 404 → 403 `REPORT_NOT_PUBLISHED` → 403 所有者 → 409 `VERSION_CONFLICT`。
+         */
+        post: operations["unpublishReport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/reports/{id}/render": {
         parameters: {
             query?: never;
@@ -1030,13 +1077,13 @@ export interface paths {
         put?: never;
         /**
          * 查看报表结果
-         * @description 对已保存的报表取数并展开，不分页、不缓存。POST 是因为参数（Sprint 2 起）放在请求体里；它不产生写操作，但同样要带 CSRF Token。现在请求体传 `{}`。
+         * @description 对已保存的报表按参数取数并展开，不分页、不缓存。POST 是因为参数放在请求体里；它不产生写操作，但同样要带 CSRF Token。没有参数的报表传 `{}`。
          *
-         *     **谁能用**：`UNPUBLISHED` 只有所有者和 ADMIN，而且所有者要有**全部**涉及的数据集的使用授权，否则授权被撤销的人可以靠它继续取数；`ALL_USERS` 所有角色都能用，不要授权。由后端按库里的 `visibility` 决定，不看请求。
-         *     顺序：400 → 404 → 403 `REPORT_NOT_PUBLISHED` → 403 `DATASOURCE_NOT_GRANTED`（只对 `UNPUBLISHED`）→ 422（`ReportTemplate` 的检查）→ 503 `QUERY_BUSY`（名额已满）→ 取数、展开。
+         *     **谁能用**：`UNPUBLISHED` 只有所有者和 ADMIN，而且所有者要有**全部**涉及的数据集（含参数候选值数据集）的使用授权，否则授权被撤销的人可以靠它继续取数；`ALL_USERS` 所有角色都能用，不要授权。由后端在同一只读快照里按库里的 `visibility` 决定，不看请求。
+         *     顺序：400（请求体结构）→ 404 → 403 `REPORT_NOT_PUBLISHED` → 403 `DATASOURCE_NOT_GRANTED`（只对 `UNPUBLISHED`）→ 422（`ReportTemplate` 的检查）→ 400 `VALIDATION_FAILED`（参数校验：未知参数、必填缺失、类型/范围错误、日期偏移越界）→ 503 `QUERY_BUSY`（名额已满）→ 取数、展开。
          *
          *     **不截断**：超过任何一项上限都不出报表，返回 422 `REPORT_TOO_LARGE`，见 `ReportTooLargeDetails`。
-         *     **名额**：全系统同时生成 4 份（`BI_REPORT_MAX_CONCURRENT`），用到同一数据源的 2 份（`BI_REPORT_MAX_CONCURRENT_PER_DATASOURCE`），预览也算。占不到立即返回 503 `QUERY_BUSY`，不等待。
+         *     **名额**：全系统同时生成 4 份（`BI_REPORT_MAX_CONCURRENT`），用到同一数据源的 2 份（`BI_REPORT_MAX_CONCURRENT_PER_DATASOURCE`），预览和导出也算。占不到立即返回 503 `QUERY_BUSY`，不等待。
          *     **超时**：整份报表的全部查询共用一个 `BI_QUERY_TIMEOUT_SECONDS`。
          *
          *     **报错给谁看多少**（`REPORT_INVALID`、`REPORT_DATA_INVALID`、`REPORT_TOO_LARGE`）：
@@ -1049,6 +1096,56 @@ export interface paths {
          *     数据库报错和 SQL 校验报错，上表第一行的人按 `QueryFailedDetails`、`SqlParseErrorDetails` 的现有口径，第二行的人都按 VIEWER 一列。报表的分组字段有超过 256 个字符的文本（MySQL、MariaDB），或小计与明细对不上时，和透视表一样是 `QUERY_FAILED`，所有人看到同一句提示，没有 `details`。
          */
         post: operations["renderReport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reports/{id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 导出报表为 Excel
+         * @description 按请求体里的参数重新取数并展开（不复用页面缓存），在后端使用 Apache POI（SXSSF）生成 `.xlsx` 文件返回（CR-008 §6.3、ADR-009）。
+         *     - **权限、名额、超时、报错口径**：与 `renderReport` 完全相同。已发布报表允许 VIEWER 与无数据源授权的 EDITOR 导出；未发布报表走 `REPORT_PREVIEW` 入口并校验全部涉及数据集授权；已发布报表走 `REPORT_EXPORT` 入口，免数据源授权。
+         *     - **先写审计再返回文件**：写出工作簿并校验通过后、返回响应流之前同步记一条 `REPORT_EXPORTED` 审计（记行数、列数、格子数、参数名和文件字节数，**不记参数值与数据原文**）；审计写不进去则失败，不返回文件。
+         *     - **Excel 特殊处理**：数值按真正数字写（不写公式，最多 8 位小数），保留合并格、列宽、对齐与数字格式；以 `=`、`+`、`-`、`@`、Tab、CR 开头的文本单元格强制按文本写并启用 `quotePrefix` 防公式注入；任一文本格超过 32,767 字符 → 422 `REPORT_TOO_LARGE`（`limit = CELL_TEXT_LENGTH`）；超过 15 位整数按文本写，超过 15 位总位数的小数截短小数位至 15 位并在页脚提示；1900 年以前的日期按文本写；XML 非法控制字符替换为 `?` 并在页脚提示。报表正文从第 1 行第 1 列 1:1 写出，末尾空一行附取数时间、`notices`（按导出人身份脱敏）与导出提示行。
+         *     - **响应头**：`Content-Disposition` 含安全清理后的 ASCII 回退名与 RFC 5987 UTF-8 编码名（防 Header 注入），并带 `Cache-Control: no-store`。
+         */
+        post: operations["exportReport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reports/{id}/parameters/{parameterId}/values": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 报表参数候选值
+         * @description 返回报表参数 `optionSource` 绑定字段的去重非空值（最多 1000 个 + `truncated`），规则同 `listDatasetFieldValues` 和 `listDashboardFilterValues`。
+         *     - **谁能用**：`UNPUBLISHED` 仅所有者和 ADMIN，且须对报表全部涉及数据集有数据源使用授权（走 `REPORT_PREVIEW` 入口）；`ALL_USERS` 所有角色可用，不要数据源授权（走 `REPORT_PARAMETER_VALUES` 入口），候选值不受报表来源筛选条件限制，是该字段的全部取值。
+         *     - 参数不在这份报表上 → 404 `NOT_FOUND`（`resourceType = REPORT_PARAMETER`）。
+         *     - 参数不是 `SINGLE_SELECT` / `MULTI_SELECT`，或未配置 `optionSource` → 400 `VALIDATION_FAILED`（`field = parameterId`，`code = TYPE_MISMATCH`）。
+         *     - 报错口径同 `renderReport`：非 ADMIN 且非有全部授权的所有者，数据库报错与 SQL 校验报错均按 VIEWER 一列，模板失效仅返回通用提示。
+         *     - 设计页预览未保存报表时，编辑者有数据源授权，直接调 `listDatasetFieldValues` 取候选值。
+         *     - 顺序：400（参数格式、`q` 长度）→ 404（`REPORT`）→ 403 `REPORT_NOT_PUBLISHED` → 403 `DATASOURCE_NOT_GRANTED`（仅 `UNPUBLISHED`）→ 422 `REPORT_INVALID`（模板失效，按上条口径决定是否给细节）→ 404（`REPORT_PARAMETER`）→ 400 `VALIDATION_FAILED`（无候选值来源或类型不支持）→ 取数。
+         */
+        get: operations["listReportParameterValues"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1178,23 +1275,29 @@ export interface components {
         };
         NotFoundDetails: {
             /**
-             * @description `API` 表示不存在的接口路径；`TABLE` 表示元数据里没有这张表。
+             * @description `API` 表示不存在的接口路径；`TABLE` 表示元数据里没有这张表；`REPORT_PARAMETER` 表示该报表不存在这个参数。
              * @enum {string}
              */
-            resourceType: "API" | "USER" | "DATASOURCE" | "TABLE" | "DATASET" | "DATASET_FIELD" | "CHART" | "DASHBOARD" | "DASHBOARD_FILTER" | "REPORT";
+            resourceType: "API" | "USER" | "DATASOURCE" | "TABLE" | "DATASET" | "DATASET_FIELD" | "CHART" | "DASHBOARD" | "DASHBOARD_FILTER" | "REPORT" | "REPORT_PARAMETER";
         };
         VersionConflictDetails: {
             currentVersion: components["schemas"]["Version"];
         };
         /** @enum {string} */
         ResourceType: "DATASOURCE" | "DATASET" | "CHART" | "DASHBOARD" | "REPORT";
-        /** @description 引用方（PRD US-72）。不属于当前用户的也列出。 */
+        /**
+         * @description 引用方（PRD US-72、按人可见范围设计 §6.4）。不属于当前用户的也列出，并照常计入 `total` 和 50 条截断配额（排序不按可见与否重排）。
+         *     - `accessible = true`：`name` 为资源真实名称，前端可跳转；
+         *     - `accessible = false`：当前用户无权查看该资源，`name` 替换为固定遮名文案（v2.0 Sprint 2 起无权查看的报表统一写 `（无权查看的报表）`），前端渲染为纯文本不可点击，保留 `id`、`ownerId`、`ownerName` 方便联系。
+         */
         ResourceRef: {
             type: components["schemas"]["ResourceType"];
             id: components["schemas"]["Id"];
             name: string;
             ownerId: components["schemas"]["Id"];
             ownerName: string;
+            /** @description 当前登录用户是否有权查看这个引用方。 */
+            accessible: boolean;
         };
         ResourceInUseDetails: {
             /** @description 最多 50 个引用方，按类型（DATASOURCE、DATASET、CHART、DASHBOARD、REPORT）再按 ID 升序。外键兜底触发时没有这个字段。 */
@@ -1237,19 +1340,19 @@ export interface components {
             maxColumns: number;
         };
         /**
-         * @description 报表模板不能用的原因码。含义和检查顺序见 `ReportTemplate`。以后的 Sprint 只新增（横向扩展的 `CROSS_PARENT`、来源关联和公式的原因码），不改已有的含义，前端遇到不认识的显示 `message`。
+         * @description 报表模板不能用的原因码（共 28 个）。含义和检查顺序见 `ReportTemplate`。以后的 Sprint 只新增（来源关联和公式的原因码），不改已有的含义，前端遇到不认识的显示 `message`。
          * @enum {string}
          */
-        ReportInvalidReason: "TEMPLATE_VERSION_UNSUPPORTED" | "INVALID_STRUCTURE" | "DUPLICATE" | "OUT_OF_GRID" | "SOURCE_NOT_FOUND" | "PARENT_NOT_FOUND" | "DATASET_NOT_FOUND" | "FIELD_NOT_FOUND" | "FIELD_TYPE_UNSUPPORTED" | "AGGREGATION_NOT_ALLOWED" | "GRAIN_REQUIRED" | "TIME_GRAIN_NOT_ALLOWED" | "OPERATOR_NOT_ALLOWED" | "VALUE_COUNT" | "VALUE_TYPE_MISMATCH" | "EXPAND_INVALID" | "SORT_REQUIRED" | "PARENT_CYCLE" | "PARENT_DIRECTION" | "UNDER_DETAIL" | "PARENT_REQUIRED" | "BLOCKS_OVERLAP" | "CELLS_OVERLAP";
+        ReportInvalidReason: "TEMPLATE_VERSION_UNSUPPORTED" | "INVALID_STRUCTURE" | "DUPLICATE" | "OUT_OF_GRID" | "SOURCE_NOT_FOUND" | "PARENT_NOT_FOUND" | "PARAMETER_NOT_FOUND" | "DATASET_NOT_FOUND" | "FIELD_NOT_FOUND" | "FIELD_TYPE_UNSUPPORTED" | "PARAMETER_TYPE_MISMATCH" | "OFFSET_NOT_ALLOWED" | "AGGREGATION_NOT_ALLOWED" | "GRAIN_REQUIRED" | "TIME_GRAIN_NOT_ALLOWED" | "OPERATOR_NOT_ALLOWED" | "VALUE_COUNT" | "VALUE_TYPE_MISMATCH" | "EXPAND_INVALID" | "SORT_REQUIRED" | "CROSS_PARENT" | "PARENT_CYCLE" | "PARENT_DIRECTION" | "UNDER_DETAIL" | "MERGE_CROSSES_BLOCK" | "PARENT_REQUIRED" | "BLOCKS_OVERLAP" | "CELLS_OVERLAP";
         ReportProblem: {
             /**
-             * @description 模板里出错的位置（JSON 路径，相对模板根），如 `cells[3].leftParent`、`sources[0].filters[1].values`。根本身出错时为空串。
+             * @description 模板里出错的位置（JSON 路径，相对模板根），如 `cells[3].leftParent`、`sources[0].filters[1].values`、`parameters[0].optionSource`。根本身出错时为空串。
              * @example cells[3].leftParent
              */
             path: string;
             /** @description 出错的格子，能对应到格子时才有。前端按它定位，不要解析 `path`。 */
             cellId?: string;
-            /** @description 与它冲突的另一个格子，`CELLS_OVERLAP`、`BLOCKS_OVERLAP` 是两者中按行、列在前的那个（`cellId` 是在后的），`PARENT_REQUIRED` 是包含这一行的块的扩展格，嵌套或并排的有几个时取按行、列最前的，`PARENT_DIRECTION` 是不能当父格的那个，`UNDER_DETAIL` 是沿左父格往上（不含自己）遇到的第一个 `DETAIL`，`DUPLICATE` 只在两个格子位置相同时有，是先出现的那个。同一个格子与几个格子重叠时，也取按行、列最前的。 */
+            /** @description 与它冲突的另一个格子，`CELLS_OVERLAP`、`BLOCKS_OVERLAP` 是两者中按行、列在前的那个（`cellId` 是在后的），`PARENT_REQUIRED`、`MERGE_CROSSES_BLOCK` 是包含或部分相交的块的扩展格（有多个时取按行、列最前的），`CROSS_PARENT` 是跨方向父格或另一方向块的扩展格（有多个时取按行、列最前的），`PARENT_DIRECTION` 是不能当父格的那个，`UNDER_DETAIL` 是沿左父格往上（不含自己）遇到的第一个 `DETAIL`，`DUPLICATE` 只在两个格子位置/合并矩形重叠时有，是先出现的那个。同一个格子与几个格子重叠时，也取按行、列最前的。 */
             relatedCellId?: string;
             /** @description 出错的来源，能对应到来源时才有。 */
             sourceId?: string;
@@ -1259,7 +1362,7 @@ export interface components {
         };
         /** @description `REPORT_INVALID` 的附加信息。`message` 是第一个问题的说明。 */
         ReportInvalidDetails: {
-            /** @description 先出错的那一步里的全部问题（最多 50 个），后面的步骤不再检查。每个格子只报第一个，按行、列排序；与格子无关的（来源、筛选条件）排在前面，按 `path` 的先后。 */
+            /** @description 先出错的那一步里的全部问题（最多 50 个），后面的步骤不再检查。每个格子只报第一个，按行、列排序；与格子无关的（参数、列宽、来源、筛选条件）排在前面，按 `path` 的先后。 */
             problems: components["schemas"]["ReportProblem"][];
         };
         /**
@@ -1278,25 +1381,30 @@ export interface components {
             sourceId?: string;
         };
         /**
-         * @description `REPORT_TOO_LARGE` 的附加信息。保存、预览时检查模板的上限，预览、查看时检查结果的上限。
+         * @description `REPORT_TOO_LARGE` 的附加信息。保存、预览时检查模板的上限，预览、查看、导出时检查结果的上限；导出时另查单格文本长度上限。
          *
          *     | `limit` | 上限 | 什么时候查 |
          *     |---|---|---|
-         *     | `TEMPLATE_BYTES` | 模板 JSON 512 KB。按规范化之后、没有多余空白的 UTF-8 字节数算，所以在 `ReportTemplate` 第 2 步之后查 | 保存、预览、查看 |
+         *     | `TEMPLATE_BYTES` | 模板 JSON 512 KB。按规范化之后、没有多余空白的 UTF-8 字节数算，所以在 `ReportTemplate` 第 2 步之后查 | 保存、预览、查看、导出 |
          *     | `TEMPLATE_ROWS`、`TEMPLATE_COLUMNS` | 200 行、50 列 | 同上 |
          *     | `TEMPLATE_CELLS` | 2000 个格子 | 同上 |
          *     | `QUERIES` | 每份报表 30 条查询 | 同上 |
-         *     | `QUERY_ROWS` | 一条查询的行数，`BI_QUERY_MAX_ROWS`（默认 1 万），多取一行判断 | 预览、查看 |
-         *     | `RESULT_CELLS` | 结果的行数 × 列数，`BI_REPORT_MAX_CELLS`（默认 10 万），空格子也算 | 预览、查看 |
-         *     | `RESULT_COLUMNS` | 结果 200 列。有横向扩展（Sprint 2）后才可能超过 | 预览、查看 |
+         *     | `QUERY_ROWS` | 一条查询的行数，`BI_QUERY_MAX_ROWS`（默认 1 万），多取一行判断 | 预览、查看、导出 |
+         *     | `RESULT_CELLS` | 结果的行数 × 列数，`BI_REPORT_MAX_CELLS`（默认 10 万），空格子也算 | 预览、查看、导出 |
+         *     | `RESULT_COLUMNS` | 结果 200 列 | 预览、查看、导出 |
+         *     | `CELL_TEXT_LENGTH` | 单格文本超过 Excel 上限 32,767 个 UTF-16 字符（CR-008 §6.3）；页面查看不受影响 | 仅导出 |
          */
         ReportTooLargeDetails: {
             /** @enum {string} */
-            limit: "TEMPLATE_BYTES" | "TEMPLATE_ROWS" | "TEMPLATE_COLUMNS" | "TEMPLATE_CELLS" | "QUERIES" | "QUERY_ROWS" | "RESULT_CELLS" | "RESULT_COLUMNS";
+            limit: "TEMPLATE_BYTES" | "TEMPLATE_ROWS" | "TEMPLATE_COLUMNS" | "TEMPLATE_CELLS" | "QUERIES" | "QUERY_ROWS" | "RESULT_CELLS" | "RESULT_COLUMNS" | "CELL_TEXT_LENGTH";
             /** @description 这一项现在的上限。 */
             max: number;
             /** @description 只在 `QUERY_ROWS` 时有：哪个来源。 */
             sourceId?: string;
+            /** @description 只在 `CELL_TEXT_LENGTH` 时有（且仅对能看细节的人返回）：结果里的行号（从 1 开始）。 */
+            row?: number;
+            /** @description 只在 `CELL_TEXT_LENGTH` 时有（且仅对能看细节的人返回）：结果里的列号（从 1 开始）。 */
+            column?: number;
         };
         /**
          * @description `SQL_PARSE_ERROR` 的附加信息，**只返回给 ADMIN**（#380）。
@@ -1341,7 +1449,7 @@ export interface components {
          *     | 单表数据集、表预览 | 数据库报错原文（去掉连接串和账号）+ `dbCode` | 同 ADMIN | 固定提示，没有 `details` |
          *     | SQL 数据集 | 数据库报错原文（同上）+ `dbCode`；新建、修改 SQL 和试运行另有 `line`、`position` | 固定提示 + `dbCode`，**没有** `line`、`position` | 固定提示，没有 `details` |
          *
-         *     **没有该数据源使用授权的 EDITOR 按 VIEWER 一列**（US-95）：他只会在已发布的图表和筛选器候选值（`getChartData`、`getDashboardChartData`、`listDashboardFilterValues`）以及已发布的报表（`renderReport`）上取数，`message` 里没有数据库原文、错误码、schema 和表名。下面说的 EDITOR 都指有授权的。
+         *     **没有该数据源使用授权的 EDITOR 按 VIEWER 一列**（US-95）：他只会在已发布的图表和筛选器候选值（`getChartData`、`getDashboardChartData`、`listDashboardFilterValues`）以及已发布的报表（`renderReport`、`exportReport`、`listReportParameterValues`）上取数，`message` 里没有数据库原文、错误码、schema 和表名。下面说的 EDITOR 都指有授权的。
          *
          *     SQL 数据集对 EDITOR 的 `message`：有 `dbCode` 时为"SQL 数据集查询失败（数据库错误码 <dbCode>），请联系管理员处理"，没有时为"SQL 数据集查询失败，请联系管理员处理"。不看图表或数据集的所有者是谁。
          *     例外：透视表（`PIVOT`）的下面三种情况也返回 `QUERY_FAILED`，但不是数据库报错。所有角色的 `message` 相同，没有 `details`；按这个顺序检查，只报第一个：
@@ -1354,7 +1462,7 @@ export interface components {
          *
          *     只有最后一种重试可能有用。和 422 `PIVOT_TOO_MANY_COLUMNS` 的先后：只有 MySQL、MariaDB 的**列维度**长文本在它之前检查，行维度的长文本和其余情况都在它之后。
          *
-         *     报表（`previewReport`、`renderReport`，v2.0 起）：能看到完整报错的人按上面的角色表，其他人按 VIEWER 一列（见 `renderReport`），固定提示改为"报表取数失败，请联系报表所有者"。报表自己有两种情况，所有人相同，没有 `details`：
+         *     报表（`previewReport`、`renderReport`、`exportReport`、`listReportParameterValues`，v2.0 起）：能看到完整报错的人按上面的角色表，其他人按 VIEWER 一列（见 `renderReport`），固定提示改为"报表取数失败，请联系报表所有者"。报表自己有两种情况，所有人相同，没有 `details`：
          *
          *     | 情况 | `message` |
          *     |---|---|
@@ -2305,11 +2413,150 @@ export interface components {
          *     - `UNPUBLISHED`：没有发布，只有所有者和 ADMIN 能看；
          *     - `ALL_USERS`：已发布，所有登录用户能看。
          *
-         *     只能由发布、取消发布改（Sprint 2 起有接口），新建、修改时带了忽略。Sprint 5 会加“指定的人”一个取值，所以**不要当成布尔值处理**：前端遇到不认识的值原样显示，不要当成“已发布”。
+         *     只能由发布（`publishReport`）、取消发布（`unpublishReport`）改，新建、修改时带了忽略。Sprint 5 会加“指定的人”一个取值，所以**不要当成布尔值处理**：前端遇到不认识的值原样显示，不要当成“已发布”。
          *     “所有者”指 `ownerId` 是自己、现在的角色是 EDITOR 或 ADMIN。被改成 VIEWER 的所有者只能看 `ALL_USERS` 的。
          * @enum {string}
          */
         ReportVisibility: "UNPUBLISHED" | "ALL_USERS";
+        /** @description 发布、取消发布报表请求体，带乐观锁版本号。 */
+        ReportVisibilityActionRequest: {
+            version: components["schemas"]["Version"];
+        };
+        /**
+         * @description 报表参数类型（CR-008 §6.1）：
+         *     - `SINGLE_SELECT`：单选（单个标量值，可配候选值来源或自由输入）；
+         *     - `MULTI_SELECT`：多选（1～1000 个标量值数组，不能用 `BOOLEAN`）；
+         *     - `DATE_RANGE`：日期范围（`[开始, 结束]`，每端为 `YYYY-MM-DD` 或 `null`，不能两端同时为 `null`）；
+         *     - `MONTH`：月份（`YYYY-MM`，年份 0001～9999）。
+         * @enum {string}
+         */
+        ReportParameterType: "SINGLE_SELECT" | "MULTI_SELECT" | "DATE_RANGE" | "MONTH";
+        /**
+         * @description `SINGLE_SELECT` / `MULTI_SELECT` 参数的标量值类型（`MULTI_SELECT` 不允许 `BOOLEAN`）。`DATE_RANGE`、`MONTH` 不填。
+         * @enum {string}
+         */
+        ReportParameterValueType: "STRING" | "INTEGER" | "DECIMAL" | "BOOLEAN";
+        /**
+         * @description 相对时间默认值（按服务端 `Clock` 的 UTC 日期 `today` 解析）：
+         *     - `MONTH` 允许：`THIS_MONTH`（本月 `YYYY-MM`）、`LAST_MONTH`（上月 `YYYY-MM`）；
+         *     - `DATE_RANGE` 允许：`TODAY`（`[today, today]`）、`YESTERDAY`（`[today-1d, today-1d]`）、`THIS_MONTH`（本月首尾日）、`LAST_MONTH`（上月首尾日）、`THIS_YEAR`（今年 `01-01`～`12-31`）、`LAST_YEAR`（去年 `01-01`～`12-31`）、`LAST_7_DAYS`（含今天共 7 天：`[today-6d, today]`）、`LAST_30_DAYS`（含今天共 30 天：`[today-29d, today]`）。
+         * @enum {string}
+         */
+        ReportRelativePreset: "TODAY" | "YESTERDAY" | "THIS_MONTH" | "LAST_MONTH" | "THIS_YEAR" | "LAST_YEAR" | "LAST_7_DAYS" | "LAST_30_DAYS";
+        /** @description 参数默认值。仅 `FIXED` 或 `RELATIVE`（相对时间仅用于 `DATE_RANGE` / `MONTH`）。 */
+        ReportParameterDefault: components["schemas"]["ReportFixedParameterDefault"] | components["schemas"]["ReportRelativeParameterDefault"];
+        ReportFixedParameterDefault: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            mode: "FIXED";
+            /**
+             * @description 固定默认值，类型须与参数匹配（否则保存第 4 步报 `PARAMETER_TYPE_MISMATCH`）：
+             *     - `SINGLE_SELECT`：单个 `ScalarValue`（字符串最长 1000、不含 NUL）；
+             *     - `MULTI_SELECT`：1～1000 个 `ScalarValue` 的数组；
+             *     - `DATE_RANGE`：长度恰好 2 的数组 `[start, end]`，元素为 `YYYY-MM-DD` 或 `null`，不能同为 `null`，两端都有值时 `start <= end`；
+             *     - `MONTH`：字符串 `YYYY-MM`（真实年份 0001～9999，月份 01～12）。
+             */
+            value: components["schemas"]["ScalarValue"] | components["schemas"]["CellValue"][];
+        };
+        ReportRelativeParameterDefault: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            mode: "RELATIVE";
+            preset: components["schemas"]["ReportRelativePreset"];
+        };
+        /**
+         * @description 参数候选值的数据来源（CR-008 §6.1、§7.2）。`datasetId` 计入报表涉及的数据集（授权、引用保护、按数据源筛选全覆盖），`(datasetId, fieldId)` 计入 `report_field_usage`。
+         *     字段类型必须是 `STRING`、`INTEGER`、`DECIMAL` 或 `BOOLEAN`（`MULTI_SELECT` 排除 `BOOLEAN`）。
+         */
+        ReportParameterOptionSource: {
+            datasetId: components["schemas"]["Id"];
+            fieldId: components["schemas"]["Id"];
+        };
+        /** @description 模板里定义的一个报表参数（CR-008 §6.1）。 */
+        ReportParameter: {
+            id: components["schemas"]["ReportItemId"];
+            /** @description 参数显示名称，不能含 NUL 字符（`INVALID_STRUCTURE`），去首尾空白后长度 1～64，同一模板内参数名称不能重复（`DUPLICATE`）。 */
+            name: string;
+            type: components["schemas"]["ReportParameterType"];
+            /** @description 仅 `SINGLE_SELECT`、`MULTI_SELECT` 可写；不填时若配了 `optionSource` 则按字段类型推导，否则默认 `STRING`。`DATE_RANGE`、`MONTH` 不能写（写了 → `INVALID_STRUCTURE`）。 */
+            valueType?: components["schemas"]["ReportParameterValueType"];
+            /**
+             * @description 是否必填；为 `true` 时若未传值且无默认值（或显式清空），渲染/导出返回 400 `VALIDATION_FAILED`（`code = REQUIRED`）。
+             * @default false
+             */
+            required?: boolean;
+            /** @description 候选值来源，仅 `SINGLE_SELECT`、`MULTI_SELECT` 可写；`DATE_RANGE`、`MONTH` 不能写（写了 → `INVALID_STRUCTURE`）。 */
+            optionSource?: components["schemas"]["ReportParameterOptionSource"];
+            defaultValue?: components["schemas"]["ReportParameterDefault"];
+        };
+        /** @description 报表详情里的参数摘要（查看页渲染参数栏用）。**不含** `optionSource` 的数据集和字段 ID（CR-008 §7.2）。 */
+        ReportParameterSummary: {
+            id: components["schemas"]["ReportItemId"];
+            name: string;
+            type: components["schemas"]["ReportParameterType"];
+            /** @description 仅 `SINGLE_SELECT`、`MULTI_SELECT` 有（已解析好的最终值类型）。 */
+            valueType?: components["schemas"]["ReportParameterValueType"];
+            required: boolean;
+            /** @description 是否配置了候选值来源；为 `true` 时查看页可调 `listReportParameterValues` 取下拉选项。 */
+            hasOptions: boolean;
+            defaultValue?: components["schemas"]["ReportParameterDefault"];
+        };
+        /**
+         * @description 按参数 ID 传入的参数值。
+         *     - 请求里**省略**某个参数键：若该参数有 `defaultValue`，后端自动套用（相对默认值按服务端 UTC 日期解析）；无默认值则视为空。
+         *     - 请求里**显式传 `null` 或空数组 `[]`**（以及 `DATE_RANGE` 传 `[null, null]`）：表示清空该参数，不套用默认值。
+         *     - 传了模板里不存在的参数 ID → 400 `VALIDATION_FAILED`（`field = parameters.<id>`，`code = NOT_FOUND`）。
+         *     - 必填参数最终无值 → 400 `VALIDATION_FAILED`（`field = parameters.<id>`，`code = REQUIRED`）。
+         *     - 类型、格式、日期真实性或时间偏移后年份超出 0001～9999 → 400 `VALIDATION_FAILED`（`field = parameters.<id>`，`code = TYPE_MISMATCH` / `PATTERN` / `RANGE` / `SIZE`）。
+         */
+        ReportParameterValues: {
+            [key: string]: components["schemas"]["ScalarValue"] | components["schemas"]["CellValue"][] | null;
+        };
+        /**
+         * @description 来源筛选条件对日期类参数的偏移（CR-008 §6.1）。仅在筛选条件写了 `parameterId` 且目标参数为 `MONTH` 或 `DATE_RANGE` 时允许。
+         *     - `MONTH` 参数仅允许 `unit = MONTH` 或 `YEAR`（`DAY` → `OFFSET_NOT_ALLOWED`），按 `YearMonth.plusMonths/plusYears(amount)` 偏移；
+         *     - `DATE_RANGE` 参数允许 `DAY`、`MONTH`、`YEAR`，对 `[start, end]` 每个非空端点按 `LocalDate.plusDays/plusMonths/plusYears(amount)` 偏移（月末自动夹紧）。
+         */
+        ReportDateOffset: {
+            /** @enum {string} */
+            unit: "DAY" | "MONTH" | "YEAR";
+            amount: number;
+        };
+        /** @description 模板列宽配置（像素）。横向扩展展开出的每一列都继承其对应模板列的宽度。 */
+        ReportColumnWidth: {
+            column: number;
+            width: number;
+        };
+        /**
+         * @description 数字格式（只作用于数值型结果，非数值按原样显示）：
+         *     - `AUTO`：默认，原样显示（最多 8 位小数，去掉末尾的 0）；
+         *     - `INTEGER`：四舍五入为整数，如 `1,235`；
+         *     - `DECIMAL`：固定小数位（`decimals` 默认 2，0～8），如 `1,234.50`；
+         *     - `PERCENT`：按小数乘 100 加 `%`（`decimals` 默认 1，0～8，结果里的 `value` 仍保持原小数，如 `0.297` 显示为 `29.7%`）。
+         * @enum {string}
+         */
+        ReportNumberFormatType: "AUTO" | "INTEGER" | "DECIMAL" | "PERCENT";
+        ReportNumberFormat: {
+            type: components["schemas"]["ReportNumberFormatType"];
+            /** @description 小数位数（0～8）。仅 `DECIMAL`（默认 2）和 `PERCENT`（默认 1）可写；`AUTO`、`INTEGER` 不能写（写了 → `INVALID_STRUCTURE`）。 */
+            decimals?: number;
+            /**
+             * @description 是否显示千分位分隔符（仅 `INTEGER`、`DECIMAL` 生效，默认 `true`）。
+             * @default true
+             */
+            grouping?: boolean;
+        };
+        /** @enum {string} */
+        ReportTextAlign: "LEFT" | "CENTER" | "RIGHT";
+        /** @description 格子显示样式（Sprint 2 支持数字格式与对齐；Sprint 4 扩展字体、底色、边框）。 */
+        ReportCellStyle: {
+            numberFormat?: components["schemas"]["ReportNumberFormat"];
+            align?: components["schemas"]["ReportTextAlign"];
+        };
         ReportSummary: {
             id: components["schemas"]["Id"];
             name: string;
@@ -2321,12 +2568,14 @@ export interface components {
             createdAt: components["schemas"]["Timestamp"];
             updatedAt: components["schemas"]["Timestamp"];
         };
-        /** @description 报表详情，不含模板。Sprint 2 加参数的名称和类型，Sprint 4 加页面设置。 */
+        /** @description 报表详情，不含模板、来源、字段和筛选值；含参数摘要（`parameters`）。Sprint 4 加页面设置。 */
         Report: {
             id: components["schemas"]["Id"];
             name: string;
             description?: components["schemas"]["Description"];
             visibility: components["schemas"]["ReportVisibility"];
+            /** @description 参数摘要列表（按模板中定义的顺序，没有参数时为空数组）。 */
+            parameters: components["schemas"]["ReportParameterSummary"][];
             ownerId: components["schemas"]["Id"];
             ownerName: string;
             version: components["schemas"]["Version"];
@@ -2351,12 +2600,15 @@ export interface components {
             template: components["schemas"]["ReportTemplate"];
             version: components["schemas"]["Version"];
         };
-        /** @description Sprint 2 加参数值。 */
+        /** @description 预览未保存报表请求体，带模板和可选的参数值。 */
         ReportPreviewRequest: {
             template: components["schemas"]["ReportTemplate"];
+            parameters?: components["schemas"]["ReportParameterValues"];
         };
-        /** @description 现在没有字段，传 `{}`。Sprint 2 加参数值；没有参数的报表仍传 `{}`。 */
-        ReportRenderRequest: Record<string, never>;
+        /** @description 查看或导出报表请求体。没有参数的报表传 `{}`。 */
+        ReportRenderRequest: {
+            parameters?: components["schemas"]["ReportParameterValues"];
+        };
         /** @description 设计页一次取全：名称、说明、模板和 `version` 是同一时刻的，保存时把 `version` 原样带回。 */
         ReportTemplateDetail: {
             id: components["schemas"]["Id"];
@@ -2365,20 +2617,24 @@ export interface components {
             version: components["schemas"]["Version"];
             template: components["schemas"]["ReportTemplate"];
         };
-        /** @description 模板里格子、来源的 ID，由前端生成。同一模板里格子之间、来源之间各自不能重复。**引用一律用 ID**，`C4` 只是界面和报错里的写法，所以增删行列不用改引用。 */
+        /** @description 模板里格子、来源、参数的 ID，由前端生成。同一模板里格子之间、来源之间、参数之间各自不能重复。**引用一律用 ID**，`C4` 只是界面和报错里的写法，所以增删行列不用改引用。 */
         ReportItemId: string;
         /**
          * @description 报表模板（CR-008 §3.4）。样例在 `docs/03-设计/report-samples/`。
          *
          *     **概念**
-         *     - 能扩展的格子（`GROUP`、`DETAIL`）取到几个值就出现几份，挂在它下面的格子跟着重复。
-         *     - 每个格子最多一个左父格（`leftParent`），必须是向下扩展的格子。**固定格** = 沿左父格一路往上的所有扩展格，自己能扩展的也算上自己；**一份格子 = 固定格的一组取值**；格子的**范围** = 来源里满足这些取值的行。
-         *     - 扩展格的**块** = 它和它下面所有格子占的模板行，从最上一行到最下一行。每展开一份，整块重复一次。
+         *     - 能扩展的格子（`GROUP` 向下/向右、`DETAIL` 向下）取到几个值就出现几份，挂在它下面的格子跟着重复。
+         *     - 每个格子最多一个左父格（`leftParent`，必须是向下扩展格）和一个上父格（`upParent`，必须是向右扩展格）。**固定格** = 沿左父格、上父格一路往上的所有扩展格，自己能扩展的也算上自己；**一份格子 = 固定格的一组取值**；格子的**范围** = 来源里满足这些取值的行。
+         *     - 扩展格的**块** = 它和它所有子孙格占的模板行区间（向下扩展）或模板列区间（向右扩展），含手动合并格跨度。每展开一份，整块重复一次。
+         *     - 手动合并格（`rowSpan > 1` 或 `columnSpan > 1`）位置和默认父格按左上角 `(row, column)` 算；展开后不再自动合并，范围拉伸为本份内首模板行（列）到末模板行（列）展开出的完整区间。
          *
-         *     **默认左父格**（`leftParent` 不填或 `mode = AUTO`），按下面的顺序：
-         *     1. 同一行左边最近的、向下扩展的格子。
-         *     2. 没有时，只有文字格继续：看同一行右边最近的绑定格（以后也包括公式格），用**它的**左父格；这个父格在文字格的右边时不用。
-         *     3. 仍没有就是“无”。
+         *     **默认左父格**（`leftParent` 不填或 `mode = AUTO`）：
+         *     - 向右扩展格固定为“无”。
+         *     - 其余按顺序：① 同一行左边最近的向下扩展格；② 找不到时，若为文字格，取同一行右边最近的绑定格（以后含公式格）的左父格，但该父格在文字格右边时不用；③ 仍没有为“无”。
+         *
+         *     **默认上父格**（`upParent` 不填或 `mode = AUTO`）：
+         *     - 向下扩展格、以及沿左父格往上有 `DETAIL` 的 `VALUE` 格固定为“无”。
+         *     - 其余按顺序：① 同一列上边最近的向右扩展格；② 找不到时，若为文字格，取同一列下边最近的绑定格（以后含公式格）的上父格，但该父格在文字格下边时不用；③ 仍没有为“无”。
          *
          *     **怎样演进**
          *     - `templateVersion` 固定为 1。以后各 Sprint 加功能时，只加可选字段、枚举值或新的 `content.type`，不填就等于现在的行为，版本不变；只有改了已有写法的含义才升到 2，那时后端读出时把旧模板转成新的，不改库里已存的。
@@ -2386,45 +2642,45 @@ export interface components {
          *
          *     | 已经留好位置的写法 | 从哪个 Sprint 起 |
          *     |---|---|
-         *     | `expand: RIGHT`、格子的 `upParent`（同 `leftParent`）、`rowSpan` / `columnSpan`、列宽、数字格式、`parameters`、筛选条件引用参数、文字里插入参数 | 2 |
          *     | 第 2 个及以后的来源（最多 10 个）、来源的 `links`、`content.type = FORMULA` | 3 |
          *     | 字体、底色、边框，`page`（纸张、方向、边距、重复表头） | 4 |
          *
          *     这些名称以后续 Sprint 的契约为准。
          *
-         *     **检查顺序**。保存、预览、查看都做同样的检查；一步里有问题就停下，返回 422 `REPORT_INVALID`（标 † 的是 `REPORT_TOO_LARGE`），不做后面的步骤。
+         *     **检查顺序**。保存、预览、查看、导出都做同样的检查；一步里有问题就停下，返回 422 `REPORT_INVALID`（标 † 的是 `REPORT_TOO_LARGE`），不做后面的步骤。
          *
          *     | 步骤 | 原因码 | 情况 |
          *     |---|---|---|
          *     | 1 | `TEMPLATE_VERSION_UNSUPPORTED` | `templateVersion` 不是 1 |
          *     | | † | 模板的行数、列数、格子数超限，见 `ReportTooLargeDetails` |
-         *     | 2 | `INVALID_STRUCTURE` | 缺字段，有不认识的字段，类型、枚举值、长度或格式不对，来源名称或文字格含 NUL 字符，来源超过 1 个 |
-         *     | | `DUPLICATE` | 格子 ID、来源 ID、来源名称重复，或两个格子在同一位置 |
-         *     | | `OUT_OF_GRID` | 格子不在 `rowCount` × `columnCount` 里 |
-         *     | | `SOURCE_NOT_FOUND`、`PARENT_NOT_FOUND` | `sourceId`、`leftParent.cellId` 在模板里找不到 |
+         *     | 2 | `INVALID_STRUCTURE` | 缺字段，有不认识的字段，类型、枚举值、长度或格式不对；来源名、参数名或文字格含 NUL 字符；来源超过 1 个，参数超过 10 个；`DATE_RANGE`/`MONTH` 参数写了 `optionSource` 或 `valueType`；筛选条件同时写了 `parameterId` 和非空 `values`；文字格同时写了非空 `text` 和非空 `parts`；`AUTO`/`INTEGER` 数字格式写了 `decimals` |
+         *     | | `DUPLICATE` | 格子 ID、来源 ID、来源名、参数 ID、参数名、`columnWidths[].column` 重复，或两个格子的模板矩形（含 `rowSpan`/`columnSpan`）重叠 |
+         *     | | `OUT_OF_GRID` | 格子（含 `row + rowSpan - 1`、`column + columnSpan - 1`）或 `columnWidths[].column` 超出 `rowCount` × `columnCount` |
+         *     | | `SOURCE_NOT_FOUND`、`PARENT_NOT_FOUND`、`PARAMETER_NOT_FOUND` | `sourceId`、`leftParent.cellId` / `upParent.cellId`、`parameterId` 在模板里找不到 |
          *     | | † | 模板的字节数超限 |
-         *     | 3 | `DATASET_NOT_FOUND` | 来源的数据集不存在 |
-         *     | — | | 在这里判断数据源使用授权，403 `DATASOURCE_NOT_GRANTED` |
-         *     | 4 | `FIELD_NOT_FOUND`、`FIELD_TYPE_UNSUPPORTED` | 字段不在该数据集里；字段是 `UNKNOWN` 类型 |
+         *     | 3 | `DATASET_NOT_FOUND` | 来源的数据集或参数 `optionSource` 的数据集不存在 |
+         *     | — | | 在这里判断全部涉及数据集（来源 + 参数候选值）的数据源使用授权，403 `DATASOURCE_NOT_GRANTED` |
+         *     | 4 | `FIELD_NOT_FOUND`、`FIELD_TYPE_UNSUPPORTED` | 格子、排序、筛选或参数 `optionSource` 引用的字段不在该数据集里；字段是 `UNKNOWN` 类型 |
+         *     | | `PARAMETER_TYPE_MISMATCH`、`OFFSET_NOT_ALLOWED` | 参数 `optionSource` 或 `defaultValue` 与类型不符（含 `MULTI_SELECT` 选 `BOOLEAN`、选日期字段）；筛选条件参数类型与字段类型不符；不允许的 `dateOffset` |
          *     | | `AGGREGATION_NOT_ALLOWED` | 汇总方式与字段类型不符，见 `Aggregation` |
          *     | | `GRAIN_REQUIRED`、`TIME_GRAIN_NOT_ALLOWED` | `DATE`、`DATETIME` 字段分组没有选粒度，按天也要选；其他类型选了粒度 |
-         *     | | `OPERATOR_NOT_ALLOWED`、`VALUE_COUNT`、`VALUE_TYPE_MISMATCH` | 筛选条件不对，规则同 `FilterOperator`、`Filter` |
-         *     | 5 | `EXPAND_INVALID` | `GROUP`、`DETAIL` 没有扩展方向，或其他格子有 |
+         *     | | `OPERATOR_NOT_ALLOWED`、`VALUE_COUNT`、`VALUE_TYPE_MISMATCH` | 筛选条件不对（含引用参数时运算符与参数类型不符，如 `SINGLE_SELECT` 用 `IN`、`MONTH` 用 `EQ`、`IS_NULL` 引用参数） |
+         *     | 5 | `EXPAND_INVALID` | `GROUP` 没有扩展方向，`DETAIL` 没有扩展方向或为 `RIGHT`，其他格子写了扩展方向 |
          *     | | `SORT_REQUIRED` | `DETAIL` 没有排序键 |
-         *     | | `PARENT_DIRECTION` | 左父格不是向下扩展的格子 |
-         *     | | `PARENT_CYCLE` | 左父格成环，包括指向自己 |
+         *     | | `CROSS_PARENT` | 能扩展的格子手动指定了另一方向的父格，或 `DETAIL` 下面的 `VALUE` 手动指定了 `upParent`（与 `PARENT_DIRECTION`/`UNDER_DETAIL` 同时成立时优先报 `CROSS_PARENT`） |
+         *     | | `PARENT_DIRECTION` | 左父格不是向下扩展格，或上父格不是向右扩展格 |
+         *     | | `PARENT_CYCLE` | 左父格或上父格成环，包括指向自己 |
          *     | | `UNDER_DETAIL` | `GROUP`、`DETAIL` 或 `AGGREGATE` 格，沿左父格往上（**不含自己**）有 `DETAIL` |
-         *     | 6 | `PARENT_REQUIRED` | 绑定格的模板行在某个块里，却没有任何固定格 |
-         *     | 7 | `BLOCKS_OVERLAP` | 左父格相同的两个扩展格，块占的模板行既不完全相同，也不是完全不重叠。一块包含另一块也算 |
-         *     | | `CELLS_OVERLAP` | 两个格子展开后可能落在同一位置，见下 |
+         *     | 6 | `CROSS_PARENT` | 能扩展的格子或 `DETAIL` 下面的 `VALUE`，占的模板列（行）与另一方向的某个块占的模板列（行）有交集 |
+         *     | | `MERGE_CROSSES_BLOCK` | 手动合并格占的模板行（列）与某个纵向（横向）块部分相交（既非完全在内，也非完全不相交，也非完全包含整块） |
+         *     | | `PARENT_REQUIRED` | 绑定格（或公式格）占的模板行（列）完全在某个纵向（横向）块里，却没有该方向的固定格（完全包含整块的手动合并格不算在块里） |
+         *     | 7 | `BLOCKS_OVERLAP` | 同父格、同方向的两个扩展格，块占的模板行（列）既不完全相同，也不是完全不重叠。一块包含另一块也算 |
+         *     | | `CELLS_OVERLAP` | 两个格子展开后可能落在同一位置（行可能相同**并且**列可能相同），见下 |
          *     | | † | 要执行的查询超过 30 条 |
          *
-         *     `CELLS_OVERLAP`：同一列的两个格子，去掉两者左父格链上共同的外层，看剩下的第一个扩展格（自己能扩展的也算）。两边都没有：模板行相同就重叠。两边都有：两块占的模板行相同就重叠。只有一边有：另一个格子的模板行落在这一块里就重叠。
+         *     **`CELLS_OVERLAP`**：两个格子展开后行可能相同**并且**列可能相同时拒绝。以行为例（列完全对称），去掉两者左父格链上共同的外层，看各自剩下的第一个向下扩展格（自己向下扩展也算）：① 两边都没有：占的模板行区间有交集；② 两边都有（并排两块）：两块占的模板行区间相同；③ 只有一边有：另一格占的模板行区间与这一块占的模板行区间有交集。
          *
-         *     **只出现一次的文字格**：文字格的模板行在某个块里、却没有固定格时，能保存（没有触发 `CELLS_OVERLAP` 的话），但只出现一次，不合并，设计页要提示。它的位置与**这一块的第一份里、同一模板行的内容**对齐，不是从块的开头数模板行：
-         *     - 例：T1 的 `F4` 写“含税”，默认父格为“无”。它在第一个城市的**小计**旁边（上海有 43 行明细时是结果第 46 行），不在第 2 条明细旁边。
-         *     - 左右并排几块时，跟随扩展格在它左边、离它最近的那一块；左边没有时，跟随右边最近的。
-         *     - 这一块没有数据时，从块的第一行起按模板行的先后各占一行，行数不够就加高。
+         *     **只出现一次的文字格**：文字格的模板行（列）落在某个块里、却没有该方向的固定格时（且不是完全包含整块的手动合并格），能保存（未触发 `CELLS_OVERLAP` 时），但该方向只出现一次、不自动合并，设计页要提示。位置与该块第一份里同一模板行（列）的内容对齐（纵向见 T1 `F4`，横向对称）。
          */
         ReportTemplate: {
             /**
@@ -2435,6 +2691,16 @@ export interface components {
             /** @description 模板的行数。末尾的空行也算，结果里照样占一行。 */
             rowCount: number;
             columnCount: number;
+            /**
+             * @description 报表参数列表，最多 10 个。规范化时未填补成 `[]`。
+             * @default []
+             */
+            parameters?: components["schemas"]["ReportParameter"][];
+            /**
+             * @description 模板列宽配置（按 `column` 升序规范化，未配置的列用默认宽）。
+             * @default []
+             */
+            columnWidths?: components["schemas"]["ReportColumnWidth"][];
             /** @description 数据来源。现在最多 1 个，Sprint 3 起最多 10 个。只有文字的报表可以为空数组。没有格子用到的来源也算涉及的数据集，但不取数。 */
             sources: components["schemas"]["ReportSource"][];
             /** @description 非空的格子，先后不起作用，保存时按行、列排好。空格子不写；要用空的格子占位（如把短的块补齐），写一个 `text` 为空串的文字格。 */
@@ -2451,25 +2717,47 @@ export interface components {
              */
             filters?: components["schemas"]["ReportFilter"][];
         };
-        /** @description 一个筛选条件。运算符、值的个数和类型、日期怎么算，与图表的 `Filter` 完全相同。单独定义是为了 Sprint 2 加参数引用时不影响图表。 */
+        /**
+         * @description 一个筛选条件，支持固定值（`values`）或引用参数（`parameterId` + 可选 `dateOffset`）。
+         *     - 固定值写法：运算符、值的个数和类型、日期规则与图表的 `Filter` 完全相同。
+         *     - 参数写法：`parameterId` 与非空 `values` 互斥（同时出现 → `INVALID_STRUCTURE`）。运行时若非必填参数无值，该条件跳过不生效。
+         *     - 允许的参数类型 × 运算符：
+         *       - `SINGLE_SELECT`：字段类型须与参数 `valueType` 相同，允许该字段支持的单值运算符（`EQ`、`NE`、`GT`、`GTE`、`LT`、`LTE`、`CONTAINS`），不能带 `dateOffset`；
+         *       - `MULTI_SELECT`：字段类型须与参数 `valueType` 相同，允许该字段支持的集合运算符（`IN`、`NOT_IN`），不能带 `dateOffset`；
+         *       - `DATE_RANGE`：字段须为 `DATE` / `DATETIME`，仅允许 `BETWEEN`（单端为空时运行时自动转 `GTE`/`LTE`），可带 `DAY`/`MONTH`/`YEAR` 偏移；
+         *       - `MONTH`：字段须为 `DATE` / `DATETIME`，允许 `BETWEEN`（展开为该月首尾日）、`GTE`（`>= 月首日`）、`LTE`（`<= 月末日`）、`GT`（`> 月末日`）、`LT`（`< 月首日`），不允许 `EQ`，可带 `MONTH`/`YEAR` 偏移。
+         *       - `IS_NULL`、`IS_NOT_NULL` 不能引用参数（`OPERATOR_NOT_ALLOWED`）。
+         */
         ReportFilter: {
             fieldId: components["schemas"]["Id"];
             operator: components["schemas"]["FilterOperator"];
             /** @default [] */
             values?: components["schemas"]["ScalarValue"][];
+            /** @description 引用的报表参数 ID。与非空 `values` 互斥。 */
+            parameterId?: components["schemas"]["ReportItemId"];
+            /** @description 对日期类参数值的偏移，仅引用 `MONTH` 或 `DATE_RANGE` 参数时可写。 */
+            dateOffset?: components["schemas"]["ReportDateOffset"];
         };
         ReportCell: {
             id: components["schemas"]["ReportItemId"];
             /** @description 模板里的行号，从 1 开始。`C4` 是 `row = 4`、`column = 3`。 */
             row: number;
             column: number;
+            /** @description 手动合并占的模板行数，不填或为 1 表示不跨行（规范化时 1 省略）。 */
+            rowSpan?: number;
+            /** @description 手动合并占的模板列数，不填或为 1 表示不跨列（规范化时 1 省略）。 */
+            columnSpan?: number;
             /**
-             * @description 扩展方向。`GROUP`、`DETAIL` 必填，其他格子不能写。Sprint 2 起 `GROUP` 可以是 `RIGHT`。
+             * @description 扩展方向。`GROUP` 必填（`DOWN` 或 `RIGHT`），`DETAIL` 必填且只能为 `DOWN`，其他格子不能写。
              * @enum {string}
              */
-            expand?: "DOWN";
+            expand?: "DOWN" | "RIGHT";
             /** @description 左父格，管这个格子随谁往下重复。不填 = `AUTO`。 */
             leftParent?: components["schemas"]["ReportParent"];
+            /** @description 上父格，管这个格子随谁往右重复。不填 = `AUTO`。 */
+            upParent?: components["schemas"]["ReportParent"];
+            /** @description 格子显示样式（数字格式、对齐）。 */
+            style?: components["schemas"]["ReportCellStyle"];
             content: components["schemas"]["ReportCellContent"];
         };
         ReportParent: {
@@ -2486,21 +2774,46 @@ export interface components {
          *
          *     | `type` | 值 | 能否扩展 |
          *     |---|---|---|
-         *     | `TEXT` | 固定文字 | 不能 |
-         *     | `GROUP` | 字段的每个不同取值一份，空值也算一组 | 必须 |
-         *     | `DETAIL` | 来源的每一行一份，显示这个字段 | 必须向下 |
+         *     | `TEXT` | 固定文字（可通过 `parts` 插入参数值） | 不能 |
+         *     | `GROUP` | 字段的每个不同取值一份，空值也算一组 | 必须（`DOWN` 或 `RIGHT`） |
+         *     | `DETAIL` | 来源的每一行一份，显示这个字段 | 必须向下（`DOWN`） |
          *     | `VALUE` | 字段在范围里唯一的那个值：明细行的其他列，或分组的属性。不止一个值 → 422 `REPORT_DATA_INVALID` | 不能 |
          *     | `AGGREGATE` | 对范围里的行做汇总。没有行时，`COUNT`、`COUNT_DISTINCT` 为 0，其余为空 | 不能 |
          */
         ReportCellContent: components["schemas"]["ReportTextContent"] | components["schemas"]["ReportGroupContent"] | components["schemas"]["ReportDetailContent"] | components["schemas"]["ReportValueContent"] | components["schemas"]["ReportAggregateContent"];
+        /** @description 文字格插入参数时的分段元素。 */
+        ReportTextPart: components["schemas"]["ReportTextLiteralPart"] | components["schemas"]["ReportTextParameterPart"];
+        ReportTextLiteralPart: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "LITERAL";
+            /** @description 固定文本片段，不能含 NUL 字符。 */
+            text: string;
+        };
+        ReportTextParameterPart: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "PARAMETER";
+            /** @description 引用的报表参数 ID。渲染时按可读文本展开：空值输出 `""`；`SINGLE_SELECT` 布尔为“是”/“否”，其余转 plain 字符串；`MULTI_SELECT` 用“、”连接；`DATE_RANGE` 为“开始 ~ 结束”（单端为“开始 起”或“至 结束”）；`MONTH` 为 `YYYY-MM`。 */
+            parameterId: components["schemas"]["ReportItemId"];
+        };
         ReportTextContent: {
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
             type: "TEXT";
-            /** @description 按纯文本原样显示，可以是空串，不能含 NUL 字符（`INVALID_STRUCTURE`）。没有任何特殊写法；以后插入参数用另外的字段，所以现在存的文字含义不会变。 */
+            /** @description 按纯文本原样显示，可以是空串，不能含 NUL 字符（`INVALID_STRUCTURE`）。当 `parts` 非空时，`text` 必须为空串 `""`（否则 `INVALID_STRUCTURE`）。 */
             text: string;
+            /**
+             * @description 结构化文本与参数拼接片段（可选）。非空时按顺序拼接输出，所有 `LITERAL` 片段总长度不超过 1000 字符；为空时按 `text` 输出。
+             * @default []
+             */
+            parts?: components["schemas"]["ReportTextPart"][];
         };
         ReportGroupContent: {
             /**
@@ -2558,18 +2871,20 @@ export interface components {
         /**
          * @description 展开后的报表。稀疏：`cells` 里只有模板格子的各份，其余位置是空的，前端照 `rowCount`、`columnCount` 补齐。前端只负责显示，不计算。
          *
-         *     以后只新增可选字段和 `styles` 的属性（列宽、数字格式、重复表头等），现有字段的含义不变。
+         *     以后只新增可选字段和 `styles` 的属性（字体、底色、边框、重复表头等），现有字段的含义不变。
          */
         ReportResult: {
             rowCount: number;
             columnCount: number;
+            /** @description 展开后各列的宽度（像素），长度等于 `columnCount`；未设列宽的列为 `null`（使用默认宽）。省略表示全部使用默认宽。 */
+            columnWidths?: (number | null)[];
             /** @description 按行、列排序。任何两格（连同合并范围）不重叠。值为空的格子也在里面（`value = null`）。 */
             cells: components["schemas"]["ReportResultCell"][];
             /** @description 各格用到的显示方式，去重；`cells[].style` 是它的下标，从 0 开始。 */
             styles: components["schemas"]["ReportResultStyle"][];
-            /** @description 要给看的人说明的情况，没有时为空数组。Sprint 1 总是空的；Sprint 3 用来说明来源之间对不上的行。前端逐条显示 `message`，不看 `code`。 */
+            /** @description 要给看的人说明的情况，没有时为空数组。Sprint 3 用来说明来源之间对不上的行。前端逐条显示 `message`，不看 `code`。 */
             notices: components["schemas"]["ReportNotice"][];
-            /** @description 取数时间（开始取数的时刻），页面要显示。 */
+            /** @description 取数时间（开始取数的时刻），页面和导出文件都要显示。 */
             generatedAt: components["schemas"]["Timestamp"];
         };
         ReportResultCell: {
@@ -2578,18 +2893,22 @@ export interface components {
             column: number;
             /** @description 占几行，只占一行时没有这个字段。 */
             rowSpan?: number;
-            /** @description 占几列，只占一列时没有这个字段。Sprint 2 起才会出现。 */
+            /** @description 占几列，只占一列时没有这个字段。 */
             columnSpan?: number;
-            /** @description 文字格为模板里的文字。数值**最多 8 位小数**，超过的四舍五入，去掉末尾的 0，不用科学计数法，明细和汇总都一样（US-24 的例外）；只在输出时舍入。其余同 `CellValue`。 */
+            /** @description 文字格为模板里的文字（含插参展开结果）。数值**最多 8 位小数**，超过的四舍五入，去掉末尾的 0，不用科学计数法，明细和汇总都一样（US-24 的例外）；只在输出时舍入。百分比格式的 `value` 仍保持原始小数，显示格式化由前端和 Excel 格式串完成。其余同 `CellValue`。 */
             value: components["schemas"]["CellValue"];
             /** @description `styles` 的下标。 */
             style: number;
         };
         ReportResultStyle: {
-            /** @description 值的类型，前端据此对齐和设置格式。文字格为 `STRING`；带粒度的分组为 `DATE`；汇总同 `ResultColumn.dataType`。 */
+            /** @description 值的类型，前端和 Excel 导出据此对齐和设置格式。文字格为 `STRING`；带粒度的分组为 `DATE`；汇总同 `ResultColumn.dataType`。 */
             dataType: components["schemas"]["DataType"];
-            /** @description 带粒度的分组才有，前端据此显示成“2026-06”等，写法同图表。 */
+            /** @description 带粒度的分组才有，前端和导出据此显示成“2026-06”等，写法同图表。 */
             timeGrain?: components["schemas"]["TimeGrain"];
+            /** @description 模板里配置的数字格式（未配置或为 `AUTO` 时可省略）。 */
+            numberFormat?: components["schemas"]["ReportNumberFormat"];
+            /** @description 模板里配置的水平对齐方式（未配置时按 `dataType` 默认对齐）。 */
+            align?: components["schemas"]["ReportTextAlign"];
         };
         ReportNotice: {
             code: string;
@@ -2800,10 +3119,10 @@ export interface components {
             crossFilters?: components["schemas"]["CrossFilterInput"][];
         };
         /**
-         * @description 审计动作（US-93），共 31 个，每个动作的触发条件和 `details` 见 `AuditLog.details`。会随功能增加，只能新增，不能改已有动作的含义。
+         * @description 审计动作（US-93），共 34 个，每个动作的触发条件和 `details` 见 `AuditLog.details`。会随功能增加，只能新增，不能改已有动作的含义。
          * @enum {string}
          */
-        AuditAction: "LOGIN_SUCCEEDED" | "LOGIN_FAILED" | "LOGOUT" | "USER_CREATED" | "USER_UPDATED" | "USER_ROLE_CHANGED" | "USER_PASSWORD_RESET" | "USER_ENABLED" | "USER_DISABLED" | "USER_DELETED" | "DATASOURCE_CREATED" | "DATASOURCE_UPDATED" | "DATASOURCE_WRITE_RISK_ACKNOWLEDGED" | "DATASOURCE_ACCESS_CHANGED" | "DATASOURCE_DELETED" | "DATASOURCE_SYNC_STARTED" | "DATASOURCE_SYNC_FINISHED" | "DATASET_CREATED" | "DATASET_UPDATED" | "DATASET_SQL_UPDATED" | "DATASET_DELETED" | "CHART_CREATED" | "CHART_UPDATED" | "CHART_DELETED" | "DASHBOARD_CREATED" | "DASHBOARD_UPDATED" | "DASHBOARD_DELETED" | "REPORT_CREATED" | "REPORT_UPDATED" | "REPORT_DELETED" | "AUDIT_PURGED";
+        AuditAction: "LOGIN_SUCCEEDED" | "LOGIN_FAILED" | "LOGOUT" | "USER_CREATED" | "USER_UPDATED" | "USER_ROLE_CHANGED" | "USER_PASSWORD_RESET" | "USER_ENABLED" | "USER_DISABLED" | "USER_DELETED" | "DATASOURCE_CREATED" | "DATASOURCE_UPDATED" | "DATASOURCE_WRITE_RISK_ACKNOWLEDGED" | "DATASOURCE_ACCESS_CHANGED" | "DATASOURCE_DELETED" | "DATASOURCE_SYNC_STARTED" | "DATASOURCE_SYNC_FINISHED" | "DATASET_CREATED" | "DATASET_UPDATED" | "DATASET_SQL_UPDATED" | "DATASET_DELETED" | "CHART_CREATED" | "CHART_UPDATED" | "CHART_DELETED" | "DASHBOARD_CREATED" | "DASHBOARD_UPDATED" | "DASHBOARD_DELETED" | "REPORT_CREATED" | "REPORT_UPDATED" | "REPORT_PUBLISHED" | "REPORT_UNPUBLISHED" | "REPORT_EXPORTED" | "REPORT_DELETED" | "AUDIT_PURGED";
         /**
          * @description 审计对象的类型。
          * @enum {string}
@@ -2876,8 +3195,11 @@ export interface components {
              *     | `CHART_UPDATED` | 修改图表 | `chartType`、`datasetId`（改后的值）、`changedFields`（`name`、`description`、`spec`） |
              *     | `DASHBOARD_CREATED`、`DASHBOARD_DELETED` | 新建、删除仪表盘 | `chartCount`、`filterCount` |
              *     | `DASHBOARD_UPDATED` | 修改仪表盘 | `chartCount`、`filterCount`（改后的值）、`changedFields`（`name`、`description`、`layout`、`filters`） |
-             *     | `REPORT_CREATED`、`REPORT_DELETED` | 新建、删除报表（v2.0 起） | `datasetIds`（涉及的数据集，升序）、`cellCount`（非空格子数） |
+             *     | `REPORT_CREATED`、`REPORT_DELETED` | 新建、删除报表（v2.0 起） | `datasetIds`（涉及的数据集，含来源与参数候选值，升序）、`cellCount`（非空格子数） |
              *     | `REPORT_UPDATED` | 修改报表（v2.0 起） | `datasetIds`、`cellCount`（改后的值）、`changedFields`（`name`、`description`、`template`） |
+             *     | `REPORT_PUBLISHED` | 发布报表（v2.0 Sprint 2 起） | `visibilityFrom`、`visibilityTo`、`datasetIds`（涉及的数据集，升序） |
+             *     | `REPORT_UNPUBLISHED` | 取消发布报表（v2.0 Sprint 2 起） | `visibilityFrom`、`visibilityTo` |
+             *     | `REPORT_EXPORTED` | 导出报表为 Excel（v2.0 Sprint 2 起，先记审计再返回文件） | `rowCount`、`columnCount`、`cellCount`、`parameterNames`（本次用到的参数名，升序去重，**不含参数值**）、`fileBytes` |
              *     | `AUDIT_PURGED` | 到期清理确实有数据要删 | `retentionDays`、`cutoff`（时间，早于它的记录被删）、`rowCount`（开始清理时到期的行数） |
              *
              *     `datasetSqlSha256` 对保存的 SQL 数据集 SQL 计算（算法同 `GeneratedSql.sqlSha256`），查询日志里的 `sqlSha256` 对外层包装后的完整语句计算，两者不能直接比对。
@@ -3052,6 +3374,8 @@ export interface components {
         FieldIdPath: components["schemas"]["Id"];
         /** @description 仪表盘筛选器 ID。 */
         FilterIdPath: components["schemas"]["DashboardFilterId"];
+        /** @description 报表参数 ID。 */
+        ParameterIdPath: components["schemas"]["ReportItemId"];
         /** @description schema 名（MySQL / MariaDB 为数据源配置的库名），必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 个 Unicode 码点 → 400 `VALIDATION_FAILED`（见各操作说明）。 */
         SchemaName: string;
         /** @description 表名或视图名，必须与同步来的元数据完全一致（区分大小写）。缺失 → 400 `BAD_REQUEST`；空串或超过 255 个 Unicode 码点 → 400 `VALIDATION_FAILED`（见各操作说明）。 */
@@ -4717,6 +5041,8 @@ export interface operations {
                 sort?: components["parameters"]["Sort"];
                 /** @description 按名称搜索：去掉首尾空白，最长 64 字符（超出 → 400），不区分大小写的包含匹配；`%`、`_`、`\` 按普通字符处理。去掉空白后为空串视为不搜索。 */
                 q?: components["parameters"]["Q"];
+                /** @description 只返回涉及这个数据源上任一数据集的报表（可选，**只有 ADMIN 能带**，US-95、CR-008 §7.2）。涉及的数据集包括来源数据集和参数候选值数据集，含未发布的报表。小于 1 → 400 `VALIDATION_FAILED`；数据源不存在时结果为空，不报 404。与其他条件是 AND 关系。 */
+                datasourceId?: components["schemas"]["Id"];
             };
             header?: never;
             path?: never;
@@ -4735,6 +5061,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -4921,6 +5248,76 @@ export interface operations {
             500: components["responses"]["InternalError"];
         };
     };
+    publishReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportVisibilityActionRequest"];
+            };
+        };
+        responses: {
+            /** @description 已发布 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Report"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    unpublishReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportVisibilityActionRequest"];
+            };
+        };
+        responses: {
+            /** @description 已取消发布 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Report"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            500: components["responses"]["InternalError"];
+        };
+    };
     renderReport: {
         parameters: {
             query?: never;
@@ -4952,6 +5349,84 @@ export interface operations {
             404: components["responses"]["NotFound"];
             413: components["responses"]["PayloadTooLarge"];
             415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+            502: components["responses"]["BadGateway"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    exportReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportRenderRequest"];
+            };
+        };
+        responses: {
+            /** @description Excel 文件（`.xlsx`） */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["XRequestId"];
+                    /** @description 附件下载文件名（已清理控制字符和分隔符，带 `filename` 与 `filename*=UTF-8''...`）。 */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": string;
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+            502: components["responses"]["BadGateway"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    listReportParameterValues: {
+        parameters: {
+            query?: {
+                /** @description 在候选值里搜索：不区分大小写的包含匹配，转义规则同 US-21；最长 64 字符。 */
+                q?: components["parameters"]["ValuesQ"];
+            };
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+                /** @description 报表参数 ID。 */
+                parameterId: components["parameters"]["ParameterIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 候选值 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldValues"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             422: components["responses"]["Unprocessable"];
             500: components["responses"]["InternalError"];
             502: components["responses"]["BadGateway"];

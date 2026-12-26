@@ -164,8 +164,11 @@ describe('AuditLogView: filters', () => {
     const [actions, targets] = wrapper
       .findAllComponents(ElSelect)
       .map((s) => s.findAllComponents({ name: 'ElOption' }).map((o) => o.props('label')))
-    expect(actions).toHaveLength(31)
+    expect(actions).toHaveLength(34)
     expect(actions).toContain('同步元数据结束')
+    expect(actions).toContain('发布报表')
+    expect(actions).toContain('取消发布报表')
+    expect(actions).toContain('导出报表')
     expect(targets).toEqual(['用户', '数据源', '数据集', '图表', '仪表盘', '报表'])
   })
 

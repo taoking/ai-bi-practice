@@ -98,7 +98,8 @@ class SqlDatasetServiceTest {
     void setUp() {
         when(datasources.findSummaries(List.of(DS_ID))).thenReturn(Map.of(DS_ID, PG_SUMMARY));
         when(users.findDisplayNames(any())).thenReturn(Map.of(1L, "管理员", 2L, "编辑者"));
-        when(references.find(eq(ReferencedType.DATASET_FIELD), any(Long.class))).thenReturn(References.NONE);
+        when(references.find(eq(ReferencedType.DATASET_FIELD), any(Long.class), any(CurrentUser.class)))
+                .thenReturn(References.NONE);
         service = new SqlDatasetService(repository, queries, fieldWriter, datasources, users, queryService, references,
                 transactions, Clock.fixed(NOW, ZoneOffset.UTC), audit);
     }
@@ -199,8 +200,9 @@ class SqlDatasetServiceTest {
         when(queryService.inferSqlColumns(any(), any())).thenReturn(new InferredSql(
                 "SELECT region FROM \"sample\".\"sales_orders\"", DatabaseKind.POSTGRESQL,
                 List.of(new InferredColumn("region", 1, "varchar", DataType.STRING, false))));
-        ResourceRef chartRef = new ResourceRef(ResourceType.CHART, 55L, "大区销售额", 2L, "编辑者");
-        when(references.find(ReferencedType.DATASET_FIELD, 102L)).thenReturn(new References(List.of(chartRef), 1L));
+        ResourceRef chartRef = new ResourceRef(ResourceType.CHART, 55L, "大区销售额", 2L, "编辑者", true);
+        when(references.find(ReferencedType.DATASET_FIELD, 102L, ADMIN))
+                .thenReturn(new References(List.of(chartRef), 1L));
 
         assertThatThrownBy(() -> service.updateSql(DATASET_ID,
                 new DatasetRequests.UpdateSql("SELECT region FROM \"sample\".\"sales_orders\"", 0L), ADMIN))
@@ -234,11 +236,11 @@ class SqlDatasetServiceTest {
 
         // Both fields share their complete referrer set, including anything beyond the limit.
         List<ResourceRef> fiftyCharts = LongStream.rangeClosed(1, 50)
-                .mapToObj(i -> new ResourceRef(ResourceType.CHART, i, "图表" + i, 2L, "编辑者"))
+                .mapToObj(i -> new ResourceRef(ResourceType.CHART, i, "图表" + i, 2L, "编辑者", true))
                 .toList();
         References shared = new References(fiftyCharts, perFieldTotal);
-        when(references.find(ReferencedType.DATASET_FIELD, 101L)).thenReturn(shared);
-        when(references.find(ReferencedType.DATASET_FIELD, 102L)).thenReturn(shared);
+        when(references.find(ReferencedType.DATASET_FIELD, 101L, ADMIN)).thenReturn(shared);
+        when(references.find(ReferencedType.DATASET_FIELD, 102L, ADMIN)).thenReturn(shared);
         List<Long> fieldIds = List.of(101L, 102L);
         if (perFieldTotal > ReferenceRegistry.LIMIT) {
             when(references.countDistinctFieldReferrers(fieldIds)).thenReturn(distinctTotal);
@@ -336,13 +338,14 @@ class SqlDatasetServiceTest {
         JsonMapper json = JsonMapper.builder().build();
         DatasetFieldInUseDetails details = new DatasetFieldInUseDetails(
                 List.of(new DatasetFieldInUseDetails.FieldRef(102L, "amount")),
-                List.of(new ResourceRef(ResourceType.CHART, 55L, "销售额", 2L, "编辑者")),
+                List.of(new ResourceRef(ResourceType.CHART, 55L, "销售额", 2L, "编辑者", true)),
                 1L);
         JsonNode detailsNode = json.valueToTree(details);
         assertThat(detailsNode.at("/fields/0/fieldId").asLong()).isEqualTo(102L);
         assertThat(detailsNode.at("/fields/0/columnName").asString()).isEqualTo("amount");
         assertThat(detailsNode.at("/references/0/type").asString()).isEqualTo("CHART");
         assertThat(detailsNode.at("/references/0/id").asLong()).isEqualTo(55L);
+        assertThat(detailsNode.at("/references/0/accessible").asBoolean()).isTrue();
         assertThat(detailsNode.get("total").asLong()).isEqualTo(1L);
 
         Dataset sqlDs = new Dataset(DATASET_ID, "SQL", null, DatasetKind.SQL, DS_ID, null, null,

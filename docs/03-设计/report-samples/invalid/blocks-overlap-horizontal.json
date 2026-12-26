@@ -1,0 +1,90 @@
+{
+  "description": "上下叠放的两个同层向右扩展块占的列不同（C2 占列 3..4，C5 只占列 3）→ BLOCKS_OVERLAP",
+  "availableFrom": 2,
+  "expect": {
+    "reason": "BLOCKS_OVERLAP",
+    "cellId": "c-c5",
+    "relatedCellId": "c-c2"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 6,
+    "columnCount": 4,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": []
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "columnSpan": 2,
+        "expand": "RIGHT",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 102,
+          "timeGrain": "QUARTER",
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-d3",
+        "row": 3,
+        "column": 4,
+        "upParent": {
+          "mode": "CELL",
+          "cellId": "c-c2"
+        },
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 101,
+          "aggregation": "COUNT"
+        }
+      },
+      {
+        "id": "c-c5",
+        "row": 5,
+        "column": 3,
+        "expand": "RIGHT",
+        "upParent": {
+          "mode": "NONE"
+        },
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 106,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-c6",
+        "row": 6,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

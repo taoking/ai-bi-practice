@@ -4,8 +4,8 @@ import { formatDateTimeSeconds } from '../../../utils/format'
 import { actionLabel, actorLabel, detailRows, targetLabel } from '../auditLabels'
 
 /** `label: value` of each row. */
-function texts(details: Record<string, unknown>): string[] {
-  return detailRows(details).map((r) => `${r.label}: ${r.value}`)
+function texts(details: Record<string, unknown>, action?: string): string[] {
+  return detailRows(details, action).map((r) => `${r.label}: ${r.value}`)
 }
 
 describe('actionLabel, actorLabel, targetLabel', () => {
@@ -14,6 +14,9 @@ describe('actionLabel, actorLabel, targetLabel', () => {
     expect(actionLabel('DATASOURCE_ACCESS_CHANGED')).toBe('修改数据源使用授权')
     expect(actionLabel('REPORT_CREATED')).toBe('新建报表')
     expect(actionLabel('REPORT_UPDATED')).toBe('修改报表')
+    expect(actionLabel('REPORT_PUBLISHED')).toBe('发布报表')
+    expect(actionLabel('REPORT_UNPUBLISHED')).toBe('取消发布报表')
+    expect(actionLabel('REPORT_EXPORTED')).toBe('导出报表')
     expect(actionLabel('REPORT_DELETED')).toBe('删除报表')
     expect(actionLabel('WIDGET_SENT')).toBe('WIDGET_SENT')
     expect(actionLabel('constructor')).toBe('constructor')
@@ -85,6 +88,10 @@ describe('detailRows', () => {
     ['filterCount', '筛选器数'],
     ['datasetIds', '涉及的数据集 ID'],
     ['cellCount', '格子数'],
+    ['visibilityFrom', '原可见范围'],
+    ['visibilityTo', '新可见范围'],
+    ['parameterNames', '使用的参数'],
+    ['fileBytes', '文件大小'],
     ['retentionDays', '保留天数'],
     ['cutoff', '截止时间（清理早于它的记录）'],
     ['rowCount', '到期行数'],
@@ -162,6 +169,45 @@ describe('detailRows', () => {
     // A report with texts only uses no dataset.
     expect(texts({ datasetIds: [], cellCount: 0 })).toEqual(['涉及的数据集 ID: 无', '格子数: 0'])
     expect(texts({ datasetIds: 'x' })).toEqual(['涉及的数据集 ID: x'])
+  })
+
+  it('shows report publish/unpublish and export details', () => {
+    expect(
+      texts(
+        { visibilityFrom: 'UNPUBLISHED', visibilityTo: 'ALL_USERS', datasetIds: [1, 2] },
+        'REPORT_PUBLISHED',
+      ),
+    ).toEqual(['原可见范围: 未发布', '新可见范围: 已发布', '涉及的数据集 ID: 1、2'])
+    expect(
+      texts({ visibilityFrom: 'ALL_USERS', visibilityTo: 'UNPUBLISHED' }, 'REPORT_UNPUBLISHED'),
+    ).toEqual(['原可见范围: 已发布', '新可见范围: 未发布'])
+    expect(
+      texts(
+        {
+          rowCount: 24,
+          columnCount: 11,
+          cellCount: 264,
+          parameterNames: ['区域', '月份'],
+          fileBytes: 12800,
+        },
+        'REPORT_EXPORTED',
+      ),
+    ).toEqual([
+      '行数: 24',
+      '列数: 11',
+      '格子数: 264',
+      '使用的参数: 区域、月份',
+      '文件大小: 12.5 KB',
+    ])
+    expect(texts({ parameterNames: [], fileBytes: 512 }, 'REPORT_EXPORTED')).toEqual([
+      '使用的参数: 无',
+      '文件大小: 512 B',
+    ])
+    expect(texts({ fileBytes: 2 * 1024 * 1024 }, 'REPORT_EXPORTED')).toEqual(['文件大小: 2.0 MB'])
+    expect(texts({ fileBytes: -1, visibilityTo: 'SPECIFIC_USERS' })).toEqual([
+      '文件大小: -1',
+      '新可见范围: SPECIFIC_USERS',
+    ])
   })
 
   it('shows unknown keys and values as they are', () => {

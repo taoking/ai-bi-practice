@@ -75,6 +75,7 @@ export const reportPage = markFixture(
 export const unpublishedReportDetail = markFixture(
   {
     ...unpublishedReportSummary,
+    parameters: [],
   } satisfies Report,
   FIXTURE_MARKER,
 )
@@ -82,6 +83,7 @@ export const unpublishedReportDetail = markFixture(
 export const publishedReportDetail = markFixture(
   {
     ...publishedReportSummary,
+    parameters: [],
   } satisfies Report,
   FIXTURE_MARKER,
 )

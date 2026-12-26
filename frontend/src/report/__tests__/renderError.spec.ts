@@ -141,6 +141,15 @@ describe('classifyReportError (架构 §3.7, openapi.yaml `renderReport`)', () =
     )
     expect(templateBytes?.limitDetail).toBe('模板体积超过上限（最多 512 KB）')
 
+    const cellTextLength = classifyReportError(
+      new ApiError(422, {
+        code: 'REPORT_TOO_LARGE',
+        message: '单格文字超过上限',
+        details: { limit: 'CELL_TEXT_LENGTH', max: 32767, row: 2, column: 3 },
+      }),
+    )
+    expect(cellTextLength?.limitDetail).toBe('单格文字长度超过 Excel 上限（最多 32767 个字符）')
+
     const redacted = classifyReportError(
       new ApiError(422, { code: 'REPORT_TOO_LARGE', message: '数据太多，请缩小参数范围' }),
     )

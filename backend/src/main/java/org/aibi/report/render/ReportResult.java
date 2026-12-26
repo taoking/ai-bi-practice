@@ -3,6 +3,8 @@ package org.aibi.report.render;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
@@ -28,6 +30,7 @@ import tools.jackson.databind.ser.std.StdSerializer;
 public record ReportResult(
         int rowCount,
         int columnCount,
+        @JsonInclude(JsonInclude.Include.NON_NULL) List<Integer> columnWidths,
         List<Cell> cells,
         List<Style> styles,
         List<Notice> notices,
@@ -43,10 +46,21 @@ public record ReportResult(
         if (columnCount < 1) {
             throw new IllegalArgumentException("columnCount must be >= 1");
         }
+        if (columnWidths != null) {
+            if (columnWidths.size() != columnCount) {
+                throw new IllegalArgumentException("columnWidths size must equal columnCount");
+            }
+            columnWidths = Collections.unmodifiableList(new ArrayList<>(columnWidths));
+        }
         cells = List.copyOf(cells);
         styles = List.copyOf(styles);
         notices = List.copyOf(notices);
         Objects.requireNonNull(generatedAt, "generatedAt");
+    }
+
+    public ReportResult(int rowCount, int columnCount, List<Cell> cells, List<Style> styles, List<Notice> notices,
+            Instant generatedAt) {
+        this(rowCount, columnCount, null, cells, styles, notices, generatedAt);
     }
 
     /**
@@ -94,11 +108,38 @@ public record ReportResult(
 
     /** openapi {@code ReportResultStyle}. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Style(DataType dataType, TimeGrain timeGrain) {
+    public record Style(
+            DataType dataType,
+            TimeGrain timeGrain,
+            NumberFormat numberFormat,
+            TextAlign align) {
 
         public Style {
             Objects.requireNonNull(dataType, "dataType");
         }
+
+        public Style(DataType dataType, TimeGrain timeGrain) {
+            this(dataType, timeGrain, null, null);
+        }
+    }
+
+    /** openapi {@code ReportNumberFormatType}. */
+    public enum NumberFormatType {
+        AUTO, INTEGER, DECIMAL, PERCENT
+    }
+
+    /** openapi {@code ReportNumberFormat}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record NumberFormat(NumberFormatType type, Integer decimals, Boolean grouping) {
+
+        public NumberFormat {
+            Objects.requireNonNull(type, "type");
+        }
+    }
+
+    /** openapi {@code ReportTextAlign}. */
+    public enum TextAlign {
+        LEFT, CENTER, RIGHT
     }
 
     /** openapi {@code ReportNotice}. */

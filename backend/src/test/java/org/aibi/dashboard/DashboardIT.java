@@ -29,6 +29,8 @@ import org.aibi.common.reference.ReferenceProvider;
 import org.aibi.common.reference.ReferencedType;
 import org.aibi.common.reference.References;
 import org.aibi.common.reference.ResourceType;
+import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.Role;
 import org.aibi.datasource.metadata.MetadataSyncService;
 import org.aibi.support.ApiClient;
 import org.aibi.support.SampleMysql;
@@ -807,14 +809,16 @@ class DashboardIT {
                 ReferencedType.DATASET, ds.id(),
                 ReferencedType.DATASET_FIELD, regionFieldId,
                 ReferencedType.USER, ownerId);
+        CurrentUser viewer = new CurrentUser(ownerId, Role.EDITOR);
         for (Map.Entry<ReferencedType, Long> entry : targets.entrySet()) {
-            References refs = dashboardProviders.get(entry.getKey()).find(entry.getValue(), 1);
+            References refs = dashboardProviders.get(entry.getKey()).find(entry.getValue(), 1, viewer);
             assertThat(refs.total()).as("distinct total for %s", entry.getKey()).isEqualTo(2L);
             assertThat(refs.references()).as("truncated list for %s", entry.getKey()).hasSize(1);
             assertThat(refs.references().getFirst().type()).isEqualTo(ResourceType.DASHBOARD);
             assertThat(refs.references().getFirst().id()).isEqualTo(d1);
             assertThat(refs.references().getFirst().ownerId()).isEqualTo(ownerId);
             assertThat(refs.references().getFirst().ownerName()).isEqualTo("截断测试所有者");
+            assertThat(refs.references().getFirst().accessible()).isTrue();
         }
     }
 

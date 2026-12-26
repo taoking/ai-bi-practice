@@ -8,6 +8,7 @@ import org.aibi.common.reference.ReferencedType;
 import org.aibi.common.reference.References;
 import org.aibi.common.reference.ResourceRef;
 import org.aibi.common.reference.ResourceType;
+import org.aibi.common.security.CurrentUser;
 import org.aibi.user.api.UserDirectory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -30,7 +31,7 @@ class ChartRefsFromDashboards implements ReferenceProvider {
     }
 
     @Override
-    public References find(long chartId, int limit) {
+    public References find(long chartId, int limit, CurrentUser viewer) {
         List<Row> rows = jdbc.sql("""
                 SELECT d.id, d.name, d.owner_id
                   FROM dashboard_chart dc
@@ -47,7 +48,7 @@ class ChartRefsFromDashboards implements ReferenceProvider {
         Map<Long, String> owners = users.findDisplayNames(rows.stream().map(Row::ownerId).distinct().toList());
         List<ResourceRef> refs = rows.stream()
                 .map(r -> new ResourceRef(ResourceType.DASHBOARD, r.id(), r.name(), r.ownerId(),
-                        owners.getOrDefault(r.ownerId(), "")))
+                        owners.getOrDefault(r.ownerId(), ""), true))
                 .toList();
         long total = rows.size() < limit ? rows.size()
                 : jdbc.sql("SELECT count(*) FROM dashboard_chart WHERE chart_id = ?")

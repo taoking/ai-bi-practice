@@ -77,8 +77,8 @@ public class DatasourceController {
     @AdminOnly
     @DeleteMapping("/api/datasources/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    ResponseEntity<Void> delete(@PathVariable("id") long id) {
-        service.delete(id);
+    ResponseEntity<Void> delete(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
+        service.delete(id, user);
         return ResponseEntity.noContent().build();
     }
 

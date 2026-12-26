@@ -42,7 +42,7 @@ describe('App', () => {
         message: '资源正在使用中',
         details: {
           total: 1,
-          references: [{ type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者' }],
+          references: [{ type: 'CHART', id: 7, name: '各区域销售额', ownerId: 2, ownerName: '编辑者', accessible: true }],
         },
       }),
     )
