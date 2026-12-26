@@ -682,6 +682,8 @@ export function cellTypeLabel(content: ReportCellContent | { type?: unknown } | 
       return '取值格'
     case 'AGGREGATE':
       return '汇总格'
+    case 'FORMULA':
+      return '公式格'
     default:
       return `未知类型（${content.type}）`
   }
@@ -729,6 +731,8 @@ export function describeCellContent(cell: ReportCell, template?: ReportTemplate)
       const agg = AGGREGATION_LABELS[c.aggregation] ?? c.aggregation
       return `${agg} · 字段 #${c.fieldId}`
     }
+    case 'FORMULA':
+      return '公式'
     default:
       return `[不支持的类型: ${content.type}]`
   }

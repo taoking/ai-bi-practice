@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import type { DatasetField, ReportTemplate } from '../../api/types'
-import { createEmptyTemplate } from '../gridModel'
+import type { DatasetField, ReportCell, ReportTemplate } from '../../api/types'
+import { cellTypeLabel, createEmptyTemplate, describeCellContent } from '../gridModel'
 import {
   addSource,
   addSourceFilter,
   changeSourceDataset,
   countCellsUsingSource,
   formatCellSummary,
+  isBoundContent,
   removeSource,
   selectableFieldsFor,
   setCellContentKind,
@@ -195,6 +196,14 @@ describe('templateOps: cell bindings, detail sorts, expand, leftParent and displ
 
     // Fallback label when dataset fields are not loaded
     expect(formatCellSummary(tpl, e4, undefined)).toBe('去重计数 · 字段 #107')
+  })
+
+  it('names formula cells and does not take them for bound ones (#587)', () => {
+    const cell: ReportCell = { id: 'c-e3', row: 3, column: 5, content: { type: 'FORMULA', expression: '{c-c3} * 2' } }
+    expect(isBoundContent(cell.content)).toBe(false)
+    expect(cellTypeLabel(cell.content)).toBe('公式格')
+    expect(describeCellContent(cell)).toBe('公式')
+    expect(formatCellSummary(createEmptyTemplate(5, 5), cell, lookup)).toBe('公式')
   })
 
   it('resets dependent CELL leftParents when changing an expanding cell to non-expanding or toggling expand to NONE', () => {

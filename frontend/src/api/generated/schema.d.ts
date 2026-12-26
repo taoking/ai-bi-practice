@@ -1340,21 +1340,21 @@ export interface components {
             maxColumns: number;
         };
         /**
-         * @description 报表模板不能用的原因码（共 28 个）。含义和检查顺序见 `ReportTemplate`。以后的 Sprint 只新增（来源关联和公式的原因码），不改已有的含义，前端遇到不认识的显示 `message`。
+         * @description 报表模板不能用的原因码（共 43 个）。含义和检查顺序见 `ReportTemplate`。以后只新增，不改已有的含义，前端遇到不认识的显示 `message`。
          * @enum {string}
          */
-        ReportInvalidReason: "TEMPLATE_VERSION_UNSUPPORTED" | "INVALID_STRUCTURE" | "DUPLICATE" | "OUT_OF_GRID" | "SOURCE_NOT_FOUND" | "PARENT_NOT_FOUND" | "PARAMETER_NOT_FOUND" | "DATASET_NOT_FOUND" | "FIELD_NOT_FOUND" | "FIELD_TYPE_UNSUPPORTED" | "PARAMETER_TYPE_MISMATCH" | "OFFSET_NOT_ALLOWED" | "AGGREGATION_NOT_ALLOWED" | "GRAIN_REQUIRED" | "TIME_GRAIN_NOT_ALLOWED" | "OPERATOR_NOT_ALLOWED" | "VALUE_COUNT" | "VALUE_TYPE_MISMATCH" | "EXPAND_INVALID" | "SORT_REQUIRED" | "CROSS_PARENT" | "PARENT_CYCLE" | "PARENT_DIRECTION" | "UNDER_DETAIL" | "MERGE_CROSSES_BLOCK" | "PARENT_REQUIRED" | "BLOCKS_OVERLAP" | "CELLS_OVERLAP";
+        ReportInvalidReason: "TEMPLATE_VERSION_UNSUPPORTED" | "INVALID_STRUCTURE" | "DUPLICATE" | "OUT_OF_GRID" | "SOURCE_NOT_FOUND" | "PARENT_NOT_FOUND" | "PARAMETER_NOT_FOUND" | "DATASET_NOT_FOUND" | "FIELD_NOT_FOUND" | "FIELD_TYPE_UNSUPPORTED" | "PARAMETER_TYPE_MISMATCH" | "OFFSET_NOT_ALLOWED" | "AGGREGATION_NOT_ALLOWED" | "GRAIN_REQUIRED" | "TIME_GRAIN_NOT_ALLOWED" | "OPERATOR_NOT_ALLOWED" | "VALUE_COUNT" | "VALUE_TYPE_MISMATCH" | "EXPAND_INVALID" | "SORT_REQUIRED" | "CROSS_PARENT" | "PARENT_CYCLE" | "PARENT_DIRECTION" | "UNDER_DETAIL" | "MERGE_CROSSES_BLOCK" | "PARENT_REQUIRED" | "BLOCKS_OVERLAP" | "CELLS_OVERLAP" | "LINK_INVALID" | "FORMULA_SYNTAX" | "REFERENCE_NOT_FOUND" | "LINK_TYPE_MISMATCH" | "LINK_MISSING" | "FORMULA_CYCLE" | "REFERENCE_AMBIGUOUS" | "ONLY_ONE_COPY" | "DIRECTION_REQUIRED" | "DIRECTION_INVALID" | "PERIOD_REQUIRED" | "USE_PREV_PERIOD" | "RUNNING_DESC" | "TYPE_MISMATCH" | "NOT_SUMMABLE";
         ReportProblem: {
             /**
-             * @description 模板里出错的位置（JSON 路径，相对模板根），如 `cells[3].leftParent`、`sources[0].filters[1].values`、`parameters[0].optionSource`。根本身出错时为空串。
+             * @description 模板里出错的位置（JSON 路径，相对模板根），如 `cells[3].leftParent`、`cells[3].content.expression`、`sources[0].filters[1].values`、`sources[1].links[0].fieldId`、`parameters[0].optionSource`。根本身出错时为空串。
              * @example cells[3].leftParent
              */
             path: string;
             /** @description 出错的格子，能对应到格子时才有。前端按它定位，不要解析 `path`。 */
             cellId?: string;
-            /** @description 与它冲突的另一个格子，`CELLS_OVERLAP`、`BLOCKS_OVERLAP` 是两者中按行、列在前的那个（`cellId` 是在后的），`PARENT_REQUIRED`、`MERGE_CROSSES_BLOCK` 是包含或部分相交的块的扩展格（有多个时取按行、列最前的），`CROSS_PARENT` 是跨方向父格或另一方向块的扩展格（有多个时取按行、列最前的），`PARENT_DIRECTION` 是不能当父格的那个，`UNDER_DETAIL` 是沿左父格往上（不含自己）遇到的第一个 `DETAIL`，`DUPLICATE` 只在两个格子位置/合并矩形重叠时有，是先出现的那个。同一个格子与几个格子重叠时，也取按行、列最前的。 */
+            /** @description 与它冲突的另一个格子，`CELLS_OVERLAP`、`BLOCKS_OVERLAP` 是两者中按行、列在前的那个（`cellId` 是在后的），`PARENT_REQUIRED`、`MERGE_CROSSES_BLOCK` 是包含或部分相交的块的扩展格（有多个时取按行、列最前的），`CROSS_PARENT` 是跨方向父格或另一方向块的扩展格（有多个时取按行、列最前的），`PARENT_DIRECTION` 是不能当父格的那个，`UNDER_DETAIL` 是沿左父格往上（不含自己）遇到的第一个 `DETAIL`，`DUPLICATE` 只在两个格子位置/合并矩形重叠时有，是先出现的那个。同一个格子与几个格子重叠时，也取按行、列最前的。来源关联和公式的原因码各指什么，见 `ReportTemplate` 的表。 */
             relatedCellId?: string;
-            /** @description 出错的来源，能对应到来源时才有。 */
+            /** @description 出错的来源，能对应到来源时才有。格子缺关联（`LINK_MISSING`）时是这个格子的来源。 */
             sourceId?: string;
             reason: components["schemas"]["ReportInvalidReason"];
             /** @description 中文说明，写明怎么改；格子用 `C4` 这样的写法。例：“E4 会和 E3 展开的行重叠，请把 E4 的左父格改成 B3。” */
@@ -1362,7 +1362,7 @@ export interface components {
         };
         /** @description `REPORT_INVALID` 的附加信息。`message` 是第一个问题的说明。 */
         ReportInvalidDetails: {
-            /** @description 先出错的那一步里的全部问题（最多 50 个），后面的步骤不再检查。每个格子只报第一个，按行、列排序；与格子无关的（参数、列宽、来源、筛选条件）排在前面，按 `path` 的先后。 */
+            /** @description 先出错的那一步里的全部问题（最多 50 个），后面的步骤不再检查。每个格子只报第一个，按行、列排序；与格子无关的（参数、列宽、来源、来源关联、筛选条件）排在前面，按 `path` 的先后。 */
             problems: components["schemas"]["ReportProblem"][];
         };
         /**
@@ -1371,12 +1371,15 @@ export interface components {
          *     | `reason` | 情况 | `message` 示例 |
          *     |---|---|---|
          *     | `VALUE_NOT_UNIQUE` | `VALUE` 格在一份里有不止一个不同的值，空值算一个值 | “C3 取的城市在同一组里有不止一个值，请改成分组或汇总” |
+         *     | `KEY_COLLATION_MISMATCH` | 同一个数据源的几个来源按文字字段关联，这些字段的排序规则不同，数据库对“是不是同一个值”的判断不一致 | “来源‘上月’的‘区域’和 A3 的字段排序规则不同，不能关联，请联系管理员统一” |
+         *     | `KEY_AMBIGUOUS` | 按值匹配的关联（数字、日期、布尔，或跨数据源）里，一个来源有两个分组显示为同一个值，不知道该对哪一个 | “来源‘上月’的‘折扣’有几个分组显示为同一个值，不能用来关联，请换一个字段” |
+         *     | `FORMULA_OVERFLOW` | 公式算出的数绝对值达到 10 的 308 次方 | “E3 的公式结果太大，请检查公式” |
          *
-         *     `message` 里没有字段的取值。以后只新增原因码。
+         *     `message` 里没有字段的取值。`KEY_COLLATION_MISMATCH`、`KEY_AMBIGUOUS` 的 `cellId` 是被关联的分组格，`sourceId` 是出问题的来源；`FORMULA_OVERFLOW` 只有 `cellId`。以后只新增原因码。
          */
         ReportDataInvalidDetails: {
             /** @enum {string} */
-            reason: "VALUE_NOT_UNIQUE";
+            reason: "VALUE_NOT_UNIQUE" | "KEY_COLLATION_MISMATCH" | "KEY_AMBIGUOUS" | "FORMULA_OVERFLOW";
             cellId?: string;
             sourceId?: string;
         };
@@ -1388,11 +1391,11 @@ export interface components {
          *     | `TEMPLATE_BYTES` | 模板 JSON 512 KB。按规范化之后、没有多余空白的 UTF-8 字节数算，所以在 `ReportTemplate` 第 2 步之后查 | 保存、预览、查看、导出 |
          *     | `TEMPLATE_ROWS`、`TEMPLATE_COLUMNS` | 200 行、50 列 | 同上 |
          *     | `TEMPLATE_CELLS` | 2000 个格子 | 同上 |
-         *     | `QUERIES` | 每份报表 30 条查询 | 同上 |
-         *     | `QUERY_ROWS` | 一条查询的行数，`BI_QUERY_MAX_ROWS`（默认 1 万），多取一行判断 | 预览、查看、导出 |
+         *     | `QUERIES` | 每份报表 30 条查询，各来源合计，含对齐查询：每个文字分组格，只要有同一数据源的别的来源的格子随它重复，就算 1 条。MySQL、MariaDB 上的排序规则检查不算 | 同上 |
+         *     | `QUERY_ROWS` | 一条查询的行数，`BI_QUERY_MAX_ROWS`（默认 1 万），多取一行判断。对齐查询不会先超过它：各来源的分组数已经在前面的查询里查过 | 预览、查看、导出 |
          *     | `RESULT_CELLS` | 结果的行数 × 列数，`BI_REPORT_MAX_CELLS`（默认 10 万），空格子也算 | 预览、查看、导出 |
          *     | `RESULT_COLUMNS` | 结果 200 列 | 预览、查看、导出 |
-         *     | `RESULT_TEXT_LENGTH` | 插了参数的文字格（`parts` 非空）在结果里的文字合计 1000 万个 UTF-16 字符，重复几份就算几份 | 预览、查看、导出 |
+         *     | `RESULT_TEXT_LENGTH` | 插了参数的文字格（`parts` 非空）和结果为文字的公式格，在结果里的文字合计 1000 万个 UTF-16 字符，重复几份就算几份 | 预览、查看、导出 |
          *     | `CELL_TEXT_LENGTH` | 单格文本超过 Excel 上限 32,767 个 UTF-16 字符（CR-008 §6.3）；页面查看不受影响 | 仅导出 |
          */
         ReportTooLargeDetails: {
@@ -1468,7 +1471,7 @@ export interface components {
          *     | 情况 | `message` |
          *     |---|---|
          *     | 分组字段有超过 256 个字符的文本（同上表第一行） | "分组字段里有超过 256 个字符的长文本，数据库无法可靠地区分和排序，不能出报表。请换用较短的字段分组，或把这类值筛选掉" |
-         *     | 小计和明细对不上，查询期间数据有变化 | "查询期间数据发生了变化，小计对不上，请重试" |
+         *     | 小计和明细对不上，或关联的来源与对齐查询对不上，查询期间数据有变化 | "查询期间数据发生了变化，小计对不上，请重试" |
          *
          *     不给 EDITOR 行号和位置：只有新建、修改 SQL 和试运行会提供，这些接口只有 ADMIN 能调用；EDITOR 看不到 SQL，拿到也没法用，却会透露 SQL 的行数和出错位置。
          */
@@ -2638,11 +2641,19 @@ export interface components {
          *
          *     **默认左父格**（`leftParent` 不填或 `mode = AUTO`）：
          *     - 向右扩展格固定为“无”。
-         *     - 其余按顺序：① 同一行左边最近的向下扩展格；② 找不到时，若为文字格，取同一行右边最近的绑定格（以后含公式格）的左父格，但该父格在文字格右边时不用；③ 仍没有为“无”。
+         *     - 其余按顺序：① 同一行左边最近的向下扩展格；② 找不到时，若为文字格，取同一行右边最近的绑定格或公式格的左父格，但该父格在文字格右边时不用；③ 仍没有为“无”。
          *
          *     **默认上父格**（`upParent` 不填或 `mode = AUTO`）：
          *     - 向下扩展格、以及沿左父格往上有 `DETAIL` 的 `VALUE` 格固定为“无”。
-         *     - 其余按顺序：① 同一列上边最近的向右扩展格；② 找不到时，若为文字格，取同一列下边最近的绑定格（以后含公式格）的上父格，但该父格在文字格下边时不用；③ 仍没有为“无”。
+         *     - 其余按顺序：① 同一列上边最近的向右扩展格；② 找不到时，若为文字格，取同一列下边最近的绑定格或公式格的上父格，但该父格在文字格下边时不用；③ 仍没有为“无”。
+         *
+         *     **多个来源**（CR-008 §5.4）
+         *     - 最多 10 个。同一个数据集可以加几次，各写各的筛选条件，算几个来源。同一个参数可以用在几个来源里，各自带偏移，如“本月”和“上月”。
+         *     - 格子挂在别的来源的 `GROUP` 格下面时，它的来源必须在 `links` 里声明用哪个字段对上那个分组。不按字段名、别名猜。
+         *     - 主次由格子的挂法决定：谁的 `GROUP` 格当父格，它的值就决定有几行。别的来源多出来的行不显示，在 `ReportResult.notices` 里说明；不随那个分组重复的合计格仍包含它们。
+         *     - 授权按全部来源和参数候选值的数据集算，少一个都不行。
+         *
+         *     **公式**（CR-008 §5.5）写在 `ReportFormulaContent`。公式格不取数，按父格重复，其他规则和绑定格相同。
          *
          *     **怎样演进**
          *     - `templateVersion` 固定为 1。以后各 Sprint 加功能时，只加可选字段、枚举值或新的 `content.type`，不填就等于现在的行为，版本不变；只有改了已有写法的含义才升到 2，那时后端读出时把旧模板转成新的，不改库里已存的。
@@ -2650,7 +2661,6 @@ export interface components {
          *
          *     | 已经留好位置的写法 | 从哪个 Sprint 起 |
          *     |---|---|
-         *     | 第 2 个及以后的来源（最多 10 个）、来源的 `links`、`content.type = FORMULA` | 3 |
          *     | 字体、底色、边框，`page`（纸张、方向、边距、重复表头） | 4 |
          *
          *     这些名称以后续 Sprint 的契约为准。
@@ -2661,30 +2671,47 @@ export interface components {
          *     |---|---|---|
          *     | 1 | `TEMPLATE_VERSION_UNSUPPORTED` | `templateVersion` 不是 1 |
          *     | | † | 模板的行数、列数、格子数超限，见 `ReportTooLargeDetails` |
-         *     | 2 | `INVALID_STRUCTURE` | 缺字段，有不认识的字段，类型、枚举值、长度或格式不对；来源名、参数名或文字格含 NUL 字符；来源超过 1 个，参数超过 10 个；`DATE_RANGE`/`MONTH` 参数写了 `optionSource` 或 `valueType`；筛选条件同时写了 `parameterId` 和非空 `values`；文字格同时写了非空 `text` 和非空 `parts`；`AUTO`/`INTEGER` 数字格式写了 `decimals` |
-         *     | | `DUPLICATE` | 格子 ID、来源 ID、来源名、参数 ID、参数名、`columnWidths[].column` 重复，或两个格子的模板矩形（含 `rowSpan`/`columnSpan`）重叠 |
+         *     | 2 | `INVALID_STRUCTURE` | 缺字段，有不认识的字段，类型、枚举值、长度或格式不对；来源名、参数名或文字格含 NUL 字符；来源超过 10 个，参数超过 10 个；`DATE_RANGE`/`MONTH` 参数写了 `optionSource` 或 `valueType`；筛选条件同时写了 `parameterId` 和非空 `values`；文字格同时写了非空 `text` 和非空 `parts`；`AUTO`/`INTEGER` 数字格式写了 `decimals`；一个来源的 `links` 超过 20 条；公式含 NUL 字符 |
+         *     | | `DUPLICATE` | 格子 ID、来源 ID、来源名、参数 ID、参数名、`columnWidths[].column` 重复，一个来源的两条 `links` 写了同一个 `cellId`，或两个格子的模板矩形（含 `rowSpan`/`columnSpan`）重叠 |
          *     | | `OUT_OF_GRID` | 格子（含 `row + rowSpan - 1`、`column + columnSpan - 1`）或 `columnWidths[].column` 超出 `rowCount` × `columnCount` |
          *     | | `SOURCE_NOT_FOUND`、`PARENT_NOT_FOUND`、`PARAMETER_NOT_FOUND` | `sourceId`、`leftParent.cellId` / `upParent.cellId`、`parameterId` 在模板里找不到 |
+         *     | | `LINK_INVALID` | `links[].cellId` 在模板里找不到，不是 `GROUP` 格，或是这个来源自己的格子。格子还在时 `relatedCellId` 是它 |
+         *     | | `FORMULA_SYNTAX` | 公式写错：语法不对，函数不认识，参数的个数或写法不对，超过 500 个字符，嵌套超过 20 层。`message` 写明第几个字符，按界面上的写法数（`C4` 算 2 个） |
+         *     | | `REFERENCE_NOT_FOUND` | 公式引用的格子不在模板里。一个公式里先查语法 |
          *     | | † | 模板的字节数超限 |
          *     | 3 | `DATASET_NOT_FOUND` | 来源的数据集或参数 `optionSource` 的数据集不存在 |
          *     | — | | 在这里判断全部涉及数据集（来源 + 参数候选值）的数据源使用授权，403 `DATASOURCE_NOT_GRANTED` |
-         *     | 4 | `FIELD_NOT_FOUND`、`FIELD_TYPE_UNSUPPORTED` | 格子、排序、筛选或参数 `optionSource` 引用的字段不在该数据集里；字段是 `UNKNOWN` 类型 |
+         *     | 4 | `FIELD_NOT_FOUND`、`FIELD_TYPE_UNSUPPORTED` | 格子、排序、筛选、来源关联或参数 `optionSource` 引用的字段不在该数据集里；字段是 `UNKNOWN` 类型 |
          *     | | `PARAMETER_TYPE_MISMATCH`、`OFFSET_NOT_ALLOWED` | 参数 `optionSource` 或 `defaultValue` 与类型不符（含 `MULTI_SELECT` 选 `BOOLEAN`、选日期字段）；筛选条件参数类型与字段类型不符；不允许的 `dateOffset` |
          *     | | `AGGREGATION_NOT_ALLOWED` | 汇总方式与字段类型不符，见 `Aggregation` |
          *     | | `GRAIN_REQUIRED`、`TIME_GRAIN_NOT_ALLOWED` | `DATE`、`DATETIME` 字段分组没有选粒度，按天也要选；其他类型选了粒度 |
          *     | | `OPERATOR_NOT_ALLOWED`、`VALUE_COUNT`、`VALUE_TYPE_MISMATCH` | 筛选条件不对（含引用参数时运算符与参数类型不符，如 `SINGLE_SELECT` 用 `IN`、`MONTH` 用 `EQ`、`IS_NULL` 引用参数） |
+         *     | | `LINK_TYPE_MISMATCH` | 关联字段和 `GROUP` 格的字段 `dataType` 不同。`DATE` 和 `DATETIME` 也算不同。粒度沿用 `GROUP` 格的，不用另写。`relatedCellId` 是 `GROUP` 格 |
          *     | 5 | `EXPAND_INVALID` | `GROUP` 没有扩展方向，`DETAIL` 没有扩展方向或为 `RIGHT`，其他格子写了扩展方向 |
          *     | | `SORT_REQUIRED` | `DETAIL` 没有排序键 |
          *     | | `CROSS_PARENT` | 能扩展的格子手动指定了另一方向的父格，或 `DETAIL` 下面的 `VALUE` 手动指定了 `upParent`（与 `PARENT_DIRECTION`/`UNDER_DETAIL` 同时成立时优先报 `CROSS_PARENT`） |
          *     | | `PARENT_DIRECTION` | 左父格不是向下扩展格，或上父格不是向右扩展格 |
          *     | | `PARENT_CYCLE` | 左父格或上父格成环，包括指向自己 |
-         *     | | `UNDER_DETAIL` | `GROUP`、`DETAIL` 或 `AGGREGATE` 格，沿左父格往上（**不含自己**）有 `DETAIL` |
+         *     | | `UNDER_DETAIL` | `GROUP`、`DETAIL` 或 `AGGREGATE` 格，沿左父格往上（**不含自己**）有 `DETAIL`；或 `VALUE` 格上面的 `DETAIL` 是别的来源的 |
          *     | 6 | `CROSS_PARENT` | 能扩展的格子或 `DETAIL` 下面的 `VALUE`，占的模板列（行）与另一方向的某个块占的模板列（行）有交集 |
          *     | | `MERGE_CROSSES_BLOCK` | 手动合并格占的模板行（列）与某个纵向（横向）块部分相交（既非完全在内，也非完全不相交，也非完全包含整块） |
          *     | | `PARENT_REQUIRED` | 绑定格（或公式格）占的模板行（列）完全在某个纵向（横向）块里，却没有该方向的固定格（完全包含整块的手动合并格不算在块里） |
+         *     | | `LINK_MISSING` | 绑定格的固定格里有别的来源的 `GROUP` 格，它的来源却没有声明对应的关联。多级分组要逐级都有。`relatedCellId` 是第一个缺关联的 `GROUP` 格（先左父格链、后上父格链，各从外到里） |
          *     | 7 | `BLOCKS_OVERLAP` | 同父格、同方向的两个扩展格，块占的模板行（列）既不完全相同，也不是完全不重叠。一块包含另一块也算 |
          *     | | `CELLS_OVERLAP` | 两个格子展开后可能落在同一位置（行可能相同**并且**列可能相同），见下 |
          *     | | † | 要执行的查询超过 30 条 |
+         *     | 8 | `FORMULA_CYCLE` | 公式互相引用成环，包括引用自己和隔着 `PREV_ROW`、`RUNNING` 引用自己。环上的每个格子都报，`relatedCellId` 是它引用的、也在环上的格子（公式里最先出现的） |
+         *     | 9 | `REFERENCE_AMBIGUOUS` | 直接引用（或 `PREV_*`、`RUNNING` 的第一个参数）的格子，在当前格的一份里不止一份：它的固定格没有全部是当前格的固定格 |
+         *     | | `ONLY_ONE_COPY` | 汇总函数的参数在当前格的一份里只有一份；或写了 `ALL`，但它在整张表里只有一份 |
+         *     | | `DIRECTION_REQUIRED` | `PREV_*`、`RUNNING` 引用的格子既向下又向右展开，没有写沿哪个方向 |
+         *     | | `DIRECTION_INVALID` | 写的方向不是引用格左父格链、上父格链各自最里层的扩展格（自己能扩展就是自己），`relatedCellId` 是写的那个；或引用格不随任何格子展开，`relatedCellId` 是引用格 |
+         *     | | `PERIOD_REQUIRED` | `PREV_PERIOD` 的方向不是带粒度的日期分组。`relatedCellId` 是方向的扩展格，下面两行同 |
+         *     | | `USE_PREV_PERIOD` | `PREV_ROW` 的方向是带粒度的日期分组 |
+         *     | | `RUNNING_DESC` | `RUNNING` 的方向是降序的日期分组 |
+         *     | | `TYPE_MISMATCH` | 类型不对，见 `ReportFormulaContent`。引用了文字格也报它，`relatedCellId` 是文字格 |
+         *     | | `NOT_SUMMABLE` | `SUM`、`AVG`、`RUNNING` 的参数不能按行相加，见 `ReportFormulaContent` |
+         *
+         *     第 9 步按依赖顺序查，每个公式格只报第一个；引用了出错的公式格的，先不查，不跟着报。没有另外说明的，`relatedCellId` 是引用的那个格子，`path` 是 `cells[n].content.expression`。
          *
          *     **`CELLS_OVERLAP`**：两个格子展开后行可能相同**并且**列可能相同时拒绝。以行为例（列完全对称），去掉两者左父格链上共同的外层，看各自剩下的第一个向下扩展格（自己向下扩展也算）：① 两边都没有：占的模板行区间有交集；② 两边都有（并排两块）：两块占的模板行区间相同；③ 只有一边有：另一格占的模板行区间与这一块占的模板行区间有交集。
          *
@@ -2709,7 +2736,7 @@ export interface components {
              * @default []
              */
             columnWidths?: components["schemas"]["ReportColumnWidth"][];
-            /** @description 数据来源。现在最多 1 个，Sprint 3 起最多 10 个。只有文字的报表可以为空数组。没有格子用到的来源也算涉及的数据集，但不取数。 */
+            /** @description 数据来源，最多 10 个。只有文字的报表可以为空数组。没有格子用到的来源也算涉及的数据集，但不取数。 */
             sources: components["schemas"]["ReportSource"][];
             /** @description 非空的格子，先后不起作用，保存时按行、列排好。空格子不写；要用空的格子占位（如把短的块补齐），写一个 `text` 为空串的文字格。 */
             cells: components["schemas"]["ReportCell"][];
@@ -2724,6 +2751,24 @@ export interface components {
              * @default []
              */
             filters?: components["schemas"]["ReportFilter"][];
+            /**
+             * @description 来源关联：这个来源的哪个字段对上别的来源的哪个 `GROUP` 格。先后不起作用，保存时按 `cellId` 排好。没有时，规范化后和响应里都不带这个字段，等同 `[]`。没有格子用到的关联可以留着，照常检查。
+             * @default []
+             */
+            links?: components["schemas"]["ReportSourceLink"][];
+        };
+        /**
+         * @description “本来源的 `fieldId` = `cellId` 那个 `GROUP` 格的值”。
+         *
+         *     - 两边字段的 `dataType` 必须相同，否则 `LINK_TYPE_MISMATCH`。`GROUP` 格带粒度时，本来源的字段按同样的粒度取。
+         *     - 空值对空值，空文字对空文字，两者不同。
+         *     - **同一数据源的文字**由数据库按它自己的分组规则匹配：MySQL、MariaDB 上 `East` 和 `east`、有没有末尾空格通常算同一个值，PostgreSQL 区分。显示 `GROUP` 格那一边的写法。各字段的排序规则必须相同，否则 422 `REPORT_DATA_INVALID`（`KEY_COLLATION_MISMATCH`）。
+         *     - **跨数据源的文字**逐字比较，大小写、末尾空格都要相同。数字、日期、布尔按值比较，数字 `1` 和 `1.00` 相同。
+         */
+        ReportSourceLink: {
+            fieldId: components["schemas"]["Id"];
+            /** @description 别的来源的 `GROUP` 格。 */
+            cellId: components["schemas"]["ReportItemId"];
         };
         /**
          * @description 一个筛选条件，支持固定值（`values`）或引用参数（`parameterId` + 可选 `dateOffset`）。
@@ -2778,7 +2823,7 @@ export interface components {
             cellId?: components["schemas"]["ReportItemId"];
         };
         /**
-         * @description 格子的内容。除 `TEXT` 外都是绑定格，按 `sourceId` 和 `fieldId` 取数。
+         * @description 格子的内容。除 `TEXT`、`FORMULA` 外都是绑定格，按 `sourceId` 和 `fieldId` 取数。
          *
          *     | `type` | 值 | 能否扩展 |
          *     |---|---|---|
@@ -2787,8 +2832,9 @@ export interface components {
          *     | `DETAIL` | 来源的每一行一份，显示这个字段 | 必须向下（`DOWN`） |
          *     | `VALUE` | 字段在范围里唯一的那个值：明细行的其他列，或分组的属性。不止一个值 → 422 `REPORT_DATA_INVALID` | 不能 |
          *     | `AGGREGATE` | 对范围里的行做汇总。没有行时，`COUNT`、`COUNT_DISTINCT` 为 0，其余为空 | 不能 |
+         *     | `FORMULA` | 用别的格子的值算出来，不取数 | 不能 |
          */
-        ReportCellContent: components["schemas"]["ReportTextContent"] | components["schemas"]["ReportGroupContent"] | components["schemas"]["ReportDetailContent"] | components["schemas"]["ReportValueContent"] | components["schemas"]["ReportAggregateContent"];
+        ReportCellContent: components["schemas"]["ReportTextContent"] | components["schemas"]["ReportGroupContent"] | components["schemas"]["ReportDetailContent"] | components["schemas"]["ReportValueContent"] | components["schemas"]["ReportAggregateContent"] | components["schemas"]["ReportFormulaContent"];
         /** @description 文字格插入参数时的分段元素。 */
         ReportTextPart: components["schemas"]["ReportTextLiteralPart"] | components["schemas"]["ReportTextParameterPart"];
         ReportTextLiteralPart: {
@@ -2877,6 +2923,89 @@ export interface components {
             aggregation: components["schemas"]["Aggregation"];
         };
         /**
+         * @description 公式格（CR-008 §5.5，ADR-008）。`expression` 是带格子 ID 的文字，界面上把 `{ID}` 显示成 `C4`。前后端的解析器都用 `report-samples/formulas.json` 核对。
+         *
+         *     **语法**
+         *
+         *     ```
+         *     formula        = additive [ ( "=" | "<>" | "<" | ">" | "<=" | ">=" ) additive ]
+         *     additive       = multiplicative { ( "+" | "-" ) multiplicative }
+         *     multiplicative = unary { ( "*" | "/" ) unary }
+         *     unary          = "-" unary | primary
+         *     primary        = number | string | reference | call | "(" formula ")"
+         *     reference      = "{" 格子 ID "}"
+         *     number         = 数字 [ "." 数字 ]          去掉前面的 0 后最多 34 位，没有科学计数法
+         *     string         = 双引号括起，里面的双引号写两个
+         *     ```
+         *
+         *     - 从左到右结合；比较不能连写，要加括号。符号之间可以有空格、制表符、换行。
+         *     - 运算符、括号、逗号只认半角，函数名只认大写；全角和小写由前端在输入时转换，文字里的不转。开头的 `=` 由前端去掉，不存。
+         *     - **长度**：最多 500 个字符（Unicode 码点）。每个 `{ID}` 都按 5 个算，不管 ID 多长，也不管现在显示成几个字符，这样插入行列不会让已有的公式变得超长。
+         *     - **嵌套**：括号、函数、负号每套一层加 1，最多 20 层。`a + b + c` 连写不算嵌套。
+         *
+         *     **函数**
+         *
+         *     | 写法 | 含义 |
+         *     |---|---|
+         *     | `SUM`、`AVG`、`COUNT`、`MIN`、`MAX`：`(引用)` 或 `(引用, ALL)` | 汇总引用格在当前格的一份里的所有份；`ALL` 是整张表的所有份。空值跳过；一份有值的都没有时，`COUNT` 为 0，其余为空 |
+         *     | `PREV_PERIOD(引用[, 方向][, 期数])` | 往前第几期的值。期数是 1～366 的整数，不写是 1。往前算日期，不是往上数行；没有那一期为空 |
+         *     | `PREV_ROW(引用[, 方向])` | 展开顺序里上一份的值，外层分组变了就没有上一份，为空 |
+         *     | `RUNNING(引用[, 方向])` | 外层分组不变时，从第一份累加到当前份。空值跳过，还没有遇到有值的一份时为空 |
+         *     | `IF(条件, 是, 否)` | 三个参数都要写。条件为空时结果也为空，不走“否” |
+         *     | `IFNULL(值, 代替)`、`ISNULL(值)` | 空值处理 |
+         *     | `ROUND(数, 位数)`、`ABS(数)` | 位数是 0～8 的整数，四舍五入（5 往离 0 远的方向进） |
+         *
+         *     “方向”是一个扩展格的引用，引用格只朝一个方向展开时可以不写。汇总、`PREV_*`、`RUNNING` 的第一个参数只能是引用。没有 `AND`、`OR`、`TRUE`、`FALSE`、日期常量、文字拼接，也不能引用报表参数。
+         *
+         *     **类型**：数字、文字、日期、日期时间、布尔，不自动转换，不对就是 `TYPE_MISMATCH`。带粒度的分组格是日期。
+         *     - 加减乘除、负号、`SUM`、`AVG`、`RUNNING`、`ROUND`、`ABS` 只收数字；`MIN`、`MAX` 收数字、日期和日期时间；`COUNT`、`ISNULL`、`PREV_*` 都收。
+         *     - 比较的两边、`IFNULL` 的两边、`IF` 的两个结果各自要同类型；`IF` 的条件是布尔；布尔只能比 `=`、`<>`。文字比较逐字按 Unicode 码点，不用数据库的排序规则。
+         *     - 不能引用 `TEXT` 格。
+         *
+         *     **能不能按行相加**（`SUM`、`AVG`、`RUNNING` 的参数）。算不准的一律当不行，改用汇总格，或按“必不为空”一列补 `IFNULL(…, 0)`。
+         *
+         *     | 格子或公式 | 可相加 | 必不为空 |
+         *     |---|---|---|
+         *     | `AGGREGATE`：`SUM` | 是 | 否 |
+         *     | `AGGREGATE`：`COUNT` | 是 | 是 |
+         *     | `AGGREGATE`：`COUNT_DISTINCT` | 否 | 是 |
+         *     | `AGGREGATE`：`AVG`、`MIN`、`MAX` | 否 | 否 |
+         *     | `DETAIL`，`DETAIL` 下面的 `VALUE` | 是 | 否 |
+         *     | `GROUP`，其他 `VALUE` | 否 | 否 |
+         *     | 直接引用 | 引用格可相加，且和当前格的固定格相同 | 同引用格 |
+         *     | 数字、文字常数 | 否 | 是 |
+         *     | `a + b`、`a - b` | 两边都可相加，且都必不为空 | 两边都必不为空 |
+         *     | `-a` | 同 `a` | 同 `a` |
+         *     | `a * 常数`、`常数 * a` | 同 `a` | 同 `a` |
+         *     | `a / 非 0 的常数` | 同 `a` | 同 `a` |
+         *     | 其他 `a * b` | 当前格在 `DETAIL` 下面，且两边都可相加 | 两边都必不为空 |
+         *     | 其他除法 | 否 | 否 |
+         *     | `IFNULL(a, 0)` | 同 `a` | 是 |
+         *     | 其他 `IFNULL(a, b)` | 否 | 有一边必不为空 |
+         *     | `IF`、比较、`ABS`、`ROUND` | 否 | 参数都必不为空 |
+         *     | `ISNULL` | 否 | 是 |
+         *     | `SUM(引用)` | 当前格的固定格都是引用格的固定格 | 否 |
+         *     | `COUNT(引用)` | 同上 | 是 |
+         *     | 带 `ALL` 的 `SUM`、`COUNT` | 否 | `COUNT` 是 |
+         *     | `AVG`、`MIN`、`MAX`、`PREV_*`、`RUNNING` | 否 | 否 |
+         *
+         *     “常数”是写死的数字，前面可以有负号；`(1 + 1)` 不算。`IFNULL(a, 0)` 的 `0` 写成 `0.00` 也行。
+         *
+         *     **计算**：十进制，每一步保留 34 位有效数字，四舍五入。引用取没有舍入过的值，只在输出时舍入到 8 位小数，所以公式结果和手工用显示的数再算一遍，末位可能不同。空值参与加减乘除、比较，结果为空；除以 0 为空。绝对值达到 1E308 → 422 `REPORT_DATA_INVALID`（`FORMULA_OVERFLOW`），小于 1E-308 当作 0。
+         */
+        ReportFormulaContent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "FORMULA";
+            /**
+             * @description 公式文字，保存时去掉首尾空白，其他原样保留。这里的上限只防超大请求，真正的上限是上面说的 500 个字符（`FORMULA_SYNTAX`）。只有空白也是 `FORMULA_SYNTAX`。不能含 NUL 字符（`INVALID_STRUCTURE`）。
+             * @example {c-c3} / {c-d3} - 1
+             */
+            expression: string;
+        };
+        /**
          * @description 展开后的报表。稀疏：`cells` 里只有模板格子的各份，其余位置是空的，前端照 `rowCount`、`columnCount` 补齐。前端只负责显示，不计算。
          *
          *     以后只新增可选字段和 `styles` 的属性（字体、底色、边框、重复表头等），现有字段的含义不变。
@@ -2890,7 +3019,7 @@ export interface components {
             cells: components["schemas"]["ReportResultCell"][];
             /** @description 各格用到的显示方式，去重；`cells[].style` 是它的下标，从 0 开始。 */
             styles: components["schemas"]["ReportResultStyle"][];
-            /** @description 要给看的人说明的情况，没有时为空数组。Sprint 3 用来说明来源之间对不上的行。前端逐条显示 `message`，不看 `code`。 */
+            /** @description 要给看的人说明的情况，没有时为空数组。现在只有来源之间对不上的行，见 `ReportNotice`。导出写在文件末尾。前端逐条显示 `message`，不看 `code`。 */
             notices: components["schemas"]["ReportNotice"][];
             /** @description 取数时间（开始处理这次请求的时刻），页面和导出文件都要显示。页面按浏览器本地时间显示；导出文件里按服务器时区写并标明时区（格式见 `exportReport`）。浏览器和服务器不在同一时区时，两处数字不同。 */
             generatedAt: components["schemas"]["Timestamp"];
@@ -2909,17 +3038,29 @@ export interface components {
             style: number;
         };
         ReportResultStyle: {
-            /** @description 值的类型，前端和 Excel 导出据此对齐和设置格式。文字格为 `STRING`；带粒度的分组为 `DATE`；汇总同 `ResultColumn.dataType`。 */
+            /** @description 值的类型，前端和 Excel 导出据此对齐和设置格式。文字格为 `STRING`；带粒度的分组为 `DATE`；汇总同 `ResultColumn.dataType`；公式结果是数字的为 `DECIMAL`，文字、日期、日期时间、布尔各为 `STRING`、`DATE`、`DATETIME`、`BOOLEAN`。 */
             dataType: components["schemas"]["DataType"];
-            /** @description 带粒度的分组才有，前端和导出据此显示成“2026-06”等，写法同图表。 */
+            /** @description 带粒度的分组才有（公式格没有，取到分组的日期时显示成完整日期），前端和导出据此显示成“2026-06”等，写法同图表。 */
             timeGrain?: components["schemas"]["TimeGrain"];
             /** @description 模板里配置的数字格式（未配置或为 `AUTO` 时可省略）。 */
             numberFormat?: components["schemas"]["ReportNumberFormat"];
             /** @description 模板里配置的水平对齐方式（未配置时按 `dataType` 默认对齐）。 */
             align?: components["schemas"]["ReportTextAlign"];
         };
+        /**
+         * @description `UNMATCHED_GROUPS`：某个来源有几组数据在表里没有对应的行，没有显示（CR-008 §5.4）。
+         *
+         *     按“来源 × 关联的分组格组合”计数，只看最细的一级：既按区域又按区域、城市关联时，只报后者。并排的两块各算各的。没有格子用到的组合不算。`DETAIL` 按分组计数，不按明细行。比较的是整个组合，单看每一级都在、合起来不在的也算。
+         *
+         *     | 谁 | `message` |
+         *     |---|---|
+         *     | 能看到完整报错的人（同 `renderReport` 的“报错给谁看多少”） | 每处一条：“来源‘上月’有 4 组‘城市、品类’在表里没有对应的行：成都 / 存储、杭州 / 配件、空 / 服务、空 / 配件。合计格包含它们，按行相加的公式不包含。”最多列 10 组，每个取值最多 50 个字符，多的写“等”。跨数据源、只差大小写的，再加一句“有几组只差大小写或首尾空格” |
+         *     | 其他人 | 合成一条：“有 5 组数据在表里没有对应的行。合计格包含它们，按行相加的公式不包含。”不含来源、字段和取值 |
+         */
         ReportNotice: {
+            /** @description 现在只有 `UNMATCHED_GROUPS`，以后会新增。 */
             code: string;
+            /** @description 纯文本，取值里的换行等控制字符换成空格。 */
             message: string;
         };
         /** @description 12 列栅格上的一个图表块（US-61）。要求 `x + w <= 12`；块之间是否重叠后端不检查。 */

@@ -29,7 +29,7 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
   },
   DUPLICATE: {
     label: '存在重复配置',
-    advice: '请检查来源名称、参数名称、格子位置（含合并范围）或明细排序键是否重复，删掉重复项后重试。',
+    advice: '请检查来源名称、参数名称、格子位置（含合并范围）、明细排序键，或同一来源对同一个分组格的关联是否重复，删掉重复项后重试。',
   },
   OUT_OF_GRID: {
     label: '格子超出网格范围',
@@ -53,7 +53,7 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
   },
   FIELD_NOT_FOUND: {
     label: '字段不存在',
-    advice: '引用的字段不在当前数据集中，请在筛选条件、绑定格或排序键中重新选择有效字段。',
+    advice: '引用的字段不在当前数据集中，请在筛选条件、绑定格、排序键或来源关联中重新选择有效字段。',
   },
   FIELD_TYPE_UNSUPPORTED: {
     label: '字段类型不支持',
@@ -93,7 +93,7 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
   },
   EXPAND_INVALID: {
     label: '扩展方向与取法不符',
-    advice: '分组格要设为「向下扩展」或「向右扩展」，明细格只能「向下扩展」，取值格、汇总格和文字格必须设为「不扩展」。',
+    advice: '分组格要设为「向下扩展」或「向右扩展」，明细格只能「向下扩展」，取值格、汇总格、公式格和文字格必须设为「不扩展」。',
   },
   SORT_REQUIRED: {
     label: '明细格缺少排序键',
@@ -114,7 +114,7 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
   },
   UNDER_DETAIL: {
     label: '明细格下不能再放分组、明细或汇总',
-    advice: '明细格下面只能放同一来源的取值格（VALUE）或文字格，请改为取值格或将其左父格改到明细格之外的分组格。',
+    advice: '明细格下面只能放同一来源的取值格（VALUE）、公式格或文字格，请改为取值格或将其左父格改到明细格之外的分组格。',
   },
   MERGE_CROSSES_BLOCK: {
     label: '合并格跨过扩展块边界',
@@ -132,6 +132,66 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
     label: '格子展开后位置重叠',
     advice: '两个格子展开后可能落到同一行同一列，请调整其中一格的左父格、上父格（如改到正确的分组格）或移到其他行/列。',
   },
+  LINK_INVALID: {
+    label: '来源关联指向的格子不对',
+    advice: '来源关联只能对上别的来源的分组格，请重新选择分组格，或删掉这条关联。',
+  },
+  FORMULA_SYNTAX: {
+    label: '公式写法有误',
+    advice: '请按错误说明里的位置，检查括号和引号是否成对、函数名和参数是否正确；公式最多 500 个字符，最多嵌套 20 层。',
+  },
+  REFERENCE_NOT_FOUND: {
+    label: '公式引用的格子不存在',
+    advice: '公式引用的格子已被删除，请在公式里改为引用其他格子，或去掉这个引用。',
+  },
+  LINK_TYPE_MISMATCH: {
+    label: '关联字段的类型不同',
+    advice: '关联的字段要和分组格的字段类型相同（日期和日期时间也算不同），请改选同类型的字段。',
+  },
+  LINK_MISSING: {
+    label: '缺少来源关联',
+    advice: '该格子随别的来源的分组格重复，请指定它的来源用哪个字段对上那个分组格，有多级分组时每一级都要指定；不需要按那个分组分开时，请把格子移到分组占的行（列）以外。',
+  },
+  FORMULA_CYCLE: {
+    label: '公式循环引用',
+    advice: '几个公式互相引用，或公式引用了自己，算不出结果。请修改其中一个公式，不要再引用回来。',
+  },
+  REFERENCE_AMBIGUOUS: {
+    label: '引用的格子不止一份',
+    advice: '被引用的格子在当前范围里会重复出现，不知道取哪一份。请用 SUM 等函数汇总它，或让公式格和它跟随同样的父格。',
+  },
+  ONLY_ONE_COPY: {
+    label: '汇总的格子只有一份',
+    advice: '被汇总的格子在当前范围里只有一份，汇总出来还是它自己（用来算占比会永远是 100%）。算占比请除以小计格、合计格，或在函数里加 ALL，如 SUM(C3, ALL)；已经写了 ALL 的，请直接引用这个格子。',
+  },
+  DIRECTION_REQUIRED: {
+    label: '没有写沿哪个方向取',
+    advice: '被引用的格子既向下又向右展开，请在函数里写明沿哪个扩展格往前取或累计，如 PREV_PERIOD(C3, A3)。',
+  },
+  DIRECTION_INVALID: {
+    label: '方向写得不对',
+    advice: '方向只能写被引用格子最近的那个左父格或上父格，它自己能扩展时就写它自己。被引用的格子不随任何格子重复时，没有上一份可取，请直接引用它。',
+  },
+  PERIOD_REQUIRED: {
+    label: '取上一期只能沿日期分组',
+    advice: 'PREV_PERIOD 按日期往前找，方向必须是设了时间粒度的日期分组格；要取排在前面的一份，请改用 PREV_ROW。',
+  },
+  USE_PREV_PERIOD: {
+    label: '日期分组要用 PREV_PERIOD',
+    advice: 'PREV_ROW 只取排在前面的一份，中间缺一个月就会取错。沿日期分组取上一期，请改用 PREV_PERIOD。',
+  },
+  RUNNING_DESC: {
+    label: '日期降序时不能累计',
+    advice: '日期分组是降序，会从最晚的一期开始累计。请把这个分组格改为升序，或不用 RUNNING。',
+  },
+  TYPE_MISMATCH: {
+    label: '公式里的数据类型不对',
+    advice: '加减乘除和求和只能用数字，比较的两边、IFNULL 的两个值、IF 的两个结果要是同一种类型，IF 的条件要是比较或“是 / 否”，也不能引用文字格。请按错误说明修改公式。',
+  },
+  NOT_SUMMABLE: {
+    label: '这些值不能逐行相加',
+    advice: '去重计数、平均、最大、最小、占比逐行相加会算错，请改用汇总格直接从数据里算。相加减的两边可能有一边没有数据时，请把没有数据的当作 0，如 IFNULL(C3, 0) - IFNULL(D3, 0)。',
+  },
 }
 
 export const REPORT_DATA_INVALID_REASON_ADVICE: Readonly<
@@ -140,6 +200,18 @@ export const REPORT_DATA_INVALID_REASON_ADVICE: Readonly<
   VALUE_NOT_UNIQUE: {
     label: '取值格在同一组内有多个不同值',
     advice: '取值格（VALUE）要求在当前父格范围内只有一个唯一值；请将该格改为「分组」或「汇总」，或将其挂到更细的明细格下。',
+  },
+  KEY_COLLATION_MISMATCH: {
+    label: '关联字段的排序规则不同',
+    advice: '用来关联的文字字段在数据库里的排序规则不同（如是否区分大小写），对不对得上没有统一的标准。请联系管理员把它们改成一致，或换一个字段关联。',
+  },
+  KEY_AMBIGUOUS: {
+    label: '关联的值对应不止一个分组',
+    advice: '这个来源里有几个分组显示为同一个值，不知道该对上哪一个，请换一个字段关联。',
+  },
+  FORMULA_OVERFLOW: {
+    label: '公式结果太大',
+    advice: '公式算出的数超出了能处理的范围，请检查公式，如是否连续相乘，或除以了很小的数。',
   },
 }
 

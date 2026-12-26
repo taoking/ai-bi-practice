@@ -40,10 +40,16 @@ function parseReportInvalidReasonsFromOpenApi(): string[] {
   return reasons
 }
 
+function parseDataInvalidReasonsFromOpenApi(): string[] {
+  const schema = /^ {4}ReportDataInvalidDetails:\s*$[\s\S]*?^ {8}reason:\s*$[\s\S]*?enum: \[([^\]]+)\]/m.exec(OPENAPI_RAW ?? '')
+  if (!schema) throw new Error('ReportDataInvalidDetails.reason enum not found in openapi.yaml')
+  return schema[1].split(',').map((reason) => reason.trim())
+}
+
 describe('report/problemAdvice.ts parity with openapi.yaml', () => {
   it('provides Chinese label and actionable advice for every ReportInvalidReason in openapi.yaml', () => {
     const contractReasons = parseReportInvalidReasonsFromOpenApi()
-    expect(contractReasons.length).toBeGreaterThanOrEqual(28)
+    expect(contractReasons.length).toBeGreaterThanOrEqual(43)
 
     const mappedReasons = Object.keys(REPORT_INVALID_REASON_ADVICE).sort()
     expect(mappedReasons).toEqual([...contractReasons].sort())
@@ -53,6 +59,16 @@ describe('report/problemAdvice.ts parity with openapi.yaml', () => {
       expect(info.label.trim().length, `empty label for ${reason}`).toBeGreaterThan(0)
       expect(info.advice.trim().length, `empty advice for ${reason}`).toBeGreaterThan(0)
       expect(info.label, `fallback leaked for ${reason}`).not.toBe(reason)
+    }
+  })
+
+  it('does the same for every ReportDataInvalidDetails.reason', () => {
+    const contractReasons = parseDataInvalidReasonsFromOpenApi()
+    expect(Object.keys(REPORT_DATA_INVALID_REASON_ADVICE).sort()).toEqual([...contractReasons].sort())
+    for (const reason of contractReasons) {
+      const info = getDataInvalidReasonAdvice(reason)
+      expect(info.label, `fallback leaked for ${reason}`).not.toBe(reason)
+      expect(info.advice.trim().length, `empty advice for ${reason}`).toBeGreaterThan(0)
     }
   })
 
@@ -66,8 +82,8 @@ describe('report/problemAdvice.ts parity with openapi.yaml', () => {
     expect(futureInvalid.label).toBe('FUTURE_FORMULA_ERROR')
     expect(futureInvalid.advice.length).toBeGreaterThan(0)
 
-    const futureData = getDataInvalidReasonAdvice('KEY_COLLATION_MISMATCH')
-    expect(futureData.label).toBe('KEY_COLLATION_MISMATCH')
+    const futureData = getDataInvalidReasonAdvice('FUTURE_DATA_ERROR')
+    expect(futureData.label).toBe('FUTURE_DATA_ERROR')
     expect(futureData.advice.length).toBeGreaterThan(0)
   })
 })

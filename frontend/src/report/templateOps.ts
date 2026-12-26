@@ -80,7 +80,7 @@ export const SORT_DIRECTION_LABELS: Readonly<Record<SortDirection, string>> = {
 
 export function isBoundContent(
   content: ReportCellContent | { type?: unknown } | null | undefined,
-): content is Exclude<ReportCellContent, { type: 'TEXT' }> {
+): content is Exclude<ReportCellContent, { type: 'TEXT' | 'FORMULA' }> {
   if (!content || typeof content !== 'object') return false
   const t = (content as { type?: unknown }).type
   return t === 'GROUP' || t === 'DETAIL' || t === 'VALUE' || t === 'AGGREGATE'
@@ -774,6 +774,8 @@ export function formatCellSummary(
       const agg = AGGREGATION_SHORT_LABELS[c.aggregation] ?? c.aggregation
       return `${agg} · ${fieldName}`
     }
+    case 'FORMULA':
+      return '公式'
     default:
       return `[不支持的类型: ${content.type}]`
   }

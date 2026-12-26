@@ -4,10 +4,19 @@ import type { ReportTemplate } from '../../api/types'
 import { inspectTemplateCompatibility } from '../compatibility'
 import { canonicalizeTemplate, cloneTemplate } from '../gridModel'
 
-const samples = import.meta.glob<{ template: ReportTemplate }>('../../../../docs/03-设计/report-samples/valid/*.json', {
-  eager: true,
-  import: 'default',
-})
+const samples = import.meta.glob<{ requires?: string[]; template: ReportTemplate }>(
+  '../../../../docs/03-设计/report-samples/valid/*.json',
+  { eager: true, import: 'default' },
+)
+
+/** Values of `requires` in the samples the designer can edit: `LINKS` comes with #592, `FORMULA` with #593. */
+const EDITABLE_FEATURES: ReadonlySet<string> = new Set()
+
+function sampleNames(editable: boolean): string[] {
+  return Object.entries(samples)
+    .filter(([, sample]) => (sample.requires ?? []).every((feature) => EDITABLE_FEATURES.has(feature)) === editable)
+    .map(([path]) => path.split('/').pop()!.replace('.json', ''))
+}
 
 function sampleTemplate(name: string): ReportTemplate {
   const found = Object.entries(samples).find(([path]) => path.endsWith(`/${name}.json`))
@@ -235,9 +244,19 @@ describe('inspectTemplateCompatibility (架构 §3.7)', () => {
   })
 })
 
+describe('several sources, links and formulas (#587)', () => {
+  it.each(sampleNames(false))('opens sample %s read-only', (name) => {
+    const { requires } = Object.entries(samples).find(([path]) => path.endsWith(`/${name}.json`))![1]
+    const res = inspectTemplateCompatibility(sampleTemplate(name))
+    expect(res.supported).toBe(false)
+    const reasons = res.reasons.join('\n')
+    if (requires!.includes('LINKS')) expect(reasons).toMatch(/个数据来源[\s\S]*links/)
+    if (requires!.includes('FORMULA')) expect(reasons).toContain('不支持的格子类型：FORMULA')
+  })
+})
+
 describe('parameters, text parts, parameterId and dateOffset (#565)', () => {
-  const names = Object.keys(samples).map((path) => path.split('/').pop()!.replace('.json', ''))
-  it.each(names)('accepts sample %s and writes it back unchanged', (name) => {
+  it.each(sampleNames(true))('accepts sample %s and writes it back unchanged', (name) => {
     const template = sampleTemplate(name)
     expect(inspectTemplateCompatibility(template)).toEqual({ supported: true, reasons: [] })
     const written = canonicalizeTemplate(cloneTemplate(template))
