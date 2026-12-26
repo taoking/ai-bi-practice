@@ -116,7 +116,8 @@ test.describe('报表 Sprint 1：T1 分组明细带小计与三库一致性 (#53
             await readReportTable(page.locator('[data-test="report-body"]')),
             `${label} 查看页`,
           )
-          expect([...viewDetails.entries()].sort()).toEqual([...previewDetails.entries()].sort())
+          const byCity = ([a]: [string, T1DetailRow[]], [b]: [string, T1DetailRow[]]) => a.localeCompare(b)
+          expect([...viewDetails.entries()].sort(byCity)).toEqual([...previewDetails.entries()].sort(byCity))
 
           // 4. Refresh button triggers a new render and keeps exact T1 numbers.
           const refreshRes = page.waitForResponse(

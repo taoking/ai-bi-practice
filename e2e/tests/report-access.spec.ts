@@ -78,6 +78,14 @@ async function adminReportSnapshot(admin: Api, reportId: number): Promise<{
   }
 }
 
+async function expectNoReportCreated(admin: Api, names: string[]): Promise<void> {
+  for (const name of names) {
+    const res = await admin.get(`/api/reports?q=${encodeURIComponent(name)}`)
+    expect(res.status(), await res.text()).toBe(200)
+    expect(await res.json(), `rejected create "${name}" must not persist`).toMatchObject({ total: 0, items: [] })
+  }
+}
+
 async function expectNoSecretLeak(res: APIResponse, secrets: string[]): Promise<void> {
   const text = await res.text()
   for (const leak of ['sales_orders', 'SELECT', 'templateVersion', 'c-a1', ...secrets]) {
@@ -95,9 +103,10 @@ test.describe('报表 Sprint 1：接口与页面越权及权限矩阵 (#538)', (
       // Fetch a valid CSRF token so non-GET endpoints fail on authentication (401), not CSRF (403).
       await anon.refreshCsrf()
 
+      const anonNewName = uniq('anon-new-')
       const calls: ['GET' | 'POST' | 'PUT' | 'DELETE', string, unknown?][] = [
         ['GET', '/api/reports'],
-        ['POST', '/api/reports', { name: uniq('anon-new-'), template: f.template }],
+        ['POST', '/api/reports', { name: anonNewName, template: f.template }],
         ['GET', `/api/reports/${f.report.id}`],
         ['PUT', `/api/reports/${f.report.id}`, { name: 'anon-edit', description: null, template: f.template, version: f.report.version }],
         ['DELETE', `/api/reports/${f.report.id}`],
@@ -114,6 +123,7 @@ test.describe('报表 Sprint 1：接口与页面越权及权限矩阵 (#538)', (
       }
 
       expect(await adminReportSnapshot(admin, f.report.id)).toEqual(before)
+      await expectNoReportCreated(admin, [anonNewName])
     } finally {
       await anon.dispose()
       await f.dispose()
@@ -126,8 +136,9 @@ test.describe('报表 Sprint 1：接口与页面越权及权限矩阵 (#538)', (
     const f = await setupReportFixture(admin, 'e2e-rc-')
     try {
       const before = await adminReportSnapshot(admin, f.report.id)
+      const noCsrfNewName = uniq('nocsrf-new-')
       const calls: ['POST' | 'PUT' | 'DELETE', string, unknown?][] = [
-        ['POST', '/api/reports', { name: uniq('nocsrf-new-'), template: f.template }],
+        ['POST', '/api/reports', { name: noCsrfNewName, template: f.template }],
         ['PUT', `/api/reports/${f.report.id}`, { name: 'nocsrf-edit', description: null, template: f.template, version: f.report.version }],
         ['DELETE', `/api/reports/${f.report.id}`],
         ['POST', '/api/reports/preview', { template: f.template }],
@@ -145,6 +156,7 @@ test.describe('报表 Sprint 1：接口与页面越权及权限矩阵 (#538)', (
       }
 
       expect(await adminReportSnapshot(admin, f.report.id)).toEqual(before)
+      await expectNoReportCreated(admin, [noCsrfNewName])
     } finally {
       await f.dispose()
       await admin.dispose()
@@ -167,8 +179,9 @@ test.describe('报表 Sprint 1：接口与页面越权及权限矩阵 (#538)', (
       expect(page.items).toEqual([])
 
       // 2. Role-blocked endpoints -> 403 FORBIDDEN.
+      const viewerNewName = uniq('viewer-new-')
       const forbiddenCalls: ['GET' | 'POST' | 'PUT' | 'DELETE', string, unknown?][] = [
-        ['POST', '/api/reports', { name: uniq('viewer-new-'), template: f.template }],
+        ['POST', '/api/reports', { name: viewerNewName, template: f.template }],
         ['POST', '/api/reports/preview', { template: f.template }],
         ['PUT', `/api/reports/${f.report.id}`, { name: 'viewer-edit', description: null, template: f.template, version: f.report.version }],
         ['DELETE', `/api/reports/${f.report.id}`],
@@ -195,6 +208,7 @@ test.describe('报表 Sprint 1：接口与页面越权及权限矩阵 (#538)', (
       }
 
       expect(await adminReportSnapshot(admin, f.report.id)).toEqual(before)
+      await expectNoReportCreated(admin, [viewerNewName])
     } finally {
       await viewerApi.dispose()
       await f.dispose()
@@ -269,16 +283,19 @@ test.describe('报表 Sprint 1：接口与页面越权及权限矩阵 (#538)', (
           },
         ],
       }
+      const strangerNewName = uniq('stranger-new-')
+      const strangerProbeName = uniq('stranger-probe-')
       for (const [label, method, path, body] of [
-        ['陌生编辑者新建', 'POST', '/api/reports', { name: uniq('stranger-new-'), template: f.template }],
+        ['陌生编辑者新建', 'POST', '/api/reports', { name: strangerNewName, template: f.template }],
         ['陌生编辑者预览', 'POST', '/api/reports/preview', { template: f.template }],
-        ['陌生编辑者探测不存在字段(新建)', 'POST', '/api/reports', { name: uniq('stranger-probe-'), template: badFieldTemplate }],
+        ['陌生编辑者探测不存在字段(新建)', 'POST', '/api/reports', { name: strangerProbeName, template: badFieldTemplate }],
         ['陌生编辑者探测不存在字段(预览)', 'POST', '/api/reports/preview', { template: badFieldTemplate }],
       ] as const) {
         await test.step(label, async () => {
           await expectNotGranted(await strangerApi.call(method, path, body), secrets)
         })
       }
+      await expectNoReportCreated(admin, [strangerNewName, strangerProbeName])
 
       // 2. Revoke owner's grant: owner keeps list + detail (without template/filters),
       //    while template / create / preview / update / render all return 403 DATASOURCE_NOT_GRANTED.
@@ -298,9 +315,10 @@ test.describe('报表 Sprint 1：接口与页面越权及权限矩阵 (#538)', (
         expect(ownDetailText, `GET /api/reports/{id} must not expose "${hidden}"`).not.toContain(hidden)
       }
 
+      const revokedNewName = uniq('revoked-new-')
       const grantRequiredCalls: ['GET' | 'POST' | 'PUT', string, unknown, number][] = [
         ['GET', `/api/reports/${f.report.id}/template`, undefined, 200],
-        ['POST', '/api/reports', { name: uniq('revoked-new-'), template: f.template }, 201],
+        ['POST', '/api/reports', { name: revokedNewName, template: f.template }, 201],
         ['POST', '/api/reports/preview', { template: f.template }, 200],
         ['PUT', `/api/reports/${f.report.id}`, { name: uniq('revoked-rename-'), description: null, template: f.template, version: f.report.version }, 200],
         ['POST', `/api/reports/${f.report.id}/render`, {}, 200],
@@ -311,6 +329,7 @@ test.describe('报表 Sprint 1：接口与页面越权及权限矩阵 (#538)', (
         })
       }
       expect(await adminReportSnapshot(admin, f.report.id)).toEqual(before)
+      await expectNoReportCreated(admin, [revokedNewName])
 
       // 3. Re-grant owner: all 5 calls succeed (proving grant was the only reason for refusal).
       await setAccess(admin, f.ds.id, 'GRANTED', [f.owner.id])

@@ -358,9 +358,9 @@ export interface RenderedCell {
 export interface RenderedReportTable {
   rowCount: number
   columnCount: number
-  /** Full dense grid after expanding `rowspan`/`colspan` (covered slots keep `''` so anchors stay distinct). */
+  /** Rendered cells keyed by "row:col" (anchors only; covered merged slots are omitted). */
   anchors: Map<string, RenderedCell>
-  /** Dense text grid where merged cells fill only their anchor; covered cells are `null`. */
+  /** Dense text grid where merged cells fill only their anchor; covered slots are `null`. */
   matrix: (string | null)[][]
 }
 

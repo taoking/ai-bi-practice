@@ -201,6 +201,9 @@ test.describe('报表 Sprint 1：超限提示、错误定位与引用保护 (#53
       await expect(previewErr).toHaveAttribute('data-error-kind', 'data-invalid')
       await expect(previewErr.locator('[data-test="preview-data-invalid-advice"]')).toBeVisible()
       await expect(page.getByTestId('report-table')).toHaveCount(0)
+      await expect(page.locator('[data-testid="report-design-table"] td[data-coord="B2"]')).toHaveClass(
+        /report-design-grid__cell--error/,
+      )
       await selectGridCell(page, 'A1')
       await previewErr.locator('[data-test="preview-data-locate"]').click()
       await expect(page.locator('[data-test="selected-coord"]')).toHaveText('B2')
@@ -306,6 +309,16 @@ test.describe('报表 Sprint 1：超限提示、错误定位与引用保护 (#53
       await expect(refDialog.locator('[data-test="reference-link"]')).toHaveText([sqlReportName])
       await refDialog.locator('[data-test="references-close"]').click()
       await expect(refDialog).toBeHidden()
+      const sqlDsAfterRes = await admin.get(`/api/datasets/${sqlDataset.id}`)
+      expect(sqlDsAfterRes.status(), await sqlDsAfterRes.text()).toBe(200)
+      const sqlDsAfter = (await sqlDsAfterRes.json()) as {
+        sql: string
+        version: number
+        fields: { columnName: string }[]
+      }
+      expect(sqlDsAfter.version).toBe(sqlDataset.version)
+      expect(sqlDsAfter.sql).toBe(fullSql)
+      expect(sqlDsAfter.fields.map((f) => f.columnName)).toContain('city')
 
       // 3. Delete user who owns a report (as ADMIN) -> 409 RESOURCE_IN_USE listing "报表".
       await page.goto('/users')
