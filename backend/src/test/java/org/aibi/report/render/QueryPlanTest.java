@@ -1,11 +1,14 @@
 package org.aibi.report.render;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
 import java.util.Map;
 
 import org.aibi.query.request.ReportQuery;
+import org.aibi.query.result.Aggregation;
+import org.aibi.query.spec.FilterOperator;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.template.Parents;
 import org.aibi.report.template.ReportTemplate;
@@ -37,7 +40,7 @@ class QueryPlanTest {
         ReportTemplate template = TemplateNormalizer.normalize(TemplateParser.parse(sample.template()));
         Parents parents = TemplateValidator.validate(template, DATASETS);
 
-        QueryPlan plan = QueryPlan.of(template, parents);
+        QueryPlan plan = QueryPlan.of(template, parents, Map.of());
 
         assertThat(plan.totalQueries()).isEqualTo(sample.expect().get("queryCount").asInt());
     }
@@ -83,5 +86,22 @@ class QueryPlanTest {
 
         assertThat(plan.sources()).isEmpty();
         assertThat(plan.totalQueries()).isZero();
+    }
+
+    /** Skipping the filter instead would query everything. */
+    @Test
+    void refusesUnresolvedParameterFilters() {
+        ReportTemplate template = new ReportTemplate(1, 1, 1,
+                List.of(new ReportTemplate.Parameter("p1", "区域", ReportTemplate.ParameterType.SINGLE_SELECT,
+                        ReportTemplate.ParameterValueType.STRING, false, null, null)),
+                List.of(new ReportTemplate.Source("s1", "订单", 1L, List.of(
+                        new ReportTemplate.Filter(104, FilterOperator.EQ, List.of("华东"), null, null),
+                        new ReportTemplate.Filter(104, FilterOperator.EQ, List.of(), "p1", null)))),
+                List.of(new ReportTemplate.Cell("c1", 1, 1, null, ReportTemplate.Parent.AUTO,
+                        new ReportTemplate.Aggregate("s1", 110L, Aggregation.SUM))));
+        Parents parents = TemplateValidator.validate(template, DATASETS);
+
+        assertThatThrownBy(() -> QueryPlan.of(template, parents)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("sources[0].filters[1]");
     }
 }

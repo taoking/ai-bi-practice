@@ -76,6 +76,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * What cannot be timed or seen from outside: the write order, foreign keys violated by a concurrent delete (架构 §2.5.4)
@@ -181,7 +183,7 @@ class ReportServiceTest {
     void missingReportRollsBackReadOnlySnapshotWithoutQueryingDatasets() {
         when(repository.findById(99L)).thenReturn(Optional.empty());
 
-        assertThat(refused(() -> service.render(99L, OWNER)).code()).isEqualTo(ErrorCode.NOT_FOUND);
+        assertThat(refused(() -> service.render(99L, null, OWNER)).code()).isEqualTo(ErrorCode.NOT_FOUND);
         assertThat(refused(() -> service.update(99L,
                 new ReportRequests.Update("After", null, template(NEW_DATASET), 0L), OWNER)).code())
                 .isEqualTo(ErrorCode.NOT_FOUND);
@@ -372,7 +374,7 @@ class ReportServiceTest {
         stubReport(ReportVisibility.UNPUBLISHED, template(NEW_DATASET), NEW_DATASET);
         when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
 
-        ReportResult result = service.render(1L, OWNER);
+        ReportResult result = service.render(1L, null, OWNER);
 
         assertThat(result.rowCount()).isEqualTo(1);
         assertThat(result.columnCount()).isEqualTo(1);
@@ -388,7 +390,7 @@ class ReportServiceTest {
                 List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
                 Map.of()));
 
-        ReportResult result = service.render(1L, OWNER);
+        ReportResult result = service.render(1L, null, OWNER);
 
         assertThat(result.cells()).hasSize(1);
         assertThat(result.cells().getFirst().value()).isEqualTo("上海");
@@ -411,7 +413,7 @@ class ReportServiceTest {
                 List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
                 Map.of()));
 
-        service.render(1L, OWNER);
+        service.render(1L, null, OWNER);
 
         ArgumentCaptor<TransactionDefinition> defCap = ArgumentCaptor.forClass(TransactionDefinition.class);
         InOrder order = inOrder(transactionManager, repository, queries, datasets, datasetLookup, queryService);
@@ -438,7 +440,7 @@ class ReportServiceTest {
                 List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
                 Map.of()));
 
-        service.render(1L, OWNER);
+        service.render(1L, null, OWNER);
 
         ArgumentCaptor<TransactionDefinition> defCap = ArgumentCaptor.forClass(TransactionDefinition.class);
         InOrder order = inOrder(transactionManager, repository, queries, datasets, datasetLookup, queryService);
@@ -462,20 +464,20 @@ class ReportServiceTest {
         // 1. REPORT_INVALID (missing field in stored template) masked for VIEWER and revoked owner, full for ADMIN/granted owner.
         stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 999L), NEW_DATASET);
 
-        ApiException viewerInvalid = refused(() -> service.render(1L, VIEWER));
+        ApiException viewerInvalid = refused(() -> service.render(1L, null, VIEWER));
         assertThat(viewerInvalid.code()).isEqualTo(ErrorCode.REPORT_INVALID);
         assertThat(viewerInvalid.getMessage()).isEqualTo("报表需要所有者处理");
         assertThat(viewerInvalid.details()).isNull();
         assertThat(viewerInvalid.getCause()).isNull();
 
         when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of());
-        ApiException revokedOwnerInvalid = refused(() -> service.render(1L, OWNER));
+        ApiException revokedOwnerInvalid = refused(() -> service.render(1L, null, OWNER));
         assertThat(revokedOwnerInvalid.code()).isEqualTo(ErrorCode.REPORT_INVALID);
         assertThat(revokedOwnerInvalid.getMessage()).isEqualTo("报表需要所有者处理");
         assertThat(revokedOwnerInvalid.details()).isNull();
         assertThat(revokedOwnerInvalid.getCause()).isNull();
 
-        ApiException adminInvalid = refused(() -> service.render(1L, ADMIN));
+        ApiException adminInvalid = refused(() -> service.render(1L, null, ADMIN));
         assertThat(adminInvalid.code()).isEqualTo(ErrorCode.REPORT_INVALID);
         assertThat(adminInvalid.details()).isInstanceOf(ReportInvalidDetails.class);
 
@@ -484,7 +486,7 @@ class ReportServiceTest {
         when(queryService.runReport(any(), any()))
                 .thenThrow(new ApiException(ErrorCode.REPORT_DATA_INVALID, null, new ValueNotUniqueDetails("c-a1")));
 
-        ApiException otherEditorData = refused(() -> service.render(1L, OTHER_EDITOR));
+        ApiException otherEditorData = refused(() -> service.render(1L, null, OTHER_EDITOR));
         assertThat(otherEditorData.code()).isEqualTo(ErrorCode.REPORT_DATA_INVALID);
         assertThat(otherEditorData.getMessage()).isEqualTo("报表需要所有者处理");
         assertThat(otherEditorData.details()).isNull();
@@ -498,7 +500,7 @@ class ReportServiceTest {
         assertThat(ctxCap.getValue().reportId()).isEqualTo(1L);
 
         when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
-        ApiException grantedOwnerData = refused(() -> service.render(1L, OWNER));
+        ApiException grantedOwnerData = refused(() -> service.render(1L, null, OWNER));
         assertThat(grantedOwnerData.code()).isEqualTo(ErrorCode.REPORT_DATA_INVALID);
         assertThat(grantedOwnerData.details()).isEqualTo(new ReportDataInvalidDetails(
                 ReportDataInvalidDetails.Reason.VALUE_NOT_UNIQUE, "c-a1", "s1"));
@@ -507,13 +509,13 @@ class ReportServiceTest {
         doThrow(new ApiException(ErrorCode.REPORT_TOO_LARGE, null, new QueryRowsLimitDetails(10_000)))
                 .when(queryService).runReport(any(), any());
 
-        ApiException viewerTooLarge = refused(() -> service.render(1L, VIEWER));
+        ApiException viewerTooLarge = refused(() -> service.render(1L, null, VIEWER));
         assertThat(viewerTooLarge.code()).isEqualTo(ErrorCode.REPORT_TOO_LARGE);
         assertThat(viewerTooLarge.getMessage()).isEqualTo("数据太多，请缩小参数范围");
         assertThat(viewerTooLarge.details()).isNull();
         assertThat(viewerTooLarge.getCause()).isNull();
 
-        ApiException adminTooLarge = refused(() -> service.render(1L, ADMIN));
+        ApiException adminTooLarge = refused(() -> service.render(1L, null, ADMIN));
         assertThat(adminTooLarge.code()).isEqualTo(ErrorCode.REPORT_TOO_LARGE);
         assertThat(adminTooLarge.getMessage()).contains("订单").contains("10000");
         assertThat(adminTooLarge.details()).isEqualTo(new ReportTooLargeDetails(
@@ -536,11 +538,67 @@ class ReportServiceTest {
                 .thenReturn(new ReportRows(List.of(new ReportRows.LevelRows(List.of(
                         new ReportRows.Row(new int[0], new Object[] {"上海"})))), Map.of()));
 
-        assertThat(refused(() -> tightService.render(1L, ADMIN)).code()).isEqualTo(ErrorCode.QUERY_FAILED);
+        assertThat(refused(() -> tightService.render(1L, null, ADMIN)).code()).isEqualTo(ErrorCode.QUERY_FAILED);
         // Slot must have been released so the next render immediately succeeds.
-        ReportResult ok = tightService.render(1L, ADMIN);
+        ReportResult ok = tightService.render(1L, null, ADMIN);
         assertThat(ok.cells()).hasSize(1);
         assertThat(ok.cells().getFirst().value()).isEqualTo("上海");
+    }
+
+    /** 400 before 503 before the texts, and a refused text gives its slot back (架构 §2.15.4). */
+    @Test
+    void interpolatesTextsOnlyWhileHoldingASlotAndMasksAndReleasesWhenTheyAreTooLong() {
+        ReportSlots tightSlots = new ReportSlots(1, 1, 5);
+        ReportRenderer tightRenderer = new ReportRenderer(queryService, tightSlots,
+                new ReportProperties(100_000, 1, 1), CLOCK);
+        ReportService tightService = new ReportService(repository, queries, usageWriter, datasets, datasetLookup,
+                mock(UserDirectory.class), new OwnershipGuard(),
+                new TransactionTemplate(mock(PlatformTransactionManager.class)), CLOCK, JSON, audit, tightRenderer,
+                queryService);
+        // 11 cells × (1000 values × 1000 characters + 999 separators) > 10,000,000.
+        ArrayNode cells = JSON.createArrayNode();
+        for (int row = 1; row <= 11; row++) {
+            cells.add(JSON.readTree("""
+                    {"id":"c%d","row":%d,"column":1,"content":{"type":"TEXT","text":"",
+                     "parts":[{"type":"PARAMETER","parameterId":"p1"}]}}""".formatted(row, row)));
+        }
+        cells.add(JSON.readTree("""
+                {"id":"v","row":12,"column":1,"content":{"type":"VALUE","sourceId":"s1","fieldId":10}}"""));
+        ObjectNode template = (ObjectNode) JSON.readTree("""
+                {"templateVersion":1,"rowCount":12,"columnCount":1,
+                 "parameters":[{"id":"p1","name":"城市","type":"MULTI_SELECT","valueType":"STRING"}],
+                 "sources":[{"id":"s1","name":"订单","datasetId":%d}]}""".formatted(NEW_DATASET));
+        template.set("cells", cells);
+        stubReport(ReportVisibility.ALL_USERS, template, NEW_DATASET);
+        when(queryService.runReport(any(), any())).thenReturn(new ReportRows(
+                List.of(new ReportRows.LevelRows(List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
+                Map.of()));
+        ArrayNode longest = JSON.createArrayNode();
+        for (int i = 0; i < 1000; i++) {
+            longest.add("a".repeat(1000));
+        }
+        Map<String, JsonNode> tooLong = Map.of("p1", longest);
+        Map<String, JsonNode> wrongType = Map.of("p1", JSON.readTree("\"x\""));
+
+        try (ReportSlots.Lease ignored = tightSlots.acquire(List.of())) {
+            assertThat(catchThrowableOfType(ValidationFailedException.class,
+                    () -> tightService.render(1L, wrongType, ADMIN))).isNotNull();
+            assertThat(refused(() -> tightService.render(1L, tooLong, ADMIN)).code()).isEqualTo(ErrorCode.QUERY_BUSY);
+        }
+
+        ApiException admin = refused(() -> tightService.render(1L, tooLong, ADMIN));
+        assertThat(admin.code()).isEqualTo(ErrorCode.REPORT_TOO_LARGE);
+        assertThat(admin.details()).isEqualTo(new ReportTooLargeDetails(
+                ReportTooLargeDetails.Limit.RESULT_TEXT_LENGTH, 10_000_000, null));
+        ApiException viewer = refused(() -> tightService.render(1L, tooLong, VIEWER));
+        assertThat(viewer.code()).isEqualTo(ErrorCode.REPORT_TOO_LARGE);
+        assertThat(viewer.getMessage()).isEqualTo("数据太多，请缩小参数范围");
+        assertThat(viewer.details()).isNull();
+        verifyNoInteractions(queryService);
+
+        ReportResult ok = tightService.render(1L, Map.of("p1", JSON.readTree("[\"上海\",\"北京\"]")), VIEWER);
+        assertThat(ok.cells()).hasSize(12);
+        assertThat(ok.cells().getFirst().value()).isEqualTo("上海、北京");
     }
 
     @Test

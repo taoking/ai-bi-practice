@@ -60,7 +60,7 @@ class ReportContractTest {
     @Test
     void limitsAreThoseOfTheContract() {
         assertThat(names(ReportTooLargeDetails.Limit.values()))
-                .hasSize(9)
+                .hasSize(10)
                 .isEqualTo(at(schemas, "ReportTooLargeDetails", "properties", "limit").get("enum"));
         Map<String, Object> template = at(schemas, "ReportTemplate", "properties");
         assertThat(at(template, "rowCount")).containsEntry("maximum", TemplateParser.MAX_ROWS);

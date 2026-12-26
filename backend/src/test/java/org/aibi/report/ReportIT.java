@@ -538,7 +538,7 @@ class ReportIT extends ReportHttp {
                 () -> jdbc.sql("DELETE FROM report WHERE id = ?").param(id).update());
 
         ApiException refused = catchThrowableOfType(ApiException.class,
-                () -> service.render(id, new CurrentUser(ownerId, Role.EDITOR)));
+                () -> service.render(id, null, new CurrentUser(ownerId, Role.EDITOR)));
 
         assertThat(refused).isNotNull();
         assertThat(refused.code()).isEqualTo(ErrorCode.REPORT_INVALID);

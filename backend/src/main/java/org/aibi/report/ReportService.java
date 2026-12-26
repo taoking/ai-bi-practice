@@ -272,13 +272,6 @@ public class ReportService {
     }
 
     /**
-     * openapi {@code renderReport}: queries and renders a saved report with no runtime parameters.
-     */
-    public ReportResult render(long id, CurrentUser reader) {
-        return render(id, null, reader);
-    }
-
-    /**
      * openapi {@code renderReport}: queries and renders a saved report without holding a metadb transaction during
      * validation or external queries. The report and its {@code report_dataset} rows are read together in one short
      * read-only {@code REPEATABLE READ} snapshot ({@link #loadSnapshot}) so concurrent edits or deletes cannot mismatch

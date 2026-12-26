@@ -588,6 +588,12 @@ class ReportRenderIT extends ReportHttp {
         assertThat(unknownParam.at("/fieldErrors/0/field").asString()).isEqualTo("parameters.p-unknown");
         assertThat(unknownParam.at("/fieldErrors/0/code").asString()).isEqualTo("NOT_FOUND");
 
+        // 600 emoji are 1200 UTF-16 characters: over the limit of filter values, not a 500 from the query.
+        JsonNode tooLong = assertError(viewer.send(render(reportId,
+                Map.of("p-month", "2026-05", "p-region", "😀".repeat(600)))), 400, "VALIDATION_FAILED");
+        assertThat(tooLong.at("/fieldErrors/0/field").asString()).isEqualTo("parameters.p-region");
+        assertThat(tooLong.at("/fieldErrors/0/code").asString()).isEqualTo("SIZE");
+
         // 2. MONTH parameter with dateOffset = -1 MONTH: passing "2026-07" queries 2026-06 East China = 103974.7.
         Map<String, Object> offsetTpl = Map.of(
                 "templateVersion", 1, "rowCount", 1, "columnCount", 2,

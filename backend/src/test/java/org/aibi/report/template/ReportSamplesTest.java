@@ -88,7 +88,8 @@ class ReportSamplesTest {
 
         ParameterResolver.Resolved resolved = ParameterResolver.resolve(template, DATASETS, null,
                 Clock.fixed(Instant.parse("2026-06-15T00:00:00Z"), ZoneOffset.UTC));
-        assertThat(resolved.textValues().get("c-a1")).isEqualTo(sample.expect().get("titleWithDefaults").asString());
+        assertThat(ParameterResolver.interpolateTexts(template, resolved).get("c-a1"))
+                .isEqualTo(sample.expect().get("titleWithDefaults").asString());
     }
 
     private static ReportTemplate assertValidSample(JsonNode rawTemplate, JsonNode expect) {

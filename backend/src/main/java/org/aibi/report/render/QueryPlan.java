@@ -59,9 +59,18 @@ public final class QueryPlan {
         this.bySourceId = Map.copyOf(index);
     }
 
-    /** Plans all queries for a validated template (without runtime parameter resolution). */
+    /**
+     * Plans all queries for a validated template none of whose filters refers to a parameter.
+     *
+     * @throws IllegalArgumentException when one does: leaving it out would silently query unfiltered data
+     */
     public static QueryPlan of(ReportTemplate template, Parents parents) {
-        return of(template, parents, null);
+        Map<String, List<ReportQuery.Filter>> fixedFilters = new HashMap<>(template.sources().size() * 2);
+        for (int i = 0; i < template.sources().size(); i++) {
+            Source source = template.sources().get(i);
+            fixedFilters.put(source.id(), toQueryFilters(i, source.filters()));
+        }
+        return of(template, parents, fixedFilters);
     }
 
     /**
@@ -71,6 +80,7 @@ public final class QueryPlan {
             Map<String, List<ReportQuery.Filter>> resolvedSourceFilters) {
         Objects.requireNonNull(template, "template");
         Objects.requireNonNull(parents, "parents");
+        Objects.requireNonNull(resolvedSourceFilters, "resolvedSourceFilters");
 
         List<Cell> ordered = template.cells().stream().sorted(BY_ROW_THEN_COL).toList();
         Map<String, List<Cell>> boundBySource = new LinkedHashMap<>();
@@ -81,15 +91,12 @@ public final class QueryPlan {
         }
 
         List<SourcePlan> sourcePlans = new ArrayList<>();
-        for (int i = 0; i < template.sources().size(); i++) {
-            Source source = template.sources().get(i);
+        for (Source source : template.sources()) {
             List<Cell> cells = boundBySource.get(source.id());
             if (cells == null || cells.isEmpty()) {
                 continue;
             }
-            List<ReportQuery.Filter> filters = resolvedSourceFilters != null
-                    ? resolvedSourceFilters.getOrDefault(source.id(), List.of())
-                    : toQueryFilters(i, source.filters());
+            List<ReportQuery.Filter> filters = resolvedSourceFilters.getOrDefault(source.id(), List.of());
             sourcePlans.add(planSource(source, filters, cells, parents));
         }
         return new QueryPlan(sourcePlans);
@@ -259,7 +266,8 @@ public final class QueryPlan {
         for (int j = 0; j < filters.size(); j++) {
             Filter f = filters.get(j);
             if (f.parameterId() != null) {
-                continue;
+                throw new IllegalArgumentException("unresolved parameter in sources[" + sourceIndex + "].filters[" + j
+                        + "]");
             }
             List<JsonNode> values = new ArrayList<>(f.values().size());
             for (Object v : f.values()) {

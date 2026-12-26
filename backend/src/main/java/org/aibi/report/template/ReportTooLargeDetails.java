@@ -21,7 +21,7 @@ public record ReportTooLargeDetails(Limit limit, long max, String sourceId, Inte
     /** Same values as {@code limit} in openapi.yaml. */
     public enum Limit {
         TEMPLATE_BYTES, TEMPLATE_ROWS, TEMPLATE_COLUMNS, TEMPLATE_CELLS, QUERIES, QUERY_ROWS, RESULT_CELLS,
-        RESULT_COLUMNS, CELL_TEXT_LENGTH
+        RESULT_COLUMNS, RESULT_TEXT_LENGTH, CELL_TEXT_LENGTH
     }
 
     public ReportTooLargeDetails {

@@ -17,6 +17,7 @@ import org.aibi.common.error.ValidationFailedException;
 import org.aibi.common.type.JsonNumbers;
 import org.aibi.query.request.ReportQuery;
 import org.aibi.query.spec.FilterOperator;
+import org.aibi.query.spec.SpecValidator;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.template.ReportTemplate;
 import org.aibi.report.template.ReportTemplate.Cell;
@@ -49,23 +50,28 @@ import tools.jackson.databind.node.StringNode;
  *       {@code null}, {@code []} or {@code [null, null]} clears the parameter without applying defaults.</li>
  *   <li>Enforces {@code required}, scalar/list/date/month validation, and expands parameterized source filters
  *       (including {@code dateOffset} with 0001～9999 year bounds).</li>
- *   <li>Interpolates {@code TEXT} cells that declare {@code parts}.</li>
  * </ol>
+ * {@link #interpolateTexts} then builds the {@code TEXT} cells that declare {@code parts}. It is a separate step because
+ * the texts can be large: the caller must hold a {@link ReportSlots} lease by then.
  */
 public final class ParameterResolver {
 
     static final String CODE_NOT_FOUND = "NOT_FOUND";
-    private static final int MAX_STRING_LENGTH = 1000;
     private static final int MAX_MULTI_VALUES = 1000;
 
     private ParameterResolver() {
     }
 
-    /** Resolved runtime outputs for query planning and layout. */
+    /** Checked parameter values by parameter ID, and the filters they give by source ID. */
     public record Resolved(
             Map<String, Object> values,
-            Map<String, List<ReportQuery.Filter>> sourceFilters,
-            Map<String, String> textValues) {
+            Map<String, List<ReportQuery.Filter>> sourceFilters) {
+
+        /** Leaves the values out: they must not reach a log (架构 §2.10). */
+        @Override
+        public String toString() {
+            return "Resolved[parameterIds=" + values.keySet() + ", sourceFilters=" + sourceFilters + "]";
+        }
     }
 
     /** A validated date range with at least one non-null bound and {@code start <= end} when both are present. */
@@ -146,14 +152,28 @@ public final class ParameterResolver {
             throw new ValidationFailedException(errors);
         }
 
-        // 4. Interpolate TEXT cells with parts.
-        Map<String, String> textValues = new HashMap<>();
+        return new Resolved(values, Map.copyOf(sourceFilters));
+    }
+
+    /**
+     * The text of every {@code TEXT} cell with {@code parts}, by cell ID. Stops before the texts together exceed
+     * {@link ResultTextBudget#MAX}, so memory use stays within that bound.
+     *
+     * @throws org.aibi.common.error.ApiException 422 {@code REPORT_TOO_LARGE} ({@code RESULT_TEXT_LENGTH})
+     */
+    public static Map<String, String> interpolateTexts(ReportTemplate template, Resolved resolved) {
+        Map<String, Parameter> paramsById = new HashMap<>(template.parameters().size() * 2);
+        for (Parameter param : template.parameters()) {
+            paramsById.put(param.id(), param);
+        }
+        ResultTextBudget budget = new ResultTextBudget();
+        Map<String, String> texts = new HashMap<>();
         for (Cell cell : template.cells()) {
             if (cell.content() instanceof Text text && !text.parts().isEmpty()) {
-                textValues.put(cell.id(), interpolate(text.parts(), paramsById, values));
+                texts.put(cell.id(), interpolate(text.parts(), paramsById, resolved.values(), budget));
             }
         }
-        return new Resolved(values, Map.copyOf(sourceFilters), Map.copyOf(textValues));
+        return Map.copyOf(texts);
     }
 
     // ---- defaults ----------------------------------------------------------------------------------
@@ -294,9 +314,9 @@ public final class ParameterResolver {
                             "参数“" + param.name() + "”包含不允许的字符"));
                     yield null;
                 }
-                if (s.codePointCount(0, s.length()) > MAX_STRING_LENGTH) {
+                if (s.length() > SpecValidator.MAX_STRING_VALUE_LENGTH) {
                     errors.add(new FieldErrorItem(field, FieldErrorItem.SIZE,
-                            "参数“" + param.name() + "”最多 " + MAX_STRING_LENGTH + " 个字符"));
+                            "参数“" + param.name() + "”最多 " + SpecValidator.MAX_STRING_VALUE_LENGTH + " 个字符"));
                     yield null;
                 }
                 yield s;
@@ -523,47 +543,51 @@ public final class ParameterResolver {
     // ---- text interpolation (openapi ReportTextParameterPart) --------------------------------------
 
     private static String interpolate(List<TextPart> parts, Map<String, Parameter> paramsById,
-            Map<String, Object> values) {
+            Map<String, Object> values, ResultTextBudget budget) {
         StringBuilder sb = new StringBuilder();
         for (TextPart part : parts) {
             switch (part) {
-                case LiteralPart lit -> sb.append(lit.text());
-                case ParameterPart ref -> sb.append(formatParameterValue(
-                        paramsById.get(ref.parameterId()), values.get(ref.parameterId())));
+                case LiteralPart lit -> append(sb, lit.text(), budget);
+                case ParameterPart ref -> appendParameterValue(sb, paramsById.get(ref.parameterId()),
+                        values.get(ref.parameterId()), budget);
             }
         }
         return sb.toString();
     }
 
-    static String formatParameterValue(Parameter param, Object value) {
+    /** Counts before appending; a piece is a separator, a literal or one value, so about 2000 characters at most. */
+    private static void append(StringBuilder sb, String piece, ResultTextBudget budget) {
+        budget.add(piece.length());
+        sb.append(piece);
+    }
+
+    private static void appendParameterValue(StringBuilder sb, Parameter param, Object value,
+            ResultTextBudget budget) {
         if (param == null || value == null) {
-            return "";
+            return;
         }
-        return switch (param.type()) {
-            case SINGLE_SELECT -> formatScalar(value);
+        switch (param.type()) {
+            case SINGLE_SELECT -> append(sb, formatScalar(value), budget);
             case MULTI_SELECT -> {
-                List<?> list = (List<?>) value;
-                StringBuilder sb = new StringBuilder();
-                for (int i = 0; i < list.size(); i++) {
-                    if (i > 0) {
-                        sb.append('、');
+                boolean first = true;
+                for (Object item : (List<?>) value) {
+                    if (!first) {
+                        append(sb, "、", budget);
                     }
-                    sb.append(formatScalar(list.get(i)));
+                    first = false;
+                    append(sb, formatScalar(item), budget);
                 }
-                yield sb.toString();
             }
-            case DATE_RANGE -> {
-                DateRange range = (DateRange) value;
-                if (range.start() != null && range.end() != null) {
-                    yield formatDate(range.start()) + " ~ " + formatDate(range.end());
-                }
-                if (range.start() != null) {
-                    yield formatDate(range.start()) + " 起";
-                }
-                yield "至 " + formatDate(range.end());
-            }
-            case MONTH -> formatMonth((YearMonth) value);
-        };
+            case DATE_RANGE -> append(sb, formatDateRange((DateRange) value), budget);
+            case MONTH -> append(sb, formatMonth((YearMonth) value), budget);
+        }
+    }
+
+    private static String formatDateRange(DateRange range) {
+        if (range.start() != null && range.end() != null) {
+            return formatDate(range.start()) + " ~ " + formatDate(range.end());
+        }
+        return range.start() != null ? formatDate(range.start()) + " 起" : "至 " + formatDate(range.end());
     }
 
     private static String formatScalar(Object value) {

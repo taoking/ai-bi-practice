@@ -24,6 +24,7 @@ import org.aibi.query.request.FilterProblem;
 import org.aibi.query.request.ReportQuery;
 import org.aibi.query.spec.ChartSpecErrorReason;
 import org.aibi.query.spec.FilterOperator;
+import org.aibi.query.spec.SpecValidator;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.template.Parents.Block;
 import org.aibi.report.template.ReportTemplate.Aggregate;
@@ -64,7 +65,6 @@ public final class TemplateValidator {
     public static final int MAX_QUERIES = 30;
     private static final int MAX_FILTERS = 20;
     private static final int MAX_MULTI_VALUES = 1000;
-    private static final int MAX_STRING_LENGTH = 1000;
     private static final Pattern DATE_PATTERN = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
     private static final Pattern MONTH_PATTERN = Pattern.compile("\\d{4}-\\d{2}");
     private static final DateTimeFormatter STRICT_DATE = DateTimeFormatter.ofPattern("uuuu-MM-dd")
@@ -379,7 +379,7 @@ public final class TemplateValidator {
         }
         return switch (valueType) {
             case STRING -> value instanceof String s && s.indexOf('\u0000') < 0
-                    && s.codePointCount(0, s.length()) <= MAX_STRING_LENGTH;
+                    && s.length() <= SpecValidator.MAX_STRING_VALUE_LENGTH;
             case INTEGER -> isWholeNumber(value);
             case DECIMAL -> value instanceof Long || value instanceof Integer || value instanceof BigDecimal;
             case BOOLEAN -> value instanceof Boolean;
