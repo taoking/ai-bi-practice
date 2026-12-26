@@ -1,8 +1,11 @@
 package org.aibi.report;
 
+import org.aibi.common.error.ApiException;
+import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.AnyRole;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.EditorOrAdmin;
+import org.aibi.common.security.Role;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.common.web.SortWhitelist;
@@ -17,10 +20,12 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
 
 /** {@code /api/reports/**} (openapi tag {@code reports}, PRD US-96, US-97). */
 @RestController
@@ -32,11 +37,20 @@ class ReportController {
         this.service = service;
     }
 
-    /** {@code listReports}: all roles, each sees only what it may. */
+    /**
+     * {@code listReports}: all roles, each sees only what it may. Only an ADMIN may send {@code datasourceId} (US-95,
+     * CR-008 §7.2); an invalid value fails with 400 before the role check, while the arguments are resolved. Actual
+     * filtering SQL is implemented in #560.
+     */
     @AnyRole
     @GetMapping("/api/reports")
-    PageResult<ReportResponse.Summary> list(@SortWhitelist(ReportSort.class) PageQuery query,
+    PageResult<ReportResponse.Summary> list(
+            @SortWhitelist(ReportSort.class) PageQuery query,
+            @RequestParam(name = "datasourceId", required = false) @Positive(message = "必须是正整数") Long datasourceId,
             @AuthenticationPrincipal CurrentUser user) {
+        if (datasourceId != null && user.role() != Role.ADMIN) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
         return service.list(query, user);
     }
 

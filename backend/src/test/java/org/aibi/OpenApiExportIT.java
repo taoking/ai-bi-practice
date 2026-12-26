@@ -320,7 +320,22 @@ class OpenApiExportIT {
                 if (schemas == null) {
                     return;
                 }
-                schemas.put("ReportTextContent", reportContent(Map.of("text", stringSchema()), List.of("text")));
+                schemas.put("ReportTextLiteralPart", closedObject(Map.of(
+                        "type", stringSchema(),
+                        "text", stringSchema()), List.of("type", "text")));
+                schemas.put("ReportTextParameterPart", closedObject(Map.of(
+                        "type", stringSchema(),
+                        "parameterId", stringSchema()), List.of("type", "parameterId")));
+                Map<String, String> textPartMapping = new LinkedHashMap<>();
+                textPartMapping.put("LITERAL", "#/components/schemas/ReportTextLiteralPart");
+                textPartMapping.put("PARAMETER", "#/components/schemas/ReportTextParameterPart");
+                schemas.put("ReportTextPart", new JsonSchema()
+                        .oneOf(List.of(ref("ReportTextLiteralPart"), ref("ReportTextParameterPart")))
+                        .discriminator(new Discriminator().propertyName("type").mapping(textPartMapping)));
+
+                schemas.put("ReportTextContent", reportContent(Map.of(
+                        "text", stringSchema(),
+                        "parts", arrayOf(ref("ReportTextPart"))), List.of("text")));
                 schemas.put("ReportGroupContent", reportBoundContent(Map.of("timeGrain", enumSchema(TimeGrain.values()),
                         "direction", enumSchema(SortDirection.values())), List.of()));
                 schemas.put("ReportDetailContent", reportBoundContent(Map.of("sorts", arrayOf(closedObject(
@@ -329,14 +344,6 @@ class OpenApiExportIT {
                 schemas.put("ReportValueContent", reportBoundContent(Map.of(), List.of()));
                 schemas.put("ReportAggregateContent", reportBoundContent(
                         Map.of("aggregation", enumSchema(Aggregation.values())), List.of("aggregation")));
-                schemas.put("ReportTemplate", reportTemplate());
-                for (String holder : REPORT_TEMPLATE_HOLDERS) {
-                    Schema<?> schema = schemas.get(holder);
-                    if (schema != null && schema.getProperties() != null
-                            && schema.getProperties().containsKey("template")) {
-                        schema.getProperties().put("template", ref("ReportTemplate"));
-                    }
-                }
                 schemas.put("ReportFixedParameterDefault", closedObject(Map.of(
                         "mode", stringSchema(),
                         "value", new JsonSchema().oneOf(List.of(
@@ -360,7 +367,14 @@ class OpenApiExportIT {
                                 new JsonSchema().types(new LinkedHashSet<>(SCALAR_TYPES)),
                                 arrayOf(new JsonSchema().types(new LinkedHashSet<>(CELL_TYPES))),
                                 new JsonSchema().types(new LinkedHashSet<>(List.of("null")))))));
-
+                schemas.put("ReportTemplate", reportTemplate());
+                for (String holder : REPORT_TEMPLATE_HOLDERS) {
+                    Schema<?> schema = schemas.get(holder);
+                    if (schema != null && schema.getProperties() != null
+                            && schema.getProperties().containsKey("template")) {
+                        schema.getProperties().put("template", ref("ReportTemplate"));
+                    }
+                }
                 Schema<?> paramSummary = schemas.get("org.aibi.report.ReportResponse.ParameterSummary");
                 if (paramSummary != null && paramSummary.getProperties() != null) {
                     paramSummary.getProperties().put("defaultValue", ref("ReportParameterDefault"));
@@ -377,6 +391,16 @@ class OpenApiExportIT {
                 Schema<?> renderRequest = schemas.get("org.aibi.report.ReportRequests.Render");
                 if (renderRequest != null) {
                     renderRequest.types(new LinkedHashSet<>(List.of("object")));
+                }
+                Schema<?> reportResult = schemas.get(ReportResult.class.getName());
+                if (reportResult != null && reportResult.getProperties() != null
+                        && reportResult.getProperties().containsKey("columnWidths")) {
+                    reportResult.getProperties().get("columnWidths")
+                            .setItems(new JsonSchema().types(new LinkedHashSet<>(List.of("integer", "null"))));
+                }
+                Schema<?> numberFormat = schemas.get(ReportResult.NumberFormat.class.getCanonicalName());
+                if (numberFormat != null) {
+                    numberFormat.setAdditionalProperties(false);
                 }
             };
         }
@@ -503,8 +527,32 @@ class OpenApiExportIT {
         }
 
         private static Schema reportTemplate() {
-            Schema filter = filterSchema();
-            filter.setAdditionalProperties(false);
+            Schema optionSource = closedObject(Map.of("datasetId", intSchema(), "fieldId", intSchema()),
+                    List.of("datasetId", "fieldId"));
+            Map<String, Schema> paramProps = new LinkedHashMap<>();
+            paramProps.put("id", stringSchema());
+            paramProps.put("name", stringSchema());
+            paramProps.put("type", stringEnum(List.of("SINGLE_SELECT", "MULTI_SELECT", "DATE_RANGE", "MONTH")));
+            paramProps.put("valueType", stringEnum(List.of("STRING", "INTEGER", "DECIMAL", "BOOLEAN")));
+            paramProps.put("required", boolSchema());
+            paramProps.put("optionSource", optionSource);
+            paramProps.put("defaultValue", ref("ReportParameterDefault"));
+            Schema parameter = closedObject(paramProps, List.of("id", "name", "type"));
+
+            Schema columnWidth = closedObject(Map.of("column", intSchema(), "width", intSchema()),
+                    List.of("column", "width"));
+
+            Schema dateOffset = closedObject(Map.of(
+                    "unit", stringEnum(List.of("DAY", "MONTH", "YEAR")),
+                    "amount", intSchema()), List.of("unit", "amount"));
+            Map<String, Schema> filterProps = new LinkedHashMap<>();
+            filterProps.put("fieldId", intSchema());
+            filterProps.put("operator", enumSchema(FilterOperator.values()));
+            filterProps.put("values", arrayOf(new JsonSchema().types(new LinkedHashSet<>(SCALAR_TYPES))));
+            filterProps.put("parameterId", stringSchema());
+            filterProps.put("dateOffset", dateOffset);
+            Schema filter = closedObject(filterProps, List.of("fieldId", "operator"));
+
             Schema source = closedObject(Map.of("id", stringSchema(), "name", stringSchema(), "datasetId", intSchema(),
                     "filters", arrayOf(filter)), List.of("id", "name", "datasetId"));
 
@@ -520,13 +568,36 @@ class OpenApiExportIT {
                     .discriminator(new Discriminator().propertyName("type").mapping(mapping));
             Schema parent = closedObject(Map.of("mode", enumSchema(ReportTemplate.Parent.Mode.values()),
                     "cellId", stringSchema()), List.of("mode"));
-            Schema cell = closedObject(Map.of("id", stringSchema(), "row", intSchema(), "column", intSchema(),
-                    "expand", enumSchema(ReportTemplate.Expand.values()), "leftParent", parent, "content", content),
-                    List.of("id", "row", "column", "content"));
+            Schema numberFormat = closedObject(Map.of(
+                    "type", enumSchema(ReportResult.NumberFormatType.values()),
+                    "decimals", intSchema(),
+                    "grouping", boolSchema()), List.of("type"));
+            Schema cellStyle = closedObject(Map.of(
+                    "numberFormat", numberFormat,
+                    "align", enumSchema(ReportResult.TextAlign.values())), List.of());
 
-            return closedObject(Map.of("templateVersion", intSchema(), "rowCount", intSchema(),
-                    "columnCount", intSchema(), "sources", arrayOf(source), "cells", arrayOf(cell)),
-                    List.of("templateVersion", "rowCount", "columnCount", "sources", "cells"));
+            Map<String, Schema> cellProps = new LinkedHashMap<>();
+            cellProps.put("id", stringSchema());
+            cellProps.put("row", intSchema());
+            cellProps.put("column", intSchema());
+            cellProps.put("rowSpan", intSchema());
+            cellProps.put("columnSpan", intSchema());
+            cellProps.put("expand", stringEnum(List.of("DOWN", "RIGHT")));
+            cellProps.put("leftParent", parent);
+            cellProps.put("upParent", parent);
+            cellProps.put("style", cellStyle);
+            cellProps.put("content", content);
+            Schema cell = closedObject(cellProps, List.of("id", "row", "column", "content"));
+
+            Map<String, Schema> templateProps = new LinkedHashMap<>();
+            templateProps.put("templateVersion", intSchema());
+            templateProps.put("rowCount", intSchema());
+            templateProps.put("columnCount", intSchema());
+            templateProps.put("parameters", arrayOf(parameter));
+            templateProps.put("columnWidths", arrayOf(columnWidth));
+            templateProps.put("sources", arrayOf(source));
+            templateProps.put("cells", arrayOf(cell));
+            return closedObject(templateProps, List.of("templateVersion", "rowCount", "columnCount", "sources", "cells"));
         }
 
         private static Schema reportBoundContent(Map<String, Schema> more, List<String> moreRequired) {

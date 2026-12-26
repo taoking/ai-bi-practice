@@ -1,18 +1,23 @@
 package org.aibi.report.render;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.List;
 
 import org.aibi.common.type.DataType;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.report.render.ReportResult.Cell;
+import org.aibi.report.render.ReportResult.NumberFormat;
+import org.aibi.report.render.ReportResult.NumberFormatType;
 import org.aibi.report.render.ReportResult.Style;
+import org.aibi.report.render.ReportResult.TextAlign;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -99,7 +104,40 @@ class ReportResultTest {
 
         JsonNode styles = root.get("styles");
         assertThat(styles.get(0).has("timeGrain")).isFalse();
+        assertThat(styles.get(0).has("numberFormat")).isFalse();
+        assertThat(styles.get(0).has("align")).isFalse();
         assertThat(styles.get(4).get("dataType").asString()).isEqualTo("DATE");
         assertThat(styles.get(4).get("timeGrain").asString()).isEqualTo("MONTH");
+        assertThat(root.has("columnWidths")).isFalse();
+    }
+
+    @Test
+    void serializesColumnWidthsWithNullElementsAndStyleFormatAndAlign() {
+        ReportResult result = new ReportResult(
+                1,
+                3,
+                Arrays.asList(120, null, 240),
+                List.of(new Cell(1, 1, null, null, new BigDecimal("0.297"), 0)),
+                List.of(new Style(DataType.DECIMAL, null,
+                        new NumberFormat(NumberFormatType.PERCENT, 1, false), TextAlign.RIGHT)),
+                List.of(),
+                Instant.parse("2026-12-26T00:00:00Z"));
+
+        JsonNode root = JSON.readTree(JSON.writeValueAsString(result));
+        assertThat(root.get("columnWidths")).hasSize(3);
+        assertThat(root.at("/columnWidths/0").asInt()).isEqualTo(120);
+        assertThat(root.at("/columnWidths/1").isNull()).isTrue();
+        assertThat(root.at("/columnWidths/2").asInt()).isEqualTo(240);
+
+        JsonNode style = root.at("/styles/0");
+        assertThat(style.at("/numberFormat/type").asString()).isEqualTo("PERCENT");
+        assertThat(style.at("/numberFormat/decimals").asInt()).isEqualTo(1);
+        assertThat(style.at("/numberFormat/grouping").asBoolean()).isFalse();
+        assertThat(style.get("align").asString()).isEqualTo("RIGHT");
+
+        assertThatThrownBy(() -> new ReportResult(1, 2, List.of(120), List.of(), List.of(), List.of(),
+                Instant.parse("2026-12-26T00:00:00Z")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("columnWidths");
     }
 }

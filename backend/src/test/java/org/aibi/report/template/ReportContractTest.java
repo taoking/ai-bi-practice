@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 import org.aibi.report.render.ReportDataInvalidDetails;
+import org.aibi.report.render.ReportResult;
 import org.aibi.report.render.VerticalLayout;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -42,6 +43,10 @@ class ReportContractTest {
                 .isEqualTo(at(schemas, "ReportInvalidReason").get("enum"));
         assertThat(names(ReportDataInvalidDetails.Reason.values()))
                 .isEqualTo(at(schemas, "ReportDataInvalidDetails", "properties", "reason").get("enum"));
+        assertThat(names(ReportResult.NumberFormatType.values()))
+                .isEqualTo(at(schemas, "ReportNumberFormatType").get("enum"));
+        assertThat(names(ReportResult.TextAlign.values()))
+                .isEqualTo(at(schemas, "ReportTextAlign").get("enum"));
     }
 
     @Test
