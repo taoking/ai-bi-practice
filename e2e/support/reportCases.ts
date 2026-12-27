@@ -326,7 +326,9 @@ export interface DownloadedReport extends ExportedReport {
   bytes: number
 }
 
-export async function exportReport(api: Api, id: number, parameters?: ReportParameterInput): Promise<DownloadedReport> {
+export async function exportReport(
+  api: Api, id: number, parameters?: ReportParameterInput, headerRows?: readonly [number, number],
+): Promise<DownloadedReport> {
   const from = Date.now()
   const res = await api.post(`/api/reports/${id}/export`, parameters ? { parameters } : {})
   const body = await res.body()
@@ -335,7 +337,7 @@ export async function exportReport(api: Api, id: number, parameters?: ReportPara
   expect(res.headers()['cache-control']).toContain('no-store')
   const encoded = /^attachment; filename="[\x20-\x7e]+"; filename\*=UTF-8''([^;"\s]+)$/.exec(res.headers()['content-disposition'])
   expect(encoded, res.headers()['content-disposition']).not.toBeNull()
-  const exported = readExport(body)
+  const exported = readExport(body, headerRows)
   // Whole seconds in the file. Backend and host clocks are the same machine; allow for a little drift of its VM.
   expect(Math.abs(exported.generatedAt.getTime() - from), 'query time of the file').toBeLessThan(60_000)
   return { ...exported, res, filename: decodeURIComponent(encoded![1]), bytes: body.length }

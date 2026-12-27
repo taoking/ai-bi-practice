@@ -184,7 +184,9 @@ class ReportAccessIT extends ReportHttp {
         Dataset dataset = insertDataset(insertDatasource("GRANTED"));
         ApiClient editor = loginAs(insertUser(Role.EDITOR));
 
-        assertRefused(editor, create(uniqueName(), with(template(dataset), "page", Map.of())), 422, "REPORT_INVALID");
+        assertRefused(editor, create(uniqueName(), with(template(dataset), "page", Map.of("paper", "B5"))),
+                422, "REPORT_INVALID");
+        assertNotGranted(editor, create(uniqueName(), with(template(dataset), "page", Map.of())));
         assertRefused(editor, create(uniqueName(), with(template(dataset), "rowCount", 999)), 422, "REPORT_TOO_LARGE");
         assertRefused(editor, create(uniqueName(), template(MISSING, List.of(), List.of())), 422, "REPORT_INVALID");
     }

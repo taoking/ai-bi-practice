@@ -130,7 +130,7 @@ public final class TemplateValidator {
         // block without an anchor of that direction, missing links.
         checkStep6(template, ordered, parents, originalCellIndices);
 
-        // Step 7: overlapping blocks, overlapping cells, and query count limit.
+        // Step 7: overlapping blocks, overlapping cells, header rows and query count limit.
         checkStep7(template, ordered, parents, datasets, originalCellIndices);
 
         // Steps 8 and 9: formulas.
@@ -163,7 +163,7 @@ public final class TemplateValidator {
             resolved.add(param);
         }
         return changed ? new ReportTemplate(template.templateVersion(), template.rowCount(), template.columnCount(),
-                resolved, template.columnWidths(), template.sources(), template.cells()) : template;
+                resolved, template.columnWidths(), template.sources(), template.cells(), template.page()) : template;
     }
 
     private static ParameterValueType inferValueType(Parameter param, Map<Long, DatasetLookup.Dataset> datasets) {
@@ -982,8 +982,12 @@ public final class TemplateValidator {
             }
         }
 
-        if (!problemsByCell.isEmpty()) {
-            List<ReportProblem> sorted = new ArrayList<>(problemsByCell.size());
+        ReportProblem header = checkHeader(template.page(), parents, ordered);
+        if (header != null || !problemsByCell.isEmpty()) {
+            List<ReportProblem> sorted = new ArrayList<>(problemsByCell.size() + 1);
+            if (header != null) {
+                sorted.add(header);
+            }
             for (Cell cell : ordered) {
                 ReportProblem problem = problemsByCell.get(cell.id());
                 if (problem != null) {
@@ -998,6 +1002,25 @@ public final class TemplateValidator {
             throw ReportTooLargeDetails.exception(Limit.QUERIES, MAX_QUERIES,
                     "报表需要执行的查询超过 " + MAX_QUERIES + " 条，请减少来源、分组层级或独立的汇总块");
         }
+    }
+
+    private static ReportProblem checkHeader(ReportTemplate.Page page, Parents parents, List<Cell> ordered) {
+        if (page == null || page.headerRows() == null || page.headerRows().mode() != ReportTemplate.HeaderRows.Mode.ROWS) {
+            return null;
+        }
+        ReportTemplate.HeaderRows rows = page.headerRows();
+        Block block = firstBlock(Axis.ROWS, parents, b -> b.overlaps(rows.from(), rows.to()));
+        for (Cell cell : ordered) {
+            if (block != null && cell.equals(block.expander())) {
+                return cellProblem("page.headerRows", cell, null, ReportInvalidReason.HEADER_ROWS_INVALID,
+                        "表头不能包含 " + nameOf(cell) + " 向下扩展的行，请调整表头范围");
+            }
+            if (rows.cuts(cell)) {
+                return cellProblem("page.headerRows", cell, null, ReportInvalidReason.HEADER_ROWS_INVALID,
+                        "合并格 " + nameOf(cell) + " 跨越了表头边界，请调整表头范围");
+            }
+        }
+        return null;
     }
 
     private static boolean blocksOverlap(Block a, Block b) {

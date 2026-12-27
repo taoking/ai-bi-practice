@@ -63,7 +63,7 @@ function position(ref: string): { row: number; column: number } {
 }
 
 /** The only sheet of the file. Fails when anything in it could be calculated or fetched by a spreadsheet program. */
-export function readXlsx(file: Uint8Array): XlsxSheet {
+export function readXlsx(file: Uint8Array, headerRows?: readonly [number, number]): XlsxSheet {
   const parts = unzipSync(file)
   const part = (name: string): string => {
     expect(Object.keys(parts), 'parts of the xlsx file').toContain(name)
@@ -75,7 +75,21 @@ export function readXlsx(file: Uint8Array): XlsxSheet {
   const workbook = xml.parse(part('xl/workbook.xml')).workbook as Node
   const sheets = workbook.sheets.sheet as Node[]
   expect(sheets, 'one sheet').toHaveLength(1)
-  expect(workbook.definedNames, 'no defined names').toBeUndefined()
+  if (headerRows) {
+    // Only this sheet's exact, absolute print-title range may be a defined name.
+    const [from, to] = headerRows
+    const name = String(sheets[0]['@name'])
+    const quoted = "'" + name.replaceAll("'", "''") + "'"
+    const range = '!$' + from + ':$' + to
+    const ref = workbook.definedNames?.definedName?.['#text']
+    const prefixes = /^[A-Za-z_][A-Za-z0-9_.]*$/.test(name) ? [quoted, name] : [quoted]
+    expect(prefixes.map((prefix) => prefix + range)).toContain(ref)
+    expect(workbook.definedNames).toEqual({
+      definedName: { '@name': '_xlnm.Print_Titles', '@localSheetId': '0', '#text': ref },
+    })
+  } else {
+    expect(workbook.definedNames, 'no defined names').toBeUndefined()
+  }
 
   const styles = xml.parse(part('xl/styles.xml')).styleSheet as Node
   const custom = new Map<number, string>(
@@ -144,8 +158,8 @@ export interface ExportedReport {
 }
 
 /** Splits the file into the report, which starts at A1, and the lines after the blank row below it (PRD US-97). */
-export function readExport(file: Uint8Array): ExportedReport {
-  const sheet = readXlsx(file)
+export function readExport(file: Uint8Array, headerRows?: readonly [number, number]): ExportedReport {
+  const sheet = readXlsx(file, headerRows)
   const cells = [...sheet.cells.values()]
   const first = cells.filter((c) => c.column === 1 && String(c.value ?? '').startsWith(FETCHED_AT)).at(-1)
   expect(first, 'line with the query time').toBeDefined()

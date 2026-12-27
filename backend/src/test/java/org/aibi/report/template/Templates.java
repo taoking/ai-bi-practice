@@ -35,7 +35,7 @@ public final class Templates {
     private static final Path SAMPLES = Path.of("..", "docs", "03-设计", "report-samples");
 
     private static final int SPRINT = 4;
-    private static final Set<Feature> IMPLEMENTED = EnumSet.of(Feature.LINKS, Feature.FORMULA);
+    private static final Set<Feature> IMPLEMENTED = EnumSet.of(Feature.LINKS, Feature.FORMULA, Feature.PAGE, Feature.STYLE);
 
     private Templates() {
     }
