@@ -13,6 +13,7 @@ import type {
   ReportCell,
   ReportDetailSort,
   ReportParent,
+  ReportSource,
   ReportTemplate,
   ReportTextContent,
   ReportTextPart,
@@ -36,6 +37,7 @@ import { cellRange, rangeLabel } from './mergeOps'
 import { MAX_TEXT_PARTS, parametersOf } from './parameterOps'
 import { parentEdges } from './parentLines'
 import { PARENT_AXES, type TemplateParentAnalysis } from './parents'
+import type { ReportViewError } from './renderError'
 import ReportCellStyleEditor from './ReportCellStyleEditor.vue'
 import ReportLinkField from './ReportLinkField.vue'
 import ReportParentEditor from './ReportParentEditor.vue'
@@ -65,6 +67,7 @@ const props = defineProps<{
   parentAnalysis: TemplateParentAnalysis
   datasetsById: ReadonlyMap<number, Dataset>
   datasetNotGrantedIds: ReadonlySet<number>
+  datasetErrors: ReadonlyMap<number, ReportViewError>
 }>()
 
 const emit = defineEmits<{
@@ -150,6 +153,33 @@ const boundDataset = computed(() =>
 const boundSourceNotGranted = computed(() =>
   boundSource.value ? props.datasetNotGrantedIds.has(boundSource.value.datasetId) : false,
 )
+
+/** Why cells cannot go to a source now, by what to do about it. Names are those of the sources, e.g. `「上月」、「去年」`. */
+const SOURCE_BLOCK_TEXTS = {
+  LOADING: (names: string) => `正在加载${names}的字段，加载完才能改成这个来源。`,
+  NOT_GRANTED: (names: string) => `没有${names}的数据源使用授权，读不到字段，不能改成这个来源。`,
+  FAILED: (names: string) => `${names}的字段加载失败，暂时不能改成这个来源，可以在上方「数据来源」里查看原因。`,
+  NO_FIELDS: (names: string) => `${names}没有可用的字段，不能改成这个来源。`,
+}
+
+function sourceBlock(source: ReportSource): keyof typeof SOURCE_BLOCK_TEXTS | null {
+  const { datasetId } = source
+  if (datasetId === boundSource.value?.datasetId) return null // the same fields, whatever they are
+  const fields = fieldsLookup(datasetId)
+  if (fields) return usableReportFields(fields).length > 0 ? null : 'NO_FIELDS'
+  if (props.datasetNotGrantedIds.has(datasetId)) return 'NOT_GRANTED'
+  return props.datasetErrors.has(datasetId) ? 'FAILED' : 'LOADING'
+}
+
+const sourceBlockHints = computed(() => {
+  if (props.readonly || !boundContent.value) return []
+  const names = new Map<keyof typeof SOURCE_BLOCK_TEXTS, string[]>()
+  for (const source of props.template.sources) {
+    const block = sourceBlock(source)
+    if (block) names.set(block, [...(names.get(block) ?? []), `「${source.name}」`])
+  }
+  return [...names].map(([block, list]) => SOURCE_BLOCK_TEXTS[block](list.join('、')))
+})
 
 const boundFields = computed<readonly DatasetField[]>(() => boundDataset.value?.fields ?? [])
 
@@ -479,6 +509,7 @@ function formatFieldOptionLabel(field: DatasetField): string {
             :key="s.id"
             :value="s.id"
             :label="s.name"
+            :disabled="sourceBlock(s) !== null"
           />
           <el-option
             v-if="!boundSource"
@@ -487,6 +518,14 @@ function formatFieldOptionLabel(field: DatasetField): string {
           />
         </el-select>
       </label>
+      <p
+        v-for="text in sourceBlockHints"
+        :key="text"
+        class="cell-panel__hint"
+        data-test="cell-source-blocked"
+      >
+        {{ text }}
+      </p>
 
       <label class="cell-panel__field">
         <span class="cell-panel__label">绑定字段</span>

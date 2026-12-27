@@ -37,10 +37,10 @@ import type { ReportViewError } from './renderError'
 import { parseStoredScalar, storedNumberError } from './storedNumbers'
 import DateOffsetInput from './DateOffsetInput.vue'
 import { sortCellsByPosition } from './gridModel'
-import { linksOfSource, lostLinksText } from './lostLinks'
+import { linksOf, linksOfSource, lostLinksText } from './lostLinks'
 import type { TemplateParentAnalysis } from './parents'
 import ReportLinkField from './ReportLinkField.vue'
-import { linkTo, neededLinks } from './sourceLinks'
+import { linkProblem, neededLinks } from './sourceLinks'
 import { MAX_SOURCES } from './sourceLimits'
 import {
   countCellsUsingSource,
@@ -68,6 +68,8 @@ const props = withDefaults(
   }>(),
   { sessionKey: '' },
 )
+
+const fieldsLookup: DatasetFieldsLookup = (datasetId) => props.datasetsById.get(datasetId)?.fields
 
 const emit = defineEmits<{
   'add-source': [payload: { name: string; datasetId: number }]
@@ -274,25 +276,29 @@ interface SourceLinkRow {
 const needed = computed(() => neededLinks(props.template, props.parentAnalysis))
 
 /** Those there are, by the place of the `GROUP` cell, and those still missing. */
-const linkRows = computed<SourceLinkRow[]>(() => {
-  const source = activeSource.value
-  if (!source) return []
+function linkRowsOf(source: ReportSource): SourceLinkRow[] {
   const own = needed.value.filter((n) => n.sourceId === source.id)
-  const cellIds = new Set([...(source.links ?? []).map((l) => l.cellId), ...own.map((n) => n.target.id)])
+  const cellIds = new Set([...linksOf(source).map((l) => l.cellId), ...own.map((n) => n.target.id)])
   const positions = new Map(sortCellsByPosition(props.template.cells).map((c, i) => [c.id, i]))
   return [...cellIds]
     .sort((a, b) => (positions.get(a) ?? Infinity) - (positions.get(b) ?? Infinity))
     .map((cellId) => ({ cellId, usedBy: own.find((n) => n.target.id === cellId)?.usedBy ?? [] }))
-})
+}
 
-const sourcesWithoutLink = computed(() => {
-  const ids = new Set<string>()
-  for (const { sourceId, target } of needed.value) {
-    const source = props.template.sources.find((s) => s.id === sourceId)
-    if (source && !linkTo(source, target.id)) ids.add(sourceId)
-  }
-  return ids
-})
+const linkRows = computed<SourceLinkRow[]>(() => (activeSource.value ? linkRowsOf(activeSource.value) : []))
+
+const sourcesWithLinkProblem = computed(
+  () =>
+    new Set(
+      props.template.sources
+        .filter((source) =>
+          linkRowsOf(source).some(
+            ({ cellId, usedBy }) => linkProblem(props.template, source, cellId, usedBy, fieldsLookup) !== null,
+          ),
+        )
+        .map((source) => source.id),
+    ),
+)
 
 // ---- Filters editing ----
 
@@ -362,7 +368,6 @@ function onFilterFieldChange(index: number, nextFieldId: number): void {
 // ---- Filters with a parameter (#565) ----
 
 const FIXED_VALUE = ''
-const fieldsLookup: DatasetFieldsLookup = (datasetId) => props.datasetsById.get(datasetId)?.fields
 const parameters = computed(() => parametersOf(props.template))
 
 function parameterOf(filter: ReportFilter): ReportParameter | undefined {
@@ -505,10 +510,10 @@ function formatFallbackFilter(filter: ReportFilter): string {
         >
           <span class="source-panel__item-name">{{ s.name }}</span>
           <span
-            v-if="sourcesWithoutLink.has(s.id)"
+            v-if="sourcesWithLinkProblem.has(s.id)"
             class="source-panel__item-warning"
             data-test="source-item-warning"
-          >还没选对上的字段</span>
+          >关联要处理</span>
         </button>
       </li>
     </ul>

@@ -2035,4 +2035,119 @@ describe('ReportEditorView: several sources and links (#592)', () => {
     expect(wrapper.findAll('[data-test="preview-notice"]').map((n) => n.text())).toEqual(messages)
     expect(wrapper.find('[data-test="preview-notices"] b').exists()).toBe(false)
   })
+
+  // 1 订单 as above; 2 has other fields.
+  const REGIONS: Dataset = {
+    ...SALES_DATASET,
+    id: 2,
+    name: 'regions',
+    fields: [
+      { id: 201, columnName: 'code', displayName: '编码', dataType: 'STRING', role: 'DIMENSION', ordinal: 1, hidden: false },
+      { id: 202, columnName: 'region', displayName: '区域', dataType: 'STRING', role: 'DIMENSION', ordinal: 2, hidden: false },
+      { id: 203, columnName: 'target', displayName: '目标', dataType: 'DECIMAL', role: 'MEASURE', defaultAggregation: 'AVG', ordinal: 3, hidden: false },
+    ],
+  }
+  /** 本月 and 上月 with links to A2 城市 and B2 品类, and 区域表 of dataset 2. */
+  async function openWithRegions(readRegions: () => Promise<Dataset>, patch?: (t: ReportTemplateDetail['template']) => void): Promise<void> {
+    datasetApi.getDataset.mockImplementation((id: number) => (id === 2 ? readRegions() : Promise.resolve(SALES_DATASET)))
+    const template = sample('links-two-levels-unmatched')
+    template.sources.push({ id: 'r', name: '区域表', datasetId: 2, filters: [] })
+    patch?.(template)
+    api.getReportTemplate.mockResolvedValue(makeTemplateDetail({ template }))
+    await mountRoute('/reports/21/edit')
+  }
+  const groupByMonth = (t: ReportTemplateDetail['template']) => {
+    t.cells.find((c) => c.id === 'c-a2')!.content = { type: 'GROUP', sourceId: 'cur', fieldId: 102, timeGrain: 'MONTH', direction: 'DESC' }
+  }
+
+  it('leaves a cell alone while the fields of the other source are loading, and lets it go there afterwards', async () => {
+    let answer: (ds: Dataset) => void = () => {}
+    await openWithRegions(() => new Promise((resolve) => (answer = resolve)), groupByMonth)
+    await td('A2').trigger('click')
+    expect(wrapper.get('[data-test="cell-source-blocked"]').text()).toContain('正在加载「区域表」的字段')
+    await choose('cell-source-select', 'r')
+    expect(uiMock.warning).toHaveBeenCalledWith('「区域表」现在没有可以选的字段，暂时不能改成这个来源')
+    expect(uiMock.confirm).not.toHaveBeenCalled()
+    expect(isDirty()).toBe(false)
+    expect(findSelectByTestId(wrapper, 'cell-source-select').props('modelValue')).toBe('cur')
+    expect(findSelectByTestId(wrapper, 'group-time-grain-select').props('modelValue')).toBe('MONTH')
+
+    answer(REGIONS)
+    await flushPromises()
+    expect(wrapper.find('[data-test="cell-source-blocked"]').exists()).toBe(false)
+    await choose('cell-source-select', 'r')
+    const template = await saved()
+    expect(template.cells.find((c) => c.id === 'c-a2')!.content).toEqual({ type: 'GROUP', sourceId: 'r', fieldId: 201, direction: 'DESC' })
+  })
+
+  it('leaves a cell alone when the other source is not granted', async () => {
+    await openWithRegions(
+      () => Promise.reject(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: '没有数据源使用授权' })),
+      groupByMonth,
+    )
+    await td('A2').trigger('click')
+    expect(wrapper.get('[data-test="cell-source-blocked"]').text()).toContain('没有「区域表」的数据源使用授权')
+    await choose('cell-source-select', 'r')
+    expect(uiMock.warning).toHaveBeenCalledOnce()
+    expect(isDirty()).toBe(false)
+    expect(findSelectByTestId(wrapper, 'group-time-grain-select').props('modelValue')).toBe('MONTH')
+  })
+
+  it('starts a total with a measure of the other dataset, not with its first field', async () => {
+    await openWithRegions(() => Promise.resolve(REGIONS))
+    await td('C3').trigger('click')
+    await choose('cell-source-select', 'r')
+    expect(td('C3').get('[data-test="cell-text"]').text()).toBe('平均 · 目标')
+    const template = await saved()
+    expect(template.cells.find((c) => c.id === 'c-c3')!.content).toEqual({ type: 'AGGREGATE', sourceId: 'r', fieldId: 203, aggregation: 'AVG' })
+  })
+
+  const reviewTexts = () => wrapper.findAll('[data-test="link-review-item"]').map((i) => i.text())
+
+  it('keeps the links to a group that gets another field, and asks to check them without a question', async () => {
+    await openWithRegions(() => Promise.resolve(REGIONS))
+    await td('A2').trigger('click')
+    await choose('cell-field-select', 104)
+    expect(reviewTexts()).toEqual(['A2 现在按「区域」分组，请确认「上月」用「城市」对上是否还合适。'])
+    await choose('cell-field-select', 105) // back again
+    expect(reviewTexts()).toEqual([])
+
+    await choose('cell-source-select', 'r')
+    expect(reviewTexts()).toEqual(['A2 现在按「编码」分组，请确认「上月」用「城市」对上是否还合适。'])
+    await choose('cell-field-select', 202)
+    expect(reviewTexts()).toEqual(['A2 现在按「区域」分组，请确认「上月」用「城市」对上是否还合适。'])
+    expect(uiMock.confirm).not.toHaveBeenCalled()
+    expect((await saved()).sources[1].links).toEqual(sample('links-two-levels-unmatched').sources[1].links)
+  })
+
+  it('stops asking once the link is changed or the notice is closed', async () => {
+    await openWithRegions(() => Promise.resolve(REGIONS))
+    await td('A2').trigger('click')
+    await choose('cell-field-select', 101)
+    expect(reviewTexts()).toHaveLength(1)
+    await choose('source-link-field', 101)
+    expect(reviewTexts()).toEqual([])
+
+    await choose('cell-field-select', 104)
+    expect(reviewTexts()).toEqual(['A2 现在按「区域」分组，请确认「上月」用「订单号」对上是否还合适。'])
+    await wrapper.get('[data-test="link-review-notice"] .el-alert__close-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="link-review-notice"]').exists()).toBe(false)
+    await choose('group-direction-select', 'DESC') // nothing to do with it
+    expect(wrapper.find('[data-test="link-review-notice"]').exists()).toBe(false)
+  })
+
+  it.each([{}, 'x', [null]])('opens links it does not know read-only, with the sources and the grid: %j', async (links) => {
+    const template = sample('links-two-levels-unmatched')
+    template.sources[1].links = links as never
+    api.getReportTemplate.mockResolvedValue(makeTemplateDetail({ template }))
+    await mountRoute('/reports/21/edit')
+    expect(wrapper.get('[data-test="unsupported-reason"]').text()).toContain('来源关联')
+    expect(wrapper.findAll('[data-test="source-item"]')).toHaveLength(2)
+    for (const coord of ['A2', 'D2']) {
+      await td(coord).trigger('click')
+      expect(wrapper.find('[data-test="cell-links"]').exists()).toBe(true)
+    }
+    expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
+  })
 })

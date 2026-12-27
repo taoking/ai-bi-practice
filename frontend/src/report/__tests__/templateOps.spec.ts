@@ -406,4 +406,13 @@ describe('templateOps: several sources (#592)', () => {
     expect(defaultFieldFor('AGGREGATE', FIELDS)?.id).toBe(110)
     expect(defaultFieldFor('GROUP', FIELDS)?.id).toBe(101)
   })
+
+  it('changes nothing without a field of the other dataset, but goes to the same dataset', () => {
+    const blocked = updateBoundCellSource(template, { row: 2, column: 1 }, 'r')
+    expect(blocked.template).toBe(template)
+    expect(blocked.blockedReason).toBe('「区域表」现在没有可以选的字段，暂时不能改成这个来源')
+    const same = updateBoundCellSource(template, { row: 2, column: 1 }, 'prev')
+    expect(same.blockedReason).toBeUndefined()
+    expect(same.template.cells[0].content).toEqual({ ...template.cells[0].content, sourceId: 'prev' })
+  })
 })

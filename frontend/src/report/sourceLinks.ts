@@ -9,11 +9,11 @@ import type {
   ReportTemplate,
 } from '../api/types'
 import { DATA_TYPE_LABELS } from '../utils/format'
-import { cloneTemplate, sortCellsByPosition, type CellCoord, type GridMutationResult } from './gridModel'
-import { isGroupCell, type GroupCell } from './lostLinks'
+import { cellLabel, cloneTemplate, findCellById, sortCellsByPosition, type CellCoord, type GridMutationResult } from './gridModel'
+import { isGroupCell, linksOf, type GroupCell } from './lostLinks'
 import type { TemplateParentAnalysis } from './parents'
 import { MAX_SOURCE_LINKS } from './sourceLimits'
-import { isBoundContent, isDateField, selectableFieldsFor } from './templateOps'
+import { isBoundContent, isDateField, selectableFieldsFor, type DatasetFieldsLookup } from './templateOps'
 
 export interface NeededLink {
   sourceId: string
@@ -24,7 +24,7 @@ export interface NeededLink {
 }
 
 export function linkTo(source: ReportSource, cellId: string): ReportSourceLink | undefined {
-  return source.links?.find((l) => l.cellId === cellId)
+  return linksOf(source).find((l) => l.cellId === cellId)
 }
 
 /** The `GROUP` cells of other sources a cell repeats with: left parents, then up parents, from outside in. */
@@ -110,4 +110,35 @@ export function linkTypeMessage(field: DatasetField, target: DatasetField, targe
   if (field.dataType === target.dataType) return null
   const dates = isDateField(field) && isDateField(target) ? '日期和日期时间也算不同类型，' : ''
   return `「${field.displayName}」是${DATA_TYPE_LABELS[field.dataType]}，${targetLabel} 的「${target.displayName}」是${DATA_TYPE_LABELS[target.dataType]}，类型不同，对不上。${dates}请换一个${DATA_TYPE_LABELS[target.dataType]}字段。`
+}
+
+/**
+ * What is wrong with how `source` matches the `GROUP` cell `cellId`, in words for the place where the field is chosen.
+ * `usedBy`: cells of the source that repeat with the group. Fields that are not loaded are not judged.
+ */
+export function linkProblem(
+  template: ReportTemplate,
+  source: ReportSource,
+  cellId: string,
+  usedBy: readonly ReportCell[],
+  fieldsLookup: DatasetFieldsLookup,
+): string | null {
+  const target = findCellById(template, cellId)
+  if (!isGroupCell(target)) return '要对上的分组格已经不在了，请清空这一项。'
+  const targetLabel = cellLabel(target.row, target.column)
+  const link = linkTo(source, cellId)
+  if (!link) {
+    if (usedBy.length === 0) return null
+    const names = usedBy.slice(0, 5).map((c) => cellLabel(c.row, c.column)).join('、')
+    const cells = usedBy.length > 5 ? `${names} 等 ${usedBy.length} 个格子` : names
+    return `${cells} 会跟着 ${targetLabel} 重复，还没有选用哪个字段对上，选好才能预览和保存。`
+  }
+  const fields = fieldsLookup(source.datasetId)
+  const targetSource = template.sources.find((s) => s.id === target.content.sourceId)
+  const targetField =
+    targetSource && fieldsLookup(targetSource.datasetId)?.find((f) => f.id === target.content.fieldId)
+  if (!fields || !targetField) return null
+  const field = fields.find((f) => f.id === link.fieldId)
+  if (!field) return '原来选的字段已经不在数据集里了，请重新选择。'
+  return linkTypeMessage(field, targetField, targetLabel)
 }

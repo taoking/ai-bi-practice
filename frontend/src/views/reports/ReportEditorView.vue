@@ -81,6 +81,7 @@ import {
   type ParameterPatch,
 } from '../../report/parameterOps'
 import type { ReportParameterValue } from '../../report/parameterValues'
+import { linkReviewLines, linksToReview, type LinkToReview } from '../../report/linkReview'
 import { lostLinks, lostLinksText, withoutLinks, type LostLink } from '../../report/lostLinks'
 import { analyzeTemplateParents } from '../../report/parents'
 import { getProblemAdvice, type ReportReasonAdvice } from '../../report/problemAdvice'
@@ -169,6 +170,8 @@ const notGranted = ref<'open' | 'save' | 'publish' | null>(null)
 const loadError = ref<ReportViewError | null>(null)
 const saveError = ref<ReportViewError | null>(null)
 const parentResetNotice = ref<string | null>(null)
+/** Links whose group got another field, until they are changed or the notice is closed (#592). */
+const reviewLinks = shallowRef<LinkToReview[]>([])
 const unsupportedReasons = ref<string[]>([])
 const gridRenderable = ref(true)
 
@@ -263,6 +266,8 @@ const parentAnalysis = computed(() => analyzeTemplateParents(template.value))
 function formatGridCellLabel(cell: ReportCell): string {
   return formatCellSummary(template.value, cell, fieldsLookup)
 }
+
+const linkReviewTexts = computed(() => linkReviewLines(template.value, reviewLinks.value, fieldsLookup))
 
 const errorCellIds = computed<ReadonlySet<string>>(() => {
   const ids = new Set<string>()
@@ -579,6 +584,7 @@ function resetTransientState(): void {
   loadError.value = null
   saveError.value = null
   parentResetNotice.value = null
+  reviewLinks.value = []
   unsupportedReasons.value = []
   clearFieldErrors()
   resetPreviewState()
@@ -731,6 +737,7 @@ async function applyWithoutLinks(result: GridMutationResult, lost: LostLink[], k
 }
 
 function commitMutation(result: GridMutationResult, keepRange: boolean): void {
+  reviewLinks.value = linksToReview(reviewLinks.value, template.value, result.template)
   template.value = result.template
   if (!keepRange) selectCell(result.selection)
   saveError.value = null
@@ -1324,6 +1331,24 @@ function openView(): void {
       />
 
       <el-alert
+        v-if="linkReviewTexts.length > 0"
+        type="warning"
+        show-icon
+        title="分组格换了字段，来源关联没有跟着改"
+        data-test="link-review-notice"
+        @close="reviewLinks = []"
+      >
+        <p
+          v-for="text in linkReviewTexts"
+          :key="text"
+          class="report-editor__notice-text"
+          data-test="link-review-item"
+        >
+          {{ text }}
+        </p>
+      </el-alert>
+
+      <el-alert
         v-if="saveError"
         type="error"
         show-icon
@@ -1538,6 +1563,7 @@ function openView(): void {
             :parent-analysis="parentAnalysis"
             :datasets-by-id="datasetsById"
             :dataset-not-granted-ids="datasetNotGrantedIds"
+            :dataset-errors="datasetErrors"
             @set-kind="onSetCellKind"
             @edit-text="onPanelEditText"
             @set-text-content="onSetTextContent"

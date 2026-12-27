@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import type { Dataset, ReportTemplate, ReportTextContent } from '../../api/types'
 import { analyzeTemplateParents } from '../parents'
+import type { ReportViewError } from '../renderError'
 import ReportCellPanel from '../ReportCellPanel.vue'
 
 const SALES_DATASET: Dataset = {
@@ -30,7 +31,12 @@ let wrapper: VueWrapper
 function mountCellPanel(
   template: ReportTemplate,
   selection: { row: number; column: number },
-  opts: { readonly?: boolean; datasetsById?: Map<number, Dataset> } = {},
+  opts: {
+    readonly?: boolean
+    datasetsById?: Map<number, Dataset>
+    notGranted?: number[]
+    errors?: Map<number, ReportViewError>
+  } = {},
 ): VueWrapper {
   wrapper = mount(ReportCellPanel, {
     props: {
@@ -39,7 +45,8 @@ function mountCellPanel(
       readonly: opts.readonly ?? false,
       parentAnalysis: analyzeTemplateParents(template),
       datasetsById: opts.datasetsById ?? new Map([[1, SALES_DATASET]]),
-      datasetNotGrantedIds: new Set<number>(),
+      datasetNotGrantedIds: new Set(opts.notGranted ?? []),
+      datasetErrors: opts.errors ?? new Map(),
     },
     attachTo: document.body,
   })
@@ -408,5 +415,52 @@ describe('links between sources (#592)', () => {
     expect(fieldSelect().props('disabled')).toBe(true)
     fieldSelect().vm.$emit('update:modelValue', 202)
     expect(wrapper.emitted('set-link')).toBeUndefined()
+  })
+
+  it('asks for another field when the one chosen is no longer in the dataset', () => {
+    mountCellPanel(twoSources({ links: [{ fieldId: 299, cellId: 'c-a2' }] }), { row: 2, column: 2 }, { datasetsById: both })
+    expect(error().text()).toBe('原来选的字段已经不在数据集里了，请重新选择。')
+    expect(fieldSelect().props('modelValue')).toBe(299)
+  })
+
+  describe('a source whose fields are not there to choose from', () => {
+    const blocked = () => wrapper.findAll('[data-test="cell-source-blocked"]').map((h) => h.text())
+    const disabledSources = () =>
+      wrapper
+        .findAllComponents({ name: 'ElSelect' })
+        .find((c) => c.attributes('data-test') === 'cell-source-select')!
+        .findAllComponents({ name: 'ElOption' })
+        .filter((o) => o.props('disabled'))
+        .map((o) => o.props('value'))
+    const failed: ReportViewError = { kind: 'general', message: '加载失败', retryable: true }
+
+    it.each([
+      ['still loading', {}, '正在加载「区域表」的字段，加载完才能改成这个来源。'],
+      ['not granted', { notGranted: [2] }, '没有「区域表」的数据源使用授权，读不到字段，不能改成这个来源。'],
+      ['failed', { errors: new Map([[2, failed]]) }, '「区域表」的字段加载失败，暂时不能改成这个来源，可以在上方「数据来源」里查看原因。'],
+      ['nothing usable', { datasetsById: new Map([[1, SALES_DATASET], [2, { ...REGIONS, fields: [] }]]) }, '「区域表」没有可用的字段，不能改成这个来源。'],
+    ])('cannot be chosen, and says why: %s', (_, opts, text) => {
+      mountCellPanel(twoSources(), { row: 2, column: 1 }, opts)
+      expect(disabledSources()).toEqual(['s2']) // 上月 has the dataset of 订单
+      expect(blocked()).toEqual([text])
+    })
+
+    it('can be chosen once they are read; the same dataset always can', () => {
+      mountCellPanel(twoSources(), { row: 2, column: 1 }, { datasetsById: both })
+      expect(disabledSources()).toEqual([])
+      expect(blocked()).toEqual([])
+      wrapper.unmount()
+      mountCellPanel(twoSources(), { row: 2, column: 1 }, { datasetsById: new Map([[2, REGIONS]]), notGranted: [1] })
+      expect(disabledSources()).toEqual([])
+    })
+
+    it('several of them share one line; none in a read-only report', () => {
+      const none = { datasetsById: new Map<number, Dataset>() }
+      mountCellPanel(twoSources(), { row: 2, column: 2 }, none)
+      expect(blocked()).toEqual(['正在加载「订单」、「上月」的字段，加载完才能改成这个来源。'])
+      wrapper.unmount()
+      mountCellPanel(twoSources(), { row: 2, column: 2 }, { ...none, readonly: true })
+      expect(blocked()).toEqual([])
+    })
   })
 })

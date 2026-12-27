@@ -16,6 +16,16 @@ export function isGroupCell(cell: ReportCell | undefined): cell is GroupCell {
   return cell?.content?.type === 'GROUP'
 }
 
+/** The links of a source; what a read-only template has instead of links, or among them, is left out. */
+export function linksOf(source: ReportSource): ReportSourceLink[] {
+  const links: unknown = source.links
+  if (!Array.isArray(links)) return []
+  return links.filter(
+    (link: Partial<ReportSourceLink> | null): link is ReportSourceLink =>
+      typeof link?.cellId === 'string' && typeof link.fieldId === 'number',
+  )
+}
+
 function isValidLink(template: ReportTemplate, source: ReportSource, link: ReportSourceLink): boolean {
   const target = findCellById(template, link.cellId)
   return isGroupCell(target) && target.content.sourceId !== source.id
@@ -29,7 +39,7 @@ export function lostLinks(before: ReportTemplate, after: ReportTemplate): LostLi
   const sourcesBefore = new Map(before.sources.map((s) => [s.id, s]))
   return after.sources.flatMap((source) => {
     const old = sourcesBefore.get(source.id)
-    return (source.links ?? [])
+    return linksOf(source)
       .filter((link) => old && isValidLink(before, old, link) && !isValidLink(after, source, link))
       .map((link) => {
         const target = findCellById(before, link.cellId)!
@@ -64,7 +74,7 @@ export function lostLinksText(lost: readonly LostLink[]): string {
 /** All links that go with a source, or with its cells when it changes its dataset: its own, and those to its groups. */
 export function linksOfSource(template: ReportTemplate, sourceId: string): LostLink[] {
   return template.sources.flatMap((source) =>
-    (source.links ?? []).flatMap((link) => {
+    linksOf(source).flatMap((link) => {
       const target = findCellById(template, link.cellId)
       if (!isGroupCell(target)) return []
       if (source.id !== sourceId && target.content.sourceId !== sourceId) return []

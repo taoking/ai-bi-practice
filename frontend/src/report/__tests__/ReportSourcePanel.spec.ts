@@ -462,7 +462,7 @@ describe('several sources (#592)', () => {
 
   it('lists them, marks the one without a link it needs, and edits the one that is picked', async () => {
     mountPanel(twoSources())
-    expect(items().map((i) => i.text())).toEqual(['本月', '上月还没选对上的字段'])
+    expect(items().map((i) => i.text())).toEqual(['本月', '上月关联要处理'])
     expect(activeId()).toBe('s1')
     expect(wrapper.findAll('[data-test="source-filter-item"]')).toHaveLength(1)
 
@@ -551,5 +551,38 @@ describe('several sources (#592)', () => {
     const row = wrapper.get('[data-link-cell="gone"]')
     expect(row.get('[data-test="source-link-error"]').text()).toContain('已经不在了')
     expect(row.findComponent({ name: 'ElSelect' }).props('disabled')).toBe(false)
+  })
+
+  it('marks a link of another type, and one whose field is gone, without going there', async () => {
+    const marked = () => items().filter((i) => i.find('[data-test="source-item-warning"]').exists()).map((i) => i.attributes('data-source-id'))
+    mountPanel(twoSources([LINK]))
+    expect(marked()).toEqual([])
+    await setTemplate(twoSources([{ fieldId: 102, cellId: 'c-a2' }])) // a date for 区域
+    expect(marked()).toEqual(['s2'])
+    await setTemplate(twoSources([{ fieldId: 999, cellId: 'c-a2' }]))
+    expect(marked()).toEqual(['s2'])
+
+    // So does a group that got a field of another type, needed by a cell or not.
+    const regrouped = twoSources([LINK])
+    regrouped.cells = [{ ...regrouped.cells[0], content: { type: 'GROUP', sourceId: 's1', fieldId: 102, timeGrain: 'MONTH' } }]
+    await setTemplate(regrouped)
+    expect(marked()).toEqual(['s2'])
+
+    // Fields that are not read yet are not judged.
+    await wrapper.setProps({ datasetsById: new Map() })
+    expect(marked()).toEqual([])
+  })
+
+  it.each([{}, 'x', 5, [null], ['c-a2'], [{ cellId: 3, fieldId: 104 }]])('shows links it does not know as none: %j', async (links) => {
+    mountPanel(twoSources(links as never), { readonly: true })
+    await items()[1].trigger('click')
+    expect(wrapper.findAll('[data-test="source-link"]').map((l) => l.attributes('data-link-cell'))).toEqual(['c-a2']) // the one needed
+    expect(wrapper.find('[data-test="source-filters"]').exists()).toBe(true)
+  })
+
+  it('shows a link it knows among others it does not', async () => {
+    mountPanel(twoSources([null, LINK] as never), { readonly: true })
+    await items()[1].trigger('click')
+    expect(wrapper.getComponent({ name: 'ReportLinkField' }).getComponent({ name: 'ElSelect' }).props('modelValue')).toBe(104)
   })
 })

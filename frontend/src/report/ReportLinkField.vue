@@ -8,7 +8,7 @@ import { TIME_GRAIN_LABELS } from '../components/editor/fieldZoneState'
 import { DATA_TYPE_LABELS } from '../utils/format'
 import { cellLabel, findCellById } from './gridModel'
 import { isGroupCell } from './lostLinks'
-import { linkFieldOptions, linkTo, linkTypeMessage } from './sourceLinks'
+import { linkFieldOptions, linkProblem, linkTo } from './sourceLinks'
 import { isDateField } from './templateOps'
 
 const props = withDefaults(
@@ -50,28 +50,14 @@ const targetText = computed(() => {
 })
 
 const fieldId = computed(() => linkTo(props.source, props.cellId)?.fieldId)
-const field = computed(() => fields.value?.find((f) => f.id === fieldId.value))
 const options = computed<DatasetField[]>(() =>
   fields.value && targetField.value ? linkFieldOptions(fields.value, targetField.value, fieldId.value) : [],
 )
 const loaded = computed(() => fields.value !== undefined && targetField.value !== undefined)
 
-const usedByText = computed(() => {
-  const names = props.usedBy.slice(0, 5).map((c) => cellLabel(c.row, c.column)).join('、')
-  return props.usedBy.length > 5 ? `${names} 等 ${props.usedBy.length} 个格子` : names
-})
-
-const error = computed(() => {
-  if (!target.value) return '要对上的分组格已经不在了，请清空这一项。'
-  if (loaded.value && fieldId.value !== undefined) {
-    if (!field.value) return '原来选的字段已经不在数据集里了，请重新选择。'
-    return linkTypeMessage(field.value, targetField.value!, targetLabel.value)
-  }
-  if (fieldId.value === undefined && props.usedBy.length > 0) {
-    return `${usedByText.value} 会跟着 ${targetLabel.value} 重复，还没有选用哪个字段对上，选好才能预览和保存。`
-  }
-  return null
-})
+const error = computed(() =>
+  linkProblem(props.template, props.source, props.cellId, props.usedBy, (id) => props.datasetsById.get(id)?.fields),
+)
 
 const hint = computed(() => {
   if (!target.value) return null

@@ -588,7 +588,8 @@ export function defaultFieldFor(kind: CellEditorKind, fields: readonly DatasetFi
 
 /**
  * Binds the cell to another source. Two sources of the same dataset (this month and the last) have the same fields,
- * so everything else stays; otherwise it starts with `fallbackField`.
+ * so everything else stays; otherwise it starts with `fallbackField`, and without one (fields not read) nothing
+ * changes: the field it has belongs to the other dataset.
  */
 export function updateBoundCellSource(
   template: ReportTemplate,
@@ -603,18 +604,26 @@ export function updateBoundCellSource(
   const { sourceId: formerId } = existing.content
   const datasetOf = (id: string) => template.sources.find((s) => s.id === id)?.datasetId
   const sameDataset = datasetOf(sourceId) !== undefined && datasetOf(sourceId) === datasetOf(formerId)
+  if (!sameDataset && !fallbackField) {
+    const name = template.sources.find((s) => s.id === sourceId)?.name ?? sourceId
+    return {
+      template,
+      selection: coord,
+      resetParents: [],
+      blockedReason: `「${name}」现在没有可以选的字段，暂时不能改成这个来源`,
+    }
+  }
   const next = cloneTemplate(template)
   next.cells = sortCellsByPosition(
     next.cells.map((c): ReportCell => {
       if (c.id !== existing.id || !isBoundContent(c.content)) return c
-      if (sameDataset) return { ...c, content: { ...c.content, sourceId } }
-      const nextFieldId = fallbackField ? fallbackField.id : c.content.fieldId
+      if (sameDataset || !fallbackField) return { ...c, content: { ...c.content, sourceId } }
       switch (c.content.type) {
         case 'GROUP': {
           const content: Extract<ReportCellContent, { type: 'GROUP' }> = {
             type: 'GROUP',
             sourceId,
-            fieldId: nextFieldId,
+            fieldId: fallbackField.id,
             ...(c.content.direction ? { direction: c.content.direction } : {}),
             ...(isDateField(fallbackField) ? { timeGrain: c.content.timeGrain ?? 'DAY' } : {}),
           }
@@ -626,20 +635,20 @@ export function updateBoundCellSource(
             content: {
               type: 'DETAIL',
               sourceId,
-              fieldId: nextFieldId,
-              sorts: fallbackField ? [{ fieldId: fallbackField.id, direction: 'ASC' }] : c.content.sorts,
+              fieldId: fallbackField.id,
+              sorts: [{ fieldId: fallbackField.id, direction: 'ASC' }],
             },
           }
         case 'VALUE':
-          return { ...c, content: { type: 'VALUE', sourceId, fieldId: nextFieldId } }
+          return { ...c, content: { type: 'VALUE', sourceId, fieldId: fallbackField.id } }
         case 'AGGREGATE':
           return {
             ...c,
             content: {
               type: 'AGGREGATE',
               sourceId,
-              fieldId: nextFieldId,
-              aggregation: fallbackField ? defaultAggregationFor(fallbackField) : c.content.aggregation,
+              fieldId: fallbackField.id,
+              aggregation: defaultAggregationFor(fallbackField),
             },
           }
       }
