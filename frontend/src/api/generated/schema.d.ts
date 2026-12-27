@@ -3021,7 +3021,7 @@ export interface components {
             cells: components["schemas"]["ReportResultCell"][];
             /** @description 各格用到的显示方式，去重；`cells[].style` 是它的下标，从 0 开始。 */
             styles: components["schemas"]["ReportResultStyle"][];
-            /** @description 要给看的人说明的情况，没有时为空数组。现在只有来源之间对不上的行，见 `ReportNotice`。导出写在文件末尾。前端逐条显示 `message`，不看 `code`。 */
+            /** @description 要给看的人说明的情况，没有时为空数组。有哪几种见 `ReportNotice`。导出写在文件末尾。前端逐条显示 `message`，不看 `code`。 */
             notices: components["schemas"]["ReportNotice"][];
             /** @description 取数时间（开始处理这次请求的时刻），页面和导出文件都要显示。页面按浏览器本地时间显示；导出文件里按服务器时区写并标明时区（格式见 `exportReport`）。浏览器和服务器不在同一时区时，两处数字不同。 */
             generatedAt: components["schemas"]["Timestamp"];
