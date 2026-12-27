@@ -27,6 +27,7 @@ import org.aibi.report.template.ReportTemplate.Cell;
 import org.aibi.report.template.ReportTemplate.CellStyle;
 import org.aibi.report.template.ReportTemplate.ColumnWidth;
 import org.aibi.report.template.ReportTemplate.Detail;
+import org.aibi.report.template.ReportTemplate.Formula;
 import org.aibi.report.template.ReportTemplate.Group;
 import org.aibi.report.template.ReportTemplate.Source;
 import org.aibi.report.template.ReportTemplate.Text;
@@ -150,7 +151,13 @@ public final class ReportLayout {
                     ? data.detailColumnValue(row.detailId(), row.detailRow(), cell.id())
                     : data.uniqueValue(cell.id(), groupNumbers(row, column));
             case Aggregate agg -> data.aggregateValue(cell.id(), agg.aggregation(), groupNumbers(row, column));
+            case Formula ignored -> throw formulasNotSupported();
         };
+    }
+
+    /** {@link ReportRenderer} refuses formulas before anything is queried until #591 calculates them. */
+    private static IllegalStateException formulasNotSupported() {
+        return new IllegalStateException("formulas are not calculated yet");
     }
 
     /** In the order of the {@code groupKeys} of the queries: the anchors along the rows, then along the columns. */
@@ -199,6 +206,7 @@ public final class ReportLayout {
                 case Detail d -> style(cell, fieldType(fieldsBySource, d), null);
                 case Value v -> style(cell, fieldType(fieldsBySource, v), null);
                 case Aggregate a -> style(cell, a.aggregation().resultType(fieldType(fieldsBySource, a)), null);
+                case Formula ignored -> throw formulasNotSupported();
             });
         }
         return result;

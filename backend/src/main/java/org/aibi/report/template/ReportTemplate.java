@@ -269,12 +269,13 @@ public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
             @JsonSubTypes.Type(value = Group.class, name = "GROUP"),
             @JsonSubTypes.Type(value = Detail.class, name = "DETAIL"),
             @JsonSubTypes.Type(value = Value.class, name = "VALUE"),
-            @JsonSubTypes.Type(value = Aggregate.class, name = "AGGREGATE")})
+            @JsonSubTypes.Type(value = Aggregate.class, name = "AGGREGATE"),
+            @JsonSubTypes.Type(value = Formula.class, name = "FORMULA")})
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public sealed interface Content {
     }
 
-    /** Content that takes its value from a field of a source: everything but {@link Text}. */
+    /** Content that takes its value from a field of a source: everything but {@link Text} and {@link Formula}. */
     public sealed interface Bound extends Content {
 
         String sourceId();
@@ -335,6 +336,24 @@ public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
     }
 
     public record Aggregate(String sourceId, long fieldId, Aggregation aggregation) implements Bound {
+    }
+
+    /**
+     * openapi {@code ReportFormulaContent}.
+     *
+     * @param expression as stored, with {@code {cell ID}} for a reference; read by {@code report.formula.FormulaParser}
+     */
+    public record Formula(String expression) implements Content {
+
+        public Formula {
+            Objects.requireNonNull(expression, "expression");
+        }
+
+        /** Leaves the formula out: it may hold business data, which must not reach a log (架构 §2.15.11). */
+        @Override
+        public String toString() {
+            return "Formula[***]";
+        }
     }
 
     /** openapi {@code ReportDetailSort}. */
