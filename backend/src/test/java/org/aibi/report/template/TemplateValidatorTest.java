@@ -27,6 +27,7 @@ import org.aibi.report.template.ReportTemplate.Parent;
 import org.aibi.report.template.ReportTemplate.Parent.Mode;
 import org.aibi.report.template.ReportTemplate.Sort;
 import org.aibi.report.template.ReportTemplate.Source;
+import org.aibi.report.template.ReportTemplate.SourceLink;
 import org.aibi.report.template.ReportTemplate.Text;
 import org.aibi.report.template.ReportTemplate.Value;
 import org.aibi.report.template.ReportTooLargeDetails.Limit;
@@ -428,6 +429,92 @@ class TemplateValidatorTest {
         assertThat(problems.getLast().cellId()).isEqualTo("c-5-10");
     }
 
+    // ---- links (架构 §2.15.10) ----------------------------------------------------------------------
+
+    /** Three groups of s1 inside each other, {@code links} and the cells of s2 on dataset 2. */
+    private static ObjectNode linked(String links, String cells) {
+        return Templates.withSources("{'id':'s1','name':'订单','datasetId':1},{'id':'s2','name':'区域','datasetId':2,"
+                + "'links':[" + links + "]}",
+                groupJson("g3", 3, F_INT) + "," + groupJson("g2", 2, F_STRING2) + "," + groupJson("g1", 1, F_STRING)
+                        + (cells.isEmpty() ? "" : "," + cells));
+    }
+
+    private static String groupJson(String id, int column, long field) {
+        return "{'id':'" + id + "','row':1,'column':" + column + ",'expand':'DOWN','content':{'type':'GROUP','sourceId':'s1',"
+                + "'fieldId':" + field + ",'direction':'ASC'}}";
+    }
+
+    private static String countJson(String id, int row, int column) {
+        return "{'id':'" + id + "','row':" + row + ",'column':" + column + ",'content':{'type':'AGGREGATE','sourceId':'s2',"
+                + "'fieldId':201,'aggregation':'COUNT'}}";
+    }
+
+    /** Though they are sorted by cell before they are checked. */
+    @Test
+    void linkProblemsAreAtTheIndexAsSentAndInThatOrder() {
+        List<ReportProblem> problems = Templates.problems(() -> Templates.validate(linked("{'fieldId':201,'cellId':'g3'},"
+                + "{'fieldId':201,'cellId':'g2'},{'fieldId':999,'cellId':'g1'}", ""), DATASETS));
+
+        assertThat(problems).extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::cellId,
+                ReportProblem::relatedCellId, ReportProblem::sourceId).containsExactly(
+                        tuple("sources[1].links[0].fieldId", ReportInvalidReason.LINK_TYPE_MISMATCH, null, "g3", "s2"),
+                        tuple("sources[1].links[2].fieldId", ReportInvalidReason.FIELD_NOT_FOUND, null, null, "s2"));
+    }
+
+    @Test
+    void linkProblemsComeAfterThoseOfTheFiltersAndBeforeThoseOfTheCells() {
+        ObjectNode template = linked("{'fieldId':999,'cellId':'g2'}", "");
+        ((ObjectNode) template.at("/sources/1")).set("filters",
+                Templates.json("{'x':[{'fieldId':998,'operator':'IS_NULL'}]}").get("x"));
+        ((ObjectNode) template.at("/cells/1/content")).put("fieldId", 997);
+
+        assertThat(Templates.problems(() -> Templates.validate(template, DATASETS))).extracting(ReportProblem::path)
+                .containsExactly("sources[1].filters[0].fieldId", "sources[1].links[0].fieldId",
+                        "cells[1].content.fieldId");
+    }
+
+    /** One mistake, one problem: the type of a field that is not there cannot be another one. */
+    @Test
+    void aLinkToAGroupWithAWrongFieldIsNoProblemOfItsOwn() {
+        for (long field : new long[] {999, F_UNKNOWN}) {
+            ObjectNode template = linked("{'fieldId':201,'cellId':'g2'}", "");
+            ((ObjectNode) template.at("/cells/1/content")).put("fieldId", field);
+
+            assertThat(Templates.problems(() -> Templates.validate(template, DATASETS))).singleElement()
+                    .extracting(ReportProblem::path).isEqualTo("cells[1].content.fieldId");
+        }
+    }
+
+    @Test
+    void aLinkByAFieldOfAnUnknownType() {
+        ObjectNode template = Templates.withSources("{'id':'s1','name':'区域','datasetId':2},{'id':'s2','name':'订单',"
+                + "'datasetId':1,'links':[{'fieldId':" + F_UNKNOWN + ",'cellId':'g'}]}",
+                groupJson("g", 1, 201));
+
+        assertThat(Templates.problems(() -> Templates.validate(template, DATASETS))).singleElement()
+                .extracting(ReportProblem::path, ReportProblem::reason)
+                .containsExactly("sources[1].links[0].fieldId", ReportInvalidReason.FIELD_TYPE_UNSUPPORTED);
+    }
+
+    /** One for a cell, naming the first group without a link; the order of the cells is that of the grid. */
+    @Test
+    void everyGroupThatRepeatsACellNeedsALink() {
+        List<ReportProblem> problems = Templates.problems(() -> Templates.validate(linked("{'fieldId':201,'cellId':'g1'}",
+                countJson("b", 1, 5) + "," + countJson("a", 1, 4)), DATASETS));
+
+        assertThat(problems).extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::cellId,
+                ReportProblem::relatedCellId, ReportProblem::sourceId).containsExactly(
+                        tuple("cells[4]", ReportInvalidReason.LINK_MISSING, "a", "g2", "s2"),
+                        tuple("cells[3]", ReportInvalidReason.LINK_MISSING, "b", "g2", "s2"));
+    }
+
+    /** A cell outside of all groups needs none, and neither does a source without cells. */
+    @Test
+    void noLinkIsNeededWithoutAGroup() {
+        assertThat(Templates.validate(linked("", countJson("total", 2, 4)), DATASETS)).isNotNull();
+        assertThat(Templates.validate(linked("", ""), DATASETS)).isNotNull();
+    }
+
     // ---- step 7: query count limit (30) ------------------------------------------------------------
 
     @Test
@@ -437,7 +524,7 @@ class TemplateValidatorTest {
             thirty.add(value("v" + row, row, 1, Parent.AUTO, F_STRING));
         }
         Parents parents = TemplateValidator.validate(of(List.of(), thirty.toArray(Cell[]::new)), DATASETS);
-        assertThat(TemplateValidator.queryCount(of(List.of(), thirty.toArray(Cell[]::new)), parents)).isEqualTo(30);
+        assertThat(TemplateValidator.queryCount(of(List.of(), thirty.toArray(Cell[]::new)), parents, DATASETS)).isEqualTo(30);
 
         List<Cell> thirtyOne = new ArrayList<>(thirty);
         thirtyOne.add(value("v31", 31, 1, Parent.AUTO, F_STRING));
@@ -454,7 +541,7 @@ class TemplateValidatorTest {
                 group("a1", 1, 1, Parent.AUTO, F_STRING, null),
                 group("b1", 1, 2, Parent.AUTO, F_STRING2, null));
         Parents p1 = TemplateValidator.validate(nestedGroupsOnly, DATASETS);
-        assertThat(TemplateValidator.queryCount(nestedGroupsOnly, p1)).isEqualTo(1);
+        assertThat(TemplateValidator.queryCount(nestedGroupsOnly, p1, DATASETS)).isEqualTo(1);
 
         // Group A1 + Detail B1 + two VALUEs under B1 + two total AGGs: Detail([A1]) covers A1, plus Aggregates([]) -> 2.
         ReportTemplate detailCoversGroup = ofCells(
@@ -465,14 +552,37 @@ class TemplateValidatorTest {
                 agg("c2", 2, 3, Parent.AUTO, F_INT, Aggregation.COUNT),
                 agg("d2", 2, 4, Parent.AUTO, F_DECIMAL, Aggregation.SUM));
         Parents p2 = TemplateValidator.validate(detailCoversGroup, DATASETS);
-        assertThat(TemplateValidator.queryCount(detailCoversGroup, p2)).isEqualTo(2);
+        assertThat(TemplateValidator.queryCount(detailCoversGroup, p2, DATASETS)).isEqualTo(2);
 
         // Group A1 + UniqueValue B1 (under GROUP, not DETAIL): UniqueValue(1) + measure-less Aggregates([A1])(1) = 2.
         ReportTemplate groupWithUniqueValue = ofCells(
                 group("a1", 1, 1, Parent.AUTO, F_STRING, null),
                 value("b1", 1, 2, Parent.AUTO, F_STRING2));
         Parents p3 = TemplateValidator.validate(groupWithUniqueValue, DATASETS);
-        assertThat(TemplateValidator.queryCount(groupWithUniqueValue, p3)).isEqualTo(2);
+        assertThat(TemplateValidator.queryCount(groupWithUniqueValue, p3, DATASETS)).isEqualTo(2);
+    }
+
+    /** One for each text group with linked sources in its datasource, however many they are. */
+    @Test
+    void matchingTextsBetweenSourcesCountsAsQueries() {
+        for (int rows : new int[] {28, 29}) {
+            List<Cell> cells = new ArrayList<>();
+            cells.add(group("g", 1, 1, Parent.AUTO, F_STRING, null));
+            for (int row = 1; row < rows; row++) {
+                cells.add(value("v" + row, 1 + row, 1, Parent.AUTO, F_STRING));
+            }
+            cells.add(new Cell("n", 1, 2, null, Parent.AUTO, new Aggregate("s2", 201L, Aggregation.COUNT)));
+            ReportTemplate template = new ReportTemplate(1, 50, 50, List.of(new Source("s1", "订单", 1L, List.of()),
+                    new Source("s2", "区域", 2L, List.of(), List.of(new SourceLink(202L, "g")))), cells);
+            // The groups, their count in s2, the values, and matching the groups.
+            if (rows == 28) {
+                Parents parents = TemplateValidator.validate(template, DATASETS);
+                assertThat(TemplateValidator.queryCount(template, parents, DATASETS)).isEqualTo(30);
+            } else {
+                assertThat(Templates.tooLarge(() -> TemplateValidator.validate(template, DATASETS)).limit())
+                        .isEqualTo(Limit.QUERIES);
+            }
+        }
     }
 
     // ---- step 4: parameters & parameterized filters ------------------------------------------------

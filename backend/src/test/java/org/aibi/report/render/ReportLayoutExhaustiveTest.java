@@ -405,11 +405,11 @@ class ReportLayoutExhaustiveTest {
             return;
         }
         stats.accepted++;
-        QueryPlan plan = QueryPlan.of(template, parents);
+        QueryPlan plan = QueryPlan.of(template, parents, DATASETS);
         for (List<Map<Long, Object>> rawRows : List.of(RAW_ROWS, List.<Map<Long, Object>>of())) {
             try {
                 verify(template, parents, ReportLayout.layout(template, parents, plan, evaluate(plan, rawRows), DATASETS,
-                        Map.of(), 100_000, NOW), rawRows);
+                        Map.of(), 100_000, false, NOW), rawRows);
             } catch (AssertionError | RuntimeException e) {
                 throw new AssertionError(e.getMessage() + " (" + rawRows.size() + " rows) in " + template.cells(), e);
             }

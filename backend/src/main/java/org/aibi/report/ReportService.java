@@ -43,6 +43,7 @@ import org.aibi.report.template.ReportInvalidDetails;
 import org.aibi.report.template.ReportInvalidReason;
 import org.aibi.report.template.ReportProblem;
 import org.aibi.report.template.ReportTemplate;
+import org.aibi.report.template.SentPositions;
 import org.aibi.report.template.TemplateNormalizer;
 import org.aibi.report.template.TemplateParser;
 import org.aibi.report.template.TemplateUsage;
@@ -388,10 +389,6 @@ public class ReportService {
      */
     private ValidatedTemplate checked(JsonNode sent, CurrentUser actor, boolean requireGrants, Set<Long> alreadyChecked) {
         ReportTemplate parsed = TemplateParser.parse(sent);
-        Map<String, Integer> originalCellIndices = new HashMap<>(parsed.cells().size() * 2);
-        for (int i = 0; i < parsed.cells().size(); i++) {
-            originalCellIndices.put(parsed.cells().get(i).id(), i);
-        }
         ReportTemplate template = TemplateNormalizer.normalize(parsed);
         Collection<Long> datasetIds = TemplateUsage.datasetIds(template);
         requireExisting(template, datasets.findNames(datasetIds).keySet());
@@ -410,7 +407,7 @@ public class ReportService {
                     .orElseThrow(() -> datasetDeleted(null));
             resolvedDatasets.put(datasetId, dataset);
         }
-        Parents parents = TemplateValidator.validate(template, resolvedDatasets, originalCellIndices);
+        Parents parents = TemplateValidator.validate(template, resolvedDatasets, SentPositions.of(parsed));
         ReportTemplate resolvedTemplate = TemplateValidator.resolveParameterValueTypes(template, resolvedDatasets);
         return new ValidatedTemplate(resolvedTemplate, parents, resolvedDatasets);
     }

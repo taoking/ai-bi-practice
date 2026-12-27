@@ -57,11 +57,30 @@ class TemplateNormalizerTest {
     @Test
     void aFormulaIsStoredAsWrittenButTrimmed() {
         ReportTemplate template = Templates.normalized(Templates.withCells("{'id':'f','row':1,'column':1,"
-                + "'content':{'type':'FORMULA','expression':' \\n(1  +2)*  3\\t\u3000'}}"));
+                + "'content':{'type':'FORMULA','expression':' \\n(1  +2)*  3\\t\\r '}}"));
 
         assertThat(Templates.JSON.<ObjectNode>valueToTree(template).at("/cells/0/content"))
                 .isEqualTo(Templates.json("{'type':'FORMULA','expression':'(1  +2)*  3'}"));
         assertThat(template.toString()).contains("Formula[***]").doesNotContain("(1");
+    }
+
+    /** Their order says nothing, and a source without links looks as it did before there were any. */
+    @Test
+    void linksAreSortedByCellAndLeftOutWhenThereAreNone() {
+        ReportTemplate template = Templates.normalized(Templates.withSources(
+                "{'id':'s','name':'a','datasetId':1},{'id':'t','name':'b','datasetId':2,'links':"
+                        + "[{'fieldId':7,'cellId':'b'},{'fieldId':8,'cellId':'a'}]}",
+                group("b", 1, "s") + "," + group("a", 2, "s")));
+
+        assertThat(Templates.JSON.<ObjectNode>valueToTree(template).get("sources")).hasToString(Templates.json(
+                "{'x':[{'id':'s','name':'a','datasetId':1,'filters':[]},{'id':'t','name':'b','datasetId':2,'filters':[],"
+                        + "'links':[{'fieldId':8,'cellId':'a'},{'fieldId':7,'cellId':'b'}]}]}").get("x").toString());
+        assertThat(Templates.normalized(Templates.JSON.<ObjectNode>valueToTree(template))).isEqualTo(template);
+    }
+
+    private static String group(String id, int row, String source) {
+        return "{'id':'" + id + "','row':" + row + ",'column':1,'expand':'DOWN','content':{'type':'GROUP','sourceId':'"
+                + source + "','fieldId':1,'direction':'ASC'}}";
     }
 
     /** UTF-8 bytes of the normal form, not of the request. */

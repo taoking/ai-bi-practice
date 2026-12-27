@@ -8,7 +8,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumSet;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,8 +35,8 @@ public final class Templates {
     private static final Path SAMPLES = Path.of("..", "docs", "03-设计", "report-samples");
 
     private static final int SPRINT = 3;
-    /** Grows with #590 ({@code LINKS}). */
-    private static final Set<Feature> IMPLEMENTED = EnumSet.of(Feature.FORMULA);
+    /** For {@code FORMULA} the checks; it is calculated from #591 on. */
+    private static final Set<Feature> IMPLEMENTED = EnumSet.of(Feature.LINKS, Feature.FORMULA);
 
     private Templates() {
     }
@@ -108,19 +107,19 @@ public final class Templates {
                 + "],'cells':[]}");
     }
 
+    static ObjectNode withSources(String singleQuotedSources, String singleQuotedCells) {
+        return json("{'templateVersion':1,'rowCount':5,'columnCount':5,'sources':[" + singleQuotedSources + "],'cells':["
+                + singleQuotedCells + "]}");
+    }
+
     public static ReportTemplate normalized(JsonNode template) {
         return TemplateNormalizer.normalize(TemplateParser.parse(template));
     }
 
-    /** Parses, normalizes and validates (steps 4 to 9) while keeping the pre-normalization cell indices for paths. */
+    /** Parses, normalizes and validates (steps 4 to 9) with the paths of the template as sent. */
     public static Parents validate(JsonNode raw, Map<Long, DatasetLookup.Dataset> datasets) {
         ReportTemplate parsed = TemplateParser.parse(raw);
-        Map<String, Integer> indices = new HashMap<>(parsed.cells().size() * 2);
-        for (int i = 0; i < parsed.cells().size(); i++) {
-            indices.put(parsed.cells().get(i).id(), i);
-        }
-        ReportTemplate normalized = TemplateNormalizer.normalize(parsed);
-        return TemplateValidator.validate(normalized, datasets, indices);
+        return TemplateValidator.validate(TemplateNormalizer.normalize(parsed), datasets, SentPositions.of(parsed));
     }
 
     /** Datasets from {@code docs/03-设计/report-samples/dataset-fixture.json}, keyed by dataset ID. */

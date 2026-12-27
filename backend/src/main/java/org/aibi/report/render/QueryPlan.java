@@ -4,13 +4,21 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
 
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.request.ReportQuery;
+import org.aibi.query.request.ReportSourcesQuery;
+import org.aibi.query.request.ReportTimeBudget;
+import org.aibi.query.spi.DatasetLookup;
+import org.aibi.report.template.LinkedGroup;
 import org.aibi.report.template.Parents;
 import org.aibi.report.template.ReportTemplate;
 import org.aibi.report.template.ReportTemplate.Aggregate;
@@ -30,8 +38,8 @@ import tools.jackson.databind.node.NullNode;
 import tools.jackson.databind.node.StringNode;
 
 /**
- * Turns a validated {@link ReportTemplate} and its {@link Parents} into per-source {@link ReportQuery} requests and
- * level mappings for layout (架构 §2.15.4).
+ * Turns a validated {@link ReportTemplate} and its {@link Parents} into one {@link ReportSourcesQuery} per datasource, and
+ * the level mappings for layout (架构 §2.15.4, §2.15.10).
  *
  * <p>Sources with no bound cells produce no query. Within a source, {@code AGGREGATE} cells sharing the same
  * {@code groupKeys} merge into one {@link ReportQuery.Aggregates} level, each {@code DETAIL} cell produces one
@@ -39,6 +47,9 @@ import tools.jackson.databind.node.StringNode;
  * standalone {@code VALUE} cell produces one {@link ReportQuery.UniqueValue} level, and any {@code GROUP} cell whose
  * {@code groupKeys} is not yet covered by an {@code Aggregates} or {@code Detail} level receives a measure-less
  * {@code Aggregates} level (deepest first).
+ *
+ * <p>A source also has the groups of other sources that repeat its cells, by the field it links to them. Their numbers are
+ * matched to those of the owner: within a datasource by its query, otherwise as {@link #valueAlignments} says.
  */
 public final class QueryPlan {
 
@@ -49,34 +60,65 @@ public final class QueryPlan {
 
     private final List<SourcePlan> sources;
     private final Map<String, SourcePlan> bySourceId;
+    private final List<DatasourcePlan> datasources;
+    private final List<ValueAlignment> valueAlignments;
+    private final int alignmentQueries;
 
-    private QueryPlan(List<SourcePlan> sources) {
+    private QueryPlan(List<SourcePlan> sources, List<LinkedGroup> linkedGroups,
+            Map<Long, DatasetLookup.Dataset> datasets) {
         this.sources = List.copyOf(sources);
         Map<String, SourcePlan> index = new LinkedHashMap<>(sources.size() * 2);
         for (SourcePlan plan : sources) {
             index.put(plan.source().id(), plan);
         }
         this.bySourceId = Map.copyOf(index);
+        this.alignmentQueries = LinkedGroup.alignmentQueries(linkedGroups, datasets);
+
+        SortedMap<Long, List<SourcePlan>> byDatasource = new TreeMap<>();
+        for (SourcePlan plan : sources) {
+            byDatasource.computeIfAbsent(datasets.get(plan.source().datasetId()).datasourceId(),
+                    ignored -> new ArrayList<>()).add(plan);
+        }
+        Map<Long, List<ReportSourcesQuery.Alignment>> alignments = new HashMap<>();
+        List<ValueAlignment> byValue = new ArrayList<>();
+        for (LinkedGroup group : linkedGroups) {
+            List<Source> same = group.linkedInSameDatasource(datasets);
+            if (!same.isEmpty()) {
+                alignments.computeIfAbsent(datasets.get(group.owner().datasetId()).datasourceId(),
+                        ignored -> new ArrayList<>()).add(new ReportSourcesQuery.Alignment(group.cell().id(),
+                                group.owner().id(), same.stream().map(Source::id).toList()));
+            }
+            for (Source linked : group.linked()) {
+                if (!same.contains(linked)) {
+                    byValue.add(new ValueAlignment(group.cell().id(), group.owner().id(), linked.id(),
+                            group.isText(datasets)));
+                }
+            }
+        }
+        this.valueAlignments = List.copyOf(byValue);
+        this.datasources = byDatasource.entrySet().stream().map(entry -> new DatasourcePlan(entry.getKey(),
+                entry.getValue(), alignments.getOrDefault(entry.getKey(), List.of()))).toList();
     }
 
     /**
      * Plans all queries for a validated template none of whose filters refers to a parameter.
      *
+     * @param datasets by ID, those of all sources
      * @throws IllegalArgumentException when one does: leaving it out would silently query unfiltered data
      */
-    public static QueryPlan of(ReportTemplate template, Parents parents) {
+    public static QueryPlan of(ReportTemplate template, Parents parents, Map<Long, DatasetLookup.Dataset> datasets) {
         Map<String, List<ReportQuery.Filter>> fixedFilters = new HashMap<>(template.sources().size() * 2);
         for (int i = 0; i < template.sources().size(); i++) {
             Source source = template.sources().get(i);
             fixedFilters.put(source.id(), toQueryFilters(i, source.filters()));
         }
-        return of(template, parents, fixedFilters);
+        return of(template, parents, datasets, fixedFilters);
     }
 
     /**
      * Plans all queries for a validated template using runtime-resolved source filters (from {@link ParameterResolver}).
      */
-    public static QueryPlan of(ReportTemplate template, Parents parents,
+    public static QueryPlan of(ReportTemplate template, Parents parents, Map<Long, DatasetLookup.Dataset> datasets,
             Map<String, List<ReportQuery.Filter>> resolvedSourceFilters) {
         Objects.requireNonNull(template, "template");
         Objects.requireNonNull(parents, "parents");
@@ -90,6 +132,7 @@ public final class QueryPlan {
             }
         }
 
+        List<LinkedGroup> linkedGroups = LinkedGroup.of(template, parents);
         List<SourcePlan> sourcePlans = new ArrayList<>();
         for (Source source : template.sources()) {
             List<Cell> cells = boundBySource.get(source.id());
@@ -97,9 +140,10 @@ public final class QueryPlan {
                 continue;
             }
             List<ReportQuery.Filter> filters = resolvedSourceFilters.getOrDefault(source.id(), List.of());
-            sourcePlans.add(planSource(source, filters, cells, parents));
+            List<LinkedGroup> linkedTo = linkedGroups.stream().filter(group -> group.linked().contains(source)).toList();
+            sourcePlans.add(planSource(source, filters, cells, linkedTo, parents));
         }
-        return new QueryPlan(sourcePlans);
+        return new QueryPlan(sourcePlans, linkedGroups, datasets);
     }
 
     /** Per-source plans in template order; sources without bound cells are absent. */
@@ -111,16 +155,34 @@ public final class QueryPlan {
         return bySourceId.get(sourceId);
     }
 
-    /** Total SQL statements across all sources; matches {@code TemplateValidator.queryCount}. */
+    /** What to query, by ascending datasource ID; each has at least one source. */
+    public List<DatasourcePlan> datasources() {
+        return datasources;
+    }
+
+    /** What is left to match once everything is read. The order makes no difference. */
+    public List<ValueAlignment> valueAlignments() {
+        return valueAlignments;
+    }
+
+    /** SQL statements of all sources and to match texts between them; same as {@code TemplateValidator.queryCount}. */
     public int totalQueries() {
-        return sources.stream().mapToInt(s -> s.levels().size()).sum();
+        return sources.stream().mapToInt(s -> s.levels().size()).sum() + alignmentQueries;
     }
 
     // ---- per-source planning -----------------------------------------------------------------------
 
+    /** @param linkedTo the groups of other sources that repeat cells of this one */
     private static SourcePlan planSource(Source source, List<ReportQuery.Filter> filters, List<Cell> cells,
-            Parents parents) {
+            List<LinkedGroup> linkedTo, Parents parents) {
         List<ReportQuery.Group> groups = new ArrayList<>();
+        Set<String> linkedGroups = new HashSet<>();
+        for (LinkedGroup linked : linkedTo) {
+            String groupId = linked.cell().id();
+            linkedGroups.add(groupId);
+            groups.add(new ReportQuery.Group(groupId, source.linkTo(groupId).fieldId(), linked.group().timeGrain(),
+                    linked.group().direction()));
+        }
         Map<List<String>, List<Cell>> aggregatesByKeys = new LinkedHashMap<>();
         List<Cell> detailCells = new ArrayList<>();
         Map<String, List<Cell>> valuesUnderDetail = new HashMap<>();
@@ -207,7 +269,9 @@ public final class QueryPlan {
             Value value = (Value) valueCell.content();
             List<String> keys = groupKeys(parents.anchors(valueCell.id()));
             int levelIdx = levels.size();
-            levels.add(new ReportQuery.UniqueValue(keys, valueCell.id(), value.fieldId()));
+            // A combination the owner of a group does not have is not shown, so it may have several values.
+            levels.add(new ReportQuery.UniqueValue(keys, valueCell.id(), value.fieldId(),
+                    keys.stream().anyMatch(linkedGroups::contains)));
             uniqueValueLevels.put(valueCell.id(), levelIdx);
         }
 
@@ -241,8 +305,8 @@ public final class QueryPlan {
             groupBindings.put(spec.cellId(), new GroupBinding(best.levelIndex(), parentPositions, selfPosition));
         }
 
-        return new SourcePlan(source, filters, groups, levels, groupBindings, detailBindings, aggregateBindings,
-                uniqueValueLevels);
+        return new SourcePlan(source, filters, groups, linkedGroups, levels, groupBindings, detailBindings,
+                aggregateBindings, uniqueValueLevels);
     }
 
     private static List<String> groupKeys(List<Cell> anchors) {
@@ -300,11 +364,40 @@ public final class QueryPlan {
     private record CoveredLevel(int levelIndex, List<String> groupKeys, boolean aggregates) {
     }
 
-    /** Planned query and result bindings for one template source. */
+    /** The sources in one datasource, read in one snapshot. */
+    public record DatasourcePlan(long datasourceId, List<SourcePlan> sources,
+            List<ReportSourcesQuery.Alignment> alignments) {
+
+        public DatasourcePlan {
+            sources = List.copyOf(sources);
+            alignments = List.copyOf(alignments);
+        }
+
+        public ReportSourcesQuery toQuery(QueryEntry entry, boolean genericErrors, ReportTimeBudget budget) {
+            return new ReportSourcesQuery(sources.stream().map(source -> new ReportSourcesQuery.SourceQuery(
+                    source.source().id(), source.toQuery(entry, genericErrors))).toList(), alignments, budget);
+        }
+    }
+
+    /**
+     * A group whose owner is in another datasource than a source linked to it, for {@code ReportRows.alignedByValue}.
+     *
+     * @param text whether its values are texts, which have to be the same character by character
+     */
+    public record ValueAlignment(String groupKey, String ownerId, String linkedId, boolean text) {
+    }
+
+    /**
+     * Planned query and result bindings for one template source.
+     *
+     * @param groups       its own and those in {@code linkedGroups}, the latter with the field linked to them
+     * @param linkedGroups keys of the groups of other sources that repeat its cells
+     */
     public record SourcePlan(
             Source source,
             List<ReportQuery.Filter> filters,
             List<ReportQuery.Group> groups,
+            Set<String> linkedGroups,
             List<ReportQuery.Level> levels,
             Map<String, GroupBinding> groupBindings,
             Map<String, DetailBinding> detailBindings,
@@ -314,6 +407,7 @@ public final class QueryPlan {
         public SourcePlan {
             filters = List.copyOf(filters);
             groups = List.copyOf(groups);
+            linkedGroups = Set.copyOf(linkedGroups);
             levels = List.copyOf(levels);
             groupBindings = Map.copyOf(groupBindings);
             detailBindings = Map.copyOf(detailBindings);

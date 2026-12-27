@@ -90,11 +90,15 @@ public final class ReportExportAdapter {
         return name.isEmpty() ? DEFAULT_NAME : name;
     }
 
-    /** Control characters, including those that reverse the reading direction, and separators. */
+    /** Control characters and separators of a header or a path. */
     private static boolean isUnsafe(int c) {
+        return isControl(c) || c == '/' || c == '\\' || c == '"' || c == ';';
+    }
+
+    /** Also line and paragraph separators, and those that reverse the reading direction. */
+    static boolean isControl(int c) {
         return Character.isISOControl(c) || c == 0x2028 || c == 0x2029 || c == 0x200E || c == 0x200F
-                || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069)
-                || c == '/' || c == '\\' || c == '"' || c == ';';
+                || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069);
     }
 
     /** {@code %} goes too: some browsers decode it in {@code filename}. */

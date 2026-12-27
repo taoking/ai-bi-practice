@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BiFunction;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.type.DataType;
@@ -59,18 +60,29 @@ public final class ReportLayout {
      *
      * @param rowsBySource by source ID, for every source of {@code plan}
      * @param textValues   by cell ID: the text of each {@code TEXT} cell with {@code parts}
-     * @throws ApiException 422 {@code REPORT_TOO_LARGE}
+     * @param genericNotices whether the notices leave out sources, fields and values
+     * @throws ApiException 422 {@code REPORT_TOO_LARGE}, then 422 {@code REPORT_DATA_INVALID} with
+     *                      {@code ValueNotUniqueDetails} for the first cell of the template shown with several values
      */
     static ReportResult layout(ReportTemplate template, Parents parents, QueryPlan plan,
             Map<String, ReportRows> rowsBySource, Map<Long, DatasetLookup.Dataset> datasets,
-            Map<String, String> textValues, int maxCells, Instant generatedAt) {
+            Map<String, String> textValues, int maxCells, boolean genericNotices, Instant generatedAt) {
         return layout(template, parents, ReportRowsData.from(plan, rowsBySource), datasets, textValues, maxCells,
+                (rows, columns) -> ReportNotices.of(template, plan, rowsBySource, datasets, rows, columns, genericNotices),
                 generatedAt);
     }
 
+    /** Without notices. */
     static ReportResult layout(ReportTemplate template, Parents parents, LayoutData data,
             Map<Long, DatasetLookup.Dataset> datasets, Map<String, String> textValues, int maxCells,
             Instant generatedAt) {
+        return layout(template, parents, data, datasets, textValues, maxCells, (rows, columns) -> List.of(), generatedAt);
+    }
+
+    /** @param notices from where the rows and the columns went */
+    private static ReportResult layout(ReportTemplate template, Parents parents, LayoutData data,
+            Map<Long, DatasetLookup.Dataset> datasets, Map<String, String> textValues, int maxCells,
+            BiFunction<Placement, Placement, List<ReportResult.Notice>> notices, Instant generatedAt) {
         Objects.requireNonNull(generatedAt, "generatedAt");
         if (maxCells < 1) {
             throw new IllegalArgumentException("maxCells must be >= 1");
@@ -105,7 +117,7 @@ public final class ReportLayout {
         }
         cells.sort(RESULT_ORDER);
         return new ReportResult(rowCount, columnCount, columnWidths(template, columns), cells,
-                List.copyOf(styles.keySet()), List.of(), generatedAt);
+                List.copyOf(styles.keySet()), notices.apply(rows, columns), generatedAt);
     }
 
     private static Integer span(Slot slot) {

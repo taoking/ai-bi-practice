@@ -23,9 +23,9 @@ public record ReportDataInvalidDetails(Reason reason, String cellId, String sour
         Objects.requireNonNull(reason, "reason");
     }
 
-    /** 422 {@code REPORT_DATA_INVALID} for a {@code VALUE} cell that received more than one distinct value in a copy. */
-    public static ApiException valueNotUnique(String cellId, String sourceId, String message) {
+    /** @param message without a value of a field */
+    public static ApiException exception(Reason reason, String cellId, String sourceId, String message) {
         return new ApiException(ErrorCode.REPORT_DATA_INVALID, message,
-                new ReportDataInvalidDetails(Reason.VALUE_NOT_UNIQUE, cellId, sourceId));
+                new ReportDataInvalidDetails(reason, cellId, sourceId));
     }
 }

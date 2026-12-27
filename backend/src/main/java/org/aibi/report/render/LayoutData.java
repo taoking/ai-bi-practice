@@ -22,6 +22,11 @@ interface LayoutData {
     /** Aggregated value for {@code aggCellId} under {@code groupNumbers}; empty groups give 0 for COUNT/COUNT_DISTINCT. */
     Object aggregateValue(String aggCellId, Aggregation aggregation, int[] groupNumbers);
 
-    /** Unique value for standalone {@code VALUE} cell {@code valueCellId} under {@code groupNumbers}, or {@code null}. */
+    /**
+     * Unique value for standalone {@code VALUE} cell {@code valueCellId} under {@code groupNumbers}, or {@code null}.
+     *
+     * @throws org.aibi.common.error.ApiException 422 {@code REPORT_DATA_INVALID} with {@code ValueNotUniqueDetails}, as
+     *                                            {@code query} has it, when there are several values
+     */
     Object uniqueValue(String valueCellId, int[] groupNumbers);
 }

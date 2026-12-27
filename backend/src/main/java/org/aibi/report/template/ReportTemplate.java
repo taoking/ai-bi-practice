@@ -24,9 +24,9 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
  * {@link Parameter#valueType()} (before step 4 inference), {@link Parameter#optionSource()},
  * {@link Parameter#defaultValue()}, {@link Filter#parameterId()} and {@link Filter#dateOffset()} may be.
  *
- * <p>What came after Sprint 1 is not written when unused (empty {@code parameters}, {@code columnWidths} and
- * {@link Text#parts()}; spans of 1; an {@code AUTO} up parent; a style that changes nothing), so a template without them
- * reads as it did then: a client that does not know a key opens the template read-only (架构 §3.7).
+ * <p>What came after Sprint 1 is not written when unused (empty {@code parameters}, {@code columnWidths},
+ * {@link Text#parts()} and {@link Source#links()}; spans of 1; an {@code AUTO} up parent; a style that changes nothing), so a
+ * template without them reads as it did then: a client that does not know a key opens the template read-only (架构 §3.7).
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
@@ -150,12 +150,41 @@ public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
 
     /** openapi {@code ReportSource}. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Source(String id, String name, long datasetId, List<Filter> filters) {
+    public record Source(String id, String name, long datasetId, List<Filter> filters,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<SourceLink> links) {
 
         public Source {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(name, "name");
             filters = List.copyOf(filters);
+            links = links == null ? List.of() : List.copyOf(links);
+        }
+
+        public Source(String id, String name, long datasetId, List<Filter> filters) {
+            this(id, name, datasetId, filters, List.of());
+        }
+
+        /** The link to a {@code GROUP} cell of another source, or {@code null} without one. */
+        public SourceLink linkTo(String cellId) {
+            for (SourceLink link : links) {
+                if (link.cellId().equals(cellId)) {
+                    return link;
+                }
+            }
+            return null;
+        }
+    }
+
+    /**
+     * openapi {@code ReportSourceLink}: the value of {@code fieldId} is that of the {@code GROUP} cell.
+     *
+     * @param fieldId of the source with the link
+     * @param cellId  of another source
+     */
+    public record SourceLink(long fieldId, String cellId) {
+
+        public SourceLink {
+            Objects.requireNonNull(cellId, "cellId");
         }
     }
 

@@ -7,8 +7,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 
+import org.aibi.common.error.ApiException;
+import org.aibi.common.error.ErrorCode;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.ReportRows;
+import org.aibi.query.result.ValueNotUniqueDetails;
 import org.aibi.report.render.QueryPlan.AggregateBinding;
 import org.aibi.report.render.QueryPlan.DetailBinding;
 import org.aibi.report.render.QueryPlan.GroupBinding;
@@ -18,6 +21,8 @@ import org.aibi.report.render.QueryPlan.SourcePlan;
 final class ReportRowsData implements LayoutData {
 
     private static final int[] EMPTY_CHILDREN = new int[0];
+    /** Instead of a value: a problem only if the report shows it. */
+    private static final Object NOT_UNIQUE = new Object();
 
     private final Map<String, Map<IntKey, int[]>> groupChildren;
     private final Map<String, Object[]> groupValues;
@@ -54,7 +59,8 @@ final class ReportRowsData implements LayoutData {
             if (rows == null) {
                 throw new IllegalArgumentException("Missing ReportRows for source " + sourcePlan.source().id());
             }
-            groupValues.putAll(rows.groupValues());
+            // Not those of the groups it is only linked to: their owner says what is shown.
+            sourcePlan.groupBindings().keySet().forEach(id -> groupValues.put(id, rows.groupValues().get(id)));
 
             for (Map.Entry<String, GroupBinding> entry : sourcePlan.groupBindings().entrySet()) {
                 String groupCellId = entry.getKey();
@@ -110,7 +116,7 @@ final class ReportRowsData implements LayoutData {
                 ReportRows.LevelRows levelRows = rows.levels().get(entry.getValue());
                 Map<IntKey, Object> byKey = new HashMap<>(levelRows.rows().size() * 2);
                 for (ReportRows.Row r : levelRows.rows()) {
-                    byKey.put(new IntKey(r.numbers()), r.values()[0]);
+                    byKey.put(new IntKey(r.numbers()), r.notUnique() ? NOT_UNIQUE : r.values()[0]);
                 }
                 uniqueValues.put(valueCellId, byKey);
             }
@@ -169,7 +175,11 @@ final class ReportRowsData implements LayoutData {
     @Override
     public Object uniqueValue(String valueCellId, int[] groupNumbers) {
         Map<IntKey, Object> map = uniqueValues.get(valueCellId);
-        return map == null ? null : map.get(new IntKey(groupNumbers));
+        Object value = map == null ? null : map.get(new IntKey(groupNumbers));
+        if (value == NOT_UNIQUE) {
+            throw new ApiException(ErrorCode.REPORT_DATA_INVALID, null, new ValueNotUniqueDetails(valueCellId));
+        }
+        return value;
     }
 
     private record IntKey(int[] values) {
