@@ -454,6 +454,23 @@ class TemplateParserTest {
                         ReportProblem::relatedCellId).containsExactly("cells[2]", DUPLICATE, "m", "a");
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', textBlock = """
+            {'mode':'ROWS','to':4}           | from
+            {'mode':'ROWS','from':0,'to':4}  | from
+            {'mode':'ROWS','from':1,'to':11} | to
+            {'mode':'ROWS','from':5,'to':4}  | to
+            """)
+    void anOutOfGridHeaderEndIsReportedEvenWhenTheRangeIsInvalid(String headerRows, String invalidKey) {
+        ObjectNode template = Templates.withCells("").put("rowCount", 3);
+        template.putObject("page").set("headerRows", Templates.json(headerRows));
+
+        List<ReportProblem> errors = problems(template);
+        assertThat(errors).extracting(ReportProblem::path)
+                .containsExactly("page.headerRows." + invalidKey, "page.headerRows.to");
+        assertThat(errors).extracting(ReportProblem::reason).containsExactly(INVALID_STRUCTURE, OUT_OF_GRID);
+    }
+
     @Test
     void columnWidths() {
         assertThat(widthProblems("{'column':1,'width':40},{'column':5,'width':800}")).isEmpty();

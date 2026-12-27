@@ -222,15 +222,16 @@ public final class TemplateParser {
         }
         Integer from = item.intBetween("from", 1, MAX_ROWS, true);
         Integer to = item.intBetween("to", 1, MAX_ROWS, true);
-        if (from == null || to == null) {
+        if (to == null) {
             return null;
         }
-        if (to < from || to - from >= HeaderRows.MAX_ROWS) {
+        if (from != null && (to < from || to - from >= HeaderRows.MAX_ROWS)) {
             item.invalid("to", "表头必须是连续的 1 至 " + HeaderRows.MAX_ROWS + " 行");
-        } else if (rowCount != null && to > rowCount) {
+        }
+        if (rowCount != null && to > rowCount) {
             item.scope.add(item.at("to"), ReportInvalidReason.OUT_OF_GRID, "表头结束行超出了模板范围");
         }
-        return new HeaderRows(mode, from, to);
+        return from == null ? null : new HeaderRows(mode, from, to);
     }
 
     private List<ColumnWidth> readColumnWidths(Integer columnCount) {
