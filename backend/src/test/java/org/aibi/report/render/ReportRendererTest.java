@@ -4,28 +4,42 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.Role;
 import org.aibi.common.time.ServerTimeZone;
+import org.aibi.common.type.DataType;
 import org.aibi.export.ExcelExporter;
 import org.aibi.export.TabularSheet;
 import org.aibi.query.QueryService;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
+import org.aibi.query.request.ReportSourcesQuery;
+import org.aibi.query.request.ReportTimeBudget;
 import org.aibi.query.result.Aggregation;
+import org.aibi.query.result.QueryRowsLimitDetails;
+import org.aibi.query.result.ReportKeyDetails;
+import org.aibi.query.result.ReportRows;
+import org.aibi.query.spec.SortDirection;
+import org.aibi.query.spi.DatasetKind;
+import org.aibi.query.spi.DatasetLookup;
+import org.aibi.query.spi.FieldRole;
 import org.aibi.report.ReportProperties;
 import org.aibi.report.template.Parents;
 import org.aibi.report.template.ReportInvalidDetails;
@@ -34,7 +48,9 @@ import org.aibi.report.template.ReportProblem;
 import org.aibi.report.template.ReportTemplate;
 import org.aibi.report.template.ReportTemplate.Aggregate;
 import org.aibi.report.template.ReportTemplate.Cell;
+import org.aibi.report.template.ReportTemplate.Expand;
 import org.aibi.report.template.ReportTemplate.Formula;
+import org.aibi.report.template.ReportTemplate.Group;
 import org.aibi.report.template.ReportTemplate.Parameter;
 import org.aibi.report.template.ReportTemplate.ParameterPart;
 import org.aibi.report.template.ReportTemplate.ParameterType;
@@ -42,7 +58,11 @@ import org.aibi.report.template.ReportTemplate.Parent;
 import org.aibi.report.template.ReportTemplate.RelativeDefault;
 import org.aibi.report.template.ReportTemplate.RelativePreset;
 import org.aibi.report.template.ReportTemplate.Source;
+import org.aibi.report.template.ReportTemplate.SourceLink;
 import org.aibi.report.template.ReportTemplate.Text;
+import org.aibi.report.template.ReportTemplate.Value;
+import org.aibi.report.template.ReportTooLargeDetails;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -67,6 +87,11 @@ class ReportRendererTest {
     private final QueryService queryService = mock(QueryService.class);
     private final ReportRenderer renderer = new ReportRenderer(queryService, new ReportSlots(1, 1, 5),
             new ReportProperties(100_000, 1, 1), clock, new ServerTimeZone(ZoneId.of("America/New_York")), exporter);
+
+    @BeforeEach
+    void setUp() {
+        when(queryService.reportTimeBudget()).thenReturn(new ReportTimeBudget(Duration.ofSeconds(30)));
+    }
 
     @Test
     void theDefaultDateAndTheQueryTimeComeFromOneReadingOfTheClock() {
@@ -106,6 +131,131 @@ class ReportRendererTest {
         assertThat(((ReportInvalidDetails) refused.details()).problems()).singleElement()
                 .extracting(ReportProblem::reason).isEqualTo(ReportInvalidReason.INVALID_STRUCTURE);
         verifyNoInteractions(queryService);
+    }
+
+    // ---- problems in the data of a source ----------------------------------------------------------
+
+    private static final Map<Long, DatasetLookup.Dataset> DATASETS = Map.of(1L, dataset(1, 7), 2L, dataset(2, 7), 3L,
+            dataset(3, 8));
+
+    private static DatasetLookup.Dataset dataset(long id, long datasource) {
+        return new DatasetLookup.Dataset(id, datasource, DatasetKind.TABLE, "sample", "t", null, List.of(
+                new DatasetLookup.Field(10 * id + 1, "city", 1, DataType.STRING, false, "城市" + id, FieldRole.DIMENSION,
+                        null, false)));
+    }
+
+    /** City of s1 in A1, and of the others, in the same and in another datasource, how many cities and which one. */
+    private static final ReportTemplate SOURCES = new ReportTemplate(1, 1, 4, List.of(
+            new Source("s1", "区域", 1, List.of()),
+            new Source("s2", "本月", 2, List.of(), List.of(new SourceLink(21, "a1"))),
+            new Source("s3", "外部", 3, List.of(), List.of(new SourceLink(31, "a1")))),
+            List.of(new Cell("a1", 1, 1, Expand.DOWN, Parent.AUTO, new Group("s1", 11, null, SortDirection.ASC)),
+                    new Cell("b1", 1, 2, null, Parent.AUTO, new Aggregate("s2", 21, Aggregation.COUNT)),
+                    new Cell("c1", 1, 3, null, Parent.AUTO, new Aggregate("s3", 31, Aggregation.COUNT)),
+                    new Cell("d1", 1, 4, null, Parent.AUTO, new Value("s3", 31))));
+
+    private static ReportRows rows(int levels, Object... cities) {
+        List<ReportRows.Row> rows = IntStream.rangeClosed(1, cities.length)
+                .mapToObj(i -> new ReportRows.Row(new int[] {i}, new Object[] {1L})).toList();
+        return new ReportRows(Collections.nCopies(levels, new ReportRows.LevelRows(List.of("a1"), rows)),
+                Map.of("a1", cities));
+    }
+
+    private ApiException refused() {
+        return catchThrowableOfType(ApiException.class, () -> renderer.render(SOURCES, Parents.resolve(SOURCES), DATASETS,
+                null, CONTEXT, false));
+    }
+
+    @Test
+    void oneRequestForEachDatasourceWithinOneBudgetAndTheRestMatchedByValue() {
+        ReportTimeBudget budget = new ReportTimeBudget(Duration.ofSeconds(30));
+        when(queryService.reportTimeBudget()).thenReturn(budget);
+        when(queryService.runReport(any(ReportSourcesQuery.class), any()))
+                .thenReturn(Map.of("s1", rows(1, "A", "B"), "s2", rows(1, "A", "B")))
+                .thenReturn(Map.of("s3", rows(2, "B")));
+
+        ReportResult result = renderer.render(SOURCES, Parents.resolve(SOURCES), DATASETS, null, CONTEXT, true);
+
+        assertThat(result.cells()).extracting(ReportResult.Cell::value).containsExactly("A", 1L, 0L, null, "B", 1L, 1L, 1L);
+        ArgumentCaptor<ReportSourcesQuery> queries = ArgumentCaptor.forClass(ReportSourcesQuery.class);
+        verify(queryService, times(2)).runReport(queries.capture(), any());
+        verify(queryService, times(1)).reportTimeBudget();
+        ReportSourcesQuery first = queries.getAllValues().getFirst();
+        ReportSourcesQuery second = queries.getAllValues().getLast();
+        assertThat(first.sources()).extracting(ReportSourcesQuery.SourceQuery::key).containsExactly("s1", "s2");
+        assertThat(first.alignments()).containsExactly(new ReportSourcesQuery.Alignment("a1", "s1", List.of("s2")));
+        assertThat(second.sources()).extracting(ReportSourcesQuery.SourceQuery::key).containsExactly("s3");
+        assertThat(second.alignments()).isEmpty();
+        assertThat(queries.getAllValues()).allSatisfy(query -> {
+            assertThat(query.budget()).isSameAs(budget);
+            assertThat(query.sources()).allMatch(source -> source.query().genericErrors());
+        });
+    }
+
+    @Test
+    void theSourceOfAProblemWithTheGroupsIsNamed() {
+        when(queryService.runReport(any(ReportSourcesQuery.class), any()))
+                .thenThrow(new ApiException(ErrorCode.REPORT_DATA_INVALID, null,
+                        new ReportKeyDetails(ReportKeyDetails.KEY_COLLATION_MISMATCH, "a1", "s2")))
+                .thenThrow(new ApiException(ErrorCode.REPORT_DATA_INVALID, null,
+                        new ReportKeyDetails(ReportKeyDetails.KEY_AMBIGUOUS, "a1", null)));
+
+        ApiException collation = refused();
+        assertThat(collation.code()).isEqualTo(ErrorCode.REPORT_DATA_INVALID);
+        assertThat(collation).hasMessage("来源“本月”的“城市2”和 A1 的字段排序规则不同，不能关联，请联系管理员统一");
+        assertThat(collation.details()).isEqualTo(new ReportDataInvalidDetails(
+                ReportDataInvalidDetails.Reason.KEY_COLLATION_MISMATCH, "a1", "s2"));
+
+        // Without a source it is the owner of the group.
+        ApiException ambiguous = refused();
+        assertThat(ambiguous).hasMessage("来源“区域”的“城市1”有几个分组显示为同一个值，不能用来关联，请换一个字段");
+        assertThat(ambiguous.details()).isEqualTo(new ReportDataInvalidDetails(
+                ReportDataInvalidDetails.Reason.KEY_AMBIGUOUS, "a1", "s1"));
+    }
+
+    /** Also when it only shows in matching by value, after all queries. */
+    @Test
+    void groupsOfAnotherDatasourceWithTheSameValue() {
+        when(queryService.runReport(any(ReportSourcesQuery.class), any()))
+                .thenReturn(Map.of("s1", rows(1, "A"), "s2", rows(1, "A")))
+                .thenReturn(Map.of("s3", rows(2, "B", "B")));
+
+        assertThat(refused().details()).isEqualTo(new ReportDataInvalidDetails(
+                ReportDataInvalidDetails.Reason.KEY_AMBIGUOUS, "a1", "s3"));
+    }
+
+    @Test
+    void theSourceWithTooManyRowsIsNamed() {
+        when(queryService.runReport(any(ReportSourcesQuery.class), any())).thenThrow(new ApiException(
+                ErrorCode.REPORT_TOO_LARGE, null, new QueryRowsLimitDetails(QueryRowsLimitDetails.LIMIT, 10_000, "s2")));
+
+        ApiException refused = refused();
+
+        assertThat(refused).hasMessageContaining("本月").hasMessageContaining("10000");
+        assertThat(refused.details()).isEqualTo(new ReportTooLargeDetails(ReportTooLargeDetails.Limit.QUERY_ROWS, 10_000,
+                "s2"));
+    }
+
+    /** B has several values: nothing to complain about as long as the report has no row for it. */
+    @Test
+    void severalValuesMatterOnlyWhereTheyAreShown() {
+        ReportRows linked = new ReportRows(List.of(
+                new ReportRows.LevelRows(List.of("a1"), List.of(new ReportRows.Row(new int[] {1}, new Object[] {1L}),
+                        new ReportRows.Row(new int[] {2}, new Object[] {2L}))),
+                new ReportRows.LevelRows(List.of("a1"), List.of(new ReportRows.Row(new int[] {1}, new Object[] {"x"}),
+                        new ReportRows.Row(new int[] {2}, new Object[0], true)))), Map.of("a1", new Object[] {"A", "B"}));
+        when(queryService.runReport(any(ReportSourcesQuery.class), any()))
+                .thenReturn(Map.of("s1", rows(1, "A"), "s2", rows(1, "A"))).thenReturn(Map.of("s3", linked))
+                .thenReturn(Map.of("s1", rows(1, "A", "B"), "s2", rows(1, "A"))).thenReturn(Map.of("s3", linked));
+
+        ReportResult result = renderer.render(SOURCES, Parents.resolve(SOURCES), DATASETS, null, CONTEXT, false);
+        assertThat(result.cells()).extracting(ReportResult.Cell::value).containsExactly("A", 1L, 1L, "x");
+        assertThat(result.notices()).singleElement().extracting(ReportResult.Notice::code).isEqualTo("UNMATCHED_GROUPS");
+
+        ApiException refused = refused();
+        assertThat(refused).hasMessage("D1 取的“城市3”在同一组里有不止一个值，请改成分组或汇总");
+        assertThat(refused.details()).isEqualTo(new ReportDataInvalidDetails(
+                ReportDataInvalidDetails.Reason.VALUE_NOT_UNIQUE, "d1", "s3"));
     }
 
     private static final class TickingClock extends Clock {

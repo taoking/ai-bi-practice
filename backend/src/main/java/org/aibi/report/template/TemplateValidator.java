@@ -49,6 +49,7 @@ import org.aibi.report.template.ReportTemplate.RelativeDefault;
 import org.aibi.report.template.ReportTemplate.RelativePreset;
 import org.aibi.report.template.ReportTemplate.Sort;
 import org.aibi.report.template.ReportTemplate.Source;
+import org.aibi.report.template.ReportTemplate.SourceLink;
 import org.aibi.report.template.ReportTemplate.Text;
 import org.aibi.report.template.ReportTooLargeDetails.Limit;
 
@@ -81,37 +82,34 @@ public final class TemplateValidator {
     }
 
     /**
-     * Validates a template whose cells are already in their path order (e.g. a stored normal form or a direct test).
+     * Validates a template whose cells and links are already in their path order (e.g. a stored normal form or a direct
+     * test).
      *
      * @return resolved parents, anchors and blocks
      * @throws org.aibi.common.error.ApiException 422 {@code REPORT_INVALID} or {@code REPORT_TOO_LARGE}
      */
     public static Parents validate(ReportTemplate template, Map<Long, DatasetLookup.Dataset> datasets) {
-        Map<String, Integer> indices = new HashMap<>(template.cells().size() * 2);
-        for (int i = 0; i < template.cells().size(); i++) {
-            indices.put(template.cells().get(i).id(), i);
-        }
-        return validate(template, datasets, indices);
+        return validate(template, datasets, SentPositions.of(template));
     }
 
     /**
-     * Validates a normalized template while reporting cell {@code path}s using their indices before normalization.
+     * Validates a normalized template while reporting the {@code path}s of the template as sent.
      *
-     * @param originalCellIndices cell ID → index in {@code cells[]} as sent by the client
+     * @param sent of the template before normalization
      * @return resolved parents, anchors and blocks
      * @throws org.aibi.common.error.ApiException 422 {@code REPORT_INVALID} or {@code REPORT_TOO_LARGE}
      */
     public static Parents validate(ReportTemplate template, Map<Long, DatasetLookup.Dataset> datasets,
-            Map<String, Integer> originalCellIndices) {
+            SentPositions sent) {
         Objects.requireNonNull(template, "template");
         Objects.requireNonNull(datasets, "datasets");
-        Objects.requireNonNull(originalCellIndices, "originalCellIndices");
+        Map<String, Integer> originalCellIndices = sent.cells();
 
         List<Cell> ordered = Parents.orderedCells(template);
         Map<String, Cell> cellsById = Parents.indexById(ordered);
 
-        // Step 4: parameters, fields, aggregations, time grains, filters.
-        checkStep4(template, ordered, datasets, originalCellIndices);
+        // Step 4: parameters, fields, aggregations, time grains, filters, links.
+        checkStep4(template, ordered, cellsById, datasets, sent);
 
         // Step 5: expand direction, detail sort keys, parents of the other direction, parent direction, cycles, under DETAIL.
         Map<Axis, Map<String, Cell>> directParents = Parents.resolveDirect(ordered, cellsById);
@@ -120,11 +118,11 @@ public final class TemplateValidator {
         Parents parents = Parents.build(ordered, directParents);
 
         // Step 6: expanding cells in blocks of the other direction, merged cells crossing a block, bound cells inside a
-        // block without an anchor of that direction.
-        checkStep6(ordered, parents, originalCellIndices);
+        // block without an anchor of that direction, missing links.
+        checkStep6(template, ordered, parents, originalCellIndices);
 
         // Step 7: overlapping blocks, overlapping cells, and query count limit.
-        checkStep7(template, ordered, parents, originalCellIndices);
+        checkStep7(template, ordered, parents, datasets, originalCellIndices);
 
         // Steps 8 and 9: formulas.
         FormulaChecks.check(template, parents, datasets, originalCellIndices);
@@ -216,8 +214,8 @@ public final class TemplateValidator {
 
     // ---- step 4 ------------------------------------------------------------------------------------
 
-    private static void checkStep4(ReportTemplate template, List<Cell> ordered,
-            Map<Long, DatasetLookup.Dataset> datasets, Map<String, Integer> originalIndices) {
+    private static void checkStep4(ReportTemplate template, List<Cell> ordered, Map<String, Cell> cellsById,
+            Map<Long, DatasetLookup.Dataset> datasets, SentPositions sent) {
         List<ReportProblem> problems = new ArrayList<>();
 
         // 1. Parameter checks (ordered by parameter index).
@@ -232,18 +230,21 @@ public final class TemplateValidator {
             }
         }
 
-        // 2. Source-level filter checks, in source & filter path order.
+        // 2. Source-level checks: filters, then links, source by source.
         Map<String, Map<Long, DatasetLookup.Field>> fieldsBySource = new HashMap<>(template.sources().size() * 2);
-        for (int i = 0; i < template.sources().size(); i++) {
-            Source source = template.sources().get(i);
+        for (Source source : template.sources()) {
             DatasetLookup.Dataset dataset = requireDataset(datasets, source);
             Map<Long, DatasetLookup.Field> fieldMap = new HashMap<>(dataset.fields().size() * 2);
             for (DatasetLookup.Field field : dataset.fields()) {
                 fieldMap.put(field.id(), field);
             }
             fieldsBySource.put(source.id(), fieldMap);
-
-            checkSourceFiltersStep4(i, source, dataset, fieldMap, paramsById, effectiveValueTypes, problems);
+        }
+        for (int i = 0; i < template.sources().size(); i++) {
+            Source source = template.sources().get(i);
+            checkSourceFiltersStep4(i, source, requireDataset(datasets, source), fieldsBySource.get(source.id()),
+                    paramsById, effectiveValueTypes, problems);
+            checkSourceLinksStep4("sources[" + i + "]", source, cellsById, fieldsBySource, sent, problems);
         }
 
         // 3. Cell-level checks, ordered by row and column; at most one problem per cell.
@@ -252,7 +253,7 @@ public final class TemplateValidator {
                 continue;
             }
             Map<Long, DatasetLookup.Field> fields = fieldsBySource.get(bound.sourceId());
-            ReportProblem problem = checkBoundCellStep4(cell, bound, fields, cellPath(cell, originalIndices));
+            ReportProblem problem = checkBoundCellStep4(cell, bound, fields, cellPath(cell, sent.cells()));
             if (problem != null) {
                 problems.add(problem);
             }
@@ -576,6 +577,41 @@ public final class TemplateValidator {
         };
     }
 
+    /** In the order of their paths. What a link needs of the cell it is to, the parser has checked. */
+    private static void checkSourceLinksStep4(String sourcePath, Source source, Map<String, Cell> cellsById,
+            Map<String, Map<Long, DatasetLookup.Field>> fieldsBySource, SentPositions sent,
+            List<ReportProblem> problems) {
+        List<SourceLink> links = source.links().stream()
+                .sorted(Comparator.comparingInt((SourceLink link) -> sent.link(source, link))).toList();
+        for (SourceLink link : links) {
+            Cell cell = cellsById.get(link.cellId());
+            Group group = (Group) cell.content();
+            DatasetLookup.Field field = fieldsBySource.get(source.id()).get(link.fieldId());
+            DatasetLookup.Field groupField = fieldsBySource.get(group.sourceId()).get(group.fieldId());
+            String label = "来源“" + source.name() + "”到 " + nameOf(cell) + " 的关联";
+            ReportInvalidReason reason = null;
+            String message = null;
+            if (field == null) {
+                reason = ReportInvalidReason.FIELD_NOT_FOUND;
+                message = label + "：字段不属于该数据集，请重新选择";
+            } else if (field.dataType() == DataType.UNKNOWN) {
+                reason = ReportInvalidReason.FIELD_TYPE_UNSUPPORTED;
+                message = label + "：字段是未知类型，报表不支持未知类型字段";
+            } else if (groupField != null && groupField.dataType() != DataType.UNKNOWN
+                    && groupField.dataType() != field.dataType()) {
+                // Otherwise the cell has a problem of its own.
+                reason = ReportInvalidReason.LINK_TYPE_MISMATCH;
+                message = label + "：字段类型是 " + field.dataType() + "，" + nameOf(cell) + " 的字段类型是 "
+                        + groupField.dataType() + "，必须相同，请换一个字段";
+            }
+            if (reason != null) {
+                problems.add(new ReportProblem(sourcePath + ".links[" + sent.link(source, link) + "].fieldId", null,
+                        reason == ReportInvalidReason.LINK_TYPE_MISMATCH ? cell.id() : null, source.id(), reason,
+                        message));
+            }
+        }
+    }
+
     private static ReportProblem checkBoundCellStep4(Cell cell, Bound bound, Map<Long, DatasetLookup.Field> fields,
             String basePath) {
         String name = TemplateParser.cellName(cell.row(), cell.column());
@@ -749,12 +785,18 @@ public final class TemplateValidator {
             }
         }
 
-        // 6. UNDER_DETAIL (GROUP, DETAIL or AGGREGATE with a DETAIL ancestor, excluding self)
+        // 6. UNDER_DETAIL (GROUP, DETAIL or AGGREGATE with a DETAIL ancestor, excluding self; VALUE: with one of another
+        // source)
         if (detailAncestor != null
                 && (content instanceof Group || content instanceof Detail || content instanceof Aggregate)) {
             String kind = content instanceof Group ? "分组" : content instanceof Detail ? "明细" : "汇总";
             return cellProblem(basePath + ".leftParent", cell, detailAncestor.id(), ReportInvalidReason.UNDER_DETAIL,
                     name + " 在明细格 " + nameOf(detailAncestor) + " 下面，不能放" + kind + "，请修改左父格或改用取值");
+        }
+        if (detailAncestor != null && content instanceof ReportTemplate.Value value
+                && !value.sourceId().equals(((Detail) detailAncestor.content()).sourceId())) {
+            return cellProblem(basePath + ".leftParent", cell, detailAncestor.id(), ReportInvalidReason.UNDER_DETAIL,
+                    name + " 在明细格 " + nameOf(detailAncestor) + " 下面，只能取同一个来源的字段，请换字段或修改左父格");
         }
         return null;
     }
@@ -791,10 +833,13 @@ public final class TemplateValidator {
 
     // ---- step 6 ------------------------------------------------------------------------------------
 
-    private static void checkStep6(List<Cell> ordered, Parents parents, Map<String, Integer> originalIndices) {
+    private static void checkStep6(ReportTemplate template, List<Cell> ordered, Parents parents,
+            Map<String, Integer> originalIndices) {
+        Map<String, Source> sources = new HashMap<>(template.sources().size() * 2);
+        template.sources().forEach(source -> sources.put(source.id(), source));
         List<ReportProblem> problems = new ArrayList<>();
         for (Cell cell : ordered) {
-            ReportProblem problem = checkCellStep6(cell, parents, cellPath(cell, originalIndices));
+            ReportProblem problem = checkCellStep6(cell, parents, sources, cellPath(cell, originalIndices));
             if (problem != null) {
                 problems.add(problem);
             }
@@ -804,7 +849,8 @@ public final class TemplateValidator {
         }
     }
 
-    private static ReportProblem checkCellStep6(Cell cell, Parents parents, String basePath) {
+    private static ReportProblem checkCellStep6(Cell cell, Parents parents, Map<String, Source> sources,
+            String basePath) {
         String name = nameOf(cell);
 
         // 1. CROSS_PARENT: in the lines of a block of the other direction, with or without being its child.
@@ -848,6 +894,19 @@ public final class TemplateValidator {
                                 + "设到该块内或移到块外");
             }
         }
+
+        // 4. LINK_MISSING: the first of its groups that its source has no link to.
+        if (cell.content() instanceof Bound bound) {
+            Source source = sources.get(bound.sourceId());
+            for (Cell group : LinkedGroup.foreignGroups(cell, bound, parents)) {
+                if (source.linkTo(group.id()) == null) {
+                    return new ReportProblem(basePath, cell.id(), group.id(), source.id(),
+                            ReportInvalidReason.LINK_MISSING, name + " 随 " + nameOf(group) + " 重复，但它的来源“"
+                                    + source.name() + "”没有关联到 " + nameOf(group) + "，请给来源“" + source.name()
+                                    + "”选一个字段对应 " + nameOf(group));
+                }
+            }
+        }
         return null;
     }
 
@@ -873,7 +932,7 @@ public final class TemplateValidator {
     // ---- step 7 ------------------------------------------------------------------------------------
 
     private static void checkStep7(ReportTemplate template, List<Cell> ordered, Parents parents,
-            Map<String, Integer> originalIndices) {
+            Map<Long, DatasetLookup.Dataset> datasets, Map<String, Integer> originalIndices) {
         Map<String, ReportProblem> problemsByCell = new HashMap<>();
 
         // 1. BLOCKS_OVERLAP: two expanders with the same direct parent whose blocks overlap but are not identical.
@@ -928,9 +987,9 @@ public final class TemplateValidator {
         }
 
         // 3. Query count limit (架构 §2.15.4).
-        if (queryCount(template, parents) > MAX_QUERIES) {
+        if (queryCount(template, parents, datasets) > MAX_QUERIES) {
             throw ReportTooLargeDetails.exception(Limit.QUERIES, MAX_QUERIES,
-                    "报表需要执行的查询超过 " + MAX_QUERIES + " 条，请减少分组层级或独立的汇总块");
+                    "报表需要执行的查询超过 " + MAX_QUERIES + " 条，请减少来源、分组层级或独立的汇总块");
         }
     }
 
@@ -940,16 +999,17 @@ public final class TemplateValidator {
     }
 
     /**
-     * Number of SQL queries this template will execute across all sources (架构 §2.15.4).
+     * Number of SQL queries this template will execute: of all sources, and to match texts between them (架构 §2.15.4,
+     * §2.15.10).
      */
-    static int queryCount(ReportTemplate template, Parents parents) {
+    static int queryCount(ReportTemplate template, Parents parents, Map<Long, DatasetLookup.Dataset> datasets) {
         Map<String, List<Cell>> boundBySource = new LinkedHashMap<>();
         for (Cell cell : template.cells()) {
             if (cell.content() instanceof Bound bound) {
                 boundBySource.computeIfAbsent(bound.sourceId(), ignored -> new ArrayList<>()).add(cell);
             }
         }
-        int total = 0;
+        int total = LinkedGroup.alignmentQueries(LinkedGroup.of(template, parents), datasets);
         for (List<Cell> cells : boundBySource.values()) {
             total += sourceQueryCount(cells, parents);
         }

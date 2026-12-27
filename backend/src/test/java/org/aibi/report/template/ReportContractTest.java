@@ -67,6 +67,8 @@ class ReportContractTest {
         assertThat(at(template, "rowCount")).containsEntry("maximum", TemplateParser.MAX_ROWS);
         assertThat(at(template, "columnCount")).containsEntry("maximum", TemplateParser.MAX_COLUMNS);
         assertThat(at(template, "cells")).containsEntry("maxItems", TemplateParser.MAX_CELLS);
+        assertThat(at(template, "sources")).containsEntry("maxItems", TemplateParser.MAX_SOURCES);
+        assertThat(at(schemas, "ReportSource", "properties", "links")).containsEntry("maxItems", TemplateParser.MAX_LINKS);
         assertThat(at(template, "parameters")).containsEntry("maxItems", TemplateParser.MAX_PARAMETERS);
         assertThat(at(template, "columnWidths")).containsEntry("maxItems", TemplateParser.MAX_COLUMNS);
         assertThat(at(schemas, "ReportColumnWidth", "properties", "width"))

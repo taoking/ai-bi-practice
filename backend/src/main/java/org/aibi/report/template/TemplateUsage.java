@@ -36,7 +36,7 @@ public final class TemplateUsage {
         return ids;
     }
 
-    /** Every {@code fieldId} in the template: of cells, sort keys, filters and parameter {@code optionSource}s. */
+    /** Every {@code fieldId} in the template: of cells, sort keys, filters, links and parameter {@code optionSource}s. */
     public static Set<FieldRef> fields(ReportTemplate template) {
         Map<String, ReportTemplate.Source> sources = template.sources().stream()
                 .collect(Collectors.toMap(ReportTemplate.Source::id, Function.identity()));
@@ -48,6 +48,7 @@ public final class TemplateUsage {
         }
         for (ReportTemplate.Source source : template.sources()) {
             source.filters().forEach(filter -> fields.add(new FieldRef(source.datasetId(), filter.fieldId())));
+            source.links().forEach(link -> fields.add(new FieldRef(source.datasetId(), link.fieldId())));
         }
         for (ReportTemplate.Cell cell : template.cells()) {
             if (cell.content() instanceof ReportTemplate.Bound bound) {

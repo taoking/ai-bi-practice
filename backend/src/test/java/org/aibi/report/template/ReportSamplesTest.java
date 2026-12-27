@@ -35,15 +35,12 @@ class ReportSamplesTest {
         return Templates.implementedSamples("invalid");
     }
 
-    static List<Sample> validButNotImplemented() {
-        return Templates.samples("valid").stream().filter(sample -> !sample.isImplemented()).toList();
-    }
-
     @Test
     void thereAreSamplesOfEachKind() {
-        assertThat(valid()).hasSizeGreaterThanOrEqualTo(19);
-        assertThat(invalid()).hasSizeGreaterThanOrEqualTo(70);
-        assertThat(validButNotImplemented()).hasSize(7);
+        assertThat(valid()).hasSizeGreaterThanOrEqualTo(26);
+        assertThat(invalid()).hasSizeGreaterThanOrEqualTo(86);
+        // One that is not implemented must be refused, not read without what it needs.
+        assertThat(Templates.samples("valid")).allMatch(Sample::isImplemented);
     }
 
     /** Valid samples pass all checks, match the parents, {@code datasetIds} and {@code queryCount} of {@code expect}. */
@@ -87,7 +84,7 @@ class ReportSamplesTest {
         }
 
         if (expect.has("queryCount")) {
-            assertThat(TemplateValidator.queryCount(template, parents))
+            assertThat(TemplateValidator.queryCount(template, parents, DATASETS))
                     .isEqualTo(expect.get("queryCount").asInt());
         }
     }
@@ -129,13 +126,5 @@ class ReportSamplesTest {
         if (sample.expect().has("path")) {
             assertThat(problem.path()).isEqualTo(sample.expect().get("path").asString());
         }
-    }
-
-    /** Until links work, a template with them is refused rather than read without them. */
-    @ParameterizedTest
-    @MethodSource("validButNotImplemented")
-    void samplesOfWhatIsNotImplementedAreRefusedForTheirStructure(Sample sample) {
-        assertThat(Templates.problems(() -> TemplateParser.parse(sample.template())))
-                .extracting(ReportProblem::reason).containsOnly(ReportInvalidReason.INVALID_STRUCTURE);
     }
 }

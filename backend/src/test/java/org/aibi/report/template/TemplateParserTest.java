@@ -147,7 +147,9 @@ class TemplateParserTest {
             'id':'s','name':'a'                                                                    | sources[0].datasetId
             'id':'s','name':'a','datasetId':'1'                                                    | sources[0].datasetId
             'id':'s','name':'a','datasetId':0                                                      | sources[0].datasetId
-            'id':'s','name':'a','datasetId':1,'links':[]                                           | sources[0].links
+            'id':'s','name':'a','datasetId':1,'links':null                                         | sources[0].links
+            'id':'s','name':'a','datasetId':1,'links':{}                                           | sources[0].links
+            'id':'s','name':'a','datasetId':1,'links':['a1']                                       | sources[0].links[0]
             'id':'s','name':'a','datasetId':1,'filters':null                                       | sources[0].filters
             'id':'s','name':'a','datasetId':1,'filters':[1]                                        | sources[0].filters[0]
             'id':'s','name':'a','datasetId':1,'filters':[{'operator':'EQ'}]                        | sources[0].filters[0].fieldId
@@ -346,10 +348,83 @@ class TemplateParserTest {
     // ---- step 2: duplicates, positions, references ---------------------------------------------------
 
     @Test
-    void duplicateSourcesAreToldNextToTheLimitOfOne() {
-        assertThat(problems(Templates.withSource("{'id':'s1','name':'a','datasetId':1},{'id':'s1','name':' a ',"
-                + "'datasetId':1}"))).extracting(problem -> problem.path() + " " + problem.reason())
-                .containsExactly("sources INVALID_STRUCTURE", "sources[1].id DUPLICATE", "sources[1].name DUPLICATE");
+    void atMostTenSourcesWithIdsAndNamesOfTheirOwn() {
+        String ten = IntStream.rangeClosed(1, 10).mapToObj(i -> "{'id':'s" + i + "','name':'n" + i + "','datasetId':1}")
+                .collect(Collectors.joining(","));
+        assertThat(TemplateParser.parse(Templates.withSource(ten)).sources()).hasSize(10);
+
+        assertThat(problems(Templates.withSource(ten + ",{'id':'s1','name':' n2 ','datasetId':1}")))
+                .extracting(problem -> problem.path() + " " + problem.reason())
+                .containsExactly("sources INVALID_STRUCTURE", "sources[10].id DUPLICATE", "sources[10].name DUPLICATE");
+    }
+
+    // ---- links: checked once the cells are known ----------------------------------------------------
+
+    /** Cell g is a GROUP of s1, h one of s2, t a text; s2 has these links. */
+    private static ObjectNode linked(String links) {
+        return Templates.withSources("{'id':'s1','name':'a','datasetId':1},{'id':'s2','name':'b','datasetId':2,'links':["
+                + links + "]}", GROUP.formatted("g", 1, "s1") + "," + GROUP.formatted("h", 2, "s2") + "," + cell("t", 3, 1));
+    }
+
+    private static final String GROUP = "{'id':'%s','row':%d,'column':1,'expand':'DOWN',"
+            + "'content':{'type':'GROUP','sourceId':'%s','fieldId':1,'direction':'ASC'}}";
+
+    @Test
+    void linksAreRead() {
+        assertThat(TemplateParser.parse(linked("{'fieldId':7,'cellId':'g'}")).sources().get(1).links())
+                .containsExactly(new ReportTemplate.SourceLink(7, "g"));
+        assertThat(TemplateParser.parse(linked("")).sources().get(1).links()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', textBlock = """
+            {'cellId':'g'}                                      | links[0].fieldId | INVALID_STRUCTURE |
+            {'fieldId':0,'cellId':'g'}                          | links[0].fieldId | INVALID_STRUCTURE |
+            {'fieldId':7}                                       | links[0].cellId  | INVALID_STRUCTURE |
+            {'fieldId':7,'cellId':'g','x':1}                    | links[0].x       | INVALID_STRUCTURE |
+            {'fieldId':7,'cellId':'g'},{'fieldId':8,'cellId':'g'} | links[1].cellId  | DUPLICATE         |
+            {'fieldId':7,'cellId':'nope'}                       | links[0].cellId  | LINK_INVALID      |
+            {'fieldId':7,'cellId':'t'}                          | links[0].cellId  | LINK_INVALID      | t
+            {'fieldId':7,'cellId':'g'},{'fieldId':7,'cellId':'h'} | links[1].cellId  | LINK_INVALID      | h
+            """)
+    void badLinks(String links, String path, ReportInvalidReason reason, String related) {
+        assertThat(onlyProblem(linked(links))).extracting(ReportProblem::path, ReportProblem::reason,
+                ReportProblem::sourceId, ReportProblem::cellId, ReportProblem::relatedCellId)
+                .containsExactly("sources[1]." + path, reason, "s2", null, related);
+    }
+
+    @Test
+    void atMostTwentyLinks() {
+        String groups = IntStream.rangeClosed(1, 21).mapToObj(i -> GROUP.formatted("g" + i, i, "s1"))
+                .collect(Collectors.joining(","));
+        for (int count : new int[] {20, 21}) {
+            ObjectNode template = Templates.withSources("{'id':'s1','name':'a','datasetId':1},{'id':'s2','name':'b',"
+                    + "'datasetId':2,'links':[" + IntStream.rangeClosed(1, count)
+                            .mapToObj(i -> "{'fieldId':7,'cellId':'g" + i + "'}").collect(Collectors.joining(",")) + "]}",
+                    groups).put("rowCount", 21);
+            if (count == 20) {
+                assertThat(TemplateParser.parse(template).sources().get(1).links()).hasSize(20);
+            } else {
+                assertThat(onlyProblem(template)).extracting(ReportProblem::path, ReportProblem::reason)
+                        .containsExactly("sources[1].links", INVALID_STRUCTURE);
+            }
+        }
+    }
+
+    /** One mistake, one problem: whether the link is right cannot be told from a cell that is broken itself. */
+    @Test
+    void aLinkToABrokenOrAmbiguousCellIsNoProblemOfItsOwn() {
+        ObjectNode broken = linked("{'fieldId':7,'cellId':'g'}");
+        ((ObjectNode) broken.at("/cells/0/content")).remove("fieldId");
+        assertThat(onlyProblem(broken).path()).isEqualTo("cells[0].content.fieldId");
+
+        ObjectNode twice = linked("{'fieldId':7,'cellId':'t'}");
+        ((ObjectNode) twice.at("/cells/0")).put("id", "t");
+        assertThat(onlyProblem(twice).path()).isEqualTo("cells[2].id");
+
+        ObjectNode unnamed = linked("{'fieldId':7,'cellId':'g'}");
+        ((ObjectNode) unnamed.at("/cells/0")).remove("id");
+        assertThat(onlyProblem(unnamed).path()).isEqualTo("cells[0].id");
     }
 
     @Test

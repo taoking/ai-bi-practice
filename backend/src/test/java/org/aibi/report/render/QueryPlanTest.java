@@ -7,6 +7,9 @@ import java.util.List;
 import java.util.Map;
 
 import org.aibi.query.request.ReportQuery;
+import org.aibi.query.spec.SortDirection;
+import org.aibi.query.result.TimeGrain;
+import org.aibi.query.request.ReportSourcesQuery;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.spec.FilterOperator;
 import org.aibi.query.spi.DatasetLookup;
@@ -36,7 +39,7 @@ class QueryPlanTest {
         ReportTemplate template = TemplateNormalizer.normalize(TemplateParser.parse(sample.template()));
         Parents parents = TemplateValidator.validate(template, DATASETS);
 
-        QueryPlan plan = QueryPlan.of(template, parents, Map.of());
+        QueryPlan plan = QueryPlan.of(template, parents, DATASETS, Map.of());
 
         assertThat(plan.totalQueries()).isEqualTo(sample.expect().get("queryCount").asInt());
     }
@@ -48,7 +51,7 @@ class QueryPlanTest {
         ReportTemplate template = TemplateNormalizer.normalize(TemplateParser.parse(t1.template()));
         Parents parents = TemplateValidator.validate(template, DATASETS);
 
-        QueryPlan plan = QueryPlan.of(template, parents);
+        QueryPlan plan = QueryPlan.of(template, parents, DATASETS);
 
         assertThat(plan.sources()).hasSize(1);
         QueryPlan.SourcePlan sp = plan.sources().getFirst();
@@ -78,7 +81,7 @@ class QueryPlanTest {
                         new ReportTemplate.Text("hello"))));
         Parents parents = TemplateValidator.validate(template, DATASETS);
 
-        QueryPlan plan = QueryPlan.of(template, parents);
+        QueryPlan plan = QueryPlan.of(template, parents, DATASETS);
 
         assertThat(plan.sources()).isEmpty();
         assertThat(plan.totalQueries()).isZero();
@@ -97,7 +100,81 @@ class QueryPlanTest {
                         new ReportTemplate.Aggregate("s1", 110L, Aggregation.SUM))));
         Parents parents = TemplateValidator.validate(template, DATASETS);
 
-        assertThatThrownBy(() -> QueryPlan.of(template, parents)).isInstanceOf(IllegalArgumentException.class)
+        assertThatThrownBy(() -> QueryPlan.of(template, parents, DATASETS)).isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("sources[0].filters[1]");
+    }
+
+    // ---- several sources --------------------------------------------------------------------------
+
+    private static QueryPlan planOf(String sample) {
+        ReportTemplate template = Templates.normalized(Templates.sample("valid", sample).template());
+        return QueryPlan.of(template, TemplateValidator.validate(template, DATASETS), DATASETS, Map.of());
+    }
+
+    @Test
+    void sourcesOfOneDatasourceAreMatchedByItsDatabase() {
+        QueryPlan plan = planOf("t3-multi-source.json");
+
+        assertThat(plan.datasources()).singleElement().satisfies(datasource -> {
+            assertThat(datasource.datasourceId()).isEqualTo(1);
+            assertThat(datasource.sources()).extracting(source -> source.source().id())
+                    .containsExactly("r", "cur", "prev");
+            assertThat(datasource.alignments()).containsExactly(
+                    new ReportSourcesQuery.Alignment("c-a3", "r", List.of("cur", "prev")));
+        });
+        assertThat(plan.valueAlignments()).isEmpty();
+        // The group of another source, by the linked field and as its owner sorts it.
+        assertThat(plan.source("cur").groups())
+                .containsExactly(new ReportQuery.Group("c-a3", 104, null, SortDirection.ASC));
+        assertThat(plan.source("cur").linkedGroups()).containsExactly("c-a3");
+        assertThat(plan.source("cur").groupBindings()).isEmpty();
+        assertThat(plan.source("r").linkedGroups()).isEmpty();
+    }
+
+    @Test
+    void sourcesOfOtherDatasourcesAreMatchedByValue() {
+        QueryPlan plan = planOf("links-cross-datasource.json");
+
+        assertThat(plan.datasources()).extracting(QueryPlan.DatasourcePlan::datasourceId).containsExactly(1L, 2L);
+        assertThat(plan.datasources()).allMatch(datasource -> datasource.alignments().isEmpty());
+        assertThat(plan.valueAlignments()).containsExactly(new QueryPlan.ValueAlignment("c-a2", "r", "cur", true));
+    }
+
+    /** By day in a datasource: no text, so nothing to ask the database, but the numbers have to be those of the owner. */
+    @Test
+    void groupsThatAreNoTextsAreMatchedWithoutAQuery() {
+        ReportTemplate template = Templates.normalized(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':2,'sources':[{'id':'a','name':'a','datasetId':1},
+                 {'id':'b','name':'b','datasetId':1,'links':[{'fieldId':102,'cellId':'g'}]}],'cells':[
+                 {'id':'g','row':1,'column':1,'expand':'DOWN','content':{'type':'GROUP','sourceId':'a','fieldId':102,
+                  'timeGrain':'MONTH','direction':'DESC'}},
+                 {'id':'n','row':1,'column':2,'content':{'type':'AGGREGATE','sourceId':'b','fieldId':110,
+                  'aggregation':'SUM'}}]}"""));
+
+        QueryPlan plan = QueryPlan.of(template, TemplateValidator.validate(template, DATASETS), DATASETS);
+
+        assertThat(plan.totalQueries()).isEqualTo(2);
+        assertThat(plan.datasources().getFirst().alignments())
+                .containsExactly(new ReportSourcesQuery.Alignment("g", "a", List.of("b")));
+        assertThat(plan.source("b").groups())
+                .containsExactly(new ReportQuery.Group("g", 102, TimeGrain.MONTH, SortDirection.DESC));
+    }
+
+    /** Only a value by a group of another source can be one that the report does not show. */
+    @Test
+    void severalValuesAreLeftToTheReportOnlyByALinkedGroup() {
+        ReportTemplate template = Templates.normalized(Templates.json("""
+                {'templateVersion':1,'rowCount':1,'columnCount':3,'sources':[{'id':'a','name':'a','datasetId':2},
+                 {'id':'b','name':'b','datasetId':1,'links':[{'fieldId':104,'cellId':'g'}]}],'cells':[
+                 {'id':'g','row':1,'column':1,'expand':'DOWN','content':{'type':'GROUP','sourceId':'a','fieldId':202,
+                  'direction':'ASC'}},
+                 {'id':'own','row':1,'column':2,'content':{'type':'VALUE','sourceId':'a','fieldId':203}},
+                 {'id':'linked','row':1,'column':3,'content':{'type':'VALUE','sourceId':'b','fieldId':105}}]}"""));
+
+        QueryPlan plan = QueryPlan.of(template, TemplateValidator.validate(template, DATASETS), DATASETS);
+
+        assertThat(plan.source("a").levels()).contains(new ReportQuery.UniqueValue(List.of("g"), "own", 203, false));
+        assertThat(plan.source("b").levels())
+                .containsExactly(new ReportQuery.UniqueValue(List.of("g"), "linked", 105, true));
     }
 }
