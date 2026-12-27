@@ -3,6 +3,7 @@ package org.aibi.query.exec;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -16,6 +17,7 @@ import org.aibi.datasource.session.ConnectionErrors;
 import org.aibi.query.ir.PivotLevels;
 import org.aibi.query.ir.Source;
 import org.aibi.query.result.QueryRowsLimitDetails;
+import org.aibi.query.result.ReportKeyDetails;
 import org.aibi.query.result.ValueNotUniqueDetails;
 import org.aibi.query.sql.dialect.Dialect;
 import org.postgresql.util.PSQLException;
@@ -56,6 +58,10 @@ final class ExecutionErrors {
 
     private static final String PG_READ_ONLY_TRANSACTION = "25006";
     private static final int MYSQL_READ_ONLY_TRANSACTION = 1792;
+    /** Collation mismatch and indeterminate collation. */
+    private static final Set<String> PG_COLLATION_CONFLICTS = Set.of("42P21", "42P22");
+    /** Illegal mix of two, three or more collations. */
+    private static final Set<String> MYSQL_COLLATION_CONFLICTS = Set.of("1267", "1270", "1271");
     private static final Pattern MYSQL_AT_LINE = Pattern.compile("\\bat line (\\d+)\\b", Pattern.CASE_INSENSITIVE);
 
     private ExecutionErrors() {
@@ -140,9 +146,31 @@ final class ExecutionErrors {
         return new ApiException(ErrorCode.REPORT_DATA_INVALID, null, new ValueNotUniqueDetails(key));
     }
 
-    /** 422: a level of a report has more than {@code maxRows} rows. */
-    static ApiException reportTooLarge(int maxRows) {
-        return new ApiException(ErrorCode.REPORT_TOO_LARGE, null, new QueryRowsLimitDetails(maxRows));
+    /**
+     * 422: a level of a report has more than {@code maxRows} rows.
+     *
+     * @param sourceKey {@code null} when there is only one source, which is not named
+     */
+    static ApiException reportTooLarge(int maxRows, String sourceKey) {
+        return new ApiException(ErrorCode.REPORT_TOO_LARGE, null,
+                new QueryRowsLimitDetails(QueryRowsLimitDetails.LIMIT, maxRows, sourceKey));
+    }
+
+    /**
+     * 422: the database compares the fields of two sources by different rules, so their groups cannot be matched.
+     *
+     * @param sourceKey a linked source, never the owner of the group
+     * @param cause     the database's error, or {@code null}
+     */
+    static ApiException keyCollationMismatch(String groupKey, String sourceKey, SQLException cause) {
+        return new ApiException(ErrorCode.REPORT_DATA_INVALID, null,
+                new ReportKeyDetails(ReportKeyDetails.KEY_COLLATION_MISMATCH, groupKey, sourceKey), Map.of(), cause);
+    }
+
+    /** Whether the database refused to compare two texts because it did not know which collation to use. */
+    static boolean isCollationConflict(SQLException e, DatabaseKind kind) {
+        String code = dbCode(e, kind);
+        return code != null && (kind.isMysqlFamily() ? MYSQL_COLLATION_CONFLICTS : PG_COLLATION_CONFLICTS).contains(code);
     }
 
     private static ApiException queryFailed(SQLException e, DatasourceHandle datasource, Source source, Role role,

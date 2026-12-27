@@ -25,9 +25,13 @@ import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.ReportProperties;
 import org.aibi.report.render.QueryPlan.SourcePlan;
 import org.aibi.report.template.Parents;
+import org.aibi.report.template.ReportInvalidDetails;
+import org.aibi.report.template.ReportInvalidReason;
+import org.aibi.report.template.ReportProblem;
 import org.aibi.report.template.ReportTemplate;
 import org.aibi.report.template.ReportTemplate.Bound;
 import org.aibi.report.template.ReportTemplate.Cell;
+import org.aibi.report.template.ReportTemplate.Formula;
 import org.aibi.report.template.ReportTemplate.Source;
 import org.aibi.report.template.ReportTooLargeDetails;
 import org.aibi.report.template.ReportTooLargeDetails.Limit;
@@ -112,6 +116,7 @@ public class ReportRenderer {
     private <T> T render(ReportTemplate template, Parents parents, Map<Long, DatasetLookup.Dataset> datasets,
             Map<String, JsonNode> rawParameters, QueryContext ctx, boolean genericErrors,
             BiFunction<ParameterResolver.Resolved, ReportResult, T> finish) {
+        refuseFormulas(template);
         // Read once: across midnight, "today" and the query time in the result must be of the same day (架构 §2.8.6).
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         ParameterResolver.Resolved resolved = ParameterResolver.resolve(template, datasets, rawParameters,
@@ -134,6 +139,14 @@ public class ReportRenderer {
             }
             return finish.apply(resolved, ReportLayout.layout(template, parents, plan, rowsBySource, datasets,
                     textValues, properties.maxCells(), now));
+        }
+    }
+
+    /** Until #591 calculates them: such a report can be saved but not shown, rather than shown with cells left empty. */
+    private static void refuseFormulas(ReportTemplate template) {
+        if (template.cells().stream().anyMatch(cell -> cell.content() instanceof Formula)) {
+            throw ReportInvalidDetails.exception(List.of(ReportProblem.ofTemplate("",
+                    ReportInvalidReason.INVALID_STRUCTURE, "公式还不能计算")));
         }
     }
 

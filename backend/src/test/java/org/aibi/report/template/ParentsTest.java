@@ -15,6 +15,7 @@ import org.aibi.report.template.ReportTemplate.Aggregate;
 import org.aibi.report.template.ReportTemplate.Cell;
 import org.aibi.report.template.ReportTemplate.Detail;
 import org.aibi.report.template.ReportTemplate.Expand;
+import org.aibi.report.template.ReportTemplate.Formula;
 import org.aibi.report.template.ReportTemplate.Group;
 import org.aibi.report.template.ReportTemplate.Parent;
 import org.aibi.report.template.ReportTemplate.Parent.Mode;
@@ -105,6 +106,22 @@ class ParentsTest {
         Parents parents = Parents.resolve(t);
 
         assertThat(parents.leftParent("a4").id()).isEqualTo("a3");
+        assertThat(parents.leftParent("b4").id()).isEqualTo("a3");
+    }
+
+    /** A formula counts like a bound cell, and has a default parent like one. */
+    @Test
+    void textCellFollowsAFormulaToItsRight() {
+        ReportTemplate t = template(
+                group("a3", 3, 1, Parent.AUTO),
+                new Cell("c3", 3, 3, null, Parent.AUTO, new Formula("1")),
+                text("b4", 4, 2, Parent.AUTO),
+                new Cell("c4", 4, 3, null, new Parent(Mode.CELL, "a3"), new Formula("1")),
+                agg("d4", 4, 4, new Parent(Mode.NONE, null)));
+
+        Parents parents = Parents.resolve(t);
+
+        assertThat(parents.leftParent("c3").id()).isEqualTo("a3");
         assertThat(parents.leftParent("b4").id()).isEqualTo("a3");
     }
 

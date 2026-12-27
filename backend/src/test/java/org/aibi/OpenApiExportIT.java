@@ -364,9 +364,9 @@ class OpenApiExportIT {
                 schemas.put("ReportValueContent", reportBoundContent(Map.of(), List.of()));
                 schemas.put("ReportAggregateContent", reportBoundContent(
                         Map.of("aggregation", enumSchema(Aggregation.values())), List.of("aggregation")));
-                // Neither is accepted yet: the parser refuses links (#590) and formulas (#588).
                 schemas.put("ReportFormulaContent", reportContent(Map.of("expression", stringSchema()),
                         List.of("expression")));
+                // Not accepted yet: the parser refuses links (#590).
                 schemas.put("ReportSourceLink", closedObject(Map.of("fieldId", intSchema(), "cellId", stringSchema()),
                         List.of("fieldId", "cellId")));
                 schemas.put("ReportFixedParameterDefault", closedObject(Map.of(

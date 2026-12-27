@@ -2,9 +2,11 @@ package org.aibi.query;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -15,6 +17,8 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.ZoneId;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +39,8 @@ import org.aibi.datasource.api.SourceMetadata;
 import org.aibi.query.exec.ExecutionResult;
 import org.aibi.query.exec.PivotRows;
 import org.aibi.query.exec.QueryExecutor;
+import org.aibi.query.exec.ReportProgress;
+import org.aibi.query.exec.ReportSource;
 import org.aibi.query.ir.ColumnRef;
 import org.aibi.query.ir.Condition;
 import org.aibi.query.ir.Projection;
@@ -49,6 +55,7 @@ import org.aibi.query.request.FieldValuesQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.request.ReportQuery;
+import org.aibi.query.request.ReportSourcesQuery;
 import org.aibi.query.request.SqlDryRunQuery;
 import org.aibi.query.request.SqlFieldInferenceQuery;
 import org.aibi.query.request.TablePreviewQuery;
@@ -118,8 +125,16 @@ class QueryServiceAccessTest {
                 .thenReturn(new ExecutionResult(List.of(), false));
         when(executor.executePivot(any(), any(), any(), any(), any(), any()))
                 .thenReturn(new PivotRows(List.of(), false, List.of()));
-        when(executor.executeReport(any(), any(), any(), any(), any(), any(), any()))
-                .thenReturn(new ReportRows(List.of(), Map.of()));
+        when(executor.executeReport(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            List<ReportSource> sources = call.getArgument(1);
+            ReportProgress progress = call.getArgument(5);
+            ReportRows rows = new ReportRows(List.of(), Map.of());
+            for (int i = 0; i < sources.size(); i++) {
+                progress.running(i, List.of(i), sources.get(i).statements().getFirst().sql());
+                progress.read(i, rows);
+            }
+            return Collections.nCopies(sources.size(), rows);
+        });
         service = new QueryService(catalog, access, policy, generator, executor, new QueryProperties(17, 10000, 1000),
                 metadata, datasets, sqlGuard);
     }
@@ -418,6 +433,46 @@ class QueryServiceAccessTest {
         verifyNoInteractions(catalog, policy, generator, executor);
     }
 
+    // ---- several sources of a report -----------------------------------------------------------
+
+    private void runSources(QueryEntry entry, long... datasets) {
+        List<ReportSourcesQuery.SourceQuery> sources = Arrays.stream(datasets).mapToObj(
+                id -> new ReportSourcesQuery.SourceQuery("s" + id, report(entry, id))).toList();
+        service.runReport(new ReportSourcesQuery(sources, List.of(), service.reportTimeBudget()), ctx(Role.EDITOR, entry));
+    }
+
+    @Test
+    void everySourceNeedsTheGrant(CapturedOutput output) {
+        assertThatThrownBy(() -> runSources(QueryEntry.REPORT_PREVIEW, TABLE_DATASET, SQL_DATASET))
+                .isInstanceOfSatisfying(ApiException.class,
+                        e -> assertThat(e.code()).isEqualTo(ErrorCode.DATASOURCE_NOT_GRANTED));
+        verifyNoInteractions(policy, generator, executor);
+
+        // The second one alone: nothing is read of the first either.
+        grant();
+        long elsewhere = 777;
+        when(datasets.find(elsewhere)).thenReturn(Optional.of(new DatasetLookup.Dataset(elsewhere, DATASOURCE + 1,
+                DatasetKind.TABLE, "sample", "orders", null, fields(false))));
+        assertThatThrownBy(() -> runSources(QueryEntry.REPORT_PREVIEW, TABLE_DATASET, elsewhere))
+                .isInstanceOfSatisfying(ApiException.class,
+                        e -> assertThat(e.code()).isEqualTo(ErrorCode.DATASOURCE_NOT_GRANTED));
+        verify(access).canUse(EDITOR, DATASOURCE + 1);
+        verifyNoInteractions(executor);
+        assertThat(lines(output, "datasource.access_denied")).hasSize(2);
+
+        runSources(QueryEntry.REPORT_PREVIEW, TABLE_DATASET, SQL_DATASET);
+        verify(executor).executeReport(any(), any(), any(), any(), any(), any());
+        verify(access, times(4)).canUse(EDITOR, DATASOURCE);
+    }
+
+    @Test
+    void theSourcesOfAPublishedReportHaveTheErrorsOfAViewerWithoutTheGrant() {
+        runSources(QueryEntry.REPORT_DATA, TABLE_DATASET, SQL_DATASET);
+
+        verify(executor).executeReport(any(), argThat(sources -> sources.stream()
+                .allMatch(source -> source.role() == Role.VIEWER)), any(), any(), any(), any());
+    }
+
     // ---- published: open to all, but errors as for a VIEWER without the right ------------------
 
     /** What an EDITOR without the right can run. */
@@ -471,7 +526,8 @@ class QueryServiceAccessTest {
         if (request.pivot()) {
             verify(executor).executePivot(any(), any(), any(), eq(errorRole), any(), any());
         } else if (request.report()) {
-            verify(executor).executeReport(any(), any(), any(), any(), eq(errorRole), any(), any());
+            verify(executor).executeReport(any(), argThat(sources -> sources.getFirst().role() == errorRole), any(), any(),
+                    any(), any());
         } else {
             verify(executor).execute(any(), any(), any(), anyInt(), any(), eq(errorRole), any());
         }

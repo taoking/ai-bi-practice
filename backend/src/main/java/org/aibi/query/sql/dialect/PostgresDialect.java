@@ -1,8 +1,10 @@
 package org.aibi.query.sql.dialect;
 
 import java.sql.SQLException;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.StringJoiner;
 
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.type.DataType;
@@ -122,6 +124,47 @@ public final class PostgresDialect implements Dialect {
             case ASC -> " ASC NULLS LAST";
             case DESC -> " DESC NULLS LAST";
         };
+    }
+
+    /**
+     * {@code char(n)} loses its padding, and {@code name} no longer cuts what it is compared with to 63 bytes. The collation
+     * stays.
+     */
+    @Override
+    public String renderPlainText(String expression) {
+        return "CAST(" + expression + " AS text)";
+    }
+
+    /** {@code pg_type.typname} of the case-insensitive type, which is an extension. */
+    private static final String CITEXT = "citext";
+
+    /**
+     * What makes PostgreSQL see two different texts as equal: the type {@code citext}, and collations that are not
+     * deterministic. Everything else has the same, empty rule. In a UNION with {@code text}, {@code citext} becomes
+     * {@code text}, and a default collation gives way to another one without a word (架构 §2.6.7).
+     *
+     * <p>The type and collation of a column are known without a row, so {@code LIMIT 0} reads none. Domains are followed to
+     * their base type; a column has the collation of its domain already.
+     */
+    @Override
+    public String renderKeyRules(List<Key> keys) {
+        StringJoiner found = new StringJoiner(" UNION ALL ");
+        for (int i = 0; i < keys.size(); i++) {
+            found.add("SELECT " + i + ", pg_typeof(v)::oid, pg_collation_for(v)::regcollation::oid FROM (SELECT (SELECT "
+                    + keys.get(i).column() + keys.get(i).rows() + " LIMIT 0) AS v) AS q");
+        }
+        return "WITH RECURSIVE f(key_no, typ, coll) AS (" + found + "), base(key_no, typ, coll) AS ("
+                + "SELECT key_no, typ, coll FROM f UNION ALL SELECT b.key_no, t.typbasetype, b.coll FROM base AS b"
+                + " JOIN pg_type AS t ON t.oid = b.typ AND t.typtype = 'd') "
+                + "SELECT b.key_no, concat_ws('/', CASE WHEN t.typname = '" + CITEXT + "' THEN '" + CITEXT + "' END,"
+                + " CASE WHEN NOT c.collisdeterministic THEN c.oid::text END) AS rule FROM base AS b"
+                + " JOIN pg_type AS t ON t.oid = b.typ AND t.typtype <> 'd'"
+                + " LEFT JOIN pg_collation AS c ON c.oid = b.coll ORDER BY b.key_no";
+    }
+
+    @Override
+    public boolean comparesByType(String rule) {
+        return rule.startsWith(CITEXT);
     }
 
     @Override

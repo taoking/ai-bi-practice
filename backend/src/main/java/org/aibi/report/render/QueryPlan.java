@@ -148,6 +148,9 @@ public final class QueryPlan {
                 case ReportTemplate.Text ignored -> {
                     // unreachable for bound cells
                 }
+                case ReportTemplate.Formula ignored -> {
+                    // unreachable for bound cells: a formula queries nothing
+                }
             }
         }
 

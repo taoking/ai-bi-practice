@@ -6,6 +6,9 @@ import java.util.StringJoiner;
 
 import org.aibi.query.sql.ast.Expr;
 import org.aibi.query.sql.ast.FromItem;
+import org.aibi.query.sql.ast.KeyColumn;
+import org.aibi.query.sql.ast.KeyMatch;
+import org.aibi.query.sql.ast.KeyRules;
 import org.aibi.query.sql.ast.OrderItem;
 import org.aibi.query.sql.ast.Param;
 import org.aibi.query.sql.ast.Predicate;
@@ -39,10 +42,7 @@ public final class SqlRenderer {
         List<Object> params = new ArrayList<>();
         StringBuilder sql = new StringBuilder("SELECT ");
         sql.append(expressions(select.projections(), !select.groupBy().isEmpty(), dialect));
-        sql.append(" FROM ").append(from(select.from(), dialect));
-        if (select.hasWhere()) {
-            sql.append(" WHERE ").append(predicate(select.where(), dialect, params));
-        }
+        sql.append(rows(select.from(), select.where(), dialect, params));
         if (!select.groupBy().isEmpty()) {
             sql.append(" GROUP BY ").append(expressions(select.groupBy(), true, dialect));
         }
@@ -53,6 +53,41 @@ public final class SqlRenderer {
         }
         select.limit().ifPresent(rows -> sql.append(' ').append(dialect.renderLimit(rows)));
         return checked(sql.toString(), params);
+    }
+
+    public static RenderedSql render(KeyRules rules, Dialect dialect) {
+        List<Object> params = new ArrayList<>();
+        List<Dialect.Key> keys = new ArrayList<>();
+        for (KeyColumn key : rules.keys()) {
+            keys.add(new Dialect.Key(expression(key.column(), dialect), rows(key.from(), key.where(), dialect, params)));
+        }
+        return checked(dialect.renderKeyRules(keys), params);
+    }
+
+    public static RenderedSql render(KeyMatch match, Dialect dialect) {
+        List<Object> params = new ArrayList<>();
+        String source = dialect.quoteIdentifier("src");
+        String value = dialect.quoteIdentifier("v");
+        String localNumber = dialect.quoteIdentifier("local_no");
+        String number = "DENSE_RANK() OVER (ORDER BY " + dialect.renderNullsLast(value, match.direction()) + ")";
+        StringJoiner groups = new StringJoiner(" UNION ALL ");
+        for (int i = 0; i < match.keys().size(); i++) {
+            KeyColumn key = match.keys().get(i);
+            String column = expression(key.column(), dialect);
+            groups.add("SELECT " + i + " AS " + source + ", " + (match.asText() ? dialect.renderPlainText(value) : value)
+                    + " AS " + value + ", " + number + " AS " + localNumber + " FROM (SELECT " + column + " AS " + value
+                    + rows(key.from(), key.where(), dialect, params) + " GROUP BY " + column + ") AS "
+                    + dialect.quoteIdentifier("g"));
+        }
+        return checked("SELECT " + source + ", " + localNumber + ", " + number + " AS " + dialect.quoteIdentifier("no")
+                + " FROM (" + groups + ") AS " + dialect.quoteIdentifier("u") + " ORDER BY " + source + ", " + localNumber
+                + " " + dialect.renderLimit(match.limit()), params);
+    }
+
+    /** {@code  FROM from [WHERE where]}, with a space in front. */
+    private static String rows(FromItem from, Predicate where, Dialect dialect, List<Object> params) {
+        String rows = " FROM " + from(from, dialect);
+        return Predicate.isAlwaysTrue(where) ? rows : rows + " WHERE " + predicate(where, dialect, params);
     }
 
     /** @param grouped whether the key is one of the GROUP BY expressions; matters if it is more than a plain column */
