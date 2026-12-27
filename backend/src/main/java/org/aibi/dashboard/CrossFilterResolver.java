@@ -61,15 +61,17 @@ class CrossFilterResolver {
      * Resolved cross filters ready to execute.
      *
      * @param extraFilters    conditions to AND into the chart's query
+     * @param appliedChartIds one source ID per applied click, regardless of the number of dimensions
      * @param ignoredChartIds source charts sent in the request whose conditions are left out
      * @param selectionPaths  for {@code requestIndex - FIRST_REQUEST_INDEX}, the path of the selection it comes from
      */
-    record Resolved(List<ExtraFilter> extraFilters, List<Long> ignoredChartIds, List<String> selectionPaths) {
+    record Resolved(List<ExtraFilter> extraFilters, List<Long> appliedChartIds, List<Long> ignoredChartIds,
+            List<String> selectionPaths) {
     }
 
     Resolved resolve(Dashboard dashboard, ChartSnapshot chart, List<DashboardRequests.CrossFilterInput> inputs) {
         if (inputs == null || inputs.isEmpty()) {
-            return new Resolved(List.of(), List.of(), List.of());
+            return new Resolved(List.of(), List.of(), List.of(), List.of());
         }
         Map<Long, DashboardLayoutItem> itemsByChart = new HashMap<>();
         dashboard.layout().items().forEach(item -> itemsByChart.put(item.chartId(), item));
@@ -82,6 +84,7 @@ class CrossFilterResolver {
 
         Set<Long> seen = new HashSet<>();
         List<ExtraFilter> extraFilters = new ArrayList<>();
+        List<Long> applied = new ArrayList<>();
         List<Long> ignored = new ArrayList<>();
         List<String> selectionPaths = new ArrayList<>();
         for (int i = 0; i < inputs.size(); i++) {
@@ -103,6 +106,7 @@ class CrossFilterResolver {
                 continue;
             }
             checkFields(path, source.crossFilter(), input.selections());
+            applied.add(sourceId);
             for (int j = 0; j < input.selections().size(); j++) {
                 String selectionPath = path + ".selections[" + j + "]";
                 extraFilters.add(toExtraFilter(selectionPath, input.selections().get(j),
@@ -110,7 +114,8 @@ class CrossFilterResolver {
                 selectionPaths.add(selectionPath);
             }
         }
-        return new Resolved(List.copyOf(extraFilters), List.copyOf(ignored), List.copyOf(selectionPaths));
+        return new Resolved(List.copyOf(extraFilters), List.copyOf(applied), List.copyOf(ignored),
+                List.copyOf(selectionPaths));
     }
 
     /** Whether {@code e} is about a condition from here rather than from {@link FilterValueResolver}. */

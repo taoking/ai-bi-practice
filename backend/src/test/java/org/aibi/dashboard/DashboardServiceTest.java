@@ -23,6 +23,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import org.aibi.chart.api.ChartDirectory;
+import org.aibi.chart.api.ChartFiles;
 import org.aibi.chart.api.ChartSnapshot;
 import org.aibi.chart.api.ChartSummary;
 import org.aibi.common.audit.AuditAction;
@@ -70,6 +71,7 @@ import org.mockito.InOrder;
 import org.postgresql.util.PSQLException;
 import org.postgresql.util.ServerErrorMessage;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -115,7 +117,8 @@ class DashboardServiceTest {
         audit = mock(AuditRecorder.class);
         service = new DashboardService(repository, queries, usageWriter, validator, filterValueResolver,
                 new CrossFilterResolver(crossFilterFields), crossFilterFields, charts, datasets, users, queryService,
-                new OwnershipGuard(), Clock.fixed(NOW, ZoneOffset.UTC), audit);
+                new OwnershipGuard(), Clock.fixed(NOW, ZoneOffset.UTC), audit, mock(ChartFiles.class),
+                mock(TransactionTemplate.class));
     }
 
     @Test

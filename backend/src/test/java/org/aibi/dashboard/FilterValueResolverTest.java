@@ -71,6 +71,7 @@ class FilterValueResolverTest {
                 new DashboardRequests.FilterValueInput("f-other-ds", nodes("[\"anything\", \"even\", \"multi\"]")),
                 new DashboardRequests.FilterValueInput("f-region", nodes("[\"华东\"]"))));
 
+        assertThat(resolved.appliedFilterIds()).containsExactly("f-region");
         assertThat(resolved.ignoredFilterIds()).containsExactly("f-excluded", "f-other-ds");
         assertThat(resolved.extraFilters()).containsExactly(
                 new ExtraFilter(101L, FilterOperator.EQ, List.of("华东"), 2));
@@ -83,6 +84,7 @@ class FilterValueResolverTest {
                 new DashboardRequests.FilterValueInput("f-cat", nodes("[\"外设\", \"存储\"]")),
                 new DashboardRequests.FilterValueInput("f-date", nodes("[\"2025-12-29\", \"2026-01-04\"]"))));
 
+        assertThat(resolved.appliedFilterIds()).containsExactly("f-cat", "f-date");
         assertThat(resolved.ignoredFilterIds()).isEmpty();
         assertThat(resolved.extraFilters()).containsExactly(
                 new ExtraFilter(102L, FilterOperator.IN, List.of("外设", "存储"), 1),
@@ -151,7 +153,7 @@ class FilterValueResolverTest {
 
     @Test
     void translatesExtraFilterExceptionToExactFieldErrorPaths() {
-        FilterValueResolver.Resolved resolved = new FilterValueResolver.Resolved(List.of(), List.of(), Map.of(2, 1));
+        FilterValueResolver.Resolved resolved = new FilterValueResolver.Resolved(List.of(), List.of(), List.of(), Map.of(2, 1));
 
         ValidationFailedException typeMismatch = resolver.translate(
                 new ExtraFilterException(1, 0, ChartSpecErrorReason.VALUE_TYPE_MISMATCH, "值应为整数"), resolved);

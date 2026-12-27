@@ -64,7 +64,7 @@ class CrossFilterResolverTest {
         for (List<DashboardRequests.CrossFilterInput> none : Arrays.asList(null,
                 List.<DashboardRequests.CrossFilterInput>of())) {
             assertThat(resolver.resolve(dashboard(TimeGrain.MONTH), target, none))
-                    .isEqualTo(new CrossFilterResolver.Resolved(List.of(), List.of(), List.of()));
+                    .isEqualTo(new CrossFilterResolver.Resolved(List.of(), List.of(), List.of(), List.of()));
         }
     }
 
@@ -79,6 +79,7 @@ class CrossFilterResolverTest {
                 new ExtraFilter(DATE, FilterOperator.BETWEEN, List.of("2026-03-01", "2026-03-31"), 10),
                 new ExtraFilter(REGION, FilterOperator.EQ, List.of("华东"), 11),
                 new ExtraFilter(REGION, FilterOperator.IS_NULL, List.of(), 12));
+        assertThat(resolved.appliedChartIds()).containsExactly(SOURCE, SECOND_SOURCE);
         assertThat(resolved.ignoredChartIds()).containsExactly(NOT_ENABLED);
         assertThat(resolved.selectionPaths()).containsExactly("crossFilters[1].selections[0]",
                 "crossFilters[1].selections[1]", "crossFilters[2].selections[0]");
@@ -105,7 +106,7 @@ class CrossFilterResolverTest {
         CrossFilterResolver.Resolved resolved = resolve(
                 input(source, selection(REGION, null, "\"华东\""), selection(NOT_OPENED, TimeGrain.DAY, "{}")));
 
-        assertThat(resolved).isEqualTo(new CrossFilterResolver.Resolved(List.of(), List.of(source), List.of()));
+        assertThat(resolved).isEqualTo(new CrossFilterResolver.Resolved(List.of(), List.of(), List.of(source), List.of()));
     }
 
     /** Step 3 for all selections comes before step 4. */

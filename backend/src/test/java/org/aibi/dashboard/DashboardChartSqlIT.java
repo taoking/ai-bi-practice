@@ -244,6 +244,72 @@ class DashboardChartSqlIT {
         assertThat(output.getAll()).doesNotContain(LITERAL, REGION, IGNORED_VALUE);
     }
 
+    @Test
+    void exportLogsTheCardAndAuditsOnlyAppliedIdsInOrder(CapturedOutput output) throws Exception {
+        Fixture fixture = dashboardWith(admin, tableDataset(pgDatasource));
+        Object request = body(value("region", REGION), value("excluded", IGNORED_VALUE),
+                value("date", null, null), value("amount", 12345));
+        var file = editor.send(post(path(fixture.dashboard(), fixture.chart(), "export"), request),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(file.statusCode()).isEqualTo(200);
+        String requestId = file.headers().firstValue("X-Request-Id").orElseThrow();
+        assertThat(output.getAll().lines()).anySatisfy(line -> assertThat(line).contains(requestId,
+                "query.executed entry=DASHBOARD_CHART_EXPORT ",
+                " chartId=" + fixture.chart() + " dashboardId=" + fixture.dashboard() + " "));
+        String row = jdbc.sql("SELECT to_jsonb(a)::text FROM audit_log a WHERE request_id = ?")
+                .param(requestId).query(String.class).single();
+        assertThat(row).doesNotContain(REGION, IGNORED_VALUE);
+        assertThat(strings(JSON.readTree(row).at("/details/filterIds"))).containsExactly("amount", "region");
+    }
+
+    @Test
+    void exportMasksBrokenSqlLikeDataForViewerAndEditorWithoutAGrant() throws Exception {
+        DatasetFixture dataset = sqlDataset(pgDatasource);
+        Fixture fixture = dashboardWith(admin, dataset);
+        storeSql(dataset, UNPARSABLE_SQL);
+        Object request = body(value("region", REGION));
+        jdbc.sql("UPDATE datasource SET access_mode = 'GRANTED' WHERE id = ?").param(pgDatasource).update();
+        try {
+            JsonNode expected = null;
+            for (ApiClient reader : List.of(viewer, editor)) {
+                for (String operation : List.of("data", "export")) {
+                    var response = reader.send(post(path(fixture.dashboard(), fixture.chart(), operation), request));
+                    assertError(response, 422, "SQL_PARSE_ERROR");
+                    assertThat(response.body()).doesNotContain(LITERAL, REGION);
+                    var error = (tools.jackson.databind.node.ObjectNode) JSON.readTree(response.body());
+                    error.remove("requestId");
+                    if (expected == null) {
+                        expected = error;
+                    }
+                    assertThat(error).isEqualTo(expected);
+                }
+            }
+        } finally {
+            jdbc.sql("UPDATE datasource SET access_mode = 'ALL_EDITORS' WHERE id = ?").param(pgDatasource).update();
+        }
+    }
+
+    @Test
+    void exportRequiresSessionCsrfMembershipValidConditionsAndCommittedAudit() throws Exception {
+        Fixture fixture = dashboardWith(editor, tableDataset(pgDatasource));
+        String export = path(fixture.dashboard(), fixture.chart(), "export");
+        long elsewhere = createChart(editor, fixture.spec());
+        assertError(viewer.sendRaw(post(export, body())), 403, "CSRF_INVALID");
+        assertError(new ApiClient(port).withCsrf().send(post(export, body())), 401, "UNAUTHENTICATED");
+        assertNotFound(viewer.send(post(path(fixture.dashboard(), elsewhere, "export"), body())), "CHART");
+        assertFieldError(viewer.send(post(export, body(value("date", "2024-07-01", "31/07/2024")))),
+                "filterValues[0].values[1]", "TYPE_MISMATCH");
+        jdbc.sql("ALTER TABLE audit_log ADD CONSTRAINT ck_616 CHECK (action <> 'CHART_EXPORTED') NOT VALID").update();
+        try {
+            var response = viewer.send(post(export, body()));
+            assertError(response, 500, "INTERNAL_ERROR");
+            assertThat(response.headers().firstValue("Content-Disposition")).isEmpty();
+            assertThat(response.body()).doesNotContain("ck_616", "audit_log");
+        } finally {
+            jdbc.sql("ALTER TABLE audit_log DROP CONSTRAINT ck_616").update();
+        }
+    }
+
     // ---- order of the checks (openapi GeneratedSql) --------------------------------------------
 
     /** Steps 1 to 4: malformed request, role, 404, filter values that do not belong here or have the wrong shape. */
