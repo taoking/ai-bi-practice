@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ReportTemplate } from '../../api/types'
 import { insertRowAbove } from '../gridModel'
-import { linkReviewLines, linksToReview } from '../linkReview'
+import { linkReviewLines, linkReviewNote, linksToReview } from '../linkReview'
 import { removeSource, updateBoundCellField, updateBoundCellSource, updateGroupOptions } from '../templateOps'
 
 const A2 = { row: 2, column: 1 }
@@ -32,6 +32,16 @@ describe('linksToReview', () => {
     expect(lines(next, pending)).toEqual([
       'A2 现在按「字段 #107」分组，请确认「上月」用「字段 #105」、「区域表」用「字段 #202」对上是否还合适。',
     ])
+  })
+
+  it('has a note for the place of each such link, and none for the others', () => {
+    const next = updateBoundCellField(TEMPLATE, A2, 107).template
+    const pending = linksToReview([], TEMPLATE, next)
+    const note = (sourceId: string, cellId: string) => linkReviewNote(next, pending, sourceId, cellId, () => undefined)
+    expect(note('prev', 'c-a2')).toBe('A2 换了字段，请确认用「字段 #105」对上是否还合适。')
+    expect(note('r', 'c-a2')).toBe('A2 换了字段，请确认用「字段 #202」对上是否还合适。')
+    expect(note('prev', 'c-b2')).toBeNull()
+    expect(note('same', 'c-a2')).toBeNull()
   })
 
   it('keeps them through other changes, at the place the group has then', () => {

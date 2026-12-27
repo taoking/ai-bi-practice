@@ -37,6 +37,7 @@ import type { ReportViewError } from './renderError'
 import { parseStoredScalar, storedNumberError } from './storedNumbers'
 import DateOffsetInput from './DateOffsetInput.vue'
 import { sortCellsByPosition } from './gridModel'
+import type { LinkToReview } from './linkReview'
 import { linksOf, linksOfSource, lostLinksText } from './lostLinks'
 import type { TemplateParentAnalysis } from './parents'
 import ReportLinkField from './ReportLinkField.vue'
@@ -63,10 +64,12 @@ const props = withDefaults(
     datasetLoadingIds: ReadonlySet<number>
     datasetNotGrantedIds: ReadonlySet<number>
     datasetErrors: ReadonlyMap<number, ReportViewError>
+    /** Links to check because their group got another field. */
+    reviewLinks?: readonly LinkToReview[]
     /** Changes when switching between reports so transient add-source form state resets cleanly. */
     sessionKey?: string | number
   }>(),
-  { sessionKey: '' },
+  { reviewLinks: () => [], sessionKey: '' },
 )
 
 const fieldsLookup: DatasetFieldsLookup = (datasetId) => props.datasetsById.get(datasetId)?.fields
@@ -746,6 +749,7 @@ function formatFallbackFilter(filter: ReportFilter): string {
           :source="activeSource"
           :cell-id="row.cellId"
           :used-by="row.usedBy"
+          :review-links="reviewLinks"
           :datasets-by-id="datasetsById"
           :readonly="readonly"
           @change="(fieldId) => emit('set-link', activeSource!.id, row.cellId, fieldId)"

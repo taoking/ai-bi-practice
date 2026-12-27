@@ -2137,6 +2137,83 @@ describe('ReportEditorView: several sources and links (#592)', () => {
     expect(wrapper.find('[data-test="link-review-notice"]').exists()).toBe(false)
   })
 
+  /** The notes next to the fields of the links, as `source/cell: text`, in a panel. */
+  const notesIn = (panel: string) =>
+    wrapper
+      .get(panel)
+      .findAll('[data-test="source-link"]')
+      .filter((f) => f.find('[data-test="source-link-review"]').exists())
+      .map((f) => `${f.attributes('data-link-source')}/${f.attributes('data-link-cell')}: ${f.get('[data-test="source-link-review"]').text()}`)
+  const CELL_PANEL = '[data-test="cell-inspector"]'
+  const SOURCE_LINKS = '[data-test="source-links"]'
+  async function openWithReview(): Promise<void> {
+    await openWithRegions(() => Promise.resolve(REGIONS))
+    await wrapper.findAll('[data-test="source-item"]')[1].trigger('click') // 上月, the one with the links
+    await td('A2').trigger('click')
+    await choose('cell-field-select', 104)
+    expect(reviewTexts()).toHaveLength(1)
+  }
+
+  it('asks at the field of the link too, in both panels, as long as the notice above is there', async () => {
+    const note = ['prev/c-a2: A2 换了字段，请确认用「城市」对上是否还合适。']
+    await openWithReview()
+    expect(notesIn(CELL_PANEL)).toEqual(note)
+    expect(notesIn(SOURCE_LINKS)).toEqual(note) // and nothing at B2, whose field is the same
+    await td('B2').trigger('click')
+    expect(notesIn(CELL_PANEL)).toEqual([])
+
+    await wrapper.get('[data-test="link-review-notice"] .el-alert__close-btn').trigger('click')
+    await flushPromises()
+    expect(notesIn(SOURCE_LINKS)).toEqual([])
+    await td('A2').trigger('click')
+    expect(notesIn(CELL_PANEL)).toEqual([])
+
+    await choose('cell-field-select', 105) // another change after the notice was closed
+    expect(notesIn(CELL_PANEL)).toHaveLength(1)
+    await choose('cell-field-select', 104) // back again
+    expect(reviewTexts()).toEqual([])
+    expect(notesIn(CELL_PANEL)).toEqual([])
+    expect(notesIn(SOURCE_LINKS)).toEqual([])
+  })
+
+  it('stops asking after a reload because of a conflict', async () => {
+    await openWithReview()
+    const conflict = new ApiError(409, { code: 'VERSION_CONFLICT', message: 'x' })
+    api.updateReport.mockRejectedValueOnce(conflict)
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(reviewTexts()).toHaveLength(1)
+
+    // The latest version groups by 区域 too: only the reset of the page takes the notice away.
+    const latest = sample('links-two-levels-unmatched')
+    latest.cells.find((c) => c.id === 'c-a2')!.content = { type: 'GROUP', sourceId: 'cur', fieldId: 104 }
+    api.getReportTemplate.mockResolvedValueOnce(makeTemplateDetail({ template: latest, version: 9 }))
+    const ui = useUiStore()
+    ui.openConflict(conflict)
+    await ui.conflict?.reload()
+    await flushPromises()
+    await td('A2').trigger('click')
+    expect(findSelectByTestId(wrapper, 'cell-field-select').props('modelValue')).toBe(104)
+    expect(reviewTexts()).toEqual([])
+    expect(wrapper.find('[data-test="source-link-review"]').exists()).toBe(false)
+  })
+
+  it('stops asking in another report', async () => {
+    await openWithReview()
+    // With the same IDs, as a copy of the report has.
+    const other = sample('links-two-levels-unmatched')
+    other.cells.find((c) => c.id === 'c-a2')!.content = { type: 'GROUP', sourceId: 'cur', fieldId: 104 }
+    api.getReportTemplate.mockResolvedValueOnce(makeTemplateDetail({ id: 22, name: '另一张', template: other }))
+    uiMock.confirm.mockResolvedValueOnce(true)
+    await router.push('/reports/22/edit')
+    await flushPromises()
+    expect((wrapper.get('input[data-test="report-name-input"]').element as HTMLInputElement).value).toBe('另一张')
+    await td('A2').trigger('click')
+    expect(wrapper.find('[data-test="source-link"]').exists()).toBe(true)
+    expect(reviewTexts()).toEqual([])
+    expect(wrapper.find('[data-test="source-link-review"]').exists()).toBe(false)
+  })
+
   it.each([{}, 'x', [null]])('opens links it does not know read-only, with the sources and the grid: %j', async (links) => {
     const template = sample('links-two-levels-unmatched')
     template.sources[1].links = links as never

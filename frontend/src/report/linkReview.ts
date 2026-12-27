@@ -50,6 +50,21 @@ export function linksToReview(
   })
 }
 
+/** For the place where the field of the link is chosen: `A2 换了字段，请确认用「城市」对上是否还合适。` */
+export function linkReviewNote(
+  template: ReportTemplate,
+  links: readonly LinkToReview[],
+  sourceId: string,
+  cellId: string,
+  fieldsLookup: DatasetFieldsLookup,
+): string | null {
+  const link = links.find((l) => l.sourceId === sourceId && l.cellId === cellId)
+  const cell = findCellById(template, cellId)
+  if (!link || !cell) return null
+  const field = resolveFieldName(template, sourceId, link.fieldId, fieldsLookup)
+  return `${cellLabel(cell.row, cell.column)} 换了字段，请确认用「${field}」对上是否还合适。`
+}
+
 /** One line for each group: `A2 现在按「编码」分组，请确认「上月」用「城市」对上是否还合适。` */
 export function linkReviewLines(
   template: ReportTemplate,

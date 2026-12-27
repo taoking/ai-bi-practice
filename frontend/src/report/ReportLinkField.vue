@@ -7,6 +7,7 @@ import type { Dataset, DatasetField, ReportCell, ReportSource, ReportTemplate } 
 import { TIME_GRAIN_LABELS } from '../components/editor/fieldZoneState'
 import { DATA_TYPE_LABELS } from '../utils/format'
 import { cellLabel, findCellById } from './gridModel'
+import { linkReviewNote, type LinkToReview } from './linkReview'
 import { isGroupCell } from './lostLinks'
 import { linkFieldOptions, linkProblem, linkTo } from './sourceLinks'
 import { isDateField } from './templateOps'
@@ -18,10 +19,12 @@ const props = withDefaults(
     cellId: string
     /** Cells of `source` that repeat with the `GROUP` cell: with any, a field has to be chosen. */
     usedBy?: readonly ReportCell[]
+    /** Links to check because their group got another field. */
+    reviewLinks?: readonly LinkToReview[]
     datasetsById: ReadonlyMap<number, Dataset>
     readonly?: boolean
   }>(),
-  { usedBy: () => [], readonly: false },
+  { usedBy: () => [], reviewLinks: () => [], readonly: false },
 )
 
 const emit = defineEmits<{
@@ -57,6 +60,10 @@ const loaded = computed(() => fields.value !== undefined && targetField.value !=
 
 const error = computed(() =>
   linkProblem(props.template, props.source, props.cellId, props.usedBy, (id) => props.datasetsById.get(id)?.fields),
+)
+
+const review = computed(() =>
+  linkReviewNote(props.template, props.reviewLinks, props.source.id, props.cellId, (id) => props.datasetsById.get(id)?.fields),
 )
 
 const hint = computed(() => {
@@ -121,6 +128,13 @@ function onChange(value: number | undefined | null | ''): void {
       {{ error }}
     </p>
     <p
+      v-if="review"
+      class="link-field__review"
+      data-test="source-link-review"
+    >
+      {{ review }}
+    </p>
+    <p
       v-if="hint"
       class="link-field__hint"
       data-test="source-link-hint"
@@ -147,6 +161,7 @@ function onChange(value: number | undefined | null | ''): void {
 }
 
 .link-field__error,
+.link-field__review,
 .link-field__hint {
   margin: 0;
   font-size: 12px;
@@ -156,5 +171,9 @@ function onChange(value: number | undefined | null | ''): void {
 
 .link-field__error {
   color: var(--el-color-danger);
+}
+
+.link-field__review {
+  color: var(--el-color-warning-dark-2);
 }
 </style>

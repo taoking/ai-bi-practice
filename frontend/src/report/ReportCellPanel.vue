@@ -33,6 +33,7 @@ import {
   type CellCoord,
   type ParentAxis,
 } from './gridModel'
+import type { LinkToReview } from './linkReview'
 import { cellRange, rangeLabel } from './mergeOps'
 import { MAX_TEXT_PARTS, parametersOf } from './parameterOps'
 import { parentEdges } from './parentLines'
@@ -68,6 +69,8 @@ const props = defineProps<{
   datasetsById: ReadonlyMap<number, Dataset>
   datasetNotGrantedIds: ReadonlySet<number>
   datasetErrors: ReadonlyMap<number, ReportViewError>
+  /** Links to check because their group got another field. */
+  reviewLinks?: readonly LinkToReview[]
 }>()
 
 const emit = defineEmits<{
@@ -791,6 +794,7 @@ function formatFieldOptionLabel(field: DatasetField): string {
         :source="link.source"
         :cell-id="link.cellId"
         :used-by="link.usedBy"
+        :review-links="reviewLinks"
         :datasets-by-id="datasetsById"
         :readonly="readonly"
         @change="(fieldId) => emit('set-link', link.source.id, link.cellId, fieldId)"
