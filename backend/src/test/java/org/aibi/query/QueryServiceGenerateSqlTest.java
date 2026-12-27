@@ -155,15 +155,19 @@ class QueryServiceGenerateSqlTest {
                 """.formatted(datasetId, SECRET_VALUE));
     }
 
+    private static boolean onDashboard(QueryEntry entry) {
+        return entry == QueryEntry.DASHBOARD_CHART_DATA || entry == QueryEntry.DASHBOARD_CHART_EXPORT;
+    }
+
     private static ChartQuery request(QueryEntry entry, long datasetId) {
-        return new ChartQuery(entry, spec(datasetId), entry != QueryEntry.DASHBOARD_CHART_DATA ? List.of()
+        return new ChartQuery(entry, spec(datasetId), !onDashboard(entry) ? List.of()
                 : List.of(new ExtraFilter(102, FilterOperator.IN, List.of("华东", "华北"), 0)));
     }
 
     private static QueryContext ctx(Role role, QueryEntry entry) {
         return switch (entry) {
-            case CHART_DATA -> new QueryContext(7, role, entry, 301L, null);
-            case DASHBOARD_CHART_DATA -> new QueryContext(7, role, entry, 301L, 401L);
+            case CHART_DATA, CHART_EXPORT -> new QueryContext(7, role, entry, 301L, null);
+            case DASHBOARD_CHART_DATA, DASHBOARD_CHART_EXPORT -> new QueryContext(7, role, entry, 301L, 401L);
             default -> new QueryContext(7, role, entry);
         };
     }
@@ -196,13 +200,15 @@ class QueryServiceGenerateSqlTest {
     // ---- same statement as run, one policy call, no execution ----------------------------------
 
     @ParameterizedTest
-    @EnumSource(value = QueryEntry.class, names = {"CHART_PREVIEW", "CHART_DATA", "DASHBOARD_CHART_DATA"})
+    @EnumSource(value = QueryEntry.class, names = {"CHART_PREVIEW", "CHART_DATA", "DASHBOARD_CHART_DATA",
+            "CHART_EXPORT", "DASHBOARD_CHART_EXPORT"})
     void tableDatasetSqlAndParamsAreExactlyWhatRunExecutes(QueryEntry entry, CapturedOutput output) {
         assertSameAsRun(entry, TABLE_DATASET, Role.EDITOR, output);
     }
 
     @ParameterizedTest
-    @EnumSource(value = QueryEntry.class, names = {"CHART_PREVIEW", "CHART_DATA", "DASHBOARD_CHART_DATA"})
+    @EnumSource(value = QueryEntry.class, names = {"CHART_PREVIEW", "CHART_DATA", "DASHBOARD_CHART_DATA",
+            "CHART_EXPORT", "DASHBOARD_CHART_EXPORT"})
     void sqlDatasetSqlAndParamsAreExactlyWhatRunExecutes(QueryEntry entry, CapturedOutput output) {
         assertSameAsRun(entry, SQL_DATASET, Role.ADMIN, output);
     }
@@ -255,7 +261,7 @@ class QueryServiceGenerateSqlTest {
                  "filters": [{"fieldId": 102, "operator": "NE", "values": ["%s"]}],
                  "limit": 50}
                 """.formatted(datasetId, SECRET_VALUE));
-        return new ChartQuery(entry, spec, entry != QueryEntry.DASHBOARD_CHART_DATA ? List.of()
+        return new ChartQuery(entry, spec, !onDashboard(entry) ? List.of()
                 : List.of(new ExtraFilter(102, FilterOperator.IN, List.of("华东", "华北"), 0)));
     }
 
@@ -344,7 +350,8 @@ class QueryServiceGenerateSqlTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = QueryEntry.class, names = {"CHART_PREVIEW", "CHART_DATA", "DASHBOARD_CHART_DATA"})
+    @EnumSource(value = QueryEntry.class, names = {"CHART_PREVIEW", "CHART_DATA", "DASHBOARD_CHART_DATA",
+            "CHART_EXPORT", "DASHBOARD_CHART_EXPORT"})
     void theSqlOfAPivotTableIsRefusedLikeAnyOtherBeforeAnythingIsGenerated(QueryEntry entry, CapturedOutput output) {
         for (String sql : List.of(USER_SQL, "SELEC region FRM '" + SECRET_LITERAL)) {
             useSqlDataset(sql);
@@ -406,7 +413,8 @@ class QueryServiceGenerateSqlTest {
     // ---- permission: denied unless allowed, before SqlGuard ------------------------------------
 
     @ParameterizedTest
-    @EnumSource(value = QueryEntry.class, names = {"CHART_PREVIEW", "CHART_DATA", "DASHBOARD_CHART_DATA"})
+    @EnumSource(value = QueryEntry.class, names = {"CHART_PREVIEW", "CHART_DATA", "DASHBOARD_CHART_DATA",
+            "CHART_EXPORT", "DASHBOARD_CHART_EXPORT"})
     void anEditorIsRefusedOnASqlDatasetWithoutAnyTraceOfTheSql(QueryEntry entry, CapturedOutput output) {
         assertForbidden(request(entry, SQL_DATASET), ctx(Role.EDITOR, entry), "SQL 数据集的查询语句只有管理员能查看");
         assertThat(output.getAll()).doesNotContain("query.sql_viewed", "query.failed", "sqlLength", "sqlSha256", SECRET_LITERAL, SECRET_VALUE);

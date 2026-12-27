@@ -5,6 +5,10 @@ public enum QueryEntry {
     CHART_PREVIEW,
     CHART_DATA,
     DASHBOARD_CHART_DATA,
+    /** The Excel file of a saved chart. */
+    CHART_EXPORT,
+    /** The Excel file of a chart on a dashboard. */
+    DASHBOARD_CHART_EXPORT,
     DATASET_PREVIEW,
     TABLE_PREVIEW,
     FIELD_VALUES,

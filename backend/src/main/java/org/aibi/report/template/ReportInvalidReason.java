@@ -44,5 +44,6 @@ public enum ReportInvalidReason {
     USE_PREV_PERIOD,
     RUNNING_DESC,
     TYPE_MISMATCH,
-    NOT_SUMMABLE
+    NOT_SUMMABLE,
+    HEADER_ROWS_INVALID
 }

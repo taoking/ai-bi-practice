@@ -26,7 +26,8 @@ public final class RowLimits {
      * type ({@link #CHART}, {@link #PIE}, {@link #KPI}) and have none here; neither have reports.
      *
      * @throws IllegalArgumentException for {@code CHART_PREVIEW}, {@code CHART_DATA}, {@code DASHBOARD_CHART_DATA},
-     *                                  {@code REPORT_PREVIEW}, {@code REPORT_DATA}, {@code REPORT_EXPORT}
+     *                                  {@code CHART_EXPORT}, {@code DASHBOARD_CHART_EXPORT}, {@code REPORT_PREVIEW},
+     *                                  {@code REPORT_DATA}, {@code REPORT_EXPORT}
      */
     public static int defaultFor(QueryEntry entry) {
         return switch (entry) {
@@ -34,7 +35,7 @@ public final class RowLimits {
             case FIELD_VALUES, DASHBOARD_FILTER_VALUES, REPORT_PARAMETER_VALUES -> FIELD_VALUES;
             // Only the result's columns are needed (架构 §2.6.1).
             case SQL_FIELD_INFERENCE -> 0;
-            case CHART_PREVIEW, CHART_DATA, DASHBOARD_CHART_DATA ->
+            case CHART_PREVIEW, CHART_DATA, DASHBOARD_CHART_DATA, CHART_EXPORT, DASHBOARD_CHART_EXPORT ->
                     throw new IllegalArgumentException("the default of " + entry + " depends on the chart type");
             // Always BI_QUERY_MAX_ROWS, and never truncated (架构 §2.6.7).
             case REPORT_PREVIEW, REPORT_DATA, REPORT_EXPORT ->

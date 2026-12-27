@@ -11,7 +11,10 @@ import java.util.Objects;
 import org.aibi.common.type.DataType;
 import org.aibi.query.result.RowsSerializer;
 import org.aibi.query.result.TimeGrain;
+import org.aibi.report.template.ReportTemplate.Borders;
 import org.aibi.report.template.ReportTemplate.NumberFormat;
+import org.aibi.report.template.ReportTemplate.Orientation;
+import org.aibi.report.template.ReportTemplate.Paper;
 import org.aibi.report.template.ReportTemplate.TextAlign;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -28,11 +31,14 @@ import tools.jackson.databind.ser.std.StdSerializer;
  * ({@link RoundingMode#HALF_UP}), trailing zeros stripped, plain notation, and zero written as {@code 0}. Cell values
  * serialize with {@link RowsSerializer#writeCell} so date, date-time, integer and decimal formatting stay identical to
  * chart results.
+ *
+ * @param page {@code null} until #610 fills it, then always set
  */
 public record ReportResult(
         int rowCount,
         int columnCount,
         @JsonInclude(JsonInclude.Include.NON_NULL) List<Integer> columnWidths,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Page page,
         List<Cell> cells,
         List<Style> styles,
         List<Notice> notices,
@@ -60,9 +66,14 @@ public record ReportResult(
         Objects.requireNonNull(generatedAt, "generatedAt");
     }
 
+    public ReportResult(int rowCount, int columnCount, List<Integer> columnWidths, List<Cell> cells, List<Style> styles,
+            List<Notice> notices, Instant generatedAt) {
+        this(rowCount, columnCount, columnWidths, null, cells, styles, notices, generatedAt);
+    }
+
     public ReportResult(int rowCount, int columnCount, List<Cell> cells, List<Style> styles, List<Notice> notices,
             Instant generatedAt) {
-        this(rowCount, columnCount, null, cells, styles, notices, generatedAt);
+        this(rowCount, columnCount, null, null, cells, styles, notices, generatedAt);
     }
 
     /**
@@ -80,6 +91,26 @@ public record ReportResult(
         }
         BigDecimal stripped = rounded.stripTrailingZeros();
         return stripped.scale() < 0 ? stripped.setScale(0, RoundingMode.UNNECESSARY) : stripped;
+    }
+
+    /** openapi {@code ReportResultPage}; {@code headerRows} is {@code null} when no rows repeat. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Page(Paper paper, Orientation orientation, Margins margins, HeaderRows headerRows,
+            boolean gridLines) {
+
+        public Page {
+            Objects.requireNonNull(paper, "paper");
+            Objects.requireNonNull(orientation, "orientation");
+            Objects.requireNonNull(margins, "margins");
+        }
+    }
+
+    /** openapi {@code ReportPageMargins}, in millimetres. */
+    public record Margins(int top, int right, int bottom, int left) {
+    }
+
+    /** Rows of the result, not of the template, both inclusive. */
+    public record HeaderRows(int from, int to) {
     }
 
     /** openapi {@code ReportResultCell}. {@code value} is always serialized, including {@code null}. */
@@ -108,16 +139,26 @@ public record ReportResult(
         }
     }
 
-    /** openapi {@code ReportResultStyle}. */
+    /** openapi {@code ReportResultStyle}; {@code bold} and {@code italic} are {@code true} or {@code null}. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Style(
             DataType dataType,
             TimeGrain timeGrain,
             NumberFormat numberFormat,
-            TextAlign align) {
+            TextAlign align,
+            Boolean bold,
+            Boolean italic,
+            Integer fontSize,
+            String color,
+            String backgroundColor,
+            Borders borders) {
 
         public Style {
             Objects.requireNonNull(dataType, "dataType");
+        }
+
+        public Style(DataType dataType, TimeGrain timeGrain, NumberFormat numberFormat, TextAlign align) {
+            this(dataType, timeGrain, numberFormat, align, null, null, null, null, null, null);
         }
 
         public Style(DataType dataType, TimeGrain timeGrain) {

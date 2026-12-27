@@ -31,7 +31,8 @@ class RowLimitsTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = QueryEntry.class, names = {"CHART_PREVIEW", "CHART_DATA", "DASHBOARD_CHART_DATA"})
+    @EnumSource(value = QueryEntry.class, names = {"CHART_PREVIEW", "CHART_DATA", "DASHBOARD_CHART_DATA",
+            "CHART_EXPORT", "DASHBOARD_CHART_EXPORT"})
     void chartEntriesDependOnTheChartType(QueryEntry entry) {
         assertThatThrownBy(() -> RowLimits.defaultFor(entry)).isInstanceOf(IllegalArgumentException.class);
     }

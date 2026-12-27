@@ -73,7 +73,7 @@ class ArchitectureTest {
     @ArchTest
     static final ArchRule exportDependencies = Rules.export(ROOT);
     @ArchTest
-    static final ArchRule onlyReportDependsOnExport = Rules.exportUsers(ROOT);
+    static final ArchRule onlyReportAndChartDependOnExport = Rules.exportUsers(ROOT);
 
     // ---- rule 2: connection access (ADR-002 §6) ------------------------------------------------
 
@@ -153,7 +153,7 @@ class ArchitectureTest {
         }
 
         static ArchRule chart(String root) {
-            return module(root, "chart", queryPublicPart(root), "user.api..", "dataset.api..");
+            return module(root, "chart", queryPublicPart(root), "user.api..", "dataset.api..", "export..");
         }
 
         static ArchRule dashboard(String root) {
@@ -188,9 +188,11 @@ class ArchitectureTest {
 
         /** Also covers classes outside the module table, e.g. in the root package. */
         static ArchRule exportUsers(String root) {
-            return noClasses().that().resideOutsideOfPackages(root + ".export..", root + ".report..")
+            return noClasses().that().resideOutsideOfPackages(root + ".export..", root + ".report..",
+                            root + ".chart..")
                     .should().dependOnClassesThat().resideInAPackage(root + ".export..")
-                    .because("only report may depend on export in Sprint 2 (架构 §2.3, §2.16)");
+                    .because("only report and chart may depend on export; dashboard exports through chart.api "
+                            + "(架构 §2.3, §2.16, §2.17)");
         }
 
         /*
