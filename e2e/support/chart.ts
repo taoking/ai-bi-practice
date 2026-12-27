@@ -110,14 +110,24 @@ export async function createSyncedSampleDatasource(
   timezone = 'UTC',
 ): Promise<{ id: number; name: string; schema: string }> {
   const { expected: _e, ...conn } = sampleDb(db, 'reader')
-  const name = uniq(`${prefix}${db}-`)
+  const ds = await createSyncedDatasource(admin, conn, uniq(`${prefix}${db}-`), timezone)
+  return { ...ds, schema: EXPECTED.schema[db] }
+}
+
+/** The same for any database on the sample servers. */
+export async function createSyncedDatasource(
+  admin: Api,
+  conn: { type: string; host: string; port: number; database: string; username: string; password: string },
+  name: string,
+  timezone = 'UTC',
+): Promise<{ id: number; name: string }> {
   const res = await admin.post('/api/datasources', { name, ...conn, timezone })
   expect(res.status(), await res.text()).toBe(201)
   const ds = (await res.json()) as { id: number; name: string }
   const settled = await waitForSyncSettled(admin, ds.id)
   expect(settled.sync.status, `${name}: initial sync failed`).toBe('SUCCEEDED')
   await sampleDatasourceCreated(admin, ds.id)
-  return { id: ds.id, name: ds.name, schema: EXPECTED.schema[db] }
+  return { id: ds.id, name: ds.name }
 }
 
 /** Creates a single-table dataset via API and returns its full detail (with field IDs). */

@@ -98,18 +98,20 @@ export function moveTemplate(template: ReportTemplateDto, from: SampleDatasets, 
 
 // ---------- Expected values ----------
 
-function orders<T>(sql: string): T[] {
-  const table = `"${EXPECTED.schema.pg}"."sales_orders"`
-  const query = sql.replaceAll('{orders}', table)
+/** Rows of a query in sample-pg, with `{orders}` and `{regions}` for the two tables. */
+export function orders<T>(sql: string): T[] {
+  const query = sql
+    .replaceAll('{orders}', `"${EXPECTED.schema.pg}"."sales_orders"`)
+    .replaceAll('{regions}', `"${EXPECTED.schema.pg}"."regions"`)
   return JSON.parse(samplePgSql(`SELECT coalesce(json_agg(q)::jsonb, '[]') FROM (${query}) q`).join('')) as T[]
 }
 
 /** How a report shows it without a number format. */
-function shown(value: string | number | null): string {
+export function shown(value: string | number | boolean | null): string {
   return value === null ? '' : String(value)
 }
 
-function quoted(value: string): string {
+export function quoted(value: string): string {
   return `'${value.replaceAll("'", "''")}'`
 }
 
@@ -301,7 +303,7 @@ export async function renderReport(api: Api, id: number, parameters?: ReportPara
 /** The plain values of a result, without the number formats of the page. */
 export function resultTable(result: ReportResultDto): RenderedReportTable {
   return tableOf(result.rowCount, result.columnCount, result.cells.map((c) => ({
-    row: c.row, col: c.column, rowSpan: c.rowSpan ?? 1, colSpan: c.columnSpan ?? 1, text: shown(c.value as string | number | null),
+    row: c.row, col: c.column, rowSpan: c.rowSpan ?? 1, colSpan: c.columnSpan ?? 1, text: shown(c.value),
   })))
 }
 
