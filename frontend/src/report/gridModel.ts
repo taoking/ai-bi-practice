@@ -12,6 +12,7 @@ import type {
   ReportCell,
   ReportCellContent,
   ReportColumnWidth,
+  ReportFormulaContent,
   ReportNumberFormat,
   ReportParent,
   ReportTemplate,
@@ -19,6 +20,7 @@ import type {
 } from '../api/types'
 import { charCount } from '../views/datasources/validation'
 import { SUPPORTED_TEMPLATE_VERSION } from './compatibility'
+import { formulaReferences, replaceReferences, stripFormula } from './formula/parser'
 import { DEFAULT_DECIMAL_PLACES, DEFAULT_PERCENT_PLACES } from './styleLimits'
 import { formatTextParts, textPartsOf } from './textParts'
 
@@ -241,8 +243,21 @@ export function findCellById(template: ReportTemplate, id: string): ReportCell |
   return template.cells.find((c) => c && typeof c === 'object' && c.id === id)
 }
 
-/** Generates a unique `ReportItemId` matching `^[A-Za-z0-9_-]{1,64}$` not present in `existingIds`. */
-export function generateCellId(existingIds: ReadonlySet<string>): string {
+/** The stored text of a formula cell; `undefined` for all others. */
+export function formulaOf(cell: ReportCell | undefined): string | undefined {
+  const content = cell?.content as Partial<ReportFormulaContent> | null | undefined
+  return content?.type === 'FORMULA' && typeof content.expression === 'string' ? content.expression : undefined
+}
+
+/**
+ * Generates a unique `ReportItemId` matching `^[A-Za-z0-9_-]{1,64}$` for a new cell. Not one that a formula still
+ * refers to after its cell was removed, or the formula would silently use the new cell instead.
+ */
+export function generateCellId(template: ReportTemplate): string {
+  const existingIds = new Set(template.cells.map((c) => c.id))
+  for (const cell of template.cells) {
+    for (const { cellId } of formulaReferences(formulaOf(cell) ?? '')) existingIds.add(cellId)
+  }
   let seq = 1
   while (existingIds.has(`c-${seq}`)) {
     seq += 1
@@ -395,9 +410,8 @@ export function setTextCell(
         blockedReason: `非空格子数已达上限（最多 ${MAX_CELLS} 个）`,
       }
     }
-    const ids = new Set(next.cells.map((c) => c.id))
     const newCell: ReportCell = {
-      id: generateCellId(ids),
+      id: generateCellId(next),
       row: coord.row,
       column: coord.column,
       content: { type: 'TEXT', text },
@@ -699,6 +713,20 @@ export function expandArrow(cell: ReportCell): string {
   return cell.expand === 'RIGHT' ? '→' : ''
 }
 
+/** What a formula shows for a cell that is gone, as spreadsheets do. */
+export const LOST_REFERENCE = '#REF!'
+
+/** A formula for reading, e.g. `=C3 / D3 - 1`, with the places of the cells as they are now. */
+export function describeFormula(template: ReportTemplate, cell: ReportCell): string {
+  const expression = formulaOf(cell)
+  if (expression === undefined) return '公式'
+  if (stripFormula(expression) === '') return '（空公式）'
+  return `=${replaceReferences(expression, (cellId) => {
+    const target = findCellById(template, cellId)
+    return target ? cellLabel(target.row, target.column) : LOST_REFERENCE
+  })}`
+}
+
 /**
  * Default display label inside a designer grid cell. Extension point: #537 can pass a richer
  * `cellDisplayLabel` formatter with dataset field display names.
@@ -737,7 +765,7 @@ export function describeCellContent(cell: ReportCell, template?: ReportTemplate)
       return `${agg} · 字段 #${c.fieldId}`
     }
     case 'FORMULA':
-      return '公式'
+      return template ? describeFormula(template, cell) : '公式'
     default:
       return `[不支持的类型: ${content.type}]`
   }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Alignment and number format of the selected cell (PRD US-96, openapi.yaml `ReportCellStyle`). Only numbers use a
-// number format, so it is offered for bound cells only (`withNumberFormat`).
+// number format, so it is offered for bound cells and formulas only (`withNumberFormat`).
 import { computed } from 'vue'
 import { ElCheckbox, ElInputNumber, ElOption, ElSelect } from 'element-plus'
 import type { ReportCellStyle, ReportNumberFormat, ReportNumberFormatType, ReportTextAlign } from '../api/types'

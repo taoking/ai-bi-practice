@@ -6,7 +6,7 @@
 // Reuses `FilterControl.vue` (chart filter operator & typed value controls + candidate values),
 // `usePickerState` (`GRANTED_ONLY_NOTICE` for EDITOR with no granted datasets), and
 // `NotGrantedNotice` when a source's dataset returns 403 `DATASOURCE_NOT_GRANTED`.
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { ElButton, ElInput, ElMessageBox, ElOption, ElSelect } from 'element-plus'
 import type {
   Dataset,
@@ -39,6 +39,7 @@ import DateOffsetInput from './DateOffsetInput.vue'
 import { sortCellsByPosition } from './gridModel'
 import type { LinkToReview } from './linkReview'
 import { linksOf, linksOfSource, lostLinksText } from './lostLinks'
+import { lostReferencesOfSource, lostReferencesText } from './lostReferences'
 import type { TemplateParentAnalysis } from './parents'
 import ReportLinkField from './ReportLinkField.vue'
 import { linkProblem, neededLinks } from './sourceLinks'
@@ -75,6 +76,8 @@ const props = withDefaults(
 const fieldsLookup: DatasetFieldsLookup = (datasetId) => props.datasetsById.get(datasetId)?.fields
 
 const emit = defineEmits<{
+  /** `template` is about to be looked at for a question: put what is still being edited into it. */
+  'before-question': []
   'add-source': [payload: { name: string; datasetId: number }]
   'rename-source': [sourceId: string, name: string]
   'change-dataset': [sourceId: string, datasetId: number]
@@ -231,6 +234,8 @@ async function onChangeDataset(nextDatasetId: number): Promise<void> {
       parts.push(`清空引用该来源的绑定格 ${previewCoords}${suffix}`)
     }
     if (links.length > 0) parts.push(`删掉${lostLinksText(links)}`)
+    const references = lostReferencesOfSource(props.template, source.id)
+    if (references.length > 0) parts.push(lostReferencesText(references))
     try {
       await ElMessageBox.confirm(
         `切换数据集将${parts.join('，并')}。确定继续吗？`,
@@ -246,6 +251,8 @@ async function onChangeDataset(nextDatasetId: number): Promise<void> {
 
 async function onRemoveSource(source: ReportSource): Promise<void> {
   if (props.readonly) return
+  emit('before-question')
+  await nextTick()
   const usage = countCellsUsingSource(props.template, source.id)
   const links = linksOfSource(props.template, source.id)
   if (usage.count > 0 || links.length > 0) {
@@ -256,9 +263,11 @@ async function onRemoveSource(source: ReportSource): Promise<void> {
         ? `来源「${source.name}」正被格子 ${previewCoords}${suffix} 引用。删除该来源将同时清空这些绑定格，并把引用它们的父格改回自动。`
         : ''
     const linksText = links.length > 0 ? `${cellsText ? '还' : `删除来源「${source.name}」`}会删掉${lostLinksText(links)}。` : ''
+    const references = lostReferencesOfSource(props.template, source.id)
+    const formulasText = references.length > 0 ? `这样会${lostReferencesText(references)}。` : ''
     try {
       await ElMessageBox.confirm(
-        `${cellsText}${linksText}确定删除吗？`,
+        `${cellsText}${linksText}${formulasText}确定删除吗？`,
         '删除数据来源',
         { confirmButtonText: '确定删除', cancelButtonText: '取消', type: 'warning' },
       )

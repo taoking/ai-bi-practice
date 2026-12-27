@@ -1,11 +1,11 @@
 // Forward-compatibility check for loaded ReportTemplate payloads (架构 §3.7, openapi.yaml `ReportTemplate`).
-// When the backend is newer than this frontend (e.g. templateVersion > 1, future content.type
-// like FORMULA, fonts and borders),
+// When the backend is newer than this frontend (e.g. templateVersion > 1, a future content.type, fonts and borders),
 // the designer switches to read-only mode and disables saving so unknown fields are never lost.
 // What came in Sprint 2 is understood and checked level by level, an unknown field or value inside still
 // means read-only: parameters, text `parts`, filter `parameterId` and `dateOffset` (#565); `columnWidths`,
 // `upParent`, `rowSpan`, `columnSpan`, `style` and expanding `RIGHT` (#567). Sprint 3: several sources and their
-// `links` (#592).
+// `links` (#592), `FORMULA` cells (#593). A function this version does not know does not mean read-only: the text of a
+// formula is kept as it is unless it is edited.
 import type {
   Aggregation,
   FilterOperator,
@@ -60,6 +60,8 @@ const DETAIL_CONTENT_KEYS = new Set(['type', 'sourceId', 'fieldId', 'sorts'])
 const VALUE_CONTENT_KEYS = new Set(['type', 'sourceId', 'fieldId'])
 const AGGREGATE_CONTENT_KEYS = new Set(['type', 'sourceId', 'fieldId', 'aggregation'])
 
+const FORMULA_CONTENT_KEYS = new Set(['type', 'expression'])
+
 const SUPPORTED_EXPAND: ReadonlySet<string> = new Set<NonNullable<ReportCell['expand']>>(['DOWN', 'RIGHT'])
 const SUPPORTED_ALIGNS: ReadonlySet<string> = new Set<ReportTextAlign>(['LEFT', 'CENTER', 'RIGHT'])
 const SUPPORTED_NUMBER_FORMATS: ReadonlySet<string> = new Set<ReportNumberFormatType>([
@@ -69,7 +71,7 @@ const SUPPORTED_NUMBER_FORMATS: ReadonlySet<string> = new Set<ReportNumberFormat
   'PERCENT',
 ])
 const SUPPORTED_PARENT_MODES = new Set(['AUTO', 'NONE', 'CELL'])
-const SUPPORTED_CONTENT_TYPES = new Set(['TEXT', 'GROUP', 'DETAIL', 'VALUE', 'AGGREGATE'])
+const SUPPORTED_CONTENT_TYPES = new Set(['TEXT', 'GROUP', 'DETAIL', 'VALUE', 'AGGREGATE', 'FORMULA'])
 const SUPPORTED_PARAMETER_TYPES: ReadonlySet<string> = new Set<ReportParameterType>([
   'SINGLE_SELECT',
   'MULTI_SELECT',
@@ -425,6 +427,10 @@ function inspectContent(raw: unknown, scope: string, reasons: string[]): void {
       if (typeof raw.aggregation !== 'string' || !SUPPORTED_AGGREGATIONS.has(raw.aggregation)) {
         reasons.push(`${scope}包含不支持的汇总方式：${String(raw.aggregation)}`)
       }
+      break
+    case 'FORMULA':
+      collectUnknownKeys(raw, FORMULA_CONTENT_KEYS, `${scope}公式内容`, reasons)
+      if (typeof raw.expression !== 'string') reasons.push(`${scope}的公式无法识别`)
       break
   }
 }

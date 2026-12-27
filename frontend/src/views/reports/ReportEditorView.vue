@@ -9,10 +9,12 @@
 // - Side panels: `ReportSourcePanel` (dataset picker + filters + delete confirmation),
 //   `ReportParameterPanel` (report parameters, #565) and `ReportCellPanel` (content kind, bindings, expand, timeGrain,
 //   aggregation, detail sorts, alignment and number format, both parents + default parent hints from `report/parents.ts`).
+//   A formula (#593) is a draft of its own while it is edited (`useFormulaDraft`): it is finished before anything else
+//   happens, and one that cannot be read yet holds everything else up.
 // - Preserves read-only protection on unknown template syntax, unsaved leave guard, 409 conflict
 //   reload, save/preview race isolation, and in-place `DATASOURCE_NOT_GRANTED` notices.
 // - Publish / unpublish (#566) act on the saved report: with unsaved changes, publishing asks to save first.
-import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElInput, ElMessage, ElMessageBox, ElTag } from 'element-plus'
 import { getDataset, listDatasetFieldValues } from '../../api/endpoints/datasets'
@@ -82,12 +84,15 @@ import {
 } from '../../report/parameterOps'
 import type { ReportParameterValue } from '../../report/parameterValues'
 import { linkReviewLines, linksToReview, type LinkToReview } from '../../report/linkReview'
-import { lostLinks, lostLinksText, withoutLinks, type LostLink } from '../../report/lostLinks'
+import { lostLinks, lostLinksText, withoutLinks } from '../../report/lostLinks'
+import { lostReferences, lostReferencesText } from '../../report/lostReferences'
 import { analyzeTemplateParents } from '../../report/parents'
 import { getProblemAdvice, type ReportReasonAdvice } from '../../report/problemAdvice'
 import { classifyReportError, type ReportViewError } from '../../report/renderError'
 import ReportCellPanel from '../../report/ReportCellPanel.vue'
 import ReportDesignGrid from '../../report/ReportDesignGrid.vue'
+import { useAfterPress } from '../../report/afterPress'
+import ReportFormulaInput from '../../report/ReportFormulaInput.vue'
 import ReportParameterBar from '../../report/ReportParameterBar.vue'
 import ReportParameterPanel from '../../report/ReportParameterPanel.vue'
 import ReportPreviewPanel from '../../report/ReportPreviewPanel.vue'
@@ -110,6 +115,7 @@ import {
   updateCellExpand,
   updateCellParent,
   updateDetailSorts,
+  updateFormula,
   updateGroupOptions,
   updateSourceFilters,
   updateSourceName,
@@ -119,6 +125,7 @@ import {
   type ExpandOption,
   type SourceMutationResult,
 } from '../../report/templateOps'
+import { useFormulaDraft } from '../../report/useFormulaDraft'
 import { useReportParameters } from '../../report/useReportParameters'
 import { reportVisibilityLabel, reportVisibilityTagType } from '../../report/visibility'
 import { useAuthStore } from '../../stores/auth'
@@ -231,8 +238,85 @@ const dirty = computed(() => {
     return false
   }
   if (readonly.value) return false
+  if (formula.changed.value) return true
   return snapshotReportDraft(form.name, form.description, template.value) !== savedSnapshot.value
 })
+
+// ---- Formula being edited (#593) ----
+
+const gridRef = ref<InstanceType<typeof ReportDesignGrid> | null>(null)
+const formulaInputRef = ref<InstanceType<typeof ReportFormulaInput> | null>(null)
+const selectedCell = computed(() => findCellAt(template.value, selection.value.row, selection.value.column))
+const formula = useFormulaDraft({
+  template: () => template.value,
+  selectedCell: () => selectedCell.value,
+  disabled: () => editingDisabled.value,
+  commit: (expression) => void applyMutation(updateFormula(template.value, selection.value, expression)),
+})
+/** Said in the panel; while it is being edited, below the input. */
+const formulaProblem = computed(() => {
+  const { error, missing } = formula.check.value
+  return formula.editing.value ? undefined : (error ?? missing)?.message
+})
+/** For everything but the formula itself. */
+const controlsDisabled = computed(() => editingDisabled.value || formula.blocked.value)
+
+/** Before anything else happens. `false`: it cannot be read yet, the user has to correct or cancel it first. */
+function finishFormula(): boolean {
+  if (formula.finish()) return true
+  const { row, column } = selection.value
+  ElMessage.warning(`${cellLabel(row, column)} 的公式还没有写对，请先改好，或按 Esc 取消修改`)
+  formulaInputRef.value?.goToProblem()
+  return false
+}
+
+function canEditNow(): boolean {
+  return !editingDisabled.value && finishFormula()
+}
+
+async function editFormula(): Promise<void> {
+  formula.start()
+  await nextTick() // the input may only come now
+  formulaInputRef.value?.focusEnd()
+}
+
+/** With the keyboard: on to the grid again. */
+function onFormulaFinish(): void {
+  if (finishFormula()) gridRef.value?.focus()
+}
+
+function onFormulaCancel(): void {
+  formula.cancel()
+  gridRef.value?.focus()
+}
+
+/** Scrolling the grid to find a cell is still part of editing. */
+function isFormulaFocus(target: EventTarget | null): boolean {
+  return Boolean(gridRef.value?.hasInTable(target) || formulaInputRef.value?.isInput(target))
+}
+
+/** Not before the click is over: storing the formula removes messages above and below what is being clicked. */
+const finishLeftFormula = useAfterPress(() => {
+  // Still there when only the window lost the focus; there again when the click started another formula.
+  if (!isFormulaFocus(document.activeElement)) formula.finish()
+})
+
+/** When the focus goes elsewhere on the page. */
+function onGridFocusout({ relatedTarget }: FocusEvent): void {
+  if (!isFormulaFocus(relatedTarget)) finishLeftFormula()
+}
+
+function onPickCell(coord: CellCoord): void {
+  if (findCellAt(template.value, coord.row, coord.column)) {
+    void formulaInputRef.value?.insertPlace(cellLabel(coord.row, coord.column))
+  } else {
+    ElMessage.warning(`${cellLabel(coord.row, coord.column)} 是空格子，不能引用`)
+  }
+}
+
+function onSelectCell(coord: CellCoord): void {
+  if (finishFormula()) selectCell(coord)
+}
 
 const unsavedGuard = useUnsavedGuard({ dirty })
 
@@ -473,7 +557,7 @@ function refuseInexactNumbers(): boolean {
 }
 
 async function runPreview(): Promise<void> {
-  if (!canRunPreview.value || refuseInexactNumbers()) return
+  if (!canRunPreview.value || !finishFormula() || refuseInexactNumbers()) return
   previewVisible.value = true
   // The panel asks for what is missing; nothing is sent until then.
   if (!previewParams.prepareQuery()) return
@@ -587,6 +671,7 @@ function resetTransientState(): void {
   reviewLinks.value = []
   unsupportedReasons.value = []
   clearFieldErrors()
+  formula.cancel()
   resetPreviewState()
   setPublication(null)
   changingVisibility.value = false
@@ -716,24 +801,32 @@ onBeforeUnmount(() => {
 
 // ---- Template mutations ----
 
-/**
- * Links to a `GROUP` cell go together with it, so ask first (#592). Where a question comes before anyway, it names
- * them and passes the result without them.
- */
-function applyMutation(result: GridMutationResult, keepRange = false): void {
-  if (result.blockedReason) {
-    ElMessage.warning(result.blockedReason)
-    return
-  }
-  const lost = lostLinks(template.value, result.template)
-  if (lost.length > 0) void applyWithoutLinks(result, lost, keepRange)
-  else commitMutation(result, keepRange)
+interface MutationOptions {
+  keepRange?: boolean
+  /** The user was asked already, with `alsoLost` in the question. */
+  confirmed?: boolean
 }
 
-async function applyWithoutLinks(result: GridMutationResult, lost: LostLink[], keepRange: boolean): Promise<void> {
-  const message = `这样改会同时删掉${lostLinksText(lost)}。确定继续吗？`
-  if (!(await confirmForTemplate(message, '删除来源关联', '确定'))) return
-  commitMutation({ ...result, template: withoutLinks(result.template, lost) }, keepRange)
+/**
+ * Links to a `GROUP` cell go together with it (#592), and formulas lose what they refer to (#593), so ask first, once
+ * for both. Whether it was done.
+ */
+async function applyMutation(
+  result: GridMutationResult,
+  { keepRange = false, confirmed = false }: MutationOptions = {},
+): Promise<boolean> {
+  if (result.blockedReason) {
+    ElMessage.warning(result.blockedReason)
+    return false
+  }
+  const links = lostLinks(template.value, result.template)
+  if (!confirmed) {
+    const lost = alsoLost(result.template)
+    const title = links.length > 0 ? '删除来源关联' : '公式引用会失效'
+    if (lost !== '' && !(await confirmForTemplate(`这样改会同时${lost}。确定继续吗？`, title, '确定'))) return false
+  }
+  commitMutation({ ...result, template: withoutLinks(result.template, links) }, keepRange)
+  return true
 }
 
 function commitMutation(result: GridMutationResult, keepRange: boolean): void {
@@ -750,15 +843,16 @@ function commitMutation(result: GridMutationResult, keepRange: boolean): void {
   }
 }
 
+/** The source panel asks before it removes cells. */
 function applySourceMutation(result: SourceMutationResult): void {
-  applyMutation(result)
+  void applyMutation(result, { confirmed: true })
   if (!result.blockedReason && result.removedCellCoords.length > 0) {
     ElMessage.warning(`已同步清空引用该来源的 ${result.removedCellCoords.length} 个绑定格`)
   }
 }
 
 function onExtendSelection(coord: CellCoord): void {
-  rangeEnd.value = coord
+  if (finishFormula()) rangeEnd.value = coord
 }
 
 function cellNames(cells: readonly ReportCell[]): string {
@@ -777,85 +871,95 @@ async function confirmForTemplate(message: string, title: string, confirmButtonT
   return !disposed && !editingDisabled.value && template.value === current
 }
 
-function alsoLost(lost: readonly LostLink[]): string {
-  return lost.length > 0 ? `，并删掉${lostLinksText(lost)}` : ''
+/** What else goes with a change to `next`, for the question before it; empty when nothing does. */
+function alsoLost(next: ReportTemplate): string {
+  const links = lostLinks(template.value, next)
+  const references = lostReferences(template.value, next)
+  return [
+    ...(links.length > 0 ? [`删掉${lostLinksText(links)}`] : []),
+    ...(references.length > 0 ? [lostReferencesText(references)] : []),
+  ].join('，并')
+}
+
+/** At the end of a question that comes anyway. */
+function andAlsoLost(next: ReportTemplate): string {
+  const lost = alsoLost(next)
+  return lost && `，并${lost}`
 }
 
 async function onMergeCells(range: GridRange): Promise<void> {
-  if (editingDisabled.value) return
+  if (!canEditNow()) return
   const cleared = cellsClearedByMerge(template.value, range)
-  let result = mergeCells(template.value, range)
-  if (cleared.length > 0 && !result.blockedReason) {
-    const lost = lostLinks(template.value, result.template)
-    const message = `合并 ${rangeLabel(range)} 只保留左上角 ${cellLabel(range.top, range.left)} 的内容，将清空 ${cellNames(cleared)}${alsoLost(lost)}。确定合并吗？`
+  const result = mergeCells(template.value, range)
+  const asks = cleared.length > 0 && !result.blockedReason
+  if (asks) {
+    const message = `合并 ${rangeLabel(range)} 只保留左上角 ${cellLabel(range.top, range.left)} 的内容，将清空 ${cellNames(cleared)}${andAlsoLost(result.template)}。确定合并吗？`
     if (!(await confirmForTemplate(message, '合并单元格', '确定合并'))) return
-    result = { ...result, template: withoutLinks(result.template, lost) }
   }
-  applyMutation(result)
+  void applyMutation(result, { confirmed: asks })
 }
 
 function onSplitCells(range: GridRange): void {
-  if (editingDisabled.value) return
-  applyMutation(splitCells(template.value, range))
+  if (!canEditNow()) return
+  void applyMutation(splitCells(template.value, range))
 }
 
 function onSetColumnWidth(first: number, last: number, width: number | null): void {
-  if (editingDisabled.value) return
-  applyMutation(setColumnWidth(template.value, first, last, width, selection.value), true)
+  if (!canEditNow()) return
+  void applyMutation(setColumnWidth(template.value, first, last, width, selection.value), { keepRange: true })
 }
 
 function onEditText(coord: CellCoord, text: string): void {
-  if (editingDisabled.value) return
-  applyMutation(setTextCell(template.value, coord, text))
+  if (!canEditNow()) return
+  void applyMutation(setTextCell(template.value, coord, text))
 }
 
 async function onClearCells(range: GridRange): Promise<void> {
-  if (editingDisabled.value) return
+  if (!canEditNow()) return
   const filled = filledCells(template.value, range)
-  let result = clearRange(template.value, range)
-  if (filled.length > 1) {
-    const lost = lostLinks(template.value, result.template)
-    const message = `将清空 ${rangeLabel(range)} 里 ${cellNames(filled)} 的内容${alsoLost(lost)}。确定清空吗？`
+  const result = clearRange(template.value, range)
+  const asks = filled.length > 1
+  if (asks) {
+    const message = `将清空 ${rangeLabel(range)} 里 ${cellNames(filled)} 的内容${andAlsoLost(result.template)}。确定清空吗？`
     if (!(await confirmForTemplate(message, '清空单元格', '确定清空'))) return
-    result = { ...result, template: withoutLinks(result.template, lost) }
   }
-  applyMutation(result, true)
+  void applyMutation(result, { keepRange: true, confirmed: asks })
 }
 
 function onInsertRowAbove(row: number): void {
-  if (editingDisabled.value) return
-  applyMutation(insertRowAbove(template.value, row, selection.value))
+  if (!canEditNow()) return
+  void applyMutation(insertRowAbove(template.value, row, selection.value))
 }
 
 function onInsertRowBelow(row: number): void {
-  if (editingDisabled.value) return
-  applyMutation(insertRowBelow(template.value, row, selection.value))
+  if (!canEditNow()) return
+  void applyMutation(insertRowBelow(template.value, row, selection.value))
 }
 
 function onDeleteRow(row: number): void {
-  if (editingDisabled.value) return
-  applyMutation(deleteRow(template.value, row, selection.value))
+  if (!canEditNow()) return
+  void applyMutation(deleteRow(template.value, row, selection.value))
 }
 
 function onInsertColumnLeft(column: number): void {
-  if (editingDisabled.value) return
-  applyMutation(insertColumnLeft(template.value, column, selection.value))
+  if (!canEditNow()) return
+  void applyMutation(insertColumnLeft(template.value, column, selection.value))
 }
 
 function onInsertColumnRight(column: number): void {
-  if (editingDisabled.value) return
-  applyMutation(insertColumnRight(template.value, column, selection.value))
+  if (!canEditNow()) return
+  void applyMutation(insertColumnRight(template.value, column, selection.value))
 }
 
 function onDeleteColumn(column: number): void {
-  if (editingDisabled.value) return
-  applyMutation(deleteColumn(template.value, column, selection.value))
+  if (!canEditNow()) return
+  void applyMutation(deleteColumn(template.value, column, selection.value))
 }
 
 // ---- Source panel handlers ----
 
 function onAddSource(payload: { name: string; datasetId: number }): void {
-  if (editingDisabled.value) return
+  if (!canEditNow()) return
   const res = addSource(template.value, payload, selection.value)
   applySourceMutation(res)
   if (!res.blockedReason && datasetErrors.value.has(payload.datasetId)) {
@@ -864,12 +968,12 @@ function onAddSource(payload: { name: string; datasetId: number }): void {
 }
 
 function onRenameSource(sourceId: string, name: string): void {
-  if (editingDisabled.value) return
+  if (!canEditNow()) return
   applySourceMutation(updateSourceName(template.value, sourceId, name, selection.value))
 }
 
 function onChangeSourceDataset(sourceId: string, datasetId: number): void {
-  if (editingDisabled.value) return
+  if (!canEditNow()) return
   const res = changeSourceDataset(template.value, sourceId, datasetId, selection.value)
   applySourceMutation(res)
   if (!res.blockedReason && datasetErrors.value.has(datasetId)) {
@@ -878,46 +982,46 @@ function onChangeSourceDataset(sourceId: string, datasetId: number): void {
 }
 
 function onRemoveSource(sourceId: string): void {
-  if (editingDisabled.value) return
+  if (!canEditNow()) return
   applySourceMutation(removeSource(template.value, sourceId, selection.value))
 }
 
 function onSetSourceLink(sourceId: string, cellId: string, fieldId: number | null): void {
-  if (editingDisabled.value) return
-  applyMutation(setSourceLink(template.value, sourceId, cellId, fieldId, selection.value), true)
+  if (!canEditNow()) return
+  void applyMutation(setSourceLink(template.value, sourceId, cellId, fieldId, selection.value), { keepRange: true })
 }
 
 function onUpdateSourceFilters(sourceId: string, filters: ReportFilter[]): void {
-  if (editingDisabled.value) return
-  applyMutation(updateSourceFilters(template.value, sourceId, filters, selection.value))
+  if (!canEditNow()) return
+  void applyMutation(updateSourceFilters(template.value, sourceId, filters, selection.value))
 }
 
 // ---- Parameter panel handlers ----
 
 function applyParameterMutation(result: ParameterMutationResult): void {
-  applyMutation(result)
+  void applyMutation(result)
   if (!result.blockedReason && result.notice) ElMessage.warning(result.notice)
 }
 
 function onAddParameter(): void {
-  if (editingDisabled.value) return
+  if (!canEditNow()) return
   applyParameterMutation(addParameter(template.value, selection.value))
 }
 
 function onUpdateParameter(parameterId: string, patch: ParameterPatch): void {
-  if (editingDisabled.value) return
+  if (!canEditNow()) return
   applyParameterMutation(updateParameter(template.value, parameterId, patch, selection.value, fieldsLookup))
 }
 
 function onRemoveParameter(parameterId: string): void {
-  if (editingDisabled.value) return
+  if (!canEditNow()) return
   applyParameterMutation(removeParameter(template.value, parameterId, selection.value))
 }
 
 // ---- Cell panel handlers ----
 
-function onSetCellKind(kind: CellEditorKind): void {
-  if (editingDisabled.value) return
+async function onSetCellKind(kind: CellEditorKind): Promise<void> {
+  if (!canEditNow()) return
   const existing = findCellAt(template.value, selection.value.row, selection.value.column)
   const existingBound = existing && isBoundContent(existing.content) ? existing.content : undefined
   const preferredSource =
@@ -930,7 +1034,7 @@ function onSetCellKind(kind: CellEditorKind): void {
     : undefined
   const defaultField = existingField ?? defaultFieldFor(kind, sourceFields)
 
-  applyMutation(
+  const done = await applyMutation(
     setCellContentKind(
       template.value,
       selection.value,
@@ -938,29 +1042,30 @@ function onSetCellKind(kind: CellEditorKind): void {
       preferredSource && defaultField ? { sourceId: preferredSource.id, field: defaultField } : undefined,
     ),
   )
+  if (done && kind === 'FORMULA') await editFormula()
 }
 
 function onPanelEditText(text: string): void {
-  if (editingDisabled.value) return
-  applyMutation(updateTextCellValue(template.value, selection.value, text))
+  if (!canEditNow()) return
+  void applyMutation(updateTextCellValue(template.value, selection.value, text))
 }
 
 function onSetTextContent(content: ReportTextContent): void {
-  if (editingDisabled.value) return
-  applyMutation(setTextCellContent(template.value, selection.value, content))
+  if (!canEditNow()) return
+  void applyMutation(setTextCellContent(template.value, selection.value, content))
 }
 
 function onSetCellSource(sourceId: string): void {
-  if (editingDisabled.value) return
+  if (!canEditNow()) return
   const source = template.value.sources.find((s) => s.id === sourceId)
   const fields = source ? (datasetsById.value.get(source.datasetId)?.fields ?? []) : []
   const cell = findCellAt(template.value, selection.value.row, selection.value.column)
   const fallbackField = cell && isBoundContent(cell.content) ? defaultFieldFor(cell.content.type, fields) : undefined
-  applyMutation(updateBoundCellSource(template.value, selection.value, sourceId, fallbackField))
+  void applyMutation(updateBoundCellSource(template.value, selection.value, sourceId, fallbackField))
 }
 
 function onSetCellField(fieldId: number): void {
-  if (editingDisabled.value) return
+  if (!canEditNow()) return
   const cell = findCellAt(template.value, selection.value.row, selection.value.column)
   const bound = cell && isBoundContent(cell.content) ? cell.content : undefined
   const source = bound
@@ -969,41 +1074,41 @@ function onSetCellField(fieldId: number): void {
   const field = source
     ? datasetsById.value.get(source.datasetId)?.fields.find((f) => f.id === fieldId)
     : undefined
-  applyMutation(updateBoundCellField(template.value, selection.value, fieldId, field))
+  void applyMutation(updateBoundCellField(template.value, selection.value, fieldId, field))
 }
 
 function onSetCellExpand(expand: ExpandOption): void {
-  if (editingDisabled.value) return
-  applyMutation(updateCellExpand(template.value, selection.value, expand))
+  if (!canEditNow()) return
+  void applyMutation(updateCellExpand(template.value, selection.value, expand))
 }
 
 function onSetGroupOptions(patch: { timeGrain?: TimeGrain | null; direction?: SortDirection }): void {
-  if (editingDisabled.value) return
-  applyMutation(updateGroupOptions(template.value, selection.value, patch))
+  if (!canEditNow()) return
+  void applyMutation(updateGroupOptions(template.value, selection.value, patch))
 }
 
 function onSetAggregate(aggregation: Aggregation): void {
-  if (editingDisabled.value) return
-  applyMutation(updateAggregateOptions(template.value, selection.value, aggregation))
+  if (!canEditNow()) return
+  void applyMutation(updateAggregateOptions(template.value, selection.value, aggregation))
 }
 
 function onSetDetailSorts(sorts: ReportDetailSort[]): void {
-  if (editingDisabled.value) return
-  applyMutation(updateDetailSorts(template.value, selection.value, sorts))
+  if (!canEditNow()) return
+  void applyMutation(updateDetailSorts(template.value, selection.value, sorts))
 }
 
 function onSetParent(axis: ParentAxis, parent: ReportParent): void {
-  if (editingDisabled.value) return
-  applyMutation(updateCellParent(template.value, selection.value, axis, parent))
+  if (!canEditNow()) return
+  void applyMutation(updateCellParent(template.value, selection.value, axis, parent))
 }
 
 function onSetStyle(patch: CellStylePatch): void {
-  if (editingDisabled.value) return
-  applyMutation(updateCellStyle(template.value, selection.value, patch))
+  if (!canEditNow()) return
+  void applyMutation(updateCellStyle(template.value, selection.value, patch))
 }
 
 function locateCellById(cellId: string | undefined): void {
-  if (!cellId) return
+  if (!cellId || !finishFormula()) return
   const cell = findCellById(template.value, cellId)
   if (cell) selectCell({ row: cell.row, column: cell.column })
 }
@@ -1017,7 +1122,7 @@ function coordOfCellId(cellId: string | undefined): string | null {
 // ---- Save & navigation ----
 
 async function save(): Promise<void> {
-  if (!canSubmitSave.value || refuseInexactNumbers()) return
+  if (!canSubmitSave.value || !finishFormula() || refuseInexactNumbers()) return
   if (previewing.value) {
     previewSeq += 1
     previewController?.abort()
@@ -1467,16 +1572,21 @@ function openView(): void {
       >
         <div class="report-editor__main">
           <report-design-grid
+            ref="gridRef"
             :template="template"
             :selection="selection"
             :range-end="rangeEnd"
-            :readonly="editingDisabled"
+            :readonly="controlsDisabled"
+            :picking="formula.editing.value"
             :error-cell-ids="errorCellIds"
             :related-error-cell-ids="relatedErrorCellIds"
             :text-once-cell-ids="parentAnalysis.textOnceCellIds"
             :parent-analysis="parentAnalysis"
             :cell-display-label="formatGridCellLabel"
-            @select="selectCell"
+            @focusout="onGridFocusout"
+            @select="onSelectCell"
+            @pick="onPickCell"
+            @edit-formula="editFormula"
             @extend-selection="onExtendSelection"
             @merge-cells="onMergeCells"
             @split-cells="onSplitCells"
@@ -1489,7 +1599,24 @@ function openView(): void {
             @insert-column-left="onInsertColumnLeft"
             @insert-column-right="onInsertColumnRight"
             @delete-column="onDeleteColumn"
-          />
+          >
+            <template #formula>
+              <report-formula-input
+                :key="`${editorSessionKey}:${selectedCell?.id}`"
+                ref="formulaInputRef"
+                :text="formula.text.value"
+                :editing="formula.editing.value"
+                :check="formula.check.value"
+                :blocked="formula.blocked.value"
+                :readonly="editingDisabled"
+                @start="formula.start"
+                @update="formula.update"
+                @finish="onFormulaFinish"
+                @cancel="onFormulaCancel"
+                @leave="formula.finish"
+              />
+            </template>
+          </report-design-grid>
 
           <report-preview-panel
             v-if="previewVisible"
@@ -1526,7 +1653,7 @@ function openView(): void {
         <aside class="report-editor__side">
           <report-source-panel
             :template="template"
-            :readonly="editingDisabled"
+            :readonly="controlsDisabled"
             :parent-analysis="parentAnalysis"
             :datasets-by-id="datasetsById"
             :dataset-loading-ids="datasetLoadingIds"
@@ -1534,6 +1661,7 @@ function openView(): void {
             :dataset-errors="datasetErrors"
             :review-links="reviewLinks"
             :session-key="editorSessionKey"
+            @before-question="finishFormula"
             @add-source="onAddSource"
             @rename-source="onRenameSource"
             @change-dataset="onChangeSourceDataset"
@@ -1545,7 +1673,7 @@ function openView(): void {
 
           <report-parameter-panel
             :template="template"
-            :readonly="editingDisabled"
+            :readonly="controlsDisabled"
             :datasets-by-id="datasetsById"
             :dataset-loading-ids="datasetLoadingIds"
             :dataset-not-granted-ids="datasetNotGrantedIds"
@@ -1560,12 +1688,13 @@ function openView(): void {
           <report-cell-panel
             :template="template"
             :selection="selection"
-            :readonly="editingDisabled"
+            :readonly="controlsDisabled"
             :parent-analysis="parentAnalysis"
             :datasets-by-id="datasetsById"
             :dataset-not-granted-ids="datasetNotGrantedIds"
             :dataset-errors="datasetErrors"
             :review-links="reviewLinks"
+            :formula-problem="formulaProblem"
             @set-kind="onSetCellKind"
             @edit-text="onPanelEditText"
             @set-text-content="onSetTextContent"

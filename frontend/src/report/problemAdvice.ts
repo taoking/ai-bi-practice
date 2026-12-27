@@ -25,7 +25,7 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
   },
   INVALID_STRUCTURE: {
     label: '模板结构有误',
-    advice: '请检查来源名称、文字内容（不能含空字符）及格子必填项是否完整且格式正确。',
+    advice: '请检查来源名称、文字内容和公式（不能含空字符）及格子必填项是否完整且格式正确。',
   },
   DUPLICATE: {
     label: '存在重复配置',
@@ -121,8 +121,8 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
     advice: '合并格不能只占扩展块的一部分，请让合并范围包含整个块，或完全放在块里，或完全移到块外。',
   },
   PARENT_REQUIRED: {
-    label: '扩展块内的绑定格缺少父格',
-    advice: '该绑定格位于某个扩展块占的行（列）里，却不随它重复，请手动指定左父格（上父格），或移到这些行（列）以外。',
+    label: '扩展块内的格子缺少父格',
+    advice: '该绑定格或公式格位于某个扩展块占的行（列）里，却不随它重复，请手动指定左父格（上父格），或移到这些行（列）以外。',
   },
   BLOCKS_OVERLAP: {
     label: '扩展块占的行或列部分重叠',
