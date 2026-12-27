@@ -856,17 +856,22 @@ function snapshot(): EditorSnapshot {
   }
 }
 
+// IDs can come back with another meaning both in a new edit and when walking existing history.
+function switchTemplate(next: ReportTemplate): void {
+  if (clipboard && reusesDependency(template.value, next, clipboard.block)) clipboard.outdated = true
+  template.value = next
+}
+
 function commitMutation(result: GridMutationResult, keepRange: boolean, end: CellCoord | null = null): void {
   const before = snapshot()
   reviewLinks.value = linksToReview(reviewLinks.value, template.value, result.template)
-  template.value = result.template
+  switchTemplate(result.template)
   if (!keepRange) {
     selectCell(result.selection)
     rangeEnd.value = end
   }
   if (result.resetParents.length > 0) parentResetNotice.value = formatParentResetMessage(result.resetParents)
   if (result.headerRowsChange) ElMessage.warning(HEADER_ROWS_MESSAGES[result.headerRowsChange])
-  if (clipboard && reusesDependency(before.template, result.template, clipboard.block)) clipboard.outdated = true
   history.record(before, snapshot(), textInput)
   invalidateResults()
 }
@@ -889,7 +894,7 @@ function restore(direction: 'undo' | 'redo'): void {
   if (!canRenderGrid.value || !canEditNow()) return
   const state = history.move(direction)
   if (!state) return
-  template.value = state.template
+  switchTemplate(state.template)
   selection.value = state.selection
   rangeEnd.value = state.rangeEnd
   reviewLinks.value = state.reviewLinks

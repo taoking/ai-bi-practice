@@ -92,6 +92,20 @@ describe('copy and paste in the designer', () => {
     expect(reusesDependency(make(), make({ ...value, id: 'other' }), block)).toBe(false)
   })
 
+  it('detects restored external parent, linked source and parameter IDs, but remaps internal parents', () => {
+    const t = make(group, { ...value, leftParent: { mode: 'CELL', cellId: 'g' } }, {
+      id: 'text', ...a2, content: { type: 'TEXT', text: '', parts: [{ type: 'PARAMETER', parameterId: 'p1' }] },
+    })
+    t.parameters = [{ id: 'p1', name: '区域', type: 'SINGLE_SELECT', valueType: 'STRING', required: false }]
+    const child = copyCells(t, selectedRange(t, b1))
+    const both = copyCells(t, selectedRange(t, a1, b1))
+    const withoutGroup = { ...t, cells: t.cells.slice(1) }
+    expect(reusesDependency(withoutGroup, t, child)).toBe(true)
+    expect(reusesDependency(withoutGroup, t, both)).toBe(false)
+    expect(reusesDependency({ ...t, sources: [t.sources[0]] }, t, both)).toBe(true)
+    expect(reusesDependency({ ...t, parameters: [] }, t, copyCells(t, selectedRange(t, a2)))).toBe(true)
+  })
+
   it('resets a copied explicit parent deleted after copying', () => {
     const t = make(group, { ...value, leftParent: { mode: 'CELL', cellId: 'g' } })
     const { next, message } = paste(make(), a2, copyCells(t, selectedRange(t, b1)))
