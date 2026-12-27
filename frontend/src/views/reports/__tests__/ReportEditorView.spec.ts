@@ -1886,3 +1886,345 @@ describe('ReportEditorView: crosstabs, merged cells and formats (#567)', () => {
     expect(wrapper.get('[data-test="save-problem-advice"]').text()).toContain('C2 向右展开的块占 C 列，请把 C5 移到 C 列以外')
   })
 })
+
+describe('ReportEditorView: several sources and links (#592)', () => {
+  const samples = import.meta.glob<{ template: ReportTemplateDetail['template'] }>(
+    '../../../../../docs/03-设计/report-samples/valid/*.json',
+    { eager: true, import: 'default' },
+  )
+  const sample = (name: string) =>
+    structuredClone(Object.entries(samples).find(([path]) => path.endsWith(`/${name}.json`))![1].template)
+  const td = (coord: string) => wrapper.get(`td[data-coord="${coord}"]`)
+  async function openSample(name: string): Promise<void> {
+    api.getReportTemplate.mockResolvedValue(makeTemplateDetail({ template: sample(name) }))
+    await mountRoute('/reports/21/edit')
+  }
+  async function click(test: string): Promise<void> {
+    await wrapper.get(`[data-test="${test}"]`).trigger('click')
+    await flushPromises()
+  }
+  async function choose(test: string, value: unknown): Promise<void> {
+    findSelectByTestId(wrapper, test).vm.$emit('update:modelValue', value)
+    await flushPromises()
+  }
+  async function saved(): Promise<ReportTemplateDetail['template']> {
+    await click('save')
+    return api.updateReport.mock.calls.at(-1)![1].template
+  }
+  const isDirty = () => wrapper.find('[data-test="dirty-indicator"]').exists()
+
+  it.each(['links-two-levels-unmatched', 'links-side-by-side-blocks', 'links-cross-datasource', 'links-null-group'])(
+    'opens %s for editing and saves an unrelated edit without losing a link',
+    async (name) => {
+      await openSample(name)
+      expect(wrapper.find('[data-test="unsupported-template-notice"]').exists()).toBe(false)
+      expect(isDirty()).toBe(false)
+      await wrapper.get('input[data-test="report-name-input"]').setValue('改名')
+      const { sources } = await saved()
+      expect(sources).toEqual(sample(name).sources)
+      expect(sources.some((s) => s.links)).toBe(true)
+    },
+  )
+
+  it('a template with formulas stays read-only, its links are shown but cannot be changed', async () => {
+    await openSample('t3-multi-source')
+    expect(wrapper.find('[data-test="unsupported-template-notice"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-test="unsupported-reason"]').every((r) => r.text().includes('FORMULA'))).toBe(true)
+    expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-test="add-source-btn"]').attributes('disabled')).toBeDefined()
+    await wrapper.findAll('[data-test="source-item"]')[1].trigger('click')
+    expect(findSelectByTestId(wrapper, 'source-link-field').props('disabled')).toBe(true)
+  })
+
+  it('does not write links into a report with one source', async () => {
+    await mountRoute('/reports/21/edit')
+    await td('A1').trigger('click')
+    await wrapper.get('input[data-test="text-editor-input"]').setValue('新标题')
+    expect((await saved()).sources).toEqual([{ id: 's1', name: '订单', datasetId: 1, filters: [] }])
+  })
+
+  it('adds a second source, puts a cell of it next to a group and links it', async () => {
+    await mountRoute('/reports/21/edit') // A2 groups by 城市
+    await click('add-source-btn')
+    await choose('new-source-dataset-select', 1)
+    await wrapper.get('input[data-test="new-source-name-input"]').setValue('上月')
+    await click('confirm-add-source')
+
+    await td('D2').trigger('click')
+    await choose('cell-kind-select', 'AGGREGATE')
+    expect(wrapper.find('[data-test="cell-links"]').exists()).toBe(false)
+    await choose('cell-source-select', 's2')
+    expect(td('D2').get('[data-test="cell-text"]').text()).toBe('求和 · 金额')
+    expect(td('D2').get('[data-test="cell-source-badge"]').text()).toBe('上月')
+    expect(wrapper.get('[data-test="bound-cell-summary"]').text()).toBe('求和 · 金额（上月）')
+    const cellLinks = () => wrapper.get('[data-test="cell-links"]')
+    expect(cellLinks().get('[data-test="source-link-error"]').text()).toContain('D2 会跟着 A2 重复')
+    expect(wrapper.findAll('[data-test="source-item-warning"]')).toHaveLength(1)
+
+    cellLinks().getComponent({ name: 'ElSelect' }).vm.$emit('update:modelValue', 105)
+    await flushPromises()
+    expect(cellLinks().find('[data-test="source-link-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="source-item-warning"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="selected-coord"]').text()).toBe('D2')
+    const template = await saved()
+    expect(template.sources[1]).toEqual({ id: 's2', name: '上月', datasetId: 1, filters: [], links: [{ fieldId: 105, cellId: 'c-a2' }] })
+  })
+
+  it.each([
+    ['clearing it', async () => click('clear-cell')],
+    ['deleting its row', async () => click('delete-row')],
+    ['turning it into another cell', async () => choose('cell-kind-select', 'TEXT')],
+    ['giving it to the linked source', async () => choose('cell-source-select', 'prev')],
+  ])('asks before the links to a group go: %s', async (_, change) => {
+    await openSample('links-two-levels-unmatched')
+    await td('A2').trigger('click')
+    uiMock.confirm.mockRejectedValueOnce('cancel')
+    await change()
+    expect(uiMock.confirm.mock.calls[0][0]).toContain('这样改会同时删掉「上月」对上 A2 的关联')
+    expect(isDirty()).toBe(false)
+
+    await change()
+    expect(uiMock.confirm).toHaveBeenCalledTimes(2)
+    const links = (await saved()).sources[1].links ?? []
+    expect(links.map((l) => l.cellId)).not.toContain('c-a2')
+  })
+
+  it('names them in the question that comes anyway, and asks only once', async () => {
+    await openSample('links-two-levels-unmatched')
+    await td('A2').trigger('click')
+    await td('B2').trigger('click', { shiftKey: true })
+    await click('clear-cell')
+    expect(uiMock.confirm).toHaveBeenCalledOnce()
+    expect(uiMock.confirm.mock.calls[0][0]).toBe('将清空 A2:B2 里 A2、B2 的内容，并删掉「上月」对上 A2 的关联；「上月」对上 B2 的关联。确定清空吗？')
+    expect((await saved()).sources[1]).not.toHaveProperty('links')
+    wrapper.unmount()
+
+    uiMock.confirm.mockClear()
+    await openSample('links-two-levels-unmatched')
+    await td('A2').trigger('click')
+    await td('B2').trigger('click', { shiftKey: true })
+    await click('merge-cells')
+    expect(uiMock.confirm).toHaveBeenCalledOnce()
+    expect(uiMock.confirm.mock.calls[0][0]).toContain('将清空 B2，并删掉「上月」对上 B2 的关联。')
+    expect((await saved()).sources[1].links).toEqual([{ fieldId: 105, cellId: 'c-a2' }])
+  })
+
+  it('removes a source with its cells and all links to and from it after one question', async () => {
+    await openSample('links-two-levels-unmatched')
+    await click('remove-source-btn') // 本月, which has the groups
+    expect(uiMock.confirm).toHaveBeenCalledOnce()
+    const template = await saved()
+    expect(template.sources).toHaveLength(1)
+    expect(template.sources[0]).not.toHaveProperty('links')
+    expect(template.cells.filter((c) => c.content.type !== 'TEXT').map((c) => c.id)).toEqual(['c-d2', 'c-d3'])
+  })
+
+  it('shows the notices of the backend in the preview as they are: all of them, in order, as text', async () => {
+    const messages = [
+      '来源‘上月’有 4 组‘城市、品类’在表里没有对应的行：成都 / 存储、杭州 / 配件、空 / 服务、空 / 配件。合计格包含它们，按行相加的公式不包含。',
+      'A3 有几组只差大小写或首尾空格：East、east。来源‘订单’的数据只对上了其中一部分，可能都算在了一组上，请统一写法。',
+      '<b>以后才有的提示</b>',
+    ]
+    api.previewReport.mockResolvedValue(
+      makePreviewResult({
+        notices: ['UNMATCHED_GROUPS', 'SIMILAR_GROUPS', 'SOMETHING_NEW'].map((code, i) => ({ code, message: messages[i] })),
+      }),
+    )
+    await openSample('links-two-levels-unmatched')
+    await click('preview')
+    expect(wrapper.findAll('[data-test="preview-notice"]').map((n) => n.text())).toEqual(messages)
+    expect(wrapper.find('[data-test="preview-notices"] b').exists()).toBe(false)
+  })
+
+  // 1 订单 as above; 2 has other fields.
+  const REGIONS: Dataset = {
+    ...SALES_DATASET,
+    id: 2,
+    name: 'regions',
+    fields: [
+      { id: 201, columnName: 'code', displayName: '编码', dataType: 'STRING', role: 'DIMENSION', ordinal: 1, hidden: false },
+      { id: 202, columnName: 'region', displayName: '区域', dataType: 'STRING', role: 'DIMENSION', ordinal: 2, hidden: false },
+      { id: 203, columnName: 'target', displayName: '目标', dataType: 'DECIMAL', role: 'MEASURE', defaultAggregation: 'AVG', ordinal: 3, hidden: false },
+    ],
+  }
+  /** 本月 and 上月 with links to A2 城市 and B2 品类, and 区域表 of dataset 2. */
+  async function openWithRegions(readRegions: () => Promise<Dataset>, patch?: (t: ReportTemplateDetail['template']) => void): Promise<void> {
+    datasetApi.getDataset.mockImplementation((id: number) => (id === 2 ? readRegions() : Promise.resolve(SALES_DATASET)))
+    const template = sample('links-two-levels-unmatched')
+    template.sources.push({ id: 'r', name: '区域表', datasetId: 2, filters: [] })
+    patch?.(template)
+    api.getReportTemplate.mockResolvedValue(makeTemplateDetail({ template }))
+    await mountRoute('/reports/21/edit')
+  }
+  const groupByMonth = (t: ReportTemplateDetail['template']) => {
+    t.cells.find((c) => c.id === 'c-a2')!.content = { type: 'GROUP', sourceId: 'cur', fieldId: 102, timeGrain: 'MONTH', direction: 'DESC' }
+  }
+
+  it('leaves a cell alone while the fields of the other source are loading, and lets it go there afterwards', async () => {
+    let answer: (ds: Dataset) => void = () => {}
+    await openWithRegions(() => new Promise((resolve) => (answer = resolve)), groupByMonth)
+    await td('A2').trigger('click')
+    expect(wrapper.get('[data-test="cell-source-blocked"]').text()).toContain('正在加载「区域表」的字段')
+    await choose('cell-source-select', 'r')
+    expect(uiMock.warning).toHaveBeenCalledWith('「区域表」现在没有可以选的字段，暂时不能改成这个来源')
+    expect(uiMock.confirm).not.toHaveBeenCalled()
+    expect(isDirty()).toBe(false)
+    expect(findSelectByTestId(wrapper, 'cell-source-select').props('modelValue')).toBe('cur')
+    expect(findSelectByTestId(wrapper, 'group-time-grain-select').props('modelValue')).toBe('MONTH')
+
+    answer(REGIONS)
+    await flushPromises()
+    expect(wrapper.find('[data-test="cell-source-blocked"]').exists()).toBe(false)
+    await choose('cell-source-select', 'r')
+    const template = await saved()
+    expect(template.cells.find((c) => c.id === 'c-a2')!.content).toEqual({ type: 'GROUP', sourceId: 'r', fieldId: 201, direction: 'DESC' })
+  })
+
+  it('leaves a cell alone when the other source is not granted', async () => {
+    await openWithRegions(
+      () => Promise.reject(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: '没有数据源使用授权' })),
+      groupByMonth,
+    )
+    await td('A2').trigger('click')
+    expect(wrapper.get('[data-test="cell-source-blocked"]').text()).toContain('没有「区域表」的数据源使用授权')
+    await choose('cell-source-select', 'r')
+    expect(uiMock.warning).toHaveBeenCalledOnce()
+    expect(isDirty()).toBe(false)
+    expect(findSelectByTestId(wrapper, 'group-time-grain-select').props('modelValue')).toBe('MONTH')
+  })
+
+  it('starts a total with a measure of the other dataset, not with its first field', async () => {
+    await openWithRegions(() => Promise.resolve(REGIONS))
+    await td('C3').trigger('click')
+    await choose('cell-source-select', 'r')
+    expect(td('C3').get('[data-test="cell-text"]').text()).toBe('平均 · 目标')
+    const template = await saved()
+    expect(template.cells.find((c) => c.id === 'c-c3')!.content).toEqual({ type: 'AGGREGATE', sourceId: 'r', fieldId: 203, aggregation: 'AVG' })
+  })
+
+  const reviewTexts = () => wrapper.findAll('[data-test="link-review-item"]').map((i) => i.text())
+
+  it('keeps the links to a group that gets another field, and asks to check them without a question', async () => {
+    await openWithRegions(() => Promise.resolve(REGIONS))
+    await td('A2').trigger('click')
+    await choose('cell-field-select', 104)
+    expect(reviewTexts()).toEqual(['A2 现在按「区域」分组，请确认「上月」用「城市」对上是否还合适。'])
+    await choose('cell-field-select', 105) // back again
+    expect(reviewTexts()).toEqual([])
+
+    await choose('cell-source-select', 'r')
+    expect(reviewTexts()).toEqual(['A2 现在按「编码」分组，请确认「上月」用「城市」对上是否还合适。'])
+    await choose('cell-field-select', 202)
+    expect(reviewTexts()).toEqual(['A2 现在按「区域」分组，请确认「上月」用「城市」对上是否还合适。'])
+    expect(uiMock.confirm).not.toHaveBeenCalled()
+    expect((await saved()).sources[1].links).toEqual(sample('links-two-levels-unmatched').sources[1].links)
+  })
+
+  it('stops asking once the link is changed or the notice is closed', async () => {
+    await openWithRegions(() => Promise.resolve(REGIONS))
+    await td('A2').trigger('click')
+    await choose('cell-field-select', 101)
+    expect(reviewTexts()).toHaveLength(1)
+    await choose('source-link-field', 101)
+    expect(reviewTexts()).toEqual([])
+
+    await choose('cell-field-select', 104)
+    expect(reviewTexts()).toEqual(['A2 现在按「区域」分组，请确认「上月」用「订单号」对上是否还合适。'])
+    await wrapper.get('[data-test="link-review-notice"] .el-alert__close-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="link-review-notice"]').exists()).toBe(false)
+    await choose('group-direction-select', 'DESC') // nothing to do with it
+    expect(wrapper.find('[data-test="link-review-notice"]').exists()).toBe(false)
+  })
+
+  /** The notes next to the fields of the links, as `source/cell: text`, in a panel. */
+  const notesIn = (panel: string) =>
+    wrapper
+      .get(panel)
+      .findAll('[data-test="source-link"]')
+      .filter((f) => f.find('[data-test="source-link-review"]').exists())
+      .map((f) => `${f.attributes('data-link-source')}/${f.attributes('data-link-cell')}: ${f.get('[data-test="source-link-review"]').text()}`)
+  const CELL_PANEL = '[data-test="cell-inspector"]'
+  const SOURCE_LINKS = '[data-test="source-links"]'
+  async function openWithReview(): Promise<void> {
+    await openWithRegions(() => Promise.resolve(REGIONS))
+    await wrapper.findAll('[data-test="source-item"]')[1].trigger('click') // 上月, the one with the links
+    await td('A2').trigger('click')
+    await choose('cell-field-select', 104)
+    expect(reviewTexts()).toHaveLength(1)
+  }
+
+  it('asks at the field of the link too, in both panels, as long as the notice above is there', async () => {
+    const note = ['prev/c-a2: A2 换了字段，请确认用「城市」对上是否还合适。']
+    await openWithReview()
+    expect(notesIn(CELL_PANEL)).toEqual(note)
+    expect(notesIn(SOURCE_LINKS)).toEqual(note) // and nothing at B2, whose field is the same
+    await td('B2').trigger('click')
+    expect(notesIn(CELL_PANEL)).toEqual([])
+
+    await wrapper.get('[data-test="link-review-notice"] .el-alert__close-btn').trigger('click')
+    await flushPromises()
+    expect(notesIn(SOURCE_LINKS)).toEqual([])
+    await td('A2').trigger('click')
+    expect(notesIn(CELL_PANEL)).toEqual([])
+
+    await choose('cell-field-select', 105) // another change after the notice was closed
+    expect(notesIn(CELL_PANEL)).toHaveLength(1)
+    await choose('cell-field-select', 104) // back again
+    expect(reviewTexts()).toEqual([])
+    expect(notesIn(CELL_PANEL)).toEqual([])
+    expect(notesIn(SOURCE_LINKS)).toEqual([])
+  })
+
+  it('stops asking after a reload because of a conflict', async () => {
+    await openWithReview()
+    const conflict = new ApiError(409, { code: 'VERSION_CONFLICT', message: 'x' })
+    api.updateReport.mockRejectedValueOnce(conflict)
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(reviewTexts()).toHaveLength(1)
+
+    // The latest version groups by 区域 too: only the reset of the page takes the notice away.
+    const latest = sample('links-two-levels-unmatched')
+    latest.cells.find((c) => c.id === 'c-a2')!.content = { type: 'GROUP', sourceId: 'cur', fieldId: 104 }
+    api.getReportTemplate.mockResolvedValueOnce(makeTemplateDetail({ template: latest, version: 9 }))
+    const ui = useUiStore()
+    ui.openConflict(conflict)
+    await ui.conflict?.reload()
+    await flushPromises()
+    await td('A2').trigger('click')
+    expect(findSelectByTestId(wrapper, 'cell-field-select').props('modelValue')).toBe(104)
+    expect(reviewTexts()).toEqual([])
+    expect(wrapper.find('[data-test="source-link-review"]').exists()).toBe(false)
+  })
+
+  it('stops asking in another report', async () => {
+    await openWithReview()
+    // With the same IDs, as a copy of the report has.
+    const other = sample('links-two-levels-unmatched')
+    other.cells.find((c) => c.id === 'c-a2')!.content = { type: 'GROUP', sourceId: 'cur', fieldId: 104 }
+    api.getReportTemplate.mockResolvedValueOnce(makeTemplateDetail({ id: 22, name: '另一张', template: other }))
+    uiMock.confirm.mockResolvedValueOnce(true)
+    await router.push('/reports/22/edit')
+    await flushPromises()
+    expect((wrapper.get('input[data-test="report-name-input"]').element as HTMLInputElement).value).toBe('另一张')
+    await td('A2').trigger('click')
+    expect(wrapper.find('[data-test="source-link"]').exists()).toBe(true)
+    expect(reviewTexts()).toEqual([])
+    expect(wrapper.find('[data-test="source-link-review"]').exists()).toBe(false)
+  })
+
+  it.each([{}, 'x', [null]])('opens links it does not know read-only, with the sources and the grid: %j', async (links) => {
+    const template = sample('links-two-levels-unmatched')
+    template.sources[1].links = links as never
+    api.getReportTemplate.mockResolvedValue(makeTemplateDetail({ template }))
+    await mountRoute('/reports/21/edit')
+    expect(wrapper.get('[data-test="unsupported-reason"]').text()).toContain('来源关联')
+    expect(wrapper.findAll('[data-test="source-item"]')).toHaveLength(2)
+    for (const coord of ['A2', 'D2']) {
+      await td(coord).trigger('click')
+      expect(wrapper.find('[data-test="cell-links"]').exists()).toBe(true)
+    }
+    expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
+  })
+})

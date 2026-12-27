@@ -1,10 +1,11 @@
 // Forward-compatibility check for loaded ReportTemplate payloads (架构 §3.7, openapi.yaml `ReportTemplate`).
 // When the backend is newer than this frontend (e.g. templateVersion > 1, future content.type
-// like FORMULA, source links, fonts and borders),
+// like FORMULA, fonts and borders),
 // the designer switches to read-only mode and disables saving so unknown fields are never lost.
 // What came in Sprint 2 is understood and checked level by level, an unknown field or value inside still
 // means read-only: parameters, text `parts`, filter `parameterId` and `dateOffset` (#565); `columnWidths`,
-// `upParent`, `rowSpan`, `columnSpan`, `style` and expanding `RIGHT` (#567).
+// `upParent`, `rowSpan`, `columnSpan`, `style` and expanding `RIGHT` (#567). Sprint 3: several sources and their
+// `links` (#592).
 import type {
   Aggregation,
   FilterOperator,
@@ -19,6 +20,7 @@ import type {
 } from '../api/types'
 import { isUnsafeInteger } from '../utils/exactNumber'
 import { MAX_PARAMETERS, RELATIVE_PRESETS_BY_TYPE } from './parameterValues'
+import { MAX_SOURCE_LINKS, MAX_SOURCES } from './sourceLimits'
 import { MAX_COLUMN_WIDTH, MAX_NUMBER_DECIMALS, MIN_COLUMN_WIDTH } from './styleLimits'
 
 export const SUPPORTED_TEMPLATE_VERSION = 1
@@ -28,7 +30,8 @@ const PARAMETER_KEYS = new Set(['id', 'name', 'type', 'valueType', 'required', '
 const OPTION_SOURCE_KEYS = new Set(['datasetId', 'fieldId'])
 const FIXED_DEFAULT_KEYS = new Set(['mode', 'value'])
 const RELATIVE_DEFAULT_KEYS = new Set(['mode', 'preset'])
-const SOURCE_KEYS = new Set(['id', 'name', 'datasetId', 'filters'])
+const SOURCE_KEYS = new Set(['id', 'name', 'datasetId', 'filters', 'links'])
+const LINK_KEYS = new Set(['fieldId', 'cellId'])
 const FILTER_KEYS = new Set(['fieldId', 'operator', 'values', 'parameterId', 'dateOffset'])
 const DATE_OFFSET_KEYS = new Set(['unit', 'amount'])
 const COLUMN_WIDTH_KEYS = new Set(['column', 'width'])
@@ -286,6 +289,25 @@ function inspectSource(raw: unknown, index: number, reasons: string[]): void {
       raw.filters.forEach((f, i) => inspectFilter(f, `${scope}的筛选条件 #${i + 1}`, reasons))
     }
   }
+  if (raw.links !== undefined) inspectLinks(raw.links, scope, reasons)
+}
+
+function inspectLinks(raw: unknown, scope: string, reasons: string[]): void {
+  if (!Array.isArray(raw)) {
+    reasons.push(`${scope}的来源关联结构无法识别`)
+    return
+  }
+  if (raw.length > MAX_SOURCE_LINKS) {
+    reasons.push(`${scope}包含 ${raw.length} 条来源关联（当前版本最多支持 ${MAX_SOURCE_LINKS} 条）`)
+  }
+  raw.forEach((link: unknown, i) => {
+    const linkScope = `${scope}的来源关联 #${i + 1}`
+    if (!isPlainObject(link) || !Number.isInteger(link.fieldId) || typeof link.cellId !== 'string') {
+      reasons.push(`${linkScope}结构无法识别`)
+      return
+    }
+    collectUnknownKeys(link, LINK_KEYS, linkScope, reasons)
+  })
 }
 
 function isIntegerBetween(value: unknown, min: number, max: number): boolean {
@@ -468,8 +490,8 @@ export function inspectTemplateCompatibility(raw: unknown): TemplateCompatibilit
   if (!Array.isArray(raw.sources)) {
     reasons.push('模板来源列表结构无法识别')
   } else {
-    if (raw.sources.length > 1) {
-      reasons.push(`模板包含 ${raw.sources.length} 个数据来源（当前版本最多支持 1 个）`)
+    if (raw.sources.length > MAX_SOURCES) {
+      reasons.push(`模板包含 ${raw.sources.length} 个数据来源（当前版本最多支持 ${MAX_SOURCES} 个）`)
     }
     raw.sources.forEach((s, i) => inspectSource(s, i, reasons))
   }
