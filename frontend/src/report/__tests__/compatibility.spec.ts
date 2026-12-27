@@ -1,6 +1,6 @@
 // Forward-compatibility checks for loaded ReportTemplate objects (架构 §3.7, #536).
 import { describe, expect, it } from 'vitest'
-import type { ReportTemplate } from '../../api/types'
+import type { ReportFormulaContent, ReportTemplate } from '../../api/types'
 import { inspectTemplateCompatibility } from '../compatibility'
 import { canonicalizeTemplate, cloneTemplate } from '../gridModel'
 
@@ -9,8 +9,8 @@ const samples = import.meta.glob<{ requires?: string[]; template: ReportTemplate
   { eager: true, import: 'default' },
 )
 
-/** Values of `requires` in the samples the designer can edit; `FORMULA` comes with #593. */
-const EDITABLE_FEATURES: ReadonlySet<string> = new Set(['LINKS'])
+/** Values of `requires` in the samples the designer can edit. */
+const EDITABLE_FEATURES: ReadonlySet<string> = new Set(['LINKS', 'FORMULA'])
 
 function sampleNames(editable: boolean): string[] {
   return Object.entries(samples)
@@ -116,18 +116,18 @@ describe('inspectTemplateCompatibility (架构 §3.7)', () => {
     expect(res.reasons.some((r) => r.includes('page'))).toBe(true)
   })
 
-  it('rejects unrecognized cell content type (e.g. future FORMULA)', () => {
+  it('rejects unrecognized cell content type (e.g. a future PIVOT)', () => {
     const base = makeT1Template()
     const template = {
       ...base,
       cells: [
         ...base.cells,
-        { id: 'c-f3', row: 3, column: 6, content: { type: 'FORMULA', expression: 'C3 / D3' } },
+        { id: 'c-f3', row: 3, column: 6, content: { type: 'PIVOT', expression: 'C3 / D3' } },
       ],
     }
     const res = inspectTemplateCompatibility(template)
     expect(res.supported).toBe(false)
-    expect(res.reasons.some((r) => r.includes('FORMULA'))).toBe(true)
+    expect(res.reasons.some((r) => r.includes('PIVOT'))).toBe(true)
   })
 
   it('rejects future source / filter / content extra fields', () => {
@@ -248,14 +248,31 @@ describe('inspectTemplateCompatibility (架构 §3.7)', () => {
 })
 
 describe('several sources, links and formulas (#587)', () => {
-  it.each(sampleNames(false))('opens sample %s read-only', (name) => {
-    const { requires } = Object.entries(samples).find(([path]) => path.endsWith(`/${name}.json`))![1]
-    const res = inspectTemplateCompatibility(sampleTemplate(name))
+  it('there is no sample left that opens read-only', () => {
+    expect(sampleNames(false)).toEqual([])
+    expect(sampleNames(true)).toContain('t3-multi-source')
+    expect(sampleNames(true)).toContain('t4-monthly-page')
+  })
+
+  it.each([
+    ['a field this version does not know', { expression: '{c-c3} * 2', format: 'x' }, '公式内容包含未识别字段：format'],
+    ['a formula that is no text', { expression: { op: '+' } }, '公式无法识别'],
+    ['no formula', {}, '公式无法识别'],
+  ])('opens a formula cell with %s read-only (#593)', (_, content, reason) => {
+    const template = sampleTemplate('t4-monthly-page')
+    const cell = template.cells.find((c) => c.content.type === 'FORMULA')!
+    cell.content = { type: 'FORMULA', ...content } as unknown as ReportFormulaContent
+    const res = inspectTemplateCompatibility(template)
     expect(res.supported).toBe(false)
-    const reasons = res.reasons.join('\n')
-    expect(requires).toContain('FORMULA')
-    expect(reasons).toContain('不支持的格子类型：FORMULA')
-    expect(reasons).not.toMatch(/来源|links/)
+    expect(res.reasons).toHaveLength(1)
+    expect(res.reasons[0]).toContain(reason)
+  })
+
+  it('a function this version does not know does not lock the report: the text is kept as it is (#593)', () => {
+    const template = sampleTemplate('t4-monthly-page')
+    const cell = template.cells.find((c) => c.content.type === 'FORMULA')!
+    cell.content = { type: 'FORMULA', expression: 'MEDIAN({c-b3})' }
+    expect(inspectTemplateCompatibility(template)).toEqual({ supported: true, reasons: [] })
   })
 })
 

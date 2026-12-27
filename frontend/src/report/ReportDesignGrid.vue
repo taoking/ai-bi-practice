@@ -6,6 +6,8 @@
 // - Merging, splitting and clearing the selected cells, column widths (#567); a merged cell is one <td> at its top left corner;
 // - Row/column insert & delete buttons bounded by contract limits (1..200 rows, 1..50 cols);
 // - Lines from the parents of the selected cell to it (`parentAnalysis`, #592);
+// - While a formula is being edited (`picking`, #593), clicking a cell picks it instead of selecting it; the input itself
+//   comes in through the slot `formula`, in the place of the summary;
 // - Error highlighting by `cellId` (`errorCellIds`) and optional `cellDisplayLabel` hook for #537.
 // Never uses `v-html`: all text is rendered as plain text.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
@@ -52,6 +54,8 @@ const props = withDefaults(
     textOnceCellIds?: ReadonlySet<string>
     /** Draws the lines from the parents of the selected cell to it. */
     parentAnalysis?: TemplateParentAnalysis
+    /** Clicking a cell inserts it into the formula being edited: the selection stays, and so does the focus. */
+    picking?: boolean
     /** Optional formatter for cell display text (extension point for #537 field labels). */
     cellDisplayLabel?: (cell: ReportCell) => string
   }>(),
@@ -62,6 +66,7 @@ const props = withDefaults(
     relatedErrorCellIds: undefined,
     textOnceCellIds: undefined,
     parentAnalysis: undefined,
+    picking: false,
     cellDisplayLabel: undefined,
   },
 )
@@ -74,6 +79,9 @@ const emit = defineEmits<{
   'split-cells': [range: GridRange]
   /** For the columns from `first` to `last`; `null` for the default width. */
   'set-column-width': [first: number, last: number, width: number | null]
+  pick: [coord: CellCoord]
+  /** Of the selected cell. */
+  'edit-formula': []
   'edit-text': [coord: CellCoord, text: string]
   'clear-cells': [range: GridRange]
   'insert-row-above': [row: number]
@@ -125,6 +133,7 @@ function cellTextValue(cell: ReportCell | undefined): string {
 
 const selectedCell = computed(() => cellAt(props.selection.row, props.selection.column))
 const tableRef = ref<HTMLElement | null>(null)
+const scrollRef = ref<HTMLElement | null>(null)
 const selectedEdges = computed(() =>
   props.parentAnalysis ? parentEdges(selectedCell.value, props.parentAnalysis) : [],
 )
@@ -246,6 +255,12 @@ function isInlineTarget(row: number, column: number): boolean {
 async function startInlineEdit(row: number, column: number): Promise<void> {
   if (props.readonly) return
   const cell = cellAt(row, column)
+  if (props.picking) return
+  if (cellContentType(cell) === 'FORMULA') {
+    emit('select', { row, column })
+    emit('edit-formula')
+    return
+  }
   if (!isPlainTextOrEmpty(cell)) return
   emit('select', { row, column })
   inlineCancelled = false
@@ -331,6 +346,7 @@ function cellKindClass(cell: ReportCell | undefined): string | null {
   if (!cell) return null
   const type = cellContentType(cell)
   if (type === 'TEXT') return 'report-design-grid__cell--text'
+  if (type === 'FORMULA') return 'report-design-grid__cell--formula'
   if (type === 'GROUP' || type === 'DETAIL' || type === 'VALUE' || type === 'AGGREGATE') {
     return 'report-design-grid__cell--bound'
   }
@@ -348,6 +364,7 @@ function selectCoord(row: number, column: number): void {
 
 /** A cell alone in its row or column where there is one: the title over all columns is not in the way. */
 function selectHeader(kind: 'row' | 'column', index: number): void {
+  if (props.picking) return
   const { rowCount, columnCount } = props.template
   const current = kind === 'row' ? props.selection.column : props.selection.row
   const count = kind === 'row' ? columnCount : rowCount
@@ -371,6 +388,10 @@ function extendTo(row: number, column: number): void {
 let dragStart: CellCoord | null = null
 
 function onCellMousedown(event: MouseEvent, { row, column }: DesignGridSlot): void {
+  if (props.picking) {
+    event.preventDefault() // the focus stays in the formula
+    return
+  }
   dragStart = event.button === 0 && !event.shiftKey ? { row, column } : null
 }
 
@@ -397,6 +418,10 @@ onMounted(() => window.addEventListener('mouseup', endDrag))
 onBeforeUnmount(() => window.removeEventListener('mouseup', endDrag))
 
 function onCellClick(event: MouseEvent, { row, column }: DesignGridSlot): void {
+  if (props.picking) {
+    if (event.detail < 2) emit('pick', { row, column }) // once for a double click
+    return
+  }
   if (event.shiftKey) extendTo(row, column)
   else selectCoord(row, column)
 }
@@ -439,6 +464,9 @@ function onGridKeydown(event: KeyboardEvent): void {
       if (canEditSelectedAsText.value) {
         event.preventDefault()
         void startInlineEdit(row, column)
+      } else if (!props.readonly && cellContentType(selectedCell.value) === 'FORMULA') {
+        event.preventDefault()
+        emit('edit-formula')
       }
       break
     case 'Delete':
@@ -450,12 +478,18 @@ function onGridKeydown(event: KeyboardEvent): void {
       break
   }
 }
+
+defineExpose({
+  focus: () => scrollRef.value?.focus({ preventScroll: true }),
+  /** Whether it is the scrolling area of the grid, or something in it. */
+  hasInTable: (target: EventTarget | null) => target instanceof Node && Boolean(scrollRef.value?.contains(target)),
+})
 </script>
 
 <template>
   <div
     class="report-design-grid"
-    :class="{ 'report-design-grid--readonly': readonly }"
+    :class="{ 'report-design-grid--readonly': readonly, 'report-design-grid--picking': picking }"
     data-test="report-design-grid"
   >
     <div
@@ -606,17 +640,22 @@ function onGridKeydown(event: KeyboardEvent): void {
             {{ barValidationError }}
           </span>
         </template>
-        <span
+        <slot
           v-else
-          class="report-design-grid__bound-summary"
-          data-test="bound-cell-summary"
+          :name="cellContentType(selectedCell) === 'FORMULA' ? 'formula' : 'summary'"
         >
-          {{ fullCellText(selectedCell) }}
-        </span>
+          <span
+            class="report-design-grid__bound-summary"
+            data-test="bound-cell-summary"
+          >
+            {{ fullCellText(selectedCell) }}
+          </span>
+        </slot>
       </div>
     </div>
 
     <div
+      ref="scrollRef"
       class="report-design-grid__scroll"
       tabindex="0"
       data-test="grid-table-container"
@@ -816,6 +855,8 @@ function onGridKeydown(event: KeyboardEvent): void {
   display: flex;
   align-items: center;
   gap: 8px;
+  box-sizing: border-box;
+  min-height: 42px;
   padding: 6px 10px;
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 4px;
@@ -938,6 +979,14 @@ function onGridKeydown(event: KeyboardEvent): void {
 
 .report-design-grid--readonly .report-design-grid__cell {
   cursor: default;
+}
+
+.report-design-grid--picking .report-design-grid__cell {
+  cursor: crosshair;
+}
+
+.report-design-grid__cell--formula {
+  background: var(--el-color-success-light-9);
 }
 
 .report-design-grid__cell--bound {

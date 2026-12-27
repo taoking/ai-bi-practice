@@ -322,7 +322,7 @@ describe('ReportEditorView: unknown template syntax read-only mode (架构 §3.7
         page: { orientation: 'LANDSCAPE' },
         cells: [
           ...base.template.cells,
-          { id: 'c-f1', row: 1, column: 4, content: { type: 'FORMULA', expression: 'C3*2' } },
+          { id: 'c-f1', row: 1, column: 4, content: { type: 'PIVOT', expression: 'C3*2' } },
         ],
       } as unknown as ReportTemplateDetail['template'],
     })
@@ -331,9 +331,9 @@ describe('ReportEditorView: unknown template syntax read-only mode (架构 §3.7
 
     const notice = wrapper.get('[data-test="unsupported-template-notice"]')
     expect(notice.text()).toContain('page')
-    expect(notice.text()).toContain('FORMULA')
+    expect(notice.text()).toContain('PIVOT')
     expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.get('td[data-coord="D1"]').text()).toContain('公式')
+    expect(wrapper.get('td[data-coord="D1"]').text()).toContain('PIVOT')
   })
 })
 
@@ -1926,10 +1926,11 @@ describe('ReportEditorView: several sources and links (#592)', () => {
     },
   )
 
-  it('a template with formulas stays read-only, its links are shown but cannot be changed', async () => {
-    await openSample('t3-multi-source')
+  it('the links of a template that is read-only are shown but cannot be changed', async () => {
+    const template = { ...sample('t3-multi-source'), page: {} }
+    api.getReportTemplate.mockResolvedValue(makeTemplateDetail({ template }))
+    await mountRoute('/reports/21/edit')
     expect(wrapper.find('[data-test="unsupported-template-notice"]').exists()).toBe(true)
-    expect(wrapper.findAll('[data-test="unsupported-reason"]').every((r) => r.text().includes('FORMULA'))).toBe(true)
     expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('[data-test="add-source-btn"]').attributes('disabled')).toBeDefined()
     await wrapper.findAll('[data-test="source-item"]')[1].trigger('click')

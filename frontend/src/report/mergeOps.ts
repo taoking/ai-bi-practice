@@ -141,7 +141,7 @@ export function mergeCells(template: ReportTemplate, range: GridRange): GridMuta
     return { template, selection, resetParents: [], blockedReason: `非空格子数已达上限（最多 ${MAX_CELLS} 个）` }
   }
   const target: ReportCell = existing ?? {
-    id: generateCellId(new Set(template.cells.map((c) => c.id))),
+    id: generateCellId(template),
     ...selection,
     content: { type: 'TEXT', text: '' },
   }

@@ -39,6 +39,7 @@ import DateOffsetInput from './DateOffsetInput.vue'
 import { sortCellsByPosition } from './gridModel'
 import type { LinkToReview } from './linkReview'
 import { linksOf, linksOfSource, lostLinksText } from './lostLinks'
+import { lostReferencesOfSource, lostReferencesText } from './lostReferences'
 import type { TemplateParentAnalysis } from './parents'
 import ReportLinkField from './ReportLinkField.vue'
 import { linkProblem, neededLinks } from './sourceLinks'
@@ -231,6 +232,8 @@ async function onChangeDataset(nextDatasetId: number): Promise<void> {
       parts.push(`清空引用该来源的绑定格 ${previewCoords}${suffix}`)
     }
     if (links.length > 0) parts.push(`删掉${lostLinksText(links)}`)
+    const references = lostReferencesOfSource(props.template, source.id)
+    if (references.length > 0) parts.push(lostReferencesText(references))
     try {
       await ElMessageBox.confirm(
         `切换数据集将${parts.join('，并')}。确定继续吗？`,
@@ -256,9 +259,11 @@ async function onRemoveSource(source: ReportSource): Promise<void> {
         ? `来源「${source.name}」正被格子 ${previewCoords}${suffix} 引用。删除该来源将同时清空这些绑定格，并把引用它们的父格改回自动。`
         : ''
     const linksText = links.length > 0 ? `${cellsText ? '还' : `删除来源「${source.name}」`}会删掉${lostLinksText(links)}。` : ''
+    const references = lostReferencesOfSource(props.template, source.id)
+    const formulasText = references.length > 0 ? `这样会${lostReferencesText(references)}。` : ''
     try {
       await ElMessageBox.confirm(
-        `${cellsText}${linksText}确定删除吗？`,
+        `${cellsText}${linksText}${formulasText}确定删除吗？`,
         '删除数据来源',
         { confirmButtonText: '确定删除', cancelButtonText: '取消', type: 'warning' },
       )

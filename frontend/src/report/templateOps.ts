@@ -20,8 +20,10 @@ import {
   clearCell,
   clearCellsById,
   cloneTemplate,
+  describeFormula,
   expandArrow,
   findCellAt,
+  formulaOf,
   generateCellId,
   MAX_CELLS,
   replaceCell,
@@ -41,7 +43,7 @@ export const MAX_SOURCE_NAME_LENGTH = 64
 export const MAX_SOURCE_FILTERS = MAX_FILTERS
 export const MAX_DETAIL_SORTS = MAX_SORTS
 
-export type CellEditorKind = 'EMPTY' | 'TEXT' | 'GROUP' | 'DETAIL' | 'VALUE' | 'AGGREGATE'
+export type CellEditorKind = 'EMPTY' | 'TEXT' | 'GROUP' | 'DETAIL' | 'VALUE' | 'AGGREGATE' | 'FORMULA'
 export type ExpandOption = 'DOWN' | 'RIGHT' | 'NONE'
 
 export type DatasetFieldsLookup = (datasetId: number) => readonly DatasetField[] | undefined
@@ -355,6 +357,9 @@ function buildContentForKind(
   if (kind === 'TEXT') {
     return { content: existing?.content.type === 'TEXT' ? existing.content : { type: 'TEXT', text: '' } }
   }
+  if (kind === 'FORMULA') {
+    return { content: existing?.content.type === 'FORMULA' ? existing.content : { type: 'FORMULA', expression: '' } }
+  }
 
   // Reuse existing sourceId & fieldId when switching between binding kinds if compatible.
   let sourceId: string | undefined
@@ -436,6 +441,7 @@ function buildContentForKind(
  * Switches the cell at `coord` to `kind`.
  * - Switching to `EMPTY` clears the cell, see `clearCell`.
  * - Switching to `TEXT` creates/keeps a `TEXT` cell (allowing empty string `""` as a placeholder).
+ * - Switching to `FORMULA` starts with an empty formula, which the backend refuses until something is entered.
  * - Its place, merging, parents and style stay; explicit parents that no longer fit are reset, see `replaceCell`.
  */
 export function setCellContentKind(
@@ -464,7 +470,7 @@ export function setCellContentKind(
         blockedReason: `非空格子数已达上限（最多 ${MAX_CELLS} 个）`,
       }
     }
-    const id = generateCellId(new Set(next.cells.map((c) => c.id)))
+    const id = generateCellId(next)
     const newCell: ReportCell = {
       id,
       row: coord.row,
@@ -510,6 +516,13 @@ export function updateTextCellValue(
     next.cells.map((c) => (c.id === existing.id ? { ...c, content: { type: 'TEXT', text } } : c)),
   )
   return { template: next, selection: coord, resetParents: [] }
+}
+
+/** `expression` as it is stored, with `{cell ID}` for references (`checkFormulaInput`). */
+export function updateFormula(template: ReportTemplate, coord: CellCoord, expression: string): GridMutationResult {
+  const existing = findCellAt(template, coord.row, coord.column)
+  if (!existing || formulaOf(existing) === undefined) return { template, selection: coord, resetParents: [] }
+  return replaceCell(template, { ...existing, content: { type: 'FORMULA', expression } })
 }
 
 export function updateBoundCellField(
@@ -843,7 +856,7 @@ export function formatCellSummary(
       return `${agg} · ${fieldName}`
     }
     case 'FORMULA':
-      return '公式'
+      return describeFormula(template, cell)
     default:
       return `[不支持的类型: ${content.type}]`
   }

@@ -157,7 +157,7 @@ describe('classifyReportError (架构 §3.7, openapi.yaml `renderReport`)', () =
         details: { limit: 'RESULT_TEXT_LENGTH', max: 10000000 },
       }),
     )
-    expect(resultTextLength?.limitDetail).toBe('插入参数的文字合计过长（最多 10000000 个字符）')
+    expect(resultTextLength?.limitDetail).toBe('插入参数的文字和结果是文字的公式合计过长（最多 10000000 个字符）')
 
     const redacted = classifyReportError(
       new ApiError(422, { code: 'REPORT_TOO_LARGE', message: '数据太多，请缩小参数范围' }),

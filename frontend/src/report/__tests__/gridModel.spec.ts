@@ -28,6 +28,8 @@ import {
   setTextCell,
   snapshotReportDraft,
 } from '../gridModel'
+import { mergeCells } from '../mergeOps'
+import { setCellContentKind } from '../templateOps'
 
 /** T1-like template with explicit CELL leftParent references (`D4`, `E4` -> `A3`; `C3` -> `B3`). */
 function makeT1LikeTemplate(): ReportTemplate {
@@ -93,10 +95,24 @@ describe('coordinate labels and IDs', () => {
   })
 
   it('generateCellId produces unique ReportItemId values matching contract pattern', () => {
-    const existing = new Set(['c-1', 'c-2'])
-    const id = generateCellId(existing)
+    const template = createEmptyTemplate(4, 4)
+    template.cells = ['c-1', 'c-2'].map((id, i) => ({ id, row: 1, column: i + 1, content: { type: 'TEXT', text: '' } }))
+    const id = generateCellId(template)
     expect(id).toBe('c-3')
     expect(REPORT_ITEM_ID_PATTERN.test(id)).toBe(true)
+  })
+
+  it('a new cell does not get the ID of a removed one that a formula still refers to (#593)', () => {
+    const template = createEmptyTemplate(4, 4)
+    template.cells = [
+      { id: 'c-1', row: 1, column: 1, content: { type: 'FORMULA', expression: '{c-2} + 1 & "{c-3}"' } },
+    ]
+    // The one inside the text is no reference.
+    expect(generateCellId(template)).toBe('c-3')
+    expect(setTextCell(template, { row: 2, column: 2 }, 'x').template.cells[1].id).toBe('c-3')
+    expect(setCellContentKind(template, { row: 2, column: 2 }, 'TEXT').template.cells[1].id).toBe('c-3')
+    const merged = mergeCells(template, { top: 2, left: 2, bottom: 3, right: 3 }).template
+    expect(merged.cells[1].id).toBe('c-3')
   })
 })
 

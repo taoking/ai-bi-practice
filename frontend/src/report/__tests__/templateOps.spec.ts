@@ -211,7 +211,13 @@ describe('templateOps: cell bindings, detail sorts, expand, leftParent and displ
     expect(isBoundContent(cell.content)).toBe(false)
     expect(cellTypeLabel(cell.content)).toBe('公式格')
     expect(describeCellContent(cell)).toBe('公式')
-    expect(formatCellSummary(createEmptyTemplate(5, 5), cell, lookup)).toBe('公式')
+    const template = { ...createEmptyTemplate(5, 5), cells: [cell] }
+    expect(formatCellSummary(template, cell, lookup)).toBe('=#REF! * 2')
+    template.cells.push({ id: 'c-c3', row: 4, column: 27, content: { type: 'TEXT', text: '' } })
+    expect(formatCellSummary(template, cell, lookup)).toBe('=AA4 * 2')
+    expect(describeCellContent(cell, template)).toBe('=AA4 * 2')
+    cell.content = { type: 'FORMULA', expression: ' \n' }
+    expect(formatCellSummary(template, cell, lookup)).toBe('（空公式）')
   })
 
   it('resets dependent CELL leftParents when changing an expanding cell to non-expanding or toggling expand to NONE', () => {

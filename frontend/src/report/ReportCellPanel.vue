@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // Cell binding, style and parent inspector panel (PRD US-96, CR-008 §3.4, 架构 §3.7, #537, #567).
-// Allows switching the selected cell among EMPTY / TEXT / GROUP / DETAIL / VALUE / AGGREGATE,
+// Allows switching the selected cell among EMPTY / TEXT / GROUP / DETAIL / VALUE / AGGREGATE / FORMULA,
 // configuring source, field, expand direction, GROUP timeGrain & direction, AGGREGATE function,
 // DETAIL sorts (1..3 keys), alignment and number format, and both parents (ReportParentEditor.vue). For a GROUP cell
 // and for cells that repeat with one of another source: the links between the sources (#592, ReportLinkField.vue).
+// A formula is written in the bar above the grid (#593, ReportFormulaInput.vue); here is what can be written.
 import { computed } from 'vue'
 import { ElButton, ElInput, ElOption, ElSelect } from 'element-plus'
 import type {
@@ -71,6 +72,8 @@ const props = defineProps<{
   datasetErrors: ReadonlyMap<number, ReportViewError>
   /** Links to check because their group got another field. */
   reviewLinks?: readonly LinkToReview[]
+  /** What is wrong with the formula of the selected cell. */
+  formulaProblem?: string
 }>()
 
 const emit = defineEmits<{
@@ -105,7 +108,7 @@ const currentKind = computed<CellEditorKind | 'UNKNOWN'>(() => {
   const cell = selectedCell.value
   if (!cell) return 'EMPTY'
   const t = (cell.content as { type?: unknown } | null | undefined)?.type
-  if (t === 'TEXT' || t === 'GROUP' || t === 'DETAIL' || t === 'VALUE' || t === 'AGGREGATE') {
+  if (t === 'TEXT' || t === 'GROUP' || t === 'DETAIL' || t === 'VALUE' || t === 'AGGREGATE' || t === 'FORMULA') {
     return t
   }
   return 'UNKNOWN'
@@ -135,6 +138,21 @@ const KIND_OPTIONS: ReadonlyArray<{ value: CellEditorKind; label: string; bindin
   { value: 'DETAIL', label: '明细格（DETAIL）', binding: true },
   { value: 'VALUE', label: '取值格（VALUE）', binding: true },
   { value: 'AGGREGATE', label: '汇总格（AGGREGATE）', binding: true },
+  { value: 'FORMULA', label: '公式格（FORMULA）', binding: false },
+]
+
+/** openapi.yaml `ReportFormulaContent`. */
+const FORMULA_USAGE: ReadonlyArray<{ usage: string; meaning: string }> = [
+  { usage: 'C4', meaning: '与当前格对应的那一份 C4' },
+  { usage: 'SUM(C4)', meaning: '当前范围内各份 C4 的合计；另有 AVG、COUNT、MIN、MAX' },
+  { usage: 'SUM(C4, ALL)', meaning: '整张表的各份 C4' },
+  { usage: 'PREV_PERIOD(C4)', meaning: '上一期的 C4；PREV_PERIOD(C4, 12) 是往前第 12 期' },
+  { usage: 'PREV_ROW(C4)', meaning: '显示顺序里上一份 C4' },
+  { usage: 'RUNNING(C4)', meaning: '从第一份累计到当前' },
+  { usage: 'IF(C4 > 0, C4, 0)', meaning: '条件成立时取第二个参数，否则取第三个' },
+  { usage: 'IFNULL(C4, 0)', meaning: '为空时用第二个参数代替；ISNULL(C4) 判断是不是空' },
+  { usage: 'ROUND(C4, 2)', meaning: '四舍五入到几位小数；ABS(C4) 是绝对值' },
+  { usage: '+ - * /　= <> < > <= >=', meaning: '四则运算和比较；文字写在双引号里' },
 ]
 
 // ---- Bound cell details ----
@@ -491,6 +509,35 @@ function formatFieldOptionLabel(field: DatasetField): string {
       </el-select>
     </div>
 
+    <div
+      v-else-if="currentKind === 'FORMULA'"
+      class="cell-panel__group"
+      data-test="formula-config"
+    >
+      <p
+        v-if="formulaProblem"
+        class="cell-panel__error"
+        data-test="formula-problem"
+      >
+        {{ formulaProblem }}
+      </p>
+      <p class="cell-panel__hint">
+        在表格上方的公式栏里编辑。两个方向都展开时，PREV_PERIOD、PREV_ROW、RUNNING 要写明沿哪个格子，如 RUNNING(C4, A4)。
+      </p>
+      <details class="cell-panel__usage">
+        <summary>可以用的写法</summary>
+        <dl class="cell-panel__usage-list">
+          <template
+            v-for="item in FORMULA_USAGE"
+            :key="item.usage"
+          >
+            <dt>{{ item.usage }}</dt>
+            <dd>{{ item.meaning }}</dd>
+          </template>
+        </dl>
+      </details>
+    </div>
+
     <!-- Bound content editor -->
     <div
       v-else-if="boundContent"
@@ -805,7 +852,7 @@ function formatFieldOptionLabel(field: DatasetField): string {
       <report-cell-style-editor
         class="cell-panel__group"
         :cell-style="selectedCell.style"
-        :with-number-format="boundContent !== undefined"
+        :with-number-format="boundContent !== undefined || currentKind === 'FORMULA'"
         :readonly="readonly"
         @change="(patch) => emit('set-style', patch)"
       />
@@ -908,6 +955,29 @@ function formatFieldOptionLabel(field: DatasetField): string {
   margin: 0;
   font-size: 12px;
   line-height: 1.5;
+  color: var(--el-text-color-secondary);
+}
+
+.cell-panel__usage {
+  font-size: 12px;
+}
+
+.cell-panel__usage > summary {
+  color: var(--el-color-primary);
+  cursor: pointer;
+}
+
+.cell-panel__usage-list {
+  margin: 6px 0 0;
+  line-height: 1.5;
+}
+
+.cell-panel__usage-list > dt {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.cell-panel__usage-list > dd {
+  margin: 0 0 4px;
   color: var(--el-text-color-secondary);
 }
 
