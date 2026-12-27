@@ -34,14 +34,14 @@ public final class Templates {
     static final JsonMapper JSON = JsonMapper.builder().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
     private static final Path SAMPLES = Path.of("..", "docs", "03-设计", "report-samples");
 
-    private static final int SPRINT = 3;
+    private static final int SPRINT = 4;
     private static final Set<Feature> IMPLEMENTED = EnumSet.of(Feature.LINKS, Feature.FORMULA);
 
     private Templates() {
     }
 
     /** What a sample may name in {@code requires}. */
-    public enum Feature { LINKS, FORMULA }
+    public enum Feature { LINKS, FORMULA, PAGE, STYLE }
 
     public record Sample(String name, int availableFrom, Set<Feature> requires, JsonNode expect, ObjectNode template) {
 
@@ -89,6 +89,11 @@ public final class Templates {
     /** {@code formulas.json}: the syntax of formulas, shared with the frontend. */
     public static JsonNode formulas() {
         return JSON.readTree(SAMPLES.resolve("formulas.json").toFile());
+    }
+
+    /** {@code wizard.json}: the templates that the wizards of the design page create, shared with the frontend. */
+    public static JsonNode wizard() {
+        return JSON.readTree(SAMPLES.resolve("wizard.json").toFile());
     }
 
     public static ObjectNode json(String singleQuoted) {

@@ -377,9 +377,14 @@ class QueryServiceTest {
                 new QueryContext(7, Role.EDITOR, QueryEntry.FIELD_VALUES));
         service.listFieldValues(FieldValuesQuery.dashboardFilter(DATASET, 102L, null),
                 new QueryContext(7, Role.VIEWER, QueryEntry.DASHBOARD_FILTER_VALUES, null, 401L));
+        when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
+                .thenReturn(new ExecutionResult(List.of(List.of("华东", "100.00")), false));
+        service.run(ChartQuery.export(barSpec), new QueryContext(7, Role.VIEWER, QueryEntry.CHART_EXPORT, 301L, null));
+        service.run(ChartQuery.dashboardExport(barSpec, List.of()),
+                new QueryContext(7, Role.VIEWER, QueryEntry.DASHBOARD_CHART_EXPORT, 301L, 401L));
 
         List<String> executed = output.getAll().lines().filter(l -> l.contains("query.executed")).toList();
-        assertThat(executed).hasSize(7);
+        assertThat(executed).hasSize(9);
         String tail = "paramCount=0 sqlLength=" + renderedSql.sql().length()
                 + " sqlSha256=" + expectedSha256(renderedSql.sql());
         assertThat(executed.get(0)).contains("entry=CHART_PREVIEW datasourceId=42 sourceKind=SQL"
@@ -396,6 +401,10 @@ class QueryServiceTest {
                 + " datasetId=99 chartId=- dashboardId=-", tail);
         assertThat(executed.get(6)).contains("entry=DASHBOARD_FILTER_VALUES datasourceId=42 sourceKind=SQL"
                 + " datasetId=99 chartId=- dashboardId=401", tail);
+        assertThat(executed.get(7)).contains("entry=CHART_EXPORT datasourceId=42 sourceKind=SQL"
+                + " datasetId=99 chartId=301 dashboardId=-", tail);
+        assertThat(executed.get(8)).contains("entry=DASHBOARD_CHART_EXPORT datasourceId=42 sourceKind=SQL"
+                + " datasetId=99 chartId=301 dashboardId=401", tail);
         assertThat(output.getAll()).doesNotContain("sql=", "SELECT", "sales_orders", sentinel);
     }
 
@@ -795,8 +804,8 @@ class QueryServiceTest {
                 "SELECT pg_sleep(1) AS s FROM \"sample\".\"sales_orders\" WHERE s = '" + SECRET_VALUE + "'",
                 "SELECT s -- " + SECRET_VALUE + "\nFROM \"sample\".\"sales_orders\"");
         List<QueryEntry> entries = List.of(QueryEntry.CHART_PREVIEW, QueryEntry.CHART_DATA,
-                QueryEntry.DASHBOARD_CHART_DATA, QueryEntry.DATASET_PREVIEW, QueryEntry.FIELD_VALUES,
-                QueryEntry.DASHBOARD_FILTER_VALUES);
+                QueryEntry.DASHBOARD_CHART_DATA, QueryEntry.CHART_EXPORT, QueryEntry.DASHBOARD_CHART_EXPORT,
+                QueryEntry.DATASET_PREVIEW, QueryEntry.FIELD_VALUES, QueryEntry.DASHBOARD_FILTER_VALUES);
         return rejected.stream().flatMap(sql -> entries.stream().map(entry -> Arguments.of(entry, sql)));
     }
 
@@ -839,6 +848,8 @@ class QueryServiceTest {
             case CHART_PREVIEW -> service.run(ChartQuery.preview(spec), ctx);
             case CHART_DATA -> service.run(ChartQuery.data(spec), ctx);
             case DASHBOARD_CHART_DATA -> service.run(ChartQuery.dashboardData(spec, List.of()), ctx);
+            case CHART_EXPORT -> service.run(ChartQuery.export(spec), ctx);
+            case DASHBOARD_CHART_EXPORT -> service.run(ChartQuery.dashboardExport(spec, List.of()), ctx);
             case DATASET_PREVIEW -> service.run(DATASET_PREVIEW, ctx);
             case FIELD_VALUES -> service.listFieldValues(FieldValuesQuery.dataset(DATASET, 101, null), ctx);
             case DASHBOARD_FILTER_VALUES ->
@@ -931,7 +942,8 @@ class QueryServiceTest {
     }
 
     @ParameterizedTest
-    @org.junit.jupiter.params.provider.EnumSource(value = QueryEntry.class, names = {"CHART_PREVIEW", "CHART_DATA", "DASHBOARD_CHART_DATA"})
+    @org.junit.jupiter.params.provider.EnumSource(value = QueryEntry.class, names = {"CHART_PREVIEW", "CHART_DATA", "DASHBOARD_CHART_DATA",
+            "CHART_EXPORT", "DASHBOARD_CHART_EXPORT"})
     void chartQueryPassesPolicyOnceAndRenamesSeriesColumnToS0(QueryEntry entry) {
         when(datasets.find(DATASET)).thenReturn(Optional.of(ORDERS_DATASET));
         when(executor.execute(any(), any(), any(), anyInt(), any(), any(), any()))
@@ -949,7 +961,8 @@ class QueryServiceTest {
     }
 
     static Stream<Arguments> chartEntriesAndMissingObjectCodes() {
-        return Stream.of(QueryEntry.CHART_PREVIEW, QueryEntry.CHART_DATA, QueryEntry.DASHBOARD_CHART_DATA)
+        return Stream.of(QueryEntry.CHART_PREVIEW, QueryEntry.CHART_DATA, QueryEntry.DASHBOARD_CHART_DATA,
+                        QueryEntry.CHART_EXPORT, QueryEntry.DASHBOARD_CHART_EXPORT)
                 .flatMap(entry -> Stream.of("42P01", "42703", "1146", "1054").map(code -> Arguments.of(entry, code)));
     }
 

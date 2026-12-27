@@ -192,6 +192,10 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
     label: '这些值不能逐行相加',
     advice: '去重计数、平均、最大、最小、占比逐行相加会算错，请改用汇总格直接从数据里算。相加减的两边可能有一边没有数据时，请把没有数据的当作 0，如 IFNULL(C3, 0) - IFNULL(D3, 0)。',
   },
+  HEADER_ROWS_INVALID: {
+    label: '重复的表头行不能用',
+    advice: '这几行里有会向下展开的行，或有合并格一部分在外面。换成上面固定的几行，或拆分合并格。',
+  },
 }
 
 export const REPORT_DATA_INVALID_REASON_ADVICE: Readonly<

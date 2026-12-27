@@ -14,9 +14,17 @@ import java.util.List;
 import org.aibi.common.type.DataType;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.report.render.ReportResult.Cell;
+import org.aibi.report.render.ReportResult.HeaderRows;
+import org.aibi.report.render.ReportResult.Margins;
+import org.aibi.report.render.ReportResult.Page;
+import org.aibi.report.render.ReportResult.Style;
+import org.aibi.report.template.ReportTemplate.Border;
+import org.aibi.report.template.ReportTemplate.BorderStyle;
+import org.aibi.report.template.ReportTemplate.Borders;
 import org.aibi.report.template.ReportTemplate.NumberFormat;
 import org.aibi.report.template.ReportTemplate.NumberFormatType;
-import org.aibi.report.render.ReportResult.Style;
+import org.aibi.report.template.ReportTemplate.Orientation;
+import org.aibi.report.template.ReportTemplate.Paper;
 import org.aibi.report.template.ReportTemplate.TextAlign;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -109,6 +117,30 @@ class ReportResultTest {
         assertThat(styles.get(4).get("dataType").asString()).isEqualTo("DATE");
         assertThat(styles.get(4).get("timeGrain").asString()).isEqualTo("MONTH");
         assertThat(root.has("columnWidths")).isFalse();
+        assertThat(root.has("page")).isFalse();
+        assertThat(styles.get(0).propertyNames()).containsExactly("dataType");
+    }
+
+    @Test
+    void serializesThePageAndTheStyleAsTheContractNamesThem() {
+        ReportResult result = new ReportResult(1, 1, null,
+                new Page(Paper.A4, Orientation.LANDSCAPE, new Margins(10, 11, 15, 12), new HeaderRows(2, 3), false),
+                List.of(new Cell(1, 1, null, null, "城市", 0)),
+                List.of(new Style(DataType.STRING, null, null, null, true, null, 14, "#C00000", "#FFFFFF",
+                        new Borders(null, null, new Border(BorderStyle.THICK, "#000000"), null))),
+                List.of(), Instant.parse("2026-12-27T00:00:00Z"));
+
+        JsonNode root = JSON.readTree(JSON.writeValueAsString(result));
+
+        assertThat(root.get("page")).isEqualTo(JSON.readTree("""
+                {"paper": "A4", "orientation": "LANDSCAPE", "margins": {"top": 10, "right": 11, "bottom": 15, "left": 12},
+                 "headerRows": {"from": 2, "to": 3}, "gridLines": false}"""));
+        assertThat(root.at("/styles/0")).isEqualTo(JSON.readTree("""
+                {"dataType": "STRING", "bold": true, "fontSize": 14, "color": "#C00000", "backgroundColor": "#FFFFFF",
+                 "borders": {"bottom": {"style": "THICK", "color": "#000000"}}}"""));
+
+        Page noHeader = new Page(Paper.A3, Orientation.PORTRAIT, new Margins(5, 5, 10, 5), null, true);
+        assertThat(JSON.readTree(JSON.writeValueAsString(noHeader)).has("headerRows")).isFalse();
     }
 
     @Test

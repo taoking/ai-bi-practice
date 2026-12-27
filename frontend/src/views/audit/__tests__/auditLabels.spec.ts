@@ -12,6 +12,7 @@ describe('actionLabel, actorLabel, targetLabel', () => {
   it('names known actions and shows unknown ones as they are', () => {
     expect(actionLabel('DATASET_SQL_UPDATED')).toBe('修改数据集 SQL')
     expect(actionLabel('DATASOURCE_ACCESS_CHANGED')).toBe('修改数据源使用授权')
+    expect(actionLabel('CHART_EXPORTED')).toBe('导出图表')
     expect(actionLabel('REPORT_CREATED')).toBe('新建报表')
     expect(actionLabel('REPORT_UPDATED')).toBe('修改报表')
     expect(actionLabel('REPORT_PUBLISHED')).toBe('发布报表')

@@ -42,8 +42,7 @@ class ArchitectureRulesTest {
         assertViolators(Rules.audit(ROOT), "audit.BadAudit");
         assertViolators(Rules.report(ROOT), "report.BadReport");
         assertViolators(Rules.export(ROOT), "export.BadExport");
-        // Only this fixture deliberately omits the dashboard module.
-        assertViolators(Rules.dashboard(ROOT).allowEmptyShould(true));
+        assertViolators(Rules.dashboard(ROOT), "dashboard.BadExportCaller");
     }
 
     @Test
@@ -58,15 +57,16 @@ class ArchitectureRulesTest {
     }
 
     @Test
-    void onlyReportDependsOnExport() {
-        assertViolators(Rules.exportUsers(ROOT), "user.BadExportCaller", "RootExportCaller");
+    void onlyReportAndChartDependOnExport() {
+        // chart.GoodExportCaller is allowed; a dashboard has to go through chart.api.
+        assertViolators(Rules.exportUsers(ROOT), "user.BadExportCaller", "dashboard.BadExportCaller", "RootExportCaller");
     }
 
     @Test
     void missingModuleFailsDependencyCheck() {
-        assertThatThrownBy(() -> Rules.dashboard(ROOT).check(FIXTURES))
+        assertThatThrownBy(() -> Rules.dashboard(ROOT + ".missing").check(FIXTURES))
                 .isInstanceOf(AssertionError.class)
-                .hasMessageContaining("archfixture.dashboard..")
+                .hasMessageContaining("archfixture.missing.dashboard..")
                 .hasMessageContaining("failed to check any classes");
     }
 

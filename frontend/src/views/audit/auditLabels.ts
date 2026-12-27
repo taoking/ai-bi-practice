@@ -40,6 +40,7 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   DATASET_DELETED: '删除数据集',
   CHART_CREATED: '新建图表',
   CHART_UPDATED: '修改图表',
+  CHART_EXPORTED: '导出图表',
   CHART_DELETED: '删除图表',
   DASHBOARD_CREATED: '新建仪表盘',
   DASHBOARD_UPDATED: '修改仪表盘',

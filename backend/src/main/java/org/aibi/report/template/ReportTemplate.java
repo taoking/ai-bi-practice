@@ -276,6 +276,29 @@ public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
     /** openapi {@code ReportTextAlign}. */
     public enum TextAlign { LEFT, CENTER, RIGHT }
 
+    /** openapi {@code ReportBorders}; {@code null} means no border on that side. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Borders(Border top, Border right, Border bottom, Border left) {
+    }
+
+    /** openapi {@code ReportBorder}; {@code color} is {@code #RRGGBB}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Border(BorderStyle style, String color) {
+
+        public Border {
+            Objects.requireNonNull(style, "style");
+        }
+    }
+
+    /** openapi {@code ReportBorder.style}. */
+    public enum BorderStyle { THIN, MEDIUM, THICK }
+
+    /** openapi {@code ReportPaper}. */
+    public enum Paper { A3, A4, A5, LETTER }
+
+    /** openapi {@code ReportOrientation}. */
+    public enum Orientation { PORTRAIT, LANDSCAPE }
+
     /** openapi {@code ReportParent}; {@code cellId} is set exactly for {@link Mode#CELL}. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Parent(Mode mode, String cellId) {

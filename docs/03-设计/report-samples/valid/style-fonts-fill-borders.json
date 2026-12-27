@@ -1,0 +1,138 @@
+{
+  "description": "字体、底色、边框的全部写法；规范化：颜色转大写，边框补上颜色，等于默认值的去掉。没有 `page` 时也给默认的页面设置，设了边框所以不打印格线",
+  "availableFrom": 4,
+  "requires": [
+    "STYLE"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "C1": null,
+      "A2": null
+    },
+    "queryCount": 0,
+    "rowCount": 2,
+    "columnCount": 3,
+    "styles": {
+      "A1": {
+        "align": "CENTER",
+        "bold": true,
+        "italic": true,
+        "fontSize": 18,
+        "color": "#C00000",
+        "backgroundColor": "#FFEE00",
+        "borders": {
+          "top": {
+            "style": "MEDIUM",
+            "color": "#0000FF"
+          },
+          "right": {
+            "style": "THIN",
+            "color": "#000000"
+          },
+          "bottom": {
+            "style": "THICK",
+            "color": "#000000"
+          },
+          "left": {
+            "style": "THIN",
+            "color": "#0000FF"
+          }
+        }
+      },
+      "C1": {
+        "borders": {
+          "left": {
+            "style": "MEDIUM",
+            "color": "#00FF00"
+          }
+        }
+      },
+      "A2": {}
+    },
+    "page": {
+      "paper": "A4",
+      "orientation": "LANDSCAPE",
+      "margins": {
+        "top": 10,
+        "right": 10,
+        "bottom": 15,
+        "left": 10
+      },
+      "gridLines": false
+    }
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 2,
+    "columnCount": 3,
+    "sources": [],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "columnSpan": 2,
+        "style": {
+          "align": "CENTER",
+          "bold": true,
+          "italic": true,
+          "fontSize": 18,
+          "color": "#c00000",
+          "backgroundColor": "#FFEE00",
+          "borders": {
+            "top": {
+              "style": "MEDIUM",
+              "color": "#0000ff"
+            },
+            "right": {
+              "style": "THIN"
+            },
+            "bottom": {
+              "style": "THICK"
+            },
+            "left": {
+              "style": "THIN",
+              "color": "#0000FF"
+            }
+          }
+        },
+        "content": {
+          "type": "TEXT",
+          "text": "字体、底色、边框"
+        }
+      },
+      {
+        "id": "c-c1",
+        "row": 1,
+        "column": 3,
+        "style": {
+          "borders": {
+            "left": {
+              "style": "MEDIUM",
+              "color": "#00FF00"
+            }
+          }
+        },
+        "content": {
+          "type": "TEXT",
+          "text": "左边框比 A1 的右边框粗，用这里的"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "style": {
+          "bold": false,
+          "italic": false,
+          "borders": {}
+        },
+        "content": {
+          "type": "TEXT",
+          "text": "等于没设样式"
+        }
+      }
+    ]
+  }
+}

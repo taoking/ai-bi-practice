@@ -392,6 +392,29 @@ class OpenApiExportIT {
                                 new JsonSchema().types(new LinkedHashSet<>(SCALAR_TYPES)),
                                 arrayOf(new JsonSchema().types(new LinkedHashSet<>(CELL_TYPES))),
                                 new JsonSchema().types(new LinkedHashSet<>(List.of("null")))))));
+                // Neither page nor the styles from bold on are accepted yet: the parser refuses them (#610).
+                schemas.put("ReportBorder", closedObject(Map.of(
+                        "style", enumSchema(ReportTemplate.BorderStyle.values()),
+                        "color", stringSchema()), List.of("style")));
+                schemas.put("ReportBorders", closedObject(Map.of(
+                        "top", ref("ReportBorder"),
+                        "right", ref("ReportBorder"),
+                        "bottom", ref("ReportBorder"),
+                        "left", ref("ReportBorder")), List.of()));
+                schemas.put("ReportPageMargins", closedObject(Map.of(
+                        "top", intSchema(),
+                        "right", intSchema(),
+                        "bottom", intSchema(),
+                        "left", intSchema()), List.of("top", "right", "bottom", "left")));
+                schemas.put("ReportHeaderRows", closedObject(Map.of(
+                        "mode", stringEnum(List.of("AUTO", "NONE", "ROWS")),
+                        "from", intSchema(),
+                        "to", intSchema()), List.of("mode")));
+                schemas.put("ReportPageSettings", closedObject(Map.of(
+                        "paper", enumSchema(ReportTemplate.Paper.values()),
+                        "orientation", enumSchema(ReportTemplate.Orientation.values()),
+                        "margins", ref("ReportPageMargins"),
+                        "headerRows", ref("ReportHeaderRows")), List.of()));
                 schemas.put("ReportTemplate", reportTemplate());
                 for (String holder : REPORT_TEMPLATE_HOLDERS) {
                     Schema<?> schema = schemas.get(holder);
@@ -423,9 +446,13 @@ class OpenApiExportIT {
                     reportResult.getProperties().get("columnWidths")
                             .setItems(new JsonSchema().types(new LinkedHashSet<>(List.of("integer", "null"))));
                 }
-                Schema<?> numberFormat = schemas.get(ReportTemplate.NumberFormat.class.getCanonicalName());
-                if (numberFormat != null) {
-                    numberFormat.setAdditionalProperties(false);
+                // Those of a result that the contract shares with the template.
+                for (Class<?> closed : List.of(ReportTemplate.NumberFormat.class, ReportTemplate.Borders.class,
+                        ReportTemplate.Border.class, ReportResult.Margins.class)) {
+                    Schema<?> schema = schemas.get(closed.getCanonicalName());
+                    if (schema != null) {
+                        schema.setAdditionalProperties(false);
+                    }
                 }
             };
         }
@@ -601,7 +628,13 @@ class OpenApiExportIT {
                     "grouping", boolSchema()), List.of("type"));
             Schema cellStyle = closedObject(Map.of(
                     "numberFormat", numberFormat,
-                    "align", enumSchema(ReportTemplate.TextAlign.values())), List.of());
+                    "align", enumSchema(ReportTemplate.TextAlign.values()),
+                    "bold", boolSchema(),
+                    "italic", boolSchema(),
+                    "fontSize", intSchema(),
+                    "color", stringSchema(),
+                    "backgroundColor", stringSchema(),
+                    "borders", ref("ReportBorders")), List.of());
 
             Map<String, Schema> cellProps = new LinkedHashMap<>();
             cellProps.put("id", stringSchema());
@@ -624,6 +657,7 @@ class OpenApiExportIT {
             templateProps.put("columnWidths", arrayOf(columnWidth));
             templateProps.put("sources", arrayOf(source));
             templateProps.put("cells", arrayOf(cell));
+            templateProps.put("page", ref("ReportPageSettings"));
             return closedObject(templateProps, List.of("templateVersion", "rowCount", "columnCount", "sources", "cells"));
         }
 

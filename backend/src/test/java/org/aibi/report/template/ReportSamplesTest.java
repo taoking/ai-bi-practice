@@ -15,6 +15,7 @@ import org.aibi.report.template.ReportTemplate.Cell;
 import org.aibi.report.template.Templates.Sample;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import tools.jackson.databind.JsonNode;
@@ -39,8 +40,27 @@ class ReportSamplesTest {
     void thereAreSamplesOfEachKind() {
         assertThat(valid()).hasSizeGreaterThanOrEqualTo(26);
         assertThat(invalid()).hasSizeGreaterThanOrEqualTo(86);
-        // One that is not implemented must be refused, not read without what it needs.
-        assertThat(Templates.samples("valid")).allMatch(Sample::isImplemented);
+    }
+
+    /** Refused, not read without what they need: what is stored would have no effect. */
+    @Test
+    void validSamplesThatAreNotImplementedAreRefused() {
+        assertThat(Templates.samples("valid")).filteredOn(sample -> !sample.isImplemented()).allSatisfy(sample ->
+                assertThat(Templates.problems(() -> Templates.validate(sample.template(), DATASETS)))
+                        .isNotEmpty()
+                        .allMatch(problem -> problem.reason() == ReportInvalidReason.INVALID_STRUCTURE
+                                && (problem.path().equals("page") || problem.path().contains(".style."))));
+    }
+
+    static List<Arguments> wizardCases() {
+        return Templates.wizard().get("cases").valueStream()
+                .map(wizard -> Arguments.of(wizard.get("name").asString(), wizard.get("template"))).toList();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("wizardCases")
+    void whatTheWizardsCreateIsValid(String name, JsonNode template) {
+        assertThat(Templates.validate(template, DATASETS)).as(name).isNotNull();
     }
 
     /** Valid samples pass all checks, match the parents, {@code datasetIds} and {@code queryCount} of {@code expect}. */

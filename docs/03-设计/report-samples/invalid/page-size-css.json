@@ -1,0 +1,39 @@
+{
+  "description": "纸张写成 CSS 尺寸",
+  "availableFrom": 4,
+  "requires": [
+    "PAGE"
+  ],
+  "expect": {
+    "reason": "INVALID_STRUCTURE"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 3,
+    "columnCount": 2,
+    "sources": [],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "标题"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "内容"
+        }
+      }
+    ],
+    "page": {
+      "paper": "100mm 200mm"
+    }
+  }
+}

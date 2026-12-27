@@ -1,0 +1,46 @@
+{
+  "description": "合并格 A1:A2 从表头行上面伸进第 2 行",
+  "availableFrom": 4,
+  "requires": [
+    "PAGE"
+  ],
+  "expect": {
+    "reason": "HEADER_ROWS_INVALID",
+    "cellId": "c-a1",
+    "path": "page.headerRows"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 3,
+    "columnCount": 2,
+    "sources": [],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "标题"
+        },
+        "rowSpan": 2
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "内容"
+        }
+      }
+    ],
+    "page": {
+      "headerRows": {
+        "mode": "ROWS",
+        "from": 2,
+        "to": 2
+      }
+    }
+  }
+}

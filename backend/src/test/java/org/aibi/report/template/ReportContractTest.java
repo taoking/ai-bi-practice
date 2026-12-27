@@ -38,7 +38,7 @@ class ReportContractTest {
     @Test
     void reasonsAreThoseOfTheContract() {
         assertThat(names(ReportInvalidReason.values()))
-                .hasSize(43)
+                .hasSize(44)
                 .isEqualTo(at(schemas, "ReportInvalidReason").get("enum"));
         assertThat(names(ReportDataInvalidDetails.Reason.values()))
                 .isEqualTo(at(schemas, "ReportDataInvalidDetails", "properties", "reason").get("enum"));
@@ -48,6 +48,12 @@ class ReportContractTest {
                 .isEqualTo(at(schemas, "ReportCell", "properties", "expand").get("enum"));
         assertThat(names(ReportTemplate.TextAlign.values()))
                 .isEqualTo(at(schemas, "ReportTextAlign").get("enum"));
+        assertThat(names(ReportTemplate.BorderStyle.values()))
+                .isEqualTo(at(schemas, "ReportBorder", "properties", "style").get("enum"));
+        assertThat(names(ReportTemplate.Paper.values()))
+                .isEqualTo(at(schemas, "ReportPaper").get("enum"));
+        assertThat(names(ReportTemplate.Orientation.values()))
+                .isEqualTo(at(schemas, "ReportOrientation").get("enum"));
         assertThat(names(ReportTemplate.ParameterType.values()))
                 .isEqualTo(at(schemas, "ReportParameterType").get("enum"));
         assertThat(names(ReportTemplate.ParameterValueType.values()))
