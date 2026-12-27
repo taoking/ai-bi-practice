@@ -16,6 +16,7 @@ import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -23,6 +24,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.aibi.common.error.ApiException;
+import org.aibi.query.result.TimeGrain;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.template.Templates;
 
@@ -33,7 +35,8 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * Random formulas in the kinds of report of CR-008 §5.5.4, with what they have to give worked out from the raw rows by the
  * definitions in openapi {@code ReportFormulaContent}: slow, simple, and sharing nothing with the application, neither its
- * parser nor its parents nor its order of copies. Two things are worked out:
+ * parser nor its parents nor its order of copies, nor how it matches the groups of several sources, which
+ * {@link CrossReports} has. Two things are worked out:
  * <ul>
  *   <li>{@link #expected}: every copy of every formula, step by step as defined;</li>
  *   <li>{@link #compareTotals}: for whatever {@code SUM} and {@code RUNNING} add up, the formula calculated with the real
@@ -102,20 +105,34 @@ public final class RandomFormulas {
 
     // ---- the reports ---------------------------------------------------------------------------------
 
-    /** What a cell of a template holds. */
-    private enum Content { GROUP, YEAR, QUARTER, DETAIL, VALUE, SUM, COUNT, COUNT_DISTINCT, MAX }
+    /** The only source of the reports on the samples. */
+    private static final int ONLY = 0;
 
-    private record Bound(Content content, int column) {
+    /** What a cell of a template holds. */
+    enum Content { GROUP, DETAIL, VALUE, SUM, COUNT, COUNT_DISTINCT, MIN, MAX }
+
+    /** @param grain {@code null} but for a group of dates */
+    record Bound(int source, Content content, int column, TimeGrain grain) {
+
+        Bound(Content content, int column) {
+            this(ONLY, content, column, null);
+        }
     }
 
     /**
      * @param down   by row of the template, the expanding cells its cells repeat with, from outermost to innermost
      * @param right  the same by column
      * @param bound  the cells that formulas may refer to, besides formulas
+     * @param links  by source and cell of a group of another source, the column that has its values
      * @param places for formulas
      */
-    private record Kind(Function<String[], ObjectNode> template, Map<String, List<String>> down,
-            Map<String, List<String>> right, Map<String, Bound> bound, List<String> places) {
+    record Kind(Function<String[], ObjectNode> template, Map<String, List<String>> down, Map<String, List<String>> right,
+            Map<String, Bound> bound, Map<Integer, Map<String, Integer>> links, List<String> places) {
+
+        Kind(Function<String[], ObjectNode> template, Map<String, List<String>> down, Map<String, List<String>> right,
+                Map<String, Bound> bound, List<String> places) {
+            this(template, down, right, bound, Map.of(), places);
+        }
 
         /** The cells that repeat a cell, itself when it expands; first those down. */
         List<String> down(String cell) {
@@ -133,6 +150,33 @@ public final class RandomFormulas {
             return right.values().stream().anyMatch(cells -> cells.contains(cell));
         }
 
+        /**
+         * Those a formula in this place may refer to, and those a function may add up there. Of several sources nearly all
+         * formulas would be refused otherwise.
+         */
+        List<String> related(String place, Collection<String> cells) {
+            Set<String> own = Set.copyOf(anchors(place));
+            return cells.stream().filter(cell -> {
+                List<String> others = anchors(cell);
+                return own.containsAll(others) || others.containsAll(own);
+            }).toList();
+        }
+
+        /** {@link #related}, and more often those with the very same copies, which only then can be added up. */
+        List<String> within(String place, List<String> cells) {
+            List<String> related = new ArrayList<>(related(place, cells));
+            for (String cell : List.copyOf(related)) {
+                if (!cell.equals(place) && anchors(cell).equals(anchors(place))) {
+                    related.addAll(List.of(cell, cell));
+                }
+            }
+            return related.isEmpty() ? cells : related;
+        }
+
+        boolean isUnderDetail(String cell) {
+            return down(cell).stream().anyMatch(anchor -> bound.get(anchor).content == Content.DETAIL);
+        }
+
         /** The one that is a row of the data. */
         String detail() {
             return bound.entrySet().stream().filter(entry -> entry.getValue().content == Content.DETAIL)
@@ -146,6 +190,8 @@ public final class RandomFormulas {
 
     private static final Bound AMOUNTS = new Bound(Content.SUM, AMOUNT);
     private static final Bound QUANTITIES = new Bound(Content.SUM, QUANTITY);
+    private static final Bound QUARTERS = new Bound(ONLY, Content.GROUP, DAY, TimeGrain.QUARTER);
+    private static final Bound YEARS = new Bound(ONLY, Content.GROUP, DAY, TimeGrain.YEAR);
 
     private static final Kind TWO_LEVELS = new Kind(FormulaTemplates::twoLevels, Map.of("3", List.of("A3", "B3"), "4",
             List.of("A3")), Map.of(), Map.ofEntries(Map.entry("A3", new Bound(Content.GROUP, REGION)),
@@ -158,7 +204,7 @@ public final class RandomFormulas {
             // N3 is a VALUE, which these rows have several of.
             List.of("N3", "E3", "F3", "G3", "H3", "E4", "F4", "G4", "H4", "E5", "F5", "G5"));
     private static final Kind CROSSTAB = new Kind(FormulaTemplates::crosstab, Map.of("4", List.of("A4")),
-            Map.of("C", List.of("C2"), "D", List.of("C2")), Map.of("C2", new Bound(Content.QUARTER, DAY), "A4",
+            Map.of("C", List.of("C2"), "D", List.of("C2")), Map.of("C2", QUARTERS, "A4",
                     new Bound(Content.GROUP, REGION), "C4", AMOUNTS, "C5", AMOUNTS, "F5", AMOUNTS),
             List.of("D3", "D4", "D5", "F4", "G4", "H4", "G5", "H5"));
     private static final Kind DETAIL_ROWS = new Kind(FormulaTemplates::detailRows, Map.of("2", List.of("A2", "B2")),
@@ -181,7 +227,7 @@ public final class RandomFormulas {
     private static final Kind THREE_LEVELS_ACROSS = new Kind(FormulaTemplates::threeLevelsAcross, Map.of(),
             Map.of("B", List.of("B2", "B3", "B4"), "C", List.of("B2", "B3"), "D", List.of("B2")),
             Map.ofEntries(Map.entry("B2", new Bound(Content.GROUP, REGION)),
-                    Map.entry("B3", new Bound(Content.GROUP, CITY)), Map.entry("B4", new Bound(Content.QUARTER, DAY)),
+                    Map.entry("B3", new Bound(Content.GROUP, CITY)), Map.entry("B4", QUARTERS),
                     Map.entry("B5", AMOUNTS), Map.entry("B6", QUANTITIES), Map.entry("C5", AMOUNTS),
                     Map.entry("C6", QUANTITIES), Map.entry("D5", AMOUNTS), Map.entry("D6", QUANTITIES),
                     Map.entry("E5", AMOUNTS), Map.entry("E6", QUANTITIES)),
@@ -189,7 +235,7 @@ public final class RandomFormulas {
     private static final Kind TWO_LEVELS_BOTH_WAYS = new Kind(FormulaTemplates::twoLevelsBothWays,
             Map.of("4", List.of("A4", "B4"), "5", List.of("A4")),
             Map.of("C", List.of("C2", "C3"), "D", List.of("C2", "C3"), "E", List.of("C2"), "F", List.of("C2")),
-            Map.ofEntries(Map.entry("C2", new Bound(Content.YEAR, DAY)), Map.entry("C3", new Bound(Content.QUARTER, DAY)),
+            Map.ofEntries(Map.entry("C2", YEARS), Map.entry("C3", QUARTERS),
                     Map.entry("A4", new Bound(Content.GROUP, REGION)), Map.entry("B4", new Bound(Content.GROUP, CITY)),
                     Map.entry("C4", AMOUNTS), Map.entry("C5", AMOUNTS), Map.entry("C6", AMOUNTS), Map.entry("E4", AMOUNTS),
                     Map.entry("E5", AMOUNTS), Map.entry("E6", AMOUNTS), Map.entry("G4", AMOUNTS), Map.entry("G5", AMOUNTS),
@@ -198,23 +244,41 @@ public final class RandomFormulas {
     private static final List<Kind> KINDS = List.of(TWO_LEVELS, CROSSTAB, DETAIL_ROWS, TWO_BLOCKS, THREE_LEVELS_DOWN,
             THREE_LEVELS_ACROSS, TWO_LEVELS_BOTH_WAYS);
 
-    /** A report with formulas that can be saved, on dataset 1 of the samples. */
+    /** A report with formulas that can be saved. */
     public static final class Report {
+
+        private static final List<String> ALIGNS = List.of("LEFT", "RIGHT", "CENTER");
+        /** How many cells can have a style of their own: 9 numbers of decimals, 3 aligns, 2 types, with grouping or not. */
+        static final int MAX_COMPARED = 9 * 3 * 2 * 2;
 
         private final Kind kind;
         private final Set<String> descending = new HashSet<>();
         /** By place, in the order in which they were written: each only refers to those before. */
         private final Map<String, Node> formulas = new LinkedHashMap<>();
 
-        private Report(Kind kind) {
+        Report(Kind kind) {
             this.kind = kind;
         }
 
-        /** Every formula has a style of its own, from which {@link #copies} tells it. */
+        Kind kind() {
+            return kind;
+        }
+
+        Map<String, Node> formulas() {
+            return formulas;
+        }
+
+        /** The cells to look at in the result: the formulas, and of several sources also what they refer to. */
+        private List<String> compared() {
+            return kind.links.isEmpty() ? List.copyOf(formulas.keySet())
+                    : Stream.concat(kind.bound.keySet().stream().sorted(), formulas.keySet().stream()).toList();
+        }
+
+        /** Every cell to look at has a style of its own, from which {@link #copies} tells it. */
         public ObjectNode template() {
             ObjectNode template = kind.template.apply(formulas.entrySet().stream()
                     .flatMap(entry -> Stream.of(entry.getKey(), entry.getValue().text())).toArray(String[]::new));
-            List<String> places = List.copyOf(formulas.keySet());
+            List<String> places = compared();
             List<JsonNode> cells = template.get("cells").valueStream().toList();
             for (int i = 0; i < cells.size(); i++) {
                 String name = name(cells.get(i));
@@ -225,12 +289,18 @@ public final class RandomFormulas {
                 int index = places.indexOf(name);
                 if (index >= 0) {
                     ObjectNode style = ((ObjectNode) cells.get(i)).putObject("style");
-                    style.putObject("numberFormat").put("type", "DECIMAL").put("decimals", index % 9);
-                    style.put("align", index < 9 ? "LEFT" : "RIGHT");
+                    ObjectNode format = style.putObject("numberFormat").put("decimals", index % 9)
+                            .put("type", index / 27 % 2 == 0 ? "DECIMAL" : "PERCENT");
+                    style.put("align", ALIGNS.get(index / 9 % 3));
+                    if (index >= MAX_COMPARED) {
+                        throw new AssertionError("not enough styles for " + places);
+                    } else if (index >= 54) {
+                        format.put("grouping", true);
+                    }
                 }
             }
-            if (!places.contains("N3")) {
-                // N3 of two levels, a VALUE.
+            if (kind == TWO_LEVELS && !places.contains("N3")) {
+                // A VALUE.
                 for (int i = cells.size() - 1; i >= 0; i--) {
                     if (name(cells.get(i)).equals("N3")) {
                         ((ArrayNode) template.get("cells")).remove(i);
@@ -244,16 +314,18 @@ public final class RandomFormulas {
             return cell.get("id").asString().substring(2).toUpperCase();
         }
 
-        /** The values of the formulas in a result as sent to the client, as {@link #expected} has them. */
+        /** The values in a result as sent to the client, as {@link #expected} has them. */
         public Map<String, List<String>> copies(JsonNode result) {
-            List<String> places = List.copyOf(formulas.keySet());
+            List<String> places = compared();
             Map<String, List<String>> copies = new LinkedHashMap<>();
             places.forEach(place -> copies.put(place, new ArrayList<>()));
             for (JsonNode cell : result.get("cells")) {
                 JsonNode style = result.get("styles").get(cell.get("style").asInt());
                 if (style.has("numberFormat")) {
                     int index = style.at("/numberFormat/decimals").asInt()
-                            + (style.get("align").asString().equals("LEFT") ? 0 : 9);
+                            + 9 * ALIGNS.indexOf(style.get("align").asString())
+                            + (style.at("/numberFormat/type").asString().equals("DECIMAL") ? 0 : 27)
+                            + (style.at("/numberFormat/grouping").asBoolean(false) ? 54 : 0);
                     JsonNode value = cell.get("value");
                     copies.get(places.get(index)).add(value.isNull() ? null : value.isNumber()
                             ? value.decimalValue().stripTrailingZeros().toPlainString() : value.asString());
@@ -271,24 +343,32 @@ public final class RandomFormulas {
 
     /** @param index chooses the kind of report */
     public static Report report(Random random, int index) {
-        Kind kind = KINDS.get(index % KINDS.size());
+        return report(random, KINDS.get(index % KINDS.size()), DATASETS, 150);
+    }
+
+    /** @param kind that can be saved without any formula */
+    static Report report(Random random, Kind kind, Map<Long, DatasetLookup.Dataset> datasets, int maxAttempts) {
         Report report = new Report(kind);
         new TreeMap<>(kind.bound).forEach((cell, bound) -> {
-            if (List.of(Content.GROUP, Content.YEAR, Content.QUARTER).contains(bound.content) && random.nextInt(4) == 0) {
+            if (bound.content == Content.GROUP && random.nextInt(4) == 0) {
                 report.descending.add(cell);
             }
         });
         List<String> cells = new ArrayList<>(kind.bound.keySet().stream().sorted().toList());
         List<String> summed = new ArrayList<>();
         List<String> places = new ArrayList<>(kind.places);
-        for (int attempts = 0; attempts < 150 && !places.isEmpty(); attempts++) {
+        for (int attempts = 0; attempts < maxAttempts && !places.isEmpty(); attempts++) {
             // The cells to be totalled first: they are at the front.
             String place = places.get(Math.min(random.nextInt(places.size()), random.nextInt(places.size())));
-            Generator generator = new Generator(random, cells, List.copyOf(report.formulas.keySet()), summed);
-            Node formula = generator.formula();
+            Generator generator = kind.links.isEmpty() || random.nextInt(8) == 0
+                    ? new Generator(random, cells, List.copyOf(report.formulas.keySet()), summed)
+                    : new Generator(random, kind.within(place, cells), kind.related(place, report.formulas.keySet()),
+                            kind.related(place, summed));
+            Node formula = kind.links.isEmpty() || random.nextInt(3) > 0 ? generator.formula()
+                    : generator.ofTwoSources(kind, place);
             report.formulas.put(place, formula);
             try {
-                Templates.validate(report.template(), DATASETS);
+                Templates.validate(report.template(), datasets);
                 places.remove(place);
                 cells.add(place);
                 if (generator.maybeSummable(formula)) {
@@ -303,7 +383,7 @@ public final class RandomFormulas {
 
     // ---- formulas ------------------------------------------------------------------------------------
 
-    private sealed interface Node {
+    sealed interface Node {
 
         String text();
     }
@@ -340,7 +420,7 @@ public final class RandomFormulas {
     }
 
     /** One of the functions over all copies, with the cell first. */
-    private record Total(String function, String cell, boolean all) implements Node {
+    record Total(String function, String cell, boolean all) implements Node {
         @Override
         public String text() {
             return function + "(" + cell + (all ? ", ALL)" : ")");
@@ -348,7 +428,7 @@ public final class RandomFormulas {
     }
 
     /** {@code PREV_PERIOD}, {@code PREV_ROW} or {@code RUNNING}. */
-    private record Along(String function, String cell, String direction, int periods) implements Node {
+    record Along(String function, String cell, String direction, int periods) implements Node {
         @Override
         public String text() {
             return function + "(" + cell + (direction == null ? "" : ", " + direction)
@@ -395,6 +475,46 @@ public final class RandomFormulas {
                 case 6, 7 -> new Binary(pick("+", "-"), filled(), filled());
                 default -> number(1 + random.nextInt(3));
             };
+        }
+
+        /** Compares what two sources have to say, as reports mostly do: a share, a difference, the growth. */
+        Node ofTwoSources(Kind kind, String place) {
+            List<String> withData = cells.stream().filter(kind.bound::containsKey).toList();
+            if (withData.isEmpty()) {
+                return formula();
+            }
+            String cell = withData.get(random.nextInt(withData.size()));
+            List<String> others = withData.stream()
+                    .filter(other -> kind.bound.get(other).source != kind.bound.get(cell).source).toList();
+            if (others.isEmpty()) {
+                return formula();
+            }
+            Node one = here(kind, place, cell);
+            Node other = here(kind, place, others.get(random.nextInt(others.size())));
+            return switch (random.nextInt(8)) {
+                case 0 -> new Binary("/", one, other);
+                case 1 -> new Binary("-", new Binary("/", one, other), new Num("1"));
+                case 2 -> new Binary(pick("+", "-", "*"), one, other);
+                case 3 -> new Call("IF", List.of(new Call("ISNULL", List.of(other)), one, other));
+                case 4 -> new Call("IFNULL", List.of(one, other));
+                default -> new Binary(pick("+", "-"), new Call("IFNULL", List.of(one, new Num("0"))),
+                        new Call("IFNULL", List.of(other, new Num("0"))));
+            };
+        }
+
+        private Node here(Kind kind, String place, String cell) {
+            if (random.nextInt(5) == 0) {
+                return new Total(pick("MIN", "MAX", "COUNT", "SUM"), cell, true);
+            }
+            if (!kind.anchors(place).containsAll(kind.anchors(cell))) {
+                return new Total(pick("SUM", "SUM", "COUNT", "MAX"), cell, false);
+            }
+            List<String> periods = Stream.of(kind.down(cell), kind.right(cell)).filter(anchors -> !anchors.isEmpty())
+                    .map(List::getLast).filter(direction -> kind.bound.get(direction).grain != null).toList();
+            return !periods.isEmpty() && random.nextInt(3) == 0
+                    ? new Along(pick("PREV_PERIOD", "PREV_PERIOD", "RUNNING"), cell,
+                            periods.get(random.nextInt(periods.size())), 1)
+                    : new Ref(cell);
         }
 
         private Node filled() {
@@ -482,9 +602,12 @@ public final class RandomFormulas {
      * @param rows sorted by {@link #ID}
      */
     public static Map<String, List<String>> expected(Report report, List<Object[]> rows) {
-        Calculation calculation = new Calculation(report, rows);
+        return expected(new Calculation(report, Map.of(ONLY, rows)));
+    }
+
+    static Map<String, List<String>> expected(Calculation calculation) {
         Map<String, List<String>> expected = new LinkedHashMap<>();
-        report.formulas.keySet().forEach(place -> expected.put(place, calculation.copies(place).stream()
+        calculation.report.compared().forEach(place -> expected.put(place, calculation.copies(place).stream()
                 .map(copy -> text(calculation.value(place, copy))).toList()));
         return expected;
     }
@@ -503,7 +626,11 @@ public final class RandomFormulas {
      * @param counts how many of each kind there were, added up
      */
     public static void compareTotals(Report report, List<Object[]> rows, Map<String, Integer> counts) {
-        Calculation calculation = new Calculation(report, rows);
+        compareTotals(new Calculation(report, Map.of(ONLY, rows)), counts);
+    }
+
+    static void compareTotals(Calculation calculation, Map<String, Integer> counts) {
+        Report report = calculation.report;
         report.formulas.forEach((place, formula) -> visit(formula, node -> {
             String cell = node instanceof Total total && total.function.equals("SUM") ? total.cell
                     : node instanceof Along along && along.function.equals("RUNNING") ? along.cell : null;
@@ -513,6 +640,8 @@ public final class RandomFormulas {
             boolean ofFormula = report.formulas.containsKey(cell);
             String what = node instanceof Along ? ofFormula ? "RUNNING of a formula" : "RUNNING" : !ofFormula ? "SUM"
                     : contains(report.formulas.get(cell), "SUM") ? "nested SUM" : "SUM of a formula";
+            String ofSources = calculation.referred(cell).stream().map(bound -> report.kind.bound.get(bound).source)
+                    .distinct().count() > 1 ? " of several sources" : "";
             for (Map<String, Object> copy : calculation.copies(place)) {
                 Scope scope = node instanceof Total total ? calculation.scope(total, copy)
                         : calculation.scope((Along) node, copy);
@@ -523,7 +652,7 @@ public final class RandomFormulas {
                     throw new AssertionError(place + ": " + node.text() + " is " + text(added) + " in " + copy.values()
                             + ", but with real totals " + text(real));
                 }
-                counts.merge(what, 1, Integer::sum);
+                counts.merge(what + ofSources, 1, Integer::sum);
             }
         }));
     }
@@ -539,7 +668,7 @@ public final class RandomFormulas {
         return found[0];
     }
 
-    private static void visit(Node node, Consumer<Node> visitor) {
+    static void visit(Node node, Consumer<Node> visitor) {
         visitor.accept(node);
         switch (node) {
             case Minus minus -> visit(minus.operand, visitor);
@@ -552,8 +681,20 @@ public final class RandomFormulas {
         }
     }
 
-    /** Which raw rows and which copies are added up; copies are told by the value of each cell that repeats them. */
-    private record Scope(Predicate<Object[]> rows, Predicate<Map<String, Object>> copies) {
+    /** There is more than one value in a group, so the report is refused. */
+    @SuppressWarnings("serial")
+    static final class NotUniqueException extends RuntimeException {
+
+        NotUniqueException(String cell) {
+            super(cell, null, false, false);
+        }
+    }
+
+    /**
+     * Which raw rows of a source and which copies are added up; copies are told by the value of each cell that repeats
+     * them.
+     */
+    private record Scope(BiPredicate<Integer, Object[]> rows, Predicate<Map<String, Object>> copies) {
 
         boolean contains(Map<String, Object> copy) {
             return copies.test(copy);
@@ -561,15 +702,17 @@ public final class RandomFormulas {
     }
 
     /** A copy of a cell is the value of each expanding cell it repeats with; of a detail that is the row itself. */
-    private static final class Calculation {
+    static final class Calculation {
 
         private final Report report;
         private final Kind kind;
-        private final List<Object[]> rows;
+        private final Map<Integer, List<Object[]>> rows;
         private final Map<String, List<Map<String, Object>>> copies = new HashMap<>();
+        private final Map<List<String>, Set<Map<String, Object>>> shown = new HashMap<>();
         private final Map<String, Map<Map<String, Object>, Object>> values = new HashMap<>();
 
-        Calculation(Report report, List<Object[]> rows) {
+        /** @param rows by source, those that pass its filters, sorted by {@link #ID} */
+        Calculation(Report report, Map<Integer, List<Object[]>> rows) {
             this.report = report;
             this.kind = report.kind;
             this.rows = rows;
@@ -593,9 +736,11 @@ public final class RandomFormulas {
             List<Map<String, Object>> found = List.of(Map.of());
             for (String cell : expanding) {
                 List<Map<String, Object>> next = new ArrayList<>();
+                // Its source alone says which there are.
+                int source = kind.bound.get(cell).source;
                 for (Map<String, Object> outer : found) {
-                    rows.stream().filter(row -> isIn(row, outer)).map(row -> keyOf(cell, row)).distinct()
-                            .sorted(order(cell)).forEach(key -> {
+                    rowsIn(source, outer).map(row -> keyOf(cell, source, row)).distinct().sorted(order(cell))
+                            .forEach(key -> {
                                 Map<String, Object> copy = new LinkedHashMap<>(outer);
                                 copy.put(cell, key);
                                 next.add(copy);
@@ -606,27 +751,82 @@ public final class RandomFormulas {
             return found;
         }
 
-        private boolean isIn(Object[] row, Map<String, Object> copy) {
-            return copy.entrySet().stream().allMatch(entry -> Objects.equals(keyOf(entry.getKey(), row), entry.getValue()));
+        /** The rows of a source that belong to a copy. */
+        Stream<Object[]> rowsIn(int source, Map<String, Object> copy) {
+            return rows.get(source).stream().filter(row -> isIn(source, row, copy));
         }
 
-        private Object keyOf(String expanding, Object[] row) {
+        private boolean isIn(int source, Object[] row, Map<String, Object> copy) {
+            return copy.entrySet().stream()
+                    .allMatch(entry -> Objects.equals(keyOf(entry.getKey(), source, row), entry.getValue()));
+        }
+
+        /** What a row says to a group of its source, or to one of another source with the column linked to it. */
+        private Object keyOf(String expanding, int source, Object[] row) {
             Bound bound = kind.bound.get(expanding);
-            return switch (bound.content) {
-                case DETAIL -> row;
-                case QUARTER -> {
-                    LocalDate day = (LocalDate) row[bound.column];
-                    yield LocalDate.of(day.getYear(), (day.getMonthValue() - 1) / 3 * 3 + 1, 1);
-                }
-                case YEAR -> LocalDate.of(((LocalDate) row[bound.column]).getYear(), 1, 1);
-                default -> row[bound.column];
+            if (bound.content == Content.DETAIL) {
+                return row;
+            }
+            Object value = row[bound.source == source ? bound.column : kind.links.get(source).get(expanding)];
+            if (value == null || bound.grain == null) {
+                return value;
+            }
+            LocalDate day = (LocalDate) value;
+            return switch (bound.grain) {
+                case DAY -> day;
+                case WEEK -> day.minusDays(day.getDayOfWeek().getValue() - 1);
+                case MONTH -> LocalDate.of(day.getYear(), day.getMonth(), 1);
+                case QUARTER -> LocalDate.of(day.getYear(), (day.getMonthValue() - 1) / 3 * 3 + 1, 1);
+                case YEAR -> LocalDate.of(day.getYear(), 1, 1);
             };
+        }
+
+        /** Whether the report has a copy of these cells for a row: a source may have groups that their owner does not. */
+        boolean isShown(List<String> expanding, int source, Object[] row) {
+            return shown.computeIfAbsent(expanding, ignored -> new HashSet<>(along(expanding)))
+                    .contains(copyOf(expanding, source, row));
+        }
+
+        /** The copy of these cells that a row belongs to. */
+        Map<String, Object> copyOf(Collection<String> expanding, int source, Object[] row) {
+            Map<String, Object> copy = new HashMap<>();
+            expanding.forEach(cell -> copy.put(cell, keyOf(cell, source, row)));
+            return copy;
+        }
+
+        /** The rows of a source that a cell shows in one of its copies. */
+        private Stream<Object[]> shownRows(String cell, int source) {
+            return kind.links.isEmpty() ? rows.get(source).stream() : rows.get(source).stream()
+                    .filter(row -> isShown(kind.down(cell), source, row) && isShown(kind.right(cell), source, row));
+        }
+
+        /** The cells with data that a cell gets its value from, itself when it is one. */
+        Set<String> referred(String cell) {
+            Node formula = report.formulas.get(cell);
+            Set<String> referred = new HashSet<>();
+            if (formula == null) {
+                referred.add(cell);
+            } else {
+                visit(formula, node -> {
+                    String next = switch (node) {
+                        case Ref ref -> ref.cell;
+                        case Total total -> total.cell;
+                        case Along along -> along.cell;
+                        default -> null;
+                    };
+                    if (next != null) {
+                        referred.addAll(referred(next));
+                    }
+                });
+            }
+            return referred;
         }
 
         private Comparator<Object> order(String expanding) {
             Comparator<Object> ascending = (one, other) -> switch (one) {
                 case Object[] row -> ((Long) row[ID]).compareTo((Long) ((Object[]) other)[ID]);
                 case LocalDate date -> date.compareTo((LocalDate) other);
+                case Long number -> number.compareTo((Long) other);
                 default -> ((String) one).compareTo((String) other);
             };
             return Comparator.nullsLast(report.descending.contains(expanding) ? ascending.reversed() : ascending);
@@ -652,25 +852,36 @@ public final class RandomFormulas {
         private Object boundValue(String cell, Map<String, Object> copy) {
             Bound bound = kind.bound.get(cell);
             return switch (bound.content) {
-                case GROUP, YEAR, QUARTER -> copy.get(cell);
-                case DETAIL, VALUE -> number(((Object[]) copy.get(kind.detail()))[bound.column]);
-                default -> aggregate(bound, rows.stream().filter(row -> isIn(row, copy)).toList());
+                case GROUP -> typed(copy.get(cell));
+                case DETAIL -> typed(((Object[]) copy.get(cell))[bound.column]);
+                case VALUE -> {
+                    if (kind.isUnderDetail(cell)) {
+                        yield typed(((Object[]) copy.get(kind.detail()))[bound.column]);
+                    }
+                    List<Object> found = rowsIn(bound.source, copy).map(row -> row[bound.column]).distinct().toList();
+                    if (found.size() > 1) {
+                        throw new NotUniqueException(cell);
+                    }
+                    yield found.isEmpty() ? null : typed(found.getFirst());
+                }
+                default -> aggregate(bound, rowsIn(bound.source, copy));
             };
         }
 
-        private static Object aggregate(Bound bound, List<Object[]> rows) {
-            List<Object> found = rows.stream().map(row -> row[bound.column]).filter(Objects::nonNull).toList();
+        private static Object aggregate(Bound bound, Stream<Object[]> rows) {
+            List<Object> found = rows.map(row -> typed(row[bound.column])).filter(Objects::nonNull).toList();
             return switch (bound.content) {
                 case COUNT -> BigDecimal.valueOf(found.size());
                 case COUNT_DISTINCT -> BigDecimal.valueOf(Set.copyOf(found).size());
-                case SUM -> found.stream().map(Calculation::number).reduce(BigDecimal::add).orElse(null);
-                case MAX -> found.stream().map(Calculation::number).max(Comparator.naturalOrder()).orElse(null);
+                case SUM -> found.stream().map(BigDecimal.class::cast).reduce(BigDecimal::add).orElse(null);
+                case MIN, MAX -> total(bound.content.name(), found);
                 default -> throw new IllegalArgumentException(bound.toString());
             };
         }
 
-        private static BigDecimal number(Object value) {
-            return value == null ? null : new BigDecimal(value.toString());
+        /** Every number is a {@code BigDecimal} in a formula. */
+        private static Object typed(Object value) {
+            return value instanceof Number ? new BigDecimal(value.toString()) : value;
         }
 
         Object value(Node node, Map<String, Object> copy) {
@@ -760,8 +971,14 @@ public final class RandomFormulas {
                 if (current == null) {
                     return null;
                 }
-                int months = kind.bound.get(direction).content == Content.YEAR ? 12 : 3;
-                LocalDate wanted = ((LocalDate) current).minusMonths((long) months * along.periods);
+                LocalDate start = (LocalDate) current;
+                LocalDate wanted = switch (kind.bound.get(direction).grain) {
+                    case DAY -> start.minusDays(along.periods);
+                    case WEEK -> start.minusDays(7L * along.periods);
+                    case MONTH -> start.minusMonths(along.periods);
+                    case QUARTER -> start.minusMonths(3L * along.periods);
+                    case YEAR -> start.minusMonths(12L * along.periods);
+                };
                 return line.stream().filter(other -> wanted.equals(other.get(direction))).findFirst()
                         .map(other -> value(along.cell, other)).orElse(null);
             }
@@ -773,7 +990,7 @@ public final class RandomFormulas {
             return null;
         }
 
-        private String directionOf(Along along) {
+        String directionOf(Along along) {
             return along.direction != null ? along.direction
                     : Stream.of(kind.down(along.cell), kind.right(along.cell)).filter(anchors -> !anchors.isEmpty())
                             .map(List::getLast).reduce((one, other) -> {
@@ -795,7 +1012,7 @@ public final class RandomFormulas {
                 kind.anchors(total.cell).stream().filter(copy::containsKey)
                         .forEach(anchor -> shared.put(anchor, copy.get(anchor)));
             }
-            return new Scope(row -> isIn(row, shared), other -> agree(other, shared, shared.keySet()));
+            return new Scope((source, row) -> isIn(source, row, shared), other -> agree(other, shared, shared.keySet()));
         }
 
         Scope scope(Along running, Map<String, Object> copy) {
@@ -803,7 +1020,7 @@ public final class RandomFormulas {
             Map<String, Object> outer = new HashMap<>();
             without(running.cell, direction).forEach(anchor -> outer.put(anchor, copy.get(anchor)));
             Predicate<Object> upTo = key -> order(direction).compare(key, copy.get(direction)) <= 0;
-            return new Scope(row -> isIn(row, outer) && upTo.test(keyOf(direction, row)),
+            return new Scope((source, row) -> isIn(source, row, outer) && upTo.test(keyOf(direction, source, row)),
                     other -> agree(other, outer, outer.keySet()) && upTo.test(other.get(direction)));
         }
 
@@ -815,7 +1032,8 @@ public final class RandomFormulas {
             }
             Bound bound = kind.bound.get(cell);
             return aggregate(bound.content == Content.VALUE || bound.content == Content.DETAIL
-                    ? new Bound(Content.SUM, bound.column) : bound, rows.stream().filter(scope.rows).toList());
+                    ? new Bound(Content.SUM, bound.column) : bound,
+                    shownRows(cell, bound.source).filter(row -> scope.rows.test(bound.source, row)));
         }
 
         private Object realTotal(String cell, Node node, Scope scope) {
@@ -823,27 +1041,26 @@ public final class RandomFormulas {
                 case Num ignored -> value(node, Map.of());
                 case Ref ref -> realTotal(ref.cell, scope);
                 case Minus minus -> binary("*", realTotal(cell, minus.operand, scope), BigDecimal.ONE.negate());
-                case Binary binary when binary.op.equals("*") && !isConstant(binary.left) && !isConstant(binary.right) ->
+                case Binary binary when binary.op.equals("*") && !isConstant(binary.left) && !isConstant(binary.right) -> {
                     // Row by row, as SUM(x * y) of a database.
-                    rows.stream().filter(scope.rows).map(row -> value(node, detailCopy(row))).filter(Objects::nonNull)
+                    int source = kind.bound.get(kind.detail()).source;
+                    yield shownRows(kind.detail(), source).filter(row -> scope.rows.test(source, row))
+                            .map(row -> value(node, copyOf(kind.down(kind.detail()), source, row))).filter(Objects::nonNull)
                             .reduce((one, other) -> binary("+", one, other)).orElse(null);
+                }
                 case Binary binary -> binary(binary.op, realTotal(cell, binary.left, scope),
                         realTotal(cell, binary.right, scope));
                 case Call call when call.function.equals("IFNULL") -> {
                     Object value = realTotal(cell, call.parameters.getFirst(), scope);
                     yield value == null ? BigDecimal.ZERO : value;
                 }
-                case Total total when total.function.equals("SUM") -> realTotal(total.cell, scope);
+                // Of no copies at all it is empty, also when they are counts.
+                case Total total when total.function.equals("SUM") -> copies(total.cell).stream()
+                        .noneMatch(scope::contains) ? null : realTotal(total.cell, scope);
                 case Total total when total.function.equals("COUNT") -> total("COUNT", copies(total.cell).stream()
                         .filter(scope::contains).map(copy -> value(total.cell, copy)).filter(Objects::nonNull).toList());
                 default -> throw new AssertionError(node.text() + " of " + cell + " cannot be added up, but was accepted");
             };
-        }
-
-        private Map<String, Object> detailCopy(Object[] row) {
-            Map<String, Object> copy = new HashMap<>();
-            kind.down(kind.detail()).forEach(cell -> copy.put(cell, keyOf(cell, row)));
-            return copy;
         }
 
         private static boolean isConstant(Node node) {
