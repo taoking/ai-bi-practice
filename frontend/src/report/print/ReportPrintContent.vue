@@ -5,7 +5,7 @@ import { computed, h, type FunctionalComponent } from 'vue'
 import type { ReportResult } from '../../api/types'
 import { formatDateTimeSeconds } from '../../utils/format'
 import { gridLineCss, seamCss } from '../cellCss'
-import { buildReportGrid, type RenderReportRow } from '../tableGrid'
+import { buildReportGrid, resultCellStyles, type RenderReportRow } from '../tableGrid'
 import { pageOf } from './pageCss'
 import { splitRows } from './printLayout'
 
@@ -19,7 +19,9 @@ const props = defineProps<{
 }>()
 
 const page = computed(() => props.result && pageOf(props.result))
-const rows = computed(() => splitRows(props.result ? buildReportGrid(props.result) : [], page.value?.headerRows))
+const grid = computed(() => props.result ? buildReportGrid(props.result) : [])
+const styles = computed(() => resultCellStyles(grid.value))
+const rows = computed(() => splitRows(grid.value, page.value?.headerRows))
 const seam = computed(() => seamCss(rows.value.above, rows.value.header[0], page.value?.gridLines ?? true))
 
 const tableStyle = computed(() => ({
@@ -40,7 +42,7 @@ const PrintRows: FunctionalComponent<{ rows: readonly RenderReportRow[] }> = ({ 
             rowspan: cell.rowSpan > 1 ? cell.rowSpan : undefined,
             colspan: cell.columnSpan > 1 ? cell.columnSpan : undefined,
             class: `report-print__cell--${cell.align}`,
-            style: seam.value.get(cell),
+            style: [styles.value.get(cell), seam.value.get(cell)],
           },
           cell.text,
         ),

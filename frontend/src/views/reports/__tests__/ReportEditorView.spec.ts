@@ -1734,7 +1734,43 @@ describe('ReportEditorView: crosstabs, merged cells and formats (#567)', () => {
     return api.updateReport.mock.calls.at(-1)![1].template
   }
 
-  it.each(['t2-crosstab', 't2-with-text-and-submetrics', 't2-below-category-block', 'manual-merge-and-styles', 't1-with-parameter'])(
+  it('changes only the selected appearance property, including on merged cells, and locates rejected styles', async () => {
+    await openSample('style-fonts-fill-borders')
+    await selectRange('A1', 'C1')
+    const panel = wrapper.get('[data-test="range-style"]')
+    expect(panel.text()).toContain('多个值')
+    const input = panel.get('input[aria-label="底色"]')
+    await input.setValue('red')
+    expect(panel.get('[role="alert"]').text()).toContain('#RRGGBB')
+    expect(wrapper.find('[data-test="dirty-indicator"]').exists()).toBe(false)
+    await input.setValue('#aabbcc')
+    await flushPromises()
+    expect(panel.text()).toContain('A1:C1')
+    api.updateReport.mockRejectedValueOnce(new ApiError(422, {
+      code: 'REPORT_INVALID', message: '样式不合法',
+      details: { problems: [{ reason: 'INVALID_STRUCTURE', path: 'cells[1].style.backgroundColor', cellId: 'c-c1', message: '底色不合法' }] },
+    }))
+    const cells = (await saved()).cells
+    expect(cells[0].style).toMatchObject({ backgroundColor: '#AABBCC', bold: true, italic: true })
+    expect(cells[1].style).toMatchObject({ backgroundColor: '#AABBCC', borders: { left: { style: 'MEDIUM' } } })
+    expect(cells[1].style).not.toHaveProperty('bold')
+    expect(wrapper.get('[data-test="save-problem-advice"]').text()).toContain('#RRGGBB')
+    await click('problem-locate')
+    expect(wrapper.get('[data-test="selected-coord"]').text()).toBe('C1')
+  })
+
+  it('keeps unknown styles read-only and never applies untrusted colors', async () => {
+    const detail = makeTemplateDetail()
+    detail.template.cells[0].style = { color: 'url(bad)', borders: { left: { style: 'DOUBLE' } } } as never
+    api.getReportTemplate.mockResolvedValueOnce(detail)
+    await mountRoute('/reports/21/edit')
+    expect(wrapper.find('[data-test="unsupported-template-notice"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="range-style"] button').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
+    expect(td('A1').attributes('style') ?? '').not.toContain('bad')
+  })
+
+  it.each(['style-fonts-fill-borders', 'style-crosstab-every-copy', 't2-crosstab', 't2-with-text-and-submetrics', 't2-below-category-block', 'manual-merge-and-styles', 't1-with-parameter'])(
     'opens %s for editing and saves an unrelated edit without losing anything',
     async (name) => {
       await openSample(name)

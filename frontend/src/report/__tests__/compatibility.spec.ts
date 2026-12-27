@@ -15,7 +15,7 @@ const invalidSamples = import.meta.glob<{ expect: { reason: string }; template: 
 )
 
 /** Values of `requires` in the samples the designer can edit. */
-const EDITABLE_FEATURES: ReadonlySet<string> = new Set(['LINKS', 'FORMULA', 'PAGE'])
+const EDITABLE_FEATURES: ReadonlySet<string> = new Set(['LINKS', 'FORMULA', 'PAGE', 'STYLE'])
 
 function sampleNames(editable: boolean): string[] {
   return Object.entries(samples)
@@ -280,19 +280,8 @@ describe('several sources, links and formulas (#587)', () => {
   })
 })
 
-describe('fonts, fill and borders are not editable yet (#608)', () => {
-  // Until #612 takes over `STYLE`, saving would lose them.
-  it('has samples of them, also together with page settings', () => {
-    expect(sampleNames(false)).toEqual(expect.arrayContaining(['style-fonts-fill-borders', 'style-crosstab-every-copy']))
-  })
-
-  it.each(sampleNames(false))('opens sample %s read-only, because of the new fields only', (name) => {
-    const res = inspectTemplateCompatibility(sampleTemplate(name))
-    expect(res.supported).toBe(false)
-    for (const reason of res.reasons) {
-      expect(reason).toMatch(/^格子 #\d+的样式包含未识别字段：((bold|italic|fontSize|color|backgroundColor|borders)(、|$))+$/)
-    }
-  })
+it('includes the style samples among editable templates (#612)', () => {
+  expect(sampleNames(true)).toEqual(expect.arrayContaining(['style-fonts-fill-borders', 'style-crosstab-every-copy']))
 })
 
 describe('page settings (#611)', () => {
@@ -493,7 +482,19 @@ describe('widths, spans, up parents, styles and expanding right (#567)', () => {
     ['malformed up parent', withCell({ upParent: 'c-a3' }), '上父格结构'],
     ['malformed row span', withCell({ rowSpan: 0 }), '合并行数'],
     ['malformed column span', withCell({ columnSpan: '2' }), '合并列数'],
-    ['unknown style field', withCell({ style: { bold: true } }), 'bold'],
+    ['unknown style field', withCell({ style: { underline: true } }), 'underline'],
+    ['bad bold', withCell({ style: { bold: 1 } }), '字体'],
+    ['bad italic', withCell({ style: { italic: 'false' } }), '字体'],
+    ['bad size', withCell({ style: { fontSize: 6.5 } }), '字号'],
+    ['large size', withCell({ style: { fontSize: 73 } }), '字号'],
+    ['small size', withCell({ style: { fontSize: 5 } }), '字号'],
+    ['bad color', withCell({ style: { color: 'red' } }), '字色'],
+    ['bad fill', withCell({ style: { backgroundColor: '#abcdefaa' } }), '底色'],
+    ['bad borders', withCell({ style: { borders: [] } }), '边框'],
+    ['unknown side', withCell({ style: { borders: { diagonal: {} } } }), 'diagonal'],
+    ['unknown border', withCell({ style: { borders: { right: { style: 'DOUBLE' } } } }), '边框'],
+    ['unknown line key', withCell({ style: { borders: { top: { style: 'THIN', dash: true } } } }), 'dash'],
+    ['bad line color', withCell({ style: { borders: { bottom: { style: 'THICK', color: '#abc' } } } }), '边框'],
     ['malformed style', withCell({ style: 'bold' }), '样式结构'],
     ['unknown alignment', withCell({ style: { align: 'JUSTIFY' } }), 'JUSTIFY'],
     ['malformed number format', withCell({ style: { numberFormat: '0.0%' } }), '数字格式结构'],

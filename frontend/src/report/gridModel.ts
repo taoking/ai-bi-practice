@@ -309,15 +309,20 @@ export function formulaOf(cell: ReportCell | undefined): string | undefined {
  * refers to after its cell was removed, or the formula would silently use the new cell instead.
  */
 export function generateCellId(template: ReportTemplate): string {
+  return cellIdAllocator(template)()
+}
+
+/** Allocate a batch without scanning all formula references once per new cell. */
+export function cellIdAllocator(template: ReportTemplate): () => string {
   const existingIds = new Set(template.cells.map((c) => c.id))
   for (const cell of template.cells) {
     for (const { cellId } of formulaReferences(formulaOf(cell) ?? '')) existingIds.add(cellId)
   }
   let seq = 1
-  while (existingIds.has(`c-${seq}`)) {
-    seq += 1
+  return () => {
+    while (existingIds.has(`c-${seq}`)) seq++
+    return `c-${seq++}`
   }
-  return `c-${seq}`
 }
 
 /** Validates text cell input against openapi.yaml `ReportTextContent.text` rules. */
@@ -417,9 +422,9 @@ export function toTextCell(cell: ReportCell, content: ReportTextContent): Report
   const next: ReportCell = { ...cell, content }
   delete next.expand
   if (cell.content?.type !== 'TEXT' && cell.style) {
-    const { align } = cell.style
-    if (align) next.style = { align }
-    else delete next.style
+    next.style = { ...cell.style }
+    delete next.style.numberFormat
+    if (!Object.keys(next.style).length) delete next.style
   }
   return next
 }

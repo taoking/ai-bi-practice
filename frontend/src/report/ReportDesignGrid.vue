@@ -32,6 +32,7 @@ import { anchorCoord, canClear, canMerge, canSplit, rangeLabel, selectedRange, t
 import { reportCellAlign } from './format'
 import { MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH } from './styleLimits'
 import { columnWidthsOf, numberFormatPattern } from './styleOps'
+import { cellStyles } from './cellCss'
 import { designGridRows, type DesignGridSlot } from './designGrid'
 import { parentEdges } from './parentLines'
 import type { TemplateParentAnalysis } from './parents'
@@ -94,6 +95,8 @@ const emit = defineEmits<{
 
 const gridRows = computed(() => designGridRows(props.template))
 const colIndices = computed(() => Array.from({ length: props.template.columnCount }, (_, i) => i + 1))
+
+const styles = computed(() => cellStyles(gridRows.value.map((row) => row.slots), (slot) => slot.cell?.style))
 
 const cellByPos = computed(() => {
   const map = new Map<string, ReportCell>()
@@ -734,6 +737,7 @@ defineExpose({
                   'report-design-grid__cell--related-error': isRelatedErrorCell(slot.cell),
                 },
               ]"
+              :style="styles.get(slot)"
               :rowspan="slot.rowSpan > 1 ? slot.rowSpan : undefined"
               :colspan="slot.columnSpan > 1 ? slot.columnSpan : undefined"
               :data-row="row"
@@ -927,7 +931,7 @@ defineExpose({
 }
 
 .report-design-grid__table {
-  border-collapse: separate;
+  border-collapse: collapse;
   border-spacing: 0;
   table-layout: fixed;
   font-size: 13px;
@@ -942,8 +946,9 @@ defineExpose({
   font-weight: 500;
   font-size: 12px;
   user-select: none;
-  border-right: 1px solid var(--el-border-color-lighter);
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  border: 1px solid var(--el-border-color-lighter);
+  border-bottom: none;
+  border-right: none;
   cursor: pointer;
 }
 
@@ -981,8 +986,7 @@ defineExpose({
   position: relative;
   height: 34px;
   padding: 0;
-  border-right: 1px solid var(--el-border-color-lighter);
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  border: 1px solid var(--el-border-color-lighter);
   background: var(--el-bg-color);
   cursor: cell;
   user-select: none;
@@ -1006,6 +1010,7 @@ defineExpose({
 }
 
 .report-design-grid__cell--in-range {
+  box-shadow: inset 0 0 0 1px var(--el-color-primary-light-3);
   background: var(--el-color-primary-light-8);
 }
 

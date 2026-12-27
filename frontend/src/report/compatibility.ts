@@ -1,11 +1,11 @@
 // Forward-compatibility check for loaded ReportTemplate payloads (架构 §3.7, openapi.yaml `ReportTemplate`).
-// When the backend is newer than this frontend (e.g. templateVersion > 1, a future content.type, fonts and borders),
+// When the backend is newer than this frontend (e.g. templateVersion > 1, a future content.type or line style),
 // the designer switches to read-only mode and disables saving so unknown fields are never lost.
 // What came in Sprint 2 is understood and checked level by level, an unknown field or value inside still
 // means read-only: parameters, text `parts`, filter `parameterId` and `dateOffset` (#565); `columnWidths`,
 // `upParent`, `rowSpan`, `columnSpan`, `style` and expanding `RIGHT` (#567). Sprint 3: several sources and their
 // `links` (#592), `FORMULA` cells (#593). A function this version does not know does not mean read-only: the text of a
-// formula is kept as it is unless it is edited. Sprint 4: `page` (#611); fonts, fill and borders are not known yet (#612).
+// formula is kept as it is unless it is edited. Sprint 4: `page` (#611); fonts, fill and borders (#612).
 import type {
   Aggregation,
   FilterOperator,
@@ -30,7 +30,7 @@ import {
 } from './pageLimits'
 import { MAX_PARAMETERS, RELATIVE_PRESETS_BY_TYPE } from './parameterValues'
 import { MAX_SOURCE_LINKS, MAX_SOURCES } from './sourceLimits'
-import { MAX_COLUMN_WIDTH, MAX_NUMBER_DECIMALS, MIN_COLUMN_WIDTH } from './styleLimits'
+import { BORDER_SIDES, isBorderStyle, isFontSize, isReportColor, MAX_COLUMN_WIDTH, MAX_NUMBER_DECIMALS, MIN_COLUMN_WIDTH } from './styleLimits'
 
 export const SUPPORTED_TEMPLATE_VERSION = 1
 
@@ -67,7 +67,9 @@ const CELL_KEYS = new Set([
   'style',
   'content',
 ])
-const STYLE_KEYS = new Set(['numberFormat', 'align'])
+const STYLE_KEYS = new Set(['numberFormat', 'align', 'bold', 'italic', 'fontSize', 'color', 'backgroundColor', 'borders'])
+const BORDER_KEYS = new Set(['style', 'color'])
+const BORDER_SIDE_KEYS = new Set<string>(BORDER_SIDES)
 const NUMBER_FORMAT_KEYS = new Set(['type', 'decimals', 'grouping'])
 const PARENT_KEYS = new Set(['mode', 'cellId'])
 const SORT_KEYS = new Set(['fieldId', 'direction'])
@@ -422,6 +424,25 @@ function inspectStyle(raw: unknown, scope: string, reasons: string[]): void {
   collectUnknownKeys(raw, STYLE_KEYS, `${scope}的样式`, reasons)
   if (raw.align !== undefined && (typeof raw.align !== 'string' || !SUPPORTED_ALIGNS.has(raw.align))) {
     reasons.push(`${scope}包含不支持的对齐方式：${String(raw.align)}`)
+  }
+  for (const flag of ['bold', 'italic']) {
+    if (raw[flag] !== undefined && typeof raw[flag] !== 'boolean') reasons.push(`${scope}的字体设置 ${flag} 无法识别`)
+  }
+  if (raw.fontSize !== undefined && !isFontSize(raw.fontSize)) reasons.push(`${scope}的字号无法识别`)
+  if (raw.color !== undefined && !isReportColor(raw.color)) reasons.push(`${scope}的字色无法识别`)
+  if (raw.backgroundColor !== undefined && !isReportColor(raw.backgroundColor)) reasons.push(`${scope}的底色无法识别`)
+  if (raw.borders !== undefined) {
+    if (!isPlainObject(raw.borders)) reasons.push(`${scope}的边框结构无法识别`)
+    else {
+      collectUnknownKeys(raw.borders, BORDER_SIDE_KEYS, `${scope}的边框`, reasons)
+      for (const side of BORDER_SIDES) {
+        const line = raw.borders[side]
+        if (line === undefined) continue
+        if (!isPlainObject(line) || !isBorderStyle(line.style) || (line.color !== undefined && !isReportColor(line.color))) {
+          reasons.push(`${scope}的边框 ${side} 无法识别`)
+        } else collectUnknownKeys(line, BORDER_KEYS, `${scope}的边框 ${side}`, reasons)
+      }
+    }
   }
   const format = raw.numberFormat
   if (format === undefined) return
