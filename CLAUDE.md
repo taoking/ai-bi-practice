@@ -43,12 +43,20 @@
 ```
 
 ## 不直推 main（产品负责人 2026-12-22 定）
-所有改动一律走 PR：分支 → CI 全绿 → 评审通过 → squash 合并，统筹者可以合并。`CLAUDE.md`、`.claude/`、章程、`docs/07-工作流/` 也一样，2026-12-14 的“规则文件直推”已取消。任何人不直接推 `main`，不 force push `main`，**不用 `--admin` 合并**。`.claude/settings.json` 里禁止 `git push origin main` 的规则保留。调度日志和 PROGRESS 平时先在本地改，随本批最后一个 PR 提交（中途因上下文上限停下时，留在本地工作区，新会话接着用），内容按“该 PR 合并后”的状态写；合并后还有要补的，另开一个文档 PR（章程 §5 例外，写 `(no issue)`）。细则见章程 §5。
+所有改动一律走 PR：分支 → 草稿 PR → 评审通过 → 转正式跑 CI、全绿 → squash 合并，统筹者可以合并。`CLAUDE.md`、`.claude/`、章程、`docs/07-工作流/` 也一样，2026-12-14 的“规则文件直推”已取消。任何人不直接推 `main`，不 force push `main`，**不用 `--admin` 合并**。`.claude/settings.json` 里禁止 `git push origin main` 的规则保留。调度日志和 PROGRESS 平时先在本地改，随本批最后一个 PR 提交（中途因上下文上限停下时，留在本地工作区，新会话接着用），内容按“该 PR 合并后”的状态写；合并后还有要补的，另开一个文档 PR（章程 §5 例外，写 `(no issue)`）。细则见章程 §5。
+
+## CI 什么时候跑（产品负责人 2026-12-27 定，#623）
+为降低 CI 频率，全量 CI（`ci.yml`）不再随推送触发：
+- **PR 一律先开草稿**（`gh pr create --draft`）。打开、推送、评审和返工期间只跑 `review-gate`、`commit-emails`（都不到 1 分钟）。
+- **评审 PASS 后**，统筹者执行 `gh pr ready <号>`，对当前 head 跑一次。开发 agent 和 reviewer 不执行这条命令。
+- **CI 失败**：偶发故障用 `gh run rerun <运行号> --failed`。要改代码时，先 `gh pr ready <号> --undo` 转回草稿，改完推送、复审 PASS，再 `gh pr ready`。转正式后又推了提交的，也这样重新触发。
+- **`main`**：每批最后一个 PR 合并后、G3 前、发布前，各执行一次 `gh workflow run ci.yml --ref main`；同一提交跑过就不重复。失败先修，不派下一批。
+- 评审时没有 CI 结果，所以开发 agent 推送前必须在本机跑完整检查，并把结果写进 PR。
 
 ## 合并流程（统筹者）
 `main` 有分支保护，下面 1、2 不满足时 GitHub 会拒绝普通合并（管理员能绕过，但禁止用 `--admin`）。但统筹者仍要逐项确认，**禁止自己给 PR 打 `review:pass`**。
-1. 全部检查绿：`gh pr checks <号>`（`review-gate` 红 = 还没评审通过，或评审后又有新提交）
-2. 评审 `VERDICT: PASS`（PR 评论里），且 PR 带 `review:pass` 标签，由 reviewer 打
+1. 评审 `VERDICT: PASS`（PR 评论里），且 PR 带 `review:pass` 标签，由 reviewer 打；然后 `gh pr ready <号>` 触发 CI
+2. 全部检查绿：`gh pr checks <号>`，要看到 `docs`、`backend`、`frontend`、`e2e`、`commit-emails`、`review-gate` 六项都在且通过。少了前四项 = 当前 head 还没跑 CI，不是通过；`review-gate` 红 = 还没评审通过，或评审后又有新提交。Codex 的自动评审也在转正式后才开始，合并前看一遍
 3. `gh pr merge <号> --squash --delete-branch --author-email 12207705+taoking@users.noreply.github.com`（必须带 noreply 邮箱；不在网页上合并，网页合并会用账号默认邮箱）
 4. 清理 worktree：`git worktree list` → `git worktree remove <路径>`
 5. 更新 PROGRESS.md 和调度日志；再按上面“什么时候停”查上下文，决定继续还是收尾

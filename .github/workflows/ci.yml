@@ -1,9 +1,17 @@
 name: CI
 
+# 降低频率（#623，产品负责人 2026-12-27 定）：打开 PR、推送新提交都不跑，评审通过后 `gh pr ready` 才跑一次；
+# main 每批合完、G3 和发布前手动跑：gh workflow run ci.yml --ref main（同时刷新各 PR 共用的依赖缓存）。
+# 没跑过的提交缺少必过检查，分支保护不让合并。不要改成用 job 的 `if:` 判断草稿：跳过的 job 会被当成通过。
 on:
   pull_request:
-  push:
-    branches: [main]
+    types: [ready_for_review, reopened]
+  workflow_dispatch:
+
+# 同一 PR 重新触发时取消还在跑的旧运行；main 上的各次运行互不影响。
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 # 契约差异检查的范围（《架构》§5.2）：CONTRACT_SPRINT 是正在进行的 Sprint，统筹者在每个 Sprint 开始时改；
 # CONTRACT_CUT_TIER 是已决定的砍线档位（0 不砍），G3 决定后改。

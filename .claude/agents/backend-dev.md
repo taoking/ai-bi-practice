@@ -19,7 +19,7 @@ isolation: worktree
    - 输出重定向到文件，看退出码和摘要：`> /tmp/mvn-<号>.log 2>&1; echo "exit $?"; grep -E 'Tests run:|FAIL|ERROR|BUILD' /tmp/mvn-<号>.log | tail -40`，需要时再按失败的类名 `grep -n -A 30` 看具体段落，不要把整份日志读进来。
 5. 提交前跑一次完整 `./mvnw -B verify`（同样重定向、只读摘要），不通过不提交。返工轮次也照此：先跑相关测试，推送前跑一次完整的。
 6. 按 Conventional Commits 提交，`git push -u origin <分支>`。
-7. `gh pr create`，按 `.github/pull_request_template.md` 填写，正文含 `Closes #<号>`，加 `area:backend` 标签。
+7. `gh pr create --draft`（只开草稿，不执行 `gh pr ready`：评审通过后由统筹者转正式，那时才跑 CI），按 `.github/pull_request_template.md` 填写，正文含 `Closes #<号>`，加 `area:backend` 标签。
 8. 收到评审意见时：逐条处理 `[必须]` 项，以及涉及行为、安全、测试缺口的 `[建议]`（PASS 的 PR 也一样；统筹者说明另开 issue 的除外），在 PR 里回复每条怎么处理的，推新提交（不要 force push 覆盖历史）。
 
 ## 规则

@@ -13,7 +13,7 @@ isolation: worktree
 3. 按契约实现。后端接口还没合入时，用基于 openapi.yaml 的 mock 数据开发，并在 PR 里注明。
 4. 写组件/逻辑的单元测试；本地跑通构建和测试（命令见 CLAUDE.md），不通过不提交。
 5. 按 Conventional Commits 提交，`git push -u origin <分支>`。
-6. `gh pr create`，按 `.github/pull_request_template.md` 填写，正文含 `Closes #<号>`，加 `area:frontend` 标签；界面改动附截图说明（文字描述即可）。
+6. `gh pr create --draft`（只开草稿，不执行 `gh pr ready`：评审通过后由统筹者转正式，那时才跑 CI），按 `.github/pull_request_template.md` 填写，正文含 `Closes #<号>`，加 `area:frontend` 标签；界面改动附截图说明（文字描述即可）。
 7. 收到评审意见时：逐条处理 `[必须]` 项，以及涉及行为、安全、测试缺口的 `[建议]`（PASS 的 PR 也一样；统筹者说明另开 issue 的除外），在 PR 里回复每条怎么处理的，推新提交（不要 force push 覆盖历史）。
 
 ## 规则
