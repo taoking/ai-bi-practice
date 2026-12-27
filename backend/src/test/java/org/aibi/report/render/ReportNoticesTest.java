@@ -6,12 +6,15 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.aibi.common.type.DataType;
+import org.aibi.export.ExcelExporter;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.ReportRows;
 import org.aibi.query.result.TimeGrain;
@@ -144,6 +147,77 @@ class ReportNoticesTest {
                         + "来源“上 月”的数据只对上了其中一部分，可能都算在了一组上，请统一写法。"));
         assertThat(notices(3, true, cities, cities, 1, 4)).containsExactly(new Notice("SIMILAR_GROUPS",
                 "表里有几组只差大小写或首尾空格，数据可能都算在了其中一组上。"));
+    }
+
+    @Test
+    void atMostTenSpellingsOfATextAreListed() {
+        // Case variants of a to d, in binary; one more text with ten.
+        Object[] cities = Stream.concat(IntStream.range(0, 12).mapToObj(i -> spelling("abcd", i)),
+                IntStream.range(0, 10).mapToObj(i -> spelling("wxyz", i))).toArray();
+
+        assertThat(notices(3, false, cities, cities, 1, 13).getFirst().message()).startsWith(
+                "A2 有几组只差大小写或首尾空格：abcd、Abcd、aBcd、ABcd、abCd、AbCd、aBCd、ABCd、abcD、AbcD 等 12 种；"
+                        + "wxyz、Wxyz、wXyz、WXyz、wxYz、WxYz、wXYz、WXYz、wxyZ、WxyZ。来源");
+    }
+
+    /** The text with the letters in upper case that are set in {@code bits}. */
+    private static String spelling(String text, int bits) {
+        StringBuilder spelling = new StringBuilder(text);
+        for (int i = 0; i < text.length(); i++) {
+            if ((bits >> i & 1) == 1) {
+                spelling.setCharAt(i, Character.toUpperCase(text.charAt(i)));
+            }
+        }
+        return spelling.toString();
+    }
+
+    // ---- as long as they get ----------------------------------------------------------------------
+
+    /** Two UTF-16 units each, which is what Excel counts. */
+    private static final String WIDE = "\uD83D\uDE00".repeat(60);
+
+    @Test
+    void manyLongSpellingsFitIntoACellOfExcel() {
+        Object[] cities = IntStream.range(0, 11 * 40)
+                .mapToObj(i -> spelling("abcdefghij", i % 40) + (char) ('一' + i / 40) + WIDE).toArray();
+
+        String message = notices(3, false, cities, cities, IntStream.range(0, 11).map(i -> i * 40 + 1).toArray())
+                .getFirst().message();
+
+        assertThat(message).contains(" 等 40 种；").endsWith(" 等。来源“上 月”的数据只对上了其中一部分，可能都算在了一组上，请统一写法。");
+        assertThat(message.length()).isLessThanOrEqualTo(ExcelExporter.MAX_CELL_TEXT_LENGTH);
+    }
+
+    /** A city of dataset 1, below it 199 times that of the linked dataset: each combination has 200 values. */
+    @Test
+    void combinationsOfManyLongValuesFitIntoACellOfExcel() {
+        String name = "\uD83D\uDE00".repeat(64);
+        Map<Long, DatasetLookup.Dataset> datasets = Map.of(1L, dataset(1, 7), 2L, new DatasetLookup.Dataset(2, 7,
+                DatasetKind.TABLE, "sample", "t", null, List.of(field(21, "city", DataType.STRING, name))));
+        List<Cell> cells = new ArrayList<>(List.of(group("g1", 1, 1, "cur", 11, null)));
+        for (int i = 2; i <= 200; i++) {
+            cells.add(new Cell("g" + i, i, 1, Expand.DOWN, new Parent(Parent.Mode.CELL, "g" + (i - 1)),
+                    new Group("prev", 21, null, SortDirection.ASC)));
+        }
+        ReportTemplate template = new ReportTemplate(1, 200, 1, List.of(new Source("cur", "本月", 1, List.of()),
+                new Source("prev", name, 2, List.of(), List.of(new SourceLink(21, "g1")))), cells);
+        List<String> keys = cells.stream().map(Cell::id).toList();
+        Object[] linked = IntStream.rangeClosed(1, 11).mapToObj(i -> i + WIDE).toArray();
+        Parents parents = TemplateValidator.validate(template, datasets);
+        Map<String, ReportRows> rows = Map.of(
+                "cur", new ReportRows(List.of(level(List.of("g1"), 0)), Map.of("g1", values())),
+                "prev", new ReportRows(List.of(level(keys, 0, IntStream.rangeClosed(1, 11)
+                        .mapToObj(i -> IntStream.range(0, 200).map(ignored -> i).toArray()).toArray(int[][]::new))),
+                        keys.stream().collect(Collectors.toMap(key -> key, key -> linked))));
+
+        String message = ReportLayout.layout(template, parents, QueryPlan.of(template, parents, datasets), rows, datasets,
+                Map.of(), 1000, false, Instant.EPOCH).notices().getFirst().message();
+
+        assertThat(message).contains("”有 11 组“" + name + "、").contains("…”在表里没有对应的行：1\uD83D\uDE00")
+                .endsWith("…。" + TOTALS);
+        assertThat(message.length()).isBetween(2 * ReportNotices.MAX_LIST_LENGTH, ExcelExporter.MAX_CELL_TEXT_LENGTH);
+        // No half of a pair where it is cut.
+        assertThat(message.codePoints()).noneMatch(c -> c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE);
     }
 
     @Test

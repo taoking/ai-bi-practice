@@ -248,6 +248,58 @@ class ReportSourcesRenderIT extends SalesReportHttp {
         assertThat(masked.has("details")).isFalse();
     }
 
+    // ---- long notices ----------------------------------------------------------------------------------
+
+    /** The notice of 1,024 spellings has to fit into a cell of the file, or the administrator could not export. */
+    @Test
+    void aReportWithManySpellingsOfATextCanBeExported() throws Exception {
+        String text = "abcdefghij" + "x".repeat(30);
+        SalesDataset regions = table(DatabaseKind.POSTGRESQL, insertDatasource(DatabaseKind.POSTGRESQL), VARCHAR,
+                IntStream.range(0, 1024).mapToObj(bits -> {
+                    StringBuilder spelling = new StringBuilder(text);
+                    IntStream.range(0, 10).filter(i -> (bits >> i & 1) == 1)
+                            .forEach(i -> spelling.setCharAt(i, Character.toUpperCase(text.charAt(i))));
+                    return "('" + spelling + "', NULL, 0)";
+                }).toArray(String[]::new));
+        SalesDataset orders = table(DatabaseKind.MYSQL, insertDatasource(DatabaseKind.MYSQL), VARCHAR,
+                "('" + text + "', NULL, 100)");
+
+        String message = exportedNotice(byKey(regions, orders));
+
+        assertThat(message).startsWith("A1 有几组只差大小写或首尾空格：").contains(" 等 1024 种。来源“B”的数据");
+    }
+
+    /** Below the key of A 48 groups of B, so that ten combinations of long values are more than a cell of the file holds. */
+    @Test
+    void aReportWithManyLongValuesWithoutARowCanBeExported() throws Exception {
+        long datasource = insertDatasource(DatabaseKind.POSTGRESQL);
+        SalesDataset regions = table(DatabaseKind.POSTGRESQL, datasource, "varchar(100)", "('a', NULL, 0)");
+        SalesDataset orders = table(DatabaseKind.POSTGRESQL, datasource, "varchar(100)", IntStream.range(0, 11)
+                .mapToObj(i -> "('" + (char) ('a' + i) + "\uD83D\uDE00".repeat(90) + "', NULL, 1)").toArray(String[]::new));
+        ObjectNode template = byKey(regions, orders);
+        ArrayNode cells = (ArrayNode) template.get("cells");
+        ((ObjectNode) cells.get(1)).put("column", 50);
+        for (int column = 2; column < 50; column++) {
+            cells.add(json("""
+                    {'id':'g%d','row':1,'column':%d,'expand':'DOWN','content':{'type':'GROUP','sourceId':'b',
+                     'fieldId':%d,'direction':'ASC'}}""".formatted(column, column, orders.field("k"))));
+        }
+        template.put("columnCount", 50);
+
+        String message = exportedNotice(template);
+
+        assertThat(message).startsWith("来源“B”有 11 组“键、键、").endsWith("…。" + TOTALS);
+    }
+
+    /** The only one, the same on the page and in the file. */
+    private String exportedNotice(ObjectNode template) throws Exception {
+        long report = json(admin.send(create(uniqueName(), template)), 201).get("id").asLong();
+        List<String> messages = messages(json(admin.send(render(report)), 200));
+        assertThat(messages).hasSize(1);
+        assertThat(footer(admin, report)).isEqualTo(messages);
+        return messages.getFirst();
+    }
+
     // ---- values --------------------------------------------------------------------------------------
 
     /** Several notes for a key that has no row are nobody's problem; for one with a row there is none to choose. */

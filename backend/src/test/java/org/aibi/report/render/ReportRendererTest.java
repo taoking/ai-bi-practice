@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -141,7 +142,9 @@ class ReportRendererTest {
     private static DatasetLookup.Dataset dataset(long id, long datasource) {
         return new DatasetLookup.Dataset(id, datasource, DatasetKind.TABLE, "sample", "t", null, List.of(
                 new DatasetLookup.Field(10 * id + 1, "city", 1, DataType.STRING, false, "城市" + id, FieldRole.DIMENSION,
-                        null, false)));
+                        null, false),
+                new DatasetLookup.Field(10 * id + 2, "region", 2, DataType.STRING, false, "区域" + id,
+                        FieldRole.DIMENSION, null, false)));
     }
 
     /** City of s1 in A1, and of the others, in the same and in another datasource, how many cities and which one. */
@@ -162,8 +165,29 @@ class ReportRendererTest {
     }
 
     private ApiException refused() {
-        return catchThrowableOfType(ApiException.class, () -> renderer.render(SOURCES, Parents.resolve(SOURCES), DATASETS,
-                null, CONTEXT, false));
+        return refused(renderer, SOURCES);
+    }
+
+    private static ApiException refused(ReportRenderer renderer, ReportTemplate template) {
+        return catchThrowableOfType(ApiException.class, () -> renderer.render(template, Parents.resolve(template),
+                DATASETS, null, CONTEXT, false));
+    }
+
+    /** Not only of the first: the other would get more queries at a time than allowed. */
+    @Test
+    void aReportNeedsASlotOfEachOfItsDatasources() {
+        ReportSlots slots = new ReportSlots(2, 1, 5);
+        ReportRenderer limited = new ReportRenderer(queryService, slots, new ReportProperties(100_000, 2, 1), clock,
+                new ServerTimeZone(ZoneOffset.UTC), exporter);
+
+        for (long full : new long[] {7, 8}) {
+            try (ReportSlots.Lease ignored = slots.acquire(List.of(full))) {
+                assertThat(refused(limited, SOURCES).code()).isEqualTo(ErrorCode.QUERY_BUSY);
+                // The global slot and that of the other datasource are free again.
+                slots.acquire(List.of(15 - full)).close();
+            }
+        }
+        verify(queryService, never()).runReport(any(ReportSourcesQuery.class), any());
     }
 
     @Test
@@ -192,22 +216,28 @@ class ReportRendererTest {
         });
     }
 
+    /** The field is the one linked to the group in question, here the second. */
     @Test
     void theSourceOfAProblemWithTheGroupsIsNamed() {
+        ReportTemplate template = new ReportTemplate(1, 1, 3, List.of(new Source("s1", "区域", 1, List.of()),
+                new Source("s2", "本月", 2, List.of(), List.of(new SourceLink(22, "a0"), new SourceLink(21, "a1")))),
+                List.of(new Cell("a0", 1, 1, Expand.DOWN, Parent.AUTO, new Group("s1", 12, null, SortDirection.ASC)),
+                        new Cell("a1", 1, 2, Expand.DOWN, Parent.AUTO, new Group("s1", 11, null, SortDirection.ASC)),
+                        new Cell("b1", 1, 3, null, Parent.AUTO, new Aggregate("s2", 21, Aggregation.COUNT))));
         when(queryService.runReport(any(ReportSourcesQuery.class), any()))
                 .thenThrow(new ApiException(ErrorCode.REPORT_DATA_INVALID, null,
                         new ReportKeyDetails(ReportKeyDetails.KEY_COLLATION_MISMATCH, "a1", "s2")))
                 .thenThrow(new ApiException(ErrorCode.REPORT_DATA_INVALID, null,
                         new ReportKeyDetails(ReportKeyDetails.KEY_AMBIGUOUS, "a1", null)));
 
-        ApiException collation = refused();
+        ApiException collation = refused(renderer, template);
         assertThat(collation.code()).isEqualTo(ErrorCode.REPORT_DATA_INVALID);
-        assertThat(collation).hasMessage("来源“本月”的“城市2”和 A1 的字段排序规则不同，不能关联，请联系管理员统一");
+        assertThat(collation).hasMessage("来源“本月”的“城市2”和 B1 的字段排序规则不同，不能关联，请联系管理员统一");
         assertThat(collation.details()).isEqualTo(new ReportDataInvalidDetails(
                 ReportDataInvalidDetails.Reason.KEY_COLLATION_MISMATCH, "a1", "s2"));
 
         // Without a source it is the owner of the group.
-        ApiException ambiguous = refused();
+        ApiException ambiguous = refused(renderer, template);
         assertThat(ambiguous).hasMessage("来源“区域”的“城市1”有几个分组显示为同一个值，不能用来关联，请换一个字段");
         assertThat(ambiguous.details()).isEqualTo(new ReportDataInvalidDetails(
                 ReportDataInvalidDetails.Reason.KEY_AMBIGUOUS, "a1", "s1"));

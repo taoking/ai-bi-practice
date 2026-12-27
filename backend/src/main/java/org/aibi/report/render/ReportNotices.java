@@ -35,10 +35,16 @@ final class ReportNotices {
 
     static final String UNMATCHED_GROUPS = "UNMATCHED_GROUPS";
     static final String SIMILAR_GROUPS = "SIMILAR_GROUPS";
-    /** Of combinations or texts in a message. */
+    /** Of combinations or texts in a message, and of spellings of a text. */
     static final int MAX_LISTED = 10;
     /** Of a value, in code points. */
     static final int MAX_VALUE_LENGTH = 50;
+    /**
+     * Of the fields and of the combinations in a message, each in UTF-16 code units: there is no limit to how many groups a
+     * combination has, and an export has the message in one cell, which holds
+     * {@value org.aibi.export.ExcelExporter#MAX_CELL_TEXT_LENGTH}. The rest of a message is short.
+     */
+    static final int MAX_LIST_LENGTH = 15_000;
 
     private static final String TOTALS = "合计格包含它们，按行相加的公式不包含。";
 
@@ -104,8 +110,8 @@ final class ReportNotices {
         String combinations = listed("、", unmatched.numbers(), numbers -> IntStream.range(0, numbers.length)
                 .mapToObj(i -> format(values.get(groups.get(i).key())[numbers[i] - 1], groups.get(i).grain()))
                 .collect(Collectors.joining(" / ")));
-        return "来源“" + clean(source.source().name()) + "”有 " + unmatched.numbers().size() + " 组“" + fields
-                + "”在表里没有对应的行：" + combinations + "。" + TOTALS
+        return "来源“" + clean(source.source().name()) + "”有 " + unmatched.numbers().size() + " 组“" + shortened(fields)
+                + "”在表里没有对应的行：" + shortened(combinations) + "。" + TOTALS
                 + (hasSimilarInOwner(source, unmatched) ? "有几组只差大小写或首尾空格。" : "");
     }
 
@@ -138,14 +144,23 @@ final class ReportNotices {
     private String message(SourcePlan source, ValueAlignment alignment, List<List<String>> similar) {
         Cell cell = cells.get(alignment.groupKey());
         return TemplateParser.cellName(cell.row(), cell.column()) + " 有几组只差大小写或首尾空格："
-                + listed("；", similar, spellings -> spellings.stream().map(text -> format(text, null))
-                        .collect(Collectors.joining("、")))
+                + listed("；", similar, spellings -> listed("、", spellings, text -> format(text, null))
+                        + (spellings.size() > MAX_LISTED ? " " + spellings.size() + " 种" : ""))
                 + "。来源“" + clean(source.source().name()) + "”的数据只对上了其中一部分，可能都算在了一组上，请统一写法。";
     }
 
     private static <T> String listed(String separator, List<T> items, Function<T, String> text) {
         return items.stream().limit(MAX_LISTED).map(text).collect(Collectors.joining(separator))
                 + (items.size() > MAX_LISTED ? " 等" : "");
+    }
+
+    /** Not in the middle of a surrogate pair. */
+    private static String shortened(String list) {
+        if (list.length() <= MAX_LIST_LENGTH) {
+            return list;
+        }
+        int end = MAX_LIST_LENGTH - 1;
+        return list.substring(0, Character.isHighSurrogate(list.charAt(end - 1)) ? end - 1 : end) + "…";
     }
 
     // ---- what the messages are about ---------------------------------------------------------------
