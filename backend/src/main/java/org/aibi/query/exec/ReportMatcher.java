@@ -24,28 +24,35 @@ import org.aibi.query.result.ReportRows;
  */
 final class ReportMatcher {
 
+    private final String sourceKey;
     /** In execution order. */
     private final List<ReportLevel> levels = new ArrayList<>();
     private final List<LevelRows> results = new ArrayList<>();
     /** Per group key: number to value, the first one read. */
     private final Map<String, Map<Object, Object>> values = new LinkedHashMap<>();
 
+    /** @param sourceKey for the details of errors; {@code null} when there is only one source, which is not named */
+    ReportMatcher(String sourceKey) {
+        this.sourceKey = sourceKey;
+    }
+
     /**
      * Takes what the next level returned, unless it cannot be shown.
      *
      * @throws org.aibi.common.error.ApiException in this order: 502 {@code QUERY_FAILED} for long texts among its groups,
      *                                            422 {@code REPORT_DATA_INVALID} for a unique value that is not, 422
-     *                                            {@code REPORT_TOO_LARGE} for more rows than the limit
+     *                                            {@code REPORT_TOO_LARGE} for more rows than the limit. A unique value that is
+     *                                            to be marked never fails for not being unique
      */
     void add(ReportLevel level, LevelRows result) {
         // First: with unreliable numbers it cannot be told which values belong to one group.
         checkNoLongTexts(level, result);
-        if (level.level() instanceof ReportQuery.UniqueValue unique) {
+        if (level.level() instanceof ReportQuery.UniqueValue unique && !unique.markNotUnique()) {
             // Before the limit: a field that is not unique often has many values, and fewer rows would not help.
             checkUnique(level, result, unique.key());
         }
         if (result.truncated()) {
-            throw ExecutionErrors.reportTooLarge(level.ir().limit());
+            throw ExecutionErrors.reportTooLarge(level.ir().limit(), sourceKey);
         }
         levels.add(level);
         results.add(result);
@@ -158,11 +165,19 @@ final class ReportMatcher {
         }
     }
 
-    /** The combinations of groups that a level has; only a detail level may have one more than once. */
+    private static boolean marksNotUnique(ReportLevel level) {
+        return level.level() instanceof ReportQuery.UniqueValue unique && unique.markNotUnique();
+    }
+
+    /**
+     * The combinations of groups that a level has; only a detail level may have one more than once, or a unique value that is
+     * to be marked.
+     */
     private static Set<List<Object>> combinations(ReportLevel level, LevelRows result) {
+        boolean once = !(level.level() instanceof ReportQuery.Detail) && !marksNotUnique(level);
         Set<List<Object>> combinations = new HashSet<>();
         for (List<Object> row : result.rows()) {
-            if (!combinations.add(numbers(level, row)) && !(level.level() instanceof ReportQuery.Detail)) {
+            if (!combinations.add(numbers(level, row)) && once) {
                 throw ExecutionErrors.pivotMismatch();
             }
         }
@@ -184,9 +199,23 @@ final class ReportMatcher {
 
     private static ReportRows.LevelRows rows(ReportLevel level, LevelRows result) {
         int first = level.projection().firstValueOutput();
-        return new ReportRows.LevelRows(level.level().groupKeys(), result.rows().stream().map(row -> new ReportRows.Row(
+        List<ReportRows.Row> rows = result.rows().stream().map(row -> new ReportRows.Row(
                 numbers(level, row).stream().mapToInt(n -> ((Number) n).intValue()).toArray(),
-                row.subList(first, first + level.valueCount()).toArray())).toList());
+                row.subList(first, first + level.valueCount()).toArray())).toList();
+        return new ReportRows.LevelRows(level.level().groupKeys(), marksNotUnique(level) ? marked(rows) : rows);
+    }
+
+    /** One row for each combination, without a value if there are several. Those of one combination come together. */
+    private static List<ReportRows.Row> marked(List<ReportRows.Row> rows) {
+        List<ReportRows.Row> result = new ArrayList<>();
+        for (ReportRows.Row row : rows) {
+            if (!result.isEmpty() && Arrays.equals(result.getLast().numbers(), row.numbers())) {
+                result.set(result.size() - 1, new ReportRows.Row(row.numbers(), new Object[0], true));
+            } else {
+                result.add(row);
+            }
+        }
+        return result;
     }
 
     private static List<List<Object>> allRows(LevelRows result) {

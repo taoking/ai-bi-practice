@@ -1,6 +1,7 @@
 package org.aibi.query.sql.dialect;
 
 import java.sql.SQLException;
+import java.util.List;
 
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.type.DataType;
@@ -98,6 +99,37 @@ public interface Dialect {
      */
     default String renderGroupedNullsLast(String expression, OrderItem.Direction direction) {
         return renderNullsLast(expression, direction);
+    }
+
+    /**
+     * {@code expression}, a text of any type the database has for them, as the one that compares characters without
+     * padding or folding. Only for databases where texts have several types that do not compare alike.
+     */
+    default String renderPlainText(String expression) {
+        throw new UnsupportedOperationException(kind() + " has no need to convert texts");
+    }
+
+    /**
+     * A key of {@link #renderKeyRules}.
+     *
+     * @param column the quoted column
+     * @param rows   the FROM and WHERE clauses to read it from, with a space in front
+     */
+    record Key(String column, String rows) {
+    }
+
+    /**
+     * The statement of {@code org.aibi.query.sql.ast.KeyRules}. It holds {@code rows} of every key exactly once and in
+     * order, because of the parameters in them.
+     */
+    String renderKeyRules(List<Key> keys);
+
+    /**
+     * Whether a rule of {@link #renderKeyRules} belongs to a text type that has its own idea of equality, so that keys
+     * with this rule must not go through {@link #renderPlainText}.
+     */
+    default boolean comparesByType(String rule) {
+        return true;
     }
 
     /** A boolean literal, e.g. for an empty AND. Filter values are never literals, they are bound. */

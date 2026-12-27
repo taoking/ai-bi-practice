@@ -51,8 +51,8 @@ public record Select(List<Expr> projections, FromItem from, Predicate where, Lis
         }
     }
 
-    /** {@code true} when {@code where} has nothing in it. */
+    /** {@code true} unless {@code where} has nothing in it. */
     public boolean hasWhere() {
-        return !(where instanceof Predicate.And and && and.predicates().isEmpty());
+        return !Predicate.isAlwaysTrue(where);
     }
 }
