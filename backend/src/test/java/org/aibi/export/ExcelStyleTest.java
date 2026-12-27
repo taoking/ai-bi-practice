@@ -445,6 +445,30 @@ class ExcelStyleTest {
         }
     }
 
+    /** Unused entries left behind by building a style step by step made the export slow. */
+    @Test
+    void eachCombinationLeavesOneFontOneFillAndOneBorder() throws IOException {
+        int combinations = 300;
+        List<TabularCell> cells = new ArrayList<>();
+        for (int i = 0; i < combinations; i++) {
+            String color = String.format("#%06X", i);
+            // Not next to each other, so that no edge is shared. The second cell only differs in its alignment.
+            cells.add(new TabularCell(2 * i + 1, 1, "x", style(true, false, 12, color, color,
+                    all(new TabularBorder(THIN, color)))));
+            cells.add(new TabularCell(2 * i + 1, 3, "x", new TabularCellStyle(DataType.STRING, null, null,
+                    TabularAlign.RIGHT, true, false, 12, color, color, all(new TabularBorder(THIN, color)))));
+        }
+
+        try (XSSFWorkbook book = write(new TabularSheet("s", 2 * combinations, 3, null, cells, List.of(),
+                List.of()))) {
+            // The others belong to every workbook: a default font and border, and two fills.
+            assertThat(book.getStylesSource().getBorders()).hasSize(combinations + 1);
+            assertThat(book.getStylesSource().getFills()).hasSize(combinations + 2);
+            assertThat(book.getStylesSource().getFonts()).hasSize(combinations + 1);
+            assertThat(book.getNumCellStyles()).isEqualTo(2 * combinations + 1);
+        }
+    }
+
     // ---- row heights ---------------------------------------------------------------------------------
 
     @Test

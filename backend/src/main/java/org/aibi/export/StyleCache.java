@@ -7,13 +7,17 @@ import java.util.Map;
 import org.apache.poi.ss.usermodel.BorderStyle;
 import org.apache.poi.ss.usermodel.CellStyle;
 import org.apache.poi.ss.usermodel.DataFormat;
-import org.apache.poi.ss.usermodel.FillPatternType;
 import org.apache.poi.ss.usermodel.HorizontalAlignment;
 import org.apache.poi.ss.usermodel.VerticalAlignment;
+import org.apache.poi.xssf.model.StylesTable;
 import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 import org.apache.poi.xssf.usermodel.XSSFCellStyle;
 import org.apache.poi.xssf.usermodel.XSSFColor;
 import org.apache.poi.xssf.usermodel.XSSFFont;
+import org.apache.poi.xssf.usermodel.extensions.XSSFCellBorder;
+import org.apache.poi.xssf.usermodel.extensions.XSSFCellBorder.BorderSide;
+import org.apache.poi.xssf.usermodel.extensions.XSSFCellFill;
+import org.openxmlformats.schemas.spreadsheetml.x2006.main.STPatternType;
 
 /**
  * Creates each combination of cell formatting once per workbook, so the number of styles does not grow with the
@@ -64,13 +68,17 @@ final class StyleCache {
     }
 
     private final SXSSFWorkbook workbook;
+    private final StylesTable stylesTable;
     private final DataFormat dataFormat;
     private final Map<StyleKey, CellStyle> styles = new HashMap<>();
     private final Map<String, Short> formats = new HashMap<>();
     private final Map<FontKey, XSSFFont> fonts = new HashMap<>();
+    private final Map<String, Integer> fillIds = new HashMap<>();
+    private final Map<TabularBorders, Integer> borderIds = new HashMap<>();
 
     StyleCache(SXSSFWorkbook workbook) {
         this.workbook = workbook;
+        this.stylesTable = workbook.getXSSFWorkbook().getStylesSource();
         this.dataFormat = workbook.createDataFormat();
     }
 
@@ -96,11 +104,12 @@ final class StyleCache {
             style.setFont(fonts.computeIfAbsent(look.font(), this::createFont));
         }
         if (look.backgroundColor() != null) {
-            style.setFillForegroundColor(color(look.backgroundColor()));
-            style.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+            style.getCoreXf().setFillId(fillIds.computeIfAbsent(look.backgroundColor(), this::createFill));
+            style.getCoreXf().setApplyFill(true);
         }
         if (look.borders() != null) {
-            applyBorders(style, look.borders());
+            style.getCoreXf().setBorderId(borderIds.computeIfAbsent(look.borders(), this::createBorders));
+            style.getCoreXf().setApplyBorder(true);
         }
         return style;
     }
@@ -116,22 +125,31 @@ final class StyleCache {
         return font;
     }
 
-    private static void applyBorders(XSSFCellStyle style, TabularBorders borders) {
-        if (borders.top() != null) {
-            style.setBorderTop(lineStyle(borders.top()));
-            style.setTopBorderColor(color(borders.top().color()));
-        }
-        if (borders.right() != null) {
-            style.setBorderRight(lineStyle(borders.right()));
-            style.setRightBorderColor(color(borders.right().color()));
-        }
-        if (borders.bottom() != null) {
-            style.setBorderBottom(lineStyle(borders.bottom()));
-            style.setBottomBorderColor(color(borders.bottom().color()));
-        }
-        if (borders.left() != null) {
-            style.setBorderLeft(lineStyle(borders.left()));
-            style.setLeftBorderColor(color(borders.left().color()));
+    /*
+     * Fills and borders are completed first and registered once. The setters of XSSFCellStyle register every step in
+     * between as well, and compare each with all registered before: seconds for 2,000 combinations.
+     */
+
+    private int createFill(String backgroundColor) {
+        XSSFCellFill fill = new XSSFCellFill();
+        fill.setPatternType(STPatternType.SOLID);
+        fill.setFillForegroundColor(color(backgroundColor));
+        return stylesTable.putFill(fill);
+    }
+
+    private int createBorders(TabularBorders borders) {
+        XSSFCellBorder border = new XSSFCellBorder();
+        setLine(border, BorderSide.LEFT, borders.left());
+        setLine(border, BorderSide.RIGHT, borders.right());
+        setLine(border, BorderSide.TOP, borders.top());
+        setLine(border, BorderSide.BOTTOM, borders.bottom());
+        return stylesTable.putBorder(border);
+    }
+
+    private static void setLine(XSSFCellBorder border, BorderSide side, TabularBorder line) {
+        if (line != null) {
+            border.setBorderStyle(side, lineStyle(line));
+            border.setBorderColor(side, color(line.color()));
         }
     }
 
