@@ -3,10 +3,10 @@
 新会话接手：在本目录启动，先读本文件和 [CLAUDE.md](CLAUDE.md)，再 `gh issue list` / `gh pr list` 看看板。
 
 ## 当前状态
-- 阶段：**F 变更与演进 · v1.4.0 已发布，下一个版本 v2.0（单元格级报表），Sprint 1、Sprint 2 G3 ✅，Sprint 3（多来源和公式，#587～#594）进行中**（共 6 个 Sprint）。
+- 阶段：**F 变更与演进 · v1.4.0 已发布，下一个版本 v2.0（单元格级报表），Sprint 1～3 G3 ✅，Sprint 4（版面、打印、易用，#600、#608～#618）进行中**（共 6 个 Sprint）。
 - **v1.4.0 于 2026-12-25 发布**（提交 `23e62dd`，tag + [GitHub Release](https://github.com/taoking/ai-bi-practice/releases/tag/v1.4.0)，不推镜像）：数据源使用授权（[CR-007](docs/06-变更/CR-007-资源级授权.md)），14 张子单、13.5 当量。#478、#524 和 Milestone `v1.4` 已关闭。内容见 [CHANGELOG](CHANGELOG.md)，过程、代做的决策和发布验证见 [v1.4 Sprint 1](docs/05-迭代/v1.4-Sprint-1.md)。
 - **产品负责人 2026-12-24 授权**：四项待定都按推荐，其余由统筹者全权决定，可以新开 Sprint；收尾时列出代做的决策和还要产品负责人决定的事项，见下面。
-- **演示环境**：本机 `aibi`（`http://localhost:18100`）2026-12-25 升到 v1.4.0，73 组取数结果前后一致，两个演示数据源保持“所有编辑者可用”；升级前就是停止状态，升级后也停着，在仓库根执行 `docker compose start` 启动。备份在仓库外的 `../backups/`（`aibi-20261225-pre-v1.4.0/`、`aibi-20261224-pre-v1.3.0/`、`aibi-20261223-pre-v1.2.0/`、`aibi-20261222-pre-v1.1.0/`，含 `.env`）。演示用户的密码在本机 `.env` 的 `DEMO_USER_PASSWORD`；演示数据由 `scripts/seed_demo.py` 建立，见[用户手册](docs/08-用户手册.md) §10。
+- **演示环境**：本机 `aibi`（`http://localhost:18100`）2026-12-25 升到 v1.4.0，73 组取数结果前后一致，两个演示数据源保持“所有编辑者可用”；现在停着（2026-12-27 起），在仓库根执行 `docker compose start` 启动。备份在仓库外的 `../backups/`（`aibi-20261225-pre-v1.4.0/`、`aibi-20261224-pre-v1.3.0/`、`aibi-20261223-pre-v1.2.0/`、`aibi-20261222-pre-v1.1.0/`，含 `.env`）。演示用户的密码在本机 `.env` 的 `DEMO_USER_PASSWORD`；演示数据由 `scripts/seed_demo.py` 建立，见[用户手册](docs/08-用户手册.md) §10。
 
 ## 阶段进度
 | 阶段 | 内容 | 状态 |
@@ -18,28 +18,30 @@
 | G2 | 设计评审 | ✅ 2026-11-30（通过，遗留 #19） |
 | D Sprint | 见 docs/05-迭代/ | Sprint 1 ✅（G3 2026-12-02）；Sprint 2 ✅（G3 2026-12-04）；Sprint 3 ✅（G3 2026-12-06）；Sprint 4 ✅（G3 2026-12-07） |
 | G4 / E | 发布 v1.0 | ✅ 2026-12-07（tag `v1.0.0` + GitHub Release，不推镜像） |
-| F | 变更与演进 | 🔄 CR-001 ✅；v1.1 Sprint 1、Sprint 2 G3 ✅；v1.1.0 已发布 ✅ 2026-12-22；v1.2 Sprint 1 G3 ✅、v1.2.0 已发布 ✅ 2026-12-23；v1.3 Sprint 1 G3 ✅、v1.3.0 已发布 ✅ 2026-12-24；v1.4 Sprint 1 G3 ✅、v1.4.0 已发布 ✅ 2026-12-25；v2.0 Sprint 1 G3 ✅ 2026-12-26、Sprint 2 G3 ✅ 2026-12-27 |
+| F | 变更与演进 | 🔄 CR-001 ✅；v1.1 Sprint 1、Sprint 2 G3 ✅；v1.1.0 已发布 ✅ 2026-12-22；v1.2 Sprint 1 G3 ✅、v1.2.0 已发布 ✅ 2026-12-23；v1.3 Sprint 1 G3 ✅、v1.3.0 已发布 ✅ 2026-12-24；v1.4 Sprint 1 G3 ✅、v1.4.0 已发布 ✅ 2026-12-25；v2.0 Sprint 1 G3 ✅ 2026-12-26、Sprint 2、Sprint 3 G3 ✅ 2026-12-27 |
 
 ## 下一步
-1. **v2.0 Sprint 3**（[迭代计划](docs/05-迭代/v2.0-Sprint-3.md)，Milestone `v2.0`，8 张 / 10.75 当量，起点 `94c75a3`；**v2.0 全部 6 个 Sprint 完成前不从 `main` 发版**）：
-   - **当前进度**：已合并 4 / 8：第 1 批 #587 ✅（PR #596 `2b3d271`）；第 2 批 #588 ✅（PR #597 `ba08cfe`）、#589 ✅（PR #598 `fcc60fa`）；第 3 批 #590 ✅（PR #601）。#592 已提 PR #599（分支 `feat/592-source-links`，`a5676a5` 复审通过，**还没合并**）。
-   - **下一步，两件可以并行**：
-     1. **#592 / PR #599**：派 `frontend-dev` 在原分支合入 `main`，接真实后端联调，修复审新提的 2 条建议（见 PR 评论），补多来源的基本 E2E 或交给 #594；再新开 reviewer 只审 `a5676a5..新 head`，通过后合并。之后派 #593。
-     2. **#591**（公式计算）：派 `backend-dev`，只改 `report`。
-   - 最后 #594 验收、Sprint 整体评审（起点 `94c75a3`）、G3。#600（排序规则误报，P1）在 v2.0 发布前修，影响所有查询，要跑全量回归。分单说明和必测清单在《架构》§2.15.12，**上游交代的事写在各 issue 的评论里，派活时要求 agent 读评论**。
+1. **v2.0 Sprint 4**（版面、打印、易用，[迭代计划](docs/05-迭代/v2.0-Sprint-4.md)，Milestone `v2.0`，12 张 / 11.0 当量，起点 `d5b98f6`；**v2.0 全部 6 个 Sprint 完成前不从 `main` 发版**）：
+   - Sprint 3 已完成（8 张 / 10.75 当量，另加 #606），G3 于 2026-12-27 由产品负责人通过，见 [迭代计划](docs/05-迭代/v2.0-Sprint-3.md) §8。
+   - **后续 Sprint（4～6）的 G3**：子单全部合并、整体评审没有必须修的问题（按“`[必须]` 都修完并复审通过”理解）、全量 E2E 0 失败，三条都满足时由统筹者代为通过并继续；有一条不满足或要改范围就问产品负责人，发版仍由产品负责人决定（[关口记录](docs/07-工作流/关口记录.md)）。
+   - **第 1 批，两张并行**：
+     1. **#600**：`backend-dev` 已开工（分支 `fix/600-computed-collation`，worktree `.claude/worktrees/agent-a8484f60b446091af`），只改 `datasource`，要全量回归；修改前后结果有变化的由统筹者确认。
+     2. **#608**（R-41 契约）：还没派。`architect` 写文档、契约、样例，之后 `backend-dev`、`frontend-dev` 补占位，同一个 PR；计划 §6 的 7 个问题由它给结论、统筹者确认。
+   - 之后的批次见计划 §3。
+   - **上游交代的事写在各 issue 的评论里，派活时要求 agent 读评论**。
+   - Sprint 2 代做的 12 项决策见 [Sprint 2 计划](docs/05-迭代/v2.0-Sprint-2.md) §5.1，等产品负责人过目（Sprint 3 的 10 项已同意）。
    - 续用 reviewer 时，它的 worktree 要留到 PR 合并后再清，否则续用不了。
-   - Sprint 2 的 G3 由统筹者按 2026-12-27 的授权代为通过，代做的决策见 [Sprint 2 计划](docs/05-迭代/v2.0-Sprint-2.md) §5.1，等产品负责人过目。
    - **本机演示环境的 `.env` 要先加 `BI_TIME_ZONE=Asia/Shanghai`**（#582 起 Compose 必填），否则在仓库根执行任何 `docker compose` 命令都会报错。
    - worktree `.claude/worktrees/feat-560` 是 2026-12-26 那个会话的工作目录，PR #581 已合并，会话结束后可以移除。
    - **用户手册还没有报表一章**：发布 v2.0.0 前要补，含 `BI_TIME_ZONE`、整月范围的偏移规则，以及超过 2^53 的整数页面会舍入、很长的编号应在数据集里转成文本（#585），PostgreSQL 的 `infinity`、`NaN` 显示为空且按行 `SUM` 会跳过（《架构》§2.6.7）。
    - **顺带注意**：GitHub Codex 的自动评审从 PR #574 起恢复，合并前照常看一遍；`export` 的 `ExcelExporter` 构造器 `@Autowired`（PR #571 评审）、前端候选值加载逻辑重复（PR #575 评审）都是不阻塞的重构小事。
-   - 不砍功能，放不下就加 Sprint（CR-008 §10.6）；Sprint 4～6 开始前补估缺的单（§10.5）；
+   - 不砍功能，放不下就加 Sprint（CR-008 §10.6）；Sprint 5、6 开始前补估缺的单（§10.5）；
    - `scripts/seed_demo.py`、`scripts/test_seed_demo.py` 的本地改动只留主目录，不提交、不还原。
 2. 派活和合并时注意：
    - 合并前除了 CI 和评审，也看一遍 PR 上 Codex 的自动评审意见（#519 就是漏处理的）。
    - 派活时写明：清理测试环境只用 `npm run env:down`；直接执行 `docker compose … down` 会被 settings 拒绝（#498）。
 3. **#449**（Jackson）：等带 3.1.10 的 Spring Boot 4.1.x。2026-12-27 查过 Maven Central，4.1.x 最新仍是 4.1.4（自带 3.1.9），下个 G3 / 发布前再查。
-4. 顺带小事：`QueryExecutorAlignmentTest` 的超时用例第一行加一次预热（`new FakeSources(PG, Role.EDITOR, TABLE, TABLE, TABLE).run();`），防机器很忙时偶发失败（PR #598 复审，下次改它时做）；`ci.yml` 的 `e2e` 依赖缓存处补一句为什么没命中时不会写坏缓存（PR #506 评审，下次改 `ci.yml` 时做）；测试支持类 `DatasourcePoolCleanup` 的注释补一句，类结束时还在跑的元数据同步会被关池中断、日志有一条 `metadata.sync failed`（PR #510 评审，下次改它时做）；新建 SQL 数据集页的下拉框固定写“没有数据源”，改成和其他页一样区分搜索无结果和加载失败（PR #523 评审，只限管理员的页面，下次改它时做）；`query/sql/ast/Select.java` 无 `GROUP BY` 时 `numbered` 排除 `DenseRank`/`LongTextCount` 自身防 AST 误拼嵌套窗口函数（PR #542 评审，下次改 `query/sql/ast` 时做）。
+4. 顺带小事：`QueryExecutorAlignmentTest` 的超时用例第一行加一次预热（`new FakeSources(PG, Role.EDITOR, TABLE, TABLE, TABLE).run();`），防机器很忙时偶发失败（PR #598 复审，下次改它时做）；报表随机测试：`RandomFormulas.realTotal` 注明“一份都没有时 `SUM` 为空”默认次数碰不到、要 `-Dreport.exhaustive=6` 才测得到，失败信息带上种子和模板，`requireSame` 在份数相同时会写成“has 105 copies instead of 105”，措辞要改（PR #607 评审，下次改它时做）；`ci.yml` 的 `e2e` 依赖缓存处补一句为什么没命中时不会写坏缓存（PR #506 评审，下次改 `ci.yml` 时做）；测试支持类 `DatasourcePoolCleanup` 的注释补一句，类结束时还在跑的元数据同步会被关池中断、日志有一条 `metadata.sync failed`（PR #510 评审，下次改它时做）；新建 SQL 数据集页的下拉框固定写“没有数据源”，改成和其他页一样区分搜索无结果和加载失败（PR #523 评审，只限管理员的页面，下次改它时做）；`query/sql/ast/Select.java` 无 `GROUP BY` 时 `numbered` 排除 `DenseRank`/`LongTextCount` 自身防 AST 误拼嵌套窗口函数（PR #542 评审，下次改 `query/sql/ast` 时做）。
 5. 带进度的 PR 的评审发生在提交之后，评审行容易漏记，合并后按 GitHub 评审记录补到调度日志。
 6. 派后端单时，按包过滤单测写 `-Dtest='org/aibi/<模块>/**/*Test,!*IT'`，原因见 `backend-dev.md`。
 
@@ -62,6 +64,7 @@ v1.4 之后做什么：2026-12-25 产品负责人定为 v2.0 单元格级报表�
 - **#519（P2，无 Milestone，不进 v1.4）**：数据源授权面板保存后，名单里别人的角色、停用状态可能仍显示旧的，刷新页面后正常；不影响授权判断。对照代码确认，未在页面复现。来自 PR #515 上 Codex 的自动评审，合并时漏处理。
 - **#481（P2，无 Milestone）**：仪表盘上 2、3 行高的窄卡片放表格时，分页控件左侧被裁掉。旧问题。来自 PR #480。
 - **#585（P2，无 Milestone）**：超过 2^53 的整数在页面上会被舍入，报表导出文件写的是原值，两边不一致。本版本不改接口。来自 Sprint 2 整体评审。
+- **#604（P2，并入 #613）**：编辑报表公式时，焦点在表格上按 Esc 没反应，“取消”按钮可用，不丢数据。来自 PR #603 复审。
 - **#576（P2，无 Milestone）**：图表、仪表盘筛选器手填的小数超出双精度时会静默舍入。旧问题，读代码得出，未在页面复现；报表这边手填的数字已在 PR #575、#578 修，可复用它的判断函数；小数位过多的候选值仍拦不住。
 - **留意**：`SecurityChainIT` 有一次 27 个用例全部报错，原因是连测试用 PostgreSQL 时 SSL 握手中断，单独重跑和完整重跑都通过，根因没查。来自 PR #596。
 - **留意**：`DashboardCrossFilterIT` 在评审改坏代码时有一次 6 个用例全失败，重跑同一改动又全过，原因没查明；未改动的代码连跑 7 次都通过。CI 再出现就查。来自 PR #469。
