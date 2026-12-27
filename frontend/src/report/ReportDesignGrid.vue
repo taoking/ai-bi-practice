@@ -83,6 +83,9 @@ const emit = defineEmits<{
   pick: [coord: CellCoord]
   /** Of the selected cell. */
   'edit-formula': []
+  'cancel-formula': []
+  'copy-cells': [data: DataTransfer]
+  'paste-cells': [data: DataTransfer]
   'edit-text': [coord: CellCoord, text: string]
   'clear-cells': [range: GridRange]
   'insert-row-above': [row: number]
@@ -455,12 +458,22 @@ function onArrow([rows, columns]: readonly [number, number], extend: boolean): v
   else selectCoord(row, column)
 }
 
+function onClipboard(event: ClipboardEvent): void {
+  if (event.target !== scrollRef.value || props.picking || props.readonly || inlineCoord.value || !event.clipboardData) return
+  event.preventDefault()
+  if (event.type === 'copy') emit('copy-cells', event.clipboardData)
+  else emit('paste-cells', event.clipboardData)
+}
+
 function onGridKeydown(event: KeyboardEvent): void {
   if (inlineCoord.value) return
   if (props.picking) {
     // The focus is here after scrolling with the mouse. The keys are meant for the formula, not for its cell; the
     // arrow keys go on scrolling.
-    if (event.key === 'Enter') {
+    if (event.key === 'Escape' && !event.isComposing) {
+      event.preventDefault()
+      emit('cancel-formula')
+    } else if (event.key === 'Enter') {
       event.preventDefault()
       emit('edit-formula')
     }
@@ -674,6 +687,8 @@ defineExpose({
       tabindex="0"
       data-test="grid-table-container"
       @keydown="onGridKeydown"
+      @copy="onClipboard"
+      @paste="onClipboard"
     >
       <table
         ref="tableRef"

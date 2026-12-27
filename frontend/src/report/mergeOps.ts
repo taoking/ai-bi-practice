@@ -84,7 +84,7 @@ export function selectedRange(template: ReportTemplate, from: CellCoord, to: Cel
   return range
 }
 
-function cellsIn(template: ReportTemplate, range: GridRange): ReportCell[] {
+export function cellsIn(template: ReportTemplate, range: GridRange): ReportCell[] {
   return sortCellsByPosition(template.cells.filter((c) => intersects(cellRange(c), range)))
 }
 
