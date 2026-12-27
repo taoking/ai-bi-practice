@@ -153,7 +153,8 @@ public class QueryExecutor {
      * Runs the statements of a report's sources in one datasource like those of a pivot table: one connection, one snapshot,
      * one timeout. Each is checked before the next one runs ({@link ReportMatcher}, 架构 §2.6.7). Around them come those that
      * read several sources ({@link KeyAlignmentSql}, {@link KeyMatcher}): first one that tells whether the texts to be aligned
-     * are compared by the same rule, and at the end one per alignment.
+     * are compared by the same rule, and at the end one per alignment. On MySQL and MariaDB, when they are not, the check and
+     * all that follows run once with the default collation of the database if that ignores case ({@link SessionCollation}).
      *
      * @param alignments text groups; the linked sources get the owner's numbers for them
      * @param timeout    as configured, for messages
@@ -190,6 +191,8 @@ public class QueryExecutor {
         final Duration timeout;
         final ReportProgress progress;
         final ReportRows[] rows;
+        /** What the check found with the collation that connections have; set while that of the database is used instead. */
+        ApiException retriedAfter;
 
         ReportRun(DatasourceHandle datasource, List<ReportSource> sources, List<KeyAlignment> alignments,
                 Duration timeout, ReportProgress progress) {
@@ -211,11 +214,40 @@ public class QueryExecutor {
                     .orElse(read.getFirst().role());
             Source source = read.stream().map(ReportSource::source).filter(s -> !(s instanceof Source.Table)).findFirst()
                     .orElse(read.getFirst().source());
-            return e -> ExecutionErrors.ofReport(e, datasource, source, role, timeout);
+            // Conflicts that only the other collation leads to: the report could not be read before, and that is what to say.
+            return e -> retriedAfter != null && ExecutionErrors.isCollationConflict(e, datasource.kind()) ? retriedAfter
+                    : ExecutionErrors.ofReport(e, datasource, source, role, timeout);
         }
 
+        /**
+         * The rules are checked before any source is read. So when they differ, nothing has to be read again in another
+         * collation, and all is still from the one snapshot.
+         */
         void all(Snapshot snapshot) {
-            List<List<String>> rules = alignments.isEmpty() ? List.of() : checkedRules(snapshot);
+            if (alignments.isEmpty()) {
+                read(snapshot, List.of());
+                return;
+            }
+            List<List<String>> rules = rules(snapshot);
+            ApiException mismatch = mismatch(rules);
+            if (mismatch == null) {
+                read(snapshot, rules);
+            } else if (!datasource.kind().isMysqlFamily()
+                    || !snapshot.withDatabaseCollation(() -> retry(snapshot, mismatch))) {
+                throw mismatch;
+            }
+        }
+
+        private void retry(Snapshot snapshot, ApiException mismatch) {
+            retriedAfter = mismatch;
+            List<List<String>> rules = rules(snapshot);
+            if (mismatch(rules) != null) {
+                throw mismatch;
+            }
+            read(snapshot, rules);
+        }
+
+        private void read(Snapshot snapshot, List<List<String>> rules) {
             for (int i = 0; i < sources.size(); i++) {
                 readSource(snapshot, i);
             }
@@ -239,7 +271,7 @@ public class QueryExecutor {
         }
 
         /** Per alignment, the rules of its members; {@code null} for one without data. */
-        private List<List<String>> checkedRules(Snapshot snapshot) {
+        private List<List<String>> rules(Snapshot snapshot) {
             List<KeyAlignment.Member> members = alignments.stream().flatMap(a -> a.members().stream()).toList();
             List<Integer> reads = members.stream().map(KeyAlignment.Member::source).distinct().toList();
             RenderedSql sql = KeyAlignmentSql.rules(alignments, datasource.kind());
@@ -252,12 +284,22 @@ public class QueryExecutor {
             List<List<String>> rules = new ArrayList<>();
             int next = 0;
             for (KeyAlignment alignment : alignments) {
-                List<String> own = result.rows().subList(next, next += alignment.members().size()).stream()
-                        .map(row -> (String) row.get(1)).toList();
-                KeyMatcher.checkRules(alignment, own);
-                rules.add(own);
+                rules.add(result.rows().subList(next, next += alignment.members().size()).stream()
+                        .map(row -> (String) row.get(1)).toList());
             }
             return rules;
+        }
+
+        /** {@code null} when the texts of every alignment are compared by one rule. */
+        private ApiException mismatch(List<List<String>> rules) {
+            try {
+                for (int i = 0; i < alignments.size(); i++) {
+                    KeyMatcher.checkRules(alignments.get(i), rules.get(i));
+                }
+                return null;
+            } catch (ApiException e) {
+                return e;
+            }
         }
 
         private void align(Snapshot snapshot, KeyAlignment alignment, List<String> rules) {
@@ -273,7 +315,8 @@ public class QueryExecutor {
                 RenderedSql sql = KeyAlignmentSql.match(withData, alignment.direction(), asText, limit, datasource.kind());
                 progress.running(alignment.owner().source(), alignment.sources(), sql);
                 Function<SQLException, ApiException> errors = errors(alignment.sources());
-                result = snapshot.read(sql, KEY_MATCH, limit, e -> ExecutionErrors.isCollationConflict(e, datasource.kind())
+                result = snapshot.read(sql, KEY_MATCH, limit, e -> retriedAfter == null
+                        && ExecutionErrors.isCollationConflict(e, datasource.kind())
                         ? ExecutionErrors.keyCollationMismatch(alignment.groupKey(), alignment.firstLinked().sourceKey(), e)
                         : errors.apply(e));
                 snapshot.checkTime();
@@ -348,6 +391,30 @@ public class QueryExecutor {
                         (rs, rows) -> new LevelRows(rows, rs.next() ? readRow(rs, columns, datasource) : null));
             } catch (SQLException e) {
                 throw error.apply(e);
+            }
+        }
+
+        /**
+         * Runs {@code work} with the default collation of the database, in the same transaction and until the same deadline.
+         * Afterwards the connection is as before, or not used again.
+         *
+         * @return {@code false} when it has not run: the collation would be the same or tells upper from lower case, the
+         *         database is not utf8mb4, or it does not tell or refuses
+         */
+        boolean withDatabaseCollation(Runnable work) {
+            String own = SessionCollation.replaceable(connection, Duration.ofNanos(checkTime())).orElse(null);
+            if (own == null) {
+                return false;
+            }
+            try {
+                if (!SessionCollation.useDatabaseDefault(connection, Duration.ofNanos(checkTime()))) {
+                    return false;
+                }
+                work.run();
+                return true;
+            } finally {
+                // Whatever happened: a SET that was interrupted may have taken effect.
+                SessionCollation.restore(connection, own);
             }
         }
 
