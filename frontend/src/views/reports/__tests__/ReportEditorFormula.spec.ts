@@ -702,7 +702,7 @@ describe('a formula cell in the panel', () => {
   })
 
   it('cannot be edited in a report that is read-only', async () => {
-    await open({ ...sample('t3-multi-source').template, page: {} } as ReportTemplate)
+    await open({ ...sample('t3-multi-source').template, conditionalFormats: [] } as ReportTemplate)
     await clickCell('E3')
     expect(input().element.value).toBe('C3 / D3 - 1')
     expect(input().element.disabled).toBe(true)

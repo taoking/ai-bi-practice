@@ -1,7 +1,7 @@
 // Expands a sparse `ReportResult` into table rows ready for a plain `<table>` (架构 §3.7).
 // Covered positions inside a merged cell's `rowSpan` / `columnSpan` are omitted so the table
 // never emits overlapping `<td>` elements. Runs in O(rowCount * columnCount).
-import type { DataType, ReportResult, ReportResultCell } from '../api/types'
+import type { DataType, ReportBorders, ReportResult, ReportResultCell } from '../api/types'
 import { formatReportCell, reportCellAlign, type ReportCellAlign } from './format'
 
 export interface RenderReportCell {
@@ -15,6 +15,8 @@ export interface RenderReportCell {
   align: ReportCellAlign
   empty: boolean
   dataType?: DataType
+  /** Set in the template; without them the cell only has grid lines. */
+  borders?: ReportBorders
 }
 
 export interface RenderReportRow {
@@ -118,6 +120,7 @@ export function buildReportGrid(result: ReportResult): RenderReportRow[] {
           align: reportCellAlign(style?.dataType, style?.align),
           empty: cell.value === null && style?.dataType !== 'UNKNOWN',
           dataType: style?.dataType,
+          borders: style?.borders,
         })
       } else {
         rowCells.push({
