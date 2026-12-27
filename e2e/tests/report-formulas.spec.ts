@@ -1,6 +1,6 @@
 // 报表 Sprint 3 验收（#594，R-38）：CR-008 §5.5 的全部正例和反例。正例在三种示例库上都等于用 SQL 另算的值；反例在保存和
 // 预览时都拦下，每个原因码在页面上核对说明、改法和定位（PRD US-96）。
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Dialog, type Locator, type Page } from '@playwright/test'
 import { expectError } from '../support/api'
 import { uniq, type SampleDb } from '../support/env'
 import { fieldId } from '../support/pivot'
@@ -481,6 +481,61 @@ test.describe('报表 Sprint 3：公式和来源关联的反例 (#594)', () => {
     await expect(page.locator('[data-test="active-source-card"] [data-test="add-source-filter-select"]')).toBeVisible()
   }
 
+  /**
+   * Shows the designer another template than the saved one, for mistakes that it does not let one make, like in a report
+   * saved through the API. Saving goes to the backend as usual.
+   */
+  async function openChanged(page: Page, id: number, change: (t: ReportTemplateDto) => ReportTemplateDto | void): Promise<void> {
+    const url = `**/api/reports/${id}/template`
+    await page.unroute(url)
+    await page.route(url, async (route) => {
+      const answer = await route.fetch()
+      const body = (await answer.json()) as { template: ReportTemplateDto }
+      body.template = change(body.template) ?? body.template
+      await route.fulfill({ response: answer, json: body })
+    })
+    // "Leave the page?", unless nothing was changed.
+    const leave = (d: Dialog) => void d.accept()
+    page.on('dialog', leave)
+    await openDesigner(page, id)
+    page.off('dialog', leave)
+    const description = '[data-test="report-description-input"]'
+    await page.locator(`textarea${description}, input${description}, ${description} textarea, ${description} input`).fill('改一处')
+  }
+
+  test('#594 US-96 设计页：模板结构类的报错（关联重复、字段不存在、公式格设了扩展、缺父格、含空字符、明细格下放别的来源）也有说明、改法和定位', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000)
+    const f = await reportAuthor('e2e-fs-')
+    try {
+      const datasets = await f.source('pg')
+      const report = await createReportApi(f.api, sampleOn('valid/formula-year-over-year', datasets), uniq('结构-'))
+      await uiLogin(page, f.user.username, f.user.password)
+      for (const [name, reason, expected] of [
+        ['link-duplicate', 'DUPLICATE', { label: '存在重复配置', message: '第 2 个来源 有两条到 A2 的关联，请删掉一条', advice: '同一来源对同一个分组格的关联是否重复' }],
+        ['link-field-not-found', 'FIELD_NOT_FOUND', { label: '字段不存在', message: '来源“本月”', advice: '来源关联中重新选择有效字段' }],
+        ['formula-expand', 'EXPAND_INVALID', { label: '扩展方向与取法不符', message: 'A2', advice: '公式格和文字格必须设为「不扩展」', cell: 'A2' }],
+        ['formula-parent-required', 'PARENT_REQUIRED', {
+          label: '扩展块内的格子缺少父格', message: 'D2', advice: '请手动指定左父格（上父格）', cell: 'D2', related: 'A2',
+        }],
+        ['formula-nul', 'INVALID_STRUCTURE', { label: '模板结构有误', message: 'C2', advice: '不能含空字符', cell: 'C2' }],
+        ['under-detail-other-source', 'UNDER_DETAIL', {
+          label: '明细格下不能再放分组、明细或汇总', message: 'B2', advice: '只能放同一来源的取值格', cell: 'B2', related: 'A2',
+        }],
+      ] as const) {
+        await test.step(`${name} → ${reason}`, async () => {
+          const template = sampleOn(`invalid/${name}`, datasets)
+          // B1 is the cell to come back from.
+          await openChanged(page, report.id, () => ({ ...template, columnCount: Math.max(2, template.columnCount) }))
+          await expectExplained(page, await saveRefusedInDesigner(page, reason), expected)
+        })
+      }
+    } finally {
+      await f.dispose()
+    }
+  })
+
   test('#594 US-96 设计页：引用不唯一、只有一份、不能相加、方向、上一期、循环、类型、引用已删，逐个核对说明、改法和定位；写不完整的公式在输入框里就指出位置', async ({
     page,
   }) => {
@@ -643,22 +698,11 @@ test.describe('报表 Sprint 3：公式和来源关联的反例 (#594)', () => {
         })
       }
 
-      // The designer cannot make these two: it drops the links of a deleted group and does not take such a formula. So an
-      // old template is shown instead of the saved one; saving goes to the backend as usual.
-      const broken = async (change: (t: ReportTemplateDto) => void): Promise<void> => {
-        const url = `**/api/reports/${report.id}/template`
-        await page.unroute(url)
-        await page.route(url, async (route) => {
-          const answer = await route.fetch()
-          const body = (await answer.json()) as { template: ReportTemplateDto }
-          change(body.template)
-          await route.fulfill({ response: answer, json: body })
-        })
-        page.once('dialog', (d) => void d.accept())
-        await openDesigner(page, report.id)
-        await page.locator('textarea[data-test="report-description-input"], [data-test="report-description-input"] textarea, [data-test="report-description-input"] input, input[data-test="report-description-input"]').fill('改一处')
-      }
-      await broken((t) => t.sources[1].links!.push({ fieldId: fieldId(datasets.orders, 'city'), cellId: 'c-z9' }))
+      // The designer cannot make these two: it drops the links of a deleted group and does not take such a formula.
+      const broken = (change: (t: ReportTemplateDto) => void) => openChanged(page, report.id, change)
+      await broken((t) => {
+        t.sources[1].links!.push({ fieldId: fieldId(datasets.orders, 'city'), cellId: 'c-z9' })
+      })
       await expectExplained(page, await saveRefusedInDesigner(page, 'LINK_INVALID'), {
         label: '来源关联指向的格子不对', message: '关联的分组格不存在，请重新选择或删掉这条关联', advice: '来源关联只能对上别的来源的分组格',
       })
