@@ -8,13 +8,14 @@
 // - Never uses v-html: every cell is rendered as plain text.
 import { computed } from 'vue'
 import type { ReportResult } from '../api/types'
-import { buildReportGrid, resultColumnWidths } from './tableGrid'
+import { buildReportGrid, resultCellStyles, resultColumnWidths } from './tableGrid'
 
 const props = defineProps<{
   result: ReportResult
 }>()
 
 const rows = computed(() => buildReportGrid(props.result))
+const styles = computed(() => resultCellStyles(rows.value))
 const columnWidths = computed(() => resultColumnWidths(props.result))
 const tableWidth = computed(() => columnWidths.value?.reduce((sum, width) => sum + width, 0))
 </script>
@@ -46,6 +47,7 @@ const tableWidth = computed(() => columnWidths.value?.reduce((sum, width) => sum
           <td
             v-for="cell in row.cells"
             :key="cell.column"
+            :style="styles.get(cell)"
             :rowspan="cell.rowSpan > 1 ? cell.rowSpan : undefined"
             :colspan="cell.columnSpan > 1 ? cell.columnSpan : undefined"
             :class="[
@@ -125,21 +127,5 @@ const tableWidth = computed(() => columnWidths.value?.reduce((sum, width) => sum
 
 .report-table__cell--empty {
   color: var(--el-text-color-placeholder);
-}
-
-@media print {
-  .report-table {
-    overflow: visible;
-  }
-
-  .report-table__table,
-  .report-table__table--fixed {
-    width: 100%;
-    font-size: 11px;
-  }
-
-  .report-table__cell {
-    border-color: #999;
-  }
 }
 </style>

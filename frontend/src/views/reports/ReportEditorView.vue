@@ -71,6 +71,7 @@ import {
   filledCells,
   mergeCells,
   rangeLabel,
+  selectedRange,
   splitCells,
   type GridRange,
 } from '../../report/mergeOps'
@@ -97,6 +98,8 @@ import ReportCellPanel from '../../report/ReportCellPanel.vue'
 import ReportDesignGrid from '../../report/ReportDesignGrid.vue'
 import { useAfterPress } from '../../report/afterPress'
 import ReportFormulaInput from '../../report/ReportFormulaInput.vue'
+import ReportRangeStyleEditor from '../../report/ReportRangeStyleEditor.vue'
+import { updateRangeStyle, type RangeStylePatch } from '../../report/rangeStyle'
 import ReportPageSettingsPanel from '../../report/ReportPageSettingsPanel.vue'
 import ReportParameterBar from '../../report/ReportParameterBar.vue'
 import ReportParameterPanel from '../../report/ReportParameterPanel.vue'
@@ -1120,6 +1123,13 @@ function onSetParent(axis: ParentAxis, parent: ReportParent): void {
   void applyMutation(updateCellParent(template.value, selection.value, axis, parent))
 }
 
+const styleRange = computed(() => selectedRange(template.value, selection.value, rangeEnd.value ?? selection.value))
+
+function onRangeStyle(patch: RangeStylePatch): void {
+  if (!canEditNow()) return
+  void applyMutation(updateRangeStyle(template.value, selection.value, styleRange.value, patch), { keepRange: true })
+}
+
 function onSetStyle(patch: CellStylePatch): void {
   if (!canEditNow()) return
   void applyMutation(updateCellStyle(template.value, selection.value, patch))
@@ -1725,6 +1735,14 @@ function openView(): void {
             @set-parent="onSetParent"
             @set-style="onSetStyle"
             @set-link="onSetSourceLink"
+          />
+
+          <report-range-style-editor
+            :key="editorSessionKey"
+            :template="template"
+            :range="styleRange"
+            :readonly="controlsDisabled"
+            @change="onRangeStyle"
           />
 
           <report-page-settings-panel
