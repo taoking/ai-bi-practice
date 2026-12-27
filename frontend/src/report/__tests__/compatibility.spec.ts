@@ -248,8 +248,7 @@ describe('inspectTemplateCompatibility (架构 §3.7)', () => {
 })
 
 describe('several sources, links and formulas (#587)', () => {
-  it('there is no sample left that opens read-only', () => {
-    expect(sampleNames(false)).toEqual([])
+  it('opens the samples with several sources and formulas for editing', () => {
     expect(sampleNames(true)).toContain('t3-multi-source')
     expect(sampleNames(true)).toContain('t4-monthly-page')
   })
@@ -273,6 +272,24 @@ describe('several sources, links and formulas (#587)', () => {
     const cell = template.cells.find((c) => c.content.type === 'FORMULA')!
     cell.content = { type: 'FORMULA', expression: 'MEDIAN({c-b3})' }
     expect(inspectTemplateCompatibility(template)).toEqual({ supported: true, reasons: [] })
+  })
+})
+
+describe('page settings, fonts, fill and borders are not editable yet (#608)', () => {
+  // #611 takes over `PAGE`, #612 `STYLE`: until then saving would lose them.
+  it('has samples of both', () => {
+    expect(sampleNames(false)).toContain('page-header-below-title')
+    expect(sampleNames(false)).toContain('style-fonts-fill-borders')
+  })
+
+  it.each(sampleNames(false))('opens sample %s read-only, because of the new fields only', (name) => {
+    const res = inspectTemplateCompatibility(sampleTemplate(name))
+    expect(res.supported).toBe(false)
+    for (const reason of res.reasons) {
+      expect(reason).toMatch(
+        /^(模板包含未识别字段：page|格子 #\d+的样式包含未识别字段：((bold|italic|fontSize|color|backgroundColor|borders)(、|$))+)$/,
+      )
+    }
   })
 })
 

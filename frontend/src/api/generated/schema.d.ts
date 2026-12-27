@@ -755,6 +755,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/charts/{id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 导出已保存的图表为 Excel
+         * @description 按已保存的规格重新取数，写成 `.xlsx` 返回（CR-008 §6.4）。取数和报错与 `getChartData` 完全相同，所有角色可用，不要数据源使用授权。没有请求体；POST 是因为它要写审计，所以要带 CSRF Token。没保存的规格不能导出。
+         *
+         *     **先记审计再返回文件**：文件生成后、返回之前记一条 `CHART_EXPORTED`（见 `AuditLog.details`），写不进去就返回 500，不给文件。
+         *
+         *     **文件内容**：一个工作表，名称是图表名称。
+         *
+         *     | 图表 | 怎样排 |
+         *     |---|---|
+         *     | 明细表、汇总表、柱状图、折线图、饼图、指标卡 | 第 1 行是列名，下面每行对应 `QueryResult.rows` 的一行。列名、列的先后同 `QueryResult.columns`；度量的列名带汇总方式，写法同页面，如“金额（求和）”。只导出数据：指标卡的目标和达成率、饼图的百分比、页面上的临时排序都不在文件里 |
+         *     | 透视表 | 交叉表，和页面不分页时一样：先是每个列维度一行、再一行度量名（和行维度名），下面是数据，小计在每组后面，总计在最后一行，行总计在最右边。相同的分组名合并成一格。只有一个度量时也有度量名那一行 |
+         *
+         *     - 表头、小计、总计加粗，没有其他样式。
+         *     - 数值写成数字，最多 8 位小数；超过 15 位的数字、1900 年以前的日期、控制字符、`=` 开头的文字，处理同 `exportReport`。带时间粒度的日期按页面的写法写成文字，如 `2026-06`、`2026 Q2`；布尔值写 `是` / `否`；`UNKNOWN` 类型的列写 `[不支持的类型]`；空值留空，只有透视表里为空的分组名写 `—`。透视表里页面显示“未返回”的格子，文件里也写 `未返回`。
+         *     - 一格文字超过 32,767 个字符时只写前面的部分，并在文件末尾写明有几格。图表本来就允许只取一部分数据，所以不像报表那样报错。
+         *     - 空一行后写取数时间（格式同 `exportReport`）。`truncated = true` 时再写一行“只包含前 N 行”，N 是 `rowCount`；透视表写“只包含前 N 个组合；小计和总计按全部数据计算”。没有截断时不写。
+         *     - 没有数据（`rows` 为空）时仍返回文件：第 1 行是全部列名（透视表也排成一行），末尾写“没有数据”。透视表因为行数上限太小、一行都没取全时，改写“行数上限太小，一行都没有取全”。
+         */
+        post: operations["exportChart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/charts/{id}/sql": {
         parameters: {
             query?: never;
@@ -858,6 +893,30 @@ export interface paths {
          *     - SQL 数据集的 SQL 重新校验不通过时（422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`），位置、函数名和原因只有 ADMIN 能看到，其他角色只有通用提示（见 `SqlParseErrorDetails`，#380）。
          */
         post: operations["getDashboardChartData"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dashboards/{id}/charts/{chartId}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 导出仪表盘上的图表为 Excel
+         * @description 按“仪表盘 + 图表 + 当前的筛选值和联动条件”重新取数，写成 `.xlsx` 返回。请求体、404、筛选值和联动条件的检查、报错都与 `getDashboardChartData` 相同；文件内容、文件名、先记审计再返回，与 `exportChart` 相同。所有能看仪表盘的角色可用，不要数据源使用授权。
+         *
+         *     - 请求体要传卡片**现在显示的数据**所用的条件，不是筛选栏里改了还没生效的。
+         *     - 有条件被忽略（同 `ignoredFilterIds`、`ignoredCrossFilterChartIds`）时照常导出，并在文件末尾写“有 N 个筛选或联动条件没有生效，仪表盘的配置可能已变化”。文件里没有 JSON 可以带这两个字段，不写的话，看的人会以为数据是筛选过的。
+         *     - 审计写明仪表盘，以及用到的筛选器和来源图的 ID，**不记筛选值和联动值**。
+         */
+        post: operations["exportDashboardChart"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1116,7 +1175,8 @@ export interface paths {
          * @description 按请求体里的参数重新取数并展开（不复用页面缓存），在后端使用 Apache POI（SXSSF）生成 `.xlsx` 文件返回（CR-008 §6.3、ADR-009）。
          *     - **权限、名额、超时、报错口径**：与 `renderReport` 完全相同。已发布报表允许 VIEWER 与无数据源授权的 EDITOR 导出；未发布报表走 `REPORT_PREVIEW` 入口并校验全部涉及数据集授权；已发布报表走 `REPORT_EXPORT` 入口，免数据源授权。
          *     - **先写审计再返回文件**：写出工作簿并校验通过后、返回响应流之前同步记一条 `REPORT_EXPORTED` 审计（记行数、列数、格子数、参数名和文件字节数，**不记参数值与数据原文**）；审计写不进去则失败，不返回文件。
-         *     - **Excel 特殊处理**：数值按真正数字写（不写公式，最多 8 位小数），保留合并格、列宽、对齐与数字格式；以 `=`、`+`、`-`、`@`、Tab、CR 开头的文本单元格强制按文本写并启用 `quotePrefix` 防公式注入；任一文本格超过 32,767 字符 → 422 `REPORT_TOO_LARGE`（`limit = CELL_TEXT_LENGTH`）；超过 15 位整数按文本写，超过 15 位总位数的小数截短小数位至 15 位并在页脚提示；1900 年以前的日期按文本写；布尔值与页面一致，写文本 `是` / `否`，不写 Excel 的 TRUE / FALSE；空值留空；XML 非法控制字符替换为 `?` 并在页脚提示。报表正文从第 1 行第 1 列 1:1 写出，末尾空一行附取数时间、`notices`（按导出人身份脱敏）与导出提示行。取数时间按服务器时区写，固定为 `取数时间：2026-07-01 01:00:00（Asia/Shanghai，UTC+08:00）`：时区名称同 `CurrentUser.serverTimeZone`，后面是那一刻的偏移量（夏令时期间不同；时区是 `UTC` 时写 `（UTC，UTC+00:00）`）。
+         *     - **Excel 特殊处理**：数值按真正数字写（不写公式，最多 8 位小数），保留合并格、列宽、对齐、数字格式、字体、底色和边框（v2.0 Sprint 4 起）；以 `=`、`+`、`-`、`@`、Tab、CR 开头的文本单元格强制按文本写并启用 `quotePrefix` 防公式注入；任一文本格超过 32,767 字符 → 422 `REPORT_TOO_LARGE`（`limit = CELL_TEXT_LENGTH`）；超过 15 位整数按文本写，超过 15 位总位数的小数截短小数位至 15 位并在页脚提示；1900 年以前的日期按文本写；布尔值与页面一致，写文本 `是` / `否`，不写 Excel 的 TRUE / FALSE；空值留空；XML 非法控制字符替换为 `?` 并在页脚提示。报表正文从第 1 行第 1 列 1:1 写出，末尾空一行附取数时间、`notices`（按导出人身份脱敏）与导出提示行。取数时间按服务器时区写，固定为 `取数时间：2026-07-01 01:00:00（Asia/Shanghai，UTC+08:00）`：时区名称同 `CurrentUser.serverTimeZone`，后面是那一刻的偏移量（夏令时期间不同；时区是 `UTC` 时写 `（UTC，UTC+00:00）`）。
+         *     - **打印设置**（v2.0 Sprint 4 起）：纸张、方向、边距、每页重复的表头行、要不要打印格线，都取自 `ReportResult.page`，和页面打印相同；固定缩到一页宽，高度不限，页脚正中是“第几页 / 共几页”。没有设置过的旧模板也写默认值，数值、布局、合并不变。
          *     - **响应头**：`Content-Disposition` 含安全清理后的 ASCII 回退名与 RFC 5987 UTF-8 编码名（防 Header 注入），并带 `Cache-Control: no-store`。
          */
         post: operations["exportReport"];
@@ -1340,10 +1400,10 @@ export interface components {
             maxColumns: number;
         };
         /**
-         * @description 报表模板不能用的原因码（共 43 个）。含义和检查顺序见 `ReportTemplate`。以后只新增，不改已有的含义，前端遇到不认识的显示 `message`。
+         * @description 报表模板不能用的原因码（共 44 个）。含义和检查顺序见 `ReportTemplate`。以后只新增，不改已有的含义，前端遇到不认识的显示 `message`。
          * @enum {string}
          */
-        ReportInvalidReason: "TEMPLATE_VERSION_UNSUPPORTED" | "INVALID_STRUCTURE" | "DUPLICATE" | "OUT_OF_GRID" | "SOURCE_NOT_FOUND" | "PARENT_NOT_FOUND" | "PARAMETER_NOT_FOUND" | "DATASET_NOT_FOUND" | "FIELD_NOT_FOUND" | "FIELD_TYPE_UNSUPPORTED" | "PARAMETER_TYPE_MISMATCH" | "OFFSET_NOT_ALLOWED" | "AGGREGATION_NOT_ALLOWED" | "GRAIN_REQUIRED" | "TIME_GRAIN_NOT_ALLOWED" | "OPERATOR_NOT_ALLOWED" | "VALUE_COUNT" | "VALUE_TYPE_MISMATCH" | "EXPAND_INVALID" | "SORT_REQUIRED" | "CROSS_PARENT" | "PARENT_CYCLE" | "PARENT_DIRECTION" | "UNDER_DETAIL" | "MERGE_CROSSES_BLOCK" | "PARENT_REQUIRED" | "BLOCKS_OVERLAP" | "CELLS_OVERLAP" | "LINK_INVALID" | "FORMULA_SYNTAX" | "REFERENCE_NOT_FOUND" | "LINK_TYPE_MISMATCH" | "LINK_MISSING" | "FORMULA_CYCLE" | "REFERENCE_AMBIGUOUS" | "ONLY_ONE_COPY" | "DIRECTION_REQUIRED" | "DIRECTION_INVALID" | "PERIOD_REQUIRED" | "USE_PREV_PERIOD" | "RUNNING_DESC" | "TYPE_MISMATCH" | "NOT_SUMMABLE";
+        ReportInvalidReason: "TEMPLATE_VERSION_UNSUPPORTED" | "INVALID_STRUCTURE" | "DUPLICATE" | "OUT_OF_GRID" | "SOURCE_NOT_FOUND" | "PARENT_NOT_FOUND" | "PARAMETER_NOT_FOUND" | "DATASET_NOT_FOUND" | "FIELD_NOT_FOUND" | "FIELD_TYPE_UNSUPPORTED" | "PARAMETER_TYPE_MISMATCH" | "OFFSET_NOT_ALLOWED" | "AGGREGATION_NOT_ALLOWED" | "GRAIN_REQUIRED" | "TIME_GRAIN_NOT_ALLOWED" | "OPERATOR_NOT_ALLOWED" | "VALUE_COUNT" | "VALUE_TYPE_MISMATCH" | "EXPAND_INVALID" | "SORT_REQUIRED" | "CROSS_PARENT" | "PARENT_CYCLE" | "PARENT_DIRECTION" | "UNDER_DETAIL" | "MERGE_CROSSES_BLOCK" | "PARENT_REQUIRED" | "BLOCKS_OVERLAP" | "CELLS_OVERLAP" | "LINK_INVALID" | "FORMULA_SYNTAX" | "REFERENCE_NOT_FOUND" | "LINK_TYPE_MISMATCH" | "LINK_MISSING" | "FORMULA_CYCLE" | "REFERENCE_AMBIGUOUS" | "ONLY_ONE_COPY" | "DIRECTION_REQUIRED" | "DIRECTION_INVALID" | "PERIOD_REQUIRED" | "USE_PREV_PERIOD" | "RUNNING_DESC" | "TYPE_MISMATCH" | "NOT_SUMMABLE" | "HEADER_ROWS_INVALID";
         ReportProblem: {
             /**
              * @description 模板里出错的位置（JSON 路径，相对模板根），如 `cells[3].leftParent`、`cells[3].content.expression`、`sources[0].filters[1].values`、`sources[1].links[0].fieldId`、`parameters[0].optionSource`。根本身出错时为空串。
@@ -1352,7 +1412,7 @@ export interface components {
             path: string;
             /** @description 出错的格子，能对应到格子时才有。前端按它定位，不要解析 `path`。 */
             cellId?: string;
-            /** @description 与它冲突的另一个格子，`CELLS_OVERLAP`、`BLOCKS_OVERLAP` 是两者中按行、列在前的那个（`cellId` 是在后的），`PARENT_REQUIRED`、`MERGE_CROSSES_BLOCK` 是包含或部分相交的块的扩展格（有多个时取按行、列最前的），`CROSS_PARENT` 是跨方向父格或另一方向块的扩展格（有多个时取按行、列最前的），`PARENT_DIRECTION` 是不能当父格的那个，`UNDER_DETAIL` 是沿左父格往上（不含自己）遇到的第一个 `DETAIL`，`DUPLICATE` 只在两个格子位置/合并矩形重叠时有，是先出现的那个。同一个格子与几个格子重叠时，也取按行、列最前的。来源关联和公式的原因码各指什么，见 `ReportTemplate` 的表。 */
+            /** @description 与它冲突的另一个格子，`CELLS_OVERLAP`、`BLOCKS_OVERLAP` 是两者中按行、列在前的那个（`cellId` 是在后的），`PARENT_REQUIRED`、`MERGE_CROSSES_BLOCK` 是包含或部分相交的块的扩展格（有多个时取按行、列最前的），`CROSS_PARENT` 是跨方向父格或另一方向块的扩展格（有多个时取按行、列最前的），`PARENT_DIRECTION` 是不能当父格的那个，`UNDER_DETAIL` 是沿左父格往上（不含自己）遇到的第一个 `DETAIL`，`HEADER_ROWS_INVALID` 没有它（`cellId` 是伸进表头行的那个格子），`DUPLICATE` 只在两个格子位置/合并矩形重叠时有，是先出现的那个。同一个格子与几个格子重叠时，也取按行、列最前的。来源关联和公式的原因码各指什么，见 `ReportTemplate` 的表。 */
             relatedCellId?: string;
             /** @description 出错的来源，能对应到来源时才有。格子缺关联（`LINK_MISSING`）时是这个格子的来源。 */
             sourceId?: string;
@@ -1362,7 +1422,7 @@ export interface components {
         };
         /** @description `REPORT_INVALID` 的附加信息。`message` 是第一个问题的说明。 */
         ReportInvalidDetails: {
-            /** @description 先出错的那一步里的全部问题（最多 50 个），后面的步骤不再检查。每个格子只报第一个，按行、列排序；与格子无关的（参数、列宽、来源、来源关联、筛选条件）排在前面，按 `path` 的先后。 */
+            /** @description 先出错的那一步里的全部问题（最多 50 个），后面的步骤不再检查。每个格子只报第一个，按行、列排序；与格子无关的（参数、列宽、页面设置、来源、来源关联、筛选条件）排在前面。`HEADER_ROWS_INVALID` 虽有 `cellId`，也算页面设置的，不占那个格子的名额。都按 `path` 的先后。 */
             problems: components["schemas"]["ReportProblem"][];
         };
         /**
@@ -2563,10 +2623,95 @@ export interface components {
         };
         /** @enum {string} */
         ReportTextAlign: "LEFT" | "CENTER" | "RIGHT";
-        /** @description 格子显示样式（Sprint 2 支持数字格式与对齐；Sprint 4 扩展字体、底色、边框）。 */
+        /**
+         * @description 颜色，只有 `#RRGGBB` 一种写法，规范化成大写。颜色名、`rgb()`、三位简写、透明度都不收 → `INVALID_STRUCTURE`，所以不会带进别的 CSS。
+         * @example #C00000
+         */
+        ReportColor: string;
+        ReportBorder: {
+            /**
+             * @description 粗细，都是实线。页面和打印分别是 1、2、3 像素，Excel 用同名的线型。
+             * @enum {string}
+             */
+            style: "THIN" | "MEDIUM" | "THICK";
+            /** @description 不填 = `#000000`。 */
+            color?: components["schemas"]["ReportColor"];
+        };
+        /**
+         * @description 格子四条边，没写的边没有边框。合并格是整个范围的外框，展开后每一份都有。
+         *
+         *     挨着的两格都设了同一条边时，粗的优先；一样粗时用左边（上边）那格的。页面、打印、Excel 都按这条。
+         */
+        ReportBorders: {
+            top?: components["schemas"]["ReportBorder"];
+            right?: components["schemas"]["ReportBorder"];
+            bottom?: components["schemas"]["ReportBorder"];
+            left?: components["schemas"]["ReportBorder"];
+        };
+        /**
+         * @description 格子显示样式：数字格式、对齐（Sprint 2），字体、底色、边框（Sprint 4）。不填的用默认样式。
+         *
+         *     没有字体名称：内容安全策略只允许本站字体，用系统字体则每台电脑显示不同。没有任意 CSS 可写。
+         */
         ReportCellStyle: {
             numberFormat?: components["schemas"]["ReportNumberFormat"];
             align?: components["schemas"]["ReportTextAlign"];
+            /** @default false */
+            bold?: boolean;
+            /** @default false */
+            italic?: boolean;
+            /** @description 字号（磅）。不填时用各处原来的默认字号：页面和打印 13 像素（约 10 磅），Excel 11 磅。 */
+            fontSize?: number;
+            /** @description 字色，不填 = 默认字色。 */
+            color?: components["schemas"]["ReportColor"];
+            /** @description 底色，不填 = 没有底色。 */
+            backgroundColor?: components["schemas"]["ReportColor"];
+            borders?: components["schemas"]["ReportBorders"];
+        };
+        /**
+         * @description 纸张。毫米数（宽 × 高，纵向）：A3 297 × 420，A4 210 × 297，A5 148 × 210，LETTER 215.9 × 279.4。
+         * @enum {string}
+         */
+        ReportPaper: "A3" | "A4" | "A5" | "LETTER";
+        /**
+         * @description 纵向、横向。
+         * @enum {string}
+         */
+        ReportOrientation: "PORTRAIT" | "LANDSCAPE";
+        /** @description 页边距，整数毫米，四边都要写。页码印在下边距里，所以下边距至少 10。 */
+        ReportPageMargins: {
+            top: number;
+            right: number;
+            bottom: number;
+            left: number;
+        };
+        /**
+         * @description 每页重复打印的表头行。
+         *
+         *     | `mode` | 重复哪几行 |
+         *     |---|---|
+         *     | `AUTO`（默认） | 模板第一个向下扩展的块上面的所有行（从第 1 行起，含标题）。没有向下扩展的块、块从第 1 行开始、超过 10 行，或有格子（合并格）从这几行伸进下面时，不重复 |
+         *     | `NONE` | 不重复 |
+         *     | `ROWS` | 模板的第 `from`～`to` 行，连续，最多 10 行。上面的行（如标题）只在原来的位置出现一次；它前面的页没有表头 |
+         */
+        ReportHeaderRows: {
+            /** @enum {string} */
+            mode: "AUTO" | "NONE" | "ROWS";
+            /** @description 模板行号。`mode = ROWS` 时必填，其他时候不能写（`INVALID_STRUCTURE`）。 */
+            from?: number;
+            /** @description 模板行号，含这一行。规则同 `from`；小于 `from`，或多于 10 行 → `INVALID_STRUCTURE`。 */
+            to?: number;
+        };
+        /** @description 打印设置（v2.0 Sprint 4 起），页面打印和 Excel 都用它。每一项都可以不填。页码总是印在页脚正中，不能关。 */
+        ReportPageSettings: {
+            /** @description 不填 = `A4`。 */
+            paper?: components["schemas"]["ReportPaper"];
+            /** @description 不填 = `LANDSCAPE`。 */
+            orientation?: components["schemas"]["ReportOrientation"];
+            /** @description 不填 = 上、左、右 10，下 15。 */
+            margins?: components["schemas"]["ReportPageMargins"];
+            /** @description 不填 = `AUTO`。 */
+            headerRows?: components["schemas"]["ReportHeaderRows"];
         };
         ReportSummary: {
             id: components["schemas"]["Id"];
@@ -2579,7 +2724,7 @@ export interface components {
             createdAt: components["schemas"]["Timestamp"];
             updatedAt: components["schemas"]["Timestamp"];
         };
-        /** @description 报表详情，不含模板、来源、字段和筛选值；含参数摘要（`parameters`）。Sprint 4 加页面设置。 */
+        /** @description 报表详情，不含模板、来源、字段和筛选值；含参数摘要（`parameters`）。打印要用的页面设置在 `ReportResult.page`，这里没有。 */
         Report: {
             id: components["schemas"]["Id"];
             name: string;
@@ -2655,15 +2800,11 @@ export interface components {
          *
          *     **公式**（CR-008 §5.5）写在 `ReportFormulaContent`。公式格不取数，按父格重复，其他规则和绑定格相同。
          *
+         *     **打印**：`page` 是纸张、方向、边距和每页重复的表头行，见 `ReportPageSettings`。样式写在 `cells[].style`。两者都只影响显示，不影响数值、布局和查询条数。
+         *
          *     **怎样演进**
          *     - `templateVersion` 固定为 1。以后各 Sprint 加功能时，只加可选字段、枚举值或新的 `content.type`，不填就等于现在的行为，版本不变；只有改了已有写法的含义才升到 2，那时后端读出时把旧模板转成新的，不改库里已存的。
          *     - **不认识的字段、枚举值和 `type` 一律拒绝**（`INVALID_STRUCTURE`），不像其他请求体那样忽略：忽略会让合并、关联这类写法悄悄丢掉，算出错的报表。
-         *
-         *     | 已经留好位置的写法 | 从哪个 Sprint 起 |
-         *     |---|---|
-         *     | 字体、底色、边框，`page`（纸张、方向、边距、重复表头） | 4 |
-         *
-         *     这些名称以后续 Sprint 的契约为准。
          *
          *     **检查顺序**。保存、预览、查看、导出都做同样的检查；一步里有问题就停下，返回 422 `REPORT_INVALID`（标 † 的是 `REPORT_TOO_LARGE`），不做后面的步骤。
          *
@@ -2671,9 +2812,9 @@ export interface components {
          *     |---|---|---|
          *     | 1 | `TEMPLATE_VERSION_UNSUPPORTED` | `templateVersion` 不是 1 |
          *     | | † | 模板的行数、列数、格子数超限，见 `ReportTooLargeDetails` |
-         *     | 2 | `INVALID_STRUCTURE` | 缺字段，有不认识的字段，类型、枚举值、长度或格式不对；来源名、参数名或文字格含 NUL 字符；来源超过 10 个，参数超过 10 个；`DATE_RANGE`/`MONTH` 参数写了 `optionSource` 或 `valueType`；筛选条件同时写了 `parameterId` 和非空 `values`；文字格同时写了非空 `text` 和非空 `parts`；`AUTO`/`INTEGER` 数字格式写了 `decimals`；一个来源的 `links` 超过 20 条；公式含 NUL 字符 |
+         *     | 2 | `INVALID_STRUCTURE` | 缺字段，有不认识的字段，类型、枚举值、长度或格式不对；来源名、参数名或文字格含 NUL 字符；来源超过 10 个，参数超过 10 个；`DATE_RANGE`/`MONTH` 参数写了 `optionSource` 或 `valueType`；筛选条件同时写了 `parameterId` 和非空 `values`；文字格同时写了非空 `text` 和非空 `parts`；`AUTO`/`INTEGER` 数字格式写了 `decimals`；一个来源的 `links` 超过 20 条；公式含 NUL 字符；颜色不是 `#RRGGBB`；`headerRows` 的 `from`、`to` 该写没写、不该写却写了、`to` 小于 `from`，或超过 10 行 |
          *     | | `DUPLICATE` | 格子 ID、来源 ID、来源名、参数 ID、参数名、`columnWidths[].column` 重复，一个来源的两条 `links` 写了同一个 `cellId`，或两个格子的模板矩形（含 `rowSpan`/`columnSpan`）重叠 |
-         *     | | `OUT_OF_GRID` | 格子（含 `row + rowSpan - 1`、`column + columnSpan - 1`）或 `columnWidths[].column` 超出 `rowCount` × `columnCount` |
+         *     | | `OUT_OF_GRID` | 格子（含 `row + rowSpan - 1`、`column + columnSpan - 1`）或 `columnWidths[].column` 超出 `rowCount` × `columnCount`；`page.headerRows.to` 超出 `rowCount`（`path` 是 `page.headerRows.to`） |
          *     | | `SOURCE_NOT_FOUND`、`PARENT_NOT_FOUND`、`PARAMETER_NOT_FOUND` | `sourceId`、`leftParent.cellId` / `upParent.cellId`、`parameterId` 在模板里找不到 |
          *     | | `LINK_INVALID` | `links[].cellId` 在模板里找不到，不是 `GROUP` 格，或是这个来源自己的格子。格子还在时 `relatedCellId` 是它 |
          *     | | `FORMULA_SYNTAX` | 公式写错：语法不对，函数不认识，参数的个数或写法不对，超过 500 个字符，嵌套超过 20 层。`message` 写明第几个字符，按界面上的写法数（`C4` 算 2 个） |
@@ -2699,6 +2840,7 @@ export interface components {
          *     | | `LINK_MISSING` | 绑定格的固定格里有别的来源的 `GROUP` 格，它的来源却没有声明对应的关联。多级分组要逐级都有。`relatedCellId` 是第一个缺关联的 `GROUP` 格（先左父格链、后上父格链，各从外到里） |
          *     | 7 | `BLOCKS_OVERLAP` | 同父格、同方向的两个扩展格，块占的模板行（列）既不完全相同，也不是完全不重叠。一块包含另一块也算 |
          *     | | `CELLS_OVERLAP` | 两个格子展开后可能落在同一位置（行可能相同**并且**列可能相同），见下 |
+         *     | | `HEADER_ROWS_INVALID` | `headerRows` 是 `ROWS`，但这几行里有某个向下扩展的块占的行，或有合并格一部分在这几行里、一部分在外面。只报一项，`path` 是 `page.headerRows`，`cellId` 是按行、列最前的那个格子（块取它的扩展格）。向右扩展的块可以在表头行里 |
          *     | | † | 要执行的查询超过 30 条 |
          *     | 8 | `FORMULA_CYCLE` | 公式互相引用成环，包括引用自己和隔着 `PREV_ROW`、`RUNNING` 引用自己。环上的每个格子都报，`relatedCellId` 是它引用的、也在环上的格子（公式里最先出现的） |
          *     | 9 | `REFERENCE_AMBIGUOUS` | 直接引用（或 `PREV_*`、`RUNNING` 的第一个参数）的格子，在当前格的一份里不止一份：它的固定格没有全部是当前格的固定格 |
@@ -2736,6 +2878,8 @@ export interface components {
              * @default []
              */
             columnWidths?: components["schemas"]["ReportColumnWidth"][];
+            /** @description 打印设置（v2.0 Sprint 4 起）。不填、`{}`，或只写了 `headerRows` 为 `AUTO`，都是全部用默认值，规范化后和响应里不带这个字段。 */
+            page?: components["schemas"]["ReportPageSettings"];
             /** @description 数据来源，最多 10 个。只有文字的报表可以为空数组。没有格子用到的来源也算涉及的数据集，但不取数。 */
             sources: components["schemas"]["ReportSource"][];
             /** @description 非空的格子，先后不起作用，保存时按行、列排好。空格子不写；要用空的格子占位（如把短的块补齐），写一个 `text` 为空串的文字格。 */
@@ -2810,7 +2954,7 @@ export interface components {
             leftParent?: components["schemas"]["ReportParent"];
             /** @description 上父格，管这个格子随谁往右重复。不填 = `AUTO`。 */
             upParent?: components["schemas"]["ReportParent"];
-            /** @description 格子显示样式（数字格式、对齐）。 */
+            /** @description 格子显示样式（数字格式、对齐、字体、底色、边框）。 */
             style?: components["schemas"]["ReportCellStyle"];
             content: components["schemas"]["ReportCellContent"];
         };
@@ -3010,13 +3154,15 @@ export interface components {
         /**
          * @description 展开后的报表。稀疏：`cells` 里只有模板格子的各份，其余位置是空的，前端照 `rowCount`、`columnCount` 补齐。前端只负责显示，不计算。
          *
-         *     以后只新增可选字段和 `styles` 的属性（字体、底色、边框、重复表头等），现有字段的含义不变。
+         *     以后只新增可选字段和 `styles` 的属性，现有字段的含义不变。
          */
         ReportResult: {
             rowCount: number;
             columnCount: number;
             /** @description 展开后各列的宽度（像素），长度等于 `columnCount`；未设列宽的列为 `null`（使用默认宽）。省略表示全部使用默认宽。 */
             columnWidths?: (number | null)[];
+            /** @description 打印要用的页面设置（v2.0 Sprint 4 起总是有）。预览、查看都给，查看者靠它打印，不用读模板。 */
+            page?: components["schemas"]["ReportResultPage"];
             /** @description 按行、列排序。任何两格（连同合并范围）不重叠。值为空的格子也在里面（`value = null`）。 */
             cells: components["schemas"]["ReportResultCell"][];
             /** @description 各格用到的显示方式，去重；`cells[].style` 是它的下标，从 0 开始。 */
@@ -3025,6 +3171,19 @@ export interface components {
             notices: components["schemas"]["ReportNotice"][];
             /** @description 取数时间（开始处理这次请求的时刻），页面和导出文件都要显示。页面按浏览器本地时间显示；导出文件里按服务器时区写并标明时区（格式见 `exportReport`）。浏览器和服务器不在同一时区时，两处数字不同。 */
             generatedAt: components["schemas"]["Timestamp"];
+        };
+        /** @description 填好默认值的页面设置，行号已换成结果里的行号。Excel 用的也是它。 */
+        ReportResultPage: {
+            paper: components["schemas"]["ReportPaper"];
+            orientation: components["schemas"]["ReportOrientation"];
+            margins: components["schemas"]["ReportPageMargins"];
+            /** @description 每页重复的行，结果里的行号，含两头。不重复时没有这个字段。没有任何格子一部分在里面、一部分在外面。 */
+            headerRows?: {
+                from: number;
+                to: number;
+            };
+            /** @description 打印时要不要画格线。模板里一条边框都没设时为 `true`，设了任何一条就是 `false`，只画设了的边框。只管打印（页面打印和 Excel 打印）；在屏幕上看时，没设边框的地方总有浅色格线。 */
+            gridLines: boolean;
         };
         ReportResultCell: {
             /** @description 结果里的行号，从 1 开始。 */
@@ -3048,6 +3207,15 @@ export interface components {
             numberFormat?: components["schemas"]["ReportNumberFormat"];
             /** @description 模板里配置的水平对齐方式（未配置时按 `dataType` 默认对齐）。 */
             align?: components["schemas"]["ReportTextAlign"];
+            /** @description 只在为 `true` 时有。 */
+            bold?: boolean;
+            /** @description 只在为 `true` 时有。 */
+            italic?: boolean;
+            /** @description 字号（磅），模板里没设时没有。下面三项同。 */
+            fontSize?: number;
+            color?: components["schemas"]["ReportColor"];
+            backgroundColor?: components["schemas"]["ReportColor"];
+            borders?: components["schemas"]["ReportBorders"];
         };
         /**
          * @description **`UNMATCHED_GROUPS`**：某个来源有几组数据在表里没有对应的行，没有显示（CR-008 §5.4）。
@@ -3277,10 +3445,10 @@ export interface components {
             crossFilters?: components["schemas"]["CrossFilterInput"][];
         };
         /**
-         * @description 审计动作（US-93），共 34 个，每个动作的触发条件和 `details` 见 `AuditLog.details`。会随功能增加，只能新增，不能改已有动作的含义。
+         * @description 审计动作（US-93），共 35 个，每个动作的触发条件和 `details` 见 `AuditLog.details`。会随功能增加，只能新增，不能改已有动作的含义。
          * @enum {string}
          */
-        AuditAction: "LOGIN_SUCCEEDED" | "LOGIN_FAILED" | "LOGOUT" | "USER_CREATED" | "USER_UPDATED" | "USER_ROLE_CHANGED" | "USER_PASSWORD_RESET" | "USER_ENABLED" | "USER_DISABLED" | "USER_DELETED" | "DATASOURCE_CREATED" | "DATASOURCE_UPDATED" | "DATASOURCE_WRITE_RISK_ACKNOWLEDGED" | "DATASOURCE_ACCESS_CHANGED" | "DATASOURCE_DELETED" | "DATASOURCE_SYNC_STARTED" | "DATASOURCE_SYNC_FINISHED" | "DATASET_CREATED" | "DATASET_UPDATED" | "DATASET_SQL_UPDATED" | "DATASET_DELETED" | "CHART_CREATED" | "CHART_UPDATED" | "CHART_DELETED" | "DASHBOARD_CREATED" | "DASHBOARD_UPDATED" | "DASHBOARD_DELETED" | "REPORT_CREATED" | "REPORT_UPDATED" | "REPORT_PUBLISHED" | "REPORT_UNPUBLISHED" | "REPORT_EXPORTED" | "REPORT_DELETED" | "AUDIT_PURGED";
+        AuditAction: "LOGIN_SUCCEEDED" | "LOGIN_FAILED" | "LOGOUT" | "USER_CREATED" | "USER_UPDATED" | "USER_ROLE_CHANGED" | "USER_PASSWORD_RESET" | "USER_ENABLED" | "USER_DISABLED" | "USER_DELETED" | "DATASOURCE_CREATED" | "DATASOURCE_UPDATED" | "DATASOURCE_WRITE_RISK_ACKNOWLEDGED" | "DATASOURCE_ACCESS_CHANGED" | "DATASOURCE_DELETED" | "DATASOURCE_SYNC_STARTED" | "DATASOURCE_SYNC_FINISHED" | "DATASET_CREATED" | "DATASET_UPDATED" | "DATASET_SQL_UPDATED" | "DATASET_DELETED" | "CHART_CREATED" | "CHART_UPDATED" | "CHART_EXPORTED" | "CHART_DELETED" | "DASHBOARD_CREATED" | "DASHBOARD_UPDATED" | "DASHBOARD_DELETED" | "REPORT_CREATED" | "REPORT_UPDATED" | "REPORT_PUBLISHED" | "REPORT_UNPUBLISHED" | "REPORT_EXPORTED" | "REPORT_DELETED" | "AUDIT_PURGED";
         /**
          * @description 审计对象的类型。
          * @enum {string}
@@ -3351,6 +3519,7 @@ export interface components {
              *     | `DATASET_DELETED` | 删除数据集 | `kind`、`datasourceId` |
              *     | `CHART_CREATED`、`CHART_DELETED` | 新建、删除图表 | `chartType`、`datasetId` |
              *     | `CHART_UPDATED` | 修改图表 | `chartType`、`datasetId`（改后的值）、`changedFields`（`name`、`description`、`spec`） |
+             *     | `CHART_EXPORTED` | 导出图表为 Excel（v2.0 Sprint 4 起，先记审计再返回文件）。对象是图表 | `chartType`、`datasetId`、`rowCount`（同 `QueryResult.rowCount`）、`columnCount`（文件的列数）、`truncated`、`fileBytes`。从仪表盘导出时另有 `dashboardId`、`dashboardName`、`filterIds`（起作用的筛选器 ID）、`crossFilterChartIds`（起作用的联动来源图 ID），数组升序，没有时为空数组。**不记筛选值和联动值** |
              *     | `DASHBOARD_CREATED`、`DASHBOARD_DELETED` | 新建、删除仪表盘 | `chartCount`、`filterCount` |
              *     | `DASHBOARD_UPDATED` | 修改仪表盘 | `chartCount`、`filterCount`（改后的值）、`changedFields`（`name`、`description`、`layout`、`filters`） |
              *     | `REPORT_CREATED`、`REPORT_DELETED` | 新建、删除报表（v2.0 起） | `datasetIds`（涉及的数据集，含来源与参数候选值，升序）、`cellCount`（非空格子数） |
@@ -4893,6 +5062,41 @@ export interface operations {
             504: components["responses"]["GatewayTimeout"];
         };
     };
+    exportChart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Excel 文件（`.xlsx`） */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["XRequestId"];
+                    /** @description 附件下载文件名（已清理控制字符和分隔符，带 `filename` 与 `filename*=UTF-8''...`），用图表名称，规则同 `exportReport`。 */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": string;
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+            502: components["responses"]["BadGateway"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
     getChartSql: {
         parameters: {
             query?: never;
@@ -5100,6 +5304,49 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["QueryResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+            502: components["responses"]["BadGateway"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    exportDashboardChart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+                /** @description 图表 ID。非整数 → 400 `BAD_REQUEST`；非正整数按不存在处理 → 404 `NOT_FOUND`（同 `Id`）。 */
+                chartId: components["parameters"]["ChartIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DashboardChartDataRequest"];
+            };
+        };
+        responses: {
+            /** @description Excel 文件（`.xlsx`） */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["XRequestId"];
+                    /** @description 附件下载文件名（已清理控制字符和分隔符，带 `filename` 与 `filename*=UTF-8''...`），用图表名称，规则同 `exportReport`。 */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": string;
                 };
             };
             400: components["responses"]["BadRequest"];
