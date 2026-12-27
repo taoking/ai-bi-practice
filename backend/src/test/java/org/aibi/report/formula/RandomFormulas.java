@@ -103,7 +103,7 @@ public final class RandomFormulas {
     // ---- the reports ---------------------------------------------------------------------------------
 
     /** What a cell of a template holds. */
-    private enum Content { GROUP, QUARTER, DETAIL, VALUE, SUM, COUNT, COUNT_DISTINCT, MAX }
+    private enum Content { GROUP, YEAR, QUARTER, DETAIL, VALUE, SUM, COUNT, COUNT_DISTINCT, MAX }
 
     private record Bound(Content content, int column) {
     }
@@ -125,11 +125,18 @@ public final class RandomFormulas {
         }
 
         List<String> right(String cell) {
-            return right.getOrDefault(cell.substring(0, 1), List.of());
+            List<String> all = right.getOrDefault(cell.substring(0, 1), List.of());
+            return all.contains(cell) ? all.subList(0, all.indexOf(cell) + 1) : all;
         }
 
         private boolean isRight(String cell) {
             return right.values().stream().anyMatch(cells -> cells.contains(cell));
+        }
+
+        /** The one that is a row of the data. */
+        String detail() {
+            return bound.entrySet().stream().filter(entry -> entry.getValue().content == Content.DETAIL)
+                    .map(Map.Entry::getKey).findFirst().orElseThrow();
         }
 
         List<String> anchors(String cell) {
@@ -162,7 +169,34 @@ public final class RandomFormulas {
             List.of("A5")), Map.of(), Map.of("A3", new Bound(Content.GROUP, REGION), "C3", AMOUNTS, "D3", QUANTITIES,
                     "A5", new Bound(Content.GROUP, CITY), "C5", AMOUNTS, "D5", QUANTITIES, "C7", AMOUNTS, "D7", QUANTITIES),
             List.of("E3", "F3", "G3", "E5", "F5", "G5", "E7", "F7"));
-    private static final List<Kind> KINDS = List.of(TWO_LEVELS, CROSSTAB, DETAIL_ROWS, TWO_BLOCKS);
+    /** The shape of T1: what belongs to a city comes again in other regions, and so do cities. */
+    private static final Kind THREE_LEVELS_DOWN = new Kind(FormulaTemplates::threeLevelsDown,
+            Map.of("2", List.of("A2", "B2", "C2"), "3", List.of("A2", "B2"), "4", List.of("A2")), Map.of(),
+            Map.ofEntries(Map.entry("A2", new Bound(Content.GROUP, REGION)),
+                    Map.entry("B2", new Bound(Content.GROUP, CITY)), Map.entry("C2", new Bound(Content.DETAIL, ID)),
+                    Map.entry("D2", new Bound(Content.VALUE, QUANTITY)), Map.entry("E2", new Bound(Content.VALUE, AMOUNT)),
+                    Map.entry("D3", QUANTITIES), Map.entry("E3", AMOUNTS), Map.entry("D4", QUANTITIES),
+                    Map.entry("E4", AMOUNTS), Map.entry("D5", QUANTITIES), Map.entry("E5", AMOUNTS)),
+            List.of("F2", "G2", "H2", "I2", "F3", "G3", "H3", "F4", "G4", "H4", "F5", "G5"));
+    private static final Kind THREE_LEVELS_ACROSS = new Kind(FormulaTemplates::threeLevelsAcross, Map.of(),
+            Map.of("B", List.of("B2", "B3", "B4"), "C", List.of("B2", "B3"), "D", List.of("B2")),
+            Map.ofEntries(Map.entry("B2", new Bound(Content.GROUP, REGION)),
+                    Map.entry("B3", new Bound(Content.GROUP, CITY)), Map.entry("B4", new Bound(Content.QUARTER, DAY)),
+                    Map.entry("B5", AMOUNTS), Map.entry("B6", QUANTITIES), Map.entry("C5", AMOUNTS),
+                    Map.entry("C6", QUANTITIES), Map.entry("D5", AMOUNTS), Map.entry("D6", QUANTITIES),
+                    Map.entry("E5", AMOUNTS), Map.entry("E6", QUANTITIES)),
+            List.of("B7", "B8", "B9", "B10", "C7", "C8", "C9", "D7", "D8", "D9", "E7", "E8"));
+    private static final Kind TWO_LEVELS_BOTH_WAYS = new Kind(FormulaTemplates::twoLevelsBothWays,
+            Map.of("4", List.of("A4", "B4"), "5", List.of("A4")),
+            Map.of("C", List.of("C2", "C3"), "D", List.of("C2", "C3"), "E", List.of("C2"), "F", List.of("C2")),
+            Map.ofEntries(Map.entry("C2", new Bound(Content.YEAR, DAY)), Map.entry("C3", new Bound(Content.QUARTER, DAY)),
+                    Map.entry("A4", new Bound(Content.GROUP, REGION)), Map.entry("B4", new Bound(Content.GROUP, CITY)),
+                    Map.entry("C4", AMOUNTS), Map.entry("C5", AMOUNTS), Map.entry("C6", AMOUNTS), Map.entry("E4", AMOUNTS),
+                    Map.entry("E5", AMOUNTS), Map.entry("E6", AMOUNTS), Map.entry("G4", AMOUNTS), Map.entry("G5", AMOUNTS),
+                    Map.entry("G6", AMOUNTS)),
+            List.of("D4", "D5", "D6", "F4", "F5", "F6", "H4", "H5", "H6", "I4", "I5", "I6"));
+    private static final List<Kind> KINDS = List.of(TWO_LEVELS, CROSSTAB, DETAIL_ROWS, TWO_BLOCKS, THREE_LEVELS_DOWN,
+            THREE_LEVELS_ACROSS, TWO_LEVELS_BOTH_WAYS);
 
     /** A report with formulas that can be saved, on dataset 1 of the samples. */
     public static final class Report {
@@ -240,7 +274,7 @@ public final class RandomFormulas {
         Kind kind = KINDS.get(index % KINDS.size());
         Report report = new Report(kind);
         new TreeMap<>(kind.bound).forEach((cell, bound) -> {
-            if ((bound.content == Content.GROUP || bound.content == Content.QUARTER) && random.nextInt(4) == 0) {
+            if (List.of(Content.GROUP, Content.YEAR, Content.QUARTER).contains(bound.content) && random.nextInt(4) == 0) {
                 report.descending.add(cell);
             }
         });
@@ -584,6 +618,7 @@ public final class RandomFormulas {
                     LocalDate day = (LocalDate) row[bound.column];
                     yield LocalDate.of(day.getYear(), (day.getMonthValue() - 1) / 3 * 3 + 1, 1);
                 }
+                case YEAR -> LocalDate.of(((LocalDate) row[bound.column]).getYear(), 1, 1);
                 default -> row[bound.column];
             };
         }
@@ -617,8 +652,8 @@ public final class RandomFormulas {
         private Object boundValue(String cell, Map<String, Object> copy) {
             Bound bound = kind.bound.get(cell);
             return switch (bound.content) {
-                case GROUP, QUARTER -> copy.get(cell);
-                case DETAIL, VALUE -> number(((Object[]) copy.get("B2"))[bound.column]);
+                case GROUP, YEAR, QUARTER -> copy.get(cell);
+                case DETAIL, VALUE -> number(((Object[]) copy.get(kind.detail()))[bound.column]);
                 default -> aggregate(bound, rows.stream().filter(row -> isIn(row, copy)).toList());
             };
         }
@@ -725,8 +760,8 @@ public final class RandomFormulas {
                 if (current == null) {
                     return null;
                 }
-                // All periods here are quarters.
-                LocalDate wanted = ((LocalDate) current).minusMonths(3L * along.periods);
+                int months = kind.bound.get(direction).content == Content.YEAR ? 12 : 3;
+                LocalDate wanted = ((LocalDate) current).minusMonths((long) months * along.periods);
                 return line.stream().filter(other -> wanted.equals(other.get(direction))).findFirst()
                         .map(other -> value(along.cell, other)).orElse(null);
             }
@@ -807,7 +842,7 @@ public final class RandomFormulas {
 
         private Map<String, Object> detailCopy(Object[] row) {
             Map<String, Object> copy = new HashMap<>();
-            List.of("A2", "B2").forEach(cell -> copy.put(cell, keyOf(cell, row)));
+            kind.down(kind.detail()).forEach(cell -> copy.put(cell, keyOf(cell, row)));
             return copy;
         }
 

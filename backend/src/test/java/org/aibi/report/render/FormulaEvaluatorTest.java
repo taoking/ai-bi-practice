@@ -272,6 +272,103 @@ class FormulaEvaluatorTest {
                 .containsExactly(copies(expected));
     }
 
+    /**
+     * Cities K and L come again in region B. A: K 1 and 2, L 4 and empty; B: K 8, L 16 and 32, M 64. So the city totals are
+     * 3, 4, 8, 48 and 64, those of the regions 7 and 120.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            F2 | RUNNING(E2)              | 1 3 4 4 8 16 48 64
+            F2 | RUNNING(E2, C2)          | 1 3 4 4 8 16 48 64
+            F2 | PREV_ROW(E2)             | null 1 null 4 null null 16 null
+            F2 | E3                       | 3 3 4 4 8 48 48 64
+            F2 | E4                       | 7 7 7 7 120 120 120 120
+            F2 | SUM(E3, ALL)             | 127 127 127 127 127 127 127 127
+            F2 | RUNNING(E3)              | 3 3 7 7 8 56 56 120
+            F2 | PREV_ROW(E3)             | null null 3 3 null 8 8 48
+            F2 | SUM(E2, ALL)             | 127 127 127 127 127 127 127 127
+            F3 | SUM(E2)                  | 3 4 8 48 64
+            F3 | COUNT(E2)                | 2 1 1 2 1
+            F3 | MAX(E2)                  | 2 4 8 32 64
+            F3 | AVG(E2)                  | 1.5 4 8 24 64
+            F3 | SUM(E2, ALL)             | 127 127 127 127 127
+            F3 | E3 / E4 * 7 * 120        | 360 480 56 336 448
+            F3 | RUNNING(E3)              | 3 7 8 56 120
+            F3 | PREV_ROW(E3)             | null 3 null 8 48
+            F3 | RUNNING(E4)              | 7 7 127 127 127
+            F3 | PREV_ROW(E4)             | null null 7 7 7
+            F4 | SUM(E2)                  | 7 120
+            F4 | SUM(E3)                  | 7 120
+            F4 | COUNT(E3)                | 2 3
+            F4 | COUNT(C2)                | 4 4
+            F4 | RUNNING(E4)              | 7 127
+            F5 | SUM(E2)                  | 127
+            F5 | SUM(E3) + SUM(E4)        | 254
+            """)
+    void inThreeLevelsDown(String place, String formula, String expected) {
+        assertThat(texts(values(FormulaTemplates.threeLevelsDown(place, formula), place,
+                row(1, null, "A", "K", null, "1"), row(2, null, "A", "K", null, "2"), row(3, null, "A", "L", null, "4"),
+                row(4, null, "A", "L", null, null), row(5, null, "B", "K", null, "8"), row(6, null, "B", "L", null, "16"),
+                row(7, null, "B", "L", null, "32"), row(8, null, "B", "M", null, "64")))).containsExactly(copies(expected));
+    }
+
+    /** The same numbers in quarters: A K 2025-01 and 04, A L 2025-04 and 07, B K 2025-07, B L 2025-07 and 10, B M 2026-01. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            B7 | RUNNING(B5)              | 1 3 4 4 8 16 48 64
+            B7 | PREV_PERIOD(B5)          | null 1 null 4 null null 16 null
+            B7 | C5                       | 3 3 4 4 8 48 48 64
+            B7 | D5                       | 7 7 7 7 120 120 120 120
+            B7 | RUNNING(C5)              | 3 3 7 7 8 56 56 120
+            B7 | PREV_ROW(C5)             | null null 3 3 null 8 8 48
+            C7 | SUM(B5)                  | 3 4 8 48 64
+            C7 | COUNT(B5)                | 2 1 1 2 1
+            C7 | RUNNING(C5)              | 3 7 8 56 120
+            C7 | PREV_ROW(C5)             | null 3 null 8 48
+            C7 | C5 / D5 * 7 * 120        | 360 480 56 336 448
+            D7 | SUM(B5)                  | 7 120
+            D7 | SUM(C5)                  | 7 120
+            D7 | RUNNING(D5)              | 7 127
+            E7 | SUM(B5)                  | 127
+            """)
+    void inThreeLevelsAcross(String place, String formula, String expected) {
+        assertThat(texts(values(FormulaTemplates.threeLevelsAcross(place, formula), place,
+                row(1, "2025-01-01", "A", "K", null, "1"), row(2, "2025-04-01", "A", "K", null, "2"),
+                row(3, "2025-04-01", "A", "L", null, "4"), row(4, "2025-07-01", "A", "L", null, null),
+                row(5, "2025-07-01", "B", "K", null, "8"), row(6, "2025-07-01", "B", "L", null, "16"),
+                row(7, "2025-10-01", "B", "L", null, "32"), row(8, "2026-01-01", "B", "M", null, "64"))))
+                .containsExactly(copies(expected));
+    }
+
+    /**
+     * City K of region A has 1, 2 and 4 in 2025-01, 2025-04 and 2026-01, and city K of region B 8 and 16 in the last two.
+     * Three quarters before 2026-01 is 2025-04, but in another year.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            D4 | RUNNING(C4, C3)          | 1 3 4 null 8 16
+            D4 | RUNNING(C4, B4)          | 1 2 4 null 8 16
+            D4 | PREV_PERIOD(C4, C3)      | null 1 null null null null
+            D4 | PREV_PERIOD(C4, C3, 3)   | null null null null null null
+            D4 | E4                       | 3 3 4 8 8 16
+            D4 | C5                       | 1 2 4 null 8 16
+            D5 | SUM(C4)                  | 1 2 4 null 8 16
+            D6 | SUM(C4)                  | 1 10 20
+            F4 | SUM(C4)                  | 3 4 8 16
+            F4 | PREV_PERIOD(E4, C2)      | null 3 null 8
+            F5 | SUM(C4)                  | 3 4 8 16
+            F6 | SUM(C4)                  | 11 20
+            H4 | SUM(C4)                  | 7 24
+            H5 | SUM(E4)                  | 7 24
+            H6 | SUM(C5)                  | 31
+            """)
+    void inTwoLevelsBothWays(String place, String formula, String expected) {
+        assertThat(texts(values(FormulaTemplates.twoLevelsBothWays(place, formula), place,
+                row(1, "2025-01-01", "A", "K", null, "1"), row(2, "2025-04-01", "A", "K", null, "2"),
+                row(3, "2026-01-01", "A", "K", null, "4"), row(4, "2025-04-01", "B", "K", null, "8"),
+                row(5, "2026-01-01", "B", "K", null, "16")))).containsExactly(copies(expected));
+    }
+
     /** Rows that are alike in everything are still different copies. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
@@ -327,17 +424,43 @@ class FormulaEvaluatorTest {
     /** The same month in another region is no month before. */
     @Test
     void aPeriodBeforeIsInTheSameOuterCopy() {
-        ObjectNode template = byDate(TimeGrain.MONTH, "ASC", "PREV_PERIOD(B1)");
-        template.put("columnCount", 4);
-        template.withArray("cells").add(Templates.json("{'id':'c-d1','row':1,'column':4,'expand':'DOWN','leftParent':"
-                + "{'mode':'NONE'},'content':{'type':'GROUP','sourceId':'s1','fieldId':104}}"));
-        ((ObjectNode) template.at("/cells/0")).putObject("leftParent").put("mode", "CELL").put("cellId", "c-d1");
+        ObjectNode template = byRegionAndDate(TimeGrain.MONTH, "PREV_PERIOD(B1)");
 
         assertThat(texts(values(template, "C1", row(1, "2025-01-01", "A", null, null, "1"),
                 row(2, "2025-02-01", "A", null, null, "2"), row(3, "2025-02-01", "B", null, null, "4"),
                 row(4, "2025-03-01", "B", null, null, "8"), row(5, "2025-01-01", "C", null, null, "16"),
                 row(6, "2025-02-01", "C", null, null, "32"))))
                 .containsExactly(null, "1", null, "4", null, "16");
+    }
+
+    /** The 34th digit is still there, and a 5 as the 35th rounds it up, also where it is even. */
+    @Test
+    void sumsAndProductsHave34DigitsRoundedHalfUp() {
+        for (String[] numbers : new String[][] {
+                {"123456789012345678901234567890", "0.0001", "123456789012345678901234567890.0001"},
+                {"1234567890123456789012345678901234", "0.5", "1234567890123456789012345678901235"},
+                {"-1234567890123456789012345678901234", "-0.5", "-1234567890123456789012345678901235"}}) {
+            Object[][] rows = {row(1, null, "A", "K", null, numbers[0]), row(2, null, "A", "L", null, numbers[1])};
+            assertThat(texts(values(FormulaTemplates.twoLevels("E4", "SUM(C3)"), "E4", rows))).containsExactly(numbers[2]);
+            assertThat(texts(values(FormulaTemplates.twoLevels("E3", "RUNNING(C3)"), "E3", rows)).getLast())
+                    .isEqualTo(numbers[2]);
+            assertThat(texts(values(FormulaTemplates.twoLevels("E3", "IFNULL(PREV_ROW(C3), 0) + C3"), "E3", rows)).getLast())
+                    .isEqualTo(numbers[2]);
+        }
+        Object[] row = row(1, null, "A", "K", null, "2469135780246913578024691357802469");
+        assertThat(texts(values(FormulaTemplates.twoLevels("E5", "C5 * 5"), "E5", row)))
+                .containsExactly("12345678901234567890123456789012350");
+        assertThat(texts(values(FormulaTemplates.twoLevels("E5", "C5 / 2"), "E5", row)))
+                .containsExactly("1234567890123456789012345678901235");
+    }
+
+    private static ObjectNode byRegionAndDate(TimeGrain grain, String formula) {
+        ObjectNode template = byDate(grain, "ASC", formula);
+        template.put("columnCount", 4);
+        template.withArray("cells").add(Templates.json("{'id':'c-d1','row':1,'column':4,'expand':'DOWN','leftParent':"
+                + "{'mode':'NONE'},'content':{'type':'GROUP','sourceId':'s1','fieldId':104}}"));
+        ((ObjectNode) template.at("/cells/0")).putObject("leftParent").put("mode", "CELL").put("cellId", "c-d1");
+        return template;
     }
 
     private static ObjectNode byDate(TimeGrain grain, String direction, String formula) {
@@ -467,10 +590,12 @@ class FormulaEvaluatorTest {
                         "PREV_ROW(E3) / SUM(C3, ALL)", "E4", "SUM(C3) - MIN(E3)", "F4", "RUNNING(C4)", "E5", "SUM(C3) + AVG(E3)"),
                 FormulaTemplates.crosstab("D4", "C4 / PREV_PERIOD(C4, C2) - RUNNING(C4, A4) + C4 / SUM(C4, ALL)",
                         "D5", "SUM(C4) + RUNNING(C5)", "F4", "SUM(C4) / COUNT(D4)", "G4", "PREV_ROW(F4)", "F5",
-                        "SUM(C4)"));
+                        "SUM(C4)"),
+                // Every other day only: whoever searches for the day before does not find it anywhere.
+                byDate(TimeGrain.DAY, "ASC", "PREV_PERIOD(B1)"), byRegionAndDate(TimeGrain.DAY, "PREV_PERIOD(B1)"));
         for (ObjectNode raw : templates) {
             int nodes = 60;
-            // Regions with ten cities each, and all cities in one region; or 200 quarters.
+            // Regions with one or ten cities (days) each, and all of them in one region; or 200 quarters.
             for (int outer : new int[] {1, 10, 0}) {
                 long few = effort(raw, 1_000, outer, 1_000L * nodes);
                 long start = System.nanoTime();
@@ -491,6 +616,8 @@ class FormulaEvaluatorTest {
         TemplateValidator.Checked checked = TemplateValidator.validate(template, DATASETS, SentPositions.of(template));
         int columns = count / 500;
         long[] lookups = new long[1];
+        int innermost = template.cells().stream()
+                .mapToInt(cell -> checked.parents().anchors(Axis.ROWS, cell.id()).size()).max().orElseThrow();
         Function<String, CellCopies> copiesOf = cellId -> new CellCopies() {
 
             private final int rowAnchors = checked.parents().anchors(Axis.ROWS, cellId).size();
@@ -502,7 +629,7 @@ class FormulaEvaluatorTest {
                 if (axis == Axis.COLUMNS) {
                     return columnAnchors == 0 ? 1 : columns;
                 }
-                return rowAnchors == 0 ? 1 : isCrosstab ? 500 : rowAnchors == 2 ? count
+                return rowAnchors == 0 ? 1 : isCrosstab ? 500 : rowAnchors == innermost ? count
                         : perOuter == 0 ? 1 : count / perOuter;
             }
 
@@ -519,8 +646,11 @@ class FormulaEvaluatorTest {
             @Override
             public Object value(int row, int column) {
                 look();
-                return cellId.equals("c-c2") ? LocalDate.of(2000, 1, 1).plusMonths(3L * column)
-                        : BigDecimal.valueOf(row % 97 + column + 1);
+                return switch (cellId) {
+                    case "c-c2" -> LocalDate.of(2000, 1, 1).plusMonths(3L * column);
+                    case "c-a1" -> LocalDate.of(2000, 1, 1).plusDays(2L * (perOuter == 0 ? row : row % perOuter));
+                    default -> BigDecimal.valueOf(row % 97 + column + 1);
+                };
             }
 
             private void look() {

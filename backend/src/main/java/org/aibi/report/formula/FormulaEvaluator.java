@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.IntFunction;
 import java.util.function.IntUnaryOperator;
 import java.util.function.LongConsumer;
 
@@ -392,17 +393,22 @@ public final class FormulaEvaluator {
         TimeGrain grain = ((Group) direction.content()).timeGrain();
         CellCopies dates = copiesOf.apply(direction.id());
         int[] outer = outerCopies(cellId, axis);
-        LocalDate[] starts = new LocalDate[outer.length];
+        // Not kept in an array: the effort test counts how often a date is asked for, and so notices a search.
+        IntFunction<LocalDate> startOf = index ->
+                (LocalDate) (axis == Axis.ROWS ? dates.value(index, 0) : dates.value(0, index));
         Map<Period, Integer> copyByPeriod = new HashMap<>(outer.length * 2);
         for (int index = 0; index < outer.length; index++) {
-            starts[index] = (LocalDate) (axis == Axis.ROWS ? dates.value(index, 0) : dates.value(0, index));
-            if (starts[index] != null) {
-                copyByPeriod.put(new Period(outer[index], starts[index]), index);
+            LocalDate start = startOf.apply(index);
+            if (start != null) {
+                copyByPeriod.put(new Period(outer[index], start), index);
             }
         }
         int[] previous = new int[outer.length];
-        Arrays.setAll(previous, index -> starts[index] == null ? -1
-                : copyByPeriod.getOrDefault(new Period(outer[index], before(starts[index], grain, periods)), -1));
+        Arrays.setAll(previous, index -> {
+            LocalDate start = startOf.apply(index);
+            return start == null ? -1
+                    : copyByPeriod.getOrDefault(new Period(outer[index], before(start, grain, periods)), -1);
+        });
         return previous;
     }
 
