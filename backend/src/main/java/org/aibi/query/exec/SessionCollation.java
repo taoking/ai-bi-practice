@@ -23,9 +23,12 @@ final class SessionCollation {
 
     /**
      * The collation of the connection if that of the database could take its place. Setting it also sets
-     * {@code character_set_connection}: texts would lose characters with a database that is not {@code utf8mb4}.
+     * {@code character_set_connection}: texts would lose characters with a database that is not {@code utf8mb4}. And only one
+     * that ignores case, as that of the connection does: {@code _bin} and {@code _cs} would silently drop rows that a filter or
+     * the SQL of a dataset selects by comparing constants.
      */
     static final String REPLACEABLE = "SELECT IF(@@character_set_database = 'utf8mb4'"
+            + " AND RIGHT(@@collation_database, 3) = '_ci'"
             + " AND @@collation_database <> @@collation_connection, @@collation_connection, NULL)";
     static final String USE_DATABASE_DEFAULT = "SET SESSION collation_connection = @@collation_database";
     static final String RESTORE = "SET SESSION collation_connection = ?";

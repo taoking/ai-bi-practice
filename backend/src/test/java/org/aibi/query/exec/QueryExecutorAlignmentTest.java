@@ -378,7 +378,7 @@ class QueryExecutorAlignmentTest {
                 SessionCollation.USE_DATABASE_DEFAULT, "rules", RESTORE, "rollback"));
     }
 
-    /** PostgreSQL; the database has the same collation or is not utf8mb4; it does not tell; it refuses. */
+    /** PostgreSQL; the database has the same collation, not a {@code _ci} one, or is not utf8mb4; it does not tell; it refuses. */
     @Test
     void theCollationStaysWhenThatOfTheDatabaseIsOfNoUse() throws SQLException {
         FakeSources pg = retried(PG);

@@ -154,7 +154,7 @@ public class QueryExecutor {
      * one timeout. Each is checked before the next one runs ({@link ReportMatcher}, 架构 §2.6.7). Around them come those that
      * read several sources ({@link KeyAlignmentSql}, {@link KeyMatcher}): first one that tells whether the texts to be aligned
      * are compared by the same rule, and at the end one per alignment. On MySQL and MariaDB, when they are not, the check and
-     * all that follows run once with the default collation of the database ({@link SessionCollation}).
+     * all that follows run once with the default collation of the database if that ignores case ({@link SessionCollation}).
      *
      * @param alignments text groups; the linked sources get the owner's numbers for them
      * @param timeout    as configured, for messages
@@ -398,8 +398,8 @@ public class QueryExecutor {
          * Runs {@code work} with the default collation of the database, in the same transaction and until the same deadline.
          * Afterwards the connection is as before, or not used again.
          *
-         * @return {@code false} when it has not run: the collation would be the same, the database is not utf8mb4, or it does
-         *         not tell or refuses
+         * @return {@code false} when it has not run: the collation would be the same or tells upper from lower case, the
+         *         database is not utf8mb4, or it does not tell or refuses
          */
         boolean withDatabaseCollation(Runnable work) {
             String own = SessionCollation.replaceable(connection, Duration.ofNanos(checkTime())).orElse(null);

@@ -66,8 +66,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 
 /**
  * Texts that a SQL dataset computes without a text column take the collation of the connection. When a report cannot align
- * them with the columns of a table for that reason, it is read with the default collation of the database instead (架构 §2.6.7,
- * #600). Nothing else is. Each {@link Db} is a database of its own with another default.
+ * them with the columns of a table for that reason, it is read with the default collation of the database instead, if that
+ * ignores case (架构 §2.6.7, #600). Nothing else is. Each {@link Db} is a database of its own with another default.
  */
 @SpringBootTest
 @Import(TestcontainersConfig.class)
@@ -89,6 +89,10 @@ class ReportCollationRetryIT {
             return charset().equals("utf8mb4");
         }
 
+        boolean ignoresCase() {
+            return utf8mb4() && collation.endsWith("_ci");
+        }
+
         /** Of the connections. */
         String driverCollation() {
             return kind == DatabaseKind.MYSQL ? "utf8mb4_0900_ai_ci" : "utf8mb4_uca1400_ai_ci";
@@ -96,7 +100,7 @@ class ReportCollationRetryIT {
 
         /** The default can take the place of the driver's. */
         boolean retried() {
-            return utf8mb4() && !collation.equals(driverCollation());
+            return ignoresCase() && !collation.equals(driverCollation());
         }
 
         String name() {
@@ -117,10 +121,19 @@ class ReportCollationRetryIT {
 
     static final List<Db> DATABASES = Stream.of(DatabaseKind.MYSQL, DatabaseKind.MARIADB).flatMap(kind -> Stream.of(
             kind == DatabaseKind.MYSQL ? "utf8mb4_0900_ai_ci" : "utf8mb4_uca1400_ai_ci", "utf8mb4_general_ci",
-            "utf8mb4_unicode_ci", "utf8mb4_bin", "latin1_swedish_ci").map(collation -> new Db(kind, collation))).toList();
+            "utf8mb4_unicode_ci", "utf8mb4_bin", kind == DatabaseKind.MYSQL ? "utf8mb4_0900_as_cs" : "utf8mb4_uca1400_as_cs",
+            "latin1_swedish_ci").map(collation -> new Db(kind, collation))).toList();
 
     static Stream<Db> utf8mb4Databases() {
         return DATABASES.stream().filter(Db::utf8mb4);
+    }
+
+    static Stream<Db> databasesIgnoringCase() {
+        return DATABASES.stream().filter(Db::ignoresCase);
+    }
+
+    static Stream<Db> databasesTellingCase() {
+        return DATABASES.stream().filter(db -> db.utf8mb4() && !db.ignoresCase());
     }
 
     static Stream<Db> retriedDatabases() {
@@ -284,6 +297,13 @@ class ReportCollationRetryIT {
         return id;
     }
 
+    /** Created by a session with the collation that the driver sets. */
+    long view(Db db, String select) throws SQLException {
+        asSuperuser(db.kind(), List.of("USE " + db.name(), "SET NAMES utf8mb4 COLLATE " + db.driverCollation(),
+                "CREATE OR REPLACE VIEW v AS " + select));
+        return table(db, "v");
+    }
+
     /** The {@link #TEXTS} as constants, chosen by a number. */
     long computedTexts(Db db) {
         StringBuilder key = new StringBuilder("CASE id");
@@ -308,8 +328,10 @@ class ReportCollationRetryIT {
         return QueryContext.ofReport(1, Role.EDITOR, QueryEntry.REPORT_DATA, 7L);
     }
 
-    Map<String, ReportRows> link(ReportQuery owner, ReportQuery linked) throws SQLException {
-        return service().runReport(new ReportSourcesQuery(List.of(new SourceQuery("s0", owner), new SourceQuery("s1", linked)),
+    Map<String, ReportRows> link(ReportQuery owner, ReportQuery linked, SourceQuery... notLinked) throws SQLException {
+        List<SourceQuery> sources = new ArrayList<>(List.of(new SourceQuery("s0", owner), new SourceQuery("s1", linked)));
+        sources.addAll(List.of(notLinked));
+        return service().runReport(new ReportSourcesQuery(sources,
                 List.of(new Alignment("a1", "s0", List.of("s1"))), new ReportTimeBudget(Duration.ofSeconds(timeoutSeconds))),
                 context());
     }
@@ -330,13 +352,21 @@ class ReportCollationRetryIT {
         return source.levels().getFirst().rows().stream().map(row -> ((Number) row.values()[0]).longValue()).toList();
     }
 
-    ApiException failure(long owner, long linked) {
+    ApiException failure(ReportQuery owner, ReportQuery linked) {
         ApiException e = catchThrowableOfType(ApiException.class, () -> link(owner, linked));
         assertThat(e).isNotNull();
         return e;
     }
 
+    ApiException failure(long owner, long linked) {
+        return failure(byKey(owner), byKey(linked));
+    }
+
     void assertMismatch(long owner, long linked) {
+        assertMismatch(byKey(owner), byKey(linked));
+    }
+
+    void assertMismatch(ReportQuery owner, ReportQuery linked) {
         ApiException e = failure(owner, linked);
         assertThat(e.code()).as(e.getMessage()).isEqualTo(ErrorCode.REPORT_DATA_INVALID);
         assertThat(e.details()).isEqualTo(new ReportKeyDetails(ReportKeyDetails.KEY_COLLATION_MISMATCH, "a1", "s1"));
@@ -344,8 +374,8 @@ class ReportCollationRetryIT {
 
     // ---- what was sent, and the connection ----------------------------------------------------------------------------------
 
-    static final String ASKS = "SELECT IF(@@character_set_database = 'utf8mb4' AND @@collation_database <>"
-            + " @@collation_connection, @@collation_connection, NULL)";
+    static final String ASKS = "SELECT IF(@@character_set_database = 'utf8mb4' AND RIGHT(@@collation_database, 3) = '_ci'"
+            + " AND @@collation_database <> @@collation_connection, @@collation_connection, NULL)";
     static final String CHANGES = "SET SESSION collation_connection = @@collation_database";
     static final String RESTORES = "SET SESSION collation_connection = ?";
 
@@ -396,7 +426,7 @@ class ReportCollationRetryIT {
     }
 
     @ParameterizedTest
-    @MethodSource("utf8mb4Databases")
+    @MethodSource("databasesIgnoringCase")
     void computedTextsAreAlignedWithColumnsOfTheDefaultCollation(Db db) throws SQLException {
         long table = table(db, "link");
         String connection = nextConnection(db);
@@ -450,6 +480,9 @@ class ReportCollationRetryIT {
 
     // ---- one set of rules in one snapshot ------------------------------------------------------------------------------------------
 
+    /** The sums of {@link #TEXTS} by the collations that a retry changes to: é = e, East = EAST = "East ", 中文, 😀 = 😡. */
+    static final List<Long> GROUPS_OF_THE_DATABASE = List.of(192L, 7L, 8L, 48L);
+
     /**
      * Groups, filters and the alignment follow the collation of the database for all sources, so the computed texts have the
      * groups that the same texts have in a table.
@@ -458,18 +491,16 @@ class ReportCollationRetryIT {
     @MethodSource("retriedDatabases")
     void allSourcesAreReadWithTheSameRules(Db db) throws SQLException {
         long stored = table(db, "texts");
-        List<Long> groups = db.collation().equals("utf8mb4_bin") ? List.of(2L, 5L, 128L, 64L, 8L, 16L, 32L)
-                : List.of(192L, 7L, 8L, 48L);
 
         Map<String, ReportRows> result = link(stored, computedTexts(db));
 
-        assertThat(sumsInOrder(result.get("s0"))).isEqualTo(groups);
-        assertThat(sumsInOrder(result.get("s1"))).isEqualTo(groups);
+        assertThat(sumsInOrder(result.get("s0"))).isEqualTo(GROUPS_OF_THE_DATABASE);
+        assertThat(sumsInOrder(result.get("s1"))).isEqualTo(GROUPS_OF_THE_DATABASE);
         assertThat(result.get("s1").groupValues().get("a1")).isEqualTo(result.get("s0").groupValues().get("a1"));
 
         // The texts of a filter are compared by the same rules as well.
         Map<String, ReportRows> filtered = link(byKey(stored), east(computedTexts(db)));
-        assertThat(sumsInOrder(filtered.get("s1"))).isEqualTo(db.collation().equals("utf8mb4_bin") ? List.of() : List.of(7L));
+        assertThat(sumsInOrder(filtered.get("s1"))).containsExactly(7L);
         assertThat(sumsInOrder(link(byKey(stored), east(stored)).get("s1"))).isEqualTo(sumsInOrder(filtered.get("s1")));
     }
 
@@ -477,6 +508,44 @@ class ReportCollationRetryIT {
         ReportQuery all = byKey(dataset);
         return new ReportQuery(all.entry(), dataset, List.of(ReportQueryIT.filter(KEY, FilterOperator.EQ, "[\"east\"]")),
                 all.groups(), all.levels(), false);
+    }
+
+    /**
+     * That holds for a source in the same datasource that is not linked to any other as well: its groups and filters are those
+     * of a table, not those that the dataset has in a chart or in a report of its own (accepted in #600).
+     */
+    @ParameterizedTest
+    @MethodSource("retriedDatabases")
+    void aSourceThatIsNotLinkedFollowsTheSameRules(Db db) throws SQLException {
+        long texts = computedTexts(db);
+        // The driver's collation of MySQL tells "East " from "East", that of MariaDB does not; neither takes emoji for equal.
+        List<Long> alone = db.kind() == DatabaseKind.MYSQL ? List.of(3L, 4L, 192L, 8L, 16L, 32L)
+                : List.of(7L, 192L, 8L, 16L, 32L);
+        assertThat(sumsInOrder(service().runReport(byKey(texts), context()))).containsExactlyInAnyOrderElementsOf(alone);
+        assertThat(sumsInOrder(service().runReport(east(texts), context())))
+                .containsExactly(db.kind() == DatabaseKind.MYSQL ? 3L : 7L);
+
+        Map<String, ReportRows> result = link(byKey(table(db, "link")), byKey(computed(db, "'华东'")),
+                new SourceQuery("s2", byKey(texts)), new SourceQuery("s3", east(texts)));
+
+        assertThat(aboutTheSession()).containsExactly(ASKS, CHANGES, RESTORES);
+        assertThat(sumsInOrder(result.get("s2"))).isEqualTo(GROUPS_OF_THE_DATABASE);
+        assertThat(sumsInOrder(result.get("s3"))).containsExactly(7L);
+    }
+
+    /** A source without data has no collation, so nothing differs and the groups are those of the dataset alone. */
+    @ParameterizedTest
+    @MethodSource("retriedDatabases")
+    void nothingIsRetriedWhenTheOtherSourceHasNoData(Db db) throws SQLException {
+        long texts = computedTexts(db);
+        List<Long> alone = sumsInOrder(service().runReport(byKey(texts), context()));
+
+        // No "east" in it.
+        assertThat(sumsInOrder(link(byKey(texts), east(table(db, "link"))).get("s0"))).isEqualTo(alone);
+        assertThat(aboutTheSession()).isEmpty();
+
+        assertThat(sumsInOrder(link(texts, table(db, "link")).get("s0"))).isEqualTo(GROUPS_OF_THE_DATABASE)
+                .hasSizeLessThan(alone.size());
     }
 
     /** The change of the collation neither ends the transaction nor its snapshot. */
@@ -505,30 +574,69 @@ class ReportCollationRetryIT {
 
     /**
      * A view keeps the collation of the session that created it, so with that of the database its constants cannot be compared
-     * with those of a filter. The report could not be read before; it is refused for the same reason. Only {@code _bin} wins
-     * over others, so there the filter tells upper from lower case, as for a column of a table.
+     * with those of a filter. The report could not be read before; it is refused for the same reason.
      */
     @ParameterizedTest
     @MethodSource("retriedDatabases")
     void aConflictThatOnlyTheRetryHasIsReportedAsTheMismatch(Db db) throws SQLException {
-        asSuperuser(db.kind(), List.of("SET NAMES utf8mb4 COLLATE " + db.driverCollation(), "CREATE OR REPLACE VIEW "
-                + db.name() + ".v AS SELECT CASE WHEN amount < 4 THEN 'East' ELSE '其他' END AS k, grp, amount FROM "
-                + db.name() + ".texts"));
+        long view = view(db, "SELECT CASE WHEN amount < 4 THEN 'East' ELSE '其他' END AS k, grp, amount FROM texts");
         String connection = nextConnection(db);
 
         ReportQuery owner = byKey(table(db, "link"));
-        ReportQuery filteredView = east(table(db, "v"));
 
-        if (db.collation().equals("utf8mb4_bin")) {
-            assertThat(sums(link(owner, filteredView).get("s1"))).isEmpty();
-            return;
-        }
-        ApiException e = catchThrowableOfType(ApiException.class, () -> link(owner, filteredView));
+        assertMismatch(owner, east(view));
 
-        assertThat(e).isNotNull();
-        assertThat(e.details()).isEqualTo(new ReportKeyDetails(ReportKeyDetails.KEY_COLLATION_MISMATCH, "a1", "s1"));
         assertThat(aboutTheSession()).containsExactly(ASKS, CHANGES, RESTORES);
         assertThat(nextConnection(db)).isEqualTo(connection);
+    }
+
+    // ---- databases that tell upper from lower case ---------------------------------------------------------------------------------
+
+    /** As before: with their collation, rows would silently be missing in the two cases below. */
+    @ParameterizedTest
+    @MethodSource("databasesTellingCase")
+    void nothingIsRetriedWhenTheDatabaseTellsCase(Db db) throws SQLException {
+        String connection = nextConnection(db);
+        long table = table(db, "link");
+        for (String expression : COMPUTED.keySet()) {
+            assertMismatch(table, computed(db, expression));
+            assertThat(aboutTheSession()).as(expression).containsExactly(ASKS);
+            assertMismatch(computed(db, expression), table);
+            assertThat(aboutTheSession()).as(expression).containsExactly(ASKS);
+        }
+        assertThat(nextConnection(db)).isEqualTo(connection);
+    }
+
+    /** The SQL selects half of its rows only because the connection ignores case. The report has no filter. */
+    @ParameterizedTest
+    @MethodSource("databasesTellingCase")
+    void aDatasetThatComparesConstantsLosesNoRows(Db db) throws SQLException {
+        long comparing = sql(db, "SELECT k, grp, amount FROM (SELECT '华东' AS k,"
+                + " CASE WHEN amount < 16 THEN 'East' ELSE 'EAST' END AS grp, amount FROM texts) t WHERE grp = 'EAST'");
+        assertThat(sums(service().runReport(byKey(comparing), context()))).isEqualTo(Map.of("华东", 255L));
+
+        assertMismatch(table(db, "link"), comparing);
+
+        assertThat(aboutTheSession()).containsExactly(ASKS);
+    }
+
+    /**
+     * The view keeps the collation of the session that created it, but a {@code _bin} one of the filter's value would win over
+     * it. The linked field is a column of a table, so the check would not notice.
+     */
+    @ParameterizedTest
+    @MethodSource("databasesTellingCase")
+    void aFilteredConstantOfAViewLosesNoRows(Db db) throws SQLException {
+        long view = view(db, "SELECT k, CASE WHEN amount < 4 THEN 'East' ELSE 'EAST' END AS grp, amount FROM link");
+        ReportQuery all = byKey(view);
+        ReportQuery filtered = new ReportQuery(all.entry(), view,
+                List.of(ReportQueryIT.filter(GRP, FilterOperator.EQ, "[\"East\"]")), all.groups(), all.levels(), false);
+        assertThat(sums(service().runReport(filtered, context())))
+                .isEqualTo(Map.of("华东", 1L, "其他", 2L, "2026-01", 4L, "1", 8L));
+
+        assertMismatch(filtered, byKey(computed(db, "'华东'")));
+
+        assertThat(aboutTheSession()).containsExactly(ASKS);
     }
 
     // ---- everything else is as before --------------------------------------------------------------------------------------------
