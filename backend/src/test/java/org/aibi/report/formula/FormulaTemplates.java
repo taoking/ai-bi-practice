@@ -4,7 +4,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.aibi.report.template.Templates;
 
@@ -17,7 +20,7 @@ import tools.jackson.databind.node.ObjectNode;
  * sees it: {@code "E3", "C3 / C4"}. The cell at {@code C3} has the ID {@code c-c3}. A formula takes the place of a cell
  * that is there already.
  */
-final class FormulaTemplates {
+public final class FormulaTemplates {
 
     private static final Pattern CELL_NAME = Pattern.compile("(?<![A-Za-z0-9_])([A-Z])([0-9]+)(?![A-Za-z0-9_])");
     private static final String GROUP = "'expand':'DOWN','content':{'type':'GROUP','sourceId':'s1',";
@@ -25,12 +28,12 @@ final class FormulaTemplates {
     private FormulaTemplates() {
     }
 
-    static String id(String cellName) {
+    public static String id(String cellName) {
         return "c-" + cellName.toLowerCase(Locale.ROOT);
     }
 
     /** As stored: {@code {c-c3} / {c-c4}}. */
-    static String expression(String formula) {
+    public static String expression(String formula) {
         return CELL_NAME.matcher(formula).replaceAll(match -> "{" + id(match.group()) + "}");
     }
 
@@ -38,7 +41,7 @@ final class FormulaTemplates {
      * Region (A3) and city (B3) with totals by city in row 3, by region in row 4 and of everything in row 5. Formulas in
      * row 4 belong to the region.
      */
-    static ObjectNode twoLevels(String... formulas) {
+    public static ObjectNode twoLevels(String... formulas) {
         return template(5, """
                 A1: 'content':{'type':'TEXT','text':'标题'}
                 A3: %1$s'fieldId':104}
@@ -59,7 +62,7 @@ final class FormulaTemplates {
     }
 
     /** Regions (A4) down and quarters (C2) to the right. Formulas in column D belong to the quarter. */
-    static ObjectNode crosstab(String... formulas) {
+    public static ObjectNode crosstab(String... formulas) {
         return template(5, """
                 A1: 'content':{'type':'TEXT','text':'标题'}
                 C2: 'expand':'RIGHT','content':{'type':'GROUP','sourceId':'s1','fieldId':102,'timeGrain':'QUARTER'}
@@ -71,7 +74,7 @@ final class FormulaTemplates {
     }
 
     /** Regions in row 3 and, below them and independent of them, cities in row 5; row 7 has the totals of everything. */
-    static ObjectNode twoBlocks(String... formulas) {
+    public static ObjectNode twoBlocks(String... formulas) {
         return template(7, """
                 A1: 'content':{'type':'TEXT','text':'标题'}
                 A3: %1$s'fieldId':104}
@@ -86,7 +89,7 @@ final class FormulaTemplates {
     }
 
     /** City (A2), its orders (B2) with quantity (C2) and amount (D2); row 3 is below everything. */
-    static ObjectNode detailRows(String... formulas) {
+    public static ObjectNode detailRows(String... formulas) {
         return template(3, """
                 A1: 'content':{'type':'TEXT','text':'标题'}
                 A2: %1$s'fieldId':105}
@@ -97,8 +100,81 @@ final class FormulaTemplates {
                 """, Map.of(), formulas);
     }
 
+    /**
+     * Region (A2), city (B2) and its orders (C2) with quantity (D2) and amount (E2), as in T1; totals by city in row 3, by
+     * region in row 4 and of everything in row 5. Formulas in rows 3 and 4 belong to the city and the region.
+     */
+    public static ObjectNode threeLevelsDown(String... formulas) {
+        String ofCity = "'leftParent':{'mode':'CELL','cellId':'c-b2'}";
+        String ofRegion = "'leftParent':{'mode':'CELL','cellId':'c-a2'}";
+        return template(5, """
+                A1: 'content':{'type':'TEXT','text':'标题'}
+                A2: %1$s'fieldId':104}
+                B2: %1$s'fieldId':105}
+                C2: 'expand':'DOWN','content':{'type':'DETAIL','sourceId':'s1','fieldId':101,\
+                'sorts':[{'fieldId':101,'direction':'ASC'}]}
+                D2: 'content':{'type':'VALUE','sourceId':'s1','fieldId':109}
+                E2: 'content':{'type':'VALUE','sourceId':'s1','fieldId':110}
+                D3: ofCity,%2$s'fieldId':109,'aggregation':'SUM'}
+                E3: ofCity,%2$s'fieldId':110,'aggregation':'SUM'}
+                D4: ofRegion,%2$s'fieldId':109,'aggregation':'SUM'}
+                E4: ofRegion,%2$s'fieldId':110,'aggregation':'SUM'}
+                D5: %2$s'fieldId':109,'aggregation':'SUM'}
+                E5: %2$s'fieldId':110,'aggregation':'SUM'}
+                """.replace("ofCity", ofCity).replace("ofRegion", ofRegion), Map.of("3", ofCity, "4", ofRegion), formulas);
+    }
+
+    /**
+     * Region (B2), city (B3) and quarter (B4) to the right with amounts in row 5 and quantities in row 6; totals by city in
+     * column C, by region in column D and of everything in column E. Formulas in columns C and D belong to those.
+     */
+    public static ObjectNode threeLevelsAcross(String... formulas) {
+        String ofCity = "'upParent':{'mode':'CELL','cellId':'c-b3'}";
+        String ofRegion = "'upParent':{'mode':'CELL','cellId':'c-b2'}";
+        return template(12, """
+                A1: 'content':{'type':'TEXT','text':'标题'}
+                B2: 'expand':'RIGHT','content':{'type':'GROUP','sourceId':'s1','fieldId':104}
+                B3: 'expand':'RIGHT','content':{'type':'GROUP','sourceId':'s1','fieldId':105}
+                B4: 'expand':'RIGHT','content':{'type':'GROUP','sourceId':'s1','fieldId':102,'timeGrain':'QUARTER'}
+                B5: %2$s'fieldId':110,'aggregation':'SUM'}
+                B6: %2$s'fieldId':109,'aggregation':'SUM'}
+                C5: ofCity,%2$s'fieldId':110,'aggregation':'SUM'}
+                C6: ofCity,%2$s'fieldId':109,'aggregation':'SUM'}
+                D5: ofRegion,%2$s'fieldId':110,'aggregation':'SUM'}
+                D6: ofRegion,%2$s'fieldId':109,'aggregation':'SUM'}
+                E5: %2$s'fieldId':110,'aggregation':'SUM'}
+                E6: %2$s'fieldId':109,'aggregation':'SUM'}
+                """.replace("ofCity", ofCity).replace("ofRegion", ofRegion), Map.of("C", ofCity, "D", ofRegion), formulas);
+    }
+
+    /**
+     * Region (A4) and city (B4) down, year (C2) and quarter (C3) to the right. Row 4 is by city, row 5 by region and row 6 of
+     * everything; columns C and D are by quarter, E and F by year and those from G on of everything.
+     */
+    public static ObjectNode twoLevelsBothWays(String... formulas) {
+        String ofRegion = "'leftParent':{'mode':'CELL','cellId':'c-a4'}";
+        String ofYear = "'upParent':{'mode':'CELL','cellId':'c-c2'}";
+        return template(6, """
+                A1: 'content':{'type':'TEXT','text':'标题'}
+                C2: 'expand':'RIGHT','content':{'type':'GROUP','sourceId':'s1','fieldId':102,'timeGrain':'YEAR'}
+                C3: 'expand':'RIGHT','content':{'type':'GROUP','sourceId':'s1','fieldId':102,'timeGrain':'QUARTER'}
+                A4: %1$s'fieldId':104}
+                B4: %1$s'fieldId':105}
+                C4: %2$s'fieldId':110,'aggregation':'SUM'}
+                C5: ofRegion,%2$s'fieldId':110,'aggregation':'SUM'}
+                C6: %2$s'fieldId':110,'aggregation':'SUM'}
+                E4: ofYear,%2$s'fieldId':110,'aggregation':'SUM'}
+                E5: ofRegion,ofYear,%2$s'fieldId':110,'aggregation':'SUM'}
+                E6: ofYear,%2$s'fieldId':110,'aggregation':'SUM'}
+                G4: %2$s'fieldId':110,'aggregation':'SUM'}
+                G5: ofRegion,%2$s'fieldId':110,'aggregation':'SUM'}
+                G6: %2$s'fieldId':110,'aggregation':'SUM'}
+                """.replace("ofRegion", ofRegion).replace("ofYear", ofYear), Map.of("5", ofRegion, "D",
+                "'upParent':{'mode':'CELL','cellId':'c-c3'}", "F", ofYear), formulas);
+    }
+
     /** A detail row by month (F1) with a value of each type, and H1 a text cell. Formulas in row 1 belong to the detail. */
-    static ObjectNode types(String... formulas) {
+    public static ObjectNode types(String... formulas) {
         return template(9, """
                 F1: 'leftParent':{'mode':'NONE'},%1$s'fieldId':103,'timeGrain':'MONTH'}
                 A1: 'leftParent':{'mode':'CELL','cellId':'c-f1'},'expand':'DOWN','content':{'type':'DETAIL',\
@@ -132,9 +208,9 @@ final class FormulaTemplates {
             }
         }
         byPlace.forEach((place, formula) -> {
-            String parent = parentsOfFormula.getOrDefault(place.substring(1),
-                    parentsOfFormula.get(place.substring(0, 1)));
-            ObjectNode cell = cell(place, (parent == null ? "" : parent + ",") + "'content':{'type':'FORMULA'}");
+            String parents = Stream.of(place.substring(1), place.substring(0, 1)).map(parentsOfFormula::get)
+                    .filter(Objects::nonNull).map(parent -> parent + ",").collect(Collectors.joining());
+            ObjectNode cell = cell(place, parents + "'content':{'type':'FORMULA'}");
             ((ObjectNode) cell.get("content")).put("expression", expression(formula));
             array.add(cell);
         });
@@ -147,7 +223,7 @@ final class FormulaTemplates {
     }
 
     /** Names of all its cells. */
-    static List<String> cellNames(ObjectNode template) {
+    public static List<String> cellNames(ObjectNode template) {
         return template.get("cells").valueStream().map((JsonNode cell) -> cell.get("id").asString().substring(2)
                 .toUpperCase(Locale.ROOT)).toList();
     }

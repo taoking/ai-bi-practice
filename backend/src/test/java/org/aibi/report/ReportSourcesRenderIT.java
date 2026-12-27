@@ -1,9 +1,14 @@
 package org.aibi.report;
 
+import static org.aibi.report.SampleExpectations.assertMatches;
+import static org.aibi.report.SampleExpectations.cells;
+import static org.aibi.report.SampleExpectations.messages;
+import static org.aibi.report.SampleExpectations.text;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.sql.Connection;
@@ -13,26 +18,20 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.aibi.common.security.Role;
-import org.aibi.datasource.SampleMariaDb;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.report.template.TemplateParser;
 import org.aibi.report.template.Templates;
 import org.aibi.report.template.Templates.Feature;
 import org.aibi.report.template.Templates.Sample;
 import org.aibi.support.ApiClient;
-import org.aibi.support.SampleMysql;
 import org.aibi.support.SamplePg;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -74,13 +73,12 @@ class ReportSourcesRenderIT extends SalesReportHttp {
 
     // ---- the samples ---------------------------------------------------------------------------------
 
-    /** T3 without E3, F3 and E4, which are formulas (#591); every region against queries of its own. */
+    /** T3 with its formulas; every region against queries of its own. */
     @ParameterizedTest
     @EnumSource(DatabaseKind.class)
     void t3NumbersMatchOnAllThreeDatabases(DatabaseKind kind) throws Exception {
         Sample sample = sample("t3-multi-source.json");
         ObjectNode template = (ObjectNode) remapSample(sample.template(), Map.of(1L, sales(kind), 2L, regions(kind)));
-        removeFormulas(template);
 
         JsonNode result = json(admin.send(preview(template)), 200);
 
@@ -97,12 +95,15 @@ class ReportSourcesRenderIT extends SalesReportHttp {
                                    AND order_date BETWEEN '2026-06-01' AND '2026-06-30')
                           FROM sample.regions r""")) {
             while (rows.next()) {
-                expected.add(Arrays.asList(rows.getString(1), rows.getString(2), text(rows.getBigDecimal(3)),
-                        text(rows.getBigDecimal(4)), rows.getString(5)));
+                BigDecimal june = rows.getBigDecimal(3);
+                BigDecimal may = rows.getBigDecimal(4);
+                expected.add(Arrays.asList(rows.getString(1), rows.getString(2), text(june), text(may),
+                        text(june.subtract(may).divide(may, 8, RoundingMode.HALF_UP)),
+                        text(june.divide(new BigDecimal("333891.70"), 8, RoundingMode.HALF_UP)), rows.getString(5)));
             }
         }
         Map<String, String> cells = cells(result);
-        assertThat(IntStream.rangeClosed(3, 7).mapToObj(row -> Stream.of("A", "B", "C", "D", "G")
+        assertThat(IntStream.rangeClosed(3, 7).mapToObj(row -> Stream.of("A", "B", "C", "D", "E", "F", "G")
                 .map(column -> (Object) cells.get(column + row)).toList())).hasSize(5)
                 .containsExactlyInAnyOrderElementsOf(expected);
     }
@@ -364,7 +365,6 @@ class ReportSourcesRenderIT extends SalesReportHttp {
         SalesDataset sales = sales(kind);
         Sample sample = sample("t3-multi-source.json");
         ObjectNode template = (ObjectNode) remapSample(sample.template(), Map.of(1L, sales, 2L, regions(kind)));
-        removeFormulas(template);
         template.set("parameters", json("""
                 {'x':[{'id':'p','name':'月份','type':'MONTH','required':true}]}""").get("x"));
         String filter = "{'x':[{'fieldId':" + sales.field("order_date") + ",'operator':'BETWEEN','parameterId':'p'%s}]}";
@@ -522,14 +522,6 @@ class ReportSourcesRenderIT extends SalesReportHttp {
         return template.put("columnCount", 3);
     }
 
-    private static void removeFormulas(ObjectNode template) {
-        ArrayNode kept = JSON.createArrayNode();
-        template.get("cells").valueStream().filter(cell -> !cell.at("/content/type").asString().equals("FORMULA"))
-                .forEach(kept::add);
-        assertThat(kept.size()).isEqualTo(template.get("cells").size() - 3);
-        template.set("cells", kept);
-    }
-
     // ---- requests ------------------------------------------------------------------------------------
 
     private HttpRequest.Builder preview(Object template) {
@@ -551,98 +543,11 @@ class ReportSourcesRenderIT extends SalesReportHttp {
 
     // ---- results -------------------------------------------------------------------------------------
 
-    private static final Pattern NOTICE = Pattern.compile("来源“(.*?)”有 (\\d+) 组“(.*?)”在表里没有对应的行：(.*?)( 等)?。"
-            + "合计格包含它们，按行相加的公式不包含。");
-
-    /** The {@code expect} of the sample, but for formulas; see the README of the samples. */
-    private static void assertMatches(Sample sample, JsonNode result) {
-        JsonNode expect = sample.expect();
-        Map<String, JsonNode> template = new HashMap<>();
-        sample.template().get("cells").forEach(cell -> template.put(
-                TemplateParser.cellName(cell.get("row").asInt(), cell.get("column").asInt()), cell));
-        if (expect.has("rowCount")) {
-            assertThat(result.get("rowCount").asInt()).isEqualTo(expect.get("rowCount").asInt());
-        }
-        assertThat(result.get("columnCount").asInt()).isEqualTo(expect.get("columnCount").asInt());
-        Map<String, String> cells = cells(result);
-        int last = result.get("rowCount").asInt();
-        int added = last - sample.template().get("rowCount").asInt();
-        // All of these samples have one line that repeats; what is below it has moved.
-        expect.path("cells").forEachEntry((name, value) -> {
-            if (!isFormula(template.get(name))) {
-                String moved = name.charAt(0) + String.valueOf(Integer.parseInt(name.substring(1)) + added);
-                assertThat(cells.get(moved)).as(name).isEqualTo(text(value));
-            }
-        });
-        expect.path("rows").forEachEntry((group, rows) -> rows.forEachEntry((key, others) -> {
-            int first = Integer.parseInt(group.substring(1));
-            int row = IntStream.rangeClosed(first, first + added)
-                    .filter(i -> key.equals(cells.get(group.charAt(0) + "" + i) == null ? ""
-                            : cells.get(group.charAt(0) + "" + i)))
-                    .findFirst().orElseThrow(() -> new AssertionError("no row " + key));
-            others.forEachEntry((name, value) -> {
-                if (!isFormula(template.get(name))) {
-                    assertThat(cells.get(name.charAt(0) + "" + row)).as(name + " of " + key).isEqualTo(text(value));
-                }
-            });
-        }));
-        expect.path("sums").forEachEntry((name, value) -> {
-            int first = Integer.parseInt(name.substring(1));
-            BigDecimal sum = IntStream.rangeClosed(first, first + added).mapToObj(i -> cells.get(name.charAt(0) + "" + i))
-                    .filter(cell -> cell != null).map(BigDecimal::new).reduce(BigDecimal.ZERO, BigDecimal::add);
-            assertThat(sum).as("sum of " + name).isEqualByComparingTo(value.asString());
-        });
-
-        List<String> messages = messages(result);
-        assertThat(messages).hasSize(expect.get("notices").size());
-        for (int i = 0; i < messages.size(); i++) {
-            JsonNode notice = expect.get("notices").get(i);
-            Matcher matcher = NOTICE.matcher(messages.get(i));
-            assertThat(matcher.matches()).as(messages.get(i)).isTrue();
-            String source = sample.template().get("sources").valueStream()
-                    .filter(s -> s.get("id").asString().equals(notice.get("sourceId").asString())).findFirst().orElseThrow()
-                    .get("name").asString();
-            assertThat(matcher.group(1)).isEqualTo(source);
-            assertThat(matcher.group(2)).isEqualTo(notice.get("groups").asString());
-            assertThat(matcher.group(3)).isEqualTo(notice.get("fields").valueStream()
-                    .map(field -> Map.of("city", "城市", "category", "品类", "region", "区域").get(field.asString()))
-                    .collect(Collectors.joining("、")));
-            if (notice.has("values")) {
-                assertThat(matcher.group(4).split("、")).containsExactlyInAnyOrder(
-                        notice.get("values").valueStream().map(JsonNode::asString).toArray(String[]::new));
-            }
-        }
-    }
-
-    private static boolean isFormula(JsonNode cell) {
-        return cell.at("/content/type").asString().equals("FORMULA");
-    }
-
-    /** Values as texts, numbers without trailing zeros, by place. */
-    private static Map<String, String> cells(JsonNode result) {
-        Map<String, String> cells = new LinkedHashMap<>();
-        result.get("cells").forEach(cell -> cells.put(
-                TemplateParser.cellName(cell.get("row").asInt(), cell.get("column").asInt()), text(cell.get("value"))));
-        return cells;
-    }
-
     private static List<List<String>> rows(JsonNode result) {
         Map<String, String> cells = cells(result);
         return IntStream.rangeClosed(1, result.get("rowCount").asInt()).mapToObj(row -> IntStream
                 .rangeClosed(1, result.get("columnCount").asInt())
                 .mapToObj(column -> cells.get(TemplateParser.cellName(row, column))).toList()).toList();
-    }
-
-    private static String text(JsonNode value) {
-        return value.isNull() ? null : value.isNumber() ? text(value.decimalValue()) : value.asString();
-    }
-
-    private static String text(BigDecimal value) {
-        return value == null ? null : value.stripTrailingZeros().toPlainString();
-    }
-
-    private static List<String> messages(JsonNode result) {
-        return result.get("notices").valueStream().map(notice -> notice.get("message").asString()).toList();
     }
 
     private static void assertSameResult(JsonNode actual, JsonNode expected) {
@@ -662,22 +567,6 @@ class ReportSourcesRenderIT extends SalesReportHttp {
                     .mapToObj(row -> sheet.getRow(row).getCell(0).getStringCellValue()).toList();
             assertThat(lines).filteredOn(line -> line.startsWith("取数时间：")).hasSize(1);
             return lines.stream().filter(line -> !line.startsWith("取数时间：")).toList();
-        }
-    }
-
-    // ---- databases -----------------------------------------------------------------------------------
-
-    private static Connection superuser(DatabaseKind kind) throws SQLException {
-        return switch (kind) {
-            case POSTGRESQL -> SamplePg.raw(SamplePg.SUPERUSER, SamplePg.SUPERUSER_PASSWORD);
-            case MYSQL -> SampleMysql.raw(SampleMysql.SUPERUSER, SampleMysql.SUPERUSER_PASSWORD);
-            case MARIADB -> SampleMariaDb.admin();
-        };
-    }
-
-    private static void execute(DatabaseKind kind, String sql) throws SQLException {
-        try (Connection connection = superuser(kind); Statement statement = connection.createStatement()) {
-            statement.execute(sql);
         }
     }
 }

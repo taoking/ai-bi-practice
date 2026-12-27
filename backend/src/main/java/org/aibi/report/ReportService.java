@@ -35,6 +35,7 @@ import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.result.FieldValues;
 import org.aibi.query.spi.DatasetLookup;
+import org.aibi.report.formula.FormulaChecks.CheckedFormula;
 import org.aibi.report.render.ReportExportAdapter;
 import org.aibi.report.render.ReportRenderer;
 import org.aibi.report.render.ReportResult;
@@ -269,8 +270,9 @@ public class ReportService {
      */
     public ReportResult preview(ReportRequests.Preview request, CurrentUser actor) {
         ValidatedTemplate validated = checked(request.template(), actor, true);
-        return renderer.render(validated.template(), validated.parents(), validated.datasets(), request.parameters(),
-                QueryContext.ofReport(actor.id(), actor.role(), QueryEntry.REPORT_PREVIEW, null), false);
+        return renderer.render(validated.template(), validated.parents(), validated.formulas(), validated.datasets(),
+                request.parameters(), QueryContext.ofReport(actor.id(), actor.role(), QueryEntry.REPORT_PREVIEW, null),
+                false);
     }
 
     /**
@@ -287,8 +289,8 @@ public class ReportService {
      */
     public ReportResult render(long id, Map<String, JsonNode> parameters, CurrentUser reader) {
         return runStored(loadSnapshot(id), reader, QueryEntry.REPORT_DATA, (validated, ctx, genericErrors) ->
-                renderer.render(validated.template(), validated.parents(), validated.datasets(), parameters, ctx,
-                        genericErrors));
+                renderer.render(validated.template(), validated.parents(), validated.formulas(), validated.datasets(),
+                        parameters, ctx, genericErrors));
     }
 
     /**
@@ -301,7 +303,8 @@ public class ReportService {
         Report report = snapshot.report();
         ReportRenderer.Export export = runStored(snapshot, reader, QueryEntry.REPORT_EXPORT,
                 (validated, ctx, genericErrors) -> renderer.export(report.name(), validated.template(),
-                        validated.parents(), validated.datasets(), parameters, ctx, genericErrors));
+                        validated.parents(), validated.formulas(), validated.datasets(), parameters, ctx,
+                        genericErrors));
         transactions.executeWithoutResult(status -> recordExportAudit(report, export));
         log.info("report exported id={} rows={} columns={} fileBytes={}", id, export.rowCount(),
                 export.columnCount(), export.xlsx().length);
@@ -374,7 +377,7 @@ public class ReportService {
 
     // ---- the template ------------------------------------------------------------------------------
 
-    private record ValidatedTemplate(ReportTemplate template, Parents parents,
+    private record ValidatedTemplate(ReportTemplate template, Parents parents, List<CheckedFormula> formulas,
             Map<Long, DatasetLookup.Dataset> datasets) {
     }
 
@@ -407,9 +410,9 @@ public class ReportService {
                     .orElseThrow(() -> datasetDeleted(null));
             resolvedDatasets.put(datasetId, dataset);
         }
-        Parents parents = TemplateValidator.validate(template, resolvedDatasets, SentPositions.of(parsed));
+        TemplateValidator.Checked checked = TemplateValidator.validate(template, resolvedDatasets, SentPositions.of(parsed));
         ReportTemplate resolvedTemplate = TemplateValidator.resolveParameterValueTypes(template, resolvedDatasets);
-        return new ValidatedTemplate(resolvedTemplate, parents, resolvedDatasets);
+        return new ValidatedTemplate(resolvedTemplate, checked.parents(), checked.formulas(), resolvedDatasets);
     }
 
     /**

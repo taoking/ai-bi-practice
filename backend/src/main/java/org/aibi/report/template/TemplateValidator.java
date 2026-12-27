@@ -29,6 +29,7 @@ import org.aibi.query.spec.FilterOperator;
 import org.aibi.query.spec.SpecValidator;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.formula.FormulaChecks;
+import org.aibi.report.formula.FormulaChecks.CheckedFormula;
 import org.aibi.report.template.Parents.Block;
 import org.aibi.report.template.ReportTemplate.Aggregate;
 import org.aibi.report.template.ReportTemplate.Bound;
@@ -89,17 +90,25 @@ public final class TemplateValidator {
      * @throws org.aibi.common.error.ApiException 422 {@code REPORT_INVALID} or {@code REPORT_TOO_LARGE}
      */
     public static Parents validate(ReportTemplate template, Map<Long, DatasetLookup.Dataset> datasets) {
-        return validate(template, datasets, SentPositions.of(template));
+        return validate(template, datasets, SentPositions.of(template)).parents();
+    }
+
+    /**
+     * What the checks found out about a template, for showing the report.
+     *
+     * @param parents  resolved parents, anchors and blocks
+     * @param formulas each after all those it refers to
+     */
+    public record Checked(Parents parents, List<CheckedFormula> formulas) {
     }
 
     /**
      * Validates a normalized template while reporting the {@code path}s of the template as sent.
      *
      * @param sent of the template before normalization
-     * @return resolved parents, anchors and blocks
      * @throws org.aibi.common.error.ApiException 422 {@code REPORT_INVALID} or {@code REPORT_TOO_LARGE}
      */
-    public static Parents validate(ReportTemplate template, Map<Long, DatasetLookup.Dataset> datasets,
+    public static Checked validate(ReportTemplate template, Map<Long, DatasetLookup.Dataset> datasets,
             SentPositions sent) {
         Objects.requireNonNull(template, "template");
         Objects.requireNonNull(datasets, "datasets");
@@ -125,9 +134,7 @@ public final class TemplateValidator {
         checkStep7(template, ordered, parents, datasets, originalCellIndices);
 
         // Steps 8 and 9: formulas.
-        FormulaChecks.check(template, parents, datasets, originalCellIndices);
-
-        return parents;
+        return new Checked(parents, FormulaChecks.check(template, parents, datasets, originalCellIndices));
     }
 
     /**

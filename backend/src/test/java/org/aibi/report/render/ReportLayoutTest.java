@@ -65,7 +65,7 @@ class ReportLayoutTest {
                         new ReportRows.Row(new int[] {1}, new Object[] {1003L, "2026-06-03", "A", new BigDecimal("30.00")}),
                         new ReportRows.Row(new int[] {2}, new Object[] {1004L, "2026-06-04", "C", new BigDecimal("20.00")})));
 
-        ReportResult result = ReportLayout.layout(template, parents, plan, Map.of("s1", rows), DATASETS,
+        ReportResult result = ReportLayout.layout(template, parents, List.of(), plan, Map.of("s1", rows), DATASETS,
                 Map.of(), 100_000, false, NOW);
 
         // Rows: 1 title + 1 header + (3 details + 1 subtotal) + (1 detail + 1 subtotal) + 1 total = 9 rows.
@@ -106,7 +106,7 @@ class ReportLayoutTest {
                 new ReportRows.Row(new int[0], new Object[] {0L, null}),
                 List.of());
 
-        ReportResult result = ReportLayout.layout(template, parents, plan, Map.of("s1", rows), DATASETS,
+        ReportResult result = ReportLayout.layout(template, parents, List.of(), plan, Map.of("s1", rows), DATASETS,
                 Map.of(), 100_000, false, NOW);
 
         assertThat(result.rowCount()).isEqualTo(4);
@@ -137,7 +137,7 @@ class ReportLayoutTest {
         QueryPlan plan = QueryPlan.of(template, parents, DATASETS);
 
         ReportRows empty = new ReportRows(List.of(new ReportRows.LevelRows(List.of("a2"), List.of())), Map.of("a2", new Object[0]));
-        ReportResult result = ReportLayout.layout(template, parents, plan, Map.of("s1", empty), DATASETS,
+        ReportResult result = ReportLayout.layout(template, parents, List.of(), plan, Map.of("s1", empty), DATASETS,
                 Map.of(), 100_000, false, NOW);
 
         // Segment [2..3] is empty (1 row initially) but raised to 2 rows so c2 (row 2) and c3 (row 3) don't collide.
@@ -175,7 +175,7 @@ class ReportLayoutTest {
                         new ReportRows.Row(new int[] {1}, new Object[] {102L, new BigDecimal("20")})))),
                 Map.of("a1", new Object[] {"上海"}));
 
-        ReportResult result = ReportLayout.layout(template, parents, plan, Map.of("s1", rows), DATASETS,
+        ReportResult result = ReportLayout.layout(template, parents, List.of(), plan, Map.of("s1", rows), DATASETS,
                 Map.of(), 100_000, false, NOW);
 
         assertThat(result.rowCount()).isEqualTo(4);
@@ -231,7 +231,7 @@ class ReportLayoutTest {
         };
 
         ApiException refused = catchThrowableOfType(ApiException.class,
-                () -> ReportLayout.layout(template, parents, data, DATASETS, Map.of(), 40, NOW));
+                () -> ReportLayout.layout(template, parents, List.of(), data, DATASETS, Map.of(), 40, NOW));
 
         assertThat(refused).isNotNull();
         assertThat(refused.code()).isEqualTo(ErrorCode.REPORT_TOO_LARGE);
@@ -244,7 +244,7 @@ class ReportLayoutTest {
         Parents parents = Parents.resolve(wide);
 
         ApiException refused = catchThrowableOfType(ApiException.class,
-                () -> ReportLayout.layout(wide, parents, QueryPlan.of(wide, parents, DATASETS), Map.of(), DATASETS,
+                () -> ReportLayout.layout(wide, parents, List.of(), QueryPlan.of(wide, parents, DATASETS), Map.of(), DATASETS,
                         Map.of(), 100_000, false, NOW));
 
         assertThat(refused).isNotNull();
@@ -274,7 +274,7 @@ class ReportLayoutTest {
                 new ReportRows.Row(new int[] {1}, new Object[] {5L, new BigDecimal("3.333333333333")})))),
                 Map.of("g", new Object[] {"2026-06-01"}));
 
-        ReportResult result = ReportLayout.layout(template, parents, plan, Map.of("s1", rows), DATASETS,
+        ReportResult result = ReportLayout.layout(template, parents, List.of(), plan, Map.of("s1", rows), DATASETS,
                 Map.of(), 100_000, false, NOW);
 
         assertThat(result.styles().get(cellAt(result, 1, 1).style())).isEqualTo(new Style(DataType.STRING, null));
@@ -290,7 +290,7 @@ class ReportLayoutTest {
         ReportTemplate template = TemplateNormalizer.normalize(TemplateParser.parse(sample.template()));
         Parents parents = TemplateValidator.validate(template, DATASETS);
 
-        ReportResult result = ReportLayout.layout(template, parents, QueryPlan.of(template, parents, DATASETS), Map.of(),
+        ReportResult result = ReportLayout.layout(template, parents, List.of(), QueryPlan.of(template, parents, DATASETS), Map.of(),
                 DATASETS, Map.of(), 100_000, false, NOW);
 
         assertThat(result.rowCount()).isEqualTo(3);
@@ -324,14 +324,14 @@ class ReportLayoutTest {
 
         // m once + n four times: 2,000,000 + 4 × 2,000,000 is exactly the limit. One string, shared by all copies.
         String text = "x".repeat(2_000_000);
-        ReportResult result = ReportLayout.layout(template, parents, plan, Map.of("s1", rows), DATASETS,
+        ReportResult result = ReportLayout.layout(template, parents, List.of(), plan, Map.of("s1", rows), DATASETS,
                 Map.of("m", text, "n", text), 100_000, false, NOW);
         assertThat(result.rowCount()).isEqualTo(5);
         assertThat(cellAt(result, 1, 3).rowSpan()).isEqualTo(4);
         assertThat(result.cells()).filteredOn(c -> c.value() == text).hasSize(5);
 
         ApiException refused = catchThrowableOfType(ApiException.class,
-                () -> ReportLayout.layout(template, parents, plan, Map.of("s1", rows), DATASETS,
+                () -> ReportLayout.layout(template, parents, List.of(), plan, Map.of("s1", rows), DATASETS,
                         Map.of("m", text + "x", "n", text), 100_000, false, NOW));
         assertThat(refused).isNotNull();
         assertThat(refused.code()).isEqualTo(ErrorCode.REPORT_TOO_LARGE);
@@ -346,7 +346,7 @@ class ReportLayoutTest {
                         new Text("旧标题", List.of(new ReportTemplate.LiteralPart("新标题"))))));
         Parents parents = TemplateValidator.validate(template, DATASETS);
 
-        assertThatThrownBy(() -> ReportLayout.layout(template, parents, QueryPlan.of(template, parents, DATASETS), Map.of(),
+        assertThatThrownBy(() -> ReportLayout.layout(template, parents, List.of(), QueryPlan.of(template, parents, DATASETS), Map.of(),
                 DATASETS, Map.of(), 100_000, false, NOW)).isInstanceOf(IllegalStateException.class).hasMessageContaining("c1");
     }
 

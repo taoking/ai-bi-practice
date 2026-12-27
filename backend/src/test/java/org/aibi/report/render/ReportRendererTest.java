@@ -7,9 +7,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -43,9 +43,6 @@ import org.aibi.query.spi.DatasetLookup;
 import org.aibi.query.spi.FieldRole;
 import org.aibi.report.ReportProperties;
 import org.aibi.report.template.Parents;
-import org.aibi.report.template.ReportInvalidDetails;
-import org.aibi.report.template.ReportInvalidReason;
-import org.aibi.report.template.ReportProblem;
 import org.aibi.report.template.ReportTemplate;
 import org.aibi.report.template.ReportTemplate.Aggregate;
 import org.aibi.report.template.ReportTemplate.Cell;
@@ -63,6 +60,9 @@ import org.aibi.report.template.ReportTemplate.SourceLink;
 import org.aibi.report.template.ReportTemplate.Text;
 import org.aibi.report.template.ReportTemplate.Value;
 import org.aibi.report.template.ReportTooLargeDetails;
+import org.aibi.report.template.SentPositions;
+import org.aibi.report.template.TemplateNormalizer;
+import org.aibi.report.template.TemplateValidator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -96,7 +96,7 @@ class ReportRendererTest {
 
     @Test
     void theDefaultDateAndTheQueryTimeComeFromOneReadingOfTheClock() {
-        ReportResult result = renderer.render(TODAY, PARENTS, Map.of(), null, CONTEXT, false);
+        ReportResult result = renderer.render(TODAY, PARENTS, List.of(), Map.of(), null, CONTEXT, false);
 
         assertThat(result.cells().getFirst().value()).isEqualTo("2026-06-30 ~ 2026-06-30");
         assertThat(result.generatedAt()).isEqualTo(Instant.parse("2026-07-01T03:59:59.999999Z"));
@@ -107,7 +107,7 @@ class ReportRendererTest {
     void theFooterOfAnExportHasTheSameDayAsTheDefaultDate() {
         when(exporter.exportXlsx(any())).thenReturn(new byte[0]);
 
-        renderer.export("日报", TODAY, PARENTS, Map.of(), null, CONTEXT, false);
+        renderer.export("日报", TODAY, PARENTS, List.of(), Map.of(), null, CONTEXT, false);
 
         ArgumentCaptor<TabularSheet> sheet = ArgumentCaptor.forClass(TabularSheet.class);
         verify(exporter).exportXlsx(sheet.capture());
@@ -117,21 +117,19 @@ class ReportRendererTest {
         assertThat(clock.readings).hasValue(1);
     }
 
-    /** Until #591: nothing is queried, and no empty cell is shown for the formula. */
+    /** Of constants alone, so that there is no source and no query. */
     @Test
-    void aReportWithAFormulaIsRefusedBeforeAnyQuery() {
-        ReportTemplate template = new ReportTemplate(1, 1, 1, List.of(new Source("s", "a", 1, List.of())),
-                List.of(new Cell("c1", 1, 1, null, Parent.AUTO, new Aggregate("s", 1, Aggregation.SUM)),
-                        new Cell("c2", 1, 1, null, Parent.AUTO, new Formula("1 + 1"))));
+    void formulasAreCalculated() {
+        ReportTemplate template = TemplateNormalizer.normalize(new ReportTemplate(1, 1, 1, List.of(),
+                List.of(new Cell("c1", 1, 1, null, Parent.AUTO, new Formula("1 / 3")))));
+        TemplateValidator.Checked checked = TemplateValidator.validate(template, Map.of(), SentPositions.of(template));
 
-        ApiException refused = catchThrowableOfType(ApiException.class, () -> renderer.render(template,
-                Parents.resolve(template), Map.of(), null, CONTEXT, false));
+        ReportResult result = renderer.render(template, checked.parents(), checked.formulas(), Map.of(), null, CONTEXT,
+                false);
 
-        assertThat(refused.code()).isEqualTo(ErrorCode.REPORT_INVALID);
-        assertThat(refused).hasMessage("公式还不能计算");
-        assertThat(((ReportInvalidDetails) refused.details()).problems()).singleElement()
-                .extracting(ReportProblem::reason).isEqualTo(ReportInvalidReason.INVALID_STRUCTURE);
-        verifyNoInteractions(queryService);
+        assertThat(result.cells()).singleElement().extracting(ReportResult.Cell::value)
+                .isEqualTo(new BigDecimal("0.33333333"));
+        verify(queryService, never()).runReport(any(ReportSourcesQuery.class), any());
     }
 
     // ---- problems in the data of a source ----------------------------------------------------------
@@ -170,7 +168,7 @@ class ReportRendererTest {
 
     private static ApiException refused(ReportRenderer renderer, ReportTemplate template) {
         return catchThrowableOfType(ApiException.class, () -> renderer.render(template, Parents.resolve(template),
-                DATASETS, null, CONTEXT, false));
+                List.of(), DATASETS, null, CONTEXT, false));
     }
 
     /** Not only of the first: the other would get more queries at a time than allowed. */
@@ -198,7 +196,7 @@ class ReportRendererTest {
                 .thenReturn(Map.of("s1", rows(1, "A", "B"), "s2", rows(1, "A", "B")))
                 .thenReturn(Map.of("s3", rows(2, "B")));
 
-        ReportResult result = renderer.render(SOURCES, Parents.resolve(SOURCES), DATASETS, null, CONTEXT, true);
+        ReportResult result = renderer.render(SOURCES, Parents.resolve(SOURCES), List.of(), DATASETS, null, CONTEXT, true);
 
         assertThat(result.cells()).extracting(ReportResult.Cell::value).containsExactly("A", 1L, 0L, null, "B", 1L, 1L, 1L);
         ArgumentCaptor<ReportSourcesQuery> queries = ArgumentCaptor.forClass(ReportSourcesQuery.class);
@@ -278,7 +276,7 @@ class ReportRendererTest {
                 .thenReturn(Map.of("s1", rows(1, "A"), "s2", rows(1, "A"))).thenReturn(Map.of("s3", linked))
                 .thenReturn(Map.of("s1", rows(1, "A", "B"), "s2", rows(1, "A"))).thenReturn(Map.of("s3", linked));
 
-        ReportResult result = renderer.render(SOURCES, Parents.resolve(SOURCES), DATASETS, null, CONTEXT, false);
+        ReportResult result = renderer.render(SOURCES, Parents.resolve(SOURCES), List.of(), DATASETS, null, CONTEXT, false);
         assertThat(result.cells()).extracting(ReportResult.Cell::value).containsExactly("A", 1L, 1L, "x");
         assertThat(result.notices()).singleElement().extracting(ReportResult.Notice::code).isEqualTo("UNMATCHED_GROUPS");
 

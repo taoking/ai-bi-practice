@@ -35,7 +35,6 @@ public final class Templates {
     private static final Path SAMPLES = Path.of("..", "docs", "03-设计", "report-samples");
 
     private static final int SPRINT = 3;
-    /** For {@code FORMULA} the checks; it is calculated from #591 on. */
     private static final Set<Feature> IMPLEMENTED = EnumSet.of(Feature.LINKS, Feature.FORMULA);
 
     private Templates() {
@@ -119,7 +118,8 @@ public final class Templates {
     /** Parses, normalizes and validates (steps 4 to 9) with the paths of the template as sent. */
     public static Parents validate(JsonNode raw, Map<Long, DatasetLookup.Dataset> datasets) {
         ReportTemplate parsed = TemplateParser.parse(raw);
-        return TemplateValidator.validate(TemplateNormalizer.normalize(parsed), datasets, SentPositions.of(parsed));
+        return TemplateValidator.validate(TemplateNormalizer.normalize(parsed), datasets, SentPositions.of(parsed))
+                .parents();
     }
 
     /** Datasets from {@code docs/03-设计/report-samples/dataset-fixture.json}, keyed by dataset ID. */
