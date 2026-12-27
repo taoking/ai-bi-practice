@@ -1,8 +1,9 @@
-// Unit tests for all 7 dashboard API endpoint wrappers (openapi.yaml tag `dashboards`).
+// Unit tests for dashboard API endpoint wrappers (openapi.yaml tag `dashboards`).
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createDashboard,
   deleteDashboard,
+  exportDashboardChart,
   getDashboard,
   getDashboardChartData,
   getDashboardChartSql,
@@ -12,7 +13,8 @@ import {
 } from '../dashboards'
 
 const requestMock = vi.hoisted(() => vi.fn())
-vi.mock('../../http', () => ({ request: requestMock }))
+const fileMock = vi.hoisted(() => vi.fn())
+vi.mock('../../http', () => ({ request: requestMock, requestFile: fileMock }))
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -34,6 +36,19 @@ describe('api/endpoints/dashboards', () => {
     expect(requestMock).toHaveBeenCalledWith('POST', '/dashboards', {
       body: { name: '销售总览', description: '核心指标', layout: [], filters: [] },
     })
+  })
+
+  it('exports via the dashboard with both conditions and the signal', async () => {
+    const signal = new AbortController().signal
+    const body = {
+      filterValues: [{ filterId: 'f_region', values: ['华东'] }],
+      crossFilters: [{ sourceChartId: 9, selections: [{ fieldId: 1, value: '线上' }] }],
+    }
+    await exportDashboardChart(10, 7, body, signal)
+    expect(fileMock).toHaveBeenCalledWith(
+      'POST', '/dashboards/10/charts/7/export',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', { body, signal },
+    )
   })
 
   it('getDashboard calls GET /dashboards/{id}', async () => {

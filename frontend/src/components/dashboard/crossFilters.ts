@@ -6,6 +6,7 @@ import type {
   ChartSpec,
   CrossFilterInput,
   CrossFilterSelection,
+  DashboardChartDataRequest,
   DashboardChartSummary,
   DashboardCrossFilter,
   DashboardLayoutItem,
@@ -25,6 +26,8 @@ export const MAX_CROSS_FILTER_SOURCES = 10
 export interface ChartFrame {
   spec: ChartSpec
   result: QueryResult
+  /** Request that produced this result. Absent for unsaved cards. */
+  request?: DashboardChartDataRequest
 }
 
 /** What is selected on one source chart. */

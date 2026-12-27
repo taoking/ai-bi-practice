@@ -1,7 +1,8 @@
 // /api/dashboards/* (openapi.yaml tag `dashboards`, PRD US-60～63, US-35, US-94). One function per operation.
-// list, get, getDashboardChartData, listDashboardFilterValues: all roles (VIEWER included);
+// list, get, getDashboardChartData, listDashboardFilterValues, export: all roles (VIEWER included);
 // create, getDashboardChartSql: ADMIN & EDITOR; update, delete: owner or ADMIN (PRD §1).
-import { request } from '../http'
+import { request, requestFile, type FileResponse } from '../http'
+import { XLSX_MEDIA_TYPE } from '../xlsx'
 import type {
   DashboardFilter,
   DashboardLayoutItem,
@@ -107,4 +108,14 @@ export function listDashboardFilterValues(
     `/dashboards/${id}/filters/${encodeURIComponent(filterId)}/values`,
     { query, signal },
   )
+}
+
+/** POST /api/dashboards/{id}/charts/{chartId}/export: query again with the displayed card's conditions. */
+export function exportDashboardChart(
+  id: DashboardId,
+  chartId: ChartId,
+  body: RequestBody<'exportDashboardChart'>,
+  signal?: AbortSignal,
+): Promise<FileResponse> {
+  return requestFile('POST', `/dashboards/${id}/charts/${chartId}/export`, XLSX_MEDIA_TYPE, { body, signal })
 }

@@ -1,7 +1,8 @@
 // /api/charts/* (openapi.yaml tag `charts`, PRD US-49～51, US-94). One function per operation.
-// list, get, getData: all roles (VIEWER may only read saved charts); create, preview, view SQL: ADMIN & EDITOR;
+// list, get, getData, export: all roles (VIEWER may only read saved charts); create, preview, view SQL: ADMIN & EDITOR;
 // update, delete: owner or ADMIN (PRD §1).
-import { request } from '../http'
+import { request, requestFile, type FileResponse } from '../http'
+import { XLSX_MEDIA_TYPE } from '../xlsx'
 import type { PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
 
 type ChartId = PathParams<'getChart'>['id']
@@ -61,4 +62,9 @@ export function previewChartSql(
 /** GET /api/charts/{id}/sql (operationId `getChartSql`): SQL a saved chart would run; never executed (US-94). */
 export function getChartSql(id: ChartId, signal?: AbortSignal): Promise<SuccessResponse<'getChartSql'>> {
   return request<SuccessResponse<'getChartSql'>>('GET', `/charts/${id}/sql`, { signal })
+}
+
+/** POST /api/charts/{id}/export: saved chart only, no request body. */
+export function exportChart(id: ChartId, signal?: AbortSignal): Promise<FileResponse> {
+  return requestFile('POST', `/charts/${id}/export`, XLSX_MEDIA_TYPE, { signal })
 }

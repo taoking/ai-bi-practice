@@ -2,7 +2,8 @@
 // list, get, render, export, listReportParameterValues: all roles (unpublished visibility and datasource grants enforced by backend);
 // create, preview: ADMIN & EDITOR; getTemplate, update, delete, publish, unpublish: owner or ADMIN (PRD §1).
 import { request, requestFile, type FileResponse } from '../http'
-import type { operations, PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
+import { XLSX_MEDIA_TYPE } from '../xlsx'
+import type { PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
 
 type ReportId = PathParams<'getReport'>['id']
 type ParameterId = PathParams<'listReportParameterValues'>['parameterId']
@@ -78,10 +79,6 @@ export function unpublishReport(
 ): Promise<SuccessResponse<'unpublishReport'>> {
   return request<SuccessResponse<'unpublishReport'>>('POST', `/reports/${id}/unpublish`, { body })
 }
-
-/** The only 2xx media type of `exportReport`. */
-export const XLSX_MEDIA_TYPE: keyof operations['exportReport']['responses'][200]['content'] =
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 /** POST /api/reports/{id}/export (operationId `exportReport`): queries again and answers with an `.xlsx` file (US-97). */
 export function exportReport(

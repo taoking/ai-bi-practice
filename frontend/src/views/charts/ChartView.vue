@@ -12,6 +12,7 @@ import { deleteChart, getChart, getChartData, getChartSql } from '../../api/endp
 import { isAbortError, isApiError } from '../../api/errors'
 import type { Chart, QueryResult } from '../../api/types'
 import ChartContainer, { type ChartError } from '../../components/chart/ChartContainer.vue'
+import ChartExportButton from '../../components/chart/ChartExportButton.vue'
 import ViewSqlDialog, { type ViewSqlRequest } from '../../components/chart/ViewSqlDialog.vue'
 import { useAuthStore } from '../../stores/auth'
 import { formatDateTime } from '../../utils/format'
@@ -181,6 +182,10 @@ async function remove(): Promise<void> {
         >
           刷新
         </el-button>
+        <chart-export-button
+          :key="chart.id"
+          :chart-id="chart.id"
+        />
         <el-button
           v-if="canViewSql"
           size="small"
@@ -274,6 +279,7 @@ async function remove(): Promise<void> {
 
 .chart-view__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }
