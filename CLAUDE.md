@@ -56,12 +56,14 @@
 
 | 改了什么 | 本机要跑 |
 |---|---|
-| `backend/` | `cd backend && ./mvnw -B verify` |
+| `backend/`、`sample-data/` | `cd backend && ./mvnw -B verify` |
 | `frontend/` | “技术栈与命令”里的前端整条命令 |
 | 契约、`docs/`、`scripts/`、`sample-data/` | `python3 scripts/check_links.py`；`python3 -m unittest discover -s scripts -p 'test_*.py'`；`npx --yes @redocly/cli@2.84.0 lint --config docs/03-设计/redocly.yaml docs/03-设计/openapi.yaml`；`python3 scripts/check_spec_samples.py`；`python3 sample-data/generate.py --check`。只改 Markdown 时跑第一条就够 |
-| `openapi.yaml` | 另加 `cd frontend && npm ci && npm run gen:api`，生成的类型有变化就一起提交，再跑前端整条命令；改了 `report-samples/` 也跑后端 `ReportSamplesTest`、`ReportContractTest` |
-| 页面操作、接口行为、授权 | 相关的 E2E 用例：`cd e2e && npm test -- tests/<文件>` |
-| `e2e/`、`sample-data/`、Dockerfile、compose、Nginx、数据库迁移 | 全量 E2E：`cd e2e && npm test` |
+| `openapi.yaml`、`spec-samples/`、`report-samples/` | 上一行，另外先 `cd frontend && npm ci && npm run gen:api`，再跑后端、前端整条命令（两边的测试都直接读这些文件）。生成的类型有变化要在同一个 PR 提交；`architect` 不改 `frontend/`，由统筹者或 `frontend-dev` 提交 |
+| 页面操作、接口行为、授权 | 相关的 E2E 用例：`cd e2e && E2E_PROJECT=aibi-e2e-<issue号> E2E_HTTP_PORT=18<issue号> npm test -- tests/<文件>` |
+| `e2e/`、`sample-data/`、Dockerfile、compose、Nginx、数据库迁移 | 全量 E2E：同上，去掉 `-- tests/<文件>` |
+
+**跑 E2E 必须带自己的 `E2E_PROJECT` 和 `E2E_HTTP_PORT`**：用默认值时，后启动的会先删掉前一个的环境和卷。
 
 `contract` 检查要用 `oasdiff`，不要求本机跑；它不是必过检查，统筹者在 CI 跑完后看一眼。
 
