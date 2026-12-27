@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Shared plain-<table> renderer for report results (架构 §3.7, PRD US-97).
-// Used by the report view page, designer preview, and (later) print layout.
+// Used by the report view page and designer preview; printing has its own (print/ReportPrintContent.vue).
 // - Plain <table> with rowspan / colspan; covered slots emit no <td>.
 // - Aligns by styles[].align or dataType, formats time-grain dates via formatTimeGrain and numbers by
 //   styles[].numberFormat; without one numbers are never rounded.

@@ -10,8 +10,9 @@
 // values in the bar.
 // "导出 Excel" (#566) queries again on the backend, also with the values in the bar; a note says so when the shown
 // result was made with others. Errors of an export have their own place and leave the shown result alone.
+// "打印" (#611) prints the shown result as it is, see `ReportPrintSheet`; so does Ctrl+P.
 // Owner and ADMIN publish and unpublish here.
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElMessage, ElTag } from 'element-plus'
 import { deleteReport, exportReport, getReport, listReportParameterValues, renderReport } from '../../api/endpoints/reports'
@@ -20,6 +21,7 @@ import type { FieldValues, Report, ReportResult } from '../../api/types'
 import ErrorNotice from '../../components/common/ErrorNotice.vue'
 import NotGrantedNotice from '../../components/common/NotGrantedNotice.vue'
 import { useConflictReload } from '../../composables/useConflictReload'
+import ReportPrintSheet from '../../report/print/ReportPrintSheet.vue'
 import ReportExportError from '../../report/ReportExportError.vue'
 import ReportParameterBar from '../../report/ReportParameterBar.vue'
 import ReportTable from '../../report/ReportTable.vue'
@@ -78,6 +80,10 @@ const bodyState = computed<'loading' | 'error' | 'needs-parameters' | 'needs-que
   if (awaitingQuery.value) return params.canQuery.value ? 'needs-query' : 'needs-parameters'
   return result.value ? 'ready' : 'loading'
 })
+
+const printSheet = useTemplateRef('printSheet')
+/** What can be printed: the shown result, unless another one is on its way. */
+const printable = computed(() => (bodyState.value === 'ready' ? result.value : null))
 
 /** Nothing has been fetched yet: a required parameter was empty when the page opened. It waits for "查询". */
 const awaitingQuery = computed(
@@ -352,6 +358,15 @@ async function remove(): Promise<void> {
           {{ exporting ? '正在导出…' : '导出 Excel' }}
         </el-button>
         <el-button
+          v-if="canGetResult"
+          size="small"
+          :disabled="!printable"
+          data-test="print"
+          @click="printSheet?.print()"
+        >
+          打印
+        </el-button>
+        <el-button
           v-if="canEdit"
           type="primary"
           size="small"
@@ -486,7 +501,7 @@ async function remove(): Promise<void> {
         class="report-view__export-note"
         data-test="export-differs"
       >
-        下面的结果是按之前的参数查询的，「导出 Excel」将按当前参数导出。
+        下面的结果是按之前的参数查询的，「导出 Excel」将按当前参数导出，「打印」打印的是下面的结果。
       </p>
 
       <report-export-error
@@ -732,6 +747,12 @@ async function remove(): Promise<void> {
         </div>
       </div>
     </template>
+
+    <report-print-sheet
+      ref="printSheet"
+      :title="report?.name ?? ''"
+      :result="printable"
+    />
   </section>
 </template>
 

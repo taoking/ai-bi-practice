@@ -1087,3 +1087,85 @@ describe('ReportView: Excel export (#566)', () => {
     expect(wrapper.find('[data-test="export"]').exists()).toBe(false)
   })
 })
+
+describe('ReportView: printing (#611, US-97)', () => {
+  const printButton = () => wrapper.get('[data-test="print"]')
+  const canPrint = () => printButton().attributes('disabled') === undefined
+  const sheetText = () => document.querySelector('[data-test="print-sheet"]')!.textContent
+  /** What Ctrl+P puts on paper. */
+  function textOnPaper(): string {
+    window.dispatchEvent(new Event('beforeprint'))
+    const text = sheetText()
+    window.dispatchEvent(new Event('afterprint'))
+    return text
+  }
+
+  let printed: string[]
+  beforeEach(() => {
+    printed = []
+    vi.stubGlobal('print', () => printed.push(sheetText()))
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('a VIEWER prints the name, the fetch time, the notices as on the page and the table, nothing else', async () => {
+    api.getReport.mockResolvedValue({ ...publishedReportDetail, description: '只在页面上' })
+    api.renderReport.mockResolvedValue(reportResultWithNotices)
+    await mountView(22, currentUsers.VIEWER)
+    await printButton().trigger('click')
+    expect(printed).toHaveLength(1)
+    expect(printed[0]).toContain(publishedReportDetail.name)
+    expect(printed[0]).toContain(formatDateTimeSeconds(reportResultWithNotices.generatedAt))
+    const onPage = wrapper.findAll('[data-test="report-notice"]').map((n) => n.text())
+    const onPaper = [...document.querySelectorAll('[data-test="print-notice"]')].map((n) => n.textContent!.trim())
+    expect(onPaper).toEqual(onPage)
+    expect(printed[0]).not.toContain('只在页面上')
+    expect(printed[0]).not.toContain('导出 Excel')
+  })
+
+  it('cannot print before there is a result, while it is refreshed, or after an error; Ctrl+P says so', async () => {
+    let finish!: (r: typeof t1ReportResult) => void
+    const pending = () => new Promise((resolve) => (finish = resolve))
+    api.renderReport.mockReturnValueOnce(pending())
+    await mountView(21)
+    expect(canPrint()).toBe(false)
+    expect(textOnPaper()).toContain('没有可以打印的结果')
+
+    finish(t1ReportResult)
+    await flushPromises()
+    expect(canPrint()).toBe(true)
+    expect(textOnPaper()).toContain('总计')
+
+    api.renderReport.mockReturnValueOnce(pending())
+    await wrapper.get('[data-test="refresh"]').trigger('click')
+    expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(true)
+    expect(canPrint()).toBe(false)
+    expect(textOnPaper()).not.toContain('总计')
+
+    finish(t1ReportResult)
+    await flushPromises()
+    api.renderReport.mockRejectedValueOnce(new ApiError(503, { code: 'QUERY_BUSY', message: '忙' }))
+    await wrapper.get('[data-test="refresh"]').trigger('click')
+    await flushPromises()
+    expect(canPrint()).toBe(false)
+    expect(textOnPaper()).toContain('没有可以打印的结果')
+    expect(printed).toEqual([])
+  })
+
+  it('says so for a report that could not be loaded too', async () => {
+    api.getReport.mockRejectedValue(new ApiError(404, { code: 'NOT_FOUND', message: '没有' }))
+    await mountView(21)
+    expect(textOnPaper().trim()).toBe('没有可以打印的结果')
+  })
+
+  it('after a parameter was changed, prints the shown result with its own fetch time', async () => {
+    const month: ReportParameterSummary = { id: 'p-month', name: '月份', type: 'MONTH', required: false, hasOptions: false }
+    api.getReport.mockResolvedValue({ ...publishedReportDetail, parameters: [month] })
+    await mountView(22, currentUsers.VIEWER)
+    wrapper.getComponent(ReportParameterBar).vm.$emit('change', 'p-month', '2026-05')
+    await flushPromises()
+    expect(wrapper.get('[data-test="export-differs"]').text()).toContain('「打印」打印的是下面的结果')
+    await printButton().trigger('click')
+    expect(api.renderReport).toHaveBeenCalledTimes(1)
+    expect(printed[0]).toContain(formatDateTimeSeconds(t1ReportResult.generatedAt))
+  })
+})

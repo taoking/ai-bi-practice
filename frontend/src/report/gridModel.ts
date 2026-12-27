@@ -3,7 +3,7 @@
 // - Cell-to-cell references always use stable `cell.id` (`ReportItemId`); spreadsheet coordinates
 //   like `C4` are computed on the fly from `row` and `column`, never persisted.
 // - Inserting/deleting rows or columns updates `rowCount` / `columnCount` and shifts `row` / `column`
-//   on surviving cells and in `columnWidths` while keeping parent `cellId`s intact; a merged cell the
+//   on surviving cells, in `columnWidths` and in `page.headerRows` while keeping parent `cellId`s intact; a merged cell the
 //   line goes through grows or shrinks. When a removed cell (via row/column deletion or clearing a cell)
 //   was referenced as another cell's `CELL` `leftParent` / `upParent`, that reference falls back to
 //   `AUTO` and is reported back for user notification.
@@ -14,6 +14,7 @@ import type {
   ReportColumnWidth,
   ReportFormulaContent,
   ReportNumberFormat,
+  ReportPageSettings,
   ReportParent,
   ReportTemplate,
   ReportTextContent,
@@ -21,6 +22,7 @@ import type {
 import { charCount } from '../views/datasources/validation'
 import { SUPPORTED_TEMPLATE_VERSION } from './compatibility'
 import { formulaReferences, replaceReferences, stripFormula } from './formula/parser'
+import { DEFAULT_PAGE, MARGIN_SIDES, MAX_HEADER_ROWS } from './pageLimits'
 import { DEFAULT_DECIMAL_PLACES, DEFAULT_PERCENT_PLACES } from './styleLimits'
 import { formatTextParts, textPartsOf } from './textParts'
 
@@ -79,6 +81,11 @@ export interface GridMutationResult {
   selection: CellCoord
   /** Surviving cells whose `leftParent` or `upParent` fell back to `AUTO` because their parent cell was deleted. */
   resetParents: ParentResetNotice[]
+  /**
+   * What happened to `page.headerRows`, to be said: `reset`, all of its rows were deleted and it fell back to `AUTO`;
+   * `too-many`, a row inserted between them made them more than can be repeated.
+   */
+  headerRowsChange?: 'reset' | 'too-many'
   /** Present when the operation could not be applied (e.g. grid size or cell count limit). */
   blockedReason?: string
 }
@@ -132,13 +139,14 @@ export function sortCellsByPosition(cells: readonly ReportCell[]): ReportCell[] 
 /**
  * Produces a canonical template copy ready for saving: cells sorted by row then column, widths by column,
  * and nothing after Sprint 1 that says no more than leaving it out (openapi.yaml `ReportTemplate`): empty
- * `parameters`, `links`, `parts`, `columnWidths` and `style`, `upParent` AUTO, spans of 1, number format AUTO.
+ * `parameters`, `links`, `parts`, `columnWidths`, `page` and `style`, `upParent` and header rows AUTO, spans of 1, number format AUTO.
  * `links` are in the order of their `cellId`, as the backend stores them.
  */
 export function canonicalizeTemplate(template: ReportTemplate): ReportTemplate {
   const cloned = cloneTemplate(template)
   if (cloned.parameters?.length === 0) delete cloned.parameters
   if (cloned.columnWidths) setColumnWidths(cloned, cloned.columnWidths)
+  if (cloned.page) setPage(cloned, cloned.page)
   for (const source of cloned.sources) {
     if (source.links?.length === 0) delete source.links
     source.links?.sort((a, b) => (a.cellId < b.cellId ? -1 : a.cellId > b.cellId ? 1 : 0))
@@ -159,6 +167,24 @@ export function canonicalizeTemplate(template: ReportTemplate): ReportTemplate {
 function setColumnWidths(template: ReportTemplate, widths: readonly ReportColumnWidth[]): void {
   if (widths.length === 0) delete template.columnWidths
   else template.columnWidths = [...widths].sort((a, b) => a.column - b.column)
+}
+
+/** Without header rows AUTO; nothing at all is left out. */
+export function setPage(template: ReportTemplate, page: ReportPageSettings): void {
+  const next = { ...page }
+  if (next.headerRows?.mode === 'AUTO') delete next.headerRows
+  if (Object.keys(next).length === 0) delete template.page
+  else template.page = next
+}
+
+/** The page settings without what they would be anyway. See `compactNumberFormat` for when. */
+export function compactPage(page: ReportPageSettings): ReportPageSettings {
+  const next = { ...page }
+  const { margins } = next
+  if (next.paper === DEFAULT_PAGE.paper) delete next.paper
+  if (next.orientation === DEFAULT_PAGE.orientation) delete next.orientation
+  if (margins && MARGIN_SIDES.every((side) => margins[side] === DEFAULT_PAGE.margins[side])) delete next.margins
+  return next
 }
 
 /**
@@ -186,6 +212,7 @@ function sortKeys(_key: string, value: unknown): unknown {
 /** Builds a stable comparison string for dirty-state checks. */
 export function snapshotReportDraft(name: string, description: string, template: ReportTemplate): string {
   const canonical = canonicalizeTemplate(template)
+  if (canonical.page) setPage(canonical, compactPage(canonical.page))
   for (const cell of canonical.cells) {
     if (cell.style?.numberFormat) cell.style.numberFormat = compactNumberFormat(cell.style.numberFormat)
   }
@@ -231,6 +258,34 @@ function removeLine(cell: ReportCell, key: 'row' | 'column', at: number): Report
   if (cell[key] + span <= at) return cell
   if (span === 1) return null
   return key === 'row' ? withSpans(cell, rows - 1, columns) : withSpans(cell, rows, columns - 1)
+}
+
+/**
+ * The header rows of the page settings move and grow with a new empty row `at`, like a merged cell. Never cut off
+ * when they get too many: which ones to leave out is for the user to say.
+ */
+function insertHeaderRow(template: ReportTemplate, at: number): Pick<GridMutationResult, 'headerRowsChange'> {
+  const rows = template.page?.headerRows
+  if (rows?.from === undefined || rows.to === undefined) return {}
+  const before = rows.to - rows.from + 1
+  if (rows.from >= at) rows.from += 1
+  if (rows.to >= at) rows.to += 1
+  const after = rows.to - rows.from + 1
+  return before <= MAX_HEADER_ROWS && after > MAX_HEADER_ROWS ? { headerRowsChange: 'too-many' } : {}
+}
+
+/** Without the row `at`. When there are none left, they are found automatically again. */
+function removeHeaderRow(template: ReportTemplate, at: number): Pick<GridMutationResult, 'headerRowsChange'> {
+  const { page } = template
+  const rows = page?.headerRows
+  if (rows?.from === undefined || rows.to === undefined) return {}
+  if (rows.from === at && rows.to === at) {
+    setPage(template, { ...page, headerRows: { mode: 'AUTO' } })
+    return { headerRowsChange: 'reset' }
+  }
+  if (rows.from > at) rows.from -= 1
+  if (rows.to >= at) rows.to -= 1
+  return {}
 }
 
 export function findCellAt(template: ReportTemplate, row: number, column: number): ReportCell | undefined {
@@ -475,10 +530,12 @@ export function insertRowAbove(
   next.cells = sortCellsByPosition(
     next.cells.map((c) => insertLine(c, 'row', target)),
   )
+  const headerRows = insertHeaderRow(next, target)
   return {
     template: next,
     selection: { row: target, column: clamp(selection.column, MIN_COLUMNS, next.columnCount) },
     resetParents: [],
+    ...headerRows,
   }
 }
 
@@ -502,10 +559,12 @@ export function insertRowBelow(
   next.cells = sortCellsByPosition(
     next.cells.map((c) => insertLine(c, 'row', target + 1)),
   )
+  const headerRows = insertHeaderRow(next, target + 1)
   return {
     template: next,
     selection: { row: target + 1, column: clamp(selection.column, MIN_COLUMNS, next.columnCount) },
     resetParents: [],
+    ...headerRows,
   }
 }
 
@@ -538,6 +597,7 @@ export function deleteRow(
   const { cells, resetParents } = resetDanglingParents(surviving, removedById)
   next.rowCount -= 1
   next.cells = sortCellsByPosition(cells)
+  const headerRows = removeHeaderRow(next, target)
   return {
     template: next,
     selection: {
@@ -545,6 +605,7 @@ export function deleteRow(
       column: clamp(selection.column, MIN_COLUMNS, next.columnCount),
     },
     resetParents,
+    ...headerRows,
   }
 }
 

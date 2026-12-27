@@ -1,6 +1,6 @@
 // Forward-compatibility checks for loaded ReportTemplate objects (架构 §3.7, #536).
 import { describe, expect, it } from 'vitest'
-import type { ReportFormulaContent, ReportTemplate } from '../../api/types'
+import type { ReportFormulaContent, ReportPageSettings, ReportTemplate } from '../../api/types'
 import { inspectTemplateCompatibility } from '../compatibility'
 import { canonicalizeTemplate, cloneTemplate } from '../gridModel'
 
@@ -9,8 +9,13 @@ const samples = import.meta.glob<{ requires?: string[]; template: ReportTemplate
   { eager: true, import: 'default' },
 )
 
+const invalidSamples = import.meta.glob<{ expect: { reason: string }; template: ReportTemplate }>(
+  '../../../../docs/03-设计/report-samples/invalid/page-*.json',
+  { eager: true, import: 'default' },
+)
+
 /** Values of `requires` in the samples the designer can edit. */
-const EDITABLE_FEATURES: ReadonlySet<string> = new Set(['LINKS', 'FORMULA'])
+const EDITABLE_FEATURES: ReadonlySet<string> = new Set(['LINKS', 'FORMULA', 'PAGE'])
 
 function sampleNames(editable: boolean): string[] {
   return Object.entries(samples)
@@ -110,10 +115,10 @@ describe('inspectTemplateCompatibility (架构 §3.7)', () => {
     expect(res.reasons.some((r) => r.includes('templateVersion = 2'))).toBe(true)
   })
 
-  it('rejects unrecognized top-level fields (e.g. page settings)', () => {
-    const res = inspectTemplateCompatibility({ ...makeT1Template(), page: { orientation: 'LANDSCAPE' } })
+  it('rejects unrecognized top-level fields (e.g. conditional formats)', () => {
+    const res = inspectTemplateCompatibility({ ...makeT1Template(), conditionalFormats: [] })
     expect(res.supported).toBe(false)
-    expect(res.reasons.some((r) => r.includes('page'))).toBe(true)
+    expect(res.reasons.some((r) => r.includes('conditionalFormats'))).toBe(true)
   })
 
   it('rejects unrecognized cell content type (e.g. a future PIVOT)', () => {
@@ -275,21 +280,80 @@ describe('several sources, links and formulas (#587)', () => {
   })
 })
 
-describe('page settings, fonts, fill and borders are not editable yet (#608)', () => {
-  // #611 takes over `PAGE`, #612 `STYLE`: until then saving would lose them.
-  it('has samples of both', () => {
-    expect(sampleNames(false)).toContain('page-header-below-title')
-    expect(sampleNames(false)).toContain('style-fonts-fill-borders')
+describe('fonts, fill and borders are not editable yet (#608)', () => {
+  // Until #612 takes over `STYLE`, saving would lose them.
+  it('has samples of them, also together with page settings', () => {
+    expect(sampleNames(false)).toEqual(expect.arrayContaining(['style-fonts-fill-borders', 'style-crosstab-every-copy']))
   })
 
   it.each(sampleNames(false))('opens sample %s read-only, because of the new fields only', (name) => {
     const res = inspectTemplateCompatibility(sampleTemplate(name))
     expect(res.supported).toBe(false)
     for (const reason of res.reasons) {
-      expect(reason).toMatch(
-        /^(模板包含未识别字段：page|格子 #\d+的样式包含未识别字段：((bold|italic|fontSize|color|backgroundColor|borders)(、|$))+)$/,
-      )
+      expect(reason).toMatch(/^格子 #\d+的样式包含未识别字段：((bold|italic|fontSize|color|backgroundColor|borders)(、|$))+$/)
     }
+  })
+})
+
+describe('page settings (#611)', () => {
+  const withPage = (page: unknown) => ({ ...makeT1Template(), page })
+
+  it('has samples that can be edited', () => {
+    expect(sampleNames(true)).toEqual(
+      expect.arrayContaining(['page-header-below-title', 'page-header-of-second-block', 'page-auto-header-crosstab']),
+    )
+  })
+
+  it('opens the invalid samples read-only when their page settings are none it knows, and only then', () => {
+    const readonly = Object.values(invalidSamples).filter((s) => !inspectTemplateCompatibility(s.template).supported)
+    expect(Object.keys(invalidSamples)).toHaveLength(15)
+    expect(readonly).toHaveLength(11)
+    for (const sample of Object.values(invalidSamples)) {
+      expect(readonly.includes(sample), sample.expect.reason).toBe(sample.expect.reason === 'INVALID_STRUCTURE')
+    }
+  })
+
+  const margins = { top: 10, right: 10, bottom: 15, left: 10 }
+  it.each<[string, unknown, string]>([
+    ['page settings that are no object', 'A4', '页面设置结构'],
+    ['an unknown field', { pageNumbers: false }, 'pageNumbers'],
+    ['an unknown paper', { paper: 'B5' }, '不支持的纸张：B5'],
+    ['an unknown orientation', { orientation: 'AUTO' }, '不支持的方向：AUTO'],
+    ['margins that are no object', { margins: 10 }, '页边距结构'],
+    ['an unknown margin', { margins: { ...margins, gutter: 5 } }, 'gutter'],
+    ['a missing margin', { margins: { ...margins, left: undefined } }, '缺少一边'],
+    ['a margin that is too small', { margins: { ...margins, bottom: 9 } }, '不支持的值'],
+    ['a margin that is too large', { margins: { ...margins, top: 51 } }, '不支持的值'],
+    ['a fractional margin', { margins: { ...margins, top: 10.5 } }, '不支持的值'],
+    ['header rows that are no object', { headerRows: [1, 2] }, '重复表头行结构'],
+    ['an unknown field of the header rows', { headerRows: { mode: 'NONE', columns: 1 } }, 'columns'],
+    ['an unknown way to repeat', { headerRows: { mode: 'FIRST' } }, '重复表头方式：FIRST'],
+    ['row numbers with AUTO', { headerRows: { mode: 'AUTO', from: 1 } }, 'AUTO 写了行号'],
+    ['row numbers that are missing', { headerRows: { mode: 'ROWS', from: 1 } }, '行号无法识别'],
+    ['row 0', { headerRows: { mode: 'ROWS', from: 0, to: 1 } }, '行号无法识别'],
+    ['a row after the last possible one', { headerRows: { mode: 'ROWS', from: 200, to: 201 } }, '行号无法识别'],
+    ['the wrong way round', { headerRows: { mode: 'ROWS', from: 2, to: 1 } }, '行号无法识别'],
+    ['11 rows', { headerRows: { mode: 'ROWS', from: 1, to: 11 } }, '行号无法识别'],
+  ])('goes read-only on %s', (_name, page, reason) => {
+    const res = inspectTemplateCompatibility(withPage(page))
+    expect(res.supported).toBe(false)
+    expect(res.reasons).toHaveLength(1)
+    expect(res.reasons[0]).toContain(reason)
+  })
+
+  it.each<[string, ReportPageSettings]>([
+    ['the smallest margins', { margins: { top: 5, right: 5, bottom: 10, left: 5 } }],
+    ['the largest margins', { margins: { top: 50, right: 50, bottom: 50, left: 50 } }],
+    ['10 rows', { headerRows: { mode: 'ROWS', from: 191, to: 200 } }],
+  ])('stays editable with %s', (_name, page) => {
+    expect(inspectTemplateCompatibility(withPage(page))).toEqual({ supported: true, reasons: [] })
+  })
+
+  it('writes nothing that only says the default way to repeat, but defaults written down stay', () => {
+    const base = makeT1Template()
+    expect(canonicalizeTemplate({ ...base, page: {} })).not.toHaveProperty('page')
+    expect(canonicalizeTemplate({ ...base, page: { headerRows: { mode: 'AUTO' } } })).not.toHaveProperty('page')
+    expect(canonicalizeTemplate({ ...base, page: { paper: 'A4', headerRows: { mode: 'AUTO' } } }).page).toEqual({ paper: 'A4' })
   })
 })
 

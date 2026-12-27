@@ -5,7 +5,7 @@
 // means read-only: parameters, text `parts`, filter `parameterId` and `dateOffset` (#565); `columnWidths`,
 // `upParent`, `rowSpan`, `columnSpan`, `style` and expanding `RIGHT` (#567). Sprint 3: several sources and their
 // `links` (#592), `FORMULA` cells (#593). A function this version does not know does not mean read-only: the text of a
-// formula is kept as it is unless it is edited.
+// formula is kept as it is unless it is edited. Sprint 4: `page` (#611); fonts, fill and borders are not known yet (#612).
 import type {
   Aggregation,
   FilterOperator,
@@ -19,13 +19,33 @@ import type {
   TimeGrain,
 } from '../api/types'
 import { isUnsafeInteger } from '../utils/exactNumber'
+import {
+  MARGIN_SIDES,
+  MAX_HEADER_ROW_NUMBER,
+  MAX_HEADER_ROWS,
+  MAX_MARGIN,
+  MIN_MARGINS,
+  ORIENTATIONS,
+  PAPERS,
+} from './pageLimits'
 import { MAX_PARAMETERS, RELATIVE_PRESETS_BY_TYPE } from './parameterValues'
 import { MAX_SOURCE_LINKS, MAX_SOURCES } from './sourceLimits'
 import { MAX_COLUMN_WIDTH, MAX_NUMBER_DECIMALS, MIN_COLUMN_WIDTH } from './styleLimits'
 
 export const SUPPORTED_TEMPLATE_VERSION = 1
 
-const TEMPLATE_KEYS = new Set(['templateVersion', 'rowCount', 'columnCount', 'parameters', 'columnWidths', 'sources', 'cells'])
+const TEMPLATE_KEYS = new Set([
+  'templateVersion',
+  'rowCount',
+  'columnCount',
+  'parameters',
+  'columnWidths',
+  'page',
+  'sources',
+  'cells',
+])
+const PAGE_KEYS = new Set(['paper', 'orientation', 'margins', 'headerRows'])
+const HEADER_ROWS_KEYS = new Set(['mode', 'from', 'to'])
 const PARAMETER_KEYS = new Set(['id', 'name', 'type', 'valueType', 'required', 'optionSource', 'defaultValue'])
 const OPTION_SOURCE_KEYS = new Set(['datasetId', 'fieldId'])
 const FIXED_DEFAULT_KEYS = new Set(['mode', 'value'])
@@ -64,6 +84,8 @@ const FORMULA_CONTENT_KEYS = new Set(['type', 'expression'])
 
 const SUPPORTED_EXPAND: ReadonlySet<string> = new Set<NonNullable<ReportCell['expand']>>(['DOWN', 'RIGHT'])
 const SUPPORTED_ALIGNS: ReadonlySet<string> = new Set<ReportTextAlign>(['LEFT', 'CENTER', 'RIGHT'])
+const SUPPORTED_PAPERS: ReadonlySet<unknown> = new Set(PAPERS)
+const SUPPORTED_ORIENTATIONS: ReadonlySet<unknown> = new Set(ORIENTATIONS)
 const SUPPORTED_NUMBER_FORMATS: ReadonlySet<string> = new Set<ReportNumberFormatType>([
   'AUTO',
   'INTEGER',
@@ -335,6 +357,52 @@ function inspectColumnWidths(raw: unknown, reasons: string[]): void {
   })
 }
 
+function inspectPage(raw: unknown, reasons: string[]): void {
+  if (!isPlainObject(raw)) {
+    reasons.push('页面设置结构无法识别')
+    return
+  }
+  collectUnknownKeys(raw, PAGE_KEYS, '页面设置', reasons)
+  if (raw.paper !== undefined && !SUPPORTED_PAPERS.has(raw.paper)) {
+    reasons.push(`页面设置包含不支持的纸张：${String(raw.paper)}`)
+  }
+  if (raw.orientation !== undefined && !SUPPORTED_ORIENTATIONS.has(raw.orientation)) {
+    reasons.push(`页面设置包含不支持的方向：${String(raw.orientation)}`)
+  }
+  if (raw.margins !== undefined) inspectMargins(raw.margins, reasons)
+  if (raw.headerRows !== undefined) inspectHeaderRows(raw.headerRows, reasons)
+}
+
+function inspectMargins(raw: unknown, reasons: string[]): void {
+  if (!isPlainObject(raw)) {
+    reasons.push('页边距结构无法识别')
+    return
+  }
+  collectUnknownKeys(raw, new Set(MARGIN_SIDES), '页边距', reasons)
+  if (MARGIN_SIDES.some((side) => !isIntegerBetween(raw[side], MIN_MARGINS[side], MAX_MARGIN))) {
+    reasons.push('页边距缺少一边，或包含不支持的值')
+  }
+}
+
+function inspectHeaderRows(raw: unknown, reasons: string[]): void {
+  if (!isPlainObject(raw)) {
+    reasons.push('重复表头行结构无法识别')
+    return
+  }
+  collectUnknownKeys(raw, HEADER_ROWS_KEYS, '重复表头行', reasons)
+  if (raw.mode === 'ROWS') {
+    const from = raw.from as number
+    const last = Math.min(from + MAX_HEADER_ROWS - 1, MAX_HEADER_ROW_NUMBER)
+    if (!isIntegerBetween(from, 1, MAX_HEADER_ROW_NUMBER) || !isIntegerBetween(raw.to, from, last)) {
+      reasons.push('重复表头行的行号无法识别')
+    }
+  } else if (raw.mode !== 'AUTO' && raw.mode !== 'NONE') {
+    reasons.push(`页面设置包含不支持的重复表头方式：${String(raw.mode)}`)
+  } else if (raw.from !== undefined || raw.to !== undefined) {
+    reasons.push(`重复表头方式 ${raw.mode} 写了行号`)
+  }
+}
+
 function inspectParent(raw: unknown, label: string, scope: string, reasons: string[]): void {
   if (!isPlainObject(raw)) {
     reasons.push(`${scope}的${label}结构无法识别`)
@@ -492,6 +560,7 @@ export function inspectTemplateCompatibility(raw: unknown): TemplateCompatibilit
   }
 
   if (raw.columnWidths !== undefined) inspectColumnWidths(raw.columnWidths, reasons)
+  if (raw.page !== undefined) inspectPage(raw.page, reasons)
 
   if (!Array.isArray(raw.sources)) {
     reasons.push('模板来源列表结构无法识别')

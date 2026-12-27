@@ -319,7 +319,7 @@ describe('ReportEditorView: unknown template syntax read-only mode (架构 §3.7
       ...base,
       template: {
         ...base.template,
-        page: { orientation: 'LANDSCAPE' },
+        conditionalFormats: [],
         cells: [
           ...base.template.cells,
           { id: 'c-f1', row: 1, column: 4, content: { type: 'PIVOT', expression: 'C3*2' } },
@@ -330,7 +330,7 @@ describe('ReportEditorView: unknown template syntax read-only mode (架构 §3.7
     await mountRoute('/reports/21/edit')
 
     const notice = wrapper.get('[data-test="unsupported-template-notice"]')
-    expect(notice.text()).toContain('page')
+    expect(notice.text()).toContain('conditionalFormats')
     expect(notice.text()).toContain('PIVOT')
     expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('td[data-coord="D1"]').text()).toContain('PIVOT')
@@ -1927,7 +1927,7 @@ describe('ReportEditorView: several sources and links (#592)', () => {
   )
 
   it('the links of a template that is read-only are shown but cannot be changed', async () => {
-    const template = { ...sample('t3-multi-source'), page: {} }
+    const template = { ...sample('t3-multi-source'), conditionalFormats: [] }
     api.getReportTemplate.mockResolvedValue(makeTemplateDetail({ template }))
     await mountRoute('/reports/21/edit')
     expect(wrapper.find('[data-test="unsupported-template-notice"]').exists()).toBe(true)
@@ -2227,5 +2227,89 @@ describe('ReportEditorView: several sources and links (#592)', () => {
       expect(wrapper.find('[data-test="cell-links"]').exists()).toBe(true)
     }
     expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
+  })
+})
+
+describe('ReportEditorView: page settings (#611)', () => {
+  const choosePaper = (value: string) => findSelectByTestId(wrapper, 'page-paper').vm.$emit('change', value)
+  const withPage = (page: unknown): ReportTemplateDetail => {
+    const detail = makeTemplateDetail()
+    return { ...detail, template: { ...detail.template, page: page as never } }
+  }
+  const savedPage = () => api.updateReport.mock.calls.at(-1)![1].template.page
+
+  it('saves what was set, keeps the selection, and nothing when it is the default again', async () => {
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('td[data-coord="C3"]').trigger('click')
+    choosePaper('A3')
+    await flushPromises()
+    expect(wrapper.find('[data-test="dirty-indicator"]').exists()).toBe(true)
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(savedPage()).toEqual({ paper: 'A3' })
+    expect(wrapper.find('[data-test="dirty-indicator"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="page-reset"]').trigger('click')
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(api.updateReport).toHaveBeenCalledTimes(2)
+    expect(savedPage()).toBeUndefined()
+  })
+
+  it('header rows go along with rows, and back to automatic when they are deleted, which is said', async () => {
+    api.getReportTemplate.mockResolvedValue(withPage({ headerRows: { mode: 'ROWS', from: 1, to: 1 } }))
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('[data-test="insert-row-above"]').trigger('click')
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(savedPage()).toEqual({ headerRows: { mode: 'ROWS', from: 2, to: 2 } })
+
+    await wrapper.get('td[data-coord="A2"]').trigger('click')
+    await wrapper.get('[data-test="delete-row"]').trigger('click')
+    await flushPromises()
+    expect(uiMock.warning).toHaveBeenCalledWith(expect.stringContaining('已改回自动'))
+    expect(wrapper.find('[data-test="page-header-auto"]').exists()).toBe(true)
+  })
+
+  it('a row inserted between 10 header rows makes 11, which is said at once and in the panel', async () => {
+    const detail = withPage({ headerRows: { mode: 'ROWS', from: 1, to: 10 } })
+    detail.template = { ...detail.template, rowCount: 12, cells: detail.template.cells.slice(0, 1) }
+    api.getReportTemplate.mockResolvedValue(detail)
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('td[data-coord="A5"]').trigger('click')
+    await wrapper.get('[data-test="insert-row-above"]').trigger('click')
+    await flushPromises()
+    expect(uiMock.warning).toHaveBeenCalledTimes(1)
+    expect(uiMock.warning).toHaveBeenCalledWith(expect.stringMatching(/超过了 10 行.*「页面设置」/))
+    expect(wrapper.get('[data-test="page-header-problem"]').text()).toContain('现在是 11 行')
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(savedPage()).toEqual({ headerRows: { mode: 'ROWS', from: 1, to: 11 } })
+  })
+
+  it.each([null, 'A4', { paper: 'B5', margins: 'wide', headerRows: 3 }])('opens page settings it does not know read-only: %j', async (page) => {
+    api.getReportTemplate.mockResolvedValue(withPage(page))
+    await mountRoute('/reports/21/edit')
+    expect(wrapper.find('[data-test="unsupported-template-notice"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="page-panel"]').exists()).toBe(true)
+    expect(findSelectByTestId(wrapper, 'page-paper').props('disabled')).toBe(true)
+    expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('shows what the backend says about the header rows, with the cell', async () => {
+    api.updateReport.mockRejectedValue(
+      new ApiError(422, {
+        code: 'REPORT_INVALID',
+        message: '报表模板有错误',
+        details: { problems: [{ reason: 'HEADER_ROWS_INVALID', path: 'page.headerRows', cellId: 'c-a2', message: '第 2 行不能用' }] },
+      } as never),
+    )
+    await mountRoute('/reports/21/edit')
+    choosePaper('A5')
+    await flushPromises()
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="save-problem-reason"]').text()).toBe('重复的表头行不能用')
+    expect(wrapper.get('[data-test="problem-locate"]').text()).toContain('A2')
   })
 })

@@ -47,6 +47,10 @@ function parseDataInvalidReasonsFromOpenApi(): string[] {
 }
 
 describe('report/problemAdvice.ts parity with openapi.yaml', () => {
+  it('sends the user to the page settings too when the structure is wrong (#611)', () => {
+    expect(getInvalidReasonAdvice('INVALID_STRUCTURE').advice).toContain('「页面设置」')
+  })
+
   it('provides Chinese label and actionable advice for every ReportInvalidReason in openapi.yaml', () => {
     const contractReasons = parseReportInvalidReasonsFromOpenApi()
     expect(contractReasons.length).toBeGreaterThanOrEqual(44)
@@ -108,6 +112,19 @@ describe('getProblemAdvice (#567)', () => {
     ['parent-required', '指定这个块里的左父格，或把它移到第'],
   ])('says where to move the cell of %s', (name, text) => {
     expect(adviceForSample(name)).toContain(text)
+  })
+
+  it('points an out-of-grid header to page settings and keeps cell advice for other paths', () => {
+    const sample = Object.entries(samples).find(([path]) => path.endsWith('/page-header-rows-out-of-grid.json'))![1]
+    const { template } = sample
+    const analysis = analyzeTemplateParents(template)
+    const problem: ReportProblem = { path: 'page.headerRows.to', message: '', ...sample.expect }
+    const advice = getProblemAdvice(problem, template, analysis)
+    expect(advice.label).toContain('重复表头')
+    expect(advice.advice).toContain('「页面设置」')
+    expect(getProblemAdvice({ ...problem, path: 'cells[0].row' }, template, analysis)).toEqual(
+      getInvalidReasonAdvice('OUT_OF_GRID'),
+    )
   })
 
   it('falls back to the general advice without the other cell', () => {

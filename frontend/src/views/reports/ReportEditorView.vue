@@ -9,6 +9,7 @@
 // - Side panels: `ReportSourcePanel` (dataset picker + filters + delete confirmation),
 //   `ReportParameterPanel` (report parameters, #565) and `ReportCellPanel` (content kind, bindings, expand, timeGrain,
 //   aggregation, detail sorts, alignment and number format, both parents + default parent hints from `report/parents.ts`).
+//   `ReportPageSettingsPanel` (#611) sets how the report is printed.
 //   A formula (#593) is a draft of its own while it is edited (`useFormulaDraft`): it is finished before anything else
 //   happens, and one that cannot be read yet holds everything else up.
 // - Preserves read-only protection on unknown template syntax, unsaved leave guard, 409 conflict
@@ -28,6 +29,7 @@ import type {
   ReportCell,
   ReportDetailSort,
   ReportFilter,
+  ReportPageSettings,
   ReportParent,
   ReportProblem,
   ReportResult,
@@ -86,6 +88,8 @@ import type { ReportParameterValue } from '../../report/parameterValues'
 import { linkReviewLines, linksToReview, type LinkToReview } from '../../report/linkReview'
 import { lostLinks, lostLinksText, withoutLinks } from '../../report/lostLinks'
 import { lostReferences, lostReferencesText } from '../../report/lostReferences'
+import { MAX_HEADER_ROWS } from '../../report/pageLimits'
+import { updatePage } from '../../report/pageOps'
 import { analyzeTemplateParents } from '../../report/parents'
 import { getProblemAdvice, type ReportReasonAdvice } from '../../report/problemAdvice'
 import { classifyReportError, type ReportViewError } from '../../report/renderError'
@@ -93,6 +97,7 @@ import ReportCellPanel from '../../report/ReportCellPanel.vue'
 import ReportDesignGrid from '../../report/ReportDesignGrid.vue'
 import { useAfterPress } from '../../report/afterPress'
 import ReportFormulaInput from '../../report/ReportFormulaInput.vue'
+import ReportPageSettingsPanel from '../../report/ReportPageSettingsPanel.vue'
 import ReportParameterBar from '../../report/ReportParameterBar.vue'
 import ReportParameterPanel from '../../report/ReportParameterPanel.vue'
 import ReportPreviewPanel from '../../report/ReportPreviewPanel.vue'
@@ -829,6 +834,11 @@ async function applyMutation(
   return true
 }
 
+const HEADER_ROWS_MESSAGES: Readonly<Record<NonNullable<GridMutationResult['headerRowsChange']>, string>> = {
+  reset: '指定的重复表头行已全部删除，已改回自动',
+  'too-many': `每页重复的表头行超过了 ${MAX_HEADER_ROWS} 行，不能保存。请在右侧「页面设置」里减少行数，或改成自动、不重复`,
+}
+
 function commitMutation(result: GridMutationResult, keepRange: boolean): void {
   reviewLinks.value = linksToReview(reviewLinks.value, template.value, result.template)
   template.value = result.template
@@ -841,6 +851,7 @@ function commitMutation(result: GridMutationResult, keepRange: boolean): void {
   if (result.resetParents.length > 0) {
     parentResetNotice.value = formatParentResetMessage(result.resetParents)
   }
+  if (result.headerRowsChange) ElMessage.warning(HEADER_ROWS_MESSAGES[result.headerRowsChange])
 }
 
 /** The source panel asks before it removes cells. */
@@ -1016,6 +1027,13 @@ function onUpdateParameter(parameterId: string, patch: ParameterPatch): void {
 function onRemoveParameter(parameterId: string): void {
   if (!canEditNow()) return
   applyParameterMutation(removeParameter(template.value, parameterId, selection.value))
+}
+
+// ---- Page settings ----
+
+function onUpdatePage(patch: ReportPageSettings | null): void {
+  if (!canEditNow()) return
+  void applyMutation(updatePage(template.value, patch, selection.value), { keepRange: true })
 }
 
 // ---- Cell panel handlers ----
@@ -1707,6 +1725,13 @@ function openView(): void {
             @set-parent="onSetParent"
             @set-style="onSetStyle"
             @set-link="onSetSourceLink"
+          />
+
+          <report-page-settings-panel
+            :template="template"
+            :readonly="controlsDisabled"
+            :parent-analysis="parentAnalysis"
+            @update="onUpdatePage"
           />
         </aside>
       </div>

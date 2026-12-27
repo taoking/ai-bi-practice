@@ -25,7 +25,7 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
   },
   INVALID_STRUCTURE: {
     label: '模板结构有误',
-    advice: '请检查来源名称、文字内容和公式（不能含空字符）及格子必填项是否完整且格式正确。',
+    advice: '请检查来源名称、文字内容和公式（不能含空字符）及格子必填项是否完整且格式正确；再看「页面设置」里的边距，以及重复的表头行是否超过 10 行。',
   },
   DUPLICATE: {
     label: '存在重复配置',
@@ -239,6 +239,12 @@ export function getProblemAdvice(
   template: ReportTemplate,
   analysis: TemplateParentAnalysis,
 ): ReportReasonAdvice {
+  if (problem.reason === 'OUT_OF_GRID' && problem.path === 'page.headerRows.to') {
+    return {
+      label: '重复表头超出模板范围',
+      advice: '请在「页面设置」里将重复表头的结束行改到模板范围内，或增加模板行数。',
+    }
+  }
   const general = getInvalidReasonAdvice(problem.reason)
   const cell = problem.cellId ? findCellById(template, problem.cellId) : undefined
   const related = problem.relatedCellId ? findCellById(template, problem.relatedCellId) : undefined
