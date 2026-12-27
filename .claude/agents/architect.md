@@ -26,7 +26,7 @@ tools: Read, Grep, Glob, Write, Edit, Bash, WebFetch, WebSearch
 ## 禁止
 - 不改 `backend/`、`frontend/`、`e2e/` 下的代码。
 - 不做关口决策，只给推荐。
-- 不推 `main`，只推自己的分支、提 PR；PR 用 `gh pr create --draft`（只开草稿，不执行 `gh pr ready`：评审通过后由统筹者转正式，那时才跑 CI）。
+- 不推 `main`，只推自己的分支、提 PR；推送前按 `CLAUDE.md`“本机检查清单”跑，命令和结果写进 PR；PR 用 `gh pr create --draft`（只开草稿，不执行 `gh pr ready`：评审通过后由统筹者转正式，那时才跑 CI）。
 
 ## 交回
 产出文件路径列表 + ≤10 行摘要（结论、推荐、待产品负责人决定的问题）。

@@ -48,10 +48,22 @@
 ## CI 什么时候跑（产品负责人 2026-12-27 定，#623）
 为降低 CI 频率，全量 CI（`ci.yml`）不再随推送触发：
 - **PR 一律先开草稿**（`gh pr create --draft`）。打开、推送、评审和返工期间只跑 `review-gate`、`commit-emails`（都不到 1 分钟）。
-- **评审 PASS 后**，统筹者执行 `gh pr ready <号>`，对当前 head 跑一次。开发 agent 和 reviewer 不执行这条命令。
+- **评审 PASS 后**，统筹者先看 `gh pr view <号> --json mergeable`：有冲突时 GitHub 不跑 CI，要先合入 `main`、推送、复审。没有冲突再执行 `gh pr ready <号>`，对当前 head 跑一次。开发 agent 和 reviewer 不执行这条命令。
+- 不要用 `gh workflow run ci.yml --ref <PR 分支>` 代替：手动运行的结果不计入 PR 的必过检查。
 - **CI 失败**：偶发故障用 `gh run rerun <运行号> --failed`。要改代码时，先 `gh pr ready <号> --undo` 转回草稿，改完推送、复审 PASS，再 `gh pr ready`。转正式后又推了提交的，也这样重新触发。
-- **`main`**：每批最后一个 PR 合并后、G3 前、发布前，各执行一次 `gh workflow run ci.yml --ref main`；同一提交跑过就不重复。失败先修，不派下一批。
-- 评审时没有 CI 结果，所以开发 agent 推送前必须在本机跑完整检查，并把结果写进 PR。
+- **`main`**：每批最后一个 PR 合并后、G3 前、发布前，各执行一次 `gh workflow run ci.yml --ref main`；同一提交跑过就不重复。批末这次不用等结果，可以先派下一批；一旦失败，先修好，再合并其他 PR。会话收尾时还没跑完的，把运行号写进 `PROGRESS.md`。
+- **本机检查清单**：评审时没有 CI 结果，靠它把关。PR 作者推送前按改动范围跑（多项都符合就都跑），把命令和结果写进 PR“测试”一节：
+
+| 改了什么 | 本机要跑 |
+|---|---|
+| `backend/` | `cd backend && ./mvnw -B verify` |
+| `frontend/` | “技术栈与命令”里的前端整条命令 |
+| 契约、`docs/`、`scripts/`、`sample-data/` | `python3 scripts/check_links.py`；`python3 -m unittest discover -s scripts -p 'test_*.py'`；`npx --yes @redocly/cli@2.84.0 lint --config docs/03-设计/redocly.yaml docs/03-设计/openapi.yaml`；`python3 scripts/check_spec_samples.py`；`python3 sample-data/generate.py --check`。只改 Markdown 时跑第一条就够 |
+| `openapi.yaml` | 另加 `cd frontend && npm ci && npm run gen:api`，生成的类型有变化就一起提交，再跑前端整条命令；改了 `report-samples/` 也跑后端 `ReportSamplesTest`、`ReportContractTest` |
+| 页面操作、接口行为、授权 | 相关的 E2E 用例：`cd e2e && npm test -- tests/<文件>` |
+| `e2e/`、`sample-data/`、Dockerfile、compose、Nginx、数据库迁移 | 全量 E2E：`cd e2e && npm test` |
+
+`contract` 检查要用 `oasdiff`，不要求本机跑；它不是必过检查，统筹者在 CI 跑完后看一眼。
 
 ## 合并流程（统筹者）
 `main` 有分支保护，下面 1、2 不满足时 GitHub 会拒绝普通合并（管理员能绕过，但禁止用 `--admin`）。但统筹者仍要逐项确认，**禁止自己给 PR 打 `review:pass`**。
