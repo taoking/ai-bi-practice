@@ -582,8 +582,9 @@ class ReportSourcesQueryIT {
         // Without the check: no error, and nothing for East.
         assertDataInvalid(setup.failure(aligned(X, "s1", "s2"), byKey(owner), byKey(same), byKey(setup.sqlOf(bin))),
                 ReportKeyDetails.KEY_COLLATION_MISMATCH, X, "s2");
+        // The sample database of MariaDB has another default than the connections, so there it is checked once more (#600).
         assertThat(failures(output)).singleElement().asString().contains("datasetId=" + owner + " ",
-                "error=REPORT_DATA_INVALID", "statementIndex=1 reportId=7");
+                "error=REPORT_DATA_INVALID", "statementIndex=" + (kind == DatabaseKind.MARIADB ? 2 : 1) + " reportId=7");
         assertThat(executions(output)).isEmpty();
         assertDataInvalid(setup.failure(aligned(X, "s1"), byKey(bin), byKey(owner)),
                 ReportKeyDetails.KEY_COLLATION_MISMATCH, X, "s1");
