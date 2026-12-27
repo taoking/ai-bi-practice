@@ -17,6 +17,17 @@ public enum FormulaType {
         return label;
     }
 
+    /** Of the result of a formula (openapi {@code ReportResultStyle.dataType}). */
+    public DataType dataType() {
+        return switch (this) {
+            case NUMBER -> DataType.DECIMAL;
+            case TEXT -> DataType.STRING;
+            case DATE -> DataType.DATE;
+            case DATETIME -> DataType.DATETIME;
+            case BOOLEAN -> DataType.BOOLEAN;
+        };
+    }
+
     static FormulaType of(DataType type) {
         return switch (type) {
             case INTEGER, DECIMAL -> NUMBER;

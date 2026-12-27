@@ -2,6 +2,9 @@ package org.aibi.report;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -100,6 +103,21 @@ abstract class SalesReportHttp extends ReportHttp {
             case MYSQL -> SampleMysql.spec(SampleMysql.READER, SampleMysql.READER_PASSWORD);
             case MARIADB -> SampleMariaDb.reader();
         };
+    }
+
+    static Connection superuser(DatabaseKind kind) throws SQLException {
+        return switch (kind) {
+            case POSTGRESQL -> SamplePg.raw(SamplePg.SUPERUSER, SamplePg.SUPERUSER_PASSWORD);
+            case MYSQL -> SampleMysql.raw(SampleMysql.SUPERUSER, SampleMysql.SUPERUSER_PASSWORD);
+            case MARIADB -> SampleMariaDb.admin();
+        };
+    }
+
+    /** As {@link #superuser}, on the sample database itself. */
+    static void execute(DatabaseKind kind, String sql) throws SQLException {
+        try (Connection connection = superuser(kind); Statement statement = connection.createStatement()) {
+            statement.execute(sql);
+        }
     }
 
     static Sample sample(String fileName) {

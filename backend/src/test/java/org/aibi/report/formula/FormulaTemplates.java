@@ -17,7 +17,7 @@ import tools.jackson.databind.node.ObjectNode;
  * sees it: {@code "E3", "C3 / C4"}. The cell at {@code C3} has the ID {@code c-c3}. A formula takes the place of a cell
  * that is there already.
  */
-final class FormulaTemplates {
+public final class FormulaTemplates {
 
     private static final Pattern CELL_NAME = Pattern.compile("(?<![A-Za-z0-9_])([A-Z])([0-9]+)(?![A-Za-z0-9_])");
     private static final String GROUP = "'expand':'DOWN','content':{'type':'GROUP','sourceId':'s1',";
@@ -25,12 +25,12 @@ final class FormulaTemplates {
     private FormulaTemplates() {
     }
 
-    static String id(String cellName) {
+    public static String id(String cellName) {
         return "c-" + cellName.toLowerCase(Locale.ROOT);
     }
 
     /** As stored: {@code {c-c3} / {c-c4}}. */
-    static String expression(String formula) {
+    public static String expression(String formula) {
         return CELL_NAME.matcher(formula).replaceAll(match -> "{" + id(match.group()) + "}");
     }
 
@@ -38,7 +38,7 @@ final class FormulaTemplates {
      * Region (A3) and city (B3) with totals by city in row 3, by region in row 4 and of everything in row 5. Formulas in
      * row 4 belong to the region.
      */
-    static ObjectNode twoLevels(String... formulas) {
+    public static ObjectNode twoLevels(String... formulas) {
         return template(5, """
                 A1: 'content':{'type':'TEXT','text':'标题'}
                 A3: %1$s'fieldId':104}
@@ -59,7 +59,7 @@ final class FormulaTemplates {
     }
 
     /** Regions (A4) down and quarters (C2) to the right. Formulas in column D belong to the quarter. */
-    static ObjectNode crosstab(String... formulas) {
+    public static ObjectNode crosstab(String... formulas) {
         return template(5, """
                 A1: 'content':{'type':'TEXT','text':'标题'}
                 C2: 'expand':'RIGHT','content':{'type':'GROUP','sourceId':'s1','fieldId':102,'timeGrain':'QUARTER'}
@@ -71,7 +71,7 @@ final class FormulaTemplates {
     }
 
     /** Regions in row 3 and, below them and independent of them, cities in row 5; row 7 has the totals of everything. */
-    static ObjectNode twoBlocks(String... formulas) {
+    public static ObjectNode twoBlocks(String... formulas) {
         return template(7, """
                 A1: 'content':{'type':'TEXT','text':'标题'}
                 A3: %1$s'fieldId':104}
@@ -86,7 +86,7 @@ final class FormulaTemplates {
     }
 
     /** City (A2), its orders (B2) with quantity (C2) and amount (D2); row 3 is below everything. */
-    static ObjectNode detailRows(String... formulas) {
+    public static ObjectNode detailRows(String... formulas) {
         return template(3, """
                 A1: 'content':{'type':'TEXT','text':'标题'}
                 A2: %1$s'fieldId':105}
@@ -98,7 +98,7 @@ final class FormulaTemplates {
     }
 
     /** A detail row by month (F1) with a value of each type, and H1 a text cell. Formulas in row 1 belong to the detail. */
-    static ObjectNode types(String... formulas) {
+    public static ObjectNode types(String... formulas) {
         return template(9, """
                 F1: 'leftParent':{'mode':'NONE'},%1$s'fieldId':103,'timeGrain':'MONTH'}
                 A1: 'leftParent':{'mode':'CELL','cellId':'c-f1'},'expand':'DOWN','content':{'type':'DETAIL',\
@@ -147,7 +147,7 @@ final class FormulaTemplates {
     }
 
     /** Names of all its cells. */
-    static List<String> cellNames(ObjectNode template) {
+    public static List<String> cellNames(ObjectNode template) {
         return template.get("cells").valueStream().map((JsonNode cell) -> cell.get("id").asString().substring(2)
                 .toUpperCase(Locale.ROOT)).toList();
     }

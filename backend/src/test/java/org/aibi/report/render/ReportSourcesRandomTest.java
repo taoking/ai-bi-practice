@@ -225,7 +225,7 @@ class ReportSourcesRandomTest {
         }
         ReportResult result;
         try {
-            result = renderer.render(template, parents, DATASETS, null, CONTEXT, false);
+            result = renderer.render(template, parents, List.of(), DATASETS, null, CONTEXT, false);
         } catch (ApiException e) {
             require(refused && e.details() instanceof ReportDataInvalidDetails details
                     && details.reason() == ReportDataInvalidDetails.Reason.VALUE_NOT_UNIQUE, "refused with " + e.details());
@@ -299,7 +299,7 @@ class ReportSourcesRandomTest {
                 "notices " + actual + " instead of " + expected);
         require(actual.stream().map(text -> text.substring(0, 2)).toList()
                 .equals(actual.stream().map(text -> text.substring(0, 2)).sorted().toList()), "order of " + actual);
-        List<ReportResult.Notice> generic = renderer.render(template, parents, DATASETS, null, CONTEXT, true).notices();
+        List<ReportResult.Notice> generic = renderer.render(template, parents, List.of(), DATASETS, null, CONTEXT, true).notices();
         require(generic.equals(total == 0 ? List.of() : List.of(new ReportResult.Notice("UNMATCHED_GROUPS", "有 " + total
                 + " 组数据在表里没有对应的行。合计格包含它们，按行相加的公式不包含。"))), "generic " + generic);
 
