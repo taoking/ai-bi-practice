@@ -98,7 +98,10 @@ class AuditCoverageIT {
     }
 
     /** A request that will succeed: the {@code {id}} of its path and its body, both {@code null} if it has none. */
-    private record Sample(Long id, Map<String, ?> body) {
+    private record Sample(Long id, Long chartId, Map<String, ?> body) {
+        Sample(Long id, Map<String, ?> body) {
+            this(id, null, body);
+        }
     }
 
     @FunctionalInterface
@@ -180,6 +183,12 @@ class AuditCoverageIT {
                 (test, sender) -> new Sample(test.createDashboard(),
                         Map.of("name", "Renamed", "layout", List.of(), "filters", List.of(), "version", 0)),
                 "DASHBOARD_UPDATED"),
+        EXPORT_DASHBOARD_CHART("POST /api/dashboards/{id}/charts/{chartId}/export", (test, sender) -> {
+            long chart = id(test.create("POST /api/charts", chartBody(test.createTableDataset())));
+            long dashboard = id(test.create("POST /api/dashboards", Map.of("name", "Export",
+                    "layout", List.of(Map.of("chartId", chart, "x", 0, "y", 0, "w", 4, "h", 4)))));
+            return new Sample(dashboard, chart, Map.of());
+        }, "CHART_EXPORTED"),
         DELETE_DASHBOARD("DELETE /api/dashboards/{id}",
                 (test, sender) -> new Sample(test.createDashboard(), null), "DASHBOARD_DELETED"),
 
@@ -261,7 +270,7 @@ class AuditCoverageIT {
         // Also fails for an entry whose endpoint is gone, listed twice, or both audited and exempt.
         assertThat(decided).as("audited (Write) and exempt (EXEMPT) endpoints against those of the application")
                 .containsExactlyInAnyOrderElementsOf(writeEndpoints());
-        assertThat(Write.values()).hasSize(31);
+        assertThat(Write.values()).hasSize(32);
     }
 
     @ParameterizedTest
@@ -306,6 +315,9 @@ class AuditCoverageIT {
     private static HttpResponse<String> send(ApiClient client, String endpoint, Sample sample) throws Exception {
         String method = endpoint.substring(0, endpoint.indexOf(' '));
         String path = endpoint.substring(endpoint.indexOf(' ') + 1);
+        if (sample.chartId() != null) {
+            path = path.replace("{chartId}", sample.chartId().toString());
+        }
         return client.send(client.request(sample.id() == null ? path : path.replace("{id}", sample.id().toString()))
                 .timeout(REQUEST_TIMEOUT).header("Content-Type", "application/json")
                 .method(method, sample.body() == null ? HttpRequest.BodyPublishers.noBody()

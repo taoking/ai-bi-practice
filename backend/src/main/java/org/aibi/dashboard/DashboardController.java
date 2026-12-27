@@ -1,5 +1,6 @@
 package org.aibi.dashboard;
 
+import org.aibi.chart.api.ChartFile;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.AnyRole;
@@ -13,6 +14,8 @@ import org.aibi.common.web.SortWhitelist;
 import org.aibi.query.result.FieldValues;
 import org.aibi.query.result.GeneratedSql;
 import org.aibi.query.result.QueryResult;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -31,8 +34,8 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
 
 /**
- * {@code /api/dashboards/**} (openapi tag {@code dashboards}, PRD US-60～US-63, US-35, US-94): the 8
- * dashboard CRUD, chart data, "view SQL" and filter value endpoints.
+ * {@code /api/dashboards/**} (openapi tag {@code dashboards}, PRD US-60～US-63, US-35, US-94): the 9
+ * dashboard CRUD, chart data, export, "view SQL" and filter value endpoints.
  */
 @RestController
 class DashboardController {
@@ -97,6 +100,16 @@ class DashboardController {
     QueryResult chartData(@PathVariable("id") long id, @PathVariable("chartId") long chartId,
             @Valid @RequestBody DashboardRequests.ChartData body, @AuthenticationPrincipal CurrentUser user) {
         return service.getChartData(id, chartId, body, user);
+    }
+
+    @AnyRole
+    @PostMapping(path = "/api/dashboards/{id}/charts/{chartId}/export", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = ChartFile.XLSX)
+    ResponseEntity<byte[]> exportChart(@PathVariable("id") long id, @PathVariable("chartId") long chartId,
+            @Valid @RequestBody DashboardRequests.ChartData body, @AuthenticationPrincipal CurrentUser user) {
+        ChartFile file = service.exportChart(id, chartId, body, user);
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(ChartFile.XLSX)).cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.CONTENT_DISPOSITION, file.contentDisposition()).body(file.content());
     }
 
     /**

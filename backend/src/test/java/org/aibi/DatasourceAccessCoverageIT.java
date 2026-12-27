@@ -102,8 +102,7 @@ class DatasourceAccessCoverageIT {
      * Compared with the contract like the others (架构 §2.15.8, §2.15.9, §2.15.14). The issue that adds the endpoint moves it from
      * here to the decisions; {@link #notYetImplementedEndpointsAreReallyMissing} fails until it does.
      */
-    private static final Map<String, NotYet> NOT_YET = Map.of(
-            "POST /api/dashboards/{id}/charts/{chartId}/export", new NotYet(Access.PUBLISHED, "#616"));
+    private static final Map<String, NotYet> NOT_YET = Map.of();
 
     /** Not API operations and not in openapi.yaml, and why. */
     private static final Map<String, String> EXEMPT = Map.of(
@@ -255,6 +254,10 @@ class DatasourceAccessCoverageIT {
         GET_DASHBOARD("GET /api/dashboards/{id}", Access.PUBLISHED,
                 test -> Sample.get("", id(test.createDashboard(true)))),
         GET_DASHBOARD_CHART_DATA("POST /api/dashboards/{id}/charts/{chartId}/data", Access.PUBLISHED, test -> {
+            JsonNode dashboard = test.createDashboard(true);
+            return Sample.with(NO_FILTER_VALUES, id(dashboard), chartOf(dashboard));
+        }),
+        EXPORT_DASHBOARD_CHART("POST /api/dashboards/{id}/charts/{chartId}/export", Access.PUBLISHED, test -> {
             JsonNode dashboard = test.createDashboard(true);
             return Sample.with(NO_FILTER_VALUES, id(dashboard), chartOf(dashboard));
         }),
@@ -419,7 +422,7 @@ class DatasourceAccessCoverageIT {
             }
             case PUBLISHED -> {
                 assertThat(without.statusCode()).as(without.body()).isEqualTo(200);
-                if (checked == Checked.EXPORT_CHART) {
+                if (checked == Checked.EXPORT_CHART || checked == Checked.EXPORT_DASHBOARD_CHART) {
                     assertThat(without.body()).startsWith("PK");
                     assertThat(with.body()).startsWith("PK");
                 } else {

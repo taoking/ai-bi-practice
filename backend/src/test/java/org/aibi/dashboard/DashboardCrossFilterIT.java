@@ -2,6 +2,7 @@ package org.aibi.dashboard;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -15,11 +16,14 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.aibi.TestcontainersConfig;
+import org.aibi.chart.api.ChartFile;
 import org.aibi.common.crypto.CredentialCipher;
+import org.aibi.datasource.SampleMariaDb;
 import org.aibi.datasource.metadata.MetadataSyncService;
 import org.aibi.support.ApiClient;
 import org.aibi.support.SampleMysql;
 import org.aibi.support.SamplePg;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -36,7 +40,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Cross filtering over HTTP (PRD US-64, CR-006 §3.4, §3.5, 架构 §2.6.6): results on PostgreSQL and MySQL against
+ * Cross filtering over HTTP (PRD US-64, CR-006 §3.4, §3.5, 架构 §2.6.6): results on PostgreSQL, MySQL and MariaDB against
  * {@code sample-data/expected/expected.json}, "view SQL" for the same request, saving the configuration, {@code stale}
  * when the chart's owner changes it, dashboards stored before v1.3, and everything a VIEWER must not get by sending.
  * The dashboard and its charts belong to different EDITORs.
@@ -54,7 +58,7 @@ class DashboardCrossFilterIT {
     private static final String USER_PASSWORD = "Pass-word-1";
 
     enum Db {
-        PG, MYSQL
+        PG, MYSQL, MARIADB
     }
 
     record Dataset(long id, Map<String, Long> fields) {
@@ -112,7 +116,16 @@ class DashboardCrossFilterIT {
     @ParameterizedTest
     @EnumSource(Db.class)
     void aClickFiltersTheOtherChartsLikeTheExpectedData(Db db) throws Exception {
-        Dataset orders = db == Db.PG ? pgOrders : mysqlOrders;
+        Dataset orders = switch (db) {
+            case PG -> pgOrders;
+            case MYSQL -> mysqlOrders;
+            case MARIADB -> {
+                var maria = SampleMariaDb.reader();
+                long source = saveDatasource("MARIADB", maria.host(), maria.port(), maria.username(), maria.password());
+                sync.sync(source);
+                yield createDataset(source, "sales_orders");
+            }
+        };
         long region = orders.field("region");
         long month = orders.field("order_date");
         long byRegion = createChart(bar(orders, field(region)));
@@ -172,6 +185,8 @@ class DashboardCrossFilterIT {
                 "filterValues", List.of(Map.of("filterId", "f-region", "values", List.of("华东"))));
         assertThat(ok(viewer.send(post(path(dashboard, totals, "data"), filterAndClick))).get("rows"))
                 .isEqualTo(both.get("rows"));
+
+        assertExport(dashboard, totals, filterAndClick, both, orders.id(), List.of("f-region"), List.of(byMonth), 0);
 
         // "View SQL" shows the same conditions, for every statement of a pivot table.
         JsonNode sql = ok(dashboardOwner.send(post(path(dashboard, totals, "sql"), filterAndClick)));
@@ -300,6 +315,9 @@ class DashboardCrossFilterIT {
         assertThat(saved.at("/layout/0/crossFilter/stale").asBoolean()).isTrue();
         assertIgnored(dashboard, target, all, newField);
 
+        assertExport(dashboard, target, Map.of("crossFilters", List.of(oldField)), all, pgOrders.id(),
+                List.of(), List.of(), 1);
+
         // Saving what the chart offers now enables it again, for the new field only.
         Object current = List.of(enabled(source, List.of(field(city), field(date, "MONTH"))), item(target));
         assertThat(ok(save(dashboard, current, 1)).at("/layout/0/crossFilter/stale").asBoolean()).isFalse();
@@ -394,6 +412,40 @@ class DashboardCrossFilterIT {
     // ---- assertions ----------------------------------------------------------------------------
 
     /** The first row is orders, quantity and amount of {@link #chart}'s measures. */
+    private void assertExport(long dashboard, long chart, Object body, JsonNode data, long dataset,
+            List<String> filters, List<Long> sources, int ignored) throws Exception {
+        HttpResponse<byte[]> response = viewer.send(post(path(dashboard, chart, "export"), body),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Content-Type")).contains(ChartFile.XLSX);
+        assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
+        assertThat(response.headers().firstValue("Content-Disposition").orElseThrow())
+                .contains("filename=", "filename*=UTF-8''", ".xlsx");
+        try (var workbook = new XSSFWorkbook(new ByteArrayInputStream(response.body()))) {
+            var sheet = workbook.getSheetAt(0);
+            for (int c = 0; c < 3; c++) {
+                assertThat(sheet.getRow(1).getCell(c).getNumericCellValue()).isEqualTo(data.at("/rows/0/" + c).asDouble());
+            }
+            assertThat(sheet.getRow(3).getCell(0).getStringCellValue()).startsWith("取数时间：");
+            assertThat(sheet.getLastRowNum()).isEqualTo(ignored == 0 ? 3 : 4);
+            if (ignored != 0) {
+                assertThat(sheet.getRow(4).getCell(0).getStringCellValue())
+                        .isEqualTo("有 " + ignored + " 个筛选或联动条件没有生效，仪表盘的配置可能已变化");
+            }
+        }
+        String row = jdbc.sql("""
+                SELECT to_jsonb(a)::text FROM audit_log a
+                WHERE request_id = ? AND action = 'CHART_EXPORTED' AND target_type = 'CHART'
+                    AND target_id = ? AND actor_role = 'VIEWER'
+                """).params(response.headers().firstValue("X-Request-Id").orElseThrow(), chart).query(String.class).single();
+        assertThat(row).doesNotContain("华东", "2026-03-01");
+        String name = jdbc.sql("SELECT name FROM dashboard WHERE id = ?").param(dashboard).query(String.class).single();
+        assertThat(JSON.readTree(row).get("details")).isEqualTo(JSON.readTree(JSON.writeValueAsString(Map.of(
+                "chartType", "TABLE", "datasetId", dataset, "rowCount", 1, "columnCount", 3,
+                "fileBytes", response.body().length, "truncated", false, "dashboardId", dashboard, "dashboardName", name,
+                "filterIds", filters, "crossFilterChartIds", sources))));
+    }
+
     private static void assertTotals(JsonNode result, JsonNode expected) {
         assertThat(result.get("rows")).hasSize(1);
         assertThat(result.at("/rows/0/0").asLong()).isEqualTo(expected.get("orders").asLong());

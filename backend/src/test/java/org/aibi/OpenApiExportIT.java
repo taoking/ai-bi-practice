@@ -144,6 +144,9 @@ class OpenApiExportIT {
         JsonNode chartFile = api.at("/paths/~1api~1charts~1{id}~1export/post/responses/200/content");
         assertThat(chartFile.propertyNames()).containsExactly(XLSX);
         assertThat(chartFile.get(XLSX).at("/schema/format").asString()).isEqualTo("binary");
+        JsonNode cardFile = api.at("/paths/~1api~1dashboards~1{id}~1charts~1{chartId}~1export/post/responses/200/content");
+        assertThat(cardFile.propertyNames()).containsExactly(XLSX);
+        assertThat(cardFile.get(XLSX).at("/schema/format").asString()).isEqualTo("binary");
         JsonNode exportedFile = api.at("/paths/~1api~1reports~1{id}~1export/post/responses/200/content");
         assertThat(exportedFile.propertyNames()).containsExactly(XLSX);
         assertThat(exportedFile.get(XLSX).at("/schema/format").asString()).isEqualTo("binary");
@@ -159,7 +162,7 @@ class OpenApiExportIT {
                 }
             }
         }
-        assertThat(operationCount).isEqualTo(66);
+        assertThat(operationCount).isEqualTo(67);
         for (Class<?> rows : List.of(QueryResult.class, PivotTotals.class)) {
             JsonNode cell = api.at("/components/schemas/" + rows.getName() + "/properties/rows/items/items/type");
             assertThat(cell.isArray()).as("%s cell type: %s", rows.getSimpleName(), cell).isTrue();

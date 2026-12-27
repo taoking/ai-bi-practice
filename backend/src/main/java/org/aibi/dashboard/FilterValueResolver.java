@@ -42,12 +42,14 @@ class FilterValueResolver {
      * Resolved filters ready to execute.
      *
      * @param extraFilters             filters applying to the chart, to AND into its query
+     * @param appliedFilterIds         IDs of conditions added to the query (excluding empty ranges)
      * @param ignoredFilterIds         dashboard filter IDs sent in the request that do not apply to the chart
      * @param singleValueOriginalIndex maps {@code requestIndex} → original index inside {@code values} when a single
      *                                 bound was extracted from position 1 (e.g. {@code DATE_RANGE [null, end]} → LTE)
      */
     record Resolved(
             List<ExtraFilter> extraFilters,
+            List<String> appliedFilterIds,
             List<String> ignoredFilterIds,
             Map<Integer, Integer> singleValueOriginalIndex) {
     }
@@ -55,7 +57,7 @@ class FilterValueResolver {
     Resolved resolve(Dashboard dashboard, ChartSnapshot chart, List<DashboardRequests.FilterValueInput> inputs) {
         List<DashboardRequests.FilterValueInput> list = inputs == null ? List.of() : inputs;
         if (list.isEmpty()) {
-            return new Resolved(List.of(), List.of(), Map.of());
+            return new Resolved(List.of(), List.of(), List.of(), Map.of());
         }
 
         Map<String, DashboardFilter> filtersById = new HashMap<>();
@@ -65,6 +67,7 @@ class FilterValueResolver {
 
         Set<String> seenFilterIds = new HashSet<>();
         List<ExtraFilter> extraFilters = new ArrayList<>();
+        List<String> applied = new ArrayList<>();
         List<String> ignoredFilterIds = new ArrayList<>();
         Map<Integer, Integer> singleValueOriginalIndex = new HashMap<>();
 
@@ -90,17 +93,16 @@ class FilterValueResolver {
                 continue;
             }
 
-            if (filter.type() == DashboardFilterType.SELECT) {
-                extraFilters.add(toSelectExtraFilter(i, filter, values));
-            } else {
-                ExtraFilter dateFilter = toDateRangeExtraFilter(i, filter, values, singleValueOriginalIndex);
-                if (dateFilter != null) {
-                    extraFilters.add(dateFilter);
-                }
+            ExtraFilter condition = filter.type() == DashboardFilterType.SELECT
+                    ? toSelectExtraFilter(i, filter, values)
+                    : toDateRangeExtraFilter(i, filter, values, singleValueOriginalIndex);
+            if (condition != null) {
+                extraFilters.add(condition);
+                applied.add(filterId);
             }
         }
 
-        return new Resolved(List.copyOf(extraFilters), List.copyOf(ignoredFilterIds),
+        return new Resolved(List.copyOf(extraFilters), List.copyOf(applied), List.copyOf(ignoredFilterIds),
                 Map.copyOf(singleValueOriginalIndex));
     }
 

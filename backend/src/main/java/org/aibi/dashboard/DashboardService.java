@@ -12,6 +12,8 @@ import java.util.Objects;
 import java.util.Set;
 
 import org.aibi.chart.api.ChartDirectory;
+import org.aibi.chart.api.ChartFile;
+import org.aibi.chart.api.ChartFiles;
 import org.aibi.chart.api.ChartSnapshot;
 import org.aibi.chart.api.ChartSummary;
 import org.aibi.common.audit.AuditAction;
@@ -46,6 +48,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Dashboard CRUD, chart data execution with global and cross filters, its SQL, and filter candidate value enumeration
@@ -85,12 +88,14 @@ public class DashboardService {
     private final OwnershipGuard ownership;
     private final Clock clock;
     private final AuditRecorder audit;
+    private final ChartFiles files;
+    private final TransactionTemplate transactions;
 
     DashboardService(DashboardRepository repository, DashboardQueries queries, DashboardUsageWriter usageWriter,
             DashboardValidator validator, FilterValueResolver filterValueResolver,
             CrossFilterResolver crossFilterResolver, CrossFilterFields crossFilterFields, ChartDirectory charts,
             DatasetDirectory datasets, UserDirectory users, QueryService queryService, OwnershipGuard ownership, Clock clock,
-            AuditRecorder audit) {
+            AuditRecorder audit, ChartFiles files, TransactionTemplate transactions) {
         this.repository = repository;
         this.queries = queries;
         this.usageWriter = usageWriter;
@@ -105,6 +110,8 @@ public class DashboardService {
         this.ownership = ownership;
         this.clock = clock;
         this.audit = audit;
+        this.files = files;
+        this.transactions = transactions;
     }
 
     /**
@@ -238,8 +245,36 @@ public class DashboardService {
      */
     public QueryResult getChartData(long dashboardId, long chartId, DashboardRequests.ChartData request,
             CurrentUser reader) {
-        return withFilterValues(dashboardId, chartId, request, reader, (query, ctx, ignoredFilterIds, ignoredChartIds) ->
-                queryService.run(query, ctx).withIgnored(ignoredFilterIds, ignoredChartIds));
+        return withFilterValues(dashboardId, chartId, request, reader, QueryEntry.DASHBOARD_CHART_DATA,
+                (query, ctx, card) -> queryService.run(query, ctx)
+                        .withIgnored(card.filters().ignoredFilterIds(), card.cross().ignoredChartIds()));
+    }
+
+    /** Only the audit needs a metadata transaction. Its commit must succeed before delivery. */
+    public ChartFile exportChart(long dashboardId, long chartId, DashboardRequests.ChartData request,
+            CurrentUser reader) {
+        Instant fetchedAt = clock.instant();
+        return withFilterValues(dashboardId, chartId, request, reader, QueryEntry.DASHBOARD_CHART_EXPORT,
+                (query, ctx, card) -> {
+                    QueryResult result = queryService.run(query, ctx);
+                    int ignored = card.filters().ignoredFilterIds().size() + card.cross().ignoredChartIds().size();
+                    List<String> notes = ignored == 0 ? List.of()
+                            : List.of("有 " + ignored + " 个筛选或联动条件没有生效，仪表盘的配置可能已变化");
+                    ChartFile file = files.write(card.chart(), result, fetchedAt, notes);
+                    transactions.executeWithoutResult(status -> recordExport(card, result, file));
+                    return file;
+                });
+    }
+
+    private void recordExport(Card card, QueryResult result, ChartFile file) {
+        ChartSnapshot chart = card.chart();
+        audit.record(AuditEvent.of(AuditAction.CHART_EXPORTED, AuditTargetType.CHART, chart.id(), chart.name(),
+                Map.of("chartType", chart.chartType().name(), "datasetId", chart.datasetId(),
+                        "rowCount", file.rowCount(), "columnCount", file.columnCount(),
+                        "truncated", result.truncated(), "fileBytes", file.content().length,
+                        "dashboardId", card.dashboard().id(), "dashboardName", card.dashboard().name(),
+                        "filterIds", card.filters().appliedFilterIds().stream().sorted().toList(),
+                        "crossFilterChartIds", card.cross().appliedChartIds().stream().sorted().toList())));
     }
 
     /**
@@ -249,8 +284,9 @@ public class DashboardService {
      */
     public GeneratedSql getChartSql(long dashboardId, long chartId, DashboardRequests.ChartData request,
             CurrentUser reader) {
-        return withFilterValues(dashboardId, chartId, request, reader, (query, ctx, ignoredFilterIds, ignoredChartIds) ->
-                queryService.generateSql(query, ctx).withIgnored(ignoredFilterIds, ignoredChartIds));
+        return withFilterValues(dashboardId, chartId, request, reader, QueryEntry.DASHBOARD_CHART_DATA,
+                (query, ctx, card) -> queryService.generateSql(query, ctx)
+                        .withIgnored(card.filters().ignoredFilterIds(), card.cross().ignoredChartIds()));
     }
 
     /**
@@ -276,16 +312,20 @@ public class DashboardService {
 
     // ---- helpers ---------------------------------------------------------------------------------
 
+    private record Card(Dashboard dashboard, ChartSnapshot chart, FilterValueResolver.Resolved filters,
+            CrossFilterResolver.Resolved cross) {
+    }
+
     /** What to do with the query of a chart on a dashboard once filter values and cross filters are merged into it. */
     @FunctionalInterface
     private interface FilteredChartCall<T> {
 
-        T apply(ChartQuery query, QueryContext ctx, List<String> ignoredFilterIds, List<Long> ignoredChartIds);
+        T apply(ChartQuery query, QueryContext ctx, Card card);
     }
 
-    /** Shared by chart data and "view SQL", so that the SQL shown is the SQL executed. */
+    /** Shared by data, export and "view SQL" to keep the applied conditions identical. */
     private <T> T withFilterValues(long dashboardId, long chartId, DashboardRequests.ChartData request,
-            CurrentUser reader, FilteredChartCall<T> call) {
+            CurrentUser reader, QueryEntry entry, FilteredChartCall<T> call) {
         Dashboard dashboard = load(dashboardId);
         if (!queries.containsChart(dashboardId, chartId)) {
             throw chartNotFound();
@@ -298,9 +338,11 @@ public class DashboardService {
         List<ExtraFilter> extraFilters = new ArrayList<>(resolved.extraFilters());
         extraFilters.addAll(crossFilters.extraFilters());
         try {
-            return call.apply(ChartQuery.dashboardData(chart.spec(), extraFilters),
-                    new QueryContext(reader.id(), reader.role(), QueryEntry.DASHBOARD_CHART_DATA, chartId, dashboardId),
-                    resolved.ignoredFilterIds(), crossFilters.ignoredChartIds());
+            ChartQuery query = entry == QueryEntry.DASHBOARD_CHART_EXPORT
+                    ? ChartQuery.dashboardExport(chart.spec(), extraFilters)
+                    : ChartQuery.dashboardData(chart.spec(), extraFilters);
+            return call.apply(query, new QueryContext(reader.id(), reader.role(), query.entry(), chartId, dashboardId),
+                    new Card(dashboard, chart, resolved, crossFilters));
         } catch (ExtraFilterException e) {
             throw CrossFilterResolver.isCrossFilter(e)
                     ? crossFilterResolver.translate(e, crossFilters)
