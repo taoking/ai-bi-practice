@@ -2271,6 +2271,22 @@ describe('ReportEditorView: page settings (#611)', () => {
     expect(wrapper.find('[data-test="page-header-auto"]').exists()).toBe(true)
   })
 
+  it('a row inserted between 10 header rows makes 11, which is said at once and in the panel', async () => {
+    const detail = withPage({ headerRows: { mode: 'ROWS', from: 1, to: 10 } })
+    detail.template = { ...detail.template, rowCount: 12, cells: detail.template.cells.slice(0, 1) }
+    api.getReportTemplate.mockResolvedValue(detail)
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('td[data-coord="A5"]').trigger('click')
+    await wrapper.get('[data-test="insert-row-above"]').trigger('click')
+    await flushPromises()
+    expect(uiMock.warning).toHaveBeenCalledTimes(1)
+    expect(uiMock.warning).toHaveBeenCalledWith(expect.stringMatching(/超过了 10 行.*「页面设置」/))
+    expect(wrapper.get('[data-test="page-header-problem"]').text()).toContain('现在是 11 行')
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(savedPage()).toEqual({ headerRows: { mode: 'ROWS', from: 1, to: 11 } })
+  })
+
   it.each([null, 'A4', { paper: 'B5', margins: 'wide', headerRows: 3 }])('opens page settings it does not know read-only: %j', async (page) => {
     api.getReportTemplate.mockResolvedValue(withPage(page))
     await mountRoute('/reports/21/edit')

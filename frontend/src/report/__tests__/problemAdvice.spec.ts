@@ -47,6 +47,10 @@ function parseDataInvalidReasonsFromOpenApi(): string[] {
 }
 
 describe('report/problemAdvice.ts parity with openapi.yaml', () => {
+  it('sends the user to the page settings too when the structure is wrong (#611)', () => {
+    expect(getInvalidReasonAdvice('INVALID_STRUCTURE').advice).toContain('「页面设置」')
+  })
+
   it('provides Chinese label and actionable advice for every ReportInvalidReason in openapi.yaml', () => {
     const contractReasons = parseReportInvalidReasonsFromOpenApi()
     expect(contractReasons.length).toBeGreaterThanOrEqual(44)

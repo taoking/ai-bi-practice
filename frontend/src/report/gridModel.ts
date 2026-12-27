@@ -22,7 +22,7 @@ import type {
 import { charCount } from '../views/datasources/validation'
 import { SUPPORTED_TEMPLATE_VERSION } from './compatibility'
 import { formulaReferences, replaceReferences, stripFormula } from './formula/parser'
-import { DEFAULT_PAGE, MARGIN_SIDES } from './pageLimits'
+import { DEFAULT_PAGE, MARGIN_SIDES, MAX_HEADER_ROWS } from './pageLimits'
 import { DEFAULT_DECIMAL_PLACES, DEFAULT_PERCENT_PLACES } from './styleLimits'
 import { formatTextParts, textPartsOf } from './textParts'
 
@@ -81,8 +81,11 @@ export interface GridMutationResult {
   selection: CellCoord
   /** Surviving cells whose `leftParent` or `upParent` fell back to `AUTO` because their parent cell was deleted. */
   resetParents: ParentResetNotice[]
-  /** All rows of `page.headerRows` were deleted, it fell back to `AUTO`. */
-  headerRowsReset?: true
+  /**
+   * What happened to `page.headerRows`, to be said: `reset`, all of its rows were deleted and it fell back to `AUTO`;
+   * `too-many`, a row inserted between them made them more than can be repeated.
+   */
+  headerRowsChange?: 'reset' | 'too-many'
   /** Present when the operation could not be applied (e.g. grid size or cell count limit). */
   blockedReason?: string
 }
@@ -257,26 +260,32 @@ function removeLine(cell: ReportCell, key: 'row' | 'column', at: number): Report
   return key === 'row' ? withSpans(cell, rows - 1, columns) : withSpans(cell, rows, columns - 1)
 }
 
-/** The header rows of the page settings move and grow with a new empty row `at`, like a merged cell. */
-function insertHeaderRow(template: ReportTemplate, at: number): void {
+/**
+ * The header rows of the page settings move and grow with a new empty row `at`, like a merged cell. Never cut off
+ * when they get too many: which ones to leave out is for the user to say.
+ */
+function insertHeaderRow(template: ReportTemplate, at: number): Pick<GridMutationResult, 'headerRowsChange'> {
   const rows = template.page?.headerRows
-  if (rows?.from === undefined || rows.to === undefined) return
+  if (rows?.from === undefined || rows.to === undefined) return {}
+  const before = rows.to - rows.from + 1
   if (rows.from >= at) rows.from += 1
   if (rows.to >= at) rows.to += 1
+  const after = rows.to - rows.from + 1
+  return before <= MAX_HEADER_ROWS && after > MAX_HEADER_ROWS ? { headerRowsChange: 'too-many' } : {}
 }
 
-/** Without the row `at`. Whether there are none left, so that they are found automatically again. */
-function removeHeaderRow(template: ReportTemplate, at: number): boolean {
+/** Without the row `at`. When there are none left, they are found automatically again. */
+function removeHeaderRow(template: ReportTemplate, at: number): Pick<GridMutationResult, 'headerRowsChange'> {
   const { page } = template
   const rows = page?.headerRows
-  if (rows?.from === undefined || rows.to === undefined) return false
+  if (rows?.from === undefined || rows.to === undefined) return {}
   if (rows.from === at && rows.to === at) {
     setPage(template, { ...page, headerRows: { mode: 'AUTO' } })
-    return true
+    return { headerRowsChange: 'reset' }
   }
   if (rows.from > at) rows.from -= 1
   if (rows.to >= at) rows.to -= 1
-  return false
+  return {}
 }
 
 export function findCellAt(template: ReportTemplate, row: number, column: number): ReportCell | undefined {
@@ -521,11 +530,12 @@ export function insertRowAbove(
   next.cells = sortCellsByPosition(
     next.cells.map((c) => insertLine(c, 'row', target)),
   )
-  insertHeaderRow(next, target)
+  const headerRows = insertHeaderRow(next, target)
   return {
     template: next,
     selection: { row: target, column: clamp(selection.column, MIN_COLUMNS, next.columnCount) },
     resetParents: [],
+    ...headerRows,
   }
 }
 
@@ -549,11 +559,12 @@ export function insertRowBelow(
   next.cells = sortCellsByPosition(
     next.cells.map((c) => insertLine(c, 'row', target + 1)),
   )
-  insertHeaderRow(next, target + 1)
+  const headerRows = insertHeaderRow(next, target + 1)
   return {
     template: next,
     selection: { row: target + 1, column: clamp(selection.column, MIN_COLUMNS, next.columnCount) },
     resetParents: [],
+    ...headerRows,
   }
 }
 
@@ -586,7 +597,7 @@ export function deleteRow(
   const { cells, resetParents } = resetDanglingParents(surviving, removedById)
   next.rowCount -= 1
   next.cells = sortCellsByPosition(cells)
-  const headerRowsReset = removeHeaderRow(next, target)
+  const headerRows = removeHeaderRow(next, target)
   return {
     template: next,
     selection: {
@@ -594,7 +605,7 @@ export function deleteRow(
       column: clamp(selection.column, MIN_COLUMNS, next.columnCount),
     },
     resetParents,
-    ...(headerRowsReset ? { headerRowsReset } : {}),
+    ...headerRows,
   }
 }
 

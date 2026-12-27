@@ -88,6 +88,7 @@ import type { ReportParameterValue } from '../../report/parameterValues'
 import { linkReviewLines, linksToReview, type LinkToReview } from '../../report/linkReview'
 import { lostLinks, lostLinksText, withoutLinks } from '../../report/lostLinks'
 import { lostReferences, lostReferencesText } from '../../report/lostReferences'
+import { MAX_HEADER_ROWS } from '../../report/pageLimits'
 import { updatePage } from '../../report/pageOps'
 import { analyzeTemplateParents } from '../../report/parents'
 import { getProblemAdvice, type ReportReasonAdvice } from '../../report/problemAdvice'
@@ -833,6 +834,11 @@ async function applyMutation(
   return true
 }
 
+const HEADER_ROWS_MESSAGES: Readonly<Record<NonNullable<GridMutationResult['headerRowsChange']>, string>> = {
+  reset: '指定的重复表头行已全部删除，已改回自动',
+  'too-many': `每页重复的表头行超过了 ${MAX_HEADER_ROWS} 行，不能保存。请在右侧「页面设置」里减少行数，或改成自动、不重复`,
+}
+
 function commitMutation(result: GridMutationResult, keepRange: boolean): void {
   reviewLinks.value = linksToReview(reviewLinks.value, template.value, result.template)
   template.value = result.template
@@ -845,7 +851,7 @@ function commitMutation(result: GridMutationResult, keepRange: boolean): void {
   if (result.resetParents.length > 0) {
     parentResetNotice.value = formatParentResetMessage(result.resetParents)
   }
-  if (result.headerRowsReset) ElMessage.warning('指定的重复表头行已全部删除，已改回自动')
+  if (result.headerRowsChange) ElMessage.warning(HEADER_ROWS_MESSAGES[result.headerRowsChange])
 }
 
 /** The source panel asks before it removes cells. */

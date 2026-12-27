@@ -124,6 +124,17 @@ describe('header rows when rows are added and deleted', () => {
     expect(headerRows(insertRowBelow(template(rows(2, 4)), 1, at).template)).toEqual([3, 5])
   })
 
+  it('more than can be repeated: says so once, and cuts nothing off', () => {
+    const ten = template(rows(2, 11))
+    for (const result of [insertRowAbove(ten, 5, at), insertRowBelow(ten, 5, at)]) {
+      expect(headerRows(result.template)).toEqual([2, 12])
+      expect(result.headerRowsChange).toBe('too-many')
+      expect(insertRowAbove(result.template, 5, at).headerRowsChange).toBeUndefined()
+    }
+    expect(insertRowAbove(ten, 1, at).headerRowsChange).toBeUndefined()
+    expect(insertRowAbove(template(rows(2, 10)), 5, at).headerRowsChange).toBeUndefined()
+  })
+
   it.each([
     [1, [1, 3]],
     [2, [2, 3]],
@@ -132,14 +143,14 @@ describe('header rows when rows are added and deleted', () => {
   ])('row %i deleted makes 2～4 to %j', (row, expected) => {
     const result = deleteRow(template(rows(2, 4)), row, at)
     expect(headerRows(result.template)).toEqual(expected)
-    expect(result.headerRowsReset).toBeUndefined()
+    expect(result.headerRowsChange).toBeUndefined()
   })
 
   it('goes back to automatic when the last one is deleted, and keeps the rest', () => {
     const before = template({ page: { paper: 'A3', ...rows(2, 2).page } })
     const result = deleteRow(before, 2, at)
     expect(result.template.page).toEqual({ paper: 'A3' })
-    expect(result.headerRowsReset).toBe(true)
+    expect(result.headerRowsChange).toBe('reset')
     expect(before.page).toEqual({ paper: 'A3', ...rows(2, 2).page })
     expect(deleteRow(template(rows(2, 2)), 2, at).template).not.toHaveProperty('page')
   })
