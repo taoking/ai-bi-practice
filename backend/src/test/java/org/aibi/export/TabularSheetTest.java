@@ -106,4 +106,57 @@ class TabularSheetTest {
         assertThat(sheet.merges()).isEmpty();
         assertThat(sheet.footerLines()).isEmpty();
     }
+
+    @Test
+    void cellStyleChecksFontSizeAndColors() {
+        for (int size : new int[] {0, -1, 410}) {
+            assertThatThrownBy(() -> style(size, null, null)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("fontSizePt");
+        }
+        for (String bad : List.of("", "red", "112233", "#12345", "#1234567", "#12345G", "#112233\n", "＃112233")) {
+            assertThatThrownBy(() -> style(null, bad, null)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("color");
+            assertThatThrownBy(() -> style(null, null, bad)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("backgroundColor");
+            assertThatThrownBy(() -> new TabularBorder(TabularBorder.Line.THIN, bad))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("border color");
+        }
+        assertThatThrownBy(() -> new TabularBorder(null, null)).isInstanceOf(NullPointerException.class);
+        assertThat(style(null, "#abcdef", "#FEDCBA")).isEqualTo(style(null, "#ABCDEF", "#fedcba"));
+        assertThat(new TabularBorder(TabularBorder.Line.THIN, null).color()).isEqualTo("#000000");
+    }
+
+    @Test
+    void bordersWithoutAnyLineAreTheSameAsNone() {
+        assertThat(new TabularCellStyle(DataType.STRING, null, null, null, false, false, null, null, null,
+                new TabularBorders(null, null, null, null))).isEqualTo(TabularCellStyle.DEFAULT_STRING);
+    }
+
+    @Test
+    void pageChecksMarginsAndHeaderRows() {
+        assertThatThrownBy(() -> page(0, 1, 1, 1, null, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> page(1, 0, 1, 1, null, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> page(1, 1, 0, 1, null, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> page(1, 1, 1, -1, null, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> page(1, 1, 1, 1, 1, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> page(1, 1, 1, 1, null, 1)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> page(1, 1, 1, 1, 0, 1)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> page(1, 1, 1, 1, 3, 2)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new TabularPage(null, true, 1, 1, 1, 1, null, null, true))
+                .isInstanceOf(NullPointerException.class);
+
+        TabularPage lastRow = page(1, 1, 1, 1, 2, 2);
+        assertThat(new TabularSheet("s", 2, 1, null, null, null, null, lastRow).page()).isEqualTo(lastRow);
+        assertThatThrownBy(() -> new TabularSheet("s", 1, 1, null, null, null, null, lastRow))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("header rows");
+    }
+
+    private static TabularCellStyle style(Integer fontSizePt, String color, String backgroundColor) {
+        return new TabularCellStyle(DataType.STRING, null, null, null, false, false, fontSizePt, color,
+                backgroundColor, null);
+    }
+
+    private static TabularPage page(int top, int right, int bottom, int left, Integer first, Integer last) {
+        return new TabularPage(TabularPage.Paper.A4, true, top, right, bottom, left, first, last, true);
+    }
 }
