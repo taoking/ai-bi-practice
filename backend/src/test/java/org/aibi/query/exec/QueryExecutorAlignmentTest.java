@@ -2,8 +2,10 @@ package org.aibi.query.exec;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -17,13 +19,16 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
+import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.datasource.api.DatasourceHandle;
 import org.aibi.datasource.pool.DatasourcePoolRegistry;
 import org.aibi.query.ir.ColumnRef;
@@ -77,6 +82,15 @@ class QueryExecutorAlignmentTest {
         Duration timeout = TIMEOUT;
         SQLException alignmentFailure;
         long alignmentMillis;
+        /** Everything sent on the connection, statements of reports by their names. */
+        final List<String> sent = new ArrayList<>();
+        /** By what is in {@link #sent}. */
+        final Map<String, SQLException> failures = new HashMap<>();
+        /** What each check of the rules returns for the two sources; the last one again for more. */
+        List<List<String>> rules = List.of(List.of("same", "same"));
+        /** What {@link SessionCollation#REPLACEABLE} returns. */
+        String replaceable = "utf8mb4_0900_ai_ci";
+        final DatasourcePoolRegistry pools = mock(DatasourcePoolRegistry.class);
 
         FakeSources(DatasourceHandle handle, Role role, Source owner, Source other, Source linked) throws SQLException {
             this(handle, List.of(role, role, role), List.of(owner, other, linked));
@@ -102,29 +116,50 @@ class QueryExecutorAlignmentTest {
             alignment = new KeyAlignment("x", SortKey.Direction.ASC, List.of(members.get(0), members.get(2)));
 
             when(connection.getAutoCommit()).thenReturn(false);
-            when(connection.createStatement()).thenReturn(mock(Statement.class));
+            Statement session = mock(Statement.class);
+            when(session.execute(anyString())).thenAnswer(call -> sent.add(call.getArgument(0)));
+            when(connection.createStatement()).thenReturn(session);
+            doAnswer(call -> sent.add("rollback")).when(connection).rollback();
+            doAnswer(call -> sent.add("abort")).when(connection).abort(any());
             when(connection.prepareStatement(anyString())).thenAnswer(call -> prepare(call.getArgument(0)));
         }
 
+        private int checks;
+
         private static String nameOf(String sql) {
-            return sql.startsWith("level of ") ? sql : sql.contains("local_no") ? "alignment" : "rules";
+            return !sql.contains("local_no") && !sql.contains("key_no") ? sql : sql.contains("local_no") ? "alignment" : "rules";
         }
 
         /** The columns of a level are the group, its number and the measure. */
         private PreparedStatement prepare(String sql) throws SQLException {
             String name = nameOf(sql);
+            if (name.equals("rules")) {
+                checks++;
+            }
+            List<String> checked = rules.get(Math.clamp(checks - 1, 0, rules.size() - 1));
             int[] row = {-1};
             ResultSetMetaData meta = mock(ResultSetMetaData.class);
             when(meta.getColumnCount()).thenReturn(name.equals("rules") ? 2 : 3);
             ResultSet rs = mock(ResultSet.class);
             when(rs.getMetaData()).thenReturn(meta);
             when(rs.next()).thenAnswer(call -> ++row[0] < (name.startsWith("level") ? 1 : 2));
-            when(rs.getString(anyInt())).thenReturn("east");
+            when(rs.getString(anyInt())).thenAnswer(call -> switch (name) {
+                case "rules" -> checked.get(row[0]);
+                case SessionCollation.REPLACEABLE -> replaceable;
+                default -> "east";
+            });
             // In the alignment the first column is the position of the source.
             when(rs.getObject(anyInt())).thenAnswer(
                     call -> name.equals("alignment") && call.<Integer>getArgument(0) == 1 ? (long) row[0] : 1L);
             PreparedStatement statement = mock(PreparedStatement.class);
+            String[] bound = {""};
+            doAnswer(call -> bound[0] = " <- " + call.getArgument(1)).when(statement).setString(anyInt(), anyString());
+            when(statement.execute()).thenAnswer(call -> {
+                sending(name + bound[0], name);
+                return false;
+            });
             when(statement.executeQuery()).thenAnswer(call -> {
+                sending(name, name);
                 if (name.equals("alignment")) {
                     Thread.sleep(alignmentMillis);
                     if (alignmentFailure != null) {
@@ -136,8 +171,20 @@ class QueryExecutorAlignmentTest {
             return statement;
         }
 
+        private void sending(String what, String name) throws SQLException {
+            sent.add(what);
+            if (failures.containsKey(name)) {
+                throw failures.get(name);
+            }
+        }
+
+        /** What was sent in the transaction, that is after the settings that every query makes. */
+        List<String> sentInTransaction() {
+            return sent.subList(sent.indexOf(handle.kind() == DatabaseKind.POSTGRESQL
+                    ? "SELECT set_config('TimeZone', ?, true) <- UTC" : "START TRANSACTION READ ONLY") + 1, sent.size());
+        }
+
         List<ReportRows> run() throws SQLException {
-            DatasourcePoolRegistry pools = mock(DatasourcePoolRegistry.class);
             when(pools.borrow(handle.id())).thenReturn(connection);
             return new QueryExecutor(pools, new JdbcResultMapper()).executeReport(handle, sources, List.of(alignment),
                     timeout, budget, new ReportProgress() {
@@ -221,6 +268,8 @@ class QueryExecutorAlignmentTest {
     /** The database may let it end late; nothing runs after it that would notice. */
     @Test
     void anAlignmentThatEndsTooLateTimesOut() throws SQLException {
+        // Loads the classes, so that the time is that of the statements.
+        new FakeSources(PG, Role.EDITOR, TABLE, TABLE, TABLE).run();
         FakeSources fake = new FakeSources(PG, Role.EDITOR, TABLE, TABLE, TABLE);
         fake.timeout = Duration.ofSeconds(1);
         fake.budget = new ReportTimeBudget(fake.timeout);
@@ -253,5 +302,160 @@ class QueryExecutorAlignmentTest {
         assertThat(e.code()).isEqualTo(ErrorCode.REPORT_DATA_INVALID);
         assertThat(e.details()).isEqualTo(new ReportKeyDetails(ReportKeyDetails.KEY_COLLATION_MISMATCH, "x", "s2"));
         assertThat(e.getCause()).isSameAs(conflict);
+    }
+
+    // ---- once more with the collation of the database (#600) ----------------------------------------------------------------
+
+    private static final List<String> LEVELS = List.of("level of 0", "level of 1", "level of 2");
+    private static final String RESTORE = SessionCollation.RESTORE + " <- utf8mb4_0900_ai_ci";
+    private static final List<String> DIFFERENT = List.of("utf8mb4_general_ci", "utf8mb4_0900_ai_ci");
+    private static final List<String> EQUAL = List.of("utf8mb4_general_ci", "utf8mb4_general_ci");
+
+    private static List<String> sent(Object... parts) {
+        return Stream.of(parts).flatMap(p -> p instanceof List<?> many ? many.stream() : Stream.of(p)).map(String.class::cast)
+                .toList();
+    }
+
+    private static FakeSources retried(DatasourceHandle handle) throws SQLException {
+        FakeSources fake = new FakeSources(handle, Role.ADMIN, TABLE, TABLE, TABLE);
+        fake.rules = List.of(DIFFERENT, EQUAL);
+        return fake;
+    }
+
+    private static ApiException failure(FakeSources fake) throws SQLException {
+        ApiException e = catchThrowableOfType(ApiException.class, fake::run);
+        assertThat(e).isNotNull();
+        verify(fake.connection, times(1)).close();
+        verify(fake.pools, times(1)).borrow(fake.handle.id());
+        return e;
+    }
+
+    private static void assertMismatch(ApiException e) {
+        assertThat(e.code()).isEqualTo(ErrorCode.REPORT_DATA_INVALID);
+        assertThat(e.details()).isEqualTo(new ReportKeyDetails(ReportKeyDetails.KEY_COLLATION_MISMATCH, "x", "s2"));
+    }
+
+    /** All that is sent, with the settings before the transaction: nothing may be added for a report that could be read. */
+    @Test
+    void aReportWhoseRulesAgreeSendsNothingElse() throws SQLException {
+        FakeSources mysql = new FakeSources(MYSQL, Role.EDITOR, TABLE, TABLE, TABLE);
+        mysql.run();
+        assertThat(mysql.sent).hasSize(10).startsWith(mysql.sent.getFirst(), "SET time_zone = ? <- +00:00",
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", "START TRANSACTION READ ONLY");
+        assertThat(mysql.sent.getFirst()).startsWith("SET SESSION max_execution_time = ");
+
+        for (DatasourceHandle handle : List.of(PG, MYSQL, MARIADB)) {
+            FakeSources fake = new FakeSources(handle, Role.EDITOR, TABLE, TABLE, TABLE);
+            fake.run();
+            assertThat(fake.sentInTransaction()).isEqualTo(sent("rules", LEVELS, "alignment", "rollback"));
+        }
+    }
+
+    @Test
+    void differentRulesAreCheckedOnceMoreWithTheCollationOfTheDatabase() throws SQLException {
+        for (DatasourceHandle handle : List.of(MYSQL, MARIADB)) {
+            FakeSources fake = retried(handle);
+
+            assertThat(fake.run()).hasSize(3);
+
+            assertThat(fake.sentInTransaction()).isEqualTo(sent("rules", SessionCollation.REPLACEABLE,
+                    SessionCollation.USE_DATABASE_DEFAULT, "rules", LEVELS, "alignment", RESTORE, "rollback"));
+            assertThat(fake.progress).containsExactly("0 [0, 2] rules", "0 [0, 2] rules", "0 [0] level of 0",
+                    "1 [1] level of 1", "2 [2] level of 2", "0 [0, 2] alignment");
+            verify(fake.pools, times(1)).borrow(handle.id());
+            verify(fake.connection, times(1)).close();
+        }
+    }
+
+    @Test
+    void rulesThatStillDifferAreAnErrorAsBefore() throws SQLException {
+        FakeSources fake = retried(MYSQL);
+        fake.rules = List.of(DIFFERENT);
+
+        assertMismatch(failure(fake));
+
+        assertThat(fake.sentInTransaction()).isEqualTo(sent("rules", SessionCollation.REPLACEABLE,
+                SessionCollation.USE_DATABASE_DEFAULT, "rules", RESTORE, "rollback"));
+    }
+
+    /** PostgreSQL; the database has the same collation or is not utf8mb4; it does not tell; it refuses. */
+    @Test
+    void theCollationStaysWhenThatOfTheDatabaseIsOfNoUse() throws SQLException {
+        FakeSources pg = retried(PG);
+        assertMismatch(failure(pg));
+        assertThat(pg.sentInTransaction()).containsExactly("rules", "rollback");
+
+        FakeSources same = retried(MYSQL);
+        same.replaceable = null;
+        assertMismatch(failure(same));
+        assertThat(same.sentInTransaction()).containsExactly("rules", SessionCollation.REPLACEABLE, "rollback");
+
+        FakeSources silent = retried(MARIADB);
+        silent.failures.put(SessionCollation.REPLACEABLE, new SQLException("unknown variable", "HY000", 1193));
+        assertMismatch(failure(silent));
+        assertThat(silent.sentInTransaction()).containsExactly("rules", SessionCollation.REPLACEABLE, "rollback");
+
+        FakeSources refused = retried(MYSQL);
+        refused.failures.put(SessionCollation.USE_DATABASE_DEFAULT, new SQLException("denied", "42000", 1227));
+        assertMismatch(failure(refused));
+        assertThat(refused.sentInTransaction()).containsExactly("rules", SessionCollation.REPLACEABLE,
+                SessionCollation.USE_DATABASE_DEFAULT, RESTORE, "rollback");
+    }
+
+    /** Whatever statement it is in: the report is refused for the reason it was refused for before. */
+    @Test
+    void aConflictOfTheOtherCollationIsReportedAsTheFirstMismatch() throws SQLException {
+        for (String statement : List.of("level of 1", "alignment")) {
+            FakeSources fake = retried(MARIADB);
+            fake.failures.put(statement, new SQLException("Illegal mix of collations", "HY000", 1267));
+
+            assertMismatch(failure(fake));
+
+            assertThat(fake.sentInTransaction()).endsWith(statement, RESTORE, "rollback");
+        }
+        // Without the other collation it is the error of the source.
+        FakeSources first = new FakeSources(MARIADB, Role.ADMIN, TABLE, TABLE, TABLE);
+        first.failures.put("level of 1", new SQLException("Illegal mix of collations", "HY000", 1267));
+        assertThat(failure(first).code()).isEqualTo(ErrorCode.QUERY_FAILED);
+    }
+
+    @Test
+    void theCollationIsRestoredAfterErrors() throws SQLException {
+        for (SQLException error : List.of(new SQLException("timeout", "HY000", 3024), new SQLException("broken", "HY000", 1105))) {
+            FakeSources fake = retried(MYSQL);
+            fake.failures.put("level of 1", error);
+
+            assertThat(failure(fake).code()).isEqualTo(error.getErrorCode() == 3024 ? ErrorCode.QUERY_TIMEOUT
+                    : ErrorCode.QUERY_FAILED);
+
+            assertThat(fake.sentInTransaction()).endsWith("level of 1", RESTORE, "rollback");
+        }
+    }
+
+    /** The time is that of the report, not a new one. */
+    @Test
+    void theRetryIsPartOfTheTimeOfTheReport() throws SQLException {
+        // Loads the classes, so that the time is that of the statements.
+        new FakeSources(PG, Role.EDITOR, TABLE, TABLE, TABLE).run();
+        FakeSources fake = retried(MYSQL);
+        fake.timeout = Duration.ofSeconds(1);
+        fake.budget = new ReportTimeBudget(fake.timeout);
+        fake.alignmentMillis = 1_000;
+
+        assertThat(failure(fake).code()).isEqualTo(ErrorCode.QUERY_TIMEOUT);
+
+        assertThat(fake.sentInTransaction()).endsWith("alignment", RESTORE, "rollback");
+        assertThat(fake.budget.remaining()).isZero();
+    }
+
+    /** Aborted before the rollback, whose failure makes the pool drop the connection. The report itself is complete. */
+    @Test
+    void aConnectionWhoseCollationCannotBeRestoredIsAborted() throws SQLException {
+        FakeSources fake = retried(MYSQL);
+        fake.failures.put(SessionCollation.RESTORE, new SQLException("gone", "08S01"));
+
+        assertThat(fake.run()).hasSize(3);
+
+        assertThat(fake.sentInTransaction()).endsWith("alignment", RESTORE, "abort", "rollback");
     }
 }
