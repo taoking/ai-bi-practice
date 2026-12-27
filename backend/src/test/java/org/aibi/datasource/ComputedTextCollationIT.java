@@ -410,6 +410,31 @@ class ComputedTextCollationIT {
         assertThat(chart("BAR", computedTexts(db), "", "").rows()).extracting(List::getFirst).contains("中文", "😀", "😡");
     }
 
+    /**
+     * A view keeps the collation of the session that created it, here the driver's, so its computed texts are grouped as
+     * before. A constant to compare them with has the one of the database, and neither wins over the other: an error, not
+     * another result. MySQL and MariaDB let {@code _bin} win, so there the filter tells upper from lower case.
+     */
+    @ParameterizedTest
+    @MethodSource("utf8mb4Databases")
+    void computedTextsOfAViewKeepTheirCollation(Db db) throws SQLException {
+        String driver = db.kind() == DatabaseKind.MYSQL ? "utf8mb4_0900_ai_ci" : "utf8mb4_uca1400_ai_ci";
+        asSuperuser(db.kind(), List.of("SET NAMES utf8mb4 COLLATE " + driver, "CREATE OR REPLACE VIEW " + db.name()
+                + ".v AS SELECT CASE WHEN amount < 4 THEN 'East' ELSE '其他' END AS k, grp, amount FROM " + db.name() + ".texts"));
+        long view = table(db, "v");
+
+        assertThat(chart("BAR", view, "", "").rows()).containsExactly(List.of("其他", 252L),
+                List.of("East", 3L));
+        if (db.collation().equals(driver) || db.collation().equals("utf8mb4_bin")) {
+            assertThat(filtered(view, "EQ", "East")).isEqualTo(3);
+            assertThat(filtered(view, "EQ", "east")).isEqualTo(db.collation().equals(driver) ? 3 : 0);
+        } else {
+            ApiException e = catchThrowableOfType(ApiException.class, () -> filtered(view, "EQ", "East"));
+            assertThat(e.code()).isEqualTo(ErrorCode.QUERY_FAILED);
+            assertThat(e.details()).hasFieldOrPropertyWithValue("dbCode", "1267");
+        }
+    }
+
     // ---- connections -----------------------------------------------------------------------------------------------------
 
     static List<String> read(Connection connection, String sql) throws SQLException {
