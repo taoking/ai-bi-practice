@@ -146,6 +146,16 @@
       "tree": "(+ 1 2)"
     },
     {
+      "expression": " \t\r\n{c-c3} + 1\n\r\t ",
+      "display": " \t\r\nC3 + 1\n\r\t ",
+      "tree": "(+ {c-c3} 1)"
+    },
+    {
+      "expression": "\"\u3000\u00a0\ufeff\"",
+      "display": "\"\u3000\u00a0\ufeff\"",
+      "tree": "\"\u3000\u00a0\ufeff\""
+    },
+    {
       "expression": "((((((((((((((((((((1))))))))))))))))))))",
       "display": "((((((((((((((((((((1))))))))))))))))))))",
       "tree": "1"
@@ -334,8 +344,48 @@
       "why": "501 个字符：文字里的 {c-a3} 不是引用，按实际的 6 个算，不按 5 个"
     },
     {
-      "expression": "1 + 2",
-      "why": "不换行空格不算空白"
+      "expression": "1\u00a0+ 2",
+      "why": "不换行空格（U+00A0）不算空白，写在中间"
+    },
+    {
+      "expression": "\u00a01 + 2",
+      "why": "不换行空格不算空白，写在开头"
+    },
+    {
+      "expression": "1 + 2\u00a0",
+      "why": "不换行空格不算空白，写在末尾"
+    },
+    {
+      "expression": "1\u3000+ 2",
+      "why": "全角空格（U+3000）不算空白，写在中间"
+    },
+    {
+      "expression": "\u30001 + 2",
+      "why": "全角空格不算空白，写在开头：不能用 Java 的 strip()、JavaScript 的 trim()"
+    },
+    {
+      "expression": "1 + 2\u3000",
+      "why": "全角空格不算空白，写在末尾"
+    },
+    {
+      "expression": "\u3000",
+      "why": "只有全角空格"
+    },
+    {
+      "expression": "1 + 2\u000b",
+      "why": "垂直制表符（U+000B）不算空白"
+    },
+    {
+      "expression": "\f1 + 2",
+      "why": "换页符（U+000C）不算空白"
+    },
+    {
+      "expression": "\ufeff1 + 2",
+      "why": "U+FEFF 不算空白：JavaScript 的 trim() 会去掉它，Java 的 strip() 不会"
+    },
+    {
+      "expression": "1 + 2\u001f",
+      "why": "U+001F 不算空白：Java 的 strip() 会去掉它，JavaScript 的 trim() 不会"
     }
   ]
 }

@@ -35,6 +35,7 @@ import org.aibi.report.template.ReportTemplate.ParameterValueType;
 import org.aibi.report.template.ReportTemplate.Parent;
 import org.aibi.report.template.ReportTemplate.RelativeDefault;
 import org.aibi.report.template.ReportTemplate.RelativePreset;
+import org.aibi.report.template.ReportTemplate.SourceLink;
 import org.aibi.report.template.ReportTemplate.TextAlign;
 import org.aibi.report.template.ReportTemplate.TextPart;
 import org.aibi.report.template.ReportTooLargeDetails.Limit;
@@ -46,8 +47,8 @@ import tools.jackson.databind.JsonNode;
  * all of its problems, one per cell; the next step runs only when there are none.
  *
  * <ul>
- *   <li>Unknown fields, enum values and content types are refused, not ignored: ignoring them would lose the merged cells
- *       or links of a later version and show wrong numbers. {@code null} is not the same as leaving a field out.</li>
+ *   <li>Unknown fields, enum values and content types are refused, not ignored: ignoring them would lose what a later
+ *       version adds and show wrong numbers. {@code null} is not the same as leaving a field out.</li>
  *   <li>Left to step 4, as openapi names {@code VALUE_COUNT}, {@code VALUE_TYPE_MISMATCH},
  *       {@code PARAMETER_TYPE_MISMATCH} and {@code OFFSET_NOT_ALLOWED} for them: how many filters and filter values
  *       there are, what fixed default values look like, and parameter/field/offset compatibility.</li>
@@ -59,9 +60,11 @@ public final class TemplateParser {
     static final int MAX_COLUMNS = 50;
     static final int MAX_CELLS = 2000;
     static final int MAX_PARAMETERS = 10;
+    static final int MAX_SOURCES = 10;
+    /** Of one source. */
+    static final int MAX_LINKS = 20;
     /** Against huge requests only; the real limit is that of {@link FormulaParser}. */
     static final int MAX_EXPRESSION_LENGTH = 6600;
-    private static final int MAX_SOURCES = 1;
     private static final int MAX_SORTS = 3;
     private static final int MAX_NAME_LENGTH = 64;
     private static final int MAX_TEXT_LENGTH = 1000;
@@ -75,6 +78,8 @@ public final class TemplateParser {
     private final Scope columnWidths = new Scope("列宽", null, null, ReportInvalidDetails.MAX_PROBLEMS);
     private final List<Scope> parameterScopes = new ArrayList<>();
     private final List<Scope> sourceScopes = new ArrayList<>();
+    /** Those that are objects; without a problem one for each source. */
+    private final List<Item> sourceItems = new ArrayList<>();
     private final List<CellScope> cellScopes = new ArrayList<>();
     private final Set<String> parameterIds = new HashSet<>();
     private final Set<String> sourceIds = new HashSet<>();
@@ -150,8 +155,10 @@ public final class TemplateParser {
         Integer columnCount = item.positiveInt("columnCount");
         List<ColumnWidth> widths = readColumnWidths(columnCount);
         List<Parameter> parameters = readParameters(item);
-        List<ReportTemplate.Source> sources = readSources(item);
+        List<ReportTemplate.Source> sourcesWithoutLinks = readSources(item);
         List<ReportTemplate.Cell> cells = readCells(item, rowCount, columnCount);
+        // Whether a link is right depends on the cell it is to.
+        List<List<SourceLink>> links = readLinks();
 
         List<ReportProblem> problems = new ArrayList<>(template.problems);
         problems.addAll(columnWidths.problems);
@@ -162,6 +169,12 @@ public final class TemplateParser {
                 .forEach(scope -> problems.addAll(scope.problems));
         if (!problems.isEmpty()) {
             throw ReportInvalidDetails.exception(problems);
+        }
+        List<ReportTemplate.Source> sources = new ArrayList<>(sourcesWithoutLinks.size());
+        for (int i = 0; i < sourcesWithoutLinks.size(); i++) {
+            ReportTemplate.Source source = sourcesWithoutLinks.get(i);
+            sources.add(new ReportTemplate.Source(source.id(), source.name(), source.datasetId(), source.filters(),
+                    links.get(i)));
         }
         return new ReportTemplate(ReportTemplate.VERSION, rowCount, columnCount, parameters, widths, sources, cells);
     }
@@ -320,6 +333,7 @@ public final class TemplateParser {
         return new FixedDefault(scalar);
     }
 
+    /** Without their {@code links}, see {@link #readLinks}. */
     private List<ReportTemplate.Source> readSources(Item parent) {
         JsonNode array = parent.array("sources", true);
         if (array == null) {
@@ -327,7 +341,7 @@ public final class TemplateParser {
             return List.of();
         }
         if (array.size() > MAX_SOURCES) {
-            parent.invalid("sources", "现在最多只能有 " + MAX_SOURCES + " 个数据来源");
+            parent.invalid("sources", "数据来源最多 " + MAX_SOURCES + " 个");
         }
         List<ReportTemplate.Source> sources = new ArrayList<>();
         Set<String> names = new HashSet<>();
@@ -341,7 +355,8 @@ public final class TemplateParser {
             if (item == null) {
                 continue;
             }
-            item.refuseUnknownFields("id", "name", "datasetId", "filters");
+            sourceItems.add(item);
+            item.refuseUnknownFields("id", "name", "datasetId", "filters", "links");
             item.itemId("id");
             if (id != null && !sourceIds.add(id)) {
                 scope.add(item.at("id"), ReportInvalidReason.DUPLICATE, "两个来源的 ID 相同：" + id);
@@ -364,6 +379,62 @@ public final class TemplateParser {
             }
         }
         return sources;
+    }
+
+    /** After the cells have been read. For each of {@link #sourceItems}. */
+    private List<List<SourceLink>> readLinks() {
+        Map<String, CellScope> cells = new HashMap<>(cellScopes.size() * 2);
+        Set<String> ambiguous = new HashSet<>();
+        for (CellScope scope : cellScopes) {
+            if (scope.cellId != null && cells.put(scope.cellId, scope) != null) {
+                ambiguous.add(scope.cellId);
+            }
+        }
+        List<List<SourceLink>> links = new ArrayList<>(sourceItems.size());
+        for (Item source : sourceItems) {
+            links.add(readLinks(source, cells, ambiguous));
+        }
+        return links;
+    }
+
+    /** @param ambiguous IDs of several cells, a problem already: which one is meant is not known */
+    private List<SourceLink> readLinks(Item source, Map<String, CellScope> cells, Set<String> ambiguous) {
+        Scope scope = source.scope;
+        List<Item> items = source.items("links");
+        if (items.size() > MAX_LINKS) {
+            source.invalid("links", "来源关联最多 " + MAX_LINKS + " 条");
+        }
+        List<SourceLink> links = new ArrayList<>(items.size());
+        Set<String> linked = new HashSet<>();
+        for (Item item : items) {
+            item.refuseUnknownFields("fieldId", "cellId");
+            Long fieldId = item.resourceId("fieldId");
+            String cellId = item.itemId("cellId");
+            if (cellId == null) {
+                continue;
+            }
+            CellScope target = cells.get(cellId);
+            if (!linked.add(cellId)) {
+                scope.add(item.at("cellId"), ReportInvalidReason.DUPLICATE, scope.label + " 有两条到"
+                        + (target == null ? "同一个格子" : " " + target.label + " ") + "的关联，请删掉一条");
+            } else if (target == null) {
+                if (allCellIdsKnown) {
+                    scope.add(item.at("cellId"), ReportInvalidReason.LINK_INVALID,
+                            scope.label + " 关联的分组格不存在，请重新选择或删掉这条关联");
+                }
+            } else if (target.content != null && !ambiguous.contains(cellId)) {
+                boolean group = target.content instanceof ReportTemplate.Group;
+                if (!group || ((ReportTemplate.Group) target.content).sourceId().equals(scope.sourceId)) {
+                    scope.add(item.at("cellId"), ReportInvalidReason.LINK_INVALID, scope.label + " 关联的 " + target.label
+                            + (group ? " 是它自己的格子，只能关联别的来源的分组格" : " 不是分组格，只能关联别的来源的分组格"),
+                            cellId);
+                }
+            }
+            if (fieldId != null) {
+                links.add(new SourceLink(fieldId, cellId));
+            }
+        }
+        return links;
     }
 
     private List<ReportTemplate.Filter> readFilters(Item source) {
@@ -444,6 +515,7 @@ public final class TemplateParser {
             Parent upParent = readParent(item, Axis.COLUMNS);
             CellStyle style = readStyle(item);
             ReportTemplate.Content content = readContent(item);
+            scope.content = content;
 
             if (scope.cellId != null && !ids.add(scope.cellId)) {
                 scope.add(item.at("id"), ReportInvalidReason.DUPLICATE, scope.label + " 和另一个格子的 ID 相同");
@@ -770,6 +842,8 @@ public final class TemplateParser {
         long lastColumn;
         /** The formula, when there was no problem on the way to it. */
         String expression;
+        /** {@code null} when it could not be read. */
+        ReportTemplate.Content content;
         String leftParentId;
         String upParentId;
 

@@ -3,27 +3,28 @@ package org.aibi.report.render;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.BiFunction;
 
 import org.aibi.common.error.ApiException;
-import org.aibi.common.error.ErrorCode;
 import org.aibi.common.time.ServerTimeZone;
 import org.aibi.export.CellTextTooLongException;
 import org.aibi.export.ExcelExporter;
 import org.aibi.query.QueryService;
 import org.aibi.query.request.QueryContext;
+import org.aibi.query.request.ReportTimeBudget;
 import org.aibi.query.result.QueryRowsLimitDetails;
+import org.aibi.query.result.ReportKeyDetails;
 import org.aibi.query.result.ReportRows;
 import org.aibi.query.result.ValueNotUniqueDetails;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.ReportProperties;
-import org.aibi.report.render.QueryPlan.SourcePlan;
+import org.aibi.report.render.QueryPlan.DatasourcePlan;
+import org.aibi.report.render.QueryPlan.ValueAlignment;
+import org.aibi.report.render.ReportDataInvalidDetails.Reason;
 import org.aibi.report.template.Parents;
 import org.aibi.report.template.ReportInvalidDetails;
 import org.aibi.report.template.ReportInvalidReason;
@@ -32,6 +33,7 @@ import org.aibi.report.template.ReportTemplate;
 import org.aibi.report.template.ReportTemplate.Bound;
 import org.aibi.report.template.ReportTemplate.Cell;
 import org.aibi.report.template.ReportTemplate.Formula;
+import org.aibi.report.template.ReportTemplate.Group;
 import org.aibi.report.template.ReportTemplate.Source;
 import org.aibi.report.template.ReportTooLargeDetails;
 import org.aibi.report.template.ReportTooLargeDetails.Limit;
@@ -41,10 +43,11 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
 /**
- * Renders a validated report template: resolves parameters, acquires {@link ReportSlots}, runs each source's
- * {@link QueryPlan} through {@link QueryService#runReport}, enriches {@code REPORT_DATA_INVALID} /
- * {@code REPORT_TOO_LARGE} with source and cell details, and lays out the result via {@link ReportLayout}
- * (架构 §2.15.4～§2.15.6). An export takes the same way and writes its file before the slots are given back.
+ * Renders a validated report template: resolves parameters, acquires {@link ReportSlots}, runs the
+ * {@link QueryPlan} through {@link QueryService#runReport}, one datasource after the other, matches groups between
+ * datasources, enriches {@code REPORT_DATA_INVALID} / {@code REPORT_TOO_LARGE} with source and cell details, and lays out
+ * the result via {@link ReportLayout} (架构 §2.15.4～§2.15.6, §2.15.10). An export takes the same way and writes its file
+ * before the slots are given back.
  */
 @Component
 public class ReportRenderer {
@@ -80,7 +83,7 @@ public class ReportRenderer {
      *
      * @param rawParameters runtime parameter values submitted by the caller, or {@code null}
      * @param genericErrors passed to {@code ReportQuery}; when {@code true}, database and stored-SQL errors are
-     *                      rendered as for a VIEWER
+     *                      rendered as for a VIEWER, and the notices of the result name no source, field or value
      */
     public ReportResult render(ReportTemplate template, Parents parents, Map<Long, DatasetLookup.Dataset> datasets,
             Map<String, JsonNode> rawParameters, QueryContext ctx, boolean genericErrors) {
@@ -121,25 +124,39 @@ public class ReportRenderer {
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         ParameterResolver.Resolved resolved = ParameterResolver.resolve(template, datasets, rawParameters,
                 serverTimeZone.today(now));
-        QueryPlan plan = QueryPlan.of(template, parents, resolved.sourceFilters());
-        List<Long> datasourceIds = new ArrayList<>(plan.sources().size());
-        for (SourcePlan sourcePlan : plan.sources()) {
-            DatasetLookup.Dataset ds = datasets.get(sourcePlan.source().datasetId());
-            if (ds != null) {
-                datasourceIds.add(ds.datasourceId());
-            }
-        }
+        QueryPlan plan = QueryPlan.of(template, parents, datasets, resolved.sourceFilters());
+        List<Long> datasourceIds = plan.datasources().stream().map(DatasourcePlan::datasourceId).toList();
 
         try (ReportSlots.Lease ignored = slots.acquire(datasourceIds)) {
             Map<String, String> textValues = ParameterResolver.interpolateTexts(template, resolved);
-            Map<String, ReportRows> rowsBySource = new LinkedHashMap<>(plan.sources().size() * 2);
-            for (SourcePlan sourcePlan : plan.sources()) {
-                ReportRows rows = runSource(sourcePlan, template, datasets, ctx, genericErrors);
-                rowsBySource.put(sourcePlan.source().id(), rows);
+            ReportResult result;
+            try {
+                result = ReportLayout.layout(template, parents, plan, read(plan, ctx, genericErrors), datasets,
+                        textValues, properties.maxCells(), genericErrors, now);
+            } catch (ApiException e) {
+                throw withSource(e, template, datasets);
             }
-            return finish.apply(resolved, ReportLayout.layout(template, parents, plan, rowsBySource, datasets,
-                    textValues, properties.maxCells(), now));
+            return finish.apply(resolved, result);
         }
+    }
+
+    /** What the queries of all sources return, by source ID, with the numbers of the owner for each group. */
+    private Map<String, ReportRows> read(QueryPlan plan, QueryContext ctx, boolean genericErrors) {
+        if (plan.sources().isEmpty()) {
+            return Map.of();
+        }
+        Map<String, ReportRows> rowsBySource = new HashMap<>(plan.sources().size() * 2);
+        ReportTimeBudget budget = queryService.reportTimeBudget();
+        for (DatasourcePlan datasource : plan.datasources()) {
+            rowsBySource.putAll(queryService.runReport(datasource.toQuery(ctx.entry(), genericErrors, budget), ctx));
+        }
+        for (ValueAlignment alignment : plan.valueAlignments()) {
+            String groupKey = alignment.groupKey();
+            Object[] ownerValues = rowsBySource.get(alignment.ownerId()).groupValues().get(groupKey);
+            rowsBySource.computeIfPresent(alignment.linkedId(),
+                    (linkedId, rows) -> rows.alignedByValue(groupKey, ownerValues, linkedId));
+        }
+        return rowsBySource;
     }
 
     /** Until #591 calculates them: such a report can be saved but not shown, rather than shown with cells left empty. */
@@ -150,71 +167,55 @@ public class ReportRenderer {
         }
     }
 
-    private ReportRows runSource(SourcePlan sourcePlan, ReportTemplate template,
-            Map<Long, DatasetLookup.Dataset> datasets, QueryContext ctx, boolean genericErrors) {
-        Source source = sourcePlan.source();
-        try {
-            return queryService.runReport(sourcePlan.toQuery(ctx.entry(), genericErrors), ctx);
-        } catch (ApiException e) {
-            throw enrichQueryError(e, source, template, datasets);
-        }
-    }
-
     /**
      * Adds {@code sourceId} and a descriptive message (without actual field values) to {@code REPORT_DATA_INVALID} and
-     * {@code REPORT_TOO_LARGE} coming from {@code query} (架构 §2.6.7, #534).
+     * {@code REPORT_TOO_LARGE} with the details of {@code query} (架构 §2.6.7, §2.15.10).
      */
-    private static ApiException enrichQueryError(ApiException e, Source source, ReportTemplate template,
+    private static ApiException withSource(ApiException e, ReportTemplate template,
             Map<Long, DatasetLookup.Dataset> datasets) {
-        if (e.code() == ErrorCode.REPORT_DATA_INVALID && e.details() instanceof ValueNotUniqueDetails details) {
-            String cellId = details.cellId();
-            String message = valueNotUniqueMessage(cellId, source, template, datasets);
-            return ReportDataInvalidDetails.valueNotUnique(cellId, source.id(), message);
-        }
-        if (e.code() == ErrorCode.REPORT_TOO_LARGE && e.details() instanceof QueryRowsLimitDetails details) {
-            String message = "来源“" + source.name() + "”的查询超过 " + details.max() + " 行上限，请缩小筛选范围";
-            return ReportTooLargeDetails.exception(Limit.QUERY_ROWS, details.max(), source.id(), message);
-        }
-        return e;
-    }
-
-    private static String valueNotUniqueMessage(String cellId, Source source, ReportTemplate template,
-            Map<Long, DatasetLookup.Dataset> datasets) {
-        Cell cell = findCell(template, cellId);
-        if (cell == null) {
-            return "来源“" + source.name() + "”的取值格在同一组里有不止一个值，请改成分组或汇总";
-        }
-        String cellName = TemplateParser.cellName(cell.row(), cell.column());
-        String fieldName = fieldLabel(cell, datasets.get(source.datasetId()));
-        if (fieldName != null) {
-            return cellName + " 取的“" + fieldName + "”在同一组里有不止一个值，请改成分组或汇总";
-        }
-        return cellName + " 取的字段在同一组里有不止一个值，请改成分组或汇总";
-    }
-
-    private static Cell findCell(ReportTemplate template, String cellId) {
-        for (Cell cell : template.cells()) {
-            if (cell.id().equals(cellId)) {
-                return cell;
+        return switch (e.details()) {
+            case ValueNotUniqueDetails details -> {
+                Cell cell = cell(template, details.cellId());
+                Bound bound = (Bound) cell.content();
+                Source source = source(template, bound.sourceId());
+                yield ReportDataInvalidDetails.exception(Reason.VALUE_NOT_UNIQUE, cell.id(), source.id(), nameOf(cell)
+                        + " 取的“" + ReportNotices.fieldName(source, bound.fieldId(), datasets)
+                        + "”在同一组里有不止一个值，请改成分组或汇总");
             }
-        }
-        return null;
+            case ReportKeyDetails details -> keyProblem(details, template, datasets);
+            case QueryRowsLimitDetails details -> {
+                Source source = source(template, details.sourceKey());
+                yield ReportTooLargeDetails.exception(Limit.QUERY_ROWS, details.max(), source.id(), "来源“" + source.name()
+                        + "”的查询超过 " + details.max() + " 行上限，请缩小筛选范围");
+            }
+            case null, default -> e;
+        };
     }
 
-    private static String fieldLabel(Cell cell, DatasetLookup.Dataset dataset) {
-        if (!(cell.content() instanceof Bound bound) || dataset == null) {
-            return null;
-        }
-        Map<Long, DatasetLookup.Field> byId = new HashMap<>(dataset.fields().size() * 2);
-        for (DatasetLookup.Field f : dataset.fields()) {
-            byId.put(f.id(), f);
-        }
-        DatasetLookup.Field field = byId.get(bound.fieldId());
-        if (field == null) {
-            return null;
-        }
-        return field.displayName() != null && !field.displayName().isBlank()
-                ? field.displayName()
-                : field.columnName();
+    private static ApiException keyProblem(ReportKeyDetails details, ReportTemplate template,
+            Map<Long, DatasetLookup.Dataset> datasets) {
+        Cell cell = cell(template, details.cellId());
+        Group group = (Group) cell.content();
+        Source source = source(template, details.sourceKey() == null ? group.sourceId() : details.sourceKey());
+        boolean owner = source.id().equals(group.sourceId());
+        String field = "来源“" + source.name() + "”的“" + ReportNotices.fieldName(source,
+                owner ? group.fieldId() : source.linkTo(cell.id()).fieldId(), datasets) + "”";
+        Reason reason = Reason.valueOf(details.reason());
+        String message = reason == Reason.KEY_COLLATION_MISMATCH
+                ? field + "和 " + nameOf(cell) + " 的字段排序规则不同，不能关联，请联系管理员统一"
+                : field + "有几个分组显示为同一个值，不能用来关联，请换一个字段";
+        return ReportDataInvalidDetails.exception(reason, cell.id(), source.id(), message);
+    }
+
+    private static String nameOf(Cell cell) {
+        return TemplateParser.cellName(cell.row(), cell.column());
+    }
+
+    private static Cell cell(ReportTemplate template, String cellId) {
+        return template.cells().stream().filter(cell -> cell.id().equals(cellId)).findFirst().orElseThrow();
+    }
+
+    private static Source source(ReportTemplate template, String sourceId) {
+        return template.sources().stream().filter(source -> source.id().equals(sourceId)).findFirst().orElseThrow();
     }
 }

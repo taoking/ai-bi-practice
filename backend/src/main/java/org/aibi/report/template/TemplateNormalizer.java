@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.List;
 
 import org.aibi.query.spec.SortDirection;
+import org.aibi.report.formula.FormulaParser;
 import org.aibi.report.template.ReportTemplate.Parameter;
 import org.aibi.report.template.ReportTemplate.ParameterType;
 import org.aibi.report.template.ReportTemplate.ParameterValueType;
@@ -15,8 +16,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * The form a template is stored in (数据模型 §3.15): defaults written out, parameter and source names and formulas trimmed,
- * cells by row and column. Default parents stay {@code AUTO}, they change with the template. Empty lists are filled in by the
- * parser already. What came after Sprint 1 is left out where it says nothing, see {@link ReportTemplate}.
+ * cells by row and column, links by cell ID. Default parents stay {@code AUTO}, they change with the template. Empty lists
+ * are filled in by the parser already. What came after Sprint 1 is left out where it says nothing, see {@link ReportTemplate}.
  */
 public final class TemplateNormalizer {
 
@@ -40,7 +41,8 @@ public final class TemplateNormalizer {
                 .toList();
         List<ReportTemplate.Source> sources = template.sources().stream()
                 .map(source -> new ReportTemplate.Source(source.id(), source.name().strip(), source.datasetId(),
-                        source.filters()))
+                        source.filters(), source.links().stream()
+                                .sorted(Comparator.comparing(ReportTemplate.SourceLink::cellId)).toList()))
                 .toList();
         List<ReportTemplate.Cell> cells = template.cells().stream()
                 .map(TemplateNormalizer::normalize)
@@ -76,7 +78,7 @@ public final class TemplateNormalizer {
         if (content instanceof ReportTemplate.Group group && group.direction() == null) {
             content = new ReportTemplate.Group(group.sourceId(), group.fieldId(), group.timeGrain(), SortDirection.ASC);
         } else if (content instanceof ReportTemplate.Formula formula) {
-            content = new ReportTemplate.Formula(formula.expression().strip());
+            content = new ReportTemplate.Formula(FormulaParser.strip(formula.expression()));
         }
         return new ReportTemplate.Cell(cell.id(), cell.row(), cell.column(), normalizeSpan(cell.rowSpan()),
                 normalizeSpan(cell.columnSpan()), cell.expand(), leftParent, upParent, normalize(cell.style()), content);

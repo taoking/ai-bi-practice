@@ -70,8 +70,30 @@ public final class FormulaParser {
     private FormulaParser(String source, Function<String, String> cellNames) {
         this.source = source;
         this.cellNames = cellNames;
-        this.end = source.stripTrailing().length();
-        this.next = source.length() - source.stripLeading().length();
+        int start = 0;
+        int last = source.length();
+        while (start < last && isBlank(source.charAt(start))) {
+            start++;
+        }
+        while (last > start && isBlank(source.charAt(last - 1))) {
+            last--;
+        }
+        this.next = start;
+        this.end = last;
+    }
+
+    /**
+     * The only white space of a formula (openapi {@code ReportFormulaContent}), around it and in it. Not
+     * {@link String#strip()}, which knows more of them, and others than a browser does.
+     */
+    private static boolean isBlank(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    }
+
+    /** The formula without the white space around it, as it is stored. */
+    public static String strip(String source) {
+        FormulaParser parser = new FormulaParser(source, ignored -> null);
+        return source.substring(parser.next, parser.end);
     }
 
     /**
@@ -321,7 +343,7 @@ public final class FormulaParser {
     // ---- tokens ------------------------------------------------------------------------------------
 
     private void advance() {
-        while (next < end && " \t\r\n".indexOf(source.charAt(next)) >= 0) {
+        while (next < end && isBlank(source.charAt(next))) {
             next++;
         }
         token = next >= end ? new Token(Kind.END, end, "") : read(next);
@@ -357,7 +379,9 @@ public final class FormulaParser {
                 case '{' -> "格子的引用没有写对";
                 case '.' -> "小数点前后都要有数字";
                 case '\'' -> "文字要用双引号";
-                default -> "不认识这个符号";
+                default -> Character.isWhitespace(c) || Character.isSpaceChar(c) || c == '\uFEFF'
+                        ? "不支持这种空白字符，请换成半角空格"
+                        : "不认识这个符号";
             });
         }
         next = start + symbol.length();

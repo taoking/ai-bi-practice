@@ -19,6 +19,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -50,6 +51,8 @@ import org.aibi.query.request.FieldValuesQuery;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.request.ReportQuery;
+import org.aibi.query.request.ReportSourcesQuery;
+import org.aibi.query.request.ReportTimeBudget;
 import org.aibi.query.result.FieldValues;
 import org.aibi.query.result.QueryRowsLimitDetails;
 import org.aibi.query.result.ReportRows;
@@ -101,6 +104,10 @@ class ReportServiceTest {
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-25T00:00:00Z"), ZoneOffset.UTC);
     private static final ServerTimeZone TIME_ZONE = new ServerTimeZone(ZoneId.of("Asia/Shanghai"));
 
+    /** What {@link #valueTemplate} gets. */
+    private static final Map<String, ReportRows> CITY = Map.of("s1", new ReportRows(List.of(new ReportRows.LevelRows(
+            List.of(), List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))), Map.of()));
+
     private final ReportRepository repository = mock(ReportRepository.class);
     private final ReportQueries queries = mock(ReportQueries.class);
     private final ReportUsageWriter usageWriter = mock(ReportUsageWriter.class);
@@ -118,6 +125,7 @@ class ReportServiceTest {
 
     @BeforeEach
     void setUp() {
+        when(queryService.reportTimeBudget()).thenReturn(new ReportTimeBudget(Duration.ofSeconds(30)));
         when(transactionManager.getTransaction(any())).thenAnswer(call -> new SimpleTransactionStatus());
         when(repository.findById(1L)).thenReturn(Optional.of(new Report(1L, "Before", null,
                 ReportVisibility.UNPUBLISHED, 1, new ReportTemplateJson(template(OLD_DATASET)), OWNER.id(), 3L,
@@ -351,6 +359,12 @@ class ReportServiceTest {
                                 null, false)))));
     }
 
+    private static ReportQuery onlyQuery(ArgumentCaptor<ReportSourcesQuery> captor) {
+        assertThat(captor.getValue().sources()).hasSize(1);
+        assertThat(captor.getValue().alignments()).isEmpty();
+        return captor.getValue().sources().getFirst().query();
+    }
+
     @Test
     void previewUsesReportPreviewEntryWithoutGenericErrorsAndEnrichesQueryErrors() {
         JsonNode tpl = valueTemplate(NEW_DATASET, 10L);
@@ -358,7 +372,7 @@ class ReportServiceTest {
                 DatasetKind.TABLE, "sample", "orders", null, List.of(
                         new DatasetLookup.Field(10L, "city", 1, DataType.STRING, false, "城市", FieldRole.DIMENSION,
                                 null, false)))));
-        when(queryService.runReport(any(ReportQuery.class), any()))
+        when(queryService.runReport(any(ReportSourcesQuery.class), any()))
                 .thenThrow(new ApiException(ErrorCode.REPORT_DATA_INVALID, null, new ValueNotUniqueDetails("c-a1")));
 
         ApiException refused = refused(() -> service.preview(new ReportRequests.Preview(tpl, null), OWNER));
@@ -368,11 +382,11 @@ class ReportServiceTest {
         assertThat(refused.details()).isEqualTo(new ReportDataInvalidDetails(
                 ReportDataInvalidDetails.Reason.VALUE_NOT_UNIQUE, "c-a1", "s1"));
 
-        ArgumentCaptor<ReportQuery> queryCap = ArgumentCaptor.forClass(ReportQuery.class);
+        ArgumentCaptor<ReportSourcesQuery> queryCap = ArgumentCaptor.forClass(ReportSourcesQuery.class);
         ArgumentCaptor<QueryContext> ctxCap = ArgumentCaptor.forClass(QueryContext.class);
         verify(queryService).runReport(queryCap.capture(), ctxCap.capture());
-        assertThat(queryCap.getValue().entry()).isEqualTo(QueryEntry.REPORT_PREVIEW);
-        assertThat(queryCap.getValue().genericErrors()).isFalse();
+        assertThat(onlyQuery(queryCap).entry()).isEqualTo(QueryEntry.REPORT_PREVIEW);
+        assertThat(onlyQuery(queryCap).genericErrors()).isFalse();
         assertThat(ctxCap.getValue().reportId()).isNull();
     }
 
@@ -393,9 +407,7 @@ class ReportServiceTest {
     void renderUnpublishedWithBoundCellsUsesReportPreviewEntryWithoutGenericErrors() {
         stubReport(ReportVisibility.UNPUBLISHED, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
         when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
-        when(queryService.runReport(any(ReportQuery.class), any())).thenReturn(new ReportRows(
-                List.of(new ReportRows.LevelRows(List.of(), List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
-                Map.of()));
+        when(queryService.runReport(any(ReportSourcesQuery.class), any())).thenReturn(CITY);
 
         ReportResult result = service.render(1L, null, OWNER);
 
@@ -403,11 +415,11 @@ class ReportServiceTest {
         assertThat(result.cells().getFirst().value()).isEqualTo("上海");
         verify(datasets).requireUsable(OWNER, NEW_DATASET);
 
-        ArgumentCaptor<ReportQuery> queryCap = ArgumentCaptor.forClass(ReportQuery.class);
+        ArgumentCaptor<ReportSourcesQuery> queryCap = ArgumentCaptor.forClass(ReportSourcesQuery.class);
         ArgumentCaptor<QueryContext> ctxCap = ArgumentCaptor.forClass(QueryContext.class);
         verify(queryService).runReport(queryCap.capture(), ctxCap.capture());
-        assertThat(queryCap.getValue().entry()).isEqualTo(QueryEntry.REPORT_PREVIEW);
-        assertThat(queryCap.getValue().genericErrors()).isFalse();
+        assertThat(onlyQuery(queryCap).entry()).isEqualTo(QueryEntry.REPORT_PREVIEW);
+        assertThat(onlyQuery(queryCap).genericErrors()).isFalse();
         assertThat(ctxCap.getValue().entry()).isEqualTo(QueryEntry.REPORT_PREVIEW);
         assertThat(ctxCap.getValue().reportId()).isEqualTo(1L);
     }
@@ -416,9 +428,7 @@ class ReportServiceTest {
     void renderUnpublishedReadsSnapshotInRepeatableReadTransactionBeforeChecksAndQuery() {
         stubReport(ReportVisibility.UNPUBLISHED, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
         when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
-        when(queryService.runReport(any(ReportQuery.class), any())).thenReturn(new ReportRows(
-                List.of(new ReportRows.LevelRows(List.of(), List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
-                Map.of()));
+        when(queryService.runReport(any(ReportSourcesQuery.class), any())).thenReturn(CITY);
 
         service.render(1L, null, OWNER);
 
@@ -432,7 +442,7 @@ class ReportServiceTest {
         order.verify(datasets).findUsable(OWNER, List.of(NEW_DATASET));
         order.verify(datasets).findNames(anyCollection());
         order.verify(datasetLookup).find(NEW_DATASET);
-        order.verify(queryService).runReport(any(ReportQuery.class), any());
+        order.verify(queryService).runReport(any(ReportSourcesQuery.class), any());
 
         assertThat(defCap.getValue().isReadOnly()).isTrue();
         assertThat(defCap.getValue().getIsolationLevel()).isEqualTo(TransactionDefinition.ISOLATION_REPEATABLE_READ);
@@ -443,9 +453,7 @@ class ReportServiceTest {
     void renderPublishedReadsSnapshotInRepeatableReadTransactionBeforeSeesDetailsAndQuery() {
         stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
         when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of());
-        when(queryService.runReport(any(ReportQuery.class), any())).thenReturn(new ReportRows(
-                List.of(new ReportRows.LevelRows(List.of(), List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
-                Map.of()));
+        when(queryService.runReport(any(ReportSourcesQuery.class), any())).thenReturn(CITY);
 
         service.render(1L, null, OWNER);
 
@@ -458,7 +466,7 @@ class ReportServiceTest {
         order.verify(datasets).findUsable(OWNER, List.of(NEW_DATASET));
         order.verify(datasets).findNames(anyCollection());
         order.verify(datasetLookup).find(NEW_DATASET);
-        order.verify(queryService).runReport(any(ReportQuery.class), any());
+        order.verify(queryService).runReport(any(ReportSourcesQuery.class), any());
 
         assertThat(defCap.getValue().isReadOnly()).isTrue();
         assertThat(defCap.getValue().getIsolationLevel()).isEqualTo(TransactionDefinition.ISOLATION_REPEATABLE_READ);
@@ -490,7 +498,7 @@ class ReportServiceTest {
 
         // 2. REPORT_DATA_INVALID (VALUE_NOT_UNIQUE) masked for non-owner EDITOR and VIEWER, full for granted owner.
         stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
-        when(queryService.runReport(any(ReportQuery.class), any()))
+        when(queryService.runReport(any(ReportSourcesQuery.class), any()))
                 .thenThrow(new ApiException(ErrorCode.REPORT_DATA_INVALID, null, new ValueNotUniqueDetails("c-a1")));
 
         ApiException otherEditorData = refused(() -> service.render(1L, null, OTHER_EDITOR));
@@ -499,11 +507,11 @@ class ReportServiceTest {
         assertThat(otherEditorData.details()).isNull();
         assertThat(otherEditorData.getCause()).isNull();
 
-        ArgumentCaptor<ReportQuery> queryCap = ArgumentCaptor.forClass(ReportQuery.class);
+        ArgumentCaptor<ReportSourcesQuery> queryCap = ArgumentCaptor.forClass(ReportSourcesQuery.class);
         ArgumentCaptor<QueryContext> ctxCap = ArgumentCaptor.forClass(QueryContext.class);
         verify(queryService).runReport(queryCap.capture(), ctxCap.capture());
-        assertThat(queryCap.getValue().entry()).isEqualTo(QueryEntry.REPORT_DATA);
-        assertThat(queryCap.getValue().genericErrors()).isTrue();
+        assertThat(onlyQuery(queryCap).entry()).isEqualTo(QueryEntry.REPORT_DATA);
+        assertThat(onlyQuery(queryCap).genericErrors()).isTrue();
         assertThat(ctxCap.getValue().reportId()).isEqualTo(1L);
 
         when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
@@ -513,8 +521,9 @@ class ReportServiceTest {
                 ReportDataInvalidDetails.Reason.VALUE_NOT_UNIQUE, "c-a1", "s1"));
 
         // 3. REPORT_TOO_LARGE (QUERY_ROWS) enriched with sourceId for ADMIN, masked for VIEWER.
-        doThrow(new ApiException(ErrorCode.REPORT_TOO_LARGE, null, new QueryRowsLimitDetails(10_000)))
-                .when(queryService).runReport(any(ReportQuery.class), any());
+        doThrow(new ApiException(ErrorCode.REPORT_TOO_LARGE, null,
+                new QueryRowsLimitDetails(QueryRowsLimitDetails.LIMIT, 10_000, "s1")))
+                .when(queryService).runReport(any(ReportSourcesQuery.class), any());
 
         ApiException viewerTooLarge = refused(() -> service.render(1L, null, VIEWER));
         assertThat(viewerTooLarge.code()).isEqualTo(ErrorCode.REPORT_TOO_LARGE);
@@ -540,10 +549,9 @@ class ReportServiceTest {
                 queryService);
 
         stubReport(ReportVisibility.ALL_USERS, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
-        when(queryService.runReport(any(ReportQuery.class), any()))
+        when(queryService.runReport(any(ReportSourcesQuery.class), any()))
                 .thenThrow(new ApiException(ErrorCode.QUERY_FAILED, "boom"))
-                .thenReturn(new ReportRows(List.of(new ReportRows.LevelRows(List.of(), List.of(
-                        new ReportRows.Row(new int[0], new Object[] {"上海"})))), Map.of()));
+                .thenReturn(CITY);
 
         assertThat(refused(() -> tightService.render(1L, null, ADMIN)).code()).isEqualTo(ErrorCode.QUERY_FAILED);
         // Slot must have been released so the next render immediately succeeds.
@@ -577,9 +585,7 @@ class ReportServiceTest {
                  "sources":[{"id":"s1","name":"订单","datasetId":%d}]}""".formatted(NEW_DATASET));
         template.set("cells", cells);
         stubReport(ReportVisibility.ALL_USERS, template, NEW_DATASET);
-        when(queryService.runReport(any(ReportQuery.class), any())).thenReturn(new ReportRows(
-                List.of(new ReportRows.LevelRows(List.of(), List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
-                Map.of()));
+        when(queryService.runReport(any(ReportSourcesQuery.class), any())).thenReturn(CITY);
         ArrayNode longest = JSON.createArrayNode();
         for (int i = 0; i < 1000; i++) {
             longest.add("a".repeat(1000));
@@ -619,9 +625,7 @@ class ReportServiceTest {
     }
 
     private void returnsCity() {
-        when(queryService.runReport(any(ReportQuery.class), any())).thenReturn(new ReportRows(
-                List.of(new ReportRows.LevelRows(List.of(), List.of(new ReportRows.Row(new int[0], new Object[] {"上海"})))),
-                Map.of()));
+        when(queryService.runReport(any(ReportSourcesQuery.class), any())).thenReturn(CITY);
     }
 
     @Test
@@ -644,11 +648,11 @@ class ReportServiceTest {
 
         assertThat(file.content()).containsExactly(1, 2, 3);
         InOrder order = inOrder(queryService, exporter, transactionManager, audit);
-        ArgumentCaptor<ReportQuery> query = ArgumentCaptor.forClass(ReportQuery.class);
+        ArgumentCaptor<ReportSourcesQuery> query = ArgumentCaptor.forClass(ReportSourcesQuery.class);
         order.verify(queryService).runReport(query.capture(),
                 eq(QueryContext.ofReport(VIEWER.id(), Role.VIEWER, QueryEntry.REPORT_EXPORT, 1L)));
-        assertThat(query.getValue().entry()).isEqualTo(QueryEntry.REPORT_EXPORT);
-        assertThat(query.getValue().genericErrors()).isTrue();
+        assertThat(onlyQuery(query).entry()).isEqualTo(QueryEntry.REPORT_EXPORT);
+        assertThat(onlyQuery(query).genericErrors()).isTrue();
         order.verify(exporter).exportXlsx(any());
         order.verify(transactionManager).getTransaction(any());
         ArgumentCaptor<AuditEvent> event = ArgumentCaptor.forClass(AuditEvent.class);
@@ -668,7 +672,7 @@ class ReportServiceTest {
         service.export(1L, null, OWNER);
 
         verify(datasets).requireUsable(OWNER, NEW_DATASET);
-        verify(queryService).runReport(any(ReportQuery.class),
+        verify(queryService).runReport(any(ReportSourcesQuery.class),
                 eq(QueryContext.ofReport(OWNER.id(), Role.EDITOR, QueryEntry.REPORT_PREVIEW, 1L)));
     }
 

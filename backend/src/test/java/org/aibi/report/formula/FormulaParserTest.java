@@ -65,8 +65,21 @@ class FormulaParserTest {
 
     @Test
     void thereAreSamples() {
-        assertThat(valid()).hasSize(25);
-        assertThat(invalid()).hasSize(45);
+        assertThat(valid()).hasSize(27);
+        assertThat(invalid()).hasSize(55);
+    }
+
+    /** Before it is stored: only what the parser takes for blank, or the formula would change with its spaces. */
+    @Test
+    void stripRemovesOnlyTheFourBlankCharacters() {
+        assertThat(FormulaParser.strip(" \t\r\n1 + 2\n\r\t ")).isEqualTo("1 + 2");
+        assertThat(FormulaParser.strip(" \t\r\n")).isEmpty();
+        assertThat(FormulaParser.strip("")).isEmpty();
+        for (String other : List.of("\u3000", "\u00a0", "\ufeff", "\f", "\u000b", "\u001f", "\u2003", "\u2028", "\u0085")) {
+            assertThat(FormulaParser.strip(other + "1" + other)).isEqualTo(other + "1" + other);
+            assertThat(refused(other + "1")).startsWith("公式第 1 个字符有误");
+            assertThat(refused("1" + other)).startsWith("公式第 2 个字符有误");
+        }
     }
 
     /** The tree in the notation of {@code formulas.json}. */

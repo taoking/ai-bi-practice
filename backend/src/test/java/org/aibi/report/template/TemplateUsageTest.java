@@ -18,7 +18,7 @@ class TemplateUsageTest {
             new ReportTemplate.Source("s1", "a", 9, List.of(
                     new ReportTemplate.Filter(91, FilterOperator.IS_NULL, List.of()),
                     new ReportTemplate.Filter(92, FilterOperator.IS_NULL, List.of()))),
-            new ReportTemplate.Source("s2", "b", 3, List.of()),
+            new ReportTemplate.Source("s2", "b", 3, List.of(), List.of(new ReportTemplate.SourceLink(33, "c2"))),
             new ReportTemplate.Source("s3", "again the first dataset", 9, List.of()),
             new ReportTemplate.Source("s4", "no cell uses it", 5, List.of())),
             List.of(cell(1, new ReportTemplate.Text("x")),
@@ -39,9 +39,10 @@ class TemplateUsageTest {
     }
 
     @Test
-    void fieldsOfCellsSortKeysAndFiltersOnceEach() {
+    void fieldsOfCellsSortKeysFiltersAndLinksOnceEach() {
         assertThat(TemplateUsage.fields(TEMPLATE)).containsExactlyInAnyOrder(new FieldRef(9, 91), new FieldRef(9, 92),
-                new FieldRef(9, 93), new FieldRef(3, 31), new FieldRef(3, 32));
+                new FieldRef(9, 93), new FieldRef(3, 31), new FieldRef(3, 32),
+                new FieldRef(3, 33));
     }
 
     @Test
