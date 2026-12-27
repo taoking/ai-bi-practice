@@ -82,10 +82,13 @@ E2E_PIVOT_SAMPLES=40 npm test -- --project=chromium tests/pivot.spec.ts --grep "
 | `support/report.ts` | T1 的契约样例、接口建报表、读页面表格、设计页的基本操作（#538） |
 | `support/reportCases.ts` | 把 `docs/03-设计/report-samples/` 的模板换成真实数据集和字段 ID（`onDatasets()`），发布、查看、导出接口，以及期望值 |
 | `support/reportDesigner.ts` | 参数、交叉表、合并、列宽、数字格式的页面操作，查看页的查询和下载 |
+| `support/reportFormulas.ts` | 多来源和公式（#594）：按位置写公式的格子、预览接口、T3 和 T4 的期望值与读表 |
 | `support/xlsx.ts` | 解析导出的 `.xlsx`：直接读里面的 XML，核对类型、数字格式、`quotePrefix`、合并区、列宽，文件里有公式、链接或宏就失败 |
 
 - 期望值由 `expectedT1()`、`expectedT2()` 等在 `sample-pg` 里另跑 SQL 得到，不从报表接口取。三库数据相同由 `sample-data/verify.py` 保证，所以 MySQL、MariaDB 的报表也和它比。
 - `readT1()`、`readT2()` 把页面表格或文件还原成数据，顺带核对版式（表头、合并、“小计”“总计”的位置、空城市在最后）。中文的排序三库不同，所以按城市、区域的名字比，不比顺序。
+- `report-sources-formulas`（页面搭建 T3、T4）、`report-sources`（CR-008 §5.4）、`report-formulas`（§5.5）：正例的期望值另跑 SQL，反例直接用 `report-samples/invalid/`，新增样例要同时加进 `report-formulas.spec.ts` 的 `MISTAKES`，漏加时用例会失败。
+- 示例库没有的数据（只差大小写、超长文字）用 SQL 数据集的字面量造。排序规则只有真实的列才有，`report-sources.spec.ts` 用 `sampleServerScript()` 在示例库的服务器上另建随机名字的库，不碰 `sample` 库，也不删，随一次性卷清理。
 - `.env.e2e` 的 `BI_TIME_ZONE` 故意设为 `Pacific/Kiritimati`（UTC+14），不要改成上海：浏览器默认就是上海（`playwright.config.ts`），页面误用浏览器时区也看不出来。`report-time-zone.spec.ts` 的浏览器再设为 `Pacific/Pago_Pago`（UTC-11），两边任何时刻日期都不同。服务器上的日期用 `support/env.ts` 的 `serverDay()` 算（#582）。误用 UTC 时只有 UTC 10:00～24:00 之间日期不同，其余时间靠前后端单测发现。
 - 解析 `.xlsx` 只用 `fflate`（解压）和 `fast-xml-parser`。不用 ExcelJS：它读不出 `quotePrefix`，最近的正式版还是 2023 年的 4.4.0。
 

@@ -205,6 +205,19 @@ export function samplePgSql(sql: string): string[] {
   return out.split('\n').filter((l) => l.length > 0)
 }
 
+/**
+ * Runs a script in one of the sample servers as its superuser, for data that no dataset on the sample tables can have.
+ * Only in a database of the test's own: the sample database is the same for all specs.
+ */
+export function sampleServerScript(db: SampleDb, sql: string): void {
+  const client = {
+    pg: 'psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q',
+    mysql: 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --default-character-set=utf8mb4',
+    mariadb: 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -uroot --default-character-set=utf8mb4',
+  }[db]
+  compose(['exec', '-T', `sample-${db}`, 'sh', '-c', client], sql)
+}
+
 /** Unique suffix so repeated runs against a kept stack (E2E_KEEP=1) do not collide. */
 export function uniq(prefix: string): string {
   return `${prefix}${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`

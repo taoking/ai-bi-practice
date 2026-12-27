@@ -100,6 +100,7 @@ export interface ReportSourceDto {
   name: string
   datasetId: number
   filters?: ReportFilterDto[]
+  links?: { fieldId: number; cellId: string }[]
 }
 
 export type ReportTextPartDto = { type: 'LITERAL'; text: string } | { type: 'PARAMETER'; parameterId: string }
@@ -110,6 +111,7 @@ export type ReportCellContentDto =
   | { type: 'DETAIL'; sourceId: string; fieldId: number; sorts: { fieldId: number; direction: 'ASC' | 'DESC' }[] }
   | { type: 'VALUE'; sourceId: string; fieldId: number }
   | { type: 'AGGREGATE'; sourceId: string; fieldId: number; aggregation: string }
+  | { type: 'FORMULA'; expression: string }
 
 export interface ReportCellDto {
   id: string
@@ -558,18 +560,17 @@ export async function addReportSourceInUi(page: Page, dataset: DatasetDto, sourc
   await pickVisibleOption(page, page.locator(`[data-test="dataset-option-${dataset.id}"]:visible`))
   const nameInput = page.locator('[data-test="new-source-name-input"] input, input[data-test="new-source-name-input"]')
   await nameInput.fill(sourceName)
-  const fieldLoad = page.waitForResponse(
-    (res) => res.request().method() === 'GET' && res.url().endsWith(`/api/datasets/${dataset.id}`) && res.status() === 200,
-  )
   await page.locator('[data-test="confirm-add-source"]').click()
-  await fieldLoad
-  await expect(page.locator('[data-test="active-source-card"]')).toBeVisible()
+  const card = page.locator('[data-test="active-source-card"]')
+  await expect(card.locator('input[data-test="source-name-input"], [data-test="source-name-input"] input')).toHaveValue(sourceName)
+  // Only there with the fields of the dataset, which are not requested again for a second source of the same one.
+  await expect(card.locator('[data-test="add-source-filter-select"]')).toBeVisible()
 }
 
 export async function setCellKindInUi(
   page: Page,
   coord: string,
-  kind: 'EMPTY' | 'TEXT' | 'GROUP' | 'DETAIL' | 'VALUE' | 'AGGREGATE',
+  kind: 'EMPTY' | 'TEXT' | 'GROUP' | 'DETAIL' | 'VALUE' | 'AGGREGATE' | 'FORMULA',
 ): Promise<void> {
   await selectGridCell(page, coord)
   await page.locator('[data-test="cell-kind-select"]').click()

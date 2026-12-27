@@ -212,6 +212,174 @@ export async function buildT2InDesigner(page: Page, dataset: DatasetDto, title: 
   await sum('D5')
 }
 
+// ---------- Several sources and formulas (#594) ----------
+
+/** The cell takes `column` of the source with this name. */
+export async function bindCellInUi(
+  page: Page, coord: string, kind: 'GROUP' | 'VALUE' | 'AGGREGATE', source: string, dataset: DatasetDto, column: string, aggregation?: string,
+): Promise<void> {
+  await setCellKindInUi(page, coord, kind)
+  const chosen = page.locator('[data-test="cell-source-select"]')
+  if (!(await chosen.innerText()).includes(source)) await pick(page, 'cell-source-select', source)
+  await expect(chosen).toContainText(source)
+  await setCellFieldInUi(page, fieldId(dataset, column))
+  if (aggregation) await setCellAggregateInUi(page, aggregation)
+}
+
+/** For the selected cell: which field of its source belongs to the group in `target`. */
+export async function linkInUi(page: Page, targetId: string, targetFieldId: number): Promise<void> {
+  const link = page.locator(`[data-test="cell-links"] [data-test="source-link"][data-link-cell="${targetId}"]`)
+  await link.locator('[data-test="source-link-field"]').click()
+  await pickVisibleOption(page, page.locator(`[data-test="link-field-opt-${targetFieldId}"]:visible`))
+  await expect(link.locator('[data-test="source-link-error"]')).toHaveCount(0)
+}
+
+/** ID of the cell, which the designer has made up. */
+export async function cellIdAt(page: Page, coord: string): Promise<string> {
+  const id = await gridCell(page, coord).getAttribute('data-cell-id')
+  expect(id, `cell ID of ${coord}`).toBeTruthy()
+  return id!
+}
+
+/** The filter takes the month `months` before that of its parameter. */
+export async function offsetFilterInUi(page: Page, index: number, months: number): Promise<void> {
+  const filter = page.locator(`[data-test="source-filter-item"][data-filter-index="${index}"]`)
+  await pick(filter, 'date-offset-direction', '往前')
+  const amount = inputOf(filter, 'date-offset-amount')
+  await amount.fill(String(months))
+  await amount.press('Enter')
+  await expect(amount).toHaveValue(String(months))
+  await expect(filter.locator('[data-test="date-offset-unit"]')).toContainText('月')
+}
+
+export function formulaInput(page: Page): Locator {
+  return page.locator('textarea[data-test="formula-input"], [data-test="formula-input"] textarea')
+}
+
+/** Makes the cell a formula cell, if it is none, and types the formula, with the places of cells as they are now. */
+export async function typeFormulaInUi(page: Page, coord: string, formula: string): Promise<void> {
+  if ((await gridCell(page, coord).getAttribute('data-cell-type')) === 'FORMULA') await selectGridCell(page, coord)
+  else await setCellKindInUi(page, coord, 'FORMULA')
+  await formulaInput(page).fill(formula)
+  await formulaInput(page).press('Enter')
+  await expect(page.locator('[data-test="formula-message"]'), `${formula} is accepted by the input`).toHaveCount(0)
+  await expect(formulaInput(page)).toHaveValue(formula)
+}
+
+/** The same by clicking the cells: `[C3, ' / ', D3]` as `[{ cell: 'C3' }, ' / ', { cell: 'D3' }]`. */
+export async function clickFormulaInUi(page: Page, coord: string, parts: (string | { cell: string })[]): Promise<void> {
+  await setCellKindInUi(page, coord, 'FORMULA')
+  const input = formulaInput(page)
+  await expect(input).toBeFocused()
+  let text = ''
+  for (const part of parts) {
+    if (typeof part === 'string') await page.keyboard.type(part)
+    else await gridCell(page, part.cell).click()
+    text += typeof part === 'string' ? part : part.cell
+    await expect(input).toHaveValue(text)
+  }
+  await input.press('Enter')
+  await expect(page.locator('[data-test="formula-message"]')).toHaveCount(0)
+}
+
+/** T3 of CR-008 §3.5 on an empty page: three sources, the two of the orders with the month parameter of the page. */
+export async function buildT3InDesigner(
+  page: Page, datasets: { orders: DatasetDto; regions: DatasetDto }, title: string, month: string,
+): Promise<void> {
+  const { orders, regions } = datasets
+  for (const row of [8, 7, 6, 5]) {
+    await selectGridCell(page, `A${row}`)
+    await page.locator('[data-test="delete-row"]').click()
+  }
+  await selectGridCell(page, 'F1')
+  await page.locator('[data-test="insert-col-right"]').click()
+  await expect(page.locator('[data-test="grid-dimensions"]')).toHaveText('4 行 × 7 列')
+
+  await addParameterInUi(page, { name: '月份', type: '月份', defaultValue: month })
+  await addReportSourceInUi(page, regions, '区域')
+  for (const [name, back] of [['本月', 0], ['上月', 1]] as const) {
+    await addReportSourceInUi(page, orders, name)
+    await page.locator('[data-test="add-source-filter-select"]').click()
+    await pickVisibleOption(page, page.locator(`[data-test="filter-add-field-${fieldId(orders, 'order_date')}"]:visible`))
+    await bindFilterInUi(page, 0, '月份', '在该月内')
+    if (back > 0) await offsetFilterInUi(page, 0, back)
+  }
+  await expect(page.locator('[data-test="source-item"]')).toHaveCount(3)
+
+  await setGridTextCell(page, 'A1', title)
+  for (const [i, header] of ['区域', '负责人', '本月', '上月', '环比', '占比', '客户数'].entries()) {
+    await setGridTextCell(page, `${String.fromCharCode(65 + i)}2`, header)
+  }
+  await bindCellInUi(page, 'A3', 'GROUP', '区域', regions, 'region_name')
+  await bindCellInUi(page, 'B3', 'VALUE', '区域', regions, 'manager')
+  const a3 = await cellIdAt(page, 'A3')
+  const region = fieldId(orders, 'region')
+  await bindCellInUi(page, 'C3', 'AGGREGATE', '本月', orders, 'amount', 'SUM')
+  await expect(page.locator('[data-test="inspector-parent"]')).toContainText('自动 → A3')
+  // Not guessed from the names of the fields, and said at once.
+  await expect(page.locator('[data-test="cell-links"] [data-test="source-link-error"]')).toContainText('C3 会跟着 A3 重复，还没有选用哪个字段对上')
+  await linkInUi(page, a3, region)
+  await bindCellInUi(page, 'D3', 'AGGREGATE', '上月', orders, 'amount', 'SUM')
+  await linkInUi(page, a3, region)
+  await bindCellInUi(page, 'G3', 'AGGREGATE', '本月', orders, 'customer_name', 'COUNT_DISTINCT')
+  await setGridTextCell(page, 'A4', '合计')
+  await bindCellInUi(page, 'C4', 'AGGREGATE', '本月', orders, 'amount', 'SUM')
+  await expect(page.locator('[data-test="inspector-parent"]')).toContainText('自动 → 无')
+  await bindCellInUi(page, 'D4', 'AGGREGATE', '上月', orders, 'amount', 'SUM')
+  await bindCellInUi(page, 'G4', 'AGGREGATE', '本月', orders, 'customer_name', 'COUNT_DISTINCT')
+  await clickFormulaInUi(page, 'E3', [{ cell: 'C3' }, ' / ', { cell: 'D3' }, ' - 1'])
+  await typeFormulaInUi(page, 'F3', 'C3 / C4')
+  await typeFormulaInUi(page, 'E4', 'C4 / D4 - 1')
+}
+
+/** T4 of CR-008 §3.5 on an empty page: figures at the top, months and categories side by side below them. */
+export async function buildT4InDesigner(page: Page, orders: DatasetDto, year: number): Promise<void> {
+  for (const row of [8, 7, 6, 5]) {
+    await selectGridCell(page, `A${row}`)
+    await page.locator('[data-test="delete-row"]').click()
+  }
+  for (const column of ['F', 'G']) {
+    await selectGridCell(page, `${column}1`)
+    await page.locator('[data-test="insert-col-right"]').click()
+  }
+  await expect(page.locator('[data-test="grid-dimensions"]')).toHaveText('4 行 × 8 列')
+  await addReportSourceInUi(page, orders, '订单')
+  await page.locator('[data-test="add-source-filter-select"]').click()
+  await pickVisibleOption(page, page.locator(`[data-test="filter-add-field-${fieldId(orders, 'order_date')}"]:visible`))
+  const filter = page.locator('[data-test="source-filter-item"]')
+  await filter.locator('[data-test="filter-operator-select"]').click()
+  await pickVisibleOption(page, page.locator('[data-test="op-BETWEEN"]:visible'))
+  for (const [name, day] of [['开始', `${year}-01-01`], ['结束', `${year}-12-31`]]) {
+    const input = filter.getByPlaceholder(name)
+    await input.click()
+    await input.fill(day)
+    await input.press('Enter')
+  }
+
+  const texts = {
+    A1: '销售额', D1: '订单数', A2: '月份', B2: '销售额', C2: '环比', D2: '累计', F2: '品类', G2: '销售额', H2: '占比',
+    A4: '制表人：报表组',
+  }
+  for (const [coord, text] of Object.entries(texts)) await setGridTextCell(page, coord, text)
+  const sum = (coord: string) => bindCellInUi(page, coord, 'AGGREGATE', '订单', orders, 'amount', 'SUM')
+  await sum('B1')
+  await bindCellInUi(page, 'E1', 'AGGREGATE', '订单', orders, 'order_id', 'COUNT')
+  await bindCellInUi(page, 'A3', 'GROUP', '订单', orders, 'order_date')
+  await page.locator('[data-test="group-time-grain-select"]').click()
+  await pickVisibleOption(page, page.locator('[data-test="grain-opt-MONTH"]:visible'))
+  await sum('B3')
+  await typeFormulaInUi(page, 'C3', 'B3 / PREV_PERIOD(B3) - 1')
+  await typeFormulaInUi(page, 'D3', 'RUNNING(B3)')
+  await bindCellInUi(page, 'F3', 'GROUP', '订单', orders, 'category')
+  // By default it would repeat with the months.
+  await expect(page.locator('[data-test="inspector-parent"]')).toContainText('自动 → A3')
+  await page.locator('[data-test="left-parent-mode-select"]').click()
+  await pickVisibleOption(page, page.locator('[data-test="parent-mode-NONE"]:visible'))
+  await sum('G3')
+  await expect(page.locator('[data-test="inspector-parent"]')).toContainText('自动 → F3')
+  await typeFormulaInUi(page, 'H3', 'G3 / B1')
+}
+
 export async function setNumberFormatInUi(page: Page, type: 'INTEGER' | 'DECIMAL' | 'PERCENT'): Promise<void> {
   await page.locator('[data-test="number-format-select"]').click()
   await pickVisibleOption(page, page.locator(`[data-test="number-format-opt-${type}"]:visible`))
@@ -234,17 +402,18 @@ export async function saveInDesigner(page: Page): Promise<ReportDto> {
   return report
 }
 
-/** Saves a template with one mistake and returns the item that explains it. */
-export async function saveRefusedInDesigner(page: Page, reason: string): Promise<Locator> {
+/** Saves a template with a mistake, or with these, and returns the items that explain them. */
+export async function saveRefusedInDesigner(page: Page, reason: string | string[]): Promise<Locator> {
+  const reasons = [reason].flat()
   const answer = saveAnswer(page)
   await page.locator('[data-test="save"]').click()
   const res = await answer
   expect(res.status(), await res.text()).toBe(422)
   const body = (await res.json()) as { code: string; details: { problems: { reason: string }[] } }
   expect(body.code).toBe('REPORT_INVALID')
-  expect(body.details.problems.map((p) => p.reason)).toEqual([reason])
+  expect(body.details.problems.map((p) => p.reason)).toEqual(reasons)
   const items = page.locator('[data-test="save-problem-item"]')
-  await expect(items).toHaveCount(1)
+  await expect(items).toHaveCount(reasons.length)
   return items
 }
 
