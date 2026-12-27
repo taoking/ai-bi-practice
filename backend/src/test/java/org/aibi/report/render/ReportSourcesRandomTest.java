@@ -1,17 +1,8 @@
 package org.aibi.report.render;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
-import static org.mockito.Mockito.withSettings;
 
 import java.math.BigDecimal;
-import java.time.Clock;
-import java.time.Duration;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -24,29 +15,18 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 import org.aibi.common.security.Role;
-import org.aibi.common.time.ServerTimeZone;
 import org.aibi.common.error.ApiException;
-import org.aibi.common.error.ErrorCode;
 import org.aibi.common.type.DataType;
-import org.aibi.export.ExcelExporter;
-import org.aibi.query.QueryService;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
-import org.aibi.query.request.ReportQuery;
-import org.aibi.query.request.ReportSourcesQuery;
-import org.aibi.query.request.ReportTimeBudget;
 import org.aibi.query.result.Aggregation;
-import org.aibi.query.result.ReportRows;
-import org.aibi.query.result.ValueNotUniqueDetails;
 import org.aibi.query.spec.SortDirection;
 import org.aibi.query.spi.DatasetKind;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.query.spi.FieldRole;
-import org.aibi.report.ReportProperties;
 import org.aibi.report.template.Axis;
 import org.aibi.report.template.Parents;
 import org.aibi.report.template.ReportTemplate;
@@ -73,7 +53,7 @@ import org.junit.jupiter.api.Test;
 /**
  * Random templates over three sources, two of them in one datasource, against a slow and simple calculation from the raw
  * rows (CR-008 §5.4, 架构 §2.15.10): the copies and the value of every cell, when a value is not unique, and what the notices
- * say. The queries are answered in memory as {@code QueryService} does; everything after them is the real thing.
+ * say. The queries are answered by {@link MemoryQueries}. Formulas are up to {@link ReportCrossRandomTest}.
  */
 class ReportSourcesRandomTest {
 
@@ -103,10 +83,7 @@ class ReportSourcesRandomTest {
         return new Object[] {null, region, city, channel, amount == null ? null : new BigDecimal(amount), id};
     }
 
-    private final QueryService queryService = mock(QueryService.class, withSettings().stubOnly());
-    private final ReportRenderer renderer = new ReportRenderer(queryService, new ReportSlots(1, 1, 5),
-            new ReportProperties(100_000, 1, 1), Clock.fixed(Instant.EPOCH, ZoneOffset.UTC),
-            new ServerTimeZone(ZoneId.of("UTC")), mock(ExcelExporter.class));
+    private final ReportRenderer renderer = new MemoryQueries(ROWS::get, 10).renderer();
 
     private int accepted;
     private int withNotices;
@@ -117,9 +94,6 @@ class ReportSourcesRandomTest {
 
     @Test
     void cellsAndNoticesAreThoseOfTheRawRows() {
-        when(queryService.reportTimeBudget()).thenAnswer(call -> new ReportTimeBudget(Duration.ofSeconds(30)));
-        when(queryService.runReport(any(ReportSourcesQuery.class), any()))
-                .thenAnswer(call -> answer((ReportSourcesQuery) call.getArgument(0)));
         Random random = new Random(590);
         for (int i = 0; i < TEMPLATES; i++) {
             ReportTemplate template = TemplateNormalizer.normalize(randomTemplate(random));
@@ -400,62 +374,7 @@ class ReportSourcesRandomTest {
         }
     }
 
-    // ---- QueryService in memory ----------------------------------------------------------------------
-
-    private static Map<String, ReportRows> answer(ReportSourcesQuery query) {
-        Map<String, ReportRows> answer = new LinkedHashMap<>();
-        query.sources().forEach(source -> answer.put(source.key(), answer(source.query())));
-        for (ReportSourcesQuery.Alignment alignment : query.alignments()) {
-            Object[] owned = answer.get(alignment.ownerKey()).groupValues().get(alignment.groupKey());
-            for (String linked : alignment.linkedKeys()) {
-                answer.computeIfPresent(linked, (key, rows) -> rows.renumbered(alignment.groupKey(),
-                        Arrays.stream(rows.groupValues().get(alignment.groupKey()))
-                                .mapToInt(value -> Arrays.asList(owned).indexOf(value) + 1).toArray(), owned));
-            }
-        }
-        return answer;
-    }
-
-    private static ReportRows answer(ReportQuery query) {
-        List<Object[]> all = ROWS.get(query.datasetId());
-        Map<String, Integer> columns = new HashMap<>();
-        Map<String, Object[]> values = new HashMap<>();
-        for (ReportQuery.Group group : query.groups()) {
-            int column = (int) (group.fieldId() % 10);
-            columns.put(group.key(), column);
-            Comparator<Object> order = Comparator.comparing(String.class::cast);
-            values.put(group.key(), distinct(all, column).stream().sorted(Comparator.nullsLast(
-                    group.direction() == SortDirection.ASC ? order : order.reversed())).toArray());
-        }
-        List<ReportRows.LevelRows> levels = new ArrayList<>();
-        for (ReportQuery.Level level : query.levels()) {
-            Map<int[], List<Object[]>> byNumbers = new TreeMap<>(Arrays::compare);
-            for (Object[] row : all) {
-                byNumbers.computeIfAbsent(level.groupKeys().stream().mapToInt(key -> 1 + Arrays.asList(values.get(key))
-                        .indexOf(row[columns.get(key)])).toArray(), ignored -> new ArrayList<>()).add(row);
-            }
-            List<ReportRows.Row> rows = new ArrayList<>();
-            byNumbers.forEach((numbers, group) -> {
-                switch (level) {
-                    case ReportQuery.Aggregates aggregates -> rows.add(new ReportRows.Row(numbers, aggregates.measures()
-                            .stream().map(m -> aggregate(m.aggregation(), (int) (m.fieldId() % 10), group)).toArray()));
-                    case ReportQuery.Detail detail -> group.forEach(row -> rows.add(new ReportRows.Row(numbers,
-                            detail.columns().stream().map(c -> row[(int) (c.fieldId() % 10)]).toArray())));
-                    case ReportQuery.UniqueValue value -> {
-                        Set<Object> distinct = distinct(group, (int) (value.fieldId() % 10));
-                        if (distinct.size() > 1 && !value.markNotUnique()) {
-                            throw new ApiException(ErrorCode.REPORT_DATA_INVALID, null,
-                                    new ValueNotUniqueDetails(value.key()));
-                        }
-                        rows.add(distinct.size() > 1 ? new ReportRows.Row(numbers, new Object[0], true)
-                                : new ReportRows.Row(numbers, distinct.toArray()));
-                    }
-                }
-            });
-            levels.add(new ReportRows.LevelRows(level.groupKeys(), rows));
-        }
-        return new ReportRows(levels, values);
-    }
+    // ---- the datasets -------------------------------------------------------------------------------
 
     private static DatasetLookup.Dataset dataset(long id, long datasource) {
         return new DatasetLookup.Dataset(id, datasource, DatasetKind.TABLE, "sample", "t" + id, null, List.of(
