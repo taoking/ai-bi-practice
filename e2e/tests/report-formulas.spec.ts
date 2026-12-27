@@ -16,6 +16,7 @@ import {
   exportReport,
   onDatasets,
   orders,
+  refusedSamples,
   reportSample,
   reportTemplate,
   shown,
@@ -79,6 +80,9 @@ async function checkTwoLevels(show: (t: ReportTemplateDto) => Promise<string[][]
     formulaCell('M5', 'MIN(C3)'),
     formulaCell('N4', 'MAX(C3, ALL)', 'A3'),
     formulaCell('N5', 'COUNT(C3, ALL)'),
+    formulaCell('O3', 'MIN(C3, ALL)'),
+    formulaCell('P3', 'COUNT(C3, ALL)'),
+    formulaCell('Q3', 'MAX(C3, ALL)'),
   ]))
   type City = { region: string; city: string | null; amount: string; customers: number; of_region: string; of_all: string; half: string; seventh: string }
   type Region = { region: string | null; amount: string; customers: number; cities: number; min: string; max: string; avg: string; half: string }
@@ -114,7 +118,7 @@ async function checkTwoLevels(show: (t: ReportTemplateDto) => Promise<string[][]
   ))
   const regionAmounts = subtotals.map((l) => l[2])
   expect(subtotals.map((l) => l.slice(11))).toEqual(
-    regionAmounts.map((_, i) => [runningSums(regionAmounts)[i], regionAmounts[i - 1] ?? '', all.max]),
+    regionAmounts.map((_, i) => [runningSums(regionAmounts)[i], regionAmounts[i - 1] ?? '', all.max, '', '', '']),
   )
   for (const region of new Set(rows.map((l) => l[0]))) {
     const own = rows.filter((l) => l[0] === region)
@@ -125,10 +129,13 @@ async function checkTwoLevels(show: (t: ReportTemplateDto) => Promise<string[][]
     expect(own.map((l) => [l[5], l[7]]), `${region}: running sum and row before start again`).toEqual(
       amounts.map((_, i) => [runningSums(amounts)[i], amounts[i - 1] ?? '']),
     )
-    expect(new Set(own.map((l) => `${l[8]} ${l[9]}`))).toEqual(new Set([`${all.amount} ${all.avg}`]))
+    // SUM, AVG, MIN, COUNT and MAX of the whole table, in the row of every city
+    expect(new Set(own.map((l) => [l[8], l[9], l[14], l[15], l[16]].join(' ')))).toEqual(
+      new Set([[all.amount, all.avg, all.min, all.cities, all.max].join(' ')]),
+    )
   }
   const [average] = orders<{ avg: string }>(`SELECT ${exact('avg(a)')} AS avg FROM (SELECT sum(a) AS a FROM (${base}) b GROUP BY region) r`)
-  expect(total).toEqual(['总计', '', all.amount, '', all.amount, shown(all.cities), '', '', '', '', all.half, average.avg, all.min, shown(all.cities)])
+  expect(total).toEqual(['总计', '', all.amount, '', all.amount, shown(all.cities), '', '', '', '', all.half, average.avg, all.min, shown(all.cities), '', '', ''])
 }
 
 // ---------- CR-008 §5.5.5 ----------
@@ -350,6 +357,10 @@ test.describe('报表 Sprint 3：公式的正例，三库一致 (#594)', () => {
         ['IFNULL(1 / 0, 5)', '5'],
         ['IF("East" = "east", 1, 0)', '0'],
         ['IF(1 <> 2, IF(2 >= 2, IF(1 <= 0, 1, 7), 2), 3)', '7'],
+        // Each comparison with a smaller, the same and a greater number, as the hundreds, tens and ones.
+        ...([['=', '10'], ['<>', '101'], ['<', '100'], ['<=', '110'], ['>', '1'], ['>=', '11']] as const).map(([op, value]): [string, string] => [
+          `IF(1 ${op} 2, 100, 0) + IF(2 ${op} 2, 10, 0) + IF(3 ${op} 2, 1, 0)`, value,
+        ]),
         ['IF(1 = 1, "=1+1", "")', '=1+1'],
         [`IF(1 = 1, "${html.replaceAll('"', '""')}", "")`, html],
       ]
@@ -387,7 +398,7 @@ test.describe('报表 Sprint 3：公式的正例，三库一致 (#594)', () => {
 
 // ---------- Refused when saving ----------
 
-/** All contract samples for links and formulas that are refused: the examples of CR-008 §5.4 and §5.5 and the other rules. */
+/** What the contract samples in `invalid/` are examples of, by section of CR-008; compared with the directory below. */
 const MISTAKES = {
   '§5.4 来源关联': [
     'link-missing', 'link-missing-second-level', 'link-own-source', 'link-target-missing', 'link-target-not-group', 'link-duplicate',
@@ -433,8 +444,8 @@ test.describe('报表 Sprint 3：公式和来源关联的反例 (#594)', () => {
         }
         expect(await (await f.api.get(`/api/reports?q=${name}`)).json(), 'not saved').toMatchObject({ total: 0 })
       }
-      const names = Object.values(MISTAKES).flat()
-      expect(new Set(names).size).toBe(46)
+      const listed = Object.values(MISTAKES).flat().sort()
+      expect(listed, 'every refused sample for links and formulas is in MISTAKES, once').toEqual(refusedSamples('LINKS', 'FORMULA'))
       for (const [section, samples] of Object.entries(MISTAKES)) {
         for (const name of samples) {
           await test.step(`${section}：${name}`, async () => {

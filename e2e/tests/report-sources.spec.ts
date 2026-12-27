@@ -169,16 +169,17 @@ async function checkNullAndBlocks(api: Api, datasets: SampleDatasets): Promise<v
   ])
 }
 
-/** Dates, numbers and booleans by value, with the grain of the group; also for groups to the right. */
-async function checkByValue(api: Api, { orders: dataset, regions }: SampleDatasets): Promise<void> {
+/** Dates, numbers and booleans by value, with the grain of the group; `linked` may be in another datasource. */
+async function checkByValue(api: Api, owner: DatasetDto, linked: DatasetDto): Promise<void> {
   for (const [key, sql, grain] of [
     ['order_date', `date_trunc('quarter', order_date)::date`, 'QUARTER'],
     ['order_date', `date_trunc('week', order_date)::date`, 'WEEK'],
     ['quantity', 'quantity', undefined],
+    ['amount', exact('amount'), undefined],
     ['is_paid', 'is_paid', undefined],
   ] as const) {
-    const template = linkedSums({ name: '甲', dataset, key }, [{ name: '乙', dataset, key, value: 'amount' }], { grain })
-    template.sources[1].filters = [{ fieldId: fieldId(dataset, 'region'), operator: 'EQ', values: ['华东'] }]
+    const template = linkedSums({ name: '甲', dataset: owner, key }, [{ name: '乙', dataset: linked, key, value: 'amount' }], { grain })
+    template.sources[1].filters = [{ fieldId: fieldId(linked, 'region'), operator: 'EQ', values: ['华东'] }]
     const { grid, notices } = await previewed(api, template)
     const expected = orders<{ key: string; amount: string | null }>(
       `SELECT ${sql}::text AS key, ${exact(`sum(amount) FILTER (WHERE region = '华东')`)} AS amount FROM {orders} GROUP BY 1`,
@@ -186,7 +187,9 @@ async function checkByValue(api: Api, { orders: dataset, regions }: SampleDatase
     expect(Object.fromEntries(grid.slice(0, -1)), key).toEqual(Object.fromEntries(expected.map((e) => [e.key, shown(e.amount)])))
     expect(notices).toEqual([])
   }
+}
 
+async function checkToTheRight(api: Api, { orders: dataset, regions }: SampleDatasets): Promise<void> {
   const right = await previewed(api, linkedSums({ name: '区域', dataset: regions, key: 'region_name' }, [
     { name: '订单', dataset, key: 'region', value: 'amount' },
   ], { expand: 'RIGHT' }))
@@ -209,7 +212,8 @@ test.describe('报表 Sprint 3：来源之间的对齐 (#594)', () => {
         await test.step('组合对不上', () => checkPairs(f.api, datasets))
         await test.step('单级对不上', () => checkOneLevel(f.api, datasets))
         await test.step('空值和并排的两块', () => checkNullAndBlocks(f.api, datasets))
-        await test.step('日期、数值、布尔，向右扩展', () => checkByValue(f.api, datasets))
+        await test.step('日期、数值、布尔', () => checkByValue(f.api, datasets.orders, datasets.orders))
+        await test.step('向右扩展', () => checkToTheRight(f.api, datasets))
 
         await test.step('大小写混写', async () => {
           const source = (rows: [string, number][]) => createSqlDatasetApi(f.admin, datasets.orders.datasourceId, rowsSql(rows))
@@ -268,7 +272,7 @@ test.describe('报表 Sprint 3：来源之间的对齐 (#594)', () => {
     })
   }
 
-  test('#594 US-96 不同数据源逐字匹配：三种数据库两两关联数字一致；只差大小写的对不上并多说一句；一方并成一组、另一方分开时提示 A1 的几种写法，两边都分开时没有提示', async () => {
+  test('#594 US-96 不同数据源：文字逐字匹配，日期、数值、布尔按值匹配，三种数据库两两关联数字一致；只差大小写的对不上并多说一句；一方并成一组、另一方分开时提示 A1 的几种写法，两边都分开时没有提示', async () => {
     const f = await reportAuthor('e2e-sx-')
     try {
       const sources = { pg: await f.source('pg'), mysql: await f.source('mysql'), mariadb: await f.source('mariadb') }
@@ -282,6 +286,7 @@ test.describe('报表 Sprint 3：来源之间的对齐 (#594)', () => {
         expect(grid.slice(1, -1).map((l) => l.join('|')).sort(), `${regions} + ${sales}`).toEqual(expected)
         expect(grid.at(-1)).toEqual(['合计', '', '333891.7'])
         expect(notices).toEqual([])
+        await checkByValue(f.api, sources[regions].orders, sources[sales].orders)
       }
 
       const datasetOf = (db: SampleDb, rows: [string | null, number][]) => createSqlDatasetApi(f.admin, sources[db].orders.datasourceId, rowsSql(rows))

@@ -1,7 +1,7 @@
 // Report cases of v2.0 Sprint 2 (#564): the contract samples on real datasets, what they have to show, and publishing
 // and exporting through the API. The numbers come from SQL written here and run in sample-pg, never from a report;
 // `sample-data/verify.py` checks that the three sample databases hold the same rows.
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { expect, type APIResponse } from '@playwright/test'
 import type { Api } from './api'
@@ -31,6 +31,7 @@ const FIXTURE = readJson<{
 }>('dataset-fixture.json')
 
 export interface ReportSample {
+  requires?: string[]
   expect: {
     rowCount?: number
     columnCount?: number
@@ -44,6 +45,15 @@ export interface ReportSample {
 
 export function reportSample(name: string): ReportSample {
   return readJson<ReportSample>(`${name}.json`)
+}
+
+/** The names, sorted, of all samples in `invalid/` that need one of these features. */
+export function refusedSamples(...features: string[]): string[] {
+  return readdirSync(resolve(SAMPLES, 'invalid'))
+    .filter((file) => file.endsWith('.json'))
+    .map((file) => file.slice(0, -'.json'.length))
+    .filter((name) => reportSample(`invalid/${name}`).requires?.some((r) => features.includes(r)))
+    .sort()
 }
 
 /** The datasets that stand in for the tables of the samples. */
