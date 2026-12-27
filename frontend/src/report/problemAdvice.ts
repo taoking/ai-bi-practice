@@ -239,6 +239,12 @@ export function getProblemAdvice(
   template: ReportTemplate,
   analysis: TemplateParentAnalysis,
 ): ReportReasonAdvice {
+  if (problem.reason === 'OUT_OF_GRID' && problem.path === 'page.headerRows.to') {
+    return {
+      label: '重复表头超出模板范围',
+      advice: '请在「页面设置」里将重复表头的结束行改到模板范围内，或增加模板行数。',
+    }
+  }
   const general = getInvalidReasonAdvice(problem.reason)
   const cell = problem.cellId ? findCellById(template, problem.cellId) : undefined
   const related = problem.relatedCellId ? findCellById(template, problem.relatedCellId) : undefined

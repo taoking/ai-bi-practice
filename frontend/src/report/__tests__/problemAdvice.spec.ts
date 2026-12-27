@@ -114,6 +114,19 @@ describe('getProblemAdvice (#567)', () => {
     expect(adviceForSample(name)).toContain(text)
   })
 
+  it('points an out-of-grid header to page settings and keeps cell advice for other paths', () => {
+    const sample = Object.entries(samples).find(([path]) => path.endsWith('/page-header-rows-out-of-grid.json'))![1]
+    const { template } = sample
+    const analysis = analyzeTemplateParents(template)
+    const problem: ReportProblem = { path: 'page.headerRows.to', message: '', ...sample.expect }
+    const advice = getProblemAdvice(problem, template, analysis)
+    expect(advice.label).toContain('重复表头')
+    expect(advice.advice).toContain('「页面设置」')
+    expect(getProblemAdvice({ ...problem, path: 'cells[0].row' }, template, analysis)).toEqual(
+      getInvalidReasonAdvice('OUT_OF_GRID'),
+    )
+  })
+
   it('falls back to the general advice without the other cell', () => {
     const cell: ReportCell = { id: 'a', row: 1, column: 1, content: { type: 'TEXT', text: '' } }
     const template: ReportTemplate = { templateVersion: 1, rowCount: 1, columnCount: 1, sources: [], cells: [cell] }
