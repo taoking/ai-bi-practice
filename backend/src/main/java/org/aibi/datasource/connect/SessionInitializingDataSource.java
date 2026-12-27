@@ -8,11 +8,12 @@ import java.sql.Statement;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
-import java.util.logging.Logger;
 
 import javax.sql.DataSource;
 
 import org.aibi.datasource.api.DatabaseKind;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Wraps the driver's {@link DataSource} and runs the session setup of ADR-006 §2 rule 3 on every new
@@ -47,7 +48,19 @@ public final class SessionInitializingDataSource implements DataSource {
             "SET SESSION transaction_read_only = ON, SESSION sql_mode = '" + MYSQL_SQL_MODE
                     + "', SESSION div_precision_increment = " + MYSQL_DIV_PRECISION_INCREMENT);
 
+    /**
+     * Texts computed without a text column (constants, {@code CASE}, {@code DATE_FORMAT}, {@code CAST(... AS CHAR)})
+     * take the collation of the connection. This makes it the one that tables get by default, so that reports can link
+     * the two (架构 §2.6.7). Setting it also sets {@code character_set_connection}: with a database that is not
+     * {@code utf8mb4}, texts would lose characters, so nothing changes there.
+     */
+    static final String MYSQL_COLLATION = "SET SESSION collation_connection = "
+            + "IF(@@character_set_database = 'utf8mb4', @@collation_database, @@collation_connection)";
+
+    private static final Logger log = LoggerFactory.getLogger(SessionInitializingDataSource.class);
+
     private final DataSource delegate;
+    private final DatabaseKind kind;
     private final List<String> init;
     private final BooleanSupplier allowed;
 
@@ -58,7 +71,8 @@ public final class SessionInitializingDataSource implements DataSource {
     public SessionInitializingDataSource(DataSource delegate, DatabaseKind kind, BooleanSupplier allowed) {
         this.allowed = allowed;
         this.delegate = Objects.requireNonNull(delegate, "delegate");
-        this.init = switch (Objects.requireNonNull(kind, "kind")) {
+        this.kind = Objects.requireNonNull(kind, "kind");
+        this.init = switch (kind) {
             case POSTGRESQL -> POSTGRES_INIT;
             case MYSQL -> MYSQL_INIT;
             case MARIADB -> List.of("SET SESSION TRANSACTION READ ONLY",
@@ -101,6 +115,26 @@ public final class SessionInitializingDataSource implements DataSource {
             for (String sql : init) {
                 statement.execute(sql);
             }
+            if (kind.isMysqlFamily()) {
+                useDatabaseCollation(statement);
+            }
+        }
+    }
+
+    /**
+     * Unlike the statements before it, this one guards nothing: a server that refuses it stays usable, with the
+     * collation it had. A lost connection (class 08) or an interrupted statement (class 70) is not a refusal; the
+     * connection must not be used, or it would compare texts differently from the others of its pool.
+     */
+    private void useDatabaseCollation(Statement statement) throws SQLException {
+        try {
+            statement.execute(MYSQL_COLLATION);
+        } catch (SQLException e) {
+            String state = e.getSQLState();
+            if (state == null || state.startsWith("08") || state.startsWith("70")) {
+                throw e;
+            }
+            log.warn("datasource.collation_not_set type={} errorCode={} SQLSTATE={}", kind, e.getErrorCode(), state);
         }
     }
 
@@ -125,7 +159,7 @@ public final class SessionInitializingDataSource implements DataSource {
     }
 
     @Override
-    public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+    public java.util.logging.Logger getParentLogger() throws SQLFeatureNotSupportedException {
         return delegate.getParentLogger();
     }
 
