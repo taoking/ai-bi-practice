@@ -371,6 +371,8 @@ describe('ReportEditorView: unsaved leave guard, 409 conflict, 403 and 422', () 
     await mountRoute('/reports/21/edit')
 
     await wrapper.get('input[data-test="report-name-input"]').setValue('本地改动名称')
+    await wrapper.get('input[data-test="text-editor-input"]').setValue('本地内容')
+    expect(wrapper.get('[data-test="undo"]').attributes('disabled')).toBeUndefined()
     const conflictErr = new ApiError(409, {
       code: 'VERSION_CONFLICT',
       message: '报表已被他人修改，请重新加载',
@@ -390,6 +392,7 @@ describe('ReportEditorView: unsaved leave guard, 409 conflict, 403 and 422', () 
     await flushPromises()
 
     expect(api.getReportTemplate).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-test="undo"]').attributes('disabled')).toBeDefined()
     expect((wrapper.get('input[data-test="report-name-input"]').element as HTMLInputElement).value).toBe(
       '服务端最新版本',
     )
@@ -2347,5 +2350,134 @@ describe('ReportEditorView: page settings (#611)', () => {
     await flushPromises()
     expect(wrapper.get('[data-test="save-problem-reason"]').text()).toBe('重复的表头行不能用')
     expect(wrapper.get('[data-test="problem-locate"]').text()).toContain('A2')
+  })
+})
+
+describe('template history and clipboard (#613)', () => {
+  const grid = () => wrapper.get('[data-test="grid-table-container"]')
+  const cell = (place: string) => wrapper.get(`td[data-coord="${place}"]`)
+  const dirty = () => wrapper.find('[data-test="dirty-indicator"]').exists()
+
+  function clipboard() {
+    const data = new Map<string, string>()
+    const clipboardData = { setData: data.set.bind(data), getData: data.get.bind(data) }
+    return { data, clipboardData }
+  }
+
+  it('groups typing until blur, respects native undo, invalidates previews and keeps history across save', async () => {
+    await mountRoute('/reports/21/edit')
+    const input = wrapper.get<HTMLInputElement>('input[data-test="text-editor-input"]')
+    input.element.focus()
+    await input.setValue('a')
+    await input.setValue('ab')
+    const key = new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true })
+    input.element.dispatchEvent(key)
+    expect(key.defaultPrevented).toBe(false)
+    input.element.blur()
+    await wrapper.get('[data-test="preview"]').trigger('click')
+    await flushPromises()
+    await grid().trigger('keydown', { key: 'z', metaKey: true })
+    expect(cell('A1').text()).toBe('标题')
+    expect(dirty()).toBe(false)
+    expect(wrapper.find('[data-test="preview-stale-tag"]').exists()).toBe(true)
+    await grid().trigger('keydown', { key: 'Z', shiftKey: true, metaKey: true })
+    expect(cell('A1').text()).toBe('ab')
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(dirty()).toBe(false)
+    await wrapper.get('[data-test="undo"]').trigger('click')
+    expect(dirty()).toBe(true)
+    await grid().trigger('keydown', { key: 'y', ctrlKey: true })
+    expect(dirty()).toBe(false)
+    expect(cell('A1').text()).toBe('ab')
+  })
+
+  it('requires a matching token, pastes from the top left, restores both corners and resets on route change', async () => {
+    await mountRoute('/reports/21/edit')
+    const { data, clipboardData } = clipboard()
+    await cell('B1').trigger('click', { shiftKey: true })
+    await grid().trigger('copy', { clipboardData })
+    expect(data.get('text/plain')).toBe('标题\t')
+    expect(data.get('application/x-aibi-report-cells')).toMatch(/^[0-9a-f]{32}$/)
+    await cell('D4').trigger('click')
+    await cell('B4').trigger('click', { shiftKey: true })
+    await grid().trigger('paste', { clipboardData: clipboard().clipboardData })
+    expect(uiMock.warning).toHaveBeenCalledWith('只能粘贴在这份报表里复制的格子')
+    expect(dirty()).toBe(false)
+    await grid().trigger('paste', { clipboardData })
+    expect(cell('B4').text()).toBe('标题')
+    expect(wrapper.get('[data-test="selected-coord"]').text()).toBe('B4:C4')
+    await wrapper.get('[data-test="undo"]').trigger('click')
+    expect(wrapper.get('[data-test="selected-coord"]').text()).toBe('B4:D4')
+    expect(dirty()).toBe(false)
+    api.getReportTemplate.mockResolvedValue(makeTemplateDetail({ id: 22 }))
+    await router.push('/reports/22/edit')
+    await flushPromises()
+    expect(wrapper.get('[data-test="redo"]').attributes('disabled')).toBeDefined()
+    await grid().trigger('paste', { clipboardData })
+    expect(uiMock.warning).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['undo', 'redo'])('refuses a copied formula when %s restores another cell with the same ID', async (direction) => {
+    const detail = makeTemplateDetail()
+    detail.template.cells = [
+      { id: 'c-1', row: 1, column: 1, content: { type: 'FORMULA', expression: '11' } },
+      { id: 'c-2', row: 1, column: 3, content: { type: 'FORMULA', expression: '{c-1}*2' } },
+    ]
+    api.getReportTemplate.mockResolvedValue(detail)
+    await mountRoute('/reports/21/edit')
+    await cell('C1').trigger('click', { shiftKey: true })
+    await grid().trigger('keydown', { key: 'Delete' })
+    await flushPromises()
+    for (const [place, expression] of [['B1', '22'], ['C1', 'B1*2']]) {
+      await cell(place).trigger('click')
+      findSelectByTestId(wrapper, 'cell-kind-select').vm.$emit('update:modelValue', 'FORMULA')
+      await flushPromises()
+      const input = wrapper.get('textarea[data-test="formula-input"]')
+      await input.setValue(expression)
+      await input.trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+    }
+    expect(cell('C1').text()).toContain('=B1*2')
+    const travel = async (action: string) => {
+      // Clear, create and edit B1, create and edit C1.
+      for (let i = 0; i < 5; i++) await wrapper.get(`[data-test="${action}"]`).trigger('click')
+    }
+    if (direction === 'redo') await travel('undo')
+    await cell('C1').trigger('click')
+    const { clipboardData } = clipboard()
+    await grid().trigger('copy', { clipboardData })
+    await travel(direction)
+    expect(cell('C1').text()).toContain(direction === 'undo' ? '=A1*2' : '=B1*2')
+    await cell('D1').trigger('click')
+    uiMock.confirm.mockClear()
+    await grid().trigger('paste', { clipboardData })
+    await flushPromises()
+    expect(uiMock.warning).toHaveBeenCalledWith('复制的格子引用的内容已被替换，请重新复制')
+    expect(uiMock.confirm).not.toHaveBeenCalled()
+    expect(cell('D1').text()).toBe('')
+  })
+
+  it('asks once about overwrite, lost links, formula references and parent resets, then honours cancellation', async () => {
+    const detail = makeTemplateDetail()
+    detail.template.sources.push({ id: 's2', name: '上月', datasetId: 1, filters: [], links: [{ cellId: 'c-a2', fieldId: 105 }] })
+    detail.template.cells.push({ id: 'f', row: 4, column: 4, content: { type: 'FORMULA', expression: '{c-a2}' } })
+    api.getReportTemplate.mockResolvedValue(detail)
+    await mountRoute('/reports/21/edit')
+    const { clipboardData } = clipboard()
+    await grid().trigger('copy', { clipboardData })
+    await cell('A2').trigger('click')
+    uiMock.confirm.mockRejectedValueOnce('cancel')
+    await grid().trigger('paste', { clipboardData })
+    await flushPromises()
+    expect(uiMock.confirm).toHaveBeenCalledTimes(1)
+    const message = uiMock.confirm.mock.calls[0][0]
+    for (const text of ['覆盖 A2', '上月', '引用失效', 'C3 的左父格']) expect(message).toContain(text)
+    expect(dirty()).toBe(false)
+    await grid().trigger('paste', { clipboardData })
+    await flushPromises()
+    expect(cell('A2').text()).toBe('标题')
+    await wrapper.get('[data-test="undo"]').trigger('click')
+    expect(dirty()).toBe(false)
   })
 })

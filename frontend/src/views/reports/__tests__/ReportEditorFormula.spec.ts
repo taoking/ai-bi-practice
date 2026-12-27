@@ -315,6 +315,22 @@ describe('typing a formula', () => {
     expect(cellText('F4')).toBe('=C4')
   })
 
+  it('Escape on the grid cancels a blocked formula draft and leaves its cell selected (#604)', async () => {
+    await edit('E3')
+    await type('C3 / ')
+    await key('z', { ctrlKey: true })
+    expect(input().element.value).toBe('C3 / ')
+    const table = wrapper.get<HTMLElement>('[data-test="grid-table-container"]')
+    table.element.focus()
+    await table.trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(isEditing()).toBe(false)
+    expect(selected()).toBe('E3')
+    expect(input().element.value).toBe('C3 / D3 - 1')
+    expect(isDirty()).toBe(false)
+    expect(document.activeElement).toBe(table.element)
+  })
+
   it('scrolling the grid does not end it', async () => {
     await edit('E3')
     await type('C3 / ')

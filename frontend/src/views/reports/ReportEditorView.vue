@@ -15,7 +15,7 @@
 // - Preserves read-only protection on unknown template syntax, unsaved leave guard, 409 conflict
 //   reload, save/preview race isolation, and in-place `DATASOURCE_NOT_GRANTED` notices.
 // - Publish / unpublish (#566) act on the saved report: with unsaved changes, publishing asks to save first.
-import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElInput, ElMessage, ElMessageBox, ElTag } from 'element-plus'
 import { getDataset, listDatasetFieldValues } from '../../api/endpoints/datasets'
@@ -43,6 +43,8 @@ import NotGrantedNotice from '../../components/common/NotGrantedNotice.vue'
 import { useUnsavedGuard } from '../../components/sql/useUnsavedGuard'
 import { useConflictReload } from '../../composables/useConflictReload'
 import { useFieldErrors } from '../../composables/useFieldErrors'
+import { CELLS_MIME, copyCells, pasteCells, plainText, reusesDependency, type CellBlock } from '../../report/clipboardOps'
+import { useTemplateHistory, type EditorSnapshot } from '../../report/useTemplateHistory'
 import { inspectTemplateCompatibility } from '../../report/compatibility'
 import {
   canonicalizeTemplate,
@@ -199,6 +201,9 @@ const datasetErrors = ref<Map<number, ReportViewError>>(new Map())
 const datasetControllers = new Map<number, AbortController>()
 let datasetSeq = 0
 const editorSessionKey = ref(0)
+const history = useTemplateHistory()
+let clipboard: { token: string; block: CellBlock; outdated?: boolean } | null = null
+let textInput = false
 
 // ---- Preview state ----
 
@@ -671,6 +676,8 @@ async function changeVisibility(): Promise<void> {
 // ---- Lifecycle & loading ----
 
 function resetTransientState(): void {
+  history.clear()
+  clipboard = null
   forbidden.value = false
   notGranted.value = null
   loadError.value = null
@@ -842,19 +849,101 @@ const HEADER_ROWS_MESSAGES: Readonly<Record<NonNullable<GridMutationResult['head
   'too-many': `每页重复的表头行超过了 ${MAX_HEADER_ROWS} 行，不能保存。请在右侧「页面设置」里减少行数，或改成自动、不重复`,
 }
 
-function commitMutation(result: GridMutationResult, keepRange: boolean): void {
+function snapshot(): EditorSnapshot {
+  return {
+    template: template.value, selection: selection.value, rangeEnd: rangeEnd.value,
+    reviewLinks: reviewLinks.value, parentResetNotice: parentResetNotice.value,
+  }
+}
+
+// IDs can come back with another meaning both in a new edit and when walking existing history.
+function switchTemplate(next: ReportTemplate): void {
+  if (clipboard && reusesDependency(template.value, next, clipboard.block)) clipboard.outdated = true
+  template.value = next
+}
+
+function commitMutation(result: GridMutationResult, keepRange: boolean, end: CellCoord | null = null): void {
+  const before = snapshot()
   reviewLinks.value = linksToReview(reviewLinks.value, template.value, result.template)
-  template.value = result.template
-  if (!keepRange) selectCell(result.selection)
+  switchTemplate(result.template)
+  if (!keepRange) {
+    selectCell(result.selection)
+    rangeEnd.value = end
+  }
+  if (result.resetParents.length > 0) parentResetNotice.value = formatParentResetMessage(result.resetParents)
+  if (result.headerRowsChange) ElMessage.warning(HEADER_ROWS_MESSAGES[result.headerRowsChange])
+  history.record(before, snapshot(), textInput)
+  invalidateResults()
+}
+
+function invalidateResults(): void {
   saveError.value = null
   if (notGranted.value === 'save' || notGranted.value === 'publish') notGranted.value = null
   if (previewing.value) cancelPreview()
   if (previewResult.value) previewStale.value = true
   if (previewError.value) previewError.value = null
-  if (result.resetParents.length > 0) {
-    parentResetNotice.value = formatParentResetMessage(result.resetParents)
+}
+
+// Text changes flow through several panels. Only group actual typing, never clicks on controls in the same field.
+function onInputCapture(event: Event): void {
+  const el = event.target
+  textInput = el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && el.type === 'text')
+}
+
+function restore(direction: 'undo' | 'redo'): void {
+  if (!canRenderGrid.value || !canEditNow()) return
+  const state = history.move(direction)
+  if (!state) return
+  switchTemplate(state.template)
+  selection.value = state.selection
+  rangeEnd.value = state.rangeEnd
+  reviewLinks.value = state.reviewLinks
+  parentResetNotice.value = state.parentResetNotice
+  invalidateResults()
+}
+
+function onShortcut(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.isComposing || event.altKey || (!event.ctrlKey && !event.metaKey)) return
+  const el = event.target
+  if (el instanceof HTMLElement && el.isContentEditable) return
+  if (el instanceof Element && el.closest('input, textarea, select, [contenteditable], [role="dialog"]')) return
+  if (!canRenderGrid.value || editingDisabled.value || formula.editing.value) return
+  const key = event.key.toLowerCase()
+  if (key !== 'z' && !(key === 'y' && event.ctrlKey && !event.shiftKey)) return
+  event.preventDefault()
+  restore(key === 'y' || event.shiftKey ? 'redo' : 'undo')
+}
+
+onMounted(() => window.addEventListener('keydown', onShortcut))
+onBeforeUnmount(() => window.removeEventListener('keydown', onShortcut))
+
+function onCopy(data: DataTransfer): void {
+  const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
+  const block = copyCells(template.value, styleRange.value)
+  data.setData(CELLS_MIME, token)
+  data.setData('text/plain', plainText(block, formatGridCellLabel))
+  clipboard = { token, block }
+}
+
+async function onPaste(data: DataTransfer): Promise<void> {
+  if (!canEditNow()) return
+  if (!clipboard || data.getData(CELLS_MIME) !== clipboard.token) {
+    ElMessage.warning('只能粘贴在这份报表里复制的格子')
+    return
   }
-  if (result.headerRowsChange) ElMessage.warning(HEADER_ROWS_MESSAGES[result.headerRowsChange])
+  if (clipboard.outdated) {
+    ElMessage.warning('复制的格子引用的内容已被替换，请重新复制')
+    return
+  }
+  const { top, left } = styleRange.value
+  const paste = pasteCells(template.value, { row: top, column: left }, clipboard.block)
+  if ('error' in paste) {
+    ElMessage.warning(paste.error)
+    return
+  }
+  const { warnings, result, end } = paste
+  if (warnings.length && !(await confirmForTemplate(warnings.join('。') + '。确定粘贴吗？', '粘贴格子', '确定粘贴'))) return
+  commitMutation(result, false, end)
 }
 
 /** The source panel asks before it removes cells. */
@@ -1244,6 +1333,11 @@ function openView(): void {
     v-else
     class="report-editor"
     data-test="report-editor"
+    @input.capture="onInputCapture"
+    @compositionend.capture="onInputCapture"
+    @compositionend="textInput = false"
+    @input="textInput = false"
+    @focusout.capture="history.endTyping"
   >
     <header class="report-editor__header">
       <el-button
@@ -1274,6 +1368,26 @@ function openView(): void {
       >
         {{ reportVisibilityLabel(publication.visibility) }}
       </el-tag>
+      <template v-if="canRenderGrid && !readonly">
+        <el-button
+          size="small"
+          title="撤销（Ctrl/Cmd+Z）"
+          :disabled="controlsDisabled || (!history.canUndo.value && !formula.changed.value)"
+          data-test="undo"
+          @click="restore('undo')"
+        >
+          撤销
+        </el-button>
+        <el-button
+          size="small"
+          title="重做（Ctrl/Cmd+Shift+Z、Ctrl+Y）"
+          :disabled="controlsDisabled || !history.canRedo.value || formula.changed.value"
+          data-test="redo"
+          @click="restore('redo')"
+        >
+          重做
+        </el-button>
+      </template>
       <span class="report-editor__spacer" />
       <span
         v-if="publicationFailed && loadedReportId !== null"
@@ -1615,6 +1729,9 @@ function openView(): void {
             @select="onSelectCell"
             @pick="onPickCell"
             @edit-formula="editFormula"
+            @cancel-formula="onFormulaCancel"
+            @copy-cells="onCopy"
+            @paste-cells="onPaste"
             @extend-selection="onExtendSelection"
             @merge-cells="onMergeCells"
             @split-cells="onSplitCells"
