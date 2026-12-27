@@ -29,6 +29,7 @@ import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.dataset.api.DatasetDirectory;
+import org.aibi.export.DownloadName;
 import org.aibi.query.QueryService;
 import org.aibi.query.request.FieldValuesQuery;
 import org.aibi.query.request.QueryContext;
@@ -36,7 +37,6 @@ import org.aibi.query.request.QueryEntry;
 import org.aibi.query.result.FieldValues;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.formula.FormulaChecks.CheckedFormula;
-import org.aibi.report.render.ReportExportAdapter;
 import org.aibi.report.render.ReportRenderer;
 import org.aibi.report.render.ReportResult;
 import org.aibi.report.template.Parents;
@@ -308,7 +308,7 @@ public class ReportService {
         transactions.executeWithoutResult(status -> recordExportAudit(report, export));
         log.info("report exported id={} rows={} columns={} fileBytes={}", id, export.rowCount(),
                 export.columnCount(), export.xlsx().length);
-        return new ReportFile(ReportExportAdapter.contentDisposition(report.name()), export.xlsx());
+        return new ReportFile(DownloadName.contentDisposition(report.name()), export.xlsx());
     }
 
     /** An {@code .xlsx} file and the {@code Content-Disposition} that names it. */

@@ -23,7 +23,10 @@ import org.aibi.report.template.ReportTemplate.ColumnWidth;
 import org.aibi.report.template.ReportTemplate.DateOffset;
 import org.aibi.report.template.ReportTemplate.DateOffsetUnit;
 import org.aibi.report.template.ReportTemplate.FixedDefault;
+import org.aibi.report.template.ReportTemplate.HeaderRows;
 import org.aibi.report.template.ReportTemplate.LiteralPart;
+import org.aibi.report.template.ReportTemplate.Margins;
+import org.aibi.report.template.ReportTemplate.Page;
 import org.aibi.report.template.ReportTemplate.NumberFormat;
 import org.aibi.report.template.ReportTemplate.NumberFormatType;
 import org.aibi.report.template.ReportTemplate.OptionSource;
@@ -69,6 +72,7 @@ public final class TemplateParser {
     private static final int MAX_NAME_LENGTH = 64;
     private static final int MAX_TEXT_LENGTH = 1000;
     private static final int MAX_TEXT_PARTS = 50;
+    private static final Pattern COLOR = Pattern.compile("#[0-9A-Fa-f]{6}");
     private static final Pattern ITEM_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
     /** A name safe to repeat in a path and a message; anything else a client sends as a key may be huge. */
     private static final Pattern PLAIN_KEY = Pattern.compile("\\w{1,64}");
@@ -147,12 +151,13 @@ public final class TemplateParser {
     private ReportTemplate read() {
         Item item = new Item(template, root, "");
         item.refuseUnknownFields("templateVersion", "rowCount", "columnCount", "parameters", "columnWidths", "sources",
-                "cells");
+                "cells", "page");
         if (!root.has("templateVersion")) {
             item.invalid("templateVersion", "缺少 templateVersion");
         }
         Integer rowCount = item.positiveInt("rowCount");
         Integer columnCount = item.positiveInt("columnCount");
+        Page page = readPage(item, rowCount);
         List<ColumnWidth> widths = readColumnWidths(columnCount);
         List<Parameter> parameters = readParameters(item);
         List<ReportTemplate.Source> sourcesWithoutLinks = readSources(item);
@@ -176,7 +181,56 @@ public final class TemplateParser {
             sources.add(new ReportTemplate.Source(source.id(), source.name(), source.datasetId(), source.filters(),
                     links.get(i)));
         }
-        return new ReportTemplate(ReportTemplate.VERSION, rowCount, columnCount, parameters, widths, sources, cells);
+        return new ReportTemplate(ReportTemplate.VERSION, rowCount, columnCount, parameters, widths, sources, cells, page);
+    }
+
+    private static Page readPage(Item template, Integer rowCount) {
+        Item page = template.optionalObject("page");
+        if (page == null) {
+            return null;
+        }
+        page.refuseUnknownFields("paper", "orientation", "margins", "headerRows");
+        return new Page(page.enumValue("paper", ReportTemplate.Paper.class, false),
+                page.enumValue("orientation", ReportTemplate.Orientation.class, false),
+                readMargins(page.optionalObject("margins")), readHeaderRows(page.optionalObject("headerRows"), rowCount));
+    }
+
+    private static Margins readMargins(Item item) {
+        if (item == null) {
+            return null;
+        }
+        item.refuseUnknownFields("top", "right", "bottom", "left");
+        Integer top = item.intBetween("top", 5, 50, true);
+        Integer right = item.intBetween("right", 5, 50, true);
+        Integer bottom = item.intBetween("bottom", 10, 50, true);
+        Integer left = item.intBetween("left", 5, 50, true);
+        return top == null || right == null || bottom == null || left == null ? null
+                : new Margins(top, right, bottom, left);
+    }
+
+    private static HeaderRows readHeaderRows(Item item, Integer rowCount) {
+        if (item == null) {
+            return null;
+        }
+        item.refuseUnknownFields("mode", "from", "to");
+        HeaderRows.Mode mode = item.enumValue("mode", HeaderRows.Mode.class, true);
+        if (mode != HeaderRows.Mode.ROWS) {
+            if (item.node.has("from") || item.node.has("to")) {
+                item.invalid(item.node.has("from") ? "from" : "to", "只有指定表头行时才能填写起止行");
+            }
+            return mode == null ? null : new HeaderRows(mode, null, null);
+        }
+        Integer from = item.intBetween("from", 1, MAX_ROWS, true);
+        Integer to = item.intBetween("to", 1, MAX_ROWS, true);
+        if (from == null || to == null) {
+            return null;
+        }
+        if (to < from || to - from >= HeaderRows.MAX_ROWS) {
+            item.invalid("to", "表头必须是连续的 1 至 " + HeaderRows.MAX_ROWS + " 行");
+        } else if (rowCount != null && to > rowCount) {
+            item.scope.add(item.at("to"), ReportInvalidReason.OUT_OF_GRID, "表头结束行超出了模板范围");
+        }
+        return new HeaderRows(mode, from, to);
     }
 
     private List<ColumnWidth> readColumnWidths(Integer columnCount) {
@@ -613,9 +667,38 @@ public final class TemplateParser {
         if (item == null) {
             return null;
         }
-        item.refuseUnknownFields("numberFormat", "align");
+        item.refuseUnknownFields("numberFormat", "align", "bold", "italic", "fontSize", "color", "backgroundColor",
+                "borders");
         TextAlign align = item.enumValue("align", TextAlign.class, false);
-        return new CellStyle(readNumberFormat(item), align);
+        return new CellStyle(readNumberFormat(item), align, item.optionalBoolean("bold"), item.optionalBoolean("italic"),
+                item.intBetween("fontSize", 6, 72, false), color(item, "color"), color(item, "backgroundColor"),
+                readBorders(item.optionalObject("borders")));
+    }
+
+    private static String color(Item item, String key) {
+        String value = item.node.has(key) ? item.string(key) : null;
+        if (value != null && !COLOR.matcher(value).matches()) {
+            item.invalid(key, "颜色必须是 #RRGGBB 格式");
+        }
+        return value;
+    }
+
+    private static ReportTemplate.Borders readBorders(Item item) {
+        if (item == null) {
+            return null;
+        }
+        item.refuseUnknownFields("top", "right", "bottom", "left");
+        return new ReportTemplate.Borders(readBorder(item.optionalObject("top")), readBorder(item.optionalObject("right")),
+                readBorder(item.optionalObject("bottom")), readBorder(item.optionalObject("left")));
+    }
+
+    private static ReportTemplate.Border readBorder(Item item) {
+        if (item == null) {
+            return null;
+        }
+        item.refuseUnknownFields("style", "color");
+        ReportTemplate.BorderStyle style = item.enumValue("style", ReportTemplate.BorderStyle.class, true);
+        return style == null ? null : new ReportTemplate.Border(style, color(item, "color"));
     }
 
     private static NumberFormat readNumberFormat(Item style) {
@@ -901,6 +984,10 @@ public final class TemplateParser {
                 return null;
             }
             return value.asString();
+        }
+
+        Item optionalObject(String key) {
+            return node.has(key) ? of(scope, node.get(key), at(key)) : null;
         }
 
         Boolean optionalBoolean(String key) {

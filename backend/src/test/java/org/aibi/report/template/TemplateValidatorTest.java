@@ -329,6 +329,16 @@ class TemplateValidatorTest {
     // ---- step 6 & step 7 ---------------------------------------------------------------------------
 
     @Test
+    void pageProblemComesFirstAndUsesTheEarliestExpander() {
+        var template = Templates.sample("invalid", "blocks-overlap.json").template();
+        template.putObject("page").putObject("headerRows").put("mode", "ROWS").put("from", 3).put("to", 3);
+        List<ReportProblem> problems = Templates.problems(() -> Templates.validate(template, DATASETS));
+        assertThat(problems).extracting(ReportProblem::cellId).containsExactly("c-a3", "c-f3");
+        assertThat(problems).extracting(ReportProblem::reason)
+                .containsExactly(ReportInvalidReason.HEADER_ROWS_INVALID, ReportInvalidReason.BLOCKS_OVERLAP);
+    }
+
+    @Test
     void parentRequiredPicksEarliestBlockWhenMultipleSideBySideBlocksContainTheRow() {
         // D3 (col 4) and A3 (col 1) both span row 3; E3 (AGG, NONE) must point to A3 (earliest by row, col).
         ReportTemplate t = ofCells(

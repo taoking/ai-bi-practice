@@ -20,7 +20,7 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
  *
  * <p>Straight from the parser the cells are in the order sent, and what may be left out is {@code null}; after
  * normalizing only {@link Cell#expand()}, {@link Cell#rowSpan()}, {@link Cell#columnSpan()}, {@link Cell#upParent()},
- * {@link Cell#style()} and what is in it, {@link Parent#cellId()}, {@link Group#timeGrain()},
+ * {@link #page()} and its fields, {@link Cell#style()} and what is in it, {@link Parent#cellId()}, {@link Group#timeGrain()},
  * {@link Parameter#valueType()} (before step 4 inference), {@link Parameter#optionSource()},
  * {@link Parameter#defaultValue()}, {@link Filter#parameterId()} and {@link Filter#dateOffset()} may be.
  *
@@ -32,7 +32,7 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
 public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Parameter> parameters,
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<ColumnWidth> columnWidths, List<Source> sources,
-        List<Cell> cells) {
+        List<Cell> cells, Page page) {
 
     public static final int VERSION = 1;
 
@@ -45,6 +45,32 @@ public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
 
     public ReportTemplate(int templateVersion, int rowCount, int columnCount, List<Source> sources, List<Cell> cells) {
         this(templateVersion, rowCount, columnCount, List.of(), List.of(), sources, cells);
+    }
+
+    public ReportTemplate(int templateVersion, int rowCount, int columnCount, List<Parameter> parameters,
+            List<ColumnWidth> columnWidths, List<Source> sources, List<Cell> cells) {
+        this(templateVersion, rowCount, columnCount, parameters, columnWidths, sources, cells, null);
+    }
+
+    /** openapi {@code ReportPageSettings}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Page(Paper paper, Orientation orientation, Margins margins, HeaderRows headerRows) {
+    }
+
+    public record Margins(int top, int right, int bottom, int left) {
+    }
+
+    /** Inclusive template rows, set only for ROWS. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record HeaderRows(Mode mode, Integer from, Integer to) {
+        public enum Mode { AUTO, NONE, ROWS }
+
+        public static final int MAX_ROWS = 10;
+
+        public boolean cuts(Cell cell) {
+            return mode == Mode.ROWS && cell.row() <= to && cell.lastRow() >= from
+                    && (cell.row() < from || cell.lastRow() > to);
+        }
     }
 
     /** openapi {@code ReportColumnWidth}, in pixels. */
@@ -256,7 +282,12 @@ public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
 
     /** openapi {@code ReportCellStyle}. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record CellStyle(NumberFormat numberFormat, TextAlign align) {
+    public record CellStyle(NumberFormat numberFormat, TextAlign align, Boolean bold, Boolean italic, Integer fontSize,
+            String color, String backgroundColor, Borders borders) {
+
+        public CellStyle(NumberFormat numberFormat, TextAlign align) {
+            this(numberFormat, align, null, null, null, null, null, null);
+        }
     }
 
     /** openapi {@code ReportNumberFormatType}. */

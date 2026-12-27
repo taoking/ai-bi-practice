@@ -114,7 +114,7 @@ class TemplateParserTest {
             sources     | {}
             cells       | null
             cells       | 'x'
-            page        | {}
+            page        | null
             parameters  | null
             parameters  | {}
             """, quoteCharacter = '"')

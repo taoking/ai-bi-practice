@@ -38,8 +38,8 @@ class ReportSamplesTest {
 
     @Test
     void thereAreSamplesOfEachKind() {
-        assertThat(valid()).hasSizeGreaterThanOrEqualTo(26);
-        assertThat(invalid()).hasSizeGreaterThanOrEqualTo(86);
+        assertThat(valid()).hasSizeGreaterThanOrEqualTo(34);
+        assertThat(invalid()).hasSizeGreaterThanOrEqualTo(109);
     }
 
     /** Refused, not read without what they need: what is stored would have no effect. */
@@ -90,6 +90,16 @@ class ReportSamplesTest {
         JsonNode stored = Templates.JSON.valueToTree(template);
         assertThat(Templates.normalized(stored)).isEqualTo(template);
 
+        expect.path("styles").forEachEntry((name, style) -> {
+            JsonNode cell = stored.get("cells").valueStream()
+                    .filter(c -> name.equals(TemplateParser.cellName(c.get("row").asInt(), c.get("column").asInt())))
+                    .findFirst().orElseThrow();
+            if (style.isEmpty()) {
+                assertThat(cell.has("style")).isFalse();
+            } else {
+                assertThat(cell.get("style")).isEqualTo(style);
+            }
+        });
         if (expect.has("datasetIds")) {
             List<Long> expectedIds = new ArrayList<>();
             expect.get("datasetIds").forEach(n -> expectedIds.add(n.asLong()));

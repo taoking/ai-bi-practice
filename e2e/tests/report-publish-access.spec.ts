@@ -119,7 +119,7 @@ test.describe('报表 Sprint 2：发布与每个出口的权限 (#564)', () => {
           expect.objectContaining({ id: 'p-region', name: '区域', type: 'SINGLE_SELECT', required: true, hasOptions: true }),
         ])
         expect(resultTable(await renderReport(api, report.id)).matrix.at(-1)!.at(-1)).toBe('103974.7')
-        expect((await exportReport(api, report.id)).table.matrix.at(-1)!.at(-1)).toBe('103974.7')
+        expect((await exportReport(api, report.id, undefined, [1, 2])).table.matrix.at(-1)!.at(-1)).toBe('103974.7')
         const values = await calls.values(api)
         expect(values.status(), await values.text()).toBe(200)
         const body = (await values.json()) as { values: string[]; truncated: boolean }

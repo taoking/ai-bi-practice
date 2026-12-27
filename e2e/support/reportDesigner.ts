@@ -445,10 +445,10 @@ export async function queryReport(page: Page, id: number): Promise<void> {
 }
 
 /** Clicks 导出 Excel and reads the file the browser has saved. */
-export async function downloadReport(page: Page): Promise<ExportedReport & { filename: string }> {
+export async function downloadReport(page: Page, headerRows?: readonly [number, number]): Promise<ExportedReport & { filename: string }> {
   const started = page.waitForEvent('download')
   await page.locator('[data-test="export"]').click()
   const download = await started
   expect(await download.failure()).toBeNull()
-  return { ...readExport(await readFile(await download.path())), filename: download.suggestedFilename() }
+  return { ...readExport(await readFile(await download.path()), headerRows), filename: download.suggestedFilename() }
 }

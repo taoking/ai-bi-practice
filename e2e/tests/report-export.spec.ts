@@ -231,7 +231,7 @@ test.describe('报表 Sprint 2：导出的 Excel 文件与审计 (#564)', () => 
       for (const res of [early, missing, unknown]) expect(actionsOfRequest(requestIdOf(res))).toEqual([])
 
       const secret = uniq('只在参数里-')
-      const file = await exportReport(viewerApi, report.id, { 'p-note': secret })
+      const file = await exportReport(viewerApi, report.id, { 'p-note': secret }, [1, 2])
       expect(file.table.matrix[1][0]).toBe(secret)
       expect(actionsOfRequest(requestIdOf(file.res))).toEqual(['REPORT_EXPORTED'])
 

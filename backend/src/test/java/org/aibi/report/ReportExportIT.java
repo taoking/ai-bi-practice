@@ -27,10 +27,15 @@ import org.aibi.common.security.Role;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.export.ExcelExporter;
 import org.aibi.report.render.ReportSlots;
+import org.aibi.report.template.TemplateParser;
+import org.aibi.report.template.Templates;
+import org.aibi.report.template.Templates.Sample;
 import org.aibi.support.ApiClient;
+import org.apache.poi.ss.usermodel.BorderStyle;
 import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.HorizontalAlignment;
+import org.apache.poi.ss.usermodel.PageMargin;
 import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFCell;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
@@ -39,6 +44,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -59,6 +65,135 @@ class ReportExportIT extends SalesReportHttp {
     @Autowired
     ReportSlots slots;
 
+    static List<Sample> pageSamples() {
+        return Templates.implementedSamples("valid").stream().filter(s -> s.expect().has("page")).toList();
+    }
+
+    @ParameterizedTest
+    @MethodSource("pageSamples")
+    void thePreviewPublishedPageAndFileHaveTheExpectedPrintSettings(Sample sample) throws Exception {
+        JsonNode template = remapSample(sample.template(),
+                Map.of(1L, sales(DatabaseKind.POSTGRESQL), 2L, regions(DatabaseKind.POSTGRESQL)));
+        JsonNode page = sample.expect().get("page");
+        assertThat(json(admin.send(preview(template, Map.of())), 200).get("page")).isEqualTo(page);
+        long report = createPublished(template);
+        ApiClient viewer = loginAs(insertUser(Role.VIEWER));
+        JsonNode result = json(viewer.send(post(report, "render", Map.of())), 200);
+        assertThat(result.get("page")).isEqualTo(page);
+        assertThat(result.get("rowCount")).isEqualTo(sample.expect().get("rowCount"));
+        assertThat(result.get("columnCount")).isEqualTo(sample.expect().get("columnCount"));
+        assertThat(result.toString()).doesNotContain("template", "sources", "datasetId", "fieldId", "expression");
+        XSSFSheet sheet = sheet(export(viewer, report, Map.of()));
+        assertThat(sheet.isPrintGridlines()).isEqualTo(page.get("gridLines").asBoolean());
+        assertThat(sheet.getPrintSetup().getLandscape()).isEqualTo(page.get("orientation").asString().equals("LANDSCAPE"));
+        assertThat((int) sheet.getPrintSetup().getPaperSize()).isEqualTo(
+                Map.of("A3", 8, "A4", 9, "A5", 11, "LETTER", 1).get(page.get("paper").asString()));
+        page.get("margins").forEachEntry((edge, mm) ->
+                assertThat(sheet.getMargin(PageMargin.valueOf(edge.toUpperCase(Locale.ROOT))) * 25.4)
+                        .isCloseTo(mm.asDouble(), within(1e-9)));
+        JsonNode header = page.get("headerRows");
+        assertThat(sheet.getRepeatingRows()).isEqualTo(header == null ? null
+                : CellRangeAddress.valueOf(header.get("from") + ":" + header.get("to")));
+        for (JsonNode cell : result.get("cells")) {
+            int row = cell.get("row").asInt();
+            int column = cell.get("column").asInt();
+            JsonNode expected = sample.expect().path("styles").get(TemplateParser.cellName(row, column));
+            if (expected != null) {
+                ObjectNode style = (ObjectNode) result.get("styles").get(cell.get("style").asInt()).deepCopy();
+                style.remove("dataType");
+                assertThat(style).isEqualTo(expected);
+            }
+        }
+    }
+
+    @Test
+    void eachQuarterCityAndMergedRegionUsesItsStyleInBothOutputs() throws Exception {
+        ObjectNode raw = sample("style-crosstab-every-copy.json").template();
+        raw.get("cells").forEach(c -> {
+            if (c.get("id").asString().equals("c-a3")) {
+                ((ObjectNode) c).putObject("style").put("fontSize", 14).put("italic", true);
+            }
+        });
+        long report = createPublished(remapSample(raw, sales(DatabaseKind.POSTGRESQL)));
+        JsonNode rendered = json(admin.send(post(report, "render", Map.of())), 200);
+        XSSFSheet sheet = sheet(export(admin, report, Map.of()));
+        int regions = 0;
+        int amounts = 0;
+        int headers = 0;
+        for (JsonNode c : rendered.get("cells")) {
+            int row = c.get("row").asInt();
+            int column = c.get("column").asInt();
+            JsonNode style = rendered.get("styles").get(c.get("style").asInt());
+            var actual = sheet.getRow(row - 1).getCell(column - 1).getCellStyle();
+            if (row == 2) {
+                headers++;
+                assertThat(style.get("bold").asBoolean()).isTrue();
+                assertThat(actual.getFont().getBold()).isTrue();
+                assertThat(actual.getFillForegroundColorColor().getARGBHex()).isEqualTo("FFD9E1F2");
+                assertThat(actual.getBorderBottom()).isEqualTo(BorderStyle.THIN);
+            } else if (row > 2 && row < 24 && column == 1) {
+                regions++;
+                assertThat(c.get("rowSpan").asInt()).isGreaterThan(1);
+                assertThat(style.get("fontSize").asInt()).isEqualTo(14);
+                assertThat(style.get("italic").asBoolean()).isTrue();
+                assertThat(actual.getFont().getItalic()).isTrue();
+                assertThat(actual.getFont().getFontHeightInPoints()).isEqualTo((short) 14);
+            } else if (row > 2 && row < 24 && column >= 3 && column <= 10) {
+                if (style.has("italic")) {
+                    assertThat(actual.getFillForegroundColorColor().getARGBHex()).isEqualTo("FFF2F2F2");
+                } else {
+                    amounts++;
+                    assertThat(style.get("color").asString()).isEqualTo("#1F4E79");
+                    assertThat(actual.getFont().getXSSFColor().getARGBHex()).isEqualTo("FF1F4E79");
+                }
+            }
+        }
+        assertThat(headers).isEqualTo(11);
+        assertThat(regions).isEqualTo(5);
+        assertThat(amounts).isEqualTo((24 - 3 - regions) * 8);
+    }
+
+    @Test
+    void theTitleBottomBorderIsRepeatedOnlyByTheFile() throws Exception {
+        JsonNode template = remapSample(sample("page-header-below-title.json").template(), sales(DatabaseKind.POSTGRESQL));
+        ((ObjectNode) template.at("/cells/0")).putObject("style").putObject("borders")
+                .putObject("bottom").put("style", "THICK");
+        long report = createPublished(template);
+        JsonNode result = json(admin.send(post(report, "render", Map.of())), 200);
+        assertThat(result.at("/page/gridLines").asBoolean()).isFalse();
+        int style = result.at("/cells/1/style").asInt();
+        assertThat(result.get("styles").get(style).has("borders")).isFalse();
+        XSSFSheet sheet = sheet(export(admin, report, Map.of()));
+        assertThat(sheet.getRepeatingRows()).isEqualTo(CellRangeAddress.valueOf("2:2"));
+        assertThat(sheet.getRow(1).getCell(0).getCellStyle().getBorderTop()).isEqualTo(BorderStyle.THICK);
+    }
+
+    @Test
+    void tenRowsBeforeTheFirstBlockStillRepeat() throws Exception {
+        ObjectNode raw = sample("page-auto-header-block-from-first-row.json").template();
+        raw.put("rowCount", 12);
+        raw.get("cells").forEach(c -> ((ObjectNode) c).put("row", c.get("row").asInt() + 10));
+        JsonNode template = remapSample(raw, Map.of(2L, regions(DatabaseKind.POSTGRESQL)));
+        assertThat(json(admin.send(preview(template, Map.of())), 200).at("/page/headerRows"))
+                .isEqualTo(Templates.json("{'from':1,'to':10}"));
+    }
+
+    @Test
+    void createUpdateAndPreviewReportBothPageAndStyleProblems() throws Exception {
+        ObjectNode raw = sample("style-fonts-fill-borders.json").template();
+        String name = uniqueName();
+        long report = json(admin.send(create(name, raw)), 201).get("id").asLong();
+        raw.putObject("page").put("orientation", "90deg");
+        ((ObjectNode) raw.at("/cells/0/style/borders/top")).put("color", "#000000;display:none");
+        for (HttpRequest.Builder request : List.of(create(uniqueName(), raw), update(report, name, raw, 0),
+                preview(raw, Map.of()))) {
+            JsonNode errors = assertError(admin.send(request), 422, "REPORT_INVALID").at("/details/problems");
+            assertThat(errors).extracting(e -> e.get("path").asString())
+                    .containsExactly("page.orientation", "cells[0].style.borders.top.color");
+            assertThat(errors).allSatisfy(e -> assertThat(e.get("reason").asString()).isEqualTo("INVALID_STRUCTURE"));
+        }
+    }
+
     // ---- the file ------------------------------------------------------------------------------------
 
     @ParameterizedTest
@@ -70,6 +205,9 @@ class ReportExportIT extends SalesReportHttp {
 
         JsonNode rendered = json(viewer.send(post(orders, "render", Map.of())), 200);
         assertThat(rendered.get("rowCount").asInt()).isEqualTo(150);
+        assertThat(rendered.get("page")).isEqualTo(JSON.readTree("""
+                {"paper":"A4","orientation":"LANDSCAPE","margins":{"top":10,"right":10,"bottom":15,"left":10},
+                 "headerRows":{"from":1,"to":2},"gridLines":true}"""));
         XSSFSheet sheet = sheet(export(viewer, orders, Map.of()));
         assertSameAsRendered(sheet, rendered);
         // The group cells: 43, 41, 51 and 8 order lines (CR-008 §3.5).
@@ -122,7 +260,8 @@ class ReportExportIT extends SalesReportHttp {
         // Values, places and merged regions.
         assertSameAsRendered(sheet, rendered);
         assertThat(sheet.getMergedRegions()).extracting(CellRangeAddress::formatAsString).contains("A1:K1");
-        assertThat(sheet.getMergedRegions()).filteredOn(region -> region.getFirstRow() > 0).isNotEmpty()
+        assertThat(sheet.getMergedRegions()).filteredOn(region -> region.getFirstRow() > 0
+                && region.getFirstRow() < rendered.get("rowCount").asInt()).isNotEmpty()
                 .allSatisfy(region -> assertThat(region.getFirstColumn()).isZero())
                 .allSatisfy(region -> assertThat(region.getLastColumn()).isZero());
         XSSFCell total = sheet.getRow(23).getCell(10);
@@ -256,6 +395,10 @@ class ReportExportIT extends SalesReportHttp {
             written += sheet.getRow(row) == null ? 0 : sheet.getRow(row).getPhysicalNumberOfCells();
         }
         assertThat(written).isEqualTo(cells);
+        int width = rendered.get("columnCount").asInt();
+        if (width > 1) {
+            merges.add((rowCount + 2) + ":1-" + (rowCount + 2) + ":" + width);
+        }
         assertThat(new TreeSet<>(sheet.getMergedRegions().stream().map(region -> (region.getFirstRow() + 1) + ":"
                 + (region.getFirstColumn() + 1) + "-" + (region.getLastRow() + 1) + ":" + (region.getLastColumn() + 1))
                 .toList())).isEqualTo(merges);

@@ -117,7 +117,7 @@ class ReportResultTest {
         assertThat(styles.get(4).get("dataType").asString()).isEqualTo("DATE");
         assertThat(styles.get(4).get("timeGrain").asString()).isEqualTo("MONTH");
         assertThat(root.has("columnWidths")).isFalse();
-        assertThat(root.has("page")).isFalse();
+        assertThat(root.get("page")).isEqualTo(JSON.valueToTree(Page.DEFAULT));
         assertThat(styles.get(0).propertyNames()).containsExactly("dataType");
     }
 

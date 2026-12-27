@@ -45,6 +45,20 @@ class TemplateNormalizerTest {
     }
 
     @Test
+    void emptyAndAutoPagesDisappearButExplicitPaperOrientationAndMarginsStay() {
+        ObjectNode raw = Templates.withCells("");
+        ObjectNode page = raw.putObject("page");
+        assertThat(Templates.normalized(raw).page()).isNull();
+        page.putObject("headerRows").put("mode", "AUTO");
+        assertThat(Templates.normalized(raw).page()).isNull();
+        page.put("paper", "A4").put("orientation", "LANDSCAPE")
+                .putObject("margins").put("top", 10).put("right", 10).put("bottom", 15).put("left", 10);
+        ReportTemplate normalized = Templates.normalized(raw);
+        page.remove("headerRows");
+        assertThat(Templates.JSON.<ObjectNode>valueToTree(normalized).get("page")).isEqualTo(page);
+    }
+
+    @Test
     void filterWithoutValuesGetsAnEmptyList() {
         ReportTemplate template = Templates.normalized(Templates.withSource(
                 "{'id':'s','name':'a','datasetId':1,'filters':[{'fieldId':1,'operator':'IS_NULL'}]}"));
