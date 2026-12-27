@@ -6,7 +6,7 @@
 // Reuses `FilterControl.vue` (chart filter operator & typed value controls + candidate values),
 // `usePickerState` (`GRANTED_ONLY_NOTICE` for EDITOR with no granted datasets), and
 // `NotGrantedNotice` when a source's dataset returns 403 `DATASOURCE_NOT_GRANTED`.
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { ElButton, ElInput, ElMessageBox, ElOption, ElSelect } from 'element-plus'
 import type {
   Dataset,
@@ -76,6 +76,8 @@ const props = withDefaults(
 const fieldsLookup: DatasetFieldsLookup = (datasetId) => props.datasetsById.get(datasetId)?.fields
 
 const emit = defineEmits<{
+  /** `template` is about to be looked at for a question: put what is still being edited into it. */
+  'before-question': []
   'add-source': [payload: { name: string; datasetId: number }]
   'rename-source': [sourceId: string, name: string]
   'change-dataset': [sourceId: string, datasetId: number]
@@ -249,6 +251,8 @@ async function onChangeDataset(nextDatasetId: number): Promise<void> {
 
 async function onRemoveSource(source: ReportSource): Promise<void> {
   if (props.readonly) return
+  emit('before-question')
+  await nextTick()
   const usage = countCellsUsingSource(props.template, source.id)
   const links = linksOfSource(props.template, source.id)
   if (usage.count > 0 || links.length > 0) {

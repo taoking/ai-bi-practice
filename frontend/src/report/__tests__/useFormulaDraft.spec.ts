@@ -59,6 +59,24 @@ describe('useFormulaDraft', () => {
     expect(commit).not.toHaveBeenCalled()
   })
 
+  it('shows line breaks as the input has them, and keeps those of a formula that is not changed', () => {
+    const { draft, selected, commit } = setup()
+    selected.value = formula('d', 1, '{b}\r\n+ ?\r+ "\r\n"')
+    expect(draft.text.value).toBe('A2\n+ ?\n+ "\n"')
+    expect(draft.check.value.error).toMatchObject({ index: 5, end: 6 })
+    draft.start()
+    expect(draft.changed.value).toBe(false)
+    expect(draft.finish()).toBe(true)
+    draft.update('A2\n+ 1')
+    draft.update('A2\n+ ?\n+ "\n"') // typed, and back again
+    expect(draft.changed.value).toBe(false)
+    expect(draft.finish()).toBe(true)
+    expect(commit).not.toHaveBeenCalled()
+    draft.update('A2\n+ 1')
+    expect(draft.finish()).toBe(true)
+    expect(commit.mock.calls).toEqual([['{b}\n+ 1']])
+  })
+
   it('never goes to another cell', () => {
     const { draft, selected, cells, commit } = setup()
     draft.update('2 +')

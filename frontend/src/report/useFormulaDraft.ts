@@ -17,7 +17,13 @@ export interface FormulaDraftOptions {
 export function useFormulaDraft(options: FormulaDraftOptions) {
   const draft = shallowRef<string | null>(null)
   const expression = computed(() => formulaOf(options.selectedCell()))
-  const shown = computed(() => toFormulaDisplay(options.template(), expression.value ?? ''))
+  /**
+   * With the line breaks a `<textarea>` has, `\n` only: the caret is counted in its text. The API takes others too;
+   * they stay as they are until the formula is changed.
+   */
+  const shown = computed(() =>
+    toFormulaDisplay(options.template(), expression.value ?? '').replace(/\r\n?/g, '\n'),
+  )
 
   const text = computed(() => draft.value ?? shown.value)
   const editing = computed(() => draft.value !== null)

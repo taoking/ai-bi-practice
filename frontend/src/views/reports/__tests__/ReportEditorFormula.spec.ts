@@ -85,6 +85,7 @@ async function click(test: string): Promise<void> {
 }
 async function clickCell(place: string, options: MouseEventInit = {}): Promise<void> {
   await td(place).trigger('mousedown', { button: 0 })
+  await td(place).trigger('mouseup', { button: 0 })
   await td(place).trigger('click', { detail: 1, ...options })
   await flushPromises()
 }
@@ -255,7 +256,9 @@ describe('typing a formula', () => {
     await type('C3 /')
     expect(message().text()).toContain('公式在第 4 个字符后面没有写完')
     expect(message().classes()).not.toContain('formula-input__message--error')
+    expect(input().attributes('aria-invalid')).toBe('false')
     await type('C3 / 😀 + C9')
+    expect(input().attributes('aria-invalid')).toBe('true')
     expect(message().text()).toContain('公式第 6 个字符有误')
     expect(message().classes()).toContain('formula-input__message--error')
     await click('formula-go-to-problem')
@@ -283,9 +286,7 @@ describe('typing a formula', () => {
     await key('Enter')
     await click('save')
     await click('preview')
-    await wrapper.get('[data-test="grid-table-container"]').trigger('keydown', { key: 'ArrowUp' })
-    await wrapper.get('[data-test="grid-table-container"]').trigger('keydown', { key: 'ArrowUp', shiftKey: true })
-    expect(uiMock.warning.mock.calls).toEqual(Array(5).fill(['E3 的公式还没有写对，请先改好，或按 Esc 取消修改']))
+    expect(uiMock.warning.mock.calls).toEqual(Array(3).fill(['E3 的公式还没有写对，请先改好，或按 Esc 取消修改']))
     expect(api.updateReport).not.toHaveBeenCalled()
     expect(api.previewReport).not.toHaveBeenCalled()
     expect(selected()).toBe('E3')
@@ -320,6 +321,110 @@ describe('typing a formula', () => {
     await clickCell('G3')
     expect(input().element.value).toBe('C3 / G3')
     expect(document.activeElement).toBe(input().element)
+  })
+
+  it.each([
+    ['Backspace', {}],
+    ['Delete', {}],
+    ['ArrowUp', {}],
+    ['ArrowRight', { shiftKey: true }],
+  ])('the keys of the grid do nothing to its cells meanwhile: %s %o', async (name, options) => {
+    const table = wrapper.get<HTMLElement>('[data-test="grid-table-container"]')
+    await edit('E3')
+    await type('C3 * 2')
+    table.element.focus()
+    const event = new KeyboardEvent('keydown', { key: name, ...options, bubbles: true, cancelable: true })
+    table.element.dispatchEvent(event)
+    await flushPromises()
+    expect(event.defaultPrevented).toBe(false) // the arrow keys scroll
+    expect(selected()).toBe('E3')
+    expect(input().element.value).toBe('C3 * 2')
+    expect(cellText('E3')).toBe('=C3 / D3 - 1')
+
+    await table.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(document.activeElement).toBe(input().element)
+    expect(input().element.value).toBe('C3 * 2')
+  })
+
+  it.each(['[data-row-header="4"]', '[data-col-header="C"]', '.report-design-grid__corner'])(
+    'the headers do nothing meanwhile, and do not take the focus: %s',
+    async (header) => {
+      const press = async () => {
+        const event = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+        wrapper.get(header).element.dispatchEvent(event)
+        await wrapper.get(header).trigger('mouseup')
+        await wrapper.get(header).trigger('click')
+        await flushPromises()
+        return event.defaultPrevented
+      }
+      await edit('E3')
+      await type('C3 * 2')
+      expect(await press()).toBe(true)
+      expect(selected()).toBe('E3')
+      expect(isEditing()).toBe(true)
+      expect(input().element.value).toBe('C3 * 2')
+      await key('Escape')
+      expect(await press()).toBe(false)
+      expect(selected()).toBe({ '[data-row-header="4"]': 'E4', '[data-col-header="C"]': 'C3' }[header] ?? 'E3')
+    },
+  )
+
+  it('leaving it by clicking a button ends it after the click: until then nothing moves', async () => {
+    const button = wrapper.get<HTMLElement>('[data-test="add-source-btn"]')
+    await edit('E3')
+    await type('C3')
+    await button.trigger('mousedown')
+    button.element.focus()
+    await flushPromises()
+    expect(isEditing()).toBe(true)
+    let duringClick: boolean | undefined
+    button.element.addEventListener('click', () => (duringClick = isEditing()), { capture: true, once: true })
+    await button.trigger('mouseup')
+    await button.trigger('click')
+    expect(duringClick).toBe(true)
+    await vi.waitFor(() => expect(isEditing()).toBe(false))
+    expect(cellText('E3')).toBe('=C3')
+  })
+
+  it('a formula started by that click goes on', async () => {
+    const button = wrapper.get<HTMLElement>('[data-test="add-source-btn"]')
+    await edit('E3')
+    await type('C3')
+    await button.trigger('mousedown')
+    button.element.focus()
+    await button.trigger('mouseup')
+    input().element.focus()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await flushPromises()
+    expect(isEditing()).toBe(true)
+  })
+
+  it('switching to another window does not end it', async () => {
+    await edit('E3')
+    await type('C3')
+    // The input stays the active element of the page.
+    input().element.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    await flushPromises()
+    expect(document.activeElement).toBe(input().element)
+    expect(isEditing()).toBe(true)
+  })
+
+  it('is stored before going to the cell of a problem', async () => {
+    api.updateReport.mockRejectedValueOnce(
+      new ApiError(422, {
+        code: 'REPORT_INVALID',
+        message: '报表模板有错误',
+        details: { problems: [{ path: 'cells[0]', message: '说明', reason: 'ONLY_ONE_COPY', cellId: 'c-c3' }] },
+      }),
+    )
+    await wrapper.get('input[data-test="report-name-input"]').setValue('改名')
+    await click('save')
+    await edit('E3')
+    await type('C3 * 2')
+    await click('problem-locate')
+    expect(selected()).toBe('C3')
+    expect(cellText('E3')).toBe('=C3 * 2')
   })
 
   it('leaving the grid after that does, and so does the Tab key, which goes to the grid', async () => {
@@ -386,6 +491,43 @@ describe('clicking cells into a formula', () => {
     await type('D3 + ')
     await clickCell('C3')
     expect(input().element.value).toBe('D3 + C3')
+    await type('D3 + C3 ')
+    await type('D3 + C3')
+    await clickCell('G3')
+    expect(input().element.value).toBe('D3 + C3G3')
+  })
+
+  it.each([
+    ['Enter', 'D3G3'],
+    ['Escape', 'C3G3 / D3 - 1'],
+  ])('but not one from before the formula was finished or cancelled: %s', async (end, expected) => {
+    await edit('E3')
+    await type('')
+    await clickCell('D3')
+    await key(end)
+    await wrapper.get('[data-test="grid-table-container"]').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    input().element.setSelectionRange(2, 2)
+    await clickCell('G3')
+    expect(input().element.value).toBe(expected)
+  })
+
+  it('at the caret, also when the API was given other line breaks', async () => {
+    wrapper.unmount()
+    const { template } = sample('t3-multi-source')
+    const expression = '{c-c3} /\r\n{c-d3}\r\n - 1'
+    findCellById(template, 'c-e3')!.content = { type: 'FORMULA', expression }
+    await open(template)
+    await edit('E3')
+    expect(isDirty()).toBe(false)
+    const at = input().element.value.indexOf(' - 1')
+    input().element.setSelectionRange(at, at)
+    await clickCell('G3')
+    expect(input().element.value).toBe('C3 /\nD3\nG3 - 1')
+    await key('Escape')
+    expect(isDirty()).toBe(false)
+    await wrapper.get('input[data-test="report-name-input"]').setValue('改名')
+    expect(formulaIn(await saved(), 'c-e3')).toBe(expression)
   })
 
   it('does not take the focus from the input, which would end the formula', async () => {
@@ -514,12 +656,34 @@ describe('when the grid changes', () => {
     }
   })
 
+  it('names the formulas in the question before a source gets another dataset', async () => {
+    datasetApi.listDatasets.mockResolvedValue({ items: fixture.datasets, page: 1, size: 20, total: 2 })
+    await open(sample('t4-monthly-page').template)
+    const selects = wrapper.findAllComponents({ name: 'ElSelect' })
+    const select = selects.find((s) => s.attributes('data-test') === 'source-dataset-select')!
+    const other = (fixture.datasets as unknown as Array<{ id: number }>).find((d) => d.id !== select.props('modelValue'))!
+    select.vm.$emit('update:modelValue', other.id)
+    select.vm.$emit('change', other.id)
+    await flushPromises()
+    expect(uiMock.confirm).toHaveBeenCalledOnce()
+    expect(uiMock.confirm.mock.calls[0][0]).toContain('让 3 个公式（C3、D3、H3）对 B1、B3、G3 的引用失效')
+  })
+
   it('names the formulas in the question before a source goes', async () => {
     await open(sample('t4-monthly-page').template)
     await click('remove-source-btn')
     expect(uiMock.confirm).toHaveBeenCalledOnce()
     expect(uiMock.confirm.mock.calls[0][0]).toContain('这样会让 3 个公式（C3、D3、H3）对 B1、B3、G3 的引用失效。确定删除吗？')
     expect(cellText('D3')).toBe('=RUNNING(#REF!)')
+  })
+
+  it('that question knows the formula being edited, too', async () => {
+    await open(sample('t4-monthly-page').template)
+    await edit('D3')
+    await type('1')
+    await click('remove-source-btn')
+    expect(uiMock.confirm.mock.calls[0][0]).toContain('让 2 个公式（C3、H3）')
+    expect(cellText('D3')).toBe('=1')
   })
 })
 

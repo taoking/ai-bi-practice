@@ -387,11 +387,13 @@ function extendTo(row: number, column: number): void {
 /** Where the button went down; it is a drag once it reaches another cell. */
 let dragStart: CellCoord | null = null
 
+/** Anywhere in the table, the headers too: the focus stays in the formula. */
+function onTableMousedown(event: MouseEvent): void {
+  if (props.picking) event.preventDefault()
+}
+
 function onCellMousedown(event: MouseEvent, { row, column }: DesignGridSlot): void {
-  if (props.picking) {
-    event.preventDefault() // the focus stays in the formula
-    return
-  }
+  if (props.picking) return
   dragStart = event.button === 0 && !event.shiftKey ? { row, column } : null
 }
 
@@ -452,6 +454,15 @@ function onArrow([rows, columns]: readonly [number, number], extend: boolean): v
 
 function onGridKeydown(event: KeyboardEvent): void {
   if (inlineCoord.value) return
+  if (props.picking) {
+    // The focus is here after scrolling with the mouse. The keys are meant for the formula, not for its cell; the
+    // arrow keys go on scrolling.
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      emit('edit-formula')
+    }
+    return
+  }
   const { row, column } = props.selection
   const arrow = ARROWS[event.key]
   if (arrow) {
@@ -666,6 +677,7 @@ defineExpose({
         class="report-design-grid__table"
         :style="{ width: `${tableWidth}px` }"
         data-testid="report-design-table"
+        @mousedown="onTableMousedown"
       >
         <colgroup>
           <col :style="{ width: `${ROW_HEADER_WIDTH}px` }">

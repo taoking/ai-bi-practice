@@ -26,6 +26,9 @@ const emit = defineEmits<{
   leave: []
 }>()
 
+/** The last inserted place, until something is typed or the formula is finished: clicking another cell right after it was meant instead. */
+let inserted: { start: number; end: number } | null = null
+
 const inputRef = ref<InstanceType<typeof ElInput> | null>(null)
 const textarea = (): HTMLTextAreaElement | undefined => inputRef.value?.textarea
 
@@ -35,7 +38,10 @@ const isMistake = computed(() => problem.value !== null && !(props.editing && pr
 
 watch(
   () => props.editing,
-  () => inputRef.value?.resizeTextarea(),
+  () => {
+    inserted = null
+    inputRef.value?.resizeTextarea()
+  },
   { flush: 'post' },
 )
 
@@ -58,24 +64,22 @@ function goToProblem(): void {
   else focusEnd()
 }
 
-/** The last inserted place, until something else is typed: clicking another cell right after it was meant instead. */
-let inserted: { text: string; start: number; end: number } | null = null
-
 /** Writes the place of a cell at the caret, over what is selected. */
 async function insertPlace(place: string): Promise<void> {
   const el = textarea()
   if (!el || props.readonly) return
   let start = el.selectionStart
-  let end = el.selectionEnd
-  if (inserted && inserted.text === props.text && start === end && end === inserted.end) {
-    start = inserted.start
-    end = inserted.end
-  }
-  const text = props.text.slice(0, start) + place + props.text.slice(end)
-  emit('update', text)
-  inserted = { text, start, end: start + place.length }
+  const end = el.selectionEnd
+  if (inserted && start === end && end === inserted.end) start = inserted.start
+  emit('update', props.text.slice(0, start) + place + props.text.slice(end))
+  inserted = { start, end: start + place.length }
   await nextTick()
   select(start + place.length)
+}
+
+function onInput(value: string): void {
+  inserted = null
+  emit('update', value)
 }
 
 function onKeydown(event: Event | KeyboardEvent): void {
@@ -124,7 +128,7 @@ defineExpose({
         :aria-describedby="editing ? 'report-formula-message' : undefined"
         :aria-invalid="isMistake"
         data-test="formula-input"
-        @update:model-value="(value: string) => emit('update', value)"
+        @update:model-value="onInput"
         @focus="emit('start')"
         @keydown="onKeydown"
       />

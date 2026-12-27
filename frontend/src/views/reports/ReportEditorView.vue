@@ -91,6 +91,7 @@ import { getProblemAdvice, type ReportReasonAdvice } from '../../report/problemA
 import { classifyReportError, type ReportViewError } from '../../report/renderError'
 import ReportCellPanel from '../../report/ReportCellPanel.vue'
 import ReportDesignGrid from '../../report/ReportDesignGrid.vue'
+import { useAfterPress } from '../../report/afterPress'
 import ReportFormulaInput from '../../report/ReportFormulaInput.vue'
 import ReportParameterBar from '../../report/ReportParameterBar.vue'
 import ReportParameterPanel from '../../report/ReportParameterPanel.vue'
@@ -289,14 +290,20 @@ function onFormulaCancel(): void {
   gridRef.value?.focus()
 }
 
-/**
- * When the focus goes elsewhere on the page, but not from the input to the grid or back: scrolling the grid to find a
- * cell is still part of editing.
- */
-function onGridFocusout({ target, relatedTarget }: FocusEvent): void {
-  if (document.activeElement === target) return // the window lost the focus
-  if (gridRef.value?.hasInTable(relatedTarget) || formulaInputRef.value?.isInput(relatedTarget)) return
-  formula.finish()
+/** Scrolling the grid to find a cell is still part of editing. */
+function isFormulaFocus(target: EventTarget | null): boolean {
+  return Boolean(gridRef.value?.hasInTable(target) || formulaInputRef.value?.isInput(target))
+}
+
+/** Not before the click is over: storing the formula removes messages above and below what is being clicked. */
+const finishLeftFormula = useAfterPress(() => {
+  // Still there when only the window lost the focus; there again when the click started another formula.
+  if (!isFormulaFocus(document.activeElement)) formula.finish()
+})
+
+/** When the focus goes elsewhere on the page. */
+function onGridFocusout({ relatedTarget }: FocusEvent): void {
+  if (!isFormulaFocus(relatedTarget)) finishLeftFormula()
 }
 
 function onPickCell(coord: CellCoord): void {
@@ -1654,6 +1661,7 @@ function openView(): void {
             :dataset-errors="datasetErrors"
             :review-links="reviewLinks"
             :session-key="editorSessionKey"
+            @before-question="finishFormula"
             @add-source="onAddSource"
             @rename-source="onRenameSource"
             @change-dataset="onChangeSourceDataset"
