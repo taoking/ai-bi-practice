@@ -14,16 +14,14 @@ import java.time.format.DateTimeFormatterBuilder;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 import java.util.function.Supplier;
 
 import org.aibi.common.type.DataType;
+import org.aibi.export.StyleCache.Look;
 import org.apache.poi.ss.usermodel.Cell;
-import org.apache.poi.ss.usermodel.CellStyle;
-import org.apache.poi.ss.usermodel.DataFormat;
 import org.apache.poi.ss.usermodel.HorizontalAlignment;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.util.CellRangeAddress;
@@ -39,8 +37,8 @@ import org.springframework.stereotype.Component;
  * <ul>
  *   <li>Bounded memory via {@link SXSSFWorkbook} sliding window ({@value #ROW_ACCESS_WINDOW_SIZE} rows); always calls
  *       {@link SXSSFWorkbook#dispose()} and {@link SXSSFWorkbook#close()} on both normal and exceptional paths.</li>
- *   <li>Caches and reuses {@link CellStyle} by {@code (dataFormat, horizontalAlignment, quotePrefix)} to stay well
- *       below Excel's 64,000-style limit.</li>
+ *   <li>Creates each combination of formatting once ({@link StyleCache}), to stay well below Excel's 64,000-style
+ *       limit; without styles and print setup in the input, the file has none either.</li>
  *   <li>Never writes Excel formulas; protects text cells starting with {@code =}, {@code +}, {@code -}, {@code @},
  *       {@code \t}, or {@code \r} (including after leading whitespace) with {@code quotePrefix = true}.</li>
  *   <li>Implements all four CR-008 §6.3 edge cases:
@@ -71,7 +69,6 @@ public class ExcelExporter {
     /** SXSSF in-memory row window size (架构 §2.16.1). */
     public static final int ROW_ACCESS_WINDOW_SIZE = 100;
 
-    static final String GENERAL_FORMAT = "General";
     static final String DATE_FORMAT = "yyyy-mm-dd";
     static final String DATETIME_FORMAT = "yyyy-mm-dd hh:mm:ss";
 
@@ -356,22 +353,26 @@ public class ExcelExporter {
         SXSSFSheet sxssfSheet = workbook.createSheet(sanitizeSheetName(sheet.sheetName()));
         applyColumnWidths(sxssfSheet, sheet);
         applyMergedRegions(sxssfSheet, sheet.merges());
+        if (sheet.page() != null) {
+            PageSetup.apply(sxssfSheet, sheet.page());
+        }
 
         StyleCache styles = new StyleCache(workbook);
         int truncatedDecimalCells = 0;
         int replacedControlCharCells = 0;
 
-        int currentRowNum = -1;
-        Row currentRow = null;
+        BorderPlan borders = BorderPlan.of(sheet, orderedCells);
+        RowWriter rows = new RowWriter(sxssfSheet, RowHeights.of(sheet, orderedCells));
+        long[] cellsToAdd = borders.cellsToAdd();
+        int added = 0;
 
         for (TabularCell cell : orderedCells) {
-            int rowIndex = cell.row() - 1;
-            if (rowIndex != currentRowNum) {
-                currentRow = sxssfSheet.createRow(rowIndex);
-                currentRowNum = rowIndex;
+            long position = BorderPlan.position(cell);
+            for (; added < cellsToAdd.length && cellsToAdd[added] < position; added++) {
+                writeBorderOnlyCell(rows, cellsToAdd[added], borders, styles);
             }
-            Cell poiCell = currentRow.createCell(cell.column() - 1);
-            WriteStats stats = writeBodyCell(poiCell, cell, styles);
+            Look look = Look.of(cell.style(), borders.at(position));
+            WriteStats stats = writeBodyCell(rows.createCell(position), cell, look, styles);
             if (stats.decimalTruncated) {
                 truncatedDecimalCells++;
             }
@@ -379,8 +380,19 @@ public class ExcelExporter {
                 replacedControlCharCells++;
             }
         }
+        for (; added < cellsToAdd.length; added++) {
+            writeBorderOnlyCell(rows, cellsToAdd[added], borders, styles);
+        }
+        rows.finish();
 
         writeFooters(sxssfSheet, sheet, styles, truncatedDecimalCells, replacedControlCharCells);
+    }
+
+    /** A part of a merged cell, or an empty place in the repeated header. */
+    private static void writeBorderOnlyCell(RowWriter rows, long position, BorderPlan borders,
+            StyleCache styles) {
+        Look look = new Look(HorizontalAlignment.GENERAL, null, null, borders.at(position), false);
+        rows.createCell(position).setCellStyle(styles.get(StyleCache.GENERAL_FORMAT, look, false));
     }
 
     private static void applyColumnWidths(SXSSFSheet sxssfSheet, TabularSheet sheet) {
@@ -402,55 +414,54 @@ public class ExcelExporter {
         }
     }
 
-    private static WriteStats writeBodyCell(Cell poiCell, TabularCell cell, StyleCache styles) {
+    private static WriteStats writeBodyCell(Cell poiCell, TabularCell cell, Look look, StyleCache styles) {
         TabularCellStyle cellStyle = cell.style();
-        HorizontalAlignment align = toPoiAlignment(cellStyle.effectiveAlign());
         Object value = cell.value();
 
         if (value == null) {
             poiCell.setBlank();
-            poiCell.setCellStyle(styles.get(GENERAL_FORMAT, align, false));
+            poiCell.setCellStyle(styles.get(StyleCache.GENERAL_FORMAT, look, false));
             return WriteStats.NONE;
         }
 
         if (value instanceof Boolean b) {
             if (cellStyle.dataType() == DataType.STRING) {
-                return writeStringCell(poiCell, b.toString(), align, styles);
+                return writeStringCell(poiCell, b.toString(), look, styles);
             }
             poiCell.setCellValue(b);
-            poiCell.setCellStyle(styles.get(GENERAL_FORMAT, align, false));
+            poiCell.setCellStyle(styles.get(StyleCache.GENERAL_FORMAT, look, false));
             return WriteStats.NONE;
         }
 
         if (value instanceof Number n) {
             BigDecimal bd = toBigDecimal(n);
             if (cellStyle.dataType() == DataType.STRING) {
-                return writeStringCell(poiCell, bd.toPlainString(), align, styles);
+                return writeStringCell(poiCell, bd.toPlainString(), look, styles);
             }
-            return writeNumericCell(poiCell, bd, cellStyle.effectiveNumberFormat(), align, styles);
+            return writeNumericCell(poiCell, bd, cellStyle.effectiveNumberFormat(), look, styles);
         }
 
         if (value instanceof LocalDate date) {
-            return writeDateCell(poiCell, date, cellStyle.timeGrain(), align, styles);
+            return writeDateCell(poiCell, date, cellStyle.timeGrain(), look, styles);
         }
 
         if (value instanceof LocalDateTime dateTime) {
-            return writeDateTimeCell(poiCell, dateTime, cellStyle.timeGrain(), align, styles);
+            return writeDateTimeCell(poiCell, dateTime, cellStyle.timeGrain(), look, styles);
         }
 
         if (value instanceof String s) {
-            return writeStringCell(poiCell, s, align, styles);
+            return writeStringCell(poiCell, s, look, styles);
         }
 
         throw new IllegalArgumentException("Unsupported cell value type: " + value.getClass().getName());
     }
 
     private static WriteStats writeNumericCell(Cell poiCell, BigDecimal raw, TabularNumberFormat format,
-            HorizontalAlignment align, StyleCache styles) {
+            Look look, StyleCache styles) {
         BigDecimal rounded = roundToMaxScale(raw);
         if (rounded.compareTo(BigDecimal.ZERO) == 0) {
             poiCell.setCellValue(0.0d);
-            poiCell.setCellStyle(styles.get(format.toExcelFormatString(), align, false));
+            poiCell.setCellStyle(styles.get(format.toExcelFormatString(), look, false));
             return WriteStats.NONE;
         }
 
@@ -461,7 +472,7 @@ public class ExcelExporter {
         if (integerDigits > EXCEL_MAX_SIGNIFICANT_DIGITS) {
             String plain = normalized.toPlainString();
             poiCell.setCellValue(plain);
-            poiCell.setCellStyle(styles.get(GENERAL_FORMAT, align, needsQuotePrefix(plain)));
+            poiCell.setCellStyle(styles.get(StyleCache.GENERAL_FORMAT, look, needsQuotePrefix(plain)));
             return WriteStats.NONE;
         }
 
@@ -475,42 +486,42 @@ public class ExcelExporter {
         }
 
         poiCell.setCellValue(toWrite.doubleValue());
-        poiCell.setCellStyle(styles.get(format.toExcelFormatString(), align, false));
+        poiCell.setCellStyle(styles.get(format.toExcelFormatString(), look, false));
         return truncated ? WriteStats.DECIMAL_TRUNCATED : WriteStats.NONE;
     }
 
     private static WriteStats writeDateCell(Cell poiCell, LocalDate date, TabularTimeGrain grain,
-            HorizontalAlignment align, StyleCache styles) {
+            Look look, StyleCache styles) {
         if (grain != null && grain != TabularTimeGrain.DAY) {
-            return writeStringCell(poiCell, formatTimeGrain(date, grain), align, styles);
+            return writeStringCell(poiCell, formatTimeGrain(date, grain), look, styles);
         }
         if (date.getYear() < EXCEL_MIN_DATE_YEAR) {
-            return writeStringCell(poiCell, ISO_DATE.format(date), align, styles);
+            return writeStringCell(poiCell, ISO_DATE.format(date), look, styles);
         }
         poiCell.setCellValue(date);
-        poiCell.setCellStyle(styles.get(DATE_FORMAT, align, false));
+        poiCell.setCellStyle(styles.get(DATE_FORMAT, look, false));
         return WriteStats.NONE;
     }
 
     private static WriteStats writeDateTimeCell(Cell poiCell, LocalDateTime dateTime, TabularTimeGrain grain,
-            HorizontalAlignment align, StyleCache styles) {
+            Look look, StyleCache styles) {
         LocalDateTime truncated = dateTime.truncatedTo(ChronoUnit.SECONDS);
         if (grain != null) {
-            return writeDateCell(poiCell, truncated.toLocalDate(), grain, align, styles);
+            return writeDateCell(poiCell, truncated.toLocalDate(), grain, look, styles);
         }
         if (truncated.getYear() < EXCEL_MIN_DATE_YEAR) {
-            return writeStringCell(poiCell, PLAIN_DATETIME.format(truncated), align, styles);
+            return writeStringCell(poiCell, PLAIN_DATETIME.format(truncated), look, styles);
         }
         poiCell.setCellValue(truncated);
-        poiCell.setCellStyle(styles.get(DATETIME_FORMAT, align, false));
+        poiCell.setCellStyle(styles.get(DATETIME_FORMAT, look, false));
         return WriteStats.NONE;
     }
 
-    private static WriteStats writeStringCell(Cell poiCell, String raw, HorizontalAlignment align, StyleCache styles) {
+    private static WriteStats writeStringCell(Cell poiCell, String raw, Look look, StyleCache styles) {
         SanitizedText sanitized = sanitizeXmlText(raw);
         boolean quotePrefix = needsQuotePrefix(sanitized.text());
         poiCell.setCellValue(sanitized.text());
-        poiCell.setCellStyle(styles.get(GENERAL_FORMAT, align, quotePrefix));
+        poiCell.setCellStyle(styles.get(StyleCache.GENERAL_FORMAT, look, quotePrefix));
         return sanitized.replaced() ? WriteStats.CONTROL_CHARS_REPLACED : WriteStats.NONE;
     }
 
@@ -534,13 +545,32 @@ public class ExcelExporter {
                     + TabularSheet.MAX_EXCEL_ROWS);
         }
 
+        boolean wrap = sheet.page() != null;
+        // Merged, so that a long line does not reach beyond the table and shrink the whole print to fit its width.
+        boolean merge = wrap && sheet.columnCount() > 1;
+        long tableWidth = merge ? tableWidth(sxssfSheet, sheet.columnCount()) : 0;
+        Look look = new Look(HorizontalAlignment.LEFT, null, null, null, wrap);
         for (int i = 0; i < lines.size(); i++) {
-            Row row = sxssfSheet.createRow(footerStartRow + i);
+            int rowIndex = footerStartRow + i;
+            Row row = sxssfSheet.createRow(rowIndex);
             Cell cell = row.createCell(0);
-            SanitizedText sanitized = sanitizeXmlText(lines.get(i));
-            cell.setCellValue(sanitized.text());
-            cell.setCellStyle(styles.get(GENERAL_FORMAT, HorizontalAlignment.LEFT, needsQuotePrefix(sanitized.text())));
+            String text = sanitizeXmlText(lines.get(i)).text();
+            cell.setCellValue(text);
+            cell.setCellStyle(styles.get(StyleCache.GENERAL_FORMAT, look, needsQuotePrefix(text)));
+            if (merge) {
+                sxssfSheet.addMergedRegionUnsafe(
+                        new CellRangeAddress(rowIndex, rowIndex, 0, sheet.columnCount() - 1));
+                row.setHeightInPoints(PageSetup.wrappedHeight(text, tableWidth));
+            }
         }
+    }
+
+    private static long tableWidth(SXSSFSheet sxssfSheet, int columnCount) {
+        long width = 0;
+        for (int col = 0; col < columnCount; col++) {
+            width += sxssfSheet.getColumnWidth(col);
+        }
+        return width;
     }
 
     // ---- numeric & character utilities -------------------------------------------------------------
@@ -596,14 +626,6 @@ public class ExcelExporter {
         return sign + 2L + scale;
     }
 
-    private static HorizontalAlignment toPoiAlignment(TabularAlign align) {
-        return switch (align) {
-            case LEFT -> HorizontalAlignment.LEFT;
-            case CENTER -> HorizontalAlignment.CENTER;
-            case RIGHT -> HorizontalAlignment.RIGHT;
-        };
-    }
-
     private static boolean isFormulaTrigger(char c) {
         return c == '=' || c == '+' || c == '-' || c == '@' || c == '\t' || c == '\r';
     }
@@ -632,7 +654,7 @@ public class ExcelExporter {
         return s.substring(start, end);
     }
 
-    // ---- helper records & style cache --------------------------------------------------------------
+    // ---- helper records ----------------------------------------------------------------------------
 
     record SanitizedText(String text, boolean replaced) {
     }
@@ -643,36 +665,48 @@ public class ExcelExporter {
         static final WriteStats CONTROL_CHARS_REPLACED = new WriteStats(false, true);
     }
 
-    private record StyleKey(String dataFormat, HorizontalAlignment alignment, boolean quotePrefix) {
-    }
+    /** Creates the body rows; positions must come in ascending order, because written rows leave the memory. */
+    private static final class RowWriter {
 
-    private static final class StyleCache {
+        private final SXSSFSheet sheet;
+        /** By 1-based row; removed once written. */
+        private final TreeMap<Integer, Float> heights;
+        private int currentRow;
+        private Row row;
 
-        private final SXSSFWorkbook workbook;
-        private final DataFormat dataFormat;
-        private final Map<StyleKey, CellStyle> styles = new HashMap<>();
-        private final Map<String, Short> formats = new HashMap<>();
-
-        StyleCache(SXSSFWorkbook workbook) {
-            this.workbook = workbook;
-            this.dataFormat = workbook.createDataFormat();
+        RowWriter(SXSSFSheet sheet, TreeMap<Integer, Float> heights) {
+            this.sheet = sheet;
+            this.heights = heights;
         }
 
-        CellStyle get(String formatString, HorizontalAlignment alignment, boolean quotePrefix) {
-            StyleKey key = new StyleKey(formatString, alignment, quotePrefix);
-            return styles.computeIfAbsent(key, this::createStyle);
+        Cell createCell(long position) {
+            int next = BorderPlan.row(position);
+            if (next != currentRow) {
+                createEmptyRowsBefore(next);
+                row = createRow(next);
+                currentRow = next;
+            }
+            return row.createCell(BorderPlan.column(position) - 1);
         }
 
-        private CellStyle createStyle(StyleKey key) {
-            CellStyle style = workbook.createCellStyle();
-            style.setAlignment(key.alignment());
-            if (!GENERAL_FORMAT.equals(key.dataFormat())) {
-                style.setDataFormat(formats.computeIfAbsent(key.dataFormat(), dataFormat::getFormat));
+        void finish() {
+            createEmptyRowsBefore(Integer.MAX_VALUE);
+        }
+
+        /** Rows without any cell that still need a height. */
+        private void createEmptyRowsBefore(int next) {
+            while (!heights.isEmpty() && heights.firstKey() < next) {
+                createRow(heights.firstKey());
             }
-            if (key.quotePrefix()) {
-                style.setQuotePrefixed(true);
+        }
+
+        private Row createRow(int number) {
+            Row created = sheet.createRow(number - 1);
+            Float height = heights.remove(number);
+            if (height != null) {
+                created.setHeightInPoints(height);
             }
-            return style;
+            return created;
         }
     }
 }

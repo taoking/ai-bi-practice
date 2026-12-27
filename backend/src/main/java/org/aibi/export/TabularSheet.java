@@ -6,7 +6,7 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * Generic 2D tabular sheet input for {@link ExcelExporter} (架构 §2.16.1, ADR-009).
+ * Generic 2D tabular sheet input for {@link ExcelExporter} (架构 §2.16.1, §2.16.3, ADR-009).
  *
  * <p>Independent of reports, charts and queries: business modules adapt their own models into a {@code TabularSheet}.
  * Body coordinates are 1-based ({@code 1..rowCount}, {@code 1..columnCount}); an empty sheet may use
@@ -20,7 +20,9 @@ import java.util.List;
  *                       otherwise length must equal {@code columnCount} and {@code null} elements use the default width
  * @param cells          sparse body cells, preferably sorted by {@code (row, column)} ascending
  * @param merges         non-overlapping 1-based inclusive merged regions inside the body
- * @param footerLines    optional metadata/notice lines written below the body after one blank row (column 1, plain text)
+ * @param footerLines    optional metadata/notice lines written below the body after one blank row (plain text): in
+ *                       column 1, or merged across the table and wrapped when there is a {@code page}
+ * @param page           print setup, {@code null} for none
  */
 public record TabularSheet(
         String sheetName,
@@ -29,7 +31,8 @@ public record TabularSheet(
         List<Integer> columnWidthsPx,
         List<TabularCell> cells,
         List<TabularMerge> merges,
-        List<String> footerLines) {
+        List<String> footerLines,
+        TabularPage page) {
 
     /** Excel OOXML (.xlsx) hard row limit (2^20). */
     public static final int MAX_EXCEL_ROWS = 1_048_576;
@@ -68,6 +71,15 @@ public record TabularSheet(
         merges = merges == null ? List.of() : List.copyOf(merges);
         validateMerges(merges, rowCount, columnCount);
         footerLines = footerLines == null ? List.of() : List.copyOf(footerLines);
+        if (page != null && page.lastHeaderRow() != null && page.lastHeaderRow() > rowCount) {
+            throw new IllegalArgumentException("header rows are outside the sheet (" + rowCount + " rows)");
+        }
+    }
+
+    /** Without print setup. */
+    public TabularSheet(String sheetName, int rowCount, int columnCount, List<Integer> columnWidthsPx,
+            List<TabularCell> cells, List<TabularMerge> merges, List<String> footerLines) {
+        this(sheetName, rowCount, columnCount, columnWidthsPx, cells, merges, footerLines, null);
     }
 
     private static void validateMerges(List<TabularMerge> merges, int rowCount, int columnCount) {
