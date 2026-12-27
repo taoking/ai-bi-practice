@@ -1,0 +1,76 @@
+{
+  "description": "自动取表头行时，第一个向下扩展的块从第 1 行开始，上面没有行：不重复表头，不报错",
+  "availableFrom": 4,
+  "requires": [
+    "PAGE"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "B1": "A1",
+      "A2": null
+    },
+    "queryCount": 2,
+    "rowCount": 6,
+    "columnCount": 2,
+    "page": {
+      "paper": "A4",
+      "orientation": "PORTRAIT",
+      "margins": {
+        "top": 10,
+        "right": 10,
+        "bottom": 15,
+        "left": 10
+      },
+      "gridLines": true
+    }
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 2,
+    "columnCount": 2,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "区域",
+        "datasetId": 2
+      }
+    ],
+    "page": {
+      "orientation": "PORTRAIT"
+    },
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 202,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "VALUE",
+          "sourceId": "s1",
+          "fieldId": 203
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "制表人：运营部"
+        }
+      }
+    ]
+  }
+}

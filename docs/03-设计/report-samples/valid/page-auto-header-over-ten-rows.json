@@ -1,0 +1,186 @@
+{
+  "description": "自动取表头行时，第一个向下扩展的块上面有 11 行，超过 10 行：不重复表头，不报错，也不只取其中几行",
+  "availableFrom": 4,
+  "requires": [
+    "PAGE"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "A2": null,
+      "A3": null,
+      "A4": null,
+      "A5": null,
+      "A6": null,
+      "A7": null,
+      "A8": null,
+      "A9": null,
+      "A10": null,
+      "A11": null,
+      "B11": null,
+      "A12": null,
+      "B12": "A12"
+    },
+    "queryCount": 2,
+    "rowCount": 16,
+    "columnCount": 2,
+    "page": {
+      "paper": "A4",
+      "orientation": "PORTRAIT",
+      "margins": {
+        "top": 10,
+        "right": 10,
+        "bottom": 15,
+        "left": 10
+      },
+      "gridLines": true
+    }
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 12,
+    "columnCount": 2,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "区域",
+        "datasetId": 2
+      }
+    ],
+    "page": {
+      "orientation": "PORTRAIT"
+    },
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域负责人"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "填表说明第 1 条"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "填表说明第 2 条"
+        }
+      },
+      {
+        "id": "c-a4",
+        "row": 4,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "填表说明第 3 条"
+        }
+      },
+      {
+        "id": "c-a5",
+        "row": 5,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "填表说明第 4 条"
+        }
+      },
+      {
+        "id": "c-a6",
+        "row": 6,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "填表说明第 5 条"
+        }
+      },
+      {
+        "id": "c-a7",
+        "row": 7,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "填表说明第 6 条"
+        }
+      },
+      {
+        "id": "c-a8",
+        "row": 8,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "填表说明第 7 条"
+        }
+      },
+      {
+        "id": "c-a9",
+        "row": 9,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "填表说明第 8 条"
+        }
+      },
+      {
+        "id": "c-a10",
+        "row": 10,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "填表说明第 9 条"
+        }
+      },
+      {
+        "id": "c-a11",
+        "row": 11,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-b11",
+        "row": 11,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "负责人"
+        }
+      },
+      {
+        "id": "c-a12",
+        "row": 12,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 202,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b12",
+        "row": 12,
+        "column": 2,
+        "content": {
+          "type": "VALUE",
+          "sourceId": "s1",
+          "fieldId": 203
+        }
+      }
+    ]
+  }
+}

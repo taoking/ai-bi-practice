@@ -68,12 +68,12 @@
 
 ## Sprint 4 新增样例一览（#608）
 
-- **`valid/`（6 个）**：
-  - 只用 `PAGE`：`page-header-below-title`（标题只印一次，表头取第 2 行）、`page-auto-header-crosstab`（自动取表头行，里面有向右扩展的格子）、`page-header-of-second-block`（第 4 行展开后是第 8 行）、`page-auto-header-crossed-by-merge`（合并格伸出去，自动时不重复，不报错）；
+- **`valid/`（8 个）**：
+  - 只用 `PAGE`：`page-header-below-title`（标题只印一次，表头取第 2 行）、`page-auto-header-crosstab`（自动取表头行，里面有向右扩展的格子）、`page-header-of-second-block`（第 4 行展开后是第 8 行）、`page-auto-header-crossed-by-merge`（合并格伸出去）、`page-auto-header-over-ten-rows`（块上面有 11 行）、`page-auto-header-block-from-first-row`（块从第 1 行开始）。后三个自动时不重复、不报错，`expect.page` 里没有 `headerRows`；
   - 只用 `STYLE`：`style-fonts-fill-borders`（全部写法和规范化）；
   - 两者都用：`style-crosstab-every-copy`。
 - **`invalid/`（23 个）**：`style-*` 8 个，`page-*` 15 个。`HEADER_ROWS_INVALID` 3 例（块里的扩展行、块里的小计行、合并格跨出去），`page-header-rows-out-of-grid` 是 `OUT_OF_GRID`，其余是 `INVALID_STRUCTURE`。带 CSS 的颜色、纸张、边距各有反例。
-- **`wizard.json`**：T1、T2、带占比的汇总表、两级列分组加两个指标。#614 把每种选项组合补全。
+- **`wizard.json`**（5 个）：T1、T2、带占比的汇总表、带明细且求和列带占比、两级列分组加两个指标。#614 把每种选项组合补全。
 
 ## 检查过什么
 
@@ -84,6 +84,6 @@
   - `invalid/`（40 个）：`version`、`unknown-field`、`two-sources`、`column-width-out-of-range` 由 JSON Schema 结构校验直接拒绝；其余 36 个（含 `*-nul`、`number-format-decimals-on-integer` 及全部语义反例）通过 JSON Schema，由 `TemplateParser` / `TemplateValidator` 按 `expect.reason` 拒绝。
 - 2026-12-27（#587）：用 ajv（JSON Schema 2020-12）对照 Sprint 3 `ReportTemplate`：`valid/` 26 个全部通过；`invalid/` 86 个里，`version`、`unknown-field`、`too-many-sources`、`column-width-out-of-range` 由结构校验拒绝，其余 82 个通过，由程序按 `expect.reason` 拒绝。另用一次性的参考脚本（没有入库）核对了 Sprint 3 的 60 个新样例和 `formulas.json`：父格、查询条数、原因码、格子和 `relatedCellId` 都与 `expect` 一致，每个反例只有一个问题；旧正例在新规则下查询条数不变。
 - 2026-12-27（#590）：只用 `LINKS` 的 4 个正例和去掉 `E3`、`F3`、`E4` 的 T3，在 PostgreSQL、MySQL、MariaDB 上各跑一遍（`ReportSourcesRenderIT`），数字和提示与 `expect` 一致。`formulas.json` 补了“空白”的正反例（`valid` 27 个、`invalid` 55 个），后端解析器全部通过。
-- 2026-12-27（#608）：用 ajv（JSON Schema 2020-12）对照 Sprint 4 `ReportTemplate`：`valid/` 32 个全部通过，旧的 26 个没有改动；`invalid/` 109 个里 19 个由结构校验拒绝（原来的 4 个，加 `style-*` 8 个、`page-*` 7 个），其余 90 个由程序按 `expect.reason` 拒绝。另在临时副本里去掉新样例的 `page` 和新样式，用现有后端检查：正例的父格、查询条数与 `expect` 一致；23 个反例去掉那一处后都合法，说明每个只有一个问题。`expect.page` 的行号按示例数据推算（`regions` 有 5 行），由 #610 的集成测试核对。`wizard.json` 的 4 个模板，以及按同样规则生成的 132 种选项组合，都通过现有后端检查。
+- 2026-12-27（#608）：用 ajv（JSON Schema 2020-12）对照 Sprint 4 `ReportTemplate`：`valid/` 34 个全部通过，旧的 26 个没有改动；`invalid/` 109 个里 19 个由结构校验拒绝（原来的 4 个，加 `style-*` 8 个、`page-*` 7 个），其余 90 个由程序按 `expect.reason` 拒绝。另在临时副本里去掉新样例的 `page` 和新样式，用现有后端检查：正例的父格、查询条数与 `expect` 一致；23 个反例去掉那一处后都合法，说明每个只有一个问题。`expect.page` 的行号和没有 `headerRows` 的，按示例数据和规则推算（`regions` 有 5 行），由 #610 的集成测试核对。`wizard.json` 的 5 个模板，以及按同样规则生成的 232 种选项组合（带明细时占比只给求和列），都通过现有后端检查。
 
 改规则先改样例；样例属于契约，改动走契约 PR（章程 §8）。

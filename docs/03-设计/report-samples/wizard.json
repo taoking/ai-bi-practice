@@ -427,6 +427,263 @@
       }
     },
     {
+      "name": "带明细，求和列带占比：明细行、小计行都除以总计格；计数列不能选占比",
+      "wizard": "GROUP_DETAIL",
+      "options": {
+        "groups": [
+          {
+            "fieldId": 105,
+            "title": "城市"
+          }
+        ],
+        "detailSorts": [
+          {
+            "fieldId": 102,
+            "direction": "ASC"
+          },
+          {
+            "fieldId": 101,
+            "direction": "ASC"
+          }
+        ],
+        "columns": [
+          {
+            "fieldId": 101,
+            "title": "订单号"
+          },
+          {
+            "fieldId": 107,
+            "title": "客户",
+            "aggregation": "COUNT"
+          },
+          {
+            "fieldId": 110,
+            "title": "金额",
+            "aggregation": "SUM",
+            "share": true
+          }
+        ],
+        "subtotals": true,
+        "total": true
+      },
+      "template": {
+        "templateVersion": 1,
+        "rowCount": 4,
+        "columnCount": 5,
+        "sources": [
+          {
+            "id": "s1",
+            "name": "订单",
+            "datasetId": 1
+          }
+        ],
+        "cells": [
+          {
+            "id": "c-a1",
+            "row": 1,
+            "column": 1,
+            "content": {
+              "type": "TEXT",
+              "text": "城市"
+            }
+          },
+          {
+            "id": "c-b1",
+            "row": 1,
+            "column": 2,
+            "content": {
+              "type": "TEXT",
+              "text": "订单号"
+            }
+          },
+          {
+            "id": "c-c1",
+            "row": 1,
+            "column": 3,
+            "content": {
+              "type": "TEXT",
+              "text": "客户"
+            }
+          },
+          {
+            "id": "c-d1",
+            "row": 1,
+            "column": 4,
+            "content": {
+              "type": "TEXT",
+              "text": "金额"
+            }
+          },
+          {
+            "id": "c-e1",
+            "row": 1,
+            "column": 5,
+            "content": {
+              "type": "TEXT",
+              "text": "金额占比"
+            }
+          },
+          {
+            "id": "c-a2",
+            "row": 2,
+            "column": 1,
+            "expand": "DOWN",
+            "content": {
+              "type": "GROUP",
+              "sourceId": "s1",
+              "fieldId": 105,
+              "direction": "ASC"
+            }
+          },
+          {
+            "id": "c-b2",
+            "row": 2,
+            "column": 2,
+            "expand": "DOWN",
+            "content": {
+              "type": "DETAIL",
+              "sourceId": "s1",
+              "fieldId": 101,
+              "sorts": [
+                {
+                  "fieldId": 102,
+                  "direction": "ASC"
+                },
+                {
+                  "fieldId": 101,
+                  "direction": "ASC"
+                }
+              ]
+            }
+          },
+          {
+            "id": "c-c2",
+            "row": 2,
+            "column": 3,
+            "content": {
+              "type": "VALUE",
+              "sourceId": "s1",
+              "fieldId": 107
+            }
+          },
+          {
+            "id": "c-d2",
+            "row": 2,
+            "column": 4,
+            "content": {
+              "type": "VALUE",
+              "sourceId": "s1",
+              "fieldId": 110
+            }
+          },
+          {
+            "id": "c-e2",
+            "row": 2,
+            "column": 5,
+            "style": {
+              "numberFormat": {
+                "type": "PERCENT",
+                "decimals": 1
+              }
+            },
+            "content": {
+              "type": "FORMULA",
+              "expression": "{c-d2} / {c-d4}"
+            }
+          },
+          {
+            "id": "c-b3",
+            "row": 3,
+            "column": 2,
+            "content": {
+              "type": "TEXT",
+              "text": "小计"
+            }
+          },
+          {
+            "id": "c-c3",
+            "row": 3,
+            "column": 3,
+            "leftParent": {
+              "mode": "CELL",
+              "cellId": "c-a2"
+            },
+            "content": {
+              "type": "AGGREGATE",
+              "sourceId": "s1",
+              "fieldId": 107,
+              "aggregation": "COUNT"
+            }
+          },
+          {
+            "id": "c-d3",
+            "row": 3,
+            "column": 4,
+            "leftParent": {
+              "mode": "CELL",
+              "cellId": "c-a2"
+            },
+            "content": {
+              "type": "AGGREGATE",
+              "sourceId": "s1",
+              "fieldId": 110,
+              "aggregation": "SUM"
+            }
+          },
+          {
+            "id": "c-e3",
+            "row": 3,
+            "column": 5,
+            "style": {
+              "numberFormat": {
+                "type": "PERCENT",
+                "decimals": 1
+              }
+            },
+            "leftParent": {
+              "mode": "CELL",
+              "cellId": "c-a2"
+            },
+            "content": {
+              "type": "FORMULA",
+              "expression": "{c-d3} / {c-d4}"
+            }
+          },
+          {
+            "id": "c-a4",
+            "row": 4,
+            "column": 1,
+            "content": {
+              "type": "TEXT",
+              "text": "总计"
+            }
+          },
+          {
+            "id": "c-c4",
+            "row": 4,
+            "column": 3,
+            "content": {
+              "type": "AGGREGATE",
+              "sourceId": "s1",
+              "fieldId": 107,
+              "aggregation": "COUNT"
+            }
+          },
+          {
+            "id": "c-d4",
+            "row": 4,
+            "column": 4,
+            "content": {
+              "type": "AGGREGATE",
+              "sourceId": "s1",
+              "fieldId": 110,
+              "aggregation": "SUM"
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "T2：区域、城市 × 季度",
       "wizard": "CROSSTAB",
       "options": {
