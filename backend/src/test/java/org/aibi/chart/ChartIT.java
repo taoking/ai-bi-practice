@@ -3,6 +3,7 @@ package org.aibi.chart;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.io.ByteArrayInputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
@@ -26,13 +27,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.aibi.TestcontainersConfig;
 import org.aibi.chart.api.ChartDirectory;
+import org.aibi.chart.api.ChartFile;
 import org.aibi.common.crypto.CredentialCipher;
 import org.aibi.common.persistence.IntegrityViolations;
 import org.aibi.dataset.api.DatasetDirectory;
+import org.aibi.datasource.SampleMariaDb;
 import org.aibi.datasource.metadata.MetadataSyncService;
 import org.aibi.support.ApiClient;
 import org.aibi.support.SampleMysql;
 import org.aibi.support.SamplePg;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -760,6 +764,76 @@ class ChartIT {
         assertThat(admin.send(delete("/api/charts/" + id)).statusCode()).isEqualTo(204);
         assertNotFound(admin.send(get("/api/charts/" + id)), "CHART");
         assertThat(fieldUsageIds(id)).isEmpty();
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void exportMatchesSavedDataAndAuditsOnlyMetadataOnAllThreeDatabases(CapturedOutput output) throws Exception {
+        var maria = SampleMariaDb.reader();
+        long source = saveDatasource("MARIADB", maria.host(), maria.port(), maria.database(), maria.username(),
+                maria.password());
+        sync.sync(source);
+        ApiClient viewer = loginAs(createUser("VIEWER"));
+        for (long datasource : List.of(pgDatasourceId, mysqlDatasourceId, source)) {
+            DatasetFixture orders = createDataset(admin, datasource, "导出订单", "sales_orders");
+            Map<String, Object> spec = sortedRegionAmountBar(orders);
+            spec.put("limit", 2);
+            long id = createChart(admin, "区域金额", spec).get("id").asLong();
+            String path = "/api/charts/" + id;
+            JsonNode data = ok(viewer.send(get(path + "/data")));
+            assertThat(data.get("truncated").asBoolean()).isTrue();
+            HttpResponse<byte[]> response = viewer.send(builder(path + "/export").POST(HttpRequest.BodyPublishers.noBody()),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(response.headers().firstValue("Content-Type")).contains(ChartFile.XLSX);
+            assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
+            assertThat(response.headers().firstValue("Content-Disposition").orElseThrow())
+                    .contains("filename=", "filename*=UTF-8''", ".xlsx");
+            try (var workbook = new XSSFWorkbook(new ByteArrayInputStream(response.body()))) {
+                assertThat(workbook.getNumberOfSheets()).isOne();
+                var sheet = workbook.getSheetAt(0);
+                assertThat(sheet.getSheetName()).isEqualTo("区域金额");
+                assertThat(sheet.getRow(0).getCell(0).getStringCellValue()).isEqualTo(data.at("/columns/0/label").asString());
+                assertThat(sheet.getRow(0).getCell(1).getStringCellValue())
+                        .isEqualTo(data.at("/columns/1/label").asString() + "（求和）");
+                for (int r = 0; r < 2; r++) {
+                    var values = data.get("rows").get(r);
+                    assertThat(sheet.getRow(r + 1).getCell(0).getStringCellValue()).isEqualTo(values.get(0).asString());
+                    assertThat(sheet.getRow(r + 1).getCell(1).getNumericCellValue()).isEqualTo(values.get(1).asDouble());
+                }
+                assertThat(sheet.getRow(4).getCell(0).getStringCellValue()).startsWith("取数时间：");
+                assertThat(sheet.getRow(5).getCell(0).getStringCellValue()).isEqualTo("只包含前 2 行");
+            }
+            assertThat(output.getAll().lines()).anySatisfy(line -> assertThat(line)
+                    .contains("query.executed entry=CHART_EXPORT ", " chartId=" + id + " dashboardId=- "));
+            String details = jdbc.sql("""
+                    SELECT details::text FROM audit_log WHERE request_id = ? AND action = 'CHART_EXPORTED'
+                        AND target_type = 'CHART' AND target_id = ? AND actor_role = 'VIEWER'
+                    """).params(response.headers().firstValue("X-Request-Id").orElseThrow(), id).query(String.class).single();
+            assertThat(JSON.readTree(details)).isEqualTo(JSON.readTree(JSON.writeValueAsString(Map.of(
+                    "chartType", "BAR", "datasetId", orders.id(), "rowCount", 2, "columnCount", 2,
+                    "truncated", true, "fileBytes", response.body().length))));
+        }
+    }
+
+    @Test
+    void exportRequiresCsrfSessionSavedChartAndCommittedAudit() throws Exception {
+        DatasetFixture orders = createDataset(admin, pgDatasourceId, "导出权限", "sales_orders");
+        long id = createChart(admin, "不能漏审计", sortedRegionAmountBar(orders)).get("id").asLong();
+        String path = "/api/charts/" + id + "/export";
+        var empty = HttpRequest.BodyPublishers.noBody();
+        assertError(admin.sendRaw(builder(path).POST(empty)), 403, "CSRF_INVALID");
+        assertError(new ApiClient(port).withCsrf().send(builder(path).POST(empty)), 401, "UNAUTHENTICATED");
+        assertNotFound(admin.send(builder("/api/charts/99999999/export").POST(empty)), "CHART");
+        jdbc.sql("ALTER TABLE audit_log ADD CONSTRAINT ck_615 CHECK (action <> 'CHART_EXPORTED') NOT VALID").update();
+        try {
+            var response = admin.send(builder(path).header("Accept", ChartFile.XLSX).POST(empty));
+            assertError(response, 500, "INTERNAL_ERROR");
+            assertThat(response.headers().firstValue("Content-Disposition")).isEmpty();
+            assertThat(response.body()).doesNotContain("ck_615", "audit_log");
+        } finally {
+            jdbc.sql("ALTER TABLE audit_log DROP CONSTRAINT ck_615").update();
+        }
     }
 
     // ---- helpers -------------------------------------------------------------------------------

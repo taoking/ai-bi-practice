@@ -103,7 +103,6 @@ class DatasourceAccessCoverageIT {
      * here to the decisions; {@link #notYetImplementedEndpointsAreReallyMissing} fails until it does.
      */
     private static final Map<String, NotYet> NOT_YET = Map.of(
-            "POST /api/charts/{id}/export", new NotYet(Access.PUBLISHED, "#615"),
             "POST /api/dashboards/{id}/charts/{chartId}/export", new NotYet(Access.PUBLISHED, "#616"));
 
     /** Not API operations and not in openapi.yaml, and why. */
@@ -249,6 +248,8 @@ class DatasourceAccessCoverageIT {
                 test -> Sample.get("", id(test.createChart()))),
         GET_CHART_DATA("GET /api/charts/{id}/data", Access.PUBLISHED,
                 test -> Sample.get("", id(test.createChart()))),
+        EXPORT_CHART("POST /api/charts/{id}/export", Access.PUBLISHED,
+                test -> Sample.with(null, id(test.createChart()))),
         LIST_DASHBOARDS("GET /api/dashboards", Access.PUBLISHED,
                 test -> Sample.get("?q=" + test.createDashboard(true).get("name").asString())),
         GET_DASHBOARD("GET /api/dashboards/{id}", Access.PUBLISHED,
@@ -418,7 +419,12 @@ class DatasourceAccessCoverageIT {
             }
             case PUBLISHED -> {
                 assertThat(without.statusCode()).as(without.body()).isEqualTo(200);
-                assertThat(JSON.readTree(without.body())).isNotEmpty().isEqualTo(JSON.readTree(with.body()));
+                if (checked == Checked.EXPORT_CHART) {
+                    assertThat(without.body()).startsWith("PK");
+                    assertThat(with.body()).startsWith("PK");
+                } else {
+                    assertThat(JSON.readTree(without.body())).isNotEmpty().isEqualTo(JSON.readTree(with.body()));
+                }
             }
             case REQUIRED_UNLESS_PUBLISHED, NONE, ADMIN_ONLY -> throw new AssertionError(
                     "handled above or registered only, no request to send");

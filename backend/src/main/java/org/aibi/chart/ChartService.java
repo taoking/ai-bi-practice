@@ -11,6 +11,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import org.aibi.chart.api.ChartFile;
+import org.aibi.chart.api.ChartFiles;
+import org.aibi.chart.api.ChartSnapshot;
 import org.aibi.common.audit.AuditAction;
 import org.aibi.common.audit.AuditEvent;
 import org.aibi.common.audit.AuditRecorder;
@@ -44,14 +47,15 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Charts CRUD and data endpoints (PRD US-49, US-51, US-70, US-72, US-73, US-94; openapi tag {@code charts}). Roles
- * are enforced on the controller (all roles for list/get/data; ADMIN and EDITOR for the rest); update and delete
+ * are enforced on the controller (all roles for list/get/data/export; ADMIN and EDITOR for the rest); update and delete
  * enforce ownership here (EDITOR only its own, PRD §1, 架构 §2.5.3). Create and update also need the right to use the
- * datasource (US-95, 架构 §2.14.2); list, get, data and delete do not.
+ * datasource (US-95, 架构 §2.14.2); list, get, data, export and delete do not.
  *
  * <p>Writes follow 数据模型 §1.1: validate the spec through {@link QueryService#validateSpec}, write the {@code chart}
  * aggregate root first (a versioned {@code UPDATE} on modify so conflicts stop before touching the derived table), then
@@ -84,10 +88,13 @@ public class ChartService {
     private final Clock clock;
     private final JsonMapper json;
     private final AuditRecorder audit;
+    private final ChartFiles files;
+    private final TransactionTemplate transactions;
 
     ChartService(ChartRepository repository, ChartQueries queries, ChartFieldUsageWriter fieldUsageWriter,
             QueryService queryService, DatasetDirectory datasets, UserDirectory users, OwnershipGuard ownership,
-            ReferenceRegistry references, Clock clock, JsonMapper json, AuditRecorder audit) {
+            ReferenceRegistry references, Clock clock, JsonMapper json, AuditRecorder audit,
+            ChartFiles files, TransactionTemplate transactions) {
         this.repository = repository;
         this.queries = queries;
         this.fieldUsageWriter = fieldUsageWriter;
@@ -99,6 +106,8 @@ public class ChartService {
         this.clock = clock;
         this.json = json;
         this.audit = audit;
+        this.files = files;
+        this.transactions = transactions;
     }
 
     /**
@@ -223,6 +232,21 @@ public class ChartService {
         Chart chart = load(id);
         return queryService.run(ChartQuery.data(chart.spec().value()),
                 new QueryContext(reader.id(), reader.role(), QueryEntry.CHART_DATA, id, null));
+    }
+
+    /** As for getData, no metadata transaction across the external query or file generation. */
+    public ChartFile export(long id, CurrentUser reader) {
+        Instant fetchedAt = clock.instant();
+        Chart chart = load(id);
+        ChartSnapshot snapshot = new ChartSnapshot(id, chart.name(), chart.chartType(), chart.datasetId(),
+                chart.ownerId(), chart.spec().value());
+        QueryResult result = queryService.run(ChartQuery.export(snapshot.spec()),
+                new QueryContext(reader.id(), reader.role(), QueryEntry.CHART_EXPORT, id, null));
+        ChartFile file = files.write(snapshot, result, fetchedAt, List.of());
+        transactions.executeWithoutResult(status -> recordAudit(AuditAction.CHART_EXPORTED, chart,
+                Map.of("rowCount", file.rowCount(), "columnCount", file.columnCount(),
+                        "truncated", result.truncated(), "fileBytes", file.content().length)));
+        return file;
     }
 
     /**

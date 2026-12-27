@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import org.aibi.chart.api.ChartFiles;
 import org.aibi.common.audit.AuditAction;
 import org.aibi.common.audit.AuditEvent;
 import org.aibi.common.audit.AuditRecorder;
@@ -65,6 +66,7 @@ import org.postgresql.util.PSQLException;
 import org.postgresql.util.ServerErrorMessage;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -91,6 +93,7 @@ class ChartServiceTest {
     private UserDirectory users;
     private AuditRecorder audit;
     private ChartService service;
+    private final ChartFiles files = mock(ChartFiles.class);
 
     @BeforeEach
     void setUp() {
@@ -103,7 +106,7 @@ class ChartServiceTest {
         audit = mock(AuditRecorder.class);
         service = new ChartService(repository, queries, fieldUsageWriter, queryService, datasets, users,
                 new OwnershipGuard(), new ReferenceRegistry(List.of()), Clock.fixed(NOW, ZoneOffset.UTC), JSON,
-                audit);
+                audit, files, mock(TransactionTemplate.class));
     }
 
     @Test
@@ -368,6 +371,20 @@ class ChartServiceTest {
         verify(queryService).run(
                 ChartQuery.data(saved.spec().value()),
                 new QueryContext(VIEWER.id(), VIEWER.role(), QueryEntry.CHART_DATA, 50L, null));
+    }
+
+    @Test
+    void exportForwardsQueryFailuresBeforeWritingAnything() {
+        Chart saved = existingChart(50L, OWNER.id(), 0L);
+        when(repository.findById(50L)).thenReturn(Optional.of(saved));
+        for (ErrorCode code : List.of(ErrorCode.QUERY_TIMEOUT, ErrorCode.QUERY_BUSY, ErrorCode.QUERY_FAILED,
+                ErrorCode.CHART_SPEC_INVALID, ErrorCode.DATASOURCE_UNAVAILABLE, ErrorCode.PIVOT_TOO_MANY_COLUMNS)) {
+            ApiException failure = new ApiException(code);
+            doThrow(failure).when(queryService).run(ChartQuery.export(saved.spec().value()),
+                    new QueryContext(VIEWER.id(), VIEWER.role(), QueryEntry.CHART_EXPORT, 50L, null));
+            assertThatThrownBy(() -> service.export(50L, VIEWER)).isSameAs(failure);
+        }
+        verifyNoInteractions(files, audit);
     }
 
     @Test

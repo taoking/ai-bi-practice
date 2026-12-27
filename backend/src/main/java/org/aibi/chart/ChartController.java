@@ -1,5 +1,6 @@
 package org.aibi.chart;
 
+import org.aibi.chart.api.ChartFile;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
 import org.aibi.common.security.AnyRole;
@@ -12,6 +13,8 @@ import org.aibi.common.web.SortWhitelist;
 import org.aibi.query.result.GeneratedSql;
 import org.aibi.query.result.QueryResult;
 import org.aibi.query.spec.ChartType;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -30,7 +33,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
 
 /**
- * {@code /api/charts/**} (openapi tag {@code charts}, PRD US-49, US-51, US-94): the 9 chart CRUD, data and "view SQL"
+ * {@code /api/charts/**} (openapi tag {@code charts}, PRD US-49, US-51, US-54, US-94): chart CRUD, data, export and "view SQL"
  * endpoints.
  */
 @RestController
@@ -114,6 +117,14 @@ class ChartController {
     @GetMapping("/api/charts/{id}/data")
     QueryResult data(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
         return service.getData(id, user);
+    }
+
+    @AnyRole
+    @PostMapping(path = "/api/charts/{id}/export", produces = ChartFile.XLSX)
+    ResponseEntity<byte[]> export(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
+        ChartFile file = service.export(id, user);
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(ChartFile.XLSX)).cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.CONTENT_DISPOSITION, file.contentDisposition()).body(file.content());
     }
 
     /** {@code getChartSql}: ADMIN and EDITOR, no owner check; the SQL of the saved spec, generated but not executed. */
