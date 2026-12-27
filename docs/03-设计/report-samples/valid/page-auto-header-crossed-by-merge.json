@@ -1,0 +1,101 @@
+{
+  "description": "自动取表头行时，A1:A3 从第 1～2 行伸进下面的块：不重复表头，不报错",
+  "availableFrom": 4,
+  "requires": [
+    "PAGE"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "B2": null,
+      "C2": null,
+      "B3": null,
+      "C3": "B3"
+    },
+    "queryCount": 2,
+    "rowCount": 7,
+    "columnCount": 3,
+    "page": {
+      "paper": "LETTER",
+      "orientation": "PORTRAIT",
+      "margins": {
+        "top": 10,
+        "right": 10,
+        "bottom": 15,
+        "left": 10
+      },
+      "gridLines": true
+    }
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 3,
+    "columnCount": 3,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "区域",
+        "datasetId": 2
+      }
+    ],
+    "page": {
+      "paper": "LETTER",
+      "orientation": "PORTRAIT"
+    },
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "rowSpan": 3,
+        "leftParent": {
+          "mode": "NONE"
+        },
+        "content": {
+          "type": "TEXT",
+          "text": "区域负责人"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "负责人"
+        }
+      },
+      {
+        "id": "c-b3",
+        "row": 3,
+        "column": 2,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 202,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "content": {
+          "type": "VALUE",
+          "sourceId": "s1",
+          "fieldId": 203
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "description": "表头行超出网格",
+  "availableFrom": 4,
+  "requires": [
+    "PAGE"
+  ],
+  "expect": {
+    "reason": "OUT_OF_GRID",
+    "path": "page.headerRows.to"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 3,
+    "columnCount": 2,
+    "sources": [],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "标题"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "内容"
+        }
+      }
+    ],
+    "page": {
+      "headerRows": {
+        "mode": "ROWS",
+        "from": 3,
+        "to": 4
+      }
+    }
+  }
+}
