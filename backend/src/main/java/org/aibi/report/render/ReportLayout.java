@@ -37,6 +37,8 @@ import org.aibi.report.template.ReportTemplate.ColumnWidth;
 import org.aibi.report.template.ReportTemplate.Detail;
 import org.aibi.report.template.ReportTemplate.Formula;
 import org.aibi.report.template.ReportTemplate.Group;
+import org.aibi.report.template.ReportTemplate.HeaderRows;
+import org.aibi.report.template.ReportTemplate.Page;
 import org.aibi.report.template.ReportTemplate.Source;
 import org.aibi.report.template.ReportTemplate.Text;
 import org.aibi.report.template.ReportTemplate.Value;
@@ -138,8 +140,42 @@ public final class ReportLayout {
         calculate(formulas, parents, rows, columns, referredValues, texts).forEach((cellId, values) ->
                 addCells(cells, rows.slotsOf(cellId), columns.slotsOf(cellId), values, styles, cellStyles.get(cellId)));
         cells.sort(RESULT_ORDER);
-        return new ReportResult(rowCount, columnCount, columnWidths(template, columns), cells,
+        return new ReportResult(rowCount, columnCount, columnWidths(template, columns), page(template, parents, rows), cells,
                 List.copyOf(styles.keySet()), notices.apply(rows, columns), generatedAt);
+    }
+
+    private static ReportResult.Page page(ReportTemplate template, Parents parents, Placement rows) {
+        Page page = template.page();
+        ReportResult.Page defaults = ReportResult.Page.DEFAULT;
+        ReportTemplate.Margins margins = page == null ? null : page.margins();
+        boolean gridLines = template.cells().stream().noneMatch(c -> c.style() != null && c.style().borders() != null);
+        return new ReportResult.Page(page == null || page.paper() == null ? defaults.paper() : page.paper(),
+                page == null || page.orientation() == null ? defaults.orientation() : page.orientation(),
+                margins == null ? defaults.margins()
+                        : new ReportResult.Margins(margins.top(), margins.right(), margins.bottom(), margins.left()),
+                headerRows(template, parents, rows), gridLines);
+    }
+
+    private static ReportResult.HeaderRows headerRows(ReportTemplate template, Parents parents, Placement rows) {
+        HeaderRows header = template.page() == null ? null : template.page().headerRows();
+        if (header == null || header.mode() == HeaderRows.Mode.AUTO) {
+            int last = parents.blocks(Axis.ROWS).stream().mapToInt(Parents.Block::first).min().orElse(1) - 1;
+            if (last < 1 || last > HeaderRows.MAX_ROWS) {
+                return null;
+            }
+            HeaderRows automatic = new HeaderRows(HeaderRows.Mode.ROWS, 1, last);
+            return template.cells().stream().anyMatch(automatic::cuts) ? null : new ReportResult.HeaderRows(1, last);
+        }
+        if (header.mode() == HeaderRows.Mode.NONE) {
+            return null;
+        }
+        // Step 7 rules out expanding blocks in the header, so only preceding rows can shift it.
+        for (int i = 0; i < rows.size(); i++) {
+            if (rows.templateLines()[i] == header.from()) {
+                return new ReportResult.HeaderRows(i + 1, i + 1 + header.to() - header.from());
+            }
+        }
+        throw new IllegalStateException("missing static header row");
     }
 
     /** @param values for each of the row and the column slots */
@@ -294,7 +330,8 @@ public final class ReportLayout {
     private static Style style(Cell cell, DataType dataType, TimeGrain timeGrain) {
         CellStyle style = cell.style();
         return style == null ? new Style(dataType, timeGrain)
-                : new Style(dataType, timeGrain, style.numberFormat(), style.align());
+                : new Style(dataType, timeGrain, style.numberFormat(), style.align(), style.bold(), style.italic(),
+                        style.fontSize(), style.color(), style.backgroundColor(), style.borders());
     }
 
     private static DataType fieldType(Map<String, Map<Long, DatasetLookup.Field>> fieldsBySource, Bound bound) {

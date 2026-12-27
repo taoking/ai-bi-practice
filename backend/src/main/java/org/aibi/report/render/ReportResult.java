@@ -31,14 +31,12 @@ import tools.jackson.databind.ser.std.StdSerializer;
  * ({@link RoundingMode#HALF_UP}), trailing zeros stripped, plain notation, and zero written as {@code 0}. Cell values
  * serialize with {@link RowsSerializer#writeCell} so date, date-time, integer and decimal formatting stay identical to
  * chart results.
- *
- * @param page {@code null} until #610 fills it, then always set
  */
 public record ReportResult(
         int rowCount,
         int columnCount,
         @JsonInclude(JsonInclude.Include.NON_NULL) List<Integer> columnWidths,
-        @JsonInclude(JsonInclude.Include.NON_NULL) Page page,
+        Page page,
         List<Cell> cells,
         List<Style> styles,
         List<Notice> notices,
@@ -60,6 +58,7 @@ public record ReportResult(
             }
             columnWidths = Collections.unmodifiableList(new ArrayList<>(columnWidths));
         }
+        Objects.requireNonNull(page, "page");
         cells = List.copyOf(cells);
         styles = List.copyOf(styles);
         notices = List.copyOf(notices);
@@ -68,12 +67,12 @@ public record ReportResult(
 
     public ReportResult(int rowCount, int columnCount, List<Integer> columnWidths, List<Cell> cells, List<Style> styles,
             List<Notice> notices, Instant generatedAt) {
-        this(rowCount, columnCount, columnWidths, null, cells, styles, notices, generatedAt);
+        this(rowCount, columnCount, columnWidths, Page.DEFAULT, cells, styles, notices, generatedAt);
     }
 
     public ReportResult(int rowCount, int columnCount, List<Cell> cells, List<Style> styles, List<Notice> notices,
             Instant generatedAt) {
-        this(rowCount, columnCount, null, null, cells, styles, notices, generatedAt);
+        this(rowCount, columnCount, null, Page.DEFAULT, cells, styles, notices, generatedAt);
     }
 
     /**
@@ -97,6 +96,8 @@ public record ReportResult(
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Page(Paper paper, Orientation orientation, Margins margins, HeaderRows headerRows,
             boolean gridLines) {
+
+        static final Page DEFAULT = new Page(Paper.A4, Orientation.LANDSCAPE, new Margins(10, 10, 15, 10), null, true);
 
         public Page {
             Objects.requireNonNull(paper, "paper");

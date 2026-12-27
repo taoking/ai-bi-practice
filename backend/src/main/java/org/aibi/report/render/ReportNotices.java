@@ -224,7 +224,13 @@ final class ReportNotices {
     /** Without line breaks and other control characters, also those that reverse the reading direction. */
     private static String clean(String text) {
         StringBuilder clean = new StringBuilder(text.length());
-        text.codePoints().forEach(c -> clean.appendCodePoint(ReportExportAdapter.isControl(c) ? ' ' : c));
+        text.codePoints().forEach(c -> clean.appendCodePoint(isControl(c) ? ' ' : c));
         return clean.toString();
+    }
+
+    /** Also line and paragraph separators, and those that reverse the reading direction. */
+    private static boolean isControl(int c) {
+        return Character.isISOControl(c) || c == 0x2028 || c == 0x2029 || c == 0x200E || c == 0x200F
+                || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069);
     }
 }

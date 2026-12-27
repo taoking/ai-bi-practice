@@ -171,7 +171,7 @@ test.describe('报表 Sprint 2：带参数的 T1 与交叉表 T2，三库一致 
       await expect(viewer.locator('[data-test="param-stale"]')).toBeVisible()
       await expect(viewer.locator('[data-test="export-differs"]')).toBeVisible()
       expect(readT1(await readReportTable(body), '华东 2026-06 明细表'), 'the page waits for 查询').toEqual(initial)
-      const file = await downloadReport(viewer)
+      const file = await downloadReport(viewer, [1, 2])
       expect(file.filename).toBe(`${name}.xlsx`)
       expect(file.sheet.name).toBe(name.slice(0, 31))
       expect(readT1(file.table, '华南 2026-05 明细表')).toEqual(changed)
@@ -191,7 +191,7 @@ test.describe('报表 Sprint 2：带参数的 T1 与交叉表 T2，三库一致 
         const other = await openReportView(viewer, id)
         expect(readT1(await readReportTable(other), '华东 2026-06 明细表'), db).toEqual(initial)
         const [p1, p2] = template.parameters!
-        const exported = await exportReport(f.viewerApi, id, { [p1.id]: '2026-05', [p2.id]: '华南' })
+        const exported = await exportReport(f.viewerApi, id, { [p1.id]: '2026-05', [p2.id]: '华南' }, [1, 2])
         expect(readT1(exported.table, '华南 2026-05 明细表'), `${db} xlsx`).toEqual(changed)
         expectNumbers(exported, [5], 3)
       }
@@ -286,7 +286,9 @@ test.describe('报表 Sprint 2：带参数的 T1 与交叉表 T2，三库一致 
         expect(readT2(file.table, title, ['平均折扣']), `${db} xlsx`).toEqual(inFile)
         expect(file.sheet.merges, `${db}: title over the quarters`).toContain('A1:K1')
         const regionRows = Object.values(inFile.regions).filter((r) => Object.keys(r.cities).length > 1).length
-        expect(file.sheet.merges, `${db}: title and one merged cell per region`).toHaveLength(1 + regionRows)
+        const footer = file.table.rowCount + 2
+        expect(file.sheet.merges).toContain(`A${footer}:L${footer}`)
+        expect(file.sheet.merges, `${db}: title, regions and query time`).toHaveLength(2 + regionRows)
         for (let row = 3; row <= file.table.rowCount; row++) {
           const percent = xlsxCell(file.sheet, row, 12)
           expect(percent, `${db}: discount in row ${row}`).toMatchObject({ type: 'number', format: '0.0%' })
@@ -298,7 +300,7 @@ test.describe('报表 Sprint 2：带参数的 T1 与交叉表 T2，三库一致 
         }
       }
       await expectOnPage(report.id, 'pg')
-      const file = await downloadReport(viewer)
+      const file = await downloadReport(viewer, [1, 2])
       expectInFile(file, 'pg')
       expectNumbers(file, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 3)
 
@@ -306,7 +308,7 @@ test.describe('报表 Sprint 2：带参数的 T1 与交叉表 T2，三库一致 
       for (const db of OTHER_DBS) {
         const id = await f.onDb(template, db)
         await expectOnPage(id, db)
-        const exported = await exportReport(f.viewerApi, id)
+        const exported = await exportReport(f.viewerApi, id, undefined, [1, 2])
         expectInFile(exported, db)
         expectNumbers(exported, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 3)
       }

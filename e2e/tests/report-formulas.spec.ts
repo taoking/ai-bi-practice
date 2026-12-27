@@ -385,7 +385,7 @@ test.describe('报表 Sprint 3：公式的正例，三库一致 (#594)', () => {
 
       const { orders: dataset, regions } = await f.source('pg')
       const yearly = await createReportApi(f.api, sampleOn('valid/formula-year-over-year', { orders: dataset, regions }), uniq('同比-'))
-      const { sheet, table } = await exportReport(f.api, yearly.id)
+      const { sheet, table } = await exportReport(f.api, yearly.id, undefined, [1, 1])
       expect(table.rowCount).toBe(25)
       const types = table.matrix.slice(1).map((_, i) => xlsxCell(sheet, i + 2, 3))
       expect(types.map((c) => c.type)).toEqual([...Array<string>(12).fill('blank'), ...Array<string>(12).fill('number')])

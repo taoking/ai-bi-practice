@@ -114,7 +114,7 @@ class TemplateParserTest {
             sources     | {}
             cells       | null
             cells       | 'x'
-            page        | {}
+            page        | null
             parameters  | null
             parameters  | {}
             """, quoteCharacter = '"')
@@ -452,6 +452,23 @@ class TemplateParserTest {
         assertThat(onlyProblem(Templates.withCells(cell("b", 3, 3) + "," + cell("a", 2, 4) + "," + merged)))
                 .extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::cellId,
                         ReportProblem::relatedCellId).containsExactly("cells[2]", DUPLICATE, "m", "a");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', textBlock = """
+            {'mode':'ROWS','to':4}           | from
+            {'mode':'ROWS','from':0,'to':4}  | from
+            {'mode':'ROWS','from':1,'to':11} | to
+            {'mode':'ROWS','from':5,'to':4}  | to
+            """)
+    void anOutOfGridHeaderEndIsReportedEvenWhenTheRangeIsInvalid(String headerRows, String invalidKey) {
+        ObjectNode template = Templates.withCells("").put("rowCount", 3);
+        template.putObject("page").set("headerRows", Templates.json(headerRows));
+
+        List<ReportProblem> errors = problems(template);
+        assertThat(errors).extracting(ReportProblem::path)
+                .containsExactly("page.headerRows." + invalidKey, "page.headerRows.to");
+        assertThat(errors).extracting(ReportProblem::reason).containsExactly(INVALID_STRUCTURE, OUT_OF_GRID);
     }
 
     @Test

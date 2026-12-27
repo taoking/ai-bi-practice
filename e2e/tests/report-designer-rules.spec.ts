@@ -173,7 +173,7 @@ test.describe('报表 Sprint 2：扩展规则与设计页操作 (#564)', () => {
       const expected = expectedRegionQuarters()
       const quarters = [...new Set(expected.map((r) => r.quarter))].sort()
       const shown = await readReportTable(await openReportView(page, report.id))
-      const file = (await exportReport(f.api, report.id)).table
+      const file = (await exportReport(f.api, report.id, undefined, [1, 3])).table
       for (const [where, table] of [['page', shown], ['xlsx', file]] as const) {
         const texts = [...table.anchors.values()]
         const at = (text: string) => texts.filter((c) => c.text === text).map((c) => [c.row, c.col])

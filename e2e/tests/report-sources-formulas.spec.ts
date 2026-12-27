@@ -127,7 +127,7 @@ test.describe('报表 Sprint 3：页面做出 T3、T4，三库一致 (#594)', ()
         expectNumbers(file, range(3, 8), [3, 4, 7], 'General')
         expect(file.footer, 'nothing to be told').toHaveLength(1)
       }
-      expectFile(await downloadReport(viewerPage), 'mariadb')
+      expectFile(await downloadReport(viewerPage, [1, 2]), 'mariadb')
       await viewerPage.context().close()
 
       const month = built.parameters![0].id
@@ -138,7 +138,7 @@ test.describe('报表 Sprint 3：页面做出 T3、T4，三库一致 (#594)', ()
         const result = await renderReport(viewerApi, other.id)
         expect(readT3(resultTable(result), title), db).toEqual(expectedT3('2026-06'))
         expect(result.notices).toEqual([])
-        expectFile(await exportReport(viewerApi, other.id, { [month]: '2026-03' }), db)
+        expectFile(await exportReport(viewerApi, other.id, { [month]: '2026-03' }, [1, 2]), db)
       }
     } finally {
       await Promise.all([f.dispose(), viewerApi.dispose()])
@@ -193,7 +193,7 @@ test.describe('报表 Sprint 3：页面做出 T3、T4，三库一致 (#594)', ()
         expectNumbers(file, range(3, 2 + months), [2, 4], 'General')
         expectNumbers(file, range(3, 2 + Object.keys(expected.categories).length), [8], '0.0%')
       }
-      expectFile(await downloadReport(page), plain, 'mysql')
+      expectFile(await downloadReport(page, [1, 2]), plain, 'mysql')
 
       // A whole year has 12 months next to 6 categories: the blocks end in different rows.
       const lastYear = expectedT4(2025)
@@ -205,7 +205,7 @@ test.describe('报表 Sprint 3：页面做出 T3、T4，三库一致 (#594)', ()
         for (const [template, expected] of [[built, plain], [template2025, lastYear]] as const) {
           const other = await createReportApi(f.api, moveTemplate(template, datasets, target), uniq(`经营月报-${db}-`))
           expect(readT4(resultTable(await renderReport(f.api, other.id))), db).toEqual(expected)
-          expectFile(await exportReport(f.api, other.id), expected, db)
+          expectFile(await exportReport(f.api, other.id, undefined, [1, 2]), expected, db)
         }
       }
     } finally {

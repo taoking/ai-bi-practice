@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:D11"/><sheetViews><sheetView workbookViewId="0" tabSelected="true"/></sheetViews><sheetFormatPr defaultRowHeight="15.0"/><cols><col min="1" max="1" width="17.140625" customWidth="true"/><col min="2" max="2" width="14.0" customWidth="true"/><col min="3" max="3" width="11.4296875" customWidth="true"/><col min="4" max="4" width="28.5703125" customWidth="true"/></cols><sheetData>
+<row r="1">
+<c r="A1" s="1" t="inlineStr"><is><t>标题</t></is></c></row>
+<row r="2">
+<c r="A2" s="2" t="inlineStr"><is><t>=1+1</t></is></c><c r="B2" s="3" t="n"><v>1234.5</v></c><c r="C2" s="4" t="inlineStr"><is><t>1234567890123456789</t></is></c><c r="D2" s="4" t="n"><v>1.23456789012346E12</v></c></row>
+<row r="4">
+<c r="A4" s="5" t="inlineStr"><is><t>1899-12-31</t></is></c><c r="B4" s="6" t="n"><v>46174.0</v></c><c r="C4" s="7" t="n"><v>46174.354166666664</v></c><c r="D4" s="5" t="b"><v>1</v></c></row>
+<row r="5">
+<c r="A5" s="5" t="inlineStr"><is><t>a?b</t></is></c><c r="B5" s="1"></c></row>
+<row r="8">
+<c r="A8" s="5" t="inlineStr"><is><t>取数时间：2026-06-15 15:00:00</t></is></c></row>
+<row r="9">
+<c r="A9" s="2" t="inlineStr"><is><t>-说明</t></is></c></row>
+<row r="10">
+<c r="A10" s="5" t="inlineStr"><is><t>有 1 格数值因超过 Excel 15 位精度限制减少了小数位</t></is></c></row>
+<row r="11">
+<c r="A11" s="5" t="inlineStr"><is><t>有 1 格文本包含 Excel 不支持的控制字符，已替换为 ?</t></is></c></row>
+</sheetData><mergeCells count="2"><mergeCell ref="A1:D1"/><mergeCell ref="C5:D6"/></mergeCells><pageMargins bottom="0.75" footer="0.3" header="0.3" left="0.7" right="0.7" top="0.75"/></worksheet>
