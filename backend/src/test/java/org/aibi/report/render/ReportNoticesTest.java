@@ -210,7 +210,7 @@ class ReportNoticesTest {
                         .mapToObj(i -> IntStream.range(0, 200).map(ignored -> i).toArray()).toArray(int[][]::new))),
                         keys.stream().collect(Collectors.toMap(key -> key, key -> linked))));
 
-        String message = ReportLayout.layout(template, parents, QueryPlan.of(template, parents, datasets), rows, datasets,
+        String message = ReportLayout.layout(template, parents, List.of(), QueryPlan.of(template, parents, datasets), rows, datasets,
                 Map.of(), 1000, false, Instant.EPOCH).notices().getFirst().message();
 
         assertThat(message).contains("”有 11 组“" + name + "、").contains("…”在表里没有对应的行：1\uD83D\uDE00")
@@ -304,7 +304,7 @@ class ReportNoticesTest {
 
     private static List<Notice> notices(ReportTemplate template, boolean generic, Map<String, ReportRows> rowsBySource) {
         Parents parents = TemplateValidator.validate(template, DATASETS);
-        return ReportLayout.layout(template, parents, QueryPlan.of(template, parents, DATASETS), rowsBySource, DATASETS,
+        return ReportLayout.layout(template, parents, List.of(), QueryPlan.of(template, parents, DATASETS), rowsBySource, DATASETS,
                 Map.of(), 1000, generic, Instant.EPOCH).notices();
     }
 

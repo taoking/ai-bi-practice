@@ -80,10 +80,18 @@ public final class FormulaChecks {
         boolean summableWhenFilled() {
             return summable || gap != null;
         }
+
+        boolean neverEmptyWhenFilled() {
+            return neverEmpty || gap != null && gap.fillsAll();
+        }
     }
 
-    /** The parts of {@code +} and {@code -} in the formula of {@code cell} that may be empty. */
-    private record Gap(Cell cell, List<Expr> parts) {
+    /**
+     * The parts of {@code +} and {@code -} in the formula of {@code cell} that may be empty.
+     *
+     * @param fillsAll whether the whole is never empty once they are filled; a product still is with its other factor
+     */
+    private record Gap(Cell cell, List<Expr> parts, boolean fillsAll) {
     }
 
     /** The functions that go from one copy to the others along an expanding cell. */
@@ -222,7 +230,7 @@ public final class FormulaChecks {
     // ---- step 8 ------------------------------------------------------------------------------------
 
     /** The cells whose values it needs. A direction is none: it expands, so it is no formula. */
-    private static void collectReferences(Expr expr, Set<String> into) {
+    static void collectReferences(Expr expr, Set<String> into) {
         switch (expr) {
             case Num ignored -> { }
             case Expr.Text ignored -> { }
@@ -423,7 +431,7 @@ public final class FormulaChecks {
                     yield new Info(FormulaType.NUMBER, false, neverEmpty);
                 }
                 yield new Info(FormulaType.NUMBER, left.summable() && right.summable(), neverEmpty,
-                        gapOfFactors(cell, left.gap(), right.gap()));
+                        gapOfFactors(cell, left, right));
             }
             case DIVIDE -> isConstant(binary.right()) && !isZero(binary.right()) ? left
                     : new Info(FormulaType.NUMBER, false, false);
@@ -443,22 +451,27 @@ public final class FormulaChecks {
             }
             if (side.gap() != null) {
                 parts.addAll(side.gap().parts());
-            } else if (!side.neverEmpty()) {
+            }
+            if (!side.neverEmptyWhenFilled()) {
                 parts.add(isLeft ? binary.left() : binary.right());
             }
         }
-        return new Gap(cell, List.copyOf(parts));
+        return new Gap(cell, List.copyOf(parts), true);
     }
 
     /** A product becomes summable only when both factors do. */
-    private static Gap gapOfFactors(Cell cell, Gap left, Gap right) {
-        if (left == null || right == null) {
-            return left == null ? right : left;
+    private static Gap gapOfFactors(Cell cell, Info left, Info right) {
+        List<Expr> parts = new ArrayList<>();
+        for (Gap gap : new Gap[] {left.gap(), right.gap()}) {
+            if (gap != null && gap.cell() != cell) {
+                return gap;
+            }
+            if (gap != null) {
+                parts.addAll(gap.parts());
+            }
         }
-        if (left.cell() != cell || right.cell() != cell) {
-            return left.cell() != cell ? left : right;
-        }
-        return new Gap(cell, Stream.concat(left.parts().stream(), right.parts().stream()).toList());
+        return parts.isEmpty() ? null
+                : new Gap(cell, List.copyOf(parts), left.neverEmptyWhenFilled() && right.neverEmptyWhenFilled());
     }
 
     private Info infoOfComparison(Cell cell, Binary binary) {

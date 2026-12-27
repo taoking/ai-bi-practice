@@ -34,7 +34,7 @@ import org.aibi.report.template.ReportTemplate.Detail;
  */
 final class AxisLayout {
 
-    private static final int[] NO_GROUPS = new int[0];
+    private static final int[] NONE = new int[0];
 
     private final Axis axis;
     private final Scope root;
@@ -65,8 +65,10 @@ final class AxisLayout {
      * @param start        first result line, from 1
      * @param groupNumbers of the {@code GROUP} anchors along the axis, from outermost to innermost
      * @param detailId     the {@code DETAIL} anchor, {@code null} without one, as is {@code detailRow}
+     * @param ordinals     which copy of each anchor along the axis it belongs to, from outermost to innermost, counted from
+     *                     0 over the whole report: rows of a detail may be alike in everything else
      */
-    record Slot(int start, int size, int[] groupNumbers, String detailId, Object[] detailRow) {
+    record Slot(int start, int size, int[] groupNumbers, String detailId, Object[] detailRow, int[] ordinals) {
     }
 
     /**
@@ -76,6 +78,10 @@ final class AxisLayout {
      *                      that reaches the line counts
      */
     record Placement(int size, Map<String, List<Slot>> slots, int[] templateLines) {
+
+        List<Slot> slotsOf(String cellId) {
+            return slots.getOrDefault(cellId, List.of());
+        }
     }
 
     /**
@@ -244,7 +250,7 @@ final class AxisLayout {
     // ---- result lines ------------------------------------------------------------------------------
 
     /** The copy of a scope that its cells take their values from. */
-    private record Copy(int[] groupNumbers, String detailId, Object[] detailRow) {
+    private record Copy(int[] groupNumbers, String detailId, Object[] detailRow, int[] ordinals) {
     }
 
     /** A cell of an outer scope on its way into the first copy of a block, with its own copy. */
@@ -259,6 +265,8 @@ final class AxisLayout {
         /** {@code null} when only measuring, as is {@code templateLines}. */
         private final Map<String, List<Slot>> slots;
         private final int[] templateLines;
+        /** By the ID of the expander, how many copies of its block there have been. */
+        private final Map<String, Integer> copyCounts = new HashMap<>();
 
         Walk(LayoutData data, int limit, Supplier<ApiException> tooLarge, Map<String, List<Slot>> slots,
                 int[] templateLines) {
@@ -270,7 +278,7 @@ final class AxisLayout {
         }
 
         int run() {
-            return walk(root, 1, new Copy(NO_GROUPS, null, null), List.of()) - 1;
+            return walk(root, 1, new Copy(NONE, null, null, NONE), List.of()) - 1;
         }
 
         /** Lays out one copy of a scope from result line {@code start} on; returns the line after it. */
@@ -344,13 +352,15 @@ final class AxisLayout {
             int next = start;
             if (block.expander.content() instanceof Detail) {
                 for (Object[] row : data.detailRows(id, outer.groupNumbers)) {
-                    next = walk(block, next, new Copy(outer.groupNumbers, id, row), next == start ? routed : List.of());
+                    next = walk(block, next, new Copy(outer.groupNumbers, id, row, nextOrdinals(id, outer)),
+                            next == start ? routed : List.of());
                 }
             } else {
                 for (int number : data.groupChildren(id, outer.groupNumbers)) {
                     int[] numbers = Arrays.copyOf(outer.groupNumbers, outer.groupNumbers.length + 1);
                     numbers[numbers.length - 1] = number;
-                    next = walk(block, next, new Copy(numbers, null, null), next == start ? routed : List.of());
+                    next = walk(block, next, new Copy(numbers, null, null, nextOrdinals(id, outer)),
+                            next == start ? routed : List.of());
                 }
             }
             if (next > start) {
@@ -366,6 +376,12 @@ final class AxisLayout {
             return checked(next);
         }
 
+        private int[] nextOrdinals(String expanderId, Copy outer) {
+            int[] ordinals = Arrays.copyOf(outer.ordinals, outer.ordinals.length + 1);
+            ordinals[outer.ordinals.length] = copyCounts.merge(expanderId, 1, Integer::sum) - 1;
+            return ordinals;
+        }
+
         /** @param after the first result line not taken; so the sum never grows far beyond the limit */
         private int checked(int after) {
             if (after - 1 > limit) {
@@ -377,7 +393,7 @@ final class AxisLayout {
         private void add(Cell cell, int start, int size, Copy copy) {
             if (slots != null) {
                 slots.computeIfAbsent(cell.id(), ignored -> new ArrayList<>())
-                        .add(new Slot(start, size, copy.groupNumbers, copy.detailId, copy.detailRow));
+                        .add(new Slot(start, size, copy.groupNumbers, copy.detailId, copy.detailRow, copy.ordinals));
             }
         }
 

@@ -22,17 +22,14 @@ import org.aibi.query.result.ReportRows;
 import org.aibi.query.result.ValueNotUniqueDetails;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.ReportProperties;
+import org.aibi.report.formula.FormulaChecks.CheckedFormula;
 import org.aibi.report.render.QueryPlan.DatasourcePlan;
 import org.aibi.report.render.QueryPlan.ValueAlignment;
 import org.aibi.report.render.ReportDataInvalidDetails.Reason;
 import org.aibi.report.template.Parents;
-import org.aibi.report.template.ReportInvalidDetails;
-import org.aibi.report.template.ReportInvalidReason;
-import org.aibi.report.template.ReportProblem;
 import org.aibi.report.template.ReportTemplate;
 import org.aibi.report.template.ReportTemplate.Bound;
 import org.aibi.report.template.ReportTemplate.Cell;
-import org.aibi.report.template.ReportTemplate.Formula;
 import org.aibi.report.template.ReportTemplate.Group;
 import org.aibi.report.template.ReportTemplate.Source;
 import org.aibi.report.template.ReportTooLargeDetails;
@@ -85,21 +82,23 @@ public class ReportRenderer {
      * @param genericErrors passed to {@code ReportQuery}; when {@code true}, database and stored-SQL errors are
      *                      rendered as for a VIEWER, and the notices of the result name no source, field or value
      */
-    public ReportResult render(ReportTemplate template, Parents parents, Map<Long, DatasetLookup.Dataset> datasets,
-            Map<String, JsonNode> rawParameters, QueryContext ctx, boolean genericErrors) {
-        return render(template, parents, datasets, rawParameters, ctx, genericErrors, (resolved, result) -> result);
+    public ReportResult render(ReportTemplate template, Parents parents, List<CheckedFormula> formulas,
+            Map<Long, DatasetLookup.Dataset> datasets, Map<String, JsonNode> rawParameters, QueryContext ctx,
+            boolean genericErrors) {
+        return render(template, parents, formulas, datasets, rawParameters, ctx, genericErrors,
+                (resolved, result) -> result);
     }
 
     /**
-     * {@link #render(ReportTemplate, Parents, Map, Map, QueryContext, boolean) Renders} the report into an
+     * {@link #render(ReportTemplate, Parents, List, Map, Map, QueryContext, boolean) Renders} the report into an
      * {@code .xlsx} file, complete in memory. The slots are held until then (架构 §2.15.6).
      *
      * @throws ApiException also 422 {@code REPORT_TOO_LARGE} ({@code CELL_TEXT_LENGTH}) for a text Excel cannot hold
      */
     public Export export(String reportName, ReportTemplate template, Parents parents,
-            Map<Long, DatasetLookup.Dataset> datasets, Map<String, JsonNode> rawParameters, QueryContext ctx,
-            boolean genericErrors) {
-        return render(template, parents, datasets, rawParameters, ctx, genericErrors, (resolved, result) -> {
+            List<CheckedFormula> formulas, Map<Long, DatasetLookup.Dataset> datasets,
+            Map<String, JsonNode> rawParameters, QueryContext ctx, boolean genericErrors) {
+        return render(template, parents, formulas, datasets, rawParameters, ctx, genericErrors, (resolved, result) -> {
             List<String> parameterNames = template.parameters().stream()
                     .filter(parameter -> Objects.nonNull(resolved.values().get(parameter.id())))
                     .map(ReportTemplate.Parameter::name).sorted().toList();
@@ -116,10 +115,9 @@ public class ReportRenderer {
     }
 
     /** @param finish what makes the answer of the result, still holding the slots */
-    private <T> T render(ReportTemplate template, Parents parents, Map<Long, DatasetLookup.Dataset> datasets,
-            Map<String, JsonNode> rawParameters, QueryContext ctx, boolean genericErrors,
-            BiFunction<ParameterResolver.Resolved, ReportResult, T> finish) {
-        refuseFormulas(template);
+    private <T> T render(ReportTemplate template, Parents parents, List<CheckedFormula> formulas,
+            Map<Long, DatasetLookup.Dataset> datasets, Map<String, JsonNode> rawParameters, QueryContext ctx,
+            boolean genericErrors, BiFunction<ParameterResolver.Resolved, ReportResult, T> finish) {
         // Read once: across midnight, "today" and the query time in the result must be of the same day (架构 §2.8.6).
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         ParameterResolver.Resolved resolved = ParameterResolver.resolve(template, datasets, rawParameters,
@@ -131,8 +129,8 @@ public class ReportRenderer {
             Map<String, String> textValues = ParameterResolver.interpolateTexts(template, resolved);
             ReportResult result;
             try {
-                result = ReportLayout.layout(template, parents, plan, read(plan, ctx, genericErrors), datasets,
-                        textValues, properties.maxCells(), genericErrors, now);
+                result = ReportLayout.layout(template, parents, formulas, plan, read(plan, ctx, genericErrors),
+                        datasets, textValues, properties.maxCells(), genericErrors, now);
             } catch (ApiException e) {
                 throw withSource(e, template, datasets);
             }
@@ -157,14 +155,6 @@ public class ReportRenderer {
                     (linkedId, rows) -> rows.alignedByValue(groupKey, ownerValues, linkedId));
         }
         return rowsBySource;
-    }
-
-    /** Until #591 calculates them: such a report can be saved but not shown, rather than shown with cells left empty. */
-    private static void refuseFormulas(ReportTemplate template) {
-        if (template.cells().stream().anyMatch(cell -> cell.content() instanceof Formula)) {
-            throw ReportInvalidDetails.exception(List.of(ReportProblem.ofTemplate("",
-                    ReportInvalidReason.INVALID_STRUCTURE, "公式还不能计算")));
-        }
     }
 
     /**

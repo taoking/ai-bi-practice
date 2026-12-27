@@ -355,7 +355,7 @@ class ReportCrossLayoutTest {
 
     private static ReportResult layout(ReportTemplate template, Data data, Map<String, String> texts) {
         Parents parents = TemplateValidator.validate(template, DATASETS);
-        return ReportLayout.layout(template, parents, data, DATASETS, texts, 100_000, NOW);
+        return ReportLayout.layout(template, parents, List.of(), data, DATASETS, texts, 100_000, NOW);
     }
 
     private static List<String> describe(ReportResult result) {

@@ -487,9 +487,9 @@ class ReportIT extends ReportHttp {
         assertThat(tooLarge.get("details")).isEqualTo(JSON.readTree("{\"limit\":\"QUERIES\",\"max\":30}"));
     }
 
-    /** Step 9, and until #591 a report with a formula can be saved and published but not shown. */
+    /** Step 9. For the numbers see {@code ReportFormulaIT}. */
     @Test
-    void aFormulaIsCheckedStoredAndNotCalculatedYet() throws Exception {
+    void aFormulaIsCheckedAndStored() throws Exception {
         Dataset dataset = openDataset();
         Map<String, Object> group = Map.of("id", "c-a1", "row", 1, "column", 1, "expand", "DOWN", "content",
                 Map.of("type", "GROUP", "sourceId", "s1", "fieldId", dataset.city()));
@@ -512,13 +512,6 @@ class ReportIT extends ReportHttp {
         assertThat(json(admin.send(getTemplate(id)), 200).at("/template/cells/2/content"))
                 .isEqualTo(JSON.readTree("{\"type\":\"FORMULA\",\"expression\":\"SUM( {c-b1} )\"}"));
         assertThat(fieldsOf(id)).containsExactly(dataset.city(), dataset.amount());
-        for (HttpRequest.Builder request : List.of(request("/api/reports/preview").POST(body(Map.of("template",
-                template))), request("/api/reports/" + id + "/render").POST(body(Map.of())),
-                request("/api/reports/" + id + "/export").POST(body(Map.of())))) {
-            JsonNode refused = assertError(admin.send(request), 422, "REPORT_INVALID");
-            assertThat(refused.at("/details/problems/0/reason").asString()).isEqualTo("INVALID_STRUCTURE");
-            assertThat(refused.get("message").asString()).isEqualTo("公式还不能计算");
-        }
     }
 
     /** In {@code B2}, below the block of the group. */

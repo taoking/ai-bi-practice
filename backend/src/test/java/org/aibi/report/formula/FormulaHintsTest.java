@@ -8,6 +8,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
@@ -195,6 +196,86 @@ class FormulaHintsTest {
 
         assertThat(filled).isGreaterThan(100);
         assertThat(withTotals).isGreaterThan(30);
+    }
+
+    /** Sums and products in each other in a detail row, where products add up: one change is enough for one formula. */
+    @Test
+    void sumsOfSumsAndProducts() {
+        Random random = new Random(591);
+        int named = 0;
+        int all = 0;
+        for (int i = 0; i < 5000; i++) {
+            Part part = Part.random(random, 3);
+            ReportProblem problem = problem(FormulaTemplates.detailRows("E2", part.text(), "E3", "SUM(E2)"));
+            if (problem == null) {
+                continue;
+            }
+            Matcher fill = FILL.matcher(problem.message());
+            String filled;
+            if (fill.find()) {
+                filled = part.fill(Set.of(fill.group(2).split("、")), false).text();
+                named++;
+            } else {
+                assertThat(problem.message()).as(part.text()).endsWith("请在 E2 里给加减的每一边补上 IFNULL(…, 0)");
+                filled = part.fill(Set.of(), true).text();
+                all++;
+            }
+            ReportProblem next = problem(FormulaTemplates.detailRows("E2", filled, "E3", "SUM(E2)"));
+            assertThat(next).as("%s, refused with %s, then %s", part.text(), problem.message(), filled).isNull();
+        }
+
+        assertThat(named).isGreaterThan(300);
+        assertThat(all).isGreaterThan(300);
+    }
+
+    /** @param op {@code null} for a cell; {@code 0} for {@code IFNULL} and {@code -1} for a minus sign, with one operand */
+    private record Part(String op, String cell, Part left, Part right) {
+
+        static Part random(Random random, int depth) {
+            if (depth == 0 || random.nextInt(4) == 0) {
+                return new Part(null, random.nextBoolean() ? "C2" : "D2", null, null);
+            }
+            Part left = random(random, depth - 1);
+            return switch (random.nextInt(8)) {
+                case 0 -> new Part("0", null, left, null);
+                case 1 -> new Part("-1", null, left, null);
+                case 2, 3 -> new Part("*", null, left, random(random, depth - 1));
+                default -> new Part(random.nextBoolean() ? "+" : "-", null, left, random(random, depth - 1));
+            };
+        }
+
+        String text() {
+            return switch (op) {
+                case null -> cell;
+                case "0" -> "IFNULL(" + left.text() + ", 0)";
+                case "-1" -> "-" + left.text();
+                default -> "(" + left.text() + " " + op + " " + right.text() + ")";
+            };
+        }
+
+        /** Puts {@code IFNULL} around these cells, or around both sides of each {@code +} and {@code -}. */
+        Part fill(Set<String> cells, boolean sides) {
+            if (op == null) {
+                return cells.contains(cell) ? new Part("0", null, this, null) : this;
+            }
+            Part newLeft = left.fill(cells, sides);
+            Part newRight = right == null ? null : right.fill(cells, sides);
+            return sides && (op.equals("+") || op.equals("-"))
+                    ? new Part(op, null, new Part("0", null, newLeft, null), new Part("0", null, newRight, null))
+                    : new Part(op, null, newLeft, newRight);
+        }
+    }
+
+    /** 架构 §2.15.11: a message is about one formula, the one referred to first. */
+    @Test
+    void gapsInTwoFormulasAreToldOneAfterTheOther() {
+        assertThat(problem(FormulaTemplates.detailRows("F2", "C2 - D2", "E2", "F2 + C2", "E3", "SUM(E2)")).message())
+                .contains("请把 F2 里的 C2、D2 改成 IFNULL(C2, 0)、IFNULL(D2, 0)");
+        String filled = "IFNULL(C2, 0) - IFNULL(D2, 0)";
+        assertThat(problem(FormulaTemplates.detailRows("F2", filled, "E2", "F2 + C2", "E3", "SUM(E2)")).message())
+                .contains("请把 E2 里的 C2 改成 IFNULL(C2, 0)");
+        assertThat(problem(FormulaTemplates.detailRows("F2", filled, "E2", "F2 + IFNULL(C2, 0)", "E3", "SUM(E2)")))
+                .isNull();
     }
 
     private static String fill(String difference, String message) {
