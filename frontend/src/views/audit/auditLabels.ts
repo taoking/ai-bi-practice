@@ -231,6 +231,14 @@ const DETAILS: Readonly<Record<string, readonly [label: string, format?: Format]
 const ACTION_DETAIL_OVERRIDES: Readonly<
   Partial<Record<AuditAction, Readonly<Record<string, readonly [label: string, format?: Format]>>>>
 > = {
+  CHART_EXPORTED: {
+    rowCount: ['行数'],
+    columnCount: ['列数'],
+    dashboardId: ['仪表盘 ID'],
+    dashboardName: ['仪表盘名称'],
+    filterIds: ['生效的筛选器 ID', list],
+    crossFilterChartIds: ['生效的联动来源图 ID', list],
+  },
   REPORT_EXPORTED: {
     rowCount: ['行数'],
     columnCount: ['列数'],

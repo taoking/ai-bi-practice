@@ -39,6 +39,8 @@ vi.mock('../../../components/chart/echarts', () => ({
 }))
 
 const api = vi.hoisted(() => ({
+  exportChart: vi.fn(),
+  saveBlob: vi.fn(),
   getChart: vi.fn(),
   getChartData: vi.fn(),
   deleteChart: vi.fn(),
@@ -46,11 +48,17 @@ const api = vi.hoisted(() => ({
   getChartSql: vi.fn(),
 }))
 vi.mock('../../../api/endpoints/charts', () => ({
+  exportChart: api.exportChart,
   getChart: api.getChart,
   getChartData: api.getChartData,
   deleteChart: api.deleteChart,
   previewChart: api.previewChart,
   getChartSql: api.getChartSql,
+}))
+
+vi.mock('../../../utils/download', async (original) => ({
+  ...(await original<typeof import('../../../utils/download')>()),
+  saveBlob: api.saveBlob,
 }))
 
 const ui = vi.hoisted(() => ({
@@ -101,6 +109,45 @@ afterEach(() => {
 })
 
 describe('ChartView (US-51, US-42, US-47, AC-01)', () => {
+  it('exports once as VIEWER, keeps the result on timeout and retries with the server filename', async () => {
+    await mountView()
+    const button = wrapper.get('[data-test="export"]')
+    let fail!: (e: Error) => void
+    api.exportChart.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    await button.trigger('click')
+    expect(button.attributes('disabled')).toBeDefined()
+    await button.trigger('click')
+    expect(api.exportChart).toHaveBeenCalledTimes(1)
+    expect(api.exportChart).toHaveBeenCalledWith(7, expect.any(AbortSignal))
+    fail(new ApiError(504, { code: 'QUERY_TIMEOUT', message: '查询超时', requestId: 'r617' }))
+    await flushPromises()
+    expect(wrapper.get('[data-test="export-error"]').text()).toContain('查询超时')
+    expect(wrapper.text()).toContain('r617')
+    expect(api.saveBlob).not.toHaveBeenCalled()
+    expect(ui.replace).not.toHaveBeenCalled()
+    const blob = new Blob(['data'])
+    api.exportChart.mockResolvedValueOnce({ blob, filename: '下载文件.xlsx' })
+    await button.trigger('click')
+    await flushPromises()
+    expect(api.saveBlob).toHaveBeenCalledWith(blob, '下载文件.xlsx')
+    expect(wrapper.find('[data-test="export-error"]').exists()).toBe(false)
+    expect(api.getChartData).toHaveBeenCalledTimes(1)
+  })
+
+  it('aborts the previous chart export and ignores a late download after navigation', async () => {
+    await mountView()
+    let finish!: () => void
+    api.exportChart.mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve({ blob: new Blob(), filename: 'old.xlsx' })
+    }))
+    await wrapper.get('[data-test="export"]').trigger('click')
+    await wrapper.setProps({ chartId: 8 })
+    expect(api.exportChart.mock.lastCall![1].aborted).toBe(true)
+    finish()
+    await flushPromises()
+    expect(api.saveBlob).not.toHaveBeenCalled()
+  })
+
   it('VIEWER views a saved chart via GET /api/charts/{id}/data only, with no editor and no edit/delete buttons', async () => {
     await mountView(7, currentUsers.VIEWER)
 

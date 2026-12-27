@@ -39,6 +39,7 @@ import type {
   Id,
 } from '../../api/types'
 import { chartTypes, sameSelections } from '../../charts/index'
+import ChartExportButton from '../../components/chart/ChartExportButton.vue'
 import ViewSqlDialog, { type ViewSqlRequest } from '../../components/chart/ViewSqlDialog.vue'
 import {
   activeFilterValues,
@@ -1121,10 +1122,7 @@ function openChartDetail(chartId: Id): void {
               未保存
             </el-tag>
           </div>
-          <div
-            class="dashboard-view__card-actions"
-            :class="{ 'dashboard-view__card-actions--wrap': isEditing }"
-          >
+          <div class="dashboard-view__card-actions">
             <el-button
               link
               size="small"
@@ -1133,6 +1131,13 @@ function openChartDetail(chartId: Id): void {
             >
               刷新
             </el-button>
+            <chart-export-button
+              v-if="!isEditing"
+              :key="dashboard.id"
+              :chart-id="item.chartId"
+              :dashboard-id="dashboard.id"
+              :request="chartFrames.get(item.chartId)?.request"
+            />
             <el-button
               v-if="canViewSql"
               link
@@ -1369,13 +1374,8 @@ function openChartDetail(chartId: Id): void {
 
 .dashboard-view__card-actions {
   display: flex;
-  flex: none;
   align-items: center;
-  gap: 8px;
-}
-
-/* Edit mode has one more button: on cards too narrow for one row, wrap instead of cutting it off. */
-.dashboard-view__card-actions--wrap {
+  max-width: 75%;
   flex: 0 1 auto;
   flex-wrap: wrap;
   justify-content: flex-end;

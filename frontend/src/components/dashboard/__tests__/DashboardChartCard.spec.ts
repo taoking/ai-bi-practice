@@ -77,6 +77,26 @@ afterEach(() => {
 })
 
 describe('DashboardChartCard', () => {
+  it('publishes an independent snapshot of nested filter values and selections', async () => {
+    const values = ['华北']
+    const selections = [{ fieldId: 101, value: '华北' }]
+    wrapper = mount(DashboardChartCard, {
+      props: {
+        dashboardId: 10, chartId: 7,
+        filterValues: [{ filterId: 'f_region', values }],
+        crossFilters: [{ sourceChartId: 8, selections }],
+      },
+    })
+    await flushPromises()
+    values[0] = selections[0].value = '华东'
+    expect(wrapper.emitted('frame')![0][0]).toMatchObject({
+      request: {
+        filterValues: [{ filterId: 'f_region', values: ['华北'] }],
+        crossFilters: [{ sourceChartId: 8, selections: [{ fieldId: 101, value: '华北' }] }],
+      },
+    })
+  })
+
   it('fetches spec + dashboard chart data, marks data-no-drag, and reaches data-render-state=ready', async () => {
     wrapper = mount(DashboardChartCard, {
       props: {
@@ -322,7 +342,7 @@ describe('DashboardChartCard', () => {
     it('reports what it shows, and nothing once it is gone', async () => {
       const onFrame = vi.fn()
       await mountCard({ onFrame })
-      expect(onFrame.mock.calls).toEqual([[{ spec: savedBarChart.spec, result: barRegionAmount }]])
+      expect(onFrame.mock.calls).toEqual([[{ spec: savedBarChart.spec, result: barRegionAmount, request: { filterValues: [], crossFilters } }]])
       wrapper.unmount()
       expect(onFrame.mock.lastCall).toEqual([null])
     })

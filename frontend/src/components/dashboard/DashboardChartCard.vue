@@ -17,6 +17,7 @@ import type {
   ChartSpec,
   CrossFilterInput,
   CrossFilterSelection,
+  DashboardChartDataRequest,
   DashboardFilterId,
   FilterValueInput,
   Id,
@@ -76,7 +77,12 @@ const loading = ref(false)
 let pendingSpec: { controller: AbortController; result: Promise<ChartSpec> } | null = null
 let dataController: AbortController | null = null
 
-const filterPayloadKey = computed(() => JSON.stringify([props.filterValues, props.crossFilters]))
+const filterPayloadKey = computed(() =>
+  JSON.stringify({
+    filterValues: props.filterValues,
+    ...(props.crossFilters.length > 0 ? { crossFilters: props.crossFilters } : {}),
+  }),
+)
 
 function toChartError(e: unknown, fallbackMessage: string): ChartError | null {
   if (isAbortError(e)) return null
@@ -103,7 +109,9 @@ async function fetchFrame(reloadSpec: boolean): Promise<void> {
   loading.value = true
   error.value = null
 
-  const { chartId, dashboardId, persisted, filterValues, crossFilters } = props
+  const { chartId, dashboardId, persisted } = props
+  // Snapshot nested reactive values before the first attempt. Retries and export use the same body.
+  const request: DashboardChartDataRequest = JSON.parse(filterPayloadKey.value)
   const currentSpec = reloadSpec ? undefined : pendingSpec?.result ?? rendered.value?.spec
   const specRead = Promise.resolve(currentSpec ?? fetchSpec(chartId))
   const retries = new AbortController()
@@ -115,12 +123,7 @@ async function fetchFrame(reloadSpec: boolean): Promise<void> {
     retryWhenBusy(
       () =>
         persisted
-          ? getDashboardChartData(
-              dashboardId,
-              chartId,
-              { filterValues, ...(crossFilters.length > 0 ? { crossFilters } : {}) },
-              c.signal,
-            )
+          ? getDashboardChartData(dashboardId, chartId, request, c.signal)
           : getChartData(chartId, c.signal),
       retries.signal,
     ),
@@ -133,7 +136,7 @@ async function fetchFrame(reloadSpec: boolean): Promise<void> {
     const staleSources =
       data.status === 'fulfilled'
         ? data.value.ignoredCrossFilterChartIds ?? []
-        : rejectedCrossFilterSources(data.reason, crossFilters)
+        : rejectedCrossFilterSources(data.reason, request.crossFilters ?? [])
     if (staleSources.length > 0) emit('stale-cross-filters', staleSources)
     if (data.status === 'fulfilled' && data.value.ignoredFilterIds?.length) {
       emit('stale-filters', { reason: 'ignored', filterIds: data.value.ignoredFilterIds })
@@ -153,13 +156,13 @@ async function fetchFrame(reloadSpec: boolean): Promise<void> {
   }
 
   pendingSpec = null
-  rendered.value = { spec: spec.value, result: data.value }
+  rendered.value = { spec: spec.value, result: data.value, request: persisted ? request : undefined }
 }
 
 watch(
   () => [props.dashboardId, props.chartId, props.persisted, filterPayloadKey.value, props.refreshKey] as const,
-  ([, chartId, , , refreshKey], previous) => {
-    const chartChanged = chartId !== previous?.[1]
+  ([dashboardId, chartId, persisted, , refreshKey], previous) => {
+    const chartChanged = dashboardId !== previous?.[0] || chartId !== previous?.[1] || persisted !== previous?.[2]
     if (chartChanged) rendered.value = null
     void fetchFrame(chartChanged || refreshKey !== previous?.[4])
   },

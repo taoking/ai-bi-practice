@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createChart,
   deleteChart,
+  exportChart,
   getChart,
   getChartData,
   getChartSql,
@@ -53,6 +54,24 @@ describe('chart endpoints (#146, #147, #148)', () => {
     expect(String(url)).toBe('/api/charts')
     expect(init?.method).toBe('POST')
     expect(JSON.parse(String(init?.body))).toEqual(body)
+  })
+
+  it('exports a saved chart without a body, carrying the CSRF token and reading the preferred filename', async () => {
+    document.cookie = 'XSRF-TOKEN=tok-export; path=/'
+    fetchMock.mockResolvedValue(new Response('xlsx', {
+      headers: {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': "attachment; filename=chart.xlsx; filename*=UTF-8''%E5%9B%BE.xlsx",
+      },
+    }))
+    const signal = new AbortController().signal
+    expect((await exportChart(7, signal)).filename).toBe('图.xlsx')
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/charts/7/export')
+    expect(init?.method).toBe('POST')
+    expect(init?.signal).toBe(signal)
+    expect(init?.body).toBeUndefined()
+    expect(new Headers(init?.headers).get('X-XSRF-TOKEN')).toBe('tok-export')
   })
 
   it('getChart GETs /charts/{id} with the signal', async () => {

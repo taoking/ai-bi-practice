@@ -211,6 +211,19 @@ describe('detailRows', () => {
     ])
   })
 
+  it('labels chart export counts, file and effective dashboard conditions separately from purge counts', () => {
+    expect(texts({
+      chartType: 'BAR', datasetId: 1, rowCount: 25, columnCount: 3, truncated: true, fileBytes: 2048,
+      dashboardId: 7, dashboardName: '销售额', filterIds: ['f_region'], crossFilterChartIds: [3, 5],
+    }, 'CHART_EXPORTED')).toEqual([
+      '图表类型: 柱状图', '数据集 ID: 1', '行数: 25', '列数: 3', '已截断: 是', '文件大小: 2.0 KB',
+      '仪表盘 ID: 7', '仪表盘名称: 销售额', '生效的筛选器 ID: f_region', '生效的联动来源图 ID: 3、5',
+    ])
+    expect(texts({ filterIds: [], crossFilterChartIds: [] }, 'CHART_EXPORTED')).toEqual([
+      '生效的筛选器 ID: 无', '生效的联动来源图 ID: 无',
+    ])
+  })
+
   it('shows unknown keys and values as they are', () => {
     expect(texts({ channel: 'mail', retry: { count: 2 }, on: true, none: null, toString: 1 })).toEqual([
       'channel: mail',
