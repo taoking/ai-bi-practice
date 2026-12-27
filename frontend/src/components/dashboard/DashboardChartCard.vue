@@ -151,6 +151,8 @@ async function fetchFrame(reloadSpec: boolean): Promise<void> {
     return
   }
   if (data.status === 'rejected') {
+    // The error replaces the chart. Retire its export request with the hidden result.
+    rendered.value = null
     error.value = toChartError(data.reason, '图表数据加载失败')
     return
   }

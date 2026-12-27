@@ -266,6 +266,41 @@ describe('DashboardView: selecting on a chart (US-64)', () => {
     expect(ui.push).not.toHaveBeenCalled()
   })
 
+  it('disables export when a failed query replaces the chart, then exports the recovered selection', async () => {
+    await mountView()
+    await selectOnBar('华北')
+    const button = () => find('card-export-8')
+    expect(button().attributes('disabled')).toBeUndefined()
+    api.getDashboardChartData.mockImplementation((_id: number, chartId: number) =>
+      chartId === 8
+        ? Promise.reject(new ApiError(504, { code: 'QUERY_TIMEOUT', message: '查询超时' }))
+        : Promise.resolve(kpiResult),
+    )
+    await selectOnBar('华东')
+    expect(container(8).text()).toContain('查询超时')
+    expect(button().attributes('disabled')).toBeDefined()
+    expect(find('card-export-12').attributes('disabled')).toBeUndefined()
+    await button().trigger('click')
+    expect(api.exportDashboardChart).not.toHaveBeenCalled()
+
+    let finish!: (value: QueryResult) => void
+    api.getDashboardChartData.mockReturnValueOnce(new Promise<QueryResult>((resolve) => { finish = resolve }))
+    await find('card-refresh-8').trigger('click')
+    await flushPromises()
+    expect(button().attributes('disabled')).toBeDefined()
+    finish(tableResult)
+    await flushPromises()
+    expect(button().attributes('disabled')).toBeUndefined()
+    api.exportDashboardChart.mockRejectedValueOnce(new ApiError(503, { code: 'QUERY_BUSY', message: '查询繁忙' }))
+    await button().trigger('click')
+    await flushPromises()
+    expect(api.exportDashboardChart).toHaveBeenCalledWith(
+      10, 8, { filterValues: [], crossFilters: [by(7, '华东')] }, expect.any(AbortSignal),
+    )
+    expect(container(8).attributes('data-render-state')).toBe('ready')
+    expect(button().attributes('disabled')).toBeUndefined()
+  })
+
   it('is not cleared by "重置" of the filters', async () => {
     await mountView()
     await clickCell('华东')
