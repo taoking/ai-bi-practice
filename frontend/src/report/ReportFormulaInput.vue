@@ -106,6 +106,7 @@ defineExpose({
 <template>
   <div
     class="formula-input"
+    :class="{ 'formula-input--editing': editing }"
     data-test="formula-editor"
   >
     <div class="formula-input__row">
@@ -215,6 +216,15 @@ defineExpose({
 .formula-input__control {
   flex: 1;
   min-width: 0;
+}
+
+/* One line high, without the padding, where the top of the next line would show. */
+.formula-input:not(.formula-input--editing) :deep(.el-textarea__inner) {
+  overflow: hidden;
+  padding-top: 0;
+  padding-bottom: 0;
+  line-height: 28px;
+  white-space: nowrap;
 }
 
 .formula-input__cancel {

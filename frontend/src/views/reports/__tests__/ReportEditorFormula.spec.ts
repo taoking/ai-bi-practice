@@ -242,13 +242,16 @@ describe('typing a formula', () => {
   it('the message below the input is there while it is being edited only, whatever it says: the grid must not move', async () => {
     await clickCell('E3')
     const shown = () => wrapper.find('[data-test="formula-message"]').exists()
-    expect(shown()).toBe(false)
+    // Without this class the input is one line high and hides the other lines of the formula.
+    const isHigh = () => wrapper.get('[data-test="formula-editor"]').classes().includes('formula-input--editing')
+    expect([shown(), isHigh()]).toEqual([false, false])
     await edit('E3')
+    expect(isHigh()).toBe(true)
     expect(message().text()).toContain('Enter 确认')
     await type('C3 + ?')
     expect(shown()).toBe(true)
     await key('Escape')
-    expect(shown()).toBe(false)
+    expect([shown(), isHigh()]).toEqual([false, false])
   })
 
   it('says what is wrong while typing, and goes there', async () => {
