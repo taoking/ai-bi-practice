@@ -43,12 +43,34 @@
 ```
 
 ## 不直推 main（产品负责人 2026-12-22 定）
-所有改动一律走 PR：分支 → CI 全绿 → 评审通过 → squash 合并，统筹者可以合并。`CLAUDE.md`、`.claude/`、章程、`docs/07-工作流/` 也一样，2026-12-14 的“规则文件直推”已取消。任何人不直接推 `main`，不 force push `main`，**不用 `--admin` 合并**。`.claude/settings.json` 里禁止 `git push origin main` 的规则保留。调度日志和 PROGRESS 平时先在本地改，随本批最后一个 PR 提交（中途因上下文上限停下时，留在本地工作区，新会话接着用），内容按“该 PR 合并后”的状态写；合并后还有要补的，另开一个文档 PR（章程 §5 例外，写 `(no issue)`）。细则见章程 §5。
+所有改动一律走 PR：分支 → 草稿 PR → 评审通过 → 转正式跑 CI、全绿 → squash 合并，统筹者可以合并。`CLAUDE.md`、`.claude/`、章程、`docs/07-工作流/` 也一样，2026-12-14 的“规则文件直推”已取消。任何人不直接推 `main`，不 force push `main`，**不用 `--admin` 合并**。`.claude/settings.json` 里禁止 `git push origin main` 的规则保留。调度日志和 PROGRESS 平时先在本地改，随本批最后一个 PR 提交（中途因上下文上限停下时，留在本地工作区，新会话接着用），内容按“该 PR 合并后”的状态写；合并后还有要补的，另开一个文档 PR（章程 §5 例外，写 `(no issue)`）。细则见章程 §5。
+
+## CI 什么时候跑（产品负责人 2026-12-27 定，#623）
+为降低 CI 频率，全量 CI（`ci.yml`）不再随推送触发：
+- **PR 一律先开草稿**（`gh pr create --draft`）。打开、推送、评审和返工期间只跑 `review-gate`、`commit-emails`（都不到 1 分钟）。
+- **评审 PASS 后**，统筹者先看 `gh pr view <号> --json mergeable`：有冲突时 GitHub 不跑 CI，要先合入 `main`、推送、复审。没有冲突再执行 `gh pr ready <号>`，对当前 head 跑一次。开发 agent 和 reviewer 不执行这条命令。
+- 不要用 `gh workflow run ci.yml --ref <PR 分支>` 代替：手动运行的结果不计入 PR 的必过检查。
+- **CI 失败**：偶发故障用 `gh run rerun <运行号> --failed`。要改代码时，先 `gh pr ready <号> --undo` 转回草稿，改完推送、复审 PASS，再 `gh pr ready`。转正式后又推了提交的，也这样重新触发。
+- **`main`**：每批最后一个 PR 合并后、G3 前、发布前，各执行一次 `gh workflow run ci.yml --ref main`；同一提交跑过就不重复。批末这次不用等结果，可以先派下一批；一旦失败，先修好，再合并其他 PR。会话收尾时还没跑完的，把运行号写进 `PROGRESS.md`。
+- **本机检查清单**：评审时没有 CI 结果，靠它把关。PR 作者推送前按改动范围跑（多项都符合就都跑），把命令和结果写进 PR“测试”一节：
+
+| 改了什么 | 本机要跑 |
+|---|---|
+| `backend/`、`sample-data/` | `cd backend && ./mvnw -B verify` |
+| `frontend/` | “技术栈与命令”里的前端整条命令 |
+| 契约、`docs/`、`scripts/`、`sample-data/` | `python3 scripts/check_links.py`；`python3 -m unittest discover -s scripts -p 'test_*.py'`；`npx --yes @redocly/cli@2.84.0 lint --config docs/03-设计/redocly.yaml docs/03-设计/openapi.yaml`；`python3 scripts/check_spec_samples.py`；`python3 sample-data/generate.py --check`。只改 Markdown 时跑第一条就够 |
+| `openapi.yaml`、`spec-samples/`、`report-samples/` | 上一行，另外先 `cd frontend && npm ci && npm run gen:api`，再跑后端、前端整条命令（两边的测试都直接读这些文件）。生成的类型有变化要在同一个 PR 提交；`architect` 不改 `frontend/`，由统筹者或 `frontend-dev` 提交 |
+| 页面操作、接口行为、授权 | 相关的 E2E 用例：`cd e2e && E2E_PROJECT=aibi-e2e-<issue号> E2E_HTTP_PORT=18<issue号> npm test -- tests/<文件>` |
+| `e2e/`、`sample-data/`、Dockerfile、compose、Nginx、数据库迁移 | 全量 E2E：同上，去掉 `-- tests/<文件>` |
+
+**跑 E2E 必须带自己的 `E2E_PROJECT` 和 `E2E_HTTP_PORT`**：用默认值时，后启动的会先删掉前一个的环境和卷。
+
+`contract` 检查要用 `oasdiff`，不要求本机跑；它不是必过检查，统筹者在 CI 跑完后看一眼。
 
 ## 合并流程（统筹者）
 `main` 有分支保护，下面 1、2 不满足时 GitHub 会拒绝普通合并（管理员能绕过，但禁止用 `--admin`）。但统筹者仍要逐项确认，**禁止自己给 PR 打 `review:pass`**。
-1. 全部检查绿：`gh pr checks <号>`（`review-gate` 红 = 还没评审通过，或评审后又有新提交）
-2. 评审 `VERDICT: PASS`（PR 评论里），且 PR 带 `review:pass` 标签，由 reviewer 打
+1. 评审 `VERDICT: PASS`（PR 评论里），且 PR 带 `review:pass` 标签，由 reviewer 打；然后 `gh pr ready <号>` 触发 CI
+2. 全部检查绿：`gh pr checks <号>`，要看到 `docs`、`backend`、`frontend`、`e2e`、`commit-emails`、`review-gate` 六项都在且通过。少了前四项 = 当前 head 还没跑 CI，不是通过；`review-gate` 红 = 还没评审通过，或评审后又有新提交。Codex 的自动评审也在转正式后才开始，合并前看一遍
 3. `gh pr merge <号> --squash --delete-branch --author-email 12207705+taoking@users.noreply.github.com`（必须带 noreply 邮箱；不在网页上合并，网页合并会用账号默认邮箱）
 4. 清理 worktree：`git worktree list` → `git worktree remove <路径>`
 5. 更新 PROGRESS.md 和调度日志；再按上面“什么时候停”查上下文，决定继续还是收尾

@@ -20,7 +20,7 @@ tools: Read, Grep, Glob, Write, Edit, Bash
 4. 失败的用例：确认不是用例本身的问题后，开 bug issue：
    `gh issue create --label type:bug --title "<现象>" --body "<复现步骤 / 期望 / 实际 / 相关 issue>"`
 5. 测试报告写到 `docs/05-迭代/Sprint-N.md` 的"QA 报告"一节：用例数、通过数、失败项及对应 bug issue。
-6. 用例代码走 PR（分支 `test/<简称>`），和普通 PR 一样要评审。
+6. 用例代码走 PR（分支 `test/<简称>`），用 `gh pr create --draft`（只开草稿，不执行 `gh pr ready`：评审通过后由统筹者转正式，那时才跑 CI），和普通 PR 一样要评审。
 
 ## 规则
 - 不改 `backend/`、`frontend/` 的业务代码。

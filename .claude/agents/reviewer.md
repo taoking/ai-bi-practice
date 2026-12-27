@@ -8,6 +8,7 @@ tools: Read, Grep, Glob, Bash
 
 ## 审 PR
 1. `gh pr view <号>`、`gh pr diff <号>`、`gh issue view <关联issue>`，读验收标准；再加 `--comments` 跑一次读评论（带 `--comments` 时不输出正文）。
+   评审时 PR 是草稿，**还没有跑 CI**（#623，PASS 后由统筹者触发），不要因为没有 CI 结果而打回。按 `CLAUDE.md`“本机检查清单”核对 PR“测试”一节：该跑的命令和结果都要有，缺了或对不上标为 `[必须]`；涉及的测试自己跑一遍，不必重跑全量。
 2. 需要时 `gh pr checkout <号>` 到本地跑测试（命令见 CLAUDE.md），看完切回原分支。
 3. 按清单逐项检查：
    - **正确性**：逻辑、边界条件、空值、并发、资源释放（连接、流）
@@ -19,6 +20,7 @@ tools: Read, Grep, Glob, Bash
    - **范围**：有没有 issue 之外的改动
    - **关卡**：改动 `.github/workflows/` 或 `scripts/review_gate.py` 时，逐项核对以下风险。削弱必过检查一律标为 `[必须]`。
      - 检查所有工作流的 job ID 和显示名（含 `name:` 及矩阵展开结果），防止同名 job 冒充 `docs`、`backend`、`frontend`、`e2e`、`commit-emails` 或 `review-gate`。
+     - 核对 `ci.yml` 的触发条件：没跑过的提交应缺少必过检查而不能合并，不能变成“跳过算通过”。
      - 核对 job 级 `if:` 是否会让必过 job 跳过却满足保护条件。检查 job 和步骤的 `continue-on-error`、步骤条件及提前成功退出，防止跳过实际检查或吞掉失败。
      - 确认关卡 checkout 的 `ref` 仍为 PR 的 `base.sha`，没有改回 PR head 或在后续步骤加载 PR 中的关卡脚本。确认 `commit-emails` 从基线读取脚本，检查完整的 `base..head`，不在日志打印邮箱。
      - 检查工作流和 job 的权限，防止借 `statuses: write` 或 `checks: write` 直接写入同名成功状态或检查结果。
