@@ -407,9 +407,11 @@ test.describe('报表 Sprint 3：取数报错与提示给谁看 (#594)', () => {
       const infinite = await createSqlDatasetApi(f.admin, sales.datasourceId,
         `SELECT CAST('infinity' AS date) AS d, 1 AS amount UNION ALL SELECT NULL, 2 UNION ALL SELECT DATE '2026-06-01', 4`)
       const collations = await collationTables(f.admin, f.api, 'mariadb')
+      const names = new Map<number, string>()
       const publish = async (template: ReportTemplateDto): Promise<number> => {
         const report = await createReportApi(f.api, template)
         await publishReport(f.api, report.id)
+        names.set(report.id, report.name)
         return report.id
       }
       // `c-b` takes the city of the orders of a region.
@@ -510,7 +512,9 @@ test.describe('报表 Sprint 3：取数报错与提示给谁看 (#594)', () => {
         await viewerPage.locator('[data-test="export"]').click()
         await expect(viewerPage.locator('[data-test="export-error"]')).toContainText(message)
         const body = await viewerPage.locator('[data-test="report-view"]').innerText()
-        for (const secret of secrets) expect(body.replace(/[0-9a-f]{32}/g, ''), secret).not.toContain(secret)
+        // Random texts that everyone may see, and that can have an "s1" in them.
+        const told = [names.get(id)!, f.user.username].reduce((text, known) => text.replaceAll(known, ''), body).replace(/[0-9a-f]{32}/g, '')
+        for (const secret of secrets) expect(told, secret).not.toContain(secret)
       }
       await viewerPage.context().close()
 
