@@ -167,6 +167,9 @@ class AuditCoverageIT {
             long id = id(test.create("POST /api/charts", body));
             return new Sample(id, with(with(body, "name", "Renamed"), "version", 0));
         }, "CHART_UPDATED"),
+        EXPORT_CHART("POST /api/charts/{id}/export",
+                (test, sender) -> new Sample(id(test.create("POST /api/charts",
+                        chartBody(test.createTableDataset()))), null), "CHART_EXPORTED"),
         DELETE_CHART("DELETE /api/charts/{id}",
                 (test, sender) -> new Sample(id(test.create("POST /api/charts",
                         chartBody(test.createTableDataset()))), null), "CHART_DELETED"),
@@ -258,7 +261,7 @@ class AuditCoverageIT {
         // Also fails for an entry whose endpoint is gone, listed twice, or both audited and exempt.
         assertThat(decided).as("audited (Write) and exempt (EXEMPT) endpoints against those of the application")
                 .containsExactlyInAnyOrderElementsOf(writeEndpoints());
-        assertThat(Write.values()).hasSize(30);
+        assertThat(Write.values()).hasSize(31);
     }
 
     @ParameterizedTest

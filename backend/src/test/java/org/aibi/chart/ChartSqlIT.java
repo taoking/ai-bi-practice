@@ -180,6 +180,33 @@ class ChartSqlIT {
         assertThat(output.getAll()).doesNotContain(LITERAL);
     }
 
+    @Test
+    void exportAndDataMaskSqlFailuresAlikeForViewerAndEditorWithoutAGrant() throws Exception {
+        DatasetFixture dataset = sqlDataset(pgDatasource);
+        long chart = createChart(admin, spec(dataset));
+        storeSql(dataset, UNPARSABLE_SQL);
+        String path = "/api/charts/" + chart;
+        jdbc.sql("UPDATE datasource SET access_mode = 'GRANTED' WHERE id = ?").param(pgDatasource).update();
+        try {
+            JsonNode expected = null;
+            for (ApiClient reader : List.of(viewer, editor)) {
+                for (var response : List.of(reader.send(get(path + "/data")),
+                        reader.send(reader.request(path + "/export").POST(HttpRequest.BodyPublishers.noBody())))) {
+                    assertError(response, 422, "SQL_PARSE_ERROR");
+                    assertThat(response.body()).doesNotContain(LITERAL, FILTER_VALUE);
+                    var error = (tools.jackson.databind.node.ObjectNode) JSON.readTree(response.body());
+                    error.remove("requestId");
+                    if (expected == null) {
+                        expected = error;
+                    }
+                    assertThat(error).isEqualTo(expected);
+                }
+            }
+        } finally {
+            jdbc.sql("UPDATE datasource SET access_mode = 'ALL_EDITORS' WHERE id = ?").param(pgDatasource).update();
+        }
+    }
+
     private void assertEditorAndViewerRefused(long chart, Map<String, Object> spec) throws Exception {
         assertForbidden(editor.send(post(PREVIEW_SQL, Map.of("spec", spec))), SQL_DATASET_MESSAGE);
         assertForbidden(editor.send(get(sqlPath(chart))), SQL_DATASET_MESSAGE);
