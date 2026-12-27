@@ -517,7 +517,7 @@ test.describe('报表 Sprint 3：公式和来源关联的反例 (#594)', () => {
         ['link-field-not-found', 'FIELD_NOT_FOUND', { label: '字段不存在', message: '来源“本月”', advice: '来源关联中重新选择有效字段' }],
         ['formula-expand', 'EXPAND_INVALID', { label: '扩展方向与取法不符', message: 'A2', advice: '公式格和文字格必须设为「不扩展」', cell: 'A2' }],
         ['formula-parent-required', 'PARENT_REQUIRED', {
-          label: '扩展块内的格子缺少父格', message: 'D2', advice: '请手动指定左父格（上父格）', cell: 'D2', related: 'A2',
+          label: '扩展块内的格子缺少父格', message: 'D2', advice: 'A2 向下展开的块占第 2 行，请给 D2 指定这个块里的左父格', cell: 'D2', related: 'A2',
         }],
         ['formula-nul', 'INVALID_STRUCTURE', { label: '模板结构有误', message: 'C2', advice: '不能含空字符', cell: 'C2' }],
         ['under-detail-other-source', 'UNDER_DETAIL', {
