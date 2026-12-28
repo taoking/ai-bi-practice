@@ -149,6 +149,7 @@ async function fetchResult(id: number): Promise<void> {
     result.value = null
     if (classified.kind === 'not-visible') {
       // Withdrawn while the page was open: from now on the same page as for somebody who could never see it.
+      abortExport()
       report.value = null
       metaError.value = classified
       return

@@ -985,14 +985,20 @@ describe('ReportView: Excel export (#566)', () => {
     expect(ui.saveBlob).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['switch', 'unmount'])('%s aborts the export; a file that still arrives is not saved', async (how) => {
+  it.each(['switch', 'unmount', 'losing access on a refresh'])('%s aborts the export; a file that still arrives is not saved', async (how) => {
     let done!: (v: unknown) => void
     api.exportReport.mockReturnValueOnce(new Promise((resolve) => (done = resolve)))
     await mountView(22, currentUsers.VIEWER)
     await clickExport()
     const signal: AbortSignal = api.exportReport.mock.calls[0][2]
     if (how === 'switch') await wrapper.setProps({ reportId: 24 })
-    else wrapper.unmount()
+    else if (how === 'unmount') wrapper.unmount()
+    else {
+      api.renderReport.mockRejectedValueOnce(apiError(403, 'RESOURCE_NOT_VISIBLE'))
+      await wrapper.get('[data-test="refresh"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-test="meta-error"]').exists()).toBe(true)
+    }
     await flushPromises()
     expect(signal.aborted).toBe(true)
     done({ blob, filename: 'a.xlsx' })
