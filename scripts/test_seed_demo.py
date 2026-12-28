@@ -85,6 +85,9 @@ class FakeBI:
         self.dashboards: List[Dict[str, Any]] = []
         self.faults: Dict[str, int] = {}  # "METHOD /regex" -> how many times to answer 500
         self.csrf_reject_once: set = set()  # "METHOD path" -> answer CSRF_INVALID once
+        # visibility of a new chart / dashboard: ALL_USERS until #646 / #647, SPECIFIC_USERS (nobody) after them
+        self.new_visibility = {"charts": "ALL_USERS", "dashboards": "ALL_USERS"}
+        self.visibility_puts: List[Tuple[str, Dict[str, Any], int]] = []  # (path, body, user ID)
         self.sync_result = "SUCCEEDED"
         self.reject_login: set = set()  # usernames answered with 401 BAD_CREDENTIALS
         self.no_session_cookie = False  # login 200 without a usable session (BI_COOKIE_SECURE over http)
@@ -220,6 +223,24 @@ class FakeBI:
         return me["role"] == "ADMIN" or (me["role"] == "EDITOR" and ds is not None and (
             ds["accessMode"] == "ALL_EDITORS" or me["id"] in self.grants[ds["id"]]))
 
+    @staticmethod
+    def may_see(me: Dict[str, Any], item: Dict[str, Any]) -> bool:
+        return item["visibility"] == "ALL_USERS" or me["role"] == "ADMIN" or item["ownerId"] == me["id"]
+
+    def set_visibility(self, kind: str, rid: str, path: str, body: Any,
+                       me: Dict[str, Any]) -> Tuple[int, Any, List[str]]:
+        self.visibility_puts.append((path, body, me["id"]))
+        item = self.find(self.collections()[kind], rid)
+        if item is None:
+            return self.error(404, "NOT_FOUND")
+        if me["role"] != "ADMIN" and item["ownerId"] != me["id"]:
+            return self.error(403, "FORBIDDEN")
+        if body["version"] != item["version"]:
+            return self.error(409, "VERSION_CONFLICT")
+        item["visibility"] = body["visibility"]
+        item["version"] += 1
+        return 200, {"visibility": item["visibility"], "users": [], "version": item["version"]}, []
+
     def access(self, ds: Dict[str, Any]) -> Dict[str, Any]:
         users = [u for u in self.users if u["id"] in self.grants[ds["id"]]]
         return {"accessMode": ds["accessMode"], "version": ds["version"],
@@ -308,6 +329,8 @@ class FakeBI:
             return 200, ds, []
         if kind == "datasets":
             return self.dataset(method, rid, action, action2, query, body, me)
+        if kind in ("charts", "dashboards") and action == "visibility" and method == "PUT":
+            return self.set_visibility(kind, rid, path, body, me)
         if kind == "charts":
             if rid is None and action is None and method == "GET":
                 return 200, self.page(self.charts, query), []
@@ -322,6 +345,7 @@ class FakeBI:
                     return self.error(403, "DATASOURCE_NOT_GRANTED")
                 chart = {"id": self.new_id(), "name": body["name"], "description": body.get("description"),
                          "chartType": spec["chartType"], "datasetId": spec["datasetId"], "spec": spec,
+                         "visibility": self.new_visibility["charts"],
                          "ownerId": me["id"], "ownerName": me["displayName"], "version": 0}
                 self.charts.append(chart)
                 return 201, chart, []
@@ -332,9 +356,11 @@ class FakeBI:
                 return 200, self.page(self.dashboards, query), []
             if method == "POST" and rid is None:
                 for item in body["layout"]:
-                    if self.find(self.charts, str(item["chartId"])) is None:
+                    chart = self.find(self.charts, str(item["chartId"]))
+                    if chart is None or not self.may_see(me, chart):
                         return self.error(400, "VALIDATION_FAILED")
-                dash = dict(body, id=self.new_id(), ownerId=me["id"], ownerName=me["displayName"], version=0)
+                dash = dict(body, id=self.new_id(), visibility=self.new_visibility["dashboards"],
+                            ownerId=me["id"], ownerName=me["displayName"], version=0)
                 self.dashboards.append(dash)
                 return 201, dash, []
             dash = self.find(self.dashboards, rid)
@@ -996,6 +1022,77 @@ class EngineTest(SeedCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.status_of(out, "演示-示例库（PG）"), "补做")
         self.assertEqual(self.status_of(out, "演示-销售订单（PG）"), "新建")
+
+    def test_new_resources_open_to_everyone_are_not_touched(self) -> None:
+        self.seed_full()
+        self.assertEqual(self.fake.visibility_puts, [])
+        self.assertEqual({i["version"] for i in self.fake.charts + self.fake.dashboards}, {0})
+
+    def test_new_restricted_resources_are_opened_to_everyone(self) -> None:
+        for restricted in (("charts",), ("charts", "dashboards")):  # after #646, then after #647 as well
+            with self.subTest(restricted=restricted):
+                self.fake.charts, self.fake.dashboards, self.fake.visibility_puts = [], [], []
+                for kind in restricted:
+                    self.fake.new_visibility[kind] = "SPECIFIC_USERS"
+                self.fake.log.clear()
+                code, out, err = self.run_seed()
+                self.assertEqual(code, 0, out + err)
+                changed = [(k, i) for k in restricted for i in self.fake.collections()[k]]
+                # once each, by the owner, with the version of the create response and without anybody on the list
+                self.assertEqual(sorted(self.fake.visibility_puts, key=lambda put: put[0]),
+                                 sorted([(f"/api/{k}/{i['id']}/visibility",
+                                          {"visibility": "ALL_USERS", "userIds": [], "version": 0}, i["ownerId"])
+                                         for k, i in changed], key=lambda put: put[0]))
+                self.assertEqual({i["visibility"] for i in self.fake.charts + self.fake.dashboards}, {"ALL_USERS"})
+                self.assertEqual(out.count("已对所有登录用户公开"), len(changed))
+                paths = [p for _, p in self.fake.writes()]
+                last_chart = max(n for n, p in enumerate(paths) if re.fullmatch(r"/api/charts/\d+/visibility", p))
+                self.assertLess(last_chart, paths.index("/api/dashboards"))
+
+                self.fake.log.clear()
+                code, out, _ = self.run_seed()
+                self.assertEqual(code, 0, out)
+                self.assertEqual({p for _, p in self.fake.writes()}, {"/api/auth/login", "/api/auth/logout"})
+
+    def test_existing_restricted_resources_are_reported_and_never_opened(self) -> None:
+        self.seed_full()
+        chart = next(c for c in self.fake.charts if c["name"] == "演示-各区域销售额")
+        dash = next(d for d in self.fake.dashboards if d["name"] == "演示-销售总览")
+        for item in (chart, dash):
+            item["visibility"] = "SPECIFIC_USERS"
+        for extra in (("--dry-run",), ()):
+            code, out, _ = self.run_seed(*extra)
+            self.assertEqual(code, 1, out)
+            for item in (chart, dash):
+                self.assertEqual(self.status_of(out, item["name"]), "偏离清单")
+                self.assertEqual((item["visibility"], item["version"]), ("SPECIFIC_USERS", 0))
+            self.assertEqual(out.count("可见范围不是所有登录用户"), 2)
+        self.assertEqual(self.fake.visibility_puts, [])
+
+    def test_failure_to_open_a_new_resource_is_reported(self) -> None:
+        cases = (("charts", "演示-订单数", "演示-销售总览"), ("dashboards", "演示-销售总览", None))
+        for kind, name, dependent in cases:
+            with self.subTest(kind=kind):
+                self.seed_full()
+                items = self.fake.collections()[kind]
+                items.remove(next(i for i in items if i["name"] == name))
+                if dependent:
+                    self.fake.dashboards.remove(next(d for d in self.fake.dashboards if d["name"] == dependent))
+                self.fake.new_visibility[kind] = "SPECIFIC_USERS"
+                self.fake.faults[rf"PUT /api/{kind}/\d+/visibility"] = 1
+                code, out, _ = self.run_seed()
+                self.assertEqual(code, 1)
+                self.assertEqual(self.status_of(out, name), "失败")
+                self.assertIn("已新建，但没能对所有登录用户公开", out)
+                if dependent:
+                    self.assertEqual(self.status_of(out, dependent), "跳过：依赖失败")
+                # the rerun finds a restricted resource that it did not create: reported, not opened
+                code, out, _ = self.run_seed()
+                self.assertEqual(code, 1)
+                self.assertEqual(self.status_of(out, name), "偏离清单")
+                self.assertEqual(next(i for i in items if i["name"] == name)["visibility"], "SPECIFIC_USERS")
+                self.fake.new_visibility[kind] = "ALL_USERS"
+                self.fake.charts, self.fake.dashboards = [], []
 
     def test_dry_run_only_whitelisted_writes(self) -> None:
         for _ in range(2):  # on an empty environment, then on a complete one
