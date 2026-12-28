@@ -69,6 +69,7 @@ class DatasourceAccessCoverageIT {
             "POST /api/auth/login",
             "POST /api/auth/logout",
             "GET /api/auth/me",
+            "GET /api/users/options",
             "DELETE /api/charts/{id}",
             "DELETE /api/dashboards/{id}",
             "DELETE /api/reports/{id}",
@@ -105,7 +106,6 @@ class DatasourceAccessCoverageIT {
      * here to the decisions; {@link #notYetImplementedEndpointsAreReallyMissing} fails until it does.
      */
     private static final Map<String, NotYet> NOT_YET = Map.of(
-            "GET /api/users/options", new NotYet(Access.NONE, "#637"),
             "GET /api/charts/{id}/visibility", new NotYet(Access.NONE, "#640"),
             "PUT /api/charts/{id}/visibility", new NotYet(Access.REQUIRED_FOR_EXPAND, "#640"),
             "GET /api/dashboards/{id}/visibility", new NotYet(Access.NONE, "#639"),

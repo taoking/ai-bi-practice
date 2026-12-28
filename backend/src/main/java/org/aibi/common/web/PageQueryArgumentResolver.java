@@ -43,8 +43,9 @@ public class PageQueryArgumentResolver implements HandlerMethodArgumentResolver 
 
     /**
      * Checks a {@link PageQuery} parameter's declaration: it needs a {@link SortWhitelist} naming a non-empty
-     * enum, and the whitelist's {@code defaultSort} must be one of its fields. Run for every controller method at
-     * startup ({@link SortWhitelistVerifier}), so a typo fails the start instead of the first request.
+     * enum, the whitelist's {@code defaultSort} must be one of its fields and {@code defaultSize} a valid size.
+     * Run for every controller method at startup ({@link SortWhitelistVerifier}), so a typo fails the start instead
+     * of the first request.
      *
      * @throws IllegalStateException describing the programming error
      */
@@ -58,6 +59,10 @@ public class PageQueryArgumentResolver implements HandlerMethodArgumentResolver 
             throw new IllegalStateException("defaultSort " + whitelist.defaultSort() + " of " + parameter.getMethod()
                     + " is not in " + whitelist.value().getName());
         }
+        if (whitelist.defaultSize() < 1 || whitelist.defaultSize() > PageQuery.MAX_SIZE) {
+            throw new IllegalStateException("defaultSize " + whitelist.defaultSize() + " of " + parameter.getMethod()
+                    + " must be 1-" + PageQuery.MAX_SIZE);
+        }
         return whitelist;
     }
 
@@ -66,9 +71,9 @@ public class PageQueryArgumentResolver implements HandlerMethodArgumentResolver 
         List<FieldErrorItem> errors = new ArrayList<>();
         Integer page = parseInt("page", pageText, PageQuery.DEFAULT_PAGE, 1, Integer.MAX_VALUE,
                 "必须是大于等于 1 的整数", errors);
-        Integer size = parseInt("size", sizeText, PageQuery.DEFAULT_SIZE, 1, PageQuery.MAX_SIZE,
+        Integer size = parseInt("size", sizeText, whitelist.defaultSize(), 1, PageQuery.MAX_SIZE,
                 "必须是 1 到 " + PageQuery.MAX_SIZE + " 之间的整数", errors);
-        PageQuery.Sort sort = parseSort(whitelist, sortText, errors);
+        PageQuery.Sort sort = parseSort(whitelist, whitelist.fixed() ? null : sortText, errors);
         String q = parseQ(qText, errors);
         if (!errors.isEmpty()) {
             throw new ValidationFailedException(errors);

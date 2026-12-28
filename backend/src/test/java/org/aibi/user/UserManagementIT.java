@@ -51,9 +51,9 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * User management over real HTTP with real logins against postgres:18.7 (PRD US-05, US-06 backend part,
- * §2.3 role tests, §2.6-2.8; openapi {@code /api/users*}; 数据模型 §3.1).
+ * §2.3 role tests, §2.6-2.8; openapi {@code /api/users*}; 数据模型 §3.1); {@code /api/users/options} is in {@code SelectableUsersIT}.
  *
- * <p>All operations are {@code x-roles: [ADMIN]}, {@code x-owner-check: false}: the role tests cover cases 1, 2
+ * <p>All other operations are {@code x-roles: [ADMIN]}, {@code x-owner-check: false}: the role tests cover cases 1, 2
  * and 5 of PRD §2.3 for every write operation and 401 / 403 for both reads.
  *
  * <p>{@link CallHooks} wraps the real Spring Data JDBC {@code UserRepository} and {@code UserQueries} so a test can

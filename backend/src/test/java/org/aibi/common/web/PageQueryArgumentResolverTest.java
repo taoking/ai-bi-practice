@@ -11,6 +11,7 @@ import org.aibi.common.error.ValidationFailedException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.MethodParameter;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.context.request.ServletWebRequest;
@@ -62,6 +63,13 @@ class PageQueryArgumentResolverTest {
         void nameFirst(@SortWhitelist(value = Sort.class, defaultSort = "name,asc") PageQuery query) {
         }
 
+        void fixed(@SortWhitelist(value = Sort.class, defaultSort = "name,asc", fixed = true, defaultSize = 50)
+                PageQuery query) {
+        }
+
+        void badDefaultSize(@SortWhitelist(value = Sort.class, defaultSize = 101) PageQuery query) {
+        }
+
         void badDefault(@SortWhitelist(NoUpdatedAt.class) PageQuery query) {
         }
 
@@ -104,6 +112,16 @@ class PageQueryArgumentResolverTest {
     void customDefaultSort() throws Exception {
         assertThat(resolve("nameFirst", new MockHttpServletRequest()).sort())
                 .isEqualTo(new PageQuery.Sort(Sort.NAME, PageQuery.Direction.ASC));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "name,desc", "createdAt,desc", "owner,asc", "garbage"})
+    void fixedOrderIgnoresSort(String sort) throws Exception {
+        PageQuery query = resolve("fixed", request("sort", sort));
+
+        assertThat(query.sort()).isEqualTo(new PageQuery.Sort(Sort.NAME, PageQuery.Direction.ASC));
+        assertThat(query.size()).isEqualTo(50);
+        assertThat(resolve("fixed", request("size", "7")).size()).isEqualTo(7);
     }
 
     @Test
@@ -166,6 +184,12 @@ class PageQueryArgumentResolverTest {
     void defaultSortOutsideTheWhitelistIsAProgrammingError() {
         assertThatThrownBy(() -> resolve("badDefault", new MockHttpServletRequest()))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("updatedAt,desc");
+    }
+
+    @Test
+    void defaultSizeOutOfRangeIsAProgrammingError() {
+        assertThatThrownBy(() -> resolve("badDefaultSize", new MockHttpServletRequest()))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("defaultSize 101");
     }
 
     @Test
