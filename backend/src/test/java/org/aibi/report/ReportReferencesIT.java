@@ -7,6 +7,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -30,6 +31,8 @@ import org.aibi.support.SamplePg;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -302,6 +305,68 @@ class ReportReferencesIT {
         }
     }
 
+    /**
+     * Reports for specific users, in all three lists: the name for whoever sees the report by the shared cases, the
+     * masked one for everybody else, whatever else is on the list.
+     */
+    @ParameterizedTest
+    @EnumSource(Role.class)
+    void allThreeProvidersFollowTheVisibilityList(Role role) {
+        jdbc.sql("DELETE FROM report WHERE id = ?").param(report).update();
+        long readerId = otherEditor;
+        CurrentUser reader = new CurrentUser(readerId, role);
+        Map<Long, VisibilityCase> reports = new LinkedHashMap<>();
+        for (VisibilityCase c : VisibilityCase.of(role)) {
+            long id = insertReport(REPORT_NAME, c.visibility().name(), c.owner() ? readerId : owner);
+            use(id);
+            insertVisibleUser(id, owner);
+            if (c.onList()) {
+                insertVisibleUser(id, readerId);
+            }
+            reports.put(id, c);
+        }
+
+        for (Map.Entry<ReferencedType, Long> target : Map.of(ReferencedType.DATASET, datasetId,
+                ReferencedType.DATASET_FIELD, dataset.at("/fields/1/id").asLong(),
+                ReferencedType.USER, owner).entrySet()) {
+            List<ResourceRef> expected = new ArrayList<>();
+            reports.forEach((id, c) -> {
+                // The third list has the reports of one user only.
+                if (target.getKey() != ReferencedType.USER || !c.owner()) {
+                    expected.add(new ResourceRef(ResourceType.REPORT, id, c.visible() ? REPORT_NAME : "（无权查看的报表）",
+                            c.owner() ? readerId : owner, c.owner() ? "Dataset owner" : "Report owner", c.visible()));
+                }
+            });
+
+            References refs = referenceRegistry.find(target.getKey(), target.getValue(), reader);
+
+            assertThat(refs.references()).as("%s", target.getKey()).containsExactlyElementsOf(expected);
+            assertThat(refs.total()).isEqualTo(expected.size());
+        }
+    }
+
+    /** Over HTTP, for whoever may delete the dataset but not see the report; saved over the API. */
+    @Test
+    void theNameAppearsOnceTheDatasetOwnerIsOnTheList() throws Exception {
+        jdbc.sql("UPDATE dataset SET owner_id = ? WHERE id = ?").params(otherEditor, datasetId).update();
+        ApiClient datasetOwner = login(otherEditor);
+        String path = "/api/reports/" + report + "/visibility";
+        int version = 0;
+        for (List<Long> userIds : List.of(List.<Long>of(), List.of(otherEditor), List.<Long>of())) {
+            assertThat(send("PUT", path, Map.of("visibility", "SPECIFIC_USERS", "userIds", userIds, "version",
+                    version++)).statusCode()).isEqualTo(200);
+
+            JsonNode error = refused(sendAs(datasetOwner, "DELETE", "/api/datasets/" + datasetId, null), 409,
+                    "RESOURCE_IN_USE");
+
+            boolean visible = !userIds.isEmpty();
+            assertThat(error.at("/details/total").asLong()).isOne();
+            assertThat(error.at("/details/references/0")).isEqualTo(JSON.valueToTree(Map.of("type", "REPORT", "id",
+                    (int) report, "name", visible ? REPORT_NAME : "（无权查看的报表）", "ownerId", (int) owner, "ownerName",
+                    "Report owner", "accessible", visible)));
+        }
+    }
+
     // ---- at the same time ------------------------------------------------------------------------
 
     /** This one locks the dataset before the check, so it sees the report after waiting. */
@@ -359,6 +424,11 @@ class ReportReferencesIT {
                 INSERT INTO report (name, visibility, template_version, template, owner_id, created_at, updated_at)
                 VALUES (?, ?, 1, '{}', ?, now(), now()) RETURNING id""")
                 .params(name, visibility, reportOwner).query(Long.class).single();
+    }
+
+    private void insertVisibleUser(long id, long userId) {
+        jdbc.sql("INSERT INTO report_visibility_user VALUES (?, ?, ?, 'admin', now())").params(id, userId, owner)
+                .update();
     }
 
     private void use(long id) {

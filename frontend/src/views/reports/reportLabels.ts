@@ -3,6 +3,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { publishReport, unpublishReport } from '../../api/endpoints/reports'
 import { isApiError } from '../../api/errors'
 import type { Report, ReportSummary } from '../../api/types'
+import { isReportNotVisible } from '../../report/renderError'
 import { isNotGranted, REPORT_PUBLISH_NOTICE } from '../../utils/datasourceAccess'
 import { handleApiError, showErrorToast } from '../../utils/handleError'
 
@@ -91,7 +92,7 @@ export async function runVisibilityAction(
     }
     if (isNotGranted(e)) return { kind: 'not-granted' }
     handleApiError(e)
-    const outdated = isApiError(e) && ['NOT_FOUND', 'FORBIDDEN', 'REPORT_NOT_PUBLISHED'].includes(e.code)
+    const outdated = isReportNotVisible(e) || (isApiError(e) && ['NOT_FOUND', 'FORBIDDEN'].includes(e.code))
     return { kind: outdated ? 'outdated' : 'failed' }
   }
 }

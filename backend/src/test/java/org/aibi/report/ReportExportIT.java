@@ -523,8 +523,8 @@ class ReportExportIT extends SalesReportHttp {
         assertNoFile(new ApiClient(port).withCsrf(), report, Map.of(), 401, "UNAUTHENTICATED");
         assertNoFile(new ApiClient(port), report, Map.of(), 403, "CSRF_INVALID");
         assertNoFile(admin, MISSING, Map.of(), 404, "NOT_FOUND");
-        assertNoFile(viewer, report, Map.of(), 403, "REPORT_NOT_PUBLISHED");
-        assertNoFile(otherEditor, report, Map.of(), 403, "REPORT_NOT_PUBLISHED");
+        assertNoFile(viewer, report, Map.of(), 403, "RESOURCE_NOT_VISIBLE");
+        assertNoFile(otherEditor, report, Map.of(), 403, "RESOURCE_NOT_VISIBLE");
         for (ApiClient allowed : List.of(owner, admin)) {
             assertThat(sheet(export(allowed, report, Map.of())).getRow(0).getCell(0).getStringCellValue())
                     .isEqualTo("ok");

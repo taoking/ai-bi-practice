@@ -36,16 +36,17 @@ class DatasetRefsFromReports implements ReferenceProvider {
 
     @Override
     public References find(long datasetId, int limit, CurrentUser viewer) {
-        List<Row> rows = jdbc.sql("""
-                SELECT r.id, r.name, r.visibility, r.owner_id
+        List<Row> rows = jdbc.sql("SELECT report.id, report.name, report.visibility, report.owner_id, "
+                + ReportAccess.ON_LIST + " AS on_list " + """
                   FROM report_dataset d
-                  JOIN report r ON r.id = d.report_id
+                  JOIN report ON report.id = d.report_id
                  WHERE d.dataset_id = ?
-                 ORDER BY r.id ASC
+                 ORDER BY report.id ASC
                  LIMIT ?""")
-                .params(datasetId, limit)
+                .params(viewer.id(), datasetId, limit)
                 .query((rs, n) -> new Row(rs.getLong("id"), rs.getString("name"),
-                        ReportVisibility.valueOf(rs.getString("visibility")), rs.getLong("owner_id")))
+                        ReportVisibility.valueOf(rs.getString("visibility")), rs.getLong("owner_id"),
+                        rs.getBoolean("on_list")))
                 .list();
         if (rows.isEmpty()) {
             return References.NONE;
@@ -53,7 +54,7 @@ class DatasetRefsFromReports implements ReferenceProvider {
         Map<Long, String> owners = users.findDisplayNames(rows.stream().map(Row::ownerId).distinct().toList());
         List<ResourceRef> refs = rows.stream()
                 .map(r -> ReportAccess.toResourceRef(viewer, r.id(), r.name(), r.visibility(), r.ownerId(),
-                        owners.getOrDefault(r.ownerId(), "")))
+                        owners.getOrDefault(r.ownerId(), ""), r.onList()))
                 .toList();
         long total = rows.size() < limit ? rows.size()
                 : jdbc.sql("SELECT count(*) FROM report_dataset WHERE dataset_id = ?")
@@ -61,6 +62,6 @@ class DatasetRefsFromReports implements ReferenceProvider {
         return new References(refs, total);
     }
 
-    private record Row(long id, String name, ReportVisibility visibility, long ownerId) {
+    private record Row(long id, String name, ReportVisibility visibility, long ownerId, boolean onList) {
     }
 }

@@ -142,7 +142,7 @@ class ReportAccessIT extends ReportHttp {
             insertGrant(datasource, editorId);
             ApiClient editor = loginAs(editorId);
             long report = createReport(dataset, adminId);
-            assertRefused(editor, outlet.request(this, dataset, report), 403, "REPORT_NOT_PUBLISHED");
+            assertRefused(editor, outlet.request(this, dataset, report), 403, "RESOURCE_NOT_VISIBLE");
             publish(report);
             assertRefused(editor, outlet.request(this, dataset, report), 403, "FORBIDDEN");
         }
@@ -392,7 +392,7 @@ class ReportAccessIT extends ReportHttp {
 
     /**
      * Checks the full validation & error order chain of {@code GET /api/reports/{id}/parameters/{parameterId}/values}
-     * (openapi {@code listReportParameterValues}): 401 -> 400 format/q -> 404 REPORT -> 403 REPORT_NOT_PUBLISHED ->
+     * (openapi {@code listReportParameterValues}): 401 -> 400 format/q -> 404 REPORT -> 403 RESOURCE_NOT_VISIBLE ->
      * 403 DATASOURCE_NOT_GRANTED (unpublished) -> 422 REPORT_INVALID (masked) -> 404 REPORT_PARAMETER ->
      * 400 VALIDATION_FAILED (unsupported type / no optionSource).
      */
@@ -431,11 +431,11 @@ class ReportAccessIT extends ReportHttp {
                 request("/api/reports/" + MISSING + "/parameters/p-city/values").GET(), 404, "NOT_FOUND");
         assertThat(missingReport.at("/details/resourceType").asString()).isEqualTo("REPORT");
 
-        // 403 REPORT_NOT_PUBLISHED for viewer & other editor on unpublished report
+        // 403 RESOURCE_NOT_VISIBLE for viewer & other editor on unpublished report
         assertRefused(viewer, request("/api/reports/" + report + "/parameters/p-city/values").GET(),
-                403, "REPORT_NOT_PUBLISHED");
+                403, "RESOURCE_NOT_VISIBLE");
         assertRefused(otherEditor, request("/api/reports/" + report + "/parameters/p-city/values").GET(),
-                403, "REPORT_NOT_PUBLISHED");
+                403, "RESOURCE_NOT_VISIBLE");
 
         // 403 DATASOURCE_NOT_GRANTED for owner without grant on unpublished report (before 404 REPORT_PARAMETER)
         assertNotGranted(owner, request("/api/reports/" + report + "/parameters/no-such-param/values").GET());

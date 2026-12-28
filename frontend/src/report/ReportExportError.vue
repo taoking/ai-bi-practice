@@ -15,7 +15,7 @@ const props = defineProps<{
 const emit = defineEmits<{ retry: []; reload: []; close: [] }>()
 
 const TITLES: Readonly<Record<ReportErrorKind, string>> = {
-  'not-published': '报表已不再发布，不能导出',
+  'not-visible': '无权查看此报表，不能导出',
   'not-granted': '没有数据源使用授权，不能导出',
   'not-found': '报表不存在，不能导出',
   invalid: '报表模板有错误，未能导出',
@@ -26,7 +26,7 @@ const TITLES: Readonly<Record<ReportErrorKind, string>> = {
   general: '报表导出失败',
 }
 const WARNINGS: ReadonlySet<ReportErrorKind> = new Set([
-  'not-published',
+  'not-visible',
   'not-granted',
   'not-found',
   'too-large',

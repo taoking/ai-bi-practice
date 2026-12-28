@@ -46,13 +46,13 @@ class ReportQueries {
             Instant updatedAt) {
     }
 
-    /** PRD §2.6, US-97: only what {@code user} may see; {@code q} matches the name. */
+    /** PRD §2.6, US-97, US-98: only what {@code user} may see; {@code q} matches the name. */
     PageResult<SummaryRow> list(PageQuery query, CurrentUser user) {
         return list(query, null, user);
     }
 
     /**
-     * PRD §2.6, US-97, CR-008 §7.2: only what {@code user} may see; {@code q} matches the name.
+     * PRD §2.6, US-97, US-98, CR-008 §7.2: only what {@code user} may see; {@code q} matches the name.
      *
      * @param onDatasets when non-null, only reports referencing at least one of these datasets in {@code report_dataset}
      *                   (sources + parameter optionSources); empty set matches nothing
@@ -83,6 +83,12 @@ class ReportQueries {
     /** Locks the row until the transaction ends; does nothing when the report is gone. */
     void lock(long id) {
         jdbc.sql("SELECT id FROM report WHERE id = ? FOR UPDATE").param(id).query(Long.class).optional();
+    }
+
+    /** Whether the user is on the report's visibility list, also while the list does not count. */
+    boolean isOnVisibilityList(long reportId, long userId) {
+        return jdbc.sql("SELECT EXISTS (SELECT 1 FROM report_visibility_user WHERE report_id = ? AND user_id = ?)")
+                .params(reportId, userId).query(Boolean.class).single();
     }
 
     /**

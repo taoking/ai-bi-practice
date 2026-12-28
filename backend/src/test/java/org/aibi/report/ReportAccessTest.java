@@ -1,6 +1,7 @@
 package org.aibi.report;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -8,6 +9,8 @@ import static org.mockito.Mockito.when;
 import java.util.List;
 import java.util.Set;
 
+import org.aibi.common.error.ApiException;
+import org.aibi.common.error.ErrorCode;
 import org.aibi.common.reference.ResourceRef;
 import org.aibi.common.reference.ResourceType;
 import org.aibi.common.security.CurrentUser;
@@ -15,67 +18,62 @@ import org.aibi.common.security.Role;
 import org.aibi.dataset.api.DatasetDirectory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
-/** Who may see a report (架构 §2.15.2) and who may see error details (架构 §2.15.6). */
+/** Who may see a report (架构 §2.18.1) and who may see error details (架构 §2.15.6). */
 class ReportAccessTest {
 
-    @ParameterizedTest
-    @CsvSource({
-            "ADMIN,  false, UNPUBLISHED, true",
-            "ADMIN,  true,  UNPUBLISHED, true",
-            "EDITOR, false, UNPUBLISHED, false",
-            "EDITOR, true,  UNPUBLISHED, true",
-            "VIEWER, false, UNPUBLISHED, false",
-            "VIEWER, true,  UNPUBLISHED, false",
-            "ADMIN,  false, ALL_USERS,   true",
-            "ADMIN,  true,  ALL_USERS,   true",
-            "EDITOR, false, ALL_USERS,   true",
-            "EDITOR, true,  ALL_USERS,   true",
-            "VIEWER, false, ALL_USERS,   true",
-            "VIEWER, true,  ALL_USERS,   true",
-            "ADMIN,  false, SPECIFIC_USERS, true",
-            "ADMIN,  true,  SPECIFIC_USERS, true",
-            "EDITOR, false, SPECIFIC_USERS, false",
-            "EDITOR, true,  SPECIFIC_USERS, true",
-            "VIEWER, false, SPECIFIC_USERS, false",
-            "VIEWER, true,  SPECIFIC_USERS, false"})
-    void canSee(Role role, boolean owner, ReportVisibility visibility, boolean expected) {
-        assertThat(ReportAccess.canSee(new CurrentUser(7, role), visibility, owner ? 7 : 8)).isEqualTo(expected);
+    @Test
+    void theCasesAreEveryCombinationOnce() {
+        assertThat(VisibilityCase.ALL.stream()
+                .map(c -> List.of(c.role(), c.owner(), c.onList(), c.visibility())).distinct()).hasSize(3 * 2 * 2 * 3);
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "ADMIN,  false, UNPUBLISHED, true",
-            "ADMIN,  true,  UNPUBLISHED, true",
-            "EDITOR, false, UNPUBLISHED, false",
-            "EDITOR, true,  UNPUBLISHED, true",
-            "VIEWER, false, UNPUBLISHED, false",
-            "VIEWER, true,  UNPUBLISHED, false",
-            "ADMIN,  false, ALL_USERS,   true",
-            "ADMIN,  true,  ALL_USERS,   true",
-            "EDITOR, false, ALL_USERS,   true",
-            "EDITOR, true,  ALL_USERS,   true",
-            "VIEWER, false, ALL_USERS,   true",
-            "VIEWER, true,  ALL_USERS,   true",
-            "ADMIN,  false, SPECIFIC_USERS, true",
-            "ADMIN,  true,  SPECIFIC_USERS, true",
-            "EDITOR, false, SPECIFIC_USERS, false",
-            "EDITOR, true,  SPECIFIC_USERS, true",
-            "VIEWER, false, SPECIFIC_USERS, false",
-            "VIEWER, true,  SPECIFIC_USERS, false"})
-    void toResourceRefMasksInvisibleReportsWithoutLeakingStatus(Role role, boolean owner, ReportVisibility visibility,
-            boolean expectedAccessible) {
-        long ownerId = owner ? 7 : 8;
-        ResourceRef ref = ReportAccess.toResourceRef(new CurrentUser(7, role), 42L, "机密财务报表", visibility, ownerId,
-                "所有者姓名");
+    @MethodSource("org.aibi.report.VisibilityCase#all")
+    void canSee(VisibilityCase c) {
+        assertThat(ReportAccess.canSee(new CurrentUser(7, c.role()), c.visibility(), c.owner() ? 7 : 8, c.onList()))
+                .isEqualTo(c.visible());
+    }
+
+    /** The answer names neither the report nor whether it is a draft. */
+    @ParameterizedTest
+    @MethodSource("org.aibi.report.VisibilityCase#all")
+    void requireVisibleRefusesDraftsAndListsAlike(VisibilityCase c) {
+        ApiException refused = catchThrowableOfType(ApiException.class, () -> ReportAccess.requireVisible(
+                new CurrentUser(7, c.role()), 42, c.visibility(), c.owner() ? 7 : 8, c.onList(), null));
+
+        if (c.visible()) {
+            assertThat(refused).isNull();
+        } else {
+            assertThat(refused.code()).isEqualTo(ErrorCode.RESOURCE_NOT_VISIBLE);
+            assertThat(refused.getMessage()).isEqualTo("你没有权限查看这份报表");
+            assertThat(refused.details()).isNull();
+        }
+    }
+
+    /** openapi {@code VisibleUserCount}; being on the list makes no difference. */
+    @ParameterizedTest
+    @MethodSource("org.aibi.report.VisibilityCase#all")
+    void seesUserCount(VisibilityCase c) {
+        boolean manages = c.role() == Role.ADMIN || (c.role() == Role.EDITOR && c.owner());
+        assertThat(ReportAccess.seesUserCount(new CurrentUser(7, c.role()), c.visibility(), c.owner() ? 7 : 8))
+                .isEqualTo(manages && c.visibility() == ReportVisibility.SPECIFIC_USERS);
+    }
+
+    @ParameterizedTest
+    @MethodSource("org.aibi.report.VisibilityCase#all")
+    void toResourceRefMasksInvisibleReportsWithoutLeakingStatus(VisibilityCase c) {
+        long ownerId = c.owner() ? 7 : 8;
+        ResourceRef ref = ReportAccess.toResourceRef(new CurrentUser(7, c.role()), 42L, "机密财务报表", c.visibility(),
+                ownerId, "所有者姓名", c.onList());
 
         assertThat(ref.type()).isEqualTo(ResourceType.REPORT);
         assertThat(ref.id()).isEqualTo(42L);
         assertThat(ref.ownerId()).isEqualTo(ownerId);
         assertThat(ref.ownerName()).isEqualTo("所有者姓名");
-        assertThat(ref.accessible()).isEqualTo(expectedAccessible);
-        if (expectedAccessible) {
+        assertThat(ref.accessible()).isEqualTo(c.visible());
+        if (c.visible()) {
             assertThat(ref.name()).isEqualTo("机密财务报表");
         } else {
             assertThat(ref.name()).isEqualTo("（无权查看的报表）");
@@ -86,7 +84,7 @@ class ReportAccessTest {
     @Test
     void toResourceRefNormalizesNullOwnerNameToEmptyString() {
         ResourceRef ref = ReportAccess.toResourceRef(new CurrentUser(7, Role.EDITOR), 9L, "Draft",
-                ReportVisibility.UNPUBLISHED, 8L, null);
+                ReportVisibility.UNPUBLISHED, 8L, null, true);
         assertThat(ref.ownerName()).isEmpty();
         assertThat(ref.accessible()).isFalse();
         assertThat(ref.name()).isEqualTo(ReportAccess.MASKED_NAME);

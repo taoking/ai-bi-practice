@@ -3,6 +3,7 @@ package org.aibi.report;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
+import java.io.ByteArrayInputStream;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Clock;
@@ -22,6 +23,8 @@ import java.util.regex.Pattern;
 import org.aibi.common.audit.AuditRecorder;
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.error.FieldErrorItem;
+import org.aibi.common.error.ValidationFailedException;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.security.Role;
@@ -29,9 +32,12 @@ import org.aibi.dataset.api.DatasetDirectory;
 import org.aibi.query.QueryService;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.render.ReportRenderer;
+import org.aibi.report.render.ReportResult;
 import org.aibi.report.template.Templates;
 import org.aibi.support.ApiClient;
 import org.aibi.user.api.UserDirectory;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -202,8 +208,8 @@ class ReportIT extends ReportHttp {
         String name = uniqueName();
         long id = createReport(name, dataset, editorId);
 
-        assertError(viewer.send(get(id)), 403, "REPORT_NOT_PUBLISHED");
-        assertError(otherEditor.send(get(id)), 403, "REPORT_NOT_PUBLISHED");
+        assertError(viewer.send(get(id)), 403, "RESOURCE_NOT_VISIBLE");
+        assertError(otherEditor.send(get(id)), 403, "RESOURCE_NOT_VISIBLE");
 
         // UNPUBLISHED -> ALL_USERS (version 0 -> 1)
         JsonNode published = json(editor.send(publishReport(id, 0)), 200);
@@ -225,8 +231,8 @@ class ReportIT extends ReportHttp {
         assertThat(unpublished.propertyNames()).containsExactlyInAnyOrderElementsOf(DETAIL_KEYS);
         assertThat(unpublished.get("visibility").asString()).isEqualTo("UNPUBLISHED");
         assertThat(unpublished.get("version").asLong()).isEqualTo(3);
-        assertError(viewer.send(get(id)), 403, "REPORT_NOT_PUBLISHED");
-        assertError(otherEditor.send(get(id)), 403, "REPORT_NOT_PUBLISHED");
+        assertError(viewer.send(get(id)), 403, "RESOURCE_NOT_VISIBLE");
+        assertError(otherEditor.send(get(id)), 403, "RESOURCE_NOT_VISIBLE");
         assertThat(ids(json(viewer.send(request("/api/reports?q=" + name).GET()), 200))).isEmpty();
         assertThat(json(editor.send(get(id)), 200)).isEqualTo(unpublished);
 
@@ -645,6 +651,123 @@ class ReportIT extends ReportHttp {
         assertThat(datasetsOf(id)).containsExactly(newDataset.id());
     }
 
+    /**
+     * 按人可见范围设计 §3.3: a change of the visibility, its list and the template that is committed while a report is read
+     * counts for the next request, all of it. The report, its datasets and the list all belong to the state before.
+     */
+    @ParameterizedTest
+    @EnumSource(SnapshotOutlet.class)
+    void aListedReaderIsServedFromTheStateBeforeAConcurrentChange(SnapshotOutlet outlet) throws Exception {
+        Dataset dataset = insertDataset(insertDatasource("GRANTED"));
+        long readerId = insertUser(Role.VIEWER);
+        CurrentUser reader = new CurrentUser(readerId, Role.VIEWER);
+        long id = createReport(dataset, insertUser(Role.EDITOR));
+        setText(id, "before");
+        setVisibility(id, ReportVisibility.SPECIFIC_USERS);
+        insertVisibleUsers(id, readerId);
+
+        ReportService service = serviceWithConcurrentWriteBeforeDatasetIds(new AtomicInteger(), new AtomicInteger(),
+                () -> {
+                    setText(id, "after");
+                    setVisibility(id, ReportVisibility.UNPUBLISHED);
+                    jdbc.sql("DELETE FROM report_visibility_user WHERE report_id = ?").param(id).update();
+                    jdbc.sql("DELETE FROM report_dataset WHERE report_id = ?").param(id).update();
+                });
+
+        outlet.assertServes(service, id, reader, "before");
+        assertThat(refusal(() -> outlet.run(service, id, reader))).isEqualTo(ErrorCode.RESOURCE_NOT_VISIBLE);
+    }
+
+    /** The other way round: opened to the reader, and at the same time the template changed to what they may see. */
+    @ParameterizedTest
+    @EnumSource(SnapshotOutlet.class)
+    void anUnlistedReaderIsRefusedByTheStateBeforeAConcurrentChange(SnapshotOutlet outlet) throws Exception {
+        long readerId = insertUser(Role.VIEWER);
+        CurrentUser reader = new CurrentUser(readerId, Role.VIEWER);
+        for (ReportVisibility before : List.of(ReportVisibility.SPECIFIC_USERS, ReportVisibility.UNPUBLISHED)) {
+            long id = createReport(insertDataset(insertDatasource("GRANTED")), insertUser(Role.EDITOR));
+            setText(id, "secret");
+            setVisibility(id, before);
+            AtomicInteger writes = new AtomicInteger();
+            ReportService service = serviceWithConcurrentWriteBeforeDatasetIds(new AtomicInteger(),
+                    new AtomicInteger(), () -> {
+                        if (writes.getAndIncrement() == 0) {
+                            setText(id, "harmless");
+                            setVisibility(id, ReportVisibility.SPECIFIC_USERS);
+                            insertVisibleUsers(id, readerId);
+                        }
+                    });
+
+            assertThat(refusal(() -> outlet.run(service, id, reader))).as("before: %s", before)
+                    .isEqualTo(ErrorCode.RESOURCE_NOT_VISIBLE);
+            outlet.assertServes(service, id, reader, "harmless");
+        }
+    }
+
+    /** A draft whose owner has no grant, published while it is read: the grant is still checked, for its datasets. */
+    @ParameterizedTest
+    @EnumSource(SnapshotOutlet.class)
+    void aDraftPublishedWhileItIsReadStillNeedsTheGrant(SnapshotOutlet outlet) throws Exception {
+        long ownerId = insertUser(Role.EDITOR);
+        CurrentUser owner = new CurrentUser(ownerId, Role.EDITOR);
+        long id = createReport(insertDataset(insertDatasource("GRANTED")), ownerId);
+        setText(id, "text");
+        ReportService service = serviceWithConcurrentWriteBeforeDatasetIds(new AtomicInteger(), new AtomicInteger(),
+                () -> setVisibility(id, ReportVisibility.SPECIFIC_USERS));
+
+        assertThat(refusal(() -> outlet.run(service, id, owner))).isEqualTo(ErrorCode.DATASOURCE_NOT_GRANTED);
+        outlet.assertServes(service, id, owner, "text");
+    }
+
+    /** What hands out data of a saved report. Without a query: the only cell is a text, the parameter has no options. */
+    enum SnapshotOutlet {
+        RENDER, EXPORT, PARAMETER_VALUES;
+
+        Object run(ReportService service, long report, CurrentUser reader) {
+            return switch (this) {
+                case RENDER -> service.render(report, null, reader);
+                case EXPORT -> service.export(report, null, reader);
+                case PARAMETER_VALUES -> service.listParameterValues(report, "p-before", null, reader);
+            };
+        }
+
+        void assertServes(ReportService service, long report, CurrentUser reader, String text) throws Exception {
+            if (this == PARAMETER_VALUES) {
+                // Past every access check: the parameter of that template is there, but offers no values.
+                ValidationFailedException refused = catchThrowableOfType(ValidationFailedException.class,
+                        () -> service.listParameterValues(report, "p-" + text, null, reader));
+                assertThat(refused).isNotNull();
+                assertThat(refused.fieldErrors()).extracting(FieldErrorItem::code)
+                        .containsExactly(FieldErrorItem.TYPE_MISMATCH);
+                return;
+            }
+            Object result = run(service, report, reader);
+            if (result instanceof ReportResult rendered) {
+                assertThat(rendered.cells()).extracting(ReportResult.Cell::value).containsExactly(text);
+            } else {
+                byte[] file = ((ReportService.ReportFile) result).content();
+                try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(file))) {
+                    assertThat(workbook.getSheetAt(0).getRow(0).getCell(0).getStringCellValue()).isEqualTo(text);
+                }
+            }
+        }
+    }
+
+    /** A template with one text cell and one parameter, named after it, past the service. */
+    private void setText(long report, String text) {
+        jdbc.sql("UPDATE report SET template = ?::jsonb WHERE id = ?").params(JSON.writeValueAsString(Map.of(
+                "templateVersion", 1, "rowCount", 1, "columnCount", 1, "sources", List.of(),
+                "parameters", List.of(Map.of("id", "p-" + text, "name", "month", "type", "MONTH")),
+                "cells", List.of(Map.of("id", "c-a1", "row", 1, "column", 1, "content",
+                        Map.of("type", "TEXT", "text", text))))), report).update();
+    }
+
+    private static ErrorCode refusal(ThrowingCallable request) {
+        ApiException refused = catchThrowableOfType(ApiException.class, request);
+        assertThat(refused).as("refused").isNotNull();
+        return refused.code();
+    }
+
     private ReportService serviceWithConcurrentWriteBeforeDatasetIds(AtomicInteger snapshotReads,
             AtomicInteger datasetChecksOutsideTx, Runnable concurrentWrite) {
         ReportQueries interceptingQueries = new ReportQueries(jdbc) {
@@ -705,36 +828,41 @@ class ReportIT extends ReportHttp {
 
     // ---- who sees which ----------------------------------------------------------------------------------
 
-    /** The list, {@code total}, the detail and {@link ReportAccess#canSee} agree for every combination. */
+    /** Rows and total of the list and the detail say what {@link ReportAccess#canSee} says, for every combination. */
     @ParameterizedTest
     @EnumSource(Role.class)
     void listAndDetailShowTheSameReports(Role role) throws Exception {
         String prefix = uniqueName();
         long readerId = insertUser(role);
         long otherId = insertUser(Role.EDITOR);
+        long somebodyElse = insertUser(role);
         Dataset dataset = openDataset();
         ApiClient reader = loginAs(readerId);
         List<Long> visible = new ArrayList<>();
-        int n = 0;
-        for (long owner : List.of(readerId, otherId)) {
-            for (ReportVisibility visibility : ReportVisibility.values()) {
-                long id = createReport(prefix + n++, dataset, owner);
-                setVisibility(id, visibility);
-                if (ReportAccess.canSee(new CurrentUser(readerId, role), visibility, owner)) {
-                    visible.add(id);
-                    assertThat(json(reader.send(get(id)), 200).get("visibility").asString())
-                            .isEqualTo(visibility.name());
-                } else {
-                    JsonNode error = assertError(reader.send(get(id)), 403, "REPORT_NOT_PUBLISHED");
-                    assertThat(error.get("message").asString()).isEqualTo("这份报表还没有发布，只有所有者和管理员能看");
-                    assertThat(error.has("details")).isFalse();
-                }
+        // Two digits, they are sorted by name below.
+        int n = 10;
+        for (VisibilityCase c : VisibilityCase.of(role)) {
+            long id = createReport(prefix + n++, dataset, c.owner() ? readerId : otherId);
+            setVisibility(id, c.visibility());
+            // Always somebody on the list, who must not count for the reader.
+            insertVisibleUsers(id, somebodyElse);
+            if (c.onList()) {
+                insertVisibleUsers(id, readerId);
+            }
+            if (c.visible()) {
+                visible.add(id);
+                assertThat(json(reader.send(get(id)), 200).get("visibility").asString())
+                        .isEqualTo(c.visibility().name());
+            } else {
+                JsonNode error = assertError(reader.send(get(id)), 403, "RESOURCE_NOT_VISIBLE");
+                assertThat(error.get("message").asString()).isEqualTo("你没有权限查看这份报表");
+                assertThat(error.has("details")).isFalse();
             }
         }
         assertThat(visible).hasSize(switch (role) {
-            case ADMIN -> 6;
-            case EDITOR -> 4;
-            case VIEWER -> 2;
+            case ADMIN -> 12;
+            case EDITOR -> 9;
+            case VIEWER -> 6;
         });
 
         JsonNode page = json(reader.send(request("/api/reports?sort=name,asc&q=" + prefix).GET()), 200);
@@ -747,6 +875,15 @@ class ReportIT extends ReportHttp {
         for (String key : SUMMARY_KEYS) {
             assertThat(detail.get(key)).as("summary vs detail field %s", key).isEqualTo(page.at("/items/0").get(key));
         }
+        // How many are on the list: only for whoever may change it, and only while it counts.
+        for (JsonNode item : page.get("items")) {
+            boolean counted = item.get("visibility").asString().equals("SPECIFIC_USERS")
+                    && (role == Role.ADMIN || (role == Role.EDITOR && item.get("ownerId").asLong() == readerId));
+            Integer count = counted ? visibleUsersOf(item.get("id").asLong()).size() : null;
+            assertVisibility(item, item.get("visibility").asString(), count);
+            assertVisibility(json(reader.send(get(item.get("id").asLong())), 200), item.get("visibility").asString(),
+                    count);
+        }
 
         JsonNode second = json(reader.send(request("/api/reports?sort=name,desc&size=1&page=2&q=" + prefix).GET()), 200);
         assertThat(ids(second)).containsExactly(visible.get(visible.size() - 2));
@@ -757,49 +894,7 @@ class ReportIT extends ReportHttp {
         assertThat(ids(all)).containsAll(visible);
         assertThat(all.get("items").valueStream()).allSatisfy(item -> assertThat(ReportAccess.canSee(
                 new CurrentUser(readerId, role), ReportVisibility.valueOf(item.get("visibility").asString()),
-                item.get("ownerId").asLong())).isTrue());
-    }
-
-    /**
-     * Until the list decides (#641) a report for specific users is closed to everybody but its owner and ADMINs, also
-     * to those on the list: every endpoint, and the list with its {@code total}.
-     */
-    @ParameterizedTest
-    @EnumSource(value = Role.class, names = {"EDITOR", "VIEWER"})
-    void aReportForSpecificUsersIsClosedToEverybodyElse(Role role) throws Exception {
-        String name = uniqueName();
-        long ownerId = insertUser(Role.EDITOR);
-        long readerId = insertUser(role);
-        Dataset dataset = openDataset();
-        long report = createReport(name, dataset, ownerId);
-        setVisibility(report, ReportVisibility.SPECIFIC_USERS);
-        ApiClient reader = loginAs(readerId);
-
-        for (boolean listed : List.of(false, true)) {
-            if (listed) {
-                insertVisibleUsers(report, readerId);
-            }
-            String path = "/api/reports/" + report;
-            for (HttpRequest.Builder request : List.of(get(report), request(path + "/render").POST(body(Map.of())),
-                    request(path + "/export").POST(body(Map.of())), request(path + "/parameters/p1/values").GET())) {
-                JsonNode error = assertRefused(reader, request, 403, "REPORT_NOT_PUBLISHED");
-                assertThat(error.toString()).doesNotContain(PREFIX);
-            }
-            for (HttpRequest.Builder request : List.of(getTemplate(report),
-                    update(report, uniqueName(), template(dataset), 0), delete(report), publishReport(report, 0),
-                    unpublishReport(report, 0))) {
-                assertRefused(reader, request, 403, role == Role.VIEWER ? "FORBIDDEN" : "REPORT_NOT_PUBLISHED");
-            }
-            JsonNode page = json(reader.send(request("/api/reports?q=" + name).GET()), 200);
-            assertThat(page.get("items")).isEmpty();
-            assertThat(page.get("total").asInt()).isZero();
-        }
-
-        for (ApiClient manager : List.of(loginAs(ownerId), admin)) {
-            json(manager.send(get(report)), 200);
-            json(manager.send(getTemplate(report)), 200);
-            assertThat(ids(json(manager.send(request("/api/reports?q=" + name).GET()), 200))).containsExactly(report);
-        }
+                item.get("ownerId").asLong(), visibleUsersOf(item.get("id").asLong()).contains(readerId))).isTrue());
     }
 
     /**
@@ -887,37 +982,50 @@ class ReportIT extends ReportHttp {
 
     /** From the next request of the same session on. */
     @Test
-    void anOwnerWhoBecomesAViewerLosesTheirUnpublishedReports() throws Exception {
+    void anOwnerWhoBecomesAViewerKeepsOnlyWhatIsOpenToThem() throws Exception {
         long ownerId = insertUser(Role.EDITOR);
         String prefix = uniqueName();
         Dataset dataset = openDataset();
         long unpublished = createReport(prefix + "a", dataset, ownerId);
         long published = createReport(prefix + "b", dataset, ownerId);
         publish(published);
+        long specific = createReport(prefix + "c", dataset, ownerId);
+        setVisibility(specific, ReportVisibility.SPECIFIC_USERS);
         ApiClient owner = loginAs(ownerId);
         json(owner.send(getTemplate(unpublished)), 200);
 
         jdbc.sql("UPDATE app_user SET role = 'VIEWER' WHERE id = ?").param(ownerId).update();
 
-        assertError(owner.send(get(unpublished)), 403, "REPORT_NOT_PUBLISHED");
+        assertError(owner.send(get(unpublished)), 403, "RESOURCE_NOT_VISIBLE");
         json(owner.send(get(published)), 200);
         JsonNode page = json(owner.send(request("/api/reports?q=" + prefix).GET()), 200);
         assertThat(ids(page)).containsExactly(published);
         assertThat(page.get("total").asInt()).isOne();
-        for (long report : List.of(unpublished, published)) {
+        assertError(owner.send(get(specific)), 403, "RESOURCE_NOT_VISIBLE");
+        // An ADMIN puts them on the list of their own report: they may look at it again, nothing else.
+        json(admin.send(saveVisibility(specific, ReportVisibility.SPECIFIC_USERS, List.of(ownerId), 0)), 200);
+        assertVisibility(json(owner.send(get(specific)), 200), "SPECIFIC_USERS", null);
+        assertThat(ids(json(owner.send(request("/api/reports?sort=name,asc&q=" + prefix).GET()), 200)))
+                .containsExactly(published, specific);
+        for (long report : List.of(unpublished, published, specific)) {
             for (HttpRequest.Builder request : List.of(getTemplate(report),
                     update(report, uniqueName(), template(dataset), 0), delete(report),
-                    publishReport(report, 0), unpublishReport(report, 0))) {
+                    publishReport(report, 0), unpublishReport(report, 0), getVisibility(report),
+                    saveVisibility(report, ReportVisibility.UNPUBLISHED, List.of(), 0))) {
                 assertRefused(owner, request, 403, "FORBIDDEN");
             }
         }
+
+        jdbc.sql("UPDATE app_user SET role = 'EDITOR' WHERE id = ?").param(ownerId).update();
+        json(owner.send(getTemplate(unpublished)), 200);
+        assertVisibility(json(owner.send(get(specific)), 200), "SPECIFIC_USERS", 1);
     }
 
     // ---- who may do what ----------------------------------------------------------------------------------
 
-    /** PRD §2.3, cases 1 to 5, for the writes, publish/unpublish, and reading the template. */
+    /** PRD §2.3, cases 1 to 5, for the writes, the visibility, and reading the template. */
     @ParameterizedTest
-    @CsvSource({"PUT", "DELETE", "GET", "PUBLISH", "UNPUBLISH"})
+    @CsvSource({"PUT", "DELETE", "GET", "PUBLISH", "UNPUBLISH", "GET_VISIBILITY", "PUT_VISIBILITY"})
     void onlyTheOwnerAndAdministrators(String method) throws Exception {
         Dataset dataset = openDataset();
         long ownerId = insertUser(Role.EDITOR);
@@ -927,23 +1035,27 @@ class ReportIT extends ReportHttp {
             case "DELETE" -> delete(id);
             case "PUBLISH" -> publishReport(id, 0);
             case "UNPUBLISH" -> unpublishReport(id, 0);
+            case "GET_VISIBILITY" -> getVisibility(id);
+            case "PUT_VISIBILITY" -> saveVisibility(id, ReportVisibility.SPECIFIC_USERS, List.of(), 0);
             default -> getTemplate(id);
         };
         ApiClient viewer = loginAs(insertUser(Role.VIEWER));
         ApiClient otherEditor = loginAs(insertUser(Role.EDITOR));
 
         assertRefused(new ApiClient(port).withCsrf(), request, 401, "UNAUTHENTICATED");
-        if (!method.equals("GET")) {
+        if (!method.startsWith("GET")) {
             assertRefused(new ApiClient(port), request, 403, "CSRF_INVALID");
         }
         assertRefused(viewer, request, 403, "FORBIDDEN");
-        assertRefused(otherEditor, request, 403, "REPORT_NOT_PUBLISHED");
+        assertRefused(otherEditor, request, 403, "RESOURCE_NOT_VISIBLE");
         publish(id);
         assertRefused(viewer, request, 403, "FORBIDDEN");
         assertRefused(otherEditor, request, 403, "FORBIDDEN");
         assertRefused(otherEditor, switch (method) {
             case "PUBLISH" -> publishReport(MISSING, 0);
             case "UNPUBLISH" -> unpublishReport(MISSING, 0);
+            case "GET_VISIBILITY" -> getVisibility(MISSING);
+            case "PUT_VISIBILITY" -> saveVisibility(MISSING, ReportVisibility.SPECIFIC_USERS, List.of(), 0);
             default -> update(MISSING, uniqueName(), template(dataset), 0);
         }, 404, "NOT_FOUND");
 
@@ -954,9 +1066,11 @@ class ReportIT extends ReportHttp {
             case "DELETE" -> delete(another);
             case "PUBLISH" -> publishReport(another, 0);
             case "UNPUBLISH" -> unpublishReport(another, 0);
+            case "GET_VISIBILITY" -> getVisibility(another);
+            case "PUT_VISIBILITY" -> saveVisibility(another, ReportVisibility.SPECIFIC_USERS, List.of(), 0);
             default -> getTemplate(another);
         }).statusCode()).isIn(200, 204);
-        if (method.equals("PUT") || method.equals("PUBLISH") || method.equals("UNPUBLISH")) {
+        if (!method.equals("DELETE")) {
             assertThat(jdbc.sql("SELECT owner_id FROM report WHERE id = ?").param(another).query(Long.class).single())
                     .isEqualTo(ownerId);
         }
