@@ -271,7 +271,9 @@ describe('PublishedContent: who sees it (#644, US-98)', () => {
     const w = await mountContent()
     const text = w.text()
     expect(text).toContain('按各自的“可见范围”开放')
-    expect(text).toContain('可见范围内的用户都能看到筛选器字段的全部取值（前提是仪表盘上有其可查看的相关图表）')
+    expect(text).toContain(
+      '可见范围内的用户都能看到筛选器字段的全部取值（前提是仪表盘上有其可查看的相关图表），并能按筛选器和联动字段任意切分可查看图表的数据。这些取值不受图表自身条件限制；可见范围内的用户包括没有该数据源使用授权的人。已停用的联动',
+    )
     expect(text).toContain('已发布的，可见范围内的用户都能看数据')
     expect(text.match(/所有登录用户/g)).toHaveLength(1)
     w.unmount()

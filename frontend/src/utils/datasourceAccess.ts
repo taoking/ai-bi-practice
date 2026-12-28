@@ -42,8 +42,12 @@ export const CHART_PUBLISH_NOTICE = '保存后，可见范围内的用户都能�
 export const DASHBOARD_RISK_NOTICE =
   '可见范围内的用户都能看到筛选器字段的全部取值（前提是仪表盘上有其可查看的相关图表），并能按筛选器和联动字段任意切分可查看图表的数据。'
 
+/** Follows it wherever the text is not limited to the one of R-10 §8.1 (CR-007 §3.1). */
+export const DASHBOARD_RISK_DETAIL =
+  '这些取值不受图表自身条件限制；可见范围内的用户包括没有该数据源使用授权的人。'
+
 /** Fixed notice where a dashboard with filters or cross filters is saved (CR-007 §3.1). */
-export const DASHBOARD_PUBLISH_NOTICE = `保存后，${DASHBOARD_RISK_NOTICE}`
+export const DASHBOARD_PUBLISH_NOTICE = `保存后，${DASHBOARD_RISK_NOTICE}${DASHBOARD_RISK_DETAIL}`
 
 /** The user may not use the datasource. Pages say so in place instead of a toast (架构 §3.6). */
 export function isNotGranted(e: unknown): boolean {

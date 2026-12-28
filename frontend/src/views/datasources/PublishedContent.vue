@@ -18,7 +18,7 @@ import { chartTypes } from '../../charts/index'
 import ResourceList from '../../components/common/ResourceList.vue'
 import { useList, type UseList } from '../../composables/useList'
 import { EMPTY_CELL, formatDateTime } from '../../utils/format'
-import { DASHBOARD_RISK_NOTICE } from '../../utils/datasourceAccess'
+import { DASHBOARD_RISK_DETAIL, DASHBOARD_RISK_NOTICE } from '../../utils/datasourceAccess'
 import { visibilityLabel } from '../../utils/visibility'
 
 const props = defineProps<{ datasourceId: Id }>()
@@ -240,7 +240,7 @@ function openReport(id: Id): void {
         仪表盘筛选器和联动
       </h4>
       <p class="published-content__text">
-        {{ DASHBOARD_RISK_NOTICE }}已停用的联动可能自动恢复，也列在这里。
+        {{ DASHBOARD_RISK_NOTICE }}{{ DASHBOARD_RISK_DETAIL }}已停用的联动可能自动恢复，也列在这里。
       </p>
       <el-alert
         v-if="dashboards.failed.value"

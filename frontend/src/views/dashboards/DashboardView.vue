@@ -131,6 +131,8 @@ const saving = ref(false)
 const deleting = ref(false)
 const isEditing = ref(false)
 const notVisible = shallowRef<ApiError | null>(null)
+/** The page became `notVisible` while there were unsaved changes. Only shown, and set, together with it. */
+const draftDiscarded = ref(false)
 const saveError = ref<string | null>(null)
 /** What the backend refused in the last save, one line per filter or chart. Kept while it is being fixed. */
 const refusedItems = ref<string[]>([])
@@ -492,12 +494,12 @@ async function handleAppendNewChart(loaded: Dashboard, chartId: Id): Promise<voi
   }
   try {
     const saved = await updateDashboard(loaded.id, body)
-    if (disposed || props.dashboardId !== loaded.id) return
+    if (!acceptsSave(loaded.id, true)) return
     cancelStaleFilterReload()
     applyDashboard(saved)
     ElMessage.success('已创建图表并添加到仪表盘')
   } catch (e) {
-    if (disposed || props.dashboardId !== loaded.id) return
+    if (!acceptsSave(loaded.id, false)) return
     if (isApiError(e) && e.code === 'VERSION_CONFLICT') {
       // Keep the appended item in the unsaved draft and let ConflictDialog guide recovery.
       handleApiError(e)
@@ -508,7 +510,7 @@ async function handleAppendNewChart(loaded: Dashboard, chartId: Id): Promise<voi
       return
     }
     const kept = showSaveError(e, body) && (await keepRefusedChart(chartId))
-    if (kept || disposed || props.dashboardId !== loaded.id) return
+    if (kept || !acceptsSave(loaded.id, false)) return
     if (refusedItems.value.length > 0) {
       // The list goes by the draft, which loses the chart: say once why it was not added.
       showErrorToast({
@@ -556,8 +558,18 @@ function reset(): void {
 
 /** The dashboard itself is not visible (any more). */
 function showNotVisible(e: ApiError): void {
+  const discarded = isDirty.value
   reset()
   notVisible.value = e
+  draftDiscarded.value = discarded
+}
+
+/** Whether the answer to a save still belongs on the page, which may have been left or become `notVisible` meanwhile. */
+function acceptsSave(id: Id, saved: boolean): boolean {
+  if (disposed || props.dashboardId !== id) return false
+  if (dashboard.value) return true
+  if (saved) draftDiscarded.value = false
+  return false
 }
 
 async function load(options: { resetFilterValues?: boolean; bumpRefresh?: boolean } = {}): Promise<void> {
@@ -786,7 +798,7 @@ async function save(): Promise<void> {
   }
   try {
     const saved = await updateDashboard(current.id, body)
-    if (disposed || props.dashboardId !== current.id) return
+    if (!acceptsSave(current.id, true)) return
     cancelStaleFilterReload()
     cancelAccessCheck()
     isEditing.value = false
@@ -795,7 +807,7 @@ async function save(): Promise<void> {
     await stripEditQuery()
     ElMessage.success('已保存')
   } catch (e) {
-    if (disposed || props.dashboardId !== current.id) return
+    if (!acceptsSave(current.id, false)) return
     if (isResourceNotVisible(e)) {
       showNotVisible(e)
       return
@@ -821,6 +833,8 @@ async function removeDashboard(): Promise<void> {
     if (here()) void unsavedGuard.runWithoutGuard(() => router.push(LIST_ROUTE))
   } catch (e) {
     if (here() && isResourceNotVisible(e)) showNotVisible(e)
+    // Says so already.
+    else if (isResourceNotVisible(e) && notVisible.value && props.dashboardId === current.id) return
     else if (explainDashboardDeleteError(e) === 'gone' && here()) {
       void unsavedGuard.runWithoutGuard(() => router.push(LIST_ROUTE))
     }
@@ -1210,7 +1224,15 @@ function openChartDetail(chartId: Id): void {
       resource-name="仪表盘"
       :error="notVisible"
       @back="backToList"
-    />
+    >
+      <p
+        v-if="draftDiscarded"
+        class="dashboard-view__discarded"
+        data-test="draft-discarded"
+      >
+        你未保存的修改已丢弃。
+      </p>
+    </resource-not-visible>
 
     <template v-else-if="dashboard">
       <div
@@ -1545,6 +1567,10 @@ function openChartDetail(chartId: Id): void {
 .dashboard-view__refused {
   margin: 4px 0 0;
   padding-left: 18px;
+}
+
+.dashboard-view__discarded {
+  margin: 4px 0 0;
 }
 
 .dashboard-view__loading {

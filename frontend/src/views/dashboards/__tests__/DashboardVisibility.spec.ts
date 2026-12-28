@@ -16,6 +16,7 @@ import {
   FilterBar,
   FilterConfigDialog,
 } from '../../../components/dashboard'
+import ViewSqlDialog from '../../../components/chart/ViewSqlDialog.vue'
 import { returnWithChart } from '../../../router/chartReturn'
 import { useAuthStore } from '../../../stores/auth'
 import { chartPage, savedBarChart } from '../../../test/fixtures/charts'
@@ -282,6 +283,52 @@ describe('DashboardView: access to a chart taken away while the page is open', (
     expect(find('restricted-chart-7').exists()).toBe(true)
     expect(cards()).toEqual([8, 9])
   })
+
+  it.each([
+    ['answered', () => Promise.resolve(without([7]))],
+    ['failed', () => Promise.reject(new ApiError(500, { code: 'INTERNAL_ERROR', message: 'boom' }))],
+  ])('given back: "刷新" shows the card again, after the read that %s', async (_name, answer) => {
+    await mountView()
+    await revokeChart7(answer())
+    expect(find('restricted-chart-7').exists()).toBe(true)
+    api.getDashboardChartData.mockResolvedValue(barRegionAmount)
+    api.getDashboard.mockResolvedValue(salesDashboard)
+    await click('refresh-all')
+    expect(find('restricted-chart-7').exists()).toBe(false)
+    expect(cards()).toEqual([7, 8, 9])
+  })
+
+  it('does not hide the chart on another dashboard, where it may be seen, once something is refused there', async () => {
+    await mountView()
+    await revokeChart7(new Promise(() => {}))
+    const second = { ...salesDashboard, id: 20 }
+    api.getDashboardChartData.mockResolvedValue(barRegionAmount)
+    api.getDashboard.mockResolvedValue(second)
+    await wrapper.setProps({ dashboardId: 20 })
+    await flushPromises()
+    expect(cards()).toEqual([7, 8, 9])
+    refuseData(8)
+    api.getDashboard.mockResolvedValue(without([8], second))
+    await click('card-refresh-8')
+    expect(cards()).toEqual([7, 9])
+  })
+
+  it('the dashboard was changed meanwhile: the other cards are read again', async () => {
+    await mountView()
+    await revokeChart7({ ...without([7]), version: salesDashboard.version + 1 })
+    expect(requested()).toEqual([7, 8, 9])
+  })
+
+  it('the SQL of another chart stays open', async () => {
+    await mountView()
+    await click('card-view-sql-8')
+    const sql = () => document.body.querySelector('[data-test="view-sql-close"]')
+    expect(sql()).not.toBeNull()
+    await revokeChart7()
+    expect(find('restricted-chart-7').exists()).toBe(true)
+    expect(sql()).not.toBeNull()
+    expect(wrapper.getComponent(ViewSqlDialog).props('request')).toMatchObject({ chartId: 8 })
+  })
 })
 
 describe('DashboardView: the whole dashboard is not visible', () => {
@@ -333,8 +380,23 @@ describe('DashboardView: the whole dashboard is not visible', () => {
     api.updateDashboard.mockRejectedValue(pageRefused)
     await click('save-dashboard')
     expectRefusedPage()
+    expect(find('draft-discarded').text()).toBe('你未保存的修改已丢弃。')
     await click('back')
     expect(ui.push).toHaveBeenCalledWith('/dashboards')
+  })
+
+  it.each([['with', true], ['without', false]])('found out by a card while editing, %s unsaved changes: says when they are gone', async (_name, changed) => {
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    if (changed) await find('edit-name-input').setValue('改名')
+    await revokeChart7(Promise.reject(pageRefused))
+    expectRefusedPage()
+    expect(find('draft-discarded').exists()).toBe(changed)
+    // It is about this dashboard only.
+    api.getDashboard.mockRejectedValue(pageRefused)
+    await wrapper.setProps({ dashboardId: 20 })
+    await flushPromises()
+    expectRefusedPage()
+    expect(find('draft-discarded').exists()).toBe(false)
   })
 
   it('found out by deleting', async () => {
@@ -343,6 +405,114 @@ describe('DashboardView: the whole dashboard is not visible', () => {
     await click('delete-dashboard')
     expectRefusedPage()
     expect(ui.push).not.toHaveBeenCalled()
+  })
+
+  describe('before the answer to something sent earlier', () => {
+    const failures = [
+      ['a conflict', new ApiError(409, { code: 'VERSION_CONFLICT', message: 'x' })],
+      ['not found', new ApiError(404, { code: 'NOT_FOUND', message: 'x' })],
+      ['not visible', pageRefused],
+    ] as const
+
+    async function saveThenRefuse() {
+      const late = deferred<Dashboard>()
+      api.updateDashboard.mockReturnValue(late.promise)
+      await mountView(currentUsers.EDITOR, { mode: 'edit' })
+      await find('edit-name-input').setValue('改名')
+      await click('save-dashboard')
+      await revokeChart7(Promise.reject(pageRefused))
+      expectRefusedPage()
+      return late
+    }
+
+    it('saved: the page stays as it is, and does not say that the changes are gone', async () => {
+      const late = await saveThenRefuse()
+      late.resolve({ ...salesDashboard, name: '改名', version: 5 })
+      await flushPromises()
+      expectRefusedPage()
+      expect(find('set-visibility').exists()).toBe(false)
+      expect(ui.success).not.toHaveBeenCalled()
+      expect(find('draft-discarded').exists()).toBe(false)
+      await click('not-visible-back')
+      expect(ui.push).toHaveBeenCalledWith('/dashboards')
+    })
+
+    it.each(failures)('not saved, %s: the changes are gone, nothing else happens', async (_name, error) => {
+      const late = await saveThenRefuse()
+      late.reject(error)
+      await flushPromises()
+      expectRefusedPage()
+      expect(find('draft-discarded').exists()).toBe(true)
+      expect(ui.replace).not.toHaveBeenCalled()
+    })
+
+    async function append() {
+      const late = deferred<Dashboard>()
+      api.updateDashboard.mockReturnValue(late.promise)
+      const replace = async ({ state }: { state: unknown }) => {
+        history.replaceState(state, '')
+        await mountView(currentUsers.EDITOR, { mode: 'edit' })
+      }
+      await returnWithChart({ replace } as unknown as Router, 10, 30)
+      expect(api.updateDashboard).toHaveBeenCalledTimes(1)
+      return late
+    }
+
+    async function appendThenRefuse() {
+      const late = await append()
+      await revokeChart7(Promise.reject(pageRefused))
+      expectRefusedPage()
+      return late
+    }
+
+    it('a new chart added: the page stays as it is', async () => {
+      const late = await appendThenRefuse()
+      late.resolve({ ...salesDashboard, version: 5 })
+      await flushPromises()
+      expectRefusedPage()
+      expect(ui.success).not.toHaveBeenCalled()
+      expect(find('draft-discarded').exists()).toBe(false)
+    })
+
+    it.each(failures)('a new chart not added, %s: nothing else happens', async (_name, error) => {
+      const late = await appendThenRefuse()
+      late.reject(error)
+      await flushPromises()
+      expectRefusedPage()
+      expect(find('draft-discarded').exists()).toBe(true)
+    })
+
+    it('a new chart refused, while the page asks whether it can stay in the draft: nothing else happens', async () => {
+      const late = await append()
+      const chart = deferred<never>()
+      api.getChart.mockImplementation((id: number) => (id === 30 ? chart.promise : Promise.resolve({ ...savedBarChart, id })))
+      ui.handleApiError.mockImplementationOnce((e: ApiError, options) => options.onFieldErrors(fieldErrorMap(e.fieldErrors), e))
+      late.reject(new ApiError(400, {
+        code: 'VALIDATION_FAILED', message: 'x', fieldErrors: [{ field: 'layout[3].chartId', code: 'NOT_VISIBLE', message: 'x' }],
+      }))
+      await flushPromises()
+      expect(api.getChart).toHaveBeenLastCalledWith(30)
+      ui.handleApiError.mockClear()
+      await revokeChart7(Promise.reject(pageRefused))
+      chart.reject(chartRefused)
+      await flushPromises()
+      expectRefusedPage()
+      expect(find('draft-discarded').exists()).toBe(true)
+    })
+
+    it.each([['deleted', null], ['refused in the same way', pageRefused]])('deleting, %s: the page stays, only success is told', async (_name, error) => {
+      await mountView()
+      const late = deferred<undefined>()
+      api.deleteDashboard.mockReturnValue(late.promise)
+      await click('delete-dashboard')
+      await revokeChart7(Promise.reject(pageRefused))
+      if (error) late.reject(error)
+      else late.resolve(undefined)
+      await flushPromises()
+      expectRefusedPage()
+      expect(ui.push).not.toHaveBeenCalled()
+      expect(ui.success.mock.calls).toEqual(error ? [] : [['已删除「销售总览」']])
+    })
   })
 
   it('goes when another dashboard is opened', async () => {
