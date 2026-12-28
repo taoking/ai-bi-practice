@@ -73,7 +73,8 @@ class DatasourceAccessCoverageIT {
             "DELETE /api/charts/{id}",
             "DELETE /api/dashboards/{id}",
             "DELETE /api/reports/{id}",
-            "POST /api/reports/{id}/unpublish");
+            "POST /api/reports/{id}/unpublish",
+            "GET /api/reports/{id}/visibility");
 
     /** 403 {@code FORBIDDEN} for every EDITOR, tested with the roles of each module. */
     private static final Set<String> ADMIN_ONLY = Set.of(
@@ -109,9 +110,7 @@ class DatasourceAccessCoverageIT {
             "GET /api/charts/{id}/visibility", new NotYet(Access.NONE, "#640"),
             "PUT /api/charts/{id}/visibility", new NotYet(Access.REQUIRED_FOR_EXPAND, "#640"),
             "GET /api/dashboards/{id}/visibility", new NotYet(Access.NONE, "#639"),
-            "PUT /api/dashboards/{id}/visibility", new NotYet(Access.REQUIRED_FOR_EXPAND, "#639"),
-            "GET /api/reports/{id}/visibility", new NotYet(Access.NONE, "#641"),
-            "PUT /api/reports/{id}/visibility", new NotYet(Access.REQUIRED_FOR_EXPAND, "#641"));
+            "PUT /api/dashboards/{id}/visibility", new NotYet(Access.REQUIRED_FOR_EXPAND, "#639"));
 
     /** Not API operations and not in openapi.yaml, and why. */
     private static final Map<String, String> EXEMPT = Map.of(
@@ -229,6 +228,11 @@ class DatasourceAccessCoverageIT {
                 test -> Sample.get("", test.own("report", test.createReport()))),
         PUBLISH_REPORT("POST /api/reports/{id}/publish", Access.REQUIRED,
                 test -> Sample.with(Map.of("version", 0), test.own("report", test.createReport()))),
+
+        /** To nobody, which publishes the draft all the same. Narrowing is in {@link #narrowingNeedsNoGrant}. */
+        UPDATE_REPORT_VISIBILITY("PUT /api/reports/{id}/visibility", Access.REQUIRED_FOR_EXPAND,
+                test -> Sample.with(Map.of("visibility", "SPECIFIC_USERS", "userIds", List.of(), "version", 0),
+                        test.own("report", test.createReport()))),
 
         RENDER_REPORT("POST /api/reports/{id}/render", Access.REQUIRED_UNLESS_PUBLISHED,
                 test -> Sample.with(Map.of(), test.own("report", test.createQueriedReport())),
@@ -443,6 +447,20 @@ class DatasourceAccessCoverageIT {
                     "handled above or registered only, no request to send");
         }
         assertThat(with.statusCode()).as("with a grant: " + with.body()).isBetween(200, 204);
+    }
+
+    /** {@code REQUIRED_FOR_EXPAND}: the other half, for the endpoint of reports. */
+    @Test
+    void narrowingNeedsNoGrant() throws Exception {
+        createDatasourceAndDataset();
+        long report = own("report", createReport());
+        jdbc.sql("UPDATE report SET visibility = 'ALL_USERS' WHERE id = ?").param(report).update();
+        int version = 0;
+        for (String visibility : List.of("SPECIFIC_USERS", "SPECIFIC_USERS", "UNPUBLISHED")) {
+            HttpResponse<String> response = send(editor, Checked.UPDATE_REPORT_VISIBILITY.endpoint, Sample.with(
+                    Map.of("visibility", visibility, "userIds", List.of(), "version", version++), report));
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        }
     }
 
     private static JsonNode withoutGeneratedAt(String body) {

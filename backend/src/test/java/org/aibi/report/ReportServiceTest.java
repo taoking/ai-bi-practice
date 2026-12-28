@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -894,11 +895,11 @@ class ReportServiceTest {
 
     @Test
     void publishAndUnpublishCheckVisibilityBeforeOwnership() {
-        // UNPUBLISHED report: non-owner EDITOR -> 403 REPORT_NOT_PUBLISHED.
+        // UNPUBLISHED report: non-owner EDITOR -> 403 RESOURCE_NOT_VISIBLE.
         assertThat(refused(() -> service.publish(1L, new ReportRequests.VisibilityAction(3L), OTHER_EDITOR)).code())
-                .isEqualTo(ErrorCode.REPORT_NOT_PUBLISHED);
+                .isEqualTo(ErrorCode.RESOURCE_NOT_VISIBLE);
         assertThat(refused(() -> service.unpublish(1L, new ReportRequests.VisibilityAction(3L), OTHER_EDITOR)).code())
-                .isEqualTo(ErrorCode.REPORT_NOT_PUBLISHED);
+                .isEqualTo(ErrorCode.RESOURCE_NOT_VISIBLE);
 
         // ALL_USERS report: non-owner EDITOR -> 403 FORBIDDEN (owner check).
         when(repository.findById(1L)).thenReturn(Optional.of(new Report(1L, "Before", null,
@@ -930,9 +931,9 @@ class ReportServiceTest {
         when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of(NEW_DATASET));
         when(queryService.listFieldValues(any(), any())).thenReturn(new FieldValues(List.of("上海", "杭州"), false));
 
-        // 1. Unpublished: non-owner EDITOR -> 403 REPORT_NOT_PUBLISHED
+        // 1. Unpublished: non-owner EDITOR -> 403 RESOURCE_NOT_VISIBLE
         assertThat(refused(() -> service.listParameterValues(1L, "p-city", null, OTHER_EDITOR)).code())
-                .isEqualTo(ErrorCode.REPORT_NOT_PUBLISHED);
+                .isEqualTo(ErrorCode.RESOURCE_NOT_VISIBLE);
 
         // 2. Unpublished: owner with grant -> REPORT_PREVIEW, genericErrors = false
         FieldValues values = service.listParameterValues(1L, "p-city", "海", OWNER);
@@ -1018,6 +1019,51 @@ class ReportServiceTest {
         verify(queryService).listFieldValues(
                 eq(FieldValuesQuery.reportParameter(QueryEntry.REPORT_PARAMETER_VALUES, NEW_DATASET, 10L, null, true)),
                 eq(QueryContext.ofReport(OWNER.id(), Role.EDITOR, QueryEntry.REPORT_PARAMETER_VALUES, 1L)));
+        verify(datasets, never()).requireUsable(any(), anyLong());
+    }
+
+    /**
+     * 按人可见范围设计 §3.3: whether the reader is on the list is read with the report, in one snapshot. Somebody on it needs
+     * no grant and sees no details; everybody else gets nothing, without a query.
+     */
+    @ParameterizedTest
+    @EnumSource(value = Role.class, names = {"EDITOR", "VIEWER"})
+    void aReaderOnTheListGetsTheResultsWithoutAGrant(Role role) {
+        CurrentUser reader = new CurrentUser(9, role);
+        stubReportOfOwnerWithoutGrant(ReportVisibility.SPECIFIC_USERS);
+        List<Runnable> outlets = List.of(() -> service.render(1L, null, reader), () -> service.export(1L, null, reader),
+                () -> service.listParameterValues(1L, "p-city", null, reader));
+
+        for (Runnable outlet : outlets) {
+            assertThat(refused(outlet).code()).isEqualTo(ErrorCode.RESOURCE_NOT_VISIBLE);
+        }
+        verifyNoInteractions(datasets, audit);
+        verify(queryService, never()).runReport(any(ReportSourcesQuery.class), any());
+        verify(queryService, never()).listFieldValues(any(), any());
+
+        when(queries.isOnVisibilityList(1, reader.id())).thenReturn(true);
+        clearInvocations(transactionManager, repository, queries);
+        outlets.forEach(Runnable::run);
+
+        ArgumentCaptor<TransactionDefinition> definition = ArgumentCaptor.forClass(TransactionDefinition.class);
+        InOrder order = inOrder(transactionManager, repository, queries, queryService);
+        order.verify(transactionManager).getTransaction(definition.capture());
+        order.verify(repository).findById(1L);
+        order.verify(queries).findDatasetIds(1L);
+        order.verify(queries).isOnVisibilityList(1, reader.id());
+        order.verify(transactionManager).commit(any());
+        order.verify(queryService).runReport(any(ReportSourcesQuery.class), any());
+        assertThat(definition.getValue().isReadOnly()).isTrue();
+        assertThat(definition.getValue().getIsolationLevel())
+                .isEqualTo(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        ArgumentCaptor<ReportSourcesQuery> query = ArgumentCaptor.forClass(ReportSourcesQuery.class);
+        for (QueryEntry entry : List.of(QueryEntry.REPORT_DATA, QueryEntry.REPORT_EXPORT)) {
+            verify(queryService).runReport(query.capture(), eq(QueryContext.ofReport(reader.id(), role, entry, 1L)));
+            assertThat(onlyQuery(query).genericErrors()).isTrue();
+        }
+        verify(queryService).listFieldValues(
+                eq(FieldValuesQuery.reportParameter(QueryEntry.REPORT_PARAMETER_VALUES, NEW_DATASET, 10L, null, true)),
+                eq(QueryContext.ofReport(reader.id(), role, QueryEntry.REPORT_PARAMETER_VALUES, 1L)));
         verify(datasets, never()).requireUsable(any(), anyLong());
     }
 

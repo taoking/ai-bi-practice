@@ -2,7 +2,7 @@ package org.aibi.report;
 
 /**
  * openapi {@code ReportVisibility}. {@link ReportAccess} alone decides who may see a report, never compare it elsewhere
- * for that (架构 §2.15.2).
+ * for that (架构 §2.18.1).
  */
 public enum ReportVisibility {
     /** Only the owner and ADMINs. */

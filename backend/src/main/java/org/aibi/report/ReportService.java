@@ -65,7 +65,9 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Reports: list, detail, template, create, update, delete (PRD US-96, US-97, 架构 §2.15). Roles are enforced on the
  * controller. For one report the checks here are, in this order: it exists (404), {@link ReportAccess} (403
- * {@code REPORT_NOT_PUBLISHED}), the owner (403), the grants for its datasets (403), its version (409), the template.
+ * {@code RESOURCE_NOT_VISIBLE}), the owner (403), the grants for its datasets (403), its version (409), the template.
+ *
+ * <p>Who may see a report besides the two shortcuts here: {@link ReportVisibilityService}.
  *
  * <p>A template is checked outside the transaction that saves it; that one writes {@code report} first, then the
  * derived tables and the audit row (数据模型 §1.1, 架构 §2.13.2).
@@ -147,22 +149,25 @@ public class ReportService {
         return page.map(row -> ReportResponse.Summary.from(row, owners.get(row.ownerId()), userCounts.get(row.id())));
     }
 
-    /** openapi {@code getReport}: needs no grant, an owner without one can still find what to delete. */
-    @Transactional(readOnly = true)
+    /**
+     * openapi {@code getReport}: needs no grant, an owner without one can still find what to delete. In one snapshot:
+     * the list belongs to the report returned.
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ReportResponse get(long id, CurrentUser reader) {
         Report report = load(id);
-        ReportAccess.requireVisible(report, reader);
+        requireVisible(report, onList(report, reader), reader, null);
         return response(report, reader);
     }
 
     /**
      * openapi {@code getReportTemplate}: as stored, also when it is not valid any more. In one snapshot: the datasets
-     * checked are those of the template returned.
+     * checked and the list are those of the template returned.
      */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ReportResponse.TemplateDetail getTemplate(long id, CurrentUser reader) {
         Report report = load(id);
-        ReportAccess.requireVisible(report, reader);
+        requireVisible(report, onList(report, reader), reader, null);
         ownership.requireCanModify(report, reader);
         requireUsable(reader, queries.findDatasetIds(id));
         return ReportResponse.TemplateDetail.from(report);
@@ -188,9 +193,9 @@ public class ReportService {
      * when only the name changes. A publish or another save in between changes the version, so saving fails with 409.
      */
     public ReportResponse update(long id, ReportRequests.Update request, CurrentUser actor) {
-        StoredReport snapshot = loadSnapshot(id);
+        StoredReport snapshot = loadSnapshot(id, actor);
         Report current = snapshot.report();
-        ReportAccess.requireVisible(current, actor);
+        requireVisible(current, snapshot.onList(), actor, null);
         ownership.requireCanModify(current, actor);
         requireUsable(actor, snapshot.datasetIds());
         OptimisticLocks.requireVersion(request.version(), current.version());
@@ -215,7 +220,7 @@ public class ReportService {
         // Lock before reading: delete has no version. Two concurrent deletes would both succeed and leave two audit rows.
         queries.lock(id);
         Report report = load(id);
-        ReportAccess.requireVisible(report, actor);
+        requireVisible(report, onList(report, actor), actor, null);
         ownership.requireCanModify(report, actor);
         List<Long> datasetIds = queries.findDatasetIds(id);
         repository.deleteById(id);
@@ -229,9 +234,9 @@ public class ReportService {
      * {@code REPORT_PUBLISHED} even when the report is already {@code ALL_USERS}.
      */
     public ReportResponse publish(long id, ReportRequests.VisibilityAction request, CurrentUser actor) {
-        StoredReport snapshot = loadSnapshot(id);
+        StoredReport snapshot = loadSnapshot(id, actor);
         Report current = snapshot.report();
-        ReportAccess.requireVisible(current, actor);
+        requireVisible(current, snapshot.onList(), actor, null);
         ownership.requireCanModify(current, actor);
         requireUsable(actor, snapshot.datasetIds());
         OptimisticLocks.requireVersion(request.version(), current.version());
@@ -252,8 +257,9 @@ public class ReportService {
      * {@code REPORT_UNPUBLISHED} even when the report is already {@code UNPUBLISHED}.
      */
     public ReportResponse unpublish(long id, ReportRequests.VisibilityAction request, CurrentUser actor) {
-        Report current = load(id);
-        ReportAccess.requireVisible(current, actor);
+        StoredReport snapshot = loadSnapshot(id, actor);
+        Report current = snapshot.report();
+        requireVisible(current, snapshot.onList(), actor, null);
         ownership.requireCanModify(current, actor);
         OptimisticLocks.requireVersion(request.version(), current.version());
         Report changed = current.withVisibility(ReportVisibility.UNPUBLISHED, request.version(), now());
@@ -280,9 +286,9 @@ public class ReportService {
 
     /**
      * openapi {@code renderReport}: queries and renders a saved report without holding a metadb transaction during
-     * validation or external queries. The report and its {@code report_dataset} rows are read together in one short
-     * read-only {@code REPEATABLE READ} snapshot ({@link #loadSnapshot}) so concurrent edits or deletes cannot mismatch
-     * the template with its stored dataset IDs.
+     * validation or external queries. The report, its {@code report_dataset} rows and whether the reader is on its
+     * visibility list are read together in one short read-only {@code REPEATABLE READ} snapshot ({@link #loadSnapshot}),
+     * so concurrent edits, deletes or changes of the visibility cannot mismatch them.
      *
      * <p>Unpublished reports require grants for every involved dataset (including unused sources and parameter
      * {@code optionSource} datasets) and run under {@link QueryEntry#REPORT_PREVIEW}; published reports need no grant
@@ -291,7 +297,7 @@ public class ReportService {
      * {@code QueryService}.
      */
     public ReportResult render(long id, Map<String, JsonNode> parameters, CurrentUser reader) {
-        return runStored(loadSnapshot(id), reader, QueryEntry.REPORT_DATA, (validated, ctx, genericErrors) ->
+        return runStored(loadSnapshot(id, reader), reader, QueryEntry.REPORT_DATA, (validated, ctx, genericErrors) ->
                 renderer.render(validated.template(), validated.parents(), validated.formulas(), validated.datasets(),
                         parameters, ctx, genericErrors));
     }
@@ -302,7 +308,7 @@ public class ReportService {
      * {@code REPORT_EXPORTED} is committed (CR-008 §6.3).
      */
     public ReportFile export(long id, Map<String, JsonNode> parameters, CurrentUser reader) {
-        StoredReport snapshot = loadSnapshot(id);
+        StoredReport snapshot = loadSnapshot(id, reader);
         Report report = snapshot.report();
         ReportRenderer.Export export = runStored(snapshot, reader, QueryEntry.REPORT_EXPORT,
                 (validated, ctx, genericErrors) -> renderer.export(report.name(), validated.template(),
@@ -326,7 +332,7 @@ public class ReportService {
     /** What viewing and exporting share, see {@link #render}. */
     private <T> T runStored(StoredReport snapshot, CurrentUser reader, QueryEntry publishedEntry, StoredRun<T> run) {
         Report report = snapshot.report();
-        ReportAccess.requireVisible(report, reader);
+        requireVisible(report, snapshot.onList(), reader, publishedEntry);
         List<Long> storedDatasetIds = snapshot.datasetIds();
         boolean unpublished = report.visibility() == ReportVisibility.UNPUBLISHED;
         if (unpublished) {
@@ -342,15 +348,15 @@ public class ReportService {
 
     /**
      * openapi {@code listReportParameterValues} (CR-008 §6.1, §7.2): enumerates distinct non-null option values of a
-     * saved report's parameter. Order of checks: 404 ({@code REPORT}) → 403 {@code REPORT_NOT_PUBLISHED} → 403
+     * saved report's parameter. Order of checks: 404 ({@code REPORT}) → 403 {@code RESOURCE_NOT_VISIBLE} → 403
      * {@code DATASOURCE_NOT_GRANTED} (only when {@code UNPUBLISHED}) → 422 {@code REPORT_INVALID} (masked per
      * {@link ReportAccess#seesDetails}) → 404 ({@code REPORT_PARAMETER}) → 400 {@code VALIDATION_FAILED} (unsupported
      * type or missing {@code optionSource}) → query.
      */
     public FieldValues listParameterValues(long id, String parameterId, String q, CurrentUser reader) {
-        StoredReport snapshot = loadSnapshot(id);
+        StoredReport snapshot = loadSnapshot(id, reader);
         Report report = snapshot.report();
-        ReportAccess.requireVisible(report, reader);
+        requireVisible(report, snapshot.onList(), reader, QueryEntry.REPORT_PARAMETER_VALUES);
         List<Long> storedDatasetIds = snapshot.datasetIds();
         boolean unpublished = report.visibility() == ReportVisibility.UNPUBLISHED;
         if (unpublished) {
@@ -560,15 +566,30 @@ public class ReportService {
         return changed;
     }
 
-    private record StoredReport(Report report, List<Long> datasetIds) {
+    /** @param onList of the user it was read for, see {@link #onList} */
+    private record StoredReport(Report report, List<Long> datasetIds, boolean onList) {
     }
 
     /**
-     * Reads {@code report} and its {@code report_dataset} rows in one short read-only {@code REPEATABLE READ}
-     * transaction, releasing the metadb connection immediately before any grant check, template check, query or write.
+     * Reads {@code report}, its {@code report_dataset} rows and whether {@code user} is on its visibility list in one
+     * short read-only {@code REPEATABLE READ} transaction (按人可见范围设计 §3.3), releasing the metadb connection
+     * immediately before any grant check, template check, query or write.
      */
-    private StoredReport loadSnapshot(long id) {
-        return readOnlySnapshots.execute(status -> new StoredReport(load(id), queries.findDatasetIds(id)));
+    private StoredReport loadSnapshot(long id, CurrentUser user) {
+        return readOnlySnapshots.execute(status -> {
+            Report report = load(id);
+            return new StoredReport(report, queries.findDatasetIds(id), onList(report, user));
+        });
+    }
+
+    /** Only asked for {@code SPECIFIC_USERS}, the list does not count otherwise. In the transaction of the report. */
+    private boolean onList(Report report, CurrentUser user) {
+        return report.visibility() == ReportVisibility.SPECIFIC_USERS
+                && queries.isOnVisibilityList(report.id(), user.id());
+    }
+
+    private static void requireVisible(Report report, boolean onList, CurrentUser user, QueryEntry entry) {
+        ReportAccess.requireVisible(user, report.id(), report.visibility(), report.ownerId(), onList, entry);
     }
 
     private Report load(long id) {

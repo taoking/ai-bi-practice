@@ -32,16 +32,18 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 
-/** {@code /api/reports/**} (openapi tag {@code reports}, PRD US-96, US-97). */
+/** {@code /api/reports/**} (openapi tag {@code reports}, PRD US-96, US-97, US-98). */
 @RestController
 class ReportController {
 
     static final String XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
     private final ReportService service;
+    private final ReportVisibilityService visibility;
 
-    ReportController(ReportService service) {
+    ReportController(ReportService service, ReportVisibilityService visibility) {
         this.service = service;
+        this.visibility = visibility;
     }
 
     /**
@@ -98,6 +100,21 @@ class ReportController {
     ResponseEntity<Void> delete(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
         service.delete(id, user);
         return ResponseEntity.noContent().build();
+    }
+
+    /** {@code getReportVisibility}: the owner and ADMINs; requires no datasource grant. */
+    @EditorOrAdmin
+    @GetMapping("/api/reports/{id}/visibility")
+    ReportVisibilitySettings getVisibility(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
+        return visibility.get(id, user);
+    }
+
+    /** {@code updateReportVisibility}: the owner and ADMINs; opening the report to more people requires the grants. */
+    @EditorOrAdmin
+    @PutMapping(path = "/api/reports/{id}/visibility", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ReportVisibilitySettings updateVisibility(@PathVariable("id") long id,
+            @Valid @RequestBody ReportRequests.VisibilityUpdate body, @AuthenticationPrincipal CurrentUser user) {
+        return visibility.update(id, body, user);
     }
 
     /** {@code publishReport}: the owner and ADMINs; requires datasource grants on all involved datasets. */
