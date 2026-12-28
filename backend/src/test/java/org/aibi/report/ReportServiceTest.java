@@ -76,6 +76,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -962,6 +963,62 @@ class ReportServiceTest {
         verify(queryService).listFieldValues(
                 eq(FieldValuesQuery.reportParameter(QueryEntry.REPORT_PARAMETER_VALUES, NEW_DATASET, 10L, null, true)),
                 eq(QueryContext.ofReport(VIEWER.id(), Role.VIEWER, QueryEntry.REPORT_PARAMETER_VALUES, 1L)));
+    }
+
+    // ---- drafts and published reports, for an owner without a grant -----------------------------------
+
+    /** One cell and one parameter with option values; the owner's grant for its only dataset is gone. */
+    private void stubReportOfOwnerWithoutGrant(ReportVisibility visibility) {
+        stubReport(visibility, JSON.readTree("""
+                {"templateVersion":1,"rowCount":1,"columnCount":1,
+                 "parameters":[{"id":"p-city","name":"城市","type":"SINGLE_SELECT","valueType":"STRING",
+                                "optionSource":{"datasetId":%1$d,"fieldId":10}}],
+                 "sources":[{"id":"s1","name":"订单","datasetId":%1$d}],
+                 "cells":[{"id":"c-a1","row":1,"column":1,
+                           "content":{"type":"VALUE","sourceId":"s1","fieldId":10}}]}""".formatted(NEW_DATASET)),
+                NEW_DATASET);
+        when(datasets.findUsable(OWNER, List.of(NEW_DATASET))).thenReturn(Set.of());
+        doThrow(new ApiException(ErrorCode.DATASOURCE_NOT_GRANTED)).when(datasets).requireUsable(OWNER, NEW_DATASET);
+        returnsCity();
+        when(queryService.listFieldValues(any(), any())).thenReturn(new FieldValues(List.of("上海"), false));
+    }
+
+    @Test
+    void anOwnerWithoutAGrantGetsNothingOfADraft() {
+        stubReportOfOwnerWithoutGrant(ReportVisibility.UNPUBLISHED);
+
+        for (Runnable outlet : List.<Runnable>of(() -> service.render(1L, null, OWNER),
+                () -> service.export(1L, null, OWNER),
+                () -> service.listParameterValues(1L, "p-city", null, OWNER))) {
+            assertThat(refused(outlet).code()).isEqualTo(ErrorCode.DATASOURCE_NOT_GRANTED);
+        }
+        verify(queryService, never()).runReport(any(ReportSourcesQuery.class), any());
+        verify(queryService, never()).listFieldValues(any(), any());
+        verifyNoInteractions(audit);
+    }
+
+    /** 按人可见范围设计 §2.1, §2.4: {@code SPECIFIC_USERS} is published too, seeing the report is enough. */
+    @ParameterizedTest
+    @EnumSource(value = ReportVisibility.class, names = "UNPUBLISHED", mode = EnumSource.Mode.EXCLUDE)
+    void anOwnerWithoutAGrantGetsTheResultsOfAPublishedReport(ReportVisibility visibility) {
+        stubReportOfOwnerWithoutGrant(visibility);
+
+        assertThat(service.render(1L, null, OWNER).cells()).extracting(ReportResult.Cell::value)
+                .containsExactly("上海");
+        assertThat(service.export(1L, null, OWNER).content()).isNotEmpty();
+        assertThat(service.listParameterValues(1L, "p-city", null, OWNER).values()).containsExactly("上海");
+
+        ArgumentCaptor<ReportSourcesQuery> query = ArgumentCaptor.forClass(ReportSourcesQuery.class);
+        for (QueryEntry entry : List.of(QueryEntry.REPORT_DATA, QueryEntry.REPORT_EXPORT)) {
+            verify(queryService).runReport(query.capture(),
+                    eq(QueryContext.ofReport(OWNER.id(), Role.EDITOR, entry, 1L)));
+            assertThat(onlyQuery(query).entry()).isEqualTo(entry);
+            assertThat(onlyQuery(query).genericErrors()).isTrue();
+        }
+        verify(queryService).listFieldValues(
+                eq(FieldValuesQuery.reportParameter(QueryEntry.REPORT_PARAMETER_VALUES, NEW_DATASET, 10L, null, true)),
+                eq(QueryContext.ofReport(OWNER.id(), Role.EDITOR, QueryEntry.REPORT_PARAMETER_VALUES, 1L)));
+        verify(datasets, never()).requireUsable(any(), anyLong());
     }
 
     @Test

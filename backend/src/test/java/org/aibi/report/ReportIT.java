@@ -803,6 +803,34 @@ class ReportIT extends ReportHttp {
     }
 
     /**
+     * 按人可见范围设计 §2.4: a draft needs the grant, a published report does not, also when it is for specific users
+     * only. Nothing here reaches a database: no cell uses the source, and the parameter does not exist.
+     */
+    @Test
+    void withoutAGrantTheOwnerSeesTheResultForSpecificUsersButNotOfADraft() throws Exception {
+        long ownerId = insertUser(Role.EDITOR);
+        ApiClient owner = loginAs(ownerId);
+        Dataset dataset = insertDataset(insertDatasource("GRANTED"));
+        long report = json(admin.send(create(uniqueName(), template(dataset.id(), List.of(Map.of("id", "c-a1", "row", 1,
+                "column", 1, "content", Map.of("type", "TEXT", "text", "ok"))), List.of()))), 201).get("id").asLong();
+        jdbc.sql("UPDATE report SET owner_id = ? WHERE id = ?").params(ownerId, report).update();
+        String path = "/api/reports/" + report;
+        HttpRequest.Builder render = request(path + "/render").POST(body(Map.of()));
+        HttpRequest.Builder export = request(path + "/export").POST(body(Map.of()));
+        HttpRequest.Builder values = request(path + "/parameters/p-none/values").GET();
+
+        for (HttpRequest.Builder request : List.of(render, export, values)) {
+            assertRefused(owner, request, 403, "DATASOURCE_NOT_GRANTED");
+        }
+
+        setVisibility(report, ReportVisibility.SPECIFIC_USERS);
+        assertThat(json(owner.send(render), 200).at("/cells/0/value").asString()).isEqualTo("ok");
+        assertThat(owner.send(export).statusCode()).isEqualTo(200);
+        assertThat(assertError(owner.send(values), 404, "NOT_FOUND").at("/details/resourceType").asString())
+                .isEqualTo("REPORT_PARAMETER");
+    }
+
+    /**
      * openapi {@code VisibleUserCount}: every row of the list, only while it counts. Saving and the two shortcuts leave
      * the list alone.
      */
