@@ -446,8 +446,8 @@ class DashboardAccessIT {
     }
 
     /**
-     * {@code accessible} says what the chart's own endpoint does: nobody is refused before #638, whatever the chart's
-     * visibility. That one is only for whoever may change the dashboard, also when the chart is somebody else's.
+     * The visibility is only for whoever may change the dashboard, also when the chart is somebody else's. Until #639
+     * {@code accessible} is {@code true} for every chart, although the chart's own endpoint refuses a restricted one.
      */
     @Test
     void theChartsOfADashboardTellTheirVisibilityToItsOwnerAndAdministrators() throws Exception {
@@ -471,7 +471,12 @@ class DashboardAccessIT {
             for (JsonNode chart : charts) {
                 assertThat(chart.has("visibility")).isFalse();
                 assertThat(chart.get("accessible").asBoolean()).isTrue();
-                ok(reader.send(request("/api/charts/" + chart.get("id").asLong()).GET()), 200);
+                HttpResponse<String> own = reader.send(request("/api/charts/" + chart.get("id").asLong()).GET());
+                if (chart.get("id").asLong() == restricted) {
+                    assertError(own, 403, "RESOURCE_NOT_VISIBLE");
+                } else {
+                    ok(own, 200);
+                }
             }
         }
     }

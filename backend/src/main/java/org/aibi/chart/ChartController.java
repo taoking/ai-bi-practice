@@ -46,9 +46,9 @@ class ChartController {
     }
 
     /**
-     * {@code listCharts}: all roles; optional {@code datasetId}, {@code chartType} and {@code datasourceId} filters. Only an
-     * ADMIN may send {@code datasourceId} (US-95, 架构 §2.14.2); an invalid value fails before that, while the arguments
-     * are resolved.
+     * {@code listCharts}: all roles, only charts visible to them; optional {@code datasetId}, {@code chartType} and
+     * {@code datasourceId} filters. Only an ADMIN may send {@code datasourceId} (US-95, 架构 §2.14.2); an invalid value
+     * fails before that, while the arguments are resolved.
      */
     @AnyRole
     @GetMapping("/api/charts")
@@ -88,7 +88,7 @@ class ChartController {
         return service.previewSql(body, user);
     }
 
-    /** {@code getChart}: all roles. */
+    /** {@code getChart}: all roles, as far as the chart is visible to them (checked in {@link ChartService}). */
     @AnyRole
     @GetMapping("/api/charts/{id}")
     ChartResponse get(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
@@ -112,7 +112,7 @@ class ChartController {
         return ResponseEntity.noContent().build();
     }
 
-    /** {@code getChartData}: all roles; runs only the saved spec of the chart. */
+    /** {@code getChartData}: like {@link #get}; runs only the saved spec of the chart. */
     @AnyRole
     @GetMapping("/api/charts/{id}/data")
     QueryResult data(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
@@ -127,7 +127,10 @@ class ChartController {
                 .header(HttpHeaders.CONTENT_DISPOSITION, file.contentDisposition()).body(file.content());
     }
 
-    /** {@code getChartSql}: ADMIN and EDITOR, no owner check; the SQL of the saved spec, generated but not executed. */
+    /**
+     * {@code getChartSql}: ADMIN and EDITOR who may see the chart, no owner check; the SQL of the saved spec, generated
+     * but not executed.
+     */
     @EditorOrAdmin
     @GetMapping("/api/charts/{id}/sql")
     GeneratedSql sql(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {

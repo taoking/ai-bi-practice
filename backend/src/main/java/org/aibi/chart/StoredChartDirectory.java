@@ -7,6 +7,7 @@ import java.util.Set;
 import org.aibi.chart.api.ChartDirectory;
 import org.aibi.chart.api.ChartSnapshot;
 import org.aibi.chart.api.ChartSummary;
+import org.aibi.common.security.CurrentUser;
 import org.springframework.stereotype.Component;
 
 /** {@link ChartDirectory} on the {@code chart} table. */
@@ -27,6 +28,11 @@ class StoredChartDirectory implements ChartDirectory {
     @Override
     public Map<Long, ChartSnapshot> findSnapshots(Collection<Long> chartIds) {
         return queries.findSnapshots(chartIds);
+    }
+
+    @Override
+    public Set<Long> findVisibleIds(CurrentUser user, Collection<Long> chartIds) {
+        return chartIds.isEmpty() ? Set.of() : queries.findVisibleIds(user, chartIds);
     }
 
     @Override

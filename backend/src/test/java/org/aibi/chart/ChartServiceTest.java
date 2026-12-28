@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -61,6 +62,7 @@ import org.aibi.query.spi.DatasetKind;
 import org.aibi.query.spi.DatasetLookup;
 import org.aibi.query.spi.FieldRole;
 import org.aibi.user.api.UserDirectory;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -75,7 +77,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Unit tests for {@link ChartService}: ordering of checks (404 → 403 not the owner → 403 no grant → 409 → 422), write order (root before
+ * Unit tests for {@link ChartService}: ordering of checks (404 → 403 not visible → 403 not the owner → 403 no grant → 409 → 422), write order (root before
  * {@code chart_field_usage}), spec normalization, constraint-name FK translation (架构 §2.5.4), and {@code preview} /
  * {@code getData} / {@code previewSql} / {@code getSql} delegation to {@link QueryService}.
  */
@@ -97,6 +99,7 @@ class ChartServiceTest {
     private AuditRecorder audit;
     private ChartService service;
     private final ChartFiles files = mock(ChartFiles.class);
+    private final TransactionTemplate transactions = mock(TransactionTemplate.class);
 
     @BeforeEach
     void setUp() {
@@ -109,7 +112,7 @@ class ChartServiceTest {
         audit = mock(AuditRecorder.class);
         service = new ChartService(repository, queries, fieldUsageWriter, queryService, datasets, users,
                 new OwnershipGuard(), new ReferenceRegistry(List.of()), Clock.fixed(NOW, ZoneOffset.UTC), JSON,
-                audit, files, mock(TransactionTemplate.class));
+                audit, files, transactions);
     }
 
     @Test
@@ -220,21 +223,21 @@ class ChartServiceTest {
     @Test
     void listTellsADatasourceWithoutDatasetsFromNoFilter() {
         PageQuery page = new PageQuery(1, 20, new PageQuery.Sort(ChartSort.NAME, PageQuery.Direction.ASC), null);
-        when(queries.list(any(), any(), any(), any())).thenReturn(new PageResult<>(List.of(), 1, 20, 0));
+        when(queries.list(any(), any(), any(), any(), any())).thenReturn(new PageResult<>(List.of(), 1, 20, 0));
         when(datasets.findIdsByDatasource(7L)).thenReturn(Set.of());
 
         service.list(page, 10L, ChartType.KPI, 7L, ADMIN);
-        verify(queries).list(page, 10L, ChartType.KPI, Set.of());
+        verify(queries).list(page, 10L, ChartType.KPI, Set.of(), ADMIN);
 
         service.list(page, 10L, ChartType.KPI, null, ADMIN);
-        verify(queries).list(page, 10L, ChartType.KPI, null);
+        verify(queries).list(page, 10L, ChartType.KPI, null, ADMIN);
     }
 
     /** One statement for the page, and only for the charts whose number the reader may see. */
     @Test
     void listCountsTheVisibleUsersOfAPageAtOnce() {
         PageQuery page = new PageQuery(1, 20, new PageQuery.Sort(ChartSort.NAME, PageQuery.Direction.ASC), null);
-        when(queries.list(any(), any(), any(), any())).thenReturn(new PageResult<>(List.of(
+        when(queries.list(any(), any(), any(), any(), any())).thenReturn(new PageResult<>(List.of(
                 row(1, SPECIFIC_USERS, OWNER.id()), row(2, SPECIFIC_USERS, OTHER_EDITOR.id()),
                 row(3, ALL_USERS, OWNER.id()), row(4, SPECIFIC_USERS, OWNER.id())), 1, 20, 4));
         when(queries.countVisibleUsers(List.of(1L, 4L))).thenReturn(Map.of(1L, 0, 4L, 3));
@@ -437,6 +440,54 @@ class ChartServiceTest {
         });
         verifyNoMoreInteractions(queryService);
         verify(repository, never()).save(any());
+    }
+
+    /** 架构 §2.18.1: with nothing but the chart and its list read, whatever comes later in the order of checks. */
+    @Test
+    void refusesEveryEndpointOfAnInvisibleChartBeforeAnythingElse() {
+        when(repository.findById(50L)).thenReturn(Optional.of(restrictedChart()));
+        ChartRequests.Update stale = new ChartRequests.Update("x", null, kpiSpec(11L, 102L), 1L);
+        CurrentUser ownerNowViewer = new CurrentUser(OWNER.id(), Role.VIEWER);
+
+        for (CurrentUser user : List.of(OTHER_EDITOR, VIEWER, ownerNowViewer)) {
+            for (ThrowingCallable call : List.<ThrowingCallable>of(() -> service.get(50L, user),
+                    () -> service.update(50L, stale, user), () -> service.delete(50L, user),
+                    () -> service.getData(50L, user), () -> service.export(50L, user),
+                    () -> service.getSql(50L, user))) {
+                assertThatThrownBy(call).isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code()).isEqualTo(ErrorCode.RESOURCE_NOT_VISIBLE);
+                    assertThat(e.getMessage()).isEqualTo("你没有权限查看这张图表");
+                    assertThat(e.details()).isNull();
+                });
+            }
+        }
+        verifyNoInteractions(queryService, datasets, users, fieldUsageWriter, files, audit, transactions);
+        verify(repository, never()).save(any());
+        verify(repository, never()).deleteById(any());
+    }
+
+    /** The list is only asked for a chart that has one, and for the user of the request. */
+    @Test
+    void theVisibilityListOpensTheChartButNotForWriting() {
+        when(repository.findById(50L)).thenReturn(Optional.of(restrictedChart()));
+        when(queries.isOnVisibilityList(50L, OTHER_EDITOR.id())).thenReturn(true);
+
+        assertThat(service.get(50L, OTHER_EDITOR).visibleUserCount()).isNull();
+        service.getData(50L, OTHER_EDITOR);
+        verify(queryService).run(any(), any());
+        assertThatThrownBy(() -> service.delete(50L, OTHER_EDITOR)).isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).code()).isEqualTo(ErrorCode.FORBIDDEN);
+        verify(repository, never()).deleteById(any());
+
+        when(repository.findById(51L)).thenReturn(Optional.of(existingChart(51L, OWNER.id(), 0L)));
+        service.get(51L, VIEWER);
+        verify(queries, never()).isOnVisibilityList(eq(51L), anyLong());
+    }
+
+    private static Chart restrictedChart() {
+        Chart chart = existingChart(50L, OWNER.id(), 2L);
+        return new Chart(chart.id(), chart.name(), chart.description(), chart.chartType(), chart.datasetId(),
+                chart.specVersion(), chart.spec(), SPECIFIC_USERS, chart.ownerId(), chart.version(), NOW, NOW);
     }
 
     private static ResolvedSpec resolvedKpi(long datasetId, long fieldId) {
