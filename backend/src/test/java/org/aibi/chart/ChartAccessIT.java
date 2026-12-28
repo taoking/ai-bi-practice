@@ -286,14 +286,13 @@ class ChartAccessIT {
         List<ApiClient> others = List.of(loginAs(editorId), loginAs(viewerId));
 
         JsonNode created = json(owner.send(request("/api/charts").POST(body(Map.of("name", prefix, "spec",
-                spec(dataset, "SUM"), "visibility", "SPECIFIC_USERS")))), 201);
-        assertVisibility(created, "ALL_USERS", null);
+                spec(dataset, "SUM"), "visibility", "ALL_USERS")))), 201);
+        assertVisibility(created, "SPECIFIC_USERS", 0);
         long chart = created.get("id").asLong();
 
-        saveVisibility(owner, chart, "SPECIFIC_USERS", List.of(), 0);
         for (Integer count : List.of(0, 4)) {
             if (count > 0) {
-                saveVisibility(owner, chart, "SPECIFIC_USERS", listed, 1);
+                saveVisibility(owner, chart, "SPECIFIC_USERS", listed, 0);
                 // Both stay on the list and count.
                 jdbc.sql("UPDATE app_user SET enabled = false WHERE id = ?").param(disabledId).update();
                 jdbc.sql("UPDATE app_user SET role = 'ADMIN' WHERE id = ?").param(promotedId).update();
@@ -315,20 +314,20 @@ class ChartAccessIT {
 
         // Saving neither takes the visibility from the request nor touches the list.
         JsonNode saved = json(owner.send(request("/api/charts/" + chart).PUT(body(Map.of("name", prefix, "spec",
-                spec(dataset, "MAX"), "version", 2, "visibility", "ALL_USERS")))), 200);
+                spec(dataset, "MAX"), "version", 1, "visibility", "ALL_USERS")))), 200);
         assertVisibility(saved, "SPECIFIC_USERS", 4);
         assertThat(detail(owner, chart)).isEqualTo(saved);
 
         // The list stays, but does not count.
-        saveVisibility(owner, chart, "ALL_USERS", listed, 3);
+        saveVisibility(owner, chart, "ALL_USERS", listed, 2);
         assertVisibility(detail(owner, chart), "ALL_USERS", null);
         assertVisibility(list(owner, prefix, "").at("/items/0"), "ALL_USERS", null);
 
-        saveVisibility(owner, chart, "SPECIFIC_USERS", listed, 4);
+        saveVisibility(owner, chart, "SPECIFIC_USERS", listed, 3);
         jdbc.sql("UPDATE app_user SET role = 'VIEWER' WHERE id = ?").param(ownerId).update();
         assertError(owner.send(request("/api/charts/" + chart).GET()), 403, "RESOURCE_NOT_VISIBLE");
         assertPage(list(owner, prefix, ""), 0);
-        saveVisibility(admin, chart, "SPECIFIC_USERS", List.of(ownerId), 5);
+        saveVisibility(admin, chart, "SPECIFIC_USERS", List.of(ownerId), 4);
         assertVisibility(detail(owner, chart), "SPECIFIC_USERS", null);
         assertVisibility(list(owner, prefix, "").at("/items/0"), "SPECIFIC_USERS", null);
     }

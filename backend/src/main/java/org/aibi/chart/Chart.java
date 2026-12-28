@@ -33,11 +33,14 @@ record Chart(
         Instant createdAt,
         Instant updatedAt) implements OwnedResource {
 
-    /** A new chart (US-51), open to everybody like those from before v2.0. */
+    /**
+     * A new chart (US-51), for specific users with nobody on the list yet: only its owner and ADMINs see it
+     * (按人可见范围设计 §2.3). The default of the column stays {@code ALL_USERS}, for charts from before v2.0.
+     */
     static Chart create(String name, String description, ChartType chartType, long datasetId, int specVersion,
             ChartSpecJson spec, long ownerId, Instant now) {
-        return new Chart(null, name, description, chartType, datasetId, specVersion, spec, ResourceVisibility.ALL_USERS,
-                ownerId, null, now, now);
+        return new Chart(null, name, description, chartType, datasetId, specVersion, spec,
+                ResourceVisibility.SPECIFIC_USERS, ownerId, null, now, now);
     }
 
     /** Name, description and spec replaced (PUT), with the request's version (ADR-005 rule 5). The visibility stays. */

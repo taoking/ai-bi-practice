@@ -83,6 +83,59 @@ class ChartVisibilityIT extends ChartVisibilityFixtures {
         }
     }
 
+    // ---- a new chart ---------------------------------------------------------------------------------------
+
+    /**
+     * Whatever the request says, only its owner and ADMINs see a new chart (按人可见范围设计 §2.3) and can put it on a
+     * dashboard. Whoever is let in later can do so as well.
+     */
+    @Test
+    void aNewChartIsForItsOwnerAndAdminsUntilItIsShared() throws Exception {
+        long editorId = insertUser(Role.EDITOR);
+        long viewerId = insertUser(Role.VIEWER);
+        ApiClient owner = login(insertUser(Role.EDITOR));
+        ApiClient editor = login(editorId);
+        ApiClient viewer = login(viewerId);
+        String name = uniqueName();
+        int audited = auditCount();
+
+        JsonNode created = json(owner.send(request("/api/charts").POST(body(Map.of("name", name, "spec",
+                spec(regions), "visibility", "ALL_USERS", "userIds", List.of(editorId, viewerId))))), 201);
+
+        long chart = created.get("id").asLong();
+        assertThat(created.get("visibility").asString()).isEqualTo("SPECIFIC_USERS");
+        assertThat(created.get("version").asLong()).isZero();
+        assertThat(row(chart)).containsEntry("visibility", "SPECIFIC_USERS");
+        assertThat(members(chart)).isEmpty();
+        assertThat(auditCount() - audited).as("created, no change of the visibility").isEqualTo(1);
+        for (ApiClient client : List.of(owner, admin)) {
+            json(client.send(detail(chart)), 200);
+            assertSees(client, name, chart, true);
+        }
+        for (ApiClient client : List.of(editor, viewer)) {
+            assertNotVisible(client.send(detail(chart)));
+            assertSees(client, name, chart, false);
+        }
+        json(owner.send(newDashboard(chart)), 201);
+        assertFieldErrors(editor.send(newDashboard(chart)), "layout[0].chartId NOT_VISIBLE");
+
+        json(owner.send(saveVisibility(chart, "SPECIFIC_USERS", List.of(editorId), 0)), 200);
+        assertSees(editor, name, chart, true);
+        json(editor.send(newDashboard(chart)), 201);
+        assertSees(viewer, name, chart, false);
+
+        json(owner.send(saveVisibility(chart, "ALL_USERS", List.of(), 1)), 200);
+        for (ApiClient client : List.of(editor, viewer)) {
+            json(client.send(detail(chart)), 200);
+            assertSees(client, name, chart, true);
+        }
+    }
+
+    private HttpRequest.Builder newDashboard(long chart) {
+        return request("/api/dashboards").POST(body(Map.of("name", uniqueName(), "layout",
+                List.of(Map.of("chartId", chart, "x", 0, "y", 0, "w", 6, "h", 4)), "filters", List.of())));
+    }
+
     // ---- every endpoint of one chart ---------------------------------------------------------------------
 
     /** All with the right to use the datasource, except VIEWERs, who cannot have it. */
