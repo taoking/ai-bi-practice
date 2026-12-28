@@ -1,4 +1,4 @@
-package org.aibi.chart;
+package org.aibi.support;
 
 import java.util.List;
 
@@ -6,15 +6,16 @@ import org.aibi.common.security.ResourceVisibility;
 import org.aibi.common.security.Role;
 
 /**
- * Who sees which chart (按人可见范围设计 §2.2), every combination once. {@link ChartAccessTest} holds {@code canSee} against
- * them, {@link ChartVisibilityIT} the list, {@code ChartDirectory} and the endpoints, so that SQL and Java cannot differ.
+ * Who sees which chart or dashboard (按人可见范围设计 §2.2), every combination once. Each of the two modules holds its
+ * {@code canSee} against them in a unit test, and its list and endpoints in an integration test, so that SQL and Java
+ * cannot differ.
  *
- * @param owner  the reader created the chart
+ * @param owner  the reader created the resource
  * @param onList the reader is on its visibility list
  */
-record VisibilityCase(Role role, boolean owner, boolean onList, ResourceVisibility visibility, boolean visible) {
+public record VisibilityCase(Role role, boolean owner, boolean onList, ResourceVisibility visibility, boolean visible) {
 
-    static final List<VisibilityCase> ALL = """
+    public static final List<VisibilityCase> ALL = """
             ADMIN  other unlisted ALL_USERS      visible
             ADMIN  other listed   ALL_USERS      visible
             ADMIN  owner unlisted ALL_USERS      visible
@@ -41,7 +42,7 @@ record VisibilityCase(Role role, boolean owner, boolean onList, ResourceVisibili
             VIEWER owner listed   SPECIFIC_USERS visible
             """.lines().map(VisibilityCase::parse).toList();
 
-    static List<VisibilityCase> of(Role role) {
+    public static List<VisibilityCase> of(Role role) {
         return ALL.stream().filter(c -> c.role == role).toList();
     }
 

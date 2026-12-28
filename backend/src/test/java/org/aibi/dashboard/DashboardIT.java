@@ -70,7 +70,7 @@ import tools.jackson.databind.node.ObjectNode;
  *       SQL dataset support;</li>
  *   <li>US-72 reference protection blocking delete of charts, datasets, SQL fields, and users (including deduplication
  *       when one dashboard binds multiple filters to the same dataset/field);</li>
- *   <li>Full PRD §2.3 role, ownership, CSRF, and VIEWER filter injection authorisation matrix across all 7 endpoints.</li>
+ *   <li>Full PRD §2.3 role, ownership, CSRF, and VIEWER filter injection authorisation matrix across 9 endpoints.</li>
  * </ul>
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -830,7 +830,7 @@ class DashboardIT {
     // ---- 8. PRD §2.3 full authorization, ownership, CSRF & VIEWER filter-injection matrix ------
 
     @Test
-    void enforcesRoleOwnershipCsrfAndFilterInjectionMatrixOnAllSevenEndpoints() throws Exception {
+    void enforcesRoleOwnershipCsrfAndFilterInjectionMatrixOnNineEndpoints() throws Exception {
         long editorAId = createUser("EDITOR", "权限编辑A");
         long editorBId = createUser("EDITOR", "权限编辑B");
         long viewerId = createUser("VIEWER", "权限查看者");
@@ -857,21 +857,27 @@ class DashboardIT {
         long countBefore = countDashboards();
         Map<String, Object> validCreate = Map.of("name", "越权新建", "layout", List.of(), "filters", List.of());
         Map<String, Object> validUpdate = Map.of("name", "越权修改", "layout", List.of(), "filters", List.of(), "version", 0);
+        String visibility = "/api/dashboards/" + dash1 + "/visibility";
+        Map<String, Object> validVisibility = Map.of("visibility", "SPECIFIC_USERS", "userIds", List.of(viewerId),
+                "version", 0);
 
-        // Missing CSRF header -> 403 CSRF_INVALID on all 4 non-GET endpoints (unauthenticated & authenticated)
+        // Missing CSRF header -> 403 CSRF_INVALID on all 5 non-GET endpoints (unauthenticated & authenticated)
         assertError(new ApiClient(port).sendRaw(postJson("/api/dashboards", validCreate)), 403, "CSRF_INVALID");
         assertError(new ApiClient(port).sendRaw(postChartData(dash1, chartId, List.of())), 403, "CSRF_INVALID");
         assertError(editorA.sendRaw(postJson("/api/dashboards", validCreate)), 403, "CSRF_INVALID");
         assertError(editorA.sendRaw(putJson("/api/dashboards/" + dash1, validUpdate)), 403, "CSRF_INVALID");
+        assertError(editorA.sendRaw(putJson(visibility, validVisibility)), 403, "CSRF_INVALID");
         assertError(editorA.sendRaw(delete("/api/dashboards/" + dash1)), 403, "CSRF_INVALID");
         assertError(editorA.sendRaw(postChartData(dash1, chartId, List.of())), 403, "CSRF_INVALID");
         assertError(viewer.sendRaw(postChartData(dash1, chartId, List.of())), 403, "CSRF_INVALID");
 
-        // Unauthenticated (with valid CSRF) -> 401 UNAUTHENTICATED on all 7 endpoints
+        // Unauthenticated (with valid CSRF) -> 401 UNAUTHENTICATED on all 9 endpoints
         assertError(anonWithCsrf.send(get("/api/dashboards")), 401, "UNAUTHENTICATED");
         assertError(anonWithCsrf.send(postJson("/api/dashboards", validCreate)), 401, "UNAUTHENTICATED");
         assertError(anonWithCsrf.send(get("/api/dashboards/" + dash1)), 401, "UNAUTHENTICATED");
         assertError(anonWithCsrf.send(putJson("/api/dashboards/" + dash1, validUpdate)), 401, "UNAUTHENTICATED");
+        assertError(anonWithCsrf.send(get(visibility)), 401, "UNAUTHENTICATED");
+        assertError(anonWithCsrf.send(putJson(visibility, validVisibility)), 401, "UNAUTHENTICATED");
         assertError(anonWithCsrf.send(delete("/api/dashboards/" + dash1)), 401, "UNAUTHENTICATED");
         assertError(anonWithCsrf.send(postChartData(dash1, chartId, List.of())), 401, "UNAUTHENTICATED");
         assertError(anonWithCsrf.send(get("/api/dashboards/" + dash1 + "/filters/f-dash1/values")), 401, "UNAUTHENTICATED");
@@ -890,6 +896,9 @@ class DashboardIT {
         JsonNode unchanged = okStatus(editorA.send(get("/api/dashboards/" + dash1)), 200);
         assertThat(unchanged.get("name").asString()).isEqualTo("A的看板");
         assertThat(unchanged.get("version").asLong()).isZero();
+        JsonNode unchangedVisibility = okStatus(editorA.send(get(visibility)), 200);
+        assertThat(unchangedVisibility.get("visibility").asString()).isEqualTo("ALL_USERS");
+        assertThat(unchangedVisibility.get("users")).isEmpty();
 
         // VIEWER read / chart data / filter values -> 200
         assertThat(viewer.send(get("/api/dashboards")).statusCode()).isEqualTo(200);

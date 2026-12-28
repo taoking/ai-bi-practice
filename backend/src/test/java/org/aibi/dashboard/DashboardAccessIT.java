@@ -397,13 +397,16 @@ class DashboardAccessIT {
 
     // ---- visibility in the responses ---------------------------------------------------------------------
 
-    /** openapi {@code VisibleUserCount}. Dashboards are not closed to anybody yet: everybody reads the visibility. */
+    /** openapi {@code VisibleUserCount}. {@link DashboardVisibilityIT} has who sees the dashboard at all. */
     @Test
     void onlyWhoeverMayChangeADashboardIsToldHowManyUsersSeeIt() throws Exception {
         String prefix = uniqueName();
+        // Disabled and promoted users count as well: the number is that of the list.
         long[] listed = {insertUser(Role.VIEWER), insertUser(Role.EDITOR), insertUser(Role.ADMIN)};
         jdbc.sql("UPDATE app_user SET enabled = false WHERE id = ?").param(listed[0]).update();
         List<ApiClient> others = List.of(loginAs(insertUser(Role.EDITOR)), loginAs(insertUser(Role.VIEWER)));
+        long readerId = insertUser(Role.EDITOR);
+        ApiClient reader = loginAs(readerId);
 
         JsonNode created = ok(editor.send(request("/api/dashboards").POST(body(Map.of("name", prefix, "layout",
                 List.of(), "filters", List.of(), "visibility", "SPECIFIC_USERS")))), 201);
@@ -423,10 +426,14 @@ class DashboardAccessIT {
                 assertVisibility(list(manager, prefix, "").at("/items/0"), "SPECIFIC_USERS", count);
             }
             for (ApiClient other : others) {
-                assertVisibility(detail(other, dashboard), "SPECIFIC_USERS", null);
-                assertVisibility(list(other, prefix, "").at("/items/0"), "SPECIFIC_USERS", null);
+                assertError(other.send(request("/api/dashboards/" + dashboard).GET()), 403, "RESOURCE_NOT_VISIBLE");
+                assertPage(list(other, prefix, ""), 0);
             }
         }
+        jdbc.sql("UPDATE dashboard_visibility_user SET user_id = ? WHERE dashboard_id = ? AND user_id = ?")
+                .params(readerId, dashboard, listed[1]).update();
+        assertVisibility(detail(reader, dashboard), "SPECIFIC_USERS", null);
+        assertVisibility(list(reader, prefix, "").at("/items/0"), "SPECIFIC_USERS", null);
 
         // Saving neither takes the visibility from the request nor touches the list.
         JsonNode saved = ok(editor.send(put(dashboard, Map.of("name", prefix, "layout", List.of(), "filters",
@@ -441,19 +448,21 @@ class DashboardAccessIT {
 
         setVisibility("dashboard", dashboard, "SPECIFIC_USERS");
         jdbc.sql("UPDATE app_user SET role = 'VIEWER' WHERE id = ?").param(editorId).update();
-        assertVisibility(detail(editor, dashboard), "SPECIFIC_USERS", null);
-        assertVisibility(list(editor, prefix, "").at("/items/0"), "SPECIFIC_USERS", null);
+        assertError(editor.send(request("/api/dashboards/" + dashboard).GET()), 403, "RESOURCE_NOT_VISIBLE");
+        assertPage(list(editor, prefix, ""), 0);
     }
 
     /**
-     * The visibility is only for whoever may change the dashboard, also when the chart is somebody else's. Until #639
-     * {@code accessible} is {@code true} for every chart, although the chart's own endpoint refuses a restricted one.
+     * The visibility is only for whoever may change the dashboard, also when the chart is somebody else's, and only for a
+     * chart they can see: {@code accessible} says the same as the chart's own endpoint.
      */
     @Test
     void theChartsOfADashboardTellTheirVisibilityToItsOwnerAndAdministrators() throws Exception {
         long open = insertChart(dataset, "region");
         long restricted = insertChart(dataset, "region");
         setVisibility("chart", restricted, "SPECIFIC_USERS");
+        jdbc.sql("INSERT INTO chart_visibility_user VALUES (?, ?, ?, 'admin', now())")
+                .params(restricted, editorId, adminId).update();
         List<Map<String, Object>> layout = List.of(item(restricted), item(open));
 
         JsonNode created = ok(editor.send(create(layout, List.of())), 201);
@@ -470,7 +479,7 @@ class DashboardAccessIT {
             assertThat(charts).hasSize(2);
             for (JsonNode chart : charts) {
                 assertThat(chart.has("visibility")).isFalse();
-                assertThat(chart.get("accessible").asBoolean()).isTrue();
+                assertThat(chart.get("accessible").asBoolean()).isEqualTo(chart.get("id").asLong() != restricted);
                 HttpResponse<String> own = reader.send(request("/api/charts/" + chart.get("id").asLong()).GET());
                 if (chart.get("id").asLong() == restricted) {
                     assertError(own, 403, "RESOURCE_NOT_VISIBLE");
@@ -479,6 +488,14 @@ class DashboardAccessIT {
                 }
             }
         }
+
+        // Off the list of the chart, the owner of the dashboard still has it there, but learns nothing about it.
+        jdbc.sql("DELETE FROM chart_visibility_user WHERE chart_id = ?").param(restricted).update();
+        JsonNode masked = detail(editor, dashboard).get("charts");
+        assertThat(masked.at("/0/accessible").asBoolean()).isFalse();
+        assertThat(masked.get(0).has("visibility")).isFalse();
+        assertThat(masked.at("/1/visibility").asString()).isEqualTo("ALL_USERS");
+        assertThat(detail(admin, dashboard).at("/charts/0/visibility").asString()).isEqualTo("SPECIFIC_USERS");
     }
 
     // ---- the datasourceId filter -------------------------------------------------------------------------
@@ -635,7 +652,7 @@ class DashboardAccessIT {
         return ok(client.send(request("/api/dashboards/" + dashboard).GET()), 200);
     }
 
-    /** Straight in the database: there is no endpoint for it yet. */
+    /** Straight in the database: other tests are about the endpoint. */
     private void setVisibility(String table, long id, String visibility) {
         jdbc.sql("UPDATE " + table + " SET visibility = ? WHERE id = ?").params(visibility, id).update();
     }

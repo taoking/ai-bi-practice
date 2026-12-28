@@ -3,19 +3,27 @@ package org.aibi.dashboard;
 import static org.aibi.common.security.ResourceVisibility.ALL_USERS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.aibi.chart.api.ChartDirectory;
 import org.aibi.chart.api.ChartSnapshot;
 import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.ValidationFailedException;
+import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.Role;
 import org.aibi.query.request.ExtraFilter;
 import org.aibi.query.request.ExtraFilterException;
 import org.aibi.query.result.TimeGrain;
@@ -52,20 +60,30 @@ class CrossFilterResolverTest {
     private static final ChartSpec.Dimension BY_REGION = new ChartSpec.Dimension(REGION, null);
 
     private final CrossFilterFields crossFilterFields = mock(CrossFilterFields.class);
-    private final CrossFilterResolver resolver = new CrossFilterResolver(crossFilterFields);
+    private static final CurrentUser READER = new CurrentUser(9L, Role.VIEWER);
+
+    private final ChartDirectory charts = mock(ChartDirectory.class);
+    private final CrossFilterResolver resolver = new CrossFilterResolver(charts, crossFilterFields);
+    private final Set<Long> hidden = new HashSet<>();
     private final ChartSnapshot target = new ChartSnapshot(TARGET, "目标图", ChartType.KPI, 10L, ALL_USERS, 2L,
             JSON.readTree("{}"));
 
     @BeforeEach
     void setUp() {
         currentFields(TimeGrain.MONTH);
+        when(charts.findVisibleIds(any(), anyCollection())).thenAnswer(call -> {
+            assertThat(call.<CurrentUser>getArgument(0)).isEqualTo(READER);
+            Set<Long> visible = new HashSet<>(call.<Collection<Long>>getArgument(1));
+            visible.removeAll(hidden);
+            return visible;
+        });
     }
 
     @Test
     void nothingSentResolvesToNothing() {
         for (List<DashboardRequests.CrossFilterInput> none : Arrays.asList(null,
                 List.<DashboardRequests.CrossFilterInput>of())) {
-            assertThat(resolver.resolve(dashboard(TimeGrain.MONTH), target, none))
+            assertThat(resolver.resolve(dashboard(TimeGrain.MONTH), target, none, READER))
                     .isEqualTo(new CrossFilterResolver.Resolved(List.of(), List.of(), List.of(), List.of()));
         }
     }
@@ -111,6 +129,39 @@ class CrossFilterResolverTest {
         assertThat(resolved).isEqualTo(new CrossFilterResolver.Resolved(List.of(), List.of(), List.of(source), List.of()));
     }
 
+    /** 按人可见范围设计 §6.3: whatever is configured on it, a hidden source looks like one that is not enabled. */
+    @Test
+    void ignoresAnInvisibleSourceWithoutLookingAtItsConfiguration() {
+        DashboardRequests.CrossFilterInput valid = input(SOURCE, selection(REGION, null, "\"华东\""));
+        DashboardRequests.CrossFilterInput wrong = input(SOURCE, selection(NOT_OPENED, TimeGrain.DAY, "{}"));
+        DashboardRequests.CrossFilterInput second = input(SECOND_SOURCE, selection(REGION, null, "\"华北\""));
+        hidden.add(SOURCE);
+
+        for (DashboardRequests.CrossFilterInput input : List.of(valid, wrong)) {
+            clearInvocations(crossFilterFields, charts);
+            CrossFilterResolver.Resolved resolved = resolve(input, second);
+
+            assertThat(resolved.ignoredChartIds()).containsExactly(SOURCE);
+            assertThat(resolved.appliedChartIds()).containsExactly(SECOND_SOURCE);
+            assertThat(resolved.extraFilters())
+                    .containsExactly(new ExtraFilter(REGION, FilterOperator.EQ, List.of("华北"), 10));
+            // Asked for once, and never loaded.
+            verify(charts).findVisibleIds(READER, List.of(SOURCE, SECOND_SOURCE));
+            verify(crossFilterFields).load(List.of(SECOND_SOURCE));
+        }
+        for (long source : new long[]{STALE, EXCLUDING, OTHER_DATASET, NOT_ENABLED}) {
+            hidden.add(source);
+            assertThat(resolve(input(source, selection(NOT_OPENED, null, "{}")))).isEqualTo(
+                    new CrossFilterResolver.Resolved(List.of(), List.of(), List.of(source), List.of()));
+        }
+
+        // Step 1 comes before: it says nothing about the chart.
+        assertRefused("crossFilters[1].sourceChartId", "DUPLICATE", valid, valid);
+        assertRefused("crossFilters[1].sourceChartId", "NOT_FOUND", valid, input(99L, selection(REGION, null, "1")));
+        hidden.clear();
+        assertThat(resolve(valid).appliedChartIds()).containsExactly(SOURCE);
+    }
+
     /** Step 3 for all selections comes before step 4. */
     @Test
     void refusesFieldsTheOwnerDidNotOpen() {
@@ -144,7 +195,7 @@ class CrossFilterResolverTest {
         currentFields(grain);
 
         assertThat(resolver.resolve(dashboard(grain), target,
-                List.of(input(SOURCE, selection(DATE, grain, "\"" + first + "\"")))).extraFilters())
+                List.of(input(SOURCE, selection(DATE, grain, "\"" + first + "\""))), READER).extraFilters())
                 .containsExactly(new ExtraFilter(DATE, FilterOperator.BETWEEN, List.of(first, last), 10));
     }
 
@@ -155,7 +206,7 @@ class CrossFilterResolverTest {
 
         assertThatExceptionOfType(ValidationFailedException.class)
                 .isThrownBy(() -> resolver.resolve(dashboard(grain), target,
-                        List.of(input(SOURCE, selection(DATE, grain, "\"" + value + "\"")))))
+                        List.of(input(SOURCE, selection(DATE, grain, "\"" + value + "\""))), READER))
                 .satisfies(e -> assertFieldError(e, "crossFilters[0].selections[0].value", "TYPE_MISMATCH"));
     }
 
@@ -202,7 +253,7 @@ class CrossFilterResolverTest {
     }
 
     private CrossFilterResolver.Resolved resolve(DashboardRequests.CrossFilterInput... inputs) {
-        return resolver.resolve(dashboard(TimeGrain.MONTH), target, List.of(inputs));
+        return resolver.resolve(dashboard(TimeGrain.MONTH), target, List.of(inputs), READER);
     }
 
     private void assertRefused(String field, String code, DashboardRequests.CrossFilterInput... inputs) {

@@ -67,17 +67,14 @@ for (const change of ['excluded', 'deleted'] as const) {
         ])
       }
       await expect(page.getByText('筛选配置已变化，正在刷新仪表盘')).toBeVisible()
-      expect(await browserJson<DashboardDto>(reload, 200)).toEqual(asSeenByOthers(updated))
+      // A filter that applies to no chart they see is not told to a VIEWER (按人可见范围设计 §6.1).
+      expect(updated.filters).toHaveLength(change === 'excluded' ? 1 : 0)
+      expect(await browserJson<DashboardDto>(reload, 200)).toEqual({ ...asSeenByOthers(updated), filters: [] })
       const fresh = await browserJson<DashboardQueryResult>(recovered, 200)
       expect(fresh.ignoredFilterIds ?? []).toEqual([])
       expectRegionAmountQueryResult(fresh, '配置刷新后重新取数', allRegions)
       await expectBarChartRenderedRegions(page, '页面恢复并渲染所有区域', allRegions, chartRoot)
-      const filterControl = page.locator(`[data-test="filter-item-${filter.id}"]`)
-      if (change === 'excluded') {
-        await expect(filterControl).toContainText(EAST)
-      } else {
-        await expect(filterControl).toHaveCount(0)
-      }
+      await expect(page.locator(`[data-test="filter-item-${filter.id}"]`)).toHaveCount(0)
     } finally {
       await admin.dispose()
     }

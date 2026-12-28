@@ -3,6 +3,8 @@ package org.aibi.dashboard;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
 
 import org.aibi.chart.api.ChartSummary;
 import org.aibi.common.security.ResourceVisibility;
@@ -32,16 +34,24 @@ record DashboardResponse(
         Instant createdAt,
         Instant updatedAt) {
 
-    /** @param crossFilterSources the charts of {@code dashboard} that have a {@code crossFilter} */
-    static DashboardResponse from(Dashboard dashboard, List<ChartSummaryItem> charts, String ownerName,
-            Integer visibleUserCount, Map<Long, CrossFilterFields.Source> crossFilterSources) {
+    /**
+     * @param filters            those of {@code dashboard} the reader is told of
+     * @param visibleChartIds    the charts of {@code dashboard} the reader may see
+     * @param crossFilterSources those of them that have a {@code crossFilter}
+     * @param toldExclusions     the charts the reader is told of in {@code excludedChartIds}
+     */
+    static DashboardResponse from(Dashboard dashboard, List<DashboardFilter> filters, List<ChartSummaryItem> charts,
+            String ownerName, Integer visibleUserCount, Set<Long> visibleChartIds,
+            Map<Long, CrossFilterFields.Source> crossFilterSources, Predicate<Long> toldExclusions) {
         return new DashboardResponse(
                 dashboard.id(),
                 dashboard.name(),
                 dashboard.description(),
                 dashboard.layout().items().stream()
-                        .map(item -> LayoutItem.from(item, crossFilterSources)).toList(),
-                dashboard.filters().items(),
+                        .map(item -> LayoutItem.from(item, visibleChartIds.contains(item.chartId()),
+                                crossFilterSources, toldExclusions))
+                        .toList(),
+                filters,
                 charts,
                 dashboard.visibility(),
                 visibleUserCount,
@@ -55,15 +65,18 @@ record DashboardResponse(
     /**
      * openapi {@code DashboardLayoutItem}.
      *
-     * @param crossFilter {@code null} when the chart is no cross filter source, and always written
+     * @param crossFilter {@code null} when the chart is no cross filter source or the reader may not see it, and
+     *                    always written
      */
     record LayoutItem(long chartId, int x, int y, int w, int h, CrossFilter crossFilter) {
 
-        static LayoutItem from(DashboardLayoutItem item, Map<Long, CrossFilterFields.Source> crossFilterSources) {
-            DashboardLayoutItem.CrossFilter stored = item.crossFilter();
+        static LayoutItem from(DashboardLayoutItem item, boolean accessible,
+                Map<Long, CrossFilterFields.Source> crossFilterSources, Predicate<Long> toldExclusions) {
+            DashboardLayoutItem.CrossFilter stored = accessible ? item.crossFilter() : null;
             return new LayoutItem(item.chartId(), item.x(), item.y(), item.w(), item.h(), stored == null
                     ? null
-                    : new CrossFilter(stored.fields(), stored.excludedChartIds(),
+                    : new CrossFilter(stored.fields(),
+                            stored.excludedChartIds().stream().filter(toldExclusions).toList(),
                             CrossFilterFields.isStale(item, crossFilterSources)));
         }
     }
@@ -77,11 +90,10 @@ record DashboardResponse(
     }
 
     /**
-     * openapi {@code DashboardChartSummary}: summary of a chart placed in {@code layout}.
+     * openapi {@code DashboardChartSummary}: summary of a chart placed in {@code layout}. Of a chart the reader may
+     * not see, only the ID and the owner are told; {@code name}, {@code chartType} and {@code datasetId} are then
+     * {@code null} in the JSON.
      *
-     * @param accessible whether the reader can open the chart. Nothing restricts charts yet, whatever their
-     *                   {@code visibility}: neither their own endpoints nor those of the dashboard. So it is always
-     *                   {@code true}, until #638 and #639 restrict them and mask this item.
      * @param visibility left out of the JSON when {@code null}: only for whoever may change the dashboard
      */
     record ChartSummaryItem(
@@ -90,18 +102,19 @@ record DashboardResponse(
             @JsonInclude(JsonInclude.Include.NON_NULL) ResourceVisibility visibility,
             String name,
             ChartType chartType,
-            long datasetId,
+            Long datasetId,
             long ownerId,
             String ownerName) {
 
-        static ChartSummaryItem from(ChartSummary summary, String ownerName, boolean showVisibility) {
+        static ChartSummaryItem from(ChartSummary summary, String ownerName, boolean accessible,
+                boolean showVisibility) {
             return new ChartSummaryItem(
                     summary.id(),
-                    true,
-                    showVisibility ? summary.visibility() : null,
-                    summary.name(),
-                    summary.chartType(),
-                    summary.datasetId(),
+                    accessible,
+                    accessible && showVisibility ? summary.visibility() : null,
+                    accessible ? summary.name() : null,
+                    accessible ? summary.chartType() : null,
+                    accessible ? summary.datasetId() : null,
                     summary.ownerId(),
                     ownerName == null ? "" : ownerName);
         }

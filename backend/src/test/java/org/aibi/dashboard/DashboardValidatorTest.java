@@ -4,14 +4,17 @@ import static org.aibi.common.security.ResourceVisibility.ALL_USERS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.aibi.chart.api.ChartDirectory;
 import org.aibi.chart.api.ChartSnapshot;
@@ -72,6 +75,8 @@ class DashboardValidatorTest {
                 new DatasetLookup.Field(107L, "raw_json", 7, DataType.UNKNOWN, false, "原始JSON", FieldRole.DIMENSION, null, true)));
 
         when(datasets.find(10L)).thenReturn(Optional.of(salesDataset));
+        when(charts.findVisibleIds(any(), anyCollection())).thenAnswer(
+                call -> Set.copyOf(call.<Collection<Long>>getArgument(1)));
         when(charts.findSummaries(anyCollection())).thenReturn(Map.of(
                 1L, new ChartSummary(1L, "图1", ChartType.BAR, 10L, ALL_USERS, 5L),
                 2L, new ChartSummary(2L, "图2", ChartType.KPI, 10L, ALL_USERS, 5L)));

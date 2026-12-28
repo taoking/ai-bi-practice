@@ -11,6 +11,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import org.aibi.common.persistence.Paging;
+import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnedResource;
 import org.aibi.common.security.ResourceVisibility;
 import org.aibi.common.web.PageQuery;
@@ -59,12 +60,13 @@ class DashboardQueries {
     }
 
     /**
-     * PRD §2.6, US-70; {@code q} matches the dashboard name.
+     * PRD §2.6, US-70, US-98: only what {@code user} may see; {@code q} matches the dashboard name.
      *
-     * @param publishing {@code null} = all dashboards
+     * @param publishing {@code null} = all of them
      */
-    PageResult<SummaryRow> list(PageQuery query, Publishing publishing) {
-        Paging paging = Paging.from("dashboard", LIST_COLUMNS).search(query.q(), "name");
+    PageResult<SummaryRow> list(PageQuery query, Publishing publishing, CurrentUser user) {
+        Paging paging = DashboardAccess.onlyVisible(Paging.from("dashboard", LIST_COLUMNS), user)
+                .search(query.q(), "name");
         if (publishing != null) {
             paging.where("""
                     EXISTS (SELECT 1 FROM dashboard_filter_usage u
@@ -85,6 +87,12 @@ class DashboardQueries {
     /** Locks the row until the transaction ends; does nothing when the dashboard is gone. */
     void lock(long id) {
         jdbc.sql("SELECT id FROM dashboard WHERE id = ? FOR UPDATE").param(id).query(Long.class).optional();
+    }
+
+    /** Whether the user is on the dashboard's visibility list, also while the list does not count. */
+    boolean isOnVisibilityList(long dashboardId, long userId) {
+        return jdbc.sql("SELECT EXISTS (SELECT 1 FROM dashboard_visibility_user WHERE dashboard_id = ? AND user_id = ?)")
+                .params(dashboardId, userId).query(Boolean.class).single();
     }
 
     /** Whether {@code chartId} is placed on {@code dashboardId} (via {@code dashboard_chart}, 数据模型 §3.11). */
