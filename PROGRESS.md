@@ -31,11 +31,12 @@
    - `main` 批末 CI：第 1 批合完后在 `e045b8f` 上跑过，全绿（运行号 52116602479，2026-12-27）。
    - 用 Codex 统筹时，`scripts/context_size.py` 仅读取 Claude Code 会话，无法测出本会话用量。
    - **优先级**（产品负责人 2026-12-27 定）：报表先保证功能，再考虑性能和耗时。派活和评审时写明：只在极端模板下才慢的问题，不挡功能单，另开 issue。
-   - **第 2 批**（按 PR #632 合并后记录，共 7 张）：
+   - **第 2 批已完成**（2026-12-28，共 7 张，PR #632 合并为 `7518763`）：
      - Excel 写出 #609 / PR #626（`14084b7`），报表页面设置、重复表头和样式 #610 / PR #628（`2ffefeb`）。
      - 打印视图和页面设置 #611 / PR #625（`d2de02c`），选区字体、底色和边框 #612 / PR #630（`613adbd`）。[联调记录](https://github.com/taoking/ai-bi-practice/pull/625)含三种角色、撤权后的 PDF、Excel 设置和分页。Edge、桌面 Excel、跨页合并格及实物打印留给 #618 核实。
      - 图表导出 #615 / PR #629（`026a814`）、仪表盘卡片导出 #616 / PR #631（`40077e2`）及导出按钮 #617 / PR #632。卡片使用当前结果对应的筛选和联动条件重新查询，源数据变化时金额可能变化。
-   - **下一步**：第 2 批合并后在 `main` 手动跑 CI。第 3 批按 #613（含 #604）→ #614 执行，先做撤销重做、复制粘贴和快捷键，再做向导，两张共用父格变化检查。第 4 批 #618 负责全量验收。Sprint 4 代做决策见迭代计划 §9。
+   - **第 3 批**（按 PR #634 合并后记录，共 2 张）：#613（含 #604）由 PR #633 合并（`d69bf7b`），#614 由 PR #634 实现。撤销重做、复制粘贴及向导共用父格变化检查。第 2 批 [主分支 CI](https://github.com/taoking/ai-bi-practice/actions/runs/52182380239) 全绿。
+   - **下一步**：第 3 批合完后手动跑主分支 CI，派 QA 做第 4 批 #618，按 issue 正文及评论补验收并跑空卷全量 E2E。合并后再跑主分支 CI，派独立 reviewer 从 `d5b98f6` 开始整体评审。G3 时列出迭代计划 §9 的决定和 QA 未覆盖项。
    - **上游交代的事写在各 issue 的评论里，派活时要求 agent 读评论**。
    - Sprint 2 代做的 12 项决策见 [Sprint 2 计划](docs/05-迭代/v2.0-Sprint-2.md) §5.1，等产品负责人过目（Sprint 3 的 10 项已同意）。
    - 续用 reviewer 时，它的 worktree 要留到 PR 合并后再清，否则续用不了。
@@ -48,7 +49,7 @@
 2. 派活和合并时注意：
    - 合并前除了 CI 和评审，也看一遍 PR 上 Codex 的自动评审意见（#519 就是漏处理的）。
    - 派活时写明：清理测试环境只用 `npm run env:down`；直接执行 `docker compose … down` 会被 settings 拒绝（#498）。
-3. **#449**（Jackson）：等带 3.1.10 的 Spring Boot 4.1.x。2026-12-27 查过 Maven Central，4.1.x 最新仍是 4.1.4（自带 3.1.9），下个 G3 / 发布前再查。
+3. **#449**（Jackson）：等带 3.1.10 的 Spring Boot 4.1.x。2026-12-28 为 Sprint 4 G3 核对 [Maven Central 版本表](https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-dependencies/maven-metadata.xml)，4.1.x 最新稳定版仍是 [4.1.4（自带 3.1.9）](https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-dependencies/4.1.4/spring-boot-dependencies-4.1.4.pom)，后续 G3 / 发布前再查。
 4. 顺带小事：`QueryExecutorAlignmentTest` 的超时用例第一行加一次预热（`new FakeSources(PG, Role.EDITOR, TABLE, TABLE, TABLE).run();`），防机器很忙时偶发失败（PR #598 复审，下次改它时做）；报表随机测试：`RandomFormulas.realTotal` 注明“一份都没有时 `SUM` 为空”默认次数碰不到、要 `-Dreport.exhaustive=6` 才测得到，失败信息带上种子和模板，`requireSame` 在份数相同时会写成“has 105 copies instead of 105”，措辞要改（PR #607 评审，下次改它时做）；`ci.yml` 的 `e2e` 依赖缓存处补一句为什么没命中时不会写坏缓存（PR #506 评审，下次改 `ci.yml` 时做）；测试支持类 `DatasourcePoolCleanup` 的注释补一句，类结束时还在跑的元数据同步会被关池中断、日志有一条 `metadata.sync failed`（PR #510 评审，下次改它时做）；新建 SQL 数据集页的下拉框固定写“没有数据源”，改成和其他页一样区分搜索无结果和加载失败（PR #523 评审，只限管理员的页面，下次改它时做）；`query/sql/ast/Select.java` 无 `GROUP BY` 时 `numbered` 排除 `DenseRank`/`LongTextCount` 自身防 AST 误拼嵌套窗口函数（PR #542 评审，下次改 `query/sql/ast` 时做）。
 5. 带进度的 PR 的评审发生在提交之后，评审行容易漏记，合并后按 GitHub 评审记录补到调度日志。
 6. 派后端单时，按包过滤单测写 `-Dtest='org/aibi/<模块>/**/*Test,!*IT'`，原因见 `backend-dev.md`。
@@ -73,7 +74,7 @@ v1.4 之后做什么：2026-12-25 产品负责人定为 v2.0 单元格级报表�
 - **#519（P2，无 Milestone，不进 v1.4）**：数据源授权面板保存后，名单里别人的角色、停用状态可能仍显示旧的，刷新页面后正常；不影响授权判断。对照代码确认，未在页面复现。来自 PR #515 上 Codex 的自动评审，合并时漏处理。
 - **#481（P2，无 Milestone）**：仪表盘上 2、3 行高的窄卡片放表格时，分页控件左侧被裁掉。旧问题。来自 PR #480。
 - **#585（P2，无 Milestone）**：超过 2^53 的整数在页面上会被舍入，报表导出文件写的是原值，两边不一致。本版本不改接口。来自 Sprint 2 整体评审。
-- **#604（P2，并入 #613）**：编辑报表公式时，焦点在表格上按 Esc 没反应，“取消”按钮可用，不丢数据。来自 PR #603 复审。
+- **留意**：PR #633 的 `ReportEditorView.spec.ts` T1 全流程用例在 CI 跑 5138 ms 超出 5 秒，原提交重跑 4749 ms 通过。主分支前一次跑了 4784 ms。
 - **#576（P2，无 Milestone）**：图表、仪表盘筛选器手填的小数超出双精度时会静默舍入。旧问题，读代码得出，未在页面复现；报表这边手填的数字已在 PR #575、#578 修，可复用它的判断函数；小数位过多的候选值仍拦不住。
 - **留意**：`SecurityChainIT` 有一次 27 个用例全部报错，原因是连测试用 PostgreSQL 时 SSL 握手中断，单独重跑和完整重跑都通过，根因没查。来自 PR #596。2026-12-27 `ChartSqlIT` 又出现一次（1 个用例，重跑通过，PR #622），再出现就查。
 - **留意**：`DashboardCrossFilterIT` 在评审改坏代码时有一次 6 个用例全失败，重跑同一改动又全过，原因没查明；未改动的代码连跑 7 次都通过。CI 再出现就查。来自 PR #469。
