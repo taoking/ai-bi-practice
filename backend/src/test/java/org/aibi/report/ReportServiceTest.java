@@ -43,6 +43,8 @@ import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.security.Role;
 import org.aibi.common.time.ServerTimeZone;
 import org.aibi.common.type.DataType;
+import org.aibi.common.web.PageQuery;
+import org.aibi.common.web.PageResult;
 import org.aibi.dataset.api.DatasetDirectory;
 import org.aibi.export.CellTextTooLongException;
 import org.aibi.export.ExcelExporter;
@@ -733,8 +735,28 @@ class ReportServiceTest {
 
         Report report = new Report(1L, "月报", null, ReportVisibility.UNPUBLISHED, 1,
                 ReportTemplateJson.of(JSON.createObjectNode()), OWNER.id(), 0L, CLOCK.instant(), CLOCK.instant());
-        ReportResponse response = ReportResponse.from(report, "所有者");
+        ReportResponse response = ReportResponse.from(report, "所有者", null);
         assertThat(response.parameters()).isEmpty();
+    }
+
+    /** One statement for the page, and only for the reports whose number the reader may see. */
+    @Test
+    void listCountsTheVisibleUsersOfAPageAtOnce() {
+        PageQuery page = new PageQuery(1, 20, new PageQuery.Sort(ReportSort.NAME, PageQuery.Direction.ASC), null);
+        when(queries.list(any(), any(), any())).thenReturn(new PageResult<>(List.of(
+                row(1, ReportVisibility.SPECIFIC_USERS), row(2, ReportVisibility.ALL_USERS),
+                row(3, ReportVisibility.UNPUBLISHED), row(4, ReportVisibility.SPECIFIC_USERS)), 1, 20, 4));
+        when(queries.countVisibleUsers(List.of(1L, 4L))).thenReturn(Map.of(1L, 0, 4L, 3));
+
+        assertThat(service.list(page, OWNER).items()).extracting(ReportResponse.Summary::visibleUserCount)
+                .containsExactly(0, null, null, 3);
+
+        verify(queries).countVisibleUsers(any());
+    }
+
+    private static ReportQueries.SummaryRow row(long id, ReportVisibility visibility) {
+        return new ReportQueries.SummaryRow(id, "r" + id, null, visibility, OWNER.id(), 0, CLOCK.instant(),
+                CLOCK.instant());
     }
 
     // ---- publish & unpublish -----------------------------------------------------------------------

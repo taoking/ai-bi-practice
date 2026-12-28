@@ -1,12 +1,14 @@
 package org.aibi.report;
 
 /**
- * openapi {@code ReportVisibility}. Never compare it outside {@link ReportAccess}, which alone decides who may see a
- * report: further values will come (架构 §2.15.2).
+ * openapi {@code ReportVisibility}. {@link ReportAccess} alone decides who may see a report, never compare it elsewhere
+ * for that (架构 §2.15.2).
  */
 public enum ReportVisibility {
     /** Only the owner and ADMINs. */
     UNPUBLISHED,
     /** Everybody who is signed in. */
-    ALL_USERS
+    ALL_USERS,
+    /** Published for the users on the report's visibility list, which may be empty. */
+    SPECIFIC_USERS
 }

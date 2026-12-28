@@ -1,5 +1,6 @@
 package org.aibi.chart;
 
+import static org.aibi.common.security.ResourceVisibility.ALL_USERS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -28,9 +29,9 @@ class StoredChartDirectoryTest {
         ChartQueries queries = mock(ChartQueries.class);
         StoredChartDirectory directory = new StoredChartDirectory(queries);
 
-        ChartSummary s1 = new ChartSummary(1L, "柱状图", ChartType.BAR, 10L, 2L);
+        ChartSummary s1 = new ChartSummary(1L, "柱状图", ChartType.BAR, 10L, ALL_USERS, 2L);
         JsonNode spec = JSON.readTree("{\"specVersion\":1,\"chartType\":\"PIE\",\"datasetId\":10}");
-        ChartSnapshot snap1 = new ChartSnapshot(1L, "饼图", ChartType.PIE, 10L, 2L, spec);
+        ChartSnapshot snap1 = new ChartSnapshot(1L, "饼图", ChartType.PIE, 10L, ALL_USERS, 2L, spec);
 
         when(queries.findSummaries(List.of(1L, 2L))).thenReturn(Map.of(1L, s1));
         when(queries.findSnapshots(List.of(1L, 2L))).thenReturn(Map.of(1L, snap1));
@@ -41,7 +42,7 @@ class StoredChartDirectoryTest {
         assertThat(directory.findSnapshots(List.of(1L, 2L))).containsOnly(Map.entry(1L, snap1));
         assertThat(directory.find(1L)).contains(snap1);
         assertThat(directory.find(99L)).isEmpty();
-        assertThat(snap1.summary()).isEqualTo(new ChartSummary(1L, "饼图", ChartType.PIE, 10L, 2L));
+        assertThat(snap1.summary()).isEqualTo(new ChartSummary(1L, "饼图", ChartType.PIE, 10L, ALL_USERS, 2L));
 
         verify(queries).findSummaries(List.of(1L, 2L));
         verify(queries).findSnapshots(List.of(1L, 2L));

@@ -271,6 +271,55 @@ class ChartAccessIT {
         }
     }
 
+    /** openapi {@code VisibleUserCount}. Charts are not closed to anybody yet, so everybody reads the visibility. */
+    @Test
+    void onlyWhoeverMayChangeAChartIsToldHowManyUsersSeeIt() throws Exception {
+        String prefix = uniqueName();
+        long ownerId = insertUser(Role.EDITOR);
+        long viewerId = insertUser(Role.VIEWER);
+        long[] listed = {insertUser(Role.VIEWER), insertUser(Role.EDITOR), insertUser(Role.ADMIN)};
+        jdbc.sql("UPDATE app_user SET enabled = false WHERE id = ?").param(listed[0]).update();
+        long dataset = insertDataset("TABLE", insertDatasource("ALL_EDITORS"));
+        ApiClient owner = loginAs(ownerId);
+        List<ApiClient> others = List.of(loginAs(insertUser(Role.EDITOR)), loginAs(viewerId));
+
+        JsonNode created = json(owner.send(request("/api/charts").POST(body(Map.of("name", prefix, "spec",
+                spec(dataset, "SUM"), "visibility", "SPECIFIC_USERS")))), 201);
+        assertVisibility(created, "ALL_USERS", null);
+        long chart = created.get("id").asLong();
+
+        setVisibility(chart, "SPECIFIC_USERS");
+        for (Integer count : List.of(0, 3)) {
+            if (count > 0) {
+                insertVisibleUsers(chart, listed);
+            }
+            for (ApiClient manager : List.of(owner, admin)) {
+                assertVisibility(detail(manager, chart), "SPECIFIC_USERS", count);
+                assertVisibility(list(manager, prefix, "").at("/items/0"), "SPECIFIC_USERS", count);
+            }
+            for (ApiClient other : others) {
+                assertVisibility(detail(other, chart), "SPECIFIC_USERS", null);
+                assertVisibility(list(other, prefix, "").at("/items/0"), "SPECIFIC_USERS", null);
+            }
+        }
+
+        // Saving neither takes the visibility from the request nor touches the list.
+        JsonNode saved = json(owner.send(request("/api/charts/" + chart).PUT(body(Map.of("name", prefix, "spec",
+                spec(dataset, "MAX"), "version", 0, "visibility", "ALL_USERS")))), 200);
+        assertVisibility(saved, "SPECIFIC_USERS", 3);
+        assertThat(detail(owner, chart)).isEqualTo(saved);
+
+        // The list stays, but does not count.
+        setVisibility(chart, "ALL_USERS");
+        assertVisibility(detail(owner, chart), "ALL_USERS", null);
+        assertVisibility(list(owner, prefix, "").at("/items/0"), "ALL_USERS", null);
+
+        setVisibility(chart, "SPECIFIC_USERS");
+        jdbc.sql("UPDATE app_user SET role = 'VIEWER' WHERE id = ?").param(ownerId).update();
+        assertVisibility(detail(owner, chart), "SPECIFIC_USERS", null);
+        assertVisibility(list(owner, prefix, "").at("/items/0"), "SPECIFIC_USERS", null);
+    }
+
     @Test
     void editorsDeleteTheirOwnChartsWithoutAGrantButNoOthers(CapturedOutput output) throws Exception {
         long datasource = insertDatasource("GRANTED");
@@ -463,6 +512,31 @@ class ChartAccessIT {
                 .query(Long.class).single();
         jdbc.sql("INSERT INTO chart_field_usage (chart_id, field_id) VALUES (?, ?)").params(id, field(dataset)).update();
         return id;
+    }
+
+    private void setVisibility(long chart, String visibility) {
+        jdbc.sql("UPDATE chart SET visibility = ? WHERE id = ?").params(visibility, chart).update();
+    }
+
+    /** Puts them on the visibility list, which has no endpoint yet. */
+    private void insertVisibleUsers(long chart, long... users) {
+        for (long user : users) {
+            jdbc.sql("INSERT INTO chart_visibility_user VALUES (?, ?, ?, 'admin', now())").params(chart, user, adminId)
+                    .update();
+        }
+    }
+
+    /** @param count {@code null}: not in the JSON at all */
+    private static void assertVisibility(JsonNode chart, String visibility, Integer count) {
+        assertThat(chart.get("visibility").asString()).isEqualTo(visibility);
+        assertThat(chart.has("visibleUserCount")).isEqualTo(count != null);
+        if (count != null) {
+            assertThat(chart.get("visibleUserCount").asInt()).isEqualTo(count);
+        }
+    }
+
+    private JsonNode detail(ApiClient client, long chart) throws Exception {
+        return json(client.send(request("/api/charts/" + chart).GET()), 200);
     }
 
     private long field(long dataset) {

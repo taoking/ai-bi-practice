@@ -33,7 +33,13 @@ class ReportAccessTest {
             "EDITOR, false, ALL_USERS,   true",
             "EDITOR, true,  ALL_USERS,   true",
             "VIEWER, false, ALL_USERS,   true",
-            "VIEWER, true,  ALL_USERS,   true"})
+            "VIEWER, true,  ALL_USERS,   true",
+            "ADMIN,  false, SPECIFIC_USERS, true",
+            "ADMIN,  true,  SPECIFIC_USERS, true",
+            "EDITOR, false, SPECIFIC_USERS, false",
+            "EDITOR, true,  SPECIFIC_USERS, true",
+            "VIEWER, false, SPECIFIC_USERS, false",
+            "VIEWER, true,  SPECIFIC_USERS, false"})
     void canSee(Role role, boolean owner, ReportVisibility visibility, boolean expected) {
         assertThat(ReportAccess.canSee(new CurrentUser(7, role), visibility, owner ? 7 : 8)).isEqualTo(expected);
     }
@@ -51,7 +57,13 @@ class ReportAccessTest {
             "EDITOR, false, ALL_USERS,   true",
             "EDITOR, true,  ALL_USERS,   true",
             "VIEWER, false, ALL_USERS,   true",
-            "VIEWER, true,  ALL_USERS,   true"})
+            "VIEWER, true,  ALL_USERS,   true",
+            "ADMIN,  false, SPECIFIC_USERS, true",
+            "ADMIN,  true,  SPECIFIC_USERS, true",
+            "EDITOR, false, SPECIFIC_USERS, false",
+            "EDITOR, true,  SPECIFIC_USERS, true",
+            "VIEWER, false, SPECIFIC_USERS, false",
+            "VIEWER, true,  SPECIFIC_USERS, false"})
     void toResourceRefMasksInvisibleReportsWithoutLeakingStatus(Role role, boolean owner, ReportVisibility visibility,
             boolean expectedAccessible) {
         long ownerId = owner ? 7 : 8;

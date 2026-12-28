@@ -1,5 +1,6 @@
 package org.aibi.dashboard;
 
+import static org.aibi.common.security.ResourceVisibility.ALL_USERS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Instant;
@@ -57,8 +58,8 @@ class DashboardModelAndValidationTest {
 
         assertThat(stored.items()).containsExactly(new DashboardLayoutItem(12L, 0, 1, 6, 4, null));
         DashboardResponse response = DashboardResponse.from(new Dashboard(1L, "看板", null, stored,
-                new DashboardFiltersJson(List.of()), 10L, 0L, Instant.EPOCH, Instant.EPOCH), List.of(), null,
-                Map.of());
+                new DashboardFiltersJson(List.of()), ALL_USERS, 10L, 0L, Instant.EPOCH, Instant.EPOCH), List.of(), null,
+                null, Map.of());
         assertThat(JSON.readTree(JSON.writeValueAsString(response)).get("layout")).isEqualTo(JSON.readTree(
                 "[{\"chartId\": 12, \"x\": 0, \"y\": 1, \"w\": 6, \"h\": 4, \"crossFilter\": null}]"));
     }
@@ -76,13 +77,13 @@ class DashboardModelAndValidationTest {
         assertThat(JSON.readTree(stored).at("/0/crossFilter")).isEqualTo(JSON.readTree("{" + crossFilter + "}"));
         assertThat(JSON.readValue(stored, DashboardLayoutJson.class)).isEqualTo(layout);
 
-        Dashboard dashboard = new Dashboard(1L, "看板", null, layout, new DashboardFiltersJson(List.of()), 10L, 0L,
-                Instant.EPOCH, Instant.EPOCH);
+        Dashboard dashboard = new Dashboard(1L, "看板", null, layout, new DashboardFiltersJson(List.of()), ALL_USERS,
+                10L, 0L, Instant.EPOCH, Instant.EPOCH);
         for (boolean stale : new boolean[]{false, true}) {
             Set<ChartSpec.Dimension> current = stale
                     ? Set.of()
                     : Set.copyOf(layout.items().getFirst().crossFilter().fields());
-            DashboardResponse response = DashboardResponse.from(dashboard, List.of(), null,
+            DashboardResponse response = DashboardResponse.from(dashboard, List.of(), null, null,
                     Map.of(12L, new CrossFilterFields.Source(5L, current)));
             assertThat(JSON.readTree(JSON.writeValueAsString(response)).at("/layout/0/crossFilter"))
                     .isEqualTo(JSON.readTree("{" + crossFilter + ", \"stale\": " + stale + "}"));

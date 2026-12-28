@@ -1,5 +1,6 @@
 package org.aibi.dashboard;
 
+import static org.aibi.common.security.ResourceVisibility.ALL_USERS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
@@ -72,8 +73,8 @@ class DashboardValidatorTest {
 
         when(datasets.find(10L)).thenReturn(Optional.of(salesDataset));
         when(charts.findSummaries(anyCollection())).thenReturn(Map.of(
-                1L, new ChartSummary(1L, "图1", ChartType.BAR, 10L, 5L),
-                2L, new ChartSummary(2L, "图2", ChartType.KPI, 10L, 5L)));
+                1L, new ChartSummary(1L, "图1", ChartType.BAR, 10L, ALL_USERS, 5L),
+                2L, new ChartSummary(2L, "图2", ChartType.KPI, 10L, ALL_USERS, 5L)));
     }
 
     @Test
@@ -119,7 +120,7 @@ class DashboardValidatorTest {
     @Test
     void rejectsGridOverflowDuplicateChartAndMissingChart() {
         when(charts.findSummaries(anyCollection())).thenReturn(Map.of(
-                1L, new ChartSummary(1L, "图1", ChartType.BAR, 10L, 5L)));
+                1L, new ChartSummary(1L, "图1", ChartType.BAR, 10L, ALL_USERS, 5L)));
 
         // x + w = 13 > 12
         assertFieldError(
@@ -199,7 +200,7 @@ class DashboardValidatorTest {
     @Test
     void rejectsAPivotTableAsCrossFilterSource() {
         when(charts.findSnapshots(anyCollection())).thenReturn(Map.of(1L, new ChartSnapshot(1L, "图1", ChartType.PIVOT,
-                10L, 5L, JSON.readTree("""
+                10L, ALL_USERS, 5L, JSON.readTree("""
                         {"specVersion": 1, "chartType": "PIVOT", "datasetId": 10, "dimensions": [{"fieldId": 101}],
                          "measures": [{"fieldId": 102, "aggregation": "SUM"}]}"""))));
 
@@ -222,7 +223,7 @@ class DashboardValidatorTest {
     @Test
     void aMissingSourceChartIsReportedOnlyAsMissing() {
         when(charts.findSummaries(anyCollection())).thenReturn(Map.of(
-                2L, new ChartSummary(2L, "图2", ChartType.KPI, 10L, 5L)));
+                2L, new ChartSummary(2L, "图2", ChartType.KPI, 10L, ALL_USERS, 5L)));
 
         assertOnlyFieldError(() -> validate(layoutWith(crossFilter(List.of(field(101L, null)))), List.of()),
                 "layout[0].chartId", DashboardValidator.NOT_FOUND);
@@ -336,7 +337,7 @@ class DashboardValidatorTest {
     /** Chart 1 is a summary table with these dimensions. */
     private void currentDimensions(String... dimensions) {
         when(charts.findSnapshots(anyCollection())).thenReturn(Map.of(1L, new ChartSnapshot(1L, "图1", ChartType.TABLE,
-                10L, 5L, JSON.readTree("""
+                10L, ALL_USERS, 5L, JSON.readTree("""
                         {"specVersion": 1, "chartType": "TABLE", "mode": "AGGREGATE", "datasetId": 10,
                          "dimensions": [%s]}""".formatted(String.join(",", dimensions))))));
     }

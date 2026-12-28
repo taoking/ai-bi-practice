@@ -1,5 +1,6 @@
 package org.aibi.dashboard;
 
+import static org.aibi.common.security.ResourceVisibility.ALL_USERS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -32,7 +33,7 @@ class FilterValueResolverTest {
 
     private final FilterValueResolver resolver = new FilterValueResolver();
 
-    private final ChartSnapshot chart1 = new ChartSnapshot(1L, "图1", ChartType.BAR, 10L, 2L,
+    private final ChartSnapshot chart1 = new ChartSnapshot(1L, "图1", ChartType.BAR, 10L, ALL_USERS, 2L,
             JSON.readTree("{\"specVersion\":1,\"chartType\":\"BAR\",\"datasetId\":10}"));
 
     private final Dashboard dashboard = new Dashboard(
@@ -46,6 +47,7 @@ class FilterValueResolverTest {
                     new DashboardFilter("f-date", "日期", DashboardFilterType.DATE_RANGE, false, 10L, 105L, List.of(), List.of()),
                     new DashboardFilter("f-excluded", "被排除", DashboardFilterType.SELECT, false, 10L, 101L, List.of(1L), List.of()),
                     new DashboardFilter("f-other-ds", "其他数据集", DashboardFilterType.SELECT, false, 20L, 201L, List.of(), List.of()))),
+                ALL_USERS,
             2L, 0L, Instant.EPOCH, Instant.EPOCH);
 
     @Test

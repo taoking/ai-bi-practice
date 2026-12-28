@@ -1,5 +1,6 @@
 package org.aibi.dashboard;
 
+import static org.aibi.common.security.ResourceVisibility.ALL_USERS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
@@ -351,7 +352,7 @@ class DashboardValidatorAccessTest {
 
     /** A summary table with these dimensions. */
     private void chart(long id, long datasetId, String dimensions) {
-        saved.put(id, new ChartSnapshot(id, "c" + id, ChartType.TABLE, datasetId, 5L, JSON.readTree("""
+        saved.put(id, new ChartSnapshot(id, "c" + id, ChartType.TABLE, datasetId, ALL_USERS, 5L, JSON.readTree("""
                 {"specVersion": 1, "chartType": "TABLE", "mode": "AGGREGATE", "datasetId": %d, "dimensions": [%s]}"""
                 .formatted(datasetId, dimensions))));
     }

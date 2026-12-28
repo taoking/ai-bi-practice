@@ -27,7 +27,9 @@ import org.aibi.common.reference.ReferenceRegistry;
 import org.aibi.common.reference.ReferencedType;
 import org.aibi.common.reference.ResourceInUseDetails;
 import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.OwnedResource;
 import org.aibi.common.security.OwnershipGuard;
+import org.aibi.common.security.ResourceVisibility;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.dataset.api.DatasetDirectory;
@@ -111,15 +113,15 @@ public class ChartService {
     }
 
     /**
-     * PRD §2.6, US-70, US-51; {@code datasetName} and {@code ownerName} cost one extra query each per page (ADR-005
-     * rule 10).
+     * PRD §2.6, US-70, US-51; {@code datasetName}, {@code ownerName} and {@code visibleUserCount} cost one extra query
+     * each per page (ADR-005 rule 10).
      *
      * @param datasourceId only charts whose dataset is on this datasource, none when it has no datasets or does not
      *                     exist; {@code null} = all. The controller lets only an ADMIN use it.
      */
     @Transactional(readOnly = true)
     public PageResult<ChartResponse.Summary> list(PageQuery query, Long datasetId, ChartType chartType,
-            Long datasourceId) {
+            Long datasourceId, CurrentUser reader) {
         Set<Long> onDatasource = datasourceId == null ? null : datasets.findIdsByDatasource(datasourceId);
         PageResult<ChartQueries.SummaryRow> page = queries.list(query, datasetId, chartType, onDatasource);
         List<ChartQueries.SummaryRow> rows = page.items();
@@ -127,8 +129,10 @@ public class ChartService {
                 rows.stream().map(ChartQueries.SummaryRow::ownerId).distinct().toList());
         Map<Long, String> datasetNames = datasets.findNames(
                 rows.stream().map(ChartQueries.SummaryRow::datasetId).distinct().toList());
+        Map<Long, Integer> userCounts = queries.countVisibleUsers(rows.stream()
+                .filter(row -> seesUserCount(row, row.visibility(), reader)).map(ChartQueries.SummaryRow::id).toList());
         return page.map(row -> ChartResponse.Summary.from(row, datasetNames.get(row.datasetId()),
-                owners.get(row.ownerId())));
+                owners.get(row.ownerId()), userCounts.get(row.id())));
     }
 
     /**
@@ -150,13 +154,13 @@ public class ChartService {
         recordAudit(AuditAction.CHART_CREATED, saved, Map.of());
         log.info("chart created id={} type={} datasetId={} fields={}", saved.id(), saved.chartType(),
                 saved.datasetId(), referencedFields.size());
-        return response(saved);
+        return response(saved, actor);
     }
 
     /** openapi {@code getChart}: visible to all roles, includes the normalised spec. */
     @Transactional(readOnly = true)
-    public ChartResponse get(long id) {
-        return response(load(id));
+    public ChartResponse get(long id, CurrentUser reader) {
+        return response(load(id), reader);
     }
 
     /**
@@ -184,7 +188,7 @@ public class ChartService {
         recordAudit(AuditAction.CHART_UPDATED, saved, Map.of("changedFields", changedFields(current, saved)));
         log.info("chart updated id={} type={} datasetId={} fields={}", id, saved.chartType(), saved.datasetId(),
                 referencedFields.size());
-        return response(saved);
+        return response(saved, actor);
     }
 
     /**
@@ -239,7 +243,7 @@ public class ChartService {
         Instant fetchedAt = clock.instant();
         Chart chart = load(id);
         ChartSnapshot snapshot = new ChartSnapshot(id, chart.name(), chart.chartType(), chart.datasetId(),
-                chart.ownerId(), chart.spec().value());
+                chart.visibility(), chart.ownerId(), chart.spec().value());
         QueryResult result = queryService.run(ChartQuery.export(snapshot.spec()),
                 new QueryContext(reader.id(), reader.role(), QueryEntry.CHART_EXPORT, id, null));
         ChartFile file = files.write(snapshot, result, fetchedAt, List.of());
@@ -328,10 +332,20 @@ public class ChartService {
         return repository.findById(id).orElseThrow(ChartService::notFound);
     }
 
-    private ChartResponse response(Chart chart) {
+    /**
+     * openapi {@code VisibleUserCount}: how many users are on the list is only for whoever may change it, and only
+     * while the list counts.
+     */
+    private boolean seesUserCount(OwnedResource chart, ResourceVisibility visibility, CurrentUser reader) {
+        return visibility == ResourceVisibility.SPECIFIC_USERS && ownership.canModify(chart, reader);
+    }
+
+    private ChartResponse response(Chart chart, CurrentUser reader) {
         String datasetName = datasets.findNames(List.of(chart.datasetId())).get(chart.datasetId());
         String ownerName = users.findDisplayNames(List.of(chart.ownerId())).get(chart.ownerId());
-        return ChartResponse.from(chart, datasetName, ownerName);
+        Integer userCount = seesUserCount(chart, chart.visibility(), reader)
+                ? queries.countVisibleUsers(List.of(chart.id())).get(chart.id()) : null;
+        return ChartResponse.from(chart, datasetName, ownerName, userCount);
     }
 
     private Instant now() {

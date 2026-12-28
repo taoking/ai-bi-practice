@@ -141,7 +141,10 @@ public class ReportService {
         PageResult<ReportQueries.SummaryRow> page = queries.list(query, onDatasource, reader);
         Map<Long, String> owners = users.findDisplayNames(
                 page.items().stream().map(ReportQueries.SummaryRow::ownerId).distinct().toList());
-        return page.map(row -> ReportResponse.Summary.from(row, owners.get(row.ownerId())));
+        Map<Long, Integer> userCounts = queries.countVisibleUsers(page.items().stream()
+                .filter(row -> ReportAccess.seesUserCount(reader, row.visibility(), row.ownerId()))
+                .map(ReportQueries.SummaryRow::id).toList());
+        return page.map(row -> ReportResponse.Summary.from(row, owners.get(row.ownerId()), userCounts.get(row.id())));
     }
 
     /** openapi {@code getReport}: needs no grant, an owner without one can still find what to delete. */
@@ -149,7 +152,7 @@ public class ReportService {
     public ReportResponse get(long id, CurrentUser reader) {
         Report report = load(id);
         ReportAccess.requireVisible(report, reader);
-        return response(report);
+        return response(report, reader);
     }
 
     /**
@@ -176,7 +179,7 @@ public class ReportService {
             recordAudit(AuditAction.REPORT_CREATED, saved, TemplateUsage.datasetIds(template), null);
             log.info("report created id={} datasetIds={} cells={}", saved.id(), TemplateUsage.datasetIds(template),
                     saved.template().cellCount());
-            return response(saved);
+            return response(saved, actor);
         });
     }
 
@@ -202,7 +205,7 @@ public class ReportService {
                     changedFields(current, saved));
             log.info("report updated id={} datasetIds={} cells={}", id, TemplateUsage.datasetIds(template),
                     saved.template().cellCount());
-            return response(saved);
+            return response(saved, actor);
         });
     }
 
@@ -239,7 +242,7 @@ public class ReportService {
             recordVisibilityAudit(AuditAction.REPORT_PUBLISHED, saved, current.visibility(), snapshot.datasetIds());
             log.info("report published id={} visibilityFrom={} visibilityTo={} datasetIds={}", id,
                     current.visibility(), saved.visibility(), snapshot.datasetIds());
-            return response(saved);
+            return response(saved, actor);
         });
     }
 
@@ -260,7 +263,7 @@ public class ReportService {
             recordVisibilityAudit(AuditAction.REPORT_UNPUBLISHED, saved, current.visibility(), null);
             log.info("report unpublished id={} visibilityFrom={} visibilityTo={}", id, current.visibility(),
                     saved.visibility());
-            return response(saved);
+            return response(saved, actor);
         });
     }
 
@@ -573,8 +576,11 @@ public class ReportService {
                 new NotFoundDetails(NotFoundDetails.ResourceType.REPORT)));
     }
 
-    private ReportResponse response(Report report) {
-        return ReportResponse.from(report, users.findDisplayNames(List.of(report.ownerId())).get(report.ownerId()));
+    private ReportResponse response(Report report, CurrentUser reader) {
+        Integer userCount = ReportAccess.seesUserCount(reader, report.visibility(), report.ownerId())
+                ? queries.countVisibleUsers(List.of(report.id())).get(report.id()) : null;
+        return ReportResponse.from(report, users.findDisplayNames(List.of(report.ownerId())).get(report.ownerId()),
+                userCount);
     }
 
     private Instant now() {

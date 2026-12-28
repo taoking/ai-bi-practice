@@ -1,5 +1,6 @@
 package org.aibi.chart;
 
+import static org.aibi.common.security.ResourceVisibility.ALL_USERS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.URI;
@@ -268,8 +269,10 @@ class ReferenceProtectionAndDirectoryIT {
 
         Map<Long, ChartSummary> summaries = chartDirectory.findSummaries(List.of(pieId, kpiId, missingId));
         assertThat(summaries).containsOnlyKeys(pieId, kpiId);
-        assertThat(summaries.get(pieId)).isEqualTo(new ChartSummary(pieId, "目录饼图", ChartType.PIE, datasetId, adminId));
-        assertThat(summaries.get(kpiId)).isEqualTo(new ChartSummary(kpiId, "目录指标卡", ChartType.KPI, datasetId, adminId));
+        assertThat(summaries.get(pieId)).isEqualTo(new ChartSummary(pieId, "目录饼图", ChartType.PIE, datasetId,
+                ALL_USERS, adminId));
+        assertThat(summaries.get(kpiId)).isEqualTo(new ChartSummary(kpiId, "目录指标卡", ChartType.KPI, datasetId,
+                ALL_USERS, adminId));
 
         Map<Long, ChartSnapshot> snapshots = chartDirectory.findSnapshots(List.of(pieId, kpiId, missingId));
         assertThat(snapshots).containsOnlyKeys(pieId, kpiId);

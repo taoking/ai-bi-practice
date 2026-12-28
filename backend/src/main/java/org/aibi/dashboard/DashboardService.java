@@ -28,7 +28,9 @@ import org.aibi.common.error.ValidationFailedException;
 import org.aibi.common.persistence.IntegrityViolations;
 import org.aibi.common.persistence.OptimisticLocks;
 import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.OwnedResource;
 import org.aibi.common.security.OwnershipGuard;
+import org.aibi.common.security.ResourceVisibility;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.dataset.api.DatasetDirectory;
@@ -115,20 +117,25 @@ public class DashboardService {
     }
 
     /**
-     * PRD §2.6, US-60, US-70; {@code ownerName} costs one extra query per page (ADR-005 rule 10).
+     * PRD §2.6, US-60, US-70; {@code ownerName} and {@code visibleUserCount} cost one extra query each per page
+     * (ADR-005 rule 10).
      *
      * @param datasourceId only dashboards with a filter or cross filter on this datasource, each with what it has of
      *                     them (US-95, 架构 §2.14.2); {@code null} = all, without that
      */
     @Transactional(readOnly = true)
-    public PageResult<DashboardResponse.Summary> list(PageQuery query, Long datasourceId) {
+    public PageResult<DashboardResponse.Summary> list(PageQuery query, Long datasourceId, CurrentUser reader) {
         DashboardQueries.Publishing publishing = datasourceId == null ? null : publishing(datasourceId);
         PageResult<DashboardQueries.SummaryRow> page = queries.list(query, publishing);
         List<DashboardQueries.SummaryRow> rows = page.items();
         Map<Long, String> owners = users.findDisplayNames(
                 rows.stream().map(DashboardQueries.SummaryRow::ownerId).distinct().toList());
         Map<Long, DashboardResponse.DatasourceUsage> usages = publishing == null ? Map.of() : usages(rows, publishing);
-        return page.map(row -> DashboardResponse.Summary.from(row, owners.get(row.ownerId()), usages.get(row.id())));
+        Map<Long, Integer> userCounts = queries.countVisibleUsers(rows.stream()
+                .filter(row -> seesUserCount(row, row.visibility(), reader)).map(DashboardQueries.SummaryRow::id)
+                .toList());
+        return page.map(row -> DashboardResponse.Summary.from(row, owners.get(row.ownerId()), usages.get(row.id()),
+                userCounts.get(row.id())));
     }
 
     private DashboardQueries.Publishing publishing(long datasourceId) {
@@ -180,17 +187,17 @@ public class DashboardService {
         recordAudit(AuditAction.DASHBOARD_CREATED, saved, Map.of());
         log.info("dashboard created id={} charts={} filters={}", saved.id(), validated.layout().size(),
                 validated.filters().size());
-        return response(saved, validated.chartSummaries(), validated.crossFilterSources());
+        return response(saved, validated.chartSummaries(), validated.crossFilterSources(), actor);
     }
 
     /** openapi {@code getDashboard}: visible to all roles, includes layout, filters and ordered chart summaries. */
     @Transactional(readOnly = true)
-    public DashboardResponse get(long id) {
+    public DashboardResponse get(long id, CurrentUser reader) {
         Dashboard dashboard = load(id);
         List<Long> chartIds = dashboard.layout().items().stream().map(DashboardLayoutItem::chartId).toList();
         Map<Long, ChartSummary> chartSummaries = chartIds.isEmpty() ? Map.of() : charts.findSummaries(chartIds);
         return response(dashboard, chartSummaries,
-                crossFilterFields.load(CrossFilterFields.sourceIds(dashboard.layout().items())));
+                crossFilterFields.load(CrossFilterFields.sourceIds(dashboard.layout().items())), reader);
     }
 
     /**
@@ -217,7 +224,7 @@ public class DashboardService {
         recordAudit(AuditAction.DASHBOARD_UPDATED, saved, Map.of("changedFields", changedFields(current, saved)));
         log.info("dashboard updated id={} charts={} filters={}", id, validated.layout().size(),
                 validated.filters().size());
-        return response(saved, validated.chartSummaries(), validated.crossFilterSources());
+        return response(saved, validated.chartSummaries(), validated.crossFilterSources(), actor);
     }
 
     /**
@@ -412,8 +419,16 @@ public class DashboardService {
         }
     }
 
+    /**
+     * openapi {@code VisibleUserCount}: how many users are on the list is only for whoever may change it, and only
+     * while the list counts.
+     */
+    private boolean seesUserCount(OwnedResource dashboard, ResourceVisibility visibility, CurrentUser reader) {
+        return visibility == ResourceVisibility.SPECIFIC_USERS && ownership.canModify(dashboard, reader);
+    }
+
     private DashboardResponse response(Dashboard dashboard, Map<Long, ChartSummary> chartSummaries,
-            Map<Long, CrossFilterFields.Source> crossFilterSources) {
+            Map<Long, CrossFilterFields.Source> crossFilterSources, CurrentUser reader) {
         Set<Long> userIds = new LinkedHashSet<>();
         userIds.add(dashboard.ownerId());
         for (DashboardLayoutItem item : dashboard.layout().items()) {
@@ -424,14 +439,18 @@ public class DashboardService {
         }
         Map<Long, String> displayNames = users.findDisplayNames(userIds);
 
+        boolean managed = ownership.canModify(dashboard, reader);
         List<DashboardResponse.ChartSummaryItem> orderedCharts = new ArrayList<>(dashboard.layout().items().size());
         for (DashboardLayoutItem item : dashboard.layout().items()) {
             ChartSummary summary = chartSummaries.get(item.chartId());
             if (summary != null) {
-                orderedCharts.add(DashboardResponse.ChartSummaryItem.from(summary, displayNames.get(summary.ownerId())));
+                orderedCharts.add(DashboardResponse.ChartSummaryItem.from(summary, displayNames.get(summary.ownerId()),
+                        managed));
             }
         }
-        return DashboardResponse.from(dashboard, orderedCharts, displayNames.get(dashboard.ownerId()),
+        Integer userCount = seesUserCount(dashboard, dashboard.visibility(), reader)
+                ? queries.countVisibleUsers(List.of(dashboard.id())).get(dashboard.id()) : null;
+        return DashboardResponse.from(dashboard, orderedCharts, displayNames.get(dashboard.ownerId()), userCount,
                 crossFilterSources);
     }
 

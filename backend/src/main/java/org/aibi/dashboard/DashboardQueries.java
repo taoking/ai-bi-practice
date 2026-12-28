@@ -4,10 +4,15 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
 import org.aibi.common.persistence.Paging;
+import org.aibi.common.security.OwnedResource;
+import org.aibi.common.security.ResourceVisibility;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -22,7 +27,8 @@ import org.springframework.stereotype.Repository;
 class DashboardQueries {
 
     private static final String LIST_COLUMNS = """
-            id, name, description, jsonb_array_length(layout) AS chart_count, owner_id, version, created_at, updated_at""";
+            id, name, description, jsonb_array_length(layout) AS chart_count, visibility, owner_id, version, created_at,
+            updated_at""";
 
     private final JdbcClient jdbc;
 
@@ -36,10 +42,11 @@ class DashboardQueries {
             String name,
             String description,
             int chartCount,
+            ResourceVisibility visibility,
             long ownerId,
             long version,
             Instant createdAt,
-            Instant updatedAt) {
+            Instant updatedAt) implements OwnedResource {
     }
 
     /**
@@ -89,12 +96,37 @@ class DashboardQueries {
                 .isPresent();
     }
 
+    /**
+     * How many users are on the visibility list of each dashboard, disabled ones and ADMINs too; one statement for all
+     * IDs.
+     *
+     * @return every one of {@code ids}, 0 when its list is empty
+     */
+    Map<Long, Integer> countVisibleUsers(Collection<Long> ids) {
+        Map<Long, Integer> counts = new HashMap<>();
+        if (ids.isEmpty()) {
+            return counts;
+        }
+        ids.forEach(id -> counts.put(id, 0));
+        jdbc.sql("""
+                SELECT dashboard_id, count(*) AS users
+                  FROM dashboard_visibility_user
+                 WHERE dashboard_id IN (:ids)
+                 GROUP BY dashboard_id""")
+                .param("ids", ids)
+                .query(rs -> {
+                    counts.put(rs.getLong("dashboard_id"), rs.getInt("users"));
+                });
+        return counts;
+    }
+
     private static SummaryRow summaryRow(ResultSet rs, int rowNum) throws SQLException {
         return new SummaryRow(
                 rs.getLong("id"),
                 rs.getString("name"),
                 rs.getString("description"),
                 rs.getInt("chart_count"),
+                ResourceVisibility.valueOf(rs.getString("visibility")),
                 rs.getLong("owner_id"),
                 rs.getLong("version"),
                 instant(rs, "created_at"),

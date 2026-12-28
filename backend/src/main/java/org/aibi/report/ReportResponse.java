@@ -15,6 +15,8 @@ import tools.jackson.databind.JsonNode;
  * openapi {@code Report}. Everybody who can see the report gets it, so there is nothing of the template in it: no
  * sources, fields, optionSource dataset/field IDs or filter values (CR-008 §7.2). {@code description} is {@code null}
  * when there is none.
+ *
+ * @param visibleUserCount left out of the JSON when {@code null}, see {@link ReportAccess#seesUserCount}
  */
 record ReportResponse(
         long id,
@@ -22,16 +24,17 @@ record ReportResponse(
         String description,
         ReportVisibility visibility,
         List<ParameterSummary> parameters,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Integer visibleUserCount,
         long ownerId,
         String ownerName,
         long version,
         Instant createdAt,
         Instant updatedAt) {
 
-    static ReportResponse from(Report report, String ownerName) {
+    static ReportResponse from(Report report, String ownerName, Integer visibleUserCount) {
         return new ReportResponse(report.id(), report.name(), report.description(), report.visibility(),
-                extractParameters(report.template().value()), report.ownerId(), ownerName == null ? "" : ownerName,
-                report.version(), report.createdAt(), report.updatedAt());
+                extractParameters(report.template().value()), visibleUserCount, report.ownerId(),
+                ownerName == null ? "" : ownerName, report.version(), report.createdAt(), report.updatedAt());
     }
 
     /** Extracts parameter bar summaries from the stored template JSON without exposing optionSource IDs. */
@@ -97,15 +100,16 @@ record ReportResponse(
             String name,
             String description,
             ReportVisibility visibility,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer visibleUserCount,
             long ownerId,
             String ownerName,
             long version,
             Instant createdAt,
             Instant updatedAt) {
 
-        static Summary from(ReportQueries.SummaryRow row, String ownerName) {
-            return new Summary(row.id(), row.name(), row.description(), row.visibility(), row.ownerId(),
-                    ownerName == null ? "" : ownerName, row.version(), row.createdAt(), row.updatedAt());
+        static Summary from(ReportQueries.SummaryRow row, String ownerName, Integer visibleUserCount) {
+            return new Summary(row.id(), row.name(), row.description(), row.visibility(), visibleUserCount,
+                    row.ownerId(), ownerName == null ? "" : ownerName, row.version(), row.createdAt(), row.updatedAt());
         }
     }
 

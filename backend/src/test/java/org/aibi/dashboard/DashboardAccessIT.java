@@ -35,6 +35,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * What an EDITOR without a grant for the datasource may save on a dashboard, over real HTTP (PRD US-95, CR-007 §3.2, 架构
@@ -385,9 +386,92 @@ class DashboardAccessIT {
             }
             assertUnchanged(viewer, create(layout, filters), 403, "FORBIDDEN");
             assertUnchanged(viewer, update(dashboard, layout, filters), 403, "FORBIDDEN");
-            for (ApiClient reader : List.of(viewer, editor)) {
-                assertThat(ok(reader.send(request("/api/dashboards/" + dashboard).GET()), 200))
-                        .isEqualTo(ok(admin.send(request("/api/dashboards/" + dashboard).GET()), 200));
+            JsonNode full = detail(admin, dashboard);
+            assertThat(detail(editor, dashboard)).isEqualTo(full);
+            // All of it but the visibility of its charts.
+            assertThat(full.at("/charts/0/visibility").asString()).isEqualTo("ALL_USERS");
+            ((ObjectNode) full.at("/charts/0")).remove("visibility");
+            assertThat(detail(viewer, dashboard)).isEqualTo(full);
+        }
+    }
+
+    // ---- visibility in the responses ---------------------------------------------------------------------
+
+    /** openapi {@code VisibleUserCount}. Dashboards are not closed to anybody yet: everybody reads the visibility. */
+    @Test
+    void onlyWhoeverMayChangeADashboardIsToldHowManyUsersSeeIt() throws Exception {
+        String prefix = uniqueName();
+        long[] listed = {insertUser(Role.VIEWER), insertUser(Role.EDITOR), insertUser(Role.ADMIN)};
+        jdbc.sql("UPDATE app_user SET enabled = false WHERE id = ?").param(listed[0]).update();
+        List<ApiClient> others = List.of(loginAs(insertUser(Role.EDITOR)), loginAs(insertUser(Role.VIEWER)));
+
+        JsonNode created = ok(editor.send(request("/api/dashboards").POST(body(Map.of("name", prefix, "layout",
+                List.of(), "filters", List.of(), "visibility", "SPECIFIC_USERS")))), 201);
+        assertVisibility(created, "ALL_USERS", null);
+        long dashboard = created.get("id").asLong();
+
+        setVisibility("dashboard", dashboard, "SPECIFIC_USERS");
+        for (Integer count : List.of(0, 3)) {
+            if (count > 0) {
+                for (long user : listed) {
+                    jdbc.sql("INSERT INTO dashboard_visibility_user VALUES (?, ?, ?, 'admin', now())")
+                            .params(dashboard, user, adminId).update();
+                }
+            }
+            for (ApiClient manager : List.of(editor, admin)) {
+                assertVisibility(detail(manager, dashboard), "SPECIFIC_USERS", count);
+                assertVisibility(list(manager, prefix, "").at("/items/0"), "SPECIFIC_USERS", count);
+            }
+            for (ApiClient other : others) {
+                assertVisibility(detail(other, dashboard), "SPECIFIC_USERS", null);
+                assertVisibility(list(other, prefix, "").at("/items/0"), "SPECIFIC_USERS", null);
+            }
+        }
+
+        // Saving neither takes the visibility from the request nor touches the list.
+        JsonNode saved = ok(editor.send(put(dashboard, Map.of("name", prefix, "layout", List.of(), "filters",
+                List.of(), "version", 0, "visibility", "ALL_USERS"))), 200);
+        assertVisibility(saved, "SPECIFIC_USERS", 3);
+        assertThat(detail(editor, dashboard)).isEqualTo(saved);
+
+        // The list stays, but does not count.
+        setVisibility("dashboard", dashboard, "ALL_USERS");
+        assertVisibility(detail(editor, dashboard), "ALL_USERS", null);
+        assertVisibility(list(editor, prefix, "").at("/items/0"), "ALL_USERS", null);
+
+        setVisibility("dashboard", dashboard, "SPECIFIC_USERS");
+        jdbc.sql("UPDATE app_user SET role = 'VIEWER' WHERE id = ?").param(editorId).update();
+        assertVisibility(detail(editor, dashboard), "SPECIFIC_USERS", null);
+        assertVisibility(list(editor, prefix, "").at("/items/0"), "SPECIFIC_USERS", null);
+    }
+
+    /**
+     * {@code accessible} says what the chart's own endpoint does: nobody is refused before #638, whatever the chart's
+     * visibility. That one is only for whoever may change the dashboard, also when the chart is somebody else's.
+     */
+    @Test
+    void theChartsOfADashboardTellTheirVisibilityToItsOwnerAndAdministrators() throws Exception {
+        long open = insertChart(dataset, "region");
+        long restricted = insertChart(dataset, "region");
+        setVisibility("chart", restricted, "SPECIFIC_USERS");
+        List<Map<String, Object>> layout = List.of(item(restricted), item(open));
+
+        JsonNode created = ok(editor.send(create(layout, List.of())), 201);
+        long dashboard = created.get("id").asLong();
+        JsonNode updated = ok(editor.send(update(dashboard, layout, List.of())), 200);
+        for (JsonNode answer : List.of(created, updated, detail(editor, dashboard), detail(admin, dashboard))) {
+            assertThat(answer.at("/charts/0/visibility").asString()).isEqualTo("SPECIFIC_USERS");
+            assertThat(answer.at("/charts/1/visibility").asString()).isEqualTo("ALL_USERS");
+            assertThat(answer.get("charts").valueStream()).allMatch(chart -> chart.get("accessible").asBoolean());
+        }
+        for (Role role : List.of(Role.EDITOR, Role.VIEWER)) {
+            ApiClient reader = loginAs(insertUser(role));
+            JsonNode charts = detail(reader, dashboard).get("charts");
+            assertThat(charts).hasSize(2);
+            for (JsonNode chart : charts) {
+                assertThat(chart.has("visibility")).isFalse();
+                assertThat(chart.get("accessible").asBoolean()).isTrue();
+                ok(reader.send(request("/api/charts/" + chart.get("id").asLong()).GET()), 200);
             }
         }
     }
@@ -540,6 +624,24 @@ class DashboardAccessIT {
     private boolean stale(long dashboard) throws Exception {
         return ok(editor.send(request("/api/dashboards/" + dashboard).GET()), 200)
                 .at("/layout/0/crossFilter/stale").asBoolean();
+    }
+
+    private JsonNode detail(ApiClient client, long dashboard) throws Exception {
+        return ok(client.send(request("/api/dashboards/" + dashboard).GET()), 200);
+    }
+
+    /** Straight in the database: there is no endpoint for it yet. */
+    private void setVisibility(String table, long id, String visibility) {
+        jdbc.sql("UPDATE " + table + " SET visibility = ? WHERE id = ?").params(visibility, id).update();
+    }
+
+    /** @param count {@code null}: not in the JSON at all */
+    private static void assertVisibility(JsonNode dashboard, String visibility, Integer count) {
+        assertThat(dashboard.get("visibility").asString()).isEqualTo(visibility);
+        assertThat(dashboard.has("visibleUserCount")).isEqualTo(count != null);
+        if (count != null) {
+            assertThat(dashboard.get("visibleUserCount").asInt()).isEqualTo(count);
+        }
     }
 
     private static String uniqueName() {
