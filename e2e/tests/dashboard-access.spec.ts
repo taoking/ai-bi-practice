@@ -4,7 +4,9 @@ import {
   createRegionAmountBarChartApi, createSyncedSampleDatasource, createTableDatasetApi,
   expectedRegionAmounts, expectRegionAmountQueryResult, type FieldValuesDto, type QueryResultDto,
 } from '../support/chart'
-import { chartDataPath, createDashboardApi, dashboardWrite, DASHBOARDS, EAST, getDashboard, regionFilter } from '../support/dashboard'
+import {
+  asSeenByOthers, chartDataPath, createDashboardApi, dashboardWrite, DASHBOARDS, EAST, getDashboard, regionFilter,
+} from '../support/dashboard'
 import { uniq } from '../support/env'
 
 async function fixture(admin: Api) {
@@ -100,7 +102,7 @@ test.describe('#190 仪表盘权限与 CSRF', () => {
       expect(await listed.json()).toMatchObject({
         total: 1, items: [{ id: f.dashboard.id, ownerId: f.dashboard.ownerId, chartCount: 1 }],
       })
-      expect(await getDashboard(editor, f.dashboard.id)).toEqual(f.dashboard)
+      expect(await getDashboard(editor, f.dashboard.id)).toEqual(asSeenByOthers(f.dashboard))
       const own = await createDashboardApi(editor, f.dashboard.layout, [])
       expect(own.ownerId).toBe(user.id)
       expect(own.charts).toEqual([expect.objectContaining({ id: f.chart.id, ownerId: f.chart.ownerId })])
@@ -120,7 +122,7 @@ test.describe('#190 仪表盘权限与 CSRF', () => {
       const listed = await viewer.get(`${DASHBOARDS}?q=${encodeURIComponent(f.dashboard.name)}`)
       expect(listed.status(), await listed.text()).toBe(200)
       expect(await listed.json()).toMatchObject({ total: 1, items: [{ id: f.dashboard.id, chartCount: 1 }] })
-      expect(await getDashboard(viewer, f.dashboard.id)).toEqual(f.dashboard)
+      expect(await getDashboard(viewer, f.dashboard.id)).toEqual(asSeenByOthers(f.dashboard))
 
       const candidates = await viewer.get(f.values)
       expect(candidates.status(), await candidates.text()).toBe(200)

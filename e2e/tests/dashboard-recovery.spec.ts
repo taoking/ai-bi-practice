@@ -6,7 +6,7 @@ import {
   expectRegionAmountQueryResult, type ChartDto,
 } from '../support/chart'
 import {
-  browserJson, chartDataPath, createDashboardApi, dashboardCard, dashboardWrite, DASHBOARDS, EAST,
+  asSeenByOthers, browserJson, chartDataPath, createDashboardApi, dashboardCard, dashboardWrite, DASHBOARDS, EAST,
   regionFilter, selectRegion, updateDashboard, waitForResponse, type DashboardDto, type DashboardQueryResult,
 } from '../support/dashboard'
 import { uiLogin } from '../support/ui'
@@ -67,7 +67,7 @@ for (const change of ['excluded', 'deleted'] as const) {
         ])
       }
       await expect(page.getByText('筛选配置已变化，正在刷新仪表盘')).toBeVisible()
-      expect(await browserJson<DashboardDto>(reload, 200)).toEqual(updated)
+      expect(await browserJson<DashboardDto>(reload, 200)).toEqual(asSeenByOthers(updated))
       const fresh = await browserJson<DashboardQueryResult>(recovered, 200)
       expect(fresh.ignoredFilterIds ?? []).toEqual([])
       expectRegionAmountQueryResult(fresh, '配置刷新后重新取数', allRegions)
