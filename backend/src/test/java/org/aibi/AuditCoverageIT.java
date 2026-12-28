@@ -189,6 +189,10 @@ class AuditCoverageIT {
                     "layout", List.of(Map.of("chartId", chart, "x", 0, "y", 0, "w", 4, "h", 4)))));
             return new Sample(dashboard, chart, Map.of());
         }, "CHART_EXPORTED"),
+        UPDATE_DASHBOARD_VISIBILITY("PUT /api/dashboards/{id}/visibility",
+                (test, sender) -> new Sample(test.createDashboard(),
+                        Map.of("visibility", "SPECIFIC_USERS", "userIds", List.of(), "version", 0)),
+                "DASHBOARD_VISIBILITY_CHANGED"),
         DELETE_DASHBOARD("DELETE /api/dashboards/{id}",
                 (test, sender) -> new Sample(test.createDashboard(), null), "DASHBOARD_DELETED"),
 
@@ -270,7 +274,7 @@ class AuditCoverageIT {
         // Also fails for an entry whose endpoint is gone, listed twice, or both audited and exempt.
         assertThat(decided).as("audited (Write) and exempt (EXEMPT) endpoints against those of the application")
                 .containsExactlyInAnyOrderElementsOf(writeEndpoints());
-        assertThat(Write.values()).hasSize(32);
+        assertThat(Write.values()).hasSize(33);
     }
 
     @ParameterizedTest

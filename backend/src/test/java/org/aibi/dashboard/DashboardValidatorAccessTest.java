@@ -15,6 +15,7 @@ import static org.mockito.Mockito.when;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -47,6 +48,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * What {@link DashboardValidator} and {@link StoredConditions} refuse as {@code NOT_GRANTED} (openapi.yaml
  * {@code DashboardWriteFields}, 架构 §2.14.4): each comparison rule on its own, which other errors remain, and the log.
+ * Likewise {@code NOT_VISIBLE} for charts the user cannot see (架构 §2.18.3).
  * The EDITOR may use dataset 20 only; 10 and 11 are on one other datasource, 12 is on a third.
  */
 @ExtendWith(OutputCaptureExtension.class)
@@ -61,13 +63,16 @@ class DashboardValidatorAccessTest {
     private static final long MISSING = 999L;
 
     private final Map<Long, ChartSnapshot> saved = new HashMap<>();
+    /** From the user, whoever it is. */
+    private final Set<Long> hidden = new HashSet<>();
+    private ChartDirectory charts;
     private DatasetLookup datasets;
     private DatasetDirectory directory;
     private DashboardValidator validator;
 
     @BeforeEach
     void setUp() {
-        ChartDirectory charts = mock(ChartDirectory.class);
+        charts = mock(ChartDirectory.class);
         datasets = mock(DatasetLookup.class);
         directory = mock(DatasetDirectory.class);
         validator = new DashboardValidator(charts, datasets, directory, new CrossFilterFields(charts, datasets));
@@ -95,6 +100,11 @@ class DashboardValidatorAccessTest {
             Map<Long, Object> found = new HashMap<>();
             found(call.getArgument(0)).forEach(c -> found.put(c.id(), c));
             return found;
+        });
+        when(charts.findVisibleIds(any(), anyCollection())).thenAnswer(call -> {
+            Set<Long> visible = new HashSet<>(call.<Collection<Long>>getArgument(1));
+            visible.removeAll(hidden);
+            return visible;
         });
     }
 
@@ -327,6 +337,104 @@ class DashboardValidatorAccessTest {
                 tuple("filters[0].fieldId", NOT_GRANTED), tuple("filters[1].fieldId", NOT_GRANTED));
         assertThat(denials(output)).containsExactly("datasourceId=1 entry=-", "datasourceId=3 entry=-",
                 "datasourceId=1 entry=-");
+    }
+
+    // ---- charts the user cannot see ----------------------------------------------------------------------
+
+    private static final String NOT_VISIBLE = "NOT_VISIBLE";
+
+    /** The filter applies to one more chart if the hidden one uses dataset 10; that must not show (设计 §6.1 rule 2). */
+    @Test
+    void aNewHiddenChartIsTheOnlyErrorWhateverItsDataset(CapturedOutput output) {
+        List<DashboardFilter> stored = List.of(stored("f", DashboardFilterType.SELECT, 10L, 101L));
+        List<DashboardLayoutItem> storedLayout = List.of(storedSource(1L, List.of(REGION, MONTH)));
+        for (long added : new long[]{2L, 4L, 5L}) {
+            hidden.clear();
+            hidden.add(added);
+            for (DashboardRequests.LayoutItemInput item : List.of(item(added), source(added, List.of(REGION)),
+                    // Neither its fields nor its exclusions are looked at.
+                    source(added, List.of(new ChartSpec.Dimension(MISSING, null), REGION, REGION), added, MISSING))) {
+                assertErrors(() -> validate(List.of(source(1L, List.of(REGION, MONTH)), item),
+                        List.of(select(10L, 101L)), storedLayout, stored, EDITOR),
+                        tuple("layout[1].chartId", NOT_VISIBLE, "你无权查看这张图表，不能添加到仪表盘"));
+            }
+        }
+        assertThat(output.getAll()).doesNotContain("datasource.access_denied")
+                .contains("resource.visibility_denied resourceType=CHART resourceId=5 entry=-");
+        // Seeing it, the filter is what cannot reach it.
+        hidden.clear();
+        assertErrorCodes(() -> validate(layout(1L, 2L), List.of(select(10L, 101L)), storedLayout(1L), stored, EDITOR),
+                tuple("filters[0].excludedChartIds", NOT_GRANTED));
+    }
+
+    /** Known to exist: a missing one has another code. Other items keep their own errors. */
+    @Test
+    void hiddenAndMissingChartsAreReportedNextToOtherErrors() {
+        hidden.add(4L);
+        assertErrorCodes(() -> validate(List.of(item(MISSING), item(4L), source(1L, List.of(REGION)), item(4L)),
+                List.of(select(20L, 201L, 998L)), List.of(), List.of(), EDITOR),
+                tuple("layout[3].chartId", "DUPLICATE"),
+                tuple("layout[0].chartId", "NOT_FOUND"),
+                tuple("layout[1].chartId", NOT_VISIBLE),
+                tuple("layout[3].chartId", NOT_VISIBLE),
+                tuple("layout[2].crossFilter.fields", NOT_GRANTED),
+                tuple("filters[0].excludedChartIds[0]", "NOT_FOUND"));
+    }
+
+    @Test
+    void aStoredHiddenChartMayBeMovedAndRemovedAndLosesItsCrossFilter() {
+        hidden.add(1L);
+        List<DashboardLayoutItem> storedLayout = List.of(storedSource(1L, List.of(REGION)), storedItem(4L));
+
+        DashboardValidator.Validated moved = validate(List.of(item(4L), item(1L)), List.of(), storedLayout, List.of(),
+                EDITOR);
+        assertThat(moved.layout()).extracting(DashboardLayoutItem::chartId).containsExactly(4L, 1L);
+        assertThat(moved.layout().getLast()).isEqualTo(new DashboardLayoutItem(1L, 0, 0, 6, 4, null));
+        assertThat(moved.visibleChartIds()).containsExactly(4L);
+        assertThat(validate(layout(4L), List.of(), storedLayout, List.of(), EDITOR).layout()).hasSize(1);
+        verify(charts, never()).findSnapshots(anyCollection());
+    }
+
+    /** Neither {@code NOT_GRANTED} nor {@code INVALID_VALUE} next to it, whatever is sent (设计 §6.1 rule 3). */
+    @Test
+    void aStoredHiddenChartCannotBeConfiguredAsASource(CapturedOutput output) {
+        hidden.addAll(List.of(1L, 4L));
+        List<DashboardLayoutItem> storedLayout = List.of(storedSource(1L, List.of(REGION)), storedItem(4L));
+        ChartSpec.Dimension granted = new ChartSpec.Dimension(201L, null);
+
+        // The datasource of 1 is closed to the EDITOR, that of 4 is not.
+        for (DashboardRequests.LayoutItemInput item : List.of(source(1L, List.of(REGION)), source(1L, List.of(MONTH)),
+                source(4L, List.of(granted)), source(4L, List.of(REGION, REGION), 4L, MISSING))) {
+            assertErrors(() -> validate(List.of(item), List.of(), storedLayout, List.of(), EDITOR),
+                    tuple("layout[0].crossFilter", NOT_VISIBLE, "你无权查看这张图表，不能为其配置联动"));
+        }
+        verify(charts, never()).findSnapshots(anyCollection());
+        assertThat(output.getAll()).doesNotContain("datasource.access_denied")
+                .contains("resource.visibility_denied resourceType=CHART resourceId=1 entry=-");
+    }
+
+    /** 设计 §6.1 rule 3: it stays among the charts a stored filter or cross filter may reach. */
+    @Test
+    void aStoredHiddenChartStillCountsForTheReachOfStoredConditions() {
+        hidden.add(2L);
+        List<DashboardLayoutItem> storedLayout = List.of(storedSource(1L, List.of(REGION, MONTH), 2L), storedItem(2L));
+        List<DashboardFilter> stored = List.of(stored("f", DashboardFilterType.SELECT, 10L, 101L, 2L));
+
+        assertThat(validate(List.of(source(1L, List.of(REGION, MONTH), 2L), item(2L)), List.of(select(10L, 101L, 2L)),
+                storedLayout, stored, EDITOR).filters()).hasSize(1);
+        assertErrorCodes(() -> validate(List.of(source(1L, List.of(REGION, MONTH)), item(2L)),
+                List.of(select(10L, 101L)), storedLayout, stored, EDITOR),
+                tuple("layout[0].crossFilter.excludedChartIds", NOT_GRANTED),
+                tuple("filters[0].excludedChartIds", NOT_GRANTED));
+    }
+
+    /** One question for all charts, and none without charts. */
+    @Test
+    void visibilityIsAskedOnce() {
+        validate(layout(1L, 2L, 3L, 4L), List.of(), storedLayout(1L), List.of(), EDITOR);
+        verify(charts).findVisibleIds(EDITOR, Set.of(1L, 2L, 3L, 4L));
+        validate(List.of(), List.of(), storedLayout(1L), List.of(), EDITOR);
+        verify(charts, times(1)).findVisibleIds(any(), anyCollection());
     }
 
     // ---- helpers -----------------------------------------------------------------------------------------

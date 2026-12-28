@@ -6,8 +6,9 @@ import java.util.Map;
 import org.aibi.common.reference.DatasetFieldReferenceProvider;
 import org.aibi.common.reference.References;
 import org.aibi.common.reference.ResourceRef;
-import org.aibi.common.reference.ResourceType;
 import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.ResourceVisibility;
+import org.aibi.dashboard.DashboardAccess;
 import org.aibi.user.api.UserDirectory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -15,7 +16,8 @@ import org.springframework.stereotype.Component;
 /**
  * Dashboards whose global filters bind to a dataset field block removing that field when updating a SQL dataset
  * (PRD US-33, US-72, 数据模型 §6: {@code dashboard_filter_usage.field_id}). Distinct per dashboard because one dashboard
- * may bind more than one filter to the same field.
+ * may bind more than one filter to the same field. Invisible dashboards are masked via
+ * {@link DashboardAccess#toResourceRef}.
  */
 @Component
 class FieldRefsFromDashboards implements DatasetFieldReferenceProvider {
@@ -36,23 +38,25 @@ class FieldRefsFromDashboards implements DatasetFieldReferenceProvider {
 
     @Override
     public References find(long fieldId, int limit, CurrentUser viewer) {
-        List<Row> rows = jdbc.sql("""
-                SELECT DISTINCT d.id, d.name, d.owner_id
+        List<Row> rows = jdbc.sql("SELECT DISTINCT dashboard.id, dashboard.name, dashboard.visibility, "
+                        + "dashboard.owner_id, " + DashboardAccess.ON_LIST + " AS on_list " + """
                   FROM dashboard_filter_usage u
-                  JOIN dashboard d ON d.id = u.dashboard_id
+                  JOIN dashboard ON dashboard.id = u.dashboard_id
                  WHERE u.field_id = ?
-                 ORDER BY d.id ASC
+                 ORDER BY dashboard.id ASC
                  LIMIT ?""")
-                .params(fieldId, limit)
-                .query((rs, n) -> new Row(rs.getLong("id"), rs.getString("name"), rs.getLong("owner_id")))
+                .params(viewer.id(), fieldId, limit)
+                .query((rs, n) -> new Row(rs.getLong("id"), rs.getString("name"),
+                        ResourceVisibility.valueOf(rs.getString("visibility")), rs.getLong("owner_id"),
+                        rs.getBoolean("on_list")))
                 .list();
         if (rows.isEmpty()) {
             return References.NONE;
         }
         Map<Long, String> owners = users.findDisplayNames(rows.stream().map(Row::ownerId).distinct().toList());
         List<ResourceRef> refs = rows.stream()
-                .map(r -> new ResourceRef(ResourceType.DASHBOARD, r.id(), r.name(), r.ownerId(),
-                        owners.getOrDefault(r.ownerId(), ""), true))
+                .map(r -> DashboardAccess.toResourceRef(viewer, r.id(), r.name(), r.visibility(), r.ownerId(),
+                        owners.getOrDefault(r.ownerId(), ""), r.onList()))
                 .toList();
         long total = rows.size() < limit ? rows.size()
                 : jdbc.sql("SELECT count(DISTINCT dashboard_id) FROM dashboard_filter_usage WHERE field_id = ?")
@@ -60,6 +64,6 @@ class FieldRefsFromDashboards implements DatasetFieldReferenceProvider {
         return new References(refs, total);
     }
 
-    private record Row(long id, String name, long ownerId) {
+    private record Row(long id, String name, ResourceVisibility visibility, long ownerId, boolean onList) {
     }
 }

@@ -9,9 +9,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.aibi.chart.api.ChartDirectory;
 import org.aibi.chart.api.ChartSnapshot;
 import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.ValidationFailedException;
+import org.aibi.common.security.CurrentUser;
 import org.aibi.common.type.DataType;
 import org.aibi.query.request.ExtraFilter;
 import org.aibi.query.request.ExtraFilterException;
@@ -32,8 +34,8 @@ import tools.jackson.databind.JsonNode;
  * {@code crossFilters[i]}, in this order:
  * <ol>
  *   <li>the source chart is not on this dashboard, was sent before, or is the chart being queried → 400;</li>
- *   <li>the source is not enabled or stale, or does not apply to this chart (excluded, other dataset) → ignored without
- *       error and recorded, so that a page loaded before a change keeps working;</li>
+ *   <li>the reader may not see the source, it is not enabled or stale, or does not apply to this chart (excluded, other
+ *       dataset) → ignored without error and recorded, so that a page loaded before a change keeps working;</li>
  *   <li>a field (with its time grain) the owner did not open, or sent twice → 400, so that a VIEWER cannot choose what
  *       to filter by;</li>
  *   <li>the value: {@code null} → {@code IS_NULL}, with a time grain → the whole period, otherwise {@code EQ}, whose
@@ -51,9 +53,11 @@ class CrossFilterResolver {
 
     private static final LocalDate LAST_DAY = LocalDate.of(9999, 12, 31);
 
+    private final ChartDirectory charts;
     private final CrossFilterFields crossFilterFields;
 
-    CrossFilterResolver(CrossFilterFields crossFilterFields) {
+    CrossFilterResolver(ChartDirectory charts, CrossFilterFields crossFilterFields) {
+        this.charts = charts;
         this.crossFilterFields = crossFilterFields;
     }
 
@@ -69,18 +73,19 @@ class CrossFilterResolver {
             List<String> selectionPaths) {
     }
 
-    Resolved resolve(Dashboard dashboard, ChartSnapshot chart, List<DashboardRequests.CrossFilterInput> inputs) {
+    /** @param chart the chart being queried, which {@code reader} may see */
+    Resolved resolve(Dashboard dashboard, ChartSnapshot chart, List<DashboardRequests.CrossFilterInput> inputs,
+            CurrentUser reader) {
         if (inputs == null || inputs.isEmpty()) {
             return new Resolved(List.of(), List.of(), List.of(), List.of());
         }
         Map<Long, DashboardLayoutItem> itemsByChart = new HashMap<>();
         dashboard.layout().items().forEach(item -> itemsByChart.put(item.chartId(), item));
-        Map<Long, CrossFilterFields.Source> sources = crossFilterFields.load(inputs.stream()
-                .map(input -> itemsByChart.get(input.sourceChartId()))
-                .filter(item -> item != null && item.crossFilter() != null)
-                .map(DashboardLayoutItem::chartId)
-                .distinct()
-                .toList());
+        List<Long> placed = inputs.stream().map(DashboardRequests.CrossFilterInput::sourceChartId)
+                .filter(itemsByChart::containsKey).distinct().toList();
+        Set<Long> visible = charts.findVisibleIds(reader, placed);
+        Map<Long, CrossFilterFields.Source> sources = crossFilterFields.load(placed.stream()
+                .filter(id -> visible.contains(id) && itemsByChart.get(id).crossFilter() != null).toList());
 
         Set<Long> seen = new HashSet<>();
         List<ExtraFilter> extraFilters = new ArrayList<>();
@@ -101,7 +106,8 @@ class CrossFilterResolver {
             if (sourceId == chart.id()) {
                 throw invalid(path + ".sourceChartId", FieldErrorItem.INVALID_VALUE, "图表不能过滤自己");
             }
-            if (!applies(source, chart, sources)) {
+            // Nothing of an invisible source is looked at: the answer is that for one that is not enabled.
+            if (!visible.contains(sourceId) || !applies(source, chart, sources)) {
                 ignored.add(sourceId);
                 continue;
             }

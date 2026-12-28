@@ -35,7 +35,8 @@ import jakarta.validation.constraints.Positive;
 
 /**
  * {@code /api/dashboards/**} (openapi tag {@code dashboards}, PRD US-60～US-63, US-35, US-94): the 9
- * dashboard CRUD, chart data, export, "view SQL" and filter value endpoints.
+ * dashboard CRUD, chart data, export, "view SQL" and filter value endpoints. All of them only for dashboards the user
+ * may see (US-98, enforced in {@link DashboardService}); the visibility itself is {@link DashboardVisibilityController}'s.
  */
 @RestController
 class DashboardController {

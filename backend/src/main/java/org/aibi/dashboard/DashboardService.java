@@ -27,10 +27,12 @@ import org.aibi.common.error.NotFoundDetails;
 import org.aibi.common.error.ValidationFailedException;
 import org.aibi.common.persistence.IntegrityViolations;
 import org.aibi.common.persistence.OptimisticLocks;
+import org.aibi.common.reference.ResourceType;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnedResource;
 import org.aibi.common.security.OwnershipGuard;
 import org.aibi.common.security.ResourceVisibility;
+import org.aibi.common.security.Role;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.dataset.api.DatasetDirectory;
@@ -55,6 +57,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * Dashboard CRUD, chart data execution with global and cross filters, its SQL, and filter candidate value enumeration
  * (PRD US-60～US-64, US-35, US-70, US-72, US-73, US-94; openapi tag {@code dashboards}).
+ *
+ * <p>Every endpoint of a saved dashboard first checks that the user may see it, and the list has only such dashboards
+ * (US-98, 架构 §2.18.1, {@link DashboardAccess}). What comes from one of its charts also needs the right to see that
+ * chart (架构 §2.18.3).
  *
  * <p>Writes follow 数据模型 §1.1: validate layout and filters after role / 404 / ownership / version checks, write the
  * {@code dashboard} aggregate root first, then rewrite {@code dashboard_chart} and {@code dashboard_filter_usage} in
@@ -117,8 +123,8 @@ public class DashboardService {
     }
 
     /**
-     * PRD §2.6, US-60, US-70; {@code ownerName} and {@code visibleUserCount} cost one extra query each per page
-     * (ADR-005 rule 10).
+     * PRD §2.6, US-60, US-70: only the dashboards {@code reader} may see (US-98); {@code ownerName} and
+     * {@code visibleUserCount} cost one extra query each per page (ADR-005 rule 10).
      *
      * @param datasourceId only dashboards with a filter or cross filter on this datasource, each with what it has of
      *                     them (US-95, 架构 §2.14.2); {@code null} = all, without that
@@ -126,7 +132,7 @@ public class DashboardService {
     @Transactional(readOnly = true)
     public PageResult<DashboardResponse.Summary> list(PageQuery query, Long datasourceId, CurrentUser reader) {
         DashboardQueries.Publishing publishing = datasourceId == null ? null : publishing(datasourceId);
-        PageResult<DashboardQueries.SummaryRow> page = queries.list(query, publishing);
+        PageResult<DashboardQueries.SummaryRow> page = queries.list(query, publishing, reader);
         List<DashboardQueries.SummaryRow> rows = page.items();
         Map<Long, String> owners = users.findDisplayNames(
                 rows.stream().map(DashboardQueries.SummaryRow::ownerId).distinct().toList());
@@ -187,26 +193,32 @@ public class DashboardService {
         recordAudit(AuditAction.DASHBOARD_CREATED, saved, Map.of());
         log.info("dashboard created id={} charts={} filters={}", saved.id(), validated.layout().size(),
                 validated.filters().size());
-        return response(saved, validated.chartSummaries(), validated.crossFilterSources(), actor);
-    }
-
-    /** openapi {@code getDashboard}: visible to all roles, includes layout, filters and ordered chart summaries. */
-    @Transactional(readOnly = true)
-    public DashboardResponse get(long id, CurrentUser reader) {
-        Dashboard dashboard = load(id);
-        List<Long> chartIds = dashboard.layout().items().stream().map(DashboardLayoutItem::chartId).toList();
-        Map<Long, ChartSummary> chartSummaries = chartIds.isEmpty() ? Map.of() : charts.findSummaries(chartIds);
-        return response(dashboard, chartSummaries,
-                crossFilterFields.load(CrossFilterFields.sourceIds(dashboard.layout().items())), reader);
+        return response(saved, validated.chartSummaries(), validated.visibleChartIds(),
+                validated.crossFilterSources(), actor);
     }
 
     /**
-     * openapi {@code updateDashboard}: 404 → 403 not the owner → 409 {@code VERSION_CONFLICT} → 400 business
-     * validation ({@code DashboardWriteFields}) → versioned root update, then rewrite derived index tables.
+     * openapi {@code getDashboard}: 404 → 403 not visible; all roles, includes layout, filters and ordered chart
+     * summaries as far as the reader may see them.
+     */
+    @Transactional(readOnly = true)
+    public DashboardResponse get(long id, CurrentUser reader) {
+        Dashboard dashboard = loadVisible(id, reader, null);
+        List<Long> chartIds = dashboard.layout().items().stream().map(DashboardLayoutItem::chartId).toList();
+        Map<Long, ChartSummary> chartSummaries = chartIds.isEmpty() ? Map.of() : charts.findSummaries(chartIds);
+        Set<Long> visibleChartIds = chartIds.isEmpty() ? Set.of() : charts.findVisibleIds(reader, chartIds);
+        return response(dashboard, chartSummaries, visibleChartIds,
+                crossFilterFields.load(CrossFilterFields.sourceIds(dashboard.layout().items()).stream()
+                        .filter(visibleChartIds::contains).toList()), reader);
+    }
+
+    /**
+     * openapi {@code updateDashboard}: 404 → 403 not visible → 403 not the owner → 409 {@code VERSION_CONFLICT} → 400
+     * business validation ({@code DashboardWriteFields}) → versioned root update, then rewrite derived index tables.
      */
     @Transactional
     public DashboardResponse update(long id, DashboardRequests.Update request, CurrentUser actor) {
-        Dashboard current = load(id);
+        Dashboard current = loadVisible(id, actor, null);
         ownership.requireCanModify(current, actor);
         OptimisticLocks.requireVersion(request.version(), current.version());
         DashboardValidator.Validated validated = validator.validate(request.layout(), request.filters(),
@@ -224,11 +236,12 @@ public class DashboardService {
         recordAudit(AuditAction.DASHBOARD_UPDATED, saved, Map.of("changedFields", changedFields(current, saved)));
         log.info("dashboard updated id={} charts={} filters={}", id, validated.layout().size(),
                 validated.filters().size());
-        return response(saved, validated.chartSummaries(), validated.crossFilterSources(), actor);
+        return response(saved, validated.chartSummaries(), validated.visibleChartIds(),
+                validated.crossFilterSources(), actor);
     }
 
     /**
-     * openapi {@code deleteDashboard}: 404 → 403 not the owner → delete (dashboards have no referrers;
+     * openapi {@code deleteDashboard}: 404 → 403 not visible → 403 not the owner → delete (dashboards have no referrers;
      * {@code dashboard_chart} and {@code dashboard_filter_usage} cascade automatically, charts themselves stay).
      */
     @Transactional
@@ -236,7 +249,7 @@ public class DashboardService {
         // Lock before reading: delete has no version. Without it, two concurrent deletes would both succeed and leave
         // two audit rows, and the row could hold the name and counts from before a concurrent update.
         queries.lock(id);
-        Dashboard dashboard = load(id);
+        Dashboard dashboard = loadVisible(id, actor, null);
         ownership.requireCanModify(dashboard, actor);
         repository.deleteById(id);
         recordAudit(AuditAction.DASHBOARD_DELETED, dashboard, Map.of());
@@ -244,10 +257,11 @@ public class DashboardService {
     }
 
     /**
-     * openapi {@code getDashboardChartData} (PRD US-60, US-63, US-64): verifies the chart belongs to the dashboard via
-     * {@code dashboard_chart}, resolves submitted {@code filterValues} via {@link FilterValueResolver}, then
-     * {@code crossFilters} via {@link CrossFilterResolver}, executes the saved chart spec with {@code ExtraFilter}s
-     * through {@link QueryService}, and attaches {@code ignoredFilterIds} and {@code ignoredCrossFilterChartIds}.
+     * openapi {@code getDashboardChartData} (PRD US-60, US-63, US-64): verifies the reader may see the dashboard, the
+     * chart belongs to it via {@code dashboard_chart} and the reader may see the chart too, resolves submitted
+     * {@code filterValues} via {@link FilterValueResolver}, then {@code crossFilters} via {@link CrossFilterResolver},
+     * executes the saved chart spec with {@code ExtraFilter}s through {@link QueryService}, and attaches
+     * {@code ignoredFilterIds} and {@code ignoredCrossFilterChartIds}.
      * No outer {@code @Transactional} so external query execution never holds a metadata DB connection.
      */
     public QueryResult getChartData(long dashboardId, long chartId, DashboardRequests.ChartData request,
@@ -286,7 +300,7 @@ public class DashboardService {
 
     /**
      * openapi {@code getDashboardChartSql} (PRD US-94): the SQL {@link #getChartData} would execute for the same
-     * request, with the same 404, filter value and cross filter checks. Who may see it is decided in
+     * request, with the same 404, visibility, filter value and cross filter checks. Who may see it is decided in
      * {@link QueryService#generateSql}, which neither connects to the datasource nor writes anything.
      */
     public GeneratedSql getChartSql(long dashboardId, long chartId, DashboardRequests.ChartData request,
@@ -299,11 +313,12 @@ public class DashboardService {
     /**
      * openapi {@code listDashboardFilterValues} (PRD US-35, US-63): enumerates distinct non-null values of the field
      * bound to a dashboard's {@code SELECT} filter. {@code DATE_RANGE} filters are rejected with 400
-     * {@code VALIDATION_FAILED} ({@code field = filterId}, {@code code = TYPE_MISMATCH}). No outer
+     * {@code VALIDATION_FAILED} ({@code field = filterId}, {@code code = TYPE_MISMATCH}). Everybody but an ADMIN, the
+     * owner too, must see a chart the filter applies to (按人可见范围设计 §6.2). No outer
      * {@code @Transactional} so external query execution never holds a metadata DB connection.
      */
     public FieldValues listFilterValues(long dashboardId, String filterId, String q, CurrentUser reader) {
-        Dashboard dashboard = load(dashboardId);
+        Dashboard dashboard = loadVisible(dashboardId, reader, QueryEntry.DASHBOARD_FILTER_VALUES);
         DashboardFilter filter = dashboard.filters().items().stream()
                 .filter(f -> f.id().equals(filterId))
                 .findFirst()
@@ -312,12 +327,26 @@ public class DashboardService {
             throw new ValidationFailedException(List.of(new FieldErrorItem(
                     "filterId", FieldErrorItem.TYPE_MISMATCH, DATE_RANGE_VALUES_UNSUPPORTED_MESSAGE)));
         }
+        if (reader.role() != Role.ADMIN && !hasVisibleTarget(dashboard, filter, reader)) {
+            throw DashboardAccess.notVisible(ResourceType.DASHBOARD, dashboardId, QueryEntry.DASHBOARD_FILTER_VALUES,
+                    DashboardAccess.NO_FILTER_TARGET_MESSAGE);
+        }
         return queryService.listFieldValues(
                 FieldValuesQuery.dashboardFilter(filter.datasetId(), filter.fieldId(), q),
                 new QueryContext(reader.id(), reader.role(), QueryEntry.DASHBOARD_FILTER_VALUES, null, dashboardId));
     }
 
     // ---- helpers ---------------------------------------------------------------------------------
+
+    private boolean hasVisibleTarget(Dashboard dashboard, DashboardFilter filter, CurrentUser reader) {
+        List<Long> chartIds = dashboard.layout().items().stream().map(DashboardLayoutItem::chartId).toList();
+        if (chartIds.isEmpty()) {
+            return false;
+        }
+        List<Long> targets = charts.findSummaries(chartIds).values().stream()
+                .filter(chart -> filter.appliesTo(chart.id(), chart.datasetId())).map(ChartSummary::id).toList();
+        return !targets.isEmpty() && !charts.findVisibleIds(reader, targets).isEmpty();
+    }
 
     private record Card(Dashboard dashboard, ChartSnapshot chart, FilterValueResolver.Resolved filters,
             CrossFilterResolver.Resolved cross) {
@@ -330,18 +359,26 @@ public class DashboardService {
         T apply(ChartQuery query, QueryContext ctx, Card card);
     }
 
-    /** Shared by data, export and "view SQL" to keep the applied conditions identical. */
+    /**
+     * Shared by data, export and "view SQL" to keep the applied conditions identical. Nothing of the request is looked
+     * at before the reader is known to see both the dashboard and the chart: which filters are ignored tells the dataset
+     * of the chart.
+     */
     private <T> T withFilterValues(long dashboardId, long chartId, DashboardRequests.ChartData request,
             CurrentUser reader, QueryEntry entry, FilteredChartCall<T> call) {
-        Dashboard dashboard = load(dashboardId);
+        Dashboard dashboard = loadVisible(dashboardId, reader, entry);
         if (!queries.containsChart(dashboardId, chartId)) {
             throw chartNotFound();
         }
         ChartSnapshot chart = charts.find(chartId).orElseThrow(DashboardService::chartNotFound);
+        if (!charts.canSee(reader, chartId)) {
+            throw DashboardAccess.notVisible(ResourceType.CHART, chartId, entry,
+                    DashboardAccess.CHART_NOT_VISIBLE_MESSAGE);
+        }
         FilterValueResolver.Resolved resolved = filterValueResolver.resolve(dashboard, chart,
                 request == null ? List.of() : request.filterValues());
         CrossFilterResolver.Resolved crossFilters = crossFilterResolver.resolve(dashboard, chart,
-                request == null ? List.of() : request.crossFilters());
+                request == null ? List.of() : request.crossFilters(), reader);
         List<ExtraFilter> extraFilters = new ArrayList<>(resolved.extraFilters());
         extraFilters.addAll(crossFilters.extraFilters());
         try {
@@ -427,8 +464,16 @@ public class DashboardService {
         return visibility == ResourceVisibility.SPECIFIC_USERS && ownership.canModify(dashboard, reader);
     }
 
+    /**
+     * What {@code reader} is told of the dashboard, the same for reading and saving (架构 §2.18.3): nothing but the
+     * position and the owner of charts they may not see, and unless they may change the dashboard, only the filters that
+     * apply to a chart they see. Default values of the others are values of a dataset they may know nothing of.
+     *
+     * @param visibleChartIds    asked for all charts at once
+     * @param crossFilterSources only visible charts
+     */
     private DashboardResponse response(Dashboard dashboard, Map<Long, ChartSummary> chartSummaries,
-            Map<Long, CrossFilterFields.Source> crossFilterSources, CurrentUser reader) {
+            Set<Long> visibleChartIds, Map<Long, CrossFilterFields.Source> crossFilterSources, CurrentUser reader) {
         Set<Long> userIds = new LinkedHashSet<>();
         userIds.add(dashboard.ownerId());
         for (DashboardLayoutItem item : dashboard.layout().items()) {
@@ -445,17 +490,33 @@ public class DashboardService {
             ChartSummary summary = chartSummaries.get(item.chartId());
             if (summary != null) {
                 orderedCharts.add(DashboardResponse.ChartSummaryItem.from(summary, displayNames.get(summary.ownerId()),
-                        managed));
+                        visibleChartIds.contains(summary.id()), managed));
             }
+        }
+        List<DashboardFilter> filters = dashboard.filters().items();
+        if (!managed) {
+            filters = filters.stream().filter(filter -> chartSummaries.values().stream()
+                    .anyMatch(chart -> visibleChartIds.contains(chart.id())
+                            && filter.appliesTo(chart.id(), chart.datasetId()))).toList();
         }
         Integer userCount = seesUserCount(dashboard, dashboard.visibility(), reader)
                 ? queries.countVisibleUsers(List.of(dashboard.id())).get(dashboard.id()) : null;
-        return DashboardResponse.from(dashboard, orderedCharts, displayNames.get(dashboard.ownerId()), userCount,
-                crossFilterSources);
+        return DashboardResponse.from(dashboard, filters, orderedCharts, displayNames.get(dashboard.ownerId()),
+                userCount, visibleChartIds, crossFilterSources);
     }
 
-    private Dashboard load(long id) {
-        return repository.findById(id).orElseThrow(DashboardService::notFound);
+    /**
+     * For every endpoint of a saved dashboard, before anything else is checked (架构 §2.18.1).
+     *
+     * @param entry what the dashboard is loaded for, {@code null} when that is no query; for the log
+     * @throws ApiException 404, or 403 {@code RESOURCE_NOT_VISIBLE} without anything about the dashboard
+     */
+    private Dashboard loadVisible(long id, CurrentUser user, QueryEntry entry) {
+        Dashboard dashboard = repository.findById(id).orElseThrow(DashboardService::notFound);
+        boolean onList = dashboard.visibility() == ResourceVisibility.SPECIFIC_USERS
+                && queries.isOnVisibilityList(id, user.id());
+        DashboardAccess.requireVisible(user, id, dashboard.visibility(), dashboard.ownerId(), onList, entry);
+        return dashboard;
     }
 
     private Instant now() {

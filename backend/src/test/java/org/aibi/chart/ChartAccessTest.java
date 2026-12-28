@@ -9,6 +9,7 @@ import org.aibi.common.reference.ResourceType;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.ResourceVisibility;
 import org.aibi.common.security.Role;
+import org.aibi.support.VisibilityCase;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;

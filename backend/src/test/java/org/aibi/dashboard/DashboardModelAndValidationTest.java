@@ -1,6 +1,7 @@
 package org.aibi.dashboard;
 
 import static org.aibi.common.security.ResourceVisibility.ALL_USERS;
+import static org.aibi.common.security.ResourceVisibility.SPECIFIC_USERS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Instant;
@@ -10,8 +11,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.aibi.chart.api.ChartSummary;
 import org.aibi.query.result.TimeGrain;
 import org.aibi.query.spec.ChartSpec;
+import org.aibi.query.spec.ChartType;
 import org.junit.jupiter.api.Test;
 
 import jakarta.validation.ConstraintViolation;
@@ -58,8 +61,8 @@ class DashboardModelAndValidationTest {
 
         assertThat(stored.items()).containsExactly(new DashboardLayoutItem(12L, 0, 1, 6, 4, null));
         DashboardResponse response = DashboardResponse.from(new Dashboard(1L, "看板", null, stored,
-                new DashboardFiltersJson(List.of()), ALL_USERS, 10L, 0L, Instant.EPOCH, Instant.EPOCH), List.of(), null,
-                null, Map.of());
+                new DashboardFiltersJson(List.of()), ALL_USERS, 10L, 0L, Instant.EPOCH, Instant.EPOCH), List.of(), List.of(),
+                null, null, Set.of(12L), Map.of());
         assertThat(JSON.readTree(JSON.writeValueAsString(response)).get("layout")).isEqualTo(JSON.readTree(
                 "[{\"chartId\": 12, \"x\": 0, \"y\": 1, \"w\": 6, \"h\": 4, \"crossFilter\": null}]"));
     }
@@ -83,11 +86,34 @@ class DashboardModelAndValidationTest {
             Set<ChartSpec.Dimension> current = stale
                     ? Set.of()
                     : Set.copyOf(layout.items().getFirst().crossFilter().fields());
-            DashboardResponse response = DashboardResponse.from(dashboard, List.of(), null, null,
+            DashboardResponse response = DashboardResponse.from(dashboard, List.of(), List.of(), null, null, Set.of(12L),
                     Map.of(12L, new CrossFilterFields.Source(5L, current)));
             assertThat(JSON.readTree(JSON.writeValueAsString(response)).at("/layout/0/crossFilter"))
                     .isEqualTo(JSON.readTree("{" + crossFilter + ", \"stale\": " + stale + "}"));
         }
+    }
+
+    /** openapi {@code DashboardChartSummary}: the masked keys are there, as {@code null}; the visibility is not. */
+    @Test
+    void aHiddenChartIsAnsweredWithItsPositionAndOwnerOnly() {
+        ChartSummary chart = new ChartSummary(12L, "薪资", ChartType.BAR, 5L, SPECIFIC_USERS, 9L);
+        Dashboard dashboard = new Dashboard(1L, "看板", null, new DashboardLayoutJson(List.of(new DashboardLayoutItem(12L,
+                1, 2, 6, 4, new DashboardLayoutItem.CrossFilter(List.of(new ChartSpec.Dimension(41L, null)),
+                        List.of(15L))))), new DashboardFiltersJson(List.of()), ALL_USERS, 10L, 0L, Instant.EPOCH,
+                Instant.EPOCH);
+
+        JsonNode hidden = JSON.readTree(JSON.writeValueAsString(DashboardResponse.from(dashboard, List.of(),
+                List.of(DashboardResponse.ChartSummaryItem.from(chart, "王五", false, true)), null, null, Set.of(),
+                Map.of())));
+        assertThat(hidden.at("/layout/0")).isEqualTo(JSON.readTree(
+                "{\"chartId\": 12, \"x\": 1, \"y\": 2, \"w\": 6, \"h\": 4, \"crossFilter\": null}"));
+        assertThat(hidden.at("/charts/0")).isEqualTo(JSON.readTree("{\"id\": 12, \"accessible\": false, \"name\": null, "
+                + "\"chartType\": null, \"datasetId\": null, \"ownerId\": 9, \"ownerName\": \"王五\"}"));
+
+        assertThat(JSON.readTree(JSON.writeValueAsString(DashboardResponse.ChartSummaryItem.from(chart, "王五", true, true))))
+                .isEqualTo(JSON.readTree("{\"id\": 12, \"accessible\": true, \"visibility\": \"SPECIFIC_USERS\", "
+                        + "\"name\": \"薪资\", \"chartType\": \"BAR\", \"datasetId\": 5, \"ownerId\": 9, "
+                        + "\"ownerName\": \"王五\"}"));
     }
 
     /** openapi {@code CrossFilterSelection.value}: required, and JSON {@code null} is a value. */

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.TreeSet;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
@@ -88,6 +89,13 @@ class VisibilityChangeTest {
 
         assertThat(change.addedUserIds()).isEmpty();
         assertThat(change.removedUserIds()).isEmpty();
+    }
+
+    /** A missing audience would count as one that does not expand (review of PR #651). */
+    @Test
+    void anAudienceIsRequired() {
+        assertThatThrownBy(() -> new VisibilityScope(null, new TreeSet<>())).isInstanceOf(NullPointerException.class)
+                .hasMessage("audience");
     }
 
     /** The grant check comes before the 400 for duplicates (§4.2.1), so they do get here. */

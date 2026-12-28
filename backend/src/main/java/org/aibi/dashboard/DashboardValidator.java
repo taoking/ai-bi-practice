@@ -14,6 +14,7 @@ import org.aibi.chart.api.ChartDirectory;
 import org.aibi.chart.api.ChartSummary;
 import org.aibi.common.error.FieldErrorItem;
 import org.aibi.common.error.ValidationFailedException;
+import org.aibi.common.reference.ResourceType;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
@@ -37,6 +38,9 @@ import tools.jackson.databind.JsonNode;
  * <p>Also refuses filters and cross filters that open new data of a datasource the EDITOR may not use (PRD US-95, 架构
  * §2.14.4), as {@code NOT_GRANTED}. That item then gets no other error: its other errors would tell which fields the
  * dataset has and of what type.
+ *
+ * <p>Charts the user cannot see (PRD US-98, 架构 §2.18.3) are refused as {@code NOT_VISIBLE} when they are new on the
+ * dashboard or configured as a cross filter source. Those that were on it already may be moved or taken off.
  */
 @Component
 class DashboardValidator {
@@ -63,18 +67,21 @@ class DashboardValidator {
     /**
      * Validated and normalised layout, filters, and what was loaded to check them, for response assembly.
      *
+     * @param visibleChartIds    the charts of {@code layout} the user may see; the others were on it before
      * @param crossFilterSources the charts with a {@code crossFilter} in {@code layout}
      */
     record Validated(
             List<DashboardLayoutItem> layout,
             List<DashboardFilter> filters,
             Map<Long, ChartSummary> chartSummaries,
+            Set<Long> visibleChartIds,
             Map<Long, CrossFilterFields.Source> crossFilterSources) {
     }
 
     /**
      * @param storedLayout  the layout being replaced, whose {@code crossFilter.fields} may be kept although the chart
-     *                      has changed since; empty for a new dashboard
+     *                      has changed since, and whose charts may stay although the user cannot see them; empty for a
+     *                      new dashboard
      * @param storedFilters the filters being replaced; empty for a new dashboard
      * @param user          who saves
      */
@@ -115,9 +122,33 @@ class DashboardValidator {
             }
         }
 
+        // Nothing is loaded or checked of a chart the user cannot see: any other error next to NOT_VISIBLE could tell
+        // its dataset or its fields (按人可见范围设计 §6.1).
+        Set<Long> visibleChartIds = chartSummaries.isEmpty()
+                ? Set.of()
+                : charts.findVisibleIds(user, chartSummaries.keySet());
+        Set<Long> storedChartIds = new HashSet<>();
+        storedLayout.forEach(item -> storedChartIds.add(item.chartId()));
+        Set<Long> refusedCharts = new LinkedHashSet<>();
+        for (int i = 0; i < rawLayout.size(); i++) {
+            long chartId = rawLayout.get(i).chartId();
+            if (!chartSummaries.containsKey(chartId) || visibleChartIds.contains(chartId)) {
+                continue;
+            }
+            if (!storedChartIds.contains(chartId)) {
+                errors.add(new FieldErrorItem("layout[" + i + "].chartId", FieldErrorItem.NOT_VISIBLE,
+                        "你无权查看这张图表，不能添加到仪表盘"));
+                refusedCharts.add(chartId);
+            } else if (rawLayout.get(i).crossFilter() != null) {
+                errors.add(new FieldErrorItem("layout[" + i + "].crossFilter", FieldErrorItem.NOT_VISIBLE,
+                        "你无权查看这张图表，不能为其配置联动"));
+                refusedCharts.add(chartId);
+            }
+        }
+
         Map<Long, CrossFilterFields.Source> crossFilterSources = crossFilterFields.load(
                 CrossFilterFields.sourceIds(normalizedLayout).stream()
-                        .filter(chartSummaries::containsKey).distinct().toList());
+                        .filter(visibleChartIds::contains).distinct().toList());
 
         // What exists comes first, then the grant, and only then the fields.
         Map<Long, DatasetLookup.Dataset> datasetCache = new HashMap<>();
@@ -129,16 +160,19 @@ class DashboardValidator {
         Set<Long> closedDatasets = withoutGrant(user, usedDatasets);
         Set<Long> refusedDatasets = new LinkedHashSet<>();
         StoredConditions stored = new StoredConditions(storedLayout, storedFilters);
+        // With the stored charts the user cannot see: the conditions still apply to them. Without the new ones.
         Map<Long, Long> datasetByChart = new HashMap<>();
         for (long chartId : layoutChartIds) {
-            if (chartSummaries.containsKey(chartId)) {
+            if (visibleChartIds.contains(chartId)
+                    || (chartSummaries.containsKey(chartId) && storedChartIds.contains(chartId))) {
                 datasetByChart.put(chartId, chartSummaries.get(chartId).datasetId());
             }
         }
 
         for (int i = 0; i < rawLayout.size(); i++) {
             DashboardRequests.LayoutItemInput item = rawLayout.get(i);
-            if (item.crossFilter() == null) {
+            if (item.crossFilter() == null
+                    || (chartSummaries.containsKey(item.chartId()) && !visibleChartIds.contains(item.chartId()))) {
                 continue;
             }
             String path = "layout[" + i + "].crossFilter";
@@ -231,11 +265,12 @@ class DashboardValidator {
         }
 
         logRefusals(refusedDatasets);
+        refusedCharts.forEach(id -> DashboardAccess.logDenied(ResourceType.CHART, id, null));
         if (!errors.isEmpty()) {
             throw new ValidationFailedException(errors);
         }
         return new Validated(List.copyOf(normalizedLayout), List.copyOf(normalizedFilters), chartSummaries,
-                crossFilterSources);
+                visibleChartIds, crossFilterSources);
     }
 
     /** Those of {@code datasetIds} the user may not use; none for an ADMIN. */

@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -19,6 +20,8 @@ import static org.mockito.Mockito.when;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -101,7 +104,11 @@ class DashboardServiceTest {
     private UserDirectory users;
     private QueryService queryService;
     private AuditRecorder audit;
+    private ChartFiles files;
+    private TransactionTemplate transactions;
     private DashboardService service;
+    /** Charts nobody here can see. */
+    private final Set<Long> hidden = new HashSet<>();
 
     private final CurrentUser editorA = new CurrentUser(10L, Role.EDITOR);
     private final CurrentUser editorB = new CurrentUser(20L, Role.EDITOR);
@@ -120,10 +127,17 @@ class DashboardServiceTest {
         users = mock(UserDirectory.class);
         queryService = mock(QueryService.class);
         audit = mock(AuditRecorder.class);
+        files = mock(ChartFiles.class);
+        transactions = mock(TransactionTemplate.class);
+        when(charts.findVisibleIds(any(), anyCollection())).thenAnswer(call -> {
+            Set<Long> visible = new HashSet<>(call.<Collection<Long>>getArgument(1));
+            visible.removeAll(hidden);
+            return visible;
+        });
+        when(charts.canSee(any(), anyLong())).thenAnswer(call -> !hidden.contains(call.<Long>getArgument(1)));
         service = new DashboardService(repository, queries, usageWriter, validator, filterValueResolver,
-                new CrossFilterResolver(crossFilterFields), crossFilterFields, charts, datasets, users, queryService,
-                new OwnershipGuard(), Clock.fixed(NOW, ZoneOffset.UTC), audit, mock(ChartFiles.class),
-                mock(TransactionTemplate.class));
+                new CrossFilterResolver(charts, crossFilterFields), crossFilterFields, charts, datasets, users, queryService,
+                new OwnershipGuard(), Clock.fixed(NOW, ZoneOffset.UTC), audit, files, transactions);
     }
 
     @Test
@@ -131,7 +145,7 @@ class DashboardServiceTest {
         when(validator.validate(any(), any(), any(), any(), any())).thenReturn(new DashboardValidator.Validated(
                 List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null)),
                 List.of(new DashboardFilter("f1", "区域", DashboardFilterType.SELECT, false, 5L, 50L, List.of(), List.of())),
-                Map.of(1L, new ChartSummary(1L, "图1", ChartType.BAR, 5L, ALL_USERS, 10L)), Map.of()));
+                Map.of(1L, new ChartSummary(1L, "图1", ChartType.BAR, 5L, ALL_USERS, 10L)), Set.of(1L), Map.of()));
 
         // fk_dashboard_owner_id -> 401 UNAUTHENTICATED
         when(repository.save(any())).thenThrow(fkViolation("fk_dashboard_owner_id"));
@@ -170,7 +184,7 @@ class DashboardServiceTest {
         Dashboard existing = new Dashboard(5L, "看板", null, new DashboardLayoutJson(List.of()),
                 new DashboardFiltersJson(List.of()), ALL_USERS, 10L, 0L, NOW, NOW);
         when(validator.validate(any(), any(), any(), any(), any())).thenReturn(
-                new DashboardValidator.Validated(List.of(), List.of(), Map.of(), Map.of()));
+                new DashboardValidator.Validated(List.of(), List.of(), Map.of(), Set.of(), Map.of()));
         when(repository.findById(5L)).thenReturn(Optional.of(existing));
         when(repository.save(any())).thenReturn(existing);
 
@@ -191,7 +205,7 @@ class DashboardServiceTest {
     @Test
     void listCountsTheVisibleUsersOfAPageAtOnce() {
         PageQuery page = new PageQuery(1, 20, new PageQuery.Sort(DashboardSort.NAME, PageQuery.Direction.ASC), null);
-        when(queries.list(any(), any())).thenReturn(new PageResult<>(List.of(row(1, SPECIFIC_USERS, editorA.id()),
+        when(queries.list(any(), any(), any())).thenReturn(new PageResult<>(List.of(row(1, SPECIFIC_USERS, editorA.id()),
                 row(2, SPECIFIC_USERS, editorB.id()), row(3, ALL_USERS, editorA.id()),
                 row(4, SPECIFIC_USERS, editorA.id())), 1, 20, 4));
         when(queries.countVisibleUsers(List.of(1L, 4L))).thenReturn(Map.of(1L, 0, 4L, 3));
@@ -463,7 +477,7 @@ class DashboardServiceTest {
         when(repository.findById(5L)).thenReturn(Optional.of(existing));
         when(repository.save(any())).thenReturn(existing);
         when(validator.validate(List.of(), List.of(), stored, storedFilters, editorA)).thenReturn(
-                new DashboardValidator.Validated(List.of(), List.of(), Map.of(), Map.of()));
+                new DashboardValidator.Validated(List.of(), List.of(), Map.of(), Set.of(), Map.of()));
 
         service.update(5L, new DashboardRequests.Update("看板", null, List.of(), List.of(), 0L), editorA);
 
@@ -487,13 +501,17 @@ class DashboardServiceTest {
     @Test
     void listFilterValuesRejectsMissingAndDateRangeAndDelegatesSelect() {
         Dashboard dashboard = new Dashboard(5L, "看板", null,
-                new DashboardLayoutJson(List.of()),
+                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null),
+                        new DashboardLayoutItem(2L, 0, 4, 6, 4, null), new DashboardLayoutItem(3L, 0, 8, 6, 4, null))),
                 new DashboardFiltersJson(List.of(
-                        new DashboardFilter("f-sel", "区域", DashboardFilterType.SELECT, true, 10L, 101L, List.of(), List.of()),
+                        new DashboardFilter("f-sel", "区域", DashboardFilterType.SELECT, true, 10L, 101L, List.of(2L),
+                                List.of()),
                         new DashboardFilter("f-date", "日期", DashboardFilterType.DATE_RANGE, false, 10L, 105L, List.of(), List.of()))),
                 ALL_USERS,
                 10L, 0L, NOW, NOW);
         when(repository.findById(5L)).thenReturn(Optional.of(dashboard));
+        when(charts.findSummaries(anyCollection())).thenReturn(Map.of(1L, summary(1L, 10L), 2L, summary(2L, 10L), 3L,
+                summary(3L, 20L)));
 
         // Unknown filterId -> 404 DASHBOARD_FILTER
         assertThatThrownBy(() -> service.listFilterValues(5L, "missing", null, viewer))
@@ -518,6 +536,122 @@ class DashboardServiceTest {
                 new QueryContext(30L, Role.VIEWER, QueryEntry.DASHBOARD_FILTER_VALUES, null, 5L)))
                 .thenReturn(expected);
         assertThat(service.listFilterValues(5L, "f-sel", "华", viewer)).isEqualTo(expected);
+
+        // The only chart it applies to is hidden; 2 is excluded and 3 uses another dataset. The owner is no exception.
+        clearInvocations(queryService);
+        hidden.add(1L);
+        for (CurrentUser reader : List.of(viewer, editorA, editorB)) {
+            assertNotVisible(() -> service.listFilterValues(5L, "f-sel", null, reader),
+                    "当前仪表盘上没有你可查看的相关图表，无法获取该筛选器的候选值");
+            // Told before, like a filter that is not there.
+            assertThatThrownBy(() -> service.listFilterValues(5L, "f-date", null, reader))
+                    .isInstanceOf(ValidationFailedException.class);
+        }
+        verifyNoInteractions(queryService);
+        CurrentUser admin = new CurrentUser(1L, Role.ADMIN);
+        service.listFilterValues(5L, "f-sel", null, admin);
+        verify(queryService).listFieldValues(any(), any());
+    }
+
+    /** 架构 §2.18.1: with nothing but the dashboard and its list read, whatever comes later in the order of checks. */
+    @Test
+    void refusesEveryEndpointOfAnInvisibleDashboardBeforeAnythingElse() {
+        when(repository.findById(5L)).thenReturn(Optional.of(restricted()));
+        DashboardRequests.Update stale = new DashboardRequests.Update("x", null, List.of(), List.of(), 1L);
+        DashboardRequests.ChartData wrong = new DashboardRequests.ChartData(List.of(
+                new DashboardRequests.FilterValueInput("missing", List.of())), null);
+
+        for (CurrentUser user : List.of(editorB, viewer, new CurrentUser(editorA.id(), Role.VIEWER))) {
+            for (ThrowingCallable call : List.<ThrowingCallable>of(() -> service.get(5L, user),
+                    () -> service.update(5L, stale, user), () -> service.delete(5L, user),
+                    () -> service.getChartData(5L, 1L, wrong, user), () -> service.exportChart(5L, 1L, wrong, user),
+                    () -> service.getChartSql(5L, 99L, wrong, user),
+                    () -> service.listFilterValues(5L, "missing", null, user))) {
+                assertNotVisible(call, "你没有权限查看这个仪表盘");
+            }
+        }
+        verifyNoInteractions(queryService, charts, datasets, users, validator, usageWriter, files, audit, transactions);
+        verify(queries, never()).containsChart(anyLong(), anyLong());
+        verify(repository, never()).save(any());
+        verify(repository, never()).deleteById(any());
+    }
+
+    /** The list is only asked for a dashboard that has one, and does not open it for writing. */
+    @Test
+    void theVisibilityListOpensTheDashboardButNotForWriting() {
+        when(repository.findById(5L)).thenReturn(Optional.of(restricted()));
+        when(queries.isOnVisibilityList(5L, editorB.id())).thenReturn(true);
+
+        assertThat(service.get(5L, editorB).visibleUserCount()).isNull();
+        assertThatThrownBy(() -> service.delete(5L, editorB)).isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).code()).isEqualTo(ErrorCode.FORBIDDEN);
+        verify(repository, never()).deleteById(any());
+
+        when(repository.findById(6L)).thenReturn(Optional.of(new Dashboard(6L, "看板", null,
+                new DashboardLayoutJson(List.of()), new DashboardFiltersJson(List.of()), ALL_USERS, 10L, 0L, NOW, NOW)));
+        service.get(6L, viewer);
+        verify(queries, never()).isOnVisibilityList(6L, viewer.id());
+    }
+
+    /** Which filters are ignored, or how a value is refused, would tell the dataset of the chart (设计 §6.1). */
+    @Test
+    void aHiddenChartIsRefusedBeforeTheRequestIsLookedAt() {
+        chartOnDashboard();
+        hidden.add(1L);
+        DashboardRequests.ChartData wrong = new DashboardRequests.ChartData(List.of(
+                new DashboardRequests.FilterValueInput("missing", List.of())), List.of(crossFilter(1L, "{}")));
+
+        for (ThrowingCallable call : List.<ThrowingCallable>of(() -> service.getChartData(5L, 1L, wrong, viewer),
+                () -> service.exportChart(5L, 1L, wrong, viewer), () -> service.getChartSql(5L, 1L, wrong, editorA))) {
+            assertNotVisible(call, "你没有权限查看这张图表");
+        }
+        // Not on the dashboard: 404, seen or not.
+        hidden.add(99L);
+        assertThatThrownBy(() -> service.getChartData(5L, 99L, wrong, viewer)).isInstanceOfSatisfying(ApiException.class,
+                e -> assertThat(e.details()).isEqualTo(new NotFoundDetails(NotFoundDetails.ResourceType.CHART)));
+        verifyNoInteractions(queryService, files, audit, transactions, crossFilterFields);
+    }
+
+    /** One question for all charts of the dashboard, however many there are. */
+    @Test
+    void readingAsksForTheVisibilityOfAllChartsAtOnceAndLoadsNothingOfHiddenOnes() {
+        DashboardLayoutItem.CrossFilter enabled = new DashboardLayoutItem.CrossFilter(
+                List.of(new ChartSpec.Dimension(101L, null)), List.of());
+        when(repository.findById(5L)).thenReturn(Optional.of(new Dashboard(5L, "看板", null,
+                new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, enabled),
+                        new DashboardLayoutItem(2L, 6, 0, 6, 4, enabled), new DashboardLayoutItem(3L, 0, 4, 6, 4, null))),
+                new DashboardFiltersJson(List.of()), ALL_USERS, 10L, 0L, NOW, NOW)));
+        when(charts.findSummaries(anyCollection())).thenReturn(Map.of(1L, summary(1L, 10L), 2L, summary(2L, 10L), 3L,
+                summary(3L, 20L)));
+        hidden.add(1L);
+
+        DashboardResponse response = service.get(5L, viewer);
+
+        assertThat(response.charts()).extracting(DashboardResponse.ChartSummaryItem::accessible)
+                .containsExactly(false, true, true);
+        assertThat(response.layout().getFirst()).isEqualTo(new DashboardResponse.LayoutItem(1L, 0, 0, 6, 4, null));
+        assertThat(response.layout().get(1).crossFilter()).isNotNull();
+        verify(charts).findVisibleIds(viewer, List.of(1L, 2L, 3L));
+        verify(charts, never()).canSee(any(), anyLong());
+        verify(crossFilterFields).load(List.of(2L));
+    }
+
+    private static ChartSummary summary(long id, long datasetId) {
+        return new ChartSummary(id, "图" + id, ChartType.BAR, datasetId, ALL_USERS, 10L);
+    }
+
+    private static Dashboard restricted() {
+        return new Dashboard(5L, "看板", null, new DashboardLayoutJson(List.of(
+                new DashboardLayoutItem(1L, 0, 0, 6, 4, null))), new DashboardFiltersJson(List.of()), SPECIFIC_USERS, 10L,
+                2L, NOW, NOW);
+    }
+
+    private static void assertNotVisible(ThrowingCallable call, String message) {
+        assertThatThrownBy(call).isInstanceOfSatisfying(ApiException.class, e -> {
+            assertThat(e.code()).isEqualTo(ErrorCode.RESOURCE_NOT_VISIBLE);
+            assertThat(e.getMessage()).isEqualTo(message);
+            assertThat(e.details()).isNull();
+        });
     }
 
     private static DataIntegrityViolationException fkViolation(String constraint) {

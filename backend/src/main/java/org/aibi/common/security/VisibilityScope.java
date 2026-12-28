@@ -2,6 +2,7 @@ package org.aibi.common.security;
 
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Objects;
 import java.util.SortedSet;
 import java.util.TreeSet;
 
@@ -27,6 +28,8 @@ public record VisibilityScope(Audience audience, SortedSet<Long> userIds) {
     }
 
     public VisibilityScope {
+        // Without it, VisibilityChange would take a missing audience for one that does not expand.
+        Objects.requireNonNull(audience, "audience");
         userIds = Collections.unmodifiableSortedSet(new TreeSet<>(userIds));
     }
 

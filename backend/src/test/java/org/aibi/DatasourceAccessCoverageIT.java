@@ -65,6 +65,7 @@ class DatasourceAccessCoverageIT {
     /** Nothing of a datasource in them, a grant makes no difference. */
     private static final Set<String> NONE = Set.of(
             "GET /api/health",
+            "GET /api/dashboards/{id}/visibility",
             "GET /api/auth/csrf",
             "POST /api/auth/login",
             "POST /api/auth/logout",
@@ -108,8 +109,6 @@ class DatasourceAccessCoverageIT {
     private static final Map<String, NotYet> NOT_YET = Map.of(
             "GET /api/charts/{id}/visibility", new NotYet(Access.NONE, "#640"),
             "PUT /api/charts/{id}/visibility", new NotYet(Access.REQUIRED_FOR_EXPAND, "#640"),
-            "GET /api/dashboards/{id}/visibility", new NotYet(Access.NONE, "#639"),
-            "PUT /api/dashboards/{id}/visibility", new NotYet(Access.REQUIRED_FOR_EXPAND, "#639"),
             "GET /api/reports/{id}/visibility", new NotYet(Access.NONE, "#641"),
             "PUT /api/reports/{id}/visibility", new NotYet(Access.REQUIRED_FOR_EXPAND, "#641"));
 
@@ -248,6 +247,12 @@ class DatasourceAccessCoverageIT {
             Map<String, Object> body = test.dashboardBody(chartOf(dashboard), true);
             body.put("version", 0);
             return Sample.with(body, test.own("dashboard", dashboard));
+        }),
+        // Opening it to everybody publishes the values of its filter.
+        UPDATE_DASHBOARD_VISIBILITY("PUT /api/dashboards/{id}/visibility", Access.REQUIRED_FOR_EXPAND, test -> {
+            long dashboard = test.own("dashboard", test.createDashboard(true));
+            test.jdbc.sql("UPDATE dashboard SET visibility = 'SPECIFIC_USERS' WHERE id = ?").param(dashboard).update();
+            return Sample.with(Map.of("visibility", "ALL_USERS", "userIds", List.of(), "version", 0), dashboard);
         }),
 
         LIST_CHARTS("GET /api/charts", Access.PUBLISHED,
