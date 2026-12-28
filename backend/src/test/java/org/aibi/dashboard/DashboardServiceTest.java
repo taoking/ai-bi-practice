@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -176,6 +177,24 @@ class DashboardServiceTest {
                 .satisfies(e -> assertThat(((ValidationFailedException) e).fieldErrors())
                         .containsExactly(new FieldErrorItem("filters", "NOT_FOUND", "引用的数据集或字段不存在")));
         verifyNoInteractions(audit);
+    }
+
+    /** The default of the column is another one, so it has to be written (按人可见范围设计 §2.3). */
+    @Test
+    void createWritesTheVisibilityForSpecificUsers() {
+        when(validator.validate(any(), any(), any(), any(), any())).thenReturn(
+                new DashboardValidator.Validated(List.of(), List.of(), Map.of(), Set.of(), Map.of()));
+        when(repository.save(any())).thenAnswer(call -> {
+            Dashboard d = call.getArgument(0);
+            return new Dashboard(5L, d.name(), d.description(), d.layout(), d.filters(), d.visibility(), d.ownerId(), 0L,
+                    d.createdAt(), d.updatedAt());
+        });
+
+        DashboardResponse created = service.create(new DashboardRequests.Create("看板", null, List.of(), List.of()),
+                editorA);
+
+        verify(repository).save(argThat(dashboard -> dashboard.visibility() == SPECIFIC_USERS));
+        assertThat(created.visibility()).isEqualTo(SPECIFIC_USERS);
     }
 
     /** A constraint violation of the audit insert must not be reported as a problem of the request (架构 §2.13.2). */

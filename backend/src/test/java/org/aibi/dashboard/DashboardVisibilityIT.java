@@ -340,6 +340,71 @@ class DashboardVisibilityIT extends DashboardVisibilityFixtures {
         }
     }
 
+    // ---- a new dashboard -----------------------------------------------------------------------------------
+
+    /**
+     * Whatever the request says, only its owner and ADMINs see a new dashboard (按人可见范围设计 §2.3). Sharing it opens
+     * the dashboard and not the charts on it: one that is not shared itself is just a placeholder (§6.1).
+     */
+    @Test
+    void aNewDashboardIsForItsOwnerAndAdminsUntilItIsSharedWithoutItsCharts() throws Exception {
+        long ownerId = insertUser(Role.EDITOR);
+        long editorId = insertUser(Role.EDITOR);
+        long viewerId = insertUser(Role.VIEWER);
+        ApiClient owner = login(ownerId);
+        ApiClient editor = login(editorId);
+        ApiClient viewer = login(viewerId);
+        String name = uniqueName();
+        long open = insertChart(orders, "region");
+        long unshared = insertChart(uniqueName(), orders, "region", ownerId, "SPECIFIC_USERS");
+        Map<String, Object> chartBefore = chartRow(unshared);
+        int audited = auditCount();
+
+        JsonNode created = json(owner.send(post("/api/dashboards", Map.of("name", name, "layout",
+                List.of(item(open), item(unshared)), "filters", List.of(), "visibility", "ALL_USERS", "userIds",
+                List.of(editorId, viewerId)))), 201);
+
+        long dashboard = created.get("id").asLong();
+        assertThat(created.get("visibility").asString()).isEqualTo("SPECIFIC_USERS");
+        assertThat(created.get("visibleUserCount").asInt()).isZero();
+        assertThat(row(dashboard)).containsEntry("visibility", "SPECIFIC_USERS").containsEntry("version", 0L);
+        assertThat(members(dashboard)).isEmpty();
+        assertThat(auditCount() - audited).as("created, no change of the visibility").isEqualTo(1);
+        for (ApiClient client : List.of(owner, admin)) {
+            assertSees(client, name, dashboard, open, true);
+            assertThat(accessible(detail(client, dashboard))).containsExactly(true, true);
+        }
+        for (ApiClient client : List.of(editor, viewer)) {
+            assertSees(client, name, dashboard, open, false);
+            assertNotVisible(client.send(request("/api/dashboards/" + dashboard).GET()), DASHBOARD_REFUSED);
+        }
+
+        json(owner.send(saveVisibility(dashboard, "SPECIFIC_USERS", List.of(editorId), 0)), 200);
+        assertSees(editor, name, dashboard, open, true);
+        assertSees(viewer, name, dashboard, open, false);
+
+        json(owner.send(saveVisibility(dashboard, "ALL_USERS", List.of(), 1)), 200);
+        for (ApiClient client : List.of(editor, viewer)) {
+            assertSees(client, name, dashboard, open, true);
+            JsonNode shared = detail(client, dashboard);
+            assertThat(accessible(shared)).containsExactly(true, false);
+            assertThat(shared.at("/charts/1/name").isNull()).isTrue();
+            assertNotVisible(client.send(Endpoint.DATA.request(this, dashboard, unshared)), CHART_REFUSED);
+            assertNotVisible(client.send(request("/api/charts/" + unshared).GET()), CHART_REFUSED);
+        }
+        assertThat(chartRow(unshared)).isEqualTo(chartBefore);
+        assertThat(jdbc.sql("SELECT count(*) FROM chart_visibility_user WHERE chart_id = ?").param(unshared)
+                .query(Integer.class).single()).isZero();
+    }
+
+    private static List<Boolean> accessible(JsonNode dashboard) {
+        return dashboard.get("charts").valueStream().map(chart -> chart.get("accessible").asBoolean()).toList();
+    }
+
+    private Map<String, Object> chartRow(long chart) {
+        return jdbc.sql("SELECT visibility, version, updated_at FROM chart WHERE id = ?").param(chart).query().singleRow();
+    }
+
     // ---- what is masked ----------------------------------------------------------------------------------
 
     /** The same for reading and saving, for the owner as well; only the filters differ (设计 §6.1). */

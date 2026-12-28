@@ -29,11 +29,14 @@ record Dashboard(
         Instant createdAt,
         Instant updatedAt) implements OwnedResource {
 
-    /** A new dashboard (US-60), open to everybody like those from before v2.0. */
+    /**
+     * A new dashboard (US-60), for specific users with nobody on the list yet: only its owner and ADMINs see it
+     * (按人可见范围设计 §2.3). The default of the column stays {@code ALL_USERS}, for dashboards from before v2.0.
+     */
     static Dashboard create(String name, String description, DashboardLayoutJson layout, DashboardFiltersJson filters,
             long ownerId, Instant now) {
-        return new Dashboard(null, name, description, layout, filters, ResourceVisibility.ALL_USERS, ownerId, null, now,
-                now);
+        return new Dashboard(null, name, description, layout, filters, ResourceVisibility.SPECIFIC_USERS, ownerId, null,
+                now, now);
     }
 
     /**
