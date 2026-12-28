@@ -11,10 +11,12 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
+    "@fontsource-variable/noto-sans-sc": "6.0.0",
     "@playwright/test": "1.65.1",
     "@types/node": "24.10.1",
     "fast-xml-parser": "5.12.2",
     "fflate": "0.8.4",
+    "pdfjs-dist": "6.5.438",
     "typescript": "5.9.3"
   }
 }
