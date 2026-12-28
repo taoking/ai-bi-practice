@@ -3,10 +3,10 @@ import { expect, type APIResponse } from '@playwright/test'
 import { Api, expectError, PASSWORD, seedUser, type User } from './api'
 import { createSyncedSampleDatasource, createTableDatasetApi, type DatasetDto } from './chart'
 import { amountSpec } from './crossFilter'
-import { createDashboardApi, regionFilter, type DashboardFilter } from './dashboard'
+import { createPublicDashboardApi, regionFilter, type DashboardFilter } from './dashboard'
 import { uniq } from './env'
 import { setAccess } from './grants'
-import { createChartApi, fieldId } from './pivot'
+import { createChartApi, createPublicChartApi, fieldId } from './pivot'
 
 /** `message` of the error; the pages add a full stop. */
 export const NOT_GRANTED = '你没有这个数据源的使用授权，请联系管理员'
@@ -38,7 +38,8 @@ export function dateFilter(dataset: DatasetDto, id = 'by-date'): DashboardFilter
 
 /**
  * Everything belongs to `owner`, an EDITOR with a grant. The dashboard shows `source` (cross filter on region),
- * `total`, and `city`, which neither the region filter nor the cross filter reaches; `spare` is on no dashboard.
+ * `total`, and `city`, which neither the region filter nor the cross filter reaches. They are open to every user;
+ * `spare` is on no dashboard, only for the owner, and stays as it was created.
  */
 export async function accessFixture(admin: Api) {
   const ds = await createSyncedSampleDatasource(admin, 'pg', 'e2e-access-')
@@ -48,13 +49,13 @@ export async function accessFixture(admin: Api) {
   const strangerApi = await Api.login(stranger.username, stranger.password)
   const dataset = await createTableDatasetApi(ownerApi, ds.id, ds.schema, 'sales_orders')
   const chart = (prefix: string, type: string, columns: string[], extra = {}) =>
-    createChartApi(ownerApi, `e2e-access-${prefix}-`, amountSpec(dataset, type, columns, extra))
+    createPublicChartApi(ownerApi, `e2e-access-${prefix}-`, amountSpec(dataset, type, columns, extra))
   const source = await chart('source', 'TABLE', ['region'])
   const total = await chart('total', 'KPI', [])
   const city = await chart('city', 'TABLE', ['city'])
-  const spare = await chart('spare', 'TABLE', ['channel'])
+  const spare = await createChartApi(ownerApi, 'e2e-access-spare-', amountSpec(dataset, 'TABLE', ['channel']))
   const region = { fieldId: fieldId(dataset, 'region') }
-  const dashboard = await createDashboardApi(
+  const dashboard = await createPublicDashboardApi(
     ownerApi,
     [
       { chartId: source.id, x: 0, y: 0, w: 6, h: 4, crossFilter: { fields: [region], excludedChartIds: [city.id] } },

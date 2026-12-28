@@ -7,15 +7,16 @@ import {
   sampleTableSqlRef, waitForChartError, waitForChartReady, type ChartDto, type DatasetDto, type QueryResultDto,
 } from '../support/chart'
 import {
-  browserJson, chartDataPath, createDashboardApi, dashboardCard, EAST, regionFilter, selectRegion, waitForResponse,
+  browserJson, chartDataPath, createPublicDashboardApi, dashboardCard, EAST, regionFilter, selectRegion, waitForResponse,
 } from '../support/dashboard'
 import { EXPECTED, type SampleDb } from '../support/env'
 import {
-  CONTINUED, createChartApi, expectedPivotTable, expectSamePivot, fieldId, filterColumn, filterFirstRow, measure,
+  CONTINUED, createChartApi, createPublicChartApi, expectedPivotTable, expectSamePivot, fieldId, filterColumn, filterFirstRow, measure,
   NOT_RETURNED, PIVOT_MEASURES, pivotSpec, readPivotTable, SUBTOTAL, TOTAL, type PivotTable,
 } from '../support/pivot'
 import { queryLog } from '../support/querylog'
 import { SEARCH, uiLogin } from '../support/ui'
+import { openToAll } from '../support/visibility'
 
 const DBS = ['pg', 'mysql', 'mariadb'] as const
 const SALES = EXPECTED.sales_orders
@@ -78,6 +79,7 @@ for (const db of DBS) {
     await expect(page).toHaveURL(new RegExp(`/charts/${chart.id}$`))
     expectSamePivot(await readPivotTable(page), expected, `${db} 图表页（EDITOR）`)
 
+    await openToAll(admin, 'charts', chart)
     const viewer = await browser.newContext()
     const viewerPage = await viewer.newPage()
     await openAs(viewerPage, admin, 'VIEWER', `/charts/${chart.id}`)
@@ -90,13 +92,13 @@ for (const db of DBS) {
     const admin = await Api.admin()
     const dataset = await salesDataset(admin, db)
     const [region, channel] = ['region', 'channel'].map((column) => ({ fieldId: fieldId(dataset, column) }))
-    const source = await createChartApi(admin, '联动来源-', {
+    const source = await createPublicChartApi(admin, '联动来源-', {
       specVersion: 1, datasetId: dataset.id, chartType: 'TABLE', mode: 'AGGREGATE',
       dimensions: [region, channel], measures: [measure(dataset, 'amount', 'SUM')], filters: [], sorts: [],
     })
-    const pivot = await createChartApi(admin, '透视表-', pivotSpec(dataset, 'region_city_channel'))
+    const pivot = await createPublicChartApi(admin, '透视表-', pivotSpec(dataset, 'region_city_channel'))
     const filter = regionFilter(dataset)
-    const dashboard = await createDashboardApi(admin, [
+    const dashboard = await createPublicDashboardApi(admin, [
       { chartId: source.id, x: 0, y: 0, w: 12, h: 4, crossFilter: { fields: [region, channel], excludedChartIds: [] } },
       { chartId: pivot.id, x: 0, y: 4, w: 12, h: 7 },
     ], [filter])
@@ -147,7 +149,7 @@ for (const db of DBS) {
     const body = lines.slice(0, -1)
     const rowAt = (n: number) => body.findIndex((line) => line === body.filter((l) => l.kind === 'row')[n])
 
-    const chart = await createChartApi(admin, '透视表-', pivotSpec(dataset, 'product_year_quarter'))
+    const chart = await createPublicChartApi(admin, '透视表-', pivotSpec(dataset, 'product_year_quarter'))
     await openAs(page, admin, 'VIEWER', `/charts/${chart.id}`)
     // Page 1: rows 1 to 20. The 20th is not the last of its product, so there is no subtotal after it.
     const second = rowAt(20)
@@ -164,7 +166,7 @@ for (const db of DBS) {
     // 10 combinations: all 8 of the first product and both of the second one's first year. The
     // subtotals of the second product are cut off after 2 columns as well.
     const firstOfSecond = rowAt(3)
-    const cut = await createChartApi(admin, '透视表截断-', pivotSpec(dataset, 'product_year_quarter', { limit: 10 }))
+    const cut = await createPublicChartApi(admin, '透视表截断-', pivotSpec(dataset, 'product_year_quarter', { limit: 10 }))
     await page.goto(`/charts/${cut.id}`)
     const size = PIVOT_MEASURES.length
     const subtotal = body.find((l) => l.kind === 'subtotal' && l.path[0] === body[firstOfSecond].path[0] + SUBTOTAL)!
@@ -176,13 +178,13 @@ for (const db of DBS) {
     await expect(page.getByTestId('truncated-notice')).toContainText('只显示前 10 个组合；小计和总计按全部数据计算')
 
     // 9: the second product's first year is incomplete, so the line is left out.
-    const dropped = await createChartApi(admin, '透视表截断-', pivotSpec(dataset, 'product_year_quarter', { limit: 9 }))
+    const dropped = await createPublicChartApi(admin, '透视表截断-', pivotSpec(dataset, 'product_year_quarter', { limit: 9 }))
     await page.goto(`/charts/${dropped.id}`)
     expect(await readPivotTable(page)).toEqual({ columns, lines: [...body.slice(0, firstOfSecond), total] })
     await expect(page.getByTestId('truncated-notice')).toContainText('只显示前 8 个组合；小计和总计按全部数据计算')
 
     // 1: not even the first line is complete.
-    const none = await createChartApi(admin, '透视表截断-', pivotSpec(dataset, 'product_year_quarter', { limit: 1 }))
+    const none = await createPublicChartApi(admin, '透视表截断-', pivotSpec(dataset, 'product_year_quarter', { limit: 1 }))
     await page.goto(`/charts/${none.id}`)
     await waitForChartError(page)
     await expect(page.getByTestId('chart-error')).toContainText('行数上限太小，一行都没有取全')
@@ -251,12 +253,12 @@ test('#444 US-94 仪表盘上透视表的查看 SQL：每一级一条，都带�
   const admin = await Api.admin()
   const dataset = await salesDataset(admin, 'pg')
   const region = { fieldId: fieldId(dataset, 'region') }
-  const source = await createChartApi(admin, '联动来源-', {
+  const source = await createPublicChartApi(admin, '联动来源-', {
     specVersion: 1, datasetId: dataset.id, chartType: 'TABLE', mode: 'AGGREGATE',
     dimensions: [region], measures: [measure(dataset, 'amount', 'SUM')], filters: [], sorts: [],
   })
-  const pivot = await createChartApi(admin, '透视表-', pivotSpec(dataset, 'region_city_channel'))
-  const dashboard = await createDashboardApi(admin, [
+  const pivot = await createPublicChartApi(admin, '透视表-', pivotSpec(dataset, 'region_city_channel'))
+  const dashboard = await createPublicDashboardApi(admin, [
     { chartId: source.id, x: 0, y: 0, w: 12, h: 4, crossFilter: { fields: [region], excludedChartIds: [] } },
     { chartId: pivot.id, x: 0, y: 4, w: 12, h: 6 },
   ], [])
@@ -289,11 +291,11 @@ test('#444 US-94 仪表盘上透视表的查看 SQL：每一级一条，都带�
 test('#444 US-53 2 行高的卡片放 2 个列维度的透视表：能看到明细行，能滚动到总计行；高的卡片总计行固定', async ({ page }) => {
   const admin = await Api.admin()
   const dataset = await salesDataset(admin, 'pg')
-  const pivot = await createChartApi(admin, '透视表-', pivotSpec(dataset, 'region_city_channel', {
+  const pivot = await createPublicChartApi(admin, '透视表-', pivotSpec(dataset, 'region_city_channel', {
     series: [{ fieldId: fieldId(dataset, 'channel') }, { fieldId: fieldId(dataset, 'is_paid') }],
   }))
   for (const [h, fixed] of [[2, false], [4, true]] as const) {
-    const dashboard = await createDashboardApi(admin, [{ chartId: pivot.id, x: 0, y: 0, w: 6, h }], [])
+    const dashboard = await createPublicDashboardApi(admin, [{ chartId: pivot.id, x: 0, y: 0, w: 6, h }], [])
     if (h === 2) await openAs(page, admin, 'VIEWER', `/dashboards/${dashboard.id}`)
     else await page.goto(`/dashboards/${dashboard.id}`)
     const card = dashboardCard(page, pivot.id)
@@ -316,7 +318,7 @@ for (const db of DBS) {
   test(`#444 US-53 sample-${db} 画不成透视表时查看者看到的提示：超过 200 列、超过 256 个字符的长文本`, async ({ page }) => {
     const admin = await Api.admin()
     const dataset = await salesDataset(admin, db)
-    const wide = await createChartApi(admin, '透视表列太多-', pivotSpec(dataset, 'region_city_channel', {
+    const wide = await createPublicChartApi(admin, '透视表列太多-', pivotSpec(dataset, 'region_city_channel', {
       series: [{ fieldId: fieldId(dataset, 'order_date'), timeGrain: 'DAY' }],
     }))
     await openAs(page, admin, 'VIEWER', `/charts/${wide.id}`)
@@ -328,7 +330,7 @@ for (const db of DBS) {
     const memo = await createSqlDatasetApi(admin, dataset.datasourceId,
       `SELECT CASE WHEN region = '${EAST}' THEN REPEAT('长', 257) ELSE region END AS region, city, channel, `
       + `order_date, quantity, amount, customer_name FROM ${sampleTableSqlRef(db, 'sales_orders')}`)
-    const long = await createChartApi(admin, '透视表长文本-', pivotSpec(memo, 'region_city_channel'))
+    const long = await createPublicChartApi(admin, '透视表长文本-', pivotSpec(memo, 'region_city_channel'))
     await page.goto(`/charts/${long.id}`)
     if (db === 'pg') {
       const { columns, lines } = expectedPivotTable(CHANNELS)
@@ -350,7 +352,7 @@ for (const db of ['mysql', 'mariadb'] as const) {
     const mixed = await createSqlDatasetApi(admin, datasourceId,
       `SELECT CASE WHEN MOD(order_id, 2) = 0 THEN 'Shop' ELSE 'SHOP' END AS region, region AS city, channel, `
       + `order_date, quantity, amount, customer_name FROM ${sampleTableSqlRef(db, 'sales_orders')}`)
-    const chart = await createChartApi(admin, '透视表大小写-', pivotSpec(mixed, 'region_city_channel', { series: [] }))
+    const chart = await createPublicChartApi(admin, '透视表大小写-', pivotSpec(mixed, 'region_city_channel', { series: [] }))
     await openAs(page, admin, 'VIEWER', `/charts/${chart.id}`)
     const { columns, lines } = await readPivotTable(page)
     expect(columns).toEqual(PIVOT_MEASURES.map((m) => [m.header]))
@@ -378,7 +380,7 @@ for (const db of DBS) {
     const dataset = await salesDataset(admin, db)
     const name = 'region_city_year_by_paid_channel'
     // All rows on one page.
-    const chart = await createChartApi(admin, '透视表两列维度-', pivotSpec(dataset, name, { options: { pageSize: 50 } }))
+    const chart = await createPublicChartApi(admin, '透视表两列维度-', pivotSpec(dataset, name, { options: { pageSize: 50 } }))
     await openAs(page, admin, 'VIEWER', `/charts/${chart.id}`)
     expectSamePivot(await readPivotTable(page), expectedPivotTable(SALES.pivots[name]), `${db} 3 行 × 2 列`)
     expect(queryLog('query.executed', { chartId: chart.id }).at(-1)!.statementCount).toBe('8')
@@ -408,9 +410,9 @@ for (const db of DBS) {
     const dataset = await salesDataset(admin, db)
     const f = (column: string, timeGrain?: string) => ({ fieldId: fieldId(dataset, column), ...(timeGrain ? { timeGrain } : {}) })
     const charts = {
-      '区域、城市、商品 × 季度、渠道': await createChartApi(admin, '透视表8条-', eightStatements(
+      '区域、城市、商品 × 季度、渠道': await createPublicChartApi(admin, '透视表8条-', eightStatements(
         dataset, [f('region'), f('city'), f('product_code')], [f('order_date', 'QUARTER'), f('channel')])),
-      '日、城市、商品 × 区域、渠道（截断到 10000 个组合）': await createChartApi(admin, '透视表8条-', eightStatements(
+      '日、城市、商品 × 区域、渠道（截断到 10000 个组合）': await createPublicChartApi(admin, '透视表8条-', eightStatements(
         dataset, [f('order_date', 'DAY'), f('city'), f('product_code')], [f('region'), f('channel')])),
     }
     const [main] = Object.values(charts)

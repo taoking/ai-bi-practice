@@ -1,5 +1,6 @@
 package org.aibi.query;
 
+import static org.aibi.support.PublicSamples.publicDashboard;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -206,6 +207,7 @@ class NulFilterValueIT {
 
     // ---- data, written past the services -------------------------------------------------------
 
+    /** For everybody; the dashboard is the ADMIN's. */
     private Board board(DatabaseKind kind, String accessMode) {
         long datasource = jdbc.sql("""
                 INSERT INTO datasource (name, type, host, port, database_name, username, password_ciphertext,
@@ -231,8 +233,8 @@ class NulFilterValueIT {
                 Map.of("chartId", target, "x", 6, "y", 0, "w", 6, "h", 4));
         List<?> filters = List.of(select("one", false, dataset, region), select("many", true, dataset, region));
         try {
-            long id = ok(admin.send(post("/api/dashboards", Map.of("name", uniqueName(), "layout", layout, "filters",
-                    filters))), 201).get("id").asLong();
+            long id = publicDashboard(admin, ok(admin.send(post("/api/dashboards", Map.of("name", uniqueName(), "layout",
+                    layout, "filters", filters))), 201)).get("id").asLong();
             return new Board(datasource, dataset, region, source, target, id);
         } catch (Exception e) {
             throw new IllegalStateException(e);

@@ -42,7 +42,7 @@ E2E_PROJECT=aibi-e2e-qa190v1 E2E_HTTP_PORT=18190 E2E_PULL=never \
 
 ## 演示数据种子脚本（`seed-demo`）
 
-`tests/seed-demo.spec.ts`（#229，[CR-001](../docs/06-变更/CR-001-演示数据.md) §4.4）用 `python3` 实跑 `scripts/seed_demo.py`，依次检查：`--dry-run` 不写入 → 首次运行建好清单 36 项（逐项比对用户、数据源、数据集字段、图表规格、仪表盘布局和筛选器）→ 22 张图表取数，数值对 `expected.json` → `demo-viewer` 打开 3 个仪表盘，图表都到 `ready` → 再运行一次全部"已做完"、不写入 → 删掉 C21 后重跑只补建 C21 → 收回 `demo-editor` 的授权后重跑只补这一处。需要 Python 3.9+（CI 用 `ubuntu-latest` 自带的）。
+`tests/seed-demo.spec.ts`（#229，[CR-001](../docs/06-变更/CR-001-演示数据.md) §4.4）用 `python3` 实跑 `scripts/seed_demo.py`，依次检查：`--dry-run` 不写入 → 首次运行建好清单 36 项（逐项比对用户、数据源、数据集字段、图表规格、仪表盘布局和筛选器）→ 22 张图表取数，数值对 `expected.json` → `demo-viewer` 打开 3 个仪表盘，图表都到 `ready` → 再运行一次全部"已做完"、不写入 → 收紧一张图表和一个仪表盘后重跑，只报告偏离、不改回公开（#645）→ 删掉 C21 后重跑只补建 C21 → 收回 `demo-editor` 的授权后重跑只补这一处。需要 Python 3.9+（CI 用 `ubuntu-latest` 自带的）。
 
 - 脚本建的是**固定清单**，所以这个 spec 是"名字带随机后缀"约定的例外，只能在刚重置、还没有演示数据的环境上跑；跑脚本前先检查，环境里已有 `demo-` 开头的用户或 `演示-` 开头的数据源、数据集、图表、仪表盘就直接失败。
 - 各类资源数量按 CR §2 写死在 spec 里（4 用户、2 数据源、5 数据集、22 图表、3 仪表盘、9 筛选器），作为和脚本清单无关的对照；改清单规模要先改 CR，再同步改 spec 里的 `CR_COUNTS`。
@@ -127,5 +127,9 @@ E2E_PIVOT_SAMPLES=40 npm test -- --project=chromium tests/pivot.spec.ts --grep "
   - 要一个**没有**授权的编辑者时，用 `support/access.ts` 的 `createUngranted()`，或者用另一个管理员会话调 `seedUser()`。收紧、放开、撤销用 `setAccess()`。
   - `support/access.ts` 的 `accessFixture()` 建好一个受限数据源、一套已发布的图表和仪表盘，以及有授权、没有授权的编辑者各一个。新加接口时，要授权的加进 `datasource-access.spec.ts` 的 `requiredCalls()`：同一批请求先在撤销后全部被拒，再在重新授权后全部成功。
   - 授权会让数据源的 `version` 加 1，并多一行审计。要比对前后快照、审计行的用例，先授权再取“之前”的状态。
+- 新建的图表、仪表盘要给别人看时，明确公开（`support/visibility.ts`，#645），不要依赖新建时的默认范围：
+  - 接口建的用 `createPublicChartApi()`、`createPublicDashboardApi()`；别的办法建的（包括页面上建的），把新建接口的响应交给 `openToAll()`。响应已是 `ALL_USERS` 时什么都不发，否则调一次范围接口，`version` 加 1、多一行审计。后面要用版本号的，用它返回的对象。
+  - 先公开图表，再建仪表盘。
+  - 只有所有者和管理员用的、测默认值的、测受限的，用 `createChartApi()`、`createDashboardApi()` 原样新建。要指定范围时用 `share()`，它总会写一次。
 - 新建数据源后会异步自动同步一次元数据（Sprint 3 起，`createDatasource` 第 7 条），`sync.status` 会从 `NEVER` 经 `RUNNING` 变成 `SUCCEEDED` / `FAILED`。要比对数据源详情前后快照的用例，先用 `support/datasource.ts` 的 `waitForSyncSettled()` 等这次同步结束再取"之前"的快照，`sync` 留在快照里一起比对。
 - 依赖还没合入的接口的用例写成 `test.fixme`，标题写明等哪个 issue。

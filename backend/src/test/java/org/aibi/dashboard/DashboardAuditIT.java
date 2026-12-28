@@ -1,5 +1,6 @@
 package org.aibi.dashboard;
 
+import static org.aibi.support.PublicSamples.publicDashboard;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.math.BigDecimal;
@@ -308,7 +309,10 @@ class DashboardAuditIT {
 
     @Test
     void refusedWritesLeaveNoRow() throws Exception {
-        long target = createDashboard();
+        // Everybody sees it, so the other EDITOR is refused for not being its owner.
+        JsonNode dashboard = publicDashboard(owner, createdDashboard());
+        long target = dashboard.get("id").asLong();
+        long version = dashboard.get("version").asLong();
         ApiClient otherEditor = login(createUser("EDITOR"));
         ApiClient viewer = login(createUser("VIEWER"));
         ApiClient anonymous = new ApiClient(port).withCsrf();
@@ -326,14 +330,14 @@ class DashboardAuditIT {
         assertError(viewer.send(create(valid)), 403, "FORBIDDEN");
         assertError(anonymous.send(create(valid)), 401, "UNAUTHENTICATED");
 
-        assertError(owner.send(update(target, " ", null, layout(), filters())), 400, "VALIDATION_FAILED");
-        assertError(owner.send(update(target, "X", null, missingChart, List.of())), 400, "VALIDATION_FAILED");
-        assertError(owner.send(update(target, "X", null, layout(), badFilters)), 400, "VALIDATION_FAILED");
-        assertError(owner.send(update(target, "X", null, layout(), filters(), 5)), 409, "VERSION_CONFLICT");
+        assertError(owner.send(update(target, " ", null, layout(), filters(), version)), 400, "VALIDATION_FAILED");
+        assertError(owner.send(update(target, "X", null, missingChart, List.of(), version)), 400, "VALIDATION_FAILED");
+        assertError(owner.send(update(target, "X", null, layout(), badFilters, version)), 400, "VALIDATION_FAILED");
+        assertError(owner.send(update(target, "X", null, layout(), filters(), version + 5)), 409, "VERSION_CONFLICT");
         assertError(owner.send(update(MISSING, "X", null, layout(), filters())), 404, "NOT_FOUND");
-        assertError(otherEditor.send(update(target, "X", null, layout(), filters())), 403, "FORBIDDEN");
-        assertError(viewer.send(update(target, "X", null, layout(), filters())), 403, "FORBIDDEN");
-        assertError(anonymous.send(update(target, "X", null, layout(), filters())), 401, "UNAUTHENTICATED");
+        assertError(otherEditor.send(update(target, "X", null, layout(), filters(), version)), 403, "FORBIDDEN");
+        assertError(viewer.send(update(target, "X", null, layout(), filters(), version)), 403, "FORBIDDEN");
+        assertError(anonymous.send(update(target, "X", null, layout(), filters(), version)), 401, "UNAUTHENTICATED");
 
         assertError(owner.send(delete(MISSING)), 404, "NOT_FOUND");
         assertError(otherEditor.send(delete(target)), 403, "FORBIDDEN");
@@ -426,7 +430,11 @@ class DashboardAuditIT {
 
     /** A dashboard "Before" with {@link #DESCRIPTION}, {@link #layout()}, {@link #filters()} and version 0. */
     private long createDashboard() throws Exception {
-        return createdId(owner.send(create(Map.of("name", "Before", "description", DESCRIPTION, "layout", layout(),
+        return createdDashboard().get("id").asLong();
+    }
+
+    private JsonNode createdDashboard() throws Exception {
+        return created(owner.send(create(Map.of("name", "Before", "description", DESCRIPTION, "layout", layout(),
                 "filters", filters()))));
     }
 
@@ -438,9 +446,12 @@ class DashboardAuditIT {
     }
 
     private static long createdId(HttpResponse<String> response) {
+        return created(response).get("id").asLong();
+    }
+
+    private static JsonNode created(HttpResponse<String> response) {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
-        JsonNode created = JSON.readTree(response.body());
-        return created.get("id").asLong();
+        return JSON.readTree(response.body());
     }
 
     private static Map<String, Object> card(long chartId, int x, int y) {

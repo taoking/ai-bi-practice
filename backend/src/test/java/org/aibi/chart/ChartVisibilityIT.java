@@ -1,5 +1,6 @@
 package org.aibi.chart;
 
+import static org.aibi.support.PublicSamples.publicDashboard;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.http.HttpRequest;
@@ -285,11 +286,11 @@ class ChartVisibilityIT extends ChartVisibilityFixtures {
         ApiClient owner = login(ownerId);
         String name = uniqueName();
         long chart = insertChart(name, ownerId, "ALL_USERS");
-        long dashboard = json(admin.send(request("/api/dashboards").POST(body(Map.of("name", "看板", "layout",
-                List.of(Map.of("chartId", chart, "x", 0, "y", 0, "w", 6, "h", 4)), "filters",
+        long dashboard = publicDashboard(admin, json(admin.send(request("/api/dashboards").POST(body(Map.of(
+                "name", "看板", "layout", List.of(Map.of("chartId", chart, "x", 0, "y", 0, "w", 6, "h", 4)), "filters",
                 List.of(Map.of("id", "f", "name", "大区", "type", "SELECT", "multiple", true, "datasetId", regions.id(),
                         "fieldId", regions.field("region_name"), "excludedChartIds", List.of(), "defaultValues",
-                        List.of())))))), 201).get("id").asLong();
+                        List.of())))))), 201)).get("id").asLong();
         Map<Long, ApiClient> readers = new LinkedHashMap<>();
         for (Role role : List.of(Role.EDITOR, Role.VIEWER)) {
             long reader = insertUser(role);
@@ -430,8 +431,9 @@ class ChartVisibilityIT extends ChartVisibilityFixtures {
         long chart = insertChart(uniqueName(), ownerId, "SPECIFIC_USERS");
         list(chart, insertUser(Role.VIEWER));
         String name = uniqueName();
-        long dashboard = json(admin.send(request("/api/dashboards").POST(body(Map.of("name", name, "layout",
-                List.of(Map.of("chartId", chart, "x", 0, "y", 0, "w", 6, "h", 4)), "filters", List.of())))), 201)
+        long dashboard = publicDashboard(admin, json(admin.send(request("/api/dashboards").POST(body(Map.of(
+                "name", name, "layout", List.of(Map.of("chartId", chart, "x", 0, "y", 0, "w", 6, "h", 4)),
+                "filters", List.of())))), 201))
                 .get("id").asLong();
 
         assertNotVisible(login(insertUser(Role.EDITOR)).send(Endpoint.DELETE.request(this, chart)));

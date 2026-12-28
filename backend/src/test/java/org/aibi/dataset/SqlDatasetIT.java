@@ -1,5 +1,6 @@
 package org.aibi.dataset;
 
+import static org.aibi.support.PublicSamples.publicChart;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.math.BigDecimal;
@@ -572,7 +573,7 @@ class SqlDatasetIT {
         BigDecimal previewSum = sumColumn(chartPreview.get("rows"), 1);
         assertThat(previewSum).isGreaterThan(BigDecimal.ZERO);
 
-        JsonNode savedChart = createChart(admin, "SQL图表取数-" + db, spec);
+        JsonNode savedChart = publicChart(admin, createChart(admin, "SQL图表取数-" + db, spec));
         long chartId = savedChart.get("id").asLong();
         ApiClient viewer = loginAs(createUser("VIEWER"));
         HttpResponse<String> chartDataResponse = viewer.send(get("/api/charts/" + chartId + "/data"));

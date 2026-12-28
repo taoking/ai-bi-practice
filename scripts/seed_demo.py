@@ -15,6 +15,10 @@ A new datasource can only be used by admins (CR-007), so finishing one includes 
 editors; a missing grant is added again, other grants stay. A datasource that is open to all editors is
 left alone and only mentioned, and one that deviates from the manifest is not granted to anybody.
 
+New charts and dashboards may be visible to their owner and the admins only (R-10), so the ones created
+in this run are opened to every user, charts before the dashboards that show them. Existing ones are
+never opened: a restricted one is reported as a deviation.
+
 `--purge` lists the manifest resources (type + exact name + expected owner, users U1～U4 by
 username) and the prefixed resources that are not in the manifest; only with `--yes` (and without
 `--dry-run`) it deletes the manifest ones, dashboards → charts → datasets → datasources → users.
@@ -506,6 +510,10 @@ class ApiError(Exception):
         return msg
 
 
+class ShareError(Exception):
+    """A resource was created but could not be opened to every user."""
+
+
 class Session:
     """One logged-in user: its own cookie jar and CSRF token."""
 
@@ -617,6 +625,8 @@ WILL_DELETE, DELETED, DELETE_FAILED, NOT_DELETED = "将删除", "已删除", "�
 OK_STATUSES = (CREATED, DONE, FIXED, WILL_CREATE, WILL_FIX)
 STATUS_ORDER = (CREATED, FIXED, DONE, WILL_CREATE, WILL_FIX, DEVIATED, DUPLICATE, FAILED, SKIPPED,
                 PRECHECK_FAILED)
+
+EVERYONE = "ALL_USERS"
 
 KIND_LABEL = {"user": "用户", "datasource": "数据源", "dataset": "数据集", "chart": "图表", "dashboard": "仪表盘"}
 
@@ -811,6 +821,35 @@ class Seeder:
             self.out.write(f"[{FAILED}] 以 {EDITOR_USERNAME} 登录：{detail}；编辑者名下的资源将跳过\n")
             return  # every editor-owned item is then skipped, so the run ends with exit code 1
         self.editor = session
+
+    # ---------- visibility ----------
+
+    @staticmethod
+    def share(session: Session, path: str, created: Dict[str, Any]) -> str:
+        """Opens the chart or dashboard that this run has just `created` to every user: note for the output.
+
+        Writes nothing when it is open already (server default before #646 and #647). The version of the create response
+        is sent, so whoever changed the resource in between gets a 409 VERSION_CONFLICT here instead of an overwrite.
+        Only resources of this run are opened, so a rerun reports the one that failed here and leaves it alone."""
+        if created.get("visibility") == EVERYONE:
+            return ""
+        try:
+            saved = session.put(f"{path}/{created['id']}/visibility",
+                                {"visibility": EVERYONE, "userIds": [], "version": created.get("version")})
+            problem = "" if isinstance(saved, dict) and saved.get("visibility") == EVERYONE else "服务端没有返回新的可见范围"
+        except ApiError as exc:
+            problem = exc.describe()
+        if problem:
+            raise ShareError(f"已新建，但没能对所有登录用户公开：{problem}；脚本只公开本次新建的，重跑不会补，"
+                             "请在页面上把可见范围改成“所有登录用户”，或删除后重跑")
+        return "已对所有登录用户公开"
+
+    @staticmethod
+    def restricted(existing: Dict[str, Any]) -> List[str]:
+        """Deviation of an existing chart or dashboard that is not open to every user. It is never changed here."""
+        if existing.get("visibility") == EVERYONE:
+            return []
+        return ["可见范围不是“所有登录用户”，未改动；要给所有人看，请在页面上改"]
 
     # ---------- datasources ----------
 
@@ -1051,6 +1090,8 @@ class Seeder:
                 self.seed_chart(spec, rec)
             except ApiError as exc:
                 self.finish(rec, FAILED, exc.describe())
+            except ShareError as exc:
+                self.finish(rec, FAILED, str(exc))
 
     def seed_chart(self, spec: Dict[str, Any], rec: Record) -> None:
         session, owner_id, owner_rec = self.owner(spec["owner"])
@@ -1073,10 +1114,10 @@ class Seeder:
         if matches:
             rec.id = matches[0]["id"]
             rec.usable = True
+            diffs = self.restricted(matches[0])
             if matches[0].get("chartType") != spec["type"]:
-                self.finish(rec, DEVIATED, f"类型为 {matches[0].get('chartType')}，清单为 {spec['type']}")
-                return
-            self.finish(rec, DONE)
+                diffs.insert(0, f"类型为 {matches[0].get('chartType')}，清单为 {spec['type']}")
+            self.finish(rec, DEVIATED if diffs else DONE, *diffs)
             return
         if missing:
             self.finish(rec, SKIPPED, f"数据集缺少列 {', '.join(missing)}")
@@ -1096,8 +1137,9 @@ class Seeder:
         chart = session.post("/api/charts", {"name": spec["name"], "description": spec["description"],
                                              "spec": body_spec}, ok=(201,))
         rec.id = chart["id"]
+        note = self.share(session, "/api/charts", chart)
         rec.usable = True
-        self.finish(rec, CREATED)
+        self.finish(rec, CREATED, note)
 
     # ---------- dashboards ----------
 
@@ -1110,6 +1152,8 @@ class Seeder:
                 self.seed_dashboard(spec, rec)
             except ApiError as exc:
                 self.finish(rec, FAILED, exc.describe())
+            except ShareError as exc:
+                self.finish(rec, FAILED, str(exc))
 
     def seed_dashboard(self, spec: Dict[str, Any], rec: Record) -> None:
         session, owner_id, owner_rec = self.owner(spec["owner"])
@@ -1132,6 +1176,7 @@ class Seeder:
             for f in spec["filters"]:
                 if f["id"] not in have_filters:
                     diffs.append(f"缺少筛选器 {f['id']}")
+            diffs.extend(self.restricted(detail))
             self.finish(rec, DEVIATED if diffs else DONE, *diffs)
             return
         state = self.dep_state(owner_rec, *chart_recs, *dataset_recs)
@@ -1148,8 +1193,9 @@ class Seeder:
             return
         dashboard = session.post("/api/dashboards", body, ok=(201,))
         rec.id = dashboard["id"]
+        note = self.share(session, "/api/dashboards", dashboard)
         rec.usable = True
-        self.finish(rec, CREATED)
+        self.finish(rec, CREATED, note)
 
     # ---------- run ----------
 

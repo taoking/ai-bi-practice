@@ -11,12 +11,13 @@ import {
 } from '../support/chart'
 import { amountSpec, expectedAmount, updateChartSpec, type CrossFilterInput } from '../support/crossFilter'
 import {
-  chartDataPath, createDashboardApi, dashboardWrite, DASHBOARDS, EAST, getDashboard, regionFilter, updateDashboard,
+  chartDataPath, createDashboardApi, createPublicDashboardApi, dashboardWrite, DASHBOARDS, EAST, getDashboard,
+  regionFilter, updateDashboard,
   type DashboardDto, type DashboardQueryResult, type LayoutItem,
 } from '../support/dashboard'
 import { samplePgSql, uniq } from '../support/env'
 import { grantDatasource, setAccess } from '../support/grants'
-import { createChartApi, fieldId } from '../support/pivot'
+import { createPublicChartApi, fieldId } from '../support/pivot'
 
 type Call = readonly [method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body: unknown, granted: number]
 
@@ -311,7 +312,7 @@ test.describe('数据源使用授权 (#493, US-95)', () => {
   test('#493 US-95 §4 已发布的内容：没有授权的编辑者和查看者看到的相同，图表、仪表盘、候选值、筛选、联动都照常；名称和筛选值可见', async () => {
     const { dataset, charts, dashboard, region } = f
     const secretValue = uniq('e2e-value-')
-    const filtered = await createChartApi(f.ownerApi, 'e2e-access-filtered-', amountSpec(dataset, 'TABLE', ['region'], {
+    const filtered = await createPublicChartApi(f.ownerApi, 'e2e-access-filtered-', amountSpec(dataset, 'TABLE', ['region'], {
       filters: [{ fieldId: region.fieldId, operator: 'NE', values: [secretValue] }],
     }))
     const viewer = await seedUser(admin, 'VIEWER', 'e2e-access-')
@@ -506,8 +507,8 @@ test('#493 US-95 §4 已发布的图表和筛选器候选值取数失败：没�
     ]
     const requests: (readonly ['GET' | 'POST', string, unknown])[] = []
     for (const dataset of datasets) {
-      const chart = await createChartApi(admin, 'e2e-access-err-', amountSpec(dataset, 'TABLE', ['region']))
-      const dashboard = await createDashboardApi(admin, [{ chartId: chart.id, x: 0, y: 0, w: 6, h: 4 }], [regionFilter(dataset)])
+      const chart = await createPublicChartApi(admin, 'e2e-access-err-', amountSpec(dataset, 'TABLE', ['region']))
+      const dashboard = await createPublicDashboardApi(admin, [{ chartId: chart.id, x: 0, y: 0, w: 6, h: 4 }], [regionFilter(dataset)])
       requests.push(
         ['GET', `/api/charts/${chart.id}/data`, undefined], ['POST', chartDataPath(dashboard.id, chart.id), { filterValues: [] }],
         ['GET', `${DASHBOARDS}/${dashboard.id}/filters/by-region/values`, undefined],

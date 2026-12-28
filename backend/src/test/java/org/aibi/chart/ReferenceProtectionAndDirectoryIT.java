@@ -1,6 +1,6 @@
 package org.aibi.chart;
 
-import static org.aibi.common.security.ResourceVisibility.ALL_USERS;
+import static org.aibi.support.PublicSamples.publicChart;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.URI;
@@ -24,6 +24,7 @@ import org.aibi.common.reference.ResourceInUseDetails;
 import org.aibi.common.reference.ResourceRef;
 import org.aibi.common.reference.ResourceType;
 import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.ResourceVisibility;
 import org.aibi.common.security.Role;
 import org.aibi.datasource.metadata.MetadataSyncService;
 import org.aibi.query.spec.ChartType;
@@ -288,7 +289,7 @@ class ReferenceProtectionAndDirectoryIT {
         long datasetId = dataset.get("id").asLong();
         long field = fieldId(dataset, "region_name");
         Map<String, Object> spec = pieCountSpec(datasetId, field);
-        long open = createChart(chartOwner, "公开图表", spec).get("id").asLong();
+        long open = publicChart(chartOwner, createChart(chartOwner, "公开图表", spec)).get("id").asLong();
         long hidden = createChart(chartOwner, "薪资图表", spec).get("id").asLong();
         long listed = createChart(chartOwner, "指定图表", spec).get("id").asLong();
         long own = createChart(deleter, "自己的图表", spec).get("id").asLong();
@@ -339,10 +340,12 @@ class ReferenceProtectionAndDirectoryIT {
         long datasetId = dataset.get("id").asLong();
         long regionField = fieldId(dataset, "region_name");
 
-        long pieId = createChart(admin, "目录饼图", pieCountSpec(datasetId, regionField)).get("id").asLong();
-        long kpiId = createChart(admin, "目录指标卡", Map.of(
+        JsonNode pie = createChart(admin, "目录饼图", pieCountSpec(datasetId, regionField));
+        long pieId = pie.get("id").asLong();
+        JsonNode kpi = createChart(admin, "目录指标卡", Map.of(
                 "specVersion", 1, "chartType", "KPI", "datasetId", datasetId,
-                "measures", List.of(Map.of("fieldId", regionField, "aggregation", "COUNT")))).get("id").asLong();
+                "measures", List.of(Map.of("fieldId", regionField, "aggregation", "COUNT"))));
+        long kpiId = kpi.get("id").asLong();
         long missingId = kpiId + 999_999L;
 
         assertThat(chartDirectory.findSummaries(List.of())).isEmpty();
@@ -352,9 +355,9 @@ class ReferenceProtectionAndDirectoryIT {
         Map<Long, ChartSummary> summaries = chartDirectory.findSummaries(List.of(pieId, kpiId, missingId));
         assertThat(summaries).containsOnlyKeys(pieId, kpiId);
         assertThat(summaries.get(pieId)).isEqualTo(new ChartSummary(pieId, "目录饼图", ChartType.PIE, datasetId,
-                ALL_USERS, adminId));
+                ResourceVisibility.valueOf(pie.get("visibility").asString()), adminId));
         assertThat(summaries.get(kpiId)).isEqualTo(new ChartSummary(kpiId, "目录指标卡", ChartType.KPI, datasetId,
-                ALL_USERS, adminId));
+                ResourceVisibility.valueOf(kpi.get("visibility").asString()), adminId));
 
         Map<Long, ChartSnapshot> snapshots = chartDirectory.findSnapshots(List.of(pieId, kpiId, missingId));
         assertThat(snapshots).containsOnlyKeys(pieId, kpiId);

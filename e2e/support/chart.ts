@@ -58,6 +58,7 @@ export interface ChartDto {
   spec: Record<string, unknown>
   ownerId: number
   ownerName: string
+  visibility: 'ALL_USERS' | 'SPECIFIC_USERS'
   version: number
   updatedAt: string
   [k: string]: unknown

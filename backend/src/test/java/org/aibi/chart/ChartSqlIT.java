@@ -1,5 +1,6 @@
 package org.aibi.chart;
 
+import static org.aibi.support.PublicSamples.publicChart;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.math.BigDecimal;
@@ -107,7 +108,7 @@ class ChartSqlIT {
                 .entrySet()) {
             DatasetFixture dataset = tableDataset(datasource.getKey());
             Map<String, Object> spec = spec(dataset);
-            long chart = createChart(admin, spec);
+            long chart = createPublicChart(admin, spec);
 
             // The chart belongs to the ADMIN: there is no owner check.
             HttpResponse<String> preview = editor.send(post(PREVIEW_SQL, Map.of("spec", spec)));
@@ -183,7 +184,7 @@ class ChartSqlIT {
     @Test
     void exportAndDataMaskSqlFailuresAlikeForViewerAndEditorWithoutAGrant() throws Exception {
         DatasetFixture dataset = sqlDataset(pgDatasource);
-        long chart = createChart(admin, spec(dataset));
+        long chart = createPublicChart(admin, spec(dataset));
         storeSql(dataset, UNPARSABLE_SQL);
         String path = "/api/charts/" + chart;
         jdbc.sql("UPDATE datasource SET access_mode = 'GRANTED' WHERE id = ?").param(pgDatasource).update();
@@ -371,7 +372,16 @@ class ChartSqlIT {
     }
 
     private long createChart(ApiClient client, Map<String, Object> spec) throws Exception {
-        return created(client.send(post("/api/charts", Map.of("name", name(), "spec", spec)))).get("id").asLong();
+        return createdChart(client, spec).get("id").asLong();
+    }
+
+    /** For readers other than its owner and the ADMIN. */
+    private long createPublicChart(ApiClient client, Map<String, Object> spec) throws Exception {
+        return publicChart(client, createdChart(client, spec)).get("id").asLong();
+    }
+
+    private JsonNode createdChart(ApiClient client, Map<String, Object> spec) throws Exception {
+        return created(client.send(post("/api/charts", Map.of("name", name(), "spec", spec))));
     }
 
     private static JsonNode created(HttpResponse<String> response) {

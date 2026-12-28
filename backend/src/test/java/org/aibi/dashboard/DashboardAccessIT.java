@@ -1,5 +1,6 @@
 package org.aibi.dashboard;
 
+import static org.aibi.support.PublicSamples.publicDashboard;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.http.HttpRequest;
@@ -331,7 +332,7 @@ class DashboardAccessIT {
         long other = insertDatasource("GRANTED");
         long otherDataset = insertDataset("SQL", other);
         long own = saved(List.of(), List.of());
-        long foreign = ok(admin.send(create(List.of(), List.of())), 201).get("id").asLong();
+        long foreign = publicDashboard(admin, ok(admin.send(create(List.of(), List.of())), 201)).get("id").asLong();
         List<Map<String, Object>> refused = List.of(select("f", dataset, field(dataset, "region")));
 
         assertUnchanged(editor, update(foreign, List.of(), refused), 403, "FORBIDDEN");
@@ -377,6 +378,7 @@ class DashboardAccessIT {
         List<Map<String, Object>> layout = List.of(source(a, dimensions(dataset, "region")));
         List<Map<String, Object>> filters = List.of(select("f", dataset, field(dataset, "region")));
         long dashboard = saved(layout, filters);
+        publicDashboard(admin, detail(admin, dashboard));
         long viewerId = insertUser(Role.VIEWER);
         ApiClient viewer = loginAs(viewerId);
 
@@ -467,6 +469,8 @@ class DashboardAccessIT {
 
         JsonNode created = ok(editor.send(create(layout, List.of())), 201);
         long dashboard = created.get("id").asLong();
+        // For the readers below.
+        publicDashboard(editor, created);
         JsonNode updated = ok(editor.send(update(dashboard, layout, List.of())), 200);
         for (JsonNode answer : List.of(created, updated, detail(editor, dashboard), detail(admin, dashboard))) {
             assertThat(answer.at("/charts/0/visibility").asString()).isEqualTo("SPECIFIC_USERS");
@@ -587,6 +591,7 @@ class DashboardAccessIT {
         // Without it, they see what an ADMIN sees.
         String prefix = uniqueName();
         long dashboard = createAs(prefix, List.of(), List.of(select("f", dataset, field(dataset, "region"))));
+        publicDashboard(admin, detail(admin, dashboard));
         assertPage(list(client, prefix, ""), 1, dashboard);
         assertThat(list(client, prefix, "")).isEqualTo(list(admin, prefix, ""));
     }

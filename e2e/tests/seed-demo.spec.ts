@@ -18,6 +18,7 @@ import {
   SEED_TEST_TIMEOUT_MS, type Kind, type Manifest, type Owner, type SeedRun,
 } from '../support/seed-demo'
 import { uiLogin } from '../support/ui'
+import { share } from '../support/visibility'
 
 test.describe.configure({ mode: 'serial' })
 
@@ -243,25 +244,25 @@ test('#229 CR-001 §4.7-1 首次运行：退出码 0，清单 36 项全部新建
     fieldIds[d.key] = Object.fromEntries(detail.fields.map((f) => [f.columnName, f.id]))
   }
 
-  // Charts: owner, dataset and the full spec with field IDs resolved.
+  // Charts: open to every user, owner, dataset and the full spec with field IDs resolved.
   for (const c of M.charts) {
     const found = await findOne<Record<string, unknown>>('chart', c.name, c.owner)
     ids[c.key] = found.id as number
     const detail = await getJson<ChartDto>(admin, `${PATH.chart}/${ids[c.key]}`)
     const datasetId = ids[c.dataset]
-    expect(detail, c.name).toMatchObject({ chartType: c.type, datasetId, description: c.description })
+    expect(detail, c.name).toMatchObject({ chartType: c.type, datasetId, description: c.description, visibility: 'ALL_USERS' })
     expect(detail.spec, `${c.name}: spec`).toMatchObject({
       specVersion: 1, chartType: c.type, datasetId, ...(resolveCols(c.spec, fieldIds[c.dataset]) as object),
     })
   }
 
-  // Dashboards: layout and global filters with IDs resolved.
+  // Dashboards: open to every user, layout and global filters with IDs resolved.
   let filterCount = 0
   for (const d of M.dashboards) {
     const found = await findOne<Record<string, unknown>>('dashboard', d.name, d.owner)
     ids[d.key] = found.id as number
     const detail = await getJson<DashboardDto>(admin, `${PATH.dashboard}/${ids[d.key]}`)
-    expect(detail.description, d.name).toBe(d.description)
+    expect(detail, d.name).toMatchObject({ description: d.description, visibility: 'ALL_USERS' })
     expect(detail.layout, `${d.name}: layout`).toHaveLength(d.layout.length)
     expect(detail.layout, `${d.name}: layout`).toEqual(expect.arrayContaining(
       d.layout.map((l) => ({ chartId: ids[l.chart], x: l.x, y: l.y, w: l.w, h: l.h, crossFilter: null }))))
@@ -344,6 +345,25 @@ test('#229 CR-001 §4.7-2 再运行一次：退出码 0，36 项"已做完"，�
   expect(await snapshot()).toEqual(before)
 })
 
+test('#645 已有的演示图表和仪表盘被收紧后重跑（含 --dry-run）：只报告偏离清单，不改回公开，没有任何写入，退出码 1', async () => {
+  test.setTimeout(SEED_TEST_TIMEOUT_MS)
+  const restricted = [['charts', 'C01'], ['dashboards', 'DB1']] as const
+  for (const [kind, key] of restricted) await share(admin, kind, ids[key], 'SPECIFIC_USERS', [])
+  const beforeTotals = await totals()
+  const before = await snapshot()
+
+  for (const args of [['--dry-run'], []]) {
+    const run = await runSeedDemo(args)
+    expectRun(run, 1, (key) => (restricted.some(([, k]) => k === key) ? '偏离清单' : '已做完'))
+    expect(await totals(), args.join(' ')).toEqual(beforeTotals)
+    expect(await snapshot(), args.join(' ')).toEqual(before)
+    for (const [kind, key] of restricted) {
+      expect(await getJson(admin, `/api/${kind}/${ids[key]}/visibility`), key).toMatchObject({ visibility: 'SPECIFIC_USERS', users: [] })
+    }
+  }
+  for (const [kind, key] of restricted) await share(admin, kind, ids[key], 'ALL_USERS', [])
+})
+
 test('#229 CR-001 §4.7-6 删除 C21 后重跑：只补建 C21，退出码 0', async () => {
   test.setTimeout(SEED_TEST_TIMEOUT_MS)
   const c21 = M.charts.find((c) => c.key === 'C21')!
@@ -354,6 +374,7 @@ test('#229 CR-001 §4.7-6 删除 C21 后重跑：只补建 C21，退出码 0', a
   expectRun(run, 0, (key) => (key === 'C21' ? '新建' : '已做完'))
   const recreated = await findOne<Record<string, unknown>>('chart', c21.name, c21.owner)
   expect(recreated.id, 'C21 is a new chart').not.toBe(ids.C21)
+  expect(recreated.visibility).toBe('ALL_USERS')
   await getJson<QueryResultDto>(admin, `${PATH.chart}/${recreated.id}/data`)
 })
 
@@ -456,7 +477,9 @@ test('#228 CR-001 §4.7-7 purge 后重跑脚本：退出码 0，36 项重新新�
   const editor = await findOne<Record<string, unknown>>('user', M.editorUsername)
   expect(editor.id, 'demo-editor is a new user').not.toBe(editorId)
   editorId = editor.id as number
-  for (const c of M.charts) await findOne<Record<string, unknown>>('chart', c.name, c.owner)
+  for (const [kind, items] of [['chart', M.charts], ['dashboard', M.dashboards]] as const) {
+    for (const { name, owner } of items) expect(await findOne(kind, name, owner), name).toMatchObject({ visibility: 'ALL_USERS' })
+  }
 
   // The stray datasource was not adopted by the script; remove it so the stack holds exactly the demo content.
   const del = await admin.delete(`${PATH.datasource}/${stray!.id}`)

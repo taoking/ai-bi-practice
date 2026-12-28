@@ -1,5 +1,6 @@
 package org.aibi.chart;
 
+import static org.aibi.support.PublicSamples.publicChart;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -523,8 +524,9 @@ class ChartIT {
         assertRowsEqualNumerically(pgPreview.get("rows"), mysqlPreview.get("rows"));
 
         // Save both charts and verify GET /api/charts/{id}/data matches /preview (callable by VIEWER too)
-        long pgChartId = createChart(editor, "PG区域金额", pgBarSpec).get("id").asLong();
-        long mysqlChartId = createChart(editor, "MySQL区域金额", mysqlBarSpec).get("id").asLong();
+        long pgChartId = publicChart(editor, createChart(editor, "PG区域金额", pgBarSpec)).get("id").asLong();
+        long mysqlChartId = publicChart(editor, createChart(editor, "MySQL区域金额", mysqlBarSpec)).get("id")
+                .asLong();
 
         JsonNode pgData = ok(viewer.send(get("/api/charts/" + pgChartId + "/data")));
         JsonNode mysqlData = ok(viewer.send(get("/api/charts/" + mysqlChartId + "/data")));
@@ -656,7 +658,8 @@ class ChartIT {
         ApiClient otherEditor = loginAs(createUser("EDITOR"));
         ApiClient viewer = loginAs(createUser("VIEWER"));
 
-        long id = createChart(owner, "读权限图表", kpiSpec(ds.id(), ds.field("amount"))).get("id").asLong();
+        long id = publicChart(owner, createChart(owner, "读权限图表", kpiSpec(ds.id(), ds.field("amount")))).get("id")
+                .asLong();
 
         for (String path : List.of("/api/charts", "/api/charts/" + id, "/api/charts/" + id + "/data")) {
             assertError(new ApiClient(port).send(get(path)), 401, "UNAUTHENTICATED");
@@ -712,9 +715,11 @@ class ChartIT {
         ApiClient otherEditor = loginAs(createUser("EDITOR"));
         ApiClient viewer = loginAs(createUser("VIEWER"));
 
-        long id = createChart(owner, "原图表名", kpiSpec(ds.id(), ds.field("amount"))).get("id").asLong();
-        Map<String, Object> validUpdate = Map.of(
-                "name", "被篡改", "description", "hack", "spec", kpiSpec(ds.id(), ds.field("quantity")), "version", 0);
+        JsonNode chart = publicChart(owner, createChart(owner, "原图表名", kpiSpec(ds.id(), ds.field("amount"))));
+        long id = chart.get("id").asLong();
+        long version = chart.get("version").asLong();
+        Map<String, Object> validUpdate = Map.of("name", "被篡改", "description", "hack",
+                "spec", kpiSpec(ds.id(), ds.field("quantity")), "version", version);
 
         // Case 1: unauthenticated (with valid CSRF) -> 401
         assertError(new ApiClient(port).withCsrf().send(putJson("/api/charts/" + id, validUpdate)),
@@ -727,14 +732,14 @@ class ChartIT {
         // Case 5: chart and chart_field_usage unchanged after cases 1-3
         JsonNode unchanged = ok(admin.send(get("/api/charts/" + id)));
         assertThat(unchanged.get("name").asString()).isEqualTo("原图表名");
-        assertThat(unchanged.get("version").asLong()).isZero();
+        assertThat(unchanged.get("version").asLong()).isEqualTo(version);
         assertThat(fieldUsageIds(id)).containsExactly(ds.field("amount"));
 
         // Case 4: ADMIN modifying another user's chart -> 200
         JsonNode adminEdited = ok(admin.send(putJson("/api/charts/" + id, Map.of(
-                "name", "管理员修改图表", "spec", kpiSpec(ds.id(), ds.field("quantity")), "version", 0))));
+                "name", "管理员修改图表", "spec", kpiSpec(ds.id(), ds.field("quantity")), "version", version))));
         assertThat(adminEdited.get("name").asString()).isEqualTo("管理员修改图表");
-        assertThat(adminEdited.get("version").asLong()).isEqualTo(1);
+        assertThat(adminEdited.get("version").asLong()).isEqualTo(version + 1);
         assertThat(fieldUsageIds(id)).containsExactly(ds.field("quantity"));
     }
 
@@ -745,7 +750,8 @@ class ChartIT {
         ApiClient otherEditor = loginAs(createUser("EDITOR"));
         ApiClient viewer = loginAs(createUser("VIEWER"));
 
-        long id = createChart(owner, "删除权限图表", kpiSpec(ds.id(), ds.field("amount"))).get("id").asLong();
+        JsonNode chart = publicChart(owner, createChart(owner, "删除权限图表", kpiSpec(ds.id(), ds.field("amount"))));
+        long id = chart.get("id").asLong();
 
         // Case 1: unauthenticated (with valid CSRF) -> 401
         assertError(new ApiClient(port).withCsrf().send(delete("/api/charts/" + id)), 401, "UNAUTHENTICATED");
@@ -757,7 +763,7 @@ class ChartIT {
         // Case 5: chart still exists unchanged
         JsonNode stillThere = ok(admin.send(get("/api/charts/" + id)));
         assertThat(stillThere.get("name").asString()).isEqualTo("删除权限图表");
-        assertThat(stillThere.get("version").asLong()).isZero();
+        assertThat(stillThere.get("version")).isEqualTo(chart.get("version"));
         assertThat(fieldUsageIds(id)).containsExactly(ds.field("amount"));
 
         // Case 4: ADMIN deleting another user's chart -> 204
@@ -778,7 +784,7 @@ class ChartIT {
             DatasetFixture orders = createDataset(admin, datasource, "导出订单", "sales_orders");
             Map<String, Object> spec = sortedRegionAmountBar(orders);
             spec.put("limit", 2);
-            long id = createChart(admin, "区域金额", spec).get("id").asLong();
+            long id = publicChart(admin, createChart(admin, "区域金额", spec)).get("id").asLong();
             String path = "/api/charts/" + id;
             JsonNode data = ok(viewer.send(get(path + "/data")));
             assertThat(data.get("truncated").asBoolean()).isTrue();

@@ -8,10 +8,12 @@ import {
   createSyncedSampleDatasource,
   expectBarChartRenderedRegions,
   expectRegionAmountQueryResult,
+  type ChartDto,
   type QueryResultDto,
 } from '../support/chart'
 import { EXPECTED, uniq, type SampleDb } from '../support/env'
 import { SEARCH, uiLogin } from '../support/ui'
+import { openToAll } from '../support/visibility'
 
 const DBS: readonly { db: SampleDb; label: string }[] = [
   { db: 'pg', label: 'sample-pg' },
@@ -127,7 +129,7 @@ for (const { db, label } of DBS) {
         (res) => res.request().method() === 'POST' && res.url().endsWith('/api/charts') && res.status() === 201,
       )
       await page.locator('[data-test="config-panel"] [data-test="save"]').click()
-      const savedChart = (await (await saveChartRes).json()) as { id: number }
+      const savedChart = (await (await saveChartRes).json()) as ChartDto
       await expect(page).toHaveURL(new RegExp(`/charts/${savedChart.id}/edit$`))
       await expect(page.locator('.chart-editor__title')).toHaveText(`编辑图表「${chartName}」`)
 
@@ -175,6 +177,7 @@ for (const { db, label } of DBS) {
       await expectBarChartRenderedRegions(page, `${label} 查看页 (EDITOR)`)
 
       // 6. VIEWER opens /charts/:id and sees the exact same numbers without edit/delete actions.
+      await openToAll(admin, 'charts', savedChart)
       const viewerCtx = await browser.newContext()
       try {
         const viewerPage = await viewerCtx.newPage()

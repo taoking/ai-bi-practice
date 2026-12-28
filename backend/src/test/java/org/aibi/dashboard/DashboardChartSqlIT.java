@@ -1,5 +1,7 @@
 package org.aibi.dashboard;
 
+import static org.aibi.support.PublicSamples.publicChart;
+import static org.aibi.support.PublicSamples.publicDashboard;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.http.HttpRequest;
@@ -117,7 +119,7 @@ class DashboardChartSqlIT {
         for (Map.Entry<Long, String> datasource : Map.of(pgDatasource, "POSTGRESQL", mysqlDatasource, "MYSQL")
                 .entrySet()) {
             // Everything belongs to the ADMIN: there is no owner check.
-            Fixture fixture = dashboardWith(admin, tableDataset(datasource.getKey()));
+            Fixture fixture = publicDashboardWith(admin, tableDataset(datasource.getKey()));
             Object applying = body(value("region", REGION), value("date", null, "2024-07-31"));
             Object all = body(value("other", IGNORED_VALUE), value("region", REGION),
                     value("excluded", IGNORED_VALUE), value("date", null, "2024-07-31"));
@@ -207,7 +209,7 @@ class DashboardChartSqlIT {
 
     @Test
     void rejectsMissingCsrfAnonymousAndViewer() throws Exception {
-        Fixture fixture = dashboardWith(editor, tableDataset(pgDatasource));
+        Fixture fixture = publicDashboardWith(editor, tableDataset(pgDatasource));
         Object body = body(value("region", REGION));
 
         assertError(new ApiClient(port).send(post(fixture.sqlPath(), body)), 403, "CSRF_INVALID");
@@ -246,7 +248,7 @@ class DashboardChartSqlIT {
 
     @Test
     void exportLogsTheCardAndAuditsOnlyAppliedIdsInOrder(CapturedOutput output) throws Exception {
-        Fixture fixture = dashboardWith(admin, tableDataset(pgDatasource));
+        Fixture fixture = publicDashboardWith(admin, tableDataset(pgDatasource));
         Object request = body(value("region", REGION), value("excluded", IGNORED_VALUE),
                 value("date", null, null), value("amount", 12345));
         var file = editor.send(post(path(fixture.dashboard(), fixture.chart(), "export"), request),
@@ -265,7 +267,7 @@ class DashboardChartSqlIT {
     @Test
     void exportMasksBrokenSqlLikeDataForViewerAndEditorWithoutAGrant() throws Exception {
         DatasetFixture dataset = sqlDataset(pgDatasource);
-        Fixture fixture = dashboardWith(admin, dataset);
+        Fixture fixture = publicDashboardWith(admin, dataset);
         storeSql(dataset, UNPARSABLE_SQL);
         Object request = body(value("region", REGION));
         jdbc.sql("UPDATE datasource SET access_mode = 'GRANTED' WHERE id = ?").param(pgDatasource).update();
@@ -291,7 +293,7 @@ class DashboardChartSqlIT {
 
     @Test
     void exportRequiresSessionCsrfMembershipValidConditionsAndCommittedAudit() throws Exception {
-        Fixture fixture = dashboardWith(editor, tableDataset(pgDatasource));
+        Fixture fixture = publicDashboardWith(editor, tableDataset(pgDatasource));
         String export = path(fixture.dashboard(), fixture.chart(), "export");
         long elsewhere = createChart(editor, fixture.spec());
         assertError(viewer.sendRaw(post(export, body())), 403, "CSRF_INVALID");
@@ -315,7 +317,7 @@ class DashboardChartSqlIT {
     /** Steps 1 to 4: malformed request, role, 404, filter values that do not belong here or have the wrong shape. */
     @Test
     void malformedRequestsThenRoleThenNotFoundThenFilterValues() throws Exception {
-        Fixture fixture = dashboardWith(editor, tableDataset(pgDatasource));
+        Fixture fixture = publicDashboardWith(editor, tableDataset(pgDatasource));
         long chartElsewhere = createChart(editor, fixture.spec());
         Object unknownFilter = body(value("not-here", REGION));
 
@@ -451,22 +453,31 @@ class DashboardChartSqlIT {
      * {@code excluded} excludes it and {@code other} is on another dataset.
      */
     private Fixture dashboardWith(ApiClient owner, DatasetFixture dataset) throws Exception {
+        return dashboardWith(owner, dataset, false);
+    }
+
+    /** {@link #dashboardWith} for readers other than its owner and the ADMIN. */
+    private Fixture publicDashboardWith(ApiClient owner, DatasetFixture dataset) throws Exception {
+        return dashboardWith(owner, dataset, true);
+    }
+
+    private Fixture dashboardWith(ApiClient owner, DatasetFixture dataset, boolean open) throws Exception {
         DatasetFixture other = tableDataset(pgDatasource);
         Map<String, Object> spec = Map.of("specVersion", 1, "datasetId", dataset.id(), "chartType", "BAR",
                 "dimensions", List.of(Map.of("fieldId", dataset.region())),
                 "measures", List.of(Map.of("fieldId", dataset.amount(), "aggregation", "SUM")),
                 "limit", 20);
-        long chart = createChart(owner, spec);
-        long dashboard = created(owner.send(post("/api/dashboards", Map.of("name", name(),
+        JsonNode createdChart = createdChart(owner, spec);
+        long chart = (open ? publicChart(owner, createdChart) : createdChart).get("id").asLong();
+        JsonNode dashboard = created(owner.send(post("/api/dashboards", Map.of("name", name(),
                 "layout", List.of(Map.of("chartId", chart, "x", 0, "y", 0, "w", 6, "h", 4)),
                 "filters", List.of(
                         filter("region", "SELECT", dataset.id(), dataset.region(), List.of()),
                         filter("amount", "SELECT", dataset.id(), dataset.amount(), List.of()),
                         filter("date", "DATE_RANGE", dataset.id(), dataset.orderDate(), List.of()),
                         filter("excluded", "SELECT", dataset.id(), dataset.region(), List.of(chart)),
-                        filter("other", "SELECT", other.id(), other.region(), List.of()))))))
-                .get("id").asLong();
-        return new Fixture(dashboard, chart, spec);
+                        filter("other", "SELECT", other.id(), other.region(), List.of()))))));
+        return new Fixture((open ? publicDashboard(owner, dashboard) : dashboard).get("id").asLong(), chart, spec);
     }
 
     private static Map<String, Object> filter(String id, String type, long dataset, long field, List<Long> excluded) {
@@ -520,7 +531,11 @@ class DashboardChartSqlIT {
     }
 
     private long createChart(ApiClient client, Map<String, Object> spec) throws Exception {
-        return created(client.send(post("/api/charts", Map.of("name", name(), "spec", spec)))).get("id").asLong();
+        return createdChart(client, spec).get("id").asLong();
+    }
+
+    private JsonNode createdChart(ApiClient client, Map<String, Object> spec) throws Exception {
+        return created(client.send(post("/api/charts", Map.of("name", name(), "spec", spec))));
     }
 
     private static JsonNode created(HttpResponse<String> response) {

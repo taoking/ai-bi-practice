@@ -1,5 +1,7 @@
 package org.aibi.query;
 
+import static org.aibi.support.PublicSamples.publicChart;
+import static org.aibi.support.PublicSamples.publicDashboard;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.http.HttpRequest;
@@ -177,7 +179,7 @@ class PivotEndpointsIT {
 
     private void assertSavedQueriedAndShown(DatabaseKind kind, DatasetFixture dataset, ApiClient client,
             CapturedOutput output) throws Exception {
-        Fixture pivot = dashboardWith(editor, dataset);
+        Fixture pivot = publicDashboardWith(editor, dataset);
         JsonNode saved = ok(viewer.send(get(pivot.chartPath())));
         assertThat(saved.get("chartType").asString()).isEqualTo("PIVOT");
         assertThat(saved.get("spec")).isEqualTo(asJson(pivot.spec()));
@@ -291,7 +293,7 @@ class PivotEndpointsIT {
                 "dimensions", List.of(Map.of("fieldId", orders.field("region"))),
                 "series", List.of(Map.of("fieldId", orders.field("order_id"))),
                 "measures", List.of(Map.of("fieldId", orders.field("amount"), "aggregation", "SUM")));
-        Fixture pivot = dashboardWith(editor, orders, spec);
+        Fixture pivot = dashboardWith(editor, orders, spec, false);
 
         for (HttpRequest.Builder data : List.of(post("/api/charts/preview", Map.of("spec", spec)),
                 get(pivot.chartPath() + "/data"), post(pivot.dashboardPath() + "/data", Map.of()))) {
@@ -354,7 +356,7 @@ class PivotEndpointsIT {
 
     @Test
     void savingAPivotTableNeedsAnEditorAndChangingItItsOwner() throws Exception {
-        Fixture pivot = dashboardWith(editor, tableDataset(DatabaseKind.POSTGRESQL, "t438_sales"));
+        Fixture pivot = publicDashboardWith(editor, tableDataset(DatabaseKind.POSTGRESQL, "t438_sales"));
         Map<String, Object> create = Map.of("name", name(), "spec", pivot.spec());
         Map<String, Object> changed = new LinkedHashMap<>(pivot.spec());
         changed.put("options", Map.of("showSubtotals", false));
@@ -375,7 +377,7 @@ class PivotEndpointsIT {
 
     @Test
     void theSqlNeedsAnEditorAndTheDataAnyUser() throws Exception {
-        Fixture pivot = dashboardWith(editor, tableDataset(DatabaseKind.MARIADB, "t438_sales"));
+        Fixture pivot = publicDashboardWith(editor, tableDataset(DatabaseKind.MARIADB, "t438_sales"));
 
         for (HttpRequest.Builder sql : sqlRequests(pivot)) {
             assertError(new ApiClient(port).withCsrf().send(sql), 401, "UNAUTHENTICATED");
@@ -497,22 +499,33 @@ class PivotEndpointsIT {
     }
 
     private Fixture dashboardWith(ApiClient owner, DatasetFixture dataset) throws Exception {
-        return dashboardWith(owner, dataset, Map.of("specVersion", 1, "chartType", "PIVOT", "datasetId", dataset.id(),
+        return dashboardWith(owner, dataset, spec(dataset), false);
+    }
+
+    /** {@link #dashboardWith} for readers other than its owner and the ADMIN. */
+    private Fixture publicDashboardWith(ApiClient owner, DatasetFixture dataset) throws Exception {
+        return dashboardWith(owner, dataset, spec(dataset), true);
+    }
+
+    private static Map<String, Object> spec(DatasetFixture dataset) {
+        return Map.of("specVersion", 1, "chartType", "PIVOT", "datasetId", dataset.id(),
                 "dimensions", List.of(Map.of("fieldId", dataset.field("region")), Map.of("fieldId", dataset.field("city"))),
                 "series", List.of(Map.of("fieldId", dataset.field("channel"))),
                 "measures", List.of(Map.of("fieldId", dataset.field("amount"), "aggregation", "SUM"),
                         Map.of("fieldId", dataset.field("customer"), "aggregation", "COUNT_DISTINCT")),
                 "filters", List.of(Map.of("fieldId", dataset.field("amount"), "operator", "LT", "values", List.of(500))),
-                "sorts", List.of(Map.of("fieldId", dataset.field("city"), "direction", "ASC")), "limit", 50));
+                "sorts", List.of(Map.of("fieldId", dataset.field("city"), "direction", "ASC")), "limit", 50);
     }
 
-    private Fixture dashboardWith(ApiClient owner, DatasetFixture dataset, Map<String, Object> spec) throws Exception {
-        long chart = created(owner.send(post("/api/charts", Map.of("name", name(), "spec", spec)))).get("id").asLong();
-        long dashboard = created(owner.send(post("/api/dashboards", Map.of("name", name(),
+    private Fixture dashboardWith(ApiClient owner, DatasetFixture dataset, Map<String, Object> spec, boolean open)
+            throws Exception {
+        JsonNode createdChart = created(owner.send(post("/api/charts", Map.of("name", name(), "spec", spec))));
+        long chart = (open ? publicChart(owner, createdChart) : createdChart).get("id").asLong();
+        JsonNode dashboard = created(owner.send(post("/api/dashboards", Map.of("name", name(),
                 "layout", List.of(Map.of("chartId", chart, "x", 0, "y", 0, "w", 6, "h", 4)),
                 "filters", List.of(Map.of("id", "region", "name", "region", "type", "SELECT", "datasetId", dataset.id(),
-                        "fieldId", dataset.field("region"), "excludedChartIds", List.of())))))).get("id").asLong();
-        return new Fixture(chart, dashboard, spec);
+                        "fieldId", dataset.field("region"), "excludedChartIds", List.of()))))));
+        return new Fixture(chart, (open ? publicDashboard(owner, dashboard) : dashboard).get("id").asLong(), spec);
     }
 
     private DatasetFixture tableDataset(DatabaseKind kind, String table) throws Exception {

@@ -2,7 +2,7 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 import type { Api } from './api'
 
-/** Whatever a new chart or dashboard starts with. */
+/** Sets the visibility, whatever it was: always a write. To open what the test has just created, use `openToAll`. */
 export async function share(
   ownerApi: Api, kind: 'charts' | 'dashboards', id: number, visibility: 'ALL_USERS' | 'SPECIFIC_USERS', userIds: number[],
 ): Promise<void> {
@@ -10,6 +10,27 @@ export async function share(
   const { version } = (await (await ownerApi.get(path)).json()) as { version: number }
   const saved = await ownerApi.put(path, { visibility, userIds, version })
   expect(saved.status(), await saved.text()).toBe(200)
+}
+
+/**
+ * A chart or dashboard that this test has just created and that other people are to see: opened to every user, unless
+ * it is already (the default until #646 and #647), so that no version, audit row or request is added then. `api` is the
+ * owner with a grant, or an ADMIN. Returns the resource as it is now: later writes need its `version`. Open the charts
+ * before the dashboard that shows them. Restricted samples and those of one person stay as they were created.
+ */
+export async function openToAll<T extends { id: number; version: number; visibility: string }>(
+  api: Api, kind: 'charts' | 'dashboards', created: T,
+): Promise<T> {
+  if (created.visibility === 'ALL_USERS') return created
+  const path = `/api/${kind}/${created.id}`
+  const saved = await api.put(`${path}/visibility`, { visibility: 'ALL_USERS', userIds: [], version: created.version })
+  expect(saved.status(), `open ${path} to all users: ${await saved.text()}`).toBe(200)
+  const { version } = (await saved.json()) as { version: number }
+  const res = await api.get(path)
+  expect(res.status(), await res.text()).toBe(200)
+  const opened = (await res.json()) as T
+  expect(opened, path).toMatchObject({ version, visibility: 'ALL_USERS' })
+  return opened
 }
 
 export interface VisibilityInUi {
