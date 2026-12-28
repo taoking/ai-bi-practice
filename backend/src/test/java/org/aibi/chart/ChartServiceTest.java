@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -146,9 +147,11 @@ class ChartServiceTest {
         assertThat(resp.spec().get("filters").isArray()).isTrue();
         assertThat(resp.spec().get("filters")).isEmpty();
         assertThat(resp.spec().has("limit")).isFalse();
+        // The default of the column is another one, so it has to be written.
+        assertThat(resp.visibility()).isEqualTo(SPECIFIC_USERS);
 
         InOrder order = inOrder(repository, fieldUsageWriter);
-        order.verify(repository).save(any());
+        order.verify(repository).save(argThat(chart -> chart.visibility() == SPECIFIC_USERS));
         order.verify(fieldUsageWriter).replace(eq(50L), eq(resolved.referencedFieldIds()));
     }
 
