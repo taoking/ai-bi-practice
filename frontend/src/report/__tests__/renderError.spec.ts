@@ -1,24 +1,33 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../api/errors'
-import { classifyReportError } from '../renderError'
+import { classifyReportError, isReportNotVisible } from '../renderError'
 
 describe('classifyReportError (架构 §3.7, openapi.yaml `renderReport`)', () => {
   it('returns null for UNAUTHENTICATED (handled globally by http.ts)', () => {
     expect(classifyReportError(new ApiError(401, { code: 'UNAUTHENTICATED', message: '未登录' }))).toBeNull()
   })
 
-  it('classifies REPORT_NOT_PUBLISHED, DATASOURCE_NOT_GRANTED, NOT_FOUND', () => {
-    expect(
-      classifyReportError(
-        new ApiError(403, { code: 'REPORT_NOT_PUBLISHED', message: '报表尚未发布', requestId: 'req-1' }),
-      ),
-    ).toEqual({
-      kind: 'not-published',
-      message: '报表尚未发布',
+  it.each([
+    ['RESOURCE_NOT_VISIBLE', '你没有权限查看这份报表'],
+    ['REPORT_NOT_PUBLISHED', '报表尚未发布'],
+  ] as const)('%s: one text whatever the backend says, nothing about the publication', (code, message) => {
+    const e = new ApiError(403, { code, message, requestId: 'req-1' })
+    expect(isReportNotVisible(e)).toBe(true)
+    expect(classifyReportError(e)).toEqual({
+      kind: 'not-visible',
+      message: '你没有权限查看这份报表。',
       requestId: 'req-1',
       retryable: false,
     })
+  })
 
+  it('isReportNotVisible: no other refusal', () => {
+    expect(isReportNotVisible(new ApiError(403, { code: 'FORBIDDEN', message: 'x' }))).toBe(false)
+    expect(isReportNotVisible(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: 'x' }))).toBe(false)
+    expect(isReportNotVisible(new Error('x'))).toBe(false)
+  })
+
+  it('classifies DATASOURCE_NOT_GRANTED, NOT_FOUND', () => {
     expect(
       classifyReportError(
         new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: '无数据源授权', requestId: 'req-2' }),

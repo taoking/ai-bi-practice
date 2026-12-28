@@ -423,12 +423,13 @@ describe('ReportEditorView: unsaved leave guard, 409 conflict, 403 and 422', () 
     expect((wrapper.get('input[data-test="report-name-input"]').element as HTMLInputElement).value).toBe('保留的草稿')
   })
 
-  it('renders 403 ForbiddenView when editing another user report returns FORBIDDEN', async () => {
-    api.getReportTemplate.mockRejectedValueOnce(new ApiError(403, { code: 'FORBIDDEN', message: '无权编辑' }))
+  it.each(['FORBIDDEN', 'RESOURCE_NOT_VISIBLE', 'REPORT_NOT_PUBLISHED'] as const)('renders the same 403 ForbiddenView when editing another user report returns %s', async (code) => {
+    api.getReportTemplate.mockRejectedValueOnce(new ApiError(403, { code, message: '无权编辑' }))
     await mountRoute('/reports/21/edit')
 
     expect(wrapper.find('[data-test="report-editor-forbidden"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('403')
+    expect(wrapper.text()).not.toContain('发布')
     expect(uiMock.handleApiError).not.toHaveBeenCalled()
   })
 

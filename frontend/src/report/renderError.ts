@@ -11,7 +11,7 @@ import type {
 } from '../api/types'
 
 export type ReportErrorKind =
-  | 'not-published'
+  | 'not-visible'
   | 'not-granted'
   | 'not-found'
   | 'invalid'
@@ -111,6 +111,17 @@ function extractParameterErrors(e: ApiError): Record<string, string> | undefined
 }
 
 /**
+ * Always this text, not the one of the backend: a draft, a report shared with others and a withdrawn one must look
+ * the same, and an older backend says "not published" (按人可见范围设计 §11 Q4).
+ */
+const NOT_VISIBLE_MESSAGE = '你没有权限查看这份报表。'
+
+/** The user may not see this report. `REPORT_NOT_PUBLISHED` only comes from an older backend. */
+export function isReportNotVisible(e: unknown): boolean {
+  return isApiError(e) && (e.code === 'RESOURCE_NOT_VISIBLE' || e.code === 'REPORT_NOT_PUBLISHED')
+}
+
+/**
  * Classifies an error caught during `getReport` / `renderReport` / `previewReport` for in-place
  * display. Returns `null` for `UNAUTHENTICATED` (already handled globally by `http.ts`).
  */
@@ -123,6 +134,9 @@ export function classifyReportError(e: unknown, fallbackMessage = '报表加载�
     }
   }
   if (e.code === 'UNAUTHENTICATED') return null
+  if (isReportNotVisible(e)) {
+    return { kind: 'not-visible', message: NOT_VISIBLE_MESSAGE, requestId: e.requestId, retryable: false }
+  }
 
   switch (e.code) {
     case 'VALIDATION_FAILED': {
@@ -135,13 +149,6 @@ export function classifyReportError(e: unknown, fallbackMessage = '报表加载�
         retryable: !parameterErrors,
       }
     }
-    case 'REPORT_NOT_PUBLISHED':
-      return {
-        kind: 'not-published',
-        message: e.message || '该报表尚未发布，你无权查看。',
-        requestId: e.requestId,
-        retryable: false,
-      }
     case 'DATASOURCE_NOT_GRANTED':
       return {
         kind: 'not-granted',

@@ -94,7 +94,7 @@ const missingNames = computed(() => params.missing.value.map((p) => `「${p.name
 
 /** Otherwise neither the parameter bar nor an export is of any use. */
 const canGetResult = computed(
-  () => !['not-granted', 'not-published', 'not-found'].includes(renderError.value?.kind ?? ''),
+  () => !['not-granted', 'not-found'].includes(renderError.value?.kind ?? ''),
 )
 const parametersStale = computed(() => {
   if (loadingResult.value) return pendingKey.value !== params.requestKey.value
@@ -147,6 +147,12 @@ async function fetchResult(id: number): Promise<void> {
     const classified = classifyReportError(e, '报表取数失败')
     if (!classified) return
     result.value = null
+    if (classified.kind === 'not-visible') {
+      // Withdrawn while the page was open: from now on the same page as for somebody who could never see it.
+      report.value = null
+      metaError.value = classified
+      return
+    }
     renderError.value = classified
     params.setServerErrors(classified.parameterErrors ?? {})
   } finally {
@@ -415,10 +421,10 @@ async function remove(): Promise<void> {
       data-test="meta-error"
     >
       <el-alert
-        :type="metaError.kind === 'not-published' ? 'warning' : metaError.kind === 'not-found' ? 'info' : 'error'"
+        :type="metaError.kind === 'not-visible' ? 'warning' : metaError.kind === 'not-found' ? 'info' : 'error'"
         :closable="false"
         show-icon
-        :title="metaError.kind === 'not-published' ? '无权查看此报表' : metaError.kind === 'not-found' ? '报表不存在' : '报表加载失败'"
+        :title="metaError.kind === 'not-visible' ? '无权查看此报表' : metaError.kind === 'not-found' ? '报表不存在' : '报表加载失败'"
       >
         <error-notice
           :message="metaError.message"
@@ -568,28 +574,6 @@ async function remove(): Promise<void> {
               你仍可查看报表信息或删除自己的报表。
             </p>
           </not-granted-notice>
-
-          <el-alert
-            v-else-if="renderError.kind === 'not-published'"
-            type="warning"
-            :closable="false"
-            show-icon
-            title="无权查看此报表"
-          >
-            <error-notice
-              :message="renderError.message"
-              :request-id="renderError.requestId"
-            />
-            <div class="report-view__error-actions">
-              <el-button
-                size="small"
-                data-test="error-back"
-                @click="back"
-              >
-                返回报表列表
-              </el-button>
-            </div>
-          </el-alert>
 
           <el-alert
             v-else-if="renderError.kind === 'not-found'"
