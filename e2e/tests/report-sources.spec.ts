@@ -12,6 +12,7 @@ import {
 } from '../support/chart'
 import { sampleDb, sampleServerScript, uniq, type SampleDb } from '../support/env'
 import { setAccess } from '../support/grants'
+import { printPages } from '../support/pdf'
 import { fieldId } from '../support/pivot'
 import {
   createReportApi,
@@ -530,7 +531,7 @@ test.describe('报表 Sprint 3：取数报错与提示给谁看 (#594)', () => {
     }
   })
 
-  test('#594 US-95/97 对不上的行、只差大小写的行：管理员和有授权的所有者看到来源、字段和取值，查看者、有授权的其他编辑者、少一个授权的所有者只看到组数；预览、查看、导出一致', async ({
+  test('#618 #594 US-95/97 对不上的行、只差大小写的行：管理员和有授权的所有者看到来源、字段和取值，查看者、有授权的其他编辑者、少一个授权的所有者只看到组数；预览、查看、打印、导出一致', async ({
     page,
   }) => {
     test.setTimeout(120_000)
@@ -612,7 +613,11 @@ test.describe('报表 Sprint 3：取数报错与提示给谁看 (#594)', () => {
           expect((await readReportTable(body)).matrix.at(-1)![1]).toBe('167')
           const notices = page.locator('[data-test="report-notice"]')
           await expect(notices).toHaveCount(2)
-          expectNotices((await notices.allInnerTexts()).map((t) => t.trim()), full, `${who} 查看`)
+          const messages = (await notices.allInnerTexts()).map((t) => t.trim())
+          expectNotices(messages, full, `${who} 查看`)
+          const printed = (await printPages(page)).map((p) => p.text).join('')
+          for (const message of messages) expect(printed, who).toContain(message.replace(/\s/g, ''))
+          if (!full) for (const secret of secrets) expect(printed, who).not.toContain(secret)
           expectNotices((await downloadReport(page)).footer.slice(1), full, `${who} 导出`)
           if (!full) {
             const text = await page.locator('body').innerText()
@@ -640,3 +645,38 @@ test.describe('报表 Sprint 3：取数报错与提示给谁看 (#594)', () => {
     }
   })
 })
+
+for (const db of ['mysql', 'mariadb'] as const) {
+  test(`#618 #600 ${db} 算出的文字按库默认规则关联表列，每组和总计与 SQL 一致`, async () => {
+    const f = await reportAuthor('e2e-600-')
+    try {
+      const database = uniq('qa618_').toLowerCase()
+      const { expected: _unused, ...conn } = sampleDb(db, 'reader')
+      const data = "(1, 10), (1, 20), (2, 5)"
+      sampleServerScript(db, `CREATE DATABASE ${database} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+        USE ${database};
+        CREATE TABLE codes (k VARCHAR(10)); INSERT INTO codes VALUES ('1'), ('2');
+        CREATE TABLE facts (n INT, amount INT); INSERT INTO facts VALUES ${data};
+        CREATE USER '${database}'@'%' IDENTIFIED BY '${conn.password}';
+        GRANT SELECT ON ${database}.* TO '${database}'@'%';`)
+      const ds = await createSyncedDatasource(f.admin, { ...conn, database, username: database }, uniq('qa618-'))
+      const keys = await createTableDatasetApi(f.api, ds.id, database, 'codes', uniq('keys-'))
+      const expected = orders<{ k: string; amount: string }>(
+        `SELECT coalesce(n::text, '') AS k, sum(amount)::text AS amount FROM (VALUES ${data}) t(n, amount)
+         GROUP BY ROLLUP(n) ORDER BY n NULLS LAST`,
+      ).map(({ k, amount }) => [k, amount])
+      for (const key of [
+        "CASE WHEN n = 1 THEN '1' ELSE '2' END", "DATE_FORMAT(MAKEDATE(2026, n), '%e')",
+        'CAST(n AS CHAR)', "CONCAT(n, '')", "'1'",
+      ]) {
+        const dataset = await createSqlDatasetApi(f.admin, ds.id, `SELECT ${key} AS k, amount FROM facts`)
+        const template = linkedSums({ name: '编号', dataset: keys, key: 'k' }, [{ name: '金额', dataset, key: 'k', value: 'amount' }])
+        const { grid, notices } = await previewed(f.api, template)
+        expect(notices, key).toEqual([])
+        expect(grid, key).toEqual(key === "'1'" ? [['1', expected.at(-1)![1]], ['2', ''], expected.at(-1)] : expected)
+      }
+    } finally {
+      await f.dispose()
+    }
+  })
+}

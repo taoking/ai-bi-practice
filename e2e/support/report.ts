@@ -122,7 +122,16 @@ export interface ReportCellDto {
   expand?: 'DOWN' | 'RIGHT'
   leftParent?: ReportParentDto
   upParent?: ReportParentDto
-  style?: { numberFormat?: { type: string; decimals?: number; grouping?: boolean }; align?: string }
+  style?: {
+    numberFormat?: { type: string; decimals?: number; grouping?: boolean }
+    align?: string
+    fontSize?: number
+    bold?: boolean
+    italic?: boolean
+    color?: string
+    backgroundColor?: string
+    borders?: Record<string, { style: string; color?: string }>
+  }
   content: ReportCellContentDto
 }
 
@@ -597,22 +606,10 @@ export async function setLeftParentCellInUi(page: Page, coordPrefix: string): Pr
   )
 }
 
-/**
- * Builds the full T1 report through the `/reports/new` UI:
- * - Resizes grid from default 8×6 to 5×5;
- * - Adds `sales_orders` source + 2 fixed filters (`order_date BETWEEN 2026-06-01..2026-06-30`, `region = 华东`);
- * - Configures title, headers, GROUP(city), DETAIL(order_id sorted by order_date, order_id),
- *   VALUE(order_date / customer_name / amount), subtotal TEXT("小计" with AUTO leftParent → A3) &
- *   AGGREGATEs (manual leftParent → A3), and grand total row.
- */
-export async function buildT1InDesigner(page: Page, dataset: DatasetDto): Promise<void> {
-  const orderId = fieldId(dataset, 'order_id')
+/** Common starting point for the wizard and the manual designer. */
+export async function prepareT1(page: Page, dataset: DatasetDto): Promise<void> {
   const orderDate = fieldId(dataset, 'order_date')
   const region = fieldId(dataset, 'region')
-  const city = fieldId(dataset, 'city')
-  const customer = fieldId(dataset, 'customer_name')
-  const amount = fieldId(dataset, 'amount')
-
   // 1. Resize default 8×6 grid down to 5×5 so result is exactly 150×5 like T1 sample.
   await expect(page.locator('[data-test="grid-dimensions"]')).toHaveText('8 行 × 6 列')
   for (let row = 8; row >= 6; row--) {
@@ -649,6 +646,24 @@ export async function buildT1InDesigner(page: Page, dataset: DatasetDto): Promis
   await expect(filter1).toBeVisible()
   // Default operator for STRING is EQ; verify and enter "华东".
   await filter1.locator('[data-test="filter-value-input"] input, input[data-test="filter-value-input"]').fill('华东')
+}
+
+/**
+ * Builds the full T1 report through the `/reports/new` UI:
+ * - Resizes grid from default 8×6 to 5×5;
+ * - Adds `sales_orders` source + 2 fixed filters (`order_date BETWEEN 2026-06-01..2026-06-30`, `region = 华东`);
+ * - Configures title, headers, GROUP(city), DETAIL(order_id sorted by order_date, order_id),
+ *   VALUE(order_date / customer_name / amount), subtotal TEXT("小计" with AUTO leftParent → A3) &
+ *   AGGREGATEs (manual leftParent → A3), and grand total row.
+ */
+export async function buildT1InDesigner(page: Page, dataset: DatasetDto): Promise<void> {
+  const orderId = fieldId(dataset, 'order_id')
+  const orderDate = fieldId(dataset, 'order_date')
+  const city = fieldId(dataset, 'city')
+  const customer = fieldId(dataset, 'customer_name')
+  const amount = fieldId(dataset, 'amount')
+
+  await prepareT1(page, dataset)
 
   // 3. Static title, headers, subtotal/total text cells.
   await setGridTextCell(page, 'A1', T1_TITLE)

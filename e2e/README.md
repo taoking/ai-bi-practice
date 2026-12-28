@@ -75,6 +75,10 @@ E2E_PIVOT_SAMPLES=40 npm test -- --project=chromium tests/pivot.spec.ts --grep "
 
 表格单元格的高亮看 `aria-pressed`，不比截图。
 
+## 图表导出（`chart-export`）
+
+`tests/chart-export.spec.ts`（#618）下载柱图、截断的明细表和带筛选及联动的透视表。柱图对照 `expected.json`，明细对照页面取数结果，透视表展开合并表头后逐格对照页面和 `expected.json`。检查 `CHART_EXPORTED` 的字段、文件字节数和操作者；除了一次模拟卡片取数超时（HTTP 504），取数和导出均访问真实后端。
+
 ## 报表（`report-*`）
 
 | 文件 | 内容 |
@@ -83,8 +87,10 @@ E2E_PIVOT_SAMPLES=40 npm test -- --project=chromium tests/pivot.spec.ts --grep "
 | `support/reportCases.ts` | 把 `docs/03-设计/report-samples/` 的模板换成真实数据集和字段 ID（`onDatasets()`），发布、查看、导出接口，以及期望值 |
 | `support/reportDesigner.ts` | 参数、交叉表、合并、列宽、数字格式的页面操作，查看页的查询和下载 |
 | `support/reportFormulas.ts` | 多来源和公式（#594）：按位置写公式的格子、预览接口、T3 和 T4 的期望值与读表 |
-| `support/xlsx.ts` | 解析导出的 `.xlsx`：直接读里面的 XML，核对类型、数字格式、`quotePrefix`、合并区、列宽，文件里有公式、链接或宏就失败 |
+| `support/pdf.ts` | Chromium 在查看页直接生成 PDF，用 `pdfjs-dist` 逐页读回纸张尺寸、文字和左边距（#618）。为兼容没有中文字体的 Linux，打印时临时加载本地的Noto Sans SC 字体，不从外网取字体 |
+| `support/xlsx.ts` | 解析导出的 `.xlsx`：直接读里面的 XML，核对样式、打印设置、类型、数字格式、`quotePrefix`、合并区、列宽，文件里有公式、链接或宏就失败 |
 
+- `report-wizard`（#618）在三库从空白搭 T1 和 T2，`report-print` 核对跨页打印和样式。需要验证真实 Excel 或打印机时，另用桌面软件打开下载文件和打印预览，不能由 PDF 或 XML 的断言代替。
 - 期望值由 `expectedT1()`、`expectedT2()` 等在 `sample-pg` 里另跑 SQL 得到，不从报表接口取。三库数据相同由 `sample-data/verify.py` 保证，所以 MySQL、MariaDB 的报表也和它比。
 - `readT1()`、`readT2()` 把页面表格或文件还原成数据，顺带核对版式（表头、合并、“小计”“总计”的位置、空城市在最后）。中文的排序三库不同，所以按城市、区域的名字比，不比顺序。
 - `report-sources-formulas`（页面搭建 T3、T4）、`report-sources`（CR-008 §5.4）、`report-formulas`（§5.5）：正例的期望值另跑 SQL，反例直接用 `report-samples/invalid/`，新增样例要同时加进 `report-formulas.spec.ts` 的 `MISTAKES`，漏加时用例会失败。

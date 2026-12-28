@@ -28,7 +28,7 @@ export interface XlsxSheet {
   columnWidths: Map<number, number>
 }
 
-const LISTS = new Set(['row', 'c', 'si', 'r', 'xf', 'numFmt', 'mergeCell', 'col', 'sheet'])
+const LISTS = new Set(['row', 'c', 'si', 'r', 'xf', 'numFmt', 'mergeCell', 'col', 'sheet', 'font', 'fill', 'border'])
 const xml = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: '@',
@@ -199,4 +199,28 @@ export function xlsxCell(sheet: XlsxSheet, row: number, column: number): XlsxCel
 /** Excel stores widths in characters of 7 pixels. */
 export function widthInPixels(sheet: XlsxSheet, column: number): number {
   return (sheet.columnWidths.get(column) ?? 0) * 7
+}
+
+/** Resolve style indices in the actual sheet, including cells hidden by a merge. */
+export function readPrintLayout(file: Uint8Array) {
+  const parts = unzipSync(file)
+  const sheet = xml.parse(strFromU8(parts['xl/worksheets/sheet1.xml'])).worksheet as Node
+  const styles = xml.parse(strFromU8(parts['xl/styles.xml'])).styleSheet as Node
+  const refs = new Map<string, Node>()
+  for (const row of sheet.sheetData.row) {
+    for (const cell of row.c ?? []) refs.set(cell['@r'], styles.cellXfs.xf[Number(cell['@s'] ?? 0)])
+  }
+  return {
+    setup: sheet.pageSetup, margins: sheet.pageMargins, fit: sheet.sheetPr.pageSetUpPr,
+    footer: sheet.headerFooter.oddFooter, options: sheet.printOptions,
+    style(ref: string) {
+      const xf = refs.get(ref)!
+      expect(xf, ref).toBeDefined()
+      return {
+        font: styles.fonts.font[Number(xf['@fontId'])],
+        fill: styles.fills.fill[Number(xf['@fillId'])].patternFill,
+        border: styles.borders.border[Number(xf['@borderId'])],
+      }
+    },
+  }
 }
