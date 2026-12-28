@@ -5,11 +5,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
-import java.io.Reader;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -21,6 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.aibi.common.security.Role;
 import org.aibi.datasource.metadata.MetadataSyncExecutor;
 import org.aibi.support.ApiClient;
+import org.aibi.support.ApiOperations;
 import org.aibi.support.SamplePg;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,11 +32,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.web.bind.annotation.RequestMethod;
-import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
-import org.yaml.snakeyaml.LoaderOptions;
-import org.yaml.snakeyaml.Yaml;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -105,19 +99,11 @@ class DatasourceAccessCoverageIT {
     }
 
     /**
-     * Compared with the contract like the others (架构 §2.15.8, §2.15.9, §2.15.14). The issue that adds the endpoint moves it from
-     * here to the decisions; {@link #notYetImplementedEndpointsAreReallyMissing} fails until it does.
+     * Compared with the contract like the others (架构 §2.15.8, §2.15.9, §2.15.14). The issue that adds the endpoint
+     * moves it from here to the decisions. Empty now that all of them exist (#642): {@link #noEndpointIsMissing}.
      */
     private static final Map<String, NotYet> NOT_YET = Map.of();
 
-    /** Not API operations and not in openapi.yaml, and why. */
-    private static final Map<String, String> EXEMPT = Map.of(
-            "ANY /error", "target of the servlet error dispatch",
-            "GET /v3/api-docs", "springdoc, a test dependency: not in production",
-            "GET /v3/api-docs.yaml", "springdoc, a test dependency: not in production");
-
-    /** Maven runs tests with backend/ as the working directory. */
-    private static final Path CONTRACT = Path.of("..", "docs", "03-设计", "openapi.yaml");
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final AtomicInteger SEQUENCE = new AtomicInteger();
     /** Of every user and datasource of this test, for {@link #cleanUp}. */
@@ -233,7 +219,7 @@ class DatasourceAccessCoverageIT {
         PUBLISH_REPORT("POST /api/reports/{id}/publish", Access.REQUIRED,
                 test -> Sample.with(Map.of("version", 0), test.own("report", test.createReport()))),
 
-        /** To nobody, which publishes the draft all the same. Narrowing is in {@link #narrowingNeedsNoGrant}. */
+        /** To nobody, which publishes the draft all the same. Narrowing is in {@link #onlyOpeningToMoreUsersNeedsAGrant}. */
         UPDATE_REPORT_VISIBILITY("PUT /api/reports/{id}/visibility", Access.REQUIRED_FOR_EXPAND,
                 test -> Sample.with(Map.of("visibility", "SPECIFIC_USERS", "userIds", List.of(), "version", 0),
                         test.own("report", test.createReport()))),
@@ -347,19 +333,16 @@ class DatasourceAccessCoverageIT {
         for (Checked checked : Checked.values()) {
             decided.add(checked.endpoint);
         }
-        decided.addAll(EXEMPT.keySet());
+        decided.addAll(ApiOperations.EXEMPT.keySet());
 
         // Also fails for an entry whose endpoint is gone or that is listed twice.
         assertThat(decided).as("registered endpoints against those of the application")
-                .containsExactlyInAnyOrderElementsOf(endpoints());
+                .containsExactlyInAnyOrderElementsOf(ApiOperations.mapped(handlerMappings));
     }
 
     @Test
-    void notYetImplementedEndpointsAreReallyMissing() {
-        List<String> endpoints = endpoints();
-        assertThat(NOT_YET).allSatisfy((endpoint, notYet) -> assertThat(endpoints)
-                .as("%s of %s exists now: move it from NOT_YET to the decisions", endpoint, notYet.issue())
-                .doesNotContain(endpoint));
+    void noEndpointIsMissing() {
+        assertThat(NOT_YET).as("operations of the contract without an endpoint").isEmpty();
     }
 
     @Test
@@ -372,7 +355,7 @@ class DatasourceAccessCoverageIT {
         }
         NOT_YET.forEach((endpoint, notYet) -> assertThat(decisions.put(endpoint, notYet.access().name()))
                 .as(endpoint + " is decided and in NOT_YET").isNull());
-        Map<String, Map<String, Object>> operations = contractOperations();
+        Map<String, Map<String, Object>> operations = ApiOperations.ofContract();
         Map<String, Object> contract = new LinkedHashMap<>();
         operations.forEach((endpoint, operation) -> contract.put(endpoint, operation.get("x-datasource-access")));
 
@@ -459,18 +442,84 @@ class DatasourceAccessCoverageIT {
         assertThat(with.statusCode()).as("with a grant: " + with.body()).isBetween(200, 204);
     }
 
-    /** {@code REQUIRED_FOR_EXPAND}: the other half, for the endpoint of reports. */
-    @Test
-    void narrowingNeedsNoGrant() throws Exception {
+    /** {@code REQUIRED_FOR_EXPAND}: the other half. Each starts open to everybody, which only the ADMIN could do. */
+    @ParameterizedTest
+    @EnumSource(value = Checked.class, names = {"UPDATE_CHART_VISIBILITY", "UPDATE_DASHBOARD_VISIBILITY",
+            "UPDATE_REPORT_VISIBILITY"})
+    void onlyOpeningToMoreUsersNeedsAGrant(Checked checked) throws Exception {
         createDatasourceAndDataset();
-        long report = own("report", createReport());
-        jdbc.sql("UPDATE report SET visibility = 'ALL_USERS' WHERE id = ?").param(report).update();
-        int version = 0;
-        for (String visibility : List.of("SPECIFIC_USERS", "SPECIFIC_USERS", "UNPUBLISHED")) {
-            HttpResponse<String> response = send(editor, Checked.UPDATE_REPORT_VISIBILITY.endpoint, Sample.with(
-                    Map.of("visibility", visibility, "userIds", List.of(), "version", version++), report));
-            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        String table = switch (checked) {
+            case UPDATE_CHART_VISIBILITY -> "chart";
+            case UPDATE_DASHBOARD_VISIBILITY -> "dashboard";
+            default -> "report";
+        };
+        long resource = own(table, switch (table) {
+            case "chart" -> createChart();
+            case "dashboard" -> createDashboard(true);
+            default -> createReport();
+        });
+        long a = createViewer();
+        long b = createViewer();
+        saveVisibility(admin, checked, table, resource, "ALL_USERS", List.of(a, b), 200);
+
+        saveVisibility(editor, checked, table, resource, "SPECIFIC_USERS", List.of(a, b), 200);
+        saveVisibility(editor, checked, table, resource, "SPECIFIC_USERS", List.of(b, a), 200);
+        saveVisibility(editor, checked, table, resource, "SPECIFIC_USERS", List.of(a), 200);
+        // More users, another one instead, everybody.
+        saveVisibility(editor, checked, table, resource, "SPECIFIC_USERS", List.of(a, b), 403);
+        saveVisibility(editor, checked, table, resource, "SPECIFIC_USERS", List.of(b), 403);
+        saveVisibility(editor, checked, table, resource, "ALL_USERS", List.of(a), 403);
+        saveVisibility(editor, checked, table, resource, "SPECIFIC_USERS", List.of(), 200);
+        if (table.equals("report")) {
+            saveVisibility(editor, checked, table, resource, "UNPUBLISHED", List.of(), 200);
+            // To nobody publishes it all the same.
+            saveVisibility(editor, checked, table, resource, "SPECIFIC_USERS", List.of(), 403);
         }
+
+        grant();
+        saveVisibility(editor, checked, table, resource, "SPECIFIC_USERS", List.of(b), 200);
+        saveVisibility(editor, checked, table, resource, "ALL_USERS", List.of(b), 200);
+    }
+
+    /** Without filters and cross filters a dashboard opens nothing: its charts have a visibility of their own. */
+    @Test
+    void openingADashboardOfChartsOnlyNeedsNoGrant() throws Exception {
+        createDatasourceAndDataset();
+        long dashboard = own("dashboard", createDashboard(false));
+        Checked checked = Checked.UPDATE_DASHBOARD_VISIBILITY;
+        saveVisibility(admin, checked, "dashboard", dashboard, "SPECIFIC_USERS", List.of(), 200);
+
+        saveVisibility(editor, checked, "dashboard", dashboard, "SPECIFIC_USERS", List.of(createViewer()), 200);
+        saveVisibility(editor, checked, "dashboard", dashboard, "ALL_USERS", List.of(), 200);
+    }
+
+    /** With the current version, so that only the grant can refuse it; a refusal changes nothing. */
+    private void saveVisibility(ApiClient client, Checked checked, String table, long resource, String visibility,
+            List<Long> userIds, int status) throws Exception {
+        Map<String, Object> before = visibilityOf(table, resource);
+        HttpResponse<String> response = send(client, checked.endpoint, Sample.with(Map.of("visibility", visibility,
+                "userIds", userIds, "version", before.get("version")), resource));
+        if (status == 403) {
+            assertError(response, 403, "DATASOURCE_NOT_GRANTED");
+            assertThat(visibilityOf(table, resource)).isEqualTo(before);
+            return;
+        }
+        assertThat(response.statusCode()).as("%s %s: %s", visibility, userIds, response.body()).isEqualTo(status);
+        assertThat(visibilityOf(table, resource)).containsEntry("visibility", visibility)
+                .containsEntry("users", userIds.stream().sorted().toList().toString());
+    }
+
+    private Map<String, Object> visibilityOf(String table, long resource) {
+        return jdbc.sql("""
+                SELECT visibility, version, updated_at,
+                       '[' || (SELECT coalesce(string_agg(user_id::text, ', ' ORDER BY user_id), '')
+                                 FROM %1$s_visibility_user WHERE %1$s_id = %1$s.id) || ']' AS users
+                  FROM %1$s WHERE id = ?""".formatted(table)).param(resource).query().singleRow();
+    }
+
+    private long createViewer() {
+        return jdbc.sql("SELECT id FROM app_user WHERE username = ?").param(createUser(Role.VIEWER)).query(Long.class)
+                .single();
     }
 
     private static JsonNode withoutGeneratedAt(String body) {
@@ -494,37 +543,6 @@ class DatasourceAccessCoverageIT {
     }
 
     // ---- helpers -------------------------------------------------------------------------------
-
-    /** {@code METHOD /pattern} of every mapping; {@code ANY} for one that does not name its methods. */
-    private List<String> endpoints() {
-        List<String> endpoints = new ArrayList<>();
-        for (RequestMappingHandlerMapping mapping : handlerMappings) {
-            for (RequestMappingInfo info : mapping.getHandlerMethods().keySet()) {
-                Set<RequestMethod> methods = info.getMethodsCondition().getMethods();
-                List<String> names = methods.isEmpty() ? List.of("ANY") : methods.stream().map(Enum::name).toList();
-                names.forEach(name -> info.getPatternValues().forEach(pattern -> endpoints.add(name + " " + pattern)));
-            }
-        }
-        return endpoints;
-    }
-
-    /** The operations of openapi.yaml by {@code METHOD /path}. */
-    @SuppressWarnings("unchecked")
-    private static Map<String, Map<String, Object>> contractOperations() throws IOException {
-        LoaderOptions options = new LoaderOptions();
-        options.setCodePointLimit(20 * 1024 * 1024);
-        Map<String, Map<String, Object>> operations = new LinkedHashMap<>();
-        try (Reader reader = Files.newBufferedReader(CONTRACT)) {
-            Map<String, Object> root = new Yaml(options).load(reader);
-            ((Map<String, Map<String, Object>>) root.get("paths")).forEach((path, item) -> item.forEach((key, value) -> {
-                // Next to the operations a path item may have "parameters", "summary" and the like.
-                if (value instanceof Map<?, ?> operation && operation.containsKey("operationId")) {
-                    operations.put(key.toUpperCase() + " " + path, (Map<String, Object>) operation);
-                }
-            }));
-        }
-        return operations;
-    }
 
     /** The path comes from the registered endpoint, so a sample cannot be sent to another one. */
     private static HttpResponse<String> send(ApiClient client, String endpoint, Sample sample) throws Exception {
