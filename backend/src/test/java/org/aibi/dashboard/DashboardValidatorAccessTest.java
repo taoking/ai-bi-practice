@@ -40,6 +40,8 @@ import org.assertj.core.groups.Tuple;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
@@ -413,19 +415,31 @@ class DashboardValidatorAccessTest {
                 .contains("resource.visibility_denied resourceType=CHART resourceId=1 entry=-");
     }
 
-    /** 设计 §6.1 rule 3: it stays among the charts a stored filter or cross filter may reach. */
-    @Test
-    void aStoredHiddenChartStillCountsForTheReachOfStoredConditions() {
-        hidden.add(2L);
-        List<DashboardLayoutItem> storedLayout = List.of(storedSource(1L, List.of(REGION, MONTH), 2L), storedItem(2L));
-        List<DashboardFilter> stored = List.of(stored("f", DashboardFilterType.SELECT, 10L, 101L, 2L));
+    /**
+     * 设计 §6.1 rule 3: it stays among the charts a stored filter or cross filter may reach, whatever its dataset, so
+     * that excluding it and taking that back does not tell the dataset.
+     */
+    @ParameterizedTest
+    @ValueSource(longs = {2L, 4L, 5L})
+    void aStoredHiddenChartCountsForTheReachOfStoredConditionsWhateverItsDataset(long chart) {
+        hidden.add(chart);
+        List<DashboardLayoutItem> excluded = List.of(storedSource(1L, List.of(REGION, MONTH), chart), storedItem(chart));
+        List<DashboardFilter> excluding = List.of(stored("f", DashboardFilterType.SELECT, 10L, 101L, chart));
+        List<DashboardLayoutItem> reached = List.of(storedSource(1L, List.of(REGION, MONTH)), storedItem(chart));
+        List<DashboardFilter> reaching = List.of(stored("f", DashboardFilterType.SELECT, 10L, 101L));
+        List<DashboardRequests.LayoutItemInput> exclude = List.of(source(1L, List.of(REGION, MONTH), chart), item(chart));
+        List<DashboardRequests.LayoutItemInput> reach = List.of(source(1L, List.of(REGION, MONTH)), item(chart));
 
-        assertThat(validate(List.of(source(1L, List.of(REGION, MONTH), 2L), item(2L)), List.of(select(10L, 101L, 2L)),
-                storedLayout, stored, EDITOR).filters()).hasSize(1);
-        assertErrorCodes(() -> validate(List.of(source(1L, List.of(REGION, MONTH)), item(2L)),
-                List.of(select(10L, 101L)), storedLayout, stored, EDITOR),
+        // As stored, excluded now, and removed.
+        validate(exclude, List.of(select(10L, 101L, chart)), excluded, excluding, EDITOR);
+        validate(reach, List.of(select(10L, 101L)), reached, reaching, EDITOR);
+        validate(exclude, List.of(select(10L, 101L, chart)), reached, reaching, EDITOR);
+        validate(List.of(source(1L, List.of(REGION, MONTH))), List.of(select(10L, 101L)), excluded, excluding, EDITOR);
+        // No longer excluded.
+        assertErrorCodes(() -> validate(reach, List.of(select(10L, 101L)), excluded, excluding, EDITOR),
                 tuple("layout[0].crossFilter.excludedChartIds", NOT_GRANTED),
                 tuple("filters[0].excludedChartIds", NOT_GRANTED));
+        validate(reach, List.of(select(10L, 101L)), excluded, excluding, ADMIN);
     }
 
     /** One question for all charts, and none without charts. */

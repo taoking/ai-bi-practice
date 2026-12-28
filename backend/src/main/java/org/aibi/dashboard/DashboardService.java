@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import org.aibi.chart.api.ChartDirectory;
 import org.aibi.chart.api.ChartFile;
@@ -467,7 +468,9 @@ public class DashboardService {
     /**
      * What {@code reader} is told of the dashboard, the same for reading and saving (架构 §2.18.3): nothing but the
      * position and the owner of charts they may not see, and unless they may change the dashboard, only the filters that
-     * apply to a chart they see. Default values of the others are values of a dataset they may know nothing of.
+     * apply to a chart they see. Default values of the others are values of a dataset they may know nothing of. Nor are
+     * they told that a chart they may not see is excluded: only charts of the same dataset are. Whoever may change the
+     * dashboard is, because saving without the exclusion would make the filter reach that chart.
      *
      * @param visibleChartIds    asked for all charts at once
      * @param crossFilterSources only visible charts
@@ -493,16 +496,18 @@ public class DashboardService {
                         visibleChartIds.contains(summary.id()), managed));
             }
         }
+        Predicate<Long> toldExclusions = managed ? chartId -> true : visibleChartIds::contains;
         List<DashboardFilter> filters = dashboard.filters().items();
         if (!managed) {
             filters = filters.stream().filter(filter -> chartSummaries.values().stream()
                     .anyMatch(chart -> visibleChartIds.contains(chart.id())
-                            && filter.appliesTo(chart.id(), chart.datasetId()))).toList();
+                            && filter.appliesTo(chart.id(), chart.datasetId())))
+                    .map(filter -> filter.withExclusions(toldExclusions)).toList();
         }
         Integer userCount = seesUserCount(dashboard, dashboard.visibility(), reader)
                 ? queries.countVisibleUsers(List.of(dashboard.id())).get(dashboard.id()) : null;
         return DashboardResponse.from(dashboard, filters, orderedCharts, displayNames.get(dashboard.ownerId()),
-                userCount, visibleChartIds, crossFilterSources);
+                userCount, visibleChartIds, crossFilterSources, toldExclusions);
     }
 
     /**

@@ -62,7 +62,7 @@ class DashboardModelAndValidationTest {
         assertThat(stored.items()).containsExactly(new DashboardLayoutItem(12L, 0, 1, 6, 4, null));
         DashboardResponse response = DashboardResponse.from(new Dashboard(1L, "看板", null, stored,
                 new DashboardFiltersJson(List.of()), ALL_USERS, 10L, 0L, Instant.EPOCH, Instant.EPOCH), List.of(), List.of(),
-                null, null, Set.of(12L), Map.of());
+                null, null, Set.of(12L), Map.of(), id -> true);
         assertThat(JSON.readTree(JSON.writeValueAsString(response)).get("layout")).isEqualTo(JSON.readTree(
                 "[{\"chartId\": 12, \"x\": 0, \"y\": 1, \"w\": 6, \"h\": 4, \"crossFilter\": null}]"));
     }
@@ -87,7 +87,7 @@ class DashboardModelAndValidationTest {
                     ? Set.of()
                     : Set.copyOf(layout.items().getFirst().crossFilter().fields());
             DashboardResponse response = DashboardResponse.from(dashboard, List.of(), List.of(), null, null, Set.of(12L),
-                    Map.of(12L, new CrossFilterFields.Source(5L, current)));
+                    Map.of(12L, new CrossFilterFields.Source(5L, current)), id -> true);
             assertThat(JSON.readTree(JSON.writeValueAsString(response)).at("/layout/0/crossFilter"))
                     .isEqualTo(JSON.readTree("{" + crossFilter + ", \"stale\": " + stale + "}"));
         }
@@ -104,7 +104,7 @@ class DashboardModelAndValidationTest {
 
         JsonNode hidden = JSON.readTree(JSON.writeValueAsString(DashboardResponse.from(dashboard, List.of(),
                 List.of(DashboardResponse.ChartSummaryItem.from(chart, "王五", false, true)), null, null, Set.of(),
-                Map.of())));
+                Map.of(), id -> false)));
         assertThat(hidden.at("/layout/0")).isEqualTo(JSON.readTree(
                 "{\"chartId\": 12, \"x\": 1, \"y\": 2, \"w\": 6, \"h\": 4, \"crossFilter\": null}"));
         assertThat(hidden.at("/charts/0")).isEqualTo(JSON.readTree("{\"id\": 12, \"accessible\": false, \"name\": null, "

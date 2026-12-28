@@ -28,6 +28,30 @@ final class StoredConditions {
     }
 
     /**
+     * The charts in the request's layout that a condition may apply to.
+     *
+     * @param datasetByChart     those the user sees, with the dataset they use now
+     * @param storedHiddenCharts those the user does not see but which were on the dashboard before. They count for every
+     *                           dataset: if only those of the condition's dataset did, excluding one and taking that
+     *                           back would tell which dataset it uses (架构 §2.14.4)
+     */
+    record Reach(Map<Long, Long> datasetByChart, Set<Long> storedHiddenCharts) {
+
+        private Set<Long> affected(long datasetId, List<Long> excluded) {
+            Set<Long> charts = new HashSet<>(storedHiddenCharts);
+            datasetByChart.forEach((chartId, chartDatasetId) -> {
+                if (chartDatasetId == datasetId) {
+                    charts.add(chartId);
+                }
+            });
+            if (excluded != null) {
+                excluded.forEach(charts::remove);
+            }
+            return charts;
+        }
+    }
+
+    /**
      * By key, the charts of the stored layout that are not excluded; of several filters with one key, all of theirs.
      * Whether a chart uses the dataset is not looked at here: it is asked once, of the chart as it is now, for the
      * charts of the request.
@@ -55,34 +79,32 @@ final class StoredConditions {
     }
 
     /**
-     * @param path           of the filter in the request
-     * @param datasetByChart the charts in the request's layout with the dataset they use now
+     * @param path of the filter in the request
      * @return {@code null} when the filter opens nothing new
      */
-    FieldErrorItem refuseFilter(String path, DashboardRequests.FilterInput filter, Map<Long, Long> datasetByChart) {
+    FieldErrorItem refuseFilter(String path, DashboardRequests.FilterInput filter, Reach reach) {
         Set<Long> stored = filters.get(new FilterKey(filter.datasetId(), filter.fieldId(), filter.type()));
         if (stored == null) {
             return notGranted(path + ".fieldId", "不能新增筛选器，也不能改它绑定的字段和类型");
         }
-        return stored.containsAll(affected(filter.datasetId(), filter.excludedChartIds(), datasetByChart))
+        return stored.containsAll(reach.affected(filter.datasetId(), filter.excludedChartIds()))
                 ? null
                 : notGranted(path + ".excludedChartIds", "不能让筛选器作用到更多图表，请排除新加的图表");
     }
 
     /**
-     * @param path           of the cross filter in the request
-     * @param datasetId      the dataset the source chart uses now
-     * @param datasetByChart the charts in the request's layout with the dataset they use now
+     * @param path      of the cross filter in the request
+     * @param datasetId the dataset the source chart uses now
      * @return {@code null} when the cross filter opens nothing new
      */
     FieldErrorItem refuseCrossFilter(String path, long sourceChartId, long datasetId, Set<ChartSpec.Dimension> fields,
-            List<Long> excludedChartIds, Map<Long, Long> datasetByChart) {
+            List<Long> excludedChartIds, Reach reach) {
         Set<Long> stored = crossFilters.get(new CrossFilterKey(sourceChartId, fields));
         if (stored == null) {
             return notGranted(path + ".fields", "不能开启联动，也不能改联动字段");
         }
         // The source itself is in both sets: it cannot be excluded.
-        return stored.containsAll(affected(datasetId, excludedChartIds, datasetByChart))
+        return stored.containsAll(reach.affected(datasetId, excludedChartIds))
                 ? null
                 : notGranted(path + ".excludedChartIds", "不能让联动作用到更多图表，请排除新加的图表");
     }
@@ -90,16 +112,6 @@ final class StoredConditions {
     private static <K> void add(Map<K, Set<Long>> byKey, K key, List<Long> chartIds, List<Long> excluded) {
         Set<Long> charts = byKey.computeIfAbsent(key, k -> new HashSet<>());
         chartIds.stream().filter(id -> !excluded.contains(id)).forEach(charts::add);
-    }
-
-    private static Set<Long> affected(long datasetId, List<Long> excluded, Map<Long, Long> datasetByChart) {
-        Set<Long> charts = new HashSet<>();
-        datasetByChart.forEach((chartId, chartDatasetId) -> {
-            if (chartDatasetId == datasetId && (excluded == null || !excluded.contains(chartId))) {
-                charts.add(chartId);
-            }
-        });
-        return charts;
     }
 
     private static FieldErrorItem notGranted(String field, String message) {

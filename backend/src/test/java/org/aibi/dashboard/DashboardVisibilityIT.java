@@ -511,6 +511,45 @@ class DashboardVisibilityIT extends DashboardVisibilityFixtures {
                 clicks(click(outside, orders.field("region"), "华东")))), "crossFilters[0].sourceChartId NOT_FOUND");
     }
 
+    /**
+     * Only charts of the same dataset are excluded from a filter or a cross filter, so an ID there would tell the
+     * dataset that {@code charts} withholds (设计 §6.1). Whoever may save needs all of them to send them back.
+     */
+    @Test
+    void anExclusionDoesNotTellTheDatasetOfAHiddenChart() throws Exception {
+        long ownerId = insertUser(Role.EDITOR);
+        long viewerId = insertUser(Role.VIEWER);
+        ApiClient owner = login(ownerId);
+        ApiClient viewer = login(viewerId);
+        ApiClient editor = login(insertUser(Role.EDITOR));
+        long open = insertChart(orders, "region");
+        long excluded = insertChart(orders, "city");
+        long hidden = insertHiddenChart(orders, "region");
+        long dashboard = insertDashboard(uniqueName(), ownerId, "ALL_USERS",
+                List.of(source(open, List.of(dimension(orders, "region")), hidden, excluded), item(excluded),
+                        item(hidden)),
+                List.of(select("f", orders, "region", List.of(), hidden, excluded)));
+
+        for (ApiClient client : List.of(viewer, editor)) {
+            assertExcluded(detail(client, dashboard), excluded);
+        }
+        for (ApiClient client : List.of(owner, admin)) {
+            JsonNode page = detail(client, dashboard);
+            assertExcluded(page, hidden, excluded);
+            JsonNode saved = json(client.send(update(dashboard, page.get("layout"), page.get("filters"),
+                    page.get("version").asLong())), 200);
+            assertExcluded(saved, hidden, excluded);
+        }
+        assertExcluded(detail(viewer, dashboard), excluded);
+        listOnChart(hidden, viewerId);
+        assertExcluded(detail(viewer, dashboard), hidden, excluded);
+    }
+
+    private static void assertExcluded(JsonNode dashboard, Long... charts) {
+        assertThat(ids(dashboard.at("/filters/0/excludedChartIds"))).containsExactly(charts);
+        assertThat(ids(dashboard.at("/layout/0/crossFilter/excludedChartIds"))).containsExactly(charts);
+    }
+
     // ---- saving a dashboard with hidden charts (设计 §6.1 rule 3) -------------------------------------------
 
     @Test
@@ -588,6 +627,48 @@ class DashboardVisibilityIT extends DashboardVisibilityFixtures {
         assertFieldErrors(owner.send(update(dashboard, List.of(item(open), item(stored)),
                 List.of(select("f", orders, "region", List.of())), 0)), "filters[0].excludedChartIds NOT_GRANTED");
         json(owner.send(update(dashboard, List.of(item(stored), item(open)), List.of(filter), 0)), 200);
+    }
+
+    /**
+     * Excluding stored hidden charts is less and allowed; taking it back is refused alike for each of them, or the
+     * second save would tell which one uses the dataset (设计 §6.1 rule 3.3).
+     */
+    @Test
+    void excludingAHiddenChartAndTakingItBackDoesNotTellItsDataset() throws Exception {
+        long ownerId = insertUser(Role.EDITOR);
+        ApiClient owner = login(ownerId);
+        long open = insertChart(orders, "region");
+        long same = insertHiddenChart(orders, "region");
+        long other = insertHiddenChart(products, "category");
+        List<?> fields = List.of(dimension(orders, "region"));
+        List<Map<String, Object>> layout = List.of(source(open, fields), item(same), item(other));
+        List<Map<String, Object>> filters = List.of(select("f", orders, "region", List.of()));
+        long dashboard = insertDashboard(uniqueName(), ownerId, "ALL_USERS", layout, filters);
+        close(orders);
+
+        // As stored, moved, and with both excluded.
+        json(owner.send(update(dashboard, layout, filters, 0)), 200);
+        Map<String, Object> moved = item(other);
+        moved.put("y", 20);
+        json(owner.send(update(dashboard, List.of(moved, source(open, fields), item(same)), filters, 1)), 200);
+        List<Map<String, Object>> excluding = List.of(select("f", orders, "region", List.of(), same, other));
+        List<Map<String, Object>> excluded = List.of(source(open, fields, same, other), item(same), item(other));
+        json(owner.send(update(dashboard, excluded, excluding, 2)), 200);
+
+        Map<String, Object> before = row(dashboard);
+        for (long kept : List.of(same, other)) {
+            assertFieldErrors(owner.send(update(dashboard, excluded,
+                    List.of(select("f", orders, "region", List.of(), kept)), 3)), "filters[0].excludedChartIds NOT_GRANTED");
+            assertFieldErrors(owner.send(update(dashboard, List.of(source(open, fields, kept), item(same), item(other)),
+                    excluding, 3)), "layout[0].crossFilter.excludedChartIds NOT_GRANTED");
+        }
+        assertThat(row(dashboard)).isEqualTo(before);
+
+        // As stored now, and without either of them.
+        json(owner.send(update(dashboard, excluded, excluding, 3)), 200);
+        json(owner.send(update(dashboard, List.of(source(open, fields, same), item(same)),
+                List.of(select("f", orders, "region", List.of(), same)), 4)), 200);
+        json(owner.send(update(dashboard, List.of(source(open, fields)), filters, 5)), 200);
     }
 
     @Test

@@ -160,14 +160,17 @@ class DashboardValidator {
         Set<Long> closedDatasets = withoutGrant(user, usedDatasets);
         Set<Long> refusedDatasets = new LinkedHashSet<>();
         StoredConditions stored = new StoredConditions(storedLayout, storedFilters);
-        // With the stored charts the user cannot see: the conditions still apply to them. Without the new ones.
+        // Of the charts the user cannot see only the stored ones, and nothing about their datasets.
         Map<Long, Long> datasetByChart = new HashMap<>();
+        Set<Long> storedHiddenCharts = new HashSet<>();
         for (long chartId : layoutChartIds) {
-            if (visibleChartIds.contains(chartId)
-                    || (chartSummaries.containsKey(chartId) && storedChartIds.contains(chartId))) {
+            if (visibleChartIds.contains(chartId)) {
                 datasetByChart.put(chartId, chartSummaries.get(chartId).datasetId());
+            } else if (chartSummaries.containsKey(chartId) && storedChartIds.contains(chartId)) {
+                storedHiddenCharts.add(chartId);
             }
         }
+        StoredConditions.Reach reach = new StoredConditions.Reach(datasetByChart, storedHiddenCharts);
 
         for (int i = 0; i < rawLayout.size(); i++) {
             DashboardRequests.LayoutItemInput item = rawLayout.get(i);
@@ -180,8 +183,7 @@ class DashboardValidator {
             CrossFilterFields.Source source = crossFilterSources.get(item.chartId());
             if (source != null && closedDatasets.contains(source.datasetId())) {
                 FieldErrorItem refusal = stored.refuseCrossFilter(path, item.chartId(), source.datasetId(),
-                        Set.copyOf(dimensions(item.crossFilter())), item.crossFilter().excludedChartIds(),
-                        datasetByChart);
+                        Set.copyOf(dimensions(item.crossFilter())), item.crossFilter().excludedChartIds(), reach);
                 if (refusal != null) {
                     errors.add(refusal);
                     refusedDatasets.add(source.datasetId());
@@ -203,7 +205,7 @@ class DashboardValidator {
 
             DatasetLookup.Dataset dataset = datasetCache.get(f.datasetId());
             if (dataset != null && closedDatasets.contains(dataset.id())) {
-                FieldErrorItem refusal = stored.refuseFilter(prefix, f, datasetByChart);
+                FieldErrorItem refusal = stored.refuseFilter(prefix, f, reach);
                 if (refusal != null) {
                     errors.add(refusal);
                     refusedDatasets.add(dataset.id());

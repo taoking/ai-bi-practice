@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import org.aibi.chart.api.ChartSummary;
 import org.aibi.common.security.ResourceVisibility;
@@ -37,17 +38,18 @@ record DashboardResponse(
      * @param filters            those of {@code dashboard} the reader is told of
      * @param visibleChartIds    the charts of {@code dashboard} the reader may see
      * @param crossFilterSources those of them that have a {@code crossFilter}
+     * @param toldExclusions     the charts the reader is told of in {@code excludedChartIds}
      */
     static DashboardResponse from(Dashboard dashboard, List<DashboardFilter> filters, List<ChartSummaryItem> charts,
             String ownerName, Integer visibleUserCount, Set<Long> visibleChartIds,
-            Map<Long, CrossFilterFields.Source> crossFilterSources) {
+            Map<Long, CrossFilterFields.Source> crossFilterSources, Predicate<Long> toldExclusions) {
         return new DashboardResponse(
                 dashboard.id(),
                 dashboard.name(),
                 dashboard.description(),
                 dashboard.layout().items().stream()
                         .map(item -> LayoutItem.from(item, visibleChartIds.contains(item.chartId()),
-                                crossFilterSources))
+                                crossFilterSources, toldExclusions))
                         .toList(),
                 filters,
                 charts,
@@ -69,11 +71,12 @@ record DashboardResponse(
     record LayoutItem(long chartId, int x, int y, int w, int h, CrossFilter crossFilter) {
 
         static LayoutItem from(DashboardLayoutItem item, boolean accessible,
-                Map<Long, CrossFilterFields.Source> crossFilterSources) {
+                Map<Long, CrossFilterFields.Source> crossFilterSources, Predicate<Long> toldExclusions) {
             DashboardLayoutItem.CrossFilter stored = accessible ? item.crossFilter() : null;
             return new LayoutItem(item.chartId(), item.x(), item.y(), item.w(), item.h(), stored == null
                     ? null
-                    : new CrossFilter(stored.fields(), stored.excludedChartIds(),
+                    : new CrossFilter(stored.fields(),
+                            stored.excludedChartIds().stream().filter(toldExclusions).toList(),
                             CrossFilterFields.isStale(item, crossFilterSources)));
         }
     }
