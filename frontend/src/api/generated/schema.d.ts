@@ -3424,7 +3424,7 @@ export interface components {
             /** @description 允许作为联动条件的字段。保存时必须与来源图**当前**可点击的维度相同，或与这个仪表盘里**原来保存的**相同，否则 400（`field = layout[i].crossFilter.fields`，`code = INVALID_VALUE`）。相同指集合相同（字段 + 时间粒度），不看顺序。后端不自动更新它。 */
             fields: components["schemas"]["Dimension"][];
             /**
-             * @description 不受这张图表影响的图表，必须都在 `layout` 里，不能是来源图自己。默认作用于仪表盘上使用同一数据集的全部其他图表。
+             * @description 不受这张图表影响的图表，必须都在 `layout` 里，不能是来源图自己。默认作用于仪表盘上使用同一数据集的全部其他图表。响应里，非所有者且非管理员只看到其中他可见的图表，避免由此推断无权图表的数据集；所有者和管理员看到完整名单。
              * @default []
              */
             excludedChartIds?: components["schemas"]["Id"][];
@@ -3454,7 +3454,7 @@ export interface components {
             datasetId: components["schemas"]["Id"];
             fieldId: components["schemas"]["Id"];
             /**
-             * @description 取消勾选的图表，必须都在 `layout` 里。
+             * @description 取消勾选的图表，必须都在 `layout` 里。响应里，非所有者且非管理员只看到其中他可见的图表，避免由此推断无权图表的数据集；所有者和管理员看到完整名单。
              * @default []
              */
             excludedChartIds?: components["schemas"]["Id"][];
@@ -3531,7 +3531,7 @@ export interface components {
          *     |---|---|
          *     | 筛选器 | （`datasetId`，`fieldId`，`type`）。不看 `id`，否则保留 ID 换字段就能绕过；名称、默认值、单选多选不算 |
          *     | 联动 | （来源图，`fields` 的集合，含时间粒度）。集合不同就算新的，即使比原来少 |
-         *     | 作用范围 | 上面每一项实际作用到的图表：在 `layout` 里、同一数据集、不在 `excludedChartIds` 里（联动另外去掉来源图自己）。新旧两边都按图表**现在**用的数据集算 |
+         *     | 作用范围 | 上面每一项实际作用到的图表：在 `layout` 里、同一数据集、不在 `excludedChartIds` 里（联动另外去掉来源图自己）。新旧两边都按图表**现在**用的数据集算；已存且当前用户不可见的图表不看数据集，没排除就算作用到，否则可以借报错试出它的数据集 |
          *
          *     已停用的联动（`stale`）按没有停用算，新旧两边都是。违反时返回 400 `VALIDATION_FAILED`，`code = NOT_GRANTED`：
          *
