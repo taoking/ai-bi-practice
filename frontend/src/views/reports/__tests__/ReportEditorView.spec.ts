@@ -641,8 +641,9 @@ function findSelectByTestId(w: VueWrapper, testId: string) {
 }
 
 describe('ReportEditorView: source, binding, parent panels, T1 workflow & preview (#537)', () => {
-  it('builds CR-008 T1 end-to-end (source + filters + GROUP/DETAIL/VALUE/AGGREGATE + parents + text-once warning + preview + save)', async () => {
-    await mountRoute('/reports/new')
+  // This full 12-step UI workflow takes about 5s on CI. Give only this test extra time.
+  it('builds CR-008 T1 end-to-end (source + filters + GROUP/DETAIL/VALUE/AGGREGATE + parents + text-once warning + preview + save)', { timeout: 15_000 }, async ({ signal }) => {
+    const wrapper = await mountRoute('/reports/new')
 
     await wrapper.get('input[data-test="report-name-input"]').setValue('华东区 2026 年 6 月订单明细')
 
@@ -782,6 +783,9 @@ describe('ReportEditorView: source, binding, parent panels, T1 workflow & previe
     await flushPromises()
     findSelectByTestId(wrapper, 'cell-field-select').vm.$emit('update:modelValue', 110)
     await flushPromises()
+
+    // A timeout does not stop this async function. Never enqueue a preview for the next test.
+    signal.throwIfAborted()
 
     // 11. Preview renders ReportTable and notices
     api.previewReport.mockResolvedValueOnce(
