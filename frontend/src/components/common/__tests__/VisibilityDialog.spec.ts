@@ -149,7 +149,30 @@ describe('modes and notices', () => {
     expect(text('member-empty')).toBe('名单是空的')
     wrapper.unmount()
     await open('CHART', currentUsers.ADMIN)
-    expect(text('mode-hint-SPECIFIC_USERS')).toBe('仅所有者和管理员可见')
+    expect(text('mode-hint-SPECIFIC_USERS')).toBe('仅所有者和管理员可见（所有者降为查看者后，只有管理员可见）')
+  })
+
+  it('an ADMIN is told that an owner who became a VIEWER is not covered; the owner is not', async () => {
+    const listed = settingsOf('SPECIFIC_USERS', [person(4)])
+    api.getReportVisibility.mockResolvedValue(listed)
+    ui.confirm.mockRejectedValue('cancel')
+    await open('REPORT', currentUsers.ADMIN)
+    expect(text('mode-hint-UNPUBLISHED')).toBe(
+      '仅所有者和管理员可见（所有者降为查看者后，只有管理员可见），需要数据源使用授权才能取数',
+    )
+    expect(text('mode-hint-SPECIFIC_USERS')).toBe(
+      '名单里的 1 人、所有者和管理员可见（所有者降为查看者后，在名单里才可见）',
+    )
+    await choose('UNPUBLISHED')
+    await click('visibility-save')
+    expect(ui.confirm.mock.calls[0][0]).toContain(
+      '取消后只有所有者和管理员能看到它（所有者降为查看者后，只有管理员可见），名单会保留。',
+    )
+    wrapper.unmount()
+
+    await open('REPORT')
+    expect(text('mode-hint-SPECIFIC_USERS')).toBe('名单里的 1 人、你和管理员可见')
+    expect(document.body.textContent).not.toContain('降为查看者')
   })
 })
 

@@ -103,7 +103,12 @@ const dirty = computed(() => {
 })
 const canSave = computed(() => dirty.value && !saving.value)
 
-const owner = resource.ownerId === auth.user?.id ? '你' : '所有者'
+const ownedByMe = resource.ownerId === auth.user?.id
+const owner = ownedByMe ? '你' : '所有者'
+// An owner who is a VIEWER now is treated like everybody else (§6.5). The page does not know the present role of
+// somebody else, so the text covers both cases.
+const formerOwnerNote = ownedByMe ? '' : '（所有者降为查看者后，只有管理员可见）'
+const formerOwnerListNote = ownedByMe ? '' : '（所有者降为查看者后，在名单里才可见）'
 const options = computed<{ value: ReportVisibility; label: string; hint?: string }[]>(() => {
   const count = members.value.length
   const published = isReport ? '已发布 — ' : ''
@@ -112,13 +117,15 @@ const options = computed<{ value: ReportVisibility; label: string; hint?: string
       ? [{
           value: 'UNPUBLISHED' as const,
           label: '未发布（草稿）',
-          hint: `仅${owner}和管理员可见，需要数据源使用授权才能取数`,
+          hint: `仅${owner}和管理员可见${formerOwnerNote}，需要数据源使用授权才能取数`,
         }]
       : []),
     {
       value: 'SPECIFIC_USERS',
       label: `${published}仅指定的人`,
-      hint: count === 0 ? `仅${owner}和管理员可见` : `名单里的 ${count} 人、${owner}和管理员可见`,
+      hint: count === 0
+        ? `仅${owner}和管理员可见${formerOwnerNote}`
+        : `名单里的 ${count} 人、${owner}和管理员可见${formerOwnerListNote}`,
     },
     { value: 'ALL_USERS', label: `${published}所有登录用户` },
   ]
@@ -180,7 +187,7 @@ async function confirmUnpublish(from: ReportVisibility): Promise<boolean> {
   if (mode.value !== 'UNPUBLISHED' || from === 'UNPUBLISHED') return true
   try {
     await ElMessageBox.confirm(
-      `确定取消发布报表「${resource.name}」？取消后只有所有者和管理员能看到它，名单会保留。` +
+      `确定取消发布报表「${resource.name}」？取消后只有所有者和管理员能看到它${formerOwnerNote}，名单会保留。` +
         '再次发布，包括只发布给指定的人，需要有它用到的全部数据源的使用授权。',
       '取消发布报表',
       { type: 'warning', confirmButtonText: '取消发布', cancelButtonText: '返回', closeOnClickModal: false },

@@ -872,6 +872,28 @@ describe('ReportView: visibility (#643, US-98)', () => {
     expect(ui.handleApiError).not.toHaveBeenCalled()
     expect(ui.push).not.toHaveBeenCalled()
   })
+
+  it.each([[403, 'RESOURCE_NOT_VISIBLE'], [403, 'REPORT_NOT_PUBLISHED'], [404, 'NOT_FOUND']] as const)(
+    'a late %i %s to a delete leaves the report opened meanwhile alone',
+    async (status, code) => {
+      let fail!: (e: Error) => void
+      api.deleteReport.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+      await mountView()
+      await wrapper.get('[data-test="delete"]').trigger('click')
+      await flushPromises()
+      expect(api.deleteReport).toHaveBeenCalledWith(21)
+      api.getReport.mockResolvedValue({ ...unpublishedReportDetail, id: 24, name: '另一张' })
+      await wrapper.setProps({ reportId: 24 })
+      await flushPromises()
+      fail(new ApiError(status, { code, message: 'x' }))
+      await flushPromises()
+      expect(ui.handleApiError).toHaveBeenCalledOnce()
+      expect(wrapper.find('[data-test="meta-error"]').exists()).toBe(false)
+      expect(wrapper.get('[data-test="title"]').text()).toBe('另一张')
+      expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(true)
+      expect(ui.push).not.toHaveBeenCalled()
+    },
+  )
 })
 
 describe('ReportView: Excel export (#566)', () => {

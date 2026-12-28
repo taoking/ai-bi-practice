@@ -1677,6 +1677,18 @@ describe('ReportEditorView: visibility (#566, #643)', () => {
     expect(has('dirty-indicator')).toBe(true)
   })
 
+  it('a save refused with the old code is said without the publication state, and the draft stays', async () => {
+    await mountRoute('/reports/21/edit')
+    await rename('草稿名')
+    api.updateReport.mockRejectedValueOnce(new ApiError(403, { code: 'REPORT_NOT_PUBLISHED', message: '报表还没有发布' }))
+    await click('save')
+    expect(uiMock.handleApiError).toHaveBeenCalledOnce()
+    const said = uiMock.handleApiError.mock.calls[0][0].message
+    expect(said).toBe('你没有权限查看这份报表。')
+    expect(said).not.toContain('发布')
+    expect(has('dirty-indicator')).toBe(true)
+  })
+
   it('switching to another report closes the dialog', async () => {
     await mountRoute('/reports/21/edit')
     await click('set-visibility')

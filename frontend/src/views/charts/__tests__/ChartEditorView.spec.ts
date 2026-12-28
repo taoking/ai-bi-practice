@@ -914,6 +914,18 @@ describe('visibility (#643, US-98)', () => {
     expect(api.updateChart).toHaveBeenLastCalledWith(7, expect.objectContaining({ version: 3 }))
   })
 
+  it('cannot be opened while a save is under way', async () => {
+    let finish!: (chart: typeof savedBarChart) => void
+    api.updateChart.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    await mountEditor({ chartId: 7 })
+    await click('save')
+    expect(api.updateChart).toHaveBeenCalledOnce()
+    expect(button().attributes('disabled')).toBeDefined()
+    finish({ ...savedBarChart, version: 4 })
+    await flushPromises()
+    expect(button().attributes('disabled')).toBeUndefined()
+  })
+
   it('without a datasource grant the owner can still open it, to narrow the range', async () => {
     api.getDataset.mockRejectedValue(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: 'x' }))
     await mountEditor({ chartId: 7 })

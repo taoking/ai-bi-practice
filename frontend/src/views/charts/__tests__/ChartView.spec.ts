@@ -400,6 +400,28 @@ describe('ChartView: visibility (#643, US-98)', () => {
     expectOnlyRefusal()
   })
 
+  it.each([[403, 'RESOURCE_NOT_VISIBLE'], [404, 'NOT_FOUND']] as const)(
+    'a late %i %s to a delete leaves the chart opened meanwhile alone',
+    async (status, code) => {
+      let fail!: (e: Error) => void
+      api.deleteChart.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+      await mountView(7, currentUsers.EDITOR)
+      await click('delete')
+      expect(api.deleteChart).toHaveBeenCalledWith(7)
+      api.getChart.mockResolvedValue({ ...savedTableChart, id: 8 })
+      api.getChartData.mockResolvedValue(tableDetailTruncated)
+      await wrapper.setProps({ chartId: 8 })
+      await flushPromises()
+      fail(new ApiError(status, { code, message: 'x' }))
+      await flushPromises()
+      expect(ui.handleApiError).toHaveBeenCalledOnce()
+      expect(wrapper.find('[data-test="not-visible"]').exists()).toBe(false)
+      expect(wrapper.get('[data-test="title"]').text()).toBe(savedTableChart.name)
+      expect(wrapper.find('[data-testid="chart-container"]').exists()).toBe(true)
+      expect(ui.push).not.toHaveBeenCalled()
+    },
+  )
+
   it('the next chart starts afresh', async () => {
     api.getChartData.mockRejectedValueOnce(refused)
     await mountView()
