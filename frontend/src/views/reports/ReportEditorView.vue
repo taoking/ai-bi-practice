@@ -14,13 +14,14 @@
 //   happens, and one that cannot be read yet holds everything else up.
 // - Preserves read-only protection on unknown template syntax, unsaved leave guard, 409 conflict
 //   reload, save/preview race isolation, and in-place `DATASOURCE_NOT_GRANTED` notices.
-// - Publish / unpublish (#566) act on the saved report: with unsaved changes, publishing asks to save first.
+// - The visibility (#566, #643) is changed in a dialog of its own and is about the saved report: an unpublished one with
+//   unsaved changes has to be saved first.
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElInput, ElMessage, ElMessageBox, ElTag } from 'element-plus'
 import { getDataset, listDatasetFieldValues } from '../../api/endpoints/datasets'
 import { createReport, getReport, getReportTemplate, previewReport, updateReport } from '../../api/endpoints/reports'
-import { isAbortError, isApiError } from '../../api/errors'
+import { isAbortError, isApiError, type ApiError } from '../../api/errors'
 import type {
   Aggregation,
   Dataset,
@@ -40,6 +41,7 @@ import type {
 } from '../../api/types'
 import ErrorNotice from '../../components/common/ErrorNotice.vue'
 import NotGrantedNotice from '../../components/common/NotGrantedNotice.vue'
+import VisibilityDialog from '../../components/common/VisibilityDialog.vue'
 import { useUnsavedGuard } from '../../components/sql/useUnsavedGuard'
 import { useConflictReload } from '../../composables/useConflictReload'
 import { useFieldErrors } from '../../composables/useFieldErrors'
@@ -97,7 +99,7 @@ import { MAX_HEADER_ROWS } from '../../report/pageLimits'
 import { updatePage } from '../../report/pageOps'
 import { analyzeTemplateParents } from '../../report/parents'
 import { getProblemAdvice, type ReportReasonAdvice } from '../../report/problemAdvice'
-import { classifyReportError, isReportNotVisible, type ReportViewError } from '../../report/renderError'
+import { classifyReportError, isReportNotVisible, maskNotVisible, type ReportViewError } from '../../report/renderError'
 import ReportCellPanel from '../../report/ReportCellPanel.vue'
 import ReportDesignGrid from '../../report/ReportDesignGrid.vue'
 import { useAfterPress } from '../../report/afterPress'
@@ -139,18 +141,12 @@ import {
 } from '../../report/templateOps'
 import { useFormulaDraft } from '../../report/useFormulaDraft'
 import { useReportParameters } from '../../report/useReportParameters'
-import { reportVisibilityLabel, reportVisibilityTagType } from '../../report/visibility'
 import { useAuthStore } from '../../stores/auth'
 import { isNotGranted } from '../../utils/datasourceAccess'
 import { handleApiError } from '../../utils/handleError'
+import { applyVisibility, visibilityLabel, visibilityTagType, type VisibilityChange } from '../../utils/visibility'
 import ForbiddenView from '../ForbiddenView.vue'
 import { checkDescription, checkName, DESCRIPTION_MAX, NAME_MAX } from '../datasources/validation'
-import {
-  confirmVisibilityAction,
-  runVisibilityAction,
-  VISIBILITY_ACTION_LABELS,
-  visibilityActionFor,
-} from './reportLabels'
 
 const props = defineProps<{
   /** Present on `/reports/:id/edit`; undefined on `/reports/new`. */
@@ -185,7 +181,7 @@ const savedSnapshot = ref<string>(snapshotReportDraft('', '', template.value))
 const loading = ref(false)
 const saving = ref(false)
 const forbidden = ref(false)
-const notGranted = ref<'open' | 'save' | 'publish' | null>(null)
+const notGranted = ref<'open' | 'save' | null>(null)
 const loadError = ref<ReportViewError | null>(null)
 const saveError = ref<ReportViewError | null>(null)
 const parentResetNotice = ref<string | null>(null)
@@ -349,7 +345,6 @@ const canSubmitSave = computed(
     canRenderGrid.value &&
     !readonly.value &&
     !saving.value &&
-    !changingVisibility.value && // it changes the version
     localNameError.value === null &&
     localDescriptionError.value === null,
 )
@@ -623,22 +618,31 @@ function closePreview(): void {
 // ---- Publishing (#566) ----
 
 /** Of the saved report; not part of the template detail, so it is read on its own. `null`: not known (yet). */
-const publication = shallowRef<Pick<Report, 'visibility' | 'ownerId'> | null>(null)
+type Publication = Pick<Report, 'visibility' | 'visibleUserCount' | 'ownerId'>
+const publication = shallowRef<Publication | null>(null)
 const publicationFailed = ref(false)
-const changingVisibility = ref(false)
+const visibilityOpen = ref(false)
 let publicationController: AbortController | null = null
 
-const canPublish = computed(() => publication.value !== null && auth.can('report.publish', publication.value))
-const visibilityAction = computed(() => visibilityActionFor(publication.value?.visibility ?? ''))
-/** Publishing the saved version while another one is on the page would mislead; taking it back is always fine. */
-const publishNeedsSave = computed(() => visibilityAction.value === 'publish' && dirty.value)
+const canSetVisibility = computed(() => publication.value !== null && auth.can('report.visibility', publication.value))
+const visibilityResource = computed(() =>
+  publication.value && loadedReportId.value !== null
+    ? { id: loadedReportId.value, name: savedName.value, ownerId: publication.value.ownerId }
+    : null,
+)
+/** Publishing the saved version while another one is on the page would mislead. Published already: any change is fine. */
+const publishNeedsSave = computed(() => publication.value?.visibility === 'UNPUBLISHED' && dirty.value)
 
 /** `null` forgets it. Either way an answer still on its way is outdated. */
-function setPublication(saved: Pick<Report, 'visibility' | 'ownerId'> | null): void {
+function setPublication(saved: Publication | null): void {
   publicationController?.abort()
   publicationController = null
   publicationFailed.value = false
-  publication.value = saved && { visibility: saved.visibility, ownerId: saved.ownerId }
+  publication.value = saved && {
+    visibility: saved.visibility,
+    visibleUserCount: saved.visibleUserCount,
+    ownerId: saved.ownerId,
+  }
 }
 
 async function loadPublication(id: number): Promise<void> {
@@ -653,26 +657,23 @@ async function loadPublication(id: number): Promise<void> {
   }
 }
 
-async function changeVisibility(): Promise<void> {
-  const id = loadedReportId.value
-  const currentVersion = version.value
-  if (id === null || currentVersion === null || saving.value || changingVisibility.value || publishNeedsSave.value) return
-  const session = editorSessionKey.value
-  const stillHere = () => !disposed && editorSessionKey.value === session
-  const action = visibilityAction.value
-  const name = savedName.value
-  if (!(await confirmVisibilityAction(action, name)) || !stillHere()) return
-  changingVisibility.value = true
-  notGranted.value = null
-  const outcome = await runVisibilityAction(action, { id, name, version: currentVersion }, stillHere)
-  if (!stillHere()) return
-  changingVisibility.value = false
-  if (outcome.kind === 'done') {
-    version.value = outcome.report.version
-    setPublication(outcome.report)
-  } else if (outcome.kind === 'not-granted') {
-    notGranted.value = 'publish'
-  }
+function openVisibility(): void {
+  if (loadedReportId.value === null || saving.value || publishNeedsSave.value) return
+  visibilityOpen.value = true
+}
+
+// Only the visibility and the version change; what is being edited stays.
+function onVisibilitySaved(change: VisibilityChange): void {
+  visibilityOpen.value = false
+  if (!publication.value || version.value === null) return
+  const next = applyVisibility({ ...publication.value, version: version.value }, change)
+  version.value = next.version
+  setPublication(next)
+}
+
+function onVisibilityRefused(e: ApiError): void {
+  visibilityOpen.value = false
+  handleApiError(maskNotVisible(e))
 }
 
 // ---- Lifecycle & loading ----
@@ -691,7 +692,7 @@ function resetTransientState(): void {
   formula.cancel()
   resetPreviewState()
   setPublication(null)
-  changingVisibility.value = false
+  visibilityOpen.value = false
 }
 
 function initNewReport(): void {
@@ -803,7 +804,7 @@ watch(() => props.reportId, () => void load(), { immediate: true })
 
 watch([() => form.name, () => form.description], () => {
   clearFieldErrors()
-  if (notGranted.value === 'save' || notGranted.value === 'publish') notGranted.value = null
+  if (notGranted.value === 'save') notGranted.value = null
 })
 
 onBeforeUnmount(() => {
@@ -880,7 +881,7 @@ function commitMutation(result: GridMutationResult, keepRange: boolean, end: Cel
 
 function invalidateResults(): void {
   saveError.value = null
-  if (notGranted.value === 'save' || notGranted.value === 'publish') notGranted.value = null
+  if (notGranted.value === 'save') notGranted.value = null
   if (previewing.value) cancelPreview()
   if (previewResult.value) previewStale.value = true
   if (previewError.value) previewError.value = null
@@ -1322,7 +1323,7 @@ async function save(): Promise<void> {
       if (classified) saveError.value = classified
       return
     }
-    handleApiError(e, { onFieldErrors })
+    handleApiError(maskNotVisible(e), { onFieldErrors })
   } finally {
     if (!disposed && seq === saveSeq) {
       saving.value = false
@@ -1381,10 +1382,10 @@ function openView(): void {
       <el-tag
         v-if="publication"
         size="small"
-        :type="reportVisibilityTagType(publication.visibility)"
+        :type="visibilityTagType(publication.visibility)"
         data-test="editor-visibility"
       >
-        {{ reportVisibilityLabel(publication.visibility) }}
+        {{ visibilityLabel(publication) }}
       </el-tag>
       <template v-if="canRenderGrid && !readonly">
         <el-button
@@ -1440,7 +1441,7 @@ function openView(): void {
         class="report-editor__hint"
         data-test="publication-error"
       >
-        发布状态加载失败
+        可见范围加载失败
         <el-button
           link
           type="primary"
@@ -1452,21 +1453,20 @@ function openView(): void {
         </el-button>
       </span>
       <span
-        v-if="canPublish && publishNeedsSave"
+        v-if="canSetVisibility && publishNeedsSave"
         class="report-editor__hint"
         data-test="publish-needs-save"
       >
         有未保存的修改，保存后才能发布
       </span>
       <el-button
-        v-if="canPublish"
+        v-if="canSetVisibility"
         size="small"
-        :loading="changingVisibility"
-        :disabled="changingVisibility || saving || publishNeedsSave"
-        :data-test="visibilityAction"
-        @click="changeVisibility"
+        :disabled="saving || publishNeedsSave"
+        data-test="set-visibility"
+        @click="openVisibility"
       >
-        {{ VISIBILITY_ACTION_LABELS[visibilityAction] }}
+        可见范围
       </el-button>
       <el-button
         v-if="canRenderGrid && !isUnsupportedTemplate"
@@ -1602,15 +1602,6 @@ function openView(): void {
       >
         <p class="report-editor__notice-text">
           没有数据源使用授权，未能保存修改。当前草稿已保留在页面上。
-        </p>
-      </not-granted-notice>
-
-      <not-granted-notice
-        v-if="notGranted === 'publish'"
-        data-test="publish-not-granted"
-      >
-        <p class="report-editor__notice-text">
-          未能发布：发布需要有这张报表用到的全部数据源的使用授权。
         </p>
       </not-granted-notice>
 
@@ -1917,6 +1908,15 @@ function openView(): void {
         </aside>
       </div>
     </template>
+
+    <visibility-dialog
+      v-if="visibilityOpen && visibilityResource"
+      kind="REPORT"
+      :resource="visibilityResource"
+      @close="visibilityOpen = false"
+      @saved="onVisibilitySaved"
+      @refused="onVisibilityRefused"
+    />
   </section>
 </template>
 

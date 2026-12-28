@@ -4,17 +4,22 @@
 // dataset name.
 // - "新建图表" follows auth.can('chart.create') (ADMIN / EDITOR; hidden for VIEWER).
 // - "编辑" / "删除" follow auth.can('chart.edit' / 'chart.delete', row): owner or ADMIN.
+// - "可见范围" shows who sees a chart; its owner and ADMINs can change that.
 // - Clicking the name or "查看" opens `/charts/:id` (all roles).
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElButton, ElMessage, ElOption, ElSelect, ElTableColumn, ElTag } from 'element-plus'
 import { deleteChart, listCharts } from '../../api/endpoints/charts'
+import type { ApiError } from '../../api/errors'
 import type { ChartSummary, ChartType, Id } from '../../api/types'
 import { chartTypes } from '../../charts/index'
 import ResourceList from '../../components/common/ResourceList.vue'
+import VisibilityDialog from '../../components/common/VisibilityDialog.vue'
 import { useList } from '../../composables/useList'
 import { useAuthStore } from '../../stores/auth'
 import { formatDateTime } from '../../utils/format'
+import { handleApiError } from '../../utils/handleError'
+import { applyVisibility, visibilityLabel, visibilityTagType, type VisibilityChange } from '../../utils/visibility'
 import { chartTypeLabel, confirmDeleteChart, explainChartDeleteError } from './chartLabels'
 
 const router = useRouter()
@@ -73,6 +78,22 @@ async function remove(chart: ChartSummary): Promise<void> {
   } finally {
     busy.delete(chart.id)
   }
+}
+
+const visibilityTarget = shallowRef<ChartSummary | null>(null)
+
+/** The row changes at once, the reload brings the rest, such as the time of the change. */
+function onVisibilitySaved(change: VisibilityChange): void {
+  const id = visibilityTarget.value?.id
+  visibilityTarget.value = null
+  list.items.value = list.items.value.map((c) => (c.id === id ? applyVisibility(c, change) : c))
+  void list.reload()
+}
+
+function onVisibilityRefused(e: ApiError): void {
+  visibilityTarget.value = null
+  handleApiError(e)
+  void list.reload()
 }
 </script>
 
@@ -159,6 +180,21 @@ async function remove(chart: ChartSummary): Promise<void> {
         </template>
       </el-table-column>
       <el-table-column
+        prop="visibility"
+        label="可见范围"
+        width="110"
+      >
+        <template #default="{ row }">
+          <el-tag
+            size="small"
+            :type="visibilityTagType((row as ChartSummary).visibility)"
+            data-test="visibility"
+          >
+            {{ visibilityLabel(row as ChartSummary) }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column
         prop="ownerName"
         label="所有者"
         min-width="110"
@@ -175,7 +211,7 @@ async function remove(chart: ChartSummary): Promise<void> {
       </el-table-column>
       <el-table-column
         label="操作"
-        width="160"
+        width="260"
         fixed="right"
       >
         <template #default="{ row }">
@@ -201,6 +237,16 @@ async function remove(chart: ChartSummary): Promise<void> {
               编辑
             </el-button>
             <el-button
+              v-if="auth.can('chart.visibility', row as ChartSummary)"
+              link
+              type="primary"
+              :disabled="busy.has(row.id)"
+              data-test="set-visibility"
+              @click="visibilityTarget = row as ChartSummary"
+            >
+              可见范围
+            </el-button>
+            <el-button
               v-if="auth.can('chart.delete', row as ChartSummary)"
               link
               type="danger"
@@ -214,6 +260,14 @@ async function remove(chart: ChartSummary): Promise<void> {
         </template>
       </el-table-column>
     </resource-list>
+    <visibility-dialog
+      v-if="visibilityTarget"
+      kind="CHART"
+      :resource="visibilityTarget"
+      @close="visibilityTarget = null"
+      @saved="onVisibilitySaved"
+      @refused="onVisibilityRefused"
+    />
   </section>
 </template>
 

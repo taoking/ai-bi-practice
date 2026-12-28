@@ -10,10 +10,10 @@ import type {
   DatasetKind,
 } from '../../api/types'
 import { chartTypes } from '../../charts/index'
-import { REPORT_VISIBILITY_LABELS } from '../../report/visibility'
 import { ROLE_LABELS } from '../../stores/auth'
 import { ACCESS_MODE_LABELS } from '../../utils/datasourceAccess'
 import { EMPTY_CELL, formatDateTimeSeconds } from '../../utils/format'
+import { VISIBILITY_LABELS } from '../../utils/visibility'
 import { DATASOURCE_TYPE_LABELS, PRIVILEGE_LABELS } from '../datasources/labels'
 
 export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
@@ -221,8 +221,8 @@ const DETAILS: Readonly<Record<string, readonly [label: string, format?: Format]
   filterCount: ['筛选器数'],
   datasetIds: ['涉及的数据集 ID', list],
   cellCount: ['格子数'],
-  visibilityFrom: ['原可见范围', enumText(REPORT_VISIBILITY_LABELS)],
-  visibilityTo: ['新可见范围', enumText(REPORT_VISIBILITY_LABELS)],
+  visibilityFrom: ['原可见范围', enumText(VISIBILITY_LABELS)],
+  visibilityTo: ['新可见范围', enumText(VISIBILITY_LABELS)],
   parameterNames: ['使用的参数', list],
   fileBytes: ['文件大小', byteSize],
   retentionDays: ['保留天数'],
@@ -230,19 +230,10 @@ const DETAILS: Readonly<Record<string, readonly [label: string, format?: Format]
   rowCount: ['到期行数'],
 }
 
-const visibilityText = enumText({ ...REPORT_VISIBILITY_LABELS, ALL_USERS: '所有人可见' })
-const visibilityDetails = {
-  visibilityFrom: ['原可见范围', visibilityText],
-  visibilityTo: ['新可见范围', visibilityText],
-} as const
-
 /** Action-specific overrides when two audit actions share a detail key with different meanings. */
 const ACTION_DETAIL_OVERRIDES: Readonly<
   Partial<Record<AuditAction, Readonly<Record<string, readonly [label: string, format?: Format]>>>>
 > = {
-  CHART_VISIBILITY_CHANGED: visibilityDetails,
-  DASHBOARD_VISIBILITY_CHANGED: visibilityDetails,
-  REPORT_VISIBILITY_CHANGED: visibilityDetails,
   CHART_EXPORTED: {
     rowCount: ['行数'],
     columnCount: ['列数'],

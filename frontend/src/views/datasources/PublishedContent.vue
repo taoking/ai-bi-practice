@@ -16,8 +16,8 @@ import type { ChartSummary, ChartType, DashboardSummary, Id, ListParams, Page, R
 import { chartTypes } from '../../charts/index'
 import ResourceList from '../../components/common/ResourceList.vue'
 import { useList, type UseList } from '../../composables/useList'
-import { reportVisibilityLabel, reportVisibilityTagType } from '../../report/visibility'
 import { EMPTY_CELL, formatDateTime } from '../../utils/format'
+import { visibilityLabel, visibilityTagType } from '../../utils/visibility'
 
 const props = defineProps<{ datasourceId: Id }>()
 
@@ -361,10 +361,10 @@ function openReport(id: Id): void {
           <template #default="{ row }">
             <el-tag
               size="small"
-              :type="reportVisibilityTagType(row.visibility)"
+              :type="visibilityTagType(row.visibility)"
               :data-test="`report-visibility-${row.id}`"
             >
-              {{ reportVisibilityLabel(row.visibility) }}
+              {{ visibilityLabel(row as ReportSummary) }}
             </el-tag>
           </template>
         </el-table-column>

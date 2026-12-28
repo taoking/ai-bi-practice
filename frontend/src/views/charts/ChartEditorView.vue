@@ -10,19 +10,22 @@
 //   shared ConflictDialog (useConflictReload). Non-owner EDITOR sees read-only mode without save.
 // - No usage grant for the datasource (US-95, 架构 §3.6): the page says so in place and stays. Refused
 //   while opening, there is nothing to edit; refused later, the draft is kept.
+// - The visibility (US-98) is not part of the draft: it is changed in a dialog of its own and raises the version.
 // - "查看 SQL" (US-94): SQL of the current unsaved spec; disabled with the reason next to it.
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { returnWithChart } from '../../router/chartReturn'
 import { useRouter } from 'vue-router'
-import { ElAlert, ElButton, ElInput, ElMessage, ElOption, ElSelect } from 'element-plus'
+import { ElAlert, ElButton, ElInput, ElMessage, ElOption, ElSelect, ElTag } from 'element-plus'
 import { createChart, getChart, previewChartSql, updateChart } from '../../api/endpoints/charts'
 import { getDataset, listDatasets } from '../../api/endpoints/datasets'
-import { isApiError } from '../../api/errors'
+import { isApiError, type ApiError } from '../../api/errors'
 import type { Chart, ChartSpec, Dataset, DatasetSummary, Sort } from '../../api/types'
 import { chartTypes } from '../../charts/index'
 import ChartContainer from '../../components/chart/ChartContainer.vue'
 import ViewSqlDialog, { type ViewSqlRequest } from '../../components/chart/ViewSqlDialog.vue'
 import NotGrantedNotice from '../../components/common/NotGrantedNotice.vue'
+import ResourceNotVisible from '../../components/common/ResourceNotVisible.vue'
+import VisibilityDialog from '../../components/common/VisibilityDialog.vue'
 import { ConfigPanel, FieldZone, type FieldZoneValue } from '../../components/editor'
 import type { DroppedNotice } from '../../components/editor/ConfigPanel.vue'
 import {
@@ -43,6 +46,13 @@ import { usePickerState } from '../../composables/usePickerState'
 import { useAuthStore } from '../../stores/auth'
 import { GRANTED_ONLY_NOTICE, isNotGranted } from '../../utils/datasourceAccess'
 import { handleApiError } from '../../utils/handleError'
+import {
+  applyVisibility,
+  isResourceNotVisible,
+  visibilityLabel,
+  visibilityTagType,
+  type VisibilityChange,
+} from '../../utils/visibility'
 import { checkDescription, checkName, DESCRIPTION_MAX, NAME_MAX } from '../datasources/validation'
 
 const props = defineProps<{
@@ -75,9 +85,11 @@ const droppedNotice = ref<DroppedNotice | null>(null)
 const saveError = ref<string | null>(null)
 /** What was refused for want of a usage grant (US-95): opening the dataset, or the last save. */
 const notGranted = ref<'open' | 'save' | null>(null)
+const notVisible = shallowRef<ApiError | null>(null)
 const loading = ref(false)
 const saving = ref(false)
 const viewSqlRequest = shallowRef<ViewSqlRequest | null>(null)
+const visibilityOpen = ref(false)
 let loadController: AbortController | null = null
 let disposed = false
 
@@ -109,7 +121,9 @@ async function load(): Promise<void> {
   droppedNotice.value = null
   saveError.value = null
   notGranted.value = null
+  notVisible.value = null
   viewSqlRequest.value = null
+  visibilityOpen.value = false
   clearFieldErrors()
 
   if (chartId === undefined && datasetId === undefined) {
@@ -139,6 +153,10 @@ async function load(): Promise<void> {
     if (loadController !== c) return
     if (isNotGranted(e)) {
       notGranted.value = 'open'
+      return
+    }
+    if (isResourceNotVisible(e)) {
+      notVisible.value = e
       return
     }
     handleApiError(e)
@@ -315,6 +333,7 @@ function onTableSort(sort: Sort | null): void {
 
 const title = computed(() => {
   if (chart.value) return `编辑图表「${chart.value.name}」`
+  if (props.chartId !== undefined) return '编辑图表'
   return dataset.value ? `新建图表 · ${dataset.value.name}` : '新建图表'
 })
 
@@ -385,6 +404,17 @@ async function save(): Promise<void> {
   }
 }
 
+// Only the visibility and the version change; what is being edited stays.
+function onVisibilitySaved(change: VisibilityChange): void {
+  visibilityOpen.value = false
+  if (chart.value) chart.value = applyVisibility(chart.value, change)
+}
+
+function onVisibilityRefused(e: ApiError): void {
+  visibilityOpen.value = false
+  handleApiError(e)
+}
+
 function backToList(): void {
   if (props.dashboardId !== undefined && !chart.value) {
     void router.push({ path: `/dashboards/${props.dashboardId}`, query: { mode: 'edit' } })
@@ -414,6 +444,14 @@ function openView(): void {
       <h1 class="chart-editor__title">
         {{ title }}
       </h1>
+      <el-tag
+        v-if="chart"
+        size="small"
+        :type="visibilityTagType(chart.visibility)"
+        data-test="visibility"
+      >
+        {{ visibilityLabel(chart) }}
+      </el-tag>
       <span
         v-if="dataset"
         class="chart-editor__dataset"
@@ -437,6 +475,15 @@ function openView(): void {
           查看 SQL
         </el-button>
       </template>
+      <el-button
+        v-if="chart && auth.can('chart.visibility', chart)"
+        size="small"
+        :disabled="saving || loading"
+        data-test="set-visibility"
+        @click="visibilityOpen = true"
+      >
+        可见范围
+      </el-button>
       <el-button
         v-if="chart"
         size="small"
@@ -558,6 +605,13 @@ function openView(): void {
       加载中…
     </p>
 
+    <resource-not-visible
+      v-else-if="notVisible"
+      resource-name="图表"
+      :error="notVisible"
+      @back="backToList"
+    />
+
     <template v-else-if="spec && dataset && zoneValue">
       <div
         class="chart-editor__meta"
@@ -668,6 +722,14 @@ function openView(): void {
     <view-sql-dialog
       :request="viewSqlRequest"
       @close="viewSqlRequest = null"
+    />
+    <visibility-dialog
+      v-if="visibilityOpen && chart"
+      kind="CHART"
+      :resource="chart"
+      @close="visibilityOpen = false"
+      @saved="onVisibilitySaved"
+      @refused="onVisibilityRefused"
     />
   </div>
 </template>

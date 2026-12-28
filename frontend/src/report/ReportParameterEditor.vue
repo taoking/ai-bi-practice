@@ -426,7 +426,7 @@ const candidateLoader = computed(() => {
           v-else
           class="param-editor__hint"
         >
-          发布后，所有登录用户都能看到这个字段的全部取值。
+          发布后，可见范围内的用户都能看到这个字段的全部取值。
         </p>
       </template>
     </template>

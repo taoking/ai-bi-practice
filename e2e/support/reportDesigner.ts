@@ -80,7 +80,7 @@ export async function addParameterInUi(page: Page, param: NewParameter): Promise
     await pickVisibleOption(page, page.getByRole('option', { name: dataset.name, exact: true }).filter({ visible: true }))
     const field = dataset.fields.find((f) => f.columnName === column)!
     await pick(editor, 'parameter-option-field', `${field.displayName}（文本）`)
-    await expect(editor).toContainText('发布后，所有登录用户都能看到这个字段的全部取值。')
+    await expect(editor).toContainText('发布后，可见范围内的用户都能看到这个字段的全部取值。')
   }
   await pick(editor, 'parameter-default-mode', '固定值')
   await setParameterValue(editor, param.type, param.defaultValue)

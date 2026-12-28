@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ApiError } from '../../../api/errors'
 import type { CurrentUser } from '../../../api/types'
+import VisibilityDialog from '../../../components/common/VisibilityDialog.vue'
 import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
 import { savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
@@ -86,7 +87,11 @@ async function mountView(chartId = 7, user: CurrentUser = currentUsers.VIEWER): 
   const auth = useAuthStore()
   auth.user = user
   auth.loaded = true
-  wrapper = mount(ChartView, { props: { chartId }, attachTo: document.body })
+  wrapper = mount(ChartView, {
+    props: { chartId },
+    global: { stubs: { VisibilityDialog: true } },
+    attachTo: document.body,
+  })
   await flushPromises()
   return wrapper
 }
@@ -348,5 +353,107 @@ describe('ChartView: view SQL (#374, US-94)', () => {
     await flushPromises()
     expect(wrapper.text()).toContain(savedTableChart.name)
     expect(dialogOpen()).toBe(false)
+  })
+})
+
+describe('ChartView: visibility (#643, US-98)', () => {
+  const refused = new ApiError(403, { code: 'RESOURCE_NOT_VISIBLE', message: '你没有权限查看这张图表', requestId: 'r-643' })
+  const dialog = () => wrapper.findComponent(VisibilityDialog)
+  const button = () => wrapper.find('[data-test="set-visibility"]')
+  async function click(test: string): Promise<void> {
+    await wrapper.get(`[data-test="${test}"]`).trigger('click')
+    await flushPromises()
+  }
+  function expectOnlyRefusal(): void {
+    const text = wrapper.get('[data-test="not-visible"]').text()
+    expect(text).toContain('无权查看此图表')
+    expect(text).toContain('你没有权限查看这张图表')
+    expect(text).toContain('r-643')
+    for (const gone of ['title', 'visibility', 'export', 'view-sql', 'meta']) {
+      expect(wrapper.find(`[data-test="${gone}"]`).exists(), gone).toBe(false)
+    }
+    expect(wrapper.find('[data-testid="chart-container"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain(savedBarChart.name)
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(ui.replace).not.toHaveBeenCalled()
+  }
+
+  it('a direct link to a chart that is not visible says so in place, with a way back to the list', async () => {
+    api.getChart.mockRejectedValue(refused)
+    api.getChartData.mockRejectedValue(refused)
+    await mountView()
+    expectOnlyRefusal()
+    await click('not-visible-back')
+    expect(ui.push).toHaveBeenCalledWith('/charts')
+  })
+
+  it.each([
+    ['data', () => api.getChartData.mockRejectedValue(refused), 'refresh'],
+    ['export', () => api.exportChart.mockRejectedValue(refused), 'export'],
+    ['SQL', () => api.getChartSql.mockRejectedValue(refused), 'view-sql'],
+    ['delete', () => api.deleteChart.mockRejectedValue(refused), 'delete'],
+  ] as const)('withdrawn while the page is open, found out by %s: the whole page changes', async (_, refuse, test) => {
+    await mountView(7, currentUsers.EDITOR)
+    expect(wrapper.find('[data-test="title"]').exists()).toBe(true)
+    refuse()
+    await click(test)
+    expectOnlyRefusal()
+  })
+
+  it('the next chart starts afresh', async () => {
+    api.getChartData.mockRejectedValueOnce(refused)
+    await mountView()
+    expect(wrapper.find('[data-test="not-visible"]').exists()).toBe(true)
+    api.getChart.mockResolvedValue(savedTableChart)
+    api.getChartData.mockResolvedValue(tableDetailTruncated)
+    await wrapper.setProps({ chartId: 8 })
+    await flushPromises()
+    expect(wrapper.find('[data-test="not-visible"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="title"]').text()).toBe(savedTableChart.name)
+  })
+
+  it('only ADMIN and the EDITOR who owns the chart can set it; others see no number', async () => {
+    api.getChart.mockResolvedValue({ ...savedBarChart, visibility: 'SPECIFIC_USERS' })
+    await mountView(7, currentUsers.VIEWER)
+    expect(button().exists()).toBe(false)
+    expect(wrapper.get('[data-test="visibility"]').text()).toBe('指定可见')
+    wrapper.unmount()
+    await mountView(7, { ...currentUsers.EDITOR, id: 99 })
+    expect(button().exists()).toBe(false)
+    wrapper.unmount()
+    await mountView(7, { ...currentUsers.VIEWER, id: 2 })
+    expect(button().exists()).toBe(false)
+    wrapper.unmount()
+    await mountView(7, currentUsers.ADMIN)
+    expect(button().exists()).toBe(true)
+  })
+
+  it('a saved change shows at once, without fetching the data again', async () => {
+    await mountView(7, currentUsers.EDITOR)
+    await click('set-visibility')
+    expect(dialog().props()).toMatchObject({ kind: 'CHART', resource: { id: 7, name: savedBarChart.name, ownerId: 2 } })
+    dialog().vm.$emit('saved', { settings: { visibility: 'SPECIFIC_USERS', users: [], version: 4 }, previousVersion: 3 })
+    await flushPromises()
+    expect(dialog().exists()).toBe(false)
+    expect(wrapper.get('[data-test="visibility"]').text()).toBe('仅自己')
+    expect(api.getChartData).toHaveBeenCalledTimes(1)
+  })
+
+  it('refused: not visible changes the page, a deleted chart goes back to the list', async () => {
+    await mountView(7, currentUsers.EDITOR)
+    await click('set-visibility')
+    dialog().vm.$emit('refused', refused)
+    await flushPromises()
+    expect(dialog().exists()).toBe(false)
+    expectOnlyRefusal()
+    wrapper.unmount()
+
+    await mountView(7, currentUsers.EDITOR)
+    await click('set-visibility')
+    const gone = new ApiError(404, { code: 'NOT_FOUND', message: 'x' })
+    dialog().vm.$emit('refused', gone)
+    await flushPromises()
+    expect(ui.handleApiError).toHaveBeenCalledWith(gone)
+    expect(ui.push).toHaveBeenCalledWith('/charts')
   })
 })

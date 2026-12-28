@@ -3,6 +3,8 @@
 // The slot is for what still works, or what to do instead.
 import { ElAlert } from 'element-plus'
 import { NOT_GRANTED_NOTICE } from '../../utils/datasourceAccess'
+
+withDefaults(defineProps<{ title?: string }>(), { title: NOT_GRANTED_NOTICE })
 </script>
 
 <template>
@@ -10,7 +12,7 @@ import { NOT_GRANTED_NOTICE } from '../../utils/datasourceAccess'
     type="warning"
     :closable="false"
     show-icon
-    :title="NOT_GRANTED_NOTICE"
+    :title="title"
     data-test="not-granted"
   >
     <slot />

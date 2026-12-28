@@ -2,7 +2,7 @@
 // (架构 §3.7, openapi.yaml `getReport`, `renderReport`, `ReportInvalidDetails`,
 // `ReportDataInvalidDetails`, `ReportTooLargeDetails`).
 // Report view errors are shown in place rather than via toasts / modal popups.
-import { fieldErrorMap, isApiError, type ApiError } from '../api/errors'
+import { ApiError, fieldErrorMap, isApiError } from '../api/errors'
 import type {
   ReportDataInvalidDetails,
   ReportInvalidDetails,
@@ -119,6 +119,12 @@ const NOT_VISIBLE_MESSAGE = '你没有权限查看这份报表。'
 /** The user may not see this report. `REPORT_NOT_PUBLISHED` only comes from an older backend. */
 export function isReportNotVisible(e: unknown): boolean {
   return isApiError(e) && (e.code === 'RESOURCE_NOT_VISIBLE' || e.code === 'REPORT_NOT_PUBLISHED')
+}
+
+/** For errors shown with the backend's own message: every kind of "not visible" becomes the same one. */
+export function maskNotVisible(e: unknown): unknown {
+  if (!isApiError(e) || !isReportNotVisible(e)) return e
+  return new ApiError(e.status, { code: 'RESOURCE_NOT_VISIBLE', message: NOT_VISIBLE_MESSAGE, requestId: e.requestId })
 }
 
 /**

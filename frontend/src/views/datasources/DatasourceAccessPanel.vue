@@ -28,13 +28,13 @@ import { useConflictReload } from '../../composables/useConflictReload'
 import { ACCESS_MODE_LABELS, ACCESS_SCOPE_NOTICE } from '../../utils/datasourceAccess'
 import { formatDateTime } from '../../utils/format'
 import { handleApiError, showErrorToast } from '../../utils/handleError'
+import { personName } from '../../utils/personName'
 import {
   byUsername,
   fetchAffectedEditors,
   fetchAllUsers,
   inactiveReason,
   MAX_GRANTS,
-  personName,
   personOfGrant,
   type AffectedEditors,
   type Person,

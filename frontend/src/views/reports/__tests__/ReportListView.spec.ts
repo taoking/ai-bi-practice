@@ -1,12 +1,12 @@
 // Report list page (#535; PRD US-70, US-97, AC-01):
-// pagination, search, sorting, visibility badge ("未发布" / "已发布"), role/owner actions, delete.
+// pagination, search, sorting, who can see each report, role/owner actions, delete.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { ApiError } from '../../../api/errors'
-import type { Role } from '../../../api/types'
+import type { ReportSummary, Role } from '../../../api/types'
+import VisibilityDialog from '../../../components/common/VisibilityDialog.vue'
 import { useAuthStore } from '../../../stores/auth'
-import { useUiStore } from '../../../stores/ui'
 import {
   otherEditorReportSummary,
   publishedReportSummary,
@@ -14,15 +14,12 @@ import {
   unpublishedReportSummary,
 } from '../../../test/fixtures/reports'
 import { currentUsers } from '../../../test/fixtures/users'
-import { NOT_GRANTED_NOTICE, REPORT_PUBLISH_NOTICE } from '../../../utils/datasourceAccess'
 import { formatDateTime } from '../../../utils/format'
 import ReportListView from '../ReportListView.vue'
 
 const api = vi.hoisted(() => ({
   listReports: vi.fn(),
   deleteReport: vi.fn(),
-  publishReport: vi.fn(),
-  unpublishReport: vi.fn(),
 }))
 vi.mock('../../../api/endpoints/reports', () => api)
 
@@ -52,7 +49,10 @@ async function mountView(role: Role = 'ADMIN'): Promise<VueWrapper> {
   const auth = useAuthStore()
   auth.user = { ...currentUsers[role] }
   auth.loaded = true
-  wrapper = mount(ReportListView, { global: { plugins: [pinia] }, attachTo: document.body })
+  wrapper = mount(ReportListView, {
+    global: { plugins: [pinia], stubs: { VisibilityDialog: true } },
+    attachTo: document.body,
+  })
   await flushPromises()
   return wrapper
 }
@@ -76,12 +76,12 @@ afterEach(() => {
 })
 
 describe('ReportListView (US-70, US-97)', () => {
-  it('renders columns, marks UNPUBLISHED as "未发布" and ALL_USERS as "已发布"', async () => {
+  it('renders columns, marks UNPUBLISHED as "未发布" and ALL_USERS as "所有人"', async () => {
     await mountView('ADMIN')
 
     expect(api.listReports).toHaveBeenCalledWith({ page: 1, size: 20 }, expect.any(AbortSignal))
     const headers = wrapper.findAll('.el-table__header th').map((th) => th.text())
-    expect(headers).toEqual(['名称', '状态', '说明', '所有者', '更新时间', '创建时间', '操作'])
+    expect(headers).toEqual(['名称', '可见范围', '说明', '所有者', '更新时间', '创建时间', '操作'])
 
     const unpublishedRow = row(unpublishedReportSummary.name)
     expect(unpublishedRow.get('[data-test="visibility"]').text()).toBe('未发布')
@@ -90,7 +90,7 @@ describe('ReportListView (US-70, US-97)', () => {
     expect(unpublishedRow.text()).toContain(formatDateTime(unpublishedReportSummary.updatedAt))
 
     const publishedRow = row(publishedReportSummary.name)
-    expect(publishedRow.get('[data-test="visibility"]').text()).toBe('已发布')
+    expect(publishedRow.get('[data-test="visibility"]').text()).toBe('所有人')
     expect(publishedRow.get('[data-test="description"]').text()).toBe('—')
   })
 
@@ -169,6 +169,19 @@ describe('ReportListView (US-70, US-97)', () => {
     expect(api.listReports).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['RESOURCE_NOT_VISIBLE', 'REPORT_NOT_PUBLISHED'] as const)(
+    'delete refused with %s: says only that it is not visible, and reads the list again', async (code) => {
+      api.deleteReport.mockRejectedValue(new ApiError(403, { code, message: '报表还没有发布', requestId: 'r-9' }))
+      await mountView('ADMIN')
+      await row(publishedReportSummary.name).get('[data-test="delete"]').trigger('click')
+      await flushPromises()
+      expect(ui.handleApiError.mock.calls[0][0]).toMatchObject({
+        code: 'RESOURCE_NOT_VISIBLE', message: '你没有权限查看这份报表。', requestId: 'r-9',
+      })
+      expect(api.listReports).toHaveBeenCalledTimes(2)
+    },
+  )
+
   it('does not call deleteReport when confirmation is cancelled', async () => {
     ui.confirm.mockRejectedValue('cancel')
     await mountView('ADMIN')
@@ -180,109 +193,56 @@ describe('ReportListView (US-70, US-97)', () => {
   })
 })
 
-describe('ReportListView: publish and unpublish (#566)', () => {
-  const click = async (name: string, action: 'publish' | 'unpublish') => {
-    await row(name).get(`[data-test="${action}"]`).trigger('click')
-    await flushPromises()
+describe('ReportListView: visibility (#643, US-98)', () => {
+  const has = (name: string) => row(name).find('[data-test="set-visibility"]').exists()
+  const label = (name: string) => row(name).get('[data-test="visibility"]').text()
+  const dialog = () => wrapper.findComponent(VisibilityDialog)
+  const own = unpublishedReportSummary.name
+  async function openDialog(name = own): Promise<void> {
+    await row(name).get('[data-test="set-visibility"]').trigger('click')
   }
-  const has = (name: string, action: string) => row(name).find(`[data-test="${action}"]`).exists()
 
-  it('offers the action that fits the visibility: ADMIN on all, EDITOR on own, VIEWER on none', async () => {
+  it('ADMIN can set it on all, EDITOR on own, VIEWER on none', async () => {
     await mountView('ADMIN')
-    expect([has(unpublishedReportSummary.name, 'publish'), has(unpublishedReportSummary.name, 'unpublish')]).toEqual([true, false])
-    expect([has(publishedReportSummary.name, 'publish'), has(publishedReportSummary.name, 'unpublish')]).toEqual([false, true])
-    expect(has(otherEditorReportSummary.name, 'publish')).toBe(true)
+    expect([own, publishedReportSummary.name, otherEditorReportSummary.name].map(has)).toEqual([true, true, true])
     wrapper.unmount()
-
     await mountView('EDITOR')
-    expect(has(unpublishedReportSummary.name, 'publish')).toBe(true)
-    expect(has(publishedReportSummary.name, 'unpublish')).toBe(false)
-    expect(has(otherEditorReportSummary.name, 'publish')).toBe(false)
+    expect([own, publishedReportSummary.name, otherEditorReportSummary.name].map(has)).toEqual([true, false, false])
     wrapper.unmount()
-
     await mountView('VIEWER')
-    expect(wrapper.find('[data-test="publish"], [data-test="unpublish"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="set-visibility"]').exists()).toBe(false)
   })
 
-  it('specific user access can be taken back but not widened', async () => {
-    api.listReports.mockResolvedValue({ ...reportPage, items: [{ ...unpublishedReportSummary, visibility: 'SPECIFIC_USERS' }] })
+  it('shows a number of people only when the backend sent one', async () => {
+    const items: ReportSummary[] = [
+      { ...unpublishedReportSummary, visibility: 'SPECIFIC_USERS', visibleUserCount: 2 },
+      { ...publishedReportSummary, visibility: 'SPECIFIC_USERS', visibleUserCount: 0 },
+      { ...otherEditorReportSummary, visibility: 'SPECIFIC_USERS' },
+    ]
+    api.listReports.mockResolvedValue({ ...reportPage, items })
     await mountView('ADMIN')
-    expect(has(unpublishedReportSummary.name, 'publish')).toBe(false)
-    expect(has(unpublishedReportSummary.name, 'unpublish')).toBe(true)
+    expect(items.map((r) => label(r.name))).toEqual(['指定 2 人', '仅自己', '指定可见'])
   })
 
-  it('publishing says first who will see what, sends the version, and updates the row before the list answers', async () => {
+  it('a saved change is in the row before the list answers', async () => {
     await mountView('EDITOR')
-    api.publishReport.mockResolvedValue({ ...unpublishedReportSummary, visibility: 'ALL_USERS', version: 4, parameters: [] })
+    await openDialog()
+    expect(dialog().props()).toMatchObject({ kind: 'REPORT', resource: { id: 21, name: own, ownerId: 2 } })
     api.listReports.mockReturnValue(new Promise(() => {}))
-    await click(unpublishedReportSummary.name, 'publish')
-    expect(ui.confirm.mock.calls[0][0]).toContain(REPORT_PUBLISH_NOTICE)
-    expect(REPORT_PUBLISH_NOTICE).toMatch(/所有登录用户.*包括没有数据源使用授权的人/)
-    expect(api.publishReport).toHaveBeenCalledExactlyOnceWith(unpublishedReportSummary.id, { version: 3 })
-    expect(ui.success).toHaveBeenCalledWith(`已发布「${unpublishedReportSummary.name}」`)
-    expect(api.listReports).toHaveBeenCalledTimes(2)
-    expect(row(unpublishedReportSummary.name).get('[data-test="visibility"]').text()).toBe('已发布')
-
-    api.unpublishReport.mockResolvedValue({ ...unpublishedReportSummary, version: 5, parameters: [] })
-    await click(unpublishedReportSummary.name, 'unpublish')
-    expect(ui.confirm.mock.calls[1][0]).toContain('只有所有者和管理员能看到')
-    expect(api.unpublishReport).toHaveBeenCalledExactlyOnceWith(unpublishedReportSummary.id, { version: 4 })
-  })
-
-  it('sends nothing when the confirmation is cancelled', async () => {
-    ui.confirm.mockRejectedValue('cancel')
-    await mountView('ADMIN')
-    await click(unpublishedReportSummary.name, 'publish')
-    await click(publishedReportSummary.name, 'unpublish')
-    expect(api.publishReport).not.toHaveBeenCalled()
-    expect(api.unpublishReport).not.toHaveBeenCalled()
-  })
-
-  it('explains a missing datasource grant in place, naming the report', async () => {
-    api.publishReport.mockRejectedValue(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: 'x' }))
-    await mountView('EDITOR')
-    await click(unpublishedReportSummary.name, 'publish')
-    const notice = wrapper.get('[data-test="publish-not-granted"]').text()
-    expect(notice).toContain(NOT_GRANTED_NOTICE)
-    expect(notice).toContain(unpublishedReportSummary.name)
-    expect(ui.handleApiError).not.toHaveBeenCalled()
-    expect(ui.success).not.toHaveBeenCalled()
-    expect(row(unpublishedReportSummary.name).get('[data-test="publish"]').attributes('disabled')).toBeUndefined()
-  })
-
-  it('409 goes to the conflict dialog, whose reload reads the list again; 404 and no longer visible reload at once', async () => {
-    const conflict = new ApiError(409, { code: 'VERSION_CONFLICT', message: 'x' })
-    api.publishReport.mockRejectedValueOnce(conflict)
-    await mountView('ADMIN')
-    await click(unpublishedReportSummary.name, 'publish')
-    expect(ui.handleApiError).toHaveBeenLastCalledWith(conflict)
-    expect(api.listReports).toHaveBeenCalledTimes(1)
-    useUiStore().openConflict(conflict)
-    await useUiStore().conflict?.reload()
-    expect(api.listReports).toHaveBeenCalledTimes(2)
-
-    api.publishReport.mockRejectedValueOnce(new ApiError(404, { code: 'NOT_FOUND', message: 'x' }))
-    await click(unpublishedReportSummary.name, 'publish')
-    expect(api.listReports).toHaveBeenCalledTimes(3)
-
-    api.publishReport.mockRejectedValueOnce(new ApiError(403, { code: 'RESOURCE_NOT_VISIBLE', message: 'x' }))
-    await click(unpublishedReportSummary.name, 'publish')
-    expect(api.listReports).toHaveBeenCalledTimes(4)
-  })
-
-  it('a failure after the page was left is still told, without the conflict dialog', async () => {
-    let fail!: (e: unknown) => void
-    api.unpublishReport.mockReturnValue(new Promise((_, reject) => (fail = reject)))
-    await mountView('ADMIN')
-    await click(publishedReportSummary.name, 'unpublish')
-    expect(row(publishedReportSummary.name).get('[data-test="unpublish"]').attributes('disabled')).toBeDefined()
-    wrapper.unmount()
-    fail(new ApiError(409, { code: 'VERSION_CONFLICT', message: '版本冲突', requestId: 'req-1' }))
+    dialog().vm.$emit('saved', { settings: { visibility: 'SPECIFIC_USERS', users: [], version: 4 }, previousVersion: 3 })
     await flushPromises()
-    expect(ui.handleApiError).not.toHaveBeenCalled()
-    expect(ui.showErrorToast).toHaveBeenCalledExactlyOnceWith({
-      message: `「${publishedReportSummary.name}」取消发布失败：版本冲突`,
-      requestId: 'req-1',
-    })
+    expect(dialog().exists()).toBe(false)
+    expect(label(own)).toBe('仅自己')
+    expect(api.listReports).toHaveBeenCalledTimes(2)
+  })
+
+  it('refused: closes, says why without the publication state, and reads the list again', async () => {
+    await mountView('ADMIN')
+    await openDialog()
+    dialog().vm.$emit('refused', new ApiError(403, { code: 'REPORT_NOT_PUBLISHED', message: '还没有发布' }))
+    await flushPromises()
+    expect(dialog().exists()).toBe(false)
+    expect(ui.handleApiError.mock.calls[0][0].message).toBe('你没有权限查看这份报表。')
+    expect(api.listReports).toHaveBeenCalledTimes(2)
   })
 })
