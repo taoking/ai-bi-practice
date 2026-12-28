@@ -5,6 +5,7 @@ import {
   disableUser,
   enableUser,
   getUser,
+  listSelectableUsers,
   listUsers,
   resetUserPassword,
   updateUser,
@@ -53,6 +54,15 @@ describe('users endpoints (contract paths)', () => {
     expect(call().url).toBe('/api/users?page=2&size=10&sort=username%2Casc&q=ad')
     expect(call().method).toBe('GET')
     expect(fetchMock.mock.calls[0][1]?.signal).toBe(controller.signal)
+  })
+
+  it('listSelectableUsers asks /api/users/options, with the signal', async () => {
+    const page = { items: [], page: 1, size: 50, total: 0 }
+    fetchMock.mockResolvedValue(json(200, page))
+    const { signal } = new AbortController()
+    expect(await listSelectableUsers({ page: 1, size: 50, q: '张' }, signal)).toEqual(page)
+    expect(call()).toMatchObject({ url: `/api/users/options?page=1&size=50&q=${encodeURIComponent('张')}`, method: 'GET' })
+    expect(fetchMock.mock.calls[0][1]?.signal).toBe(signal)
   })
 
   it('createUser posts the body with the CSRF header', async () => {

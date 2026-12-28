@@ -153,20 +153,23 @@ describe('ReferencesDialog (US-72)', () => {
     expect(router.currentRoute.value.fullPath).toBe('/charts/7')
   })
 
-  it('renders inaccessible references as plain text without navigation', async () => {
+  it.each([
+    ['CHART', '图表'], ['DASHBOARD', '仪表盘'], ['REPORT', '报表'],
+  ] as const)('renders an inaccessible %s as plain text without navigation', async (type, label) => {
     await mountDialog()
     useUiStore().openReferences({
       title: '无法删除',
-      summary: '「订单」被 1 个报表引用，不能删除。',
+      summary: `「订单」被 1 个${label}引用，不能删除。`,
       references: [
-        { type: 'REPORT', id: 21, name: '（无权查看的报表）', ownerId: 9, ownerName: '其他编辑者', accessible: false },
+        { type, id: 21, name: `（无权查看的${label}）`, ownerId: 9, ownerName: '其他编辑者', accessible: false },
       ],
       total: 1,
     })
     await flushPromises()
 
     expect(document.querySelector('[data-test="reference-link"]')).toBeNull()
-    expect(document.querySelector('[data-test="reference-masked"]')?.textContent?.trim()).toBe('（无权查看的报表）')
+    expect(document.querySelector('[data-test="reference-masked"]')?.textContent?.trim()).toBe(`（无权查看的${label}）`)
+    expect(document.querySelector('[data-test="reference-type"]')?.textContent?.trim()).toBe(label)
     expect(document.querySelector('[data-test="reference-owner"]')?.textContent?.trim()).toBe('其他编辑者')
   })
 

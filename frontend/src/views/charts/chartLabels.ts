@@ -6,6 +6,7 @@ import { chartTypes } from '../../charts/index'
 import { useUiStore } from '../../stores/ui'
 import { handleApiError } from '../../utils/handleError'
 import { extractResourceInUse } from '../../utils/references'
+import { isResourceNotVisible } from '../../utils/visibility'
 
 /** Display label of a chart type from the registry (US-41); falls back to the code if unregistered. */
 export function chartTypeLabel(type: ChartType): string {
@@ -36,7 +37,7 @@ export function confirmDeleteChart(name: string): Promise<boolean> {
  * Explains why deleting a chart failed.
  * - 409 `RESOURCE_IN_USE` (referenced by dashboards, US-72): opens the shared references dialog
  *   with clickable items (or a fallback notice when no list was returned).
- * - 404 `NOT_FOUND`: returns `'gone'` so the caller can refresh or leave.
+ * - 404 `NOT_FOUND`, or not visible any more: returns `'gone'` so the caller can refresh or leave.
  */
 export function explainChartDeleteError(name: string, e: unknown): 'in-use' | 'gone' | 'other' {
   if (isApiError(e) && e.code === 'RESOURCE_IN_USE') {
@@ -55,5 +56,5 @@ export function explainChartDeleteError(name: string, e: unknown): 'in-use' | 'g
     return 'in-use'
   }
   handleApiError(e)
-  return isApiError(e) && e.code === 'NOT_FOUND' ? 'gone' : 'other'
+  return isResourceNotVisible(e) || (isApiError(e) && e.code === 'NOT_FOUND') ? 'gone' : 'other'
 }

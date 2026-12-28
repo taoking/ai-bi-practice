@@ -33,6 +33,7 @@ export type Action =
   | 'chart.viewSqlOfSqlDataset' // same, when the chart is on a SQL dataset (US-33)
   | 'chart.edit' // (owner rule)
   | 'chart.delete' // (owner rule)
+  | 'chart.visibility' // read and change who may see it (owner rule, US-98)
   | 'dashboard.view' // list, view, data with filter values, filter candidates
   | 'dashboard.create'
   | 'dashboard.edit' // incl. layout and filter config (owner rule)
@@ -41,7 +42,7 @@ export type Action =
   | 'report.create' // create, preview (US-96)
   | 'report.edit' // read template, update (owner rule, US-96)
   | 'report.delete' // (owner rule, US-96)
-  | 'report.publish' // publish, unpublish (owner rule, US-97)
+  | 'report.visibility' // read and change who may see it, publishing included (owner rule, US-97, US-98)
   | 'audit.view' // audit log list (US-93)
 
 interface Rule {
@@ -70,6 +71,7 @@ const RULES: Record<Action, Rule> = {
   'chart.viewSqlOfSqlDataset': { roles: ADMIN_ONLY },
   'chart.edit': { roles: WRITERS, ownerOnlyForEditor: true },
   'chart.delete': { roles: WRITERS, ownerOnlyForEditor: true },
+  'chart.visibility': { roles: WRITERS, ownerOnlyForEditor: true },
   'dashboard.view': { roles: ALL },
   'dashboard.create': { roles: WRITERS },
   'dashboard.edit': { roles: WRITERS, ownerOnlyForEditor: true },
@@ -78,7 +80,7 @@ const RULES: Record<Action, Rule> = {
   'report.create': { roles: WRITERS },
   'report.edit': { roles: WRITERS, ownerOnlyForEditor: true },
   'report.delete': { roles: WRITERS, ownerOnlyForEditor: true },
-  'report.publish': { roles: WRITERS, ownerOnlyForEditor: true },
+  'report.visibility': { roles: WRITERS, ownerOnlyForEditor: true },
   'audit.view': { roles: ADMIN_ONLY },
 }
 

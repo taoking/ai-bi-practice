@@ -86,7 +86,7 @@ describe('PublishedContent', () => {
     const w = await mountContent()
     expect(mocks.listReports).toHaveBeenCalledExactlyOnceWith({ page: 1, size: 10, datasourceId: 7 }, expect.any(AbortSignal))
     const status = (id: number) => w.get(`[data-test="report-visibility-${id}"]`).text()
-    expect(status(publishedReportSummary.id)).toBe('已发布')
+    expect(status(publishedReportSummary.id)).toBe('所有人')
     expect(status(unpublishedReportSummary.id)).toBe('未发布')
     expect(w.get('[data-test="published-reports"]').text()).toContain(unpublishedReportSummary.ownerName)
 

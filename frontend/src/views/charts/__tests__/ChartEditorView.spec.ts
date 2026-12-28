@@ -9,6 +9,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ElSelect } from 'element-plus'
 import { ApiError } from '../../../api/errors'
 import type { ChartPreviewRequest, CurrentUser, QueryResult } from '../../../api/types'
+import VisibilityDialog from '../../../components/common/VisibilityDialog.vue'
 import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
 import { savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
@@ -98,7 +99,11 @@ async function mountEditor(
   user: CurrentUser = currentUsers.EDITOR,
 ): Promise<VueWrapper> {
   setUser(user)
-  wrapper = mount(ChartEditorView, { props, attachTo: document.body })
+  wrapper = mount(ChartEditorView, {
+    props,
+    global: { stubs: { VisibilityDialog: true } },
+    attachTo: document.body,
+  })
   await flushPromises()
   return wrapper
 }
@@ -865,5 +870,88 @@ describe('no usage grant for the datasource (US-95)', () => {
     api.getChart.mockResolvedValue(savedTableChart)
     await mountEditor({ chartId: 8 })
     expect(wrapper.find('[data-test="publish-notice"]').exists()).toBe(false)
+  })
+})
+
+describe('visibility (#643, US-98)', () => {
+  const dialog = () => wrapper.findComponent(VisibilityDialog)
+  const button = () => wrapper.find('[data-test="set-visibility"]')
+  const rename = (name: string) => wrapper.get('input[data-test="chart-name-input"]').setValue(name)
+  async function click(test: string): Promise<void> {
+    await wrapper.get(`[data-test="${test}"]`).trigger('click')
+    await flushPromises()
+  }
+
+  it('is for a saved chart, and for ADMIN and the EDITOR who owns it', async () => {
+    await mountEditor({ datasetId: 1 })
+    expect(button().exists()).toBe(false)
+    wrapper.unmount()
+    await mountEditor({ chartId: 7 })
+    expect(button().exists()).toBe(true)
+    wrapper.unmount()
+    await mountEditor({ chartId: 7 }, { ...currentUsers.EDITOR, id: 99 })
+    expect(button().exists()).toBe(false)
+  })
+
+  it('a change keeps the draft, and the next save sends the new version', async () => {
+    await mountEditor({ chartId: 7 })
+    await rename('改过的名称')
+    await click('set-visibility')
+    dialog().vm.$emit('saved', { settings: { visibility: 'SPECIFIC_USERS', users: [{}], version: 4 }, previousVersion: 3 })
+    await flushPromises()
+    expect(dialog().exists()).toBe(false)
+    expect(wrapper.get('[data-test="visibility"]').text()).toBe('指定 1 人')
+    await click('save')
+    expect(api.updateChart).toHaveBeenLastCalledWith(7, expect.objectContaining({ name: '改过的名称', version: 4 }))
+  })
+
+  it('somebody saved the chart before the change: the next save conflicts instead of overwriting that', async () => {
+    await mountEditor({ chartId: 7 })
+    await click('set-visibility')
+    dialog().vm.$emit('saved', { settings: { visibility: 'ALL_USERS', users: [], version: 6 }, previousVersion: 5 })
+    await flushPromises()
+    await click('save')
+    expect(api.updateChart).toHaveBeenLastCalledWith(7, expect.objectContaining({ version: 3 }))
+  })
+
+  it('cannot be opened while a save is under way', async () => {
+    let finish!: (chart: typeof savedBarChart) => void
+    api.updateChart.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    await mountEditor({ chartId: 7 })
+    await click('save')
+    expect(api.updateChart).toHaveBeenCalledOnce()
+    expect(button().attributes('disabled')).toBeDefined()
+    finish({ ...savedBarChart, version: 4 })
+    await flushPromises()
+    expect(button().attributes('disabled')).toBeUndefined()
+  })
+
+  it('without a datasource grant the owner can still open it, to narrow the range', async () => {
+    api.getDataset.mockRejectedValue(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: 'x' }))
+    await mountEditor({ chartId: 7 })
+    expect(wrapper.get('[data-test="not-granted"]').text()).toContain(NOT_GRANTED_NOTICE)
+    expect(button().attributes('disabled')).toBeUndefined()
+  })
+
+  it('refused: said, and the draft stays', async () => {
+    const refused = new ApiError(403, { code: 'RESOURCE_NOT_VISIBLE', message: 'x' })
+    await mountEditor({ chartId: 7 })
+    await rename('草稿')
+    await click('set-visibility')
+    dialog().vm.$emit('refused', refused)
+    await flushPromises()
+    expect(ui.handleApiError).toHaveBeenCalledWith(refused)
+    expect(wrapper.get<HTMLInputElement>('input[data-test="chart-name-input"]').element.value).toBe('草稿')
+  })
+
+  it('a chart that is not visible says so in place, with a way back', async () => {
+    api.getChart.mockRejectedValue(new ApiError(403, { code: 'RESOURCE_NOT_VISIBLE', message: '你没有权限查看这张图表' }))
+    await mountEditor({ chartId: 7 })
+    expect(wrapper.get('[data-test="not-visible"]').text()).toContain('无权查看此图表')
+    expect(wrapper.get('.chart-editor__title').text()).toBe('编辑图表')
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(ui.replace).not.toHaveBeenCalled()
+    await click('not-visible-back')
+    expect(ui.push).toHaveBeenCalledWith('/charts')
   })
 })

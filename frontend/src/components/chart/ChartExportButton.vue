@@ -3,9 +3,10 @@ import { onBeforeUnmount, shallowRef } from 'vue'
 import { ElButton } from 'element-plus'
 import { exportChart } from '../../api/endpoints/charts'
 import { exportDashboardChart } from '../../api/endpoints/dashboards'
-import { isAbortError, isApiError } from '../../api/errors'
+import { isAbortError, isApiError, type ApiError } from '../../api/errors'
 import type { DashboardChartDataRequest, Id } from '../../api/types'
 import { saveBlob, toSafeFilename } from '../../utils/download'
+import { isResourceNotVisible } from '../../utils/visibility'
 import ErrorNotice from '../common/ErrorNotice.vue'
 
 const props = defineProps<{
@@ -13,6 +14,9 @@ const props = defineProps<{
   dashboardId?: Id
   request?: DashboardChartDataRequest
 }>()
+
+/** The user may not see the chart any more; the error is shown here as well, in case nobody listens. */
+const emit = defineEmits<{ 'not-visible': [error: ApiError] }>()
 
 const pending = shallowRef<AbortController | null>(null)
 const error = shallowRef<{ message: string; requestId?: string } | null>(null)
@@ -34,6 +38,7 @@ async function download(): Promise<void> {
     if (controller.signal.aborted || isAbortError(e)) return
     if (isApiError(e)) {
       if (e.code !== 'UNAUTHENTICATED') error.value = { message: `导出失败：${e.message}`, requestId: e.requestId }
+      if (isResourceNotVisible(e)) emit('not-visible', e)
     } else {
       error.value = { message: '导出失败，请重试' }
     }

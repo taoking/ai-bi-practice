@@ -1,6 +1,6 @@
 // /api/reports/* (openapi.yaml tag `reports`, PRD US-96, US-97). One function per operation.
 // list, get, render, export, listReportParameterValues: all roles (unpublished visibility and datasource grants enforced by backend);
-// create, preview: ADMIN & EDITOR; getTemplate, update, delete, publish, unpublish: owner or ADMIN (PRD §1).
+// create, preview: ADMIN & EDITOR; getTemplate, update, delete, publish, unpublish, visibility: owner or ADMIN (PRD §1).
 import { request, requestFile, type FileResponse } from '../http'
 import { XLSX_MEDIA_TYPE } from '../xlsx'
 import type { PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
@@ -101,4 +101,20 @@ export function listReportParameterValues(
     `/reports/${id}/parameters/${encodeURIComponent(parameterId)}/values`,
     { query, signal },
   )
+}
+
+/** GET /api/reports/{id}/visibility (operationId `getReportVisibility`): with the whole list, in effect or not (US-98). */
+export function getReportVisibility(
+  id: ReportId,
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'getReportVisibility'>> {
+  return request<SuccessResponse<'getReportVisibility'>>('GET', `/reports/${id}/visibility`, { signal })
+}
+
+/** PUT /api/reports/{id}/visibility (operationId `updateReportVisibility`): replaces mode and list; shares `version` with the report. */
+export function updateReportVisibility(
+  id: ReportId,
+  body: RequestBody<'updateReportVisibility'>,
+): Promise<SuccessResponse<'updateReportVisibility'>> {
+  return request<SuccessResponse<'updateReportVisibility'>>('PUT', `/reports/${id}/visibility`, { body })
 }

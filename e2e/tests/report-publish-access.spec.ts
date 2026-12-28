@@ -510,7 +510,7 @@ test.describe('报表 Sprint 2：发布与每个出口的权限 (#564)', () => {
       const section = page.locator('[data-test="published-reports"]')
       await expect(section.locator(`[data-test="published-report-${f.report.id}"]`)).toHaveText(f.report.name)
       await expect(section.locator(`[data-test="report-visibility-${f.report.id}"]`)).toHaveText('未发布')
-      await expect(section.locator(`[data-test="report-visibility-${plain.id}"]`)).toHaveText('已发布')
+      await expect(section.locator(`[data-test="report-visibility-${plain.id}"]`)).toHaveText('所有人')
       await section.locator(`[data-test="published-report-${plain.id}"]`).click()
       await expect(page).toHaveURL(new RegExp(`/reports/${plain.id}$`))
     } finally {

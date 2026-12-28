@@ -52,6 +52,7 @@ describe('can(): PRD §1 matrix', () => {
     // 图表
     'chart.create': [Y, Y, Y, N],
     'chart.edit': [Y, Y, N, N],
+    'chart.visibility': [Y, Y, N, N],
     'chart.delete': [Y, Y, N, N],
     'chart.preview': [Y, Y, Y, N],
     // 查看图表生成的 SQL：EDITOR 不论图表是谁的，但只限单表数据集
@@ -67,7 +68,7 @@ describe('can(): PRD §1 matrix', () => {
     'report.create': [Y, Y, Y, N],
     'report.edit': [Y, Y, N, N],
     'report.delete': [Y, Y, N, N],
-    'report.publish': [Y, Y, N, N],
+    'report.visibility': [Y, Y, N, N],
     'report.view': [Y, Y, Y, Y],
     // 审计日志：查看
     'audit.view': [Y, N, N, N],

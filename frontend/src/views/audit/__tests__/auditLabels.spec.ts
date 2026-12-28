@@ -178,10 +178,10 @@ describe('detailRows', () => {
         { visibilityFrom: 'UNPUBLISHED', visibilityTo: 'ALL_USERS', datasetIds: [1, 2] },
         'REPORT_PUBLISHED',
       ),
-    ).toEqual(['原可见范围: 未发布', '新可见范围: 已发布', '涉及的数据集 ID: 1、2'])
+    ).toEqual(['原可见范围: 未发布', '新可见范围: 所有人', '涉及的数据集 ID: 1、2'])
     expect(
       texts({ visibilityFrom: 'ALL_USERS', visibilityTo: 'UNPUBLISHED' }, 'REPORT_UNPUBLISHED'),
-    ).toEqual(['原可见范围: 已发布', '新可见范围: 未发布'])
+    ).toEqual(['原可见范围: 所有人', '新可见范围: 未发布'])
     expect(
       texts(
         {
@@ -207,13 +207,13 @@ describe('detailRows', () => {
     expect(texts({ fileBytes: 2 * 1024 * 1024 }, 'REPORT_EXPORTED')).toEqual(['文件大小: 2.0 MB'])
     expect(texts({ fileBytes: -1, visibilityTo: 'SPECIFIC_USERS' })).toEqual([
       '文件大小: -1',
-      '新可见范围: 指定用户可见',
+      '新可见范围: 指定可见',
     ])
   })
 
   it('shows the scope before and after a visibility change', () => {
     expect(texts({ visibilityFrom: 'ALL_USERS', visibilityTo: 'SPECIFIC_USERS' }, 'CHART_VISIBILITY_CHANGED'))
-      .toEqual(['原可见范围: 所有人可见', '新可见范围: 指定用户可见'])
+      .toEqual(['原可见范围: 所有人', '新可见范围: 指定可见'])
   })
 
   it('labels chart export counts, file and effective dashboard conditions separately from purge counts', () => {

@@ -8,6 +8,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ElSelect, ElTable } from 'element-plus'
 import { ApiError } from '../../../api/errors'
 import type { CurrentUser } from '../../../api/types'
+import VisibilityDialog from '../../../components/common/VisibilityDialog.vue'
 import { SEARCH_DEBOUNCE_MS } from '../../../composables/useList'
 import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
@@ -48,7 +49,7 @@ async function mountList(user: CurrentUser = currentUsers.EDITOR): Promise<VueWr
   const auth = useAuthStore()
   auth.user = user
   auth.loaded = true
-  wrapper = mount(ChartListView, { attachTo: document.body })
+  wrapper = mount(ChartListView, { global: { stubs: { VisibilityDialog: true } }, attachTo: document.body })
   await flushPromises()
   return wrapper
 }
@@ -231,5 +232,62 @@ describe('ChartListView (US-51, US-70, AC-01)', () => {
       references: [],
     })
     expect(useUiStore().references?.summary).toContain('仍被仪表盘引用')
+  })
+})
+
+describe('ChartListView: visibility (#643, US-98)', () => {
+  const labels = () => wrapper.findAll('[data-test="visibility"]').map((n) => n.text())
+  const has = (id: number) => wrapper.find(`[data-test="actions-${id}"] [data-test="set-visibility"]`).exists()
+  const dialog = () => wrapper.findComponent(VisibilityDialog)
+
+  it('ADMIN can set it on all, EDITOR on own, VIEWER on none', async () => {
+    await mountList(currentUsers.ADMIN)
+    expect([has(7), has(8)]).toEqual([true, true])
+    wrapper.unmount()
+    await mountList(currentUsers.EDITOR)
+    expect([has(7), has(8)]).toEqual([true, false])
+    wrapper.unmount()
+    await mountList(currentUsers.VIEWER)
+    expect([has(7), has(8)]).toEqual([false, false])
+  })
+
+  it('shows a number of people only when the backend sent one', async () => {
+    api.listCharts.mockResolvedValue({ ...chartPage, total: 4, items: [
+      chartPage.items[0],
+      { ...chartPage.items[1], id: 9, visibility: 'SPECIFIC_USERS', visibleUserCount: 2 },
+      { ...chartPage.items[1], id: 10, visibility: 'SPECIFIC_USERS', visibleUserCount: 0 },
+      { ...chartPage.items[1], id: 11, visibility: 'SPECIFIC_USERS' },
+    ] })
+    await mountList()
+    expect(labels()).toEqual(['所有人', '指定 2 人', '仅自己', '指定可见'])
+  })
+
+  it('a saved change is in the row before the list answers', async () => {
+    await mountList()
+    await wrapper.get('[data-test="actions-7"] [data-test="set-visibility"]').trigger('click')
+    expect(dialog().props()).toMatchObject({ kind: 'CHART', resource: { id: 7, ownerId: 2 } })
+    api.listCharts.mockReturnValue(new Promise(() => {}))
+    dialog().vm.$emit('saved', { settings: { visibility: 'SPECIFIC_USERS', users: [{}], version: 4 }, previousVersion: 3 })
+    await flushPromises()
+    expect(dialog().exists()).toBe(false)
+    expect(labels()).toEqual(['所有人', '指定 1 人'])
+    expect(api.listCharts).toHaveBeenCalledTimes(2)
+  })
+
+  it('refused, or a delete refused as not visible: says so and reads the list again', async () => {
+    const refused = new ApiError(403, { code: 'RESOURCE_NOT_VISIBLE', message: 'x' })
+    await mountList()
+    await wrapper.get('[data-test="actions-7"] [data-test="set-visibility"]').trigger('click')
+    dialog().vm.$emit('refused', refused)
+    await flushPromises()
+    expect(dialog().exists()).toBe(false)
+    expect(ui.handleApiError).toHaveBeenLastCalledWith(refused)
+    expect(api.listCharts).toHaveBeenCalledTimes(2)
+
+    api.deleteChart.mockRejectedValueOnce(refused)
+    await wrapper.get('[data-test="actions-7"] [data-test="delete"]').trigger('click')
+    await flushPromises()
+    expect(ui.handleApiError).toHaveBeenCalledTimes(2)
+    expect(api.listCharts).toHaveBeenCalledTimes(3)
   })
 })

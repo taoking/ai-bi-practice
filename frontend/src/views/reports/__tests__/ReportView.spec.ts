@@ -8,7 +8,6 @@ import { createPinia, setActivePinia } from 'pinia'
 import { ApiError } from '../../../api/errors'
 import type { CurrentUser, Report, ReportParameterSummary } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
-import { useUiStore } from '../../../stores/ui'
 import {
   publishedReportDetail,
   reportResultWithNotices,
@@ -16,8 +15,9 @@ import {
   unpublishedReportDetail,
 } from '../../../test/fixtures/reports'
 import { currentUsers } from '../../../test/fixtures/users'
-import { NOT_GRANTED_NOTICE, REPORT_PUBLISH_NOTICE } from '../../../utils/datasourceAccess'
+import { NOT_GRANTED_NOTICE } from '../../../utils/datasourceAccess'
 import { formatDateTimeSeconds } from '../../../utils/format'
+import VisibilityDialog from '../../../components/common/VisibilityDialog.vue'
 import ReportParameterBar from '../../../report/ReportParameterBar.vue'
 import ReportView from '../ReportView.vue'
 
@@ -27,8 +27,6 @@ const api = vi.hoisted(() => ({
   listReportParameterValues: vi.fn(),
   deleteReport: vi.fn(),
   exportReport: vi.fn(),
-  publishReport: vi.fn(),
-  unpublishReport: vi.fn(),
 }))
 vi.mock('../../../api/endpoints/reports', () => api)
 
@@ -61,7 +59,11 @@ async function mountView(reportId = 21, user: CurrentUser = currentUsers.EDITOR)
   const auth = useAuthStore()
   auth.user = user
   auth.loaded = true
-  wrapper = mount(ReportView, { props: { reportId }, attachTo: document.body })
+  wrapper = mount(ReportView, {
+    props: { reportId },
+    global: { stubs: { VisibilityDialog: true } },
+    attachTo: document.body,
+  })
   await flushPromises()
   return wrapper
 }
@@ -103,11 +105,11 @@ describe('ReportView: normal display, refresh and notices (US-97)', () => {
     expect(ui.push).toHaveBeenLastCalledWith('/reports/21/edit')
   })
 
-  it('VIEWER viewing a published report sees "已发布" and no edit or delete button', async () => {
+  it('VIEWER viewing a published report sees "所有人" and no edit or delete button', async () => {
     api.getReport.mockResolvedValue(publishedReportDetail)
     await mountView(22, currentUsers.VIEWER)
 
-    expect(wrapper.get('[data-test="visibility"]').text()).toBe('已发布')
+    expect(wrapper.get('[data-test="visibility"]').text()).toBe('所有人')
     expect(wrapper.find('[data-test="description"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="edit"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="delete"]').exists()).toBe(false)
@@ -461,7 +463,7 @@ describe('ReportView: in-place error handling without toasts (架构 §3.7)', ()
 
       api.getReport.mockResolvedValueOnce(publishedReportDetail)
       await mountView(22, currentUsers.VIEWER)
-      expect(wrapper.get('[data-test="visibility"]').text()).toBe('已发布')
+      expect(wrapper.get('[data-test="visibility"]').text()).toBe('所有人')
       api.renderReport.mockRejectedValueOnce(err)
       await wrapper.get('[data-test="refresh"]').trigger('click')
       await flushPromises()
@@ -776,6 +778,17 @@ describe('ReportView: parameters (#565)', () => {
     expect(api.listReportParameterValues).toHaveBeenLastCalledWith(23, 'p-region', {}, expect.any(AbortSignal))
   })
 
+  it('candidates refused because the report is not visible any more: the whole page changes', async () => {
+    api.getReport.mockResolvedValue(withParameters(REGION))
+    api.listReportParameterValues.mockRejectedValue(new ApiError(403, { code: 'REPORT_NOT_PUBLISHED', message: '还没有发布' }))
+    await mountView(22, currentUsers.VIEWER)
+    bar().getComponent({ name: 'ElSelect' }).vm.$emit('visible-change', true)
+    await flushPromises()
+    expect(wrapper.get('[data-test="meta-error"]').attributes('data-error-kind')).toBe('not-visible')
+    expect(wrapper.find('[data-test="visibility"]').exists()).toBe(false)
+    expect(document.body.textContent).not.toContain('发布')
+  })
+
   it('hides the bar when the user cannot get a result at all', async () => {
     api.getReport.mockResolvedValue(withParameters(REGION))
     api.renderReport.mockRejectedValue(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: '没有授权' }))
@@ -784,108 +797,103 @@ describe('ReportView: parameters (#565)', () => {
   })
 })
 
-describe('ReportView: publish and unpublish (#566)', () => {
-  const conflict = new ApiError(409, { code: 'VERSION_CONFLICT', message: 'x' })
-  const button = (action: string) => wrapper.find(`[data-test="${action}"]`)
-  async function click(action: string): Promise<void> {
-    await wrapper.get(`[data-test="${action}"]`).trigger('click')
-    await flushPromises()
-  }
+describe('ReportView: visibility (#643, US-98)', () => {
+  const button = () => wrapper.find('[data-test="set-visibility"]')
+  const dialog = () => wrapper.findComponent(VisibilityDialog)
+  const label = () => wrapper.get('[data-test="visibility"]').text()
+  const saved = (visibility: string, users: unknown[], version: number) =>
+    ({ settings: { visibility, users, version }, previousVersion: version - 1 })
 
-  it.each<[string, Report, CurrentUser, string | null]>([
-    ['owner, unpublished', unpublishedReportDetail, currentUsers.EDITOR, 'publish'],
-    ['ADMIN, published', publishedReportDetail, currentUsers.ADMIN, 'unpublish'],
-    ['other EDITOR', publishedReportDetail, currentUsers.EDITOR, null],
-    ['VIEWER', publishedReportDetail, currentUsers.VIEWER, null],
-    ['VIEWER who used to own it', { ...publishedReportDetail, ownerId: currentUsers.VIEWER.id }, currentUsers.VIEWER, null],
-  ])('%s', async (_, detail, user, action) => {
+  it.each<[string, Report, CurrentUser, boolean]>([
+    ['owner', unpublishedReportDetail, currentUsers.EDITOR, true],
+    ['ADMIN', publishedReportDetail, currentUsers.ADMIN, true],
+    ['other EDITOR', publishedReportDetail, currentUsers.EDITOR, false],
+    ['VIEWER', publishedReportDetail, currentUsers.VIEWER, false],
+    ['VIEWER who used to own it', { ...publishedReportDetail, ownerId: currentUsers.VIEWER.id }, currentUsers.VIEWER, false],
+  ])('%s', async (_, detail, user, offered) => {
     api.getReport.mockResolvedValue(detail)
     await mountView(detail.id, user)
-    expect(['publish', 'unpublish'].filter((a) => button(a).exists())).toEqual(action ? [action] : [])
+    expect(button().exists()).toBe(offered)
   })
 
-  it('publishes after the notice, then unpublishes with the new version; the result stays', async () => {
+  it('a saved change shows at once; the result stays', async () => {
     await mountView()
-    api.publishReport.mockResolvedValue({ ...unpublishedReportDetail, visibility: 'ALL_USERS', version: 4 })
-    await click('publish')
-    expect(ui.confirm.mock.calls[0][0]).toContain(REPORT_PUBLISH_NOTICE)
-    expect(api.publishReport).toHaveBeenCalledExactlyOnceWith(21, { version: 3 })
-    expect(wrapper.get('[data-test="visibility"]').text()).toBe('已发布')
+    await button().trigger('click')
+    expect(dialog().props()).toMatchObject({ kind: 'REPORT', resource: { id: 21, ownerId: 2 } })
+    dialog().vm.$emit('saved', saved('ALL_USERS', [], 4))
+    await flushPromises()
+    expect(dialog().exists()).toBe(false)
+    expect(label()).toBe('所有人')
+    await button().trigger('click')
+    dialog().vm.$emit('saved', saved('SPECIFIC_USERS', [{}, {}], 5))
+    await flushPromises()
+    expect(label()).toBe('指定 2 人')
     expect(api.renderReport).toHaveBeenCalledTimes(1)
+    expect(api.getReport).toHaveBeenCalledTimes(1)
     expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(true)
-
-    api.unpublishReport.mockResolvedValue({ ...unpublishedReportDetail, version: 5 })
-    await click('unpublish')
-    expect(ui.confirm).toHaveBeenCalledTimes(2)
-    expect(api.unpublishReport).toHaveBeenCalledExactlyOnceWith(21, { version: 4 })
-    expect(wrapper.get('[data-test="visibility"]').text()).toBe('未发布')
   })
 
-  it('sends nothing when cancelled', async () => {
-    ui.confirm.mockRejectedValue('cancel')
+  it.each(['RESOURCE_NOT_VISIBLE', 'REPORT_NOT_PUBLISHED'] as const)('refused with %s: the whole page changes', async (code) => {
     await mountView()
-    await click('publish')
-    expect(api.publishReport).not.toHaveBeenCalled()
-  })
-
-  it('403 without a datasource grant is explained in place; unpublishing stays possible', async () => {
-    api.publishReport.mockRejectedValue(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: 'x' }))
-    await mountView()
-    await click('publish')
-    expect(wrapper.get('[data-test="publish-not-granted"]').text()).toContain(NOT_GRANTED_NOTICE)
+    await button().trigger('click')
+    dialog().vm.$emit('refused', new ApiError(403, { code, message: '还没有发布' }))
+    await flushPromises()
+    expect(dialog().exists()).toBe(false)
+    expect(wrapper.get('[data-test="meta-error"]').attributes('data-error-kind')).toBe('not-visible')
     expect(ui.handleApiError).not.toHaveBeenCalled()
-    expect(button('publish').attributes('disabled')).toBeUndefined()
-    wrapper.unmount()
-
-    // The grant was revoked after publishing: the owner still gets the button.
-    api.getReport.mockResolvedValue({ ...unpublishedReportDetail, visibility: 'ALL_USERS' })
-    await mountView()
-    expect(button('unpublish').exists()).toBe(true)
   })
 
-  it('409 goes to the conflict dialog and its reload reads this report again', async () => {
-    api.publishReport.mockRejectedValue(conflict)
+  it('refused for another reason: said, and the report is read again', async () => {
+    const err = new ApiError(404, { code: 'NOT_FOUND', message: 'x' })
     await mountView()
-    await click('publish')
-    expect(ui.handleApiError).toHaveBeenCalledWith(conflict)
-    useUiStore().openConflict(conflict)
-    await useUiStore().conflict?.reload()
-    expect(api.getReport).toHaveBeenCalledTimes(2)
-  })
-
-  it.each([
-    [404, 'NOT_FOUND', 'not-found'],
-    [403, 'RESOURCE_NOT_VISIBLE', 'not-visible'],
-    [403, 'REPORT_NOT_PUBLISHED', 'not-visible'],
-  ] as const)('%s %s: what is shown is outdated, so the report is read again', async (status, code, kind) => {
-    const err = new ApiError(status, { code, message: 'x' })
-    await mountView()
-    api.publishReport.mockRejectedValue(err)
+    await button().trigger('click')
     api.getReport.mockRejectedValue(err)
-    await click('publish')
+    dialog().vm.$emit('refused', err)
+    await flushPromises()
     expect(ui.handleApiError).toHaveBeenCalledWith(err)
-    expect(api.getReport).toHaveBeenCalledTimes(2)
-    expect(wrapper.get('[data-test="meta-error"]').attributes('data-error-kind')).toBe(kind)
-    expect(button('publish').exists()).toBe(false)
+    expect(wrapper.get('[data-test="meta-error"]').attributes('data-error-kind')).toBe('not-found')
   })
 
-  it('an answer for the report that was left changes nothing on the next one; a failure is a toast', async () => {
-    let fail!: (e: unknown) => void
-    api.publishReport.mockReturnValue(new Promise((_, reject) => (fail = reject)))
+  it('closes the dialog when another report is opened', async () => {
     await mountView()
-    await click('publish')
-    expect(button('publish').attributes('disabled')).toBeDefined()
-    expect(button('delete').attributes('disabled')).toBeDefined()
+    await button().trigger('click')
     api.getReport.mockResolvedValue({ ...unpublishedReportDetail, id: 24, name: '另一张' })
     await wrapper.setProps({ reportId: 24 })
     await flushPromises()
-    expect(button('publish').attributes('disabled')).toBeUndefined()
-    fail(conflict)
-    await flushPromises()
-    expect(ui.handleApiError).not.toHaveBeenCalled()
-    expect(ui.showErrorToast).toHaveBeenCalledOnce()
-    expect(api.getReport).toHaveBeenCalledTimes(2)
+    expect(dialog().exists()).toBe(false)
   })
+
+  it('delete refused because it is not visible any more: the whole page changes', async () => {
+    api.deleteReport.mockRejectedValue(new ApiError(403, { code: 'RESOURCE_NOT_VISIBLE', message: 'x' }))
+    await mountView()
+    await wrapper.get('[data-test="delete"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="meta-error"]').attributes('data-error-kind')).toBe('not-visible')
+    expect(ui.handleApiError).not.toHaveBeenCalled()
+    expect(ui.push).not.toHaveBeenCalled()
+  })
+
+  it.each([[403, 'RESOURCE_NOT_VISIBLE'], [403, 'REPORT_NOT_PUBLISHED'], [404, 'NOT_FOUND']] as const)(
+    'a late %i %s to a delete leaves the report opened meanwhile alone',
+    async (status, code) => {
+      let fail!: (e: Error) => void
+      api.deleteReport.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+      await mountView()
+      await wrapper.get('[data-test="delete"]').trigger('click')
+      await flushPromises()
+      expect(api.deleteReport).toHaveBeenCalledWith(21)
+      api.getReport.mockResolvedValue({ ...unpublishedReportDetail, id: 24, name: '另一张' })
+      await wrapper.setProps({ reportId: 24 })
+      await flushPromises()
+      fail(new ApiError(status, { code, message: 'x' }))
+      await flushPromises()
+      expect(ui.handleApiError).toHaveBeenCalledOnce()
+      expect(wrapper.find('[data-test="meta-error"]').exists()).toBe(false)
+      expect(wrapper.get('[data-test="title"]').text()).toBe('另一张')
+      expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(true)
+      expect(ui.push).not.toHaveBeenCalled()
+    },
+  )
 })
 
 describe('ReportView: Excel export (#566)', () => {
@@ -1045,16 +1053,30 @@ describe('ReportView: Excel export (#566)', () => {
   })
 
   it.each([
-    ['RESOURCE_NOT_VISIBLE', 'not-visible', '无权查看此报表，不能导出'],
-    ['REPORT_NOT_PUBLISHED', 'not-visible', '无权查看此报表，不能导出'],
-    ['DATASOURCE_NOT_GRANTED', 'not-granted', NOT_GRANTED_NOTICE],
-  ] as const)('403 %s: in place', async (code, kind, text) => {
-    api.exportReport.mockRejectedValue(apiError(403, code))
+    ['REPORT_NOT_PUBLISHED', '报表还没有发布'],
+    ['RESOURCE_NOT_VISIBLE', '你没有权限查看这份报表'],
+  ] as const)('403 %s: the whole page changes, like after a refresh', async (code, message) => {
+    api.exportReport.mockRejectedValue(new ApiError(403, { code, message, requestId: 'req-x' }))
     await mountView(22, currentUsers.EDITOR)
     await clickExport()
-    expect(error().attributes('data-error-kind')).toBe(kind)
-    expect(error().text()).toContain(text)
-    expect(error().text()).not.toContain('发布')
+    const refused = wrapper.get('[data-test="meta-error"]')
+    expect(refused.attributes('data-error-kind')).toBe('not-visible')
+    expect(refused.text()).toContain('你没有权限查看这份报表。')
+    expect(refused.text()).toContain('req-x')
+    expect(refused.find('[data-test="error-back"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('发布')
+    for (const gone of ['title', 'visibility', 'export', 'export-error', 'report-body']) {
+      expect(wrapper.find(`[data-test="${gone}"]`).exists(), gone).toBe(false)
+    }
+  })
+
+  it('403 without a datasource grant: in place, the result stays', async () => {
+    api.exportReport.mockRejectedValue(apiError(403, 'DATASOURCE_NOT_GRANTED'))
+    await mountView(22, currentUsers.EDITOR)
+    await clickExport()
+    expect(error().attributes('data-error-kind')).toBe('not-granted')
+    expect(error().text()).toContain(NOT_GRANTED_NOTICE)
+    expect(wrapper.find('table[data-testid="report-table"]').exists()).toBe(true)
   })
 
   it('422 invalid template: lists the problems', async () => {

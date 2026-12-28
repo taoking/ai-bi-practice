@@ -50,6 +50,7 @@ import {
   setTextPartsInUi,
 } from '../support/reportDesigner'
 import { SEARCH, uiLogin } from '../support/ui'
+import { draftVisibility } from '../support/visibility'
 import { widthInPixels, xlsxCell } from '../support/xlsx'
 
 // A long test: a control that cannot be used is reported at once, not when the time of the whole test is up.
@@ -138,16 +139,18 @@ test.describe('报表 Sprint 2：带参数的 T1 与交叉表 T2，三库一致 
       await inputOf(page.locator('[data-test="text-part"]').nth(3), 'text-part-literal').fill(' 明细表')
 
       // 3. Publishing is for the saved report: not possible before saving, and it says what becomes public.
-      const publish = page.locator('[data-test="publish"]')
+      const setVisibility = page.locator('[data-test="set-visibility"]')
       await expect(page.locator('[data-test="publish-needs-save"]')).toBeVisible()
-      await expect(publish).toBeDisabled()
+      await expect(setVisibility).toBeDisabled()
       await saveInDesigner(page)
       await expect(page.locator('[data-test="publish-needs-save"]')).toHaveCount(0)
-      await publish.click()
-      const asked = await answerBox(page, '发布')
-      expect(asked).toContain('所有登录用户都能看到这张报表的数据、导出 Excel')
-      expect(asked).toContain('参数候选值字段的全部取值')
-      await expect(page.locator('[data-test="editor-visibility"]')).toHaveText('已发布')
+      const dialog = await draftVisibility(page, page, { mode: 'SPECIFIC_USERS', add: [f.viewer.username] })
+      await expect(dialog.locator('[data-test="visibility-notice"]')).toContainText(
+        '发布后，可见范围内的用户都能查看和导出结果，并看到参数字段的全部取值，即使他们没有该数据源的使用授权。',
+      )
+      await dialog.locator('[data-test="visibility-save"]').click()
+      await expect(dialog).toHaveCount(0)
+      await expect(page.locator('[data-test="editor-visibility"]')).toHaveText('指定 1 人')
 
       // 4. A viewer finds it, sees the defaults, and gets a file for the values in the bar, not for the shown result.
       const viewer = await viewerPage(browser, f.viewer)
@@ -162,7 +165,7 @@ test.describe('报表 Sprint 2：带参数的 T1 与交叉表 T2，三库一致 
       await expect(monthInput(month)).toHaveValue('2026-06')
       await expect(region.locator('[data-test="param-select"]')).toContainText('华东')
       expect(readT1(await readReportTable(body), '华东 2026-06 明细表')).toEqual(initial)
-      for (const action of ['edit', 'publish', 'unpublish', 'delete']) {
+      for (const action of ['edit', 'set-visibility', 'delete']) {
         await expect(viewer.locator(`[data-test="${action}"]`), `${action} is not for a viewer`).toHaveCount(0)
       }
 
@@ -199,8 +202,10 @@ test.describe('报表 Sprint 2：带参数的 T1 与交叉表 T2，三库一致 
       // 6. Taken back: at once out of reach for the viewer, also on a page that is already open.
       await openReportView(viewer, report.id)
       await page.goto(`/reports/${report.id}`)
-      await page.locator('[data-test="unpublish"]').click()
+      const taken = await draftVisibility(page, page, { mode: 'UNPUBLISHED' })
+      await taken.locator('[data-test="visibility-save"]').click()
       await answerBox(page, '取消发布')
+      await expect(taken).toHaveCount(0)
       await expect(page.locator('[data-test="visibility"]')).toHaveText('未发布')
       await viewer.locator('[data-test="refresh"]').click()
       // The same page as for somebody who could never see it: no name, no state, no result.

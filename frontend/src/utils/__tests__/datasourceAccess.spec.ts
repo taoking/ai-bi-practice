@@ -11,7 +11,7 @@ import {
 
 describe('datasource usage grants (US-95)', () => {
   it('uses the fixed texts word for word', () => {
-    expect(CHART_PUBLISH_NOTICE).toBe('保存后，所有登录用户都能看到这张图的数据，包括没有该数据源授权的人。')
+    expect(CHART_PUBLISH_NOTICE).toBe('保存后，可见范围内的用户都能看到这张图的数据，即使他们没有该数据源的使用授权。')
     expect(DASHBOARD_PUBLISH_NOTICE).toBe(
       '保存后，所有登录用户都能看到筛选器字段的全部取值（不受图表自身条件限制），并能按筛选器和联动字段任意切分图表数据，包括没有该数据源授权的人。',
     )

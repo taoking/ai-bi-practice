@@ -2,7 +2,7 @@
 // Report view page (PRD US-97; all roles, 架构 §3.2, §3.7):
 // `/reports/:id`. Loads report metadata (`GET /api/reports/{id}`) and renders the result
 // (`POST /api/reports/{id}/render`) using the shared `ReportTable`.
-// Shows name, visibility ("未发布" badge when unpublished), description, fetch timestamp, refresh
+// Shows name, who can see it, description, fetch timestamp, refresh
 // button, and result `notices`. All loading, permission, template/data, limit, busy and query
 // errors are explained in place without toasts or popups.
 // Reports with parameters (#565) get a parameter bar. The first result uses the defaults; when a required
@@ -10,35 +10,31 @@
 // values in the bar.
 // "导出 Excel" (#566) queries again on the backend, also with the values in the bar; a note says so when the shown
 // result was made with others. Errors of an export have their own place and leave the shown result alone.
+// Withdrawn while the page is open, as any request may find out: the same page as for somebody who could never see it,
+// so that nothing tells whether the report still exists for others.
 // "打印" (#611) prints the shown result as it is, see `ReportPrintSheet`; so does Ctrl+P.
-// Owner and ADMIN publish and unpublish here.
+// Owner and ADMIN change who can see it here, publishing included.
 import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElMessage, ElTag } from 'element-plus'
 import { deleteReport, exportReport, getReport, listReportParameterValues, renderReport } from '../../api/endpoints/reports'
-import { isAbortError } from '../../api/errors'
+import { isAbortError, type ApiError } from '../../api/errors'
 import type { FieldValues, Report, ReportResult } from '../../api/types'
 import ErrorNotice from '../../components/common/ErrorNotice.vue'
 import NotGrantedNotice from '../../components/common/NotGrantedNotice.vue'
-import { useConflictReload } from '../../composables/useConflictReload'
+import VisibilityDialog from '../../components/common/VisibilityDialog.vue'
 import ReportPrintSheet from '../../report/print/ReportPrintSheet.vue'
 import ReportExportError from '../../report/ReportExportError.vue'
 import ReportParameterBar from '../../report/ReportParameterBar.vue'
 import ReportTable from '../../report/ReportTable.vue'
 import { useReportParameters } from '../../report/useReportParameters'
-import { classifyReportError, type ReportViewError } from '../../report/renderError'
-import { reportVisibilityLabel, reportVisibilityTagType } from '../../report/visibility'
+import { classifyReportError, isReportNotVisible, maskNotVisible, type ReportViewError } from '../../report/renderError'
 import { useAuthStore } from '../../stores/auth'
 import { saveBlob, toSafeFilename } from '../../utils/download'
 import { formatDateTime, formatDateTimeSeconds } from '../../utils/format'
-import {
-  confirmDeleteReport,
-  confirmVisibilityAction,
-  explainReportDeleteError,
-  runVisibilityAction,
-  VISIBILITY_ACTION_LABELS,
-  visibilityActionFor,
-} from './reportLabels'
+import { handleApiError } from '../../utils/handleError'
+import { applyVisibility, visibilityLabel, visibilityTagType, type VisibilityChange } from '../../utils/visibility'
+import { confirmDeleteReport, explainReportDeleteError } from './reportLabels'
 
 const props = defineProps<{ reportId: number }>()
 
@@ -54,8 +50,7 @@ const loadingResult = ref(false)
 const metaError = ref<ReportViewError | null>(null)
 const renderError = ref<ReportViewError | null>(null)
 const deleting = ref(false)
-const changingVisibility = ref(false)
-const publishRefused = ref(false)
+const visibilityOpen = ref(false)
 const exporting = ref(false)
 const exportError = ref<ReportViewError | null>(null)
 
@@ -71,8 +66,7 @@ let disposed = false
 
 const canEdit = computed(() => report.value !== null && auth.can('report.edit', report.value))
 const canDelete = computed(() => report.value !== null && auth.can('report.delete', report.value))
-const canPublish = computed(() => report.value !== null && auth.can('report.publish', report.value))
-const visibilityAction = computed(() => visibilityActionFor(report.value?.visibility ?? ''))
+const canSetVisibility = computed(() => report.value !== null && auth.can('report.visibility', report.value))
 
 const bodyState = computed<'loading' | 'error' | 'needs-parameters' | 'needs-query' | 'ready'>(() => {
   if (loadingMeta.value || loadingResult.value) return 'loading'
@@ -126,6 +120,18 @@ function abortRender(): void {
   loadingResult.value = false
 }
 
+/** `true`: the user may not see this report any more, and the page has changed to saying only that. */
+function showIfNotVisible(e: unknown): boolean {
+  if (!isReportNotVisible(e)) return false
+  abortRender()
+  abortExport()
+  visibilityOpen.value = false
+  report.value = null
+  result.value = null
+  metaError.value = classifyReportError(e)
+  return true
+}
+
 async function fetchResult(id: number): Promise<void> {
   if (!params.prepareQuery()) return
   exportError.value = null
@@ -144,16 +150,10 @@ async function fetchResult(id: number): Promise<void> {
   } catch (e) {
     if (disposed || renderController !== c) return
     if (isAbortError(e)) return
+    if (showIfNotVisible(e)) return
     const classified = classifyReportError(e, '报表取数失败')
     if (!classified) return
     result.value = null
-    if (classified.kind === 'not-visible') {
-      // Withdrawn while the page was open: from now on the same page as for somebody who could never see it.
-      abortExport()
-      report.value = null
-      metaError.value = classified
-      return
-    }
     renderError.value = classified
     params.setServerErrors(classified.parameterErrors ?? {})
   } finally {
@@ -186,6 +186,7 @@ async function exportExcel(): Promise<void> {
     saveBlob(file.blob, toSafeFilename(file.filename ?? current.name, '.xlsx', '报表'))
   } catch (e) {
     if (disposed || exportController !== c || isAbortError(e)) return
+    if (showIfNotVisible(e)) return
     const classified = classifyReportError(e, '报表导出失败')
     if (!classified) return
     const invalid = classified.parameterErrors
@@ -216,8 +217,7 @@ async function load(): Promise<void> {
   metaError.value = null
   renderError.value = null
   exportError.value = null
-  publishRefused.value = false
-  changingVisibility.value = false
+  visibilityOpen.value = false
   resultKey.value = null
   pendingKey.value = null
   params.reset()
@@ -244,8 +244,13 @@ async function load(): Promise<void> {
   if (params.canQuery.value) await fetchResult(id)
 }
 
-function loadCandidates(parameterId: string, q: string, signal: AbortSignal): Promise<FieldValues> {
-  return listReportParameterValues(props.reportId, parameterId, q ? { q } : {}, signal)
+async function loadCandidates(parameterId: string, q: string, signal: AbortSignal): Promise<FieldValues> {
+  try {
+    return await listReportParameterValues(props.reportId, parameterId, q ? { q } : {}, signal)
+  } catch (e) {
+    if (!signal.aborted) showIfNotVisible(e)
+    throw maskNotVisible(e)
+  }
 }
 
 watch(() => props.reportId, () => void load(), { immediate: true })
@@ -253,8 +258,6 @@ watch(() => props.reportId, () => void load(), { immediate: true })
 watch(params.requestKey, () => {
   if (exportError.value?.kind === 'parameters') exportError.value = null
 })
-
-useConflictReload(() => load())
 
 onBeforeUnmount(() => {
   disposed = true
@@ -281,25 +284,21 @@ function openEdit(): void {
   if (report.value) void router.push(`/reports/${report.value.id}/edit`)
 }
 
-async function changeVisibility(): Promise<void> {
-  const current = report.value
-  if (!current || changingVisibility.value || deleting.value) return
-  const stillHere = () => !disposed && report.value === current
-  const action = visibilityAction.value
-  if (!(await confirmVisibilityAction(action, current.name)) || !stillHere()) return
-  changingVisibility.value = true
-  publishRefused.value = false
-  const outcome = await runVisibilityAction(action, current, stillHere)
-  if (!stillHere()) return
-  changingVisibility.value = false
-  if (outcome.kind === 'done') report.value = outcome.report
-  else if (outcome.kind === 'not-granted') publishRefused.value = true
-  else if (outcome.kind === 'outdated') void load()
+function onVisibilitySaved(change: VisibilityChange): void {
+  visibilityOpen.value = false
+  if (report.value) report.value = applyVisibility(report.value, change)
+}
+
+function onVisibilityRefused(e: ApiError): void {
+  visibilityOpen.value = false
+  if (showIfNotVisible(e)) return
+  handleApiError(e)
+  void load()
 }
 
 async function remove(): Promise<void> {
   const current = report.value
-  if (!current || deleting.value || changingVisibility.value) return
+  if (!current || deleting.value) return
   if (!(await confirmDeleteReport(current.name))) return
   if (disposed) return
   deleting.value = true
@@ -309,7 +308,9 @@ async function remove(): Promise<void> {
     ElMessage.success(`已删除「${current.name}」`)
     void router.push(LIST_ROUTE)
   } catch (e) {
-    if (explainReportDeleteError(e) === 'gone' && !disposed) void router.push(LIST_ROUTE)
+    const here = !disposed && report.value?.id === current.id
+    if (here && showIfNotVisible(e)) return
+    if (explainReportDeleteError(e) === 'gone' && here) void router.push(LIST_ROUTE)
   } finally {
     if (!disposed) deleting.value = false
   }
@@ -339,10 +340,10 @@ async function remove(): Promise<void> {
         </h2>
         <el-tag
           size="small"
-          :type="reportVisibilityTagType(report.visibility)"
+          :type="visibilityTagType(report.visibility)"
           data-test="visibility"
         >
-          {{ reportVisibilityLabel(report.visibility) }}
+          {{ visibilityLabel(report) }}
         </el-tag>
         <span class="report-view__spacer" />
         <el-button
@@ -383,14 +384,13 @@ async function remove(): Promise<void> {
           编辑
         </el-button>
         <el-button
-          v-if="canPublish"
+          v-if="canSetVisibility"
           size="small"
-          :loading="changingVisibility"
-          :disabled="changingVisibility || deleting"
-          :data-test="visibilityAction"
-          @click="changeVisibility"
+          :disabled="deleting"
+          data-test="set-visibility"
+          @click="visibilityOpen = true"
         >
-          {{ VISIBILITY_ACTION_LABELS[visibilityAction] }}
+          可见范围
         </el-button>
         <el-button
           v-if="canDelete"
@@ -398,7 +398,7 @@ async function remove(): Promise<void> {
           plain
           size="small"
           :loading="deleting"
-          :disabled="deleting || changingVisibility"
+          :disabled="deleting"
           data-test="delete"
           @click="remove"
         >
@@ -479,13 +479,6 @@ async function remove(): Promise<void> {
           </dd>
         </template>
       </dl>
-
-      <not-granted-notice
-        v-if="publishRefused"
-        data-test="publish-not-granted"
-      >
-        未能发布：发布需要有这张报表用到的全部数据源的使用授权。
-      </not-granted-notice>
 
       <report-parameter-bar
         v-if="canGetResult"
@@ -732,6 +725,15 @@ async function remove(): Promise<void> {
         </div>
       </div>
     </template>
+
+    <visibility-dialog
+      v-if="visibilityOpen && report"
+      kind="REPORT"
+      :resource="report"
+      @close="visibilityOpen = false"
+      @saved="onVisibilitySaved"
+      @refused="onVisibilityRefused"
+    />
 
     <report-print-sheet
       ref="printSheet"

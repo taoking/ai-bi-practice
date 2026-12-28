@@ -14,10 +14,6 @@ export function personOfGrant(g: DatasourceGrant): Person {
   return { id: g.userId, username: g.username, displayName: g.displayName, role: g.role, enabled: g.enabled }
 }
 
-export function personName(p: Pick<Person, 'username' | 'displayName'>): string {
-  return `${p.displayName}（${p.username}）`
-}
-
 /** Why a grant has no effect right now; empty when it has. */
 export function inactiveReason(p: Pick<Person, 'role' | 'enabled'>): string {
   if (p.role !== 'EDITOR') return `当前是${ROLE_LABELS[p.role]}，不生效`

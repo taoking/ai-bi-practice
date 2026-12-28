@@ -1,6 +1,6 @@
 // /api/charts/* (openapi.yaml tag `charts`, PRD US-49～51, US-94). One function per operation.
 // list, get, getData, export: all roles (VIEWER may only read saved charts); create, preview, view SQL: ADMIN & EDITOR;
-// update, delete: owner or ADMIN (PRD §1).
+// update, delete, visibility: owner or ADMIN (PRD §1).
 import { request, requestFile, type FileResponse } from '../http'
 import { XLSX_MEDIA_TYPE } from '../xlsx'
 import type { PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
@@ -67,4 +67,20 @@ export function getChartSql(id: ChartId, signal?: AbortSignal): Promise<SuccessR
 /** POST /api/charts/{id}/export: saved chart only, no request body. */
 export function exportChart(id: ChartId, signal?: AbortSignal): Promise<FileResponse> {
   return requestFile('POST', `/charts/${id}/export`, XLSX_MEDIA_TYPE, { signal })
+}
+
+/** GET /api/charts/{id}/visibility (operationId `getChartVisibility`): with the whole list, in effect or not (US-98). */
+export function getChartVisibility(
+  id: ChartId,
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'getChartVisibility'>> {
+  return request<SuccessResponse<'getChartVisibility'>>('GET', `/charts/${id}/visibility`, { signal })
+}
+
+/** PUT /api/charts/{id}/visibility (operationId `updateChartVisibility`): replaces mode and list; shares `version` with the chart. */
+export function updateChartVisibility(
+  id: ChartId,
+  body: RequestBody<'updateChartVisibility'>,
+): Promise<SuccessResponse<'updateChartVisibility'>> {
+  return request<SuccessResponse<'updateChartVisibility'>>('PUT', `/charts/${id}/visibility`, { body })
 }

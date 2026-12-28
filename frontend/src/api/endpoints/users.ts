@@ -1,4 +1,5 @@
-// /api/users/* (openapi.yaml tag `users`, PRD US-05). One function per operation. ADMIN only.
+// /api/users/* (openapi.yaml tag `users`, PRD US-05). One function per operation. ADMIN only,
+// except `listSelectableUsers`: ADMIN & EDITOR (US-98).
 import { request } from '../http'
 import type { PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
 
@@ -10,6 +11,14 @@ export function listUsers(
   signal?: AbortSignal,
 ): Promise<SuccessResponse<'listUsers'>> {
   return request<SuccessResponse<'listUsers'>>('GET', '/users', { query, signal })
+}
+
+/** GET /api/users/options (operationId `listSelectableUsers`): enabled non-ADMINs, to be given access to a resource. */
+export function listSelectableUsers(
+  query: QueryParams<'listSelectableUsers'> = {},
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'listSelectableUsers'>> {
+  return request<SuccessResponse<'listSelectableUsers'>>('GET', '/users/options', { query, signal })
 }
 
 /** POST /api/users (operationId `createUser`). */

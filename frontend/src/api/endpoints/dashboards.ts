@@ -1,6 +1,6 @@
 // /api/dashboards/* (openapi.yaml tag `dashboards`, PRD US-60～63, US-35, US-94). One function per operation.
 // list, get, getDashboardChartData, listDashboardFilterValues, export: all roles (VIEWER included);
-// create, getDashboardChartSql: ADMIN & EDITOR; update, delete: owner or ADMIN (PRD §1).
+// create, getDashboardChartSql: ADMIN & EDITOR; update, delete, visibility: owner or ADMIN (PRD §1).
 import { request, requestFile, type FileResponse } from '../http'
 import { XLSX_MEDIA_TYPE } from '../xlsx'
 import type {
@@ -118,4 +118,20 @@ export function exportDashboardChart(
   signal?: AbortSignal,
 ): Promise<FileResponse> {
   return requestFile('POST', `/dashboards/${id}/charts/${chartId}/export`, XLSX_MEDIA_TYPE, { body, signal })
+}
+
+/** GET /api/dashboards/{id}/visibility (operationId `getDashboardVisibility`): with the whole list, in effect or not (US-98). */
+export function getDashboardVisibility(
+  id: DashboardId,
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'getDashboardVisibility'>> {
+  return request<SuccessResponse<'getDashboardVisibility'>>('GET', `/dashboards/${id}/visibility`, { signal })
+}
+
+/** PUT /api/dashboards/{id}/visibility (operationId `updateDashboardVisibility`): replaces mode and list; shares `version` with the dashboard. */
+export function updateDashboardVisibility(
+  id: DashboardId,
+  body: RequestBody<'updateDashboardVisibility'>,
+): Promise<SuccessResponse<'updateDashboardVisibility'>> {
+  return request<SuccessResponse<'updateDashboardVisibility'>>('PUT', `/dashboards/${id}/visibility`, { body })
 }
