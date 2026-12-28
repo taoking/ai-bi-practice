@@ -8,11 +8,11 @@ import {
   waitForChartReady, type ChartDto, type QueryResultDto,
 } from '../support/chart'
 import {
-  browserJson, chartDataPath, createDashboardApi, dashboardCard, EAST, regionFilter, selectRegion, waitForResponse,
+  browserJson, chartDataPath, createPublicDashboardApi, dashboardCard, EAST, regionFilter, selectRegion, waitForResponse,
 } from '../support/dashboard'
 import { EXPECTED } from '../support/env'
 import {
-  createChartApi, expectedPivotTable, expectSamePivot, fieldId, filterColumn, filterFirstRow, measure,
+  createPublicChartApi, expectedPivotTable, expectSamePivot, fieldId, filterColumn, filterFirstRow, measure,
   pivotSpec, readPivotTable, type PivotTable,
 } from '../support/pivot'
 import { filled } from '../support/reportFormulas'
@@ -80,11 +80,11 @@ for (const role of ['ADMIN', 'EDITOR', 'VIEWER', 'UNGRANTED'] as const) {
       }
       const channel = { fieldId: fieldId(dataset, 'channel') }
       const base = { specVersion: 1, datasetId: dataset.id, measures: [measure(dataset, 'amount', 'SUM')], filters: [], sorts: [] }
-      const bar = await createChartApi(admin, '柱图-', { ...base, chartType: 'BAR', dimensions: [{ fieldId: fieldId(dataset, 'region') }] })
-      const source = await createChartApi(admin, '渠道-', { ...base, chartType: 'TABLE', mode: 'AGGREGATE', dimensions: [channel] })
-      const pivot = await createChartApi(admin, '透视表-', pivotSpec(dataset, 'region_city_channel'))
+      const bar = await createPublicChartApi(admin, '柱图-', { ...base, chartType: 'BAR', dimensions: [{ fieldId: fieldId(dataset, 'region') }] })
+      const source = await createPublicChartApi(admin, '渠道-', { ...base, chartType: 'TABLE', mode: 'AGGREGATE', dimensions: [channel] })
+      const pivot = await createPublicChartApi(admin, '透视表-', pivotSpec(dataset, 'region_city_channel'))
       const filter = regionFilter(dataset)
-      const dashboard = await createDashboardApi(admin, [
+      const dashboard = await createPublicDashboardApi(admin, [
         { chartId: source.id, x: 0, y: 0, w: 12, h: 4, crossFilter: { fields: [channel], excludedChartIds: [] } },
         { chartId: pivot.id, x: 0, y: 4, w: 12, h: 7 },
       ], [filter])
@@ -143,7 +143,7 @@ test('#618 US-54 明细表截断：数字类型、列序、行数与截断提示
     const ds = await createSyncedSampleDatasource(admin, 'pg', 'e2e-det-')
     const dataset = await createTableDatasetApi(admin, ds.id, ds.schema, 'sales_orders')
     const fields = ['order_id', 'customer_name', 'amount']
-    const chart = await createChartApi(admin, '明细-', {
+    const chart = await createPublicChartApi(admin, '明细-', {
       specVersion: 1, datasetId: dataset.id, chartType: 'TABLE', mode: 'DETAIL', limit: 5, filters: [],
       columns: fields.map((column) => ({ fieldId: fieldId(dataset, column) })),
     })

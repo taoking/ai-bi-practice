@@ -6,10 +6,11 @@ import {
   expectRegionAmountQueryResult, type ChartDto,
 } from '../support/chart'
 import {
-  asSeenByOthers, browserJson, chartDataPath, createDashboardApi, dashboardCard, dashboardWrite, DASHBOARDS, EAST,
+  asSeenByOthers, browserJson, chartDataPath, createPublicDashboardApi, dashboardCard, dashboardWrite, DASHBOARDS, EAST,
   regionFilter, selectRegion, updateDashboard, waitForResponse, type DashboardDto, type DashboardQueryResult,
 } from '../support/dashboard'
 import { uiLogin } from '../support/ui'
+import { openToAll } from '../support/visibility'
 
 for (const change of ['excluded', 'deleted'] as const) {
   test(`#190 US-63 已打开的 VIEWER 页面恢复过期筛选器：${change === 'excluded' ? '移出作用范围 (ignoredFilterIds)' : '已删除 (400 NOT_FOUND)'}`, async ({ page }) => {
@@ -18,9 +19,9 @@ for (const change of ['excluded', 'deleted'] as const) {
       const user = await seedUser(admin, 'VIEWER', 'e2e-dash-stale-')
       const ds = await createSyncedSampleDatasource(admin, 'pg', 'e2e-dash-stale-')
       const dataset = await createTableDatasetApi(admin, ds.id, ds.schema, 'sales_orders')
-      const chart = await createRegionAmountBarChartApi(admin, dataset)
+      const chart = await openToAll(admin, 'charts', await createRegionAmountBarChartApi(admin, dataset))
       const filter = regionFilter(dataset)
-      const dashboard = await createDashboardApi(admin, [{ chartId: chart.id, x: 0, y: 0, w: 12, h: 4 }], [filter])
+      const dashboard = await createPublicDashboardApi(admin, [{ chartId: chart.id, x: 0, y: 0, w: 12, h: 4 }], [filter])
       const path = `/dashboards/${dashboard.id}`
       const dataPath = chartDataPath(dashboard.id, chart.id)
       const chartRoot = dashboardCard(page, chart.id)
@@ -87,8 +88,8 @@ test('#190 #210 已打开的仪表盘：卡片刷新与整页刷新都读取最�
     const user = await seedUser(admin, 'VIEWER', 'e2e-dash-rf-')
     const ds = await createSyncedSampleDatasource(admin, 'pg', 'e2e-dash-rf-')
     const dataset = await createTableDatasetApi(admin, ds.id, ds.schema, 'sales_orders')
-    const chart = await createRegionAmountBarChartApi(admin, dataset)
-    const dashboard = await createDashboardApi(admin, [{ chartId: chart.id, x: 0, y: 0, w: 12, h: 4 }], [])
+    const chart = await openToAll(admin, 'charts', await createRegionAmountBarChartApi(admin, dataset))
+    const dashboard = await createPublicDashboardApi(admin, [{ chartId: chart.id, x: 0, y: 0, w: 12, h: 4 }], [])
     const dataPath = chartDataPath(dashboard.id, chart.id)
     const chartRoot = dashboardCard(page, chart.id)
     const allRegions = expectedRegionAmounts()

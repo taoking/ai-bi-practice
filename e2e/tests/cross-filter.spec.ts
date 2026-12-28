@@ -11,12 +11,12 @@ import {
   findCategory, findMarks, findOnLine, findSlice, LinkedDashboard, readTable, seriesAt, TOTAL_AMOUNT, updateChartSpec, updateSql, type Selection,
 } from '../support/crossFilter'
 import {
-  browserJson, chartDataPath, createDashboardApi, DASHBOARDS, dashboardWrite, EAST, getDashboard, gridItem, readGridItem,
+  browserJson, chartDataPath, createPublicDashboardApi, DASHBOARDS, dashboardWrite, EAST, getDashboard, gridItem, readGridItem,
   regionFilter, selectRegion, updateDashboard, waitForResponse,
   type DashboardDto, type DashboardQueryResult, type LayoutItem,
 } from '../support/dashboard'
 import { EXPECTED, type SampleDb } from '../support/env'
-import { createChartApi, fieldId, measure, pivotSpec } from '../support/pivot'
+import { createPublicChartApi, fieldId, measure, pivotSpec } from '../support/pivot'
 import { uiLogin } from '../support/ui'
 
 const DBS = ['pg', 'mysql', 'mariadb'] as const
@@ -58,18 +58,18 @@ for (const [db, kind] of [
     }
     const [region, channel] = ['region', 'channel'].map((column) => dimension(dataset, column))
     const quarter = dimension(dataset, ['order_time', 'QUARTER'])
-    const bar = await createChartApi(admin, '各区域-', amountSpec(dataset, 'BAR', ['region']))
-    const grouped = await createChartApi(admin, '各区域分渠道-', amountSpec(dataset, 'BAR', ['region'], { series: [channel] }))
+    const bar = await createPublicChartApi(admin, '各区域-', amountSpec(dataset, 'BAR', ['region']))
+    const grouped = await createPublicChartApi(admin, '各区域分渠道-', amountSpec(dataset, 'BAR', ['region'], { series: [channel] }))
     // Without points there is only the line between them to click (CR-006 §3.7).
-    const line = await createChartApi(admin, '各季度-',
+    const line = await createPublicChartApi(admin, '各季度-',
       amountSpec(dataset, 'LINE', [['order_time', 'QUARTER']], { series: [], options: { showPoints: false } }))
-    const pie = await createChartApi(admin, '各渠道-', amountSpec(dataset, 'PIE', ['channel']))
-    const kpi = await createChartApi(admin, '合计-', amountSpec(dataset, 'KPI', []))
-    const cells = await createChartApi(admin, '区域和渠道-', amountSpec(dataset, 'TABLE', ['region', 'channel']))
-    const products = await createChartApi(admin, '各商品-', amountSpec(dataset, 'TABLE', ['product_code']))
+    const pie = await createPublicChartApi(admin, '各渠道-', amountSpec(dataset, 'PIE', ['channel']))
+    const kpi = await createPublicChartApi(admin, '合计-', amountSpec(dataset, 'KPI', []))
+    const cells = await createPublicChartApi(admin, '区域和渠道-', amountSpec(dataset, 'TABLE', ['region', 'channel']))
+    const products = await createPublicChartApi(admin, '各商品-', amountSpec(dataset, 'TABLE', ['product_code']))
     const sources = [bar, grouped, line, pie].map((c) => c.id)
     const not = (own: number, other: number) => [...sources.filter((id) => id !== own), other]
-    const dashboard = await createDashboardApi(admin, [
+    const dashboard = await createPublicDashboardApi(admin, [
       { chartId: kpi.id, x: 0, y: 0, w: 12, h: 2 },
       { chartId: bar.id, x: 0, y: 2, w: 6, h: 4, crossFilter: { fields: [region], excludedChartIds: not(bar.id, products.id) } },
       { chartId: line.id, x: 6, y: 2, w: 6, h: 4, crossFilter: { fields: [quarter], excludedChartIds: not(line.id, cells.id) } },
@@ -163,7 +163,7 @@ for (const db of DBS) {
     const dataset = await salesDataset(admin, db, 'Asia/Shanghai')
     const f = (column: string | [string, string]) => dimension(dataset, column)
     const table = (prefix: string, columns: (string | [string, string])[], extra = {}) =>
-      createChartApi(admin, prefix, amountSpec(dataset, 'TABLE', columns, extra))
+      createPublicChartApi(admin, prefix, amountSpec(dataset, 'TABLE', columns, extra))
     const months = await table('付款月份-', [['paid_at', 'MONTH']], { options: { pageSize: 50 } })
     const paid = await table('是否付款-', ['is_paid'])
     const channels = await table('各渠道-', ['channel'])
@@ -174,7 +174,7 @@ for (const db of DBS) {
     const sources = { [months.id]: [f(['paid_at', 'MONTH'])], [paid.id]: [f('is_paid')], [channels.id]: [f('channel')],
       [names.id]: [f('product_code'), f('product_name')] }
     const ids = Object.keys(sources).map(Number)
-    const dashboard = await createDashboardApi(admin, [
+    const dashboard = await createPublicDashboardApi(admin, [
       { chartId: totals.id, x: 0, y: 0, w: 12, h: 3 },
       ...ids.map((chartId, i): LayoutItem => ({
         chartId, x: (i % 2) * 6, y: 3 + Math.floor(i / 2) * 4, w: 6, h: 4,
@@ -262,15 +262,15 @@ test('#445 US-64 所有者开关联动、排除图表；只改布局不丢；图
   const byRegion = amountSpec(dataset, 'TABLE', ['region'])
   const byCity = amountSpec(dataset, 'TABLE', ['city'])
   // The source belongs to somebody else: the dashboard's owner does not decide about its dimensions.
-  const source = await createChartApi(admin, '来源-', byRegion)
-  const kpi = await createChartApi(ownerApi, '合计-', amountSpec(dataset, 'KPI', []))
-  const excluded = await createChartApi(ownerApi, '不受影响-', amountSpec(dataset, 'KPI', []))
-  const detail = await createChartApi(ownerApi, '明细-', {
+  const source = await createPublicChartApi(admin, '来源-', byRegion)
+  const kpi = await createPublicChartApi(ownerApi, '合计-', amountSpec(dataset, 'KPI', []))
+  const excluded = await createPublicChartApi(ownerApi, '不受影响-', amountSpec(dataset, 'KPI', []))
+  const detail = await createPublicChartApi(ownerApi, '明细-', {
     specVersion: 1, datasetId: dataset.id, chartType: 'TABLE', mode: 'DETAIL', limit: 5, filters: [],
     columns: [{ fieldId: fieldId(dataset, 'region') }],
   })
-  const pivot = await createChartApi(ownerApi, '透视表-', pivotSpec(dataset, CHANNELS))
-  const dashboard = await createDashboardApi(ownerApi, [
+  const pivot = await createPublicChartApi(ownerApi, '透视表-', pivotSpec(dataset, CHANNELS))
+  const dashboard = await createPublicDashboardApi(ownerApi, [
     { chartId: source.id, x: 0, y: 0, w: 6, h: 4 },
     { chartId: kpi.id, x: 6, y: 0, w: 3, h: 4 },
     { chartId: excluded.id, x: 9, y: 0, w: 3, h: 4 },
@@ -422,12 +422,12 @@ test('#445 US-64 两张来源图互相过滤；选中的值从图上消失时保
   const admin = await Api.admin()
   const dataset = await salesDataset(admin, 'pg')
   const [regions, cities, channels] = await Promise.all(['region', 'city', 'channel'].map((column) =>
-    createChartApi(admin, `按 ${column}-`, amountSpec(dataset, 'TABLE', [column]))))
-  const kpi = await createChartApi(admin, '合计-', amountSpec(dataset, 'KPI', []))
+    createPublicChartApi(admin, `按 ${column}-`, amountSpec(dataset, 'TABLE', [column]))))
+  const kpi = await createPublicChartApi(admin, '合计-', amountSpec(dataset, 'KPI', []))
   const filter = regionFilter(dataset)
   const source = (chartId: number, x: number, y: number, column: string, excludedChartIds: number[] = []): LayoutItem =>
     ({ chartId, x, y, w: 6, h: 4, crossFilter: { fields: [dimension(dataset, column)], excludedChartIds } })
-  const dashboard = await createDashboardApi(admin, [
+  const dashboard = await createPublicDashboardApi(admin, [
     source(regions.id, 0, 0, 'region', [cities.id]), source(channels.id, 6, 0, 'channel'), source(cities.id, 0, 4, 'city'),
     { chartId: kpi.id, x: 6, y: 4, w: 6, h: 4 },
   ], [filter])
@@ -500,9 +500,9 @@ test('#445 US-64 SQL 数据集字段类型变化：仍可点击时旧值报 TYPE
   const year = dimension(dataset, 'order_year')
   const type = (d: DatasetDto) => d.fields.find((field) => field.id === year.fieldId)!.dataType
   expect(type(dataset)).toBe('INTEGER')
-  const source = await createChartApi(admin, '各年-', amountSpec(dataset, 'TABLE', ['order_year']))
-  const kpi = await createChartApi(admin, '合计-', amountSpec(dataset, 'KPI', []))
-  const dashboard = await createDashboardApi(admin, [
+  const source = await createPublicChartApi(admin, '各年-', amountSpec(dataset, 'TABLE', ['order_year']))
+  const kpi = await createPublicChartApi(admin, '合计-', amountSpec(dataset, 'KPI', []))
+  const dashboard = await createPublicDashboardApi(admin, [
     { chartId: source.id, x: 0, y: 0, w: 6, h: 4, crossFilter: { fields: [year], excludedChartIds: [] } },
     { chartId: kpi.id, x: 6, y: 0, w: 6, h: 4 },
   ], [])
@@ -562,10 +562,10 @@ test('#445 US-64 最多 10 张来源图同时有选择：第 11 张提示且不�
   const dataset = await salesDataset(admin, 'pg')
   const region = dimension(dataset, 'region')
   const sources = []
-  for (let i = 0; i < 11; i++) sources.push(await createChartApi(admin, `来源 ${i + 1}-`, amountSpec(dataset, 'TABLE', ['region'])))
-  const kpi = await createChartApi(admin, '合计-', amountSpec(dataset, 'KPI', []))
+  for (let i = 0; i < 11; i++) sources.push(await createPublicChartApi(admin, `来源 ${i + 1}-`, amountSpec(dataset, 'TABLE', ['region'])))
+  const kpi = await createPublicChartApi(admin, '合计-', amountSpec(dataset, 'KPI', []))
   const ids = sources.map((c) => c.id)
-  const dashboard = await createDashboardApi(admin, [
+  const dashboard = await createPublicDashboardApi(admin, [
     ...ids.map((chartId, i): LayoutItem => ({
       chartId, x: (i % 3) * 4, y: Math.floor(i / 3) * 3, w: 4, h: 3,
       crossFilter: { fields: [region], excludedChartIds: ids.filter((id) => id !== chartId) },
@@ -605,14 +605,14 @@ test('#445 US-94 仪表盘查看 SQL：带上联动条件，列出不作用于�
   const dataset = await salesDataset(admin, 'pg')
   const others = await createTableDatasetApi(admin, dataset.datasourceId, dataset.source!.schema, 'regions')
   const [regions, channels] = await Promise.all(['region', 'channel'].map((column) =>
-    createChartApi(admin, `按 ${column}-`, amountSpec(dataset, 'TABLE', [column]))))
+    createPublicChartApi(admin, `按 ${column}-`, amountSpec(dataset, 'TABLE', [column]))))
   const name = others.fields.find((f) => f.dataType === 'STRING')!
-  const elsewhere = await createChartApi(admin, '其他数据集-', {
+  const elsewhere = await createPublicChartApi(admin, '其他数据集-', {
     specVersion: 1, datasetId: others.id, chartType: 'TABLE', mode: 'AGGREGATE', dimensions: [{ fieldId: name.id }],
     measures: [measure(others, name.columnName, 'COUNT')], filters: [],
   })
-  const kpi = await createChartApi(admin, '合计-', amountSpec(dataset, 'KPI', []))
-  const dashboard = await createDashboardApi(admin, [
+  const kpi = await createPublicChartApi(admin, '合计-', amountSpec(dataset, 'KPI', []))
+  const dashboard = await createPublicDashboardApi(admin, [
     { chartId: regions.id, x: 0, y: 0, w: 6, h: 4, crossFilter: { fields: [dimension(dataset, 'region')], excludedChartIds: [] } },
     { chartId: channels.id, x: 6, y: 0, w: 6, h: 4,
       crossFilter: { fields: [dimension(dataset, 'channel')], excludedChartIds: [kpi.id, regions.id] } },
@@ -669,12 +669,12 @@ test('#445 US-64 越权：VIEWER 直接调接口，不能用所有者没放开�
   const spec = amountSpec(dataset, 'BAR', ['region'])
   const [source, off, elsewhere, target, excluded] = await Promise.all(
     [spec, spec, spec, amountSpec(dataset, 'KPI', []), amountSpec(dataset, 'KPI', [])]
-      .map((s, i) => createChartApi(admin, `越权 ${i}-`, s)))
+      .map((s, i) => createPublicChartApi(admin, `越权 ${i}-`, s)))
   const region = dimension(dataset, 'region')
   const city = dimension(dataset, 'city')
   const on = { fields: [region], excludedChartIds: [] }
-  await createDashboardApi(admin, [{ chartId: elsewhere.id, x: 0, y: 0, w: 6, h: 4, crossFilter: on }], [])
-  const dashboard = await createDashboardApi(admin, [
+  await createPublicDashboardApi(admin, [{ chartId: elsewhere.id, x: 0, y: 0, w: 6, h: 4, crossFilter: on }], [])
+  const dashboard = await createPublicDashboardApi(admin, [
     { chartId: source.id, x: 0, y: 0, w: 6, h: 4, crossFilter: { ...on, excludedChartIds: [excluded.id] } },
     { chartId: off.id, x: 6, y: 0, w: 6, h: 4 },
     { chartId: target.id, x: 0, y: 4, w: 6, h: 4 },
@@ -736,12 +736,12 @@ test('#445 US-64 横向柱图和堆叠柱图：点到的是鼠标下的那根柱
   const admin = await Api.admin()
   const dataset = await salesDataset(admin, 'pg')
   const [region, channel] = ['region', 'channel'].map((column) => dimension(dataset, column))
-  const horizontal = await createChartApi(admin, '横向-',
+  const horizontal = await createPublicChartApi(admin, '横向-',
     amountSpec(dataset, 'BAR', ['region'], { options: { orientation: 'HORIZONTAL' } }))
-  const stacked = await createChartApi(admin, '堆叠-',
+  const stacked = await createPublicChartApi(admin, '堆叠-',
     amountSpec(dataset, 'BAR', ['region'], { series: [channel], options: { stacking: 'STACKED' } }))
-  const kpi = await createChartApi(admin, '合计-', amountSpec(dataset, 'KPI', []))
-  const dashboard = await createDashboardApi(admin, [
+  const kpi = await createPublicChartApi(admin, '合计-', amountSpec(dataset, 'KPI', []))
+  const dashboard = await createPublicDashboardApi(admin, [
     { chartId: horizontal.id, x: 0, y: 0, w: 6, h: 4, crossFilter: { fields: [region], excludedChartIds: [stacked.id] } },
     { chartId: stacked.id, x: 6, y: 0, w: 6, h: 4, crossFilter: { fields: [region, channel], excludedChartIds: [horizontal.id] } },
     { chartId: kpi.id, x: 0, y: 4, w: 6, h: 3 },
@@ -782,11 +782,11 @@ test('#445 US-64 不能点的值：超出安全范围的整数、超过 1000 个
     + `CASE WHEN region = '${EAST}' THEN REPEAT('长', 1001) WHEN region = '华北' THEN REPEAT('长', 1000) ELSE '短' END AS memo, `
     + `CAST(1.5 AS numeric(4, 2)) AS ratio, CAST('2026-01-01 10:00:00' AS timestamp) AS at_time, amount `
     + `FROM ${sampleTableSqlRef('pg', 'sales_orders')}`)
-  const table = await createChartApi(admin, '不能点的值-', amountSpec(dataset, 'TABLE', ['big', 'memo', 'ratio', 'at_time']))
-  const bar = await createChartApi(admin, '大整数-', amountSpec(dataset, 'BAR', ['big']))
-  const kpi = await createChartApi(admin, '合计-', amountSpec(dataset, 'KPI', []))
+  const table = await createPublicChartApi(admin, '不能点的值-', amountSpec(dataset, 'TABLE', ['big', 'memo', 'ratio', 'at_time']))
+  const bar = await createPublicChartApi(admin, '大整数-', amountSpec(dataset, 'BAR', ['big']))
+  const kpi = await createPublicChartApi(admin, '合计-', amountSpec(dataset, 'KPI', []))
   const [big, memo] = ['big', 'memo'].map((column) => dimension(dataset, column))
-  const dashboard = await createDashboardApi(admin, [
+  const dashboard = await createPublicDashboardApi(admin, [
     { chartId: table.id, x: 0, y: 0, w: 12, h: 5, crossFilter: { fields: [big, memo], excludedChartIds: [bar.id] } },
     { chartId: bar.id, x: 0, y: 5, w: 6, h: 4, crossFilter: { fields: [big], excludedChartIds: [table.id] } },
     { chartId: kpi.id, x: 6, y: 5, w: 6, h: 4 },

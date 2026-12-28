@@ -12,6 +12,7 @@ import {
   pickRemoteSelect,
   sampleTableSqlRef,
   setSqlEditorValue,
+  type ChartDto,
   type DatasetDto,
   type QueryResultDto,
   type ResourceRefDto,
@@ -19,6 +20,7 @@ import {
 import { ADMIN, uniq, type SampleDb } from '../support/env'
 import { queryLog } from '../support/querylog'
 import { uiLogin } from '../support/ui'
+import { openToAll } from '../support/visibility'
 
 const DBS: readonly { db: SampleDb; label: string; dialectBadge: string }[] = [
   { db: 'pg', label: 'sample-pg', dialectBadge: 'PostgreSQL' },
@@ -532,7 +534,7 @@ test('#377 #355 / PRD §2.4 SQL 数据集取数报错：EDITOR 只看到通用�
     },
   })
   expect(created.status(), await created.text()).toBe(201)
-  const { id: chartId } = (await created.json()) as { id: number }
+  const { id: chartId } = await openToAll(admin, 'charts', (await created.json()) as ChartDto)
   const editor = await seedUser(admin, 'EDITOR', 'e2e-err-')
   await admin.dispose()
 

@@ -21,6 +21,7 @@ import {
 import { getDatasource, waitForSyncSettled, type DatasourceDetail } from '../support/datasource'
 import { grantDatasource } from '../support/grants'
 import { EXPECTED, sampleMysql, samplePg, uniq } from '../support/env'
+import { openToAll } from '../support/visibility'
 
 const ROLES = ['VIEWER', 'EDITOR'] as const
 
@@ -498,6 +499,7 @@ test.describe('PRD §2.3 数据集与图表越权：VIEWER 会话 (#149)', () =>
   })
 
   test('#149 §2.3 VIEWER 调 GET /api/charts、/api/charts/{id} 与 /api/charts/{id}/data → 200', async () => {
+    await openToAll(admin, 'charts', chart)
     const listRes = await viewer.get(`/api/charts?q=${encodeURIComponent(chart.name)}`)
     expect(listRes.status(), await listRes.text()).toBe(200)
     expect(((await listRes.json()) as { total: number }).total).toBe(1)
@@ -560,6 +562,7 @@ test.describe('PRD §2.3 数据集与图表所有权越权：非所有者 EDITOR
   })
 
   test('#149 §2.3 非所有者 EDITOR PUT /api/charts/{id} → 403，图表不变', async () => {
+    await openToAll(owner, 'charts', ownerChart)
     const before = await chartSnapshot(admin, ownerChart.id)
     await expectError(
       await otherEditor.put(`/api/charts/${ownerChart.id}`, chartUpdateBody(before)),
@@ -570,6 +573,7 @@ test.describe('PRD §2.3 数据集与图表所有权越权：非所有者 EDITOR
   })
 
   test('#149 §2.3 非所有者 EDITOR DELETE /api/charts/{id} → 403，图表还在', async () => {
+    await openToAll(owner, 'charts', ownerChart)
     const before = await chartSnapshot(admin, ownerChart.id)
     await expectError(await otherEditor.delete(`/api/charts/${ownerChart.id}`), 403, 'FORBIDDEN')
     expect(await chartSnapshot(admin, ownerChart.id)).toEqual(before)

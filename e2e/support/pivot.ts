@@ -4,6 +4,7 @@ import { expect, type Locator, type Page } from '@playwright/test'
 import type { Api } from './api'
 import { formatExpectedNumber, waitForChartReady, type ChartDto, type DatasetDto } from './chart'
 import { EXPECTED, uniq, type ExpectedPivot } from './env'
+import { openToAll } from './visibility'
 
 type Key = string | boolean | null
 type PivotName = keyof typeof EXPECTED.sales_orders.pivots
@@ -80,6 +81,11 @@ export async function createChartApi(api: Api, prefix: string, spec: Record<stri
   const res = await api.post('/api/charts', { name: uniq(prefix), spec })
   expect(res.status(), await res.text()).toBe(201)
   return (await res.json()) as ChartDto
+}
+
+/** A new chart that other people than its owner and the ADMINs are to see. */
+export async function createPublicChartApi(api: Api, prefix: string, spec: Record<string, unknown>): Promise<ChartDto> {
+  return openToAll(api, 'charts', await createChartApi(api, prefix, spec))
 }
 
 // ---------- expected ----------

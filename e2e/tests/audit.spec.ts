@@ -14,6 +14,7 @@ import { getDatasource, waitForSyncSettled, type DatasourceDetail } from '../sup
 import { grantDatasource } from '../support/grants'
 import { ADMIN, compose, ENV, metadbSql, samplePg, samplePgSql, uniq } from '../support/env'
 import { SEARCH, uiLogin } from '../support/ui'
+import { openToAll } from '../support/visibility'
 
 const tag = (root: Page | Locator, id: string) => root.locator(`[data-test="${id}"]`)
 const tableRows = (page: Page) => page.locator('[data-test="list-table"] .el-table__body tr.el-table__row')
@@ -235,9 +236,10 @@ test.describe('审计日志 (#377, US-93)', () => {
 
     const region = tableDataset.fields.find((f) => f.columnName === 'region')!
     const spec = buildRegionAmountBarSpec(tableDataset)
-    const chart = await json<ChartDto>(
+    const createdChart = await json<ChartDto>(
       await editorApi.post('/api/charts', { name: uniq('审计图表-'), description: secret.description, spec }), 201,
     )
+    const chart = await openToAll(editorApi, 'charts', createdChart)
     await json(await editorApi.put(`/api/charts/${chart.id}`, {
       name: chart.name,
       description: null,
@@ -249,9 +251,10 @@ test.describe('审计日志 (#377, US-93)', () => {
     )
 
     const layout = [{ chartId: chart.id, x: 0, y: 0, w: 6, h: 4 }]
-    const board = await json<DashboardDto>(
+    const createdBoard = await json<DashboardDto>(
       await editorApi.post(DASHBOARDS, { name: uniq('审计仪表盘-'), description: null, layout, filters: [] }), 201,
     )
+    const board = await openToAll(editorApi, 'dashboards', createdBoard)
     await json(await editorApi.put(`${DASHBOARDS}/${board.id}`, {
       name: board.name,
       description: secret.description,
@@ -353,14 +356,23 @@ test.describe('审计日志 (#377, US-93)', () => {
       }],
       ['DATASET_DELETED', { kind: 'SQL', datasourceId: dsId }],
     ])
+    /** The one row that opening it to every user leaves, and none when it was created open. */
+    const opened = (created: ChartDto | DashboardDto, action: string): [string, Record<string, unknown>][] =>
+      created.visibility === 'ALL_USERS' ? [] : [[action, {
+        visibilityFrom: 'SPECIFIC_USERS', visibilityTo: 'ALL_USERS', addedUsers: [], removedUsers: [], addedCount: 0, removedCount: 0,
+      }]]
+    const chartOpened = opened(createdChart, 'CHART_VISIBILITY_CHANGED')
+    const boardOpened = opened(createdBoard, 'DASHBOARD_VISIBILITY_CHANGED')
     const chartInfo = { chartType: 'BAR', datasetId: tableDataset.id }
-    await expectRows('CHART', chart.id, editor, Array(3).fill(chart.name), [
+    await expectRows('CHART', chart.id, editor, Array(3 + chartOpened.length).fill(chart.name), [
       ['CHART_CREATED', chartInfo],
+      ...chartOpened,
       ['CHART_UPDATED', { ...chartInfo, changedFields: ['description', 'spec'] }],
       ['CHART_DELETED', chartInfo],
     ])
-    await expectRows('DASHBOARD', board.id, editor, Array(3).fill(board.name), [
+    await expectRows('DASHBOARD', board.id, editor, Array(3 + boardOpened.length).fill(board.name), [
       ['DASHBOARD_CREATED', { chartCount: 1, filterCount: 0 }],
+      ...boardOpened,
       ['DASHBOARD_UPDATED', { chartCount: 1, filterCount: 1, changedFields: ['description', 'layout', 'filters'] }],
       ['DASHBOARD_DELETED', { chartCount: 1, filterCount: 1 }],
     ])

@@ -8,12 +8,13 @@ import {
   createTableDatasetApi, sampleTableSqlRef, waitForChartReady, type ChartDto, type DatasetDto,
 } from '../support/chart'
 import {
-  browserJson, chartDataPath, createDashboardApi, dashboardCard, DASHBOARDS, EAST, regionFilter,
+  browserJson, chartDataPath, createDashboardApi, createPublicDashboardApi, dashboardCard, DASHBOARDS, EAST, regionFilter,
   selectRegion, waitForResponse, type DashboardFilter,
 } from '../support/dashboard'
 import { ADMIN, uniq } from '../support/env'
 import { queryLog } from '../support/querylog'
 import { uiLogin } from '../support/ui'
+import { openToAll } from '../support/visibility'
 
 type Kind = DatasetDto['kind']
 const KIND_LABEL: Record<Kind, string> = { TABLE: '单表数据集', SQL: 'SQL 数据集' }
@@ -55,7 +56,7 @@ async function createFilteredChart(admin: Api, dataset: DatasetDto): Promise<Cha
 }
 
 /**
- * ADMIN-owned content: one chart per dataset kind, both on one dashboard, and one region filter per
+ * ADMIN-owned content, open to every user: one chart per dataset kind, both on one dashboard, and one region filter per
  * dataset, so every card has a filter that applies to it and one that does not.
  */
 async function fixture(admin: Api) {
@@ -70,14 +71,14 @@ async function fixture(admin: Api) {
     ),
   }
   const charts: Record<Kind, ChartDto> = {
-    TABLE: await createFilteredChart(admin, datasets.TABLE),
-    SQL: await createFilteredChart(admin, datasets.SQL),
+    TABLE: await openToAll(admin, 'charts', await createFilteredChart(admin, datasets.TABLE)),
+    SQL: await openToAll(admin, 'charts', await createFilteredChart(admin, datasets.SQL)),
   }
   const filters: Record<Kind, DashboardFilter> = {
     TABLE: { ...regionFilter(datasets.TABLE, 'by-table'), name: '单表区域' },
     SQL: { ...regionFilter(datasets.SQL, 'by-sql'), name: 'SQL区域' },
   }
-  const dashboard = await createDashboardApi(
+  const dashboard = await createPublicDashboardApi(
     admin,
     [{ chartId: charts.TABLE.id, x: 0, y: 0, w: 6, h: 4 }, { chartId: charts.SQL.id, x: 6, y: 0, w: 6, h: 4 }],
     [filters.TABLE, filters.SQL],

@@ -2,6 +2,7 @@ import { expect, type Page, type Response } from '@playwright/test'
 import type { Api } from './api'
 import type { DatasetDto, QueryResultDto } from './chart'
 import { uniq } from './env'
+import { openToAll } from './visibility'
 
 export interface LayoutItem {
   chartId: number
@@ -35,6 +36,7 @@ export interface DashboardDto extends DashboardWrite {
   id: number
   version: number
   ownerId: number
+  visibility: 'ALL_USERS' | 'SPECIFIC_USERS'
   /** `visibility` only for ADMINs and the EDITOR who owns the dashboard. */
   charts: { id: number; datasetId: number; visibility?: string }[]
 }
@@ -73,6 +75,11 @@ export async function createDashboardApi(api: Api, layout: LayoutItem[], filters
   const response = await api.post(DASHBOARDS, { name: uniq('仪表盘-'), description: null, layout, filters })
   expect(response.status(), await response.text()).toBe(201)
   return (await response.json()) as DashboardDto
+}
+
+/** A new dashboard that other people than its owner and the ADMINs are to see. Its charts must be open already. */
+export async function createPublicDashboardApi(api: Api, layout: LayoutItem[], filters: DashboardFilter[]) {
+  return openToAll(api, 'dashboards', await createDashboardApi(api, layout, filters))
 }
 
 export async function getDashboard(api: Api, id: number): Promise<DashboardDto> {

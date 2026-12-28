@@ -5,16 +5,18 @@ import {
   expectedRegionAmounts, expectRegionAmountQueryResult, type FieldValuesDto, type QueryResultDto,
 } from '../support/chart'
 import {
-  asSeenByOthers, chartDataPath, createDashboardApi, dashboardWrite, DASHBOARDS, EAST, getDashboard, regionFilter,
+  asSeenByOthers, chartDataPath, createDashboardApi, createPublicDashboardApi, dashboardWrite, DASHBOARDS, EAST,
+  getDashboard, regionFilter,
 } from '../support/dashboard'
 import { uniq } from '../support/env'
+import { openToAll } from '../support/visibility'
 
 async function fixture(admin: Api) {
   const ds = await createSyncedSampleDatasource(admin, 'pg', 'e2e-dash-acl-')
   const dataset = await createTableDatasetApi(admin, ds.id, ds.schema, 'sales_orders')
-  const chart = await createRegionAmountBarChartApi(admin, dataset)
+  const chart = await openToAll(admin, 'charts', await createRegionAmountBarChartApi(admin, dataset))
   const filter = regionFilter(dataset)
-  const dashboard = await createDashboardApi(admin, [{ chartId: chart.id, x: 0, y: 0, w: 6, h: 4 }], [filter])
+  const dashboard = await createPublicDashboardApi(admin, [{ chartId: chart.id, x: 0, y: 0, w: 6, h: 4 }], [filter])
   const detail = `${DASHBOARDS}/${dashboard.id}`
   const data = chartDataPath(dashboard.id, chart.id)
   const values = `${detail}/filters/${filter.id}/values`
@@ -114,7 +116,7 @@ test.describe('#190 仪表盘权限与 CSRF', () => {
   test('#190 US-63 VIEWER 查仪表盘、候选值和获准取数 → 200，传另一仪表盘的筛选器 → 400', async () => {
     const f = await fixture(admin)
     const foreignFilter = regionFilter(f.dataset, 'other-region')
-    const other = await createDashboardApi(admin, [], [foreignFilter])
+    const other = await createPublicDashboardApi(admin, [], [foreignFilter])
     expect(other.filters[0].id).toBe(foreignFilter.id)
     const user = await seedUser(admin, 'VIEWER', 'e2e-dash-acl-')
     const viewer = await Api.login(user.username, user.password)
