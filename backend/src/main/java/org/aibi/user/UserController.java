@@ -4,6 +4,7 @@ import jakarta.validation.Valid;
 
 import org.aibi.common.security.AdminOnly;
 import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.EditorOrAdmin;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.common.web.SortWhitelist;
@@ -21,8 +22,8 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * {@code /api/users/**} (openapi tag {@code users}, PRD US-05). Every operation is {@code x-roles: [ADMIN]},
- * {@code x-owner-check: false}.
+ * {@code /api/users/**} (openapi tag {@code users}, PRD US-05). Every operation is {@code x-roles: [ADMIN]} except
+ * {@code listSelectableUsers} (US-98), all are {@code x-owner-check: false}.
  */
 @RestController
 public class UserController {
@@ -46,6 +47,14 @@ public class UserController {
     @ResponseStatus(HttpStatus.CREATED)
     ResponseEntity<UserResponse> create(@Valid @RequestBody UserRequests.Create body) {
         return ResponseEntity.status(HttpStatus.CREATED).body(service.create(body));
+    }
+
+    /** {@code listSelectableUsers}: whom an owner may put on a visibility list. */
+    @EditorOrAdmin
+    @GetMapping("/api/users/options")
+    PageResult<SelectableUser> options(@SortWhitelist(value = SelectableUserSort.class, defaultSort = "username,asc",
+            fixed = true, defaultSize = 50) PageQuery query) {
+        return service.listSelectable(query);
     }
 
     /** {@code getUser}. */

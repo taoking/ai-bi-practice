@@ -45,6 +45,19 @@ class UserQueries {
                 .fetch(jdbc, UserQueries::row);
     }
 
+    /**
+     * Enabled users who are not ADMINs (按人可见范围设计 §4.1). The conditions are fixed: an EDITOR must not be able to
+     * list the administrators or the disabled accounts.
+     */
+    PageResult<SelectableUser> listSelectable(PageQuery query) {
+        return Paging.from("app_user", "id, username, display_name, role")
+                .where("role <> ? AND enabled", Role.ADMIN.name())
+                .search(query.q(), "username", "display_name")
+                .build(query)
+                .fetch(jdbc, (rs, rowNum) -> new SelectableUser(rs.getLong("id"), rs.getString("username"),
+                        rs.getString("display_name"), Role.valueOf(rs.getString("role"))));
+    }
+
     boolean usernameExists(String username) {
         return jdbc.sql("SELECT EXISTS (SELECT 1 FROM app_user WHERE lower(username) = lower(?))")
                 .param(username).query(Boolean.class).single();

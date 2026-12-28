@@ -17,6 +17,7 @@ import java.util.Map;
 
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.web.PageQuery;
+import org.aibi.common.web.SortWhitelist;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.FieldValues;
 import org.aibi.query.result.PivotTotals;
@@ -30,12 +31,14 @@ import org.aibi.report.render.ReportResult;
 import org.aibi.report.template.ReportTemplate;
 import org.junit.jupiter.api.Test;
 import org.springdoc.core.customizers.OpenApiCustomizer;
+import org.springdoc.core.customizers.OperationCustomizer;
 import org.springdoc.core.utils.SpringDocUtils;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.MethodParameter;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -108,6 +111,8 @@ class OpenApiExportIT {
         assertThat(api.at("/paths/~1api~1auth~1login/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1auth~1logout/post").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1auth~1me/get").isMissingNode()).isFalse();
+        assertThat(api.at("/paths/~1api~1users~1options/get/parameters").findValuesAsString("name"))
+                .containsExactlyInAnyOrder("page", "size", "q");
         assertThat(api.at("/paths/~1api~1datasources~1{id}~1access/get").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1datasources~1{id}~1access/put").isMissingNode()).isFalse();
         assertThat(api.at("/paths/~1api~1datasets~1sql/post").isMissingNode()).isFalse();
@@ -162,7 +167,7 @@ class OpenApiExportIT {
                 }
             }
         }
-        assertThat(operationCount).isEqualTo(67);
+        assertThat(operationCount).isEqualTo(68);
         for (Class<?> rows : List.of(QueryResult.class, PivotTotals.class)) {
             JsonNode cell = api.at("/components/schemas/" + rows.getName() + "/properties/rows/items/items/type");
             assertThat(cell.isArray()).as("%s cell type: %s", rows.getSimpleName(), cell).isTrue();
@@ -234,6 +239,20 @@ class OpenApiExportIT {
                     .addRequestWrapperToIgnore(CsrfToken.class)
                     .addRequestWrapperToIgnore(CurrentUser.class)
                     .replaceParameterObjectWithClass(PageQuery.class, PageQueryParams.class);
+        }
+
+        /** {@link PageQueryParams} has a {@code sort} for every list; a fixed order takes none. */
+        @Bean
+        OperationCustomizer fixedSort() {
+            return (operation, handler) -> {
+                for (MethodParameter parameter : handler.getMethodParameters()) {
+                    SortWhitelist whitelist = parameter.getParameterAnnotation(SortWhitelist.class);
+                    if (whitelist != null && whitelist.fixed()) {
+                        operation.getParameters().removeIf(documented -> "sort".equals(documented.getName()));
+                    }
+                }
+                return operation;
+            };
         }
 
         /**

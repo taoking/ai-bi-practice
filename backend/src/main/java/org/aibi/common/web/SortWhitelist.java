@@ -28,4 +28,10 @@ public @interface SortWhitelist {
 
     /** Used when the request has no {@code sort}; PRD §2.6 default. */
     String defaultSort() default "updatedAt,desc";
+
+    /** The endpoint has no {@code sort} parameter: it is ignored like any unknown one, {@link #defaultSort} applies. */
+    boolean fixed() default false;
+
+    /** Used when the request has no {@code size}: 1 to {@link PageQuery#MAX_SIZE}. */
+    int defaultSize() default PageQuery.DEFAULT_SIZE;
 }

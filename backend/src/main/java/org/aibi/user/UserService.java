@@ -36,8 +36,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * User management (PRD US-05, openapi tag {@code users}). Callers are ADMINs; the role check is on the
- * controller. Each method keeps the order of PRD §2.5 and the operation's description in openapi.yaml:
+ * User management (PRD US-05, openapi tag {@code users}). Callers are ADMINs, for {@link #listSelectable}
+ * EDITORs too; the role check is on the controller. Each method keeps the order of PRD §2.5 and the operation's
+ * description in openapi.yaml:
  * 404 → 409 {@code VERSION_CONFLICT} → 400 {@code SELF_OPERATION} → 409 {@code LAST_ADMIN}.
  *
  * <p>Changes reach the affected user on its next request: {@code auth.UserReloadFilter} reads role, enabled
@@ -81,6 +82,11 @@ class UserService {
     @Transactional(readOnly = true)
     public PageResult<UserResponse> list(PageQuery query) {
         return queries.list(query);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResult<SelectableUser> listSelectable(PageQuery query) {
+        return queries.listSelectable(query);
     }
 
     @Transactional(readOnly = true)
