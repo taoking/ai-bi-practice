@@ -829,23 +829,27 @@ class Seeder:
         """Opens the chart or dashboard that this run has just `created` to every user: note for the output.
 
         Writes nothing when it is open already (server default before #646 and #647). The version of the create response
-        is sent, so whoever changed the resource in between gets a 409 VERSION_CONFLICT here instead of an overwrite."""
-        if created["visibility"] == EVERYONE:
+        is sent, so whoever changed the resource in between gets a 409 VERSION_CONFLICT here instead of an overwrite.
+        Only resources of this run are opened, so a rerun reports the one that failed here and leaves it alone."""
+        if created.get("visibility") == EVERYONE:
             return ""
         try:
-            session.put(f"{path}/{created['id']}/visibility",
-                        {"visibility": EVERYONE, "userIds": [], "version": created["version"]})
+            saved = session.put(f"{path}/{created['id']}/visibility",
+                                {"visibility": EVERYONE, "userIds": [], "version": created.get("version")})
+            problem = "" if isinstance(saved, dict) and saved.get("visibility") == EVERYONE else "服务端没有返回新的可见范围"
         except ApiError as exc:
-            raise ShareError(f"已新建，但没能对所有登录用户公开：{exc.describe()}；重跑不会补，"
+            problem = exc.describe()
+        if problem:
+            raise ShareError(f"已新建，但没能对所有登录用户公开：{problem}；脚本只公开本次新建的，重跑不会补，"
                              "请在页面上把可见范围改成“所有登录用户”，或删除后重跑")
         return "已对所有登录用户公开"
 
     @staticmethod
     def restricted(existing: Dict[str, Any]) -> List[str]:
         """Deviation of an existing chart or dashboard that is not open to every user. It is never changed here."""
-        if existing["visibility"] == EVERYONE:
+        if existing.get("visibility") == EVERYONE:
             return []
-        return ["可见范围不是所有登录用户，清单为所有登录用户；未改动"]
+        return ["可见范围不是“所有登录用户”，未改动；要给所有人看，请在页面上改"]
 
     # ---------- datasources ----------
 

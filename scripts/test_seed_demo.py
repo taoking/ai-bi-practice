@@ -87,6 +87,7 @@ class FakeBI:
         self.csrf_reject_once: set = set()  # "METHOD path" -> answer CSRF_INVALID once
         # visibility of a new chart / dashboard: ALL_USERS until #646 / #647, SPECIFIC_USERS (nobody) after them
         self.new_visibility = {"charts": "ALL_USERS", "dashboards": "ALL_USERS"}
+        self.visibility_ignored = False  # PUT .../visibility answers 200 but changes nothing
         self.visibility_puts: List[Tuple[str, Dict[str, Any], int]] = []  # (path, body, user ID)
         self.sync_result = "SUCCEEDED"
         self.reject_login: set = set()  # usernames answered with 401 BAD_CREDENTIALS
@@ -237,7 +238,8 @@ class FakeBI:
             return self.error(403, "FORBIDDEN")
         if body["version"] != item["version"]:
             return self.error(409, "VERSION_CONFLICT")
-        item["visibility"] = body["visibility"]
+        if not self.visibility_ignored:
+            item["visibility"] = body["visibility"]
         item["version"] += 1
         return 200, {"visibility": item["visibility"], "users": [], "version": item["version"]}, []
 
@@ -1066,7 +1068,7 @@ class EngineTest(SeedCase):
             for item in (chart, dash):
                 self.assertEqual(self.status_of(out, item["name"]), "偏离清单")
                 self.assertEqual((item["visibility"], item["version"]), ("SPECIFIC_USERS", 0))
-            self.assertEqual(out.count("可见范围不是所有登录用户"), 2)
+            self.assertEqual(out.count("可见范围不是“所有登录用户”，未改动"), 2)
         self.assertEqual(self.fake.visibility_puts, [])
 
     def test_failure_to_open_a_new_resource_is_reported(self) -> None:
@@ -1093,6 +1095,22 @@ class EngineTest(SeedCase):
                 self.assertEqual(next(i for i in items if i["name"] == name)["visibility"], "SPECIFIC_USERS")
                 self.fake.new_visibility[kind] = "ALL_USERS"
                 self.fake.charts, self.fake.dashboards = [], []
+
+    def test_unexpected_visibility_responses_are_reported(self) -> None:
+        for kind, name in (("charts", "演示-未付款订单数（可删除）"), ("dashboards", "演示-销售总览")):
+            for visibility in ("SPECIFIC_USERS", None):  # None: the create response does not tell it
+                with self.subTest(kind=kind, visibility=visibility):
+                    self.fake.new_visibility[kind], self.fake.visibility_ignored = "ALL_USERS", False
+                    self.fake.charts, self.fake.dashboards = [], []
+                    self.seed_full()
+                    items = self.fake.collections()[kind]
+                    items.remove(next(i for i in items if i["name"] == name))
+                    self.fake.new_visibility[kind], self.fake.visibility_ignored = visibility, True
+                    code, out, err = self.run_seed()
+                    self.assertEqual(code, 1, out + err)
+                    self.assertEqual(self.status_of(out, name), "失败")
+                    self.assertIn("服务端没有返回新的可见范围", out)
+                    self.assertNotIn("已对所有登录用户公开", out)
 
     def test_dry_run_only_whitelisted_writes(self) -> None:
         for _ in range(2):  # on an empty environment, then on a complete one
