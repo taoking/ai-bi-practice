@@ -641,8 +641,9 @@ function findSelectByTestId(w: VueWrapper, testId: string) {
 }
 
 describe('ReportEditorView: source, binding, parent panels, T1 workflow & preview (#537)', () => {
-  it('builds CR-008 T1 end-to-end (source + filters + GROUP/DETAIL/VALUE/AGGREGATE + parents + text-once warning + preview + save)', async () => {
-    await mountRoute('/reports/new')
+  // This full 12-step UI workflow takes about 5s on CI. Give only this test extra time.
+  it('builds CR-008 T1 end-to-end (source + filters + GROUP/DETAIL/VALUE/AGGREGATE + parents + text-once warning + preview + save)', { timeout: 15_000 }, async ({ signal }) => {
+    const wrapper = await mountRoute('/reports/new')
 
     await wrapper.get('input[data-test="report-name-input"]').setValue('华东区 2026 年 6 月订单明细')
 
@@ -782,6 +783,9 @@ describe('ReportEditorView: source, binding, parent panels, T1 workflow & previe
     await flushPromises()
     findSelectByTestId(wrapper, 'cell-field-select').vm.$emit('update:modelValue', 110)
     await flushPromises()
+
+    // A timeout does not stop this async function. Never enqueue a preview for the next test.
+    signal.throwIfAborted()
 
     // 11. Preview renders ReportTable and notices
     api.previewReport.mockResolvedValueOnce(
@@ -2479,5 +2483,64 @@ describe('template history and clipboard (#613)', () => {
     expect(cell('A2').text()).toBe('标题')
     await wrapper.get('[data-test="undo"]').trigger('click')
     expect(dirty()).toBe(false)
+  })
+})
+
+describe('report wizards', () => {
+  function dialog<T extends HTMLElement = HTMLButtonElement>(selector: string) {
+    const element = document.body.querySelector<T>(`[role=dialog] ${selector}`)
+    if (!element) throw new Error(selector)
+    return element
+  }
+
+  it('cancels an overwrite without history, then inserts and undoes the whole range in one step', async () => {
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('[data-test="wizard-cross"]').trigger('click')
+    await flushPromises()
+    uiMock.confirm.mockRejectedValueOnce('cancel')
+    dialog('[data-test="wizard-insert"]').click()
+    await flushPromises()
+    expect(uiMock.confirm.mock.calls[0][0]).toContain('覆盖 A1:C3 内的 3 个格子')
+    expect(wrapper.get('[data-test="undo"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-test="selected-coord"]').text()).toBe('A1')
+    expect(wrapper.get('td[data-coord="A1"]').text()).toBe('标题')
+    dialog('[data-test="wizard-insert"]').click()
+    await flushPromises()
+    expect(wrapper.get('[data-test="selected-coord"]').text()).toBe('A1:C3')
+    expect(wrapper.get('td[data-coord="C1"]').text()).toBe('合计')
+    await wrapper.get('[data-test="undo"]').trigger('click')
+    expect(wrapper.get('td[data-coord="A1"]').text()).toBe('标题')
+    expect(wrapper.get('[data-test="selected-coord"]').text()).toBe('A1')
+    expect(wrapper.find('[data-test="dirty-indicator"]').exists()).toBe(false)
+    await wrapper.get('[data-test="redo"]').trigger('click')
+    expect(wrapper.get('td[data-coord="C1"]').text()).toBe('合计')
+  })
+
+  it('locks totals for shares and removes the count share when switching back to details', async () => {
+    await mountRoute('/reports/21/edit')
+    await wrapper.get('[data-test="wizard-group"]').trigger('click')
+    await flushPromises()
+    const detail = dialog<HTMLInputElement>('input[type="checkbox"]')
+    detail.click()
+    await flushPromises()
+    const aggregation = dialog<HTMLSelectElement>('[aria-label="汇总2"]')
+    aggregation.value = 'COUNT'
+    aggregation.dispatchEvent(new Event('change'))
+    await flushPromises()
+    const share = dialog<HTMLInputElement>('[aria-label="占比2"]')
+    const total = dialog<HTMLInputElement>('section:last-child label:nth-child(2) input')
+    total.click()
+    await flushPromises()
+    expect(total.checked).toBe(false)
+    share.click()
+    await flushPromises()
+    expect(total.checked).toBe(true)
+    expect(total.disabled).toBe(true)
+    detail.click()
+    await flushPromises()
+    expect(share.checked).toBe(false)
+    expect(share.disabled).toBe(true)
+    expect(total.disabled).toBe(false)
+    expect(dialog('.wizard').textContent).toContain('带明细时计数列不能计算占比')
   })
 })

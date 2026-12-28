@@ -43,6 +43,8 @@ import NotGrantedNotice from '../../components/common/NotGrantedNotice.vue'
 import { useUnsavedGuard } from '../../components/sql/useUnsavedGuard'
 import { useConflictReload } from '../../composables/useConflictReload'
 import { useFieldErrors } from '../../composables/useFieldErrors'
+import ReportWizard from '../../report/wizard/ReportWizard.vue'
+import { placeBlock } from '../../report/wizard/placeBlock'
 import { CELLS_MIME, copyCells, pasteCells, plainText, reusesDependency, type CellBlock } from '../../report/clipboardOps'
 import { useTemplateHistory, type EditorSnapshot } from '../../report/useTemplateHistory'
 import { inspectTemplateCompatibility } from '../../report/compatibility'
@@ -925,6 +927,22 @@ function onCopy(data: DataTransfer): void {
   clipboard = { token, block }
 }
 
+const wizard = ref<'group' | 'cross' | null>(null)
+watch(editorSessionKey, () => { wizard.value = null })
+
+async function insertBlock(block: ReportTemplate): Promise<void> {
+  if (!canEditNow()) return
+  const placement = placeBlock(template.value, selection.value, block)
+  if ('error' in placement) {
+    ElMessage.warning(placement.error)
+    return
+  }
+  const { warnings, result, end } = placement
+  if (warnings.length && !(await confirmForTemplate(warnings.join('。') + '。确定插入吗？', '插入格子', '确定插入'))) return
+  commitMutation(result, false, end)
+  wizard.value = null
+}
+
 async function onPaste(data: DataTransfer): Promise<void> {
   if (!canEditNow()) return
   if (!clipboard || data.getData(CELLS_MIME) !== clipboard.token) {
@@ -1387,6 +1405,34 @@ function openView(): void {
         >
           重做
         </el-button>
+        <el-button
+          size="small"
+          :disabled="controlsDisabled"
+          data-test="wizard-group"
+          @click="canEditNow() && (wizard = 'group')"
+        >
+          插入分组明细
+        </el-button>
+        <el-button
+          size="small"
+          :disabled="controlsDisabled"
+          data-test="wizard-cross"
+          @click="canEditNow() && (wizard = 'cross')"
+        >
+          插入交叉表
+        </el-button>
+        <report-wizard
+          v-if="wizard"
+          :cross="wizard === 'cross'"
+          :template="template"
+          :start="selection"
+          :datasets-by-id="datasetsById"
+          :loading="datasetLoadingIds"
+          :denied="datasetNotGrantedIds"
+          @load="fetchDatasetFields"
+          @insert="insertBlock"
+          @close="wizard = null"
+        />
       </template>
       <span class="report-editor__spacer" />
       <span
@@ -1883,6 +1929,7 @@ function openView(): void {
 
 .report-editor__header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }
