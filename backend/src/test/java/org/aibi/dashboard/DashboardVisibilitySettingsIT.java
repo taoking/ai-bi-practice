@@ -17,10 +17,13 @@ import org.aibi.common.reference.References;
 import org.aibi.common.reference.ResourceRef;
 import org.aibi.common.reference.ResourceType;
 import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.ResourceVisibility;
 import org.aibi.common.security.Role;
 import org.aibi.support.ApiClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 
@@ -93,6 +96,29 @@ class DashboardVisibilitySettingsIT extends DashboardVisibilityFixtures {
         assertThat(emptied).isEqualTo(JSON.readTree(
                 "{\"visibility\": \"SPECIFIC_USERS\", \"users\": [], \"version\": 5}"));
         assertThat(members(dashboard)).isEmpty();
+    }
+
+    /** The answer and the audit row are made from the request, so what counts here is what is read afterwards. */
+    @ParameterizedTest
+    @EnumSource(ResourceVisibility.class)
+    void aListThatDoesNotCountIsWrittenAllTheSame(ResourceVisibility before) throws Exception {
+        long kept = insertUser(Role.VIEWER);
+        long removed = insertUser(Role.VIEWER);
+        long added = insertUser(Role.VIEWER);
+        long dashboard = insertDashboard(uniqueName(), adminId, before.name(), List.of(), List.of());
+        list(dashboard, kept, removed);
+        Map<String, Object> entry = members(dashboard).getFirst();
+
+        JsonNode saved = json(admin.send(saveVisibility(dashboard, "ALL_USERS", List.of(added, kept), 0)), 200);
+
+        List<Map<String, Object>> members = members(dashboard);
+        assertThat(members).extracting(member -> member.get("user_id")).containsExactly(kept, added);
+        assertThat(members.getFirst()).isEqualTo(entry);
+        assertThat(members.getLast()).containsEntry("granted_by_id", adminId)
+                .containsEntry("granted_by_name", username(adminId));
+        JsonNode read = visibility(admin, dashboard);
+        assertThat(ids(read)).containsExactlyInAnyOrder(kept, added);
+        assertThat(read).isEqualTo(saved);
     }
 
     @Test

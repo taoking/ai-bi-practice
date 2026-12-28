@@ -39,7 +39,8 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>Covers table dataset deletion, SQL dataset deletion, and SQL dataset field removal across non-owner EDITOR,
  * report owner EDITOR, and ADMIN viewers, including mixed referrers (chart, dashboard filter, published report,
- * own unpublished report, and other users' unpublished report).
+ * own unpublished report, and other users' unpublished report). Over HTTP only an ADMIN changes the SQL of a dataset and
+ * sees everything, so what the 422 hides is checked at the service.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(TestcontainersConfig.class)
@@ -359,6 +360,24 @@ class DatasetReferenceMaskingIT {
                 datasetId, dropReq, new CurrentUser(editorAId, Role.EDITOR));
         assertThat(afterUnpublish.references().get(2)).isEqualTo(
                 new ResourceRef(ResourceType.REPORT, reportBUnpublished, MASKED_REPORT_NAME, editorBId, "编辑者乙", false));
+
+        // 7. A chart and a dashboard for nobody but their owner are masked the same way, until editorA is on the list
+        for (List<Long> listed : List.of(List.<Long>of(), List.of(editorAId))) {
+            long version = listed.isEmpty() ? 0L : 1L;
+            boolean seen = !listed.isEmpty();
+            for (String path : List.of("/api/charts/" + chartId, "/api/dashboards/" + dashboardId)) {
+                json(editorB.send(request(path + "/visibility").PUT(body(Map.of(
+                        "visibility", "SPECIFIC_USERS", "userIds", listed, "version", version)))), 200);
+            }
+            DatasetFieldInUseDetails restricted = expectFieldInUse(
+                    datasetId, dropReq, new CurrentUser(editorAId, Role.EDITOR));
+            assertThat(restricted.total()).isEqualTo(5L);
+            assertThat(restricted.references().subList(0, 2)).containsExactly(
+                    new ResourceRef(ResourceType.CHART, chartId, seen ? chartName : "（无权查看的图表）", editorBId,
+                            "编辑者乙", seen),
+                    new ResourceRef(ResourceType.DASHBOARD, dashboardId, seen ? dashboardName : "（无权查看的仪表盘）",
+                            editorBId, "编辑者乙", seen));
+        }
 
         // Dataset remained untouched throughout all refused attempts
         JsonNode stored = json(admin.send(request("/api/datasets/" + datasetId).GET()), 200);
