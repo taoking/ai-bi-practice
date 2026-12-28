@@ -524,9 +524,9 @@ class ReportRenderIT extends SalesReportHttp {
         // 404 missing report
         assertError(admin.send(render(MISSING)), 404, "NOT_FOUND");
 
-        // 403 REPORT_NOT_PUBLISHED for VIEWER and other EDITOR
-        assertError(viewer.send(render(reportId)), 403, "REPORT_NOT_PUBLISHED");
-        assertError(otherEditor.send(render(reportId)), 403, "REPORT_NOT_PUBLISHED");
+        // 403 RESOURCE_NOT_VISIBLE for VIEWER and other EDITOR
+        assertError(viewer.send(render(reportId)), 403, "RESOURCE_NOT_VISIBLE");
+        assertError(otherEditor.send(render(reportId)), 403, "RESOURCE_NOT_VISIBLE");
 
         // 403 DATASOURCE_NOT_GRANTED for EDITOR without grant (preview and unpublished render, even unused source!)
         assertError(otherEditor.send(preview(unusedSourceTpl)), 403, "DATASOURCE_NOT_GRANTED");
@@ -550,8 +550,8 @@ class ReportRenderIT extends SalesReportHttp {
         // is refused with DATASOURCE_NOT_GRANTED again!
         assertThat(json(owner.send(unpublishReport(reportId, 1)), 200).get("visibility").asString())
                 .isEqualTo("UNPUBLISHED");
-        assertError(viewer.send(render(reportId)), 403, "REPORT_NOT_PUBLISHED");
-        assertError(otherEditor.send(render(reportId)), 403, "REPORT_NOT_PUBLISHED");
+        assertError(viewer.send(render(reportId)), 403, "RESOURCE_NOT_VISIBLE");
+        assertError(otherEditor.send(render(reportId)), 403, "RESOURCE_NOT_VISIBLE");
         assertError(owner.send(render(reportId)), 403, "DATASOURCE_NOT_GRANTED");
         // Re-publish as ADMIN so subsequent bad-request check works.
         assertThat(json(admin.send(publishReport(reportId, 2)), 200).get("visibility").asString())

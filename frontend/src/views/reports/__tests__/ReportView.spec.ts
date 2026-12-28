@@ -185,17 +185,20 @@ describe('ReportView: normal display, refresh and notices (US-97)', () => {
 })
 
 describe('ReportView: in-place error handling without toasts (架构 §3.7)', () => {
-  it('shows REPORT_NOT_PUBLISHED from getReport in place and skips renderReport', async () => {
-    api.getReport.mockRejectedValue(
-      new ApiError(403, { code: 'REPORT_NOT_PUBLISHED', message: '报表尚未发布', requestId: 'req-np' }),
-    )
+  it.each([
+    ['RESOURCE_NOT_VISIBLE', '你没有权限查看这份报表'],
+    ['REPORT_NOT_PUBLISHED', '报表尚未发布'],
+  ] as const)('shows %s from getReport in place and skips renderReport', async (code, message) => {
+    api.getReport.mockRejectedValue(new ApiError(403, { code, message, requestId: 'req-np' }))
     await mountView(21, currentUsers.VIEWER)
 
     expect(api.renderReport).not.toHaveBeenCalled()
     expect(ui.handleApiError).not.toHaveBeenCalled()
     const box = wrapper.get('[data-test="meta-error"]')
-    expect(box.attributes('data-error-kind')).toBe('not-published')
-    expect(box.text()).toContain('报表尚未发布')
+    expect(box.attributes('data-error-kind')).toBe('not-visible')
+    expect(box.text()).toContain('无权查看此报表')
+    expect(box.text()).toContain('你没有权限查看这份报表。')
+    expect(wrapper.text()).not.toContain('发布')
     expect(box.text()).toContain('req-np')
 
     await wrapper.get('[data-test="error-back"]').trigger('click')
@@ -363,13 +366,13 @@ describe('ReportView: in-place error handling without toasts (架构 §3.7)', ()
     expect(wrapper.get('[data-test="report-view"]').attributes('data-render-state')).toBe('loading')
 
     api.getReport.mockRejectedValueOnce(
-      new ApiError(403, { code: 'REPORT_NOT_PUBLISHED', message: '报表尚未发布', requestId: 'req-np2' }),
+      new ApiError(403, { code: 'RESOURCE_NOT_VISIBLE', message: '你没有权限查看这份报表', requestId: 'req-np2' }),
     )
     await wrapper.setProps({ reportId: 22 })
     await flushPromises()
 
     expect(wrapper.get('[data-test="report-view"]').attributes('data-render-state')).toBe('error')
-    expect(wrapper.get('[data-test="meta-error"]').attributes('data-error-kind')).toBe('not-published')
+    expect(wrapper.get('[data-test="meta-error"]').attributes('data-error-kind')).toBe('not-visible')
 
     // Late resolution of the aborted old render must not overwrite the new error state
     resolveOldRender(t1ReportResult)
@@ -433,7 +436,7 @@ describe('ReportView: in-place error handling without toasts (架构 §3.7)', ()
     expect(wrapper.get('[data-test="title"]').text()).toBe(publishedReportDetail.name)
   })
 
-  it('shows NOT_FOUND and REPORT_NOT_PUBLISHED from renderReport in place with back buttons', async () => {
+  it('shows NOT_FOUND from renderReport in place with a back button', async () => {
     api.renderReport.mockRejectedValueOnce(
       new ApiError(404, { code: 'NOT_FOUND', message: '报表不存在或已被删除', requestId: 'req-r404' }),
     )
@@ -445,20 +448,33 @@ describe('ReportView: in-place error handling without toasts (架构 §3.7)', ()
     expect(notFoundBox.text()).toContain('req-r404')
     await notFoundBox.get('[data-test="error-back"]').trigger('click')
     expect(ui.push).toHaveBeenLastCalledWith('/reports')
-
-    wrapper.unmount()
-    ui.push.mockReset()
-    api.renderReport.mockRejectedValueOnce(
-      new ApiError(403, { code: 'REPORT_NOT_PUBLISHED', message: '报表已被取消发布', requestId: 'req-rnp' }),
-    )
-    await mountView(22, currentUsers.VIEWER)
-
-    const notPubBox = wrapper.get('[data-test="render-error"]')
-    expect(notPubBox.attributes('data-error-kind')).toBe('not-published')
-    expect(notPubBox.text()).toContain('无权查看此报表')
-    await notPubBox.get('[data-test="error-back"]').trigger('click')
-    expect(ui.push).toHaveBeenLastCalledWith('/reports')
   })
+
+  it.each(['RESOURCE_NOT_VISIBLE', 'REPORT_NOT_PUBLISHED'] as const)(
+    '%s on a refresh: the open page becomes the one a direct link gives, without the old name, state or result',
+    async (code) => {
+      const err = new ApiError(403, { code, message: 'x', requestId: 'req-rnp' })
+      api.getReport.mockRejectedValueOnce(err)
+      await mountView(22, currentUsers.VIEWER)
+      const direct = wrapper.get('[data-test="report-view"]').html()
+      wrapper.unmount()
+
+      api.getReport.mockResolvedValueOnce(publishedReportDetail)
+      await mountView(22, currentUsers.VIEWER)
+      expect(wrapper.get('[data-test="visibility"]').text()).toBe('已发布')
+      api.renderReport.mockRejectedValueOnce(err)
+      await wrapper.get('[data-test="refresh"]').trigger('click')
+      await flushPromises()
+
+      const withoutIds = (html: string) => html.replace(/id="[^"]*"/g, '')
+      expect(withoutIds(wrapper.get('[data-test="report-view"]').html())).toBe(withoutIds(direct))
+      expect(wrapper.text()).not.toContain(publishedReportDetail.name)
+      expect(wrapper.text()).not.toContain('发布')
+      expect(ui.handleApiError).not.toHaveBeenCalled()
+      await wrapper.get('[data-test="error-back"]').trigger('click')
+      expect(ui.push).toHaveBeenLastCalledWith('/reports')
+    },
+  )
 
   it('does not navigate or delete after unmount while delete or confirm is pending', async () => {
     // 1. Unmount while delete request is in flight
@@ -839,7 +855,8 @@ describe('ReportView: publish and unpublish (#566)', () => {
 
   it.each([
     [404, 'NOT_FOUND', 'not-found'],
-    [403, 'REPORT_NOT_PUBLISHED', 'not-published'],
+    [403, 'RESOURCE_NOT_VISIBLE', 'not-visible'],
+    [403, 'REPORT_NOT_PUBLISHED', 'not-visible'],
   ] as const)('%s %s: what is shown is outdated, so the report is read again', async (status, code, kind) => {
     const err = new ApiError(status, { code, message: 'x' })
     await mountView()
@@ -968,14 +985,20 @@ describe('ReportView: Excel export (#566)', () => {
     expect(ui.saveBlob).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['switch', 'unmount'])('%s aborts the export; a file that still arrives is not saved', async (how) => {
+  it.each(['switch', 'unmount', 'losing access on a refresh'])('%s aborts the export; a file that still arrives is not saved', async (how) => {
     let done!: (v: unknown) => void
     api.exportReport.mockReturnValueOnce(new Promise((resolve) => (done = resolve)))
     await mountView(22, currentUsers.VIEWER)
     await clickExport()
     const signal: AbortSignal = api.exportReport.mock.calls[0][2]
     if (how === 'switch') await wrapper.setProps({ reportId: 24 })
-    else wrapper.unmount()
+    else if (how === 'unmount') wrapper.unmount()
+    else {
+      api.renderReport.mockRejectedValueOnce(apiError(403, 'RESOURCE_NOT_VISIBLE'))
+      await wrapper.get('[data-test="refresh"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-test="meta-error"]').exists()).toBe(true)
+    }
     await flushPromises()
     expect(signal.aborted).toBe(true)
     done({ blob, filename: 'a.xlsx' })
@@ -1022,7 +1045,8 @@ describe('ReportView: Excel export (#566)', () => {
   })
 
   it.each([
-    ['REPORT_NOT_PUBLISHED', 'not-published', '不再发布'],
+    ['RESOURCE_NOT_VISIBLE', 'not-visible', '无权查看此报表，不能导出'],
+    ['REPORT_NOT_PUBLISHED', 'not-visible', '无权查看此报表，不能导出'],
     ['DATASOURCE_NOT_GRANTED', 'not-granted', NOT_GRANTED_NOTICE],
   ] as const)('403 %s: in place', async (code, kind, text) => {
     api.exportReport.mockRejectedValue(apiError(403, code))
@@ -1030,6 +1054,7 @@ describe('ReportView: Excel export (#566)', () => {
     await clickExport()
     expect(error().attributes('data-error-kind')).toBe(kind)
     expect(error().text()).toContain(text)
+    expect(error().text()).not.toContain('发布')
   })
 
   it('422 invalid template: lists the problems', async () => {

@@ -60,7 +60,7 @@ abstract class ReportHttp {
 
     /** Everything a refused request must not change. */
     record State(List<Map<String, Object>> reports, List<Map<String, Object>> datasets,
-            List<Map<String, Object>> fields, long auditRows) {
+            List<Map<String, Object>> fields, List<Map<String, Object>> visibleUsers, long auditRows) {
     }
 
     @BeforeEach
@@ -83,6 +83,7 @@ abstract class ReportHttp {
         return new State(jdbc.sql("SELECT * FROM report ORDER BY id").query().listOfRows(),
                 jdbc.sql("SELECT * FROM report_dataset ORDER BY report_id, dataset_id").query().listOfRows(),
                 jdbc.sql("SELECT * FROM report_field_usage ORDER BY report_id, field_id").query().listOfRows(),
+                jdbc.sql("SELECT * FROM report_visibility_user ORDER BY report_id, user_id").query().listOfRows(),
                 jdbc.sql("SELECT count(*) FROM audit_log WHERE action NOT LIKE 'LOG%'").query(Long.class).single());
     }
 
@@ -163,7 +164,7 @@ abstract class ReportHttp {
         jdbc.sql("UPDATE report SET visibility = ? WHERE id = ?").params(visibility.name(), report).update();
     }
 
-    /** Puts them on the visibility list, which has no endpoint yet. */
+    /** As {@link #publish}: puts them on the visibility list. For the endpoint see {@link #saveVisibility}. */
     void insertVisibleUsers(long report, long... users) {
         for (long user : users) {
             jdbc.sql("INSERT INTO report_visibility_user VALUES (?, ?, ?, 'admin', now())")
@@ -257,6 +258,16 @@ abstract class ReportHttp {
 
     HttpRequest.Builder unpublishReport(long report, long version) {
         return request("/api/reports/" + report + "/unpublish").POST(body(Map.of("version", version)));
+    }
+
+    HttpRequest.Builder getVisibility(long report) {
+        return request("/api/reports/" + report + "/visibility").GET();
+    }
+
+    /** {@code PUT /api/reports/{id}/visibility}; {@code userIds} is the complete list. */
+    HttpRequest.Builder saveVisibility(long report, ReportVisibility visibility, List<Long> userIds, long version) {
+        return request("/api/reports/" + report + "/visibility")
+                .PUT(body(Map.of("visibility", visibility.name(), "userIds", userIds, "version", version)));
     }
 
     static Map<String, Object> with(Map<String, Object> map, String key, Object value) {

@@ -2,8 +2,8 @@
 // 覆盖报表全部 8 个接口（list / create / get / update / delete / template / preview / render）：
 // 1. 未登录 401 UNAUTHENTICATED；
 // 2. 缺 CSRF Token 403 CSRF_INVALID；
-// 3. VIEWER 越权（角色 403 FORBIDDEN / 未发布 403 REPORT_NOT_PUBLISHED）；
-// 4. 非所有者 EDITOR 越权（未发布 403 REPORT_NOT_PUBLISHED，有/无授权均一致）；
+// 3. VIEWER 越权（角色 403 FORBIDDEN / 看不到的草稿 403 RESOURCE_NOT_VISIBLE）；
+// 4. 非所有者 EDITOR 越权（看不到的草稿 403 RESOURCE_NOT_VISIBLE，有/无授权均一致）；
 // 5. 无数据源授权的 EDITOR（陌生编辑者 & 撤销授权的所有者）403 DATASOURCE_NOT_GRANTED 与恢复；
 // 6. 页面入口（VIEWER / 非所有者 / 无授权 EDITOR 访问新建、编辑、查看页的 403 页与原位说明）；
 // 7. 所有无权限/未授权响应均不泄露模板、筛选密文、表名或 SQL 细节。
@@ -163,7 +163,7 @@ test.describe('报表 Sprint 1：接口与页面越权及权限矩阵 (#538)', (
     }
   })
 
-  test('#538 VIEWER 对报表全部 8 个接口越权：列表不可见，新建/预览/更新/删除/读模板 403 FORBIDDEN，详情/查看 403 REPORT_NOT_PUBLISHED，不泄露模板与 SQL，数据不变', async () => {
+  test('#538 VIEWER 对报表全部 8 个接口越权：列表不可见，新建/预览/更新/删除/读模板 403 FORBIDDEN，详情/查看 403 RESOURCE_NOT_VISIBLE，不泄露模板与 SQL，数据不变', async () => {
     const admin = await Api.admin()
     const f = await setupReportFixture(admin, 'e2e-rv-')
     const viewer = await seedUser(admin, 'VIEWER', 'e2e-rv-')
@@ -195,14 +195,14 @@ test.describe('报表 Sprint 1：接口与页面越权及权限矩阵 (#538)', (
         })
       }
 
-      // 3. Unpublished view/render endpoints -> 403 REPORT_NOT_PUBLISHED.
+      // 3. Unpublished view/render endpoints -> 403 RESOURCE_NOT_VISIBLE.
       for (const [method, path, body] of [
         ['GET', `/api/reports/${f.report.id}`],
         ['POST', `/api/reports/${f.report.id}/render`, {}],
       ] as const) {
-        await test.step(`VIEWER ${method} ${path} → 403 REPORT_NOT_PUBLISHED`, async () => {
+        await test.step(`VIEWER ${method} ${path} → 403 RESOURCE_NOT_VISIBLE`, async () => {
           const res = await viewerApi.call(method, path, body)
-          await expectError(res, 403, 'REPORT_NOT_PUBLISHED')
+          await expectError(res, 403, 'RESOURCE_NOT_VISIBLE')
           await expectNoSecretLeak(res, [f.ds.name, f.dataset.name, f.secretFilter, f.secretText, f.report.name])
         })
       }
@@ -216,7 +216,7 @@ test.describe('报表 Sprint 1：接口与页面越权及权限矩阵 (#538)', (
     }
   })
 
-  test('#538 非所有者 EDITOR（有授权与无授权）对他人未发布报表越权：列表不可见，详情/模板/更新/删除/查看均 403 REPORT_NOT_PUBLISHED，不泄露模板与 SQL，数据不变', async () => {
+  test('#538 非所有者 EDITOR（有授权与无授权）对他人未发布报表越权：列表不可见，详情/模板/更新/删除/查看均 403 RESOURCE_NOT_VISIBLE，不泄露模板与 SQL，数据不变', async () => {
     const admin = await Api.admin()
     const f = await setupReportFixture(admin, 'e2e-ro-')
     const grantedOther = await seedUser(admin, 'EDITOR', 'e2e-ro1-')
@@ -244,9 +244,9 @@ test.describe('报表 Sprint 1：接口与页面越权及权限矩阵 (#538)', (
           ['POST', `/api/reports/${f.report.id}/render`, {}],
         ]
         for (const [method, path, body] of calls) {
-          await test.step(`${label} ${method} ${path} → 403 REPORT_NOT_PUBLISHED`, async () => {
+          await test.step(`${label} ${method} ${path} → 403 RESOURCE_NOT_VISIBLE`, async () => {
             const res = await api.call(method, path, body)
-            await expectError(res, 403, 'REPORT_NOT_PUBLISHED')
+            await expectError(res, 403, 'RESOURCE_NOT_VISIBLE')
             await expectNoSecretLeak(res, [f.ds.name, f.dataset.name, f.secretFilter, f.secretText, f.report.name])
           })
         }

@@ -216,6 +216,12 @@ class AuditCoverageIT {
                     .statusCode()).isEqualTo(200);
             return new Sample(id, Map.of("version", 1));
         }, "REPORT_UNPUBLISHED"),
+        UPDATE_REPORT_VISIBILITY("PUT /api/reports/{id}/visibility",
+                (test, sender) -> new Sample(id(test.create("POST /api/reports",
+                        reportBody(test.createTableDataset()))),
+                        Map.of("visibility", "SPECIFIC_USERS", "userIds",
+                                List.of(test.createUser(Role.VIEWER).id()), "version", 0)),
+                "REPORT_VISIBILITY_CHANGED"),
         /** Not a write, but what leaves the system is audited (CR-008 §6.3). */
         EXPORT_REPORT("POST /api/reports/{id}/export",
                 (test, sender) -> new Sample(id(test.create("POST /api/reports",
@@ -274,7 +280,7 @@ class AuditCoverageIT {
         // Also fails for an entry whose endpoint is gone, listed twice, or both audited and exempt.
         assertThat(decided).as("audited (Write) and exempt (EXEMPT) endpoints against those of the application")
                 .containsExactlyInAnyOrderElementsOf(writeEndpoints());
-        assertThat(Write.values()).hasSize(33);
+        assertThat(Write.values()).hasSize(34);
     }
 
     @ParameterizedTest

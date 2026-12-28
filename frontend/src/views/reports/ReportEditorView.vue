@@ -97,7 +97,7 @@ import { MAX_HEADER_ROWS } from '../../report/pageLimits'
 import { updatePage } from '../../report/pageOps'
 import { analyzeTemplateParents } from '../../report/parents'
 import { getProblemAdvice, type ReportReasonAdvice } from '../../report/problemAdvice'
-import { classifyReportError, type ReportViewError } from '../../report/renderError'
+import { classifyReportError, isReportNotVisible, type ReportViewError } from '../../report/renderError'
 import ReportCellPanel from '../../report/ReportCellPanel.vue'
 import ReportDesignGrid from '../../report/ReportDesignGrid.vue'
 import { useAfterPress } from '../../report/afterPress'
@@ -774,7 +774,7 @@ async function load(): Promise<void> {
     if (disposed || loadController !== c) return
     if (isAbortError(e)) return
     if (isApiError(e) && e.code === 'UNAUTHENTICATED') return
-    if (isApiError(e) && (e.code === 'FORBIDDEN' || e.code === 'REPORT_NOT_PUBLISHED')) {
+    if (isReportNotVisible(e) || (isApiError(e) && e.code === 'FORBIDDEN')) {
       forbidden.value = true
       return
     }

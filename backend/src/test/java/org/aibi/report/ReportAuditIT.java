@@ -39,6 +39,8 @@ class ReportAuditIT extends ReportHttp {
     private Dataset otherDataset;
     private String name;
     private long report;
+    private long visibleUserId;
+    private String visibleUsername;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -48,6 +50,9 @@ class ReportAuditIT extends ReportHttp {
         otherDataset = openDataset();
         name = uniqueName();
         report = createReport(name, dataset, editorId);
+        visibleUserId = insertUser(Role.VIEWER);
+        visibleUsername = jdbc.sql("SELECT username FROM app_user WHERE id = ?").param(visibleUserId)
+                .query(String.class).single();
     }
 
     /** Every report write, with the changed fields it must record; {@code null}: the key is not there. */
@@ -63,6 +68,8 @@ class ReportAuditIT extends ReportHttp {
         REPUBLISH("REPORT_PUBLISHED", null),
         UNPUBLISH("REPORT_UNPUBLISHED", null),
         REUNPUBLISH("REPORT_UNPUBLISHED", null),
+        SAVE_VISIBILITY("REPORT_VISIBILITY_CHANGED", null),
+        SAVE_SAME_VISIBILITY("REPORT_VISIBILITY_CHANGED", null),
         DELETE("REPORT_DELETED", null);
 
         final String action;
@@ -94,6 +101,10 @@ class ReportAuditIT extends ReportHttp {
                     yield test.unpublishReport(test.report, 0);
                 }
                 case REUNPUBLISH -> test.unpublishReport(test.report, 0);
+                case SAVE_VISIBILITY -> test.saveVisibility(test.report, ReportVisibility.SPECIFIC_USERS,
+                        List.of(test.visibleUserId), 0);
+                case SAVE_SAME_VISIBILITY ->
+                        test.saveVisibility(test.report, ReportVisibility.UNPUBLISHED, List.of(), 0);
                 case DELETE -> test.delete(test.report);
             };
         }
@@ -109,6 +120,13 @@ class ReportAuditIT extends ReportHttp {
                         "{\"visibilityFrom\":\"ALL_USERS\",\"visibilityTo\":\"UNPUBLISHED\"}");
                 case REUNPUBLISH -> JSON.readTree(
                         "{\"visibilityFrom\":\"UNPUBLISHED\",\"visibilityTo\":\"UNPUBLISHED\"}");
+                case SAVE_VISIBILITY -> JSON.valueToTree(Map.of("visibilityFrom", "UNPUBLISHED", "visibilityTo",
+                        "SPECIFIC_USERS", "addedUsers", List.of(Map.of("id", (int) test.visibleUserId, "username",
+                                test.visibleUsername)),
+                        "removedUsers", List.of(), "addedCount", 1, "removedCount", 0));
+                case SAVE_SAME_VISIBILITY -> JSON.valueToTree(Map.of("visibilityFrom", "UNPUBLISHED", "visibilityTo",
+                        "UNPUBLISHED", "addedUsers", List.of(), "removedUsers", List.of(), "addedCount", 0,
+                        "removedCount", 0));
                 default -> JSON.readTree("{\"datasetIds\":[" + datasetId + "],\"cellCount\":2"
                         + (changedFields == null ? "" : ",\"changedFields\":" + changedFields) + "}");
             };
@@ -176,7 +194,8 @@ class ReportAuditIT extends ReportHttp {
         assertRefused(editor, req, 500, "INTERNAL_ERROR");
 
         assertThat(output.getAll().substring(logStart)).doesNotContain("secret-", "report created id=",
-                "report updated id=", "report published id=", "report unpublished id=", "report deleted id=");
+                "report updated id=", "report published id=", "report unpublished id=", "report visibility changed id=",
+                "report deleted id=");
     }
 
     /** Two deletes wait behind an uncommitted rename: one deletes and records the new name, the other finds nothing. */

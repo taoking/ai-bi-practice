@@ -250,7 +250,7 @@ describe('ReportListView: publish and unpublish (#566)', () => {
     expect(row(unpublishedReportSummary.name).get('[data-test="publish"]').attributes('disabled')).toBeUndefined()
   })
 
-  it('409 goes to the conflict dialog, whose reload reads the list again; 404 reloads at once', async () => {
+  it('409 goes to the conflict dialog, whose reload reads the list again; 404 and no longer visible reload at once', async () => {
     const conflict = new ApiError(409, { code: 'VERSION_CONFLICT', message: 'x' })
     api.publishReport.mockRejectedValueOnce(conflict)
     await mountView('ADMIN')
@@ -264,6 +264,10 @@ describe('ReportListView: publish and unpublish (#566)', () => {
     api.publishReport.mockRejectedValueOnce(new ApiError(404, { code: 'NOT_FOUND', message: 'x' }))
     await click(unpublishedReportSummary.name, 'publish')
     expect(api.listReports).toHaveBeenCalledTimes(3)
+
+    api.publishReport.mockRejectedValueOnce(new ApiError(403, { code: 'RESOURCE_NOT_VISIBLE', message: 'x' }))
+    await click(unpublishedReportSummary.name, 'publish')
+    expect(api.listReports).toHaveBeenCalledTimes(4)
   })
 
   it('a failure after the page was left is still told, without the conflict dialog', async () => {

@@ -35,22 +35,22 @@ class UserRefsFromReports implements ReferenceProvider {
 
     @Override
     public References find(long userId, int limit, CurrentUser viewer) {
-        List<Row> rows = jdbc.sql("""
-                SELECT id, name, visibility
+        List<Row> rows = jdbc.sql("SELECT id, name, visibility, " + ReportAccess.ON_LIST + " AS on_list " + """
                   FROM report
                  WHERE owner_id = ?
                  ORDER BY id ASC
                  LIMIT ?""")
-                .params(userId, limit)
+                .params(viewer.id(), userId, limit)
                 .query((rs, n) -> new Row(rs.getLong("id"), rs.getString("name"),
-                        ReportVisibility.valueOf(rs.getString("visibility"))))
+                        ReportVisibility.valueOf(rs.getString("visibility")), rs.getBoolean("on_list")))
                 .list();
         if (rows.isEmpty()) {
             return References.NONE;
         }
         String ownerName = users.findDisplayNames(List.of(userId)).getOrDefault(userId, "");
         List<ResourceRef> refs = rows.stream()
-                .map(r -> ReportAccess.toResourceRef(viewer, r.id(), r.name(), r.visibility(), userId, ownerName))
+                .map(r -> ReportAccess.toResourceRef(viewer, r.id(), r.name(), r.visibility(), userId, ownerName,
+                        r.onList()))
                 .toList();
         long total = rows.size() < limit ? rows.size()
                 : jdbc.sql("SELECT count(*) FROM report WHERE owner_id = ?")
@@ -58,6 +58,6 @@ class UserRefsFromReports implements ReferenceProvider {
         return new References(refs, total);
     }
 
-    private record Row(long id, String name, ReportVisibility visibility) {
+    private record Row(long id, String name, ReportVisibility visibility, boolean onList) {
     }
 }

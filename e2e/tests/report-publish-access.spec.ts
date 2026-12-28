@@ -140,11 +140,11 @@ test.describe('报表 Sprint 2：发布与每个出口的权限 (#564)', () => {
       expect(await listTotal(admin, report.name)).toBe(1)
       await allowed('管理员', admin)
       await allowed('所有者', f.ownerApi)
-      await refused('查看者', viewerApi, READING, 'REPORT_NOT_PUBLISHED')
+      await refused('查看者', viewerApi, READING, 'RESOURCE_NOT_VISIBLE')
       await refused('查看者', viewerApi, WRITING, 'FORBIDDEN')
       await expectGranted('有授权的其他编辑者', otherApi)
-      await refused('有授权的其他编辑者', otherApi, [...READING, ...WRITING], 'REPORT_NOT_PUBLISHED')
-      await refused('没有授权的编辑者', strangerApi, [...READING, ...WRITING], 'REPORT_NOT_PUBLISHED')
+      await refused('有授权的其他编辑者', otherApi, [...READING, ...WRITING], 'RESOURCE_NOT_VISIBLE')
+      await refused('没有授权的编辑者', strangerApi, [...READING, ...WRITING], 'RESOURCE_NOT_VISIBLE')
 
       // Losing only the datasource of the values to choose from is enough to lose the results.
       await setAccess(admin, f.regionDs.id, 'GRANTED', [])
@@ -187,7 +187,7 @@ test.describe('报表 Sprint 2：发布与每个出口的权限 (#564)', () => {
       calls = exitCalls(report.id, takenBack.version, f.template)
       for (const [who, api] of [['查看者', viewerApi], ['没有授权的编辑者', strangerApi]] as const) {
         expect(await listTotal(api, report.name), who).toBe(0)
-        await refused(who, api, READING, 'REPORT_NOT_PUBLISHED')
+        await refused(who, api, READING, 'RESOURCE_NOT_VISIBLE')
       }
       for (const exit of ['render', 'export', 'values'] as const) await expectNotGranted(await calls[exit](f.ownerApi), secrets)
 
@@ -200,7 +200,7 @@ test.describe('报表 Sprint 2：发布与每个出口的权限 (#564)', () => {
       const formerOwner = await Api.login(f.owner.username, f.owner.password)
       apis.push(formerOwner)
       expect(await listTotal(formerOwner, report.name)).toBe(0)
-      await refused('被改成查看者的所有者', formerOwner, READING, 'REPORT_NOT_PUBLISHED')
+      await refused('被改成查看者的所有者', formerOwner, READING, 'RESOURCE_NOT_VISIBLE')
       await refused('被改成查看者的所有者', formerOwner, WRITING, 'FORBIDDEN')
       expect(await reportDetail(admin, report.id), 'nothing has changed').toEqual(takenBack)
 
@@ -212,6 +212,46 @@ test.describe('报表 Sprint 2：发布与每个出口的权限 (#564)', () => {
       expect(await reportDetail(admin, report.id), 'nothing has changed').toEqual(again)
     } finally {
       await Promise.all([...apis, f.ownerApi, admin].map((a) => a.dispose()))
+    }
+  })
+
+  test('#641 指定的人：名单上的人能看、导出、查候选值，名单外的不能；草稿、名单外、移出名单三种被拒的响应完全相同', async () => {
+    const admin = await Api.admin()
+    const f = await fixture(admin, 'e2e-pa4-')
+    const listed = await seedUser(admin, 'VIEWER', 'e2e-pa4-')
+    const unlisted = await seedUser(admin, 'VIEWER', 'e2e-pa4-')
+    const listedApi = await Api.login(listed.username, listed.password)
+    const unlistedApi = await Api.login(unlisted.username, unlisted.password)
+    const { report } = f
+    const calls = exitCalls(report.id, report.version, f.template)
+    const share = async (userIds: number[]): Promise<void> => {
+      const { version } = await reportDetail(admin, report.id)
+      const res = await f.ownerApi.put(`/api/reports/${report.id}/visibility`, { visibility: 'SPECIFIC_USERS', userIds, version })
+      expect(res.status(), await res.text()).toBe(200)
+    }
+    /** Status and body of each refused exit, all but the request ID. */
+    const refusals = async (api: Api) => {
+      expect(await listTotal(api, report.name)).toBe(0)
+      const seen: unknown[] = []
+      for (const exit of READING) {
+        const { requestId: _, ...body } = await expectError(await calls[exit](api), 403, 'RESOURCE_NOT_VISIBLE')
+        seen.push({ exit, ...body })
+      }
+      return seen
+    }
+    try {
+      const draft = await refusals(listedApi)
+      expect(JSON.stringify(draft)).not.toContain('发布')
+
+      await share([listed.id])
+      expect(await listTotal(listedApi, report.name)).toBe(1)
+      for (const exit of READING) expect((await calls[exit](listedApi)).status(), exit).toBe(200)
+      expect(await refusals(unlistedApi)).toEqual(draft)
+
+      await share([])
+      expect(await refusals(listedApi)).toEqual(draft)
+    } finally {
+      await Promise.all([listedApi, unlistedApi, f.ownerApi, admin].map((a) => a.dispose()))
     }
   })
 

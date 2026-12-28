@@ -209,8 +209,9 @@ test.describe('报表 Sprint 1：T1 分组明细带小计与三库一致性 (#53
           await p.goto(`/reports/${report.id}`)
           const metaError = p.locator('[data-test="meta-error"]')
           await expect(metaError, `${who} 直访查看页被拒`).toBeVisible()
-          await expect(metaError).toHaveAttribute('data-error-kind', 'not-published')
+          await expect(metaError).toHaveAttribute('data-error-kind', 'not-visible')
           await expect(metaError).toContainText('无权查看此报表')
+          await expect(metaError).not.toContainText('发布')
           await expect(p.getByTestId('report-table')).toHaveCount(0)
         } finally {
           await ctx.close()
