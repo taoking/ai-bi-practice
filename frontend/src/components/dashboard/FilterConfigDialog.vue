@@ -6,6 +6,8 @@
 // - No usage grant for a filter's datasource (US-95, 架构 §3.6): its dataset cannot be read, so the
 //   binding is locked and the dialog says why. Renaming, excluding charts and deleting still work: the
 //   owner needs them to save the dashboard after adding a chart on that dataset.
+// - Charts the user may not see (US-98) have no dataset here, so nobody can tell whether a filter applies to them.
+//   They are not listed, and those excluded before stay excluded, whatever else is changed.
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import {
   ElButton,
@@ -46,6 +48,7 @@ import { NAME_MAX } from '../../views/datasources/validation'
 import type { ChartError } from '../chart/ChartContainer.vue'
 import ErrorNotice from '../common/ErrorNotice.vue'
 import NotGrantedNotice from '../common/NotGrantedNotice.vue'
+import { isChartHidden } from './access'
 import {
   canFilterBeMultiple,
   cloneFilters,
@@ -275,6 +278,8 @@ const matchingCharts = computed<DashboardChartSummary[]>(() => {
   return props.charts.filter((c) => c.datasetId === f.datasetId)
 })
 
+const hiddenChartIds = computed<ReadonlySet<Id>>(() => new Set(props.charts.filter(isChartHidden).map((c) => c.id)))
+
 const includedChartIds = computed<Id[]>({
   get() {
     const f = activeFilter.value
@@ -285,8 +290,12 @@ const includedChartIds = computed<Id[]>({
   set(checkedIds: Id[]) {
     const f = activeFilter.value
     if (!f) return
-    const checked = new Set(checkedIds)
-    f.excludedChartIds = matchingCharts.value.filter((c) => !checked.has(c.id)).map((c) => c.id)
+    // Whatever is not offered stays as it is, above all the charts the user may not see.
+    const matching = new Set(matchingCharts.value.map((c) => c.id))
+    f.excludedChartIds = [
+      ...f.excludedChartIds.filter((id) => !matching.has(id)),
+      ...[...matching].filter((id) => !checkedIds.includes(id)),
+    ]
   },
 })
 
@@ -366,7 +375,8 @@ function onDatasetChange(datasetId: number): void {
   if (!f) return
   f.datasetId = datasetId
   f.fieldId = 0
-  f.excludedChartIds = []
+  // Harmless with another dataset, and still there when the user changes back.
+  f.excludedChartIds = f.excludedChartIds.filter((id) => hiddenChartIds.value.has(id))
   f.defaultValues = []
   resetCandidates()
   void ensureDatasetLoaded(datasetId)
@@ -946,7 +956,14 @@ function handleSave(): void {
               class="filter-config__hint"
               data-test="filter-scope-empty"
             >
-              当前仪表盘暂无使用该数据集的图表，后续添加同数据集图表将自动生效。
+              当前仪表盘暂无{{ hiddenChartIds.size > 0 ? '你可查看的、' : '' }}使用该数据集的图表，后续添加同数据集图表将自动生效。
+            </p>
+            <p
+              v-if="hiddenChartIds.size > 0"
+              class="filter-config__hint"
+              data-test="filter-scope-hidden"
+            >
+              你无权查看的图表不在这里列出，它们原来是否排除保持不变。
             </p>
           </div>
         </template>

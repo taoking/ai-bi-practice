@@ -11,6 +11,7 @@ defineProps<{
   error: Pick<ApiError, 'message' | 'requestId'>
 }>()
 const emit = defineEmits<{ back: [] }>()
+defineSlots<{ /** What else the user should know, for example that a draft is gone. */ default?: () => unknown }>()
 </script>
 
 <template>
@@ -25,6 +26,7 @@ const emit = defineEmits<{ back: [] }>()
       :message="error.message"
       :request-id="error.requestId"
     />
+    <slot />
     <el-button
       class="resource-not-visible__back"
       size="small"

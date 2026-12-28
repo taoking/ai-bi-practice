@@ -5,7 +5,7 @@
 //   Newly added unsaved cards preview via `GET /api/charts/{chartId}/data`.
 // - A busy data source (`QUERY_BUSY`) is retried twice while the card keeps loading; a newer request or
 //   unmounting ends the retries with the request.
-// - Single-card errors never affect sibling cards.
+// - Single-card errors never affect sibling cards. Not visible any more (US-98): the page finds out what is not.
 // - Clicks to filter other charts (US-64): the page keeps the selections; the card passes clicks on,
 //   and reports what it shows (`frame`) so the page can offer fields and label selections.
 // - Root sets `data-no-drag` so interacting with ECharts / DataTable never triggers GridStack drag.
@@ -22,6 +22,7 @@ import type {
   FilterValueInput,
   Id,
 } from '../../api/types'
+import { isResourceNotVisible } from '../../utils/visibility'
 import ChartContainer, { type ChartError } from '../chart/ChartContainer.vue'
 import ErrorNotice from '../common/ErrorNotice.vue'
 import { rejectedCrossFilterSources, type ChartFrame } from './crossFilters'
@@ -66,6 +67,8 @@ const emit = defineEmits<{
   /** The backend ignored or rejected the selections of these source charts: the configuration changed. */
   'stale-cross-filters': [sourceChartIds: Id[]]
   'point-select': [selections: CrossFilterSelection[]]
+  /** The user may not see the chart, or the dashboard, any more; the card shows the error as well. */
+  'not-visible': []
   /** What the card shows now; `null` when nothing (any more). */
   frame: [frame: ChartFrame | null]
 }>()
@@ -144,6 +147,7 @@ async function fetchFrame(reloadSpec: boolean): Promise<void> {
       emit('stale-filters', { reason: 'deleted' })
     }
   }
+  if ([spec, data].some((r) => r.status === 'rejected' && isResourceNotVisible(r.reason))) emit('not-visible')
   if (spec.status === 'rejected') {
     pendingSpec = null
     rendered.value = null

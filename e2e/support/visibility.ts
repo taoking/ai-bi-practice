@@ -1,5 +1,16 @@
-// "可见范围" in the browser (#643, PRD US-98): the dialog that charts and reports share.
+// "可见范围" (#643, #644, PRD US-98): setting it as a test step, and the dialog that charts, dashboards and reports share.
 import { expect, type Locator, type Page } from '@playwright/test'
+import type { Api } from './api'
+
+/** Whatever a new chart or dashboard starts with. */
+export async function share(
+  ownerApi: Api, kind: 'charts' | 'dashboards', id: number, visibility: 'ALL_USERS' | 'SPECIFIC_USERS', userIds: number[],
+): Promise<void> {
+  const path = `/api/${kind}/${id}/visibility`
+  const { version } = (await (await ownerApi.get(path)).json()) as { version: number }
+  const saved = await ownerApi.put(path, { visibility, userIds, version })
+  expect(saved.status(), await saved.text()).toBe(200)
+}
 
 export interface VisibilityInUi {
   mode?: 'UNPUBLISHED' | 'SPECIFIC_USERS' | 'ALL_USERS'

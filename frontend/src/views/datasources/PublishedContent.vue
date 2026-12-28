@@ -3,6 +3,7 @@
 // filters or cross-filters expose its values, and the reports that use it (#566). Tightening the access takes none
 // of this back, so all lists are always shown, stopped cross-filters included: they may come back by themselves.
 // Reports are listed unpublished as well, marked as such: their owner may be about to publish them.
+// Who sees each of them is up to its own visibility (US-98); what everybody sees stands out.
 //
 // Nothing locks out an editor who saves while the access is tightened (CR-007 §5): the admin finds what slipped
 // through by looking here again. So a refresh hides the old lists until the new ones are there, or says it failed.
@@ -17,7 +18,8 @@ import { chartTypes } from '../../charts/index'
 import ResourceList from '../../components/common/ResourceList.vue'
 import { useList, type UseList } from '../../composables/useList'
 import { EMPTY_CELL, formatDateTime } from '../../utils/format'
-import { visibilityLabel, visibilityTagType } from '../../utils/visibility'
+import { DASHBOARD_RISK_DETAIL, DASHBOARD_RISK_NOTICE } from '../../utils/datasourceAccess'
+import { visibilityLabel } from '../../utils/visibility'
 
 const props = defineProps<{ datasourceId: Id }>()
 
@@ -101,6 +103,10 @@ function staleCount(d: DashboardSummary): number {
   return d.datasourceUsage?.staleCrossFilterCount ?? 0
 }
 
+function exposureTag(visibility: string): { type: 'danger' | 'info'; effect: 'dark' | 'light' } {
+  return visibility === 'ALL_USERS' ? { type: 'danger', effect: 'dark' } : { type: 'info', effect: 'light' }
+}
+
 function openChart(id: Id): void {
   void router.push(`/charts/${id}`)
 }
@@ -132,7 +138,7 @@ function openReport(id: Id): void {
       </el-button>
     </div>
     <p class="published-content__text">
-      下面这些内容，除了未发布的报表，所有登录用户都能看、能用，修改使用范围不会收回。要收回，请点进去修改、取消发布或删除。保存授权时可能有编辑者正在保存，收紧后请稍等再刷新看一遍。
+      下面这些内容按各自的“可见范围”开放，标为“所有人”的，所有登录用户都能看、能用。修改使用范围不会收回。要收回，请点进去改可见范围、修改内容或删除。保存授权时可能有编辑者正在保存，收紧后请稍等再刷新看一遍。
     </p>
 
     <div data-test="published-charts">
@@ -198,6 +204,20 @@ function openReport(id: Id): void {
           min-width="160"
         />
         <el-table-column
+          label="可见范围"
+          width="110"
+        >
+          <template #default="{ row }">
+            <el-tag
+              size="small"
+              v-bind="exposureTag(row.visibility)"
+              :data-test="`chart-visibility-${row.id}`"
+            >
+              {{ visibilityLabel(row as ChartSummary) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column
           prop="ownerName"
           label="所有者"
           min-width="100"
@@ -220,7 +240,7 @@ function openReport(id: Id): void {
         仪表盘筛选器和联动
       </h4>
       <p class="published-content__text">
-        所有登录用户都能看到筛选器字段的全部取值（不受图表自身条件限制），并能按筛选器和联动字段任意切分图表数据。已停用的联动可能自动恢复，也列在这里。
+        {{ DASHBOARD_RISK_NOTICE }}{{ DASHBOARD_RISK_DETAIL }}已停用的联动可能自动恢复，也列在这里。
       </p>
       <el-alert
         v-if="dashboards.failed.value"
@@ -285,6 +305,20 @@ function openReport(id: Id): void {
           </template>
         </el-table-column>
         <el-table-column
+          label="可见范围"
+          width="110"
+        >
+          <template #default="{ row }">
+            <el-tag
+              size="small"
+              v-bind="exposureTag(row.visibility)"
+              :data-test="`dashboard-visibility-${row.id}`"
+            >
+              {{ visibilityLabel(row as DashboardSummary) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column
           prop="ownerName"
           label="所有者"
           min-width="100"
@@ -307,7 +341,7 @@ function openReport(id: Id): void {
         报表
       </h4>
       <p class="published-content__text">
-        来源或参数候选值用到这个数据源的报表。已发布的，所有登录用户都能看数据、导出 Excel，并能看到参数候选值字段的全部取值；未发布的只有所有者和管理员能看，也列在这里。
+        来源或参数候选值用到这个数据源的报表。已发布的，可见范围内的用户都能看数据、导出 Excel，并能看到参数候选值字段的全部取值；未发布的只有所有者和管理员能看，也列在这里。
       </p>
       <el-alert
         v-if="reports.failed.value"
@@ -355,13 +389,13 @@ function openReport(id: Id): void {
           </template>
         </el-table-column>
         <el-table-column
-          label="状态"
+          label="可见范围"
           width="110"
         >
           <template #default="{ row }">
             <el-tag
               size="small"
-              :type="visibilityTagType(row.visibility)"
+              v-bind="exposureTag(row.visibility)"
               :data-test="`report-visibility-${row.id}`"
             >
               {{ visibilityLabel(row as ReportSummary) }}

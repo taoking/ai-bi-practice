@@ -585,3 +585,36 @@ describe('DashboardChartCard', () => {
     expect(api.getDashboardChartData).not.toHaveBeenCalled()
   })
 })
+
+describe('DashboardChartCard: not visible any more (#644, US-98)', () => {
+  const refused = new ApiError(403, { code: 'RESOURCE_NOT_VISIBLE', message: '你没有权限查看这张图表' })
+  const mountCard = async (persisted = true) => {
+    wrapper = mount(DashboardChartCard, { props: { dashboardId: 10, chartId: 7, filterValues: [], persisted } })
+    await flushPromises()
+  }
+
+  it.each([
+    ['the data', true, () => api.getDashboardChartData.mockRejectedValue(refused)],
+    ['the configuration', true, () => api.getChart.mockRejectedValue(refused)],
+    ['the data of a card not saved yet', false, () => api.getChartData.mockRejectedValue(refused)],
+  ])('%s refused: tells the page once', async (_name, persisted, refuse) => {
+    refuse()
+    await mountCard(persisted)
+    expect(wrapper.emitted('not-visible')).toHaveLength(1)
+  })
+
+  it('on a refresh: tells the page and drops what it showed', async () => {
+    await mountCard()
+    api.getDashboardChartData.mockRejectedValue(refused)
+    await wrapper.setProps({ refreshKey: 1 })
+    await flushPromises()
+    expect(wrapper.emitted('not-visible')).toHaveLength(1)
+    expect(wrapper.emitted('frame')!.at(-1)).toEqual([null])
+  })
+
+  it('other errors are its own affair', async () => {
+    api.getDashboardChartData.mockRejectedValue(new ApiError(403, { code: 'FORBIDDEN', message: 'x' }))
+    await mountCard()
+    expect(wrapper.emitted('not-visible')).toBeUndefined()
+  })
+})

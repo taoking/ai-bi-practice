@@ -705,7 +705,7 @@ describe('DatasourceFormView: edit', () => {
 
       await fill(wrapper, { [name]: changed })
       expect(notice(wrapper).text()).toContain(CONNECTION_TARGET_NOTICE)
-      expect(notice(wrapper).text()).toContain('所有登录用户')
+      expect(notice(wrapper).text()).toContain('可见范围内的用户马上能从已经公开的内容里看到新库的数据')
 
       await fill(wrapper, { [name]: stored })
       expect(notice(wrapper).exists()).toBe(false)

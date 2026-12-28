@@ -126,7 +126,7 @@ function onPageChange(nextPage: number): void {
           data-test="add-chart-search"
           @update:model-value="onSearchInput"
         />
-        <span class="add-chart-dialog__hint">可选用任意已保存图表（含他人创建的图表），添加后放到最下方</span>
+        <span class="add-chart-dialog__hint">可选用你有权查看的图表（含他人创建的图表），添加后放到最下方</span>
       </div>
 
       <el-table

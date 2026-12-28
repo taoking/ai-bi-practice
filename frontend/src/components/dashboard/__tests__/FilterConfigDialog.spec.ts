@@ -459,3 +459,53 @@ describe('FilterConfigDialog', () => {
     })
   })
 })
+
+// The dataset of a hidden chart is not known here. Were it lost from the list, the filter would act on it again: refused
+// without a grant, unnoticed with one.
+describe('FilterConfigDialog: charts the user may not see (#644, US-98)', () => {
+  const hidden = { ...salesDashboard.charts[0], id: 30, accessible: false, name: null, chartType: null, datasetId: null }
+  const saved = () => wrapper.emitted('save')?.[0]?.[0] as DashboardFilter[]
+  const check = (id: number, on: boolean) => wrapper.get(`[data-test="filter-scope-chart-${id}"] input`).setValue(on)
+  const confirm = () => wrapper.get('[data-test="filter-config-confirm"]').trigger('click')
+  const mountHidden = (filters: DashboardFilter[], charts = [...salesDashboard.charts, hidden]) => {
+    wrapper = mount(FilterConfigDialog, {
+      props: { visible: true, filters, charts, layoutChartIds: new Set(charts.map((c) => c.id)) },
+      attachTo: document.body,
+    })
+    return flushPromises()
+  }
+
+  it.each([['with', true], ['without', false]])('stay excluded when the scope is changed %s a grant', async (_name, granted) => {
+    if (!granted) api.getDataset.mockRejectedValue(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: 'x' }))
+    await mountHidden([{ ...regionFilter, excludedChartIds: [30, 8] }])
+    expect(wrapper.find('[data-test="not-granted"]').exists()).toBe(!granted)
+    await check(7, false)
+    await check(8, true)
+    await confirm()
+    expect(saved()[0].excludedChartIds).toEqual([30, 7])
+  })
+
+  it('stay excluded when the dataset is changed and changed back', async () => {
+    await mountHidden([{ ...regionFilter, excludedChartIds: [30, 8] }])
+    const dataset = wrapper.findAllComponents(ElSelect).find((s) => s.attributes('data-test') === 'filter-dataset-select')!
+    for (const id of [2, 1]) {
+      dataset.vm.$emit('update:modelValue', id)
+      await flushPromises()
+    }
+    wrapper.findAllComponents(ElSelect).find((s) => s.attributes('data-test') === 'filter-field-select')!
+      .vm.$emit('update:modelValue', 101)
+    await flushPromises()
+    await confirm()
+    expect(saved()[0].excludedChartIds).toEqual([30])
+  })
+
+  it('are not listed, only mentioned, and that says nothing about this filter', async () => {
+    await mountHidden([regionFilter], [hidden])
+    expect(wrapper.find('[data-test="filter-scope-charts"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="filter-scope-empty"]').text()).toContain('暂无你可查看的、使用该数据集的图表')
+    expect(wrapper.get('[data-test="filter-scope-hidden"]').text()).toBe('你无权查看的图表不在这里列出，它们原来是否排除保持不变。')
+    wrapper.unmount()
+    await mountHidden([regionFilter], salesDashboard.charts)
+    expect(wrapper.find('[data-test="filter-scope-hidden"]').exists()).toBe(false)
+  })
+})

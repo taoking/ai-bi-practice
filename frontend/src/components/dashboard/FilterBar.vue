@@ -10,6 +10,7 @@ import { listDashboardFilterValues } from '../../api/endpoints/dashboards'
 import { isAbortError, isApiError, notFoundResourceType } from '../../api/errors'
 import type { CellValue, DashboardFilter, DashboardFilterId, Id, ScalarValue } from '../../api/types'
 import { describeCandidateError } from '../../utils/candidateError'
+import { isResourceNotVisible } from '../../utils/visibility'
 import type { ChartError } from '../chart/ChartContainer.vue'
 import ErrorNotice from '../common/ErrorNotice.vue'
 import {
@@ -45,6 +46,8 @@ const emit = defineEmits<{
   'update:modelValue': [values: Map<DashboardFilterId, CellValue[]>]
   change: [changedFilterIds: DashboardFilterId[]]
   'stale-filter': [filterId: DashboardFilterId]
+  /** No values: the user may see no chart the filter acts on, or not the dashboard any more. */
+  'not-visible': []
   configure: []
 }>()
 
@@ -152,6 +155,7 @@ async function fetchCandidates(filter: DashboardFilter, q: string): Promise<void
       return
     }
     state.error = describeCandidateError(e)
+    if (isResourceNotVisible(e)) emit('not-visible')
   } finally {
     if (controllers.get(filter.id) === c) {
       state.loading = false

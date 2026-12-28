@@ -124,7 +124,7 @@ export function crossFiltersForChart(
   target: Id,
 ): CrossFilterInput[] {
   const datasetId = charts.get(target)?.datasetId
-  if (datasetId === undefined) return []
+  if (datasetId === undefined || datasetId === null) return []
   return current
     .filter(({ sourceChartId }) => {
       if (sourceChartId === target || charts.get(sourceChartId)?.datasetId !== datasetId) return false

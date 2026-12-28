@@ -12,6 +12,10 @@
 //   chart. In edit mode they are set aside: nothing can be clicked and no request carries them.
 // - Saving filters or cross filters without a usage grant (US-95, 架构 §3.6): the refused ones are listed
 //   by position and name, and the draft is kept.
+// - Who may see it (US-98, 按人可见范围设计 §8.2): a chart the user may not see keeps its place and shows its owner only.
+//   When that turns out while the page is open, the card changes at once and the dashboard is read again, because
+//   the backend refuses a card in the same way when the whole dashboard is not visible: then the whole page says so.
+//   The visibility of the dashboard is not part of the draft: it is changed in a dialog and raises the version.
 import { computed, getCurrentInstance, onBeforeUnmount, reactive, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElInput, ElMessage, ElTag } from 'element-plus'
@@ -22,7 +26,7 @@ import {
   getDashboardChartSql,
   updateDashboard,
 } from '../../api/endpoints/dashboards'
-import { isAbortError, isApiError } from '../../api/errors'
+import { isAbortError, isApiError, type ApiError } from '../../api/errors'
 import type {
   CellValue,
   ChartSummary,
@@ -35,11 +39,14 @@ import type {
   DashboardFilterId,
   DashboardLayoutItem,
   FilterValueInput,
+  GeneratedSql,
   Id,
 } from '../../api/types'
 import { chartTypes, sameSelections } from '../../charts/index'
 import ChartExportButton from '../../components/chart/ChartExportButton.vue'
 import ViewSqlDialog, { type ViewSqlRequest } from '../../components/chart/ViewSqlDialog.vue'
+import ResourceNotVisible from '../../components/common/ResourceNotVisible.vue'
+import VisibilityDialog from '../../components/common/VisibilityDialog.vue'
 import {
   activeFilterValues,
   AddChartDialog,
@@ -55,10 +62,17 @@ import {
   crossFiltersForSql,
   DashboardChartCard,
   DashboardGrid,
+  DashboardVisibilityNotice,
   describeSelections,
+  dropCrossFilters,
   FilterBar,
   FilterConfigDialog,
+  filtersInUse,
+  HIDDEN_CHART_LABEL,
+  hideChart,
+  hideCharts,
   initialFilterValueMap,
+  isChartHidden,
   isCrossFilterActive,
   layoutForSave,
   locateSaveErrors,
@@ -67,6 +81,7 @@ import {
   reconcileFilterValueMap,
   reconcileSelections,
   removeChartFromLayout,
+  RestrictedChartCard,
   validateLayout,
   type ChartFrame,
   type ChartSelection,
@@ -81,6 +96,13 @@ import { useAuthStore } from '../../stores/auth'
 import { DASHBOARD_PUBLISH_NOTICE } from '../../utils/datasourceAccess'
 import { formatDateTime } from '../../utils/format'
 import { handleApiError, showErrorToast } from '../../utils/handleError'
+import {
+  applyVisibility,
+  isResourceNotVisible,
+  visibilityLabel,
+  visibilityTagType,
+  type VisibilityChange,
+} from '../../utils/visibility'
 import { checkDescription, checkName, DESCRIPTION_MAX, NAME_MAX } from '../datasources/validation'
 import { confirmDeleteDashboard, explainDashboardDeleteError } from './dashboardLabels'
 
@@ -108,6 +130,9 @@ const loading = ref(false)
 const saving = ref(false)
 const deleting = ref(false)
 const isEditing = ref(false)
+const notVisible = shallowRef<ApiError | null>(null)
+/** The page became `notVisible` while there were unsaved changes. Only shown, and set, together with it. */
+const draftDiscarded = ref(false)
 const saveError = ref<string | null>(null)
 /** What the backend refused in the last save, one line per filter or chart. Kept while it is being fixed. */
 const refusedItems = ref<string[]>([])
@@ -137,7 +162,8 @@ const addChartOpen = ref(false)
 const filterConfigOpen = ref(false)
 /** The chart whose cross filter dialog is open. */
 const crossFilterChartId = ref<Id | null>(null)
-const viewSqlRequest = shallowRef<ViewSqlRequest | null>(null)
+const viewSqlRequest = shallowRef<(ViewSqlRequest & { chartId: Id }) | null>(null)
+const visibilityOpen = ref(false)
 
 let loadController: AbortController | null = null
 let disposed = false
@@ -146,8 +172,18 @@ let disposed = false
 let staleReloadController: AbortController | null = null
 let staleReloadedVersion: number | null = null
 
+// Reading the dashboard again after something on it was refused as not visible.
+let accessController: AbortController | null = null
+/** Refused since that request was sent: its answer may be older. */
+let accessOutdated = false
+/** Charts refused meanwhile. They stay hidden even if the answer still shows them, or this could go on forever. */
+let refusedCharts = new Set<Id>()
+
 const canEdit = computed(() => dashboard.value !== null && auth.can('dashboard.edit', dashboard.value))
 const canViewSql = computed(() => auth.can('chart.viewSql'))
+const canSetVisibility = computed(
+  () => dashboard.value !== null && auth.can('dashboard.visibility', dashboard.value),
+)
 const canDelete = computed(() => dashboard.value !== null && auth.can('dashboard.delete', dashboard.value))
 const canChangeDraft = computed(() => isEditing.value && canEdit.value && !saving.value)
 
@@ -165,16 +201,19 @@ const chartSummaryMap = computed<Map<Id, DashboardChartSummary>>(() => {
     map.set(c.id, c)
   }
   if (isEditing.value) {
-    for (const [id, c] of draftChartMap.entries()) {
-      if (!map.has(id)) map.set(id, c)
-    }
+    // The draft goes first: a chart that was hidden, removed and may be seen now can be added again.
+    for (const [id, c] of draftChartMap.entries()) map.set(id, c)
   }
   return map
 })
 
-// Older servers omit accessible for every visible chart.
 function canAccessChart(chartId: Id): boolean {
-  return chartSummaryMap.value.get(chartId)?.accessible !== false
+  return !isChartHidden(chartSummaryMap.value.get(chartId))
+}
+
+function chartLabel(chartId: Id): string {
+  const summary = chartSummaryMap.value.get(chartId)
+  return isChartHidden(summary) ? HIDDEN_CHART_LABEL : (summary?.name ?? `图表 #${chartId}`)
 }
 
 const activeCharts = computed<DashboardChartSummary[]>(() => {
@@ -185,6 +224,17 @@ const activeCharts = computed<DashboardChartSummary[]>(() => {
     if (summary) out.push(summary)
   }
   return out
+})
+
+/** Hidden charts that saving keeps, without their cross filters. */
+const keepsHiddenCharts = computed(() =>
+  isEditing.value && activeCharts.value.some((c) => isChartHidden(c) && persistedChartIds.value.has(c.id)),
+)
+
+/** What the filter bar shows. The owner manages all filters in edit mode, also those of hidden charts only. */
+const shownFilters = computed<DashboardFilter[]>(() => {
+  const { filters = [], charts = [] } = dashboard.value ?? {}
+  return isEditing.value ? filters : filtersInUse(filters, charts)
 })
 
 const activeLayoutChartIds = computed<ReadonlySet<Id>>(
@@ -254,6 +304,22 @@ function initDraftsFrom(d: Dashboard): void {
   refusedItems.value = []
 }
 
+/** The user may not see these charts any more: the cards change in place, everything else stays, the draft included. */
+function hideOnPage(chartIds: Iterable<Id>): void {
+  const current = dashboard.value
+  if (!current) return
+  const ids = new Set([...chartIds].filter(canAccessChart))
+  if (ids.size === 0) return
+  dashboard.value = hideCharts(current, ids)
+  chartSelections.value = reconcileSelections(chartSelections.value, dashboard.value.layout)
+  draftLayout.value = dropCrossFilters(draftLayout.value, ids)
+  for (const id of ids) {
+    const draft = draftChartMap.get(id)
+    if (draft) draftChartMap.set(id, hideChart(draft))
+  }
+  if (viewSqlRequest.value && ids.has(viewSqlRequest.value.chartId)) viewSqlRequest.value = null
+}
+
 function applyDashboard(loaded: Dashboard, options: { resetFilterValues?: boolean; bumpRefresh?: boolean } = {}): void {
   const prevFilters = dashboard.value?.filters ?? []
   dashboard.value = loaded
@@ -303,10 +369,9 @@ const showCrossFilterBar = computed(
 const crossFilterTags = computed<CrossFilterTag[]>(() =>
   activeSelections.value.map(({ sourceChartId, selections, label }) => {
     const frame = chartFrames.get(sourceChartId)
-    const name = chartSummaryMap.value.get(sourceChartId)?.name ?? `图表 #${sourceChartId}`
     return {
       sourceChartId,
-      text: `${label}（来自：${name}）`,
+      text: `${label}（来自：${chartLabel(sourceChartId)}）`,
       missing:
         frame !== undefined &&
         chartTypes.has(frame.spec.chartType) &&
@@ -353,7 +418,7 @@ function clearSelections(sourceChartIds: readonly Id[]): boolean {
 }
 
 const crossFilterChart = computed<DashboardChartSummary | null>(() =>
-  canChangeDraft.value && crossFilterChartId.value !== null
+  canChangeDraft.value && crossFilterChartId.value !== null && canAccessChart(crossFilterChartId.value)
     ? (chartSummaryMap.value.get(crossFilterChartId.value) ?? null)
     : null,
 )
@@ -387,15 +452,20 @@ async function stripEditQuery(): Promise<void> {
   )
 }
 
+/** The charts of the request that the backend says the user may not see (`layout[i].chartId`, `layout[i].crossFilter`). */
+function refusedAsHidden(err: ApiError, layout: readonly DashboardLayoutItem[]): Id[] {
+  return err.fieldErrors.flatMap(({ field, code }) => {
+    const item = code === 'NOT_VISIBLE' ? layout[Number(/^layout\[(\d+)\]/.exec(field)?.[1])] : undefined
+    return item ? [item.chartId] : []
+  })
+}
+
 /** Shows why a save failed; whether it was about filters or charts that were sent. */
 function showSaveError(e: unknown, sent: { layout: DashboardLayoutItem[]; filters: DashboardFilter[] }): boolean {
   handleApiError(e, {
     onFieldErrors: (errors, err) => {
-      const { located, rest } = locateSaveErrors(
-        errors,
-        sent,
-        (id) => chartSummaryMap.value.get(id)?.name ?? `图表 #${id}`,
-      )
+      hideOnPage(refusedAsHidden(err, sent.layout))
+      const { located, rest } = locateSaveErrors(errors, sent, chartLabel)
       refusedItems.value = located
       onFieldErrors(rest, err)
     },
@@ -424,19 +494,23 @@ async function handleAppendNewChart(loaded: Dashboard, chartId: Id): Promise<voi
   }
   try {
     const saved = await updateDashboard(loaded.id, body)
-    if (disposed || props.dashboardId !== loaded.id) return
+    if (!acceptsSave(loaded.id, true)) return
     cancelStaleFilterReload()
     applyDashboard(saved)
     ElMessage.success('已创建图表并添加到仪表盘')
   } catch (e) {
-    if (disposed || props.dashboardId !== loaded.id) return
+    if (!acceptsSave(loaded.id, false)) return
     if (isApiError(e) && e.code === 'VERSION_CONFLICT') {
       // Keep the appended item in the unsaved draft and let ConflictDialog guide recovery.
       handleApiError(e)
       return
     }
+    if (isResourceNotVisible(e)) {
+      showNotVisible(e)
+      return
+    }
     const kept = showSaveError(e, body) && (await keepRefusedChart(chartId))
-    if (kept || disposed || props.dashboardId !== loaded.id) return
+    if (kept || !acceptsSave(loaded.id, false)) return
     if (refusedItems.value.length > 0) {
       // The list goes by the draft, which loses the chart: say once why it was not added.
       showErrorToast({
@@ -457,14 +531,51 @@ async function keepRefusedChart(chartId: Id): Promise<boolean> {
     addDraftChart(await getChart(chartId))
     return true
   } catch (e) {
-    handleApiError(e)
+    // The save was refused for the same reason.
+    if (!isResourceNotVisible(e)) handleApiError(e)
     return false
   }
+}
+
+/** Nothing of the dashboard stays, neither what was loaded nor the draft. */
+function reset(): void {
+  loadController?.abort()
+  loadController = null
+  loading.value = false
+  cancelStaleFilterReload()
+  cancelAccessCheck()
+  dashboard.value = null
+  notVisible.value = null
+  viewSqlRequest.value = null
+  visibilityOpen.value = false
+  addChartOpen.value = false
+  filterConfigOpen.value = false
+  crossFilterChartId.value = null
+  chartSelections.value = new Map()
+  isEditing.value = false
+  draftChartMap.clear()
+}
+
+/** The dashboard itself is not visible (any more). */
+function showNotVisible(e: ApiError): void {
+  const discarded = isDirty.value
+  reset()
+  notVisible.value = e
+  draftDiscarded.value = discarded
+}
+
+/** Whether the answer to a save still belongs on the page, which may have been left or become `notVisible` meanwhile. */
+function acceptsSave(id: Id, saved: boolean): boolean {
+  if (disposed || props.dashboardId !== id) return false
+  if (dashboard.value) return true
+  if (saved) draftDiscarded.value = false
+  return false
 }
 
 async function load(options: { resetFilterValues?: boolean; bumpRefresh?: boolean } = {}): Promise<void> {
   loadController?.abort()
   cancelStaleFilterReload()
+  cancelAccessCheck()
   const c = new AbortController()
   loadController = c
   loading.value = true
@@ -514,6 +625,10 @@ async function load(options: { resetFilterValues?: boolean; bumpRefresh?: boolea
   } catch (e) {
     if (disposed || loadController !== c || isAbortError(e)) return
     if (isApiError(e) && e.code === 'UNAUTHENTICATED') return
+    if (isResourceNotVisible(e)) {
+      showNotVisible(e)
+      return
+    }
     handleApiError(e)
     void unsavedGuard.runWithoutGuard(() => router.replace(LIST_ROUTE))
   } finally {
@@ -531,11 +646,7 @@ useConflictReload(() => reloadFromServer())
 watch(
   () => props.dashboardId,
   () => {
-    dashboard.value = null
-    viewSqlRequest.value = null
-    chartSelections.value = new Map()
-    isEditing.value = false
-    draftChartMap.clear()
+    reset()
     void load({ resetFilterValues: true })
   },
   { immediate: true },
@@ -569,6 +680,7 @@ onBeforeUnmount(() => {
   loadController?.abort()
   loadController = null
   cancelStaleFilterReload()
+  cancelAccessCheck()
 })
 
 // ---- Edit mode actions ----
@@ -673,6 +785,7 @@ async function save(): Promise<void> {
   addChartOpen.value = false
   filterConfigOpen.value = false
   crossFilterChartId.value = null
+  visibilityOpen.value = false
   saveError.value = null
   refusedItems.value = []
   clearFieldErrors()
@@ -685,15 +798,20 @@ async function save(): Promise<void> {
   }
   try {
     const saved = await updateDashboard(current.id, body)
-    if (disposed || props.dashboardId !== current.id) return
+    if (!acceptsSave(current.id, true)) return
     cancelStaleFilterReload()
+    cancelAccessCheck()
     isEditing.value = false
     draftChartMap.clear()
     applyDashboard(saved, { bumpRefresh: filtersChanged })
     await stripEditQuery()
     ElMessage.success('已保存')
   } catch (e) {
-    if (disposed || props.dashboardId !== current.id) return
+    if (!acceptsSave(current.id, false)) return
+    if (isResourceNotVisible(e)) {
+      showNotVisible(e)
+      return
+    }
     showSaveError(e, body)
     if (isApiError(e) && e.code === 'NOT_FOUND') {
       void unsavedGuard.runWithoutGuard(() => router.replace(LIST_ROUTE))
@@ -707,13 +825,17 @@ async function removeDashboard(): Promise<void> {
   const current = dashboard.value
   if (!current || deleting.value || !canDelete.value) return
   if (!(await confirmDeleteDashboard(current.name))) return
+  const here = () => !disposed && dashboard.value?.id === current.id
   deleting.value = true
   try {
     await deleteDashboard(current.id)
     ElMessage.success(`已删除「${current.name}」`)
-    void unsavedGuard.runWithoutGuard(() => router.push(LIST_ROUTE))
+    if (here()) void unsavedGuard.runWithoutGuard(() => router.push(LIST_ROUTE))
   } catch (e) {
-    if (explainDashboardDeleteError(e) === 'gone') {
+    if (here() && isResourceNotVisible(e)) showNotVisible(e)
+    // Says so already.
+    else if (isResourceNotVisible(e) && notVisible.value && props.dashboardId === current.id) return
+    else if (explainDashboardDeleteError(e) === 'gone' && here()) {
       void unsavedGuard.runWithoutGuard(() => router.push(LIST_ROUTE))
     }
   } finally {
@@ -774,10 +896,91 @@ async function reloadChangedConfig(notice: string, sameVersionAgain = false): Pr
   } catch (e) {
     if (disposed || staleReloadController !== c || dashboard.value !== current || isAbortError(e)) return
     staleReloadedVersion = null
+    if (isResourceNotVisible(e)) {
+      showNotVisible(e)
+      return
+    }
     handleApiError(e)
   } finally {
     if (staleReloadController === c) staleReloadController = null
   }
+}
+
+// ---- Not visible any more (US-98) ----
+
+function cancelAccessCheck(): void {
+  accessController?.abort()
+  accessController = null
+  accessOutdated = false
+  refusedCharts = new Set()
+}
+
+function onChartNotVisible(chartId: Id): void {
+  refusedCharts.add(chartId)
+  hideOnPage([chartId])
+  void checkAccess()
+}
+
+/** Reads the dashboard again: whether it can be seen at all, and which of its charts. */
+async function checkAccess(): Promise<void> {
+  const current = dashboard.value
+  if (!current) return
+  if (accessController) {
+    accessOutdated = true
+    return
+  }
+  const c = new AbortController()
+  accessController = c
+  try {
+    const loaded = await getDashboard(current.id, c.signal)
+    if (accessController !== c || !dashboard.value) return
+    const hidden = new Set([...loaded.charts.filter(isChartHidden).map((chart) => chart.id), ...refusedCharts])
+    // Only what may be seen is taken over while there is a draft, or when a change of the visibility overtook this.
+    if (isEditing.value || loaded.version < dashboard.value.version) hideOnPage(hidden)
+    else applyDashboard(hideCharts(loaded, hidden), { bumpRefresh: loaded.version !== dashboard.value.version })
+  } catch (e) {
+    if (accessController !== c || isAbortError(e)) return
+    if (isResourceNotVisible(e)) {
+      showNotVisible(e)
+      return
+    }
+    handleApiError(e)
+  }
+  accessController = null
+  if (accessOutdated) {
+    accessOutdated = false
+    void checkAccess()
+  } else {
+    refusedCharts = new Set()
+  }
+}
+
+/** Also shows charts that were opened to the user meanwhile. */
+function refreshAll(): void {
+  bumpAllChartsRefresh()
+  if (activeCharts.value.some(isChartHidden)) void checkAccess()
+}
+
+// ---- Visibility of the dashboard (US-98) ----
+
+const visibilityDraft = computed(() =>
+  isEditing.value ? { charts: activeCharts.value, publishesConditions: publishesConditions.value } : undefined,
+)
+
+// Only the visibility and the version change; what is being edited stays.
+function onVisibilitySaved(change: VisibilityChange): void {
+  visibilityOpen.value = false
+  if (dashboard.value) dashboard.value = applyVisibility(dashboard.value, change)
+}
+
+function onVisibilityRefused(e: ApiError): void {
+  visibilityOpen.value = false
+  if (e.code === 'RESOURCE_NOT_VISIBLE') {
+    showNotVisible(e)
+    return
+  }
+  handleApiError(e)
+  if (e.code === 'NOT_FOUND') void unsavedGuard.runWithoutGuard(() => router.replace(LIST_ROUTE))
 }
 
 function backToList(): void {
@@ -789,19 +992,29 @@ function openViewSql(chartId: Id): void {
   const current = dashboard.value
   if (!current || !canViewSql.value) return
   const chartName = chartSummaryMap.value.get(chartId)?.name ?? undefined
+  /** Refused as not visible: that changes the card or the page, and closes the dialog. */
+  const watched = (read: (signal: AbortSignal) => Promise<GeneratedSql>) => async (signal: AbortSignal) => {
+    try {
+      return await read(signal)
+    } catch (e) {
+      if (isResourceNotVisible(e) && !signal.aborted) onChartNotVisible(chartId)
+      throw e
+    }
+  }
   if (!persistedChartIds.value.has(chartId)) {
     // Not on the saved dashboard yet: same source as the card's data request.
-    viewSqlRequest.value = { chartName, load: (signal) => getChartSql(chartId, signal) }
+    viewSqlRequest.value = { chartId, chartName, load: watched((signal) => getChartSql(chartId, signal)) }
     return
   }
-  const values = activeFilterValues(current.filters, filterValues.value)
+  const values = activeFilterValues(shownFilters.value, filterValues.value)
   const crossFilters = crossFiltersForSql(activeSelections.value, chartId)
   const body = { filterValues: values, ...(crossFilters.length > 0 ? { crossFilters } : {}) }
   viewSqlRequest.value = {
+    chartId,
     chartName,
     filters: current.filters,
     charts: current.charts,
-    load: (signal) => getDashboardChartSql(current.id, chartId, body, signal),
+    load: watched((signal) => getDashboardChartSql(current.id, chartId, body, signal)),
   }
 }
 
@@ -834,11 +1047,18 @@ function openChartDetail(chartId: Id): void {
           >
             {{ dashboard.name }}
           </h2>
+          <el-tag
+            size="small"
+            :type="visibilityTagType(dashboard.visibility)"
+            data-test="visibility"
+          >
+            {{ visibilityLabel(dashboard) }}
+          </el-tag>
           <span class="dashboard-view__spacer" />
           <el-button
             size="small"
             data-test="refresh-all"
-            @click="bumpAllChartsRefresh()"
+            @click="refreshAll"
           >
             刷新
           </el-button>
@@ -850,6 +1070,15 @@ function openChartDetail(chartId: Id): void {
             @click="enterEdit"
           >
             编辑
+          </el-button>
+          <el-button
+            v-if="canSetVisibility"
+            size="small"
+            :disabled="deleting || loading"
+            data-test="set-visibility"
+            @click="visibilityOpen = true"
+          >
+            可见范围
           </el-button>
           <el-button
             v-if="canDelete"
@@ -872,6 +1101,13 @@ function openChartDetail(chartId: Id): void {
             data-test="edit-badge"
           >
             编辑模式
+          </el-tag>
+          <el-tag
+            size="small"
+            :type="visibilityTagType(dashboard.visibility)"
+            data-test="visibility"
+          >
+            {{ visibilityLabel(dashboard) }}
           </el-tag>
           <span class="dashboard-view__spacer" />
           <el-button
@@ -897,6 +1133,15 @@ function openChartDetail(chartId: Id): void {
             @click="openFilterConfig"
           >
             配置筛选器
+          </el-button>
+          <el-button
+            v-if="canSetVisibility"
+            size="small"
+            :disabled="!canChangeDraft || loading"
+            data-test="set-visibility"
+            @click="visibilityOpen = true"
+          >
+            可见范围
           </el-button>
           <el-button
             size="small"
@@ -957,6 +1202,15 @@ function openChartDetail(chartId: Id): void {
       data-test="publish-notice"
     />
 
+    <el-alert
+      v-if="keepsHiddenCharts"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="当前仪表盘包含你无权查看的图表，你可以调整位置或将其移除；保存仪表盘将一并清除不可见图表的联动配置（如有），如需保留请联系管理员操作。"
+      data-test="hidden-charts-notice"
+    />
+
     <p
       v-if="loading && !dashboard"
       class="dashboard-view__loading"
@@ -964,6 +1218,21 @@ function openChartDetail(chartId: Id): void {
     >
       加载中…
     </p>
+
+    <resource-not-visible
+      v-else-if="notVisible"
+      resource-name="仪表盘"
+      :error="notVisible"
+      @back="backToList"
+    >
+      <p
+        v-if="draftDiscarded"
+        class="dashboard-view__discarded"
+        data-test="draft-discarded"
+      >
+        你未保存的修改已丢弃。
+      </p>
+    </resource-not-visible>
 
     <template v-else-if="dashboard">
       <div
@@ -1047,9 +1316,10 @@ function openChartDetail(chartId: Id): void {
       <filter-bar
         v-model="filterValues"
         :dashboard-id="dashboard.id"
-        :filters="dashboard.filters"
+        :filters="shownFilters"
         :editable="canChangeDraft"
         @stale-filter="recoverStaleFilters"
+        @not-visible="checkAccess"
         @configure="openFilterConfig"
       />
 
@@ -1111,7 +1381,7 @@ function openChartDetail(chartId: Id): void {
               class="dashboard-view__card-name"
               :data-test="`card-title-${item.chartId}`"
             >
-              {{ chartSummaryMap.get(item.chartId)?.name ?? `图表 #${item.chartId}` }}
+              {{ chartLabel(item.chartId) }}
             </span>
             <el-tag
               v-if="chartSummaryMap.get(item.chartId)?.chartType"
@@ -1146,6 +1416,7 @@ function openChartDetail(chartId: Id): void {
                 :chart-id="item.chartId"
                 :dashboard-id="dashboard.id"
                 :request="chartFrames.get(item.chartId)?.request"
+                @not-visible="onChartNotVisible(item.chartId)"
               />
               <el-button
                 v-if="canViewSql"
@@ -1193,7 +1464,13 @@ function openChartDetail(chartId: Id): void {
         </template>
 
         <template #content="{ item }">
-          <span v-if="!canAccessChart(item.chartId)">无权查看</span>
+          <restricted-chart-card
+            v-if="!canAccessChart(item.chartId)"
+            :chart-id="item.chartId"
+            :owner-name="chartSummaryMap.get(item.chartId)?.ownerName ?? ''"
+            :editing="isEditing"
+            :persisted="persistedChartIds.has(item.chartId)"
+          />
           <dashboard-chart-card
             v-else
             :dashboard-id="dashboard.id"
@@ -1207,6 +1484,7 @@ function openChartDetail(chartId: Id): void {
             :refresh-key="chartRefreshKeys[item.chartId] ?? 0"
             @stale-filters="recoverStaleFilters"
             @stale-cross-filters="recoverStaleCrossFilters"
+            @not-visible="onChartNotVisible(item.chartId)"
             @point-select="onPointSelect(item.chartId, $event)"
             @frame="onChartFrame(item.chartId, $event)"
           />
@@ -1243,6 +1521,22 @@ function openChartDetail(chartId: Id): void {
         :request="viewSqlRequest"
         @close="viewSqlRequest = null"
       />
+
+      <visibility-dialog
+        v-if="visibilityOpen"
+        kind="DASHBOARD"
+        :resource="dashboard"
+        @close="visibilityOpen = false"
+        @saved="onVisibilitySaved"
+        @refused="onVisibilityRefused"
+      >
+        <template #notice>
+          <dashboard-visibility-notice
+            :dashboard-id="dashboard.id"
+            :draft="visibilityDraft"
+          />
+        </template>
+      </visibility-dialog>
     </template>
   </section>
 </template>
@@ -1273,6 +1567,10 @@ function openChartDetail(chartId: Id): void {
 .dashboard-view__refused {
   margin: 4px 0 0;
   padding-left: 18px;
+}
+
+.dashboard-view__discarded {
+  margin: 4px 0 0;
 }
 
 .dashboard-view__loading {

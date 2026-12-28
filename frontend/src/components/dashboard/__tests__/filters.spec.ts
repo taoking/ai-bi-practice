@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../../api/errors'
 import type { DashboardChartSummary, DashboardFilter } from '../../../api/types'
+import { filtersInUse } from '../access'
 import {
   activeFilterValues,
   affectedChartIds,
@@ -244,5 +245,14 @@ describe('dashboard/filters', () => {
     expect(parseSelectValueForType('是', 'BOOLEAN')).toBe(true)
     expect(parseSelectValueForType('false', 'BOOLEAN')).toBe(false)
     expect(parseSelectValueForType('abc', 'DECIMAL')).toBeNull()
+  })
+})
+
+describe('filtersInUse (#644, US-98)', () => {
+  it('goes by whether the user may see the chart, not by what is known about it', () => {
+    const [bar, , kpi] = charts
+    expect(filtersInUse([regionFilter], [bar, kpi])).toEqual([regionFilter])
+    expect(filtersInUse([regionFilter], [{ ...bar, accessible: false }, kpi])).toEqual([])
+    expect(filtersInUse([{ ...regionFilter, excludedChartIds: [bar.id] }], [bar])).toEqual([])
   })
 })

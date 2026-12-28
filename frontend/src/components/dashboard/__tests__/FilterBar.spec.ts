@@ -297,3 +297,20 @@ describe('FilterBar', () => {
     })
   })
 })
+
+describe('FilterBar: no values for want of a visible chart (#644, US-98)', () => {
+  it.each([
+    ['RESOURCE_NOT_VISIBLE', [[]]],
+    ['QUERY_FAILED', undefined],
+  ] as const)('%s: says so in place, and tells the page only what it can act on', async (code, emitted) => {
+    api.listDashboardFilterValues.mockRejectedValue(new ApiError(403, { code, message: '后端说明' }))
+    wrapper = mount(FilterBar, {
+      props: { dashboardId: 10, filters: [regionFilter], modelValue: initialFilterValueMap([regionFilter]) },
+      attachTo: document.body,
+    })
+    wrapper.findComponent(ElSelect).vm.$emit('visible-change', true)
+    await flushPromises()
+    expect(wrapper.text()).toContain('候选值加载失败：后端说明')
+    expect(wrapper.emitted('not-visible')).toEqual(emitted)
+  })
+})

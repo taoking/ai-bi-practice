@@ -239,3 +239,43 @@ describe('PublishedContent: reading again (CR-007 §5)', () => {
     w.unmount()
   })
 })
+
+describe('PublishedContent: who sees it (#644, US-98)', () => {
+  it('shows the visibility of all three kinds with the number of people; what everybody sees stands out', async () => {
+    const as = <T extends object>(item: T, id: number, visibility: string, visibleUserCount?: number) =>
+      ({ ...item, id, visibility, visibleUserCount })
+    const pageOf = (items: unknown[]) => ({ items, page: 1, size: 10, total: items.length })
+    mocks.listCharts.mockResolvedValue(pageOf([
+      as(chartPage.items[0], 1, 'ALL_USERS'), as(chartPage.items[0], 2, 'SPECIFIC_USERS', 3),
+    ]))
+    mocks.listDashboards.mockResolvedValue(pageOf([
+      as(adminDashboardSummary, 1, 'ALL_USERS'), as(adminDashboardSummary, 2, 'SPECIFIC_USERS', 0),
+    ]))
+    mocks.listReports.mockResolvedValue(pageOf([
+      as(publishedReportSummary, 1, 'ALL_USERS'), as(publishedReportSummary, 2, 'SPECIFIC_USERS', 1),
+      as(publishedReportSummary, 3, 'UNPUBLISHED'),
+    ]))
+    const w = await mountContent()
+    const tags = (kind: string) => w.findAll(`[data-test^="${kind}-visibility-"]`)
+    expect(tags('chart').map((t) => t.text())).toEqual(['所有人', '指定 3 人'])
+    expect(tags('dashboard').map((t) => t.text())).toEqual(['所有人', '仅自己'])
+    expect(tags('report').map((t) => t.text())).toEqual(['所有人', '指定 1 人', '未发布'])
+    for (const kind of ['chart', 'dashboard', 'report']) {
+      const loud = tags(kind).map((t) => t.find('.el-tag--danger.el-tag--dark').exists())
+      expect(loud, kind).toEqual(tags(kind).map((_t, i) => i === 0))
+    }
+    w.unmount()
+  })
+
+  it('says that each is open to its own circle, not everything to everybody', async () => {
+    const w = await mountContent()
+    const text = w.text()
+    expect(text).toContain('按各自的“可见范围”开放')
+    expect(text).toContain(
+      '可见范围内的用户都能看到筛选器字段的全部取值（前提是仪表盘上有其可查看的相关图表），并能按筛选器和联动字段任意切分可查看图表的数据。这些取值不受图表自身条件限制；可见范围内的用户包括没有该数据源使用授权的人。已停用的联动',
+    )
+    expect(text).toContain('已发布的，可见范围内的用户都能看数据')
+    expect(text.match(/所有登录用户/g)).toHaveLength(1)
+    w.unmount()
+  })
+})

@@ -14,6 +14,7 @@ import type { DashboardChartSummary, DashboardCrossFilter, DatasetField, Dimensi
 import { chartTypes } from '../../charts/index'
 import { isNotGranted } from '../../utils/datasourceAccess'
 import NotGrantedNotice from '../common/NotGrantedNotice.vue'
+import { isChartHidden } from './access'
 import { cloneCrossFilter, describeField, sameFields, type ChartFrame } from './crossFilters'
 
 const props = defineProps<{
@@ -141,11 +142,17 @@ const shownFields = computed<readonly Dimension[]>(
   () => props.crossFilter?.fields ?? (notGranted.value ? props.savedCrossFilter?.fields : null) ?? available.value ?? [],
 )
 
+/** Excluded charts the user may not see: nobody could exclude them again here (US-98). */
+function hiddenExcludedIds(): Id[] {
+  const hidden = new Set(props.charts.filter(isChartHidden).map((c) => c.id))
+  return (props.savedCrossFilter?.excludedChartIds ?? []).filter((id) => hidden.has(id))
+}
+
 function onToggle(on: boolean): void {
   if (!on) emit('update', null)
   else if (notGranted.value) {
     if (props.savedCrossFilter) emit('update', cloneCrossFilter(props.savedCrossFilter))
-  } else if (available.value?.length) emit('update', { fields: available.value, excludedChartIds: [] })
+  } else if (available.value?.length) emit('update', { fields: available.value, excludedChartIds: hiddenExcludedIds() })
 }
 
 function reopen(): void {
