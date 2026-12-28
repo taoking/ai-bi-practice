@@ -11,7 +11,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ElDatePicker, ElInput, ElSelect } from 'element-plus'
 import { ApiError, fieldErrorMap } from '../../../api/errors'
 import { AddChartDialog, CrossFilterDialog, DashboardGrid, FilterConfigDialog } from '../../../components/dashboard'
-import type { CurrentUser, Dashboard, DashboardLayoutItem, FieldError } from '../../../api/types'
+import type { ChartSummary, CurrentUser, Dashboard, DashboardLayoutItem, FieldError } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/ui'
 import { chartPage, savedBarChart, savedTableChart } from '../../../test/fixtures/charts'
@@ -207,6 +207,26 @@ async function mountReturn(user = currentUsers.EDITOR, dashboardId = 10) {
 }
 
 describe('DashboardView', () => {
+  it('keeps redacted cards in the layout without querying or offering chart actions', async () => {
+    const charts = salesDashboard.charts.map((c) => c.id === 7
+      ? { ...c, accessible: false, name: null, chartType: null, datasetId: null }
+      : c)
+    setupDefaultMocks({ ...salesDashboard, charts })
+    await mountView(currentUsers.EDITOR)
+    expect(wrapper.text()).toContain('无权查看')
+    expect(wrapper.find('[data-test="card-view-sql-7"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="card-open-7"]').exists()).toBe(false)
+    expect(api.getDashboardChartData.mock.calls.map((c) => c[1])).toEqual([8, 9])
+  })
+
+  it('still loads cards when an older server omits visibility and accessible', async () => {
+    const charts = salesDashboard.charts.map((chart) => ({ ...chart, accessible: undefined }))
+    api.getDashboard.mockResolvedValue({ ...salesDashboard, visibility: undefined, charts })
+    await mountView()
+    expect(api.getDashboardChartData).toHaveBeenCalledTimes(3)
+    expect(wrapper.text()).not.toContain('无权查看')
+  })
+
   it('renders charts independently in view mode and isolates single-chart errors (US-60, US-47)', async () => {
     api.getDashboardChartData.mockImplementation((_dashId: number, chartId: number) => {
       if (chartId === 7) {
@@ -372,13 +392,15 @@ describe('DashboardView', () => {
   })
 
   it('adds existing chart to bottom, prevents duplicate addition, removes block without deleting chart (US-62)', async () => {
-    const newChartSummary = {
+    const newChartSummary: ChartSummary = {
       id: 20,
       name: '他人创建的折线图',
       description: null,
       chartType: 'LINE' as const,
       datasetId: 1,
       datasetName: '订单',
+      visibility: 'SPECIFIC_USERS',
+      visibleUserCount: 0,
       ownerId: 1,
       ownerName: '管理员',
       version: 1,

@@ -207,8 +207,13 @@ describe('detailRows', () => {
     expect(texts({ fileBytes: 2 * 1024 * 1024 }, 'REPORT_EXPORTED')).toEqual(['文件大小: 2.0 MB'])
     expect(texts({ fileBytes: -1, visibilityTo: 'SPECIFIC_USERS' })).toEqual([
       '文件大小: -1',
-      '新可见范围: SPECIFIC_USERS',
+      '新可见范围: 指定用户可见',
     ])
+  })
+
+  it('shows the scope before and after a visibility change', () => {
+    expect(texts({ visibilityFrom: 'ALL_USERS', visibilityTo: 'SPECIFIC_USERS' }, 'CHART_VISIBILITY_CHANGED'))
+      .toEqual(['原可见范围: 所有人可见', '新可见范围: 指定用户可见'])
   })
 
   it('labels chart export counts, file and effective dashboard conditions separately from purge counts', () => {

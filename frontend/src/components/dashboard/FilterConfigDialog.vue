@@ -217,7 +217,7 @@ watch(
       if (f.datasetId > 0) ids.add(f.datasetId)
     }
     for (const c of props.charts) {
-      if (c.datasetId > 0) ids.add(c.datasetId)
+      if (c.datasetId !== null && c.datasetId > 0) ids.add(c.datasetId)
     }
     for (const id of ids) void ensureDatasetLoaded(id)
   },
@@ -320,7 +320,8 @@ function addFilter(): void {
   if (!canAddMore.value) return
   const existingIds = drafts.value.map((f) => f.id)
   const defaultDatasetId =
-    props.charts.find((c) => !notGrantedIds.has(c.datasetId))?.datasetId ?? datasets.value[0]?.id ?? 0
+    props.charts.find((c) => c.datasetId !== null && !notGrantedIds.has(c.datasetId))?.datasetId ??
+    datasets.value[0]?.id ?? 0
   const ds = defaultDatasetId > 0 ? datasetCache[defaultDatasetId] : undefined
   const firstField = ds?.fields.find((f) => !f.hidden && f.dataType !== 'UNKNOWN')
   const inferredType: DashboardFilterType =

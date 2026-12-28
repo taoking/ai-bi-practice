@@ -51,6 +51,9 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   REPORT_UNPUBLISHED: '取消发布报表',
   REPORT_EXPORTED: '导出报表',
   REPORT_DELETED: '删除报表',
+  CHART_VISIBILITY_CHANGED: '修改图表可见范围',
+  DASHBOARD_VISIBILITY_CHANGED: '修改仪表盘可见范围',
+  REPORT_VISIBILITY_CHANGED: '修改报表可见范围',
   AUDIT_PURGED: '清理到期审计日志',
 }
 
@@ -227,10 +230,19 @@ const DETAILS: Readonly<Record<string, readonly [label: string, format?: Format]
   rowCount: ['到期行数'],
 }
 
+const visibilityText = enumText({ ...REPORT_VISIBILITY_LABELS, ALL_USERS: '所有人可见' })
+const visibilityDetails = {
+  visibilityFrom: ['原可见范围', visibilityText],
+  visibilityTo: ['新可见范围', visibilityText],
+} as const
+
 /** Action-specific overrides when two audit actions share a detail key with different meanings. */
 const ACTION_DETAIL_OVERRIDES: Readonly<
   Partial<Record<AuditAction, Readonly<Record<string, readonly [label: string, format?: Format]>>>>
 > = {
+  CHART_VISIBILITY_CHANGED: visibilityDetails,
+  DASHBOARD_VISIBILITY_CHANGED: visibilityDetails,
+  REPORT_VISIBILITY_CHANGED: visibilityDetails,
   CHART_EXPORTED: {
     rowCount: ['行数'],
     columnCount: ['列数'],
