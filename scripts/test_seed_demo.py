@@ -228,6 +228,11 @@ class FakeBI:
     def may_see(me: Dict[str, Any], item: Dict[str, Any]) -> bool:
         return item["visibility"] == "ALL_USERS" or me["role"] == "ADMIN" or item["ownerId"] == me["id"]
 
+    @staticmethod
+    def created(item: Dict[str, Any]) -> Dict[str, Any]:
+        """Create response; `new_visibility` None leaves the field out of it."""
+        return {k: v for k, v in item.items() if k != "visibility" or v is not None}
+
     def set_visibility(self, kind: str, rid: str, path: str, body: Any,
                        me: Dict[str, Any]) -> Tuple[int, Any, List[str]]:
         self.visibility_puts.append((path, body, me["id"]))
@@ -350,7 +355,7 @@ class FakeBI:
                          "visibility": self.new_visibility["charts"],
                          "ownerId": me["id"], "ownerName": me["displayName"], "version": 0}
                 self.charts.append(chart)
-                return 201, chart, []
+                return 201, self.created(chart), []
             chart = self.find(self.charts, rid)
             return (200, chart, []) if chart else self.error(404, "NOT_FOUND")
         if kind == "dashboards":
@@ -364,7 +369,7 @@ class FakeBI:
                 dash = dict(body, id=self.new_id(), visibility=self.new_visibility["dashboards"],
                             ownerId=me["id"], ownerName=me["displayName"], version=0)
                 self.dashboards.append(dash)
-                return 201, dash, []
+                return 201, self.created(dash), []
             dash = self.find(self.dashboards, rid)
             return (200, dash, []) if dash else self.error(404, "NOT_FOUND")
         return self.error(404, "NOT_FOUND")
@@ -1098,7 +1103,7 @@ class EngineTest(SeedCase):
 
     def test_unexpected_visibility_responses_are_reported(self) -> None:
         for kind, name in (("charts", "演示-未付款订单数（可删除）"), ("dashboards", "演示-销售总览")):
-            for visibility in ("SPECIFIC_USERS", None):  # None: the create response does not tell it
+            for visibility in ("SPECIFIC_USERS", None):  # None: missing in the create response
                 with self.subTest(kind=kind, visibility=visibility):
                     self.fake.new_visibility[kind], self.fake.visibility_ignored = "ALL_USERS", False
                     self.fake.charts, self.fake.dashboards = [], []
