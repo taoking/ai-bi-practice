@@ -58,7 +58,9 @@ import tools.jackson.databind.json.JsonMapper;
 class DatasourceAccessCoverageIT {
 
     /** Same names as {@code x-datasource-access} in openapi.yaml. */
-    enum Access { NONE, ADMIN_ONLY, FILTERED, REQUIRED, REQUIRED_FOR_NEW, PUBLISHED, REQUIRED_UNLESS_PUBLISHED }
+    enum Access {
+        NONE, ADMIN_ONLY, FILTERED, REQUIRED, REQUIRED_FOR_NEW, REQUIRED_FOR_EXPAND, PUBLISHED, REQUIRED_UNLESS_PUBLISHED
+    }
 
     /** Nothing of a datasource in them, a grant makes no difference. */
     private static final Set<String> NONE = Set.of(
@@ -102,7 +104,14 @@ class DatasourceAccessCoverageIT {
      * Compared with the contract like the others (架构 §2.15.8, §2.15.9, §2.15.14). The issue that adds the endpoint moves it from
      * here to the decisions; {@link #notYetImplementedEndpointsAreReallyMissing} fails until it does.
      */
-    private static final Map<String, NotYet> NOT_YET = Map.of();
+    private static final Map<String, NotYet> NOT_YET = Map.of(
+            "GET /api/users/options", new NotYet(Access.NONE, "#637"),
+            "GET /api/charts/{id}/visibility", new NotYet(Access.NONE, "#640"),
+            "PUT /api/charts/{id}/visibility", new NotYet(Access.REQUIRED_FOR_EXPAND, "#640"),
+            "GET /api/dashboards/{id}/visibility", new NotYet(Access.NONE, "#639"),
+            "PUT /api/dashboards/{id}/visibility", new NotYet(Access.REQUIRED_FOR_EXPAND, "#639"),
+            "GET /api/reports/{id}/visibility", new NotYet(Access.NONE, "#641"),
+            "PUT /api/reports/{id}/visibility", new NotYet(Access.REQUIRED_FOR_EXPAND, "#641"));
 
     /** Not API operations and not in openapi.yaml, and why. */
     private static final Map<String, String> EXEMPT = Map.of(
@@ -361,6 +370,7 @@ class DatasourceAccessCoverageIT {
             assertThat(((List<?>) operation.get("x-error-codes")).contains("DATASOURCE_NOT_GRANTED"))
                     .as(endpoint + " may answer DATASOURCE_NOT_GRANTED")
                     .isEqualTo(Access.REQUIRED.name().equals(access)
+                            || Access.REQUIRED_FOR_EXPAND.name().equals(access)
                             || Access.REQUIRED_UNLESS_PUBLISHED.name().equals(access));
         });
     }
@@ -409,7 +419,7 @@ class DatasourceAccessCoverageIT {
         HttpResponse<String> with = send(editor, checked.endpoint, sample);
 
         switch (checked.access) {
-            case REQUIRED -> assertError(without, 403, "DATASOURCE_NOT_GRANTED");
+            case REQUIRED, REQUIRED_FOR_EXPAND -> assertError(without, 403, "DATASOURCE_NOT_GRANTED");
             case REQUIRED_FOR_NEW -> {
                 assertError(without, 400, "VALIDATION_FAILED");
                 assertThat(JSON.readTree(without.body()).get("fieldErrors").valueStream()

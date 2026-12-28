@@ -22,6 +22,8 @@ public record FieldErrorItem(String field, String code, String message) {
     public static final String REENTRY_REQUIRED = "REENTRY_REQUIRED";
     /** The field's type is incompatible with the operation (e.g. enumerating values of an {@code UNKNOWN} field). */
     public static final String TYPE_MISMATCH = "TYPE_MISMATCH";
+    /** A dashboard adds an invisible chart or configures a cross filter on one. */
+    public static final String NOT_VISIBLE = "NOT_VISIBLE";
     /** A dashboard filter or cross filter would open data of a datasource the EDITOR may not use (PRD US-95). */
     public static final String NOT_GRANTED = "NOT_GRANTED";
 }

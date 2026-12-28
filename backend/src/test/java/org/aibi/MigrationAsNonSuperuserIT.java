@@ -90,9 +90,9 @@ class MigrationAsNonSuperuserIT {
                 assertThat(migration.getState().isFailed()).isFalse());
     }
 
-    /** 数据模型 §1.1, §2 rule 8, §7.1: all 17 domain tables and named indexes exist after V1～V11. */
+    /** 数据模型 §1.1, §2 rule 8, §7.1: all 20 domain tables and named indexes exist after V1～V12. */
     @Test
-    void allSeventeenTablesAndUniqueIndexesExistAfterV11() {
+    void allTwentyTablesAndNamedIndexesExistAfterV12() {
         java.util.List<String> tables = jdbc.queryForList("""
                 SELECT tablename FROM pg_tables
                  WHERE schemaname = 'public' AND tablename <> 'flyway_schema_history'
@@ -102,9 +102,11 @@ class MigrationAsNonSuperuserIT {
                 "audit_log",
                 "chart",
                 "chart_field_usage",
+                "chart_visibility_user",
                 "dashboard",
                 "dashboard_chart",
                 "dashboard_filter_usage",
+                "dashboard_visibility_user",
                 "dataset",
                 "dataset_field",
                 "datasource",
@@ -113,6 +115,7 @@ class MigrationAsNonSuperuserIT {
                 "report",
                 "report_dataset",
                 "report_field_usage",
+                "report_visibility_user",
                 "source_column",
                 "source_table");
 
@@ -281,6 +284,79 @@ class MigrationAsNonSuperuserIT {
         assertThat(jdbc.update("DELETE FROM upgrade_probe_v11.report WHERE id = ?", report)).isOne();
         assertThat(jdbc.update("DELETE FROM upgrade_probe_v11.dataset")).isEqualTo(2);
         assertThat(jdbc.update("DELETE FROM upgrade_probe_v11.app_user WHERE id = ?", author)).isOne();
+    }
+
+    /** V12 keeps existing visibility and the defaults seen by a rolled-back application. */
+    @Test
+    void v12PreservesExistingResourcesAndCascadesOnlyMemberships() {
+        String schema = "upgrade_probe_v12";
+        var probe = Flyway.configure().dataSource(METADB.getJdbcUrl(), APP_USER, APP_PASSWORD).schemas(schema);
+        probe.target("11").load().migrate();
+        long owner = insertUser(schema, "owner", "EDITOR");
+        long admin = insertUser(schema, "admin", "ADMIN");
+        long viewer = insertUser(schema, "viewer", "VIEWER");
+        long other = insertUser(schema, "other", "VIEWER");
+        long dataset = insertDataset(schema, "orders", insertDatasource(schema, "shop", owner), owner);
+        String chart = """
+                INSERT INTO upgrade_probe_v12.chart
+                    (name, chart_type, dataset_id, spec_version, spec, owner_id, created_at, updated_at)
+                VALUES ('orders', 'TABLE', ?, 1, '{}', ?, now(), now())""";
+        String dashboard = """
+                INSERT INTO upgrade_probe_v12.dashboard (name, owner_id, created_at, updated_at)
+                VALUES ('sales', ?, now(), now())""";
+        jdbc.update(chart, dataset, owner);
+        jdbc.update(dashboard, owner);
+        jdbc.update("""
+                INSERT INTO upgrade_probe_v12.report
+                    (name, visibility, template_version, template, owner_id, created_at, updated_at)
+                VALUES ('draft', 'UNPUBLISHED', 1, '{}', ?, now(), now()),
+                       ('live', 'ALL_USERS', 1, '{}', ?, now(), now())""", owner, owner);
+        var reports = rows(schema, java.util.List.of("report"));
+
+        assertThat(probe.target("12").load().migrate().migrationsExecuted).isOne();
+        assertThat(rows(schema, java.util.List.of("report"))).isEqualTo(reports);
+        jdbc.update(chart, dataset, owner);
+        jdbc.update(dashboard, owner);
+
+        var resources = java.util.List.of("chart", "dashboard", "report");
+        for (String resource : resources) {
+            String table = schema + "." + resource;
+            String members = resource + "_visibility_user";
+            if (!resource.equals("report")) {
+                assertThat(jdbc.queryForList("SELECT visibility FROM " + table, String.class))
+                        .containsExactly("ALL_USERS", "ALL_USERS");
+            }
+            assertThatThrownBy(() -> jdbc.update("UPDATE " + table + " SET visibility = ?",
+                    resource.equals("report") ? "INVALID" : "UNPUBLISHED"))
+                    .hasMessageContaining("ck_" + resource + "_visibility");
+            assertThatThrownBy(() -> jdbc.update("UPDATE " + table + " SET visibility = NULL"))
+                    .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+            assertThat(jdbc.update("UPDATE " + table + " SET visibility = 'SPECIFIC_USERS'")).isEqualTo(2);
+            assertThat(jdbc.queryForList("""
+                    SELECT indexname FROM pg_indexes WHERE schemaname = ? AND tablename = ?
+                    ORDER BY indexname""", String.class, schema, members))
+                    .containsExactly("ix_" + members + "_user_id", "pk_" + members);
+            var ids = jdbc.queryForList("SELECT id FROM " + table + " ORDER BY id", Long.class);
+            String grant = "INSERT INTO " + schema + "." + members + " VALUES (?, ?, ?, 'admin', now())";
+            jdbc.update(grant, ids.getFirst(), viewer, admin);
+            jdbc.update(grant, ids.getFirst(), other, admin);
+            jdbc.update(grant, ids.getLast(), other, admin);
+            assertThatThrownBy(() -> jdbc.update(grant, ids.getFirst(), viewer, admin))
+                    .hasMessageContaining("pk_" + members);
+            assertThatThrownBy(() -> jdbc.update(grant, -1, viewer, admin))
+                    .hasMessageContaining("fk_" + members + "_" + resource + "_id");
+            assertThatThrownBy(() -> jdbc.update(grant, ids.getFirst(), -1, admin))
+                    .hasMessageContaining("fk_" + members + "_user_id");
+            jdbc.update("DELETE FROM " + table + " WHERE id = ?", ids.getLast());
+            assertThat(jdbc.queryForList("SELECT user_id FROM " + schema + "." + members, Long.class))
+                    .containsExactlyInAnyOrder(viewer, other);
+        }
+        jdbc.update("DELETE FROM upgrade_probe_v12.app_user WHERE id IN (?, ?)", viewer, admin);
+        for (String resource : resources) {
+            assertThat(jdbc.queryForList("SELECT user_id, granted_by_id, granted_by_name FROM "
+                    + schema + "." + resource + "_visibility_user"))
+                    .containsExactly(Map.of("user_id", other, "granted_by_id", admin, "granted_by_name", "admin"));
+        }
     }
 
     private void assertRefused(String delete, long id, String constraint) {
