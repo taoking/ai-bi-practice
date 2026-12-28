@@ -1,5 +1,7 @@
 package org.aibi.query;
 
+import static org.aibi.support.PublicSamples.publicChart;
+import static org.aibi.support.PublicSamples.publicDashboard;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.http.HttpRequest;
@@ -332,18 +334,19 @@ class SqlDatasetErrorRedactionIT {
     private static final List<String> VIEWER_ENDPOINTS = List.of("chart data", "dashboard chart data",
             "dashboard filter values");
 
-    /** The 6 endpoints of PRD §2.4 on this dataset; the chart and the dashboard belong to the EDITOR. */
+    /** The 6 endpoints of PRD §2.4 on this dataset; the chart and the dashboard are the EDITOR's, for everybody. */
     private Map<String, HttpRequest.Builder> endpoints(DatasetFixture dataset) throws Exception {
         Map<String, Object> spec = Map.of(
                 "specVersion", 1, "datasetId", dataset.id(), "chartType", "BAR",
                 "dimensions", List.of(Map.of("fieldId", dataset.region())),
                 "measures", List.of(Map.of("fieldId", dataset.bad(), "aggregation", "COUNT_DISTINCT")));
-        long chart = created(editor.send(post("/api/charts", Map.of("name", name(), "spec", spec)))).get("id").asLong();
-        long dashboard = created(editor.send(post("/api/dashboards", Map.of("name", name(),
+        long chart = publicChart(editor, created(editor.send(post("/api/charts", Map.of("name", name(), "spec", spec)))))
+                .get("id").asLong();
+        long dashboard = publicDashboard(editor, created(editor.send(post("/api/dashboards", Map.of("name", name(),
                 "layout", List.of(Map.of("chartId", chart, "x", 0, "y", 0, "w", 6, "h", 4)),
                 "filters", List.of(Map.of("id", "f-bad", "name", "bad", "type", "SELECT", "multiple", true,
                         "datasetId", dataset.id(), "fieldId", dataset.bad(), "excludedChartIds", List.of(),
-                        "defaultValues", List.of())))))).get("id").asLong();
+                        "defaultValues", List.of()))))))).get("id").asLong();
 
         Map<String, HttpRequest.Builder> endpoints = new LinkedHashMap<>();
         endpoints.put("chart preview", post("/api/charts/preview", Map.of("spec", spec)));

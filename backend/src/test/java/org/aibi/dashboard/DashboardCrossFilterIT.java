@@ -1,5 +1,7 @@
 package org.aibi.dashboard;
 
+import static org.aibi.support.PublicSamples.publicChart;
+import static org.aibi.support.PublicSamples.publicDashboard;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.ByteArrayInputStream;
@@ -270,6 +272,7 @@ class DashboardCrossFilterIT {
         long dashboard = createDashboard(List.of(enabled(source, fields), item(target)), List.of());
         Map<String, Object> oldField = click(source, selection(region, "华东"));
         Map<String, Object> newField = click(source, selection(city, "上海"));
+        long version = version(dashboard);
         assertThat(stale(dashboard)).isFalse();
 
         // Swapped channels, another measure, a filter and a title: nothing the owner confirmed has changed.
@@ -310,7 +313,7 @@ class DashboardCrossFilterIT {
         updateChart(source, changes.getFirst());
         JsonNode before = ok(dashboardOwner.send(get("/api/dashboards/" + dashboard)));
         JsonNode moved = JSON.readTree(before.get("layout").toString().replaceFirst("\"y\":0", "\"y\":9"));
-        JsonNode saved = ok(save(dashboard, moved, 0));
+        JsonNode saved = ok(save(dashboard, moved, version));
         assertThat(saved.at("/layout/0/y").asInt()).isEqualTo(9);
         assertThat(saved.at("/layout/0/crossFilter/stale").asBoolean()).isTrue();
         assertIgnored(dashboard, target, all, newField);
@@ -320,12 +323,12 @@ class DashboardCrossFilterIT {
 
         // Saving what the chart offers now enables it again, for the new field only.
         Object current = List.of(enabled(source, List.of(field(city), field(date, "MONTH"))), item(target));
-        assertThat(ok(save(dashboard, current, 1)).at("/layout/0/crossFilter/stale").asBoolean()).isFalse();
+        assertThat(ok(save(dashboard, current, version + 1)).at("/layout/0/crossFilter/stale").asBoolean()).isFalse();
         assertThat(data(dashboard, target, newField).at("/rows/0/0").asLong())
                 .isPositive().isLessThan(EXPECTED.at("/totals/orders").asLong());
         assertRefused(dashboard, target, "crossFilters[0].selections[0].fieldId", "NOT_FOUND", oldField);
         // The previous fields are no longer the stored ones.
-        assertFieldError(save(dashboard, List.of(enabled(source, fields), item(target)), 2),
+        assertFieldError(save(dashboard, List.of(enabled(source, fields), item(target)), version + 2),
                 "layout[0].crossFilter.fields", "INVALID_VALUE");
         assertThat(jdbc.sql("SELECT details->>'changedFields' FROM audit_log WHERE action = 'DASHBOARD_UPDATED'"
                 + " AND target_id = ? ORDER BY id").param(dashboard).query(String.class).list())
@@ -404,7 +407,7 @@ class DashboardCrossFilterIT {
         });
         assertIgnored(dashboard, target, data(dashboard, target), click(source, selection(region, "华东")));
         // Saving it as it was is no change of the layout.
-        ok(save(dashboard, read.get("layout"), 0));
+        ok(save(dashboard, read.get("layout"), read.get("version").asLong()));
         assertThat(jdbc.sql("SELECT details->>'changedFields' FROM audit_log WHERE action = 'DASHBOARD_UPDATED'"
                 + " AND target_id = ?").param(dashboard).query(String.class).single()).isEqualTo("[]");
     }
@@ -583,8 +586,10 @@ class DashboardCrossFilterIT {
         return spec;
     }
 
+    /** For everybody: the charts are placed by the dashboard's owner and read by the VIEWER. */
     private long createChart(Map<String, Object> spec) throws Exception {
-        return created(chartOwner.send(post("/api/charts", Map.of("name", name(), "spec", spec)))).get("id").asLong();
+        return publicChart(chartOwner, created(chartOwner.send(post("/api/charts",
+                Map.of("name", name(), "spec", spec))))).get("id").asLong();
     }
 
     /** Also renames the chart. */
@@ -593,12 +598,18 @@ class DashboardCrossFilterIT {
         ok(chartOwner.send(put("/api/charts/" + chart, Map.of("name", name(), "spec", spec, "version", version))));
     }
 
+    /** For everybody: the VIEWER reads it. */
     private long createDashboard(List<Map<String, Object>> layout, List<Map<String, Object>> filters)
             throws Exception {
-        return created(dashboardOwner.send(post("/api/dashboards",
-                Map.of("name", name(), "layout", layout, "filters", filters)))).get("id").asLong();
+        return publicDashboard(dashboardOwner, created(dashboardOwner.send(post("/api/dashboards",
+                Map.of("name", name(), "layout", layout, "filters", filters))))).get("id").asLong();
     }
 
+    private long version(long dashboard) throws Exception {
+        return ok(dashboardOwner.send(get("/api/dashboards/" + dashboard))).get("version").asLong();
+    }
+
+    /** Only for its owner. */
     private HttpResponse<String> create(List<Map<String, Object>> layout) throws Exception {
         return dashboardOwner.send(post("/api/dashboards", Map.of("name", name(), "layout", layout)));
     }

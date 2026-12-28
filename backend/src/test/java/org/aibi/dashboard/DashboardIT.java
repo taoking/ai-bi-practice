@@ -1,5 +1,7 @@
 package org.aibi.dashboard;
 
+import static org.aibi.support.PublicSamples.publicChart;
+import static org.aibi.support.PublicSamples.publicDashboard;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.math.BigDecimal;
@@ -221,10 +223,10 @@ class DashboardIT {
         ApiClient editorB = loginAs(editorBId);
 
         // Chart 1 owned by A, Chart 2 owned by B; A can place B's chart on A's dashboard (US-62).
-        long chart1 = createChart(editorA, "A的销售额KPI",
-                kpiSumSpec(pgOrders.id(), pgOrders.field("amount"))).get("id").asLong();
-        long chart2 = createChart(editorB, "B的区域柱图",
-                barByRegionSpec(pgOrders.id(), pgOrders.field("region"), pgOrders.field("amount"))).get("id").asLong();
+        long chart1 = publicChart(editorA, createChart(editorA, "A的销售额KPI",
+                kpiSumSpec(pgOrders.id(), pgOrders.field("amount")))).get("id").asLong();
+        long chart2 = publicChart(editorB, createChart(editorB, "B的区域柱图",
+                barByRegionSpec(pgOrders.id(), pgOrders.field("region"), pgOrders.field("amount")))).get("id").asLong();
         long chart3 = createChart(editorA, "A的商品表",
                 kpiCountSpec(pgProducts.id(), pgProducts.field("product_code"))).get("id").asLong();
 
@@ -250,6 +252,9 @@ class DashboardIT {
         assertThat(created.get("version").asLong()).isZero();
         assertDerivedTablesMatchJsonb(dashId);
 
+        // B reads it later on.
+        long version = publicDashboard(editorA, created).get("version").asLong();
+
         // Update with layout [chart2, chart1] (note order!) and two filters.
         List<Map<String, Object>> layout1 = List.of(
                 layoutItem(chart2, 0, 0, 8, 6),
@@ -263,9 +268,9 @@ class DashboardIT {
                 "name", "销售总览",
                 "layout", layout1,
                 "filters", filters1,
-                "version", 0))), 200);
+                "version", version))), 200);
 
-        assertThat(updated1.get("version").asLong()).isEqualTo(1L);
+        assertThat(updated1.get("version").asLong()).isEqualTo(version + 1);
         assertThat(updated1.get("description").isNull()).isTrue();
         assertThat(updated1.get("charts")).hasSize(2);
         // charts order matches layout order [chart2, chart1]
@@ -296,8 +301,8 @@ class DashboardIT {
                 "layout", List.of(layoutItem(chart3, 0, 0, 12, 4)),
                 "filters", List.of(selectFilter("f-cat", "品类", false, pgProducts.id(), pgProducts.field("category"),
                         List.of(), List.of())),
-                "version", 1))), 200);
-        assertThat(updated2.get("version").asLong()).isEqualTo(2L);
+                "version", version + 1))), 200);
+        assertThat(updated2.get("version").asLong()).isEqualTo(version + 2);
         assertThat(updated2.get("charts")).hasSize(1);
         assertThat(updated2.at("/charts/0/id").asLong()).isEqualTo(chart3);
         assertDerivedTablesMatchJsonb(dashId);
@@ -559,10 +564,10 @@ class DashboardIT {
         ApiClient viewer = loginAs(viewerId);
 
         // Chart 1: KPI SUM(amount) on sales_orders
-        long kpiAmount = createChart(admin, db + "-销售额KPI",
-                kpiSumSpec(ord.id(), ord.field("amount"))).get("id").asLong();
+        long kpiAmount = publicChart(admin, createChart(admin, db + "-销售额KPI",
+                kpiSumSpec(ord.id(), ord.field("amount")))).get("id").asLong();
         // Chart 2: Aggregate table on sales_orders (COUNT(order_id), SUM(quantity), SUM(amount))
-        long aggOrders = createChart(admin, db + "-订单汇总表", Map.of(
+        long aggOrders = publicChart(admin, createChart(admin, db + "-订单汇总表", Map.of(
                 "specVersion", 1,
                 "chartType", "TABLE",
                 "datasetId", ord.id(),
@@ -571,20 +576,20 @@ class DashboardIT {
                 "measures", List.of(
                         Map.of("fieldId", ord.field("order_id"), "aggregation", "COUNT"),
                         Map.of("fieldId", ord.field("quantity"), "aggregation", "SUM"),
-                        Map.of("fieldId", ord.field("amount"), "aggregation", "SUM")))).get("id").asLong();
+                        Map.of("fieldId", ord.field("amount"), "aggregation", "SUM"))))).get("id").asLong();
         // Chart 3: Chart on sales_orders that ALREADY has its own filter (is_paid = true) to verify AND merge
-        long paidOrders = createChart(admin, db + "-已支付订单KPI", Map.of(
+        long paidOrders = publicChart(admin, createChart(admin, db + "-已支付订单KPI", Map.of(
                 "specVersion", 1,
                 "chartType", "KPI",
                 "datasetId", ord.id(),
                 "measures", List.of(Map.of("fieldId", ord.field("order_id"), "aggregation", "COUNT")),
-                "filters", List.of(Map.of("fieldId", ord.field("is_paid"), "operator", "EQ", "values", List.of(true)))))
+                "filters", List.of(Map.of("fieldId", ord.field("is_paid"), "operator", "EQ", "values", List.of(true))))))
                 .get("id").asLong();
         // Chart 4: Chart on another dataset (products) to test cross-dataset ignoredFilterIds
-        long prodChart = createChart(admin, db + "-商品总数KPI",
-                kpiCountSpec(prod.id(), prod.field("product_code"))).get("id").asLong();
+        long prodChart = publicChart(admin, createChart(admin, db + "-商品总数KPI",
+                kpiCountSpec(prod.id(), prod.field("product_code")))).get("id").asLong();
 
-        long dashId = okStatus(admin.send(postJson("/api/dashboards", Map.of(
+        long dashId = publicDashboard(admin, okStatus(admin.send(postJson("/api/dashboards", Map.of(
                 "name", db + "-销售看板",
                 "layout", List.of(
                         layoutItem(kpiAmount, 0, 0, 4, 4),
@@ -596,7 +601,7 @@ class DashboardIT {
                         selectFilter("f-regions", "区域多选", true, ord.id(), ord.field("region"), List.of(), List.of()),
                         selectFilter("f-excl", "仅KPI区域", false, ord.id(), ord.field("region"), List.of(aggOrders), List.of()),
                         dateRangeFilter("f-date", "下单日期", ord.id(), ord.field("order_date"), List.of(), List.of()),
-                        dateRangeFilter("f-time", "下单时间", ord.id(), ord.field("order_time"), List.of(), List.of()))))), 201)
+                        dateRangeFilter("f-time", "下单时间", ord.id(), ord.field("order_time"), List.of(), List.of()))))), 201))
                 .get("id").asLong();
 
         // (a) Single SELECT region = "华东" -> both sales_orders charts strictly match expected.json!
@@ -720,8 +725,8 @@ class DashboardIT {
         // SQL dataset on ownedDs (owned by ADMIN) and table dataset owned by A
         DatasetFixture sqlDs = createSqlDataset(ownedDs, "t183-sql-ref",
                 "SELECT region, city, amount FROM \"sample\".\"sales_orders\"");
-        long chartOnSql = createChart(editorA, "SQL图表",
-                kpiSumSpec(sqlDs.id(), sqlDs.field("amount"))).get("id").asLong();
+        long chartOnSql = publicChart(editorA, createChart(editorA, "SQL图表",
+                kpiSumSpec(sqlDs.id(), sqlDs.field("amount")))).get("id").asLong();
 
         // Dashboard owned by B places A's chart AND binds TWO filters to the SAME SQL dataset & SAME field `region`
         // (tests both DatasetRefsFromDashboards and FieldRefsFromDashboards deduplication!).
@@ -783,7 +788,8 @@ class DashboardIT {
         ApiClient owner = loginAs(ownerId);
         DatasetFixture ds = createTableDataset(admin, pgDatasourceId, "t183-trunc-ds", "sales_orders");
         long regionFieldId = ds.field("region");
-        long chartId = createChart(admin, "t183-trunc-chart", kpiSumSpec(ds.id(), ds.field("amount"))).get("id").asLong();
+        long chartId = publicChart(admin, createChart(admin, "t183-trunc-chart",
+                kpiSumSpec(ds.id(), ds.field("amount")))).get("id").asLong();
 
         // Create 2 dashboards owned by ownerId, each placing chartId and binding 2 filters to (ds, regionFieldId)
         // (4 dashboard_filter_usage rows across 2 distinct dashboards).
@@ -839,15 +845,17 @@ class DashboardIT {
         ApiClient viewer = loginAs(viewerId);
         ApiClient anonWithCsrf = new ApiClient(port).withCsrf();
 
-        long chartId = createChart(editorA, "权限测试图",
-                kpiSumSpec(pgOrders.id(), pgOrders.field("amount"))).get("id").asLong();
+        long chartId = publicChart(editorA, createChart(editorA, "权限测试图",
+                kpiSumSpec(pgOrders.id(), pgOrders.field("amount")))).get("id").asLong();
 
         // Two dashboards so we can test VIEWER passing a filterId from dash2 to dash1.
-        long dash1 = okStatus(editorA.send(postJson("/api/dashboards", Map.of(
+        JsonNode dashboard1 = publicDashboard(editorA, okStatus(editorA.send(postJson("/api/dashboards", Map.of(
                 "name", "A的看板",
                 "layout", List.of(layoutItem(chartId, 0, 0, 6, 4)),
                 "filters", List.of(selectFilter("f-dash1", "区域", false, pgOrders.id(), pgOrders.field("region"),
-                        List.of(), List.of()))))), 201).get("id").asLong();
+                        List.of(), List.of()))))), 201));
+        long dash1 = dashboard1.get("id").asLong();
+        long version = dashboard1.get("version").asLong();
         okStatus(editorA.send(postJson("/api/dashboards", Map.of(
                 "name", "A的第二看板",
                 "layout", List.of(),
@@ -856,10 +864,11 @@ class DashboardIT {
 
         long countBefore = countDashboards();
         Map<String, Object> validCreate = Map.of("name", "越权新建", "layout", List.of(), "filters", List.of());
-        Map<String, Object> validUpdate = Map.of("name", "越权修改", "layout", List.of(), "filters", List.of(), "version", 0);
+        Map<String, Object> validUpdate = Map.of("name", "越权修改", "layout", List.of(), "filters", List.of(),
+                "version", version);
         String visibility = "/api/dashboards/" + dash1 + "/visibility";
         Map<String, Object> validVisibility = Map.of("visibility", "SPECIFIC_USERS", "userIds", List.of(viewerId),
-                "version", 0);
+                "version", version);
 
         // Missing CSRF header -> 403 CSRF_INVALID on all 5 non-GET endpoints (unauthenticated & authenticated)
         assertError(new ApiClient(port).sendRaw(postJson("/api/dashboards", validCreate)), 403, "CSRF_INVALID");
@@ -895,7 +904,7 @@ class DashboardIT {
         assertThat(countDashboards()).isEqualTo(countBefore);
         JsonNode unchanged = okStatus(editorA.send(get("/api/dashboards/" + dash1)), 200);
         assertThat(unchanged.get("name").asString()).isEqualTo("A的看板");
-        assertThat(unchanged.get("version").asLong()).isZero();
+        assertThat(unchanged.get("version").asLong()).isEqualTo(version);
         JsonNode unchangedVisibility = okStatus(editorA.send(get(visibility)), 200);
         assertThat(unchangedVisibility.get("visibility").asString()).isEqualTo("ALL_USERS");
         assertThat(unchangedVisibility.get("users")).isEmpty();
@@ -917,9 +926,9 @@ class DashboardIT {
                 "name", "管理员改名",
                 "layout", List.of(layoutItem(chartId, 0, 0, 6, 4)),
                 "filters", List.of(),
-                "version", 0))), 200);
+                "version", version))), 200);
         assertThat(adminUpdated.get("name").asString()).isEqualTo("管理员改名");
-        assertThat(adminUpdated.get("version").asLong()).isEqualTo(1L);
+        assertThat(adminUpdated.get("version").asLong()).isEqualTo(version + 1);
         assertThat(admin.send(delete("/api/dashboards/" + dash1)).statusCode()).isEqualTo(204);
     }
 

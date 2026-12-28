@@ -1,5 +1,7 @@
 package org.aibi.query;
 
+import static org.aibi.support.PublicSamples.publicChart;
+import static org.aibi.support.PublicSamples.publicDashboard;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
@@ -242,18 +244,20 @@ class QueryAccessIT {
 
     // ---- fixtures ------------------------------------------------------------------------------
 
+    /** On a chart and a dashboard of the ADMIN's, both for everybody. */
     private Requests requests(JsonNode dataset, String chartType) throws Exception {
         long id = dataset.get("id").asLong();
         long region = field(dataset, "region");
         JsonNode spec = JSON.valueToTree(Map.of("specVersion", 1, "datasetId", id, "chartType", chartType,
                 "dimensions", List.of(Map.of("fieldId", region)),
                 "measures", List.of(Map.of("fieldId", field(dataset, "amount"), "aggregation", "SUM"))));
-        long chart = created(admin.send(post("/api/charts", Map.of("name", name(), "spec", spec)))).get("id").asLong();
-        long dashboard = created(admin.send(post("/api/dashboards", Map.of("name", name(),
+        long chart = publicChart(admin, created(admin.send(post("/api/charts", Map.of("name", name(), "spec", spec)))))
+                .get("id").asLong();
+        long dashboard = publicDashboard(admin, created(admin.send(post("/api/dashboards", Map.of("name", name(),
                 "layout", List.of(Map.of("chartId", chart, "x", 0, "y", 0, "w", 6, "h", 4)),
                 "filters", List.of(Map.of("id", "f-region", "name", "region", "type", "SELECT", "multiple", true,
                         "datasetId", id, "fieldId", region, "excludedChartIds", List.of(),
-                        "defaultValues", List.of())))))).get("id").asLong();
+                        "defaultValues", List.of()))))))).get("id").asLong();
         String card = "/api/dashboards/" + dashboard + "/charts/" + chart;
         Map<String, Object> noFilters = Map.of("filterValues", List.of());
 

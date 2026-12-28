@@ -1,5 +1,6 @@
 package org.aibi.chart;
 
+import static org.aibi.support.PublicSamples.publicChart;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.math.BigDecimal;
@@ -35,6 +36,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -260,7 +262,10 @@ class ChartAuditIT {
 
     @Test
     void refusedWritesLeaveNoRow() throws Exception {
-        long target = createChart();
+        // Everybody sees it, so the other EDITOR is refused for not being its owner.
+        JsonNode chart = publicChart(owner, createdChart());
+        long target = chart.get("id").asLong();
+        long version = chart.get("version").asLong();
         long placed = createChart();
         long dashboard = jdbc.sql("""
                 INSERT INTO dashboard (name, owner_id, created_at, updated_at) VALUES ('Uses it', ?, now(), now())
@@ -280,12 +285,12 @@ class ChartAuditIT {
         assertError(viewer.send(create("X", spec())), 403, "FORBIDDEN");
         assertError(anonymous.send(create("X", spec())), 401, "UNAUTHENTICATED");
 
-        assertError(owner.send(update(target, " ", null, spec())), 400, "VALIDATION_FAILED");
-        assertError(owner.send(update(target, "X", null, badSpec)), 422, "CHART_SPEC_INVALID");
-        assertError(owner.send(update(target, "X", null, spec(), 5)), 409, "VERSION_CONFLICT");
+        assertError(owner.send(update(target, " ", null, spec(), version)), 400, "VALIDATION_FAILED");
+        assertError(owner.send(update(target, "X", null, badSpec, version)), 422, "CHART_SPEC_INVALID");
+        assertError(owner.send(update(target, "X", null, spec(), version + 5)), 409, "VERSION_CONFLICT");
         assertError(owner.send(update(missing, "X", null, spec())), 404, "NOT_FOUND");
-        assertError(otherEditor.send(update(target, "X", null, spec())), 403, "FORBIDDEN");
-        assertError(viewer.send(update(target, "X", null, spec())), 403, "FORBIDDEN");
+        assertError(otherEditor.send(update(target, "X", null, spec(), version)), 403, "FORBIDDEN");
+        assertError(viewer.send(update(target, "X", null, spec(), version)), 403, "FORBIDDEN");
 
         assertError(owner.send(delete(placed)), 409, "RESOURCE_IN_USE");
         assertError(owner.send(delete(missing)), 404, "NOT_FOUND");
@@ -377,11 +382,15 @@ class ChartAuditIT {
 
     /** A chart "Before" with {@link #DESCRIPTION}, {@link #spec()} and version 0. */
     private long createChart() throws Exception {
+        return createdChart().get("id").asLong();
+    }
+
+    private JsonNode createdChart() throws Exception {
         HttpResponse<String> response = owner.send(owner.request("/api/charts")
                 .header("Content-Type", "application/json")
                 .POST(body(Map.of("name", "Before", "description", DESCRIPTION, "spec", spec()))));
         assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
-        return JSON.readTree(response.body()).get("id").asLong();
+        return JSON.readTree(response.body());
     }
 
     private Map<String, Object> spec() {

@@ -1,5 +1,7 @@
 package org.aibi.dataset;
 
+import static org.aibi.support.PublicSamples.publicChart;
+import static org.aibi.support.PublicSamples.publicDashboard;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
@@ -111,10 +113,10 @@ class DatasetReferenceMaskingIT {
         long amountId = fields.get("amount");
 
         String chartName = unique("可见图表-C1");
-        long chartId = createChart(editorB, chartName, datasetId, regionId, amountId);
+        long chartId = createPublicChart(editorB, chartName, datasetId, regionId, amountId);
 
         String dashboardName = unique("筛选仪表盘-D1");
-        long dashboardId = createDashboardWithFilter(editorB, dashboardName, datasetId, regionId);
+        long dashboardId = createPublicDashboardWithFilter(editorB, dashboardName, datasetId, regionId);
 
         String secretReportB = unique("绝密未发布月报-R1");
         long reportBUnpublished = createReport(editorB, secretReportB, datasetId, regionId, amountId);
@@ -266,10 +268,10 @@ class DatasetReferenceMaskingIT {
         long amountId = fields.get("amount");
 
         String chartName = unique("SQL图表-C1");
-        long chartId = createChart(editorB, chartName, datasetId, regionId, amountId);
+        long chartId = createPublicChart(editorB, chartName, datasetId, regionId, amountId);
 
         String dashboardName = unique("SQL筛选仪表盘-D1");
-        long dashboardId = createDashboardWithFilter(editorB, dashboardName, datasetId, regionId);
+        long dashboardId = createPublicDashboardWithFilter(editorB, dashboardName, datasetId, regionId);
 
         // Unpublished report by editorB uses BOTH dropped columns (region & amount) to verify deduplication too
         String secretReportB = unique("SQL机密未发布报表-R1");
@@ -363,9 +365,9 @@ class DatasetReferenceMaskingIT {
 
         // 7. A chart and a dashboard for nobody but their owner are masked the same way, until editorA is on the list
         for (List<Long> listed : List.of(List.<Long>of(), List.of(editorAId))) {
-            long version = listed.isEmpty() ? 0L : 1L;
             boolean seen = !listed.isEmpty();
             for (String path : List.of("/api/charts/" + chartId, "/api/dashboards/" + dashboardId)) {
+                long version = json(editorB.send(request(path).GET()), 200).get("version").asLong();
                 json(editorB.send(request(path + "/visibility").PUT(body(Map.of(
                         "visibility", "SPECIFIC_USERS", "userIds", listed, "version", version)))), 200);
             }
@@ -434,8 +436,8 @@ class DatasetReferenceMaskingIT {
                 "sql", sql)))), 201);
     }
 
-    private long createChart(ApiClient client, String name, long datasetId, long dimFieldId, long measureFieldId)
-            throws Exception {
+    private long createPublicChart(ApiClient client, String name, long datasetId, long dimFieldId,
+            long measureFieldId) throws Exception {
         JsonNode created = json(client.send(request("/api/charts").POST(body(Map.of(
                 "name", name,
                 "spec", Map.of(
@@ -444,10 +446,10 @@ class DatasetReferenceMaskingIT {
                         "chartType", "BAR",
                         "dimensions", List.of(Map.of("fieldId", dimFieldId)),
                         "measures", List.of(Map.of("fieldId", measureFieldId, "aggregation", "SUM"))))))), 201);
-        return created.get("id").asLong();
+        return publicChart(client, created).get("id").asLong();
     }
 
-    private long createDashboardWithFilter(ApiClient client, String name, long datasetId, long fieldId)
+    private long createPublicDashboardWithFilter(ApiClient client, String name, long datasetId, long fieldId)
             throws Exception {
         Map<String, Object> filter = new LinkedHashMap<>();
         filter.put("id", "f-region");
@@ -463,7 +465,7 @@ class DatasetReferenceMaskingIT {
                 "name", name,
                 "layout", List.of(),
                 "filters", List.of(filter))))), 201);
-        return created.get("id").asLong();
+        return publicDashboard(client, created).get("id").asLong();
     }
 
     private long createReport(ApiClient client, String name, long datasetId, long primaryFieldId, Long extraFieldId)

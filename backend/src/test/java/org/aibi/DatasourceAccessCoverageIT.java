@@ -1,5 +1,7 @@
 package org.aibi;
 
+import static org.aibi.support.PublicSamples.publicChart;
+import static org.aibi.support.PublicSamples.publicDashboard;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
@@ -201,7 +203,7 @@ class DatasourceAccessCoverageIT {
         GET_CHART_SQL("GET /api/charts/{id}/sql", Access.REQUIRED,
                 test -> Sample.get("", test.own("chart", test.createChart()))),
         GET_DASHBOARD_CHART_SQL("POST /api/dashboards/{id}/charts/{chartId}/sql", Access.REQUIRED, test -> {
-            JsonNode dashboard = test.createDashboard(true);
+            JsonNode dashboard = test.createPublicDashboard();
             return Sample.with(NO_FILTER_VALUES, test.own("dashboard", dashboard), chartOf(dashboard));
         }),
 
@@ -236,7 +238,7 @@ class DatasourceAccessCoverageIT {
                 test -> Sample.get("", test.publishReport(test.createParameterizedReport()), "p-region")),
 
         CREATE_DASHBOARD("POST /api/dashboards", Access.REQUIRED_FOR_NEW,
-                test -> Sample.with(test.dashboardBody(id(test.createChart()), true))),
+                test -> Sample.with(test.dashboardBody(id(test.createPublicChart()), true))),
         UPDATE_DASHBOARD("PUT /api/dashboards/{id}", Access.REQUIRED_FOR_NEW, test -> {
             JsonNode dashboard = test.createDashboard(false);
             Map<String, Object> body = test.dashboardBody(chartOf(dashboard), true);
@@ -251,27 +253,27 @@ class DatasourceAccessCoverageIT {
         }),
 
         LIST_CHARTS("GET /api/charts", Access.PUBLISHED,
-                test -> Sample.get("?q=" + test.createChart().get("name").asString())),
+                test -> Sample.get("?q=" + test.createPublicChart().get("name").asString())),
         GET_CHART("GET /api/charts/{id}", Access.PUBLISHED,
-                test -> Sample.get("", id(test.createChart()))),
+                test -> Sample.get("", id(test.createPublicChart()))),
         GET_CHART_DATA("GET /api/charts/{id}/data", Access.PUBLISHED,
-                test -> Sample.get("", id(test.createChart()))),
+                test -> Sample.get("", id(test.createPublicChart()))),
         EXPORT_CHART("POST /api/charts/{id}/export", Access.PUBLISHED,
-                test -> Sample.with(null, id(test.createChart()))),
+                test -> Sample.with(null, id(test.createPublicChart()))),
         LIST_DASHBOARDS("GET /api/dashboards", Access.PUBLISHED,
-                test -> Sample.get("?q=" + test.createDashboard(true).get("name").asString())),
+                test -> Sample.get("?q=" + test.createPublicDashboard().get("name").asString())),
         GET_DASHBOARD("GET /api/dashboards/{id}", Access.PUBLISHED,
-                test -> Sample.get("", id(test.createDashboard(true)))),
+                test -> Sample.get("", id(test.createPublicDashboard()))),
         GET_DASHBOARD_CHART_DATA("POST /api/dashboards/{id}/charts/{chartId}/data", Access.PUBLISHED, test -> {
-            JsonNode dashboard = test.createDashboard(true);
+            JsonNode dashboard = test.createPublicDashboard();
             return Sample.with(NO_FILTER_VALUES, id(dashboard), chartOf(dashboard));
         }),
         EXPORT_DASHBOARD_CHART("POST /api/dashboards/{id}/charts/{chartId}/export", Access.PUBLISHED, test -> {
-            JsonNode dashboard = test.createDashboard(true);
+            JsonNode dashboard = test.createPublicDashboard();
             return Sample.with(NO_FILTER_VALUES, id(dashboard), chartOf(dashboard));
         }),
         LIST_FILTER_VALUES("GET /api/dashboards/{id}/filters/{filterId}/values", Access.PUBLISHED,
-                test -> Sample.get("", id(test.createDashboard(true)), "f-region")),
+                test -> Sample.get("", id(test.createPublicDashboard()), "f-region")),
         LIST_REPORTS("GET /api/reports", Access.PUBLISHED, test -> {
             JsonNode report = test.createReport();
             test.own("report", report);
@@ -593,6 +595,16 @@ class DatasourceAccessCoverageIT {
     /** With one chart, and with or without a filter on its dataset. */
     private JsonNode createDashboard(boolean filtered) throws Exception {
         return create("POST /api/dashboards", dashboardBody(id(createChart()), filtered));
+    }
+
+    /** For {@link Access#PUBLISHED}: everybody sees it, whoever owns it. */
+    private JsonNode createPublicChart() throws Exception {
+        return publicChart(admin, createChart());
+    }
+
+    /** With a public chart and a filter on its dataset. */
+    private JsonNode createPublicDashboard() throws Exception {
+        return publicDashboard(admin, create("POST /api/dashboards", dashboardBody(id(createPublicChart()), true)));
     }
 
     private JsonNode createReport() throws Exception {
