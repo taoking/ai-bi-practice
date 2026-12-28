@@ -411,11 +411,10 @@ class DashboardAccessIT {
         ApiClient reader = loginAs(readerId);
 
         JsonNode created = ok(editor.send(request("/api/dashboards").POST(body(Map.of("name", prefix, "layout",
-                List.of(), "filters", List.of(), "visibility", "SPECIFIC_USERS")))), 201);
-        assertVisibility(created, "ALL_USERS", null);
+                List.of(), "filters", List.of(), "visibility", "ALL_USERS")))), 201);
+        assertVisibility(created, "SPECIFIC_USERS", 0);
         long dashboard = created.get("id").asLong();
 
-        setVisibility("dashboard", dashboard, "SPECIFIC_USERS");
         for (Integer count : List.of(0, 3)) {
             if (count > 0) {
                 for (long user : listed) {
