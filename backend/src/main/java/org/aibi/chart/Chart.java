@@ -3,6 +3,7 @@ package org.aibi.chart;
 import java.time.Instant;
 
 import org.aibi.common.security.OwnedResource;
+import org.aibi.common.security.ResourceVisibility;
 import org.aibi.query.spec.ChartType;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.annotation.Version;
@@ -26,21 +27,23 @@ record Chart(
         long datasetId,
         int specVersion,
         ChartSpecJson spec,
+        ResourceVisibility visibility,
         long ownerId,
         @Version Long version,
         Instant createdAt,
         Instant updatedAt) implements OwnedResource {
 
-    /** A new chart (US-51). */
+    /** A new chart (US-51), open to everybody like those from before v2.0. */
     static Chart create(String name, String description, ChartType chartType, long datasetId, int specVersion,
             ChartSpecJson spec, long ownerId, Instant now) {
-        return new Chart(null, name, description, chartType, datasetId, specVersion, spec, ownerId, null, now, now);
+        return new Chart(null, name, description, chartType, datasetId, specVersion, spec, ResourceVisibility.ALL_USERS,
+                ownerId, null, now, now);
     }
 
-    /** Name, description and spec replaced (PUT), with the request's version (ADR-005 rule 5). */
+    /** Name, description and spec replaced (PUT), with the request's version (ADR-005 rule 5). The visibility stays. */
     Chart withChanges(String newName, String newDescription, ChartType newChartType, long newDatasetId,
             int newSpecVersion, ChartSpecJson newSpec, long requestVersion, Instant now) {
-        return new Chart(id, newName, newDescription, newChartType, newDatasetId, newSpecVersion, newSpec, ownerId,
-                requestVersion, createdAt, now);
+        return new Chart(id, newName, newDescription, newChartType, newDatasetId, newSpecVersion, newSpec,
+                visibility, ownerId, requestVersion, createdAt, now);
     }
 }

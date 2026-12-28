@@ -1,5 +1,6 @@
 package org.aibi.chart.file;
 
+import static org.aibi.common.security.ResourceVisibility.ALL_USERS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.ByteArrayInputStream;
@@ -44,7 +45,7 @@ class ChartFilesTest {
     }
 
     private static ChartSnapshot chart(ChartType type, String spec) {
-        return new ChartSnapshot(1L, "/;\r\n", type, 2L, 3L, JsonMapper.builder().build().readTree(spec));
+        return new ChartSnapshot(1L, "/;\r\n", type, 2L, ALL_USERS, 3L, JsonMapper.builder().build().readTree(spec));
     }
 
     private static ResultColumn column(DataType type) {

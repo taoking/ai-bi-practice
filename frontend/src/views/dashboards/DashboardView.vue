@@ -26,7 +26,6 @@ import { isAbortError, isApiError } from '../../api/errors'
 import type {
   CellValue,
   ChartSummary,
-  ChartType,
   CrossFilterInput,
   CrossFilterSelection,
   Dashboard,
@@ -85,7 +84,9 @@ import { handleApiError, showErrorToast } from '../../utils/handleError'
 import { checkDescription, checkName, DESCRIPTION_MAX, NAME_MAX } from '../datasources/validation'
 import { confirmDeleteDashboard, explainDashboardDeleteError } from './dashboardLabels'
 
-function chartTypeLabel(type: ChartType): string {
+function chartTypeLabel(chartId: Id): string {
+  const type = chartSummaryMap.value.get(chartId)?.chartType
+  if (!type) return ''
   return chartTypes.has(type) ? chartTypes.get(type).label : type
 }
 
@@ -170,6 +171,11 @@ const chartSummaryMap = computed<Map<Id, DashboardChartSummary>>(() => {
   }
   return map
 })
+
+// Older servers omit accessible for every visible chart.
+function canAccessChart(chartId: Id): boolean {
+  return chartSummaryMap.value.get(chartId)?.accessible !== false
+}
 
 const activeCharts = computed<DashboardChartSummary[]>(() => {
   const map = chartSummaryMap.value
@@ -600,9 +606,11 @@ function onRemoveChart(chartId: Id): void {
   )
 }
 
-function addDraftChart(chart: DashboardChartSummary): void {
+function addDraftChart(chart: ChartSummary): void {
   draftChartMap.set(chart.id, {
     id: chart.id,
+    accessible: true,
+    visibility: chart.visibility,
     name: chart.name,
     chartType: chart.chartType,
     datasetId: chart.datasetId,
@@ -780,7 +788,7 @@ function backToList(): void {
 function openViewSql(chartId: Id): void {
   const current = dashboard.value
   if (!current || !canViewSql.value) return
-  const chartName = chartSummaryMap.value.get(chartId)?.name
+  const chartName = chartSummaryMap.value.get(chartId)?.name ?? undefined
   if (!persistedChartIds.value.has(chartId)) {
     // Not on the saved dashboard yet: same source as the card's data request.
     viewSqlRequest.value = { chartName, load: (signal) => getChartSql(chartId, signal) }
@@ -1106,12 +1114,12 @@ function openChartDetail(chartId: Id): void {
               {{ chartSummaryMap.get(item.chartId)?.name ?? `图表 #${item.chartId}` }}
             </span>
             <el-tag
-              v-if="chartSummaryMap.get(item.chartId)"
+              v-if="chartSummaryMap.get(item.chartId)?.chartType"
               class="dashboard-view__card-type"
               size="small"
               type="info"
             >
-              {{ chartTypeLabel(chartSummaryMap.get(item.chartId)!.chartType) }}
+              {{ chartTypeLabel(item.chartId) }}
             </el-tag>
             <el-tag
               v-if="isEditing && !persistedChartIds.has(item.chartId)"
@@ -1123,51 +1131,53 @@ function openChartDetail(chartId: Id): void {
             </el-tag>
           </div>
           <div class="dashboard-view__card-actions">
-            <el-button
-              link
-              size="small"
-              :data-test="`card-refresh-${item.chartId}`"
-              @click="bumpChartRefresh(item.chartId)"
-            >
-              刷新
-            </el-button>
-            <chart-export-button
-              v-if="!isEditing"
-              :key="dashboard.id"
-              :chart-id="item.chartId"
-              :dashboard-id="dashboard.id"
-              :request="chartFrames.get(item.chartId)?.request"
-            />
-            <el-button
-              v-if="canViewSql"
-              link
-              size="small"
-              :data-test="`card-view-sql-${item.chartId}`"
-              @click="openViewSql(item.chartId)"
-            >
-              查看 SQL
-            </el-button>
-            <el-button
-              v-if="!isEditing"
-              link
-              size="small"
-              type="primary"
-              :data-test="`card-open-${item.chartId}`"
-              @click="openChartDetail(item.chartId)"
-            >
-              详情
-            </el-button>
-            <el-button
-              v-if="isEditing"
-              link
-              size="small"
-              :type="crossFilterButton(item).type"
-              :disabled="!canChangeDraft"
-              :data-test="`card-cross-filter-${item.chartId}`"
-              @click="openCrossFilter(item.chartId)"
-            >
-              {{ crossFilterButton(item).text }}
-            </el-button>
+            <template v-if="canAccessChart(item.chartId)">
+              <el-button
+                link
+                size="small"
+                :data-test="`card-refresh-${item.chartId}`"
+                @click="bumpChartRefresh(item.chartId)"
+              >
+                刷新
+              </el-button>
+              <chart-export-button
+                v-if="!isEditing"
+                :key="dashboard.id"
+                :chart-id="item.chartId"
+                :dashboard-id="dashboard.id"
+                :request="chartFrames.get(item.chartId)?.request"
+              />
+              <el-button
+                v-if="canViewSql"
+                link
+                size="small"
+                :data-test="`card-view-sql-${item.chartId}`"
+                @click="openViewSql(item.chartId)"
+              >
+                查看 SQL
+              </el-button>
+              <el-button
+                v-if="!isEditing"
+                link
+                size="small"
+                type="primary"
+                :data-test="`card-open-${item.chartId}`"
+                @click="openChartDetail(item.chartId)"
+              >
+                详情
+              </el-button>
+              <el-button
+                v-if="isEditing"
+                link
+                size="small"
+                :type="crossFilterButton(item).type"
+                :disabled="!canChangeDraft"
+                :data-test="`card-cross-filter-${item.chartId}`"
+                @click="openCrossFilter(item.chartId)"
+              >
+                {{ crossFilterButton(item).text }}
+              </el-button>
+            </template>
             <el-button
               v-if="isEditing"
               link
@@ -1183,7 +1193,9 @@ function openChartDetail(chartId: Id): void {
         </template>
 
         <template #content="{ item }">
+          <span v-if="!canAccessChart(item.chartId)">无权查看</span>
           <dashboard-chart-card
+            v-else
             :dashboard-id="dashboard.id"
             :chart-id="item.chartId"
             :filter-values="filterValuesForChart(item.chartId)"

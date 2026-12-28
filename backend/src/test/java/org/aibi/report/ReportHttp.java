@@ -155,7 +155,25 @@ abstract class ReportHttp {
 
     /** Straight in the database: no login, no version, no audit row. For the endpoint see {@link #publishReport}. */
     void publish(long report) {
-        jdbc.sql("UPDATE report SET visibility = 'ALL_USERS' WHERE id = ?").param(report).update();
+        setVisibility(report, ReportVisibility.ALL_USERS);
+    }
+
+    /** As {@link #publish}. */
+    void setVisibility(long report, ReportVisibility visibility) {
+        jdbc.sql("UPDATE report SET visibility = ? WHERE id = ?").params(visibility.name(), report).update();
+    }
+
+    /** Puts them on the visibility list, which has no endpoint yet. */
+    void insertVisibleUsers(long report, long... users) {
+        for (long user : users) {
+            jdbc.sql("INSERT INTO report_visibility_user VALUES (?, ?, ?, 'admin', now())")
+                    .params(report, user, adminId).update();
+        }
+    }
+
+    List<Long> visibleUsersOf(long report) {
+        return jdbc.sql("SELECT user_id FROM report_visibility_user WHERE report_id = ? ORDER BY user_id").param(report)
+                .query(Long.class).list();
     }
 
     List<Long> datasetsOf(long report) {

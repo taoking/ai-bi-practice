@@ -14,6 +14,8 @@ import java.util.Set;
 import org.aibi.chart.api.ChartSnapshot;
 import org.aibi.chart.api.ChartSummary;
 import org.aibi.common.persistence.Paging;
+import org.aibi.common.security.OwnedResource;
+import org.aibi.common.security.ResourceVisibility;
 import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.query.spec.ChartType;
@@ -30,7 +32,7 @@ import tools.jackson.databind.json.JsonMapper;
 class ChartQueries {
 
     private static final String LIST_COLUMNS = """
-            id, name, description, chart_type, dataset_id, owner_id, version, created_at, updated_at""";
+            id, name, description, chart_type, dataset_id, visibility, owner_id, version, created_at, updated_at""";
 
     private final JdbcClient jdbc;
     private final JsonMapper json;
@@ -47,10 +49,11 @@ class ChartQueries {
             String description,
             ChartType chartType,
             long datasetId,
+            ResourceVisibility visibility,
             long ownerId,
             long version,
             Instant createdAt,
-            Instant updatedAt) {
+            Instant updatedAt) implements OwnedResource {
     }
 
     /**
@@ -92,7 +95,7 @@ class ChartQueries {
             return summaries;
         }
         jdbc.sql("""
-                SELECT id, name, chart_type, dataset_id, owner_id
+                SELECT id, name, chart_type, dataset_id, visibility, owner_id
                   FROM chart
                  WHERE id IN (:ids)""")
                 .param("ids", ids)
@@ -101,6 +104,7 @@ class ChartQueries {
                         rs.getString("name"),
                         ChartType.valueOf(rs.getString("chart_type")),
                         rs.getLong("dataset_id"),
+                        visibility(rs),
                         rs.getLong("owner_id")))
                 .list()
                 .forEach(s -> summaries.put(s.id(), s));
@@ -114,7 +118,7 @@ class ChartQueries {
             return snapshots;
         }
         jdbc.sql("""
-                SELECT id, name, chart_type, dataset_id, owner_id, spec::text AS spec
+                SELECT id, name, chart_type, dataset_id, visibility, owner_id, spec::text AS spec
                   FROM chart
                  WHERE id IN (:ids)""")
                 .param("ids", ids)
@@ -123,6 +127,7 @@ class ChartQueries {
                         rs.getString("name"),
                         ChartType.valueOf(rs.getString("chart_type")),
                         rs.getLong("dataset_id"),
+                        visibility(rs),
                         rs.getLong("owner_id"),
                         json.readTree(rs.getString("spec"))))
                 .list()
@@ -136,6 +141,34 @@ class ChartQueries {
                 .param(datasetIds.toArray(Long[]::new)).query(Long.class).list());
     }
 
+    /**
+     * How many users are on the visibility list of each chart, disabled ones and ADMINs too; one statement for all
+     * IDs.
+     *
+     * @return every one of {@code ids}, 0 when its list is empty
+     */
+    Map<Long, Integer> countVisibleUsers(Collection<Long> ids) {
+        Map<Long, Integer> counts = new HashMap<>();
+        if (ids.isEmpty()) {
+            return counts;
+        }
+        ids.forEach(id -> counts.put(id, 0));
+        jdbc.sql("""
+                SELECT chart_id, count(*) AS users
+                  FROM chart_visibility_user
+                 WHERE chart_id IN (:ids)
+                 GROUP BY chart_id""")
+                .param("ids", ids)
+                .query(rs -> {
+                    counts.put(rs.getLong("chart_id"), rs.getInt("users"));
+                });
+        return counts;
+    }
+
+    private static ResourceVisibility visibility(ResultSet rs) throws SQLException {
+        return ResourceVisibility.valueOf(rs.getString("visibility"));
+    }
+
     private static SummaryRow summaryRow(ResultSet rs, int rowNum) throws SQLException {
         return new SummaryRow(
                 rs.getLong("id"),
@@ -143,6 +176,7 @@ class ChartQueries {
                 rs.getString("description"),
                 ChartType.valueOf(rs.getString("chart_type")),
                 rs.getLong("dataset_id"),
+                visibility(rs),
                 rs.getLong("owner_id"),
                 rs.getLong("version"),
                 instant(rs, "created_at"),

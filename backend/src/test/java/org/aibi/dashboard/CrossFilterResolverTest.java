@@ -1,5 +1,6 @@
 package org.aibi.dashboard;
 
+import static org.aibi.common.security.ResourceVisibility.ALL_USERS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.mockito.ArgumentMatchers.anyCollection;
@@ -52,7 +53,8 @@ class CrossFilterResolverTest {
 
     private final CrossFilterFields crossFilterFields = mock(CrossFilterFields.class);
     private final CrossFilterResolver resolver = new CrossFilterResolver(crossFilterFields);
-    private final ChartSnapshot target = new ChartSnapshot(TARGET, "目标图", ChartType.KPI, 10L, 2L, JSON.readTree("{}"));
+    private final ChartSnapshot target = new ChartSnapshot(TARGET, "目标图", ChartType.KPI, 10L, ALL_USERS, 2L,
+            JSON.readTree("{}"));
 
     @BeforeEach
     void setUp() {
@@ -235,7 +237,7 @@ class CrossFilterResolverTest {
                 item(EXCLUDING, new DashboardLayoutItem.CrossFilter(fields, List.of(TARGET))),
                 item(OTHER_DATASET, new DashboardLayoutItem.CrossFilter(fields, List.of())),
                 item(SECOND_SOURCE, new DashboardLayoutItem.CrossFilter(fields, List.of())))),
-                new DashboardFiltersJson(List.of()), 2L, 0L, Instant.EPOCH, Instant.EPOCH);
+                new DashboardFiltersJson(List.of()), ALL_USERS, 2L, 0L, Instant.EPOCH, Instant.EPOCH);
     }
 
     private static DashboardLayoutItem item(long chartId, DashboardLayoutItem.CrossFilter crossFilter) {

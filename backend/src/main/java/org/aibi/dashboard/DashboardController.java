@@ -58,7 +58,7 @@ class DashboardController {
         if (datasourceId != null && user.role() != Role.ADMIN) {
             throw new ApiException(ErrorCode.FORBIDDEN);
         }
-        return service.list(query, datasourceId);
+        return service.list(query, datasourceId, user);
     }
 
     /** {@code createDashboard}: ADMIN and EDITOR; 201. */
@@ -73,8 +73,8 @@ class DashboardController {
     /** {@code getDashboard}: all roles. */
     @AnyRole
     @GetMapping("/api/dashboards/{id}")
-    DashboardResponse get(@PathVariable("id") long id) {
-        return service.get(id);
+    DashboardResponse get(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
+        return service.get(id, user);
     }
 
     /** {@code updateDashboard}: ADMIN and EDITOR ({@code x-owner-check: true} enforced in {@link DashboardService}). */

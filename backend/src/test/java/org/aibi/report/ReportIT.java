@@ -719,9 +719,7 @@ class ReportIT extends ReportHttp {
         for (long owner : List.of(readerId, otherId)) {
             for (ReportVisibility visibility : ReportVisibility.values()) {
                 long id = createReport(prefix + n++, dataset, owner);
-                if (visibility != ReportVisibility.UNPUBLISHED) {
-                    publish(id);
-                }
+                setVisibility(id, visibility);
                 if (ReportAccess.canSee(new CurrentUser(readerId, role), visibility, owner)) {
                     visible.add(id);
                     assertThat(json(reader.send(get(id)), 200).get("visibility").asString())
@@ -734,8 +732,8 @@ class ReportIT extends ReportHttp {
             }
         }
         assertThat(visible).hasSize(switch (role) {
-            case ADMIN -> 4;
-            case EDITOR -> 3;
+            case ADMIN -> 6;
+            case EDITOR -> 4;
             case VIEWER -> 2;
         });
 
@@ -760,6 +758,131 @@ class ReportIT extends ReportHttp {
         assertThat(all.get("items").valueStream()).allSatisfy(item -> assertThat(ReportAccess.canSee(
                 new CurrentUser(readerId, role), ReportVisibility.valueOf(item.get("visibility").asString()),
                 item.get("ownerId").asLong())).isTrue());
+    }
+
+    /**
+     * Until the list decides (#641) a report for specific users is closed to everybody but its owner and ADMINs, also
+     * to those on the list: every endpoint, and the list with its {@code total}.
+     */
+    @ParameterizedTest
+    @EnumSource(value = Role.class, names = {"EDITOR", "VIEWER"})
+    void aReportForSpecificUsersIsClosedToEverybodyElse(Role role) throws Exception {
+        String name = uniqueName();
+        long ownerId = insertUser(Role.EDITOR);
+        long readerId = insertUser(role);
+        Dataset dataset = openDataset();
+        long report = createReport(name, dataset, ownerId);
+        setVisibility(report, ReportVisibility.SPECIFIC_USERS);
+        ApiClient reader = loginAs(readerId);
+
+        for (boolean listed : List.of(false, true)) {
+            if (listed) {
+                insertVisibleUsers(report, readerId);
+            }
+            String path = "/api/reports/" + report;
+            for (HttpRequest.Builder request : List.of(get(report), request(path + "/render").POST(body(Map.of())),
+                    request(path + "/export").POST(body(Map.of())), request(path + "/parameters/p1/values").GET())) {
+                JsonNode error = assertRefused(reader, request, 403, "REPORT_NOT_PUBLISHED");
+                assertThat(error.toString()).doesNotContain(PREFIX);
+            }
+            for (HttpRequest.Builder request : List.of(getTemplate(report),
+                    update(report, uniqueName(), template(dataset), 0), delete(report), publishReport(report, 0),
+                    unpublishReport(report, 0))) {
+                assertRefused(reader, request, 403, role == Role.VIEWER ? "FORBIDDEN" : "REPORT_NOT_PUBLISHED");
+            }
+            JsonNode page = json(reader.send(request("/api/reports?q=" + name).GET()), 200);
+            assertThat(page.get("items")).isEmpty();
+            assertThat(page.get("total").asInt()).isZero();
+        }
+
+        for (ApiClient manager : List.of(loginAs(ownerId), admin)) {
+            json(manager.send(get(report)), 200);
+            json(manager.send(getTemplate(report)), 200);
+            assertThat(ids(json(manager.send(request("/api/reports?q=" + name).GET()), 200))).containsExactly(report);
+        }
+    }
+
+    /**
+     * 按人可见范围设计 §2.4: a draft needs the grant, a published report does not, also when it is for specific users
+     * only. Nothing here reaches a database: no cell uses the source, and the parameter does not exist.
+     */
+    @Test
+    void withoutAGrantTheOwnerSeesTheResultForSpecificUsersButNotOfADraft() throws Exception {
+        long ownerId = insertUser(Role.EDITOR);
+        ApiClient owner = loginAs(ownerId);
+        Dataset dataset = insertDataset(insertDatasource("GRANTED"));
+        long report = json(admin.send(create(uniqueName(), template(dataset.id(), List.of(Map.of("id", "c-a1", "row", 1,
+                "column", 1, "content", Map.of("type", "TEXT", "text", "ok"))), List.of()))), 201).get("id").asLong();
+        jdbc.sql("UPDATE report SET owner_id = ? WHERE id = ?").params(ownerId, report).update();
+        String path = "/api/reports/" + report;
+        HttpRequest.Builder render = request(path + "/render").POST(body(Map.of()));
+        HttpRequest.Builder export = request(path + "/export").POST(body(Map.of()));
+        HttpRequest.Builder values = request(path + "/parameters/p-none/values").GET();
+
+        for (HttpRequest.Builder request : List.of(render, export, values)) {
+            assertRefused(owner, request, 403, "DATASOURCE_NOT_GRANTED");
+        }
+
+        setVisibility(report, ReportVisibility.SPECIFIC_USERS);
+        assertThat(json(owner.send(render), 200).at("/cells/0/value").asString()).isEqualTo("ok");
+        assertThat(owner.send(export).statusCode()).isEqualTo(200);
+        assertThat(assertError(owner.send(values), 404, "NOT_FOUND").at("/details/resourceType").asString())
+                .isEqualTo("REPORT_PARAMETER");
+    }
+
+    /**
+     * openapi {@code VisibleUserCount}: every row of the list, only while it counts. Saving and the two shortcuts leave
+     * the list alone.
+     */
+    @Test
+    void theNumberOfVisibleUsersFollowsTheListAndSurvivesEveryWrite() throws Exception {
+        String name = uniqueName();
+        long ownerId = insertUser(Role.EDITOR);
+        long[] listed = {insertUser(Role.VIEWER), insertUser(Role.EDITOR), insertUser(Role.ADMIN)};
+        jdbc.sql("UPDATE app_user SET enabled = false WHERE id = ?").param(listed[0]).update();
+        Dataset dataset = openDataset();
+        ApiClient owner = loginAs(ownerId);
+        JsonNode created = json(owner.send(request("/api/reports").POST(body(Map.of("name", name, "template",
+                template(dataset), "visibility", "SPECIFIC_USERS")))), 201);
+        assertVisibility(created, "UNPUBLISHED", null);
+        long report = created.get("id").asLong();
+
+        setVisibility(report, ReportVisibility.SPECIFIC_USERS);
+        for (Integer count : List.of(0, 3)) {
+            if (count > 0) {
+                insertVisibleUsers(report, listed);
+            }
+            for (ApiClient manager : List.of(owner, admin)) {
+                assertVisibility(json(manager.send(get(report)), 200), "SPECIFIC_USERS", count);
+                assertVisibility(json(manager.send(request("/api/reports?q=" + name).GET()), 200).at("/items/0"),
+                        "SPECIFIC_USERS", count);
+            }
+        }
+
+        JsonNode saved = json(owner.send(request("/api/reports/" + report).PUT(body(Map.of("name", name, "template",
+                template(dataset), "version", 0, "visibility", "ALL_USERS")))), 200);
+        assertVisibility(saved, "SPECIFIC_USERS", 3);
+        assertVisibility(json(owner.send(publishReport(report, 1)), 200), "ALL_USERS", null);
+        assertVisibility(json(owner.send(get(report)), 200), "ALL_USERS", null);
+        setVisibility(report, ReportVisibility.SPECIFIC_USERS);
+        assertVisibility(json(owner.send(unpublishReport(report, 2)), 200), "UNPUBLISHED", null);
+        assertVisibility(json(owner.send(request("/api/reports?q=" + name).GET()), 200).at("/items/0"), "UNPUBLISHED",
+                null);
+        assertThat(visibleUsersOf(report)).containsExactly(listed[0], listed[1], listed[2]);
+        assertThat(jdbc.sql("""
+                SELECT details ->> 'visibilityFrom' FROM audit_log
+                 WHERE target_id = ? AND target_type = 'REPORT' AND action IN ('REPORT_PUBLISHED', 'REPORT_UNPUBLISHED')
+                 ORDER BY id""").param(report).query(String.class).list())
+                .containsExactly("SPECIFIC_USERS", "SPECIFIC_USERS");
+    }
+
+    /** @param count {@code null}: not in the JSON at all */
+    private static void assertVisibility(JsonNode report, String visibility, Integer count) {
+        assertThat(report.get("visibility").asString()).isEqualTo(visibility);
+        assertThat(report.has("visibleUserCount")).isEqualTo(count != null);
+        if (count != null) {
+            assertThat(report.get("visibleUserCount").asInt()).isEqualTo(count);
+        }
     }
 
     /** From the next request of the same session on. */

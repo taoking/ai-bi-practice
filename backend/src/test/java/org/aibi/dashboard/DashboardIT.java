@@ -52,6 +52,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * End-to-end integration tests for {@code /api/dashboards/**} (DB-01, DB-03, DB-04, UX-09, AC-01; PRD US-60～US-63,
@@ -283,7 +284,11 @@ class DashboardIT {
         JsonNode fetched = okStatus(editorB.send(get("/api/dashboards/" + dashId)), 200);
         assertThat(fetched.get("layout")).isEqualTo(updated1.get("layout"));
         assertThat(fetched.get("filters")).isEqualTo(updated1.get("filters"));
-        assertThat(fetched.get("charts")).isEqualTo(updated1.get("charts"));
+        assertThat(okStatus(editorA.send(get("/api/dashboards/" + dashId)), 200)).isEqualTo(updated1);
+        // Somebody else is not told the visibility of the charts, not even of their own one.
+        JsonNode chartsForOthers = updated1.get("charts").deepCopy();
+        chartsForOthers.forEach(chart -> ((ObjectNode) chart).remove("visibility"));
+        assertThat(fetched.get("charts")).isEqualTo(chartsForOthers);
 
         // Update again: remove chart2, add chart3, switch filter to products dataset.
         JsonNode updated2 = okStatus(editorA.send(putJson("/api/dashboards/" + dashId, Map.of(

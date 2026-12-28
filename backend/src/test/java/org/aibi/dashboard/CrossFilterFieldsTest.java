@@ -1,5 +1,6 @@
 package org.aibi.dashboard;
 
+import static org.aibi.common.security.ResourceVisibility.ALL_USERS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -124,6 +125,6 @@ class CrossFilterFieldsTest {
     }
 
     private static ChartSnapshot snapshot(long id, String spec) {
-        return new ChartSnapshot(id, "图" + id, ChartType.PIE, 10L, 2L, JSON.readTree(spec));
+        return new ChartSnapshot(id, "图" + id, ChartType.PIE, 10L, ALL_USERS, 2L, JSON.readTree(spec));
     }
 }

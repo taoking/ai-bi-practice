@@ -61,7 +61,7 @@ class ChartController {
         if (datasourceId != null && user.role() != Role.ADMIN) {
             throw new ApiException(ErrorCode.FORBIDDEN);
         }
-        return service.list(query, datasetId, chartType, datasourceId);
+        return service.list(query, datasetId, chartType, datasourceId, user);
     }
 
     /** {@code createChart}: ADMIN and EDITOR; 201. */
@@ -91,8 +91,8 @@ class ChartController {
     /** {@code getChart}: all roles. */
     @AnyRole
     @GetMapping("/api/charts/{id}")
-    ChartResponse get(@PathVariable("id") long id) {
-        return service.get(id);
+    ChartResponse get(@PathVariable("id") long id, @AuthenticationPrincipal CurrentUser user) {
+        return service.get(id, user);
     }
 
     /** {@code updateChart}: ADMIN and EDITOR ({@code x-owner-check: true} enforced in {@link ChartService}). */

@@ -35,7 +35,8 @@ export interface DashboardDto extends DashboardWrite {
   id: number
   version: number
   ownerId: number
-  charts: { id: number; datasetId: number }[]
+  /** `visibility` only for ADMINs and the EDITOR who owns the dashboard. */
+  charts: { id: number; datasetId: number; visibility?: string }[]
 }
 
 export type FilterValue = { filterId: string; values: string[] }
@@ -78,6 +79,15 @@ export async function getDashboard(api: Api, id: number): Promise<DashboardDto> 
   const response = await api.get(`${DASHBOARDS}/${id}`)
   expect(response.status(), await response.text()).toBe(200)
   return (await response.json()) as DashboardDto
+}
+
+/** What everybody else gets of a dashboard that an ADMIN or its owner read: all but the visibility of its charts. */
+export function asSeenByOthers(dashboard: DashboardDto): DashboardDto {
+  const charts = dashboard.charts.map(({ visibility, ...chart }) => {
+    expect(visibility).toBe('ALL_USERS')
+    return chart
+  })
+  return { ...dashboard, charts }
 }
 
 export async function updateDashboard(api: Api, id: number, update: ReturnType<typeof dashboardWrite>) {

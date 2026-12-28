@@ -138,6 +138,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/users/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 选择可见名单成员
+         * @description 仅启用的非管理员。q 按用户名或显示名匹配，规则同 Q，拒绝 NUL（400 VALIDATION_FAILED）。
+         *     固定按 lower(username)、id 升序，不开放排序和角色、状态筛选。
+         */
+        get: operations["listSelectableUsers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/users/{id}": {
         parameters: {
             query?: never;
@@ -345,7 +366,7 @@ export interface paths {
          *     - 名单里原来就有、这次仍在的授权不动，保留原来的授权人和时间；只插入新加的，删除去掉的。
          *     - 名单里的用户必须存在；**新加的**必须是 EDITOR（被禁用的 EDITOR 可以加）。原来就在名单里、现在已不是 EDITOR 的可以留着。
          *     - `accessMode = ALL_EDITORS` 时名单照样保存，只是不起作用，改回 `GRANTED` 就恢复。
-         *     - 撤销授权不会收回已经发布的内容：已保存的图表、仪表盘筛选器和联动仍对所有登录用户开放。
+         *     - 撤销授权不会收回已经发布的内容：资源原有可见范围不变。
          *     - 写审计 `DATASOURCE_ACCESS_CHANGED`。
          *     顺序：400（字段格式）→ 403 → 404 → 409 `VERSION_CONFLICT` → 400（`userIds[i]`：`DUPLICATE` 同一个用户出现两次；`NOT_FOUND` 用户不存在；`INVALID_VALUE` 新加的不是 EDITOR，"只能授权给编辑者"）。保存途中名单里的用户被删除，也是 400 `NOT_FOUND`；数据源被别人改了是 409，被删了是 404。
          */
@@ -636,7 +657,7 @@ export interface paths {
         };
         /**
          * 图表列表
-         * @description 所有角色可见，包括没有数据源使用授权的。另显示图表类型和数据集名称。
+         * @description 只列可见图表，total 同条件，不要求数据源使用授权。另显示图表类型和数据集名称。
          *     `datasourceId` 只有 ADMIN 能带，其他角色带了 → 403 `FORBIDDEN`（在 400 之后判断；不带这个参数时不会有 403）。
          */
         get: operations["listCharts"];
@@ -645,7 +666,7 @@ export interface paths {
          * 新建图表
          * @description 保存前按 `ChartSpec` 的规则 R1～R19 校验规格，不通过 → 422 `CHART_SPEC_INVALID`（`details.path`、`details.reason`）。可以用别人的数据集，但要有数据源的使用授权。
          *     顺序：400 → 403 角色 → 422（规则 R1～R3：规格解析不了、数据集不存在）→ 403 `DATASOURCE_NOT_GRANTED` → 422（R4～R19）。
-         *     保存后所有登录用户都能看到这张图的数据，包括没有该数据源授权的人。
+         *     默认 SPECIFIC_USERS 空名单，忽略传入的 visibility。
          */
         post: operations["createChart"];
         delete?: never;
@@ -702,6 +723,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/charts/{id}/visibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 读取图表可见范围
+         * @description 仅 ADMIN 和 EDITOR 所有者。返回全部已保存成员，含未生效名单。
+         */
+        get: operations["getChartVisibility"];
+        /**
+         * 修改图表可见范围
+         * @description 仅 ADMIN 和 EDITOR 所有者。整体替换，扩大时检查图表当前数据集。成功记 `CHART_VISIBILITY_CHANGED`。
+         */
+        put: operations["updateChartVisibility"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/charts/{id}": {
         parameters: {
             query?: never;
@@ -711,13 +756,13 @@ export interface paths {
         };
         /**
          * 图表详情
-         * @description 所有角色可见，含规格（包括筛选条件的值）和数据集名称，没有数据源使用授权的也能看。
+         * @description 仅可见用户能读，含规格（包括筛选条件的值）和数据集名称，没有数据源使用授权的也能看。
          */
         get: operations["getChart"];
         /**
          * 修改图表
          * @description 所有者或 ADMIN 可改。EDITOR 对**原来的**数据集和**规格里的**数据集都要有使用授权，换数据集时两个都查；只改名称、描述也要，因为保存会重新校验整份规格。
-         *     顺序：400 → 403 角色 → 404 → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED`（原来的数据集）→ 409 `VERSION_CONFLICT` → 422 `CHART_SPEC_INVALID`（规则 R1～R3）→ 403 `DATASOURCE_NOT_GRANTED`（规格里的数据集）→ 422（R4～R19）。
+         *     顺序：400 → 403 角色 → 404 → 403 `RESOURCE_NOT_VISIBLE` → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED`（原来的数据集）→ 409 `VERSION_CONFLICT` → 422 `CHART_SPEC_INVALID`（规则 R1～R3）→ 403 `DATASOURCE_NOT_GRANTED`（规格里的数据集）→ 422（R4～R19）。
          */
         put: operations["updateChart"];
         post?: never;
@@ -740,7 +785,7 @@ export interface paths {
         };
         /**
          * 取已保存图表的数据
-         * @description 按已保存的规格取数，所有角色可用。规格每次执行都重新跑 R1～R19 校验（含按当前 `BI_QUERY_MAX_ROWS` 检查 R11，以及 SQL 数据集改 SQL 后字段类型变化等）：不再合法 → 422 `CHART_SPEC_INVALID`。
+         * @description 按已保存的规格取数，仅可见用户可用。规格每次执行都重新跑 R1～R19 校验（含按当前 `BI_QUERY_MAX_ROWS` 检查 R11，以及 SQL 数据集改 SQL 后字段类型变化等）：不再合法 → 422 `CHART_SPEC_INVALID`。
          *     没有数据源使用授权的 EDITOR 照常能取；失败时的 `message` 和 `details` 与 VIEWER 相同（见 `QueryFailedDetails`）。
          *     透视表的列（含度量）超过 200 → 422 `PIVOT_TOO_MANY_COLUMNS`。数据变多后，原来能画的透视表也可能变成这样。
          *     `QUERY_FAILED` 对 VIEWER 只返回通用提示"图表取数失败，请联系图表所有者"（PRD §2.4）；SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`（见 `QueryFailedDetails`，#355）。透视表自己的三种报错除外：所有角色看到同一句提示。
@@ -766,7 +811,7 @@ export interface paths {
         put?: never;
         /**
          * 导出已保存的图表为 Excel
-         * @description 按已保存的规格重新取数，写成 `.xlsx` 返回（CR-008 §6.4）。取数和报错与 `getChartData` 完全相同，所有角色可用，不要数据源使用授权。没有请求体；POST 是因为它要写审计，所以要带 CSRF Token。没保存的规格不能导出。
+         * @description 按已保存的规格重新取数，写成 `.xlsx` 返回（CR-008 §6.4）。取数和报错与 `getChartData` 完全相同，仅可见用户可用，不要数据源使用授权。没有请求体；POST 是因为它要写审计，所以要带 CSRF Token。没保存的规格不能导出。
          *
          *     **先记审计再返回文件**：文件生成后、返回之前记一条 `CHART_EXPORTED`（见 `AuditLog.details`），写不进去就返回 500，不给文件。
          *
@@ -823,17 +868,41 @@ export interface paths {
         };
         /**
          * 仪表盘列表
-         * @description 所有角色可见。
+         * @description 只列可见仪表盘，total 同条件。
          *     `datasourceId` 只有 ADMIN 能带，其他角色带了 → 403 `FORBIDDEN`（在 400 之后判断；不带这个参数时不会有 403）。
          */
         get: operations["listDashboards"];
         put?: never;
         /**
          * 新建仪表盘
-         * @description 可以放别人的图表。布局和筛选器的业务校验见 `DashboardWriteFields`（违反 → 400）。
-         *     没有数据源的使用授权时，可以放别人的图表，但不能给它的数据集加筛选器、开联动（400，`code = NOT_GRANTED`）。
+         * @description 可以放别人对自己可见的图表。布局和筛选器的业务校验见 `DashboardWriteFields`（违反 → 400）。
+         *     没有数据源的使用授权时，可以放别人对自己可见的图表，但不能给它的数据集加筛选器、开联动（400，`code = NOT_GRANTED`）。
          */
         post: operations["createDashboard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dashboards/{id}/visibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 读取仪表盘可见范围
+         * @description 仅 ADMIN 和 EDITOR 所有者。返回全部已保存成员，含未生效名单。
+         */
+        get: operations["getDashboardVisibility"];
+        /**
+         * 修改仪表盘可见范围
+         * @description 仅 ADMIN 和 EDITOR 所有者。整体替换，扩大时检查筛选器数据集与所有配置联动的来源图当前数据集的并集（含已停用联动），纯拼装免查。成功记 `DASHBOARD_VISIBILITY_CHANGED`。
+         */
+        put: operations["updateDashboardVisibility"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -849,7 +918,7 @@ export interface paths {
         };
         /**
          * 仪表盘详情
-         * @description 所有角色可见，含布局（每项带联动配置和它是否已停用，见 `DashboardCrossFilter`）、筛选器配置和图表摘要。
+         * @description 只读可见仪表盘。GET 和 PUT 响应均按 DashboardChartSummary 脱敏。除 ADMIN 和 EDITOR 所有者外，filters 仅返回至少有一张可见且未排除的同数据集目标图的筛选器，其他筛选器连同默认值一并省略。
          */
         get: operations["getDashboard"];
         /**
@@ -857,7 +926,7 @@ export interface paths {
          * @description 所有者或 ADMIN 可改：名称、描述、布局（含联动配置）、筛选器配置。整体替换（`layout`、`filters` 必填）。从布局里移除图表块不会删除图表本身。
          *     "从仪表盘新建图表"后，前端用这个接口把新图表加到最下方（US-62）。
          *     没有数据源的使用授权时，已有的筛选器、联动可以原样保留、减少，也可以改名、挪布局，但不能新增或扩大作用范围（400，`code = NOT_GRANTED`，见 `DashboardWriteFields`）。
-         *     顺序：400 → 403 角色 → 404 → 403 所有者 → 409 `VERSION_CONFLICT` → 业务 400（`DashboardWriteFields`）。
+         *     顺序：400 → 403 角色 → 404 → 403 `RESOURCE_NOT_VISIBLE` → 403 所有者 → 409 `VERSION_CONFLICT` → 业务 400（`DashboardWriteFields`）。
          */
         put: operations["updateDashboard"];
         post?: never;
@@ -882,10 +951,10 @@ export interface paths {
         put?: never;
         /**
          * 仪表盘上的图表取数
-         * @description 按"仪表盘 + 图表"取数，所有能看仪表盘的角色可用（含 VIEWER）。POST 是因为筛选值放在请求体里；它不产生写操作，但同样要带 CSRF Token。
-         *     - 仪表盘不存在 → 404（`DASHBOARD`）；图表不在这个仪表盘上 → 404（`CHART`）。
+         * @description 按"仪表盘 + 图表"取数，必须能看仪表盘和目标图（含 VIEWER）。POST 是因为筛选值放在请求体里；它不产生写操作，但同样要带 CSRF Token。
+         *     - 仪表盘不存在 → 404（`DASHBOARD`）；盘不可见 → 403；图表不在这个仪表盘上 → 404（`CHART`）；目标图不可见 → 403；之后才解析筛选与联动。
          *     - 筛选值的处理见 `DashboardChartDataRequest`：不属于该仪表盘的筛选器 → 400；属于但不作用于这张图表的 → 忽略，ID 放进响应的 `ignoredFilterIds`。VIEWER 只能通过已配置的筛选器和所有者开启了联动的图表影响结果，不能传任意过滤条件。
-         *     - 联动条件（US-64）的处理见 `DashboardChartDataRequest.crossFilters`：来源图不在该仪表盘上、字段不是所有者确认过的 → 400；来源图没开联动、联动已停用、不作用于这张图表 → 忽略，来源图的 ID 放进响应的 `ignoredCrossFilterChartIds`。
+         *     - 联动条件（US-64）的处理见 `DashboardChartDataRequest.crossFilters`：来源图不在该仪表盘上、字段不是所有者确认过的 → 400；来源图不可见（不检查其配置、字段和值）、没开联动、联动已停用、不作用于这张图表 → 忽略，来源图的 ID 放进响应的 `ignoredCrossFilterChartIds`。
          *     - 筛选条件、联动条件与图表自身的过滤条件 AND 合并后，经同一条查询链路执行。
          *     - 没有数据源使用授权的 EDITOR 照常能取；失败时的 `message` 和 `details` 与 VIEWER 相同（见 `QueryFailedDetails`）。
          *     - 透视表的列（含度量）超过 200 → 422 `PIVOT_TOO_MANY_COLUMNS`。
@@ -910,7 +979,7 @@ export interface paths {
         put?: never;
         /**
          * 导出仪表盘上的图表为 Excel
-         * @description 按“仪表盘 + 图表 + 当前的筛选值和联动条件”重新取数，写成 `.xlsx` 返回。请求体、404、筛选值和联动条件的检查、报错都与 `getDashboardChartData` 相同；文件内容、文件名、先记审计再返回，与 `exportChart` 相同。所有能看仪表盘的角色可用，不要数据源使用授权。
+         * @description 按“仪表盘 + 图表 + 当前的筛选值和联动条件”重新取数，写成 `.xlsx` 返回。请求体、404、筛选值和联动条件的检查、报错都与 `getDashboardChartData` 相同；文件内容、文件名、先记审计再返回，与 `exportChart` 相同。必须能看仪表盘和目标图，不要数据源使用授权。
          *
          *     - 请求体要传卡片**现在显示的数据**所用的条件，不是筛选栏里改了还没生效的。
          *     - 有条件被忽略（同 `ignoredFilterIds`、`ignoredCrossFilterChartIds`）时照常导出，并在文件末尾写“有 N 个筛选或联动条件没有生效，仪表盘的配置可能已变化”。文件里没有 JSON 可以带这两个字段，不写的话，看的人会以为数据是筛选过的。
@@ -937,7 +1006,7 @@ export interface paths {
          * @description 返回仪表盘上的图表带着当前筛选值和联动条件会生成的 SQL 和绑定的参数值（US-94），只生成、不执行，不连接数据源。请求体和后端处理筛选值、联动条件的规则与取数接口（`getDashboardChartData`）相同。POST 是因为筛选值放在请求体里；它不产生写操作，但同样要带 CSRF Token。
          *     - **前端传法与取数不同**：取数只传作用于这张图表的筛选器；查看 SQL 要传仪表盘上**全部**有值的筛选器，不作用于这张图表的由后端放进 `ignoredFilterIds`，弹窗据此说明"这些筛选器不作用于本图表"。它们不进入 SQL，不影响 `sql`、`params` 和 `sqlSha256`。联动条件同样传**全部**当前的选择，但不传来源图就是这张图表自己的那一项（传了 → 400）；不作用于这张图表的放进 `ignoredCrossFilterChartIds`。
          *     - 查看 SQL 的响应不触发仪表盘重新拉取：`ignoredFilterIds`、`ignoredCrossFilterChartIds` 非空是正常情况；筛选器已被删除、来源图已被移除等返回 400 时，只在弹窗里显示错误。
-         *     - 仪表盘不存在 → 404（`DASHBOARD`）；图表不在这个仪表盘上 → 404（`CHART`）。
+         *     - 仪表盘不存在 → 404（`DASHBOARD`）；盘不可见 → 403；图表不在这个仪表盘上 → 404（`CHART`）；目标图不可见 → 403；之后才解析筛选与联动。
          *     - 没有数据源的使用授权 → 403 `DATASOURCE_NOT_GRANTED`，同一张卡片取数是 200。
          *     - VIEWER 能取数但不能看 SQL → 403。EDITOR 只能看单表数据集的图表；SQL 数据集的图表 → 403 `FORBIDDEN`，`message` 为"SQL 数据集的查询语句只有管理员能查看"。
          *     - 校验顺序、返回内容见 `GeneratedSql`。
@@ -958,9 +1027,10 @@ export interface paths {
         };
         /**
          * 仪表盘筛选器取值
-         * @description 返回筛选器绑定字段的去重非空值，规则同字段取值接口。所有能看仪表盘的角色可用，只能取该仪表盘已配置的筛选器。
+         * @description 返回筛选器绑定字段的去重非空值，规则同字段取值接口。先检查仪表盘可见性，只能取该仪表盘已配置的筛选器。
          *     - 筛选器不在这个仪表盘上 → 404（`DASHBOARD_FILTER`）。
          *     - `DATE_RANGE` 类型的筛选器 → 400 `VALIDATION_FAILED`（`field = filterId`，`code = TYPE_MISMATCH`）。
+         *     - 再查目标图，非 ADMIN（含盘所有者）无可见且未排除的同数据集目标图 → 403 `RESOURCE_NOT_VISIBLE`，不取数。
          *     - 没有数据源使用授权的 EDITOR 照常能取；失败时的 `message` 和 `details` 与 VIEWER 相同（见 `QueryFailedDetails`）。候选值不受图表自身筛选条件的限制，是该字段的全部取值。
          *     - `QUERY_FAILED` 按角色和数据来源返回不同内容：SQL 数据集的数据库报错原文只有 ADMIN 能看到，EDITOR 只有通用提示和 `details.dbCode`，VIEWER 只有通用提示（见 `QueryFailedDetails`，#355）。
          *     - SQL 数据集的 SQL 重新校验不通过时（422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`），位置、函数名和原因只有 ADMIN 能看到，其他角色只有通用提示（见 `SqlParseErrorDetails`，#380）。
@@ -985,8 +1055,8 @@ export interface paths {
          * 报表列表
          * @description 只返回当前用户能看的报表，`total` 用同样的条件：
          *     - ADMIN：全部（含未发布）；
-         *     - EDITOR：`visibility = ALL_USERS` 的，加上自己的；
-         *     - VIEWER：只有 `visibility = ALL_USERS` 的。
+         *     - EDITOR：全员可见、指定给自己的，加上自己的；
+         *     - VIEWER：全员可见、指定给自己的。
          *
          *     不要数据源使用授权：列表里没有模板、来源和字段。
          *     `datasourceId` 只有 ADMIN 能带，其他角色带了 → 403 `FORBIDDEN`（在 400 之后判断；不带这个参数时不会有 403）。
@@ -1026,6 +1096,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/reports/{id}/visibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 读取报表可见范围
+         * @description 仅 ADMIN 和 EDITOR 所有者。返回全部已保存成员，含未生效名单。
+         */
+        get: operations["getReportVisibility"];
+        /**
+         * 修改报表可见范围
+         * @description 仅 ADMIN 和 EDITOR 所有者。整体替换，扩大时检查全部来源和参数候选值数据集，发布或重新发布给 0 人也要查。成功记 `REPORT_VISIBILITY_CHANGED`。
+         */
+        put: operations["updateReportVisibility"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/reports/{id}": {
         parameters: {
             query?: never;
@@ -1036,20 +1130,20 @@ export interface paths {
         /**
          * 报表详情
          * @description 查看页用。返回基础信息与参数摘要（`parameters`，只含名称、类型、是否必填、有无候选值与默认值）；**不含**模板、来源、字段、候选值数据集和筛选值，所以不要数据源使用授权；授权被撤销的所有者仍能打开，以便取消发布或删除。
-         *     看不到的报表 → 403 `REPORT_NOT_PUBLISHED`，规则见 `ReportVisibility`。
+         *     看不到的报表 → 403 `RESOURCE_NOT_VISIBLE`，规则见 `ReportVisibility`。
          */
         get: operations["getReport"];
         /**
          * 修改报表
          * @description 所有者或 ADMIN 可改，**立即生效，没有草稿版本**。`visibility` 不能用它改，请求里带了忽略。EDITOR 对**原来的**模板和**新的**模板涉及的数据集都要有使用授权；只改名称也要，因为保存会重新检查整份模板。
-         *     顺序：400 → 403 角色 → 404 → 403 `REPORT_NOT_PUBLISHED` → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED`（原来的数据集）→ 409 `VERSION_CONFLICT` → 422（`ReportTemplate` 第 1～3 步）→ 403 `DATASOURCE_NOT_GRANTED`（新的数据集）→ 422（第 4～7 步）。
+         *     顺序：400 → 403 角色 → 404 → 403 `RESOURCE_NOT_VISIBLE` → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED`（原来的数据集）→ 409 `VERSION_CONFLICT` → 422（`ReportTemplate` 第 1～3 步）→ 403 `DATASOURCE_NOT_GRANTED`（新的数据集）→ 422（第 4～7 步）。
          */
         put: operations["updateReport"];
         post?: never;
         /**
          * 删除报表
          * @description 所有者或 ADMIN 可删。没有别的资源引用报表，所以没有 409。只会缩小公开范围，没有数据源使用授权也能删自己的。
-         *     顺序：400 → 403 角色 → 404 → 403 `REPORT_NOT_PUBLISHED` → 403 所有者。
+         *     顺序：400 → 403 角色 → 404 → 403 `RESOURCE_NOT_VISIBLE` → 403 所有者。
          */
         delete: operations["deleteReport"];
         options?: never;
@@ -1068,7 +1162,7 @@ export interface paths {
          * 读报表模板
          * @description 设计页用，只给所有者和 ADMIN；EDITOR 还要有**全部**涉及的数据集的使用授权。看得到的报表也不给别人模板，因为里面有字段和筛选值。
          *     模板现在不再合法（如字段类型变了）也照常返回，以便修改。
-         *     顺序：400 → 403 角色 → 404 → 403 `REPORT_NOT_PUBLISHED` → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED`。
+         *     顺序：400 → 403 角色 → 404 → 403 `RESOURCE_NOT_VISIBLE` → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED`。
          */
         get: operations["getReportTemplate"];
         put?: never;
@@ -1090,10 +1184,10 @@ export interface paths {
         put?: never;
         /**
          * 发布报表
-         * @description 把报表的 `visibility` 设为 `ALL_USERS`（所有登录用户可看结果、导出和查参数候选值）。只有所有者和 ADMIN 可调用；EDITOR 须对报表**全部**涉及的数据集（来源数据集 + 参数候选值数据集，来自 `report_dataset`）都有数据源使用授权，否则 403 `DATASOURCE_NOT_GRANTED`。
+         * @description 兼容快捷接口，保留原名单和原审计动作。把报表的 `visibility` 设为 `ALL_USERS`（所有登录用户可看结果、导出和查参数候选值）。只有所有者和 ADMIN 可调用；EDITOR 须对报表**全部**涉及的数据集（来源数据集 + 参数候选值数据集，来自 `report_dataset`）都有数据源使用授权，否则 403 `DATASOURCE_NOT_GRANTED`。
          *     - 必须带当前 `version`，成功后加 1，`updatedAt` 更新；原来已是 `ALL_USERS` 也照常检查授权与 `version`、更新版本并写审计。
          *     - 写审计 `REPORT_PUBLISHED`。
-         *     - 顺序：400（请求体）→ 403 角色 → 404 → 403 `REPORT_NOT_PUBLISHED` → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED` → 409 `VERSION_CONFLICT`。
+         *     - 顺序：400（请求体）→ 403 角色 → 404 → 403 `RESOURCE_NOT_VISIBLE` → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED` → 409 `VERSION_CONFLICT`。
          */
         post: operations["publishReport"];
         delete?: never;
@@ -1113,10 +1207,10 @@ export interface paths {
         put?: never;
         /**
          * 取消发布报表
-         * @description 把报表的 `visibility` 设为 `UNPUBLISHED`（仅所有者和 ADMIN 可见）。只会缩小公开范围，**不要**数据源使用授权：授权被撤销的所有者仍能取消发布自己的报表。
+         * @description 兼容快捷接口，保留原名单和原审计动作。把报表的 `visibility` 设为 `UNPUBLISHED`（仅所有者和 ADMIN 可见）。只会缩小公开范围，**不要**数据源使用授权：授权被撤销的所有者仍能取消发布自己的报表。
          *     - 必须带当前 `version`，成功后加 1，`updatedAt` 更新；原来已是 `UNPUBLISHED` 也照常检查 `version` 并写审计。
          *     - 写审计 `REPORT_UNPUBLISHED`。
-         *     - 顺序：400（请求体）→ 403 角色 → 404 → 403 `REPORT_NOT_PUBLISHED` → 403 所有者 → 409 `VERSION_CONFLICT`。
+         *     - 顺序：400（请求体）→ 403 角色 → 404 → 403 `RESOURCE_NOT_VISIBLE` → 403 所有者 → 409 `VERSION_CONFLICT`。
          */
         post: operations["unpublishReport"];
         delete?: never;
@@ -1138,8 +1232,8 @@ export interface paths {
          * 查看报表结果
          * @description 对已保存的报表按参数取数并展开，不分页、不缓存。POST 是因为参数放在请求体里；它不产生写操作，但同样要带 CSRF Token。没有参数的报表传 `{}`。
          *
-         *     **谁能用**：`UNPUBLISHED` 只有所有者和 ADMIN，而且所有者要有**全部**涉及的数据集（含参数候选值数据集）的使用授权，否则授权被撤销的人可以靠它继续取数；`ALL_USERS` 所有角色都能用，不要授权。由后端在同一只读快照里按库里的 `visibility` 决定，不看请求。
-         *     顺序：400（请求体结构）→ 404 → 403 `REPORT_NOT_PUBLISHED` → 403 `DATASOURCE_NOT_GRANTED`（只对 `UNPUBLISHED`）→ 422（`ReportTemplate` 的检查）→ 400 `VALIDATION_FAILED`（参数校验：未知参数、必填缺失、类型/范围错误、日期偏移越界）→ 503 `QUERY_BUSY`（名额已满）→ 取数、展开。
+         *     **谁能用**：`UNPUBLISHED` 只有所有者和 ADMIN，而且所有者要有**全部**涉及的数据集（含参数候选值数据集）的使用授权，否则授权被撤销的人可以靠它继续取数；`ALL_USERS` 和 `SPECIFIC_USERS` 对可见用户开放，不要授权。由后端在同一只读快照里按报表、涉及数据集和名单命中情况决定，不看请求。
+         *     顺序：400（请求体结构）→ 404 → 403 `RESOURCE_NOT_VISIBLE` → 403 `DATASOURCE_NOT_GRANTED`（只对 `UNPUBLISHED`）→ 422（`ReportTemplate` 的检查）→ 400 `VALIDATION_FAILED`（参数校验：未知参数、必填缺失、类型/范围错误、日期偏移越界）→ 503 `QUERY_BUSY`（名额已满）→ 取数、展开。
          *
          *     **不截断**：超过任何一项上限都不出报表，返回 422 `REPORT_TOO_LARGE`，见 `ReportTooLargeDetails`。
          *     **名额**：全系统同时生成 4 份（`BI_REPORT_MAX_CONCURRENT`），用到同一数据源的 2 份（`BI_REPORT_MAX_CONCURRENT_PER_DATASOURCE`），预览和导出也算。占不到立即返回 503 `QUERY_BUSY`，不等待。
@@ -1173,7 +1267,7 @@ export interface paths {
         /**
          * 导出报表为 Excel
          * @description 按请求体里的参数重新取数并展开（不复用页面缓存），在后端使用 Apache POI（SXSSF）生成 `.xlsx` 文件返回（CR-008 §6.3、ADR-009）。
-         *     - **权限、名额、超时、报错口径**：与 `renderReport` 完全相同。已发布报表允许 VIEWER 与无数据源授权的 EDITOR 导出；未发布报表走 `REPORT_PREVIEW` 入口并校验全部涉及数据集授权；已发布报表走 `REPORT_EXPORT` 入口，免数据源授权。
+         *     - **权限、名额、超时、报错口径**：与 `renderReport` 完全相同。已发布报表允许范围内的 VIEWER 与无数据源授权的 EDITOR 导出；未发布报表走 `REPORT_PREVIEW` 入口并校验全部涉及数据集授权；已发布报表走 `REPORT_EXPORT` 入口，免数据源授权。
          *     - **先写审计再返回文件**：写出工作簿并校验通过后、返回响应流之前同步记一条 `REPORT_EXPORTED` 审计（记行数、列数、格子数、参数名和文件字节数，**不记参数值与数据原文**）；审计写不进去则失败，不返回文件。
          *     - **Excel 特殊处理**：数值按真正数字写（不写公式，最多 8 位小数），保留合并格、列宽、对齐、数字格式、字体、底色和边框（v2.0 Sprint 4 起）；以 `=`、`+`、`-`、`@`、Tab、CR 开头的文本单元格强制按文本写并启用 `quotePrefix` 防公式注入；任一文本格超过 32,767 字符 → 422 `REPORT_TOO_LARGE`（`limit = CELL_TEXT_LENGTH`）；超过 15 位整数按文本写，超过 15 位总位数的小数截短小数位至 15 位并在页脚提示；1900 年以前的日期按文本写；布尔值与页面一致，写文本 `是` / `否`，不写 Excel 的 TRUE / FALSE；空值留空；XML 非法控制字符替换为 `?` 并在页脚提示。报表正文从第 1 行第 1 列 1:1 写出，末尾空一行附取数时间、`notices`（按导出人身份脱敏）与导出提示行。取数时间按服务器时区写，固定为 `取数时间：2026-07-01 01:00:00（Asia/Shanghai，UTC+08:00）`：时区名称同 `CurrentUser.serverTimeZone`，后面是那一刻的偏移量（夏令时期间不同；时区是 `UTC` 时写 `（UTC，UTC+00:00）`）。
          *     - **打印设置**（v2.0 Sprint 4 起）：纸张、方向、边距、每页重复的表头行、要不要打印格线，都取自 `ReportResult.page`，和页面打印相同；固定缩到一页宽，高度不限，页脚正中是“第几页 / 共几页”。没有设置过的旧模板也写默认值，数值、布局、合并不变。
@@ -1196,12 +1290,12 @@ export interface paths {
         /**
          * 报表参数候选值
          * @description 返回报表参数 `optionSource` 绑定字段的去重非空值（最多 1000 个 + `truncated`），规则同 `listDatasetFieldValues` 和 `listDashboardFilterValues`。
-         *     - **谁能用**：`UNPUBLISHED` 仅所有者和 ADMIN，且须对报表全部涉及数据集有数据源使用授权（走 `REPORT_PREVIEW` 入口）；`ALL_USERS` 所有角色可用，不要数据源授权（走 `REPORT_PARAMETER_VALUES` 入口），候选值不受报表来源筛选条件限制，是该字段的全部取值。
+         *     - **谁能用**：`UNPUBLISHED` 仅所有者和 ADMIN，且须对报表全部涉及数据集有数据源使用授权（走 `REPORT_PREVIEW` 入口）；`ALL_USERS` 和 `SPECIFIC_USERS` 对可见用户开放，不要数据源授权（走 `REPORT_PARAMETER_VALUES` 入口），候选值不受报表来源筛选条件限制，是该字段的全部取值。
          *     - 参数不在这份报表上 → 404 `NOT_FOUND`（`resourceType = REPORT_PARAMETER`）。
          *     - 参数不是 `SINGLE_SELECT` / `MULTI_SELECT`，或未配置 `optionSource` → 400 `VALIDATION_FAILED`（`field = parameterId`，`code = TYPE_MISMATCH`）。
          *     - 报错口径同 `renderReport`：非 ADMIN 且非有全部授权的所有者，数据库报错与 SQL 校验报错均按 VIEWER 一列，模板失效仅返回通用提示。
          *     - 设计页预览未保存报表时，编辑者有数据源授权，直接调 `listDatasetFieldValues` 取候选值。
-         *     - 顺序：400（参数格式、`q` 长度）→ 404（`REPORT`）→ 403 `REPORT_NOT_PUBLISHED` → 403 `DATASOURCE_NOT_GRANTED`（仅 `UNPUBLISHED`）→ 422 `REPORT_INVALID`（模板失效，按上条口径决定是否给细节）→ 404（`REPORT_PARAMETER`）→ 400 `VALIDATION_FAILED`（无候选值来源或类型不支持）→ 取数。
+         *     - 顺序：400（参数格式、`q` 长度）→ 404（`REPORT`）→ 403 `RESOURCE_NOT_VISIBLE` → 403 `DATASOURCE_NOT_GRANTED`（仅 `UNPUBLISHED`）→ 422 `REPORT_INVALID`（模板失效，按上条口径决定是否给细节）→ 404（`REPORT_PARAMETER`）→ 400 `VALIDATION_FAILED`（无候选值来源或类型不支持）→ 取数。
          */
         get: operations["listReportParameterValues"];
         put?: never;
@@ -1264,7 +1358,7 @@ export interface components {
          */
         Role: "ADMIN" | "EDITOR" | "VIEWER";
         /**
-         * @description 错误码（PRD §2.4，共 38 个）。只能新增，不能改已有错误码的含义和 HTTP 状态码。各错误码的 `details` 结构：
+         * @description 错误码（PRD §2.4，共 39 个）。只能新增，不能改已有错误码的含义和 HTTP 状态码。各错误码的 `details` 结构：
          *
          *     | HTTP | code | details |
          *     |---|---|---|
@@ -1277,6 +1371,7 @@ export interface components {
          *     | 403 | `FORBIDDEN` | — |
          *     | 403 | `DATASOURCE_NOT_GRANTED` | — |
          *     | 403 | `REPORT_NOT_PUBLISHED` | — |
+         *     | 403 | `RESOURCE_NOT_VISIBLE` | — |
          *     | 404 | `NOT_FOUND` | `NotFoundDetails` |
          *     | 405 | `METHOD_NOT_ALLOWED` | —（响应带 `Allow` 头） |
          *     | 409 | `VERSION_CONFLICT` | `VersionConflictDetails` |
@@ -1307,10 +1402,10 @@ export interface components {
          *     | 502 | `BACKEND_UNAVAILABLE` | —（由 Nginx 返回） |
          *     | 504 | `GATEWAY_TIMEOUT` | —（由 Nginx 返回） |
          *
-         *     `DATASOURCE_NOT_GRANTED` 的 `message` 固定为"你没有这个数据源的使用授权，请联系管理员"，不含数据源名称，也没有 `details`。用 403 而不是 404：图表详情本来就给出 `datasetId`，隐藏"存不存在"没有意义，404 还会让被撤销授权的人以为东西被删了。`REPORT_NOT_PUBLISHED` 的 `message` 固定为"这份报表还没有发布，只有所有者和管理员能看"，没有 `details`。
+         *     `DATASOURCE_NOT_GRANTED` 的 `message` 固定为"你没有这个数据源的使用授权，请联系管理员"，不含数据源名称，也没有 `details`。用 403 而不是 404：图表详情本来就给出 `datasetId`，隐藏"存不存在"没有意义，404 还会让被撤销授权的人以为东西被删了。`REPORT_NOT_PUBLISHED` 仅保留枚举兼容，由 `RESOURCE_NOT_VISIBLE` 取代。后者没有 `details`，固定提示“你没有权限查看这张图表”“你没有权限查看这个仪表盘”“你没有权限查看这份报表”或“当前仪表盘上没有你可查看的相关图表，无法获取该筛选器的候选值”，不透露名称、字段、数据集或发布状态。
          * @enum {string}
          */
-        ErrorCode: "BAD_REQUEST" | "VALIDATION_FAILED" | "UNAUTHENTICATED" | "BAD_CREDENTIALS" | "ACCOUNT_DISABLED" | "CSRF_INVALID" | "FORBIDDEN" | "DATASOURCE_NOT_GRANTED" | "REPORT_NOT_PUBLISHED" | "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "VERSION_CONFLICT" | "RESOURCE_IN_USE" | "DUPLICATE_NAME" | "LAST_ADMIN" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE" | "DATASOURCE_CONNECTION_FAILED" | "DATASOURCE_SUPERUSER_FORBIDDEN" | "DATASOURCE_WRITE_RISK_UNACKNOWLEDGED" | "DATASOURCE_TARGET_FORBIDDEN" | "CHART_SPEC_INVALID" | "PIVOT_TOO_MANY_COLUMNS" | "REPORT_INVALID" | "REPORT_DATA_INVALID" | "REPORT_TOO_LARGE" | "SQL_PARSE_ERROR" | "SQL_NOT_ALLOWED" | "DATASET_FIELD_IN_USE" | "LOGIN_RATE_LIMITED" | "DATASOURCE_UNAVAILABLE" | "QUERY_FAILED" | "QUERY_BUSY" | "QUERY_TIMEOUT" | "CREDENTIAL_DECRYPT_FAILED" | "INTERNAL_ERROR" | "BACKEND_UNAVAILABLE" | "GATEWAY_TIMEOUT";
+        ErrorCode: "BAD_REQUEST" | "VALIDATION_FAILED" | "UNAUTHENTICATED" | "BAD_CREDENTIALS" | "ACCOUNT_DISABLED" | "CSRF_INVALID" | "FORBIDDEN" | "DATASOURCE_NOT_GRANTED" | "REPORT_NOT_PUBLISHED" | "RESOURCE_NOT_VISIBLE" | "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "VERSION_CONFLICT" | "RESOURCE_IN_USE" | "DUPLICATE_NAME" | "LAST_ADMIN" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE" | "DATASOURCE_CONNECTION_FAILED" | "DATASOURCE_SUPERUSER_FORBIDDEN" | "DATASOURCE_WRITE_RISK_UNACKNOWLEDGED" | "DATASOURCE_TARGET_FORBIDDEN" | "CHART_SPEC_INVALID" | "PIVOT_TOO_MANY_COLUMNS" | "REPORT_INVALID" | "REPORT_DATA_INVALID" | "REPORT_TOO_LARGE" | "SQL_PARSE_ERROR" | "SQL_NOT_ALLOWED" | "DATASET_FIELD_IN_USE" | "LOGIN_RATE_LIMITED" | "DATASOURCE_UNAVAILABLE" | "QUERY_FAILED" | "QUERY_BUSY" | "QUERY_TIMEOUT" | "CREDENTIAL_DECRYPT_FAILED" | "INTERNAL_ERROR" | "BACKEND_UNAVAILABLE" | "GATEWAY_TIMEOUT";
         /** @description 所有 4xx、5xx 响应的统一结构（PRD §2.4）。不出现堆栈、驱动类名、密码、会话 ID。 */
         ErrorBody: {
             code: components["schemas"]["ErrorCode"];
@@ -1329,7 +1424,7 @@ export interface components {
              * @example filters[0].values
              */
             field: string;
-            /** @description 字段级原因码。常用值：`REQUIRED`（缺失）、`SIZE`（长度或个数）、`PATTERN`（格式）、`RANGE`（数值范围）、`INVALID_VALUE`（取值不合法）、`IMMUTABLE`（创建后不能改）、`DUPLICATE`（列表里重复）、`NOT_FOUND`（引用的对象不存在）、`SELF_OPERATION`（不能对自己执行）、`TYPE_MISMATCH`（与字段类型不符）、`COLUMN_NAME_INVALID`（SQL 数据集列名为空或重复）、`REENTRY_REQUIRED`（数据源的连接目标改了，必须重新填写密码，`field = password`）、`NOT_GRANTED`（没有数据源的使用授权，不能新增或扩大筛选器、联动，只在保存仪表盘时出现，见 `DashboardWriteFields`）。前端按 `field` 定位，显示 `message`，不依赖 `code` 的具体值。 */
+            /** @description 字段级原因码。常用值：`REQUIRED`（缺失）、`SIZE`（长度或个数）、`PATTERN`（格式）、`RANGE`（数值范围）、`INVALID_VALUE`（取值不合法）、`IMMUTABLE`（创建后不能改）、`DUPLICATE`（列表里重复）、`NOT_FOUND`（引用的对象不存在）、`SELF_OPERATION`（不能对自己执行）、`TYPE_MISMATCH`（与字段类型不符）、`COLUMN_NAME_INVALID`（SQL 数据集列名为空或重复）、`REENTRY_REQUIRED`（数据源的连接目标改了，必须重新填写密码，`field = password`）、`NOT_VISIBLE`（仅保存仪表盘时，新加不可见图表或为已存不可见图表配置联动）、`NOT_GRANTED`（没有数据源的使用授权，不能新增或扩大筛选器、联动，只在保存仪表盘时出现，见 `DashboardWriteFields`）。前端按 `field` 定位，显示 `message`，不依赖 `code` 的具体值。 */
             code: string;
             message: string;
         };
@@ -1348,7 +1443,7 @@ export interface components {
         /**
          * @description 引用方（PRD US-72、按人可见范围设计 §6.4）。不属于当前用户的也列出，并照常计入 `total` 和 50 条截断配额（排序不按可见与否重排）。
          *     - `accessible = true`：`name` 为资源真实名称，前端可跳转；
-         *     - `accessible = false`：当前用户无权查看该资源，`name` 替换为固定遮名文案（v2.0 Sprint 2 起无权查看的报表统一写 `（无权查看的报表）`），前端渲染为纯文本不可点击，保留 `id`、`ownerId`、`ownerName` 方便联系。
+         *     - `accessible = false`：当前用户无权查看该资源，`name` 替换为固定遮名文案（`（无权查看的图表）`、`（无权查看的仪表盘）`、`（无权查看的报表）`），前端渲染为纯文本不可点击，保留 `id`、`ownerId`、`ownerName` 方便联系。
          */
         ResourceRef: {
             type: components["schemas"]["ResourceType"];
@@ -1996,7 +2091,7 @@ export interface components {
             totals?: components["schemas"]["PivotTotals"][];
             /** @description 只在仪表盘图表取数（`POST /api/dashboards/{id}/charts/{chartId}/data`）的响应里出现：请求里传了、属于该仪表盘、但不作用于这张图表而被忽略的筛选器 ID（例如所有者刚改了作用范围，查看者的页面还没刷新）。非空时前端提示"筛选配置已变化"并重新拉取仪表盘。 */
             ignoredFilterIds?: components["schemas"]["DashboardFilterId"][];
-            /** @description 只在仪表盘图表取数的响应里出现，没有时为空数组：请求的 `crossFilters` 里被忽略的来源图 ID（来源图没开联动、联动已停用、这张图表被排除，或两张图用的不是同一数据集），见 `DashboardChartDataRequest.crossFilters`。前端本来就不传不作用于这张图表的联动条件，所以非空表示联动配置已变化：清掉这些来源图的选择，并重新拉取仪表盘。 */
+            /** @description 只在仪表盘图表取数的响应里出现，没有时为空数组：请求的 `crossFilters` 里被忽略的来源图 ID（来源图不可见（不检查其配置、字段和值）、没开联动、联动已停用、这张图表被排除，或两张图用的不是同一数据集），见 `DashboardChartDataRequest.crossFilters`。前端本来就不传不作用于这张图表的联动条件，所以非空表示联动配置已变化：清掉这些来源图的选择，并重新拉取仪表盘。 */
             ignoredCrossFilterChartIds?: components["schemas"]["Id"][];
         };
         /**
@@ -2044,7 +2139,7 @@ export interface components {
          *     校验顺序（在通用的 403 `CSRF_INVALID`、401 之后；没有筛选值和联动条件的接口跳过第 4、10 步）：
          *     1. 400：路径参数、请求体格式
          *     2. 403 `FORBIDDEN`：角色（VIEWER）
-         *     3. 404：图表或仪表盘不存在、图表不在仪表盘上
+         *     3. 已保存图表先查存在（404）、可见（403 RESOURCE_NOT_VISIBLE）；卡片依次查盘存在、盘可见、图属于盘（404）、目标图可见（403 RESOURCE_NOT_VISIBLE）
          *     4. 400：筛选器不属于该仪表盘、重复传值，或作用于本图表的筛选值个数、JSON 形态不对；然后是联动条件（`DashboardChartDataRequest.crossFilters` 第 1～3 步，以及第 4 步里带时间粒度的值）
          *     5. 422 `CHART_SPEC_INVALID`：规则 R1～R3（规格解析不了、数据集不存在）
          *     6. 403 `DATASOURCE_NOT_GRANTED`：EDITOR 没有数据源的使用授权（US-95）
@@ -2437,6 +2532,8 @@ export interface components {
             datasetId: components["schemas"]["Id"];
             datasetName: string;
             spec: components["schemas"]["ChartSpec"];
+            visibility: components["schemas"]["ResourceVisibility"];
+            visibleUserCount?: components["schemas"]["VisibleUserCount"];
             ownerId: components["schemas"]["Id"];
             ownerName: string;
             version: components["schemas"]["Version"];
@@ -2450,6 +2547,8 @@ export interface components {
             chartType: components["schemas"]["ChartType"];
             datasetId: components["schemas"]["Id"];
             datasetName: string;
+            visibility: components["schemas"]["ResourceVisibility"];
+            visibleUserCount?: components["schemas"]["VisibleUserCount"];
             ownerId: components["schemas"]["Id"];
             ownerName: string;
             version: components["schemas"]["Version"];
@@ -2478,16 +2577,70 @@ export interface components {
         ChartPreviewRequest: {
             spec: components["schemas"]["ChartSpec"];
         };
+        SelectableUser: {
+            id: components["schemas"]["Id"];
+            username: string;
+            displayName: string;
+            /** @enum {string} */
+            role: "EDITOR" | "VIEWER";
+        };
+        SelectableUserPage: {
+            items: components["schemas"]["SelectableUser"][];
+            page: number;
+            size: number;
+            /** Format: int64 */
+            total: number;
+        };
+        /** @description 仅 SPECIFIC_USERS 时向 ADMIN 和 EDITOR 所有者返回名单原始行数，含停用和已升管理员者。其他情况省略。 */
+        VisibleUserCount: number;
         /**
-         * @description 报表给谁看：
-         *     - `UNPUBLISHED`：没有发布，只有所有者和 ADMIN 能看；
-         *     - `ALL_USERS`：已发布，所有登录用户能看。
-         *
-         *     只能由发布（`publishReport`）、取消发布（`unpublishReport`）改，新建、修改时带了忽略。Sprint 5 会加“指定的人”一个取值，所以**不要当成布尔值处理**：前端遇到不认识的值原样显示，不要当成“已发布”。
-         *     “所有者”指 `ownerId` 是自己、现在的角色是 EDITOR 或 ADMIN。被改成 VIEWER 的所有者只能看 `ALL_USERS` 的。
+         * @description 图表或仪表盘，所有登录用户或指定名单。ADMIN 和 EDITOR 所有者始终可见。
          * @enum {string}
          */
-        ReportVisibility: "UNPUBLISHED" | "ALL_USERS";
+        ResourceVisibility: "ALL_USERS" | "SPECIFIC_USERS";
+        /**
+         * @description 草稿仅 ADMIN 和 EDITOR 所有者可见。后两档为发布，另向全体登录用户或指定名单开放。仅范围 PUT 或发布、取消发布快捷操作可改。
+         * @enum {string}
+         */
+        ReportVisibility: "UNPUBLISHED" | "ALL_USERS" | "SPECIFIC_USERS";
+        VisibilityUser: {
+            userId: components["schemas"]["Id"];
+            username: string;
+            displayName: string;
+            role: components["schemas"]["Role"];
+            enabled: boolean;
+            grantedById: components["schemas"]["Id"];
+            /** @description 授权时的用户名快照 */
+            grantedByName: string;
+            grantedAt: components["schemas"]["Timestamp"];
+        };
+        /**
+         * @description 必传，允许 []。userIds[i] 重复报 DUPLICATE，不存在报 NOT_FOUND，新增管理员或已停用用户报 INVALID_VALUE。
+         *     原成员升为管理员或被停用可保留或移除。允许加入符合资格的所有者。
+         */
+        VisibilityUserIds: components["schemas"]["Id"][];
+        ResourceVisibilitySettings: {
+            visibility: components["schemas"]["ResourceVisibility"];
+            /** @description 按 lower(username) 升序，未启用的名单也完整返回。 */
+            users: components["schemas"]["VisibilityUser"][];
+            version: components["schemas"]["Version"];
+        };
+        ResourceVisibilityUpdateRequest: {
+            visibility: components["schemas"]["ResourceVisibility"];
+            userIds: components["schemas"]["VisibilityUserIds"];
+            version: components["schemas"]["Version"];
+        };
+        ReportVisibilitySettings: {
+            visibility: components["schemas"]["ReportVisibility"];
+            /** @description 按 lower(username) 升序，未启用的名单也完整返回。 */
+            users: components["schemas"]["VisibilityUser"][];
+            version: components["schemas"]["Version"];
+        };
+        ReportVisibilityUpdateRequest: {
+            visibility: components["schemas"]["ReportVisibility"];
+            userIds: components["schemas"]["VisibilityUserIds"];
+            version: components["schemas"]["Version"];
+        };
         /** @description 发布、取消发布报表请求体，带乐观锁版本号。 */
         ReportVisibilityActionRequest: {
             version: components["schemas"]["Version"];
@@ -2718,6 +2871,7 @@ export interface components {
             name: string;
             description?: components["schemas"]["Description"];
             visibility: components["schemas"]["ReportVisibility"];
+            visibleUserCount?: components["schemas"]["VisibleUserCount"];
             ownerId: components["schemas"]["Id"];
             ownerName: string;
             version: components["schemas"]["Version"];
@@ -2732,6 +2886,7 @@ export interface components {
             visibility: components["schemas"]["ReportVisibility"];
             /** @description 参数摘要列表（按模板中定义的顺序，没有参数时为空数组）。 */
             parameters: components["schemas"]["ReportParameterSummary"][];
+            visibleUserCount?: components["schemas"]["VisibleUserCount"];
             ownerId: components["schemas"]["Id"];
             ownerName: string;
             version: components["schemas"]["Version"];
@@ -3247,7 +3402,7 @@ export interface components {
             y: number;
             w: number;
             h: number;
-            /** @description 这张图表能不能作为联动的来源（US-64）。null 或没有这个键 = 没开，默认没开；响应里总是有这个键。保存是整体替换，不带这个键就等于关掉，所以前端保存布局时要原样带回。 */
+            /** @description 这张图表能不能作为联动的来源（US-64）。null 或没有这个键 = 没开，默认没开；响应里总是有这个键，无权图固定为 null。保存是整体替换，不带这个键就等于关掉，所以前端保存布局时要原样带回。 */
             crossFilter?: components["schemas"]["DashboardCrossFilter"] | null;
         };
         /**
@@ -3306,11 +3461,15 @@ export interface components {
             /** @default [] */
             defaultValues?: components["schemas"]["CellValue"][];
         };
+        /** @description 不可见时保留 ID 和所有者，名称、类型、数据集和对应布局联动固定为 null。可见时前三者非空。 */
         DashboardChartSummary: {
             id: components["schemas"]["Id"];
-            name: string;
-            chartType: components["schemas"]["ChartType"];
-            datasetId: components["schemas"]["Id"];
+            accessible: boolean;
+            /** @description 仅在图表可见且调用人是仪表盘的 EDITOR 所有者或 ADMIN 时返回。 */
+            visibility?: components["schemas"]["ResourceVisibility"];
+            name: string | null;
+            chartType: components["schemas"]["ChartType"] | null;
+            datasetId: components["schemas"]["Id"] | null;
             ownerId: components["schemas"]["Id"];
             ownerName: string;
         };
@@ -3322,6 +3481,8 @@ export interface components {
             filters: components["schemas"]["DashboardFilter"][];
             /** @description `layout` 里每张图表的摘要（顺序同 `layout`），前端据此判断筛选器作用于哪些图表。 */
             charts: components["schemas"]["DashboardChartSummary"][];
+            visibility: components["schemas"]["ResourceVisibility"];
+            visibleUserCount?: components["schemas"]["VisibleUserCount"];
             ownerId: components["schemas"]["Id"];
             ownerName: string;
             version: components["schemas"]["Version"];
@@ -3344,6 +3505,8 @@ export interface components {
             chartCount: number;
             /** @description 只在请求带了 `datasourceId` 时出现（只有 ADMIN 能带）。 */
             datasourceUsage?: components["schemas"]["DashboardDatasourceUsage"];
+            visibility: components["schemas"]["ResourceVisibility"];
+            visibleUserCount?: components["schemas"]["VisibleUserCount"];
             ownerId: components["schemas"]["Id"];
             ownerName: string;
             version: components["schemas"]["Version"];
@@ -3357,7 +3520,10 @@ export interface components {
             total: number;
         };
         /**
-         * @description 新建和修改仪表盘共用的字段。业务校验（违反 → 400 `VALIDATION_FAILED`，`fieldErrors[].field` 指向具体位置）：`layout[i].chartId` 必须存在（`NOT_FOUND`）且不重复（`DUPLICATE`）；`x + w <= 12`（`RANGE`）；`filters[i].id` 不重复；`filters[i].datasetId` / `fieldId` 存在且字段属于该数据集（`NOT_FOUND`）；筛选器类型与字段类型兼容，`BOOLEAN` 字段不能多选（`TYPE_MISMATCH`）；`excludedChartIds` 都在 `layout` 里；`defaultValues` 个数和类型合法。联动配置（US-64）：`layout[i].crossFilter.fields` 不重复（`field = layout[i].crossFilter.fields[j]`，`DUPLICATE`），且与来源图当前可点击的维度或原来保存的相同（`field = layout[i].crossFilter.fields`，`INVALID_VALUE`）；`layout[i].crossFilter.excludedChartIds[k]` 都在 `layout` 里（`NOT_FOUND`）、不是来源图自己（`INVALID_VALUE`），重复的去重后保存。这些校验在角色、404、所有者、版本之后执行（《架构》§2.5.1）。
+         * @description 新建和修改仪表盘共用的字段。业务校验（违反 → 400 `VALIDATION_FAILED`，`fieldErrors[].field` 指向具体位置）：`layout[i].chartId` 必须存在（`NOT_FOUND`）且不重复（`DUPLICATE`）；`x + w <= 12`（`RANGE`）；`filters[i].id` 不重复；`filters[i].datasetId` / `fieldId` 存在且字段属于该数据集（`NOT_FOUND`）；筛选器类型与字段类型兼容，`BOOLEAN` 字段不能多选（`TYPE_MISMATCH`）；`excludedChartIds` 都在 `layout` 里；`defaultValues` 个数和类型合法。联动配置（US-64）：`layout[i].crossFilter.fields` 不重复（`field = layout[i].crossFilter.fields[j]`，`DUPLICATE`），且与来源图当前可点击的维度或原来保存的相同（`field = layout[i].crossFilter.fields`，`INVALID_VALUE`）；`layout[i].crossFilter.excludedChartIds[k]` 都在 `layout` 里（`NOT_FOUND`）、不是来源图自己（`INVALID_VALUE`），重复的去重后保存。这些校验在角色、404、盘可见性、所有者、版本之后执行（《架构》§2.5.1）。
+         *
+         *     图表存在后先判断可见性。新加不可见图表报 `layout[i].chartId: NOT_VISIBLE`，完全排除出后续数据集、筛选器作用范围和联动检查。
+         *     已存不可见图表可移动、移除，保留时仍参与筛选作用范围检查。不得加载其联动来源，非空联动报 `layout[i].crossFilter: NOT_VISIBLE` 后跳过其联动授权和字段校验；null 清除联动。
          *
          *     **数据源使用授权**（US-95，只对没有授权的 EDITOR）。筛选器看 `filters[i].datasetId`，联动看来源图现在用的数据集。放图表不要授权；筛选器和联动与库里**这个仪表盘已经存的**比较，新的必须是旧的子集，新建仪表盘视为什么都没存：
          *
@@ -3435,7 +3601,7 @@ export interface components {
             /**
              * @description 当前的联动选择（US-64），每张来源图一项。取数时前端只传作用于这张图表的，查看 SQL 时传全部（来源图就是这张图表自己的除外）。在 `filterValues` 之后处理，每项按顺序：
              *     1. 来源图不在该仪表盘上 → 400 `VALIDATION_FAILED`（`field = crossFilters[i].sourceChartId`，`code = NOT_FOUND`）；同一个来源图出现两次 → 400（`DUPLICATE`）；来源图就是这张图表自己 → 400（`INVALID_VALUE`）。
-             *     2. 来源图没开联动、联动已停用（`stale`）、这张图表在 `excludedChartIds` 里，或两张图用的不是同一数据集 → **不报错**，忽略这一项，来源图 ID 放进响应的 `ignoredCrossFilterChartIds`。被忽略的项不再做第 3、4 步。
+             *     2. 来源图不可见（不检查其配置、字段和值）、没开联动、联动已停用（`stale`）、这张图表在 `excludedChartIds` 里，或两张图用的不是同一数据集 → **不报错**，忽略这一项，来源图 ID 放进响应的 `ignoredCrossFilterChartIds`。被忽略的项不再做第 3、4 步。
              *     3. （`fieldId`，`timeGrain`）不在来源图保存的 `crossFilter.fields` 里 → 400（`field = crossFilters[i].selections[j].fieldId`，`code = NOT_FOUND`）；同一字段出现两次 → 400（`DUPLICATE`，`field` 同前）。这一条挡住查看者自己挑字段。
              *     4. 值与字段类型不符 → 400（`field = crossFilters[i].selections[j].value`，`code = TYPE_MISMATCH`）；带时间粒度的值不是真实存在的 `YYYY-MM-DD`，或不是该区间的第一天，以及字符串超过 1000 个字符（规则 R18）或含 NUL 字符（规则 R10），也报这个。
              *
@@ -3445,10 +3611,10 @@ export interface components {
             crossFilters?: components["schemas"]["CrossFilterInput"][];
         };
         /**
-         * @description 审计动作（US-93），共 35 个，每个动作的触发条件和 `details` 见 `AuditLog.details`。会随功能增加，只能新增，不能改已有动作的含义。
+         * @description 审计动作（US-93），共 38 个，每个动作的触发条件和 `details` 见 `AuditLog.details`。会随功能增加，只能新增，不能改已有动作的含义。
          * @enum {string}
          */
-        AuditAction: "LOGIN_SUCCEEDED" | "LOGIN_FAILED" | "LOGOUT" | "USER_CREATED" | "USER_UPDATED" | "USER_ROLE_CHANGED" | "USER_PASSWORD_RESET" | "USER_ENABLED" | "USER_DISABLED" | "USER_DELETED" | "DATASOURCE_CREATED" | "DATASOURCE_UPDATED" | "DATASOURCE_WRITE_RISK_ACKNOWLEDGED" | "DATASOURCE_ACCESS_CHANGED" | "DATASOURCE_DELETED" | "DATASOURCE_SYNC_STARTED" | "DATASOURCE_SYNC_FINISHED" | "DATASET_CREATED" | "DATASET_UPDATED" | "DATASET_SQL_UPDATED" | "DATASET_DELETED" | "CHART_CREATED" | "CHART_UPDATED" | "CHART_EXPORTED" | "CHART_DELETED" | "DASHBOARD_CREATED" | "DASHBOARD_UPDATED" | "DASHBOARD_DELETED" | "REPORT_CREATED" | "REPORT_UPDATED" | "REPORT_PUBLISHED" | "REPORT_UNPUBLISHED" | "REPORT_EXPORTED" | "REPORT_DELETED" | "AUDIT_PURGED";
+        AuditAction: "LOGIN_SUCCEEDED" | "LOGIN_FAILED" | "LOGOUT" | "USER_CREATED" | "USER_UPDATED" | "USER_ROLE_CHANGED" | "USER_PASSWORD_RESET" | "USER_ENABLED" | "USER_DISABLED" | "USER_DELETED" | "DATASOURCE_CREATED" | "DATASOURCE_UPDATED" | "DATASOURCE_WRITE_RISK_ACKNOWLEDGED" | "DATASOURCE_ACCESS_CHANGED" | "DATASOURCE_DELETED" | "DATASOURCE_SYNC_STARTED" | "DATASOURCE_SYNC_FINISHED" | "DATASET_CREATED" | "DATASET_UPDATED" | "DATASET_SQL_UPDATED" | "DATASET_DELETED" | "CHART_CREATED" | "CHART_UPDATED" | "CHART_EXPORTED" | "CHART_DELETED" | "DASHBOARD_CREATED" | "DASHBOARD_UPDATED" | "DASHBOARD_DELETED" | "REPORT_CREATED" | "REPORT_UPDATED" | "REPORT_PUBLISHED" | "REPORT_UNPUBLISHED" | "REPORT_EXPORTED" | "REPORT_DELETED" | "AUDIT_PURGED" | "CHART_VISIBILITY_CHANGED" | "DASHBOARD_VISIBILITY_CHANGED" | "REPORT_VISIBILITY_CHANGED";
         /**
          * @description 审计对象的类型。
          * @enum {string}
@@ -3527,6 +3693,7 @@ export interface components {
              *     | `REPORT_PUBLISHED` | 发布报表（v2.0 Sprint 2 起） | `visibilityFrom`、`visibilityTo`、`datasetIds`（涉及的数据集，升序） |
              *     | `REPORT_UNPUBLISHED` | 取消发布报表（v2.0 Sprint 2 起） | `visibilityFrom`、`visibilityTo` |
              *     | `REPORT_EXPORTED` | 导出报表为 Excel（v2.0 Sprint 2 起，先记审计再返回文件） | `rowCount`、`columnCount`、`cellCount`、`parameterNames`（本次用到的参数名，升序去重，**不含参数值**）、`fileBytes` |
+             *     | `CHART_VISIBILITY_CHANGED`、`DASHBOARD_VISIBILITY_CHANGED`、`REPORT_VISIBILITY_CHANGED` | 对应资源的范围 PUT，操作者 USER，无变化也记，级联删除和拒绝不记 | 必含 `visibilityFrom`、`visibilityTo`、`addedUsers`、`removedUsers`（各为按 ID 升序的 `{id, username}` 数组，各最多 50 项）、`addedCount`、`removedCount`（截断前总数） |
              *     | `AUDIT_PURGED` | 到期清理确实有数据要删 | `retentionDays`、`cutoff`（时间，早于它的记录被删）、`rowCount`（开始清理时到期的行数） |
              *
              *     `datasetSqlSha256` 对保存的 SQL 数据集 SQL 计算（算法同 `GeneratedSql.sqlSha256`），查询日志里的 `sqlSha256` 对外层包装后的完整语句计算，两者不能直接比对。
@@ -3570,7 +3737,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorBody"];
             };
         };
-        /** @description 403。`CSRF_INVALID`：CSRF Token 缺失或不匹配（非 GET）。`FORBIDDEN`：角色或所有者校验不通过。`DATASOURCE_NOT_GRANTED`：没有数据源的使用授权（只对 EDITOR）。`REPORT_NOT_PUBLISHED`：报表没有发布，当前用户不能看。登录接口另有 `ACCOUNT_DISABLED`。 */
+        /** @description 403。`CSRF_INVALID`：CSRF Token 缺失或不匹配（非 GET）。`FORBIDDEN`：角色或所有者校验不通过。`DATASOURCE_NOT_GRANTED`：没有数据源的使用授权（只对 EDITOR）。`RESOURCE_NOT_VISIBLE`：资源不可见或筛选器无可见目标图。登录接口另有 `ACCOUNT_DISABLED`。 */
         Forbidden: {
             headers: {
                 "X-Request-Id": components["headers"]["XRequestId"];
@@ -3906,6 +4073,36 @@ export interface operations {
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
             415: components["responses"]["UnsupportedMediaType"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listSelectableUsers: {
+        parameters: {
+            query?: {
+                /** @description 按名称搜索：去掉首尾空白，最长 64 字符（超出 → 400），不区分大小写的包含匹配；`%`、`_`、`\` 按普通字符处理。去掉空白后为空串视为不搜索。 */
+                q?: components["parameters"]["Q"];
+                /** @description 页码，从 1 开始。小于 1 → 400 `VALIDATION_FAILED`；超过末页 → 200，`items` 为空。 */
+                page?: components["parameters"]["Page"];
+                size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 一页可选用户 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelectableUserPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -4941,6 +5138,69 @@ export interface operations {
             500: components["responses"]["InternalError"];
         };
     };
+    getChartVisibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 图表可见范围 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceVisibilitySettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    updateChartVisibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResourceVisibilityUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description 图表可见范围 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceVisibilitySettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            500: components["responses"]["InternalError"];
+        };
+    };
     getChart: {
         parameters: {
             query?: never;
@@ -4964,6 +5224,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["InternalError"];
         };
@@ -5054,6 +5315,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             422: components["responses"]["Unprocessable"];
             500: components["responses"]["InternalError"];
@@ -5137,7 +5399,7 @@ export interface operations {
                 sort?: components["parameters"]["Sort"];
                 /** @description 按名称搜索：去掉首尾空白，最长 64 字符（超出 → 400），不区分大小写的包含匹配；`%`、`_`、`\` 按普通字符处理。去掉空白后为空串视为不搜索。 */
                 q?: components["parameters"]["Q"];
-                /** @description 只返回对外公开了这个数据源数据的仪表盘，满足任一条即可：有筛选器绑定它的数据集（仪表盘上没有图表也算）；给用它的图表开了联动（已停用的也算，因为会自动恢复，见 `DashboardCrossFilter.stale`）（可选，**只有 ADMIN 能带**，US-95）。小于 1 → 400 `VALIDATION_FAILED`；数据源不存在时结果为空，不报 404。只是放了它的图表、没有筛选器和联动的不算，那些图表用 `GET /api/charts?datasourceId=` 查。带了这个参数时，每项另有 `datasourceUsage`。 */
+                /** @description 只返回涉及此数据源筛选器或联动的仪表盘，满足任一条即可：有筛选器绑定它的数据集（仪表盘上没有图表也算）；给用它的图表开了联动（已停用的也算，因为会自动恢复，见 `DashboardCrossFilter.stale`）（可选，**只有 ADMIN 能带**，US-95）。小于 1 → 400 `VALIDATION_FAILED`；数据源不存在时结果为空，不报 404。只是放了它的图表、没有筛选器和联动的不算，那些图表用 `GET /api/charts?datasourceId=` 查。带了这个参数时，每项另有 `datasourceUsage`。 */
                 datasourceId?: components["schemas"]["Id"];
             };
             header?: never;
@@ -5191,6 +5453,69 @@ export interface operations {
             500: components["responses"]["InternalError"];
         };
     };
+    getDashboardVisibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 仪表盘可见范围 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceVisibilitySettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    updateDashboardVisibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResourceVisibilityUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description 仪表盘可见范围 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceVisibilitySettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            500: components["responses"]["InternalError"];
+        };
+    };
     getDashboard: {
         parameters: {
             query?: never;
@@ -5214,6 +5539,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["InternalError"];
         };
@@ -5427,6 +5753,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             422: components["responses"]["Unprocessable"];
             500: components["responses"]["InternalError"];
@@ -5533,6 +5860,69 @@ export interface operations {
             502: components["responses"]["BadGateway"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    getReportVisibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 报表可见范围 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportVisibilitySettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    updateReportVisibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportVisibilityUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description 报表可见范围 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportVisibilitySettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            500: components["responses"]["InternalError"];
         };
     };
     getReport: {

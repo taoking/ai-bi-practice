@@ -1,5 +1,7 @@
 package org.aibi.chart;
 
+import static org.aibi.common.security.ResourceVisibility.ALL_USERS;
+import static org.aibi.common.security.ResourceVisibility.SPECIFIC_USERS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -36,6 +38,7 @@ import org.aibi.common.reference.ReferenceRegistry;
 import org.aibi.common.reference.ResourceInUseDetails;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnershipGuard;
+import org.aibi.common.security.ResourceVisibility;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
 import org.aibi.common.web.PageQuery;
@@ -120,7 +123,7 @@ class ChartServiceTest {
         when(repository.save(any())).thenAnswer(inv -> {
             Chart c = inv.getArgument(0);
             return new Chart(50L, c.name(), c.description(), c.chartType(), c.datasetId(), c.specVersion(),
-                    c.spec(), c.ownerId(), 0L, c.createdAt(), c.updatedAt());
+                    c.spec(), c.visibility(), c.ownerId(), 0L, c.createdAt(), c.updatedAt());
         });
         when(datasets.findNames(List.of(10L))).thenReturn(Map.of(10L, "订单表"));
         when(users.findDisplayNames(List.of(OWNER.id()))).thenReturn(Map.of(OWNER.id(), "编辑者"));
@@ -220,11 +223,34 @@ class ChartServiceTest {
         when(queries.list(any(), any(), any(), any())).thenReturn(new PageResult<>(List.of(), 1, 20, 0));
         when(datasets.findIdsByDatasource(7L)).thenReturn(Set.of());
 
-        service.list(page, 10L, ChartType.KPI, 7L);
+        service.list(page, 10L, ChartType.KPI, 7L, ADMIN);
         verify(queries).list(page, 10L, ChartType.KPI, Set.of());
 
-        service.list(page, 10L, ChartType.KPI, null);
+        service.list(page, 10L, ChartType.KPI, null, ADMIN);
         verify(queries).list(page, 10L, ChartType.KPI, null);
+    }
+
+    /** One statement for the page, and only for the charts whose number the reader may see. */
+    @Test
+    void listCountsTheVisibleUsersOfAPageAtOnce() {
+        PageQuery page = new PageQuery(1, 20, new PageQuery.Sort(ChartSort.NAME, PageQuery.Direction.ASC), null);
+        when(queries.list(any(), any(), any(), any())).thenReturn(new PageResult<>(List.of(
+                row(1, SPECIFIC_USERS, OWNER.id()), row(2, SPECIFIC_USERS, OTHER_EDITOR.id()),
+                row(3, ALL_USERS, OWNER.id()), row(4, SPECIFIC_USERS, OWNER.id())), 1, 20, 4));
+        when(queries.countVisibleUsers(List.of(1L, 4L))).thenReturn(Map.of(1L, 0, 4L, 3));
+
+        assertThat(service.list(page, null, null, null, OWNER).items())
+                .extracting(ChartResponse.Summary::visibleUserCount).containsExactly(0, null, null, 3);
+
+        verify(queries).countVisibleUsers(any());
+        service.list(page, null, null, null, ADMIN);
+        verify(queries).countVisibleUsers(List.of(1L, 2L, 4L));
+        service.list(page, null, null, null, VIEWER);
+        verify(queries).countVisibleUsers(List.of());
+    }
+
+    private static ChartQueries.SummaryRow row(long id, ResourceVisibility visibility, long ownerId) {
+        return new ChartQueries.SummaryRow(id, "c" + id, null, ChartType.KPI, 10L, visibility, ownerId, 0, NOW, NOW);
     }
 
     @Test
@@ -430,7 +456,7 @@ class ChartServiceTest {
     }
 
     private static Chart existingChart(long id, long ownerId, long version) {
-        return new Chart(id, "旧图表", "旧描述", ChartType.KPI, 10L, 1, new ChartSpecJson(kpiSpec(10L, 101L)),
+        return new Chart(id, "旧图表", "旧描述", ChartType.KPI, 10L, 1, new ChartSpecJson(kpiSpec(10L, 101L)), ALL_USERS,
                 ownerId, version, NOW, NOW);
     }
 

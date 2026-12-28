@@ -204,7 +204,7 @@ describe('ReportListView: publish and unpublish (#566)', () => {
     expect(wrapper.find('[data-test="publish"], [data-test="unpublish"]').exists()).toBe(false)
   })
 
-  it('a visibility it does not know can be taken back but not widened', async () => {
+  it('specific user access can be taken back but not widened', async () => {
     api.listReports.mockResolvedValue({ ...reportPage, items: [{ ...unpublishedReportSummary, visibility: 'SPECIFIC_USERS' }] })
     await mountView('ADMIN')
     expect(has(unpublishedReportSummary.name, 'publish')).toBe(false)

@@ -1,5 +1,7 @@
 package org.aibi.dashboard;
 
+import static org.aibi.common.security.ResourceVisibility.ALL_USERS;
+import static org.aibi.common.security.ResourceVisibility.SPECIFIC_USERS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -38,8 +40,11 @@ import org.aibi.common.error.ValidationFailedException;
 import org.aibi.common.error.VersionConflictException;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnershipGuard;
+import org.aibi.common.security.ResourceVisibility;
 import org.aibi.common.security.Role;
 import org.aibi.common.type.DataType;
+import org.aibi.common.web.PageQuery;
+import org.aibi.common.web.PageResult;
 import org.aibi.dataset.api.DatasetDirectory;
 import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.query.QueryService;
@@ -126,7 +131,7 @@ class DashboardServiceTest {
         when(validator.validate(any(), any(), any(), any(), any())).thenReturn(new DashboardValidator.Validated(
                 List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null)),
                 List.of(new DashboardFilter("f1", "区域", DashboardFilterType.SELECT, false, 5L, 50L, List.of(), List.of())),
-                Map.of(1L, new ChartSummary(1L, "图1", ChartType.BAR, 5L, 10L)), Map.of()));
+                Map.of(1L, new ChartSummary(1L, "图1", ChartType.BAR, 5L, ALL_USERS, 10L)), Map.of()));
 
         // fk_dashboard_owner_id -> 401 UNAUTHENTICATED
         when(repository.save(any())).thenThrow(fkViolation("fk_dashboard_owner_id"));
@@ -137,7 +142,7 @@ class DashboardServiceTest {
         // fk_dashboard_chart_chart_id -> 400 VALIDATION_FAILED (field=layout, code=NOT_FOUND)
         Dashboard persisted = new Dashboard(1L, "看板", null,
                 new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null))),
-                new DashboardFiltersJson(List.of()), 10L, 0L, NOW, NOW);
+                new DashboardFiltersJson(List.of()), ALL_USERS, 10L, 0L, NOW, NOW);
         org.mockito.Mockito.reset(repository);
         when(repository.save(any())).thenReturn(persisted);
         doThrow(fkViolation("fk_dashboard_chart_chart_id")).when(usageWriter).replaceCharts(anyLong(), anyCollection());
@@ -163,7 +168,7 @@ class DashboardServiceTest {
     @Test
     void integrityViolationsOfTheAuditInsertAreNotTranslated() {
         Dashboard existing = new Dashboard(5L, "看板", null, new DashboardLayoutJson(List.of()),
-                new DashboardFiltersJson(List.of()), 10L, 0L, NOW, NOW);
+                new DashboardFiltersJson(List.of()), ALL_USERS, 10L, 0L, NOW, NOW);
         when(validator.validate(any(), any(), any(), any(), any())).thenReturn(
                 new DashboardValidator.Validated(List.of(), List.of(), Map.of(), Map.of()));
         when(repository.findById(5L)).thenReturn(Optional.of(existing));
@@ -182,11 +187,32 @@ class DashboardServiceTest {
         }
     }
 
+    /** One statement for the page, and only for the dashboards whose number the reader may see. */
+    @Test
+    void listCountsTheVisibleUsersOfAPageAtOnce() {
+        PageQuery page = new PageQuery(1, 20, new PageQuery.Sort(DashboardSort.NAME, PageQuery.Direction.ASC), null);
+        when(queries.list(any(), any())).thenReturn(new PageResult<>(List.of(row(1, SPECIFIC_USERS, editorA.id()),
+                row(2, SPECIFIC_USERS, editorB.id()), row(3, ALL_USERS, editorA.id()),
+                row(4, SPECIFIC_USERS, editorA.id())), 1, 20, 4));
+        when(queries.countVisibleUsers(List.of(1L, 4L))).thenReturn(Map.of(1L, 0, 4L, 3));
+
+        assertThat(service.list(page, null, editorA).items())
+                .extracting(DashboardResponse.Summary::visibleUserCount).containsExactly(0, null, null, 3);
+
+        verify(queries).countVisibleUsers(any());
+        service.list(page, null, viewer);
+        verify(queries).countVisibleUsers(List.of());
+    }
+
+    private static DashboardQueries.SummaryRow row(long id, ResourceVisibility visibility, long ownerId) {
+        return new DashboardQueries.SummaryRow(id, "d" + id, null, 0, visibility, ownerId, 0, NOW, NOW);
+    }
+
     @Test
     void deleteLocksTheRowBeforeReadingAndAuditsAfterDeleting() {
         when(repository.findById(5L)).thenReturn(Optional.of(new Dashboard(5L, "看板", null,
                 new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null))),
-                new DashboardFiltersJson(List.of()), 10L, 0L, NOW, NOW)));
+                new DashboardFiltersJson(List.of()), ALL_USERS, 10L, 0L, NOW, NOW)));
 
         service.delete(5L, editorA);
 
@@ -201,7 +227,7 @@ class DashboardServiceTest {
     @Test
     void updateEnforcesNotFoundOwnershipAndVersionOrder() {
         Dashboard existing = new Dashboard(5L, "旧名", null, new DashboardLayoutJson(List.of()),
-                new DashboardFiltersJson(List.of()), 10L, 2L, NOW, NOW);
+                new DashboardFiltersJson(List.of()), ALL_USERS, 10L, 2L, NOW, NOW);
         when(repository.findById(5L)).thenReturn(Optional.of(existing));
 
         DashboardRequests.Update req = new DashboardRequests.Update("新名", null, List.of(), List.of(), 1L);
@@ -233,6 +259,7 @@ class DashboardServiceTest {
                 new DashboardFiltersJson(List.of(
                         new DashboardFilter("f-region", "区域", DashboardFilterType.SELECT, false, 10L, 101L, List.of(), List.of()),
                         new DashboardFilter("f-other", "其他", DashboardFilterType.SELECT, false, 20L, 201L, List.of(), List.of()))),
+                ALL_USERS,
                 10L, 0L, NOW, NOW);
         when(repository.findById(5L)).thenReturn(Optional.of(dashboard));
 
@@ -248,7 +275,7 @@ class DashboardServiceTest {
 
         // Chart on dashboard -> calls QueryService with ExtraFilter and attaches ignoredFilterIds
         when(queries.containsChart(5L, 1L)).thenReturn(true);
-        ChartSnapshot snap = new ChartSnapshot(1L, "图1", ChartType.KPI, 10L, 10L,
+        ChartSnapshot snap = new ChartSnapshot(1L, "图1", ChartType.KPI, 10L, ALL_USERS, 10L,
                 JSON.readTree("{\"specVersion\":1,\"chartType\":\"KPI\",\"datasetId\":10}"));
         when(charts.find(1L)).thenReturn(Optional.of(snap));
         when(queryService.run(any(), any())).thenReturn(new QueryResult(List.of(), List.of(), false, 1));
@@ -286,11 +313,12 @@ class DashboardServiceTest {
                         new DashboardFilter("f-region", "区域", DashboardFilterType.SELECT, false, 10L, 101L, List.of(), List.of()),
                         new DashboardFilter("f-date", "日期", DashboardFilterType.DATE_RANGE, false, 10L, 105L, List.of(), List.of()),
                         new DashboardFilter("f-other", "其他", DashboardFilterType.SELECT, false, 20L, 201L, List.of(), List.of()))),
+                ALL_USERS,
                 10L, 0L, NOW, NOW);
         when(repository.findById(5L)).thenReturn(Optional.of(dashboard));
         when(repository.findById(99L)).thenReturn(Optional.empty());
         when(queries.containsChart(5L, 1L)).thenReturn(true);
-        when(charts.find(1L)).thenReturn(Optional.of(new ChartSnapshot(1L, "图1", ChartType.KPI, 10L, 10L,
+        when(charts.find(1L)).thenReturn(Optional.of(new ChartSnapshot(1L, "图1", ChartType.KPI, 10L, ALL_USERS, 10L,
                 JSON.readTree("{\"specVersion\":1,\"chartType\":\"KPI\",\"datasetId\":10}"))));
         GeneratedSql generated = new GeneratedSql("SELECT ?", List.of(new GeneratedSqlParam(1, DataType.STRING, "华东")),
                 DatabaseKind.MYSQL, "Asia/Shanghai", 7, "0123456789abcdef");
@@ -370,7 +398,7 @@ class DashboardServiceTest {
                         new DashboardLayoutItem(2L, 6, 0, 6, 4, enabled),
                         new DashboardLayoutItem(3L, 0, 4, 6, 4, null))),
                 new DashboardFiltersJson(List.of(new DashboardFilter("f-city", "城市", DashboardFilterType.SELECT, false,
-                        10L, 102L, List.of(), List.of()))), 10L, 0L, NOW, NOW)));
+                        10L, 102L, List.of(), List.of()))), ALL_USERS, 10L, 0L, NOW, NOW)));
         when(crossFilterFields.load(List.of(2L))).thenReturn(
                 Map.of(2L, new CrossFilterFields.Source(10L, Set.of(region))));
         DashboardRequests.ChartData request = new DashboardRequests.ChartData(
@@ -431,7 +459,7 @@ class DashboardServiceTest {
         List<DashboardFilter> storedFilters = List.of(
                 new DashboardFilter("f1", "区域", DashboardFilterType.SELECT, false, 5L, 50L, List.of(), List.of()));
         Dashboard existing = new Dashboard(5L, "看板", null, new DashboardLayoutJson(stored),
-                new DashboardFiltersJson(storedFilters), 10L, 0L, NOW, NOW);
+                new DashboardFiltersJson(storedFilters), ALL_USERS, 10L, 0L, NOW, NOW);
         when(repository.findById(5L)).thenReturn(Optional.of(existing));
         when(repository.save(any())).thenReturn(existing);
         when(validator.validate(List.of(), List.of(), stored, storedFilters, editorA)).thenReturn(
@@ -450,9 +478,9 @@ class DashboardServiceTest {
     private void chartOnDashboard() {
         when(repository.findById(5L)).thenReturn(Optional.of(new Dashboard(5L, "看板", null,
                 new DashboardLayoutJson(List.of(new DashboardLayoutItem(1L, 0, 0, 6, 4, null))),
-                new DashboardFiltersJson(List.of()), 10L, 0L, NOW, NOW)));
+                new DashboardFiltersJson(List.of()), ALL_USERS, 10L, 0L, NOW, NOW)));
         when(queries.containsChart(5L, 1L)).thenReturn(true);
-        when(charts.find(1L)).thenReturn(Optional.of(new ChartSnapshot(1L, "图1", ChartType.KPI, 10L, 10L,
+        when(charts.find(1L)).thenReturn(Optional.of(new ChartSnapshot(1L, "图1", ChartType.KPI, 10L, ALL_USERS, 10L,
                 JSON.readTree("{\"specVersion\":1,\"chartType\":\"KPI\",\"datasetId\":10}"))));
     }
 
@@ -463,6 +491,7 @@ class DashboardServiceTest {
                 new DashboardFiltersJson(List.of(
                         new DashboardFilter("f-sel", "区域", DashboardFilterType.SELECT, true, 10L, 101L, List.of(), List.of()),
                         new DashboardFilter("f-date", "日期", DashboardFilterType.DATE_RANGE, false, 10L, 105L, List.of(), List.of()))),
+                ALL_USERS,
                 10L, 0L, NOW, NOW);
         when(repository.findById(5L)).thenReturn(Optional.of(dashboard));
 

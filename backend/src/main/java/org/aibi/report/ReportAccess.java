@@ -24,10 +24,24 @@ public final class ReportAccess {
     private ReportAccess() {
     }
 
-    /** An owner who has become a VIEWER is not the owner any more in this sense. */
+    /**
+     * An owner who has become a VIEWER is not the owner any more in this sense. {@code SPECIFIC_USERS} is closed to
+     * everybody else, on the list or not: nothing reads the list for this before #641.
+     */
     public static boolean canSee(CurrentUser user, ReportVisibility visibility, long ownerId) {
-        return visibility == ReportVisibility.ALL_USERS || user.role() == Role.ADMIN
-                || (user.role() == Role.EDITOR && ownerId == user.id());
+        return visibility == ReportVisibility.ALL_USERS || manages(user, ownerId);
+    }
+
+    /**
+     * openapi {@code VisibleUserCount}: how many users are on the list is only for whoever may change it, and only
+     * while the list counts.
+     */
+    static boolean seesUserCount(CurrentUser user, ReportVisibility visibility, long ownerId) {
+        return visibility == ReportVisibility.SPECIFIC_USERS && manages(user, ownerId);
+    }
+
+    private static boolean manages(CurrentUser user, long ownerId) {
+        return user.role() == Role.ADMIN || (user.role() == Role.EDITOR && ownerId == user.id());
     }
 
     /**

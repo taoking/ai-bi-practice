@@ -3,6 +3,7 @@ package org.aibi.dashboard;
 import java.time.Instant;
 
 import org.aibi.common.security.OwnedResource;
+import org.aibi.common.security.ResourceVisibility;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.annotation.Version;
 import org.springframework.data.relational.core.mapping.Table;
@@ -22,21 +23,26 @@ record Dashboard(
         String description,
         DashboardLayoutJson layout,
         DashboardFiltersJson filters,
+        ResourceVisibility visibility,
         long ownerId,
         @Version Long version,
         Instant createdAt,
         Instant updatedAt) implements OwnedResource {
 
-    /** A new dashboard (US-60). */
+    /** A new dashboard (US-60), open to everybody like those from before v2.0. */
     static Dashboard create(String name, String description, DashboardLayoutJson layout, DashboardFiltersJson filters,
             long ownerId, Instant now) {
-        return new Dashboard(null, name, description, layout, filters, ownerId, null, now, now);
+        return new Dashboard(null, name, description, layout, filters, ResourceVisibility.ALL_USERS, ownerId, null, now,
+                now);
     }
 
-    /** Name, description, layout and filters replaced (PUT), with the request's version (ADR-005 rule 5). */
+    /**
+     * Name, description, layout and filters replaced (PUT), with the request's version (ADR-005 rule 5). The visibility
+     * stays.
+     */
     Dashboard withChanges(String newName, String newDescription, DashboardLayoutJson newLayout,
             DashboardFiltersJson newFilters, long requestVersion, Instant now) {
-        return new Dashboard(id, newName, newDescription, newLayout, newFilters, ownerId, requestVersion, createdAt,
-                now);
+        return new Dashboard(id, newName, newDescription, newLayout, newFilters, visibility, ownerId, requestVersion,
+                createdAt, now);
     }
 }

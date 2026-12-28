@@ -4,7 +4,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -80,6 +83,30 @@ class ReportQueries {
     /** Locks the row until the transaction ends; does nothing when the report is gone. */
     void lock(long id) {
         jdbc.sql("SELECT id FROM report WHERE id = ? FOR UPDATE").param(id).query(Long.class).optional();
+    }
+
+    /**
+     * How many users are on the visibility list of each report, disabled ones and ADMINs too; one statement for all
+     * IDs.
+     *
+     * @return every one of {@code ids}, 0 when its list is empty
+     */
+    Map<Long, Integer> countVisibleUsers(Collection<Long> ids) {
+        Map<Long, Integer> counts = new HashMap<>();
+        if (ids.isEmpty()) {
+            return counts;
+        }
+        ids.forEach(id -> counts.put(id, 0));
+        jdbc.sql("""
+                SELECT report_id, count(*) AS users
+                  FROM report_visibility_user
+                 WHERE report_id IN (:ids)
+                 GROUP BY report_id""")
+                .param("ids", ids)
+                .query(rs -> {
+                    counts.put(rs.getLong("report_id"), rs.getInt("users"));
+                });
+        return counts;
     }
 
     private static SummaryRow summaryRow(ResultSet rs, int rowNum) throws SQLException {

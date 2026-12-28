@@ -24,9 +24,9 @@ import {
 } from '../filters'
 
 const charts: DashboardChartSummary[] = [
-  { id: 7, name: '各区域销售额', chartType: 'BAR', datasetId: 1, ownerId: 2, ownerName: '编辑者' },
-  { id: 8, name: '订单明细表', chartType: 'TABLE', datasetId: 1, ownerId: 1, ownerName: '管理员' },
-  { id: 9, name: '客户总数', chartType: 'KPI', datasetId: 2, ownerId: 1, ownerName: '管理员' },
+  { id: 7, name: '各区域销售额', chartType: 'BAR', datasetId: 1, accessible: true, ownerId: 2, ownerName: '编辑者' },
+  { id: 8, name: '订单明细表', chartType: 'TABLE', datasetId: 1, accessible: true, ownerId: 1, ownerName: '管理员' },
+  { id: 9, name: '客户总数', chartType: 'KPI', datasetId: 2, accessible: true, ownerId: 1, ownerName: '管理员' },
 ]
 
 const regionFilter: DashboardFilter = {
