@@ -18,6 +18,13 @@ import org.aibi.chart.api.ChartSnapshot;
 import org.aibi.chart.api.ChartSummary;
 import org.aibi.common.crypto.CredentialCipher;
 import org.aibi.common.reference.ReferenceRegistry;
+import org.aibi.common.reference.ReferencedType;
+import org.aibi.common.reference.References;
+import org.aibi.common.reference.ResourceInUseDetails;
+import org.aibi.common.reference.ResourceRef;
+import org.aibi.common.reference.ResourceType;
+import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.Role;
 import org.aibi.datasource.metadata.MetadataSyncService;
 import org.aibi.query.spec.ChartType;
 import org.aibi.support.ApiClient;
@@ -67,6 +74,9 @@ class ReferenceProtectionAndDirectoryIT {
 
     @Autowired
     ChartDirectory chartDirectory;
+
+    @Autowired
+    ReferenceRegistry references;
 
     ApiClient admin;
     long adminId;
@@ -220,6 +230,22 @@ class ReferenceProtectionAndDirectoryIT {
         fieldDetails.get("references").forEach(r -> fieldChartIds.add(r.get("id").asLong()));
         assertThat(fieldChartIds).containsExactlyElementsOf(chartIds.subList(0, ReferenceRegistry.LIMIT));
 
+        // Those whose names are hidden keep their place and count towards both numbers.
+        long editorId = createUser("EDITOR", "只见一部分");
+        List<Long> hidden = List.of(chartIds.get(0), chartIds.get(30), chartIds.get(49), chartIds.get(54));
+        jdbc.sql("UPDATE chart SET visibility = 'SPECIFIC_USERS' WHERE id IN (:ids)").param("ids", hidden).update();
+        CurrentUser editor = new CurrentUser(editorId, Role.EDITOR);
+        for (References masked : List.of(references.find(ReferencedType.DATASET, sqlDsId, editor),
+                references.find(ReferencedType.DATASET_FIELD, regionNameFieldId, editor))) {
+            assertThat(masked.total()).isEqualTo(55L);
+            assertThat(masked.references()).extracting(ResourceRef::id)
+                    .containsExactlyElementsOf(chartIds.subList(0, ReferenceRegistry.LIMIT));
+            assertThat(masked.references().stream().filter(ref -> !ref.accessible()).map(ResourceRef::id))
+                    .containsExactlyElementsOf(hidden.subList(0, 3));
+            assertThat(masked.references()).allSatisfy(ref -> assertThat(ref.name())
+                    .matches(ref.accessible() ? "批量图表-\\d+" : "（无权查看的图表）"));
+        }
+
         // The same 55 charts and one dashboard reference both fields. The dashboard binds one field twice.
         HttpResponse<String> dashboard = admin.send(postJson("/api/dashboards", Map.of(
                 "name", "批量引用看板",
@@ -247,6 +273,62 @@ class ReferenceProtectionAndDirectoryIT {
         assertThat(stored.get("version")).isEqualTo(sqlDs.get("version"));
         assertThat(stored.get("sql")).isEqualTo(sqlDs.get("sql"));
         assertThat(stored.get("fields")).isEqualTo(sqlDs.get("fields"));
+    }
+
+    /** 按人可见范围设计 §6.4: only the name goes, for the dataset and for its fields alike. */
+    @Test
+    void referencesHideTheNamesOfChartsTheirReaderMayNotSee() throws Exception {
+        long dsId = saveDatasourceOwnedBy(adminId);
+        sync.sync(dsId);
+        long deleterId = createUser("EDITOR", "数据集所有者");
+        long chartOwnerId = createUser("EDITOR", "图表所有者");
+        ApiClient deleter = loginAs(deleterId);
+        ApiClient chartOwner = loginAs(chartOwnerId);
+        JsonNode dataset = createTableDataset(deleter, dsId, "遮名数据集", "regions");
+        long datasetId = dataset.get("id").asLong();
+        long field = fieldId(dataset, "region_name");
+        Map<String, Object> spec = pieCountSpec(datasetId, field);
+        long open = createChart(chartOwner, "公开图表", spec).get("id").asLong();
+        long hidden = createChart(chartOwner, "薪资图表", spec).get("id").asLong();
+        long listed = createChart(chartOwner, "指定图表", spec).get("id").asLong();
+        long own = createChart(deleter, "自己的图表", spec).get("id").asLong();
+        jdbc.sql("UPDATE chart SET visibility = 'SPECIFIC_USERS' WHERE id IN (?, ?, ?)").params(hidden, listed, own)
+                .update();
+        putOnList(listed, deleterId);
+        // Somebody else's place on the list does not help.
+        putOnList(hidden, chartOwnerId);
+        ResourceRef openRef = new ResourceRef(ResourceType.CHART, open, "公开图表", chartOwnerId, "图表所有者", true);
+        ResourceRef hiddenRef = new ResourceRef(ResourceType.CHART, hidden, "（无权查看的图表）", chartOwnerId, "图表所有者", false);
+        ResourceRef seenRef = new ResourceRef(ResourceType.CHART, hidden, "薪资图表", chartOwnerId, "图表所有者", true);
+        ResourceRef listedRef = new ResourceRef(ResourceType.CHART, listed, "指定图表", chartOwnerId, "图表所有者", true);
+        ResourceRef ownRef = new ResourceRef(ResourceType.CHART, own, "自己的图表", deleterId, "数据集所有者", true);
+
+        HttpResponse<String> refused = deleter.send(delete("/api/datasets/" + datasetId));
+        assertError(refused, 409, "RESOURCE_IN_USE");
+        assertThat(refused.body()).doesNotContain("薪资");
+        assertThat(JSON.readTree(refused.body()).get("details")).isEqualTo(
+                asSent(new ResourceInUseDetails(List.of(openRef, hiddenRef, listedRef, ownRef), 4)));
+        HttpResponse<String> toAdmin = admin.send(delete("/api/datasets/" + datasetId));
+        assertError(toAdmin, 409, "RESOURCE_IN_USE");
+        assertThat(JSON.readTree(toAdmin.body()).get("details")).isEqualTo(
+                asSent(new ResourceInUseDetails(List.of(openRef, seenRef, listedRef, ownRef), 4)));
+
+        // Only ADMINs change SQL datasets over HTTP, so the fields are asked for directly.
+        CurrentUser reader = new CurrentUser(deleterId, Role.EDITOR);
+        for (ReferencedType type : List.of(ReferencedType.DATASET, ReferencedType.DATASET_FIELD)) {
+            long id = type == ReferencedType.DATASET ? datasetId : field;
+            assertThat(references.find(type, id, reader).references())
+                    .containsExactly(openRef, hiddenRef, listedRef, ownRef);
+            assertThat(references.find(type, id, reader).total()).isEqualTo(4);
+            assertThat(references.find(type, id, new CurrentUser(adminId, Role.ADMIN)).references())
+                    .containsExactly(openRef, seenRef, listedRef, ownRef);
+        }
+
+        putOnList(hidden, deleterId);
+        for (ReferencedType type : List.of(ReferencedType.DATASET, ReferencedType.DATASET_FIELD)) {
+            assertThat(references.find(type, type == ReferencedType.DATASET ? datasetId : field, reader).references())
+                    .containsExactly(openRef, seenRef, listedRef, ownRef);
+        }
     }
 
     @Test
@@ -296,6 +378,15 @@ class ReferenceProtectionAndDirectoryIT {
     private static Map<String, Object> selectFilter(String id, long datasetId, long fieldId) {
         return Map.of("id", id, "name", id, "type", "SELECT", "multiple", false, "datasetId", datasetId,
                 "fieldId", fieldId, "excludedChartIds", List.of(), "defaultValues", List.of());
+    }
+
+    private static JsonNode asSent(ResourceInUseDetails details) {
+        return JSON.readTree(JSON.writeValueAsString(details));
+    }
+
+    private void putOnList(long chartId, long userId) {
+        jdbc.sql("INSERT INTO chart_visibility_user VALUES (?, ?, ?, 'admin', now())").params(chartId, userId, adminId)
+                .update();
     }
 
     private long saveDatasourceOwnedBy(long ownerId) {

@@ -2,6 +2,7 @@ package org.aibi.chart;
 
 import static org.aibi.common.security.ResourceVisibility.ALL_USERS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -13,6 +14,8 @@ import java.util.Set;
 
 import org.aibi.chart.api.ChartSnapshot;
 import org.aibi.chart.api.ChartSummary;
+import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.Role;
 import org.aibi.query.spec.ChartType;
 import org.junit.jupiter.api.Test;
 
@@ -46,6 +49,22 @@ class StoredChartDirectoryTest {
 
         verify(queries).findSummaries(List.of(1L, 2L));
         verify(queries).findSnapshots(List.of(1L, 2L));
+    }
+
+    @Test
+    void asksForAllVisibleChartsAtOnceAndNotAtAllForNone() {
+        ChartQueries queries = mock(ChartQueries.class);
+        StoredChartDirectory directory = new StoredChartDirectory(queries);
+        CurrentUser viewer = new CurrentUser(7L, Role.VIEWER);
+        when(queries.findVisibleIds(viewer, List.of(1L, 2L, 3L))).thenReturn(Set.of(1L, 3L));
+        when(queries.findVisibleIds(viewer, List.of(1L))).thenReturn(Set.of(1L));
+
+        assertThat(directory.findVisibleIds(viewer, List.of())).isEmpty();
+        verifyNoInteractions(queries);
+        assertThat(directory.findVisibleIds(viewer, List.of(1L, 2L, 3L))).containsExactlyInAnyOrder(1L, 3L);
+        verify(queries).findVisibleIds(any(), any());
+        assertThat(directory.canSee(viewer, 1L)).isTrue();
+        assertThat(directory.canSee(viewer, 2L)).isFalse();
     }
 
     @Test

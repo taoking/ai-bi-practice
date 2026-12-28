@@ -271,17 +271,18 @@ class ChartAccessIT {
         }
     }
 
-    /** openapi {@code VisibleUserCount}. Charts are not closed to anybody yet, so everybody reads the visibility. */
+    /** openapi {@code VisibleUserCount}. Whoever else is on the list reads the visibility without the number. */
     @Test
     void onlyWhoeverMayChangeAChartIsToldHowManyUsersSeeIt() throws Exception {
         String prefix = uniqueName();
         long ownerId = insertUser(Role.EDITOR);
         long viewerId = insertUser(Role.VIEWER);
-        long[] listed = {insertUser(Role.VIEWER), insertUser(Role.EDITOR), insertUser(Role.ADMIN)};
+        long editorId = insertUser(Role.EDITOR);
+        long[] listed = {insertUser(Role.VIEWER), editorId, insertUser(Role.ADMIN), viewerId};
         jdbc.sql("UPDATE app_user SET enabled = false WHERE id = ?").param(listed[0]).update();
         long dataset = insertDataset("TABLE", insertDatasource("ALL_EDITORS"));
         ApiClient owner = loginAs(ownerId);
-        List<ApiClient> others = List.of(loginAs(insertUser(Role.EDITOR)), loginAs(viewerId));
+        List<ApiClient> others = List.of(loginAs(editorId), loginAs(viewerId));
 
         JsonNode created = json(owner.send(request("/api/charts").POST(body(Map.of("name", prefix, "spec",
                 spec(dataset, "SUM"), "visibility", "SPECIFIC_USERS")))), 201);
@@ -289,7 +290,7 @@ class ChartAccessIT {
         long chart = created.get("id").asLong();
 
         setVisibility(chart, "SPECIFIC_USERS");
-        for (Integer count : List.of(0, 3)) {
+        for (Integer count : List.of(0, 4)) {
             if (count > 0) {
                 insertVisibleUsers(chart, listed);
             }
@@ -298,15 +299,20 @@ class ChartAccessIT {
                 assertVisibility(list(manager, prefix, "").at("/items/0"), "SPECIFIC_USERS", count);
             }
             for (ApiClient other : others) {
-                assertVisibility(detail(other, chart), "SPECIFIC_USERS", null);
-                assertVisibility(list(other, prefix, "").at("/items/0"), "SPECIFIC_USERS", null);
+                if (count == 0) {
+                    assertError(other.send(request("/api/charts/" + chart).GET()), 403, "RESOURCE_NOT_VISIBLE");
+                    assertPage(list(other, prefix, ""), 0);
+                } else {
+                    assertVisibility(detail(other, chart), "SPECIFIC_USERS", null);
+                    assertVisibility(list(other, prefix, "").at("/items/0"), "SPECIFIC_USERS", null);
+                }
             }
         }
 
         // Saving neither takes the visibility from the request nor touches the list.
         JsonNode saved = json(owner.send(request("/api/charts/" + chart).PUT(body(Map.of("name", prefix, "spec",
                 spec(dataset, "MAX"), "version", 0, "visibility", "ALL_USERS")))), 200);
-        assertVisibility(saved, "SPECIFIC_USERS", 3);
+        assertVisibility(saved, "SPECIFIC_USERS", 4);
         assertThat(detail(owner, chart)).isEqualTo(saved);
 
         // The list stays, but does not count.
@@ -316,6 +322,9 @@ class ChartAccessIT {
 
         setVisibility(chart, "SPECIFIC_USERS");
         jdbc.sql("UPDATE app_user SET role = 'VIEWER' WHERE id = ?").param(ownerId).update();
+        assertError(owner.send(request("/api/charts/" + chart).GET()), 403, "RESOURCE_NOT_VISIBLE");
+        assertPage(list(owner, prefix, ""), 0);
+        insertVisibleUsers(chart, ownerId);
         assertVisibility(detail(owner, chart), "SPECIFIC_USERS", null);
         assertVisibility(list(owner, prefix, "").at("/items/0"), "SPECIFIC_USERS", null);
     }

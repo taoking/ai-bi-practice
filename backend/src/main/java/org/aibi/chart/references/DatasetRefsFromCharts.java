@@ -3,17 +3,21 @@ package org.aibi.chart.references;
 import java.util.List;
 import java.util.Map;
 
+import org.aibi.chart.ChartAccess;
 import org.aibi.common.reference.ReferenceProvider;
 import org.aibi.common.reference.ReferencedType;
 import org.aibi.common.reference.References;
 import org.aibi.common.reference.ResourceRef;
-import org.aibi.common.reference.ResourceType;
 import org.aibi.common.security.CurrentUser;
+import org.aibi.common.security.ResourceVisibility;
 import org.aibi.user.api.UserDirectory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
-/** Charts built on a dataset block deleting that dataset (PRD US-30, US-72, 数据模型 §6: {@code chart.dataset_id}). */
+/**
+ * Charts built on a dataset block deleting that dataset (PRD US-30, US-72, 数据模型 §6: {@code chart.dataset_id}).
+ * Invisible charts are masked via {@link ChartAccess#toResourceRef}.
+ */
 @Component
 class DatasetRefsFromCharts implements ReferenceProvider {
 
@@ -32,22 +36,23 @@ class DatasetRefsFromCharts implements ReferenceProvider {
 
     @Override
     public References find(long datasetId, int limit, CurrentUser viewer) {
-        List<Row> rows = jdbc.sql("""
-                SELECT id, name, owner_id
+        List<Row> rows = jdbc.sql("SELECT id, name, visibility, owner_id, " + ChartAccess.ON_LIST + " AS on_list " + """
                   FROM chart
                  WHERE dataset_id = ?
                  ORDER BY id ASC
                  LIMIT ?""")
-                .params(datasetId, limit)
-                .query((rs, n) -> new Row(rs.getLong("id"), rs.getString("name"), rs.getLong("owner_id")))
+                .params(viewer.id(), datasetId, limit)
+                .query((rs, n) -> new Row(rs.getLong("id"), rs.getString("name"),
+                        ResourceVisibility.valueOf(rs.getString("visibility")), rs.getLong("owner_id"),
+                        rs.getBoolean("on_list")))
                 .list();
         if (rows.isEmpty()) {
             return References.NONE;
         }
         Map<Long, String> owners = users.findDisplayNames(rows.stream().map(Row::ownerId).distinct().toList());
         List<ResourceRef> refs = rows.stream()
-                .map(r -> new ResourceRef(ResourceType.CHART, r.id(), r.name(), r.ownerId(),
-                        owners.getOrDefault(r.ownerId(), ""), true))
+                .map(r -> ChartAccess.toResourceRef(viewer, r.id(), r.name(), r.visibility(), r.ownerId(),
+                        owners.getOrDefault(r.ownerId(), ""), r.onList()))
                 .toList();
         long total = rows.size() < limit ? rows.size()
                 : jdbc.sql("SELECT count(*) FROM chart WHERE dataset_id = ?")
@@ -55,6 +60,6 @@ class DatasetRefsFromCharts implements ReferenceProvider {
         return new References(refs, total);
     }
 
-    private record Row(long id, String name, long ownerId) {
+    private record Row(long id, String name, ResourceVisibility visibility, long ownerId, boolean onList) {
     }
 }

@@ -4,9 +4,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -14,6 +16,7 @@ import java.util.Set;
 import org.aibi.chart.api.ChartSnapshot;
 import org.aibi.chart.api.ChartSummary;
 import org.aibi.common.persistence.Paging;
+import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.OwnedResource;
 import org.aibi.common.security.ResourceVisibility;
 import org.aibi.common.web.PageQuery;
@@ -57,14 +60,15 @@ class ChartQueries {
     }
 
     /**
-     * PRD §2.6, US-70; {@code q} matches the name.
+     * PRD §2.6, US-70, US-98: only what {@code user} may see; {@code q} matches the name.
      *
      * @param datasetId only charts using this dataset; {@code null} = all
      * @param chartType only charts of this type; {@code null} = all
      * @param onDatasets only charts using one of these datasets, so none when it is empty; {@code null} = all
      */
-    PageResult<SummaryRow> list(PageQuery query, Long datasetId, ChartType chartType, Set<Long> onDatasets) {
-        Paging paging = Paging.from("chart", LIST_COLUMNS).search(query.q(), "name");
+    PageResult<SummaryRow> list(PageQuery query, Long datasetId, ChartType chartType, Set<Long> onDatasets,
+            CurrentUser user) {
+        Paging paging = ChartAccess.onlyVisible(Paging.from("chart", LIST_COLUMNS), user).search(query.q(), "name");
         if (datasetId != null) {
             paging.where("dataset_id = ?", datasetId);
         }
@@ -86,6 +90,22 @@ class ChartQueries {
     /** Locks the row until the transaction ends; does nothing when the chart is gone. */
     void lock(long id) {
         jdbc.sql("SELECT id FROM chart WHERE id = ? FOR UPDATE").param(id).query(Long.class).optional();
+    }
+
+    /** Whether the user is on the chart's visibility list, also while the list does not count. */
+    boolean isOnVisibilityList(long chartId, long userId) {
+        return jdbc.sql("SELECT EXISTS (SELECT 1 FROM chart_visibility_user WHERE chart_id = ? AND user_id = ?)")
+                .params(chartId, userId).query(Boolean.class).single();
+    }
+
+    /** Those of the charts that {@code user} may see; one statement for all IDs. */
+    Set<Long> findVisibleIds(CurrentUser user, Collection<Long> ids) {
+        ChartAccess.Condition visible = ChartAccess.visibleTo(user);
+        List<Object> params = new ArrayList<>();
+        params.add(ids.toArray(Long[]::new));
+        params.addAll(visible.params());
+        return new HashSet<>(jdbc.sql("SELECT id FROM chart WHERE id = ANY (?) AND (" + visible.sql() + ")")
+                .params(params).query(Long.class).list());
     }
 
     /** Batch summary lookup without {@code spec} JSONB, one query for all IDs (ADR-005 rule 10). */
