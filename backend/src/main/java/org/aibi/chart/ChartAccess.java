@@ -2,12 +2,17 @@ package org.aibi.chart;
 
 import java.util.List;
 
+import org.aibi.common.error.ApiException;
+import org.aibi.common.error.ErrorCode;
 import org.aibi.common.persistence.Paging;
 import org.aibi.common.reference.ResourceRef;
 import org.aibi.common.reference.ResourceType;
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.security.ResourceVisibility;
 import org.aibi.common.security.Role;
+import org.aibi.query.request.QueryEntry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Who may see a chart (PRD US-98, 架构 §2.18.1, 按人可见范围设计 §2.2): the only place that decides it. {@link #canSee}
@@ -16,6 +21,8 @@ import org.aibi.common.security.Role;
  */
 public final class ChartAccess {
 
+    private static final Logger log = LoggerFactory.getLogger(ChartAccess.class);
+
     /** Name in 409/422 reference lists when the viewer cannot see the chart (按人可见范围设计 §6.4). */
     public static final String MASKED_NAME = "（无权查看的图表）";
 
@@ -23,6 +30,8 @@ public final class ChartAccess {
     public static final String ON_LIST = """
             EXISTS (SELECT 1 FROM chart_visibility_user v
                      WHERE v.chart_id = chart.id AND v.user_id = ?)""";
+
+    static final String NOT_VISIBLE_MESSAGE = "你没有权限查看这张图表";
 
     /** A condition on the {@code chart} table with its {@code ?} parameters in order. */
     record Condition(String sql, List<Object> params) {
@@ -78,5 +87,21 @@ public final class ChartAccess {
         boolean accessible = canSee(viewer, visibility, ownerId, onList);
         return new ResourceRef(ResourceType.CHART, chartId, accessible ? chartName : MASKED_NAME, ownerId, ownerName,
                 accessible);
+    }
+
+    /**
+     * For every endpoint of a saved chart, after 404 and before the owner, grant and version checks (架构 §2.18.1).
+     *
+     * @param entry what the chart is loaded for, {@code null} when that is no query; for the log
+     * @throws ApiException 403 {@code RESOURCE_NOT_VISIBLE} without anything about the chart
+     */
+    static void requireVisible(CurrentUser user, long chartId, ResourceVisibility visibility, long ownerId,
+            boolean onList, QueryEntry entry) {
+        if (!canSee(user, visibility, ownerId, onList)) {
+            // Who: the userId of the MDC. No names.
+            log.info("resource.visibility_denied resourceType=CHART resourceId={} entry={}", chartId,
+                    entry == null ? "-" : entry);
+            throw new ApiException(ErrorCode.RESOURCE_NOT_VISIBLE, NOT_VISIBLE_MESSAGE);
+        }
     }
 }

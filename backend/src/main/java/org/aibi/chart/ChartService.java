@@ -73,7 +73,6 @@ public class ChartService {
 
     private static final Logger log = LoggerFactory.getLogger(ChartService.class);
 
-    static final String NOT_VISIBLE_MESSAGE = "你没有权限查看这张图表";
     static final String IN_USE_MESSAGE = "该图表正在被仪表盘引用，不能删除";
     private static final String OWNER_FOREIGN_KEY = "fk_chart_owner_id";
     private static final String DATASET_FOREIGN_KEY = "fk_chart_dataset_id";
@@ -169,7 +168,8 @@ public class ChartService {
      * openapi {@code updateChart}: 404 → 403 not visible → 403 not the owner → 403 {@code DATASOURCE_NOT_GRANTED} for the
      * dataset the chart uses now → 409 {@code VERSION_CONFLICT} → 422 {@code CHART_SPEC_INVALID}, with 403
      * {@code DATASOURCE_NOT_GRANTED} for the dataset in the spec between R3 and R4 → update root with the request's
-     * version, then rewrite {@code chart_field_usage}. Both datasets are checked on every update, also when only the name changes (US-95).
+     * version, then rewrite {@code chart_field_usage}. Both datasets are checked on every update, also when only the
+     * name changes (US-95).
      */
     @Transactional
     public ChartResponse update(long id, ChartRequests.Update request, CurrentUser actor) {
@@ -331,22 +331,12 @@ public class ChartService {
         }
     }
 
-    /**
-     * For every endpoint of a saved chart, before the owner, grant and version checks (架构 §2.18.1).
-     *
-     * @param entry what the chart is loaded for, {@code null} when that is no query; for the log
-     * @throws ApiException 404, or 403 {@code RESOURCE_NOT_VISIBLE} without anything about the chart
-     */
+    /** 404, or 403 {@code RESOURCE_NOT_VISIBLE}; {@code entry} as in {@link ChartAccess#requireVisible}. */
     private Chart loadVisible(long id, CurrentUser user, QueryEntry entry) {
         Chart chart = repository.findById(id).orElseThrow(ChartService::notFound);
         boolean onList = chart.visibility() == ResourceVisibility.SPECIFIC_USERS
                 && queries.isOnVisibilityList(id, user.id());
-        if (!ChartAccess.canSee(user, chart.visibility(), chart.ownerId(), onList)) {
-            // Who: the userId of the MDC. No names.
-            log.info("resource.visibility_denied resourceType=CHART resourceId={} entry={}", id,
-                    entry == null ? "-" : entry);
-            throw new ApiException(ErrorCode.RESOURCE_NOT_VISIBLE, NOT_VISIBLE_MESSAGE);
-        }
+        ChartAccess.requireVisible(user, id, chart.visibility(), chart.ownerId(), onList, entry);
         return chart;
     }
 

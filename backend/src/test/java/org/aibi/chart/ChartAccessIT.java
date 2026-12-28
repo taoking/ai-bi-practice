@@ -278,8 +278,9 @@ class ChartAccessIT {
         long ownerId = insertUser(Role.EDITOR);
         long viewerId = insertUser(Role.VIEWER);
         long editorId = insertUser(Role.EDITOR);
-        long[] listed = {insertUser(Role.VIEWER), editorId, insertUser(Role.ADMIN), viewerId};
-        jdbc.sql("UPDATE app_user SET enabled = false WHERE id = ?").param(listed[0]).update();
+        long disabledId = insertUser(Role.VIEWER);
+        long promotedId = insertUser(Role.EDITOR);
+        List<Long> listed = List.of(disabledId, editorId, promotedId, viewerId);
         long dataset = insertDataset("TABLE", insertDatasource("ALL_EDITORS"));
         ApiClient owner = loginAs(ownerId);
         List<ApiClient> others = List.of(loginAs(editorId), loginAs(viewerId));
@@ -289,10 +290,13 @@ class ChartAccessIT {
         assertVisibility(created, "ALL_USERS", null);
         long chart = created.get("id").asLong();
 
-        setVisibility(chart, "SPECIFIC_USERS");
+        saveVisibility(owner, chart, "SPECIFIC_USERS", List.of(), 0);
         for (Integer count : List.of(0, 4)) {
             if (count > 0) {
-                insertVisibleUsers(chart, listed);
+                saveVisibility(owner, chart, "SPECIFIC_USERS", listed, 1);
+                // Both stay on the list and count.
+                jdbc.sql("UPDATE app_user SET enabled = false WHERE id = ?").param(disabledId).update();
+                jdbc.sql("UPDATE app_user SET role = 'ADMIN' WHERE id = ?").param(promotedId).update();
             }
             for (ApiClient manager : List.of(owner, admin)) {
                 assertVisibility(detail(manager, chart), "SPECIFIC_USERS", count);
@@ -311,20 +315,20 @@ class ChartAccessIT {
 
         // Saving neither takes the visibility from the request nor touches the list.
         JsonNode saved = json(owner.send(request("/api/charts/" + chart).PUT(body(Map.of("name", prefix, "spec",
-                spec(dataset, "MAX"), "version", 0, "visibility", "ALL_USERS")))), 200);
+                spec(dataset, "MAX"), "version", 2, "visibility", "ALL_USERS")))), 200);
         assertVisibility(saved, "SPECIFIC_USERS", 4);
         assertThat(detail(owner, chart)).isEqualTo(saved);
 
         // The list stays, but does not count.
-        setVisibility(chart, "ALL_USERS");
+        saveVisibility(owner, chart, "ALL_USERS", listed, 3);
         assertVisibility(detail(owner, chart), "ALL_USERS", null);
         assertVisibility(list(owner, prefix, "").at("/items/0"), "ALL_USERS", null);
 
-        setVisibility(chart, "SPECIFIC_USERS");
+        saveVisibility(owner, chart, "SPECIFIC_USERS", listed, 4);
         jdbc.sql("UPDATE app_user SET role = 'VIEWER' WHERE id = ?").param(ownerId).update();
         assertError(owner.send(request("/api/charts/" + chart).GET()), 403, "RESOURCE_NOT_VISIBLE");
         assertPage(list(owner, prefix, ""), 0);
-        insertVisibleUsers(chart, ownerId);
+        saveVisibility(admin, chart, "SPECIFIC_USERS", List.of(ownerId), 5);
         assertVisibility(detail(owner, chart), "SPECIFIC_USERS", null);
         assertVisibility(list(owner, prefix, "").at("/items/0"), "SPECIFIC_USERS", null);
     }
@@ -523,16 +527,10 @@ class ChartAccessIT {
         return id;
     }
 
-    private void setVisibility(long chart, String visibility) {
-        jdbc.sql("UPDATE chart SET visibility = ? WHERE id = ?").params(visibility, chart).update();
-    }
-
-    /** Puts them on the visibility list, which has no endpoint yet. */
-    private void insertVisibleUsers(long chart, long... users) {
-        for (long user : users) {
-            jdbc.sql("INSERT INTO chart_visibility_user VALUES (?, ?, ?, 'admin', now())").params(chart, user, adminId)
-                    .update();
-        }
+    private void saveVisibility(ApiClient client, long chart, String visibility, List<Long> userIds, long version)
+            throws Exception {
+        json(client.send(request("/api/charts/" + chart + "/visibility").PUT(body(Map.of("visibility", visibility,
+                "userIds", userIds, "version", version)))), 200);
     }
 
     /** @param count {@code null}: not in the JSON at all */

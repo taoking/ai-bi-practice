@@ -77,9 +77,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Unit tests for {@link ChartService}: ordering of checks (404 → 403 not visible → 403 not the owner → 403 no grant → 409 → 422), write order (root before
- * {@code chart_field_usage}), spec normalization, constraint-name FK translation (架构 §2.5.4), and {@code preview} /
- * {@code getData} / {@code previewSql} / {@code getSql} delegation to {@link QueryService}.
+ * Unit tests for {@link ChartService}: ordering of checks (404 → 403 not visible → 403 not the owner → 403 no grant →
+ * 409 → 422), write order (root before {@code chart_field_usage}), spec normalization, constraint-name FK translation
+ * (架构 §2.5.4), and {@code preview} / {@code getData} / {@code previewSql} / {@code getSql} delegation to
+ * {@link QueryService}.
  */
 class ChartServiceTest {
 

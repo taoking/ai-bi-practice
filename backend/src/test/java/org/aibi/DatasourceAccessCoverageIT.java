@@ -65,6 +65,7 @@ class DatasourceAccessCoverageIT {
     /** Nothing of a datasource in them, a grant makes no difference. */
     private static final Set<String> NONE = Set.of(
             "GET /api/health",
+            "GET /api/charts/{id}/visibility",
             "GET /api/dashboards/{id}/visibility",
             "GET /api/auth/csrf",
             "POST /api/auth/login",
@@ -107,9 +108,7 @@ class DatasourceAccessCoverageIT {
      * Compared with the contract like the others (架构 §2.15.8, §2.15.9, §2.15.14). The issue that adds the endpoint moves it from
      * here to the decisions; {@link #notYetImplementedEndpointsAreReallyMissing} fails until it does.
      */
-    private static final Map<String, NotYet> NOT_YET = Map.of(
-            "GET /api/charts/{id}/visibility", new NotYet(Access.NONE, "#640"),
-            "PUT /api/charts/{id}/visibility", new NotYet(Access.REQUIRED_FOR_EXPAND, "#640"));
+    private static final Map<String, NotYet> NOT_YET = Map.of();
 
     /** Not API operations and not in openapi.yaml, and why. */
     private static final Map<String, String> EXEMPT = Map.of(
@@ -207,6 +206,12 @@ class DatasourceAccessCoverageIT {
         UPDATE_CHART("PUT /api/charts/{id}", Access.REQUIRED,
                 test -> Sample.with(Map.of("name", uniqueName(), "spec", test.spec(), "version", 0),
                         test.own("chart", test.createChart()))),
+        // Opening it to everybody publishes its result.
+        UPDATE_CHART_VISIBILITY("PUT /api/charts/{id}/visibility", Access.REQUIRED_FOR_EXPAND, test -> {
+            long chart = test.own("chart", test.createChart());
+            test.jdbc.sql("UPDATE chart SET visibility = 'SPECIFIC_USERS' WHERE id = ?").param(chart).update();
+            return Sample.with(Map.of("visibility", "ALL_USERS", "userIds", List.of(), "version", 0), chart);
+        }),
         GET_CHART_SQL("GET /api/charts/{id}/sql", Access.REQUIRED,
                 test -> Sample.get("", test.own("chart", test.createChart()))),
         GET_DASHBOARD_CHART_SQL("POST /api/dashboards/{id}/charts/{chartId}/sql", Access.REQUIRED, test -> {
