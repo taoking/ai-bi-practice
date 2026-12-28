@@ -390,7 +390,7 @@ onBeforeUnmount(() => {
             class="access-panel__mode-text"
             data-test="mode-granted-text"
           >
-            只有管理员和名单里的编辑者能用它。已保存的图表、仪表盘筛选器和联动仍对所有登录用户公开，不会因此收回。
+            只有管理员和名单里的编辑者能用它。已保存的图表、报表、仪表盘筛选器和联动仍对各自可见范围内的用户开放，不会因此收回。
           </p>
         </div>
       </el-radio-group>

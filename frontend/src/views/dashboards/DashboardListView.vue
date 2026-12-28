@@ -3,15 +3,21 @@
 // pagination, search, sorting (name, createdAt, updatedAt), create dialog → `/dashboards/:id?mode=edit`.
 // - "新建仪表盘" follows auth.can('dashboard.create') (ADMIN / EDITOR; hidden for VIEWER).
 // - "编辑" / "删除" follow auth.can('dashboard.edit' / 'dashboard.delete', row): owner or ADMIN.
-import { computed, reactive, ref } from 'vue'
+// - "可见范围" shows who sees a dashboard; its owner and ADMINs can change that.
+import { computed, reactive, ref, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElButton, ElMessage, ElTableColumn } from 'element-plus'
+import { ElButton, ElMessage, ElTableColumn, ElTag } from 'element-plus'
 import { deleteDashboard, listDashboards } from '../../api/endpoints/dashboards'
+import type { ApiError } from '../../api/errors'
 import type { Dashboard, DashboardSummary, Id } from '../../api/types'
 import ResourceList from '../../components/common/ResourceList.vue'
+import VisibilityDialog from '../../components/common/VisibilityDialog.vue'
+import { DashboardVisibilityNotice } from '../../components/dashboard'
 import { useList } from '../../composables/useList'
 import { useAuthStore } from '../../stores/auth'
 import { formatDateTime } from '../../utils/format'
+import { handleApiError } from '../../utils/handleError'
+import { applyVisibility, visibilityLabel, visibilityTagType, type VisibilityChange } from '../../utils/visibility'
 import DashboardCreateDialog from './DashboardCreateDialog.vue'
 import { confirmDeleteDashboard, explainDashboardDeleteError } from './dashboardLabels'
 
@@ -57,6 +63,22 @@ async function remove(dashboard: DashboardSummary): Promise<void> {
   } finally {
     busy.delete(dashboard.id)
   }
+}
+
+const visibilityTarget = shallowRef<DashboardSummary | null>(null)
+
+/** The row changes at once, the reload brings the rest, such as the time of the change. */
+function onVisibilitySaved(change: VisibilityChange): void {
+  const id = visibilityTarget.value?.id
+  visibilityTarget.value = null
+  list.items.value = list.items.value.map((d) => (d.id === id ? applyVisibility(d, change) : d))
+  void list.reload()
+}
+
+function onVisibilityRefused(e: ApiError): void {
+  visibilityTarget.value = null
+  handleApiError(e)
+  void list.reload()
 }
 </script>
 
@@ -121,6 +143,21 @@ async function remove(dashboard: DashboardSummary): Promise<void> {
         </template>
       </el-table-column>
       <el-table-column
+        prop="visibility"
+        label="可见范围"
+        width="110"
+      >
+        <template #default="{ row }">
+          <el-tag
+            size="small"
+            :type="visibilityTagType((row as DashboardSummary).visibility)"
+            data-test="visibility"
+          >
+            {{ visibilityLabel(row as DashboardSummary) }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column
         prop="ownerName"
         label="所有者"
         min-width="110"
@@ -147,7 +184,7 @@ async function remove(dashboard: DashboardSummary): Promise<void> {
       </el-table-column>
       <el-table-column
         label="操作"
-        width="160"
+        width="230"
         fixed="right"
       >
         <template #default="{ row }">
@@ -173,6 +210,16 @@ async function remove(dashboard: DashboardSummary): Promise<void> {
               编辑
             </el-button>
             <el-button
+              v-if="auth.can('dashboard.visibility', row as DashboardSummary)"
+              link
+              type="primary"
+              :disabled="busy.has(row.id)"
+              data-test="set-visibility"
+              @click="visibilityTarget = row as DashboardSummary"
+            >
+              可见范围
+            </el-button>
+            <el-button
               v-if="auth.can('dashboard.delete', row as DashboardSummary)"
               link
               type="danger"
@@ -192,6 +239,18 @@ async function remove(dashboard: DashboardSummary): Promise<void> {
       @created="onCreated"
       @close="createOpen = false"
     />
+    <visibility-dialog
+      v-if="visibilityTarget"
+      kind="DASHBOARD"
+      :resource="visibilityTarget"
+      @close="visibilityTarget = null"
+      @saved="onVisibilitySaved"
+      @refused="onVisibilityRefused"
+    >
+      <template #notice>
+        <dashboard-visibility-notice :dashboard-id="visibilityTarget.id" />
+      </template>
+    </visibility-dialog>
   </section>
 </template>
 

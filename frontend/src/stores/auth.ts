@@ -38,6 +38,7 @@ export type Action =
   | 'dashboard.create'
   | 'dashboard.edit' // incl. layout and filter config (owner rule)
   | 'dashboard.delete' // (owner rule)
+  | 'dashboard.visibility' // read and change who may see it (owner rule, US-98)
   | 'report.view' // list, detail, render (visibility enforced by backend, US-97)
   | 'report.create' // create, preview (US-96)
   | 'report.edit' // read template, update (owner rule, US-96)
@@ -76,6 +77,7 @@ const RULES: Record<Action, Rule> = {
   'dashboard.create': { roles: WRITERS },
   'dashboard.edit': { roles: WRITERS, ownerOnlyForEditor: true },
   'dashboard.delete': { roles: WRITERS, ownerOnlyForEditor: true },
+  'dashboard.visibility': { roles: WRITERS, ownerOnlyForEditor: true },
   'report.view': { roles: ALL },
   'report.create': { roles: WRITERS },
   'report.edit': { roles: WRITERS, ownerOnlyForEditor: true },

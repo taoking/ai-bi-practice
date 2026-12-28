@@ -1,8 +1,17 @@
+export {
+  dropCrossFilters,
+  filtersInUse,
+  HIDDEN_CHART_LABEL,
+  hideChart,
+  hideCharts,
+  isChartHidden,
+} from './access'
 export { default as AddChartDialog } from './AddChartDialog.vue'
 export { default as CrossFilterBar, type CrossFilterTag } from './CrossFilterBar.vue'
 export { default as CrossFilterDialog } from './CrossFilterDialog.vue'
 export { default as DashboardChartCard, type StaleFiltersEvent } from './DashboardChartCard.vue'
 export { default as DashboardGrid } from './DashboardGrid.vue'
+export { default as DashboardVisibilityNotice } from './DashboardVisibilityNotice.vue'
 export { default as FilterBar } from './FilterBar.vue'
 export { default as FilterConfigDialog } from './FilterConfigDialog.vue'
 export {
@@ -77,4 +86,5 @@ export {
   type LayoutValidationCode,
   type LayoutValidationError,
 } from './layout'
+export { default as RestrictedChartCard } from './RestrictedChartCard.vue'
 export { locateSaveErrors } from './saveErrors'

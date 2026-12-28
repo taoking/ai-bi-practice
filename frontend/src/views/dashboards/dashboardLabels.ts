@@ -2,6 +2,7 @@
 import { ElMessageBox } from 'element-plus'
 import { isApiError } from '../../api/errors'
 import { handleApiError } from '../../utils/handleError'
+import { isResourceNotVisible } from '../../utils/visibility'
 
 async function confirmed(box: Promise<unknown>): Promise<boolean> {
   try {
@@ -26,7 +27,8 @@ export function confirmDeleteDashboard(name: string): Promise<boolean> {
   )
 }
 
+/** `'gone'`: deleted already, or not visible any more, so the caller can refresh or leave. */
 export function explainDashboardDeleteError(e: unknown): 'gone' | 'other' {
   handleApiError(e)
-  return isApiError(e) && e.code === 'NOT_FOUND' ? 'gone' : 'other'
+  return isResourceNotVisible(e) || (isApiError(e) && e.code === 'NOT_FOUND') ? 'gone' : 'other'
 }

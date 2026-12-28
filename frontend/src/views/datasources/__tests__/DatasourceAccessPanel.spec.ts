@@ -105,10 +105,10 @@ describe('DatasourceAccessPanel: showing the grants', () => {
   it('shows the fixed notice word for word (CR-007 §3.1), the mode and the list', async () => {
     const w = await mountPanel()
     expect(ACCESS_SCOPE_NOTICE).toBe(
-      '这里只管谁能用这个数据源做图。已经做好的图表、仪表盘筛选器和联动，所有登录用户仍能看、能用。',
+      '这里只管谁能用这个数据源做图。已经做好的图表、报表、仪表盘筛选器和联动，各自可见范围内的用户仍能看、能用。',
     )
     expect(text(w, 'access-notice')).toBe(ACCESS_SCOPE_NOTICE)
-    expect(text(w, 'mode-granted-text')).toContain('已保存的图表、仪表盘筛选器和联动仍对所有登录用户公开')
+    expect(text(w, 'mode-granted-text')).toContain('已保存的图表、报表、仪表盘筛选器和联动仍对各自可见范围内的用户开放')
     expect(w.get('[data-test="all-editors-warning"]').find('.el-alert--warning').exists()).toBe(true)
     expect(text(w, 'grant-2')).toBe('名-editor（editor）')
     expect(saveDisabled(w)).toBe(true)

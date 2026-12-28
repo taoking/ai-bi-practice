@@ -3,7 +3,9 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { ApiError } from '../../../api/errors'
 import type { CurrentUser } from '../../../api/types'
+import { DashboardVisibilityNotice } from '../../../components/dashboard'
 import { useAuthStore } from '../../../stores/auth'
 import { dashboardPage, salesDashboard } from '../../../test/fixtures/dashboards'
 import { currentUsers } from '../../../test/fixtures/users'
@@ -13,11 +15,13 @@ const api = vi.hoisted(() => ({
   listDashboards: vi.fn(),
   createDashboard: vi.fn(),
   deleteDashboard: vi.fn(),
+  getDashboard: vi.fn(),
 }))
 vi.mock('../../../api/endpoints/dashboards', () => ({
   listDashboards: api.listDashboards,
   createDashboard: api.createDashboard,
   deleteDashboard: api.deleteDashboard,
+  getDashboard: api.getDashboard,
 }))
 
 const ui = vi.hoisted(() => ({
@@ -47,7 +51,10 @@ function setUser(user: CurrentUser): void {
 
 async function mountList(user: CurrentUser): Promise<VueWrapper> {
   setUser(user)
-  wrapper = mount(DashboardListView, { attachTo: document.body })
+  wrapper = mount(DashboardListView, {
+    global: { stubs: { VisibilityDialog: { name: 'VisibilityDialog', props: ['kind', 'resource'], template: '<div><slot name="notice" /></div>' } } },
+    attachTo: document.body,
+  })
   await flushPromises()
   return wrapper
 }
@@ -135,5 +142,69 @@ describe('DashboardListView', () => {
 
     expect(api.listDashboards).toHaveBeenCalledTimes(2)
     expect(api.listDashboards.mock.calls[1][0]).toMatchObject({ q: '销售', page: 1 })
+  })
+})
+
+describe('DashboardListView: visibility (#644, US-98)', () => {
+  const labels = () => wrapper.findAll('[data-test="visibility"]').map((n) => n.text())
+  const button = (id: number) => wrapper.find(`[data-test="actions-${id}"] [data-test="set-visibility"]`)
+  const dialog = () => wrapper.findComponent({ name: 'VisibilityDialog' })
+  beforeEach(() => api.getDashboard.mockResolvedValue(salesDashboard))
+
+  it('ADMIN can set it on all, EDITOR on own, VIEWER on none', async () => {
+    for (const [role, expected] of [['ADMIN', [true, true]], ['EDITOR', [true, false]], ['VIEWER', [false, false]]] as const) {
+      await mountList(currentUsers[role])
+      expect([10, 11].map((id) => button(id).exists()), role).toEqual(expected)
+      wrapper.unmount()
+    }
+  })
+
+  it('shows a number of people only when the backend sent one', async () => {
+    const [mine, other] = dashboardPage.items
+    api.listDashboards.mockResolvedValue({ ...dashboardPage, items: [
+      mine,
+      { ...other, id: 12, visibility: 'SPECIFIC_USERS', visibleUserCount: 2 },
+      { ...other, id: 13, visibility: 'SPECIFIC_USERS', visibleUserCount: 0 },
+      { ...other, id: 14, visibility: 'SPECIFIC_USERS' },
+    ] })
+    await mountList(currentUsers.EDITOR)
+    expect(labels()).toEqual(['所有人', '指定 2 人', '仅自己', '指定可见'])
+  })
+
+  it('opens with the notice about this dashboard; a saved change is in the row before the list answers', async () => {
+    await mountList(currentUsers.EDITOR)
+    await button(10).trigger('click')
+    expect(dialog().props()).toMatchObject({ kind: 'DASHBOARD', resource: { id: 10, ownerId: 2 } })
+    expect(wrapper.getComponent(DashboardVisibilityNotice).props('dashboardId')).toBe(10)
+    api.listDashboards.mockReturnValue(new Promise(() => {}))
+    dialog().vm.$emit('saved', { settings: { visibility: 'SPECIFIC_USERS', users: [{}], version: 5 }, previousVersion: 4 })
+    await flushPromises()
+    expect(dialog().exists()).toBe(false)
+    expect(labels()).toEqual(['指定 1 人', '所有人'])
+    expect(api.listDashboards).toHaveBeenCalledTimes(2)
+  })
+
+  it('refused, or a delete refused as not visible: says so and reads the list again', async () => {
+    const refused = new ApiError(403, { code: 'RESOURCE_NOT_VISIBLE', message: 'x' })
+    await mountList(currentUsers.EDITOR)
+    await button(10).trigger('click')
+    dialog().vm.$emit('refused', refused)
+    await flushPromises()
+    expect(dialog().exists()).toBe(false)
+    expect(ui.handleApiError).toHaveBeenLastCalledWith(refused)
+    expect(api.listDashboards).toHaveBeenCalledTimes(2)
+    api.deleteDashboard.mockRejectedValueOnce(refused)
+    await wrapper.get('[data-test="actions-10"] [data-test="delete"]').trigger('click')
+    await flushPromises()
+    expect(ui.handleApiError).toHaveBeenCalledTimes(2)
+    expect(api.listDashboards).toHaveBeenCalledTimes(3)
+  })
+
+  it('cannot be set while the dashboard is being deleted', async () => {
+    api.deleteDashboard.mockReturnValue(new Promise(() => {}))
+    await mountList(currentUsers.EDITOR)
+    await wrapper.get('[data-test="actions-10"] [data-test="delete"]').trigger('click')
+    await flushPromises()
+    expect(button(10).attributes('disabled')).toBeDefined()
   })
 })

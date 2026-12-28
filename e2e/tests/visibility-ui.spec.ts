@@ -1,5 +1,5 @@
 // 可见范围弹窗和无权提示（#643，V-07，PRD US-98，按人可见范围设计 §8）：图表和报表在真实页面上设置、撤回，保存后接着
-// 改内容不冲突；没有数据源授权的所有者只能收紧。每个接口的权限矩阵在后端 ResourceVisibilityCoverageIT。
+// 改内容不冲突；没有数据源授权的所有者只能收紧。仪表盘在 visibility-dashboard-ui.spec.ts。每个接口的权限矩阵在后端 ResourceVisibilityCoverageIT。
 import { expect, test, type Page } from '@playwright/test'
 import { Api, seedUser } from '../support/api'
 import { createSyncedSampleDatasource, createTableDatasetApi, waitForChartReady } from '../support/chart'
@@ -7,17 +7,9 @@ import { amountSpec } from '../support/crossFilter'
 import { setAccess } from '../support/grants'
 import { createChartApi } from '../support/pivot'
 import { SEARCH, uiLogin } from '../support/ui'
-import { draftVisibility, setVisibilityInUi } from '../support/visibility'
+import { draftVisibility, setVisibilityInUi, share } from '../support/visibility'
 
 const tag = (page: Page, name: string) => page.locator(`[data-test="${name}"]`)
-
-/** Whatever a new chart starts with. */
-async function share(ownerApi: Api, chartId: number, visibility: 'ALL_USERS' | 'SPECIFIC_USERS', userIds: number[]): Promise<void> {
-  const path = `/api/charts/${chartId}/visibility`
-  const { version } = (await (await ownerApi.get(path)).json()) as { version: number }
-  const saved = await ownerApi.put(path, { visibility, userIds, version })
-  expect(saved.status(), await saved.text()).toBe(200)
-}
 
 test('#643 US-98 图表：所有者按人开放，名单上的人能看，名单外的人原位提示；查看中移出名单后整页切换；保存范围后接着保存内容不冲突', async ({
   page, browser,
@@ -32,7 +24,7 @@ test('#643 US-98 图表：所有者按人开放，名单上的人能看，名单
   try {
     const dataset = await createTableDatasetApi(ownerApi, ds.id, ds.schema, 'sales_orders')
     const chart = await createChartApi(ownerApi, 'e2e-vis-', amountSpec(dataset, 'TABLE', ['region']))
-    await share(ownerApi, chart.id, 'ALL_USERS', [])
+    await share(ownerApi, 'charts', chart.id, 'ALL_USERS', [])
     const [reader, stranger] = viewers
     await uiLogin(reader, listed.username, listed.password)
     await uiLogin(stranger, other.username, other.password)
@@ -104,7 +96,7 @@ test('#643 US-98 没有数据源授权的所有者：扩大范围在弹窗里说
   try {
     const dataset = await createTableDatasetApi(ownerApi, ds.id, ds.schema, 'sales_orders')
     const chart = await createChartApi(ownerApi, 'e2e-vis2-', amountSpec(dataset, 'TABLE', ['region']))
-    await share(ownerApi, chart.id, 'SPECIFIC_USERS', [people[0].id, deleted.id])
+    await share(ownerApi, 'charts', chart.id, 'SPECIFIC_USERS', [people[0].id, deleted.id])
     await setAccess(admin, ds.id, 'GRANTED', [])
 
     await uiLogin(page, owner.username, owner.password)

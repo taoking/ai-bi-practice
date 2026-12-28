@@ -14,8 +14,8 @@ import { SEARCH, uiLogin } from '../support/ui'
 
 const CHART_NOTICE = '保存后，可见范围内的用户都能看到这张图的数据，即使他们没有该数据源的使用授权。'
 const DASHBOARD_NOTICE =
-  '保存后，所有登录用户都能看到筛选器字段的全部取值（不受图表自身条件限制），并能按筛选器和联动字段任意切分图表数据，包括没有该数据源授权的人。'
-const PANEL_NOTICE = '这里只管谁能用这个数据源做图。已经做好的图表、仪表盘筛选器和联动，所有登录用户仍能看、能用。'
+  '保存后，可见范围内的用户都能看到筛选器字段的全部取值（前提是仪表盘上有其可查看的相关图表），并能按筛选器和联动字段任意切分可查看图表的数据。'
+const PANEL_NOTICE = '这里只管谁能用这个数据源做图。已经做好的图表、报表、仪表盘筛选器和联动，各自可见范围内的用户仍能看、能用。'
 
 const tag = (root: Page | ReturnType<Page['locator']>, name: string) => root.locator(`[data-test="${name}"]`)
 /** `data-test` is on the wrapper or on the control itself, depending on the Element Plus component. */

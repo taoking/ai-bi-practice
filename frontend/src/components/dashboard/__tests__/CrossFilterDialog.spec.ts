@@ -185,3 +185,27 @@ describe('CrossFilterDialog: no usage grant for the datasource (US-95)', () => {
     expect(toggle().props('disabled')).toBe(false)
   })
 })
+
+describe('CrossFilterDialog: excluded charts the user may not see (#644, US-98)', () => {
+  const hidden = { ...salesDashboard.charts[0], id: 30, accessible: false, name: null, chartType: null, datasetId: null }
+  const charts = [...salesDashboard.charts, hidden]
+
+  it.each([['with', true], ['without', false]])('stay excluded %s a grant when the others change, are not listed', async (_name, granted) => {
+    if (!granted) api.getDataset.mockRejectedValue(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: 'x' }))
+    const config = { ...on, excludedChartIds: [30] }
+    await mountDialog({ crossFilter: config, savedCrossFilter: config, charts })
+    expect(find('cross-filter-target-30').exists()).toBe(false)
+    await find('cross-filter-target-8').get('input').setValue(false)
+    expect(updates()).toEqual([{ ...on, excludedChartIds: [30, 8] }])
+  })
+
+  it.each([
+    ['with', true, [30]],
+    ['without', false, [30, 8]],
+  ])('stay excluded %s a grant when it is turned off and on', async (_name, granted, excludedChartIds) => {
+    if (!granted) api.getDataset.mockRejectedValue(new ApiError(403, { code: 'DATASOURCE_NOT_GRANTED', message: 'x' }))
+    await mountDialog({ crossFilter: null, savedCrossFilter: { ...on, excludedChartIds: [30, 8] }, charts })
+    wrapper.getComponent(ElSwitch).vm.$emit('update:modelValue', true)
+    expect(updates()).toEqual([expect.objectContaining({ fields: on.fields, excludedChartIds })])
+  })
+})
