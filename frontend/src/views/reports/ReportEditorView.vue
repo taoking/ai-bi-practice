@@ -41,6 +41,7 @@ import type {
 } from '../../api/types'
 import ErrorNotice from '../../components/common/ErrorNotice.vue'
 import NotGrantedNotice from '../../components/common/NotGrantedNotice.vue'
+import ResourceNotVisible from '../../components/common/ResourceNotVisible.vue'
 import VisibilityDialog from '../../components/common/VisibilityDialog.vue'
 import { useUnsavedGuard } from '../../components/sql/useUnsavedGuard'
 import { useConflictReload } from '../../composables/useConflictReload'
@@ -99,7 +100,7 @@ import { MAX_HEADER_ROWS } from '../../report/pageLimits'
 import { updatePage } from '../../report/pageOps'
 import { analyzeTemplateParents } from '../../report/parents'
 import { getProblemAdvice, type ReportReasonAdvice } from '../../report/problemAdvice'
-import { classifyReportError, isReportNotVisible, maskNotVisible, type ReportViewError } from '../../report/renderError'
+import { classifyReportError, maskNotVisible, type ReportViewError } from '../../report/renderError'
 import ReportCellPanel from '../../report/ReportCellPanel.vue'
 import ReportDesignGrid from '../../report/ReportDesignGrid.vue'
 import { useAfterPress } from '../../report/afterPress'
@@ -144,7 +145,13 @@ import { useReportParameters } from '../../report/useReportParameters'
 import { useAuthStore } from '../../stores/auth'
 import { isNotGranted } from '../../utils/datasourceAccess'
 import { handleApiError } from '../../utils/handleError'
-import { applyVisibility, visibilityLabel, visibilityTagType, type VisibilityChange } from '../../utils/visibility'
+import {
+  applyVisibility,
+  isResourceNotVisible,
+  visibilityLabel,
+  visibilityTagType,
+  type VisibilityChange,
+} from '../../utils/visibility'
 import ForbiddenView from '../ForbiddenView.vue'
 import { checkDescription, checkName, DESCRIPTION_MAX, NAME_MAX } from '../datasources/validation'
 
@@ -180,7 +187,9 @@ const savedSnapshot = ref<string>(snapshotReportDraft('', '', template.value))
 
 const loading = ref(false)
 const saving = ref(false)
+/** The report may be seen, but not edited. */
 const forbidden = ref(false)
+const notVisible = shallowRef<ApiError | null>(null)
 const notGranted = ref<'open' | 'save' | null>(null)
 const loadError = ref<ReportViewError | null>(null)
 const saveError = ref<ReportViewError | null>(null)
@@ -232,6 +241,7 @@ const canRenderGrid = computed(
   () =>
     !loading.value &&
     !forbidden.value &&
+    notVisible.value === null &&
     notGranted.value !== 'open' &&
     loadError.value === null &&
     gridRenderable.value,
@@ -245,9 +255,8 @@ const readonly = computed(() => isUnsupportedTemplate.value || !canSavePermissio
 const editingDisabled = computed(() => readonly.value || saving.value)
 
 const dirty = computed(() => {
-  if (loading.value || forbidden.value || notGranted.value === 'open' || loadError.value !== null) {
-    return false
-  }
+  if (loading.value || forbidden.value || notVisible.value !== null) return false
+  if (notGranted.value === 'open' || loadError.value !== null) return false
   if (readonly.value) return false
   if (formula.changed.value) return true
   return snapshotReportDraft(form.name, form.description, template.value) !== savedSnapshot.value
@@ -398,7 +407,7 @@ const pageTitle = computed(() => {
     const trimmed = form.name.trim()
     return trimmed ? `编辑报表「${trimmed}」` : `编辑报表 #${loadedReportId.value}`
   }
-  return '新建报表'
+  return props.reportId === undefined ? '新建报表' : '编辑报表'
 })
 
 // ---- Dataset fetching ----
@@ -682,6 +691,7 @@ function resetTransientState(): void {
   history.clear()
   clipboard = null
   forbidden.value = false
+  notVisible.value = null
   notGranted.value = null
   loadError.value = null
   saveError.value = null
@@ -775,7 +785,12 @@ async function load(): Promise<void> {
     if (disposed || loadController !== c) return
     if (isAbortError(e)) return
     if (isApiError(e) && e.code === 'UNAUTHENTICATED') return
-    if (isReportNotVisible(e) || (isApiError(e) && e.code === 'FORBIDDEN')) {
+    const masked = maskNotVisible(e)
+    if (isResourceNotVisible(masked)) {
+      notVisible.value = masked
+      return
+    }
+    if (isApiError(e) && e.code === 'FORBIDDEN') {
       forbidden.value = true
       return
     }
@@ -1479,7 +1494,7 @@ function openView(): void {
         预览
       </el-button>
       <el-button
-        v-if="loadedReportId !== null || reportId !== undefined"
+        v-if="(loadedReportId !== null || reportId !== undefined) && !notVisible"
         size="small"
         data-test="open-view"
         @click="openView"
@@ -1506,6 +1521,13 @@ function openView(): void {
     >
       加载中…
     </p>
+
+    <resource-not-visible
+      v-else-if="notVisible"
+      resource-name="报表"
+      :error="notVisible"
+      @back="backToList"
+    />
 
     <div
       v-else-if="notGranted === 'open'"

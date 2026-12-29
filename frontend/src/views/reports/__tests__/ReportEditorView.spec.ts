@@ -422,14 +422,73 @@ describe('ReportEditorView: unsaved leave guard, 409 conflict, 403 and 422', () 
     expect((wrapper.get('input[data-test="report-name-input"]').element as HTMLInputElement).value).toBe('保留的草稿')
   })
 
-  it.each(['FORBIDDEN', 'RESOURCE_NOT_VISIBLE', 'REPORT_NOT_PUBLISHED'] as const)('renders the same 403 ForbiddenView when editing another user report returns %s', async (code) => {
-    api.getReportTemplate.mockRejectedValueOnce(new ApiError(403, { code, message: '无权编辑' }))
+  it('renders the 403 ForbiddenView for a report of somebody else that may be seen but not edited', async () => {
+    api.getReportTemplate.mockRejectedValueOnce(new ApiError(403, { code: 'FORBIDDEN', message: '无权编辑' }))
     await mountRoute('/reports/21/edit')
 
     expect(wrapper.find('[data-test="report-editor-forbidden"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('403')
-    expect(wrapper.text()).not.toContain('发布')
+    expect(wrapper.find('[data-test="not-visible"]').exists()).toBe(false)
     expect(uiMock.handleApiError).not.toHaveBeenCalled()
+  })
+
+  describe('a report the user may not see (#664)', () => {
+    const refusal = (code: 'RESOURCE_NOT_VISIBLE' | 'REPORT_NOT_PUBLISHED') =>
+      new ApiError(403, { code, message: '报表还没有发布', requestId: 'r-664' })
+    const has = (name: string) => wrapper.find(`[data-test="${name}"]`).exists()
+
+    it.each(['RESOURCE_NOT_VISIBLE', 'REPORT_NOT_PUBLISHED'] as const)('%s: said in place, not whether it is published, with a way back to the list', async (code) => {
+      api.getReportTemplate.mockRejectedValueOnce(refusal(code))
+      await mountRoute('/reports/21/edit')
+
+      const notice = wrapper.get('[data-test="not-visible"]')
+      expect(notice.text()).toContain('无权查看此报表')
+      expect(notice.text()).toContain('你没有权限查看这份报表。')
+      expect(notice.text()).toContain('r-664')
+      expect(wrapper.text()).not.toMatch(/发布|403|返回首页/)
+      expect(wrapper.get('[data-test="editor-title"]').text()).toBe('编辑报表')
+      for (const name of ['report-editor-forbidden', 'load-error', 'report-design-grid', 'save', 'preview', 'open-view', 'set-visibility', 'report-name-input']) {
+        expect(has(name), name).toBe(false)
+      }
+      expect(uiMock.handleApiError).not.toHaveBeenCalled()
+      await wrapper.get('[data-test="not-visible-back"]').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe('/reports')
+    })
+
+    it('another report opened afterwards is not affected, and a late refusal does not reach it', async () => {
+      api.getReportTemplate.mockRejectedValueOnce(refusal('RESOURCE_NOT_VISIBLE'))
+      await mountRoute('/reports/21/edit')
+      let refuse!: (e: unknown) => void
+      api.getReportTemplate.mockReturnValueOnce(new Promise((_resolve, reject) => (refuse = reject)))
+      await router.push('/reports/22/edit')
+      await flushPromises()
+      expect(has('not-visible')).toBe(false)
+      api.getReportTemplate.mockResolvedValueOnce(makeTemplateDetail({ id: 23, name: '报表23' }))
+      await router.push('/reports/23/edit')
+      await flushPromises()
+      refuse(refusal('RESOURCE_NOT_VISIBLE'))
+      await flushPromises()
+      expect(has('not-visible')).toBe(false)
+      expect(wrapper.get('[data-test="editor-title"]').text()).toBe('编辑报表「报表23」')
+      expect(has('report-design-grid')).toBe(true)
+    })
+
+    it('refused when loading again after a conflict: nothing of the report stays, and leaving does not ask', async () => {
+      await mountRoute('/reports/21/edit')
+      await wrapper.get('input[data-test="report-name-input"]').setValue('改到一半')
+      useUiStore().openConflict(new ApiError(409, { code: 'VERSION_CONFLICT', message: 'x' }))
+      api.getReportTemplate.mockRejectedValueOnce(refusal('RESOURCE_NOT_VISIBLE'))
+      await useUiStore().conflict?.reload()
+      await flushPromises()
+      expect(has('not-visible')).toBe(true)
+      expect(wrapper.text()).not.toMatch(/改到一半|华东区订单明细/)
+      expect(has('dirty-indicator')).toBe(false)
+      await wrapper.get('[data-test="not-visible-back"]').trigger('click')
+      await flushPromises()
+      expect(uiMock.confirm).not.toHaveBeenCalled()
+      expect(router.currentRoute.value.path).toBe('/reports')
+    })
   })
 
   it('highlights errored cells by cellId on 422 REPORT_INVALID and locates cell on click', async () => {

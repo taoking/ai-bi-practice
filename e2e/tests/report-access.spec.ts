@@ -391,7 +391,7 @@ test.describe('报表 Sprint 1：接口与页面越权及权限矩阵 (#538)', (
     }
   })
 
-  test('#538 页面入口越权与原位说明：VIEWER 访问 /reports/new 和 /reports/:id/edit 见 403 页；非所有者 EDITOR 访问编辑页见 403 页；无授权 EDITOR 在编辑/查看/新建页见原位说明且不泄露模板', async ({
+  test('#538 页面入口越权与原位说明：VIEWER 访问 /reports/new 和 /reports/:id/edit 见 403 页；名单外的 EDITOR 访问编辑页原位提示无权查看、能返回列表（#664）；无授权 EDITOR 在编辑/查看/新建页见原位说明且不泄露模板', async ({
     browser,
   }) => {
     const admin = await Api.admin()
@@ -419,19 +419,23 @@ test.describe('报表 Sprint 1：接口与页面越权及权限矩阵 (#538)', (
         }
       }
 
-      // 2. Non-owner EDITOR opening /reports/:id/edit -> 403 ForbiddenView, no grid / template leak.
+      // 2. EDITOR who may not see the report opening /reports/:id/edit -> said in place, no grid / template / state leak.
       {
         const ctx = await browser.newContext()
         const p = await ctx.newPage()
         try {
           await uiLogin(p, otherEditor.username, otherEditor.password)
           await p.goto(`/reports/${f.report.id}/edit`)
-          await expect(p.getByText('没有权限访问此页面')).toBeVisible()
-          await expect(p.locator('.el-result__title')).toHaveText('403')
+          await expect(p.locator('[data-test="not-visible"]')).toContainText('无权查看此报表')
+          await expect(p.locator('.el-result__title')).toHaveCount(0)
           await expect(p.locator('[data-test="report-design-grid"]')).toHaveCount(0)
-          const bodyText = await p.locator('body').innerText()
-          expect(bodyText).not.toContain(f.secretText)
-          expect(bodyText).not.toContain(f.secretFilter)
+          await expect(p.locator('.el-message')).toHaveCount(0)
+          const bodyText = await p.locator('[data-test="report-editor"]').innerText()
+          for (const hidden of [f.secretText, f.secretFilter, f.report.name, '发布', '返回首页']) {
+            expect(bodyText, hidden).not.toContain(hidden)
+          }
+          await p.locator('[data-test="not-visible-back"]').click()
+          await expect(p).toHaveURL(/\/reports$/)
         } finally {
           await ctx.close()
         }

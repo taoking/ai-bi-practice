@@ -43,7 +43,13 @@ const emit = defineEmits<{
   refused: [error: ApiError]
 }>()
 /** What the visibility means for this kind of resource; charts and reports have a text of their own (§8.1). */
-defineSlots<{ notice?: (scope: { visibility: ReportVisibility }) => unknown }>()
+defineSlots<{
+  notice?: (scope: {
+    visibility: ReportVisibility
+    /** What to add when the change is refused for want of a datasource grant. */
+    setRefusalHint: (text: string | null) => void
+  }) => unknown
+}>()
 
 interface VisibilityApi {
   get(id: Id, signal: AbortSignal): Promise<ReportVisibilitySettings>
@@ -85,6 +91,7 @@ const members = shallowRef<Member[]>([])
 /** From the click on, the confirmation included. */
 const saving = ref(false)
 const notGranted = ref(false)
+const refusalHint = ref<string | null>(null)
 /** Backend errors of the last save, by the person they are about. */
 const memberErrors = shallowRef<ReadonlyMap<Id, string>>(new Map())
 let request: AbortController | null = null
@@ -242,6 +249,10 @@ async function save(): Promise<void> {
   }
 }
 
+function setRefusalHint(text: string | null): void {
+  refusalHint.value = text
+}
+
 function close(): void {
   if (!saving.value) emit('close')
 }
@@ -305,6 +316,7 @@ onBeforeUnmount(() => {
       <slot
         name="notice"
         :visibility="mode"
+        :set-refusal-hint="setRefusalHint"
       >
         <el-alert
           v-if="RISK_NOTICES[kind]"
@@ -431,7 +443,9 @@ onBeforeUnmount(() => {
         v-if="notGranted"
         :title="`你没有相关数据源的使用授权，不能扩大可见范围${isReport ? '或发布' : ''}；缩小可见范围仍可保存。`"
         data-test="visibility-not-granted"
-      />
+      >
+        {{ refusalHint }}
+      </not-granted-notice>
     </div>
 
     <template #footer>

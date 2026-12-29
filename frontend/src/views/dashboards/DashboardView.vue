@@ -15,6 +15,7 @@
 // - Who may see it (US-98, 按人可见范围设计 §8.2): a chart the user may not see keeps its place and shows its owner only.
 //   When that turns out while the page is open, the card changes at once and the dashboard is read again, because
 //   the backend refuses a card in the same way when the whole dashboard is not visible: then the whole page says so.
+//   Charts that not everybody may see are named while editing (LimitedChartsNotice): new ones are for nobody at first.
 //   The visibility of the dashboard is not part of the draft: it is changed in a dialog and raises the version.
 import { computed, getCurrentInstance, onBeforeUnmount, reactive, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
@@ -75,6 +76,7 @@ import {
   isChartHidden,
   isCrossFilterActive,
   layoutForSave,
+  LimitedChartsNotice,
   locateSaveErrors,
   MAX_CROSS_FILTER_SOURCES,
   pruneExcludedChartIds,
@@ -1211,6 +1213,12 @@ function openChartDetail(chartId: Id): void {
       data-test="hidden-charts-notice"
     />
 
+    <limited-charts-notice
+      v-if="isEditing && dashboard"
+      :dashboard="dashboard"
+      :charts="activeCharts"
+    />
+
     <p
       v-if="loading && !dashboard"
       class="dashboard-view__loading"
@@ -1530,10 +1538,11 @@ function openChartDetail(chartId: Id): void {
         @saved="onVisibilitySaved"
         @refused="onVisibilityRefused"
       >
-        <template #notice>
+        <template #notice="{ setRefusalHint }">
           <dashboard-visibility-notice
             :dashboard-id="dashboard.id"
             :draft="visibilityDraft"
+            @refusal-hint="setRefusalHint"
           />
         </template>
       </visibility-dialog>

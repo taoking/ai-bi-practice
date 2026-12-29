@@ -10,6 +10,14 @@ export function isChartHidden(chart: Pick<DashboardChartSummary, 'accessible'> |
   return chart?.accessible === false
 }
 
+/**
+ * Charts that not every user may see, among those the user may. The backend leaves `visibility` out where the user may
+ * not know it.
+ */
+export function limitedCharts(charts: readonly DashboardChartSummary[]): DashboardChartSummary[] {
+  return charts.filter((c) => !isChartHidden(c) && c.visibility !== undefined && c.visibility !== 'ALL_USERS')
+}
+
 /** What the backend sends for a chart the user may not see. */
 export function hideChart({ id, ownerId, ownerName }: DashboardChartSummary): DashboardChartSummary {
   return { id, accessible: false, name: null, chartType: null, datasetId: null, ownerId, ownerName }

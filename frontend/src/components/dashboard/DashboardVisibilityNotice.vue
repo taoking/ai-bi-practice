@@ -3,19 +3,25 @@
 // that filters and cross filters open, and the charts that not everybody on the list may see.
 // - Reads the dashboard again: the list page has no charts, and a page that is open may have an old state.
 // - Until that is known, and if it fails, both risks are stated: the change can be saved meanwhile.
-import { computed, onBeforeUnmount, shallowRef } from 'vue'
+// - The backend does not say whether a chart the user may not see filters the others, but checks it when more people are
+//   let in. So with such a chart both the risk and a refusal are explained as something that may be the case.
+import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { ElAlert, ElButton } from 'element-plus'
 import { getDashboard } from '../../api/endpoints/dashboards'
 import { isApiError } from '../../api/errors'
 import type { Dashboard, DashboardChartSummary, Id } from '../../api/types'
 import { DASHBOARD_RISK_NOTICE } from '../../utils/datasourceAccess'
 import ErrorNotice from '../common/ErrorNotice.vue'
-import { isChartHidden } from './access'
+import { isChartHidden, limitedCharts } from './access'
 
 const props = defineProps<{
   dashboardId: Id
   /** Not saved yet, in edit mode: what this visibility will also apply to. */
   draft?: { charts: readonly DashboardChartSummary[]; publishesConditions: boolean }
+}>()
+const emit = defineEmits<{
+  /** To be said when the change is refused for want of a datasource grant. `null`: nothing. */
+  'refusal-hint': [text: string | null]
 }>()
 
 const saved = shallowRef<Dashboard | null>(null)
@@ -33,11 +39,14 @@ const charts = computed(() => {
   const ids = new Set(known.map((c) => c.id))
   return [...known, ...(props.draft?.charts ?? []).filter((c) => !ids.has(c.id))]
 })
-/** Not for everybody. The backend leaves `visibility` out where the user may not know it. */
-const limited = computed(() =>
-  charts.value.filter((c) => !isChartHidden(c) && c.visibility !== undefined && c.visibility !== 'ALL_USERS'),
-)
+const limited = computed(() => limitedCharts(charts.value))
 const hiddenCount = computed(() => charts.value.filter(isChartHidden).length)
+
+watch(
+  () => !saved.value || hiddenCount.value > 0,
+  (mayBeHidden) => emit('refusal-hint', mayBeHidden ? '原因可能来自仪表盘里你无权查看的图表。需要扩大时，请联系管理员。' : null),
+  { immediate: true },
+)
 
 async function load(): Promise<void> {
   const c = new AbortController()
@@ -69,6 +78,14 @@ onBeforeUnmount(() => {
       :closable="false"
       :title="DASHBOARD_RISK_NOTICE"
       data-test="visibility-conditions-notice"
+    />
+    <el-alert
+      v-if="hiddenCount > 0"
+      type="warning"
+      show-icon
+      :closable="false"
+      title="仪表盘里有你无权查看的图表，可能还有你看不到的联动；可见范围内的用户也能按这些联动字段切分数据。"
+      data-test="visibility-hidden-conditions-notice"
     />
     <el-alert
       v-if="!saved || limited.length > 0 || hiddenCount > 0"

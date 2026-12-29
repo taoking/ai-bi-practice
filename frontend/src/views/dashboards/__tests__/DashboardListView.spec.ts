@@ -52,7 +52,10 @@ function setUser(user: CurrentUser): void {
 async function mountList(user: CurrentUser): Promise<VueWrapper> {
   setUser(user)
   wrapper = mount(DashboardListView, {
-    global: { stubs: { VisibilityDialog: { name: 'VisibilityDialog', props: ['kind', 'resource'], template: '<div><slot name="notice" /></div>' } } },
+    global: { stubs: { VisibilityDialog: {
+      name: 'VisibilityDialog', props: ['kind', 'resource'], data: () => ({ hint: null }),
+      template: '<div><slot name="notice" :set-refusal-hint="(t) => (hint = t)" /><p data-test="refusal-hint">{{ hint }}</p></div>',
+    } } },
     attachTo: document.body,
   })
   await flushPromises()
@@ -182,6 +185,17 @@ describe('DashboardListView: visibility (#644, US-98)', () => {
     expect(dialog().exists()).toBe(false)
     expect(labels()).toEqual(['指定 1 人', '所有人'])
     expect(api.listDashboards).toHaveBeenCalledTimes(2)
+  })
+
+  it('hands on to the dialog that a refusal may come from a chart the user may not see', async () => {
+    const [first, ...others] = salesDashboard.charts
+    api.getDashboard.mockResolvedValue({ ...salesDashboard, charts: [
+      { ...first, accessible: false, name: null, chartType: null, datasetId: null }, ...others,
+    ] })
+    await mountList(currentUsers.EDITOR)
+    await button(10).trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="refusal-hint"]').text()).toContain('原因可能来自仪表盘里你无权查看的图表')
   })
 
   it('refused, or a delete refused as not visible: says so and reads the list again', async () => {

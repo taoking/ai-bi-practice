@@ -339,6 +339,26 @@ describe('saving', () => {
     expect(wrapper.emitted('saved')).toHaveLength(1)
   })
 
+  it('a refusal for want of a grant also says what the notice of the page knows about it', async () => {
+    api.updateDashboardVisibility.mockRejectedValue(refusal(403, 'DATASOURCE_NOT_GRANTED'))
+    const base = '你没有相关数据源的使用授权，不能扩大可见范围；缩小可见范围仍可保存。'
+    let setHint!: (text: string | null) => void
+    await open('DASHBOARD', currentUsers.EDITOR, {
+      notice: ({ setRefusalHint }: { setRefusalHint: typeof setHint }) => {
+        setHint = setRefusalHint
+        return h('p')
+      },
+    })
+    setHint('可能是别的图表。')
+    await choose('SPECIFIC_USERS')
+    expect(document.body.textContent).not.toContain('可能是别的图表。')
+    await click('visibility-save')
+    expect(text('visibility-not-granted')).toBe(`${base}可能是别的图表。`)
+    setHint(null)
+    await flushPromises()
+    expect(text('visibility-not-granted')).toBe(base)
+  })
+
   it('taking a report back asks first; publishing it to nobody does not', async () => {
     api.updateReportVisibility.mockResolvedValue(settingsOf('SPECIFIC_USERS', [], 4))
     await open('REPORT')
