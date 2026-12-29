@@ -782,7 +782,7 @@ describe('DashboardView: charts that not everybody may see, while editing (#664)
     await returnWithNewChart()
     expect(ui.success).toHaveBeenCalledWith('已创建图表并添加到仪表盘')
     expect(api.updateDashboard).toHaveBeenCalledTimes(1)
-    expect(notice().text()).toContain('以下图表还没有对同一批人开放，其他人打开仪表盘会看到“无权查看”')
+    expect(notice().text()).toContain('以下图表还没有对同一批人开放，不在图表可见范围里的人打开仪表盘会看到“无权查看”')
     expect(find('limited-chart-30').text()).toBe('「新图表」到图表页点“可见范围”修改')
   })
 
@@ -825,7 +825,7 @@ describe('DashboardView: charts that not everybody may see, while editing (#664)
     })
     await flushPromises()
     // There may be the same people on both lists.
-    expect(notice().text()).toContain('以下图表可能还没有对同一批人开放')
+    expect(notice().text()).toContain('以下图表可能还没有对同一批人开放，不在图表可见范围里的人打开仪表盘会看到“无权查看”')
     expect(notice().findAll('li')).toHaveLength(2)
   })
 

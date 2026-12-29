@@ -302,7 +302,7 @@ test('#664 US-98 无权图表开着联动、仪表盘没有筛选器：弹窗仍
       await waitForChartReady(dashboardCard(page, limited.id))
       await expect(notice).toHaveCount(0)
       await setVisibilityInUi(page, page, { mode: 'ALL_USERS' })
-      await expect(notice).toContainText('还没有对同一批人开放，其他人打开仪表盘会看到“无权查看”')
+      await expect(notice).toContainText('还没有对同一批人开放，不在图表可见范围里的人打开仪表盘会看到“无权查看”')
       await expect(tag(page, `limited-chart-${limited.id}`)).toHaveText(`「${limited.name}」到图表页点“可见范围”修改`)
       const saved = waitForResponse(page, 'PUT', `${DASHBOARDS}/${id}`)
       await tag(page, 'save-dashboard').click()

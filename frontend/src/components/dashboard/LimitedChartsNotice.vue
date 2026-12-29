@@ -20,7 +20,7 @@ const shown = computed(() =>
 )
 // With a list of people on both sides the page cannot tell whether they are the same.
 const title = computed(
-  () => `以下图表${forEverybody.value ? '' : '可能'}还没有对同一批人开放，其他人打开仪表盘会看到“无权查看”：`,
+  () => `以下图表${forEverybody.value ? '' : '可能'}还没有对同一批人开放，不在图表可见范围里的人打开仪表盘会看到“无权查看”：`,
 )
 
 function advice(chart: DashboardChartSummary): string {
