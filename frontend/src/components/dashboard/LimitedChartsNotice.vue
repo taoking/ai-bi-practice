@@ -16,7 +16,7 @@ const auth = useAuthStore()
 const forEverybody = computed(() => props.dashboard.visibility === 'ALL_USERS')
 /** None while nobody else may see the dashboard. */
 const shown = computed(() =>
-  forEverybody.value || props.dashboard.visibleUserCount !== 0 ? limitedCharts(props.charts) : [],
+  props.dashboard.visibleUserCount === 0 ? [] : limitedCharts(props.charts),
 )
 // With a list of people on both sides the page cannot tell whether they are the same.
 const title = computed(

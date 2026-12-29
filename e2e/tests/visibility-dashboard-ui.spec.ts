@@ -2,7 +2,7 @@
 // 收回则整页提示；所有者带着无权图表编辑；管理员在数据源面板上看到各项内容的范围。接口的权限矩阵在后端 ResourceVisibilityCoverageIT。
 import { expect, test, type Page } from '@playwright/test'
 import { Api, seedUser, type User } from '../support/api'
-import { createSyncedSampleDatasource, createTableDatasetApi, waitForChartReady, type ChartDto, type DatasetDto } from '../support/chart'
+import { addFieldToZone, createSyncedSampleDatasource, createTableDatasetApi, pickRemoteSelect, waitForChartReady, type ChartDto, type DatasetDto } from '../support/chart'
 import { amountSpec, dimension, LinkedDashboard } from '../support/crossFilter'
 import {
   browserJson, createDashboardApi, dashboardCard, DASHBOARDS, getDashboard, gridItem, readGridItem, regionFilter,
@@ -141,6 +141,7 @@ test('#644 US-98 所有者带着无权图表编辑：弹窗提示风险和受限
     await test.step('可见范围：风险和受限的图表', async () => {
       const dialog = await draftVisibility(page, page, { mode: 'SPECIFIC_USERS', add: [viewer.username] })
       await expect(dialog.locator('[data-test="visibility-conditions-notice"]')).toContainText('可见范围内的用户都能看到筛选器字段的全部取值')
+      await expect(dialog.locator('[data-test="visibility-hidden-conditions-notice"]')).toContainText('可能还有你看不到的联动')
       await expect(dialog.locator('[data-test="visibility-limited-chart"]')).toHaveText([open.name])
       await expect(dialog.locator('[data-test="visibility-hidden-charts"]')).toHaveText('另有 1 张你无权查看的图表')
       await expect(dialog).not.toContainText(secret.name)
@@ -183,6 +184,12 @@ test('#644 US-98 所有者带着无权图表编辑：弹窗提示风险和受限
       await setAccess(admin, ds.id, 'GRANTED', [])
       await share(ownerApi, 'dashboards', dashboard.id, 'SPECIFIC_USERS', [])
       await page.reload()
+      // #664: the filters are a reason, and the chart that cannot be seen may be another.
+      const dialog = await draftVisibility(page, page, { mode: 'ALL_USERS' })
+      await dialog.locator('[data-test="visibility-save"]').click()
+      await expect(dialog.locator('[data-test="visibility-not-granted"]')).toContainText('原因可能来自仪表盘里你无权查看的图表')
+      await expect(dialog).not.toContainText(secret.name)
+      await dialog.locator('[data-test="visibility-cancel"]').click()
       await tag(page, 'enter-edit').click()
       // Changed twice, `open` is out again, which needs no grant. `secret` must be out as well.
       await changeScope(true)
@@ -253,5 +260,69 @@ test('#644 US-98 编辑仪表盘时加的图表在保存前被收回：指出是
     } finally {
       await adminPage.close()
     }
+  })
+})
+
+test('#664 US-98 无权图表开着联动、仪表盘没有筛选器：弹窗仍提示可能有看不到的联动，被拒时说明原因可能来自它，不说名称；往公开的仪表盘加受限图表（选已有的、新建返回）都提示去哪里改，照常保存', async ({
+  page,
+}) => {
+  test.setTimeout(120_000)
+  await withFixture(async ({ admin, ds, dataset, owner, ownerApi, makerApi, open, secret }) => {
+    const input = (name: string) => page.locator(`input[data-test="${name}"], [data-test="${name}"] input`)
+    const { id } = await createDashboardApi(ownerApi, [
+      { chartId: open.id, x: 0, y: 0, w: 6, h: 5 },
+      { chartId: secret.id, x: 6, y: 0, w: 6, h: 5, crossFilter: { fields: [dimension(dataset, 'region')], excludedChartIds: [] } },
+    ], [])
+    await share(makerApi, 'charts', secret.id, 'SPECIFIC_USERS', [])
+    await uiLogin(page, owner.username, owner.password)
+
+    await test.step('可见范围：没有筛选器也提示；被拒时说明', async () => {
+      await setAccess(admin, ds.id, 'GRANTED', [])
+      await page.goto(`/dashboards/${id}`)
+      await expect(restricted(page, secret.id)).toBeVisible()
+      const dialog = await draftVisibility(page, page, { mode: 'ALL_USERS' })
+      await expect(dialog.locator('[data-test="visibility-hidden-conditions-notice"]')).toContainText('可能还有你看不到的联动')
+      await expect(dialog.locator('[data-test="visibility-conditions-notice"]')).toHaveCount(0)
+      await dialog.locator('[data-test="visibility-save"]').click()
+      await expect(dialog.locator('[data-test="visibility-not-granted"]')).toContainText('原因可能来自仪表盘里你无权查看的图表')
+      await expect(dialog).not.toContainText(secret.name)
+      await dialog.locator('[data-test="visibility-cancel"]').click()
+      await setAccess(admin, ds.id, 'GRANTED', [owner.id])
+    })
+
+    const limited = await createChartApi(ownerApi, 'e2e-visd-limited-', amountSpec(dataset, 'KPI', []))
+    await share(ownerApi, 'charts', limited.id, 'SPECIFIC_USERS', [])
+    const notice = tag(page, 'limited-charts-notice')
+    await test.step('还没公开：不提示；公开后提示', async () => {
+      await tag(page, 'enter-edit').click()
+      await tag(page, 'add-chart').click()
+      await input('add-chart-search').fill(limited.name)
+      await tag(page, `add-chart-btn-${limited.id}`).click()
+      await tag(page, 'add-chart-close').click()
+      await waitForChartReady(dashboardCard(page, limited.id))
+      await expect(notice).toHaveCount(0)
+      await setVisibilityInUi(page, page, { mode: 'ALL_USERS' })
+      await expect(notice).toContainText('还没有对同一批人开放，其他人打开仪表盘会看到“无权查看”')
+      await expect(tag(page, `limited-chart-${limited.id}`)).toHaveText(`「${limited.name}」到图表页点“可见范围”修改`)
+      const saved = waitForResponse(page, 'PUT', `${DASHBOARDS}/${id}`)
+      await tag(page, 'save-dashboard').click()
+      await browserJson(saved, 200)
+      await expect(tag(page, 'enter-edit')).toBeVisible()
+      await expect(notice).toHaveCount(0)
+    })
+    await test.step('新建图表返回：自动保存后提示', async () => {
+      await tag(page, 'enter-edit').click()
+      await tag(page, 'new-chart').click()
+      await pickRemoteSelect(page, 'dataset-select', dataset.name)
+      await expect(tag(page, 'editor-dataset')).toContainText(dataset.name)
+      await tag(page, 'type-KPI').click()
+      await input('chart-name-input').fill(`${limited.name}-新`)
+      await addFieldToZone(page, 'amount', 'measures')
+      const created = waitForResponse(page, 'POST', '/api/charts')
+      await page.locator('[data-test="config-panel"] [data-test="save"]').click()
+      const chart = await browserJson<ChartDto>(created, 201)
+      await expect(tag(page, `limited-chart-${chart.id}`)).toHaveText(`「${chart.name}」到图表页点“可见范围”修改`)
+      expect((await getDashboard(ownerApi, id)).layout.map((i) => i.chartId)).toContain(chart.id)
+    })
   })
 })

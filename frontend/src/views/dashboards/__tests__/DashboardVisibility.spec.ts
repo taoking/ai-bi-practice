@@ -803,6 +803,15 @@ describe('DashboardView: charts that not everybody may see, while editing (#664)
     expect(notice().exists()).toBe(false)
   })
 
+  it('a chart that has long been on the dashboard: only while editing', async () => {
+    const [first, ...others] = salesDashboard.charts
+    api.getDashboard.mockResolvedValue({ ...salesDashboard, charts: [{ ...first, visibility: 'SPECIFIC_USERS' }, ...others] })
+    await mountView()
+    expect(notice().exists()).toBe(false)
+    await click('enter-edit')
+    expect(find('limited-chart-7').exists()).toBe(true)
+  })
+
   it('nobody else may see the dashboard: nothing is said until that changes', async () => {
     const mine: Dashboard = { ...salesDashboard, visibility: 'SPECIFIC_USERS', visibleUserCount: 0 }
     api.getDashboard.mockResolvedValue(mine)
