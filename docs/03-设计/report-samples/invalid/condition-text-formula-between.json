@@ -1,0 +1,99 @@
+{
+  "description": "公式的结果是文字，不能用“介于”",
+  "availableFrom": 6,
+  "requires": [
+    "CONDITION",
+    "FORMULA"
+  ],
+  "expect": {
+    "reason": "CONDITION_OPERATOR_NOT_ALLOWED",
+    "cellId": "c-b2",
+    "path": "cells[4].conditions[0].operator"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 2,
+    "columnCount": 3,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-06-01",
+              "2026-06-30"
+            ]
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "内容"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "conditions": [
+          {
+            "operator": "BETWEEN",
+            "values": [
+              1,
+              2
+            ],
+            "style": {
+              "bold": true
+            }
+          }
+        ],
+        "content": {
+          "type": "FORMULA",
+          "expression": "IF({c-c2} > 0, \"盈\", \"亏\")"
+        }
+      }
+    ]
+  }
+}

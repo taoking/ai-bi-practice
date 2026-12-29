@@ -196,6 +196,22 @@ export const REPORT_INVALID_REASON_ADVICE: Readonly<Record<ReportInvalidReason, 
     label: '重复的表头行不能用',
     advice: '这几行里有会向下展开的行，或有合并格一部分在外面。换成上面固定的几行，或拆分合并格。',
   },
+  TOO_MANY_CONDITIONS: {
+    label: '条件格式太多',
+    advice: '一个格子最多 5 条条件，整份报表最多 500 条，请删掉多余的条件。',
+  },
+  CONDITION_NOT_ALLOWED: {
+    label: '这种格子不能设条件格式',
+    advice: '只有数字格和文字格能设条件格式，日期、日期时间和“是 / 否”的格子不能，请删掉这个格子的条件。',
+  },
+  CONDITION_OPERATOR_NOT_ALLOWED: {
+    label: '条件的比较方式与格子类型不符',
+    advice: '数字格不能用「包含」「不包含」；文字格只能用「等于」「不等于」「包含」「不包含」「为空」「不为空」。请改选比较方式。',
+  },
+  CONDITION_VALUE_INVALID: {
+    label: '条件值不对',
+    advice: '「介于」要填 2 个值且前一个不能大于后一个，「为空」「不为空」不填值，其余填 1 个。数字格填数字，最多 8 位小数，带小数的最多 15 位有效数字；文字格填文字，不能留空，要找空的格子请用「为空」。',
+  },
 }
 
 export const REPORT_DATA_INVALID_REASON_ADVICE: Readonly<

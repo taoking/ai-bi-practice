@@ -34,19 +34,24 @@ public final class Templates {
     static final JsonMapper JSON = JsonMapper.builder().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
     private static final Path SAMPLES = Path.of("..", "docs", "03-设计", "report-samples");
 
-    private static final int SPRINT = 4;
+    private static final int SPRINT = 6;
+    /** Without {@code CONDITION}, which #670 adds: until then a template with conditions is refused. */
     private static final Set<Feature> IMPLEMENTED = EnumSet.of(Feature.LINKS, Feature.FORMULA, Feature.PAGE, Feature.STYLE);
 
     private Templates() {
     }
 
     /** What a sample may name in {@code requires}. */
-    public enum Feature { LINKS, FORMULA, PAGE, STYLE }
+    public enum Feature { LINKS, FORMULA, PAGE, STYLE, CONDITION }
 
     public record Sample(String name, int availableFrom, Set<Feature> requires, JsonNode expect, ObjectNode template) {
 
+        boolean isAvailable() {
+            return availableFrom <= SPRINT;
+        }
+
         boolean isImplemented() {
-            return availableFrom <= SPRINT && IMPLEMENTED.containsAll(requires);
+            return isAvailable() && IMPLEMENTED.containsAll(requires);
         }
 
         @Override

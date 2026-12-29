@@ -29,6 +29,26 @@ public final class ApiOperations {
             "GET /v3/api-docs", "springdoc, a test dependency: not in production",
             "GET /v3/api-docs.yaml", "springdoc, a test dependency: not in production");
 
+    /**
+     * An operation of the contract without an endpoint yet.
+     *
+     * @param datasourceAccess   {@code x-datasource-access} in openapi.yaml
+     * @param resourceVisibility {@code x-resource-visibility} in openapi.yaml
+     * @param issue              the one that adds the endpoint
+     */
+    public record NotYet(String datasourceAccess, String resourceVisibility, String issue) {
+    }
+
+    /**
+     * Compared with the contract like the decisions of the tests (架构 §2.15.17). The issue that adds the endpoint moves
+     * it from here to the decisions of both; {@code DatasourceAccessCoverageIT} fails until it does. The last one also
+     * brings back the assertion that this is empty.
+     */
+    public static final Map<String, NotYet> NOT_YET = Map.of(
+            "POST /api/reports/preview/sql", new NotYet("REQUIRED", "NONE", "R-57 (#673)"),
+            "POST /api/reports/{id}/sql", new NotYet("REQUIRED", "REQUIRED", "R-57 (#673)"),
+            "POST /api/reports/template-import", new NotYet("NONE", "NONE", "R-60 (#677)"));
+
     /** Maven runs tests with backend/ as the working directory. */
     private static final Path CONTRACT = Path.of("..", "docs", "03-设计", "openapi.yaml");
 

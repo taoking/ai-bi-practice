@@ -152,6 +152,7 @@ class ErrorHandlingIT {
                 .POST(HttpRequest.BodyPublishers.ofString("name=x")));
 
         assertErrorBody(reply, 415, "UNSUPPORTED_MEDIA_TYPE");
+        assertThat(reply.json().get("message").asString()).isEqualTo("不支持请求的 Content-Type");
     }
 
     // ---- 400 ----------------------------------------------------------------------------------

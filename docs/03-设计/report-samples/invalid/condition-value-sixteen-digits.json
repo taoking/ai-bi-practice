@@ -1,0 +1,89 @@
+{
+  "description": "带小数的条件值最多 15 位有效数字，再多浏览器读进来会改变它",
+  "availableFrom": 6,
+  "requires": [
+    "CONDITION"
+  ],
+  "expect": {
+    "reason": "CONDITION_VALUE_INVALID",
+    "cellId": "c-b2",
+    "path": "cells[3].conditions[0].values[1]"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 2,
+    "columnCount": 2,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-06-01",
+              "2026-06-30"
+            ]
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "内容"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "conditions": [
+          {
+            "operator": "BETWEEN",
+            "values": [
+              0,
+              12345678901234.56
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          }
+        ],
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

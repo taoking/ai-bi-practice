@@ -445,7 +445,10 @@ test.describe('报表 Sprint 3：公式和来源关联的反例 (#594)', () => {
         expect(await (await f.api.get(`/api/reports?q=${name}`)).json(), 'not saved').toMatchObject({ total: 0 })
       }
       const listed = Object.values(MISTAKES).flat().sort()
-      expect(listed, 'every refused sample for links and formulas is in MISTAKES, once').toEqual(refusedSamples('LINKS', 'FORMULA'))
+      // Conditional formats on formula cells are about the condition, not the formula: #679 covers them.
+      const conditions = refusedSamples('CONDITION')
+      expect(listed, 'every refused sample for links and formulas is in MISTAKES, once')
+        .toEqual(refusedSamples('LINKS', 'FORMULA').filter((name) => !conditions.includes(name)))
       for (const [section, samples] of Object.entries(MISTAKES)) {
         for (const name of samples) {
           await test.step(`${section}：${name}`, async () => {

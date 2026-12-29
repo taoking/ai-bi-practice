@@ -1,0 +1,95 @@
+{
+  "description": "公式的结果是布尔，不能有条件。第 9 步算出公式的类型以后才能判断",
+  "availableFrom": 6,
+  "requires": [
+    "CONDITION",
+    "FORMULA"
+  ],
+  "expect": {
+    "reason": "CONDITION_NOT_ALLOWED",
+    "cellId": "c-b2",
+    "path": "cells[4].conditions"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 2,
+    "columnCount": 3,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-06-01",
+              "2026-06-30"
+            ]
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "内容"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "conditions": [
+          {
+            "operator": "IS_EMPTY",
+            "style": {
+              "bold": true
+            }
+          }
+        ],
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-c2} > 100"
+        }
+      }
+    ]
+  }
+}

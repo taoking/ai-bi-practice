@@ -1,0 +1,188 @@
+{
+  "description": "交叉表：每一份按自己的值判断，同一格的不同份颜色不同；合并格也能有条件，不影响查询条数和行列数",
+  "availableFrom": 6,
+  "requires": [
+    "CONDITION"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "A2": null,
+      "B2": null,
+      "A3": null,
+      "B3": "A3"
+    },
+    "upParents": {
+      "A1": null,
+      "A2": null,
+      "B2": null,
+      "A3": null,
+      "B3": "B2"
+    },
+    "queryCount": 1,
+    "rowCount": 7,
+    "columnCount": 3,
+    "conditionStyles": [
+      {
+        "at": {},
+        "cells": {
+          "A1": {
+            "backgroundColor": "#FFEB9C"
+          }
+        }
+      },
+      {
+        "at": {
+          "A3": "华东",
+          "B2": "2026-01-01"
+        },
+        "cells": {
+          "B3": {
+            "backgroundColor": "#C6EFCE"
+          }
+        }
+      },
+      {
+        "at": {
+          "A3": "华东",
+          "B2": "2026-04-01"
+        },
+        "cells": {
+          "B3": {
+            "backgroundColor": "#C6EFCE"
+          }
+        }
+      },
+      {
+        "at": {
+          "A3": "华中",
+          "B2": "2026-01-01"
+        },
+        "cells": {
+          "B3": {
+            "color": "#C00000"
+          }
+        }
+      },
+      {
+        "at": {
+          "A3": "华中",
+          "B2": "2026-04-01"
+        },
+        "cells": {
+          "B3": {}
+        }
+      }
+    ]
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 3,
+    "columnCount": 2,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-01-01",
+              "2026-06-30"
+            ]
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "columnSpan": 2,
+        "conditions": [
+          {
+            "operator": "CONTAINS",
+            "values": [
+              "季度"
+            ],
+            "style": {
+              "backgroundColor": "#FFEB9C"
+            }
+          }
+        ],
+        "content": {
+          "type": "TEXT",
+          "text": "上半年各区域分季度销售额"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "expand": "RIGHT",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 102,
+          "timeGrain": "QUARTER",
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b3",
+        "row": 3,
+        "column": 2,
+        "conditions": [
+          {
+            "operator": "GTE",
+            "values": [
+              254566.1
+            ],
+            "style": {
+              "backgroundColor": "#C6EFCE"
+            }
+          },
+          {
+            "operator": "LT",
+            "values": [
+              150000
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          }
+        ],
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

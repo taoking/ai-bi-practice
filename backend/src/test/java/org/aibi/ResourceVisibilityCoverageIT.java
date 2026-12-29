@@ -310,6 +310,9 @@ class ResourceVisibilityCoverageIT {
         for (Checked checked : Checked.values()) {
             decisions.put(checked.endpoint, checked.visibility.name());
         }
+        ApiOperations.NOT_YET.forEach((endpoint, notYet) -> assertThat(
+                decisions.put(endpoint, notYet.resourceVisibility()))
+                .as(endpoint + " is decided and in NOT_YET").isNull());
         Map<String, Object> annotated = new LinkedHashMap<>();
         contract.forEach((endpoint, operation) -> annotated.put(endpoint, operation.get("x-resource-visibility")));
 

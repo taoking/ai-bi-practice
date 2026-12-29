@@ -1,0 +1,435 @@
+{
+  "description": "数字格的九种比较，每种都有满足和不满足的：边界值算满足（大于等于、小于等于、介于）；空值只满足“为空”，数字 0 不是空；第一条满足的生效，没写的效果保留格子原来的样式",
+  "availableFrom": 6,
+  "requires": [
+    "LINKS",
+    "CONDITION"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "B1": null,
+      "C1": null,
+      "A2": null,
+      "B2": "A2",
+      "C2": "A2",
+      "A3": null,
+      "B3": null,
+      "C3": null,
+      "A4": null,
+      "B4": null,
+      "C4": null
+    },
+    "queryCount": 3,
+    "rowCount": 8,
+    "columnCount": 3,
+    "conditionStyles": [
+      {
+        "at": {
+          "A2": "华东"
+        },
+        "cells": {
+          "B2": {
+            "color": "#1F4E79",
+            "backgroundColor": "#C6EFCE",
+            "bold": true
+          },
+          "C2": {
+            "backgroundColor": "#C6EFCE"
+          }
+        }
+      },
+      {
+        "at": {
+          "A2": "华中"
+        },
+        "cells": {
+          "B2": {
+            "color": "#9C5700"
+          },
+          "C2": {
+            "color": "#C00000"
+          }
+        }
+      },
+      {
+        "at": {
+          "A2": "华北"
+        },
+        "cells": {
+          "B2": {
+            "color": "#9C5700"
+          },
+          "C2": {
+            "backgroundColor": "#C6EFCE"
+          }
+        }
+      },
+      {
+        "at": {
+          "A2": "华南"
+        },
+        "cells": {
+          "B2": {
+            "color": "#1F4E79"
+          },
+          "C2": {
+            "bold": true
+          }
+        }
+      },
+      {
+        "at": {
+          "A2": "西部"
+        },
+        "cells": {
+          "B2": {
+            "color": "#C00000"
+          },
+          "C2": {
+            "color": "#C00000"
+          }
+        }
+      },
+      {
+        "at": {},
+        "cells": {
+          "B3": {},
+          "C3": {
+            "bold": true
+          },
+          "B4": {
+            "backgroundColor": "#FFEB9C"
+          },
+          "C4": {
+            "bold": true
+          }
+        }
+      }
+    ],
+    "_note": "第 4 行的来源没有数据：B4 的合计是空值，C4 的计数是 0"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 4,
+    "columnCount": 3,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-06-01",
+              "2026-06-30"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "s2",
+        "name": "没有数据的月份",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2030-01-01",
+              "2030-01-31"
+            ]
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "销售额"
+        }
+      },
+      {
+        "id": "c-c1",
+        "row": 1,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "订单数"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "style": {
+          "numberFormat": {
+            "type": "INTEGER"
+          },
+          "color": "#1F4E79"
+        },
+        "conditions": [
+          {
+            "operator": "GTE",
+            "values": [
+              103974.7
+            ],
+            "style": {
+              "backgroundColor": "#C6EFCE",
+              "bold": true
+            }
+          },
+          {
+            "operator": "BETWEEN",
+            "values": [
+              51948.1,
+              66871.6
+            ],
+            "style": {
+              "color": "#9C5700"
+            }
+          },
+          {
+            "operator": "LT",
+            "values": [
+              51948.1
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          }
+        ],
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "conditions": [
+          {
+            "operator": "GT",
+            "values": [
+              96
+            ],
+            "style": {
+              "backgroundColor": "#C6EFCE"
+            }
+          },
+          {
+            "operator": "LTE",
+            "values": [
+              65
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "EQ",
+            "values": [
+              96
+            ],
+            "style": {
+              "bold": true
+            }
+          },
+          {
+            "operator": "NE",
+            "values": [
+              96
+            ],
+            "style": {
+              "color": "#9C5700"
+            }
+          }
+        ],
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 101,
+          "aggregation": "COUNT"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "合计"
+        }
+      },
+      {
+        "id": "c-b3",
+        "row": 3,
+        "column": 2,
+        "conditions": [
+          {
+            "operator": "NE",
+            "values": [
+              333891.7
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          }
+        ],
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "conditions": [
+          {
+            "operator": "EQ",
+            "values": [
+              96
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "NE",
+            "values": [
+              442
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "NE",
+            "values": [
+              96
+            ],
+            "style": {
+              "bold": true
+            }
+          }
+        ],
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 101,
+          "aggregation": "COUNT"
+        }
+      },
+      {
+        "id": "c-a4",
+        "row": 4,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "没有数据"
+        }
+      },
+      {
+        "id": "c-b4",
+        "row": 4,
+        "column": 2,
+        "conditions": [
+          {
+            "operator": "IS_NOT_EMPTY",
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "NE",
+            "values": [
+              1
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "LTE",
+            "values": [
+              0
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "IS_EMPTY",
+            "style": {
+              "backgroundColor": "#FFEB9C"
+            }
+          }
+        ],
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s2",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-c4",
+        "row": 4,
+        "column": 3,
+        "conditions": [
+          {
+            "operator": "IS_EMPTY",
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "IS_NOT_EMPTY",
+            "style": {
+              "bold": true
+            }
+          }
+        ],
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s2",
+          "fieldId": 101,
+          "aggregation": "COUNT"
+        }
+      }
+    ]
+  }
+}

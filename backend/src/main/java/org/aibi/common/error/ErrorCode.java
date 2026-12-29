@@ -3,7 +3,7 @@ package org.aibi.common.error;
 import org.springframework.http.HttpStatus;
 
 /**
- * The 39 error codes of PRD §2.4, one-to-one with {@code ErrorCode} in {@code docs/03-设计/openapi.yaml}.
+ * The 41 error codes of PRD §2.4, one-to-one with {@code ErrorCode} in {@code docs/03-设计/openapi.yaml}.
  *
  * <p>Codes follow the contract: never rename one or change its HTTP status. {@code ErrorCodeContractTest}
  * compares this enum with the contract.
@@ -27,7 +27,7 @@ public enum ErrorCode {
     DUPLICATE_NAME(HttpStatus.CONFLICT, "名称已存在"),
     LAST_ADMIN(HttpStatus.CONFLICT, "操作会导致系统没有可用的管理员"),
     PAYLOAD_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "请求体超过大小上限"),
-    UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "请求的 Content-Type 必须是 application/json"),
+    UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "不支持请求的 Content-Type"),
     DATASOURCE_CONNECTION_FAILED(HttpStatus.UNPROCESSABLE_CONTENT, "无法连接到数据源"),
     DATASOURCE_SUPERUSER_FORBIDDEN(HttpStatus.UNPROCESSABLE_CONTENT, "数据源账号是超级用户或拥有同等权限，不能保存"),
     DATASOURCE_WRITE_RISK_UNACKNOWLEDGED(HttpStatus.UNPROCESSABLE_CONTENT, "数据源账号有写权限或无法判定，请确认风险后再保存"),
@@ -37,6 +37,7 @@ public enum ErrorCode {
     REPORT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "报表模板有错误"),
     REPORT_DATA_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "报表需要所有者处理"),
     REPORT_TOO_LARGE(HttpStatus.UNPROCESSABLE_CONTENT, "数据太多，请缩小参数范围"),
+    REPORT_IMPORT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "这个 Excel 文件不能当表样用"),
     SQL_PARSE_ERROR(HttpStatus.UNPROCESSABLE_CONTENT, "SQL 解析失败"),
     SQL_NOT_ALLOWED(HttpStatus.UNPROCESSABLE_CONTENT, "只允许单条只读 SELECT 语句"),
     DATASET_FIELD_IN_USE(HttpStatus.UNPROCESSABLE_CONTENT, "修改会删掉正在被引用的字段"),
@@ -44,6 +45,7 @@ public enum ErrorCode {
     DATASOURCE_UNAVAILABLE(HttpStatus.BAD_GATEWAY, "无法连接数据源"),
     QUERY_FAILED(HttpStatus.BAD_GATEWAY, "数据源执行查询出错"),
     QUERY_BUSY(HttpStatus.SERVICE_UNAVAILABLE, "数据源繁忙，请稍后再试"),
+    IMPORT_BUSY(HttpStatus.SERVICE_UNAVAILABLE, "正在处理的文件太多，请稍后再试"),
     QUERY_TIMEOUT(HttpStatus.GATEWAY_TIMEOUT, "查询超时，已取消"),
     CREDENTIAL_DECRYPT_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "数据源密码无法解密，请检查加密密钥配置，或重新填写该数据源的密码"),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误"),

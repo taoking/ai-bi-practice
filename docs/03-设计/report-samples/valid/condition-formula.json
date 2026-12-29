@@ -1,0 +1,197 @@
+{
+  "description": "公式格：结果是数字的按舍入到 8 位小数的值比较（百分比按原始小数），结果是文字的按文字比较",
+  "availableFrom": 6,
+  "requires": [
+    "CONDITION",
+    "FORMULA"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "B1": null,
+      "C1": null,
+      "D1": null,
+      "A2": null,
+      "B2": "A2",
+      "C2": "A2",
+      "D2": "A2"
+    },
+    "queryCount": 1,
+    "rowCount": 6,
+    "columnCount": 4,
+    "conditionStyles": [
+      {
+        "at": {
+          "A2": "华东"
+        },
+        "cells": {
+          "C2": {
+            "backgroundColor": "#C6EFCE"
+          },
+          "D2": {
+            "bold": true
+          }
+        }
+      },
+      {
+        "at": {
+          "A2": "西部"
+        },
+        "cells": {
+          "C2": {
+            "color": "#C00000"
+          },
+          "D2": {}
+        }
+      },
+      {
+        "at": {
+          "A2": "华南"
+        },
+        "cells": {
+          "C2": {},
+          "D2": {}
+        }
+      }
+    ],
+    "_note": "华东的占比是 103974.7 ÷ 333891.7，舍入后正好是 0.31140247"
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 2,
+    "columnCount": 4,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-06-01",
+              "2026-06-30"
+            ]
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "销售额"
+        }
+      },
+      {
+        "id": "c-c1",
+        "row": 1,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "占比"
+        }
+      },
+      {
+        "id": "c-d1",
+        "row": 1,
+        "column": 4,
+        "content": {
+          "type": "TEXT",
+          "text": "评价"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "style": {
+          "numberFormat": {
+            "type": "PERCENT",
+            "decimals": 1
+          }
+        },
+        "conditions": [
+          {
+            "operator": "EQ",
+            "values": [
+              0.31140247
+            ],
+            "style": {
+              "backgroundColor": "#C6EFCE"
+            }
+          },
+          {
+            "operator": "LT",
+            "values": [
+              0.15
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          }
+        ],
+        "content": {
+          "type": "FORMULA",
+          "expression": "{c-b2} / SUM({c-b2}, ALL)"
+        }
+      },
+      {
+        "id": "c-d2",
+        "row": 2,
+        "column": 4,
+        "conditions": [
+          {
+            "operator": "EQ",
+            "values": [
+              "达标"
+            ],
+            "style": {
+              "bold": true
+            }
+          }
+        ],
+        "content": {
+          "type": "FORMULA",
+          "expression": "IF({c-b2} > 100000, \"达标\", \"未达标\")"
+        }
+      }
+    ]
+  }
+}

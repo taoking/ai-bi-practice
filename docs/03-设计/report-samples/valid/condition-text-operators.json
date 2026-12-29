@@ -1,0 +1,268 @@
+{
+  "description": "文字格的六种条件：逐字比较、区分大小写，空字符串只满足“为空”，只有空格的不算空。规范化：颜色转大写，没有值的不写 `values`，没有条件的不写 `conditions`",
+  "availableFrom": 6,
+  "requires": [
+    "CONDITION"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "B1": null,
+      "A2": null,
+      "B2": null,
+      "A3": null,
+      "B3": null,
+      "A4": null,
+      "B4": null,
+      "A5": null
+    },
+    "queryCount": 0,
+    "rowCount": 5,
+    "columnCount": 2,
+    "conditions": {
+      "A1": [
+        {
+          "operator": "EQ",
+          "values": [
+            "缺货"
+          ],
+          "style": {
+            "backgroundColor": "#FFEB9C",
+            "bold": true
+          }
+        }
+      ],
+      "A3": [
+        {
+          "operator": "IS_EMPTY",
+          "style": {
+            "backgroundColor": "#EEEEEE"
+          }
+        }
+      ],
+      "A5": null
+    },
+    "conditionStyles": [
+      {
+        "at": {},
+        "cells": {
+          "A1": {
+            "backgroundColor": "#FFEB9C",
+            "bold": true
+          },
+          "B1": {},
+          "A2": {
+            "color": "#C00000"
+          },
+          "B2": {},
+          "A3": {
+            "backgroundColor": "#EEEEEE"
+          },
+          "B3": {
+            "color": "#C00000"
+          },
+          "A4": {
+            "color": "#C00000"
+          },
+          "B4": {},
+          "A5": {}
+        }
+      }
+    ]
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 5,
+    "columnCount": 2,
+    "sources": [],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "conditions": [
+          {
+            "operator": "EQ",
+            "values": [
+              "缺货"
+            ],
+            "style": {
+              "backgroundColor": "#ffeb9c",
+              "bold": true
+            }
+          }
+        ],
+        "content": {
+          "type": "TEXT",
+          "text": "缺货"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "conditions": [
+          {
+            "operator": "EQ",
+            "values": [
+              "缺货"
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          }
+        ],
+        "content": {
+          "type": "TEXT",
+          "text": "缺货 "
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "conditions": [
+          {
+            "operator": "CONTAINS",
+            "values": [
+              "East"
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          }
+        ],
+        "content": {
+          "type": "TEXT",
+          "text": "East 缺货"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "conditions": [
+          {
+            "operator": "CONTAINS",
+            "values": [
+              "east"
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          }
+        ],
+        "content": {
+          "type": "TEXT",
+          "text": "East 缺货"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "conditions": [
+          {
+            "operator": "IS_EMPTY",
+            "values": [],
+            "style": {
+              "backgroundColor": "#eeeeee"
+            }
+          }
+        ],
+        "content": {
+          "type": "TEXT",
+          "text": ""
+        }
+      },
+      {
+        "id": "c-b3",
+        "row": 3,
+        "column": 2,
+        "conditions": [
+          {
+            "operator": "IS_EMPTY",
+            "style": {
+              "bold": true
+            }
+          },
+          {
+            "operator": "IS_NOT_EMPTY",
+            "style": {
+              "color": "#C00000"
+            }
+          }
+        ],
+        "content": {
+          "type": "TEXT",
+          "text": " "
+        }
+      },
+      {
+        "id": "c-a4",
+        "row": 4,
+        "column": 1,
+        "conditions": [
+          {
+            "operator": "NOT_CONTAINS",
+            "values": [
+              "缺"
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          }
+        ],
+        "content": {
+          "type": "TEXT",
+          "text": "有货"
+        }
+      },
+      {
+        "id": "c-b4",
+        "row": 4,
+        "column": 2,
+        "conditions": [
+          {
+            "operator": "NE",
+            "values": [
+              "缺货"
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "NOT_CONTAINS",
+            "values": [
+              "缺"
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "IS_NOT_EMPTY",
+            "style": {
+              "bold": true
+            }
+          }
+        ],
+        "content": {
+          "type": "TEXT",
+          "text": ""
+        }
+      },
+      {
+        "id": "c-a5",
+        "row": 5,
+        "column": 1,
+        "conditions": [],
+        "content": {
+          "type": "TEXT",
+          "text": "没有条件"
+        }
+      }
+    ]
+  }
+}

@@ -35,6 +35,7 @@ describe('api/types aliases', () => {
     expectTypeOf<
       'REPORT_NOT_PUBLISHED' | 'REPORT_INVALID' | 'REPORT_DATA_INVALID' | 'REPORT_TOO_LARGE'
     >().toExtend<ErrorCode>()
+    expectTypeOf<'REPORT_IMPORT_INVALID' | 'IMPORT_BUSY'>().toExtend<ErrorCode>()
   })
 
   it('narrow report cell contents by their type', () => {
