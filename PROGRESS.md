@@ -26,13 +26,13 @@
    - **接手从这里开始**：
      1. 派 `architect` 补估 Sprint 6：契约单、前三项的拆单、模块和依赖，重估 R-50，写 `docs/05-迭代/v2.0-Sprint-6.md`，评审通过后建 issue。整体评审起点提交在写计划时记下。
      2. R-50、R-51 要覆盖按人可见范围设计 §9，特别是退回 v1.4 会重新公开受限的图表和仪表盘。
-     3. 改契约的单，建议作者本机跑一次 `oasdiff`（Sprint 5 复盘）。
+     3. 改契约的单，建议作者本机跑一次 `oasdiff`（Sprint 5 复盘）。覆盖测试的 `NOT_YET` 现在必须为空（#642），先合契约、后写实现时，得先重定占位办法，否则 `noEndpointIsMissing` 会失败。
    - 会话工作目录 `.claude/worktrees/feat-636` 在本 PR 合并后可以移除。
    - **后续 G3**：子单全部合并，整体评审的必须项均解决并复审通过，全量 E2E 零失败，由统筹者代通过并继续。条件不满足或范围变更时询问产品负责人，发版仍由产品负责人决定（[关口记录](docs/07-工作流/关口记录.md)）。
    - 用 Codex 统筹时，`scripts/context_size.py` 仅读取 Claude Code 会话，无法测出本会话用量。
    - 报表优先保证功能，只有极端模板慢时另开 issue，不挡功能单。
    - **上游交代的事写在各 issue 的评论里，派活时要求 agent 读评论**。
-   - Sprint 2 代做的 12 项决策见 [Sprint 2 计划](docs/05-迭代/v2.0-Sprint-2.md) §5.1，等产品负责人过目（Sprint 3 的 10 项已同意）。
+   - 等产品负责人过目的代做决定：[Sprint 2](docs/05-迭代/v2.0-Sprint-2.md) §5.1 的 12 项、[Sprint 4](docs/05-迭代/v2.0-Sprint-4.md) §9 的 9 项、[Sprint 5](docs/05-迭代/v2.0-Sprint-5.md) §5.4 的 8 项（Sprint 3 的 10 项已同意）。
    - 续用 reviewer 时，它的 worktree 要留到 PR 合并后再清，否则续用不了。
    - 本机演示环境的 `.env` 已加 `BI_TIME_ZONE=Asia/Shanghai`（#582 起 Compose 必填），`docker compose config -q` 通过，未启动演示环境。
    - worktree `.claude/worktrees/feat-560` 是 2026-12-26 那个会话的工作目录，PR #581 已合并，会话结束后可以移除。
@@ -45,7 +45,7 @@
 2. 派活和合并时注意：
    - 合并前除了 CI 和评审，也看一遍 PR 上 Codex 的自动评审意见（#519 就是漏处理的）。
    - 派活时写明：清理测试环境只用 `npm run env:down`；直接执行 `docker compose … down` 会被 settings 拒绝（#498）。
-3. **#449**（Jackson）：等带 3.1.10 的 Spring Boot 4.1.x。2026-12-28 为 Sprint 4 G3 核对 [Maven Central 版本表](https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-dependencies/maven-metadata.xml)，4.1.x 最新稳定版仍是 [4.1.4（自带 3.1.9）](https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-dependencies/4.1.4/spring-boot-dependencies-4.1.4.pom)，后续 G3 / 发布前再查。
+3. **#449**（Jackson）：等带 3.1.10 的 Spring Boot 4.1.x。2026-12-29 为 Sprint 5 G3 核对 [Maven Central 版本表](https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-dependencies/maven-metadata.xml)，4.1.x 最新稳定版仍是 [4.1.4（自带 3.1.9）](https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-dependencies/4.1.4/spring-boot-dependencies-4.1.4.pom)，后续 G3 / 发布前再查。
 4. 顺带小事：`DashboardVisibilityNotice.vue` 的“可见范围内的用户也能按这些联动字段切分数据”偏宽，实际只有同时能看到那张图的人才行（Sprint 5 收口复审，下次改它时做）；`QueryExecutorAlignmentTest` 的超时用例第一行加一次预热（`new FakeSources(PG, Role.EDITOR, TABLE, TABLE, TABLE).run();`），防机器很忙时偶发失败（PR #598 复审，下次改它时做）；报表随机测试：`RandomFormulas.realTotal` 注明“一份都没有时 `SUM` 为空”默认次数碰不到、要 `-Dreport.exhaustive=6` 才测得到，失败信息带上种子和模板，`requireSame` 在份数相同时会写成“has 105 copies instead of 105”，措辞要改（PR #607 评审，下次改它时做）；`ci.yml` 的 `e2e` 依赖缓存处补一句为什么没命中时不会写坏缓存（PR #506 评审，下次改 `ci.yml` 时做）；测试支持类 `DatasourcePoolCleanup` 的注释补一句，类结束时还在跑的元数据同步会被关池中断、日志有一条 `metadata.sync failed`（PR #510 评审，下次改它时做）；新建 SQL 数据集页的下拉框固定写“没有数据源”，改成和其他页一样区分搜索无结果和加载失败（PR #523 评审，只限管理员的页面，下次改它时做）；`query/sql/ast/Select.java` 无 `GROUP BY` 时 `numbered` 排除 `DenseRank`/`LongTextCount` 自身防 AST 误拼嵌套窗口函数（PR #542 评审，下次改 `query/sql/ast` 时做）。
 5. 带进度的 PR 的评审发生在提交之后，评审行容易漏记，合并后按 GitHub 评审记录补到调度日志。
 6. 派后端单时，按包过滤单测写 `-Dtest='org/aibi/<模块>/**/*Test,!*IT'`，原因见 `backend-dev.md`。
