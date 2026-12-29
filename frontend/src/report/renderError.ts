@@ -54,6 +54,7 @@ const TOO_LARGE_LABELS: Readonly<Record<ReportTooLargeDetails['limit'], (max: nu
   RESULT_COLUMNS: (max) => `报表结果列数超过上限（最多 ${max} 列）`,
   RESULT_TEXT_LENGTH: (max) => `插入参数的文字和结果是文字的公式合计过长（最多 ${max} 个字符）`,
   CELL_TEXT_LENGTH: (max) => `单格文字长度超过 Excel 上限（最多 ${max} 个字符）`,
+  SQL_TEXT_LENGTH: (max) => `SQL 和参数的总长度超过上限（最多 ${max} 个字符）`,
 }
 
 function extractProblems(details: unknown): ReportProblem[] | undefined {

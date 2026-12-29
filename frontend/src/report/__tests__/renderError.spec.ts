@@ -168,6 +168,15 @@ describe('classifyReportError (架构 §3.7, openapi.yaml `renderReport`)', () =
     )
     expect(resultTextLength?.limitDetail).toBe('插入参数的文字和结果是文字的公式合计过长（最多 10000000 个字符）')
 
+    const sqlTextLength = classifyReportError(
+      new ApiError(422, {
+        code: 'REPORT_TOO_LARGE',
+        message: 'SQL 太长',
+        details: { limit: 'SQL_TEXT_LENGTH', max: 1000000 },
+      }),
+    )
+    expect(sqlTextLength?.limitDetail).toBe('SQL 和参数的总长度超过上限（最多 1000000 个字符）')
+
     const redacted = classifyReportError(
       new ApiError(422, { code: 'REPORT_TOO_LARGE', message: '数据太多，请缩小参数范围' }),
     )

@@ -284,6 +284,14 @@ it('includes the style samples among editable templates (#612)', () => {
   expect(sampleNames(true)).toEqual(expect.arrayContaining(['style-fonts-fill-borders', 'style-crosstab-every-copy']))
 })
 
+// TODO(#671): add CONDITION to EDITABLE_FEATURES once the designer can edit conditional formats.
+it.each(sampleNames(false))('opens sample %s read-only, naming the conditional formats (#669)', (name) => {
+  const { supported, reasons } = inspectTemplateCompatibility(sampleTemplate(name))
+  expect(supported).toBe(false)
+  expect(reasons.length).toBeGreaterThan(0)
+  for (const reason of reasons) expect(reason).toMatch(/^格子 #\d+包含未识别字段：conditions$/)
+})
+
 describe('page settings (#611)', () => {
   const withPage = (page: unknown) => ({ ...makeT1Template(), page })
 

@@ -53,7 +53,7 @@ describe('report/problemAdvice.ts parity with openapi.yaml', () => {
 
   it('provides Chinese label and actionable advice for every ReportInvalidReason in openapi.yaml', () => {
     const contractReasons = parseReportInvalidReasonsFromOpenApi()
-    expect(contractReasons.length).toBeGreaterThanOrEqual(44)
+    expect(contractReasons.length).toBeGreaterThanOrEqual(48)
 
     const mappedReasons = Object.keys(REPORT_INVALID_REASON_ADVICE).sort()
     expect(mappedReasons).toEqual([...contractReasons].sort())

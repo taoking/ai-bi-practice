@@ -1066,7 +1066,7 @@ export interface paths {
         /**
          * 新建报表
          * @description 新建的报表 `visibility` 固定为 `UNPUBLISHED`，请求里带了也忽略。没有写完的模板存不了：保存前按 `ReportTemplate` 的规则检查；没有来源、没有格子的空模板可以存。
-         *     顺序：400 → 403 角色 → 422（`ReportTemplate` 第 1～3 步）→ 403 `DATASOURCE_NOT_GRANTED`（模板涉及的数据集）→ 422（第 4～7 步）。没有授权的人借报错试不出字段。
+         *     顺序：400 → 403 角色 → 422（`ReportTemplate` 第 1～3 步）→ 403 `DATASOURCE_NOT_GRANTED`（模板涉及的数据集）→ 422（第 4～10 步）。没有授权的人借报错试不出字段。
          */
         post: operations["createReport"];
         delete?: never;
@@ -1087,9 +1087,87 @@ export interface paths {
         /**
          * 预览未保存的报表
          * @description 对请求里的模板与参数值取数并展开（设计页用），不保存。POST 是因为模板和参数放在请求体里；它不产生写操作。
-         *     顺序同 `createReport`（校验模板第 1～3 步 → 403 `DATASOURCE_NOT_GRANTED` → 第 4～7 步 → 校验请求参数值 400 `VALIDATION_FAILED`），检查都通过后，先占名额（占不到 → 503 `QUERY_BUSY`），再取数。取数和展开的报错见 `renderReport`；调用的人就是设计的人，所以 `message` 和 `details` 总是完整的。数据库报错仍按 `QueryFailedDetails` 的角色和数据来源决定。
+         *     顺序同 `createReport`（校验模板第 1～3 步 → 403 `DATASOURCE_NOT_GRANTED` → 第 4～10 步 → 校验请求参数值 400 `VALIDATION_FAILED`），检查都通过后，先占名额（占不到 → 503 `QUERY_BUSY`），再取数。取数和展开的报错见 `renderReport`；调用的人就是设计的人，所以 `message` 和 `details` 总是完整的。数据库报错仍按 `QueryFailedDetails` 的角色和数据来源决定。
          */
         post: operations["previewReport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reports/preview/sql": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 查看未保存报表生成的 SQL
+         * @description 返回设计页当前模板和预览参数会生成的全部 SQL 和绑定的参数值，**只生成、不执行**：不连接数据源，不占生成报表的名额，不解密密码。请求体同 `previewReport`。POST 是因为模板放在请求体里；它不产生写操作，但同样要带 CSRF Token。不写审计，应用日志记 `query.sql_viewed`。
+         *
+         *     顺序：
+         *     1. 400（请求体结构）→ 403 `FORBIDDEN`（角色）
+         *     2. 422（`ReportTemplate` 第 1～3 步）→ 403 `DATASOURCE_NOT_GRANTED`（全部来源和参数候选值的数据集）→ 422（第 4～10 步）
+         *     3. 400 `VALIDATION_FAILED`（参数值，规则同 `renderReport`）
+         *     4. 403 `FORBIDDEN`：EDITOR，且**任何一个来源**是 SQL 数据集。整份拒绝，`message` 为“SQL 数据集的查询语句只有管理员能查看”，没有 `details`，也没有别的来源的语句。先看完全部来源（包括没有格子用到的，不论在哪个数据源）的类型，再做第 5 步，所以 EDITOR 得不到存着的 SQL 的解析错误。只当参数候选值的 SQL 数据集不算：这里不返回候选值的查询
+         *     5. 422 `SQL_PARSE_ERROR` / `SQL_NOT_ALLOWED`（SQL 数据集的 SQL 重新校验不通过，只有 ADMIN 会得到）
+         *     6. 422 `REPORT_TOO_LARGE`（`SQL_TEXT_LENGTH`），不返回部分语句
+         *
+         *     `REPORT_INVALID`、`REPORT_TOO_LARGE` 的 `message` 和 `details` 总是完整的。
+         */
+        post: operations["previewReportSql"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reports/template-import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 把 Excel 文件读成表样
+         * @description 读上传的 `.xlsx`，返回可以放进 `ReportTemplate` 的格子、行列数和列宽。**不保存任何东西**，文件用完即弃，不写审计；画布怎么替换由前端做（《v2.0 Sprint 6 计划》§5.1）。返回的内容配上 `templateVersion: 1` 和空的 `sources` 就是一份能通过保存检查的模板。没有任何数据源授权的 EDITOR 也能用。
+         *
+         *     **请求体是文件的原始字节**，不是表单，也不传文件名。`Content-Type` 必须是下面写的那一种，否则 415；浏览器给的 `File.type` 可能是空的，前端要自己写死。请求体为空是 422 `NOT_XLSX`，不是 400。
+         *
+         *     **顺序**：413（声明的长度超限）→ 403 `CSRF_INVALID` → 401 → 415 → 读完请求体（没声明长度的在这里超限也是 413）→ 403 `FORBIDDEN`（角色）→ 503 `IMPORT_BUSY` → 开始解析：422 `REPORT_IMPORT_INVALID`、`REPORT_TOO_LARGE`。读完请求体才占名额，慢速上传不会占住它。
+         *
+         *     **导入什么**
+         *     - 只读**第一张可见的工作表**的文字、合并、样式和列宽。每个格子都是 `TEXT`，父格是 `AUTO`，ID 是新的。
+         *     - **要导入的格子**：没被合并格盖住、不在隐藏的行列里，并且有文字、边框或底色的；加上每一个合并格（没有内容也算）。其他空格子跳过。行数、列数取最后一个要导入的格子（含合并范围）所在的行、列，前面的空行、空列保留。
+         *     - **隐藏的行和列**不导入，剩下的向前靠拢。高或宽为 0、折叠的分组、被筛选藏起来的都算。
+         *     - **合并格**：文字、字体、底色、对齐取左上角的格子；左上角在隐藏的行或列里时，文字不导入，样式照取。跨过隐藏行列的，按剩下的行列收缩，全部被隐藏的不导入，收缩到一格的就是普通格子。
+         *     - **合并格的外框**按**收缩前**的范围取：四条边各看文件里原来那一行（列）边缘上的格子，从左到右（从上到下）第一个有边线的。边缘的行列被隐藏时也这样取，边线不会因此丢掉。
+         *     - **被合并格盖住的格子**按收缩前的范围判断，不导入，不计入格子数。里面有值的只计数。
+         *     - **数字和日期**按 Excel 里显示的样子转成文字。写法固定，不受服务器的地区和时区影响：小数点是 `.`，千分位是 `,`，月份和星期的名称用英文；随系统变的短日期（内置格式 14、22）写成 `2026/6/1`、`2026/6/1 9:30`；布尔写 `TRUE` / `FALSE`，错误值写原文如 `#N/A`；不按列宽缩略成 `####`。格式是 `;;;` 时当作没有文字。没设对齐的数字和日期写成右对齐，布尔和错误值写成居中，因为模板里都成了文字，默认会靠左。
+         *     - **公式**不导入，格子留空、样式保留，存着的计算结果也不读。以 `=` 开头的普通文字按文字导入。
+         *     - **颜色**都换成 `#RRGGBB`：主题色按色相不变、调整亮度的办法算深浅，文件里没有主题时用 Office 2013 的默认主题。自动颜色、没有深浅的主题文字色算出来是黑色时，不写 `color`，用默认字色。
+         *     - **字号**和工作簿默认字体（`fonts` 第 1 个）相同的不写。
+         *     - **列宽**：像素 = ⌊(256 × 宽度 + 18) ÷ 256 × 7⌋，按默认字体 Calibri 11 算；`exportReport` 写出的列宽导回来不变。没有自定义宽度的列不写。文件的默认字体更宽时，会比在 Excel 里看到的窄。
+         *     - 文字里 Excel 存不了的控制字符和不成对的代理项换成 `?`，规则同 `exportReport`。
+         *     - 这些模板里没有，不导入也不提示：字体名称、行高、垂直对齐、自动换行、缩进、超链接的地址、打印设置、冻结窗格、批注以外的审阅内容。
+         *
+         *     **上限**（数值见 `ReportTooLargeDetails`、`ReportImportInvalidDetails`）：超过就拒绝，不截断，没有部分结果。
+         *     - 文件 1 MB（413）；全系统同时解析 2 份，不排队（503）；解析 5 秒，从占到名额算起。
+         *     - 200 行、50 列、2000 格，**只数要导入的**。先读完整张表的合并范围，再数格子，所以被盖住的格子不会先被数进去。合并超过 2000 个也是 `TEMPLATE_CELLS`；整个被隐藏的合并不算。
+         *     - 单格文字 1000 个字符；全部文字合计 524,288 个 UTF-16 字符，超过是 `TEMPLATE_BYTES`。**被盖住和隐藏的文字都不算**，它们的数字格式也不检查。
+         *     - 规范化后的模板 512 KB，与保存时用同一段代码算；超过是 `TEMPLATE_BYTES`。超过 400 KB 时能导入，带 `SIZE_NEAR_LIMIT` 提示。
+         *     - 几项同时超过时报哪一项不保证。
+         *
+         *     **没有导入的、换了写法的**都写进 `notices`，见 `ReportImportNotice`。
+         */
+        post: operations["importReportTemplate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1136,7 +1214,7 @@ export interface paths {
         /**
          * 修改报表
          * @description 所有者或 ADMIN 可改，**立即生效，没有草稿版本**。`visibility` 不能用它改，请求里带了忽略。EDITOR 对**原来的**模板和**新的**模板涉及的数据集都要有使用授权；只改名称也要，因为保存会重新检查整份模板。
-         *     顺序：400 → 403 角色 → 404 → 403 `RESOURCE_NOT_VISIBLE` → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED`（原来的数据集）→ 409 `VERSION_CONFLICT` → 422（`ReportTemplate` 第 1～3 步）→ 403 `DATASOURCE_NOT_GRANTED`（新的数据集）→ 422（第 4～7 步）。
+         *     顺序：400 → 403 角色 → 404 → 403 `RESOURCE_NOT_VISIBLE` → 403 所有者 → 403 `DATASOURCE_NOT_GRANTED`（原来的数据集）→ 409 `VERSION_CONFLICT` → 422（`ReportTemplate` 第 1～3 步）→ 403 `DATASOURCE_NOT_GRANTED`（新的数据集）→ 422（第 4～10 步）。
          */
         put: operations["updateReport"];
         post?: never;
@@ -1280,6 +1358,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/reports/{id}/sql": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 查看已保存报表生成的 SQL
+         * @description 返回已保存的报表按请求里的参数会生成的全部 SQL 和绑定的参数值，**只生成、不执行**，说明同 `previewReportSql`。参数的默认值、相对日期、必填、偏移与 `renderReport` 用同一段代码，请求体也相同；没有参数的传 `{}`。
+         *
+         *     **谁能看**：ADMIN，和对全部涉及的数据集（来源 + 参数候选值）都有授权的 EDITOR 所有者。**已发布的报表也一样要授权**，看得到结果的其他编辑者看不到 SQL：SQL 里有来源、字段和固定的筛选值，与 `getReportTemplate` 同一口径。
+         *
+         *     顺序：
+         *     1. 400（请求体结构）→ 403 `FORBIDDEN`（角色）→ 404 → 403 `RESOURCE_NOT_VISIBLE` → 403 `FORBIDDEN`（所有者）→ 403 `DATASOURCE_NOT_GRANTED`
+         *     2. 422（`ReportTemplate` 的检查，`message` 和 `details` 完整）
+         *     3. 同 `previewReportSql` 的第 3～6 步
+         */
+        post: operations["getReportSql"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/reports/{id}/parameters/{parameterId}/values": {
         parameters: {
             query?: never;
@@ -1358,7 +1463,7 @@ export interface components {
          */
         Role: "ADMIN" | "EDITOR" | "VIEWER";
         /**
-         * @description 错误码（PRD §2.4，共 39 个）。只能新增，不能改已有错误码的含义和 HTTP 状态码。各错误码的 `details` 结构：
+         * @description 错误码（PRD §2.4，共 41 个）。只能新增，不能改已有错误码的含义和 HTTP 状态码。各错误码的 `details` 结构：
          *
          *     | HTTP | code | details |
          *     |---|---|---|
@@ -1389,6 +1494,7 @@ export interface components {
          *     | 422 | `REPORT_INVALID` | `ReportInvalidDetails`（只给能改的人，见 `renderReport`） |
          *     | 422 | `REPORT_DATA_INVALID` | `ReportDataInvalidDetails`（同上） |
          *     | 422 | `REPORT_TOO_LARGE` | `ReportTooLargeDetails`（同上） |
+         *     | 422 | `REPORT_IMPORT_INVALID` | `ReportImportInvalidDetails` |
          *     | 422 | `SQL_PARSE_ERROR` | `SqlParseErrorDetails`（只给 ADMIN） |
          *     | 422 | `SQL_NOT_ALLOWED` | `SqlNotAllowedDetails`（只给 ADMIN） |
          *     | 422 | `DATASET_FIELD_IN_USE` | `DatasetFieldInUseDetails` |
@@ -1396,6 +1502,7 @@ export interface components {
          *     | 502 | `DATASOURCE_UNAVAILABLE` | — |
          *     | 502 | `QUERY_FAILED` | `QueryFailedDetails` |
          *     | 503 | `QUERY_BUSY` | — |
+         *     | 503 | `IMPORT_BUSY` | — |
          *     | 504 | `QUERY_TIMEOUT` | `QueryTimeoutDetails` |
          *     | 500 | `CREDENTIAL_DECRYPT_FAILED` | — |
          *     | 500 | `INTERNAL_ERROR` | — |
@@ -1405,7 +1512,7 @@ export interface components {
          *     `DATASOURCE_NOT_GRANTED` 的 `message` 固定为"你没有这个数据源的使用授权，请联系管理员"，不含数据源名称，也没有 `details`。用 403 而不是 404：图表详情本来就给出 `datasetId`，隐藏"存不存在"没有意义，404 还会让被撤销授权的人以为东西被删了。`REPORT_NOT_PUBLISHED` 仅保留枚举兼容，由 `RESOURCE_NOT_VISIBLE` 取代。后者没有 `details`，固定提示“你没有权限查看这张图表”“你没有权限查看这个仪表盘”“你没有权限查看这份报表”或“当前仪表盘上没有你可查看的相关图表，无法获取该筛选器的候选值”，不透露名称、字段、数据集或发布状态。
          * @enum {string}
          */
-        ErrorCode: "BAD_REQUEST" | "VALIDATION_FAILED" | "UNAUTHENTICATED" | "BAD_CREDENTIALS" | "ACCOUNT_DISABLED" | "CSRF_INVALID" | "FORBIDDEN" | "DATASOURCE_NOT_GRANTED" | "REPORT_NOT_PUBLISHED" | "RESOURCE_NOT_VISIBLE" | "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "VERSION_CONFLICT" | "RESOURCE_IN_USE" | "DUPLICATE_NAME" | "LAST_ADMIN" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE" | "DATASOURCE_CONNECTION_FAILED" | "DATASOURCE_SUPERUSER_FORBIDDEN" | "DATASOURCE_WRITE_RISK_UNACKNOWLEDGED" | "DATASOURCE_TARGET_FORBIDDEN" | "CHART_SPEC_INVALID" | "PIVOT_TOO_MANY_COLUMNS" | "REPORT_INVALID" | "REPORT_DATA_INVALID" | "REPORT_TOO_LARGE" | "SQL_PARSE_ERROR" | "SQL_NOT_ALLOWED" | "DATASET_FIELD_IN_USE" | "LOGIN_RATE_LIMITED" | "DATASOURCE_UNAVAILABLE" | "QUERY_FAILED" | "QUERY_BUSY" | "QUERY_TIMEOUT" | "CREDENTIAL_DECRYPT_FAILED" | "INTERNAL_ERROR" | "BACKEND_UNAVAILABLE" | "GATEWAY_TIMEOUT";
+        ErrorCode: "BAD_REQUEST" | "VALIDATION_FAILED" | "UNAUTHENTICATED" | "BAD_CREDENTIALS" | "ACCOUNT_DISABLED" | "CSRF_INVALID" | "FORBIDDEN" | "DATASOURCE_NOT_GRANTED" | "REPORT_NOT_PUBLISHED" | "RESOURCE_NOT_VISIBLE" | "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "VERSION_CONFLICT" | "RESOURCE_IN_USE" | "DUPLICATE_NAME" | "LAST_ADMIN" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE" | "DATASOURCE_CONNECTION_FAILED" | "DATASOURCE_SUPERUSER_FORBIDDEN" | "DATASOURCE_WRITE_RISK_UNACKNOWLEDGED" | "DATASOURCE_TARGET_FORBIDDEN" | "CHART_SPEC_INVALID" | "PIVOT_TOO_MANY_COLUMNS" | "REPORT_INVALID" | "REPORT_DATA_INVALID" | "REPORT_TOO_LARGE" | "REPORT_IMPORT_INVALID" | "SQL_PARSE_ERROR" | "SQL_NOT_ALLOWED" | "DATASET_FIELD_IN_USE" | "LOGIN_RATE_LIMITED" | "DATASOURCE_UNAVAILABLE" | "QUERY_FAILED" | "QUERY_BUSY" | "IMPORT_BUSY" | "QUERY_TIMEOUT" | "CREDENTIAL_DECRYPT_FAILED" | "INTERNAL_ERROR" | "BACKEND_UNAVAILABLE" | "GATEWAY_TIMEOUT";
         /** @description 所有 4xx、5xx 响应的统一结构（PRD §2.4）。不出现堆栈、驱动类名、密码、会话 ID。 */
         ErrorBody: {
             code: components["schemas"]["ErrorCode"];
@@ -1414,7 +1521,7 @@ export interface components {
             /** @description 与响应头 `X-Request-Id` 相同。 */
             requestId: string;
             /** @description 与错误码相关的附加信息，结构由 `code` 决定，对应关系见 `ErrorCode` 的说明表。 */
-            details?: components["schemas"]["NotFoundDetails"] | components["schemas"]["VersionConflictDetails"] | components["schemas"]["ResourceInUseDetails"] | components["schemas"]["DuplicateNameDetails"] | components["schemas"]["ConnectionFailedDetails"] | components["schemas"]["PrivilegeDetails"] | components["schemas"]["ChartSpecInvalidDetails"] | components["schemas"]["PivotTooManyColumnsDetails"] | components["schemas"]["ReportInvalidDetails"] | components["schemas"]["ReportDataInvalidDetails"] | components["schemas"]["ReportTooLargeDetails"] | components["schemas"]["SqlParseErrorDetails"] | components["schemas"]["SqlNotAllowedDetails"] | components["schemas"]["DatasetFieldInUseDetails"] | components["schemas"]["QueryFailedDetails"] | components["schemas"]["QueryTimeoutDetails"] | components["schemas"]["RateLimitedDetails"];
+            details?: components["schemas"]["NotFoundDetails"] | components["schemas"]["VersionConflictDetails"] | components["schemas"]["ResourceInUseDetails"] | components["schemas"]["DuplicateNameDetails"] | components["schemas"]["ConnectionFailedDetails"] | components["schemas"]["PrivilegeDetails"] | components["schemas"]["ChartSpecInvalidDetails"] | components["schemas"]["PivotTooManyColumnsDetails"] | components["schemas"]["ReportInvalidDetails"] | components["schemas"]["ReportDataInvalidDetails"] | components["schemas"]["ReportTooLargeDetails"] | components["schemas"]["ReportImportInvalidDetails"] | components["schemas"]["SqlParseErrorDetails"] | components["schemas"]["SqlNotAllowedDetails"] | components["schemas"]["DatasetFieldInUseDetails"] | components["schemas"]["QueryFailedDetails"] | components["schemas"]["QueryTimeoutDetails"] | components["schemas"]["RateLimitedDetails"];
             /** @description 只在 `VALIDATION_FAILED` 时出现。 */
             fieldErrors?: components["schemas"]["FieldError"][];
         };
@@ -1495,17 +1602,17 @@ export interface components {
             maxColumns: number;
         };
         /**
-         * @description 报表模板不能用的原因码（共 44 个）。含义和检查顺序见 `ReportTemplate`。以后只新增，不改已有的含义，前端遇到不认识的显示 `message`。
+         * @description 报表模板不能用的原因码（共 48 个，后 4 个是条件格式的）。含义和检查顺序见 `ReportTemplate`。以后只新增，不改已有的含义，前端遇到不认识的显示 `message`。
          * @enum {string}
          */
-        ReportInvalidReason: "TEMPLATE_VERSION_UNSUPPORTED" | "INVALID_STRUCTURE" | "DUPLICATE" | "OUT_OF_GRID" | "SOURCE_NOT_FOUND" | "PARENT_NOT_FOUND" | "PARAMETER_NOT_FOUND" | "DATASET_NOT_FOUND" | "FIELD_NOT_FOUND" | "FIELD_TYPE_UNSUPPORTED" | "PARAMETER_TYPE_MISMATCH" | "OFFSET_NOT_ALLOWED" | "AGGREGATION_NOT_ALLOWED" | "GRAIN_REQUIRED" | "TIME_GRAIN_NOT_ALLOWED" | "OPERATOR_NOT_ALLOWED" | "VALUE_COUNT" | "VALUE_TYPE_MISMATCH" | "EXPAND_INVALID" | "SORT_REQUIRED" | "CROSS_PARENT" | "PARENT_CYCLE" | "PARENT_DIRECTION" | "UNDER_DETAIL" | "MERGE_CROSSES_BLOCK" | "PARENT_REQUIRED" | "BLOCKS_OVERLAP" | "CELLS_OVERLAP" | "LINK_INVALID" | "FORMULA_SYNTAX" | "REFERENCE_NOT_FOUND" | "LINK_TYPE_MISMATCH" | "LINK_MISSING" | "FORMULA_CYCLE" | "REFERENCE_AMBIGUOUS" | "ONLY_ONE_COPY" | "DIRECTION_REQUIRED" | "DIRECTION_INVALID" | "PERIOD_REQUIRED" | "USE_PREV_PERIOD" | "RUNNING_DESC" | "TYPE_MISMATCH" | "NOT_SUMMABLE" | "HEADER_ROWS_INVALID";
+        ReportInvalidReason: "TEMPLATE_VERSION_UNSUPPORTED" | "INVALID_STRUCTURE" | "DUPLICATE" | "OUT_OF_GRID" | "SOURCE_NOT_FOUND" | "PARENT_NOT_FOUND" | "PARAMETER_NOT_FOUND" | "DATASET_NOT_FOUND" | "FIELD_NOT_FOUND" | "FIELD_TYPE_UNSUPPORTED" | "PARAMETER_TYPE_MISMATCH" | "OFFSET_NOT_ALLOWED" | "AGGREGATION_NOT_ALLOWED" | "GRAIN_REQUIRED" | "TIME_GRAIN_NOT_ALLOWED" | "OPERATOR_NOT_ALLOWED" | "VALUE_COUNT" | "VALUE_TYPE_MISMATCH" | "EXPAND_INVALID" | "SORT_REQUIRED" | "CROSS_PARENT" | "PARENT_CYCLE" | "PARENT_DIRECTION" | "UNDER_DETAIL" | "MERGE_CROSSES_BLOCK" | "PARENT_REQUIRED" | "BLOCKS_OVERLAP" | "CELLS_OVERLAP" | "LINK_INVALID" | "FORMULA_SYNTAX" | "REFERENCE_NOT_FOUND" | "LINK_TYPE_MISMATCH" | "LINK_MISSING" | "FORMULA_CYCLE" | "REFERENCE_AMBIGUOUS" | "ONLY_ONE_COPY" | "DIRECTION_REQUIRED" | "DIRECTION_INVALID" | "PERIOD_REQUIRED" | "USE_PREV_PERIOD" | "RUNNING_DESC" | "TYPE_MISMATCH" | "NOT_SUMMABLE" | "HEADER_ROWS_INVALID" | "TOO_MANY_CONDITIONS" | "CONDITION_NOT_ALLOWED" | "CONDITION_OPERATOR_NOT_ALLOWED" | "CONDITION_VALUE_INVALID";
         ReportProblem: {
             /**
              * @description 模板里出错的位置（JSON 路径，相对模板根），如 `cells[3].leftParent`、`cells[3].content.expression`、`sources[0].filters[1].values`、`sources[1].links[0].fieldId`、`parameters[0].optionSource`。根本身出错时为空串。
              * @example cells[3].leftParent
              */
             path: string;
-            /** @description 出错的格子，能对应到格子时才有。前端按它定位，不要解析 `path`。 */
+            /** @description 出错的格子，能对应到格子时才有。前端按它定位，不要解析 `path`。只有条件格式例外：`path` 固定以 `cells[n].conditions` 开头，后面跟着 `[i]` 时，`i` 就是这个格子的第几条条件（从 0 开始），前端可以取它来定位到那一条。 */
             cellId?: string;
             /** @description 与它冲突的另一个格子，`CELLS_OVERLAP`、`BLOCKS_OVERLAP` 是两者中按行、列在前的那个（`cellId` 是在后的），`PARENT_REQUIRED`、`MERGE_CROSSES_BLOCK` 是包含或部分相交的块的扩展格（有多个时取按行、列最前的），`CROSS_PARENT` 是跨方向父格或另一方向块的扩展格（有多个时取按行、列最前的），`PARENT_DIRECTION` 是不能当父格的那个，`UNDER_DETAIL` 是沿左父格往上（不含自己）遇到的第一个 `DETAIL`，`HEADER_ROWS_INVALID` 没有它（`cellId` 是伸进表头行的那个格子），`DUPLICATE` 只在两个格子位置/合并矩形重叠时有，是先出现的那个。同一个格子与几个格子重叠时，也取按行、列最前的。来源关联和公式的原因码各指什么，见 `ReportTemplate` 的表。 */
             relatedCellId?: string;
@@ -1552,19 +1659,53 @@ export interface components {
          *     | `RESULT_COLUMNS` | 结果 200 列 | 预览、查看、导出 |
          *     | `RESULT_TEXT_LENGTH` | 插了参数的文字格（`parts` 非空）和结果为文字的公式格，在结果里的文字合计 1000 万个 UTF-16 字符，重复几份就算几份 | 预览、查看、导出 |
          *     | `CELL_TEXT_LENGTH` | 单格文本超过 Excel 上限 32,767 个 UTF-16 字符（CR-008 §6.3）；页面查看不受影响 | 仅导出 |
+         *     | `SQL_TEXT_LENGTH` | 响应里全部 `sql` 和 `params[].value` 的长度合计 1,000,000 个 UTF-16 字符，恰好等于时能返回 | 仅报表的两个查看 SQL 接口 |
+         *
+         *     上传表样（`importReportTemplate`）用前四项，数值相同，见该操作的说明。
          */
         ReportTooLargeDetails: {
             /** @enum {string} */
-            limit: "TEMPLATE_BYTES" | "TEMPLATE_ROWS" | "TEMPLATE_COLUMNS" | "TEMPLATE_CELLS" | "QUERIES" | "QUERY_ROWS" | "RESULT_CELLS" | "RESULT_COLUMNS" | "RESULT_TEXT_LENGTH" | "CELL_TEXT_LENGTH";
+            limit: "TEMPLATE_BYTES" | "TEMPLATE_ROWS" | "TEMPLATE_COLUMNS" | "TEMPLATE_CELLS" | "QUERIES" | "QUERY_ROWS" | "RESULT_CELLS" | "RESULT_COLUMNS" | "RESULT_TEXT_LENGTH" | "CELL_TEXT_LENGTH" | "SQL_TEXT_LENGTH";
             /** @description 这一项现在的上限。 */
             max: number;
             /** @description 只在 `QUERY_ROWS` 时有：哪个来源。 */
             sourceId?: string;
-            /** @description 只在 `CELL_TEXT_LENGTH` 时有（且仅对能看细节的人返回）：结果里的行号（从 1 开始）。 */
+            /** @description 两种情况有：`CELL_TEXT_LENGTH`（仅对能看细节的人返回）是结果里的行号；上传表样时的 `TEMPLATE_ROWS`、`TEMPLATE_COLUMNS`、`TEMPLATE_CELLS` 是文件里读到超限的那个格子的行号，合并格按左上角，隐藏的也数。都从 1 开始。 */
             row?: number;
-            /** @description 只在 `CELL_TEXT_LENGTH` 时有（且仅对能看细节的人返回）：结果里的列号（从 1 开始）。 */
+            /** @description 两种情况有：`CELL_TEXT_LENGTH`（仅对能看细节的人返回）是结果里的列号；上传表样时的 `TEMPLATE_ROWS`、`TEMPLATE_COLUMNS`、`TEMPLATE_CELLS` 是文件里读到超限的那个格子的列号，合并格按左上角，隐藏的也数。都从 1 开始。 */
             column?: number;
         };
+        /**
+         * @description `REPORT_IMPORT_INVALID` 的附加信息：上传的文件不能当表样用。只报第一个问题。`message` 固定，不含文件名、文件里的内容和解析库的报错原文。
+         *
+         *     | `reason` | 情况 | `message` |
+         *     |---|---|---|
+         *     | `NOT_XLSX` | 不是压缩包（含旧格式 `.xls`、文本、空文件）；或是压缩包，但不是 Excel 工作簿（含 `.docx`、模板 `.xltx`） | “这不是 .xlsx 文件。旧格式 .xls 请在 Excel 里另存为 .xlsx 再上传” |
+         *     | `ENCRYPTED` | 设了打开密码 | “文件设了打开密码，请去掉密码后再上传” |
+         *     | `XLSB` | 二进制工作簿，改了扩展名也一样 | “不支持 .xlsb，请另存为 .xlsx 再上传” |
+         *     | `MACRO` | 含宏：内容类型是带宏的工作簿或模板，或包里有 `vbaProject.bin` | “文件含有宏，请另存为不含宏的 .xlsx 再上传” |
+         *     | `STRICT_OPEN_XML` | Excel 另存的“Strict Open XML 电子表格” | “不支持 Strict Open XML 格式，请另存为普通的 .xlsx 再上传” |
+         *     | `CORRUPTED` | 压缩包截断或读不了；条目重名，条目名是绝对路径或含 `..`；缺少工作簿或可见的工作表；XML 写错或带 `DOCTYPE`；格子坐标写错，同一坐标出现两次；合并范围写错或互相重叠；工作表里 `cols`、`sheetData`、`mergeCells` 的先后不对或重复 | “文件已损坏或结构不对，请用 Excel 打开后重新保存再上传” |
+         *     | `UNPACKED_TOO_LARGE` | 压缩包超过 1000 个条目；解压后合计超过 10 MB；样式、主题、内容类型、关系、工作簿中有一个条目超过 1 MB | “文件解压后太大，请删掉不需要的工作表、图片和数据再上传” |
+         *     | `NUMBER_FORMAT_TOO_LONG` | 要导入的格子用的数字格式超过 255 个 UTF-16 字符，有 `row`、`column` | “C5 的数字格式太长（最多 255 个字符），请改短后再上传” |
+         *     | `CELL_TEXT_TOO_LONG` | 要导入的格子的文字超过 1000 个字符（Unicode 码点，和 `ReportTextContent.text` 相同），数字和日期转成文字以后也算，有 `row`、`column` | “C5 的文字太长（最多 1000 个字符），请改短后再上传” |
+         *     | `NO_CONTENT` | 第一张可见的工作表里没有能导入的格子 | “第一张可见的工作表里没有可以导入的内容” |
+         *     | `TOO_COMPLEX` | 解析超过 5 秒 | “文件太复杂，处理超时，请简化后再上传” |
+         *
+         *     几个问题同时存在时报哪一个不保证，只有两条例外：`.xlsb` 一律报 `XLSB`，不报 `MACRO`（它的内容类型里也有 `macroEnabled`）；`STRICT_OPEN_XML` 不报成 `CORRUPTED`。以后只新增原因码，前端遇到不认识的显示 `message`。
+         */
+        ReportImportInvalidDetails: {
+            reason: components["schemas"]["ReportImportInvalidReason"];
+            /** @description 文件里的行号，从 1 开始，隐藏的行也数，和 Excel 里看到的相同。只在 `NUMBER_FORMAT_TOO_LONG`、`CELL_TEXT_TOO_LONG` 时有，合并格按左上角。 */
+            row?: number;
+            /** @description 文件里的列号，规则同 `row`。 */
+            column?: number;
+        };
+        /**
+         * @description 上传的文件不能当表样用的原因码，含义见 `ReportImportInvalidDetails`。
+         * @enum {string}
+         */
+        ReportImportInvalidReason: "NOT_XLSX" | "ENCRYPTED" | "XLSB" | "MACRO" | "STRICT_OPEN_XML" | "CORRUPTED" | "UNPACKED_TOO_LARGE" | "NUMBER_FORMAT_TOO_LONG" | "CELL_TEXT_TOO_LONG" | "NO_CONTENT" | "TOO_COMPLEX";
         /**
          * @description `SQL_PARSE_ERROR` 的附加信息，**只返回给 ADMIN**（#380）。
          *
@@ -2955,7 +3096,7 @@ export interface components {
          *
          *     **公式**（CR-008 §5.5）写在 `ReportFormulaContent`。公式格不取数，按父格重复，其他规则和绑定格相同。
          *
-         *     **打印**：`page` 是纸张、方向、边距和每页重复的表头行，见 `ReportPageSettings`。样式写在 `cells[].style`。两者都只影响显示，不影响数值、布局和查询条数。
+         *     **打印**：`page` 是纸张、方向、边距和每页重复的表头行，见 `ReportPageSettings`。样式写在 `cells[].style`，条件格式写在 `cells[].conditions`（见 `ReportCondition`）。三者都只影响显示，不影响数值、布局和查询条数。
          *
          *     **怎样演进**
          *     - `templateVersion` 固定为 1。以后各 Sprint 加功能时，只加可选字段、枚举值或新的 `content.type`，不填就等于现在的行为，版本不变；只有改了已有写法的含义才升到 2，那时后端读出时把旧模板转成新的，不改库里已存的。
@@ -2967,13 +3108,14 @@ export interface components {
          *     |---|---|---|
          *     | 1 | `TEMPLATE_VERSION_UNSUPPORTED` | `templateVersion` 不是 1 |
          *     | | † | 模板的行数、列数、格子数超限，见 `ReportTooLargeDetails` |
-         *     | 2 | `INVALID_STRUCTURE` | 缺字段，有不认识的字段，类型、枚举值、长度或格式不对；来源名、参数名或文字格含 NUL 字符；来源超过 10 个，参数超过 10 个；`DATE_RANGE`/`MONTH` 参数写了 `optionSource` 或 `valueType`；筛选条件同时写了 `parameterId` 和非空 `values`；文字格同时写了非空 `text` 和非空 `parts`；`AUTO`/`INTEGER` 数字格式写了 `decimals`；一个来源的 `links` 超过 20 条；公式含 NUL 字符；颜色不是 `#RRGGBB`；`headerRows` 的 `from`、`to` 该写没写、不该写却写了、`to` 小于 `from`，或超过 10 行 |
+         *     | 2 | `INVALID_STRUCTURE` | 缺字段，有不认识的字段，类型、枚举值、长度或格式不对；来源名、参数名或文字格含 NUL 字符；来源超过 10 个，参数超过 10 个；`DATE_RANGE`/`MONTH` 参数写了 `optionSource` 或 `valueType`；筛选条件同时写了 `parameterId` 和非空 `values`；文字格同时写了非空 `text` 和非空 `parts`；`AUTO`/`INTEGER` 数字格式写了 `decimals`；一个来源的 `links` 超过 20 条；公式含 NUL 字符；条件没有任何效果、`bold` 不是 `true`，条件值不是数字或文字、含 NUL 字符或超过 1000 个字符；颜色不是 `#RRGGBB`；`headerRows` 的 `from`、`to` 该写没写、不该写却写了、`to` 小于 `from`，或超过 10 行 |
          *     | | `DUPLICATE` | 格子 ID、来源 ID、来源名、参数 ID、参数名、`columnWidths[].column` 重复，一个来源的两条 `links` 写了同一个 `cellId`，或两个格子的模板矩形（含 `rowSpan`/`columnSpan`）重叠 |
          *     | | `OUT_OF_GRID` | 格子（含 `row + rowSpan - 1`、`column + columnSpan - 1`）或 `columnWidths[].column` 超出 `rowCount` × `columnCount`；`page.headerRows.to` 超出 `rowCount`（`path` 是 `page.headerRows.to`） |
          *     | | `SOURCE_NOT_FOUND`、`PARENT_NOT_FOUND`、`PARAMETER_NOT_FOUND` | `sourceId`、`leftParent.cellId` / `upParent.cellId`、`parameterId` 在模板里找不到 |
          *     | | `LINK_INVALID` | `links[].cellId` 在模板里找不到，不是 `GROUP` 格，或是这个来源自己的格子。格子还在时 `relatedCellId` 是它 |
          *     | | `FORMULA_SYNTAX` | 公式写错：语法不对，函数不认识，参数的个数或写法不对，超过 500 个字符，嵌套超过 20 层。`message` 写明第几个字符，按界面上的写法数（`C4` 算 2 个） |
          *     | | `REFERENCE_NOT_FOUND` | 公式引用的格子不在模板里。一个公式里先查语法 |
+         *     | | `TOO_MANY_CONDITIONS` | 一个格子超过 5 条条件（先于这个格子各条条件的检查）；或整份超过 500 条，只在这一步没有别的问题时报，只报一项，`cellId` 是按行、列累计到第 501 条的那个格子。`path` 都是 `cells[n].conditions` |
          *     | | † | 模板的字节数超限 |
          *     | 3 | `DATASET_NOT_FOUND` | 来源的数据集或参数 `optionSource` 的数据集不存在 |
          *     | — | | 在这里判断全部涉及数据集（来源 + 参数候选值）的数据源使用授权，403 `DATASOURCE_NOT_GRANTED` |
@@ -3007,8 +3149,13 @@ export interface components {
          *     | | `RUNNING_DESC` | `RUNNING` 的方向是降序的日期分组 |
          *     | | `TYPE_MISMATCH` | 类型不对，见 `ReportFormulaContent`。引用了文字格也报它，`relatedCellId` 是文字格 |
          *     | | `NOT_SUMMABLE` | `SUM`、`AVG`、`RUNNING` 的参数不能按行相加，见 `ReportFormulaContent` |
+         *     | 10 | `CONDITION_NOT_ALLOWED` | 日期、日期时间、布尔格写了条件。`path` 是 `cells[n].conditions` |
+         *     | | `CONDITION_OPERATOR_NOT_ALLOWED` | 比较方式和格子的类型不符，见 `ReportConditionOperator`。`path` 是 `cells[n].conditions[i].operator` |
+         *     | | `CONDITION_VALUE_INVALID` | 条件值的个数、类型或范围不对，见 `ReportCondition.values`。个数不对、`BETWEEN` 前大后小时 `path` 是 `cells[n].conditions[i].values`，单个值不对时是 `cells[n].conditions[i].values[j]` |
          *
          *     第 9 步按依赖顺序查，每个公式格只报第一个；引用了出错的公式格的，先不查，不跟着报。没有另外说明的，`relatedCellId` 是引用的那个格子，`path` 是 `cells[n].content.expression`。
+         *
+         *     第 10 步要用第 9 步算出的公式类型，所以放在最后。一个格子的条件从上到下查，每条先查比较方式再查值，只报第一个；`message` 写明是第几条，如“E3 的第 2 条条件：……”。
          *
          *     **`CELLS_OVERLAP`**：两个格子展开后行可能相同**并且**列可能相同时拒绝。以行为例（列完全对称），去掉两者左父格链上共同的外层，看各自剩下的第一个向下扩展格（自己向下扩展也算）：① 两边都没有：占的模板行区间有交集；② 两边都有（并排两块）：两块占的模板行区间相同；③ 只有一边有：另一格占的模板行区间与这一块占的模板行区间有交集。
          *
@@ -3111,7 +3258,59 @@ export interface components {
             upParent?: components["schemas"]["ReportParent"];
             /** @description 格子显示样式（数字格式、对齐、字体、底色、边框）。 */
             style?: components["schemas"]["ReportCellStyle"];
+            /**
+             * @description 条件格式（v2.0 Sprint 6 起），最多 5 条，整份模板最多 500 条，超过都是 `TOO_MANY_CONDITIONS`。**先后有意义**，保存时不重排。没有时，规范化后和响应里都不带这个字段，等同 `[]`。
+             * @default []
+             */
+            conditions?: components["schemas"]["ReportCondition"][];
             content: components["schemas"]["ReportCellContent"];
+        };
+        /**
+         * @description 条件格式的一条：格子的值满足条件时换掉字色、底色或加粗。
+         *
+         *     - **每一份各判断各的**，只看这个格子自己的值。向下、向右展开的每一份、合并格、明细行、公式格都一样。
+         *     - **从上到下，第一条满足的生效**，后面的不再看。这一条没写的效果保留 `style` 里的；都不满足时和没有条件完全相同。
+         *     - **类型**按结果里的 `ReportResultStyle.dataType`：`INTEGER`、`DECIMAL` 是数字格；`STRING` 是文字格，含固定文字、插了参数的文字、结果是文字的公式。日期（含带粒度的分组）、日期时间、布尔格不能有条件 → `CONDITION_NOT_ALLOWED`，`conditions` 为空数组时不算。
+         *     - **数字**比较结果里的 `value`，也就是已经舍入到最多 8 位小数的值，不是按数字格式显示的样子：显示为 `100` 的 `99.6` 不满足“大于等于 100”，显示为 `10.0%` 的值是 `0.1`。按大小比，`1` 和 `1.00` 相同。
+         *     - **文字**逐字按 Unicode 码点比较，区分大小写、全角半角和首尾空格，不用数据库的排序规则。插了参数的文字格比较展开后的整段文字。
+         *     - **空值**（`value = null`）只满足 `IS_EMPTY`，`NE`、`NOT_CONTAINS` 也不满足。文字格的空字符串和空值完全一样；只有空格的文字不算空。数字 0 不是空。
+         *     - 每一份的结果直接写进 `ReportResult.styles`，页面、打印、Excel 因此一致。**`ReportResult` 里没有条件本身**，查看者拿不到阈值；Excel 里也不写它自己的条件格式规则。
+         */
+        ReportCondition: {
+            operator: components["schemas"]["ReportConditionOperator"];
+            /**
+             * @description 条件值。`BETWEEN` 恰好 2 个，`IS_EMPTY`、`IS_NOT_EMPTY` 不能写，其余恰好 1 个。没有值时，规范化后和响应里都不带这个字段。下面几条不符合 → `CONDITION_VALUE_INVALID`：
+             *     - 数字格的值是 JSON 数字，最多 8 位小数；有小数部分的最多 15 位有效数字（去掉末尾的 0 再数），保证浏览器读进来再存回去不变。整数没有这条限制，超过 ±(2^53 − 1) 时后端照常保存和比较，前端判为只读。
+             *     - 文字格的值是文字，不能是空字符串（用 `IS_EMPTY`），可以只有空格，不去掉首尾空白。
+             *     - `BETWEEN` 两端都包含，第一个值不能大于第二个。
+             *
+             *     含 NUL 字符、超过 1000 个字符、布尔值、`null`、数字太大存不进数据库的（同筛选值），是 `INVALID_STRUCTURE`。
+             * @default []
+             */
+            values?: (number | string)[];
+            style: components["schemas"]["ReportConditionStyle"];
+        };
+        /**
+         * @description 条件的比较方式。和筛选条件的 `FilterOperator` 不是一套：这里的“包含”区分大小写，空字符串算空。
+         *
+         *     | 格子的类型 | 能用的 |
+         *     |---|---|
+         *     | 数字 | `GT` 大于、`GTE` 大于等于、`LT` 小于、`LTE` 小于等于、`EQ` 等于、`NE` 不等于、`BETWEEN` 介于（含两端）、`IS_EMPTY` 为空、`IS_NOT_EMPTY` 不为空 |
+         *     | 文字 | `EQ` 等于、`NE` 不等于、`CONTAINS` 包含、`NOT_CONTAINS` 不包含、`IS_EMPTY` 为空、`IS_NOT_EMPTY` 不为空 |
+         * @enum {string}
+         */
+        ReportConditionOperator: "GT" | "GTE" | "LT" | "LTE" | "EQ" | "NE" | "BETWEEN" | "CONTAINS" | "NOT_CONTAINS" | "IS_EMPTY" | "IS_NOT_EMPTY";
+        /** @description 条件满足时的效果，至少写一项，一项都没有 → `INVALID_STRUCTURE`。没写的保留格子原来的。 */
+        ReportConditionStyle: {
+            /** @description 字色。 */
+            color?: components["schemas"]["ReportColor"];
+            /** @description 底色。 */
+            backgroundColor?: components["schemas"]["ReportColor"];
+            /**
+             * @description 加粗。只能写 `true`；条件不能取消格子原来的加粗，写 `false` → `INVALID_STRUCTURE`。
+             * @constant
+             */
+            bold?: true;
         };
         ReportParent: {
             /**
@@ -3320,7 +3519,7 @@ export interface components {
             page?: components["schemas"]["ReportResultPage"];
             /** @description 按行、列排序。任何两格（连同合并范围）不重叠。值为空的格子也在里面（`value = null`）。 */
             cells: components["schemas"]["ReportResultCell"][];
-            /** @description 各格用到的显示方式，去重；`cells[].style` 是它的下标，从 0 开始。 */
+            /** @description 各格用到的显示方式，去重；`cells[].style` 是它的下标，从 0 开始。条件格式已经算进去，同一个模板格的不同份可以指向不同的样式。 */
             styles: components["schemas"]["ReportResultStyle"][];
             /** @description 要给看的人说明的情况，没有时为空数组。有哪几种见 `ReportNotice`。导出写在文件末尾。前端逐条显示 `message`，不看 `code`。 */
             notices: components["schemas"]["ReportNotice"][];
@@ -3395,6 +3594,113 @@ export interface components {
             /** @description 纯文本，取值里的换行等控制字符换成空格。不超过 32,767 个字符（UTF-16，Excel 一格的上限），所以不会因为提示太长而不能导出。 */
             message: string;
         };
+        /**
+         * @description 一份报表会执行的语句（US-94），`previewReportSql`、`getReportSql` 都返回它。按来源分组，模板的每个来源都在里面，一条不少。
+         *
+         *     **有两种语句不列出**，因为内容取决于前面查询的结果，不执行就不知道：
+         *     - **对齐查询**：文字的分组格有同一数据源的别的来源随它重复时，每个分组格再执行一条，把各来源的分组对上。MySQL、MariaDB 会去掉没有数据的来源。是哪几个写在 `alignments` 里。
+         *     - **排序规则检查**：某个数据源有对齐查询时，先执行一条检查语句。MySQL、MariaDB 上可能换成库的默认规则后再检查一次。
+         */
+        ReportSql: {
+            /** @description 每条语句的行数上限（`BI_QUERY_MAX_ROWS`），全部语句相同。SQL 里的 `LIMIT` 是它加 1，多读到一行就报 `REPORT_TOO_LARGE`，不截断。 */
+            limit: number;
+            /** @description 先按 `datasourceId` 升序，同一数据源里按模板里的先后，与执行的先后相同。只有文字的报表为空数组。 */
+            sources: components["schemas"]["ReportSqlSource"][];
+            /** @description 还会执行、但没有列出的对齐查询，一项一条，没有时为空数组。先后同 `sources` 的数据源，再按分组格的行、列。 */
+            alignments: components["schemas"]["ReportSqlAlignment"][];
+        };
+        ReportSqlSource: {
+            sourceId: components["schemas"]["ReportItemId"];
+            /** @description 来源的名称，如“本月”。 */
+            name: string;
+            /** @description 用来看出哪几个来源在同一个数据源里（同一个数据快照）。 */
+            datasourceId: components["schemas"]["Id"];
+            /** @description 决定 SQL 方言。 */
+            datasourceType: components["schemas"]["DatasourceType"];
+            /** @description 数据源时区，含义同 `GeneratedSql.timezone`。 */
+            timezone: string;
+            /** @description 按执行的先后。没有格子用到的来源不取数，为空数组。 */
+            statements: components["schemas"]["ReportSqlStatement"][];
+        };
+        ReportSqlStatement: {
+            /**
+             * @description `AGGREGATES`：汇总，也用来取分组有哪些值；`DETAIL`：明细行；`UNIQUE_VALUE`：取值格在每一组里唯一的那个值。
+             * @enum {string}
+             */
+            kind: "AGGREGATES" | "DETAIL" | "UNIQUE_VALUE";
+            /** @description 按哪几个分组格分组，从外到里，可以是别的来源的分组格。为空数组时是整份的合计。 */
+            groupCells: components["schemas"]["ReportSqlCell"][];
+            /** @description 这条语句给哪几个格子取值（汇总格，明细格和它下面的取值格，或分组里的取值格），按行、列排，不含 `groupCells`。只为取分组的值而执行的，为空数组。 */
+            cells: components["schemas"]["ReportSqlCell"][];
+            /** @description 参数化 SQL，要求同 `GeneratedSql.sql`。 */
+            sql: string;
+            /** @description 绑定的参数，按 `?` 的顺序；没有参数时为空数组。 */
+            params: components["schemas"]["GeneratedSqlParam"][];
+            /** @description 这条语句的指纹，算法同 `GeneratedSql.sqlSha256`。同样的模板和参数取数时，每个来源各级语句的指纹与 `query.executed` 日志里的相同。 */
+            sqlSha256: string;
+        };
+        /** @description 模板里的格子。带位置是因为查看页没有模板，前端据此显示 `C4`。 */
+        ReportSqlCell: {
+            cellId: components["schemas"]["ReportItemId"];
+            /** @description 模板里的行号。 */
+            row: number;
+            /** @description 模板里的列号。 */
+            column: number;
+        };
+        ReportSqlAlignment: {
+            /** @description 要对齐的分组格。 */
+            groupCell: components["schemas"]["ReportSqlCell"];
+            /** @description 参加对齐的来源，第一个是分组格自己的，其余按模板里的先后。 */
+            sourceIds: components["schemas"]["ReportItemId"][];
+        };
+        /** @description 从 Excel 读出的表样（`importReportTemplate`）。是 `ReportTemplate` 的一部分，没有来源、参数和页面设置。 */
+        ReportTemplateImport: {
+            rowCount: number;
+            columnCount: number;
+            /** @description 按 `column` 升序，没有时为空数组。 */
+            columnWidths: components["schemas"]["ReportColumnWidth"][];
+            /** @description 按行、列排序，写法是规范化后的。`content` 都是 `TEXT`，没有 `parts`、`expand` 和 `conditions`。 */
+            cells: components["schemas"]["ReportCell"][];
+            /** @description 没有导入的、换了写法的内容，每种最多一项，先后同 `ReportImportNoticeCode`。没有时为空数组。前端逐条显示 `message`。 */
+            notices: components["schemas"]["ReportImportNotice"][];
+        };
+        /**
+         * @description `message` 是纯文本，只有数量，**不含文件里的内容**。
+         *
+         *     | `code` | 什么时候有 | `message` 示例 |
+         *     |---|---|---|
+         *     | `FORMULAS` | 要导入的位置上有公式，数格子 | “3 个公式没有导入，格子留空” |
+         *     | `COVERED_TEXT` | 被合并格盖住、不在隐藏行列里的格子有值（公式也算，不再计入上一项），数格子 | “2 个被合并格盖住的格子里有内容，没有导入” |
+         *     | `HIDDEN_ROWS`、`HIDDEN_COLUMNS` | 用到的范围里有隐藏的行（列），数行（列）。用到的范围是假设都不隐藏时最后一个要导入的格子以内，后面整片隐藏的不数 | “2 行被隐藏，没有导入” |
+         *     | `OTHER_SHEETS` | 还有其他工作表，含隐藏的和图表工作表，数张数 | “只导入了第一张可见的工作表，另外 2 张没有导入” |
+         *     | `CONDITIONAL_FORMATS` | 有条件格式规则，数条数 | “3 条条件格式没有导入，请在设计页重新设置” |
+         *     | `IMAGES_OR_CHARTS` | 有图片、图表、形状或嵌入对象。只有一个空的绘图文件时不算（LibreOffice 会带） | “图片、图表和形状没有导入” |
+         *     | `COMMENTS` | 有批注 | “批注没有导入” |
+         *     | `DATA_VALIDATIONS` | 有数据验证 | “数据验证没有导入” |
+         *     | `ROW_COLUMN_STYLES` | 整行、整列设了底色或边框 | “整行、整列的底色和边框没有导入，只导入了单个格子上设的” |
+         *     | `TEXT_EFFECTS` | 要导入的格子有下划线、删除线、上下标、旋转的文字，或一格里几段字的颜色、字号、加粗、斜体不同（用格子自己的）。只有字体名称不同时不算 | “下划线、删除线、旋转等文字效果没有导入” |
+         *     | `BORDER_STYLES` | 边框换成了最接近的，斜线没有导入，数格子。虚线、点线、细线类换成 `THIN`，中等粗细的换成 `MEDIUM`，双线换成 `THICK` | “4 个格子的边框换成了最接近的样式” |
+         *     | `FILL_PATTERNS` | 花纹换成它的背景色（没有背景色时不要底色），渐变换成第一个颜色，数格子 | “2 个格子的花纹或渐变换成了单色” |
+         *     | `ALIGNMENTS` | 两端对齐、填充换成 `LEFT`，分散对齐换成 `CENTER`，数格子。跨列居中也换成 `CENTER` | “2 个格子的对齐方式换成了最接近的” |
+         *     | `FONT_SIZES` | 字号四舍五入到整数，或夹到 6～72，数格子 | “5 个格子的字号有调整” |
+         *     | `COLUMN_WIDTHS` | 列宽夹到 40～800 像素，数列 | “1 列的列宽有调整” |
+         *     | `NUMBER_FORMATS` | 数字格式不认识，按默认写法转成文字，数格子 | “2 个格子的数字格式不认识，按原始数字导入” |
+         *     | `CONTROL_CHARACTERS` | 有换成 `?` 的字符，数格子 | “1 个格子里有不支持的字符，已替换为 ?” |
+         *     | `SIZE_NEAR_LIMIT` | 规范化后超过 400 KB（409,600 字节） | “模板已有 412 KB。绑定数据、加条件后会继续变大，最多 512 KB” |
+         *
+         *     第一行到 `TEXT_EFFECTS` 是没有导入的，`BORDER_STYLES` 到 `CONTROL_CHARACTERS` 是换了写法的。以后只新增。
+         */
+        ReportImportNotice: {
+            code: components["schemas"]["ReportImportNoticeCode"];
+            /** @description 数量。`IMAGES_OR_CHARTS`、`COMMENTS`、`DATA_VALIDATIONS`、`ROW_COLUMN_STYLES`、`TEXT_EFFECTS`、`SIZE_NEAR_LIMIT` 没有这个字段，其余都有。 */
+            count?: number;
+            message: string;
+        };
+        /**
+         * @description 含义见 `ReportImportNotice`。响应里按这个先后排。
+         * @enum {string}
+         */
+        ReportImportNoticeCode: "FORMULAS" | "COVERED_TEXT" | "HIDDEN_ROWS" | "HIDDEN_COLUMNS" | "OTHER_SHEETS" | "CONDITIONAL_FORMATS" | "IMAGES_OR_CHARTS" | "COMMENTS" | "DATA_VALIDATIONS" | "ROW_COLUMN_STYLES" | "TEXT_EFFECTS" | "BORDER_STYLES" | "FILL_PATTERNS" | "ALIGNMENTS" | "FONT_SIZES" | "COLUMN_WIDTHS" | "NUMBER_FORMATS" | "CONTROL_CHARACTERS" | "SIZE_NEAR_LIMIT";
         /** @description 12 列栅格上的一个图表块（US-61）。要求 `x + w <= 12`；块之间是否重叠后端不检查。 */
         DashboardLayoutItem: {
             chartId: components["schemas"]["Id"];
@@ -3777,7 +4083,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorBody"];
             };
         };
-        /** @description 415 `UNSUPPORTED_MEDIA_TYPE`：带请求体的接口，`Content-Type` 不是 `application/json`。 */
+        /** @description 415 `UNSUPPORTED_MEDIA_TYPE`：带请求体的接口，`Content-Type` 不是该操作 `requestBody` 里写的类型（除 `importReportTemplate` 外都是 `application/json`）。`message` 固定为“不支持请求的 Content-Type”。 */
         UnsupportedMediaType: {
             headers: {
                 "X-Request-Id": components["headers"]["XRequestId"];
@@ -3828,7 +4134,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorBody"];
             };
         };
-        /** @description 503 `QUERY_BUSY`：该数据源的连接池在等待时间内没有空闲连接；或同时生成的报表已达上限（v2.0 起，见 `renderReport`）。 */
+        /** @description 503。`QUERY_BUSY`：该数据源的连接池在等待时间内没有空闲连接；或同时生成的报表已达上限（v2.0 起，见 `renderReport`）。`IMPORT_BUSY`：正在解析的 Excel 表样已达上限（见 `importReportTemplate`）。 */
         ServiceUnavailable: {
             headers: {
                 "X-Request-Id": components["headers"]["XRequestId"];
@@ -5862,6 +6168,69 @@ export interface operations {
             504: components["responses"]["GatewayTimeout"];
         };
     };
+    previewReportSql: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description 生成的 SQL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportSql"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    importReportTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 文件的原始字节，最多 1 MB（`BI_MAX_REQUEST_BYTES`）。 */
+        requestBody: {
+            content: {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": string;
+            };
+        };
+        responses: {
+            /** @description 读出的表样和提示 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportTemplateImport"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     getReportVisibility: {
         parameters: {
             query?: never;
@@ -6190,6 +6559,41 @@ export interface operations {
             502: components["responses"]["BadGateway"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    getReportSql: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 资源 ID。不是合法整数（如非数字字符串）→ 400 `BAD_REQUEST`（角色校验前）；非正整数（如 `0`、`-1`）按资源不存在处理 → 404 `NOT_FOUND`（角色校验后，#150 架构师决定，与所有路径接口实现一致）。 */
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportRenderRequest"];
+            };
+        };
+        responses: {
+            /** @description 生成的 SQL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportSql"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
         };
     };
     listReportParameterValues: {
