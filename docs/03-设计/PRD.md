@@ -1095,7 +1095,7 @@ L2 权限：登录 + 三种内置角色 + 资源所有者（G1 第 6 题）。�
 
 ## 8A. 报表（RP）
 
-单元格级报表（RP-01）是 v2.0 的主题，分 6 个 Sprint 做，全部做完才发布。本节已覆盖 Sprint 1～5，按人可见范围见 US-98。规则细节以 `openapi.yaml` 的 `ReportTemplate`、`ReportResult`、`exportReport` 为准，依据见 [CR-008](../06-变更/CR-008-单元格级报表.md)。
+单元格级报表（RP-01）是 v2.0 的主题，分 7 个 Sprint 做，全部做完才发布。本节已覆盖 Sprint 1～5，按人可见范围见 US-98。规则细节以 `openapi.yaml` 的 `ReportTemplate`、`ReportResult`、`exportReport` 为准，依据见 [CR-008](../06-变更/CR-008-单元格级报表.md)。
 
 ### US-96 设计报表
 功能：RP-01（[CR-008](../06-变更/CR-008-单元格级报表.md) 新增）｜ v2.0 Sprint 1～4
