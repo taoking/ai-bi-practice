@@ -131,5 +131,6 @@ E2E_PIVOT_SAMPLES=40 npm test -- --project=chromium tests/pivot.spec.ts --grep "
   - 接口建的用 `createPublicChartApi()`、`createPublicDashboardApi()`；别的办法建的（包括页面上建的），把新建接口的响应交给 `openToAll()`。响应已是 `ALL_USERS` 时什么都不发，否则调一次范围接口，`version` 加 1、多一行审计。后面要用版本号的，用它返回的对象。
   - 先公开图表，再建仪表盘。
   - 只有所有者和管理员用的、测默认值的、测受限的，用 `createChartApi()`、`createDashboardApi()` 原样新建。要指定范围时用 `share()`，它总会写一次。
+  - `support/visibilityCases.ts`（#648）用同一组检查核对图表、仪表盘、报表：`expectCanRead()`、`expectCannotRead()` 查列表和每个读接口，`expectHiddenInUi()` 查列表页和直链，`oneOfEach()` 三类各建一个只有所有者能看的。新增读接口时加进对应的 `*Resource()`。
 - 新建数据源后会异步自动同步一次元数据（Sprint 3 起，`createDatasource` 第 7 条），`sync.status` 会从 `NEVER` 经 `RUNNING` 变成 `SUCCEEDED` / `FAILED`。要比对数据源详情前后快照的用例，先用 `support/datasource.ts` 的 `waitForSyncSettled()` 等这次同步结束再取"之前"的快照，`sync` 留在快照里一起比对。
 - 依赖还没合入的接口的用例写成 `test.fixme`，标题写明等哪个 issue。

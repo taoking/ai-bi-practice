@@ -4,7 +4,8 @@ import type { Api } from './api'
 
 /** Sets the visibility, whatever it was: always a write. To open what the test has just created, use `openToAll`. */
 export async function share(
-  ownerApi: Api, kind: 'charts' | 'dashboards', id: number, visibility: 'ALL_USERS' | 'SPECIFIC_USERS', userIds: number[],
+  ownerApi: Api, kind: 'charts' | 'dashboards' | 'reports', id: number,
+  visibility: 'ALL_USERS' | 'SPECIFIC_USERS' | 'UNPUBLISHED', userIds: number[],
 ): Promise<void> {
   const path = `/api/${kind}/${id}/visibility`
   const { version } = (await (await ownerApi.get(path)).json()) as { version: number }
