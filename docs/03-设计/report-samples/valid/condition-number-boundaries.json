@@ -1,0 +1,288 @@
+{
+  "description": "数字格的七种比较，边界值算满足（大于等于、小于等于、介于）；第一条满足的生效，没写的效果保留格子原来的样式",
+  "availableFrom": 6,
+  "requires": [
+    "CONDITION"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "B1": null,
+      "C1": null,
+      "A2": null,
+      "B2": "A2",
+      "C2": "A2",
+      "A3": null,
+      "B3": null
+    },
+    "queryCount": 2,
+    "rowCount": 7,
+    "columnCount": 3,
+    "conditionStyles": [
+      {
+        "at": {
+          "A2": "华东"
+        },
+        "cells": {
+          "B2": {
+            "color": "#1F4E79",
+            "backgroundColor": "#C6EFCE",
+            "bold": true
+          },
+          "C2": {
+            "backgroundColor": "#C6EFCE"
+          }
+        }
+      },
+      {
+        "at": {
+          "A2": "华中"
+        },
+        "cells": {
+          "B2": {
+            "color": "#9C5700"
+          },
+          "C2": {
+            "color": "#C00000"
+          }
+        }
+      },
+      {
+        "at": {
+          "A2": "华北"
+        },
+        "cells": {
+          "B2": {
+            "color": "#9C5700"
+          },
+          "C2": {
+            "backgroundColor": "#C6EFCE"
+          }
+        }
+      },
+      {
+        "at": {
+          "A2": "华南"
+        },
+        "cells": {
+          "B2": {
+            "color": "#1F4E79"
+          },
+          "C2": {
+            "bold": true
+          }
+        }
+      },
+      {
+        "at": {
+          "A2": "西部"
+        },
+        "cells": {
+          "B2": {
+            "color": "#C00000"
+          },
+          "C2": {
+            "color": "#C00000"
+          }
+        }
+      },
+      {
+        "at": {},
+        "cells": {
+          "B3": {}
+        }
+      }
+    ]
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 3,
+    "columnCount": 3,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-06-01",
+              "2026-06-30"
+            ]
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "区域"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "销售额"
+        }
+      },
+      {
+        "id": "c-c1",
+        "row": 1,
+        "column": 3,
+        "content": {
+          "type": "TEXT",
+          "text": "订单数"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 104,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "style": {
+          "numberFormat": {
+            "type": "INTEGER"
+          },
+          "color": "#1F4E79"
+        },
+        "conditions": [
+          {
+            "operator": "GTE",
+            "values": [
+              103974.7
+            ],
+            "style": {
+              "backgroundColor": "#C6EFCE",
+              "bold": true
+            }
+          },
+          {
+            "operator": "BETWEEN",
+            "values": [
+              51948.1,
+              66871.6
+            ],
+            "style": {
+              "color": "#9C5700"
+            }
+          },
+          {
+            "operator": "LT",
+            "values": [
+              51948.1
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          }
+        ],
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-c2",
+        "row": 2,
+        "column": 3,
+        "conditions": [
+          {
+            "operator": "GT",
+            "values": [
+              96
+            ],
+            "style": {
+              "backgroundColor": "#C6EFCE"
+            }
+          },
+          {
+            "operator": "LTE",
+            "values": [
+              65
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "EQ",
+            "values": [
+              96
+            ],
+            "style": {
+              "bold": true
+            }
+          },
+          {
+            "operator": "NE",
+            "values": [
+              96
+            ],
+            "style": {
+              "color": "#9C5700"
+            }
+          }
+        ],
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 101,
+          "aggregation": "COUNT"
+        }
+      },
+      {
+        "id": "c-a3",
+        "row": 3,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "合计"
+        }
+      },
+      {
+        "id": "c-b3",
+        "row": 3,
+        "column": 2,
+        "conditions": [
+          {
+            "operator": "NE",
+            "values": [
+              333891.7
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          }
+        ],
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

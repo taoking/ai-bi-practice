@@ -1,0 +1,130 @@
+{
+  "description": "NULL 只满足“为空”：城市为空的那一组不满足“不等于”，其他城市满足",
+  "availableFrom": 6,
+  "requires": [
+    "CONDITION"
+  ],
+  "expect": {
+    "leftParents": {
+      "A1": null,
+      "B1": null,
+      "A2": null,
+      "B2": "A2"
+    },
+    "queryCount": 1,
+    "rowCount": 13,
+    "columnCount": 2,
+    "conditionStyles": [
+      {
+        "at": {
+          "A2": null
+        },
+        "cells": {
+          "A2": {
+            "backgroundColor": "#FFEB9C"
+          }
+        }
+      },
+      {
+        "at": {
+          "A2": "北京"
+        },
+        "cells": {
+          "A2": {}
+        }
+      },
+      {
+        "at": {
+          "A2": "上海"
+        },
+        "cells": {
+          "A2": {
+            "color": "#C00000"
+          }
+        }
+      }
+    ]
+  },
+  "template": {
+    "templateVersion": 1,
+    "rowCount": 2,
+    "columnCount": 2,
+    "sources": [
+      {
+        "id": "s1",
+        "name": "订单",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2026-06-01",
+              "2026-06-30"
+            ]
+          }
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "id": "c-a1",
+        "row": 1,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "城市"
+        }
+      },
+      {
+        "id": "c-b1",
+        "row": 1,
+        "column": 2,
+        "content": {
+          "type": "TEXT",
+          "text": "销售额"
+        }
+      },
+      {
+        "id": "c-a2",
+        "row": 2,
+        "column": 1,
+        "expand": "DOWN",
+        "conditions": [
+          {
+            "operator": "NE",
+            "values": [
+              "北京"
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "IS_EMPTY",
+            "style": {
+              "backgroundColor": "#FFEB9C"
+            }
+          }
+        ],
+        "content": {
+          "type": "GROUP",
+          "sourceId": "s1",
+          "fieldId": 105,
+          "direction": "ASC"
+        }
+      },
+      {
+        "id": "c-b2",
+        "row": 2,
+        "column": 2,
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      }
+    ]
+  }
+}

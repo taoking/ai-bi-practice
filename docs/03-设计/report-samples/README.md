@@ -1,6 +1,6 @@
 # 报表模板样例
 
-前后端共用的报表模板样例（#530、#557、#587、#608，[CR-008](../../06-变更/CR-008-单元格级报表.md) §3.5）。规则见 [openapi.yaml](../openapi.yaml) 的 `ReportTemplate`，实现见[架构](../架构.md) §2.15。和图表规格的 [spec-samples](../spec-samples/README.md) 分开放，因为那个目录会被图表的测试和 CI 整个读一遍。
+前后端共用的报表模板样例（#530、#557、#587、#608、#669，[CR-008](../../06-变更/CR-008-单元格级报表.md) §3.5）。规则见 [openapi.yaml](../openapi.yaml) 的 `ReportTemplate`，实现见[架构](../架构.md) §2.15。和图表规格的 [spec-samples](../spec-samples/README.md) 分开放，因为那个目录会被图表的测试和 CI 整个读一遍。
 
 | 目录 | 格式 | 测试要断言什么 |
 |---|---|---|
@@ -15,10 +15,12 @@
 - `expect.upOnce`：横向只出现一次的文字格 → 另一个格子，两者的第一份在同一结果列。
 - `expect.leftParents` / `expect.upParents`：列出每个格子算出来的左父格 / 上父格，`null` 是“无”。前端（`report/parents.ts`）和后端（`report.template.Parents`）各有一份默认父格算法，都用它们核对。命名沿用模板字段 `leftParent` / `upParent`（与 `openapi.yaml` 一致）。
 - `expect.datasetIds`：升序排列的报表涉及数据集 ID（`TemplateUsage.datasetIds`，含来源数据集与参数候选值数据集）。
-- `availableFrom`：样例对应功能落地的 Sprint 编号（1～4）。在契约单（如 #557）合入后、对应实现单合入前，前后端样例测试按当前已实现的范围过滤：Sprint 2 及以前按 `availableFrom` 上限，Sprint 3 起再加 `requires`。
-- `requires`（Sprint 3 起）：样例用到的功能，`LINKS`（多个来源、`links`）、`FORMULA`、`PAGE`（`page`）、`STYLE`（字体、底色、边框）。一个 Sprint 分几单做，测试只跑 `requires` 全部实现了的；没写等于空。没实现的 `valid/` 样例现在必须被拒绝，原因码 `INVALID_STRUCTURE`，前端判为只读。
+- `availableFrom`：样例对应功能落地的 Sprint 编号（1～4、6）。在契约单（如 #557）合入后、对应实现单合入前，前后端样例测试按当前已实现的范围过滤：Sprint 2 及以前按 `availableFrom` 上限，Sprint 3 起再加 `requires`。
+- `requires`（Sprint 3 起）：样例用到的功能，`LINKS`（多个来源、`links`）、`FORMULA`、`PAGE`（`page`）、`STYLE`（字体、底色、边框）、`CONDITION`（条件格式，Sprint 6）。一个 Sprint 分几单做，测试只跑 `requires` 全部实现了的；没写等于空。没实现的 `valid/` 样例现在必须被拒绝，原因码 `INVALID_STRUCTURE`，前端判为只读。
 - `expect.page`（Sprint 4 起）：`ReportResult.page` 的完整内容，行号是展开后的。没写这个键的旧样例，`page` 都是默认值，不断言。
 - `expect.styles`：格子 → 规范化后的 `style`，结果里这个格子的每一份也是同样的值；`{}` 表示没有样式，模板里不带 `style`。
+- `expect.conditions`（Sprint 6 起）：格子 → 规范化后的 `conditions`；`null` 表示模板里不带这个字段。
+- `expect.conditionStyles`（Sprint 6 起）：一个数组，每项 `{ at, cells }`。`at` 用分组格的值定位到某一份，如 `{"A2": "华东"}`，交叉表同时给行、列两个；`{}` 表示格子只有一份，`null` 是空值。`cells` 是格子 → 条件算完以后这一份的 `color`、`backgroundColor`、`bold`，`null` 或没写的键表示没有；`{}` 表示三样都没有。只比这三样，数字格式、对齐等不比。
 - Sprint 3 的正例里的数字，`null` 是空值，日期写成 `YYYY-MM-DD`，按契约舍入到最多 8 位小数：
   - `cells`：只有一份的格子 → 值。
   - `rows`：分组格 → 它的值 → 同一行其他格子的值。空的分组值写成空串键 `""`。**按值找行，不按先后**，因为中文的排序三种数据库不同。
@@ -75,6 +77,24 @@
 - **`invalid/`（23 个）**：`style-*` 8 个，`page-*` 15 个。`HEADER_ROWS_INVALID` 3 例（块里的扩展行、块里的小计行、合并格跨出去），`page-header-rows-out-of-grid` 是 `OUT_OF_GRID`，其余是 `INVALID_STRUCTURE`。带 CSS 的颜色、纸张、边距各有反例。
 - **`wizard.json`**（5 个）：T1、T2、带占比的汇总表、带明细且求和列带占比、两级列分组加两个指标。#614 把每种选项组合补全。
 
+## Sprint 6 新增样例一览（#669）
+
+全部带 `CONDITION`，`templateVersion` 仍是 1，旧样例没有改动。
+
+- **`valid/`（5 个）**：
+  - `condition-number-boundaries`：数字的七种比较，边界值算满足，第一条满足的生效，没写的效果保留原样式；
+  - `condition-text-operators`：文字的六种比较，空字符串和只有空格的文字，规范化（颜色大写、空的 `values` 和 `conditions` 不写）；
+  - `condition-null-group`：NULL 不满足“不等于”，只满足“为空”；
+  - `condition-formula`（另带 `FORMULA`）：占比按舍入到 8 位小数的值比较，结果是文字的公式；
+  - `condition-crosstab-every-copy`：交叉表里每一份各判断各的，合并格也能有条件。
+- **`invalid/`（26 个）**，都写了 `path`：
+  - `INVALID_STRUCTURE` 9 个：不认识的比较方式、条件上和效果里不认识的字段、没有效果、`bold: false`、颜色名、布尔值、NUL、超过 1000 个字符；
+  - `TOO_MANY_CONDITIONS` 2 个：一格 6 条，整份 501 条；
+  - `CONDITION_NOT_ALLOWED` 3 个：日期分组、布尔字段、结果是布尔的公式；
+  - `CONDITION_OPERATOR_NOT_ALLOWED` 3 个：数字格用“包含”、文字格比大小、结果是文字的公式用“介于”；
+  - `CONDITION_VALUE_INVALID` 9 个：个数不对 3 个、“介于”前大后小、类型不对 2 个、空字符串、9 位小数、16 位有效数字。
+- 上传表样没有样例文件：输入是二进制，由后端测试用代码生成（迭代计划 §4 的 R-59a、R-59b）。
+
 ## 检查过什么
 
 - 2026-12-25（#530）：用 ajv（JSON Schema 2020-12）对照 Sprint 1 `ReportTemplate` 核对全量正反例与 `planned/`。
@@ -85,5 +105,6 @@
 - 2026-12-27（#587）：用 ajv（JSON Schema 2020-12）对照 Sprint 3 `ReportTemplate`：`valid/` 26 个全部通过；`invalid/` 86 个里，`version`、`unknown-field`、`too-many-sources`、`column-width-out-of-range` 由结构校验拒绝，其余 82 个通过，由程序按 `expect.reason` 拒绝。另用一次性的参考脚本（没有入库）核对了 Sprint 3 的 60 个新样例和 `formulas.json`：父格、查询条数、原因码、格子和 `relatedCellId` 都与 `expect` 一致，每个反例只有一个问题；旧正例在新规则下查询条数不变。
 - 2026-12-27（#590）：只用 `LINKS` 的 4 个正例和去掉 `E3`、`F3`、`E4` 的 T3，在 PostgreSQL、MySQL、MariaDB 上各跑一遍（`ReportSourcesRenderIT`），数字和提示与 `expect` 一致。`formulas.json` 补了“空白”的正反例（`valid` 27 个、`invalid` 55 个），后端解析器全部通过。
 - 2026-12-27（#608）：用 ajv（JSON Schema 2020-12）对照 Sprint 4 `ReportTemplate`：`valid/` 34 个全部通过，旧的 26 个没有改动；`invalid/` 109 个里 19 个由结构校验拒绝（原来的 4 个，加 `style-*` 8 个、`page-*` 7 个），其余 90 个由程序按 `expect.reason` 拒绝。另在临时副本里去掉新样例的 `page` 和新样式，用现有后端检查：正例的父格、查询条数与 `expect` 一致；23 个反例去掉那一处后都合法，说明每个只有一个问题。`expect.page` 的行号和没有 `headerRows` 的，按示例数据和规则推算（`regions` 有 5 行），由 #610 的集成测试核对。`wizard.json` 的 5 个模板，以及按同样规则生成的 232 种选项组合（带明细时占比只给求和列），都通过现有后端检查。
+- 2026-12-29（#669）：用 ajv（JSON Schema 2020-12）对照 Sprint 6 `ReportTemplate`：`valid/` 39 个全部通过，旧的 34 个没有改动；`invalid/` 135 个里 28 个由结构校验拒绝（原来的 19 个，加 `condition-*` 9 个），其余 107 个由程序按 `expect.reason` 拒绝。另用一次性的参考脚本（没有入库）按契约的规则查 31 个新样例：每个反例恰好一个问题，原因码、格子、`path` 都一致；正例的 `expect.conditionStyles` 按示例数据（MySQL 脚本导入 SQLite）算出的值逐格一致。去掉 `conditions` 后用现有后端检查：正例的父格、查询条数一致，反例都合法。三种数据库上由 #670 核对。
 
 改规则先改样例；样例属于契约，改动走契约 PR（章程 §8）。
