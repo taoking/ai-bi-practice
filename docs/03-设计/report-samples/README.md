@@ -82,17 +82,17 @@
 全部带 `CONDITION`，`templateVersion` 仍是 1，旧样例没有改动。
 
 - **`valid/`（5 个）**：
-  - `condition-number-boundaries`：数字的七种比较，边界值算满足，第一条满足的生效，没写的效果保留原样式；
+  - `condition-number-boundaries`（另带 `LINKS`）：数字的九种比较，每种都有满足和不满足的；边界值算满足，空值只满足“为空”，数字 0 不是空（第二个来源没有数据，合计为空、计数为 0）；第一条满足的生效，没写的效果保留原样式；
   - `condition-text-operators`：文字的六种比较，空字符串和只有空格的文字，规范化（颜色大写、空的 `values` 和 `conditions` 不写）；
   - `condition-null-group`：NULL 不满足“不等于”，只满足“为空”；
   - `condition-formula`（另带 `FORMULA`）：占比按舍入到 8 位小数的值比较，结果是文字的公式；
   - `condition-crosstab-every-copy`：交叉表里每一份各判断各的，合并格也能有条件。
-- **`invalid/`（26 个）**，都写了 `path`：
+- **`invalid/`（28 个）**，都写了 `path`：
   - `INVALID_STRUCTURE` 9 个：不认识的比较方式、条件上和效果里不认识的字段、没有效果、`bold: false`、颜色名、布尔值、NUL、超过 1000 个字符；
   - `TOO_MANY_CONDITIONS` 2 个：一格 6 条，整份 501 条；
   - `CONDITION_NOT_ALLOWED` 3 个：日期分组、布尔字段、结果是布尔的公式；
   - `CONDITION_OPERATOR_NOT_ALLOWED` 3 个：数字格用“包含”、文字格比大小、结果是文字的公式用“介于”；
-  - `CONDITION_VALUE_INVALID` 9 个：个数不对 3 个、“介于”前大后小、类型不对 2 个、空字符串、9 位小数、16 位有效数字。
+  - `CONDITION_VALUE_INVALID` 11 个：个数不对 5 个（少写、多写，超过 2 个也是它，不是 `INVALID_STRUCTURE`）、“介于”前大后小、类型不对 2 个、空字符串、9 位小数、16 位有效数字。
 - 上传表样没有样例文件：输入是二进制，由后端测试用代码生成（迭代计划 §4 的 R-59a、R-59b）。
 
 ## 检查过什么
@@ -106,5 +106,6 @@
 - 2026-12-27（#590）：只用 `LINKS` 的 4 个正例和去掉 `E3`、`F3`、`E4` 的 T3，在 PostgreSQL、MySQL、MariaDB 上各跑一遍（`ReportSourcesRenderIT`），数字和提示与 `expect` 一致。`formulas.json` 补了“空白”的正反例（`valid` 27 个、`invalid` 55 个），后端解析器全部通过。
 - 2026-12-27（#608）：用 ajv（JSON Schema 2020-12）对照 Sprint 4 `ReportTemplate`：`valid/` 34 个全部通过，旧的 26 个没有改动；`invalid/` 109 个里 19 个由结构校验拒绝（原来的 4 个，加 `style-*` 8 个、`page-*` 7 个），其余 90 个由程序按 `expect.reason` 拒绝。另在临时副本里去掉新样例的 `page` 和新样式，用现有后端检查：正例的父格、查询条数与 `expect` 一致；23 个反例去掉那一处后都合法，说明每个只有一个问题。`expect.page` 的行号和没有 `headerRows` 的，按示例数据和规则推算（`regions` 有 5 行），由 #610 的集成测试核对。`wizard.json` 的 5 个模板，以及按同样规则生成的 232 种选项组合（带明细时占比只给求和列），都通过现有后端检查。
 - 2026-12-29（#669）：用 ajv（JSON Schema 2020-12）对照 Sprint 6 `ReportTemplate`：`valid/` 39 个全部通过，旧的 34 个没有改动；`invalid/` 135 个里 28 个由结构校验拒绝（原来的 19 个，加 `condition-*` 9 个），其余 107 个由程序按 `expect.reason` 拒绝。另用一次性的参考脚本（没有入库）按契约的规则查 31 个新样例：每个反例恰好一个问题，原因码、格子、`path` 都一致；正例的 `expect.conditionStyles` 按示例数据（MySQL 脚本导入 SQLite）算出的值逐格一致。去掉 `conditions` 后用现有后端检查：正例的父格、查询条数一致，反例都合法。三种数据库上由 #670 核对。
+- 2026-12-30（#669 评审后）：`condition-number-boundaries` 补了“不等于”“为空”“不为空”和数字 0，期望值按示例数据（同上，SQLite）重算，九种比较每种都有满足和不满足的；新增反例 `condition-between-three-values`、`condition-greater-two-values`。ajv 重跑：`valid/` 39 个全部通过；`invalid/` 137 个里 29 个由结构校验拒绝。多出的一个是 `condition-between-three-values`，JSON Schema 按 `maxItems` 拒绝，程序要报 `CONDITION_VALUE_INVALID`。这三个去掉 `conditions` 后用现有后端检查，都合法，父格、查询条数一致。
 
 改规则先改样例；样例属于契约，改动走契约 PR（章程 §8）。

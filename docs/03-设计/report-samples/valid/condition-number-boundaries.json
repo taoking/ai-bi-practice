@@ -1,7 +1,8 @@
 {
-  "description": "数字格的七种比较，边界值算满足（大于等于、小于等于、介于）；第一条满足的生效，没写的效果保留格子原来的样式",
+  "description": "数字格的九种比较，每种都有满足和不满足的：边界值算满足（大于等于、小于等于、介于）；空值只满足“为空”，数字 0 不是空；第一条满足的生效，没写的效果保留格子原来的样式",
   "availableFrom": 6,
   "requires": [
+    "LINKS",
     "CONDITION"
   ],
   "expect": {
@@ -13,10 +14,14 @@
       "B2": "A2",
       "C2": "A2",
       "A3": null,
-      "B3": null
+      "B3": null,
+      "C3": null,
+      "A4": null,
+      "B4": null,
+      "C4": null
     },
-    "queryCount": 2,
-    "rowCount": 7,
+    "queryCount": 3,
+    "rowCount": 8,
     "columnCount": 3,
     "conditionStyles": [
       {
@@ -89,14 +94,24 @@
       {
         "at": {},
         "cells": {
-          "B3": {}
+          "B3": {},
+          "C3": {
+            "bold": true
+          },
+          "B4": {
+            "backgroundColor": "#FFEB9C"
+          },
+          "C4": {
+            "bold": true
+          }
         }
       }
-    ]
+    ],
+    "_note": "第 4 行的来源没有数据：B4 的合计是空值，C4 的计数是 0"
   },
   "template": {
     "templateVersion": 1,
-    "rowCount": 3,
+    "rowCount": 4,
     "columnCount": 3,
     "sources": [
       {
@@ -110,6 +125,21 @@
             "values": [
               "2026-06-01",
               "2026-06-30"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "s2",
+        "name": "没有数据的月份",
+        "datasetId": 1,
+        "filters": [
+          {
+            "fieldId": 102,
+            "operator": "BETWEEN",
+            "values": [
+              "2030-01-01",
+              "2030-01-31"
             ]
           }
         ]
@@ -281,6 +311,123 @@
           "sourceId": "s1",
           "fieldId": 110,
           "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-c3",
+        "row": 3,
+        "column": 3,
+        "conditions": [
+          {
+            "operator": "EQ",
+            "values": [
+              96
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "NE",
+            "values": [
+              442
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "NE",
+            "values": [
+              96
+            ],
+            "style": {
+              "bold": true
+            }
+          }
+        ],
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s1",
+          "fieldId": 101,
+          "aggregation": "COUNT"
+        }
+      },
+      {
+        "id": "c-a4",
+        "row": 4,
+        "column": 1,
+        "content": {
+          "type": "TEXT",
+          "text": "没有数据"
+        }
+      },
+      {
+        "id": "c-b4",
+        "row": 4,
+        "column": 2,
+        "conditions": [
+          {
+            "operator": "IS_NOT_EMPTY",
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "NE",
+            "values": [
+              1
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "LTE",
+            "values": [
+              0
+            ],
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "IS_EMPTY",
+            "style": {
+              "backgroundColor": "#FFEB9C"
+            }
+          }
+        ],
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s2",
+          "fieldId": 110,
+          "aggregation": "SUM"
+        }
+      },
+      {
+        "id": "c-c4",
+        "row": 4,
+        "column": 3,
+        "conditions": [
+          {
+            "operator": "IS_EMPTY",
+            "style": {
+              "color": "#C00000"
+            }
+          },
+          {
+            "operator": "IS_NOT_EMPTY",
+            "style": {
+              "bold": true
+            }
+          }
+        ],
+        "content": {
+          "type": "AGGREGATE",
+          "sourceId": "s2",
+          "fieldId": 101,
+          "aggregation": "COUNT"
         }
       }
     ]
