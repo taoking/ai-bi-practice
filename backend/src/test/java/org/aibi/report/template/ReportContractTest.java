@@ -38,7 +38,7 @@ class ReportContractTest {
     @Test
     void reasonsAreThoseOfTheContract() {
         assertThat(names(ReportInvalidReason.values()))
-                .hasSize(44)
+                .hasSize(48)
                 .isEqualTo(at(schemas, "ReportInvalidReason").get("enum"));
         assertThat(names(ReportDataInvalidDetails.Reason.values()))
                 .isEqualTo(at(schemas, "ReportDataInvalidDetails", "properties", "reason").get("enum"));
@@ -67,7 +67,7 @@ class ReportContractTest {
     @Test
     void limitsAreThoseOfTheContract() {
         assertThat(names(ReportTooLargeDetails.Limit.values()))
-                .hasSize(10)
+                .hasSize(11)
                 .isEqualTo(at(schemas, "ReportTooLargeDetails", "properties", "limit").get("enum"));
         Map<String, Object> template = at(schemas, "ReportTemplate", "properties");
         assertThat(at(template, "rowCount")).containsEntry("maximum", TemplateParser.MAX_ROWS);

@@ -96,16 +96,6 @@ class DatasourceAccessCoverageIT {
             "PUT /api/datasets/{id}/sql",
             "GET /api/audit-logs");
 
-    /** An operation of the contract without an endpoint yet, and the issue that adds it. */
-    private record NotYet(Access access, String issue) {
-    }
-
-    /**
-     * Compared with the contract like the others (架构 §2.15.8, §2.15.9, §2.15.14). The issue that adds the endpoint
-     * moves it from here to the decisions. Empty now that all of them exist (#642): {@link #noEndpointIsMissing}.
-     */
-    private static final Map<String, NotYet> NOT_YET = Map.of();
-
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final AtomicInteger SEQUENCE = new AtomicInteger();
     /** Of every user and datasource of this test, for {@link #cleanUp}. */
@@ -343,8 +333,11 @@ class DatasourceAccessCoverageIT {
     }
 
     @Test
-    void noEndpointIsMissing() {
-        assertThat(NOT_YET).as("operations of the contract without an endpoint").isEmpty();
+    void notYetImplementedEndpointsAreReallyMissing() {
+        List<String> endpoints = ApiOperations.mapped(handlerMappings);
+        assertThat(ApiOperations.NOT_YET).allSatisfy((endpoint, notYet) -> assertThat(endpoints)
+                .as("%s of %s exists now: move it from NOT_YET to the decisions", endpoint, notYet.issue())
+                .doesNotContain(endpoint));
     }
 
     @Test
@@ -355,7 +348,8 @@ class DatasourceAccessCoverageIT {
         for (Checked checked : Checked.values()) {
             decisions.put(checked.endpoint, checked.access.name());
         }
-        NOT_YET.forEach((endpoint, notYet) -> assertThat(decisions.put(endpoint, notYet.access().name()))
+        ApiOperations.NOT_YET.forEach((endpoint, notYet) -> assertThat(
+                decisions.put(endpoint, notYet.datasourceAccess()))
                 .as(endpoint + " is decided and in NOT_YET").isNull());
         Map<String, Map<String, Object>> operations = ApiOperations.ofContract();
         Map<String, Object> contract = new LinkedHashMap<>();

@@ -57,7 +57,8 @@ class ReportFormulaIT extends SalesReportHttp {
     // ---- the samples ---------------------------------------------------------------------------------
 
     static Stream<Arguments> samplesWithFormulas() {
-        return Templates.samples("valid").stream().filter(sample -> sample.requires().contains(Feature.FORMULA))
+        return Templates.implementedSamples("valid").stream()
+                .filter(sample -> sample.requires().contains(Feature.FORMULA))
                 .flatMap(sample -> Stream.of(DatabaseKind.values()).map(kind -> Arguments.of(sample, kind)));
     }
 

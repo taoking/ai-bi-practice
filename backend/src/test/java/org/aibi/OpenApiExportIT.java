@@ -666,6 +666,16 @@ class OpenApiExportIT {
                     "color", stringSchema(),
                     "backgroundColor", stringSchema(),
                     "borders", ref("ReportBorders")), List.of());
+            // Ahead of the parser, which refuses conditions until #670.
+            Schema conditionStyle = closedObject(Map.of(
+                    "color", stringSchema(),
+                    "backgroundColor", stringSchema(),
+                    "bold", boolSchema()), List.of());
+            Schema condition = closedObject(Map.of(
+                    "operator", stringEnum(List.of("GT", "GTE", "LT", "LTE", "EQ", "NE", "BETWEEN", "CONTAINS",
+                            "NOT_CONTAINS", "IS_EMPTY", "IS_NOT_EMPTY")),
+                    "values", arrayOf(new JsonSchema().types(new LinkedHashSet<>(List.of("number", "string")))),
+                    "style", conditionStyle), List.of("operator", "style"));
 
             Map<String, Schema> cellProps = new LinkedHashMap<>();
             cellProps.put("id", stringSchema());
@@ -677,6 +687,7 @@ class OpenApiExportIT {
             cellProps.put("leftParent", parent);
             cellProps.put("upParent", parent);
             cellProps.put("style", cellStyle);
+            cellProps.put("conditions", arrayOf(condition));
             cellProps.put("content", content);
             Schema cell = closedObject(cellProps, List.of("id", "row", "column", "content"));
 

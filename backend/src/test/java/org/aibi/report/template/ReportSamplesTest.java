@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import tools.jackson.databind.JsonNode;
 
@@ -42,6 +43,13 @@ class ReportSamplesTest {
         assertThat(invalid()).hasSizeGreaterThanOrEqualTo(109);
     }
 
+    /** Else the samples of a new sprint would be left out without a failure. */
+    @ParameterizedTest
+    @ValueSource(strings = {"valid", "invalid"})
+    void noSampleIsOfALaterSprint(String directory) {
+        assertThat(Templates.samples(directory)).isNotEmpty().allMatch(Sample::isAvailable);
+    }
+
     /** Refused, not read without what they need: what is stored would have no effect. */
     @Test
     void validSamplesThatAreNotImplementedAreRefused() {
@@ -49,7 +57,8 @@ class ReportSamplesTest {
                 assertThat(Templates.problems(() -> Templates.validate(sample.template(), DATASETS)))
                         .isNotEmpty()
                         .allMatch(problem -> problem.reason() == ReportInvalidReason.INVALID_STRUCTURE
-                                && (problem.path().equals("page") || problem.path().contains(".style."))));
+                                && (problem.path().equals("page") || problem.path().contains(".style.")
+                                || problem.path().endsWith(".conditions"))));
     }
 
     static List<Arguments> wizardCases() {
