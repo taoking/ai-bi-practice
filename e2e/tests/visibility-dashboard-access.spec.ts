@@ -282,20 +282,20 @@ test('#648 US-98 Q3 混合仪表盘：无权的卡片从打开起就不请求；
 }) => {
   await withMixed('e2e-vacc3-', async ({ owner, ownerApi, other, viewer, viewerApi, makerApi, open, secret, secretValue, dashboard }) => {
     const path = `${DASHBOARDS}/${dashboard.id}`
-    const shown = async (user: Person, check: (page: Page, asked: () => number[], bodies: string[]) => Promise<void>) => {
+    const shown = async (user: Person, check: (page: Page, asked: () => number[], bodies: () => Promise<string[]>) => Promise<void>) => {
       const page = await browser.newPage()
       try {
         await uiLogin(page, user.username, user.password)
         const asked = chartRequests(page)
-        const bodies: Promise<string>[] = []
-        page.on('response', (r) => { if (new URL(r.url()).pathname.startsWith('/api/')) bodies.push(r.text().catch(() => '')) })
+        const recorded: Promise<string>[] = []
+        const bodies = () => Promise.all(recorded)
+        page.on('response', (r) => { if (new URL(r.url()).pathname.startsWith('/api/')) recorded.push(r.text().catch(() => '')) })
         await page.goto(`/dashboards/${dashboard.id}`)
         await waitForChartReady(dashboardCard(page, open.id))
         await refreshAll(page, dashboard.id, open.id)
         expect(asked(), 'only the chart that may be seen').toEqual([open.id])
-        const settled = await Promise.all(bodies)
-        expect(settled.some((body) => body.includes(dashboard.name)), 'the answers were recorded').toBe(true)
-        await check(page, asked, settled)
+        expect((await bodies()).some((body) => body.includes(dashboard.name)), 'the answers were recorded').toBe(true)
+        await check(page, asked, bodies)
       } finally {
         await page.close()
       }
@@ -307,13 +307,17 @@ test('#648 US-98 Q3 混合仪表盘：无权的卡片从打开起就不请求；
         await expect(tag(page, 'filter-item-for-open')).toBeVisible()
         await expect(tag(page, 'filter-item-for-secret')).toHaveCount(0)
         await expect(page.locator('body')).not.toContainText(secretValue)
+        const before = (await bodies()).length
         const filtered = waitForResponse(page, 'POST', chartDataPath(dashboard.id, open.id))
         await selectRegion(page, 'for-open')
         expect((await browserJson<QueryResultDto>(filtered, 200)).rows.map(([region]) => region)).toEqual([EAST])
         expect(asked(), 'nor after a change of the filter').toEqual([open.id])
+        // Every answer so far, with the candidate values and the filtered data.
+        const answers = await bodies()
+        expect(answers.length, 'candidate values and data').toBeGreaterThanOrEqual(before + 2)
         // The owner needs the filters to save the dashboard, but learns nothing about the chart.
         for (const text of [secret.name, ...(user === owner ? [] : [secretValue, '机密筛选器', 'for-secret'])]) {
-          expect(bodies.filter((body) => body.includes(text)), text).toEqual([])
+          expect(answers.filter((body) => body.includes(text)), text).toEqual([])
         }
       }))
     }
