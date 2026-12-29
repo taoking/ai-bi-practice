@@ -5,6 +5,7 @@ export {
   hideChart,
   hideCharts,
   isChartHidden,
+  limitedCharts,
 } from './access'
 export { default as AddChartDialog } from './AddChartDialog.vue'
 export { default as CrossFilterBar, type CrossFilterTag } from './CrossFilterBar.vue'
@@ -86,5 +87,6 @@ export {
   type LayoutValidationCode,
   type LayoutValidationError,
 } from './layout'
+export { default as LimitedChartsNotice } from './LimitedChartsNotice.vue'
 export { default as RestrictedChartCard } from './RestrictedChartCard.vue'
 export { locateSaveErrors } from './saveErrors'

@@ -247,8 +247,11 @@ function onVisibilityRefused(e: ApiError): void {
       @saved="onVisibilitySaved"
       @refused="onVisibilityRefused"
     >
-      <template #notice>
-        <dashboard-visibility-notice :dashboard-id="visibilityTarget.id" />
+      <template #notice="{ setRefusalHint }">
+        <dashboard-visibility-notice
+          :dashboard-id="visibilityTarget.id"
+          @refusal-hint="setRefusalHint"
+        />
       </template>
     </visibility-dialog>
   </section>

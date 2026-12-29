@@ -89,6 +89,13 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+const VisibilityDialogStub = {
+  name: 'VisibilityDialog',
+  props: ['kind', 'resource'],
+  data: () => ({ hint: null }),
+  template: '<div><slot name="notice" :set-refusal-hint="(t) => (hint = t)" /><p data-test="refusal-hint">{{ hint }}</p></div>',
+}
+
 let wrapper: VueWrapper
 async function mountView(user: CurrentUser = currentUsers.EDITOR, query: Record<string, string> = {}): Promise<void> {
   const auth = useAuthStore()
@@ -97,7 +104,7 @@ async function mountView(user: CurrentUser = currentUsers.EDITOR, query: Record<
   routeState.query = { ...query }
   wrapper = mount(DashboardView, {
     props: { dashboardId: 10 },
-    global: { stubs: { VisibilityDialog: { name: 'VisibilityDialog', props: ['kind', 'resource'], template: '<div><slot name="notice" /></div>' } } },
+    global: { stubs: { VisibilityDialog: VisibilityDialogStub } },
     attachTo: document.body,
   })
   await flushPromises()
@@ -750,6 +757,86 @@ describe('DashboardView: a new chart on the way back from the editor', () => {
   })
 })
 
+describe('DashboardView: charts that not everybody may see, while editing (#664)', () => {
+  const notice = () => find('limited-charts-notice')
+  const own = { ...chartPage.items[0], id: 30, name: '新图表', visibility: 'SPECIFIC_USERS' as const, visibleUserCount: 0, ownerId: 2 }
+  const toCharts = (c: typeof own): DashboardChartSummary =>
+    ({ id: c.id, accessible: true, visibility: c.visibility, name: c.name, chartType: c.chartType, datasetId: c.datasetId, ownerId: c.ownerId, ownerName: c.ownerName })
+  const saveAnswers = (dashboard: Dashboard, added: DashboardChartSummary) =>
+    api.updateDashboard.mockImplementation((_id: number, body: Partial<Dashboard> & { version: number }) =>
+      Promise.resolve({ ...dashboard, ...body, charts: [...dashboard.charts, added], version: body.version + 1 }))
+  async function returnWithNewChart(): Promise<void> {
+    const replace = async ({ state }: { state: unknown }) => {
+      history.replaceState(state, '')
+      await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    }
+    await returnWithChart({ replace } as unknown as Router, 10, 30)
+  }
+  async function add(chart: object): Promise<void> {
+    wrapper.getComponent(AddChartDialog).vm.$emit('add', chart)
+    await flushPromises()
+  }
+
+  it('a new chart, back from the editor: added and saved as before, with the notice', async () => {
+    saveAnswers(salesDashboard, toCharts(own))
+    await returnWithNewChart()
+    expect(ui.success).toHaveBeenCalledWith('已创建图表并添加到仪表盘')
+    expect(api.updateDashboard).toHaveBeenCalledTimes(1)
+    expect(notice().text()).toContain('以下图表还没有对同一批人开放，其他人打开仪表盘会看到“无权查看”')
+    expect(find('limited-chart-30').text()).toBe('「新图表」到图表页点“可见范围”修改')
+  })
+
+  it('an existing chart: named as soon as it is in the draft, not in the way of saving, gone with the chart', async () => {
+    await mountView(currentUsers.EDITOR, { mode: 'edit' })
+    expect(notice().exists()).toBe(false)
+    await add({ ...chartPage.items[0], id: 31, name: '公开的', visibility: 'ALL_USERS' })
+    expect(notice().exists()).toBe(false)
+    await add(own)
+    await add({ ...own, id: 32, name: '别人的', ownerId: 1, ownerName: '管理员' })
+    expect(find('limited-chart-32').text()).toBe('「别人的」请联系所有者 管理员 修改')
+    expect(notice().findAll('li')).toHaveLength(2)
+    await click('card-remove-30')
+    expect(notice().findAll('li')).toHaveLength(1)
+    await click('save-dashboard')
+    expect(api.updateDashboard.mock.lastCall![1].layout.map((i: DashboardLayoutItem) => i.chartId)).toEqual([7, 8, 9, 31, 32])
+    expect(mode()).toBe('view')
+    expect(notice().exists()).toBe(false)
+  })
+
+  it('nobody else may see the dashboard: nothing is said until that changes', async () => {
+    const mine: Dashboard = { ...salesDashboard, visibility: 'SPECIFIC_USERS', visibleUserCount: 0 }
+    api.getDashboard.mockResolvedValue(mine)
+    saveAnswers(mine, toCharts(own))
+    await returnWithNewChart()
+    await add({ ...own, id: 31 })
+    expect(notice().exists()).toBe(false)
+    await click('set-visibility')
+    visibilityDialog().vm.$emit('saved', {
+      settings: { visibility: 'SPECIFIC_USERS', users: [{}], version: 6 }, previousVersion: 5,
+    })
+    await flushPromises()
+    // There may be the same people on both lists.
+    expect(notice().text()).toContain('以下图表可能还没有对同一批人开放')
+    expect(notice().findAll('li')).toHaveLength(2)
+  })
+
+  it('another dashboard was opened before the new chart was saved: nothing about it there', async () => {
+    const late = deferred<Dashboard>()
+    api.updateDashboard.mockReturnValue(late.promise)
+    const back = returnWithNewChart()
+    await flushPromises()
+    api.getDashboard.mockResolvedValue({ ...other, id: 20 })
+    await wrapper.setProps({ dashboardId: 20 })
+    await flushPromises()
+    late.resolve({ ...salesDashboard, layout: [{ chartId: 30, x: 0, y: 0, w: 6, h: 4 }], charts: [toCharts(own)] })
+    await back
+    await flushPromises()
+    expect(mode()).toBe('edit')
+    expect(notice().exists()).toBe(false)
+    expect(layoutShown()).toEqual([])
+  })
+})
+
 describe('DashboardView: the visibility of the dashboard', () => {
   const change = (previousVersion: number, version = previousVersion + 1) =>
     ({ settings: { visibility: 'SPECIFIC_USERS', users: [{}, {}], version }, previousVersion })
@@ -782,6 +869,13 @@ describe('DashboardView: the visibility of the dashboard', () => {
     expect(wrapper.getComponent(DashboardVisibilityNotice).props('draft')).toEqual({
       charts: salesDashboard.charts, publishesConditions: true,
     })
+  })
+
+  it('hands on to the dialog that a refusal may come from a chart the user may not see', async () => {
+    api.getDashboard.mockResolvedValue(without([7]))
+    await mountView()
+    await click('set-visibility')
+    expect(find('refusal-hint').text()).toContain('原因可能来自仪表盘里你无权查看的图表')
   })
 
   it('while editing: the draft stays, and the next save uses the new version', async () => {

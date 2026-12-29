@@ -27,6 +27,7 @@ async function mountNotice(dashboard: Dashboard | ApiError | null, draft?: Draft
   await flushPromises()
 }
 const find = (name: string) => wrapper.find(`[data-test="${name}"]`)
+const lastHint = () => wrapper.emitted('refusal-hint')?.at(-1)
 const names = () => wrapper.findAll('[data-test="visibility-limited-chart"]').map((n) => n.text())
 
 beforeEach(() => vi.clearAllMocks())
@@ -55,6 +56,31 @@ describe('DashboardVisibilityNotice', () => {
     expect(wrapper.find('.el-alert__close-btn').exists()).toBe(false)
   })
 
+  // The backend leaves out whether that chart filters the others (§6.1), so the text must not depend on anything else.
+  it.each<[string, Partial<Dashboard>, boolean]>([
+    ['no filters', {}, false],
+    ['filters', { filters: salesDashboard.filters }, true],
+  ])('%s and a chart the user may not see: there may be cross filters, also as the reason of a refusal', async (_name, more, known) => {
+    await mountNotice({ ...plain, ...more, charts: [open(bar), open(table), hidden({ ...kpi, name: '机密' })] })
+    const notice = find('visibility-hidden-conditions-notice')
+    expect(notice.text()).toBe('仪表盘里有你无权查看的图表，可能还有你看不到的联动；可见范围内的用户也能按这些联动字段切分数据。')
+    expect(notice.find('.el-alert__close-btn').exists()).toBe(false)
+    expect(find('visibility-conditions-notice').exists()).toBe(known)
+    expect(lastHint()).toEqual(['原因可能来自仪表盘里你无权查看的图表。需要扩大时，请联系管理员。'])
+    expect(wrapper.text()).not.toContain('机密')
+  })
+
+  it('every chart can be seen: neither', async () => {
+    await mountNotice({ ...plain, charts: [limited(bar), open(table)] })
+    expect(find('visibility-hidden-conditions-notice').exists()).toBe(false)
+    expect(lastHint()).toEqual([null])
+  })
+
+  it('the hidden chart was removed from the draft only: still said, the change applies to the saved dashboard', async () => {
+    await mountNotice({ ...plain, charts: [open(bar), hidden(kpi)] }, { charts: [open(bar)], publishesConditions: false })
+    expect(find('visibility-hidden-conditions-notice').exists()).toBe(true)
+  })
+
   it('counts what is not saved yet as well, each chart once', async () => {
     await mountNotice({ ...plain, charts: [limited(bar)] }, { charts: [limited(bar), limited(table)], publishesConditions: true })
     expect(names()).toEqual([bar.name, table.name])
@@ -65,6 +91,8 @@ describe('DashboardVisibilityNotice', () => {
     await mountNotice(null)
     expect(find('visibility-conditions-notice').exists()).toBe(true)
     expect(find('visibility-charts-notice').text()).toContain('正在读取')
+    // So is the hint: the refusal may come first.
+    expect(lastHint()).toEqual([expect.stringContaining('你无权查看的图表')])
   })
 
   it('a failed read keeps both, says so, and can be repeated', async () => {
