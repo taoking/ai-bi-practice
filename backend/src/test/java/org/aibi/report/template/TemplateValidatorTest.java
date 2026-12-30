@@ -3,8 +3,11 @@ package org.aibi.report.template;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 
@@ -19,6 +22,9 @@ import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.render.ParameterResolver;
 import org.aibi.report.template.ReportTemplate.Aggregate;
 import org.aibi.report.template.ReportTemplate.Cell;
+import org.aibi.report.template.ReportTemplate.Condition;
+import org.aibi.report.template.ReportTemplate.ConditionOperator;
+import org.aibi.report.template.ReportTemplate.ConditionStyle;
 import org.aibi.report.template.ReportTemplate.Detail;
 import org.aibi.report.template.ReportTemplate.Expand;
 import org.aibi.report.template.ReportTemplate.Filter;
@@ -35,11 +41,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Unit tests for steps 4 to 7 of {@link TemplateValidator}: filter delegation, field/type rules, expand/parent/detail
+ * Unit tests for steps 4 to 7 and 10 of {@link TemplateValidator}: filter delegation, field/type rules, expand/parent/detail
  * rules, block & cell overlap, problem ordering/paths/truncation, and the 30-query limit.
  */
 class TemplateValidatorTest {
@@ -806,5 +813,119 @@ class TemplateValidatorTest {
 
         assertThat(TemplateValidator.resolveParameterValueTypes(parsed, DATASETS).columnWidths())
                 .containsExactly(new ReportTemplate.ColumnWidth(1, 90));
+    }
+
+    // ---- step 10: conditions -----------------------------------------------------------------------
+
+    private static Cell withConditions(Cell c, Condition... conditions) {
+        return new Cell(c.id(), c.row(), c.column(), c.rowSpan(), c.columnSpan(), c.expand(), c.leftParent(),
+                c.upParent(), c.style(), List.of(conditions), c.content());
+    }
+
+    private static Condition when(ConditionOperator operator, Object... values) {
+        return new Condition(operator, List.of(values), new ConditionStyle(null, null, true));
+    }
+
+    private static Cell number(String id, int row, Condition... conditions) {
+        return withConditions(agg(id, row, 1, Parent.AUTO, F_DECIMAL, Aggregation.SUM), conditions);
+    }
+
+    private static List<ReportProblem> conditionProblems(Cell... cells) {
+        return Templates.problems(() -> TemplateValidator.validate(ofCells(cells), DATASETS));
+    }
+
+    /** Every operator on both kinds of cells. */
+    @ParameterizedTest
+    @EnumSource(ConditionOperator.class)
+    void operatorsByTheTypeOfTheCell(ConditionOperator operator) {
+        boolean always = operator.valueCount() == 0;
+        boolean number = !EnumSet.of(ConditionOperator.CONTAINS, ConditionOperator.NOT_CONTAINS).contains(operator);
+        boolean text = always || !number || operator == ConditionOperator.EQ || operator == ConditionOperator.NE;
+        Object[] numbers = {new BigDecimal("1"), new BigDecimal("2")};
+        for (boolean numeric : new boolean[] {true, false}) {
+            Condition condition = when(operator, Arrays.copyOf(numeric ? numbers : new Object[] {"a", "b"},
+                    operator.valueCount()));
+            Cell cell = numeric ? number("c", 1, condition) : withConditions(text("c", 1, 1, Parent.AUTO), condition);
+            if (numeric ? number : text) {
+                assertThat(TemplateValidator.validate(ofCells(cell), DATASETS)).isNotNull();
+            } else {
+                assertThat(conditionProblems(cell)).singleElement()
+                        .extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::cellId).containsExactly(
+                                "cells[0].conditions[0].operator", ReportInvalidReason.CONDITION_OPERATOR_NOT_ALLOWED, "c");
+            }
+        }
+    }
+
+    @Test
+    void cellsThatMayHaveNoConditions() {
+        Condition condition = when(ConditionOperator.IS_EMPTY);
+        List<ReportProblem> problems = conditionProblems(
+                withConditions(agg("date", 1, 1, Parent.AUTO, F_DATE, Aggregation.MAX), condition),
+                withConditions(agg("datetime", 2, 1, Parent.AUTO, F_DATETIME, Aggregation.MIN), condition),
+                withConditions(group("month", 3, 1, Parent.AUTO, F_DATE, TimeGrain.MONTH), condition),
+                withConditions(group("bool", 4, 1, Parent.AUTO, F_BOOL, null), condition),
+                withConditions(agg("count", 5, 1, Parent.AUTO, F_DATE, Aggregation.COUNT), condition),
+                withConditions(group("text", 6, 1, Parent.AUTO, F_STRING, null), condition));
+
+        assertThat(problems).extracting(ReportProblem::cellId).containsExactly("date", "datetime", "month", "bool");
+        assertThat(problems).allMatch(problem -> problem.reason() == ReportInvalidReason.CONDITION_NOT_ALLOWED);
+        assertThat(problems.getFirst().path()).isEqualTo("cells[0].conditions");
+        assertThat(problems.getFirst().message()).isEqualTo("A1 是日期格，不能设置条件格式，只有数字格和文字格可以");
+        assertThat(problems.getLast().message()).startsWith("A4 是布尔格");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-0.00000001", "0.12345678", "0.100000000000", "1234567.12345678", "12345678901234.5",
+            "0.000000000", "12345678901234567890", "-9007199254740993", "1E+20", "100.0000000000000000"})
+    void numbersThatAConditionMayHave(String number) {
+        assertThat(TemplateValidator.validate(ofCells(number("c", 1, when(ConditionOperator.EQ, new BigDecimal(number)))),
+                DATASETS)).isNotNull();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0.123456789, 8 位小数", "-0.000000001, 8 位小数", "12345678.12345678, 15 位有效数字",
+            "123456789012345.6, 15 位有效数字"})
+    void numbersWithTooManyDigits(String number, String message) {
+        assertThat(conditionProblems(number("c", 1, when(ConditionOperator.EQ, new BigDecimal(number)))))
+                .singleElement().satisfies(problem -> {
+                    assertThat(problem.reason()).isEqualTo(ReportInvalidReason.CONDITION_VALUE_INVALID);
+                    assertThat(problem.path()).isEqualTo("cells[0].conditions[0].values[0]");
+                    assertThat(problem.message()).contains(message).doesNotContain(number);
+                });
+    }
+
+    /** One for each cell: the first condition with a problem, there the operator, the count, the values, their order. */
+    @Test
+    void theFirstProblemOfEachCell() {
+        BigDecimal one = BigDecimal.ONE;
+        Condition fine = when(ConditionOperator.GT, one);
+        List<ReportProblem> problems = conditionProblems(
+                number("a", 1, fine, when(ConditionOperator.CONTAINS), when(ConditionOperator.GT)),
+                number("b", 2, when(ConditionOperator.BETWEEN, "x", one, one)),
+                number("c", 3, when(ConditionOperator.BETWEEN, BigDecimal.TEN, "x")),
+                number("d", 4, fine, fine, when(ConditionOperator.BETWEEN, BigDecimal.TEN, one)),
+                number("e", 5, when(ConditionOperator.IS_NOT_EMPTY, one)),
+                number("f", 6, when(ConditionOperator.BETWEEN, one, new BigDecimal("1.0"))),
+                withConditions(text("g", 7, 1, Parent.AUTO), when(ConditionOperator.EQ, " ")),
+                withConditions(text("h", 8, 1, Parent.AUTO), when(ConditionOperator.CONTAINS, "")));
+
+        assertThat(problems).extracting(ReportProblem::path).containsExactly("cells[0].conditions[1].operator",
+                "cells[1].conditions[0].values", "cells[2].conditions[0].values[1]", "cells[3].conditions[2].values",
+                "cells[4].conditions[0].values", "cells[7].conditions[0].values[0]");
+        assertThat(problems).extracting(ReportProblem::message).containsExactly(
+                "A1 的第 2 条条件：数字格不能用“包含”，请换一种比较方式",
+                "A2 的第 1 条条件：“介于”要填 2 个条件值",
+                "A3 的第 1 条条件：数字格的条件值必须是数字",
+                "A4 的第 3 条条件：“介于”的第一个值不能大于第二个",
+                "A5 的第 1 条条件：“不为空”不能填条件值",
+                "A8 的第 1 条条件：条件值不能是空的，要找没有内容的格子请用“为空”");
+    }
+
+    /** Problems of the steps before are told alone. */
+    @Test
+    void conditionsAreCheckedLast() {
+        assertThat(conditionProblems(number("a", 1, when(ConditionOperator.GT)),
+                new Cell("f", 2, 1, null, Parent.AUTO, new ReportTemplate.Formula("{a} + \"x\""))))
+                .extracting(ReportProblem::cellId).containsExactly("f");
     }
 }
