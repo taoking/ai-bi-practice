@@ -1,9 +1,11 @@
 package org.aibi.report.render;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 
@@ -100,6 +102,21 @@ class CellStylesTest {
                 .filter(text -> meets(TEXT, text == null ? null : text.replace('_', ' '), operator, values))
                 .map(text -> text == null ? "null" : text.isEmpty() ? "''" : text))
                 .containsExactly(met.split(" "));
+    }
+
+    /**
+     * {@code String.contains} would compare 500,000 times at each of 500,000 places, for minutes; how often it is really
+     * compared is in {@link TextSearchTest}.
+     */
+    @Test
+    void searchesLongTextsThatNearlyMatchEverywhereAtOnce() {
+        String text = "a".repeat(1_000_000);
+        String word = "a".repeat(250_000) + "b" + "a".repeat(250_000);
+
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+            assertThat(meets(TEXT, text, ConditionOperator.CONTAINS, word)).isFalse();
+            assertThat(meets(TEXT, text, ConditionOperator.NOT_CONTAINS, word)).isTrue();
+        });
     }
 
     /** With the value that the result has, rounded to 8 decimal places, whatever its Java type. */

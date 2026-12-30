@@ -17,13 +17,23 @@ import org.aibi.report.template.ReportTemplate.ConditionStyle;
  */
 record CellStyles(Style base, List<Rule> rules) {
 
-    /** @param style that of the cell with the effect of the condition */
-    record Rule(Condition condition, Style style) {
+    /**
+     * @param search for the value of a condition on what the text contains, prepared once for all copies; else {@code null}
+     * @param style  that of the cell with the effect of the condition
+     */
+    record Rule(Condition condition, TextSearch search, Style style) {
     }
 
     static CellStyles of(Style base, List<Condition> conditions) {
         return new CellStyles(base, conditions.stream()
-                .map(condition -> new Rule(condition, withEffect(base, condition.style()))).toList());
+                .map(condition -> new Rule(condition, search(condition), withEffect(base, condition.style()))).toList());
+    }
+
+    private static TextSearch search(Condition condition) {
+        return switch (condition.operator()) {
+            case CONTAINS, NOT_CONTAINS -> new TextSearch((String) condition.values().getFirst());
+            default -> null;
+        };
     }
 
     private static Style withEffect(Style base, ConditionStyle effect) {
@@ -40,7 +50,7 @@ record CellStyles(Style base, List<Rule> rules) {
         }
         Object shown = comparable(value);
         for (Rule rule : rules) {
-            if (meets(shown, rule.condition())) {
+            if (meets(shown, rule)) {
                 return rule.style();
             }
         }
@@ -58,9 +68,9 @@ record CellStyles(Style base, List<Rule> rules) {
         };
     }
 
-    private static boolean meets(Object value, Condition condition) {
-        List<Object> values = condition.values();
-        return switch (condition.operator()) {
+    private static boolean meets(Object value, Rule rule) {
+        List<Object> values = rule.condition().values();
+        return switch (rule.condition().operator()) {
             case IS_EMPTY -> value == null;
             case IS_NOT_EMPTY -> value != null;
             // Nothing else is true of an empty cell, not even "is not".
@@ -71,8 +81,8 @@ record CellStyles(Style base, List<Rule> rules) {
             case EQ -> value != null && isSame(value, values.getFirst());
             case NE -> value != null && !isSame(value, values.getFirst());
             case BETWEEN -> value != null && compare(value, values.get(0)) >= 0 && compare(value, values.get(1)) <= 0;
-            case CONTAINS -> value != null && ((String) value).contains((String) values.getFirst());
-            case NOT_CONTAINS -> value != null && !((String) value).contains((String) values.getFirst());
+            case CONTAINS -> value != null && rule.search().isIn((String) value);
+            case NOT_CONTAINS -> value != null && !rule.search().isIn((String) value);
         };
     }
 

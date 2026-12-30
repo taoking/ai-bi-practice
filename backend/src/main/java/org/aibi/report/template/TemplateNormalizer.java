@@ -23,8 +23,9 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * The form a template is stored in (数据模型 §3.15): defaults written out, parameter and source names and formulas trimmed,
- * cells by row and column, links by cell ID, colors in upper case. Conditions keep their order, which matters. Default parents stay {@code AUTO}, they change with the template. Empty lists
- * are filled in by the parser already. What came after Sprint 1 is left out where it says nothing, see {@link ReportTemplate}.
+ * cells by row and column, links by cell ID, colors in upper case. Conditions keep their order, which matters. Default
+ * parents stay {@code AUTO}, they change with the template. Empty lists are filled in by the parser already. What came
+ * after Sprint 1 is left out where it says nothing, see {@link ReportTemplate}.
  */
 public final class TemplateNormalizer {
 

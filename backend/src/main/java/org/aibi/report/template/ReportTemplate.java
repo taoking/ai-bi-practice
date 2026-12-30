@@ -25,8 +25,9 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
  * {@link Parameter#defaultValue()}, {@link Filter#parameterId()} and {@link Filter#dateOffset()} may be.
  *
  * <p>What came after Sprint 1 is not written when unused (empty {@code parameters}, {@code columnWidths},
- * {@link Text#parts()}, {@link Source#links()} and {@link Cell#conditions()}; spans of 1; an {@code AUTO} up parent; a style that changes nothing), so a
- * template without them reads as it did then: a client that does not know a key opens the template read-only (架构 §3.7).
+ * {@link Text#parts()}, {@link Source#links()} and {@link Cell#conditions()}; spans of 1; an {@code AUTO} up parent; a
+ * style that changes nothing), so a template without them reads as it did then: a client that does not know a key opens
+ * the template read-only (架构 §3.7).
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
