@@ -8,7 +8,7 @@ package org.aibi.report.render;
 final class TextSearch {
 
     private final String word;
-    /** At {@code i}: of the first {@code i + 1} characters, the length of the longest shorter beginning that also ends them. */
+    /** At {@code i}: how long the longest shorter beginning is that also ends the first {@code i + 1} characters. */
     private final int[] shorter;
 
     TextSearch(String word) {
