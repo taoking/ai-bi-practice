@@ -1,0 +1,165 @@
+package org.aibi.export;
+
+import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.List;
+
+import org.aibi.export.SheetTooLargeException.Limit;
+import org.xml.sax.Attributes;
+
+/**
+ * First pass over a worksheet: merged regions, hidden rows and columns, column widths. The regions come after the
+ * cells in the file but decide which cells count, hence the two passes (架构 §2.16.4).
+ */
+final class SheetOutline extends XmlHandler {
+
+    /** In the order the file must have them; each at most once. */
+    private static final List<String> SECTIONS = List.of("sheetFormatPr", "cols", "sheetData", "mergeCells");
+    private static final Element WORKSHEET = Element.of("worksheet",
+            Element.of("sheetFormatPr"),
+            Element.of("cols", Element.of("col")),
+            Element.of("sheetData", Element.of("row")),
+            Element.of("mergeCells", Element.of("mergeCell")));
+
+    /** As a range: one can span all columns. */
+    private record ColumnWidth(int first, int last, int px) {
+    }
+
+    private final int maxMerges;
+    private final LineVisibility rows = new LineVisibility(TabularSheet.MAX_EXCEL_ROWS);
+    private final LineVisibility columns = new LineVisibility(TabularSheet.MAX_EXCEL_COLUMNS);
+    private final BitSet listedColumns = new BitSet();
+    private final List<ColumnWidth> widths = new ArrayList<>();
+    private final List<TabularMerge> merges = new ArrayList<>();
+    private int section = -1;
+    private int row;
+    private boolean columnsHiddenByDefault;
+
+    SheetOutline(int maxMerges, Deadline deadline) {
+        super(MAIN_NAMESPACE, WORKSHEET, deadline);
+        this.maxMerges = maxMerges;
+    }
+
+    LineVisibility rows() {
+        return rows;
+    }
+
+    LineVisibility columns() {
+        return columns;
+    }
+
+    /** With the ranges of the file, except those that are hidden completely. They do not overlap. */
+    List<TabularMerge> merges() {
+        return merges;
+    }
+
+    /** Pixels, {@code null} if the column has no width of its own. */
+    Integer widthOf(int column) {
+        for (ColumnWidth width : widths) {
+            if (width.first <= column && column <= width.last) {
+                return width.px;
+            }
+        }
+        return null;
+    }
+
+    @Override
+    void open(String name, Attributes attributes) {
+        int position = SECTIONS.indexOf(name);
+        if (position >= 0) {
+            if (position <= section) {
+                throw SheetUnreadableException.corrupted();
+            }
+            section = position;
+        }
+        switch (name) {
+            case "sheetFormatPr" -> readDefaults(attributes);
+            case "col" -> readColumns(attributes);
+            case "row" -> readRow(attributes);
+            case "mergeCell" -> readMerge(attributes.getValue("ref"));
+            default -> { }
+        }
+    }
+
+    private void readDefaults(Attributes attributes) {
+        Double height = parseMeasure(attributes.getValue("defaultRowHeight"));
+        // without customHeight Excel ignores the height and takes that of the font
+        rows.setAll(isTrue(attributes.getValue("zeroHeight"))
+                || (height != null && height <= 0 && isTrue(attributes.getValue("customHeight"))));
+        Double width = parseMeasure(attributes.getValue("defaultColWidth"));
+        columnsHiddenByDefault = width != null && pixels(width) <= 0;
+        columns.setAll(columnsHiddenByDefault);
+    }
+
+    private void readColumns(Attributes attributes) {
+        int first = parseIndex(attributes.getValue("min"), TabularSheet.MAX_EXCEL_COLUMNS);
+        int last = Math.min(parseNumber(attributes.getValue("max")), TabularSheet.MAX_EXCEL_COLUMNS);
+        int listed = listedColumns.nextSetBit(first);
+        // of two entries for a column, the second could show what the first one hides
+        if (last < first || (listed >= 0 && listed <= last)) {
+            throw SheetUnreadableException.corrupted();
+        }
+        listedColumns.set(first, last + 1);
+        Double width = parseMeasure(attributes.getValue("width"));
+        boolean zeroWidth = width == null ? columnsHiddenByDefault : pixels(width) <= 0;
+        columns.set(first, last, zeroWidth || isTrue(attributes.getValue("hidden")));
+        if (width != null && isTrue(attributes.getValue("customWidth"))) {
+            widths.add(new ColumnWidth(first, last, pixels(width)));
+        }
+    }
+
+    /** Inverse of what {@link ExcelExporter} writes, for the default font (ADR-009). */
+    private static int pixels(double width) {
+        return (int) Math.floor((256 * width + 18) / 256 * 7);
+    }
+
+    private void readRow(Attributes attributes) {
+        row = nextRow(row, attributes);
+        Double height = parseMeasure(attributes.getValue("ht"));
+        // a row that is listed is not subject to the default
+        rows.set(row, row, isTrue(attributes.getValue("hidden")) || (height != null && height <= 0));
+    }
+
+    /**
+     * Number of a row that may leave it out. Excel only opens files with ascending rows, and a row listed twice needs
+     * no memory to be found this way.
+     */
+    static int nextRow(int previous, Attributes attributes) {
+        String number = attributes.getValue("r");
+        int row = number == null ? previous + 1 : parseIndex(number, TabularSheet.MAX_EXCEL_ROWS);
+        if (row <= previous || row > TabularSheet.MAX_EXCEL_ROWS) {
+            throw SheetUnreadableException.corrupted();
+        }
+        return row;
+    }
+
+    private void readMerge(String ref) {
+        if (ref == null) {
+            throw SheetUnreadableException.corrupted();
+        }
+        int colon = ref.indexOf(':');
+        CellRef first = CellRef.parse(colon < 0 ? ref : ref.substring(0, colon));
+        CellRef last = colon < 0 ? first : CellRef.parse(ref.substring(colon + 1));
+        if (last.row() < first.row() || last.column() < first.column()) {
+            throw SheetUnreadableException.corrupted();
+        }
+        if (first.equals(last)) {
+            // merges nothing
+            return;
+        }
+        TabularMerge merge = new TabularMerge(first.row(), last.row(), first.column(), last.column());
+        if (rows.visibleBetween(merge.firstRow(), merge.lastRow()) == 0
+                || columns.visibleBetween(merge.firstColumn(), merge.lastColumn()) == 0) {
+            return;
+        }
+        if (merges.size() == maxMerges) {
+            throw new SheetTooLargeException(Limit.MERGES, maxMerges, first.row(), first.column());
+        }
+        for (TabularMerge other : merges) {
+            if (merge.overlaps(other)) {
+                throw SheetUnreadableException.corrupted();
+            }
+        }
+        merges.add(merge);
+    }
+}

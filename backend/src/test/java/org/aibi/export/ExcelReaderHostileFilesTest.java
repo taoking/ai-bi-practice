@@ -1,0 +1,626 @@
+package org.aibi.export;
+
+import static org.aibi.export.ReaderSupport.LIMITS;
+import static org.aibi.export.ReaderSupport.assertTooLarge;
+import static org.aibi.export.ReaderSupport.assertUnreadable;
+import static org.aibi.export.ReaderSupport.read;
+import static org.aibi.export.XlsxFile.merges;
+import static org.aibi.export.XlsxFile.ofRows;
+import static org.aibi.export.XlsxFile.ofSheet;
+import static org.aibi.export.XlsxFile.strings;
+import static org.aibi.export.XlsxFile.text;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.sun.net.httpserver.HttpServer;
+import org.aibi.export.SheetTooLargeException.Limit;
+import org.aibi.export.SheetUnreadableException.Reason;
+import org.apache.commons.compress.archivers.zip.ZipFile;
+import org.apache.commons.compress.utils.SeekableInMemoryByteChannel;
+import org.apache.poi.hssf.usermodel.HSSFWorkbook;
+import org.apache.poi.openxml4j.opc.OPCPackage;
+import org.apache.poi.poifs.crypt.EncryptionInfo;
+import org.apache.poi.poifs.crypt.EncryptionMode;
+import org.apache.poi.poifs.crypt.Encryptor;
+import org.apache.poi.poifs.filesystem.POIFSFileSystem;
+import org.apache.poi.util.TempFile;
+import org.apache.poi.util.TempFileCreationStrategy;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
+
+/** Files made to break {@link ExcelReader}, or not workbooks at all; each is refused fast and for a stated reason. */
+class ExcelReaderHostileFilesTest {
+
+    private static final int MB = 1024 * 1024;
+    private static final String CELL = "<c t=\"inlineStr\"><is><t>x</t></is></c>";
+
+    // ---- size of the unpacked file ----------------------------------------------------------------
+
+    @ParameterizedTest
+    @ValueSource(strings = {XlsxFile.SHEET, XlsxFile.STYLES, XlsxFile.STRINGS, "xl/media/image1.png"})
+    void zipBombsAreRefused(String name) {
+        byte[] file = new XlsxFile().part(name, out -> writeZeros(out, 300 * MB)).build();
+        assertThat(file).hasSizeLessThan(MB);
+
+        assertUnreadable(file, Reason.UNPACKED_TOO_LARGE);
+    }
+
+    private static void writeZeros(OutputStream out, int length) throws IOException {
+        byte[] zeros = new byte[64 * 1024];
+        for (int written = 0; written < length; written += zeros.length) {
+            out.write(zeros);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {XlsxFile.CONTENT_TYPES, XlsxFile.PACKAGE_RELATIONSHIPS, XlsxFile.WORKBOOK,
+            XlsxFile.WORKBOOK_RELATIONSHIPS, XlsxFile.STYLES, XlsxFile.THEME})
+    void partsThatBecomeObjectsAreLimitedToOneMegabyte(String name) throws IOException {
+        String original = partOf(ofRows("<row>" + CELL + "</row>").build(), name);
+
+        String largest = original + " ".repeat(MB - original.length());
+        assertThat(read(ofRows("<row>" + CELL + "</row>").part(name, largest)).cells()).hasSize(1);
+        assertUnreadable(new XlsxFile().part(name, largest + " "), Reason.UNPACKED_TOO_LARGE);
+    }
+
+    private static String partOf(byte[] file, String name) throws IOException {
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(file))) {
+            for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                if (entry.getName().equals(name)) {
+                    return new String(zip.readAllBytes(), StandardCharsets.UTF_8);
+                }
+            }
+        }
+        throw new AssertionError(name);
+    }
+
+    @Test
+    void allPartsTogetherAreLimitedToTenMegabytes() throws IOException {
+        XlsxFile file = ofRows("<row>" + CELL + "</row>");
+        int size = 0;
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(file.build()))) {
+            while (zip.getNextEntry() != null) {
+                size += zip.readAllBytes().length;
+            }
+        }
+        byte[] rest = new byte[10 * MB - size];
+        assertThat(read(file.part("xl/media/image1.png", out -> out.write(rest))).cells()).hasSize(1);
+        assertUnreadable(file.part("xl/media/image2.png", "x"), Reason.UNPACKED_TOO_LARGE);
+    }
+
+    @Test
+    void millionsOfEmptyCellsAreTooLargeWhenUnpacked() {
+        // 15 bytes for each of 1,048,576 cells
+        byte[] file = ofRows(("<row>" + "<c r=\"A1\" s=\"1\"/>".repeat(16) + "</row>").repeat(65_536)).build();
+        assertThat(file).hasSizeLessThan(200_000);
+
+        assertUnreadable(file, Reason.UNPACKED_TOO_LARGE);
+    }
+
+    @Test
+    void atMostAThousandEntriesAreRead() {
+        XlsxFile file = ofRows("<row>" + CELL + "</row>");
+        for (int i = file.partCount(); i < 1000; i++) {
+            file.part("xl/media/image" + i + ".png", "");
+        }
+        assertThat(read(file).cells()).hasSize(1);
+        assertUnreadable(file.part("one more", ""), Reason.UNPACKED_TOO_LARGE);
+    }
+
+    // ---- a lot of XML -----------------------------------------------------------------------------
+
+    @Test
+    void emptyAndUnknownElementsAreReadThrough() {
+        String emptyCells = ("<row>" + "<c/>".repeat(10_000) + "</row>").repeat(200);
+        String emptyRows = "<row/>".repeat(1_000_000);
+        String unknown = "<row><c><x/></c></row><y/>" + "<x/>".repeat(2_000_000);
+        String nested = "<row><c>" + "<a>".repeat(200_000) + "</a>".repeat(200_000) + "</c></row>";
+        for (String rows : List.of(emptyCells, emptyRows, unknown, nested)) {
+            assertUnreadable(ofRows(rows), Reason.NO_CONTENT);
+        }
+        assertUnreadable(new XlsxFile().part(XlsxFile.STRINGS, "<sst xmlns=\"" + XlsxFile.MAIN + "\">"
+                + "<si/>".repeat(1_900_000) + "</sst>"), Reason.NO_CONTENT);
+        assertUnreadable(new XlsxFile().part(XlsxFile.STRINGS, "<sst xmlns=\"" + XlsxFile.MAIN + "\"><si>"
+                + "<r>".repeat(600_000) + "</r>".repeat(600_000) + "</si></sst>"), Reason.NO_CONTENT);
+    }
+
+    @Test
+    void mergedRegionsAreReadUpToTheLimit() {
+        StringBuilder merges = new StringBuilder("<sheetData/><mergeCells>");
+        for (int row = 1; row <= 300_000; row++) {
+            merges.append("<mergeCell ref=\"A").append(row).append(":B").append(row).append("\"/>");
+        }
+        assertTooLarge(ofSheet(merges + "</mergeCells>"), Limit.MERGES, 2000, 2001, 1);
+        // hidden completely, so none of them counts
+        assertUnreadable(ofSheet("<cols><col min=\"1\" max=\"2\" hidden=\"1\"/></cols>" + merges + "</mergeCells>"),
+                Reason.NO_CONTENT);
+        // stopped before the end of the part, which is not even XML
+        assertTooLarge(ofSheet(merges + "<"), Limit.MERGES, 2000, 2001, 1);
+    }
+
+    @Test
+    void regionsWithOneCellLeftCountAsMerges() {
+        StringBuilder merges = new StringBuilder(
+                "<cols><col min=\"2\" max=\"2\" hidden=\"1\"/></cols><sheetData/><mergeCells>");
+        for (int row = 1; row <= 2001; row++) {
+            merges.append("<mergeCell ref=\"A").append(row).append(":B").append(row).append("\"/>");
+        }
+        assertTooLarge(ofSheet(merges + "</mergeCells>"), Limit.MERGES, 2000, 2001, 1);
+    }
+
+    @Test
+    void cellsAreReadUpToTheLimit() {
+        String row = "<row>" + CELL.repeat(50) + "</row>";
+        assertThat(read(ofRows(row.repeat(40))).cells()).hasSize(2000);
+        assertTooLarge(ofRows(row.repeat(40) + "<row><c/><c/>" + CELL + "</row>"), Limit.CELLS, 2000, 41, 3);
+    }
+
+    @Test
+    void longTextIsRefusedAtTheFirstCell() {
+        String text = "t".repeat(9 * MB);
+        SheetUnreadableException inline = assertUnreadable(ofRows("<row>" + text("B1", text) + "</row>"),
+                Reason.CELL_TEXT_TOO_LONG);
+        assertThat(List.of(inline.row(), inline.column())).containsExactly(1, 2);
+
+        String rows = ("<row>" + "<c t=\"s\"><v>0</v></c>".repeat(50) + "</row>").repeat(40);
+        SheetUnreadableException shared = assertUnreadable(ofRows(rows).part(XlsxFile.STRINGS, strings(text)),
+                Reason.CELL_TEXT_TOO_LONG);
+        assertThat(List.of(shared.row(), shared.column())).containsExactly(1, 1);
+
+        // hidden and covered text is not collected, a formula's result neither
+        assertThat(read(ofSheet("<sheetData><row hidden=\"1\">" + text("A1", text) + "</row><row>" + CELL
+                + "<c><f>1</f><v>" + "1".repeat(100_000) + "</v></c></row></sheetData>")).cells()).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {XlsxFile.SHEET, XlsxFile.STRINGS})
+    void namespaceDeclarationsEndInTime(String part) {
+        StringBuilder element = new StringBuilder("<x");
+        for (int i = 0; i < 9_900; i++) {
+            element.append(" xmlns:n").append(i).append("=\"u\"");
+        }
+        element.append("/>");
+        String root = part.equals(XlsxFile.SHEET) ? "worksheet" : "sst";
+        String xml = "<" + root + " xmlns=\"" + XlsxFile.MAIN + "\">"
+                + element.toString().repeat(10_300_000 / element.length()) + "</" + root + ">";
+        byte[] file = new XlsxFile().part(part, xml).build();
+
+        long start = System.nanoTime();
+        SheetUnreadableException refused = catchThrowableOfType(SheetUnreadableException.class, () -> read(file));
+        Duration taken = Duration.ofNanos(System.nanoTime() - start);
+
+        assertThat(refused.reason()).isIn(Reason.NO_CONTENT, Reason.TOO_COMPLEX);
+        assertThat(taken).isLessThan(LIMITS.timeout().plusSeconds(1));
+        if (Boolean.getBoolean("aibi.printReadTimes")) {
+            System.out.println("READ-TIME " + taken.toMillis() + " ms namespaces " + part + " " + refused.reason());
+        }
+    }
+
+    // ---- timeout ----------------------------------------------------------------------------------
+
+    @Test
+    void stopsWhereverTheTimeRunsOut() {
+        byte[] file = ofSheet("<cols><col min=\"1\" max=\"1\" width=\"9\"/></cols><sheetData><row>" + CELL
+                + "<c t=\"s\"><v>0</v></c></row></sheetData>" + merges("A3:B3")).part(XlsxFile.STRINGS, strings("s"))
+                .build();
+        AtomicLong asked = new AtomicLong();
+        new ExcelReader(asked::getAndIncrement).read(file, LIMITS);
+        long questions = asked.get();
+
+        assertThat(questions).isGreaterThan(100);
+        for (long last = 1; last < questions; last++) {
+            long allowed = last;
+            AtomicLong calls = new AtomicLong();
+            // exactly the timeout is still in time
+            ExcelReader reader = new ExcelReader(() -> LIMITS.timeout().toNanos()
+                    * (calls.get() == 0 ? calls.getAndIncrement() : 1) + (calls.getAndIncrement() > allowed ? 1 : 0));
+            SheetUnreadableException refused = catchThrowableOfType(SheetUnreadableException.class,
+                    () -> reader.read(file, LIMITS));
+            assertThat(refused).as("time runs out after question %d of %d", last, questions).isNotNull();
+            assertThat(refused.reason()).isEqualTo(Reason.TOO_COMPLEX);
+        }
+    }
+
+    @Test
+    void asksForTheTimeAtEachStep() {
+        // start and end of each element in both passes, and each cell
+        assertThat(questions(ofRows("<row>" + CELL.repeat(50) + "</row>")) - questions(ofRows("<row>" + CELL + "</row>")))
+                .isGreaterThanOrEqualTo(49 * (2 * 2 * 3 + 1));
+        // each piece that is unpacked
+        assertThat(questions(new XlsxFile().part("xl/media/image1.png", out -> writeZeros(out, 8 * MB)))
+                - questions(new XlsxFile())).isGreaterThanOrEqualTo(8 * MB / 8192);
+    }
+
+    private static long questions(XlsxFile file) {
+        AtomicLong asked = new AtomicLong();
+        try {
+            new ExcelReader(asked::getAndIncrement).read(file.build(), LIMITS);
+        } catch (SheetUnreadableException e) {
+            assertThat(e.reason()).isEqualTo(Reason.NO_CONTENT);
+        }
+        return asked.get();
+    }
+
+    // ---- not what they seem -----------------------------------------------------------------------
+
+    @Test
+    void onlyTheCheckedOneOfTwoJoinedFilesIsRead() throws Exception {
+        byte[] first = ofRows("<row>" + text("A1", "checked") + "</row>").build();
+        byte[] second = ofRows("<row>" + text("A1", "SMUGGLED") + "</row>").build();
+        byte[] joined = Arrays.copyOf(first, first.length + second.length);
+        System.arraycopy(second, 0, joined, first.length, second.length);
+        // readers that start from the central directory find the other one
+        try (ZipFile zip = ZipFile.builder().setSeekableByteChannel(new SeekableInMemoryByteChannel(joined)).get()) {
+            assertThat(new String(zip.getInputStream(zip.getEntry(XlsxFile.SHEET)).readAllBytes(),
+                    StandardCharsets.UTF_8)).contains("SMUGGLED");
+        }
+
+        assertThat(read(joined).cells()).extracting(ReadCell::text).containsExactly("checked");
+    }
+
+    @Test
+    void poiGetsOnlyThePartsThatAreNeeded() throws Exception {
+        Map<String, String> related = Map.of("rId1", "worksheet worksheets/sheet1.xml",
+                "rId2", "worksheet worksheets/sheet2.xml", "rId3", "styles styles.xml");
+        byte[] packed = XlsxPackage.repack(new XlsxFile()
+                .part(XlsxFile.WORKBOOK_RELATIONSHIPS, XlsxFile.relationships(related))
+                .part("xl/worksheets/sheet2.xml", XlsxFile.worksheet("")).part("xl/media/image1.png", "image")
+                .part("xl/worksheets/_rels/sheet1.xml.rels", XlsxFile.relationships(Map.of())).build(),
+                new Deadline(System::nanoTime, LIMITS.timeout()));
+
+        try (OPCPackage opened = OPCPackage.open(new ByteArrayInputStream(packed))) {
+            assertThat(opened.getParts()).extracting(part -> part.getPartName().getName()).containsExactlyInAnyOrder(
+                    "/_rels/.rels", "/xl/workbook.xml", "/xl/_rels/workbook.xml.rels", "/xl/worksheets/sheet1.xml",
+                    "/xl/styles.xml");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {XlsxFile.CONTENT_TYPES, XlsxFile.PACKAGE_RELATIONSHIPS, XlsxFile.WORKBOOK,
+            XlsxFile.WORKBOOK_RELATIONSHIPS, XlsxFile.SHEET, XlsxFile.STRINGS})
+    void entitiesAreRefusedAndNothingIsFetched(String name, @TempDir Path folder) throws IOException {
+        Path secret = Files.writeString(folder.resolve("secret.txt"), "SECRET");
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = countingServer(requests);
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/x";
+            String original = partOf(ofRows("<row>" + text("A1", "a") + "</row>").build(), name);
+            for (String doctype : List.of(
+                    "<!DOCTYPE x [<!ENTITY a \"aaaa\"><!ENTITY b \"&a;&a;&a;&a;\">]>",
+                    "<!DOCTYPE x [<!ENTITY a SYSTEM \"" + secret.toUri() + "\">]>",
+                    "<!DOCTYPE x [<!ENTITY a SYSTEM \"" + url + "\">]>",
+                    "<!DOCTYPE x [<!ENTITY % a SYSTEM \"" + url + "\"> %a;]>",
+                    "<!DOCTYPE x SYSTEM \"" + url + "\">")) {
+                String entity = doctype + original.replaceFirst(">(?!<)|(?=</)", ">&a;").replace(">>", ">");
+                assertUnreadable(ofRows("").part(name, entity), Reason.CORRUPTED);
+                assertUnreadable(ofRows("").part(name, doctype + original), Reason.CORRUPTED);
+            }
+        } finally {
+            server.stop(0);
+        }
+        assertThat(requests).hasValue(0);
+    }
+
+    private static HttpServer countingServer(AtomicInteger requests) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            requests.incrementAndGet();
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+        });
+        server.start();
+        return server;
+    }
+
+    @Test
+    void linksImagesAndObjectsAreIgnored() throws IOException {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = countingServer(requests);
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/x";
+            String external = "\" TargetMode=\"External";
+            Map<String, String> workbook = Map.of("rId1", "worksheet worksheets/sheet1.xml",
+                    "rId2", "externalLink externalLinks/externalLink1.xml", "rId3", "styles " + url + external,
+                    "rId4", "sharedStrings " + url + external);
+            XlsxFile file = ofSheet("<sheetData><row>" + text("A1", "a") + "</row></sheetData><hyperlinks>"
+                    + "<hyperlink ref=\"A1\" r:id=\"rId1\" xmlns:r=\"" + XlsxFile.RELATIONSHIPS + "\"/></hyperlinks>")
+                    .part(XlsxFile.WORKBOOK_RELATIONSHIPS, XlsxFile.relationships(workbook))
+                    .part("xl/externalLinks/externalLink1.xml", "<externalLink/>")
+                    .part("xl/externalLinks/_rels/externalLink1.xml.rels",
+                            XlsxFile.relationships(Map.of("rId1", "externalLinkPath " + url + external)))
+                    .part("xl/worksheets/_rels/sheet1.xml.rels", XlsxFile.relationships(Map.of(
+                            "rId1", "hyperlink " + url + external, "rId2", "image " + url + external,
+                            "rId3", "oleObject ../embeddings/oleObject1.bin")))
+                    .part("xl/embeddings/oleObject1.bin", "object");
+
+            assertThat(read(file).cells()).extracting(ReadCell::text).containsExactly("a");
+        } finally {
+            server.stop(0);
+        }
+        assertThat(requests).hasValue(0);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "application/vnd.ms-excel.sheet.macroEnabled.main+xml, MACRO",
+            "application/vnd.ms-excel.template.macroEnabled.main+xml, MACRO",
+            "application/vnd.ms-excel.sheet.binary.macroEnabled.main, XLSB",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml, NOT_XLSX",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml, NOT_XLSX"})
+    void otherKindsOfDocumentsAreRecognized(String type, Reason reason) {
+        assertUnreadable(new XlsxFile().part(XlsxFile.CONTENT_TYPES, XlsxFile.contentTypes(type)), reason);
+    }
+
+    @Test
+    void macrosAreRecognizedByTheirProject() {
+        assertUnreadable(new XlsxFile().part("xl/vbaProject.bin", "macro"), Reason.MACRO);
+        assertUnreadable(new XlsxFile().part("xl/other.dat", "macro").part(XlsxFile.CONTENT_TYPES,
+                XlsxFile.contentTypes(XlsxFile.WORKBOOK_TYPE).replace("</Types>", "<Override PartName=\"/xl/other.dat\""
+                        + " ContentType=\"application/vnd.ms-office.vbaProject\"/></Types>")), Reason.MACRO);
+        // a binary workbook with macros is still reported as binary
+        assertUnreadable(new XlsxFile().part("xl/vbaProject.bin", "macro").part(XlsxFile.CONTENT_TYPES,
+                XlsxFile.contentTypes("application/vnd.ms-excel.sheet.binary.macroEnabled.main")), Reason.XLSB);
+        // an embedded workbook with macros is not imported, so it does not matter
+        assertThat(read(ofRows("<row>" + CELL + "</row>").part("xl/embeddings/a.xlsm", "object").part(
+                XlsxFile.CONTENT_TYPES, XlsxFile.contentTypes(XlsxFile.WORKBOOK_TYPE).replace("</Types>",
+                        "<Default Extension=\"xlsm\" ContentType=\"application/vnd.ms-excel.sheet.macroEnabled.12\"/>"
+                                + "</Types>"))).cells()).hasSize(1);
+    }
+
+    @Test
+    void strictWorkbooksAreRecognized() {
+        String strict = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+        String relationships = XlsxFile.relationships(Map.of("rId1", "officeDocument xl/workbook.xml"))
+                .replace(XlsxFile.RELATIONSHIPS, strict);
+        String workbook = XlsxFile.workbook("<sheet name=\"a\" r:id=\"rId1\"/>")
+                .replace(XlsxFile.MAIN, "http://purl.oclc.org/ooxml/spreadsheetml/main")
+                .replace(XlsxFile.RELATIONSHIPS, strict);
+
+        assertUnreadable(new XlsxFile().part(XlsxFile.PACKAGE_RELATIONSHIPS, relationships)
+                .part(XlsxFile.WORKBOOK, workbook), Reason.STRICT_OPEN_XML);
+    }
+
+    @Test
+    void filesThatAreNotWorkbooksAreRefused() throws Exception {
+        assertUnreadable(new byte[0], Reason.NOT_XLSX);
+        assertUnreadable("a,b\n1,2\n".getBytes(StandardCharsets.UTF_8), Reason.NOT_XLSX);
+        assertUnreadable(new XlsxFile().without(XlsxFile.CONTENT_TYPES), Reason.NOT_XLSX);
+        ByteArrayOutputStream xls = new ByteArrayOutputStream();
+        try (HSSFWorkbook workbook = new HSSFWorkbook()) {
+            workbook.createSheet("a").createRow(0).createCell(0).setCellValue("text");
+            workbook.write(xls);
+        }
+        assertUnreadable(xls.toByteArray(), Reason.NOT_XLSX);
+    }
+
+    @Test
+    void encryptedWorkbooksAreRecognized() throws Exception {
+        ByteArrayOutputStream encrypted = new ByteArrayOutputStream();
+        try (POIFSFileSystem container = new POIFSFileSystem()) {
+            Encryptor encryptor = new EncryptionInfo(EncryptionMode.agile).getEncryptor();
+            encryptor.confirmPassword("password");
+            try (OutputStream out = encryptor.getDataStream(container)) {
+                out.write(new XlsxFile().build());
+            }
+            container.writeFilesystem(encrypted);
+        }
+        assertUnreadable(encrypted.toByteArray(), Reason.ENCRYPTED);
+    }
+
+    // ---- broken -----------------------------------------------------------------------------------
+
+    @Test
+    void truncatedFilesAreRefusedWhereverTheyEnd() {
+        byte[] file = ofRows("<row>" + CELL + "</row>").build();
+        for (int length = 4; length < file.length; length++) {
+            byte[] truncated = Arrays.copyOf(file, length);
+            SheetUnreadableException refused = catchThrowableOfType(SheetUnreadableException.class,
+                    () -> read(truncated));
+            assertThat(refused).as("%d of %d bytes", length, file.length).isNotNull();
+            assertThat(refused.reason()).isEqualTo(Reason.CORRUPTED);
+        }
+    }
+
+    @Test
+    void damagedFilesNeverFailInAnotherWay() {
+        XlsxFile workbook = ofSheet("<cols><col min=\"1\" max=\"1\" width=\"9\" customWidth=\"1\"/></cols><sheetData><row r=\"1\">"
+                + text("A1", "a_x000D_") + "<c r=\"B1\" t=\"s\"><v>0</v></c></row></sheetData>" + merges("A3:B3"))
+                .part(XlsxFile.STRINGS, strings("s"));
+        byte[] compressed = workbook.build();
+        byte[] uncompressed = workbook.buildUncompressed();
+        Random random = new Random(675);
+        for (int i = 0; i < 4000; i++) {
+            byte[] damaged = (i % 2 == 0 ? compressed : uncompressed).clone();
+            for (int changes = 1 + random.nextInt(3); changes > 0; changes--) {
+                damaged[4 + random.nextInt(damaged.length - 4)] = (byte) random.nextInt(256);
+            }
+            try {
+                read(damaged);
+            } catch (SheetUnreadableException | SheetTooLargeException e) {
+                // the only two ways to refuse a file
+            }
+        }
+    }
+
+    @Test
+    void damagedPartsNeverFailInAnotherWay() throws IOException {
+        XlsxFile workbook = ofSheet("<sheetFormatPr defaultRowHeight=\"15\"/><cols><col min=\"1\" max=\"1\" width=\"9\""
+                + " customWidth=\"1\"/></cols><sheetData><row r=\"1\" ht=\"15\">" + text("A1", "a_x000D_")
+                + "<c r=\"B1\" t=\"s\"><v>0</v></c><c r=\"C1\"><v>1</v></c></row></sheetData>" + merges("A3:B3"))
+                .part(XlsxFile.STRINGS, strings("s"));
+        byte[] file = workbook.build();
+        String characters = "<>/\"=&;: 0159AZr\u0001\uFFFF";
+        Random random = new Random(675);
+        for (String name : List.of(XlsxFile.CONTENT_TYPES, XlsxFile.PACKAGE_RELATIONSHIPS, XlsxFile.WORKBOOK,
+                XlsxFile.WORKBOOK_RELATIONSHIPS, XlsxFile.SHEET, XlsxFile.STRINGS)) {
+            String original = partOf(file, name);
+            for (int i = 0; i < 500; i++) {
+                int start = random.nextInt(original.length());
+                int end = Math.min(original.length(), start + random.nextInt(3));
+                char inserted = characters.charAt(random.nextInt(characters.length()));
+                workbook.part(name, original.substring(0, start) + inserted + original.substring(end));
+                try {
+                    read(workbook);
+                } catch (SheetUnreadableException | SheetTooLargeException e) {
+                    // the only two ways to refuse a file
+                }
+            }
+            workbook.part(name, original);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 6, 9, 12, 14, 20, 93, 95, 99})
+    void otherWaysOfCompressingAreRefused(int method) {
+        byte[] file = new XlsxFile().build();
+        // of the first entry; its sizes are then in front of it, which most methods need
+        file[6] = 0;
+        file[8] = (byte) method;
+        file[18] = 20;
+        assertUnreadable(file, Reason.CORRUPTED);
+    }
+
+    @Test
+    void contentThatDoesNotMatchItsChecksumIsRefused() {
+        byte[] file = ofRows("<row>" + text("A1", "original") + "</row>").buildUncompressed();
+        String changed = new String(file, StandardCharsets.ISO_8859_1).replace("original", "replaced");
+
+        assertThat(read(file).cells()).hasSize(1);
+        assertUnreadable(changed.getBytes(StandardCharsets.ISO_8859_1), Reason.CORRUPTED);
+    }
+
+    @Test
+    void entryNamesCannotLeaveTheFileOrRepeat() throws IOException {
+        String name = "aibi-675-" + UUID.randomUUID() + ".txt";
+        Path outside = Path.of(System.getProperty("java.io.tmpdir"), name).toAbsolutePath();
+        for (String entry : List.of("../" + name, "xl/../../" + name, "..\\" + name, outside.toString(), "\\" + name,
+                "C:\\" + name)) {
+            assertUnreadable(ofRows("<row>" + CELL + "</row>").part(entry, "x"), Reason.CORRUPTED);
+        }
+        assertThat(outside).doesNotExist();
+        assertThat(Path.of("..", name)).doesNotExist();
+        assertThat(Path.of(name)).doesNotExist();
+
+        assertUnreadable(ofRows("<row>" + CELL + "</row>").part("XL/Worksheets/Sheet1.xml", "x"), Reason.CORRUPTED);
+        assertUnreadable(ofRows("<row>" + CELL + "</row>").part("xl\\worksheets\\sheet1.xml", "x"), Reason.CORRUPTED);
+        // two entries with the very same name, which ZipOutputStream does not write
+        byte[] twice = ofRows("<row>" + CELL + "</row>").part("xl/worksheets/sheet2.xml", "x").build();
+        String bytes = new String(twice, StandardCharsets.ISO_8859_1).replace("sheet2.xml", "sheet1.xml");
+        assertUnreadable(bytes.getBytes(StandardCharsets.ISO_8859_1), Reason.CORRUPTED);
+    }
+
+    @Test
+    void missingPartsAreRefused() {
+        for (String name : List.of(XlsxFile.PACKAGE_RELATIONSHIPS, XlsxFile.WORKBOOK, XlsxFile.WORKBOOK_RELATIONSHIPS,
+                XlsxFile.SHEET)) {
+            assertUnreadable(new XlsxFile().without(name), Reason.CORRUPTED);
+        }
+        for (String sheets : List.of("", "<sheet name=\"a\" state=\"hidden\" r:id=\"rId1\"/>",
+                "<sheet name=\"a\" r:id=\"rId2\"/>", "<sheet name=\"a\" r:id=\"none\"/>", "<sheet name=\"a\"/>")) {
+            assertUnreadable(new XlsxFile().part(XlsxFile.WORKBOOK, XlsxFile.workbook(sheets)), Reason.CORRUPTED);
+        }
+        // these can be missing
+        assertThat(read(ofRows("<row>" + CELL + "</row>").without(XlsxFile.STYLES).without(XlsxFile.THEME)
+                .without(XlsxFile.STRINGS)).cells()).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<row><c r=\"1A\"/></row>", "<row><c r=\"A\"/></row>", "<row><c r=\"\"/></row>", "<row><c r=\"a1\"/></row>",
+            "<row><c r=\"$A$1\"/></row>", "<row><c r=\"A0\"/></row>", "<row><c r=\"A2\"/></row>",
+            "<row><c r=\"XFE1\"/></row>", "<row><c r=\"AAAAAAAAAAAAAAAA1\"/></row>",
+            "<row r=\"1048577\"/>", "<row r=\"0\"/>", "<row r=\"-1\"/>", "<row r=\"99999999999\"/>", "<row r=\"x\"/>",
+            "<row r=\"1048576\"/><row/>", "<row><c r=\"XFD1\"/><c/></row>",
+            "<row><c r=\"A1\"/><c r=\"A1\"/></row>", "<row><c r=\"B1\"/><c r=\"A1\"/></row>",
+            "<row r=\"2\"/><row r=\"2\"/>", "<row r=\"2\"/><row r=\"1\"/>", "<row ht=\"x\"/>", "<row ht=\"NaN\"/>",
+            "<row><c t=\"s\"><v>7</v></c></row>", "<row><c t=\"s\"><v>-1</v></c></row>",
+            "<row><c t=\"s\"><v>x</v></c></row>", "<row></c></row>", "<row>"})
+    void wrongPositionsAndNumbersAreRefused(String rows) {
+        assertUnreadable(ofRows(rows), Reason.CORRUPTED);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<mergeCells><mergeCell ref=\"A1:B2\"/><mergeCell ref=\"B2:C3\"/></mergeCells>",
+            "<mergeCells><mergeCell ref=\"A1:B2\"/><mergeCell ref=\"A1:B2\"/></mergeCells>",
+            "<mergeCells><mergeCell ref=\"B2:A1\"/></mergeCells>", "<mergeCells><mergeCell ref=\"A1:\"/></mergeCells>",
+            "<mergeCells><mergeCell/></mergeCells>", "<mergeCells><mergeCell ref=\"A1:B2:C3\"/></mergeCells>",
+            "<mergeCells><mergeCell ref=\"A1:XFE1\"/></mergeCells>", "<mergeCells/><sheetData/>",
+            "<sheetData/><sheetData/>", "<mergeCells/><mergeCells/>", "<sheetData/><cols/>", "<cols/><cols/>",
+            "<cols><col min=\"2\" max=\"1\"/></cols>", "<cols><col/></cols>", "<cols><col min=\"0\" max=\"1\"/></cols>",
+            "<cols><col min=\"1\" max=\"3\" hidden=\"1\"/><col min=\"2\" max=\"2\"/></cols>"})
+    void wrongRegionsAndSectionsAreRefused(String content) {
+        assertUnreadable(ofSheet(content), Reason.CORRUPTED);
+    }
+
+    @Test
+    void theLastPositionsOfExcelTakeNoMemory() {
+        assertTooLarge(ofRows("<row r=\"1048576\">" + text("XFD1048576", "x") + "</row>"), Limit.ROWS, 200, 1_048_576,
+                16_384);
+        assertTooLarge(ofSheet(merges("A1:XFD1048576")), Limit.ROWS, 200, 1, 1);
+        assertTooLarge(ofSheet(merges("B7:XFD7")), Limit.COLUMNS, 50, 7, 2);
+    }
+
+    // ---- traces -----------------------------------------------------------------------------------
+
+    @Test
+    void writesNoFilesAndLogsNothing() {
+        ListAppender<ILoggingEvent> events = new ListAppender<>();
+        Logger root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        events.start();
+        root.addAppender(events);
+        TempFileCreationStrategy noFiles = new TempFileCreationStrategy() {
+            @Override
+            public java.io.File createTempFile(String prefix, String suffix) {
+                throw new AssertionError("temporary file");
+            }
+
+            @Override
+            public java.io.File createTempDirectory(String prefix) {
+                throw new AssertionError("temporary folder");
+            }
+        };
+        try {
+            TempFile.withStrategy(noFiles, () -> {
+                assertThat(read(ofRows("<row>" + text("A1", "a") + "</row>")
+                        .part("xl/media/image1.png", out -> writeZeros(out, 8 * MB))).cells()).hasSize(1);
+                assertUnreadable(ofRows("<row><c r=\"SECRET\"/></row>"), Reason.CORRUPTED);
+                assertUnreadable(ofRows("<SECRET>"), Reason.CORRUPTED);
+                assertUnreadable(ofRows("<row>" + text("A1", "SECRET".repeat(200)) + "</row>"),
+                        Reason.CELL_TEXT_TOO_LONG);
+                assertUnreadable(new XlsxFile().part("../SECRET", "x"), Reason.CORRUPTED);
+                return null;
+            });
+        } finally {
+            root.detachAppender(events);
+        }
+        assertThat(events.list).extracting(ILoggingEvent::getFormattedMessage).isEmpty();
+    }
+}
