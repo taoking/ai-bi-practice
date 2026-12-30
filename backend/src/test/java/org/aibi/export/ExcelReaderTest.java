@@ -124,6 +124,70 @@ class ExcelReaderTest {
         assertUnreadable(ofRows("<row><c><f>1+1</f><v>2</v></c></row>"), Reason.NO_CONTENT);
     }
 
+    /** Only the first cell says that it is a formula, the others just have a result. */
+    @ParameterizedTest
+    @ValueSource(strings = {"array", "dataTable"})
+    void theWholeRangeOfAFormulaHasNoText(String type) {
+        String formula = "<f t=\"" + type + "\" ref=\"B2:C3\">1</f><v>424242</v>";
+        String sheet = "<row r=\"1\">" + number("A1") + number("B1") + number("D1") + "</row>"
+                + "<row r=\"2\">" + number("A2") + "<c r=\"B2\">" + formula + "</c>" + result("C2") + number("D2") + "</row>"
+                + "<row r=\"3\">" + number("A3") + result("B3") + "<c r=\"C3\" t=\"str\"><v>RESULT</v></c></row>"
+                + "<row r=\"4\">" + number("B4") + number("C4") + "</row>";
+
+        assertThat(cells(read(ofRows(sheet)))).containsExactly("1,1=7", "1,2=7", "1,4=7", "2,1=7", "2,4=7", "3,1=7",
+                "4,2=7", "4,3=7");
+    }
+
+    @Test
+    void theRangeOfAFormulaCanBeHiddenAndMerged() {
+        // the cell with the formula is hidden, and so is a result in column E
+        ReadSheet sheet = read(ofSheet("<cols><col min=\"5\" max=\"5\" hidden=\"1\"/></cols><sheetData>"
+                + "<row r=\"1\" hidden=\"1\"><c r=\"A1\"><f t=\"array\" ref=\"A1:E3\">1</f><v>424242</v></c></row>"
+                + "<row r=\"2\">" + result("A2") + result("B2") + result("C2") + result("E2") + number("F2") + "</row>"
+                + "<row r=\"3\">" + result("A3") + result("B3") + "</row>"
+                + "<row r=\"4\">" + number("A4") + "</row></sheetData>" + merges("B2:C3", "D3:D5")));
+
+        assertThat(cells(sheet)).containsExactly("1,2=+2x2", "1,5=7", "2,4=+3x1", "3,1=7");
+        assertThat(sheet.notices()).containsExactly(new ReadNotice(Code.HIDDEN_ROWS, 1),
+                new ReadNotice(Code.HIDDEN_COLUMNS, 1));
+        // a cell of the range counts as used even without a result, like any formula
+        assertThat(read(ofRows("<row>" + number("A1") + "<c r=\"B1\"><f t=\"array\" ref=\"B1:B2\">1</f></c></row>"
+                + "<row r=\"2\" hidden=\"1\"><c r=\"B2\"/></row>")).notices())
+                .containsExactly(new ReadNotice(Code.HIDDEN_ROWS, 1));
+    }
+
+    @Test
+    void sharedFormulasAreMarkedInEachCell() {
+        // the range of a shared formula can have cells that do not use it
+        assertThat(cells(read(ofRows("<row><c r=\"A1\"><f t=\"shared\" ref=\"A1:D1\" si=\"0\">1</f><v>424242</v></c>"
+                + "<c r=\"B1\"><f t=\"shared\" si=\"0\"/><v>424242</v></c>" + number("C1")
+                + "<c r=\"D1\"><f t=\"shared\" si=\"0\"/><v>424242</v></c></row>")))).containsExactly("1,3=7");
+        // without a range it is that of the cell
+        assertThat(cells(read(ofRows("<row><c r=\"A1\"><f t=\"array\">1</f><v>424242</v></c>" + number("B1")
+                + "</row>")))).containsExactly("1,2=7");
+    }
+
+    private static String number(String ref) {
+        return "<c r=\"" + ref + "\"><v>7</v></c>";
+    }
+
+    private static String result(String ref) {
+        return "<c r=\"" + ref + "\"><v>424242</v></c>";
+    }
+
+    /** {@code _x0041_} is an escaped A, but not when it only comes about by joining the runs. */
+    @Test
+    void escapesDoNotSpanRuns() {
+        String runs = "<r><t>_x00</t></r><r><t>41_ </t></r><r><t>_x0041</t></r><r><t>_ _x0042_</t></r>";
+        // characters can come in several pieces within a run
+        String pieces = "<r><t>_x00<!---->43_</t></r>";
+        XlsxFile file = ofRows("<row><c r=\"A1\" t=\"inlineStr\"><is>" + runs + pieces + "</is></c>"
+                + "<c r=\"B1\" t=\"s\"><v>0</v></c></row>")
+                .part(XlsxFile.STRINGS, "<sst xmlns=\"" + XlsxFile.MAIN + "\"><si>" + runs + pieces + "</si></sst>");
+
+        assertThat(cells(read(file))).containsExactly("1,1=_x0041_ _x0041_ BC", "1,2=_x0041_ _x0041_ BC");
+    }
+
     @Test
     void rowsAndCellsWithoutPositionFollowThePreviousOne() {
         String cell = "<c t=\"inlineStr\"><is><t>x</t></is></c>";

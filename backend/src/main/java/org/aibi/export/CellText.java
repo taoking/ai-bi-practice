@@ -12,33 +12,51 @@ final class CellText {
     private static final int MAX_STORED_LENGTH = 2 * "_x0000_".length();
 
     private final int maxStored;
+    /** Of the element being read, as stored. */
     private final StringBuilder stored = new StringBuilder();
+    private final StringBuilder text = new StringBuilder();
+    /** Characters stored for all of the text. */
+    private int length;
 
     CellText(int maxCodePoints) {
         this.maxStored = (int) Math.min(Integer.MAX_VALUE - 8L, (long) maxCodePoints * MAX_STORED_LENGTH);
     }
 
     /** Stops collecting one character after the text is certainly too long. */
-    void append(char[] chars, int start, int length) {
-        stored.append(chars, start, Math.min(length, maxStored + 1 - stored.length()));
+    void append(char[] chars, int start, int count) {
+        int kept = Math.min(count, maxStored + 1 - length);
+        stored.append(chars, start, kept);
+        length += kept;
+    }
+
+    /** Has to be called at the end of each element with text: escapes do not go beyond it. */
+    void endElement() {
+        text.append(decode(stored.toString()));
+        stored.setLength(0);
     }
 
     boolean isTooLong() {
-        return stored.length() > maxStored;
+        return length > maxStored;
     }
 
     boolean isEmpty() {
-        return stored.isEmpty();
+        return length == 0;
     }
 
-    /** What was collected, and starts over. */
+    /** The text of the elements that have ended, and starts over. */
     String take() {
-        String text = stored.toString();
-        stored.setLength(0);
-        return text;
+        String taken = text.toString();
+        clear();
+        return taken;
     }
 
-    static String decode(String stored) {
+    void clear() {
+        stored.setLength(0);
+        text.setLength(0);
+        length = 0;
+    }
+
+    private static String decode(String stored) {
         if (!stored.contains("_x")) {
             return stored;
         }

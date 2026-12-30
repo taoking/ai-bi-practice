@@ -27,6 +27,7 @@ final class SheetCells extends XmlHandler {
     private final LineVisibility columns;
     private final List<TabularMerge> merges;
     private final MergeSweep mergeSweep;
+    private final FormulaRanges formulaRanges;
     private final SharedStrings strings;
     private final ReadLimits limits;
 
@@ -56,6 +57,7 @@ final class SheetCells extends XmlHandler {
         this.columns = outline.columns();
         this.merges = outline.merges();
         this.mergeSweep = new MergeSweep(merges);
+        this.formulaRanges = new FormulaRanges(outline.formulaRanges());
         this.strings = strings;
         this.limits = limits;
         this.content = new CellText(limits.cellTextCodePoints());
@@ -123,8 +125,8 @@ final class SheetCells extends XmlHandler {
         merge = mergeSweep.at(row, column);
         hidden = rows.isHidden(row) || columns.isHidden(column);
         covered = merge != null && (row != merge.firstRow() || column != merge.firstColumn());
-        formula = false;
-        content.take();
+        formula = formulaRanges.contain(row, column);
+        content.clear();
     }
 
     @Override
@@ -141,8 +143,14 @@ final class SheetCells extends XmlHandler {
 
     @Override
     void close(String name) {
-        if (name.equals("c")) {
-            closeCell();
+        switch (name) {
+            case "c" -> closeCell();
+            case "t", "v" -> {
+                if (!hidden && !covered) {
+                    content.endElement();
+                }
+            }
+            default -> { }
         }
     }
 
@@ -176,8 +184,7 @@ final class SheetCells extends XmlHandler {
 
     /** Numbers, dates, booleans and errors are still as stored, not as Excel shows them; #676 formats them. */
     private String readText() {
-        String stored = content.take();
-        String text = CellText.decode("s".equals(type) ? strings.get(stored) : stored);
+        String text = "s".equals(type) ? strings.get(content.take()) : content.take();
         if (text.codePointCount(0, text.length()) > limits.cellTextCodePoints()) {
             throw textTooLong();
         }

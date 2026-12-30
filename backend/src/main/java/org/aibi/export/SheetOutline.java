@@ -8,8 +8,8 @@ import org.aibi.export.SheetTooLargeException.Limit;
 import org.xml.sax.Attributes;
 
 /**
- * First pass over a worksheet: merged regions, hidden rows and columns, column widths. The regions come after the
- * cells in the file but decide which cells count, hence the two passes (架构 §2.16.4).
+ * First pass over a worksheet: merged regions, ranges of formulas, hidden rows and columns, column widths. The regions
+ * come after the cells in the file but decide which cells count, hence the two passes (架构 §2.16.4).
  */
 final class SheetOutline extends XmlHandler {
 
@@ -18,7 +18,7 @@ final class SheetOutline extends XmlHandler {
     private static final Element WORKSHEET = Element.of("worksheet",
             Element.of("sheetFormatPr"),
             Element.of("cols", Element.of("col")),
-            Element.of("sheetData", Element.of("row")),
+            Element.of("sheetData", Element.of("row", Element.of("c", Element.of("f")))),
             Element.of("mergeCells", Element.of("mergeCell")));
 
     /** As a range: one can span all columns. */
@@ -31,6 +31,7 @@ final class SheetOutline extends XmlHandler {
     private final BitSet listedColumns = new BitSet();
     private final List<ColumnWidth> widths = new ArrayList<>();
     private final List<TabularMerge> merges = new ArrayList<>();
+    private final List<CellRange> formulaRanges = new ArrayList<>();
     private int section = -1;
     private int row;
     private boolean columnsHiddenByDefault;
@@ -51,6 +52,11 @@ final class SheetOutline extends XmlHandler {
     /** With the ranges of the file, except those that are hidden completely. They do not overlap. */
     List<TabularMerge> merges() {
         return merges;
+    }
+
+    /** Ranges filled by one formula, which only one of their cells has; the others have just a result. */
+    List<CellRange> formulaRanges() {
+        return formulaRanges;
     }
 
     /** Pixels, {@code null} if the column has no width of its own. */
@@ -76,6 +82,7 @@ final class SheetOutline extends XmlHandler {
             case "sheetFormatPr" -> readDefaults(attributes);
             case "col" -> readColumns(attributes);
             case "row" -> readRow(attributes);
+            case "f" -> readFormula(attributes);
             case "mergeCell" -> readMerge(attributes.getValue("ref"));
             default -> { }
         }
@@ -133,27 +140,32 @@ final class SheetOutline extends XmlHandler {
         return row;
     }
 
+    private void readFormula(Attributes attributes) {
+        String type = attributes.getValue("t");
+        String ref = attributes.getValue("ref");
+        // each cell of a shared formula has a formula itself, and others can be in between
+        if (ref != null && ("array".equals(type) || "dataTable".equals(type))) {
+            formulaRanges.add(CellRange.parse(ref));
+        }
+    }
+
     private void readMerge(String ref) {
         if (ref == null) {
             throw SheetUnreadableException.corrupted();
         }
-        int colon = ref.indexOf(':');
-        CellRef first = CellRef.parse(colon < 0 ? ref : ref.substring(0, colon));
-        CellRef last = colon < 0 ? first : CellRef.parse(ref.substring(colon + 1));
-        if (last.row() < first.row() || last.column() < first.column()) {
-            throw SheetUnreadableException.corrupted();
-        }
-        if (first.equals(last)) {
+        CellRange range = CellRange.parse(ref);
+        if (range.isSingleCell()) {
             // merges nothing
             return;
         }
-        TabularMerge merge = new TabularMerge(first.row(), last.row(), first.column(), last.column());
+        TabularMerge merge = new TabularMerge(range.firstRow(), range.lastRow(), range.firstColumn(),
+                range.lastColumn());
         if (rows.visibleBetween(merge.firstRow(), merge.lastRow()) == 0
                 || columns.visibleBetween(merge.firstColumn(), merge.lastColumn()) == 0) {
             return;
         }
         if (merges.size() == maxMerges) {
-            throw new SheetTooLargeException(Limit.MERGES, maxMerges, first.row(), first.column());
+            throw new SheetTooLargeException(Limit.MERGES, maxMerges, merge.firstRow(), merge.firstColumn());
         }
         for (TabularMerge other : merges) {
             if (merge.overlaps(other)) {

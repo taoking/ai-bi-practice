@@ -7,7 +7,7 @@ import java.util.List;
 import org.xml.sax.Attributes;
 
 /**
- * The strings that cells refer to by number, as stored: a cell converts the one it needs.
+ * The strings that cells refer to by number.
  *
  * <p>Not POI's tables: they keep any string in full, and an object tree or a map entry for each of up to two million.
  */
@@ -58,8 +58,10 @@ final class SharedStrings extends XmlHandler {
 
     @Override
     void close(String name) {
-        if (name.equals("si")) {
-            strings.add(current.take());
+        switch (name) {
+            case "t" -> current.endElement();
+            case "si" -> strings.add(current.take());
+            default -> { }
         }
     }
 }

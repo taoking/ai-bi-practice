@@ -178,6 +178,45 @@ class ExcelReaderHostileFilesTest {
     }
 
     @Test
+    void rangesOfFormulasTakeNoMemoryForTheirCells() {
+        String result = "<c><v>424242</v></c>";
+        for (String ref : List.of("A1:XFD1048576", "A1:A1048576")) {
+            assertThat(read(ofSheet("<sheetData><row><c><f t=\"array\" ref=\"" + ref + "\"/><v>424242</v></c></row><row>"
+                    + result + "</row></sheetData>" + merges("B2:C3"))).cells()).extracting(ReadCell::text)
+                    .containsExactly("");
+        }
+        // on a cell after its range, which Excel does not write
+        assertThat(read(ofRows("<row>" + result + result + "<c><f t=\"array\" ref=\"A1:B1\"/></c>" + CELL + "</row>"))
+                .cells()).extracting(ReadCell::column).containsExactly(4);
+    }
+
+    @Test
+    void manyEscapesAreReadThrough() {
+        String[] escapes = new String[1300];
+        Arrays.fill(escapes, "_x0041_".repeat(1000));
+        assertThat(read(ofRows("<row><c t=\"s\"><v>1299</v></c></row>").part(XlsxFile.STRINGS, strings(escapes))).cells())
+                .extracting(ReadCell::text).containsExactly("A".repeat(1000));
+    }
+
+    @Test
+    void hundredsOfThousandsOfFormulaRangesAreReadThrough() {
+        StringBuilder nested = new StringBuilder();
+        StringBuilder backwards = new StringBuilder("<row>");
+        for (int i = 1; i <= 150_000; i++) {
+            nested.append("<row><c><f t=\"array\" ref=\"A").append(i).append(":XFD1048576\"/></c></row>");
+            backwards.append(i % 1000 == 0 ? "</row><row>" : "").append("<c><f t=\"array\" ref=\"A")
+                    .append(150_001 - i).append(":B1048576\"/><v>1</v></c>");
+        }
+        String all = "<c><f t=\"array\" ref=\"A1:XFD1048576\"/><v>1</v></c>";
+        for (String rows : List.of(nested.toString(), backwards + "</row>",
+                ("<row>" + all.repeat(100) + "</row>").repeat(1500),
+                // many cells to look up in many ranges
+                nested.substring(0, nested.lastIndexOf("<row>", nested.length() / 2)) + ("<row>" + "<c/>".repeat(16_000) + "</row>").repeat(60))) {
+            assertUnreadable(ofRows(rows), Reason.NO_CONTENT);
+        }
+    }
+
+    @Test
     void cellsAreReadUpToTheLimit() {
         String row = "<row>" + CELL.repeat(50) + "</row>";
         assertThat(read(ofRows(row.repeat(40))).cells()).hasSize(2000);
@@ -195,6 +234,12 @@ class ExcelReaderHostileFilesTest {
         SheetUnreadableException shared = assertUnreadable(ofRows(rows).part(XlsxFile.STRINGS, strings(text)),
                 Reason.CELL_TEXT_TOO_LONG);
         assertThat(List.of(shared.row(), shared.column())).containsExactly(1, 1);
+
+        // the same in many runs, each short
+        String runs = ("<r><t>" + "t".repeat(100) + "</t></r>").repeat(80_000);
+        assertUnreadable(ofRows("<row><c t=\"inlineStr\"><is>" + runs + "</is></c></row>"), Reason.CELL_TEXT_TOO_LONG);
+        assertUnreadable(ofRows("<row><c t=\"s\"><v>0</v></c></row>").part(XlsxFile.STRINGS,
+                "<sst xmlns=\"" + XlsxFile.MAIN + "\"><si>" + runs + "</si></sst>"), Reason.CELL_TEXT_TOO_LONG);
 
         // hidden and covered text is not collected, a formula's result neither
         assertThat(read(ofSheet("<sheetData><row hidden=\"1\">" + text("A1", text) + "</row><row>" + CELL
@@ -662,6 +707,9 @@ class ExcelReaderHostileFilesTest {
             "<row r=\"1048576\"/><row/>", "<row><c r=\"XFD1\"/><c/></row>",
             "<row><c r=\"A1\"/><c r=\"A1\"/></row>", "<row><c r=\"B1\"/><c r=\"A1\"/></row>",
             "<row r=\"2\"/><row r=\"2\"/>", "<row r=\"2\"/><row r=\"1\"/>", "<row ht=\"x\"/>", "<row ht=\"NaN\"/>",
+            "<row><c><f t=\"array\" ref=\"\"/></c></row>", "<row><c><f t=\"array\" ref=\"A1:\"/></c></row>",
+            "<row><c><f t=\"array\" ref=\"B2:A1\"/></c></row>", "<row><c><f t=\"array\" ref=\"A1:XFE1\"/></c></row>",
+            "<row><c><f t=\"array\" ref=\"A1:B2:C3\"/></c></row>", "<row><c><f t=\"dataTable\" ref=\"x\"/></c></row>",
             "<row><c t=\"s\"><v>7</v></c></row>", "<row><c t=\"s\"><v>-1</v></c></row>",
             "<row><c t=\"s\"><v>x</v></c></row>", "<row></c></row>", "<row>"})
     void wrongPositionsAndNumbersAreRefused(String rows) {
