@@ -179,14 +179,21 @@ public final class ReportLayout {
     /** @param values for each of the row and the column slots; each decides on its own style */
     private static void addCells(List<ReportResult.Cell> cells, List<Slot> rowSlots, List<Slot> columnSlots,
             Object[][] values, Map<Style, Integer> styles, CellStyles cellStyles) {
+        // All copies of a text cell have the same string: searched once, not up to 100,000 times.
+        Object previous = null;
+        Style shown = cellStyles.of(null);
         for (int row = 0; row < values.length; row++) {
             for (int column = 0; column < values[row].length; column++) {
                 Slot rowSlot = rowSlots.get(row);
                 Slot columnSlot = columnSlots.get(column);
                 Object value = values[row][column];
-                int style = styles.computeIfAbsent(cellStyles.of(value), ignored -> styles.size());
-                cells.add(new ReportResult.Cell(rowSlot.start(), columnSlot.start(), span(rowSlot), span(columnSlot),
-                        value, style));
+                if (value != previous) {
+                    previous = value;
+                    shown = cellStyles.of(value);
+                }
+                int style = styles.computeIfAbsent(shown, ignored -> styles.size());
+                cells.add(new ReportResult.Cell(rowSlot.start(), columnSlot.start(), span(rowSlot), span(columnSlot), value,
+                        style));
             }
         }
     }

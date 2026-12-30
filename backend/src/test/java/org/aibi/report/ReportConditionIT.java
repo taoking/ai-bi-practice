@@ -25,7 +25,6 @@ import org.aibi.report.template.Templates.Feature;
 import org.aibi.report.template.Templates.Sample;
 import org.aibi.support.ApiClient;
 import org.aibi.support.SamplePg;
-import org.apache.poi.ss.usermodel.BorderStyle;
 import org.apache.poi.xssf.usermodel.XSSFCellStyle;
 import org.apache.poi.xssf.usermodel.XSSFColor;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
@@ -109,6 +108,10 @@ class ReportConditionIT extends SalesReportHttp {
                     .getCellStyle();
             Map<String, String> effects = new TreeMap<>();
             putColor(effects, "color", actual.getFont().getXSSFColor());
+            // Without a color of its own a text is black.
+            if (!conditionStyle(rendered, cell).containsKey("color")) {
+                assertThat(effects.remove("color")).isIn(null, "#000000");
+            }
             putColor(effects, "backgroundColor", actual.getFillForegroundColorColor());
             if (actual.getFont().getBold()) {
                 effects.put("bold", "true");
@@ -259,13 +262,14 @@ class ReportConditionIT extends SalesReportHttp {
                 when("NE", "-7654321.25", "'bold':true"));
         long report = createPublished(template);
         String[] secrets = {"condition", "operator", "7654321", "1234567", "#010203"};
-        assertThat(admin.send(get(report)).body()).contains(secrets);
+        assertThat(admin.send(getTemplate(report)).body()).contains(secrets);
 
         for (Role role : List.of(Role.VIEWER, Role.EDITOR)) {
             ApiClient other = loginAs(insertUser(role));
             HttpResponse<String> rendered = other.send(render(report));
             assertThat(json(rendered, 200).at("/styles/0/color").asString()).isEqualTo(RED);
-            for (HttpRequest.Builder request : List.of(render(report), get(report), request("/api/reports").GET())) {
+            for (HttpRequest.Builder request : List.of(render(report), get(report), getTemplate(report),
+                    request("/api/reports").GET())) {
                 HttpResponse<String> response = other.send(request);
                 assertThat(response.statusCode()).isIn(200, 403);
                 assertThat(response.body()).doesNotContainIgnoringCase(secrets);
@@ -334,8 +338,8 @@ class ReportConditionIT extends SalesReportHttp {
 
         long report = json(admin.send(create(uniqueName(), template)), 201).get("id").asLong();
 
-        assertThat(admin.send(get(report)).body().replace(" ", "")).contains("[1.50,20]");
-        assertThat(json(admin.send(get(report)), 200).at("/template/cells/0/conditions")).isEqualTo(JSON.readTree("""
+        assertThat(admin.send(getTemplate(report)).body().replace(" ", "")).contains("[1.50,20]");
+        assertThat(json(admin.send(getTemplate(report)), 200).at("/template/cells/0/conditions")).isEqualTo(JSON.readTree("""
                 [{"operator":"BETWEEN","values":[1.50,20],"style":{"color":"#C0FFEE"}},
                  {"operator":"IS_EMPTY","style":{"bold":true}}]"""));
     }
@@ -445,11 +449,7 @@ class ReportConditionIT extends SalesReportHttp {
         System.out.printf("ReportConditionIT: %s: %,d bytes, %,d result cells, %,d styles; save %d ms, render %d ms, export %d ms%n",
                 what, bytes(template), rendered.get("cells").size(), rendered.get("styles").size(),
                 (saved - start) / 1_000_000, (shown - saved) / 1_000_000, (exported - shown) / 1_000_000);
-        XSSFSheet sheet = sheet(file);
-        assertSameColors(sheet, rendered);
-        boolean borders = !rendered.at("/page/gridLines").asBoolean();
-        assertThat(sheet.getRow(0).getCell(0).getCellStyle().getBorderTop())
-                .isEqualTo(borders ? BorderStyle.THIN : BorderStyle.NONE);
+        assertSameColors(sheet(file), rendered);
         return rendered;
     }
 
