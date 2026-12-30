@@ -13,7 +13,9 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -65,6 +67,7 @@ import org.aibi.query.request.QueryEntry;
 import org.aibi.query.request.QueryRequest;
 import org.aibi.query.request.ReportQuery;
 import org.aibi.query.request.ReportSourcesQuery;
+import org.aibi.query.request.ReportSqlQuery;
 import org.aibi.query.request.ReportTimeBudget;
 import org.aibi.query.request.RowLimits;
 import org.aibi.query.request.SqlDryRunQuery;
@@ -72,6 +75,7 @@ import org.aibi.query.request.SqlFieldInferenceQuery;
 import org.aibi.query.request.TablePreviewQuery;
 import org.aibi.query.result.ColumnKind;
 import org.aibi.query.result.FieldValues;
+import org.aibi.query.result.GeneratedReportSql;
 import org.aibi.query.result.GeneratedSql;
 import org.aibi.query.result.GeneratedSqlParam;
 import org.aibi.query.result.GeneratedSqlStatement;
@@ -110,7 +114,8 @@ import tools.jackson.databind.JsonNode;
  * generation (4) → execution in the read-only session (5) → result mapping (6) → the {@code query.executed} log
  * line (7). The IR stays internal (ADR-002 rule 1). {@link #generateSql} shares steps 1 to 4 and stops there. A pivot
  * table takes several statements in steps 3 to 7 (架构 §2.6.5), and so does a report, which has a request and a result of
- * its own ({@link #runReport(ReportQuery, QueryContext)}, 架构 §2.6.7).
+ * its own ({@link #runReport(ReportQuery, QueryContext)}, 架构 §2.6.7); {@link #generateReportSql} is to it what
+ * {@link #generateSql} is to a chart (架构 §2.6.8).
  *
  * <p>The public methods also decide whether the right to use the datasource is needed ({@link AccessRule}, 架构
  * §2.14.3). It is looked up once per request, by {@link #findDatasource} or {@link #findDataset}, as soon as the
@@ -379,7 +384,7 @@ public class QueryService {
         DatasourceHandle datasource = query.datasource();
         GeneratedSql generated = new GeneratedSql(sql.sql(), generatedParams(sql), datasource.kind(),
                 datasource.timezone().getId(), query.ir().limit(), SqlFingerprint.of(sql.sql()).sha256());
-        logSqlViewed(ctx, datasource.id(), query.ir().source(), dataset.id(), generated, "");
+        logSqlViewed(ctx, datasource.id(), query.ir().source(), dataset.id(), sql, "");
         return generated;
     }
 
@@ -397,7 +402,8 @@ public class QueryService {
         GeneratedSql generated = new GeneratedSql(finest.sql().sql(), generatedParams(finest.sql()), datasource.kind(),
                 datasource.timezone().getId(), ir.limit(), SqlFingerprint.of(finest.sql().sql()).sha256(), additional,
                 null, null);
-        logSqlViewed(ctx, datasource.id(), ir.source(), resolved.dataset().id(), generated, statementFields(statements));
+        logSqlViewed(ctx, datasource.id(), ir.source(), resolved.dataset().id(), finest.sql(),
+                statementFields(statements));
         return generated;
     }
 
@@ -604,11 +610,8 @@ public class QueryService {
         List<String> keys = request.sources().stream().map(ReportSourcesQuery.SourceQuery::key).toList();
         List<ReportPlan> plans = new ArrayList<>(keys.size());
         for (ReportSourcesQuery.SourceQuery source : request.sources()) {
-            ReportPlan plan = planReport(source.query(), named ? source.key() : null, ctx);
-            plans.add(plan);
-            if (plan.datasource().id() != plans.getFirst().datasource().id()) {
-                throw new IllegalArgumentException("sources in different datasources");
-            }
+            plans.add(planReport(source.query(), named ? source.key() : null, ctx));
+            requireSameDatasource(plans.getFirst().datasource(), plans.getLast().datasource());
         }
         List<KeyAlignment> texts = new ArrayList<>();
         List<ReportSourcesQuery.Alignment> others = new ArrayList<>();
@@ -644,6 +647,12 @@ public class QueryService {
         } catch (RuntimeException e) {
             progress.failed(e);
             throw e instanceof ApiException api ? resyncHint(api, progress.reads()) : e;
+        }
+    }
+
+    private static void requireSameDatasource(DatasourceHandle first, DatasourceHandle other) {
+        if (other.id() != first.id()) {
+            throw new IllegalArgumentException("sources in different datasources");
         }
     }
 
@@ -693,27 +702,59 @@ public class QueryService {
     }
 
     /**
-     * Steps 1 to 4 for one source: the right to use the datasource, the stored SQL, the filters, the policy, which sees the
-     * source and the filters, exactly once, and the levels, which are derived from what it returns.
+     * One source of a report whose SQL has yet to be generated.
      *
-     * @param key for the details of errors, or {@code null}
+     * @param key     for the details of errors, or {@code null}
+     * @param levels  in execution order
+     * @param started when the policy was asked
      */
+    private record ReportLevelsPlan(ReportQuery request, String key, DatasetLookup.Dataset dataset, PolicedQuery policed,
+            List<ReportLevel> levels, long started) {
+
+        /** @param statements one for each level */
+        ReportPlan with(List<ReportStatement> statements) {
+            return new ReportPlan(dataset, policed.datasource(), policed.ir(),
+                    new ReportSource(key, statements, request.groups(), policed.errorRole(), policed.ir().source()),
+                    System.nanoTime() - started);
+        }
+    }
+
+    /** Steps 1 to 4 for one source that is going to run. SQL that cannot be generated is logged as a failure. */
     private ReportPlan planReport(ReportQuery request, String key, QueryContext ctx) {
-        Accessed<DatasetLookup.Dataset> found = findDataset(request.datasetId(), AccessRule.toRun(ctx.entry()), user(ctx),
-                ctx.entry()).orElseThrow(QueryService::datasetNotFound);
+        ReportLevelsPlan plan = planLevels(request, key, findDataset(request.datasetId(), AccessRule.toRun(ctx.entry()),
+                user(ctx), ctx.entry()).orElseThrow(QueryService::datasetNotFound), ctx);
+        List<ReportStatement> statements = new ArrayList<>(plan.levels().size());
+        try {
+            generate(plan, statements::add);
+        } catch (RuntimeException e) {
+            logFailed(ctx, plan.policed().datasource().id(), plan.policed().ir().source(), plan.dataset().id(),
+                    plan.started(), e, null, " statementIndex=" + (statements.size() + 1) + reportId(ctx));
+            throw e;
+        }
+        return plan.with(statements);
+    }
+
+    /**
+     * Steps 2 and 3 for one source: the stored SQL, the filters, the policy, which sees the source and the filters, exactly
+     * once, and the levels, which are derived from what it returns. Running a report and showing its SQL both start here.
+     *
+     * @param found the dataset of the request
+     */
+    private ReportLevelsPlan planLevels(ReportQuery request, String key, Accessed<DatasetLookup.Dataset> found,
+            QueryContext ctx) {
         DatasetLookup.Dataset dataset = found.value();
         Accessed<DatasetLookup.Dataset> accessed = request.genericErrors() ? new Accessed<>(dataset, Role.VIEWER) : found;
         if (dataset.kind() == DatasetKind.SQL) {
             Accessed<DatasourceHandle> datasource = datasourceOf(accessed);
             Source source = new Source.SqlDataset(
                     revalidateStoredSql(dataset, datasource.value(), accessed.errorRole()));
-            return planReport(request, key, dataset, source, () -> datasource, ctx);
+            return planLevels(request, key, dataset, source, () -> datasource, ctx);
         }
-        return planReport(request, key, dataset, new Source.Table(dataset.schema(), dataset.table()),
+        return planLevels(request, key, dataset, new Source.Table(dataset.schema(), dataset.table()),
                 () -> datasourceOf(accessed), ctx);
     }
 
-    private ReportPlan planReport(ReportQuery request, String key, DatasetLookup.Dataset dataset, Source source,
+    private ReportLevelsPlan planLevels(ReportQuery request, String key, DatasetLookup.Dataset dataset, Source source,
             Supplier<Accessed<DatasourceHandle>> lookup, QueryContext ctx) {
         long started = System.nanoTime();
         QueryIr base = ReportLevels.base(request, dataset, source, properties.maxRows());
@@ -721,22 +762,17 @@ public class QueryService {
         if (!policed.ir().projection().equals(base.projection()) || !policed.ir().sorts().equals(base.sorts())) {
             throw new IllegalStateException("QueryPolicy must not change the projection or sorts of a report");
         }
-        DatasourceHandle datasource = policed.datasource();
         List<ReportLevel> levels = ReportLevels.of(request, dataset.fields(), policed.ir(),
-                Dialect.forKind(datasource.kind()).capabilities().sortsTextPrefix());
-        List<ReportStatement> statements = new ArrayList<>(levels.size());
-        try {
-            for (ReportLevel level : levels) {
-                statements.add(new ReportStatement(level, sqlGenerator.generate(level.ir(), datasource.kind())));
-            }
-        } catch (RuntimeException e) {
-            logFailed(ctx, datasource.id(), policed.ir().source(), dataset.id(), started, e, null,
-                    " statementIndex=" + (statements.size() + 1) + reportId(ctx));
-            throw e;
+                Dialect.forKind(policed.datasource().kind()).capabilities().sortsTextPrefix());
+        return new ReportLevelsPlan(request, key, dataset, policed, levels, started);
+    }
+
+    /** Step 4 for one source: one statement after the other, so that {@code to} can stop it. */
+    private void generate(ReportLevelsPlan plan, Consumer<ReportStatement> to) {
+        for (ReportLevel level : plan.levels()) {
+            to.accept(new ReportStatement(level,
+                    sqlGenerator.generate(level.ir(), plan.policed().datasource().kind())));
         }
-        return new ReportPlan(dataset, datasource, policed.ir(),
-                new ReportSource(key, statements, request.groups(), policed.errorRole(), policed.ir().source()),
-                System.nanoTime() - started);
     }
 
     /** What the lines of a report have at the end. */
@@ -769,6 +805,110 @@ public class QueryService {
         } catch (ApiException e) {
             throw role == Role.ADMIN ? e : new ApiException(e.code(), STORED_SQL_REJECTED_MESSAGE);
         }
+    }
+
+    // ---- the SQL of a report (架构 §2.6.8) ------------------------------------------------------------
+
+    /**
+     * The SQL and bind values that {@link #runReport(ReportSourcesQuery, QueryContext)} would execute for each datasource of
+     * a report, without executing them (PRD US-94, 架构 §2.6.8): no datasource connection is borrowed. What depends on the
+     * results is only {@link GeneratedReportSql#alignments() reported}.
+     *
+     * <p>Always needs the right to use the datasource of every dataset, for a published report too (架构 §2.14.3). It is all
+     * or nothing, and each step is done for all sources before the next one begins: the right, the kind of the datasets, the
+     * stored SQL and the policy, then the statements. So an EDITOR who is refused because of a SQL dataset does not learn
+     * whether its SQL is valid. Failures are not logged as {@code query.failed}, nor as {@code query.sql_viewed}, which has
+     * one line per source with statements.
+     *
+     * @param ctx       its {@code entry} is {@code REPORT_PREVIEW} like that of the sources, also for a saved report
+     * @param generated told the {@linkplain GeneratedReportSql.Statement#textLength() length} of every statement as soon as
+     *                  there is one; when it throws, nothing more is generated and the exception reaches the caller
+     * @return in the order of the request
+     * @throws ApiException             403 {@code FORBIDDEN} (VIEWER; EDITOR when any dataset is a SQL dataset), 403
+     *                                  {@code DATASOURCE_NOT_GRANTED}, 422 {@code SQL_PARSE_ERROR} / {@code SQL_NOT_ALLOWED},
+     *                                  404 {@code NOT_FOUND} ({@code DATASET} or {@code DATASOURCE})
+     * @throws IllegalStateException    as {@link #runReport(ReportQuery, QueryContext)}
+     * @throws IllegalArgumentException as {@link #runReport(ReportSourcesQuery, QueryContext)}, and for any other entry
+     */
+    public List<GeneratedReportSql> generateReportSql(ReportSqlQuery request, QueryContext ctx, LongConsumer generated) {
+        if (ctx.entry() != QueryEntry.REPORT_PREVIEW || request.datasources().stream()
+                .anyMatch(datasource -> datasource.sources().getFirst().query().entry() != ctx.entry())) {
+            throw new IllegalArgumentException("the SQL of a report is only shown as " + QueryEntry.REPORT_PREVIEW);
+        }
+        if (ctx.role() != Role.ADMIN && ctx.role() != Role.EDITOR) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        Map<Long, Accessed<DatasetLookup.Dataset>> found = new LinkedHashMap<>();
+        for (long datasetId : request.datasetIds()) {
+            found.put(datasetId, findDataset(datasetId, AccessRule.GRANT_REQUIRED, user(ctx), ctx.entry())
+                    .orElseThrow(QueryService::datasetNotFound));
+        }
+        if (!found.values().stream().allMatch(dataset -> mayViewSql(ctx.role(), dataset.value().kind()))) {
+            throw new ApiException(ErrorCode.FORBIDDEN, SQL_DATASET_SQL_FORBIDDEN_MESSAGE);
+        }
+        List<List<ReportLevelsPlan>> levels = new ArrayList<>(request.datasources().size());
+        for (ReportSourcesQuery datasource : request.datasources()) {
+            List<ReportLevelsPlan> sources = new ArrayList<>(datasource.sources().size());
+            for (ReportSourcesQuery.SourceQuery source : datasource.sources()) {
+                sources.add(planLevels(source.query(), source.key(), found.get(source.query().datasetId()), ctx));
+                requireSameDatasource(sources.getFirst().policed().datasource(), sources.getLast().policed().datasource());
+            }
+            levels.add(sources);
+        }
+        List<ReportPlan> plans = new ArrayList<>();
+        List<GeneratedReportSql> result = new ArrayList<>(levels.size());
+        for (int i = 0; i < levels.size(); i++) {
+            List<ReportPlan> planned = new ArrayList<>(levels.get(i).size());
+            List<GeneratedReportSql.Source> sources = new ArrayList<>(levels.get(i).size());
+            for (ReportLevelsPlan source : levels.get(i)) {
+                List<ReportStatement> statements = new ArrayList<>(source.levels().size());
+                List<GeneratedReportSql.Statement> texts = new ArrayList<>(source.levels().size());
+                generate(source, statement -> {
+                    statements.add(statement);
+                    texts.add(shown(statement));
+                    generated.accept(texts.getLast().textLength());
+                });
+                planned.add(source.with(statements));
+                sources.add(new GeneratedReportSql.Source(source.key(), texts));
+            }
+            DatasourceHandle datasource = planned.getFirst().datasource();
+            result.add(new GeneratedReportSql(datasource.id(), datasource.kind(), datasource.timezone().getId(), sources,
+                    alignmentQueries(request.datasources().get(i), planned)));
+            plans.addAll(planned);
+        }
+        for (ReportPlan plan : plans) {
+            List<ReportStatement> statements = plan.source().statements();
+            logSqlViewed(ctx, plan.datasource().id(), plan.source().source(), plan.dataset().id(),
+                    statements.getFirst().sql(), statementFields(statements.size(),
+                            statements.stream().skip(1).map(ReportStatement::sql)) + reportId(ctx));
+        }
+        return List.copyOf(result);
+    }
+
+    private static GeneratedReportSql.Statement shown(ReportStatement statement) {
+        ReportQuery.Level level = statement.level().level();
+        GeneratedReportSql.Kind kind = switch (level) {
+            case ReportQuery.Aggregates ignored -> GeneratedReportSql.Kind.AGGREGATES;
+            case ReportQuery.Detail ignored -> GeneratedReportSql.Kind.DETAIL;
+            case ReportQuery.UniqueValue ignored -> GeneratedReportSql.Kind.UNIQUE_VALUE;
+        };
+        List<String> valueKeys = switch (level) {
+            case ReportQuery.Aggregates aggregates -> aggregates.measures().stream().map(ReportQuery.Measure::key).toList();
+            case ReportQuery.Detail detail -> detail.columns().stream().map(ReportQuery.Column::key).toList();
+            case ReportQuery.UniqueValue unique -> List.of(unique.key());
+        };
+        RenderedSql sql = statement.sql();
+        return new GeneratedReportSql.Statement(kind, level.groupKeys(), valueKeys, sql.sql(), generatedParams(sql),
+                statement.level().ir().limit(), SqlFingerprint.of(sql.sql()).sha256());
+    }
+
+    /** The alignments that take a query, as {@link #runReport} tells them from the others. */
+    private static List<GeneratedReportSql.Alignment> alignmentQueries(ReportSourcesQuery request, List<ReportPlan> plans) {
+        List<String> keys = request.sources().stream().map(ReportSourcesQuery.SourceQuery::key).toList();
+        return request.alignments().stream().filter(alignment -> textAlignment(alignment, keys, plans) != null)
+                .map(alignment -> new GeneratedReportSql.Alignment(alignment.groupKey(),
+                        Stream.concat(Stream.of(alignment.ownerKey()), alignment.linkedKeys().stream()).toList()))
+                .toList();
     }
 
     /**
@@ -1176,17 +1316,18 @@ public class QueryService {
     }
 
     /**
-     * 架构 §2.6.4 step 7: who looked at which statement, without SQL text or bind values.
+     * 架构 §2.6.4 step 7, §2.6.8 step 4: who looked at which statement, without SQL text or bind values.
      *
      * @param moreFields as in {@link #logExecuted}
      */
     private static void logSqlViewed(QueryContext ctx, long datasourceId, Source source, long datasetId,
-            GeneratedSql generated, String moreFields) {
+            RenderedSql sql, String moreFields) {
+        SqlFingerprint fingerprint = SqlFingerprint.of(sql.sql());
         log.info("query.sql_viewed entry={} datasourceId={} sourceKind={} datasetId={} chartId={} dashboardId={}"
                         + " paramCount={} sqlLength={} sqlSha256={}{}",
                 ctx.entry(), datasourceId, sourceKind(source), datasetId, formatOptionalId(ctx.chartId()),
-                formatOptionalId(ctx.dashboardId()), generated.params().size(), generated.sql().length(),
-                generated.sqlSha256(), moreFields);
+                formatOptionalId(ctx.dashboardId()), sql.params().size(), fingerprint.length(), fingerprint.sha256(),
+                moreFields);
     }
 
     private static String sourceKind(Source source) {
