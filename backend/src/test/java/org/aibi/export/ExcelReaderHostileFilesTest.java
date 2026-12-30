@@ -238,12 +238,14 @@ class ExcelReaderHostileFilesTest {
         for (long last = 1; last < questions; last++) {
             long allowed = last;
             AtomicLong calls = new AtomicLong();
-            // exactly the timeout is still in time
-            ExcelReader reader = new ExcelReader(() -> LIMITS.timeout().toNanos()
-                    * (calls.get() == 0 ? calls.getAndIncrement() : 1) + (calls.getAndIncrement() > allowed ? 1 : 0));
+            ExcelReader reader = new ExcelReader(() -> {
+                long call = calls.getAndIncrement();
+                // exactly the timeout is still in time
+                return call == 0 ? 0 : LIMITS.timeout().toNanos() + (call >= allowed ? 1 : 0);
+            });
             SheetUnreadableException refused = catchThrowableOfType(SheetUnreadableException.class,
                     () -> reader.read(file, LIMITS));
-            assertThat(refused).as("time runs out after question %d of %d", last, questions).isNotNull();
+            assertThat(refused).as("time runs out at question %d of %d", last, questions).isNotNull();
             assertThat(refused.reason()).isEqualTo(Reason.TOO_COMPLEX);
         }
     }
