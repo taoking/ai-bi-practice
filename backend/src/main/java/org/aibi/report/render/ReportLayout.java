@@ -21,16 +21,15 @@ import org.aibi.report.formula.CellCopies;
 import org.aibi.report.formula.FormulaChecks.CheckedFormula;
 import org.aibi.report.formula.FormulaEvaluator;
 import org.aibi.report.formula.FormulaOverflowException;
-import org.aibi.report.formula.FormulaType;
 import org.aibi.report.render.AxisLayout.Placement;
 import org.aibi.report.render.AxisLayout.Slot;
 import org.aibi.report.render.ReportDataInvalidDetails.Reason;
 import org.aibi.report.render.ReportResult.Style;
 import org.aibi.report.template.Axis;
+import org.aibi.report.template.CellTypes;
 import org.aibi.report.template.Parents;
 import org.aibi.report.template.ReportTemplate;
 import org.aibi.report.template.ReportTemplate.Aggregate;
-import org.aibi.report.template.ReportTemplate.Bound;
 import org.aibi.report.template.ReportTemplate.Cell;
 import org.aibi.report.template.ReportTemplate.CellStyle;
 import org.aibi.report.template.ReportTemplate.ColumnWidth;
@@ -39,7 +38,6 @@ import org.aibi.report.template.ReportTemplate.Formula;
 import org.aibi.report.template.ReportTemplate.Group;
 import org.aibi.report.template.ReportTemplate.HeaderRows;
 import org.aibi.report.template.ReportTemplate.Page;
-import org.aibi.report.template.ReportTemplate.Source;
 import org.aibi.report.template.ReportTemplate.Text;
 import org.aibi.report.template.ReportTemplate.Value;
 import org.aibi.report.template.ReportTooLargeDetails;
@@ -116,7 +114,7 @@ public final class ReportLayout {
         ResultTextBudget texts = new ResultTextBudget();
         checkTextLength(template, rows, columns, textValues, texts);
 
-        Map<String, Style> cellStyles = resolveCellStyles(template, formulas, datasets);
+        Map<String, CellStyles> cellStyles = resolveCellStyles(template, formulas, datasets);
         Map<Style, Integer> styles = new LinkedHashMap<>();
         List<ReportResult.Cell> cells = new ArrayList<>();
         Set<String> referred = FormulaEvaluator.referredCells(formulas, parents);
@@ -178,16 +176,24 @@ public final class ReportLayout {
         throw new IllegalStateException("missing static header row");
     }
 
-    /** @param values for each of the row and the column slots */
+    /** @param values for each of the row and the column slots; each decides on its own style */
     private static void addCells(List<ReportResult.Cell> cells, List<Slot> rowSlots, List<Slot> columnSlots,
-            Object[][] values, Map<Style, Integer> styles, Style cellStyle) {
+            Object[][] values, Map<Style, Integer> styles, CellStyles cellStyles) {
+        // All copies of a text cell have the same string: searched once, not up to 100,000 times.
+        Object previous = null;
+        Style shown = cellStyles.of(null);
         for (int row = 0; row < values.length; row++) {
             for (int column = 0; column < values[row].length; column++) {
                 Slot rowSlot = rowSlots.get(row);
                 Slot columnSlot = columnSlots.get(column);
-                int style = styles.computeIfAbsent(cellStyle, ignored -> styles.size());
-                cells.add(new ReportResult.Cell(rowSlot.start(), columnSlot.start(), span(rowSlot), span(columnSlot),
-                        values[row][column], style));
+                Object value = values[row][column];
+                if (value != previous) {
+                    previous = value;
+                    shown = cellStyles.of(value);
+                }
+                int style = styles.computeIfAbsent(shown, ignored -> styles.size());
+                cells.add(new ReportResult.Cell(rowSlot.start(), columnSlot.start(), span(rowSlot), span(columnSlot), value,
+                        style));
             }
         }
     }
@@ -296,33 +302,13 @@ public final class ReportLayout {
 
     // ---- styles ------------------------------------------------------------------------------------
 
-    private static Map<String, Style> resolveCellStyles(ReportTemplate template, List<CheckedFormula> formulas,
+    private static Map<String, CellStyles> resolveCellStyles(ReportTemplate template, List<CheckedFormula> formulas,
             Map<Long, DatasetLookup.Dataset> datasets) {
-        Map<String, Map<Long, DatasetLookup.Field>> fieldsBySource = new HashMap<>(template.sources().size() * 2);
-        for (Source source : template.sources()) {
-            DatasetLookup.Dataset ds = datasets.get(source.datasetId());
-            if (ds != null) {
-                Map<Long, DatasetLookup.Field> fieldMap = new HashMap<>(ds.fields().size() * 2);
-                for (DatasetLookup.Field f : ds.fields()) {
-                    fieldMap.put(f.id(), f);
-                }
-                fieldsBySource.put(source.id(), fieldMap);
-            }
-        }
-        Map<String, FormulaType> formulaTypes = new HashMap<>(formulas.size() * 2);
-        formulas.forEach(formula -> formulaTypes.put(formula.cell().id(), formula.type()));
-        Map<String, Style> result = new HashMap<>(template.cells().size() * 2);
+        Map<String, DataType> types = CellTypes.of(template, formulas, datasets);
+        Map<String, CellStyles> result = new HashMap<>(template.cells().size() * 2);
         for (Cell cell : template.cells()) {
-            result.put(cell.id(), switch (cell.content()) {
-                case Text ignored -> style(cell, DataType.STRING, null);
-                case Group g -> g.timeGrain() != null
-                        ? style(cell, DataType.DATE, g.timeGrain())
-                        : style(cell, fieldType(fieldsBySource, g), null);
-                case Detail d -> style(cell, fieldType(fieldsBySource, d), null);
-                case Value v -> style(cell, fieldType(fieldsBySource, v), null);
-                case Aggregate a -> style(cell, a.aggregation().resultType(fieldType(fieldsBySource, a)), null);
-                case Formula ignored -> style(cell, formulaTypes.get(cell.id()).dataType(), null);
-            });
+            TimeGrain timeGrain = cell.content() instanceof Group group ? group.timeGrain() : null;
+            result.put(cell.id(), CellStyles.of(style(cell, types.get(cell.id()), timeGrain), cell.conditions()));
         }
         return result;
     }
@@ -332,15 +318,5 @@ public final class ReportLayout {
         return style == null ? new Style(dataType, timeGrain)
                 : new Style(dataType, timeGrain, style.numberFormat(), style.align(), style.bold(), style.italic(),
                         style.fontSize(), style.color(), style.backgroundColor(), style.borders());
-    }
-
-    private static DataType fieldType(Map<String, Map<Long, DatasetLookup.Field>> fieldsBySource, Bound bound) {
-        Map<Long, DatasetLookup.Field> fields = fieldsBySource.get(bound.sourceId());
-        DatasetLookup.Field field = fields == null ? null : fields.get(bound.fieldId());
-        if (field == null) {
-            throw new IllegalArgumentException(
-                    "Missing field " + bound.fieldId() + " in source " + bound.sourceId());
-        }
-        return field.dataType();
     }
 }

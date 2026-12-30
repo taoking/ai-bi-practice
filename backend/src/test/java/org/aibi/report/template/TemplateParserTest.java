@@ -6,6 +6,7 @@ import static org.aibi.report.template.ReportInvalidReason.OUT_OF_GRID;
 import static org.aibi.report.template.ReportInvalidReason.PARENT_NOT_FOUND;
 import static org.aibi.report.template.ReportInvalidReason.SOURCE_NOT_FOUND;
 import static org.aibi.report.template.ReportInvalidReason.TEMPLATE_VERSION_UNSUPPORTED;
+import static org.aibi.report.template.ReportInvalidReason.TOO_MANY_CONDITIONS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.math.BigDecimal;
@@ -568,6 +569,102 @@ class TemplateParserTest {
         assertThat(problems.getFirst().path()).isEqualTo("sources[0].name");
         assertThat(problems.subList(1, 50)).extracting(ReportProblem::cellId)
                 .isEqualTo(IntStream.range(0, 49).mapToObj(i -> "c" + (60 - i)).toList());
+    }
+
+    // ---- conditions --------------------------------------------------------------------------------
+
+    private static final String BOLD = "'style':{'bold':true}";
+
+    private static String withConditions(String id, int row, int column, String conditions) {
+        return "{'id':'" + id + "','row':" + row + ",'column':" + column + ",'conditions':" + conditions + "," + TEXT + "}";
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            null                                                                        | conditions
+            {}                                                                          | conditions
+            [null]                                                                      | conditions[0]
+            [{'style':{'bold':true}}]                                                   | conditions[0].operator
+            [{'operator':'gt','style':{'bold':true}}]                                   | conditions[0].operator
+            [{'operator':'IS_EMPTY'}]                                                   | conditions[0].style
+            [{'operator':'IS_EMPTY','style':null}]                                      | conditions[0].style
+            [{'operator':'IS_EMPTY','style':{}}]                                        | conditions[0].style
+            [{'operator':'IS_EMPTY','style':{'bold':null}}]                             | conditions[0].style.bold
+            [{'operator':'IS_EMPTY','style':{'bold':'true'}}]                           | conditions[0].style.bold
+            [{'operator':'IS_EMPTY','style':{'color':'#C00000','bold':false}}]          | conditions[0].style.bold
+            [{'operator':'IS_EMPTY','style':{'color':null}}]                            | conditions[0].style.color
+            [{'operator':'IS_EMPTY','style':{'color':'#C0000'}}]                        | conditions[0].style.color
+            [{'operator':'IS_EMPTY','style':{'backgroundColor':'#C00000FF'}}]           | conditions[0].style.backgroundColor
+            [{'operator':'IS_EMPTY','style':{'fontSize':12}}]                           | conditions[0].style.fontSize
+            [{'operator':'IS_EMPTY','style':{'bold':true},'values':null}]               | conditions[0].values
+            [{'operator':'EQ','style':{'bold':true},'values':'x'}]                      | conditions[0].values
+            [{'operator':'EQ','style':{'bold':true},'values':[null]}]                   | conditions[0].values[0]
+            [{'operator':'EQ','style':{'bold':true},'values':[['x']]}]                  | conditions[0].values[0]
+            [{'operator':'EQ','style':{'bold':true},'values':[1e400]}]                  | conditions[0].values[0]
+            [{'operator':'EQ','style':{'bold':true},'values':[1,2,'x',false]}]          | conditions[0].values[3]
+            [{'operator':'IS_EMPTY','style':{'bold':true}},{'operator':'IS_EMPTY','style':{'bold':true},'x':1}] | conditions[1].x
+            """)
+    void badConditions(String conditions, String path) {
+        assertThat(onlyProblem(Templates.withCells(withConditions("c1", 2, 3, conditions))))
+                .extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::cellId)
+                .containsExactly("cells[0]." + path, INVALID_STRUCTURE, "c1");
+    }
+
+    /** Also where there are too many of them, and where the text is one character too long. */
+    @Test
+    void everyConditionValueIsChecked() {
+        ObjectNode template = Templates.withCells(withConditions("c1", 1, 1,
+                "[{'operator':'EQ','values':['a','b','c']," + BOLD + "}]"));
+        ObjectNode condition = (ObjectNode) template.at("/cells/0/conditions/0");
+        // 1000 characters outside of the BMP are 2000 chars.
+        condition.putArray("values").add("a").add("b").add("😀".repeat(1000));
+        assertThat(TemplateParser.parse(template).cells().getFirst().conditions().getFirst().values()).hasSize(3);
+
+        condition.putArray("values").add("a").add("b").add("😀".repeat(1001));
+        assertThat(onlyProblem(template).path()).isEqualTo("cells[0].conditions[0].values[2]");
+        condition.putArray("values").add("a").add("b").add("a\u0000");
+        assertThat(onlyProblem(template)).extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::message)
+                .containsExactly("cells[0].conditions[0].values[2]", INVALID_STRUCTURE, "A1：第 1 条条件的值包含不允许的字符");
+    }
+
+    @Test
+    void sixConditionsAreToldBeforeWhatIsWrongWithThem() {
+        ReportProblem problem = onlyProblem(Templates.withCells(withConditions("c1", 1, 1, "[1,2,3,4,5,6]")));
+
+        assertThat(problem).extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::cellId)
+                .containsExactly("cells[0].conditions", TOO_MANY_CONDITIONS, "c1");
+        assertThat(onlyProblem(Templates.withCells(withConditions("c1", 1, 1, "[1,2,3,4,5]"))).reason())
+                .isEqualTo(INVALID_STRUCTURE);
+    }
+
+    /** Sent from the last cell to the first: they are counted by row and column, the path is as sent. */
+    @Test
+    void atMost500ConditionsOfAllCells() {
+        String five = "[" + ("{'operator':'IS_EMPTY'," + BOLD + "},").repeat(4) + "{'operator':'IS_EMPTY'," + BOLD + "}]";
+        ObjectNode template = Templates.withCells(IntStream.range(0, 101)
+                .mapToObj(i -> withConditions("c" + i, (100 - i) / 10 + 1, (100 - i) % 10 + 1, i == 100 ? "[]" : five))
+                .collect(Collectors.joining(","))).put("rowCount", 11).put("columnCount", 10);
+        // 500, none in A1.
+        assertThat(TemplateParser.parse(template).cells()).hasSize(101);
+
+        ((ObjectNode) template.at("/cells/100")).putArray("conditions").add(template.at("/cells/0/conditions/0"));
+        // The last by position is the first one sent.
+        assertThat(onlyProblem(template)).extracting(ReportProblem::path, ReportProblem::reason, ReportProblem::cellId)
+                .containsExactly("cells[0].conditions", TOO_MANY_CONDITIONS, "c0");
+
+        // Only when nothing else is wrong.
+        ((ObjectNode) template.at("/sources/0")).put("name", "");
+        assertThat(onlyProblem(template).path()).isEqualTo("sources[0].name");
+    }
+
+    @Test
+    void conditionValuesAreExactAndDoNotShowInToString() {
+        ReportTemplate template = TemplateParser.parse(Templates.withCells(withConditions("c1", 1, 1,
+                "[{'operator':'EQ','values':['secret',7,0.10,12345678901234567890]," + BOLD + "}]")));
+
+        assertThat(template.cells().getFirst().conditions().getFirst().values()).containsExactly("secret",
+                new BigDecimal("7"), new BigDecimal("0.10"), new BigDecimal("12345678901234567890"));
+        assertThat(template.toString()).doesNotContain("secret");
     }
 
     // ---- what is read ------------------------------------------------------------------------------

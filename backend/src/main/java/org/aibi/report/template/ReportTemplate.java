@@ -25,8 +25,9 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
  * {@link Parameter#defaultValue()}, {@link Filter#parameterId()} and {@link Filter#dateOffset()} may be.
  *
  * <p>What came after Sprint 1 is not written when unused (empty {@code parameters}, {@code columnWidths},
- * {@link Text#parts()} and {@link Source#links()}; spans of 1; an {@code AUTO} up parent; a style that changes nothing), so a
- * template without them reads as it did then: a client that does not know a key opens the template read-only (架构 §3.7).
+ * {@link Text#parts()}, {@link Source#links()} and {@link Cell#conditions()}; spans of 1; an {@code AUTO} up parent; a
+ * style that changes nothing), so a template without them reads as it did then: a client that does not know a key opens
+ * the template read-only (架构 §3.7).
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
@@ -247,14 +248,23 @@ public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
      * @param expand     {@code null} for a cell that does not expand
      * @param leftParent {@code null} means {@code AUTO}, as does {@code upParent}
      * @param style      {@code null} when nothing is set
+     * @param conditions the first one that is met counts
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Cell(String id, int row, int column, Integer rowSpan, Integer columnSpan, Expand expand,
-            Parent leftParent, Parent upParent, CellStyle style, Content content) {
+            Parent leftParent, Parent upParent, CellStyle style,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Condition> conditions, Content content) {
 
         public Cell {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(content, "content");
+            conditions = conditions == null ? List.of() : List.copyOf(conditions);
+        }
+
+        /** Without conditions. */
+        public Cell(String id, int row, int column, Integer rowSpan, Integer columnSpan, Expand expand,
+                Parent leftParent, Parent upParent, CellStyle style, Content content) {
+            this(id, row, column, rowSpan, columnSpan, expand, leftParent, upParent, style, List.of(), content);
         }
 
         /** One row and column, {@code AUTO} up parent, no style. */
@@ -288,6 +298,81 @@ public record ReportTemplate(int templateVersion, int rowCount, int columnCount,
         public CellStyle(NumberFormat numberFormat, TextAlign align) {
             this(numberFormat, align, null, null, null, null, null, null);
         }
+    }
+
+    /**
+     * openapi {@code ReportCondition}: what a copy of the cell looks like when its own value meets it.
+     *
+     * @param values each a {@code BigDecimal} or a {@code String}
+     */
+    public record Condition(ConditionOperator operator,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Object> values, ConditionStyle style) {
+
+        /** Of one cell. */
+        public static final int MAX_PER_CELL = 5;
+        public static final int MAX_PER_TEMPLATE = 500;
+
+        public Condition {
+            Objects.requireNonNull(operator, "operator");
+            Objects.requireNonNull(style, "style");
+            values = values == null ? List.of() : List.copyOf(values);
+        }
+
+        /** Leaves the values out: they must not reach a log (架构 §2.10). */
+        @Override
+        public String toString() {
+            return "Condition[operator=" + operator + ", values=" + values.size() + ", style=" + style + "]";
+        }
+    }
+
+    /** openapi {@code ReportConditionOperator}. */
+    public enum ConditionOperator {
+        GT("大于", 1, true, false),
+        GTE("大于等于", 1, true, false),
+        LT("小于", 1, true, false),
+        LTE("小于等于", 1, true, false),
+        EQ("等于", 1, true, true),
+        NE("不等于", 1, true, true),
+        BETWEEN("介于", 2, true, false),
+        CONTAINS("包含", 1, false, true),
+        NOT_CONTAINS("不包含", 1, false, true),
+        IS_EMPTY("为空", 0, true, true),
+        IS_NOT_EMPTY("不为空", 0, true, true);
+
+        private final String label;
+        private final int valueCount;
+        private final boolean forNumbers;
+        private final boolean forTexts;
+
+        ConditionOperator(String label, int valueCount, boolean forNumbers, boolean forTexts) {
+            this.label = label;
+            this.valueCount = valueCount;
+            this.forNumbers = forNumbers;
+            this.forTexts = forTexts;
+        }
+
+        /** As in the user interface. */
+        public String label() {
+            return label;
+        }
+
+        /** How many values it takes, no fewer and no more. */
+        public int valueCount() {
+            return valueCount;
+        }
+
+        public boolean isForNumbers() {
+            return forNumbers;
+        }
+
+        public boolean isForTexts() {
+            return forTexts;
+        }
+    }
+
+    /** openapi {@code ReportConditionStyle}; {@code null} leaves what the cell has. At least one is set. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ConditionStyle(String color, String backgroundColor, Boolean bold) {
     }
 
     /** openapi {@code ReportNumberFormatType}. */

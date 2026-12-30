@@ -64,7 +64,7 @@ class ReportFormulaIT extends SalesReportHttp {
 
     @Test
     void thereAreSamplesWithFormulas() {
-        assertThat(samplesWithFormulas()).hasSizeGreaterThanOrEqualTo(9 * 3);
+        assertThat(samplesWithFormulas()).hasSizeGreaterThanOrEqualTo(10 * 3);
     }
 
     /** The preview, the saved report and the file; T3 and T4 among them. */

@@ -22,7 +22,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
 /**
- * The shared samples in docs/03-设计/report-samples against steps 1 to 9 (excluding step 3 dataset existence):
+ * The shared samples in docs/03-设计/report-samples against steps 1 to 10 (excluding step 3 dataset existence):
  * parsing, normalizing, {@link Parents}, {@link TemplateValidator}, {@link TemplateUsage} and query count.
  */
 class ReportSamplesTest {
@@ -39,8 +39,8 @@ class ReportSamplesTest {
 
     @Test
     void thereAreSamplesOfEachKind() {
-        assertThat(valid()).hasSizeGreaterThanOrEqualTo(34);
-        assertThat(invalid()).hasSizeGreaterThanOrEqualTo(109);
+        assertThat(valid()).hasSizeGreaterThanOrEqualTo(39);
+        assertThat(invalid()).hasSizeGreaterThanOrEqualTo(137);
     }
 
     /** Else the samples of a new sprint would be left out without a failure. */
@@ -108,6 +108,12 @@ class ReportSamplesTest {
             } else {
                 assertThat(cell.get("style")).isEqualTo(style);
             }
+        });
+        expect.path("conditions").forEachEntry((name, conditions) -> {
+            JsonNode cell = stored.get("cells").valueStream()
+                    .filter(c -> name.equals(TemplateParser.cellName(c.get("row").asInt(), c.get("column").asInt())))
+                    .findFirst().orElseThrow();
+            assertThat(cell.get("conditions")).as(name).isEqualTo(conditions.isNull() ? null : conditions);
         });
         if (expect.has("datasetIds")) {
             List<Long> expectedIds = new ArrayList<>();

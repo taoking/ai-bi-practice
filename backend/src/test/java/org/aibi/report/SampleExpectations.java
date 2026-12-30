@@ -8,7 +8,9 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -46,8 +48,10 @@ final class SampleExpectations {
                 repeating.add(cell.get("row").asInt());
             }
         }
-        this.first = repeating.stream().min(Integer::compare).orElseThrow();
-        this.last = repeating.stream().max(Integer::compare).orElseThrow();
+        // Without any, all rows are where the template has them.
+        int rowCount = template.get("rowCount").asInt();
+        this.first = repeating.stream().min(Integer::compare).orElse(rowCount + 1);
+        this.last = repeating.stream().max(Integer::compare).orElse(rowCount);
         this.added = result.get("rowCount").asInt() - template.get("rowCount").asInt();
     }
 
@@ -85,7 +89,62 @@ final class SampleExpectations {
                     .filter(cell -> cell != null).map(BigDecimal::new).reduce(BigDecimal.ZERO, BigDecimal::add);
             assertThat(sum).as("sum of " + name).isEqualByComparingTo(value.asString());
         });
-        assertNotices();
+        assertConditionStyles();
+        if (expect.has("notices")) {
+            assertNotices();
+        }
+    }
+
+    /** What the conditions made of the copy that {@code at} names, by the values of its groups. */
+    private void assertConditionStyles() {
+        for (JsonNode copy : expect.path("conditionStyles")) {
+            int row = 0;
+            int keyColumn = 0;
+            int column = 0;
+            for (Map.Entry<String, JsonNode> group : copy.get("at").properties()) {
+                String value = text(group.getValue());
+                boolean down = template.get("cells").valueStream().filter(cell -> name(cell).equals(group.getKey()))
+                        .findFirst().orElseThrow().get("expand").asString().equals("DOWN");
+                int from = down ? first : group.getKey().charAt(0) - 'A' + 1;
+                int to = down ? last + added : result.get("columnCount").asInt();
+                int found = IntStream.rangeClosed(from, to).filter(i -> {
+                    String place = down ? column(group.getKey()) + i : TemplateParser.cellName(row(group.getKey()), i);
+                    return cells.containsKey(place) && Objects.equals(cells.get(place), value);
+                }).findFirst().orElseThrow(() -> new AssertionError("no copy " + group));
+                if (down) {
+                    row = found;
+                } else {
+                    keyColumn = from;
+                    column = found;
+                }
+            }
+            for (Map.Entry<String, JsonNode> expected : copy.get("cells").properties()) {
+                String name = expected.getKey();
+                int templateColumn = name.charAt(0) - 'A' + 1;
+                int templateRow = row(name);
+                int resultRow = templateRow > last ? templateRow + added : templateRow < first || row == 0 ? templateRow : row;
+                int resultColumn = keyColumn != 0 && templateColumn == keyColumn ? column : templateColumn;
+                JsonNode cell = result.get("cells").valueStream().filter(c -> c.get("row").asInt() == resultRow
+                        && c.get("column").asInt() == resultColumn).findFirst().orElseThrow();
+                assertThat(conditionStyle(result, cell)).as("%s of %s", name, copy.get("at"))
+                        .isEqualTo(withoutNulls(expected.getValue()));
+            }
+        }
+    }
+
+    /** What a condition can change, of a cell of the result. */
+    static Map<String, String> conditionStyle(JsonNode result, JsonNode cell) {
+        return withoutNulls(result.get("styles").get(cell.get("style").asInt()));
+    }
+
+    private static Map<String, String> withoutNulls(JsonNode style) {
+        Map<String, String> effects = new TreeMap<>();
+        for (String key : List.of("color", "backgroundColor", "bold")) {
+            if (style.has(key) && !style.get(key).isNull()) {
+                effects.put(key, style.get(key).asString());
+            }
+        }
+        return effects;
     }
 
     /** Which region is the first one differs between the databases, so that any row may be it. */

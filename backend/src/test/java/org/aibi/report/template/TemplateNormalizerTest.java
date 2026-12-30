@@ -97,6 +97,27 @@ class TemplateNormalizerTest {
                 + source + "','fieldId':1,'direction':'ASC'}}";
     }
 
+    /** Their order matters, and numbers are kept as written. */
+    @Test
+    void conditionsKeepTheirOrderAndGetColorsInUpperCase() {
+        ObjectNode sent = Templates.withCells("""
+                {'id':'a','row':1,'column':1,'conditions':[
+                  {'style':{'bold':true,'color':'#c0ffee'},'values':[1.50,2],'operator':'BETWEEN'},
+                  {'operator':'EQ','values':[' b '],'style':{'backgroundColor':'#abcdef'}},
+                  {'operator':'IS_EMPTY','values':[],'style':{'bold':true}}],
+                 'content':{'type':'TEXT','text':'x'}},
+                {'id':'b','row':1,'column':2,'conditions':[],'content':{'type':'TEXT','text':'x'}}""");
+
+        String stored = Templates.JSON.writeValueAsString(Templates.normalized(sent).cells());
+        assertThat(stored).isEqualTo("""
+                [{'id':'a','row':1,'column':1,'leftParent':{'mode':'AUTO'},'conditions':[\
+                {'operator':'BETWEEN','values':[1.50,2],'style':{'color':'#C0FFEE','bold':true}},\
+                {'operator':'EQ','values':[' b '],'style':{'backgroundColor':'#ABCDEF'}},\
+                {'operator':'IS_EMPTY','style':{'bold':true}}],'content':{'type':'TEXT','text':'x'}},\
+                {'id':'b','row':1,'column':2,'leftParent':{'mode':'AUTO'},'content':{'type':'TEXT','text':'x'}}]"""
+                .replace('\'', '"'));
+    }
+
     /** UTF-8 bytes of the normal form, not of the request. */
     @Test
     void atMost512KilobytesInUtf8() {
