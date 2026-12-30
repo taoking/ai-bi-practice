@@ -1696,7 +1696,7 @@ export interface components {
          *     | `XLSB` | 二进制工作簿，改了扩展名也一样 | “不支持 .xlsb，请另存为 .xlsx 再上传” |
          *     | `MACRO` | 含宏：内容类型是带宏的工作簿或模板，或包里有 `vbaProject.bin` | “文件含有宏，请另存为不含宏的 .xlsx 再上传” |
          *     | `STRICT_OPEN_XML` | Excel 另存的“Strict Open XML 电子表格” | “不支持 Strict Open XML 格式，请另存为普通的 .xlsx 再上传” |
-         *     | `CORRUPTED` | 压缩包截断或读不了；条目重名，条目名是绝对路径或含 `..`；缺少工作簿或可见的工作表；XML 写错或带 `DOCTYPE`；格子坐标写错，同一坐标出现两次，行或格子没有按升序写；`cols` 的区间互相重叠；合并范围写错或互相重叠；工作表里 `cols`、`sheetData`、`mergeCells` 的先后不对或重复 | “文件已损坏或结构不对，请用 Excel 打开后重新保存再上传” |
+         *     | `CORRUPTED` | 压缩包截断或读不了；条目重名，条目名是绝对路径或含 `..`；同一个扩展名或条目的内容类型写了两次；关系的 `Id` 重复；缺少工作簿或可见的工作表；XML 写错或带 `DOCTYPE`；格子坐标写错，同一坐标出现两次，行或格子没有按升序写；`cols` 的区间互相重叠；合并范围写错或互相重叠；工作表里 `cols`、`sheetData`、`mergeCells` 的先后不对或重复 | “文件已损坏或结构不对，请用 Excel 打开后重新保存再上传” |
          *     | `UNPACKED_TOO_LARGE` | 压缩包超过 1000 个条目；解压后合计超过 10 MB；样式、主题、内容类型、关系、工作簿中有一个条目超过 1 MB | “文件解压后太大，请删掉不需要的工作表、图片和数据再上传” |
          *     | `NUMBER_FORMAT_TOO_LONG` | 要导入的格子用的数字格式超过 255 个 UTF-16 字符，有 `row`、`column` | “C5 的数字格式太长（最多 255 个字符），请改短后再上传” |
          *     | `CELL_TEXT_TOO_LONG` | 要导入的格子的文字超过 1000 个字符（Unicode 码点，和 `ReportTextContent.text` 相同），数字和日期转成文字以后也算，有 `row`、`column` | “C5 的文字太长（最多 1000 个字符），请改短后再上传” |
