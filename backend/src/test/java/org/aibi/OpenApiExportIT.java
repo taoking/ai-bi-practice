@@ -666,14 +666,12 @@ class OpenApiExportIT {
                     "color", stringSchema(),
                     "backgroundColor", stringSchema(),
                     "borders", ref("ReportBorders")), List.of());
-            // Ahead of the parser, which refuses conditions until #670.
             Schema conditionStyle = closedObject(Map.of(
                     "color", stringSchema(),
                     "backgroundColor", stringSchema(),
                     "bold", boolSchema()), List.of());
             Schema condition = closedObject(Map.of(
-                    "operator", stringEnum(List.of("GT", "GTE", "LT", "LTE", "EQ", "NE", "BETWEEN", "CONTAINS",
-                            "NOT_CONTAINS", "IS_EMPTY", "IS_NOT_EMPTY")),
+                    "operator", enumSchema(ReportTemplate.ConditionOperator.values()),
                     "values", arrayOf(new JsonSchema().types(new LinkedHashSet<>(List.of("number", "string")))),
                     "style", conditionStyle), List.of("operator", "style"));
 

@@ -9,6 +9,8 @@ import org.aibi.query.spec.SortDirection;
 import org.aibi.report.formula.FormulaParser;
 import org.aibi.report.template.ReportTemplate.Border;
 import org.aibi.report.template.ReportTemplate.Borders;
+import org.aibi.report.template.ReportTemplate.Condition;
+import org.aibi.report.template.ReportTemplate.ConditionStyle;
 import org.aibi.report.template.ReportTemplate.HeaderRows;
 import org.aibi.report.template.ReportTemplate.Page;
 import org.aibi.report.template.ReportTemplate.Parameter;
@@ -21,7 +23,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * The form a template is stored in (数据模型 §3.15): defaults written out, parameter and source names and formulas trimmed,
- * cells by row and column, links by cell ID. Default parents stay {@code AUTO}, they change with the template. Empty lists
+ * cells by row and column, links by cell ID, colors in upper case. Conditions keep their order, which matters. Default parents stay {@code AUTO}, they change with the template. Empty lists
  * are filled in by the parser already. What came after Sprint 1 is left out where it says nothing, see {@link ReportTemplate}.
  */
 public final class TemplateNormalizer {
@@ -86,7 +88,8 @@ public final class TemplateNormalizer {
             content = new ReportTemplate.Formula(FormulaParser.strip(formula.expression()));
         }
         return new ReportTemplate.Cell(cell.id(), cell.row(), cell.column(), normalizeSpan(cell.rowSpan()),
-                normalizeSpan(cell.columnSpan()), cell.expand(), leftParent, upParent, normalize(cell.style()), content);
+                normalizeSpan(cell.columnSpan()), cell.expand(), leftParent, upParent, normalize(cell.style()),
+                cell.conditions().stream().map(TemplateNormalizer::normalize).toList(), content);
     }
 
     private static Integer normalizeSpan(Integer span) {
@@ -110,6 +113,12 @@ public final class TemplateNormalizer {
         }
         return new ReportTemplate.CellStyle(format, style.align(), bold, italic, style.fontSize(), color(style.color()),
                 color(style.backgroundColor()), borders);
+    }
+
+    private static Condition normalize(Condition condition) {
+        ConditionStyle style = condition.style();
+        return new Condition(condition.operator(), condition.values(),
+                new ConditionStyle(color(style.color()), color(style.backgroundColor()), style.bold()));
     }
 
     private static String color(String value) {

@@ -34,6 +34,8 @@ import org.aibi.report.template.Parents.Block;
 import org.aibi.report.template.ReportTemplate.Aggregate;
 import org.aibi.report.template.ReportTemplate.Bound;
 import org.aibi.report.template.ReportTemplate.Cell;
+import org.aibi.report.template.ReportTemplate.Condition;
+import org.aibi.report.template.ReportTemplate.ConditionOperator;
 import org.aibi.report.template.ReportTemplate.Content;
 import org.aibi.report.template.ReportTemplate.DateOffsetUnit;
 import org.aibi.report.template.ReportTemplate.Detail;
@@ -62,7 +64,7 @@ import tools.jackson.databind.node.NullNode;
 import tools.jackson.databind.node.StringNode;
 
 /**
- * Steps 4 to 9 of the template checks (openapi {@code ReportTemplate}, CR-008 §3.4, 架构 §2.15.1), run after the
+ * Steps 4 to 10 of the template checks (openapi {@code ReportTemplate}, CR-008 §3.4, 架构 §2.15.1), run after the
  * datasets are known to exist and be usable. A step stops as soon as it finds any problem: at most one per cell,
  * parameter and source/filter problems first, cell problems ordered by row and column.
  */
@@ -72,6 +74,9 @@ public final class TemplateValidator {
     public static final int MAX_QUERIES = 30;
     private static final int MAX_FILTERS = 20;
     private static final int MAX_MULTI_VALUES = 1000;
+    /** As many as values of the result have. */
+    private static final int MAX_CONDITION_DECIMALS = 8;
+    private static final int MAX_CONDITION_DIGITS = 15;
     private static final Pattern DATE_PATTERN = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
     private static final Pattern MONTH_PATTERN = Pattern.compile("\\d{4}-\\d{2}");
     private static final DateTimeFormatter STRICT_DATE = DateTimeFormatter.ofPattern("uuuu-MM-dd")
@@ -134,7 +139,11 @@ public final class TemplateValidator {
         checkStep7(template, ordered, parents, datasets, originalCellIndices);
 
         // Steps 8 and 9: formulas.
-        return new Checked(parents, FormulaChecks.check(template, parents, datasets, originalCellIndices));
+        List<CheckedFormula> formulas = FormulaChecks.check(template, parents, datasets, originalCellIndices);
+
+        // Step 10: conditions, which need the types of the formulas.
+        checkStep10(ordered, CellTypes.of(template, formulas, datasets), originalCellIndices);
+        return new Checked(parents, formulas);
     }
 
     /**
@@ -1103,6 +1112,84 @@ public final class TemplateValidator {
             }
         }
         return List.copyOf(keys);
+    }
+
+    // ---- step 10 -----------------------------------------------------------------------------------
+
+    private static void checkStep10(List<Cell> ordered, Map<String, DataType> types,
+            Map<String, Integer> originalIndices) {
+        List<ReportProblem> problems = new ArrayList<>();
+        for (Cell cell : ordered) {
+            if (cell.conditions().isEmpty()) {
+                continue;
+            }
+            String path = cellPath(cell, originalIndices) + ".conditions";
+            DataType type = types.get(cell.id());
+            if (!type.isNumeric() && type != DataType.STRING) {
+                problems.add(cellProblem(path, cell, null, ReportInvalidReason.CONDITION_NOT_ALLOWED, nameOf(cell) + " 是"
+                        + (type == DataType.BOOLEAN ? "布尔" : "日期") + "格，不能设置条件格式，只有数字格和文字格可以"));
+                continue;
+            }
+            for (int i = 0; i < cell.conditions().size(); i++) {
+                ReportProblem problem = checkConditionStep10(cell, i, type.isNumeric(), path + "[" + i + "]");
+                if (problem != null) {
+                    problems.add(problem);
+                    break;
+                }
+            }
+        }
+        if (!problems.isEmpty()) {
+            throw ReportInvalidDetails.exception(problems);
+        }
+    }
+
+    private static ReportProblem checkConditionStep10(Cell cell, int index, boolean numeric, String path) {
+        Condition condition = cell.conditions().get(index);
+        ConditionOperator operator = condition.operator();
+        List<Object> values = condition.values();
+        String name = nameOf(cell) + " 的第 " + (index + 1) + " 条条件：";
+        if (!(numeric ? operator.isForNumbers() : operator.isForTexts())) {
+            return cellProblem(path + ".operator", cell, null, ReportInvalidReason.CONDITION_OPERATOR_NOT_ALLOWED, name
+                    + (numeric ? "数字格" : "文字格") + "不能用“" + operator.label() + "”，请换一种比较方式");
+        }
+        if (values.size() != operator.valueCount()) {
+            return cellProblem(path + ".values", cell, null, ReportInvalidReason.CONDITION_VALUE_INVALID,
+                    name + "“" + operator.label() + "”" + (operator.valueCount() == 0 ? "不能填条件值"
+                            : "要填 " + operator.valueCount() + " 个条件值"));
+        }
+        for (int i = 0; i < values.size(); i++) {
+            String wrong = numeric ? wrongNumber(values.get(i)) : wrongText(values.get(i));
+            if (wrong != null) {
+                return cellProblem(path + ".values[" + i + "]", cell, null, ReportInvalidReason.CONDITION_VALUE_INVALID,
+                        name + wrong);
+            }
+        }
+        if (operator == ConditionOperator.BETWEEN
+                && ((BigDecimal) values.get(0)).compareTo((BigDecimal) values.get(1)) > 0) {
+            return cellProblem(path + ".values", cell, null, ReportInvalidReason.CONDITION_VALUE_INVALID,
+                    name + "“介于”的第一个值不能大于第二个");
+        }
+        return null;
+    }
+
+    /** {@code null} when it is right. What a browser reads and writes back unchanged; whole numbers may be longer. */
+    private static String wrongNumber(Object value) {
+        if (!(value instanceof BigDecimal number)) {
+            return "数字格的条件值必须是数字";
+        }
+        BigDecimal stripped = number.stripTrailingZeros();
+        if (stripped.scale() > MAX_CONDITION_DECIMALS) {
+            return "条件值最多 " + MAX_CONDITION_DECIMALS + " 位小数";
+        }
+        return stripped.scale() > 0 && stripped.precision() > MAX_CONDITION_DIGITS
+                ? "带小数的条件值最多 " + MAX_CONDITION_DIGITS + " 位有效数字" : null;
+    }
+
+    private static String wrongText(Object value) {
+        if (!(value instanceof String text)) {
+            return "文字格的条件值必须是文字";
+        }
+        return text.isEmpty() ? "条件值不能是空的，要找没有内容的格子请用“为空”" : null;
     }
 
     // ---- helpers -----------------------------------------------------------------------------------

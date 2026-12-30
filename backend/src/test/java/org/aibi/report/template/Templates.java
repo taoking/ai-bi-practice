@@ -35,8 +35,7 @@ public final class Templates {
     private static final Path SAMPLES = Path.of("..", "docs", "03-设计", "report-samples");
 
     private static final int SPRINT = 6;
-    /** Without {@code CONDITION}, which #670 adds: until then a template with conditions is refused. */
-    private static final Set<Feature> IMPLEMENTED = EnumSet.of(Feature.LINKS, Feature.FORMULA, Feature.PAGE, Feature.STYLE);
+    private static final Set<Feature> IMPLEMENTED = EnumSet.allOf(Feature.class);
 
     private Templates() {
     }
@@ -125,7 +124,7 @@ public final class Templates {
         return TemplateNormalizer.normalize(TemplateParser.parse(template));
     }
 
-    /** Parses, normalizes and validates (steps 4 to 9) with the paths of the template as sent. */
+    /** Parses, normalizes and validates (steps 4 to 10) with the paths of the template as sent. */
     public static Parents validate(JsonNode raw, Map<Long, DatasetLookup.Dataset> datasets) {
         ReportTemplate parsed = TemplateParser.parse(raw);
         return TemplateValidator.validate(TemplateNormalizer.normalize(parsed), datasets, SentPositions.of(parsed))

@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 import org.aibi.common.type.JsonNumbers;
 import org.aibi.query.result.Aggregation;
@@ -20,6 +21,9 @@ import org.aibi.report.formula.FormulaParser;
 import org.aibi.report.formula.FormulaSyntaxException;
 import org.aibi.report.template.ReportTemplate.CellStyle;
 import org.aibi.report.template.ReportTemplate.ColumnWidth;
+import org.aibi.report.template.ReportTemplate.Condition;
+import org.aibi.report.template.ReportTemplate.ConditionOperator;
+import org.aibi.report.template.ReportTemplate.ConditionStyle;
 import org.aibi.report.template.ReportTemplate.DateOffset;
 import org.aibi.report.template.ReportTemplate.DateOffsetUnit;
 import org.aibi.report.template.ReportTemplate.FixedDefault;
@@ -55,6 +59,8 @@ import tools.jackson.databind.JsonNode;
  *   <li>Left to step 4, as openapi names {@code VALUE_COUNT}, {@code VALUE_TYPE_MISMATCH},
  *       {@code PARAMETER_TYPE_MISMATCH} and {@code OFFSET_NOT_ALLOWED} for them: how many filters and filter values
  *       there are, what fixed default values look like, and parameter/field/offset compatibility.</li>
+ *   <li>Left to step 10, which knows the types of the cells: whether a cell may have conditions, with which operators,
+ *       and how many values of which type.</li>
  * </ul>
  */
 public final class TemplateParser {
@@ -175,6 +181,7 @@ public final class TemplateParser {
         if (!problems.isEmpty()) {
             throw ReportInvalidDetails.exception(problems);
         }
+        requireNotTooManyConditions(cells);
         List<ReportTemplate.Source> sources = new ArrayList<>(sourcesWithoutLinks.size());
         for (int i = 0; i < sourcesWithoutLinks.size(); i++) {
             ReportTemplate.Source source = sourcesWithoutLinks.get(i);
@@ -559,7 +566,7 @@ public final class TemplateParser {
                 continue;
             }
             item.refuseUnknownFields("id", "row", "column", "rowSpan", "columnSpan", "expand", "leftParent", "upParent",
-                    "style", "content");
+                    "style", "conditions", "content");
             item.itemId("id");
             Integer row = item.positiveInt("row");
             Integer column = item.positiveInt("column");
@@ -569,6 +576,7 @@ public final class TemplateParser {
             Parent leftParent = readParent(item, Axis.ROWS);
             Parent upParent = readParent(item, Axis.COLUMNS);
             CellStyle style = readStyle(item);
+            List<Condition> conditions = readConditions(item);
             ReportTemplate.Content content = readContent(item);
             scope.content = content;
 
@@ -599,7 +607,7 @@ public final class TemplateParser {
             }
             if (scope.problems.isEmpty()) {
                 cells.add(new ReportTemplate.Cell(scope.cellId, row, column, rowSpan, columnSpan, expand, leftParent,
-                        upParent, style, content));
+                        upParent, style, conditions, content));
             }
             if (scope.problems.isEmpty() && content instanceof ReportTemplate.Formula formula) {
                 scope.expression = formula.expression();
@@ -674,6 +682,89 @@ public final class TemplateParser {
         return new CellStyle(readNumberFormat(item), align, item.optionalBoolean("bold"), item.optionalBoolean("italic"),
                 item.intBetween("fontSize", 6, 72, false), color(item, "color"), color(item, "backgroundColor"),
                 readBorders(item.optionalObject("borders")));
+    }
+
+    private static List<Condition> readConditions(Item cell) {
+        JsonNode array = cell.array("conditions", false);
+        if (array != null && array.size() > Condition.MAX_PER_CELL) {
+            cell.scope.add(cell.at("conditions"), ReportInvalidReason.TOO_MANY_CONDITIONS, cell.scope.label + " 有 "
+                    + array.size() + " 条条件，一个格子最多 " + Condition.MAX_PER_CELL + " 条，请删掉一些");
+            return List.of();
+        }
+        List<Condition> conditions = new ArrayList<>();
+        for (int i = 0; array != null && i < array.size(); i++) {
+            Item item = Item.of(cell.scope, array.get(i), cell.at("conditions[" + i + "]"));
+            Condition condition = item == null ? null : readCondition(item, "第 " + (i + 1) + " 条条件");
+            if (condition != null) {
+                conditions.add(condition);
+            }
+        }
+        return conditions;
+    }
+
+    /** {@code null} after a problem. Any number of values is read, step 10 counts them. */
+    private static Condition readCondition(Item item, String label) {
+        item.refuseUnknownFields("operator", "values", "style");
+        ConditionOperator operator = item.enumValue("operator", ConditionOperator.class, true);
+        JsonNode array = item.array("values", false);
+        List<Object> values = new ArrayList<>();
+        for (int i = 0; array != null && i < array.size(); i++) {
+            Object value = readConditionValue(item, "values[" + i + "]", array.get(i), label);
+            if (value != null) {
+                values.add(value);
+            }
+        }
+        Item style = Item.of(item.scope, item.node.get("style"), item.at("style"));
+        if (style == null) {
+            return null;
+        }
+        style.refuseUnknownFields("color", "backgroundColor", "bold");
+        ConditionStyle effect = new ConditionStyle(color(style, "color"), color(style, "backgroundColor"),
+                style.optionalBoolean("bold"));
+        if (Boolean.FALSE.equals(effect.bold())) {
+            style.invalid("bold", label + "的 bold 只能是 true，条件不能取消加粗");
+        }
+        if (style.node.isEmpty()) {
+            style.invalid("", label + "没有效果，字色、底色、加粗至少设置一项");
+        }
+        return operator == null ? null : new Condition(operator, values, effect);
+    }
+
+    /** A {@code BigDecimal} or a {@code String}, {@code null} after a problem. */
+    private static Object readConditionValue(Item condition, String key, JsonNode node, String label) {
+        if (node.isString()) {
+            String text = node.asString();
+            if (text.indexOf('\u0000') >= 0) {
+                condition.invalid(key, label + "的值包含不允许的字符");
+                return null;
+            }
+            if (length(text) > MAX_TEXT_LENGTH) {
+                condition.invalid(key, label + "的值最多 " + MAX_TEXT_LENGTH + " 个字符");
+                return null;
+            }
+            return text;
+        }
+        if (!JsonNumbers.fitsJsonb(node)) {
+            condition.invalid(key, label + (node.isNumber() ? "的值太大" : "的值必须是数字或文字"));
+            return null;
+        }
+        return node.decimalValue();
+    }
+
+    /** @param cells all of the template, in the order sent */
+    private static void requireNotTooManyConditions(List<ReportTemplate.Cell> cells) {
+        int count = 0;
+        for (int i : IntStream.range(0, cells.size()).boxed()
+                .sorted(Comparator.comparingInt((Integer i) -> cells.get(i).row())
+                        .thenComparingInt(i -> cells.get(i).column())).toList()) {
+            count += cells.get(i).conditions().size();
+            if (count > Condition.MAX_PER_TEMPLATE) {
+                throw ReportInvalidDetails.exception(List.of(new ReportProblem("cells[" + i + "].conditions",
+                        cells.get(i).id(), null, null, ReportInvalidReason.TOO_MANY_CONDITIONS,
+                        "整份报表最多 " + Condition.MAX_PER_TEMPLATE + " 条条件，到 "
+                                + cellName(cells.get(i).row(), cells.get(i).column()) + " 已经超过，请删掉一些")));
+            }
+        }
     }
 
     private static String color(Item item, String key) {
