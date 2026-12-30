@@ -11,6 +11,7 @@ import org.aibi.export.SheetUnreadableException.Reason;
 import org.apache.poi.openxml4j.exceptions.OpenXML4JException;
 import org.apache.poi.openxml4j.opc.OPCPackage;
 import org.apache.poi.xssf.eventusermodel.XSSFReader;
+import org.apache.poi.xssf.usermodel.XSSFRelation;
 
 /**
  * Reads the first visible worksheet of an untrusted {@code .xlsx} (架构 §2.16.4, ADR-009).
@@ -46,7 +47,7 @@ public final class ExcelReader {
         try {
             OPCPackage opened = OPCPackage.open(deadline.guard(new ByteArrayInputStream(checked)));
             try {
-                return read(new XSSFReader(opened), limits, deadline);
+                return read(opened, limits, deadline);
             } finally {
                 opened.revert();
             }
@@ -56,12 +57,15 @@ public final class ExcelReader {
         }
     }
 
-    private static ReadSheet read(XSSFReader workbook, ReadLimits limits, Deadline deadline)
+    private static ReadSheet read(OPCPackage opened, ReadLimits limits, Deadline deadline)
             throws IOException, OpenXML4JException {
+        XSSFReader workbook = new XSSFReader(opened);
         SheetOutline outline = new SheetOutline(limits.merges(), deadline);
         outline.parse(workbook.getSheet(XlsxPackage.SHEET_RELATIONSHIP_ID));
-        SharedStrings strings = SharedStrings.read(workbook.getSharedStringsData(), limits.cellTextCodePoints(),
-                deadline);
+        // asked for a part that is not there, POI logs a warning
+        boolean hasStrings = !opened.getPartsByContentType(XSSFRelation.SHARED_STRINGS.getContentType()).isEmpty();
+        SharedStrings strings = SharedStrings.read(hasStrings ? workbook.getSharedStringsData() : null,
+                limits.cellTextCodePoints(), deadline);
         SheetCells sheet = new SheetCells(outline, strings, limits, deadline);
         sheet.parse(workbook.getSheet(XlsxPackage.SHEET_RELATIONSHIP_ID));
 

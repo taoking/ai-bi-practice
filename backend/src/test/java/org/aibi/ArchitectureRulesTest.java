@@ -125,8 +125,8 @@ class ArchitectureRulesTest {
 
     @Test
     void apachePoiOnlyInExport() {
-        // export.GoodExport uses POI and is allowed; report.DirectPoiWriter outside export must fail.
-        assertViolators(Rules.poiOnlyInExport(ROOT), "report.DirectPoiWriter");
+        // export.GoodExport uses POI and is allowed; the classes outside export must fail.
+        assertViolators(Rules.poiOnlyInExport(ROOT), "report.DirectPoiWriter", "report.DirectZipReader");
     }
 
     /** The rule must report exactly the given fixture classes (relative to the fixture root), no more. */

@@ -60,6 +60,8 @@ class ExcelReaderHostileFilesTest {
 
     private static final int MB = 1024 * 1024;
     private static final String CELL = "<c t=\"inlineStr\"><is><t>x</t></is></c>";
+    /** More than it takes to unpack and parse 20 KB of XML; the time is asked for at each. */
+    private static final int MOST_READS = 50;
 
     // ---- size of the unpacked file ----------------------------------------------------------------
 
@@ -212,12 +214,19 @@ class ExcelReaderHostileFilesTest {
                 + element.toString().repeat(10_300_000 / element.length()) + "</" + root + ">";
         byte[] file = new XlsxFile().part(part, xml).build();
 
+        // takes several times as long when it is not stopped
+        Duration timeout = Duration.ofSeconds(1);
+        ReadLimits limits = new ReadLimits(200, 50, 2000, 2000, 1000, 524_288, timeout);
+
         long start = System.nanoTime();
-        SheetUnreadableException refused = catchThrowableOfType(SheetUnreadableException.class, () -> read(file));
+        SheetUnreadableException refused = catchThrowableOfType(SheetUnreadableException.class,
+                () -> new ExcelReader().read(file, limits));
         Duration taken = Duration.ofNanos(System.nanoTime() - start);
 
-        assertThat(refused.reason()).isIn(Reason.NO_CONTENT, Reason.TOO_COMPLEX);
-        assertThat(taken).isLessThan(LIMITS.timeout().plusSeconds(1));
+        assertThat(refused).isNotNull();
+        assertThat(refused.reason()).isEqualTo(Reason.TOO_COMPLEX);
+        // up to 0.3 s pass between two checks, on a slow machine several times that
+        assertThat(taken).isLessThan(timeout.plusSeconds(5));
         if (Boolean.getBoolean("aibi.printReadTimes")) {
             System.out.println("READ-TIME " + taken.toMillis() + " ms namespaces " + part + " " + refused.reason());
         }
@@ -250,12 +259,36 @@ class ExcelReaderHostileFilesTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            // start and end
+            "<x/>, 2",
+            // the comment ends the piece of text and is no event itself
+            "a<!---->, 1",
+            "<?x y?>, 1"})
+    void asksForTheTimeAtEachXmlEvent(String xml, int events) {
+        assertThat(questions(ofRows(xml.repeat(1000))) - questions(ofRows("")))
+                .isBetween(asked(1000 * events), asked(1000 * events) + MOST_READS);
+    }
+
     @Test
-    void asksForTheTimeAtEachStep() {
-        // start and end of each element in both passes, and each cell
-        assertThat(questions(ofRows("<row>" + CELL.repeat(50) + "</row>")) - questions(ofRows("<row>" + CELL + "</row>")))
-                .isGreaterThanOrEqualTo(49 * (2 * 2 * 3 + 1));
-        // each piece that is unpacked
+    void asksForTheTimeAtEachNamespaceDeclaration() {
+        StringBuilder declarations = new StringBuilder();
+        for (int i = 0; i < 1000; i++) {
+            declarations.append(" xmlns:n").append(i).append("=\"u\"");
+        }
+        // start and end
+        assertThat(questions(ofRows("<x" + declarations + "/>")) - questions(ofRows("<x/>")))
+                .isBetween(asked(1000 * 2), asked(1000 * 2) + MOST_READS);
+    }
+
+    /** The worksheet is read twice. */
+    private static long asked(int events) {
+        return 2L * events;
+    }
+
+    @Test
+    void asksForTheTimeAtEachPieceThatIsUnpacked() {
         assertThat(questions(new XlsxFile().part("xl/media/image1.png", out -> writeZeros(out, 8 * MB)))
                 - questions(new XlsxFile())).isGreaterThanOrEqualTo(8 * MB / 8192);
     }
@@ -396,6 +429,37 @@ class ExcelReaderHostileFilesTest {
                                 + "</Types>"))).cells()).hasSize(1);
     }
 
+    /** The last one must not hide what the first one says. */
+    @ParameterizedTest
+    @CsvSource({
+            "Override PartName=\"/xl/workbook.xml\", application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+            "Override PartName=\"/xl/workbook.xml\", application/vnd.ms-excel.sheet.binary.macroEnabled.main",
+            "Override PartName=\"/XL/./Workbook.xml\", application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+            "Default Extension=\"xml\", application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+            "Default Extension=\"XML\", application/vnd.ms-excel.sheet.binary.macroEnabled.main",
+            // the same type twice
+            "Default Extension=\"xml\", application/xml"})
+    void contentTypesCannotRepeat(String subject, String type) {
+        String types = XlsxFile.contentTypes(XlsxFile.WORKBOOK_TYPE);
+        String first = types.replaceFirst("(?=<Default)", "<" + subject + " ContentType=\"" + type + "\"/>");
+        XlsxFile file = ofRows("<row>" + CELL + "</row>");
+        assertThat(read(file.part(XlsxFile.CONTENT_TYPES, types)).cells()).hasSize(1);
+
+        assertUnreadable(file.part(XlsxFile.CONTENT_TYPES, first), Reason.CORRUPTED);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {XlsxFile.PACKAGE_RELATIONSHIPS, XlsxFile.WORKBOOK_RELATIONSHIPS})
+    void relationshipIdsCannotRepeat(String name) throws IOException {
+        XlsxFile file = ofRows("<row>" + CELL + "</row>");
+        String relationships = partOf(file.build(), name);
+        // nobody asks for it, so only the ID is wrong
+        String image = "<Relationship Id=\"rId9\" Type=\"" + XlsxFile.RELATIONSHIPS + "/image\" Target=\"a.png\"/>";
+        assertThat(read(file.part(name, relationships.replace("</", image + "</"))).cells()).hasSize(1);
+
+        assertUnreadable(file.part(name, relationships.replace("</", image + image + "</")), Reason.CORRUPTED);
+    }
+
     @Test
     void strictWorkbooksAreRecognized() {
         String strict = "http://purl.oclc.org/ooxml/officeDocument/relationships";
@@ -519,7 +583,7 @@ class ExcelReaderHostileFilesTest {
     }
 
     @Test
-    void entryNamesCannotLeaveTheFileOrRepeat() throws IOException {
+    void entryNamesCannotLeaveTheFile() throws IOException {
         String name = "aibi-675-" + UUID.randomUUID() + ".txt";
         Path outside = Path.of(System.getProperty("java.io.tmpdir"), name).toAbsolutePath();
         for (String entry : List.of("../" + name, "xl/../../" + name, "..\\" + name, outside.toString(), "\\" + name,
@@ -530,11 +594,25 @@ class ExcelReaderHostileFilesTest {
         assertThat(Path.of("..", name)).doesNotExist();
         assertThat(Path.of(name)).doesNotExist();
 
-        assertUnreadable(ofRows("<row>" + CELL + "</row>").part("XL/Worksheets/Sheet1.xml", "x"), Reason.CORRUPTED);
-        assertUnreadable(ofRows("<row>" + CELL + "</row>").part("xl\\worksheets\\sheet1.xml", "x"), Reason.CORRUPTED);
-        // two entries with the very same name, which ZipOutputStream does not write
-        byte[] twice = ofRows("<row>" + CELL + "</row>").part("xl/worksheets/sheet2.xml", "x").build();
-        String bytes = new String(twice, StandardCharsets.ISO_8859_1).replace("sheet2.xml", "sheet1.xml");
+    }
+
+    /** Either of the two could be read, so only the name is wrong. */
+    @ParameterizedTest
+    @CsvSource({
+            "xl/worksheets/sheet1.xml, xl/worksheets/sheet1.xml",
+            "xl/worksheets/sheet1.xml, XL/Worksheets/Sheet1.xml",
+            "xl/worksheets/sheet1.xml, xl\\worksheets\\sheet1.xml",
+            // not needed
+            "xl/worksheets/sheet7.xml, xl/worksheets/sheet7.xml",
+            "xl/worksheets/sheet7.xml, xl/worksheets/SHEET7.xml"})
+    void entryNamesCannotRepeat(String name, String repeated) {
+        String sheet = XlsxFile.worksheet("<sheetData><row>" + CELL + "</row></sheetData>");
+        // ZipOutputStream does not write a name twice, so it is changed afterwards
+        String other = "?".repeat(repeated.length());
+        byte[] file = ofRows("<row>" + CELL + "</row>").part(name, sheet).part(other, sheet).build();
+        assertThat(read(file).cells()).hasSize(1);
+
+        String bytes = new String(file, StandardCharsets.ISO_8859_1).replace(other, repeated);
         assertUnreadable(bytes.getBytes(StandardCharsets.ISO_8859_1), Reason.CORRUPTED);
     }
 
@@ -613,6 +691,9 @@ class ExcelReaderHostileFilesTest {
             TempFile.withStrategy(noFiles, () -> {
                 assertThat(read(ofRows("<row>" + text("A1", "a") + "</row>")
                         .part("xl/media/image1.png", out -> writeZeros(out, 8 * MB))).cells()).hasSize(1);
+                // these can be missing
+                assertThat(read(ofRows("<row>" + CELL + "</row>").without(XlsxFile.STRINGS).without(XlsxFile.STYLES)
+                        .without(XlsxFile.THEME)).cells()).hasSize(1);
                 assertUnreadable(ofRows("<row><c r=\"SECRET\"/></row>"), Reason.CORRUPTED);
                 assertUnreadable(ofRows("<SECRET>"), Reason.CORRUPTED);
                 assertUnreadable(ofRows("<row>" + text("A1", "SECRET".repeat(200)) + "</row>"),

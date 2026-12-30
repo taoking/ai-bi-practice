@@ -8,7 +8,7 @@ import java.util.function.LongSupplier;
 
 import org.aibi.export.SheetUnreadableException.Reason;
 
-/** Ends the reading of a file that takes too long. Has to be asked: before each read, XML event and cell. */
+/** Ends the reading of a file that takes too long. Has to be asked: before each read and at each XML event. */
 final class Deadline {
 
     private final LongSupplier nanoTime;

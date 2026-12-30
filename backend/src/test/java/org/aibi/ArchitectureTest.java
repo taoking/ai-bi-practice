@@ -303,8 +303,8 @@ class ArchitectureTest {
 
         static ArchRule poiOnlyInExport(String root) {
             return noClasses().that().resideOutsideOfPackage(root + ".export..")
-                    .should().dependOnClassesThat().resideInAPackage("org.apache.poi..")
-                    .because("Apache POI is isolated inside the export module (架构 §2.4 rule 10, ADR-009)");
+                    .should().dependOnClassesThat().resideInAnyPackage("org.apache.poi..", "org.apache.commons.compress..")
+                    .because("Apache POI, with the zip library it brings, is isolated inside the export module (架构 §2.4 rule 10, ADR-009)");
         }
 
         /**

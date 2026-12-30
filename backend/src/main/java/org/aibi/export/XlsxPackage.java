@@ -9,9 +9,11 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -135,10 +137,11 @@ final class XlsxPackage {
                 throw SheetUnreadableException.corrupted();
             }
             type = type.strip().toLowerCase(Locale.ROOT);
-            if (isDefault) {
-                byExtension.put(subject.toLowerCase(Locale.ROOT), type);
-            } else {
-                byPart.put(resolve("", subject), type);
+            String previous = isDefault ? byExtension.putIfAbsent(subject.toLowerCase(Locale.ROOT), type)
+                    : byPart.putIfAbsent(resolve("", subject), type);
+            // one of the two would hide the other, which may be the one with macros
+            if (previous != null) {
+                throw SheetUnreadableException.corrupted();
             }
         }
 
@@ -177,6 +180,7 @@ final class XlsxPackage {
 
         private final String folder;
         private final List<Relationship> relationships = new ArrayList<>();
+        private final Set<String> ids = new HashSet<>();
 
         RelationshipsHandler(String folder, Deadline deadline) {
             super(RELATIONSHIPS_NAMESPACE, RELATIONSHIPS, deadline);
@@ -189,7 +193,7 @@ final class XlsxPackage {
                 String id = attributes.getValue("Id");
                 String type = attributes.getValue("Type");
                 String target = attributes.getValue("Target");
-                if (id == null || type == null || target == null) {
+                if (id == null || type == null || target == null || !ids.add(id)) {
                     throw SheetUnreadableException.corrupted();
                 }
                 boolean external = "External".equals(attributes.getValue("TargetMode"));
@@ -264,7 +268,7 @@ final class XlsxPackage {
     /** Chart sheets and the like are passed over. */
     private byte[] firstVisibleSheet(List<String> visibleSheetIds, List<Relationship> relationships) {
         Map<String, Relationship> byId = new HashMap<>();
-        relationships.forEach(relationship -> byId.putIfAbsent(relationship.id, relationship));
+        relationships.forEach(relationship -> byId.put(relationship.id, relationship));
         for (String id : visibleSheetIds) {
             Relationship relationship = byId.get(id);
             byte[] content = relationship == null ? null : entries.get(relationship.target);

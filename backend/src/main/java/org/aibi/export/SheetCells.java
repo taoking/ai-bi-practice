@@ -29,7 +29,6 @@ final class SheetCells extends XmlHandler {
     private final MergeSweep mergeSweep;
     private final SharedStrings strings;
     private final ReadLimits limits;
-    private final Deadline deadline;
 
     private final List<ReadCell> cells = new ArrayList<>();
     /** Text of regions that stay merged, by their range in the file. */
@@ -59,7 +58,6 @@ final class SheetCells extends XmlHandler {
         this.mergeSweep = new MergeSweep(merges);
         this.strings = strings;
         this.limits = limits;
-        this.deadline = deadline;
         this.content = new CellText(limits.cellTextCodePoints());
         for (TabularMerge region : merges) {
             if (staysMerged(region)) {
@@ -158,7 +156,6 @@ final class SheetCells extends XmlHandler {
         if (formula || content.isEmpty()) {
             return;
         }
-        deadline.check();
         String text = readText();
         if (text.isEmpty()) {
             return;
