@@ -201,9 +201,8 @@ class ExcelReaderHostileFilesTest {
                 + "<c><f>1</f><v>" + "1".repeat(100_000) + "</v></c></row></sheetData>")).cells()).hasSize(1);
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {XlsxFile.SHEET, XlsxFile.STRINGS})
-    void namespaceDeclarationsEndInTime(String part) {
+    /** The slowest XML of 10 MB; whether it takes longer than the timeout depends on the machine. */
+    private static byte[] namespaceDeclarations(String part) {
         StringBuilder element = new StringBuilder("<x");
         for (int i = 0; i < 9_900; i++) {
             element.append(" xmlns:n").append(i).append("=\"u\"");
@@ -212,24 +211,47 @@ class ExcelReaderHostileFilesTest {
         String root = part.equals(XlsxFile.SHEET) ? "worksheet" : "sst";
         String xml = "<" + root + " xmlns=\"" + XlsxFile.MAIN + "\">"
                 + element.toString().repeat(10_300_000 / element.length()) + "</" + root + ">";
-        byte[] file = new XlsxFile().part(part, xml).build();
+        return new XlsxFile().part(part, xml).build();
+    }
 
-        // takes several times as long when it is not stopped
-        Duration timeout = Duration.ofSeconds(1);
-        ReadLimits limits = new ReadLimits(200, 50, 2000, 2000, 1000, 524_288, timeout);
+    @ParameterizedTest
+    @ValueSource(strings = {XlsxFile.SHEET, XlsxFile.STRINGS})
+    void namespaceDeclarationsAreReadInTimeOrRefused(String part) {
+        byte[] file = namespaceDeclarations(part);
 
         long start = System.nanoTime();
-        SheetUnreadableException refused = catchThrowableOfType(SheetUnreadableException.class,
-                () -> new ExcelReader().read(file, limits));
+        SheetUnreadableException refused = catchThrowableOfType(SheetUnreadableException.class, () -> read(file));
         Duration taken = Duration.ofNanos(System.nanoTime() - start);
 
         assertThat(refused).isNotNull();
-        assertThat(refused.reason()).isEqualTo(Reason.TOO_COMPLEX);
-        // up to 0.3 s pass between two checks, on a slow machine several times that
-        assertThat(taken).isLessThan(timeout.plusSeconds(5));
+        assertThat(refused.reason()).isIn(Reason.NO_CONTENT, Reason.TOO_COMPLEX);
+        // some time passes between two checks, more on a slow machine
+        assertThat(taken).isLessThan(LIMITS.timeout().plusSeconds(10));
         if (Boolean.getBoolean("aibi.printReadTimes")) {
             System.out.println("READ-TIME " + taken.toMillis() + " ms namespaces " + part + " " + refused.reason());
         }
+    }
+
+    /** On a machine of any speed: here time passes only when it is asked for. */
+    @ParameterizedTest
+    @ValueSource(strings = {XlsxFile.SHEET, XlsxFile.STRINGS})
+    void namespaceDeclarationsStopWhenTheTimeRunsOut(String part) {
+        byte[] file = namespaceDeclarations(part);
+        int inTime = 100_000;
+        AtomicLong unpacking = new AtomicLong();
+        XlsxPackage.repack(file, new Deadline(unpacking::getAndIncrement, LIMITS.timeout()));
+        // so the time runs out while the part is parsed, which has more than 700,000 declarations
+        assertThat(unpacking.get()).isLessThan(inTime / 10);
+
+        AtomicLong asked = new AtomicLong();
+        long step = LIMITS.timeout().toNanos() / inTime;
+        SheetUnreadableException refused = catchThrowableOfType(SheetUnreadableException.class,
+                () -> new ExcelReader(() -> asked.getAndIncrement() * step).read(file, LIMITS));
+
+        assertThat(refused).isNotNull();
+        assertThat(refused.reason()).isEqualTo(Reason.TOO_COMPLEX);
+        // the start, all that are in time and the first that is late
+        assertThat(asked).hasValue(inTime + 2);
     }
 
     // ---- timeout ----------------------------------------------------------------------------------
