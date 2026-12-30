@@ -810,8 +810,8 @@ public class QueryService {
     // ---- the SQL of a report (架构 §2.6.8) ------------------------------------------------------------
 
     /**
-     * The SQL and bind values that {@link #runReport(ReportSourcesQuery, QueryContext)} would execute for each datasource of
-     * a report, without executing them (PRD US-94, 架构 §2.6.8): no datasource connection is borrowed. What depends on the
+     * The SQL and bind values that {@link #runReport(ReportSourcesQuery, QueryContext)} would execute for all datasources
+     * of a report, without executing them (PRD US-94, 架构 §2.6.8): no datasource connection is borrowed. What depends on the
      * results is only {@link GeneratedReportSql#alignments() reported}.
      *
      * <p>Always needs the right to use the datasource of every dataset, for a published report too (架构 §2.14.3). It is all
@@ -823,14 +823,14 @@ public class QueryService {
      * @param ctx       its {@code entry} is {@code REPORT_PREVIEW} like that of the sources, also for a saved report
      * @param generated told the {@linkplain GeneratedReportSql.Statement#textLength() length} of every statement as soon as
      *                  there is one; when it throws, nothing more is generated and the exception reaches the caller
-     * @return in the order of the request
+     * @return also tells the row limit and the datasource of every dataset, whether or not there are statements
      * @throws ApiException             403 {@code FORBIDDEN} (VIEWER; EDITOR when any dataset is a SQL dataset), 403
      *                                  {@code DATASOURCE_NOT_GRANTED}, 422 {@code SQL_PARSE_ERROR} / {@code SQL_NOT_ALLOWED},
      *                                  404 {@code NOT_FOUND} ({@code DATASET} or {@code DATASOURCE})
      * @throws IllegalStateException    as {@link #runReport(ReportQuery, QueryContext)}
      * @throws IllegalArgumentException as {@link #runReport(ReportSourcesQuery, QueryContext)}, and for any other entry
      */
-    public List<GeneratedReportSql> generateReportSql(ReportSqlQuery request, QueryContext ctx, LongConsumer generated) {
+    public GeneratedReportSql generateReportSql(ReportSqlQuery request, QueryContext ctx, LongConsumer generated) {
         if (ctx.entry() != QueryEntry.REPORT_PREVIEW || request.datasources().stream()
                 .anyMatch(datasource -> datasource.sources().getFirst().query().entry() != ctx.entry())) {
             throw new IllegalArgumentException("the SQL of a report is only shown as " + QueryEntry.REPORT_PREVIEW);
@@ -847,19 +847,25 @@ public class QueryService {
             throw new ApiException(ErrorCode.FORBIDDEN, SQL_DATASET_SQL_FORBIDDEN_MESSAGE);
         }
         List<List<ReportLevelsPlan>> levels = new ArrayList<>(request.datasources().size());
+        Map<Long, DatasourceHandle> handles = new LinkedHashMap<>();
         for (ReportSourcesQuery datasource : request.datasources()) {
             List<ReportLevelsPlan> sources = new ArrayList<>(datasource.sources().size());
             for (ReportSourcesQuery.SourceQuery source : datasource.sources()) {
                 sources.add(planLevels(source.query(), source.key(), found.get(source.query().datasetId()), ctx));
-                requireSameDatasource(sources.getFirst().policed().datasource(), sources.getLast().policed().datasource());
+                DatasourceHandle handle = sources.getLast().policed().datasource();
+                requireSameDatasource(sources.getFirst().policed().datasource(), handle);
+                handles.put(source.query().datasetId(), handle);
             }
             levels.add(sources);
         }
+        // Those of the sources that no cell uses.
+        found.forEach((datasetId, dataset) -> handles.computeIfAbsent(datasetId, id -> datasourceOf(dataset).value()));
+
         List<ReportPlan> plans = new ArrayList<>();
-        List<GeneratedReportSql> result = new ArrayList<>(levels.size());
+        Map<String, List<GeneratedReportSql.Statement>> shown = new LinkedHashMap<>();
+        List<GeneratedReportSql.Alignment> alignments = new ArrayList<>();
         for (int i = 0; i < levels.size(); i++) {
             List<ReportPlan> planned = new ArrayList<>(levels.get(i).size());
-            List<GeneratedReportSql.Source> sources = new ArrayList<>(levels.get(i).size());
             for (ReportLevelsPlan source : levels.get(i)) {
                 List<ReportStatement> statements = new ArrayList<>(source.levels().size());
                 List<GeneratedReportSql.Statement> texts = new ArrayList<>(source.levels().size());
@@ -869,20 +875,22 @@ public class QueryService {
                     generated.accept(texts.getLast().textLength());
                 });
                 planned.add(source.with(statements));
-                sources.add(new GeneratedReportSql.Source(source.key(), texts));
+                shown.put(source.key(), List.copyOf(texts));
             }
-            DatasourceHandle datasource = planned.getFirst().datasource();
-            result.add(new GeneratedReportSql(datasource.id(), datasource.kind(), datasource.timezone().getId(), sources,
-                    alignmentQueries(request.datasources().get(i), planned)));
+            alignments.addAll(alignmentQueries(request.datasources().get(i), planned));
             plans.addAll(planned);
         }
+        Map<Long, GeneratedReportSql.Datasource> datasourceOfDataset = new LinkedHashMap<>();
+        handles.forEach((datasetId, handle) -> datasourceOfDataset.put(datasetId,
+                new GeneratedReportSql.Datasource(handle.id(), handle.kind().name(), handle.timezone().getId())));
+        GeneratedReportSql result = new GeneratedReportSql(properties.maxRows(), datasourceOfDataset, shown, alignments);
         for (ReportPlan plan : plans) {
             List<ReportStatement> statements = plan.source().statements();
             logSqlViewed(ctx, plan.datasource().id(), plan.source().source(), plan.dataset().id(),
                     statements.getFirst().sql(), statementFields(statements.size(),
                             statements.stream().skip(1).map(ReportStatement::sql)) + reportId(ctx));
         }
-        return List.copyOf(result);
+        return result;
     }
 
     private static GeneratedReportSql.Statement shown(ReportStatement statement) {
@@ -899,7 +907,7 @@ public class QueryService {
         };
         RenderedSql sql = statement.sql();
         return new GeneratedReportSql.Statement(kind, level.groupKeys(), valueKeys, sql.sql(), generatedParams(sql),
-                statement.level().ir().limit(), SqlFingerprint.of(sql.sql()).sha256());
+                SqlFingerprint.of(sql.sql()).sha256());
     }
 
     /** The alignments that take a query, as {@link #runReport} tells them from the others. */

@@ -1,6 +1,7 @@
 package org.aibi.query.request;
 
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -18,10 +19,14 @@ public record ReportSqlQuery(List<ReportSourcesQuery> datasources, Set<Long> dat
     public ReportSqlQuery {
         datasources = List.copyOf(datasources);
         datasetIds = Collections.unmodifiableSet(new LinkedHashSet<>(datasetIds));
+        Set<String> keys = new HashSet<>();
         for (ReportSourcesQuery datasource : datasources) {
             for (ReportSourcesQuery.SourceQuery source : datasource.sources()) {
                 if (!datasetIds.contains(source.query().datasetId())) {
                     throw new IllegalArgumentException("the dataset of source " + source.key() + " is not in datasetIds");
+                }
+                if (!keys.add(source.key())) {
+                    throw new IllegalArgumentException("duplicate source " + source.key());
                 }
             }
         }

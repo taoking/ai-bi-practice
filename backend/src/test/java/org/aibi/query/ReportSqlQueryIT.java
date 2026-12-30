@@ -201,26 +201,29 @@ class ReportSqlQueryIT {
     @EnumSource(DatabaseKind.class)
     void theFingerprintsAreThoseOfTheExecutedStatementsAndNoConnectionIsNeeded(DatabaseKind kind, CapturedOutput output) {
         DatabaseKind otherKind = DatabaseKind.values()[(kind.ordinal() + 1) % DatabaseKind.values().length];
-        Map<Long, DatasetLookup.Dataset> datasets = datasets(kind, live(kind), live(otherKind));
+        long datasource = live(kind);
+        long other = live(otherKind);
+        Map<Long, DatasetLookup.Dataset> datasets = datasets(kind, datasource, other);
         ReportSqlQuery request = new ReportSqlQuery(report(), datasets.keySet());
         QueryContext ctx = QueryContext.ofReport(1, Role.ADMIN, QueryEntry.REPORT_PREVIEW, 7L);
 
         DatasourcePoolRegistry untouched = mock(DatasourcePoolRegistry.class);
-        List<GeneratedReportSql> generated = service(untouched, datasets).generateReportSql(request, ctx, length -> {
+        GeneratedReportSql generated = service(untouched, datasets).generateReportSql(request, ctx, length -> {
         });
 
         verifyNoInteractions(untouched);
-        assertThat(generated).extracting(GeneratedReportSql::datasourceType).containsExactly(kind, otherKind);
-        assertThat(generated.getFirst().alignments())
+        GeneratedReportSql.Datasource mine = new GeneratedReportSql.Datasource(datasource, kind.name(), "UTC");
+        assertThat(generated.datasources()).isEqualTo(Map.of(REGIONS, mine, ORDERS, mine, SQL_ORDERS, mine,
+                OTHER_ORDERS, new GeneratedReportSql.Datasource(other, otherKind.name(), "UTC")));
+        assertThat(generated.alignments())
                 .containsExactly(new GeneratedReportSql.Alignment("a3", List.of("regions", "orders", "sql")));
         List<List<String>> viewed = fingerprints(output, "query.sql_viewed");
         assertThat(viewed).extracting(List::size).containsExactly(2, 4, 4, 4);
-        assertThat(generated).flatExtracting(GeneratedReportSql::sources).extracting(source ->
-                ((GeneratedReportSql.Source) source).statements().stream().map(GeneratedReportSql.Statement::sqlSha256)
-                        .toList()).isEqualTo(viewed);
+        assertThat(generated.statements().values().stream().map(statements -> statements.stream()
+                .map(GeneratedReportSql.Statement::sqlSha256).toList()).toList()).isEqualTo(viewed);
 
         QueryService live = service(pools, datasets);
-        report().forEach(datasource -> live.runReport(datasource, ctx));
+        report().forEach(sources -> live.runReport(sources, ctx));
 
         List<List<String>> executed = new ArrayList<>(fingerprints(output, "query.executed"));
         // The owner of the group also has the check of the rules, which runs first, and the alignment, the last.
@@ -231,7 +234,7 @@ class ReportSqlQueryIT {
         // Datasources that nobody can connect to: running fails, generating gives the same statements.
         Map<Long, DatasetLookup.Dataset> stopped = datasets(kind, dead(kind), dead(otherKind));
         assertThat(service(pools, stopped).generateReportSql(request, ctx, length -> {
-        })).extracting(GeneratedReportSql::sources).isEqualTo(generated.stream().map(GeneratedReportSql::sources).toList());
+        }).statements()).isEqualTo(generated.statements());
         assertThat(catchThrowableOfType(RuntimeException.class,
                 () -> service(pools, stopped).runReport(report().getFirst(), ctx))).isNotNull();
         assertThat(output.getAll()).doesNotContain("华东", "GROUP BY");

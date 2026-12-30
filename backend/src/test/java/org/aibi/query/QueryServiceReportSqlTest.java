@@ -58,6 +58,7 @@ import org.aibi.query.request.ReportSqlQuery;
 import org.aibi.query.request.ReportTimeBudget;
 import org.aibi.query.result.Aggregation;
 import org.aibi.query.result.GeneratedReportSql;
+import org.aibi.query.result.GeneratedReportSql.Datasource;
 import org.aibi.query.result.GeneratedReportSql.Kind;
 import org.aibi.query.result.GeneratedSqlParam;
 import org.aibi.query.result.ReportRows;
@@ -102,6 +103,7 @@ class QueryServiceReportSqlTest {
     private static final CurrentUser EDITOR = new CurrentUser(7, Role.EDITOR);
     private static final String SECRET_VALUE = "secret-filter-value-7731";
     private static final String SECRET_LITERAL = "SECRET_SQL_PHONE_13900139000";
+    private static final Datasource OTHER = new Datasource(OTHER_DATASOURCE, "MYSQL", "Asia/Shanghai");
     private static final LongConsumer ANY_LENGTH = length -> {
     };
 
@@ -238,17 +240,16 @@ class QueryServiceReportSqlTest {
         List<Long> lengths = new ArrayList<>();
 
         ReportSqlQuery request = request(List.of(first, second));
-        List<GeneratedReportSql> generated = service().generateReportSql(request, ctx, lengths::add);
+        GeneratedReportSql generated = service().generateReportSql(request, ctx, lengths::add);
 
         verify(policy, times(3)).apply(any(), eq(ctx));
         verify(sqlGuard, times(1)).validate(any(), any());
         verifyNoInteractions(executor);
-        assertThat(generated).extracting(GeneratedReportSql::datasourceId).containsExactly(DATASOURCE, OTHER_DATASOURCE);
-        assertThat(generated).extracting(GeneratedReportSql::datasourceType).containsExactly(kind, DatabaseKind.MYSQL);
-        assertThat(generated).extracting(GeneratedReportSql::timezone).containsOnly("Asia/Shanghai");
-        assertThat(generated).flatExtracting(GeneratedReportSql::alignments).isEmpty();
-        assertThat(generated).flatExtracting(GeneratedReportSql::sources).extracting(GeneratedReportSql.Source::key)
-                .containsExactly("s1", "s2", "t1");
+        Datasource mine = new Datasource(DATASOURCE, kind.name(), "Asia/Shanghai");
+        assertThat(generated.datasources()).isEqualTo(Map.of(TABLE, mine, SQL, mine, OTHER_TABLE, OTHER));
+        assertThat(generated.limit()).isEqualTo(10000);
+        assertThat(generated.alignments()).isEmpty();
+        assertThat(generated.statements().keySet()).containsExactly("s1", "s2", "t1");
 
         service().runReport(first, ctx);
         service().runReport(second, ctx);
@@ -258,14 +259,12 @@ class QueryServiceReportSqlTest {
         verify(executor, times(2)).executeReport(any(), captor.capture(), any(), any(), any(), any());
         List<List<GeneratedReportSql.Statement>> executed = captor.getAllValues().stream().flatMap(List::stream)
                 .map(source -> source.statements().stream().map(QueryServiceReportSqlTest::expected).toList()).toList();
-        assertThat(generated).flatExtracting(GeneratedReportSql::sources)
-                .extracting(source -> ((GeneratedReportSql.Source) source).statements()).isEqualTo(executed);
+        assertThat(List.copyOf(generated.statements().values())).isEqualTo(executed);
         for (List<GeneratedReportSql.Statement> statements : executed) {
             assertThat(statements).extracting(s -> s.kind() + " " + s.groupKeys() + " " + s.valueKeys()).containsExactly(
                     "AGGREGATES [] [e4, f4]", "AGGREGATES [a3] []", "AGGREGATES [a3, b3] [e4, f4]",
                     "DETAIL [a3, b3] [c3, d3]", "UNIQUE_VALUE [a3] [g3]");
             assertThat(statements).allSatisfy(s -> {
-                assertThat(s.limit()).isEqualTo(10000);
                 assertThat(s.sql()).endsWith(" LIMIT 10001");
                 assertThat(s.params()).extracting(GeneratedSqlParam::value).contains(SECRET_VALUE, SECRET_VALUE + "2",
                         "2026-06-01", "12.5");
@@ -298,8 +297,7 @@ class QueryServiceReportSqlTest {
             case ReportQuery.Aggregates a -> a.measures().stream().map(ReportQuery.Measure::key).toList();
             case ReportQuery.Detail d -> d.columns().stream().map(ReportQuery.Column::key).toList();
             case ReportQuery.UniqueValue u -> List.of(u.key());
-        }, statement.sql().sql(), params, statement.level().ir().limit(),
-                SqlFingerprint.of(statement.sql().sql()).sha256());
+        }, statement.sql().sql(), params, SqlFingerprint.of(statement.sql().sql()).sha256());
     }
 
     @Test
@@ -307,10 +305,10 @@ class QueryServiceReportSqlTest {
         QueryPolicy restricting = (ir, ctx) -> ir.withAddedFilter(new Condition.Compare(
                 ColumnRef.of("tenant", DataType.STRING), Condition.Operator.EQ, "only-this-tenant"));
 
-        List<GeneratedReportSql> generated = service(restricting).generateReportSql(request(List.of(
+        GeneratedReportSql generated = service(restricting).generateReportSql(request(List.of(
                 sources("s", List.of(), full(QueryEntry.REPORT_PREVIEW, TABLE)))), ctx(Role.EDITOR), ANY_LENGTH);
 
-        assertThat(generated.getFirst().sources().getFirst().statements()).hasSize(5).allSatisfy(statement ->
+        assertThat(generated.statements().get("s1")).hasSize(5).allSatisfy(statement ->
                 assertThat(statement.params()).extracting(GeneratedSqlParam::value).contains("only-this-tenant"));
     }
 
@@ -319,19 +317,18 @@ class QueryServiceReportSqlTest {
     /** As in {@code runReport}: the database matches texts, everything else is matched here. */
     @Test
     void onlyAlignmentsThatTakeAQueryAreReported(CapturedOutput output) {
-        List<GeneratedReportSql> texts = service().generateReportSql(request(List.of(sources("s",
+        GeneratedReportSql texts = service().generateReportSql(request(List.of(sources("s",
                 List.of(new Alignment("a3", "s2", List.of("s1", "s3"))), grouped(TABLE, CITY), grouped(TABLE, CITY),
                 grouped(TABLE, CITY)))), ctx(Role.EDITOR), ANY_LENGTH);
-        assertThat(texts.getFirst().alignments())
+        assertThat(texts.alignments())
                 .containsExactly(new GeneratedReportSql.Alignment("a3", List.of("s2", "s1", "s3")));
-        assertThat(texts.getFirst().sources()).hasSize(3)
-                .allSatisfy(source -> assertThat(source.statements()).hasSize(1));
+        assertThat(texts.statements()).hasSize(3).allSatisfy((key, statements) -> assertThat(statements).hasSize(1));
         assertThat(lines(output, "query.sql_viewed")).hasSize(3)
                 .allMatch(l -> l.contains(" statementCount=1 extraSqlSha256=- reportId=501"));
 
         assertThat(service().generateReportSql(request(List.of(sources("s",
                 List.of(new Alignment("a3", "s1", List.of("s2"))), grouped(TABLE, DAY), grouped(TABLE, DAY)))),
-                ctx(Role.EDITOR), ANY_LENGTH).getFirst().alignments()).isEmpty();
+                ctx(Role.EDITOR), ANY_LENGTH).alignments()).isEmpty();
     }
 
     // ---- who may see it ----------------------------------------------------------------------------------------------
@@ -485,10 +482,28 @@ class QueryServiceReportSqlTest {
 
     @Test
     void aReportWithoutQueriesHasNoSqlAndNoLogLine(CapturedOutput output) {
-        assertThat(service().generateReportSql(request(List.of()), ctx(Role.EDITOR), ANY_LENGTH)).isEmpty();
-        assertThat(service().generateReportSql(request(List.of(), TABLE), ctx(Role.EDITOR), ANY_LENGTH)).isEmpty();
+        assertThat(service().generateReportSql(request(List.of()), ctx(Role.EDITOR), ANY_LENGTH))
+                .isEqualTo(new GeneratedReportSql(10000, Map.of(), Map.of(), List.of()));
+        assertThat(service().generateReportSql(request(List.of(), OTHER_TABLE), ctx(Role.EDITOR), ANY_LENGTH))
+                .isEqualTo(new GeneratedReportSql(10000, Map.of(OTHER_TABLE, OTHER), Map.of(), List.of()));
         verify(policy, never()).apply(any(), any());
         assertThat(output.getAll()).doesNotContain("query.");
+    }
+
+    /** The answer has to name the datasource of every source, not only of those with statements. */
+    @Test
+    void theDatasourceOfASourceThatNoCellUsesIsTold(CapturedOutput output) {
+        GeneratedReportSql generated = service().generateReportSql(request(List.of(sources("s", List.of(),
+                grouped(TABLE, CITY))), OTHER_SQL), ctx(Role.ADMIN), ANY_LENGTH);
+
+        assertThat(generated.datasources()).isEqualTo(Map.of(
+                TABLE, new Datasource(DATASOURCE, "POSTGRESQL", "Asia/Shanghai"), OTHER_SQL, OTHER));
+        assertThat(generated.statements()).containsOnlyKeys("s1");
+        verify(policy, times(1)).apply(any(), any());
+        verify(catalog, times(1)).find(DATASOURCE);
+        // It is not run, so nobody has asked whether its SQL is valid.
+        verifyNoInteractions(sqlGuard, executor);
+        assertThat(lines(output, "query.sql_viewed")).singleElement().asString().contains("datasetId=98 ");
     }
 
     // ---- bugs of the caller ------------------------------------------------------------------------------------------
@@ -498,6 +513,13 @@ class QueryServiceReportSqlTest {
         List<ReportSourcesQuery> datasources = List.of(sources("s", List.of(), grouped(TABLE, CITY), grouped(SQL, CITY)));
         assertThatThrownBy(() -> new ReportSqlQuery(datasources, Set.of(TABLE)))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("s2");
+    }
+
+    @Test
+    void aKeyStandsForOneSourceOfTheWholeReport() {
+        assertThatThrownBy(() -> request(List.of(sources("s", List.of(), grouped(TABLE, CITY)),
+                sources("s", List.of(), grouped(OTHER_TABLE, CITY))))).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("duplicate source s1");
     }
 
     @Test
