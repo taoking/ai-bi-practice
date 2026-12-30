@@ -219,9 +219,10 @@ class QueryServiceReportSqlTest {
         return output.getAll().lines().filter(l -> l.contains(event)).toList();
     }
 
-    /** From the entry to the end, without what only running has. */
+    /** From the entry to the report, without what only running has. The line is JSON once another test has set that up. */
     private static String facts(String line) {
-        return line.substring(line.indexOf(" entry=")).replaceAll(" (durationMs|rowCount|truncated)=\\S+", "");
+        return line.substring(line.indexOf(" entry=")).replaceAll(" (durationMs|rowCount|truncated)=\\S+", "")
+                .replaceAll("(?<= reportId=501).*", "");
     }
 
     // ---- the same as running it --------------------------------------------------------------------------------------
