@@ -100,6 +100,28 @@ final class XlsxFile {
         return xml.append("</sst>").toString();
     }
 
+    /** @param content everything inside {@code styleSheet} */
+    static String styles(String content) {
+        return "<styleSheet xmlns=\"" + MAIN + "\">" + content + "</styleSheet>";
+    }
+
+    /** Styles 1, 2 and so on have these number formats. */
+    static String formats(String... codes) {
+        StringBuilder formats = new StringBuilder();
+        StringBuilder styles = new StringBuilder("<xf/>");
+        for (int i = 0; i < codes.length; i++) {
+            formats.append("<numFmt numFmtId=\"").append(200 + i).append("\" formatCode='")
+                    .append(codes[i].replace("&", "&amp;").replace("<", "&lt;").replace("'", "&apos;")).append("'/>");
+            styles.append("<xf numFmtId=\"").append(200 + i).append("\"/>");
+        }
+        return styles("<numFmts>" + formats + "</numFmts><cellXfs>" + styles + "</cellXfs>");
+    }
+
+    /** A number with a style. */
+    static String number(String ref, int style, String value) {
+        return "<c r=\"" + ref + "\" s=\"" + style + "\"><v>" + value + "</v></c>";
+    }
+
     /** A cell with text in it. */
     static String text(String ref, String text) {
         return "<c r=\"" + ref + "\" t=\"inlineStr\"><is><t>" + text + "</t></is></c>";

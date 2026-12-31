@@ -7,11 +7,29 @@ package org.aibi.export;
  */
 public record ReadNotice(Code code, Integer count) {
 
-    /** Same names and order as {@code ReportImportNoticeCode} of the contract; #676 adds the others. */
+    /**
+     * Same names and order as {@code ReportImportNoticeCode} of the contract, which says what each means. Not here:
+     * {@code SIZE_NEAR_LIMIT}, as only the caller knows the size of what it makes of the cells.
+     */
     public enum Code {
+        FORMULAS,
+        COVERED_TEXT,
         HIDDEN_ROWS,
         HIDDEN_COLUMNS,
+        OTHER_SHEETS,
+        CONDITIONAL_FORMATS,
+        /** This one and those up to {@link #TEXT_EFFECTS} have no count. */
+        IMAGES_OR_CHARTS,
+        COMMENTS,
+        DATA_VALIDATIONS,
+        ROW_COLUMN_STYLES,
+        TEXT_EFFECTS,
+        BORDER_STYLES,
+        FILL_PATTERNS,
+        ALIGNMENTS,
+        FONT_SIZES,
         COLUMN_WIDTHS,
+        NUMBER_FORMATS,
         CONTROL_CHARACTERS
     }
 }

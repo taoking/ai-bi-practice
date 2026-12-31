@@ -100,9 +100,9 @@ class ExcelReaderTest {
                         + "<si><r><t xml:space=\"preserve\">rich </t></r><r><rPr><b/></rPr><t>text</t></r>"
                         + "<rPh sb=\"0\" eb=\"1\"><t>PHONETIC</t></rPh></si><si/></sst>");
 
-        // the last string is empty, so its cell is skipped; a number is still as stored (#676)
+        // the last string is empty, so its cell is skipped
         assertThat(cells(read(file))).containsExactly("1,1=rich text", "1,2==SUM(A1)", "1,3=Inline",
-                "1,4=plain & simple", "1,5=12.50");
+                "1,4=plain & simple", "1,5=12.5");
     }
 
     @Test
@@ -148,12 +148,14 @@ class ExcelReaderTest {
                 + "<row r=\"4\">" + number("A4") + "</row></sheetData>" + merges("B2:C3", "D3:D5")));
 
         assertThat(cells(sheet)).containsExactly("1,2=+2x2", "1,5=7", "2,4=+3x1", "3,1=7");
-        assertThat(sheet.notices()).containsExactly(new ReadNotice(Code.HIDDEN_ROWS, 1),
+        // A2, B2 and A3; C2 and B3 are covered
+        assertThat(sheet.notices()).containsExactly(new ReadNotice(Code.FORMULAS, 3),
+                new ReadNotice(Code.COVERED_TEXT, 2), new ReadNotice(Code.HIDDEN_ROWS, 1),
                 new ReadNotice(Code.HIDDEN_COLUMNS, 1));
         // a cell of the range counts as used even without a result, like any formula
         assertThat(read(ofRows("<row>" + number("A1") + "<c r=\"B1\"><f t=\"array\" ref=\"B1:B2\">1</f></c></row>"
                 + "<row r=\"2\" hidden=\"1\"><c r=\"B2\"/></row>")).notices())
-                .containsExactly(new ReadNotice(Code.HIDDEN_ROWS, 1));
+                .containsExactly(new ReadNotice(Code.FORMULAS, 1), new ReadNotice(Code.HIDDEN_ROWS, 1));
     }
 
     @Test
@@ -231,7 +233,7 @@ class ExcelReaderTest {
         assertThat(cells(sheet)).containsExactly("1,1=title+2x2", "2,3=c", "3,4=+3x3");
         // the empty region is in the last row and column
         assertThat(size(sheet)).containsExactly(5, 6);
-        assertThat(sheet.notices()).isEmpty();
+        assertThat(sheet.notices()).containsExactly(new ReadNotice(Code.COVERED_TEXT, 2));
     }
 
     @Test
@@ -360,7 +362,7 @@ class ExcelReaderTest {
         assertThat(read(ofRows("<row r=\"1\">" + text("A1", "a") + "</row><row r=\"2\" hidden=\"1\"/>"
                 + "<row r=\"3\" hidden=\"1\"><c><f>1</f></c></row><row r=\"4\" hidden=\"1\"><c r=\"A4\"/></row>"
                 + "<row r=\"5\"><c><f>1</f></c></row>")).notices())
-                .containsExactly(new ReadNotice(Code.HIDDEN_ROWS, 2));
+                .containsExactly(new ReadNotice(Code.FORMULAS, 1), new ReadNotice(Code.HIDDEN_ROWS, 2));
     }
 
     @Test

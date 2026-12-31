@@ -22,6 +22,9 @@ abstract class XmlHandler extends DefaultHandler {
 
     static final String MAIN_NAMESPACE = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     private static final String STRICT_MAIN_NAMESPACE = "http://purl.oclc.org/ooxml/spreadsheetml/main";
+    /** Excel 2010 added features in a namespace of their own; {@link Element} names have this in front then. */
+    private static final String EXTENSION_NAMESPACE = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+    private static final String EXTENSION_PREFIX = "x14:";
 
     /** An element and those wanted in it. */
     static final class Element {
@@ -60,6 +63,10 @@ abstract class XmlHandler extends DefaultHandler {
     /** A wanted element starts. */
     abstract void open(String name, Attributes attributes);
 
+    /** An element that is not wanted starts directly in a wanted one. */
+    void openOther() {
+    }
+
     /** A wanted element ends. */
     void close(String name) {
     }
@@ -90,15 +97,17 @@ abstract class XmlHandler extends DefaultHandler {
             skipped++;
             return;
         }
-        Element element = namespace.equals(uri) ? child(localName) : null;
+        Element element = namespace.equals(uri) ? child(localName)
+                : EXTENSION_NAMESPACE.equals(uri) ? child(EXTENSION_PREFIX + localName) : null;
         if (element != null) {
             current = element;
-            open(localName, attributes);
+            open(element.name, attributes);
         } else if (current == null) {
             throw new SheetUnreadableException(
                     STRICT_MAIN_NAMESPACE.equals(uri) ? Reason.STRICT_OPEN_XML : Reason.CORRUPTED);
         } else {
             skipped = 1;
+            openOther();
         }
     }
 
