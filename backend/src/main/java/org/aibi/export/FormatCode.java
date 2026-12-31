@@ -240,8 +240,7 @@ final class FormatCode {
         }
         boolean conditions = all.stream().anyMatch(FormatCode::hasCondition);
         List<Token> first = all.getFirst();
-        // without a sign if the section is only for negative numbers; for those below another limit it is shown
-        boolean dropsSign = value < 0 && comparesToZero(first, "<", "<=");
+        boolean dropsSign = value < 0 && isFirstOnlyForNegative(all);
         if (all.size() == 1) {
             return isFor(first, value, true) ? read(first, dropsSign, conditions) : read(GENERAL_SECTION, false, false);
         }
@@ -257,6 +256,24 @@ final class FormatCode {
             return read(second, dropsSign, conditions);
         }
         return hasThird ? read(all.get(2), false, conditions) : null;
+    }
+
+    /**
+     * Whether the first section shows negative numbers without a sign, out of {@code all} for numbers. As in LibreOffice only if the next section is for
+     * all others; e.g. in {@code [<0]0.0;[<50]0.0;0.0}, which only differ in color, the sign would be missed.
+     */
+    private boolean isFirstOnlyForNegative(List<List<Token>> all) {
+        List<Token> first = all.getFirst();
+        if (!comparesToZero(first, "<", "<=")) {
+            return false;
+        }
+        if (all.size() == 1) {
+            return sections.size() == 1;
+        }
+        List<Token> second = all.get(1);
+        return hasCondition(second)
+                ? comparesToZero(second, ">") || (comparesToZero(first, "<") && comparesToZero(second, ">=", "="))
+                : all.size() == 2;
     }
 
     /** @param otherwise for a section without a condition */
