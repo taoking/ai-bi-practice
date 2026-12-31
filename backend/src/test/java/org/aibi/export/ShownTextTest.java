@@ -88,6 +88,22 @@ class ShownTextTest {
                 Arguments.of("[>=10000]0.0,\"千\";0", 12000, "12.0千"),
                 Arguments.of("[>=10000]0.0,\"千\";0", 120, "120"),
                 Arguments.of("[Red][<0]-0;[Blue]0", -1234, "-1234"),
+                // letters with a meaning, or that are only text
+                Arguments.of("GENERAL\" pcs\"", 7, "7 pcs"),
+                Arguments.of("[Color10]General", 7, "7"),
+                Arguments.of("[$-409]0.0", 7, "7.0"),
+                Arguments.of("[$USD] 0.0", 7, "USD 7.0"),
+                Arguments.of("[$-804];0", 7, "7"),
+                Arguments.of("0.0E+0", 1234, "1.2E+3"),
+                Arguments.of("0.00E-00", 1234, "1.23E03"),
+                Arguments.of("\\U\\S\\D 0", 7, "USD 7"),
+                Arguments.of("0!e", 7, "7e"),
+                Arguments.of("0_e", 7, "7"),
+                Arguments.of("\"e\"0\"kg\"", 7, "e7kg"),
+                // other sections do not matter
+                Arguments.of("0.0;-0.0;none", 7, "7.0"),
+                Arguments.of("[>5]0;none", 7, "7"),
+                Arguments.of("0.0E+0;none", 7, "7.0E+0"),
                 Arguments.of(";;;", 5, ""),
                 Arguments.of("#", 0, ""),
                 Arguments.of("#,###", 0, ""),
@@ -115,6 +131,12 @@ class ShownTextTest {
             "[$-F800]dddd\\,\\ mmmm\\ dd\\,\\ yyyy | Monday, June 01, 2026",
             "[$-804]aaaa;@ | Monday",
             "[$-804]aaa;@ | Mon",
+            "[$-x-sysdate]dddd, mmmm dd, yyyy | Monday, June 01, 2026",
+            "[$-x-systime]h:mm:ss AM/PM | 9:30:15 AM",
+            "[$-F400]h:mm:ss AM/PM | 9:30:15 AM",
+            "YYYY-MM-DD HH:MM | 2026-06-01 09:30",
+            "\\e\\-yyyy | e-2026",
+            "yyyy\" year\" | 2026 year",
             "h:mm AM/PM | 9:30 AM",
             "[$-804]AM/PM h:mm | AM 9:30",
             "上午/下午h\"时\"mm\"分\" | 上午9时30分",
@@ -129,6 +151,7 @@ class ShownTextTest {
         assertThat(shown(0.75, "上午/下午h\"时\"mm\"分\"")).isEqualTo("下午6时00分");
         assertThat(shown(1.5, "[h]:mm")).isEqualTo("36:00");
         assertThat(shown(1.5, "[mm]:ss")).isEqualTo("2160:00");
+        assertThat(shown(2_958_465, "[h]:mm")).isEqualTo("71003160:00");
         // rounded to seconds, not cut off
         assertThat(shown(0.5 - 1e-9, "h:mm")).isEqualTo("12:00");
     }
@@ -154,6 +177,21 @@ class ShownTextTest {
             // Excel shows ####
             "yyyy-mm-dd | -5 | -5",
             "yyyy-mm-dd | 1E15 | 1E+15",
+            "yyyy-mm-dd | 2958466 | 2958466",
+            "[h]:mm | 2958466 | 2958466",
+            // years and eras of East Asia, and letters without a meaning
+            "e | 46174.5 | 46174.5",
+            "e\"年\" | 46174.5 | 46174.5",
+            "e\"年\"m\"月\" | 46174.5 | 46174.5",
+            "e-mm-dd | 46174.5 | 46174.5",
+            "ggge\"年\" | 46174.5 | 46174.5",
+            "G/通用格式 | 46174.5 | 46174.5",
+            "G/通用格式\"元\" | 46174.5 | 46174.5",
+            "0.0x | 46174.5 | 46174.5",
+            "0.0e+0 | 46174.5 | 46174.5",
+            "0.0;none | -3 | -3",
+            "[>5]0;none | 3 | 3",
+            "0.0E+0;none | -3 | -3",
             "[>100]0;[<0]0 | 50 | 50",
             // other digits
             "[DBNum1][$-804]General | 2026 | 2026",

@@ -123,6 +123,8 @@ final class SheetCells extends XmlHandler {
         regions.forEach((range, region) -> {
             if (region.isImported) {
                 all.add(readRegion(range, region));
+            } else {
+                cellStyles.skipRegion(region.style);
             }
         });
         all.sort(CELL_ORDER);

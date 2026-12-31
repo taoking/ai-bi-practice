@@ -111,7 +111,7 @@ final class ShownText {
         LocaleUtil.setUserTimeZone(LocaleUtil.TIMEZONE_UTC);
         try {
             String text = format(value, format);
-            if (text != null) {
+            if (text != null && !text.contains(FormatCode.UNKNOWN)) {
                 return new Shown(text.strip(), !format.hasNumerals());
             }
         } catch (RuntimeException e) {

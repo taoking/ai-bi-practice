@@ -89,17 +89,39 @@ class ExcelReaderStyleTest {
         assertThat(sheet.notices()).isEmpty();
     }
 
-    @Test
-    void theFirstLineOfASideCounts() {
-        String styles = styles("<borders><border/><border><bottom style=\"thin\"/><right style=\"thin\"/></border>"
-                + "<border><bottom style=\"thick\"/><right style=\"thick\"/></border></borders>"
-                + "<cellXfs><xf/><xf borderId=\"1\"/><xf borderId=\"2\"/></cellXfs>");
-        // C1 is above B3: rows are compared for the right side, columns for the bottom one
-        TabularBorders borders = read(ofSheet("<sheetData><row r=\"2\">" + empty("C2", 2) + "</row><row r=\"3\">"
-                + empty("A3", 0) + empty("B3", 1) + empty("C3", 1) + "</row></sheetData>" + merges("A1:C3"))
-                .part(XlsxFile.STYLES, styles)).cells().getFirst().style().borders();
+    /** Style 1 has thin lines on all sides, style 2 thick ones. */
+    private static final String BOXES = styles("<borders><border/>" + box("thin") + box("thick")
+            + "</borders><cellXfs><xf/><xf borderId=\"1\"/><xf borderId=\"2\"/></cellXfs>");
 
-        assertThat(borders).isEqualTo(new TabularBorders(null, THICK, THIN, null));
+    private static String box(String line) {
+        return "<border><left style=\"L\"/><right style=\"L\"/><top style=\"L\"/><bottom style=\"L\"/></border>"
+                .replace("L", line);
+    }
+
+    private static TabularBorders frameOf(String rows, String region) {
+        return read(ofSheet("<sheetData>" + rows + "</sheetData>" + merges(region)).part(XlsxFile.STYLES, BOXES))
+                .cells().getFirst().style().borders();
+    }
+
+    @Test
+    void theFirstLineOfEachSideCounts() {
+        assertThat(frameOf("<row r=\"1\">" + empty("B1", 1) + empty("C1", 2) + "</row><row r=\"2\">" + empty("A2", 1)
+                + empty("D2", 1) + "</row><row r=\"3\">" + empty("A3", 2) + empty("D3", 2) + "</row><row r=\"4\">"
+                + empty("B4", 1) + empty("C4", 2) + "</row>", "A1:D4"))
+                .isEqualTo(new TabularBorders(THIN, THIN, THIN, THIN));
+        // columns count for the bottom, not that C2 is above B3
+        assertThat(frameOf("<row r=\"2\">" + empty("C2", 2) + "</row><row r=\"3\">" + empty("B3", 1) + empty("C3", 2)
+                + "</row>", "A1:C3")).isEqualTo(new TabularBorders(null, THICK, THIN, null));
+    }
+
+    @Test
+    void linesInsideOfARegionAreNotItsFrame() {
+        assertThat(frameOf("<row r=\"2\">" + empty("B2", 1) + "</row>", "A1:C3")).isNull();
+        // each at an edge, but not at the others
+        assertThat(frameOf("<row r=\"1\">" + empty("B1", 1) + "</row>", "A1:C3"))
+                .isEqualTo(new TabularBorders(THIN, null, null, null));
+        assertThat(frameOf("<row r=\"2\">" + empty("C2", 1) + "</row>", "A1:C3"))
+                .isEqualTo(new TabularBorders(null, THIN, null, null));
     }
 
     @Test
@@ -204,6 +226,12 @@ class ExcelReaderStyleTest {
         assertThat(List.of(sheet.rowCount(), sheet.columnCount())).containsExactly(1, 1);
         assertThat(sheet.notices()).containsExactly(notice(Code.FORMULAS, 4));
         assertThat(sheet.toString()).doesNotContain("RESULT");
+
+        // the other way around it is not valid, but still a formula
+        ReadSheet reversed = read(ofRows("<row><c s=\"5\"><v>424242</v><f>1</f></c><c><v>424242</v><f>1</f></c>"
+                + "<c s=\"5\" t=\"inlineStr\"><is><t>RESULT</t></is><f>1</f></c></row>").part(XlsxFile.STYLES, styles));
+        assertThat(texts(reversed)).containsExactly("1,1=", "1,3=");
+        assertThat(reversed.notices()).containsExactly(notice(Code.FORMULAS, 3));
     }
 
     // ---- colors -----------------------------------------------------------------------------------
@@ -249,6 +277,15 @@ class ExcelReaderStyleTest {
         // without a color in the theme or palette the default one is used
         assertThat(colors).containsExactly("#222222", "#111111", "#333333", "#444444", "#ED7D31", "#555555", "#666666",
                 "#FF0000");
+    }
+
+    @Test
+    void morePaletteColorsThanThereAreNumbersAreIgnored() {
+        String colors = "<rgbColor rgb=\"00111111\"/>".repeat(63) + "<rgbColor rgb=\"00222222\"/>"
+                + "<rgbColor rgb=\"00333333\"/>".repeat(2);
+        assertThat(styleOf(styles("<fills><fill>" + solid("indexed=\"63\"") + "</fill></fills><cellXfs><xf/></cellXfs>"
+                + "<colors><indexedColors>" + colors + "</indexedColors></colors>"), text("A1", "a")).backgroundColor())
+                .isEqualTo("#222222");
     }
 
     @ParameterizedTest
@@ -410,17 +447,28 @@ class ExcelReaderStyleTest {
     }
 
     @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"e", "e\"年\"", "ggge\"年\"", "G/通用格式\"元\"", "[$-411]ggge\"年\"m\"月\""})
+    void lettersThatAreNotKnownAreReported(String format) {
+        ReadSheet sheet = read(ofRows("<row>" + number("A1", 1, "46174.5") + "</row>")
+                .part(XlsxFile.STYLES, formats(format)));
+
+        assertThat(texts(sheet)).containsExactly("1,1=46174.5");
+        assertThat(sheet.notices()).containsExactly(notice(Code.NUMBER_FORMATS, 1));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"date1904=\"1\"", "date1904=\"true\""})
     void datesCanCountFrom1904(String attribute) {
-        XlsxFile file = ofRows("<row>" + number("A1", 1, "44712") + "<c r=\"B1\" s=\"1\" t=\"d\"><v>2026-06-01</v></c></row>")
-                .part(XlsxFile.STYLES, formats("yyyy-mm-dd"));
+        XlsxFile file = ofRows("<row>" + number("A1", 1, "44712") + "<c r=\"B1\" s=\"1\" t=\"d\"><v>2026-06-01</v></c>"
+                + "<c r=\"C1\" s=\"2\" t=\"d\"><v>2026-06-01T09:30:00</v></c></row>")
+                .part(XlsxFile.STYLES, formats("yyyy-mm-dd", "yyyy-mm-dd h:mm"));
         String workbook = "<workbook xmlns=\"" + XlsxFile.MAIN + "\" xmlns:r=\"" + XlsxFile.RELATIONSHIPS + "\"><workbookPr "
                 + "%s/><sheets><sheet name=\"a\" r:id=\"rId1\"/></sheets></workbook>";
 
         assertThat(texts(read(file.part(XlsxFile.WORKBOOK, workbook.formatted(attribute)))))
-                .containsExactly("1,1=2026-06-01", "1,2=2026-06-01");
+                .containsExactly("1,1=2026-06-01", "1,2=2026-06-01", "1,3=2026-06-01 9:30");
         assertThat(texts(read(file.part(XlsxFile.WORKBOOK, workbook.formatted("date1904=\"0\"")))))
-                .containsExactly("1,1=2022-05-31", "1,2=2026-06-01");
+                .containsExactly("1,1=2022-05-31", "1,2=2026-06-01", "1,3=2026-06-01 9:30");
     }
 
     @ParameterizedTest
@@ -593,6 +641,19 @@ class ExcelReaderStyleTest {
         }
     }
 
+    /** The cell before has parts in italics, but is hidden, covered or a formula. */
+    @Test
+    void theLookOfPartsStaysInTheirCell() {
+        String parts = "t=\"inlineStr\"><is><r><rPr><i/></rPr><t>x</t></r></is>";
+        assertThat(read(ofSheet("<cols><col min=\"1\" max=\"1\" hidden=\"1\"/></cols><sheetData><row><c r=\"A1\" "
+                + parts + "</c>" + text("B1", "a") + "</row></sheetData>")).notices())
+                .containsExactly(notice(Code.HIDDEN_COLUMNS, 1));
+        assertThat(read(ofSheet("<sheetData><row>" + text("A1", "a") + "<c r=\"B1\" " + parts + "</c>" + text("C1", "b")
+                + "</row></sheetData>" + merges("A1:B1"))).notices()).containsExactly(notice(Code.COVERED_TEXT, 1));
+        assertThat(read(ofRows("<row><c r=\"A1\" " + parts + "<f>1</f></c>" + text("B1", "a") + "</row>")).notices())
+                .containsExactly(notice(Code.FORMULAS, 1));
+    }
+
     @Test
     void blackIsTheSameHoweverItIsStored() {
         ReadSheet sheet = read(ofRows("<row><c t=\"inlineStr\"><is><r><t>a</t></r><r><rPr><color theme=\"1\"/></rPr>"
@@ -635,6 +696,33 @@ class ExcelReaderStyleTest {
         // D1 is not imported because of that, so it is reported as well
         assertThat(texts(sheet)).containsExactly("1,1=1", "1,2=1", "1,3=1");
         assertThat(sheet.notices()).containsExactly(notice(Code.BORDER_STYLES, 2));
+        // of a region that of its top left cell
+        ReadSheet region = read(ofSheet("<sheetData><row>" + empty("A1", 1) + empty("B1", 1) + "</row></sheetData>"
+                + merges("A1:B1")).part(XlsxFile.STYLES, styles));
+        assertThat(region.notices()).containsExactly(notice(Code.BORDER_STYLES, 1));
+    }
+
+    @Test
+    void whatIsLostOfSkippedCellsIsReported() {
+        // a pattern without a background, a diagonal line, and a dashed one that is inside of the region
+        String styles = styles("<fills><fill/><fill><patternFill patternType=\"gray125\"/></fill></fills><borders>"
+                + "<border/><border diagonalUp=\"1\"><right style=\"dashed\"/><diagonal style=\"thin\"/></border><border>"
+                + "<right style=\"dashed\"/></border></borders><cellXfs><xf/><xf fillId=\"1\"/><xf borderId=\"1\"/>"
+                + "<xf borderId=\"2\"/></cellXfs>");
+        String hiddenColumn = "<cols><col min=\"2\" max=\"2\" hidden=\"1\"/></cols>";
+        String rows = "<sheetData><row r=\"1\">" + empty("A1", 1) + "</row><row r=\"2\">%s</row><row r=\"3\">"
+                + text("A3", "a") + "</row></sheetData>";
+        String cells = rows.formatted("");
+        String regions = rows.formatted(empty("A2", 2));
+
+        assertThat(read(ofSheet(cells).part(XlsxFile.STYLES, styles)).notices())
+                .containsExactly(notice(Code.FILL_PATTERNS, 1));
+        // the same if each is a region of which one cell is left
+        ReadSheet sheet = read(ofSheet(hiddenColumn + regions + merges("A1:B1", "A2:B2")).part(XlsxFile.STYLES, styles));
+        assertThat(texts(sheet)).containsExactly("3,1=a");
+        assertThat(sheet.notices()).containsExactly(notice(Code.BORDER_STYLES, 1), notice(Code.FILL_PATTERNS, 1));
+        assertThat(read(ofSheet(hiddenColumn + rows.formatted(empty("A2", 3)) + merges("A1:B1", "A2:B2"))
+                .part(XlsxFile.STYLES, styles)).notices()).containsExactly(notice(Code.FILL_PATTERNS, 1));
     }
 
     @Test

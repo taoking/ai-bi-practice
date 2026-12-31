@@ -18,7 +18,14 @@ final class FormatCode {
     private static final Pattern COLOR_OR_LANGUAGE = Pattern.compile("\\[([a-z]+|color ?\\d+|\\$-.*)]",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern ELAPSED_TIME = Pattern.compile("\\[(h+|m+|s+)]", Pattern.CASE_INSENSITIVE);
+    private static final Pattern LANGUAGE = Pattern.compile("\\[\\$-.*]");
     private static final Pattern CONDITION = Pattern.compile("\\[[<>=].*");
+
+    /** Every letter that means something in a section for numbers. POI knows an exponent only with a capital. */
+    private static final Pattern KNOWN_LETTERS = Pattern.compile("(?i:General|AM/PM|A/P|[ymdhs])|E[+-](?=[0#?])");
+    private static final Pattern LETTER = Pattern.compile("[A-Za-z]");
+    /** Shown with a number by a section that has other letters, which are not quoted. */
+    static final String UNKNOWN = "\uE001";
 
     private enum Kind {
         /** Shown as it is, was quoted or escaped. */
@@ -129,7 +136,31 @@ final class FormatCode {
         if (kept.size() < 4 && hasTextPlaceholder(kept.getLast())) {
             kept.removeLast();
         }
-        return new FormatCode(kept.stream().map(FormatCode::withEnglishWeekdays).toList(), hasNumerals);
+        return new FormatCode(kept.stream().map(FormatCode::withEnglishWeekdays).map(FormatCode::withoutLanguage)
+                .map(FormatCode::withUnknownMarked).toList(), hasNumerals);
+    }
+
+    /** Names are always English, and POI does not know all of these, e.g. {@code [$-x-sysdate]}. */
+    private static List<Token> withoutLanguage(List<Token> section) {
+        List<Token> others = section.stream().filter(token -> !token.matches(LANGUAGE)).toList();
+        // a section with only a language is not an empty one, which shows nothing
+        return others.isEmpty() && !section.isEmpty() ? List.of(new Token(Kind.CHARACTER, GENERAL)) : others;
+    }
+
+    /**
+     * POI shows letters it does not know in place of the number, e.g. {@code e}, a year in Excel. Only this section
+     * is marked, as others can be fine: {@code 0.0;-0.0;none}.
+     */
+    private static List<Token> withUnknownMarked(List<Token> section) {
+        // the quote keeps letters apart that are not next to each other
+        String unquoted = section.stream().map(token -> token.kind == Kind.CHARACTER ? token.source : "\"")
+                .collect(Collectors.joining());
+        if (!LETTER.matcher(KNOWN_LETTERS.matcher(unquoted).replaceAll("\"")).find()) {
+            return section;
+        }
+        List<Token> marked = new ArrayList<>(section);
+        marked.add(new Token(Kind.LITERAL, "\"" + UNKNOWN + "\""));
+        return marked;
     }
 
     /** {@code aaa} and {@code aaaa} are the days of the week in Chinese; names are always English (contract). */

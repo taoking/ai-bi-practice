@@ -150,6 +150,16 @@ class ExcelReaderFormatLimitsTest {
     }
 
     @Test
+    void allTextIsMeasuredInUtf16() {
+        // 262 * 2000 and 288, half as many characters
+        String full = "<c t=\"inlineStr\"><is><t>" + "\uD83D\uDE00".repeat(1000) + "</t></is></c>";
+        IntFunction<String> last = length -> "<c t=\"inlineStr\"><is><t>" + "t".repeat(length) + "</t></is></c>";
+
+        assertThat(read(ofRows(rows(263, i -> i < 262 ? full : last.apply(288)))).cells()).hasSize(263);
+        assertTooLarge(ofRows(rows(263, i -> i < 262 ? full : last.apply(289))), Limit.TOTAL_TEXT, 524_288, null, null);
+    }
+
+    @Test
     void thousandsOfLongFormatsAreReadFast() {
         List<String> patterns = List.of("mmmm\\ ", "/s", "#,##0.0;", "0.0E+0\\ ", "?/?\\ ", "\\x", "yyyy\\年",
                 "[>5]0;[<3]0;", "General\\ ", "_(*x", "AM/PM", "\"x\"0", "[Red]", "@", "0000", "#,", "%", "[$x-804]");

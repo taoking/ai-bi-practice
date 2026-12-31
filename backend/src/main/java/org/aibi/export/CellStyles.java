@@ -41,6 +41,12 @@ final class CellStyles {
         countLosses(styles.fill(style), styles.lines(style));
     }
 
+    /** The same for a merged region with one cell left; it has no lines around it. */
+    void skipRegion(int style) {
+        countLosses(styles.fill(style),
+                new StyleSheet.Lines(null, null, null, null, styles.lines(style).hasDiagonal()));
+    }
+
     private void countLosses(StyleSheet.Fill fill, StyleSheet.Lines lines) {
         fillPatterns += fill.isExact() ? 0 : 1;
         borderStyles += lines.hasDiagonal() || isChanged(lines.top()) || isChanged(lines.right())
