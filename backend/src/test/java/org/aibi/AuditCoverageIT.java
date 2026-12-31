@@ -53,16 +53,18 @@ import tools.jackson.databind.json.JsonMapper;
 class AuditCoverageIT {
 
     /** Endpoints that leave no audit row, and why. */
-    private static final Map<String, String> EXEMPT = Map.of(
-            "POST /api/datasources/connection-test", "tries a connection, saves nothing",
-            "POST /api/datasets/sql/dry-run", "runs the SQL on the datasource, saves nothing",
-            "POST /api/charts/preview", "a query; POST only because the spec is in the body",
-            "POST /api/charts/preview/sql", "shows SQL; views are not audited but logged (query.sql_viewed)",
-            "POST /api/dashboards/{id}/charts/{chartId}/data", "a query; POST only because of the filter values",
-            "POST /api/dashboards/{id}/charts/{chartId}/sql", "shows SQL, like /api/charts/preview/sql",
-            "POST /api/reports/preview", "a query; POST only because the template is in the body",
-            "POST /api/reports/{id}/render", "a query; POST only because parameters are in the body",
-            "ANY /error", "target of the servlet error dispatch, not an API operation (not in openapi.yaml)");
+    private static final Map<String, String> EXEMPT = Map.ofEntries(
+            Map.entry("POST /api/datasources/connection-test", "tries a connection, saves nothing"),
+            Map.entry("POST /api/datasets/sql/dry-run", "runs the SQL on the datasource, saves nothing"),
+            Map.entry("POST /api/charts/preview", "a query; POST only because the spec is in the body"),
+            Map.entry("POST /api/charts/preview/sql", "shows SQL; views are not audited but logged (query.sql_viewed)"),
+            Map.entry("POST /api/dashboards/{id}/charts/{chartId}/data", "a query; POST only because of the filter values"),
+            Map.entry("POST /api/dashboards/{id}/charts/{chartId}/sql", "shows SQL, like /api/charts/preview/sql"),
+            Map.entry("POST /api/reports/preview", "a query; POST only because the template is in the body"),
+            Map.entry("POST /api/reports/preview/sql", "shows SQL, like /api/charts/preview/sql"),
+            Map.entry("POST /api/reports/{id}/render", "a query; POST only because parameters are in the body"),
+            Map.entry("POST /api/reports/{id}/sql", "shows SQL, like /api/charts/preview/sql"),
+            Map.entry("ANY /error", "target of the servlet error dispatch, not an API operation (not in openapi.yaml)"));
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final AtomicInteger SEQUENCE = new AtomicInteger();

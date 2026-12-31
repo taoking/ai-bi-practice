@@ -45,8 +45,6 @@ public final class ApiOperations {
      * brings back the assertion that this is empty.
      */
     public static final Map<String, NotYet> NOT_YET = Map.of(
-            "POST /api/reports/preview/sql", new NotYet("REQUIRED", "NONE", "R-57 (#673)"),
-            "POST /api/reports/{id}/sql", new NotYet("REQUIRED", "REQUIRED", "R-57 (#673)"),
             "POST /api/reports/template-import", new NotYet("NONE", "NONE", "R-60 (#677)"));
 
     /** Maven runs tests with backend/ as the working directory. */

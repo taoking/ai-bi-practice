@@ -7,7 +7,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeSet;
 import java.util.function.BiFunction;
+import java.util.stream.Collectors;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.time.ServerTimeZone;
@@ -15,6 +17,7 @@ import org.aibi.export.CellTextTooLongException;
 import org.aibi.export.ExcelExporter;
 import org.aibi.query.QueryService;
 import org.aibi.query.request.QueryContext;
+import org.aibi.query.request.ReportSqlQuery;
 import org.aibi.query.request.ReportTimeBudget;
 import org.aibi.query.result.QueryRowsLimitDetails;
 import org.aibi.query.result.ReportKeyDetails;
@@ -114,15 +117,44 @@ public class ReportRenderer {
         }
     }
 
-    /** @param finish what makes the answer of the result, still holding the slots */
-    private <T> T render(ReportTemplate template, Parents parents, List<CheckedFormula> formulas,
-            Map<Long, DatasetLookup.Dataset> datasets, Map<String, JsonNode> rawParameters, QueryContext ctx,
-            boolean genericErrors, BiFunction<ParameterResolver.Resolved, ReportResult, T> finish) {
+    /**
+     * The SQL that {@link #render(ReportTemplate, Parents, List, Map, Map, QueryContext, boolean) rendering} the same now
+     * would run, generated but not executed: needs no slot and no connection (架构 §2.6.8).
+     *
+     * @param ctx its {@code entry} is {@code REPORT_PREVIEW}, also for a saved report
+     * @throws ApiException 400 for the parameters, those of {@link QueryService#generateReportSql}, and 422
+     *                      {@code REPORT_TOO_LARGE} ({@code SQL_TEXT_LENGTH}), in this order
+     */
+    public ReportSql generateSql(ReportTemplate template, Parents parents, Map<Long, DatasetLookup.Dataset> datasets,
+            Map<String, JsonNode> rawParameters, QueryContext ctx) {
+        QueryPlan plan = plan(template, parents, datasets, rawParameters).plan();
+        ReportTimeBudget unused = queryService.reportTimeBudget();
+        ReportSqlQuery request = new ReportSqlQuery(
+                plan.datasources().stream().map(datasource -> datasource.toQuery(ctx.entry(), false, unused)).toList(),
+                template.sources().stream().map(Source::datasetId).collect(Collectors.toCollection(TreeSet::new)));
+        return ReportSql.of(template, queryService.generateReportSql(request, ctx, new SqlTextBudget()));
+    }
+
+    /** What is queried for these parameters now; the same for the result and for the SQL shown. */
+    private record Planned(Instant now, ParameterResolver.Resolved resolved, QueryPlan plan) {
+    }
+
+    private Planned plan(ReportTemplate template, Parents parents, Map<Long, DatasetLookup.Dataset> datasets,
+            Map<String, JsonNode> rawParameters) {
         // Read once: across midnight, "today" and the query time in the result must be of the same day (架构 §2.8.6).
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         ParameterResolver.Resolved resolved = ParameterResolver.resolve(template, datasets, rawParameters,
                 serverTimeZone.today(now));
-        QueryPlan plan = QueryPlan.of(template, parents, datasets, resolved.sourceFilters());
+        return new Planned(now, resolved, QueryPlan.of(template, parents, datasets, resolved.sourceFilters()));
+    }
+
+    /** @param finish what makes the answer of the result, still holding the slots */
+    private <T> T render(ReportTemplate template, Parents parents, List<CheckedFormula> formulas,
+            Map<Long, DatasetLookup.Dataset> datasets, Map<String, JsonNode> rawParameters, QueryContext ctx,
+            boolean genericErrors, BiFunction<ParameterResolver.Resolved, ReportResult, T> finish) {
+        Planned planned = plan(template, parents, datasets, rawParameters);
+        ParameterResolver.Resolved resolved = planned.resolved();
+        QueryPlan plan = planned.plan();
         List<Long> datasourceIds = plan.datasources().stream().map(DatasourcePlan::datasourceId).toList();
 
         try (ReportSlots.Lease ignored = slots.acquire(datasourceIds)) {
@@ -130,7 +162,7 @@ public class ReportRenderer {
             ReportResult result;
             try {
                 result = ReportLayout.layout(template, parents, formulas, plan, read(plan, ctx, genericErrors),
-                        datasets, textValues, properties.maxCells(), genericErrors, now);
+                        datasets, textValues, properties.maxCells(), genericErrors, planned.now());
             } catch (ApiException e) {
                 throw withSource(e, template, datasets);
             }

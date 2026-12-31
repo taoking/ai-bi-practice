@@ -39,6 +39,7 @@ import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.formula.FormulaChecks.CheckedFormula;
 import org.aibi.report.render.ReportRenderer;
 import org.aibi.report.render.ReportResult;
+import org.aibi.report.render.ReportSql;
 import org.aibi.report.template.Parents;
 import org.aibi.report.template.ReportInvalidDetails;
 import org.aibi.report.template.ReportInvalidReason;
@@ -318,6 +319,39 @@ public class ReportService {
         log.info("report exported id={} rows={} columns={} fileBytes={}", id, export.rowCount(),
                 export.columnCount(), export.xlsx().length);
         return new ReportFile(DownloadName.contentDisposition(report.name()), export.xlsx());
+    }
+
+    /**
+     * openapi {@code previewReportSql} (PRD US-94): the SQL {@link #preview} would run now. Neither connects to a
+     * datasource nor writes anything.
+     */
+    public ReportSql previewSql(ReportRequests.Preview request, CurrentUser actor) {
+        return generateSql(checked(request.template(), actor, true), request.parameters(), actor, null);
+    }
+
+    /**
+     * openapi {@code getReportSql} (PRD US-94): the SQL {@link #render} would run now, for whoever may read the template.
+     * It names sources, fields and fixed filter values, so unlike the result it is not opened by publishing the report:
+     * {@link #runStored} is not for it.
+     */
+    public ReportSql getSql(long id, Map<String, JsonNode> parameters, CurrentUser reader) {
+        StoredReport snapshot = loadSnapshot(id, reader);
+        Report report = snapshot.report();
+        requireVisible(report, snapshot.onList(), reader, QueryEntry.REPORT_PREVIEW);
+        ownership.requireCanModify(report, reader);
+        requireUsable(reader, snapshot.datasetIds());
+        return generateSql(checked(report.template().value(), reader, true, Set.copyOf(snapshot.datasetIds())),
+                parameters, reader, id);
+    }
+
+    private ReportSql generateSql(ValidatedTemplate validated, Map<String, JsonNode> parameters, CurrentUser reader,
+            Long reportId) {
+        try {
+            return renderer.generateSql(validated.template(), validated.parents(), validated.datasets(), parameters,
+                    QueryContext.ofReport(reader.id(), reader.role(), QueryEntry.REPORT_PREVIEW, reportId));
+        } catch (ApiException e) {
+            throw e.code() == ErrorCode.NOT_FOUND ? datasetDeleted(e) : e;
+        }
     }
 
     /** An {@code .xlsx} file and the {@code Content-Disposition} that names it. */
