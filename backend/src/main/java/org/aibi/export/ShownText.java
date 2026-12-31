@@ -40,11 +40,19 @@ final class ShownText {
 
     private static final String AM_PM = "AM/PM";
     /** Not known to {@code CellFormat}, so it gets the English one between marks. */
-    private static final String CHINESE_AM_PM = "上午/下午";
-    private static final String MARK = "\uE000";
+    static final String CHINESE_AM_PM = "上午/下午";
+    private static final String MARK = "\uF8FF";
 
-    /** Exponents that are multiples of the number of places in front, e.g. {@code ##0.0E+0}. */
-    private static final Pattern ENGINEERING = Pattern.compile("(#+0)(?:\\.(0+))?[eE]\\+(0+)");
+    /** Digits, which can have a text before and after; not with a comma at the end, which divides by 1000. */
+    private static final Pattern SIMPLE_NUMBER = Pattern.compile("[^0#?,.]*[#?,]*[0,]*(?<!,)(\\.[0#?]*)?[^0#?,.]*");
+    private static final Pattern SCIENTIFIC = Pattern.compile("(?<before>[^0#?,.%E]?)(?<integer>#*0*)(?<point>\\.?)"
+            + "(?<decimals>0*)(?<optional>#*)(?<between>[^0#?,.%E]?)E(?<sign>[+-])(?<exponent>0+)(?<after>[^0#?,.%E]?)");
+    private static final Pattern FRACTION =
+            Pattern.compile("[^0-9#?/]?([0#?]+[^0-9#?/]+)?[0#?]+/[0-9#?]+[^0-9#?/]?");
+    /** Shown rightly by {@code DataFormatter}, which leaves out what is around, even a minus sign. */
+    private static final Pattern SIMPLE_FRACTION = Pattern.compile("[#? ]+/[#?1-9]*[#?]");
+
+    private static final Pattern FRACTION_OF_SECOND = Pattern.compile("\\.(0+)");
 
     /** @param isFormatKnown {@code false} if the number is not shown the way the format says */
     record Shown(String text, boolean isFormatKnown) {
@@ -112,8 +120,10 @@ final class ShownText {
             FormatCode.Section section = FormatCode.parse(code).forNumber(value);
             String text = section == null ? null : format(value, section);
             if (text != null) {
-                // of [<0]-0 the format has the sign itself
-                text = section.hasConditions() && text.startsWith("--") ? text.substring(1) : text;
+                text = section.withFixedText(text);
+                // of [<9]-0 the format has the sign itself
+                boolean hasTwoSigns = value < 0 && !section.dropsSign() && section.hasConditions() && text.startsWith("--");
+                text = hasTwoSigns ? text.substring(1) : text;
                 return new Shown(text.strip(), !section.hasNumerals());
             }
         } catch (RuntimeException e) {
@@ -129,36 +139,57 @@ final class ShownText {
         return formatter.formatRawCellContents(value, 0, "General");
     }
 
-    /** {@code null} if the value cannot be shown that way. */
+    /** Without the fixed text; {@code null} if the value cannot be shown that way. */
     private String format(double value, FormatCode.Section section) {
         double shown = section.dropsSign() ? Math.abs(value) : value;
-        if (section.isEmpty()) {
-            return "";
-        }
-        if (section.isGeneral()) {
-            return general(shown);
-        }
         String code = section.code();
-        if (section.isDate()) {
-            shown = value + (date1904 ? DAYS_TO_1904 : 0);
+        return switch (section.type()) {
+            case FIXED -> code.isEmpty() ? "" : signed(shown, code);
+            case GENERAL -> signed(shown, code.replaceFirst("(?i)General", general(Math.abs(shown))));
+            case NUMBER -> number(shown, code);
+            case SCIENTIFIC -> scientific(shown, code);
+            case FRACTION -> !FRACTION.matcher(code).matches() ? null
+                    : SIMPLE_FRACTION.matcher(code).matches() ? dataFormat(shown, code) : cellFormat(shown, code);
+            case DATE -> {
+                double date = value + (date1904 ? DAYS_TO_1904 : 0);
+                // Excel fills the cell with #
+                yield value < 0 || !DateUtil.isValidExcelDate(date) ? null : date(date, code);
+            }
+            case ELAPSED_TIME -> DateUtil.isValidExcelDate(Math.abs(shown)) ? date(shown, code) : null;
+        };
+    }
+
+    private static String signed(double value, String text) {
+        return value < 0 ? "-" + text : text;
+    }
+
+    /** With {@code CellFormat}, as {@code DataFormatter} takes the calendar from the locale of the server. */
+    private static String date(double value, String code) {
+        Matcher fraction = FRACTION_OF_SECOND.matcher(code);
+        double rounded = value;
+        if (fraction.find()) {
+            // POI shows 59.97 seconds as 59.0, not as 60.0
+            double parts = 86400 * Math.pow(10, Math.min(3, fraction.group(1).length()));
+            rounded = Math.rint(value * parts) / parts;
         }
-        // Excel fills the cell with #
-        if ((section.isDate() && (value < 0 || !DateUtil.isValidExcelDate(shown)))
-                || (section.hasElapsedTime() && !DateUtil.isValidExcelDate(Math.abs(shown)))) {
+        return cellFormat(rounded, code.replace(CHINESE_AM_PM, MARK + AM_PM + MARK))
+                .replace(MARK + "AM" + MARK, "上午").replace(MARK + "PM" + MARK, "下午");
+    }
+
+    private String number(double value, String code) {
+        // several points mean nothing, and what several % mean is not the same everywhere
+        if (code.indexOf('.') != code.lastIndexOf('.') || code.indexOf('%') != code.lastIndexOf('%')) {
             return null;
         }
-        // DataFormatter takes the calendar from the locale of the server
-        if (section.isDate() || section.needsCellFormat()) {
-            String text = cellFormat(shown, code.replace(CHINESE_AM_PM, MARK + AM_PM + MARK));
-            return text.replace(MARK + "AM" + MARK, "上午").replace(MARK + "PM" + MARK, "下午");
-        }
-        Matcher engineering = ENGINEERING.matcher(code);
-        if (engineering.matches()) {
-            return engineering(shown, engineering.group(1).length(),
-                    engineering.group(2) == null ? 0 : engineering.group(2).length(), engineering.group(3).length());
-        }
+        // Java's formats only know numbers with text before and after, and one way to show digits; they do not show a
+        // zero without a 0, and do not divide by 1000
+        boolean isSimple = SIMPLE_NUMBER.matcher(code).matches() && code.contains("0");
+        return isSimple ? dataFormat(value, code) : cellFormat(value, code);
+    }
+
+    private String dataFormat(double value, String code) {
         fallback.used = false;
-        String text = formatter.formatRawCellContents(shown, -1, code);
+        String text = formatter.formatRawCellContents(value, -1, code);
         return fallback.used ? null : text;
     }
 
@@ -170,8 +201,17 @@ final class ShownText {
         }
     }
 
-    private static String engineering(double value, int places, int decimals, int exponentDigits) {
-        BigDecimal number = new BigDecimal(Double.toString(value));
+    /** Not with POI, which rounds in several ways. The exponent is a multiple of the number of places in front. */
+    private static String scientific(double value, String code) {
+        Matcher parts = SCIENTIFIC.matcher(code);
+        if (!parts.matches() || parts.group("integer").isEmpty()
+                || (parts.group("point").isEmpty() && !(parts.group("decimals") + parts.group("optional")).isEmpty())) {
+            return null;
+        }
+        int places = parts.group("integer").length();
+        int minDecimals = parts.group("decimals").length();
+        int decimals = minDecimals + parts.group("optional").length();
+        BigDecimal number = new BigDecimal(Double.toString(Math.abs(value)));
         int exponent = 0;
         if (number.signum() != 0) {
             exponent = Math.floorDiv(number.precision() - number.scale() - 1, places) * places;
@@ -182,8 +222,21 @@ final class ShownText {
             exponent += places;
             number = number.scaleByPowerOfTen(-places).setScale(decimals, RoundingMode.HALF_UP);
         }
-        String digits = Integer.toString(Math.abs(exponent));
-        return number.toPlainString() + "E" + (exponent < 0 ? "-" : "+")
-                + "0".repeat(Math.max(0, exponentDigits - digits.length())) + digits;
+        String digits = number.toPlainString();
+        int integerLength = decimals == 0 ? digits.length() : digits.indexOf('.');
+        int end = digits.length();
+        while (end > integerLength + 1 + minDecimals && digits.charAt(end - 1) == '0') {
+            end--;
+        }
+        String sign = exponent < 0 ? "-" : parts.group("sign").replace("-", "");
+        return signed(value, parts.group("before")
+                + withZeros(digits.substring(0, integerLength), parts.group("integer").replace("#", "").length())
+                + parts.group("point") + digits.substring(Math.min(integerLength + 1, end), end) + parts.group("between")
+                + "E" + sign + withZeros(Integer.toString(Math.abs(exponent)), parts.group("exponent").length())
+                + parts.group("after"));
+    }
+
+    private static String withZeros(String digits, int length) {
+        return "0".repeat(Math.max(0, length - digits.length())) + digits;
     }
 }

@@ -9,6 +9,8 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.aibi.export.ShownText.Shown;
@@ -80,6 +82,9 @@ class ShownTextTest {
                 Arguments.of("000\\-0000", 1234567, "123-4567"),
                 Arguments.of("#,##0.0,\"千\"", 1234567, "1,234.6千"),
                 Arguments.of("0!.0,\"万\"", 26000, "2.6万"),
+                Arguments.of("#,##0,\"K\"", 1234567, "1,235K"),
+                Arguments.of("#,##0,,\"M\"", 1234567, "1M"),
+                Arguments.of("0,;-0,", -26000, "-26"),
                 Arguments.of("000000", 42, "000042"),
                 // sections
                 Arguments.of("0;-0;;@", 0, ""),
@@ -129,6 +134,136 @@ class ShownTextTest {
         assertThat(shown(value, format)).isEqualTo(expected);
     }
 
+    // ---- text in a format -------------------------------------------------------------------------
+
+    /** All of ASCII that can be seen, and what POI, Java or this code gives a meaning to when it is not quoted. */
+    private static final List<String> TEXTS = Stream.concat(
+            IntStream.rangeClosed(' ', '~').mapToObj(Character::toString),
+            Stream.of("‰", "¤", "‱", "€", "£", "¥", "°", "±", "×", "·", "’", "▲", "年", "，", "％", "\u00A0", "\uD83D\uDE00",
+                    "\uE000", "\uE001", "\uF8FF", "**", "__", "??", "--", "%%", "0.0", "#,##0", "E+0", "[x]", "General",
+                    "AM/PM", "上午/下午", "yyyy")).toList();
+
+    static Stream<Arguments> textAroundNumbers() {
+        return Stream.of(
+                Arguments.of("0", 1234.5, "1235"),
+                Arguments.of("#,##0.00", 1234.5, "1,234.50"),
+                Arguments.of("0.0%", 0.125, "12.5%"),
+                Arguments.of("0.0,", 1234.5, "1.2"),
+                Arguments.of("#", 1234.5, "1235"),
+                Arguments.of("0\"x\"0", 1234.5, "123x5"),
+                Arguments.of("0.00E+00", 1234.5, "1.23E+03"),
+                Arguments.of("##0.0E+0", 1234.5, "1.2E+3"),
+                Arguments.of("# ?/?", 1234.5, "1234 1/2"),
+                Arguments.of("General", 1234.5, "1234.5"),
+                Arguments.of("yyyy-mm-dd", DATE, "2026-06-01"),
+                Arguments.of("h:mm AM/PM", DATE, "9:30 AM"),
+                Arguments.of("[h]:mm", 1.5, "36:00"));
+    }
+
+    /** Whatever is quoted is shown as it is, before and after the number, in any section. */
+    @ParameterizedTest
+    @MethodSource("textAroundNumbers")
+    void quotedTextIsShownAsItIs(String number, double value, String expected) {
+        for (String text : TEXTS) {
+            String escaped = text.codePoints().allMatch(Character::isBmpCodePoint)
+                    ? text.chars().mapToObj(c -> "\\" + (char) c).collect(Collectors.joining()) : "\"" + text + "\"";
+            for (String quoted : text.equals("\"") ? List.of(escaped) : List.of("\"" + text + "\"", escaped)) {
+                assertThat(shown(value, number + quoted)).as(number + quoted).isEqualTo((expected + text).strip());
+                assertThat(shown(value, quoted + number)).as(quoted + number).isEqualTo((text + expected).strip());
+                String both = quoted + number + quoted;
+                assertThat(shown(value, both + ";-" + both)).as(both).isEqualTo((text + expected + text).strip());
+                if (!number.startsWith("yyyy") && !number.startsWith("h")) {
+                    assertThat(shown(-value, both)).as(both).isEqualTo(("-" + text + expected + text).strip());
+                    assertThat(shown(-value, "0;(" + both + ")")).as(both).isEqualTo("(" + text + expected + text + ")");
+                }
+            }
+        }
+    }
+
+    /** Without quotes, too, if they are not placeholders. */
+    @ParameterizedTest
+    @MethodSource("textAroundNumbers")
+    void charactersWithoutAMeaningAreShownAsTheyAre(String number, double value, String expected) {
+        for (String text : "‰ ¤ ‱ € £ ¥ $ ° ± × + - ( ) : & ' ^ ~ { } < > = ` | ’ ▲ 年 ， ％ \uE000 \uF8FF".split(" ")) {
+            assertThat(shown(value, number + text)).as(number + text).isEqualTo(expected + text);
+            assertThat(shown(value, text + number + ";-" + number)).as(text + number).isEqualTo(text + expected);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
+            "0.0‰;[Red]-0.0‰ | 1234.5 | 1234.5‰",
+            "0‰;-0‰ | -5 | -5‰",
+            "0.00\"**\";-0.00\"**\" | 1234.5 | 1234.50**",
+            "\"第_\"0\"_期\";-0 | 7 | 第_7_期",
+            "0\\\\;-0\\\\ | 7 | 7\\",
+            "0\"?\";-0\"?\" | 1234.5 | 1235?",
+            "General\\%;-General | 1234.5 | 1234.5%",
+            "¤0;-¤0 | 7 | ¤7",
+            "0.0\"‰*_?\"0 | 1234.56 | 1234.5‰*_?6",
+            "[$‰]0 | 7 | ‰7",
+            "[$a-b-409] 0 | 7 | a 7",
+            // a space is left where another character would be, but not before the number
+            "0_)\"x\" | 7 | 7 x",
+            "_(0_) | -7 | -7",
+            "~ # ?/?~ | -1.5 | -1 1/2",
+            // only text, or a point after the number
+            "\"*?_\" | 7 | *?_",
+            "#. | 7 | 7.",
+            "0 . | 7 | 7 .",
+            "# ?/?/ | 1.5 | 1 1/2/",
+            "# ?/? \"kg\"/ | 1.5 | 1 1/2 kg/",
+            "0! | 7 | 7!",
+            "0!;-0! | -7 | -7!",
+            "0\\ | 7 | 7\\",
+            ",0 | 1234 | ,1234",
+            ",,0 | 1234 | ,,1234",
+            "0,.0 | 1234.5 | 1.2"})
+    void textIsNotLost(String format, double value, String expected) {
+        assertThat(shown(value, format)).isEqualTo(expected);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', value = {"0;0;0;\"*_?‰\"@ | *_?‰a", "[$¥-804]@ | ¥a", "@\\* | a*", "@! | a!"})
+    void textIsNotLostAroundText(String format, String expected) {
+        assertThat(new ShownText(false).ofText("a", format)).isEqualTo(expected);
+    }
+
+    // ---- choice of the section --------------------------------------------------------------------
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            // at the limit
+            "[<=1]0%;0.0 | 1 | 100%", "[<=1]0%;0.0 | 1.5 | 1.5", "[<1]0%;0.0 | 1 | 1.0",
+            "[>=1]0%;0.0 | 1 | 100%", "[>=1]0%;0.0 | 0.5 | 0.5", "[>1]0%;0.0 | 1 | 1.0",
+            "[=1]\"x\";0 | 1 | x", "[=1]\"x\";0 | 2 | 2", "[<>0]0.0;\"z\" | 0 | z", "[<>0]0.0;\"z\" | 2 | 2.0",
+            // zero is positive if it has no section
+            "0.0;(0) | 0 | 0.0", "0.0;(0);\"z\" | 0 | z", "0.0 | 0 | 0.0",
+            // for no number
+            "[>100]0 | 1.5 | 1.5", "[>100]0 | 100.5 | 101",
+            // the sign is shown if a section is not only for negative numbers
+            "[>=100]0;0.0 | -1 | -1.0", "0;[<0]0 | -5 | -5", "[<100](0);0 | -5 | -(5)", "[<-1](0);0 | -5 | -(5)",
+            "[=0]\"z\";[>0]0;0.0 | -1 | -1.0", "[<>5]0;(0) | -5 | -5",
+            // and otherwise is not
+            "[<0](0);0 | -5 | (5)", "[<0]\"neg \"0;0 | -5 | neg 5", "[<=0](0);0 | -5 | (5)", "[<=0](0);0 | 0 | (0)",
+            "[Blue][<0]▼0.0%;[Red][>0]▲0.0%;0.0% | -0.125 | ▼12.5%", "[>0]0;[<0](0);\"z\" | -5 | (5)",
+            "[>5]0;[<=0](0);0 | -5 | (5)", "[>0]0;(0) | -5 | (5)", "[>=0]0;(0) | -5 | (5)", "[<0]-0;0 | -5 | -5",
+            "[>0]\"--\"0;0 | 5 | --5"})
+    void theSectionIsChosenAsInExcel(String format, double value, String expected) {
+        assertThat(shown(value, format)).isEqualTo(expected);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "##0.0E+0;-##0.0E+0 | -1234.5 | -1.2E+3", "##0.0E+0;-##0.0E+0 | -0.3 | -300.0E-3",
+            "##0.0E+0;(##0.0E+0) | -1234.5 | (1.2E+3)", "\"x\"##0.0E+0\"y\" | 1234.5 | x1.2E+3y",
+            "##0.0E+0;-##0.0E+0 | -999960 | -1.0E+6", "0.##E+0 | 1200 | 1.2E+3", "0.0#E+0 | 1000 | 1.0E+3",
+            "00.0E+0 | 7 | 07.0E+0", "0E+000 | 1234 | 1E+003", "0.0\"x\"E+0 | 0.125 | 1.3xE-1", "0.0E-0 | 0.05 | 5.0E-2",
+            "\"E+\"0.0E+00\"E-\" | 1234 | E+1.2E+03E-", "0.00E+00 | 1E308 | 1.00E+308", "0.0E+0 | 0 | 0.0E+0"})
+    void exponents(String format, double value, String expected) {
+        assertThat(shown(value, format)).isEqualTo(expected);
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "yyyy/m/d | 2026/6/1",
@@ -155,6 +290,9 @@ class ShownTextTest {
             "[$-804]AM/PM h:mm | AM 9:30",
             "上午/下午h\"时\"mm\"分\" | 上午9时30分",
             "mm:ss.0 | 30:15.0",
+            "ss.00\" s\" | 15.00 s",
+            "YYYY/M/D HH:MM:SS | 2026/6/1 09:30:15",
+            "[HH]:MM:SS | 1108185:30:15",
             "[h]:mm:ss | 1108185:30:15"})
     void dates(String format, String expected) {
         assertThat(shown(DATE, format)).isEqualTo(expected);
@@ -168,6 +306,9 @@ class ShownTextTest {
         assertThat(shown(2_958_465, "[h]:mm")).isEqualTo("71003160:00");
         // rounded to seconds, not cut off
         assertThat(shown(0.5 - 1e-9, "h:mm")).isEqualTo("12:00");
+        assertThat(shown(59.97 / 86400, "mm:ss.0")).isEqualTo("01:00.0");
+        assertThat(shown(59.97 / 86400, "mm:ss.00")).isEqualTo("00:59.97");
+        assertThat(shown(59.94 / 86400, "[s].0")).isEqualTo("59.9");
     }
 
     @Test
@@ -256,6 +397,29 @@ class ShownTextTest {
             "[>5]0;none | 3 | 3",
             "0.0E+0;none | -3 | -3",
             "[>100]0;[<0]0 | 50 | 50",
+            "0.0.0 | 46174.5 | 46174.5",
+            "0.0.0;-0.0.0 | -3 | -3",
+            "0.0#0 | 46174.5 | 46174.5",
+            "[5]0 | 3 | 3",
+            // not clear how large the number would be
+            "0%% | 0.5 | 0.5",
+            "General% | 0.5 | 0.5",
+            "# ?/?% | 0.5 | 0.5",
+            "0\"x\", | 1234 | 1234",
+            "0.0E+0% | 0.5 | 0.5",
+            // what does not go together
+            "yyyy 0 | 46174.5 | 46174.5",
+            "h.0 | 46174.5 | 46174.5",
+            "General 0 | 3 | 3",
+            "0/0/0 | 0.5 | 0.5",
+            "0 /0 | 0.5 | 0.5",
+            "1 ?/? | 1.5 | 1.5",
+            "#,##0 ?/? | 1234.5 | 1234.5",
+            "0.0E+# | 1234 | 1234",
+            "AM/PM | 46174.5 | 46174.5",
+            "上午/下午 | 46174.5 | 46174.5",
+            "[h]:mm:ss AM/PM | 1.5 | 1.5",
+            "h AM/PM AM/PM | 46174.5 | 46174.5",
             // other digits
             "[DBNum1][$-804]General | 2026 | 2026",
             "[DBNum1][$-804]yyyy\"年\"m\"月\";@ | 46174 | 2026年6月"})
