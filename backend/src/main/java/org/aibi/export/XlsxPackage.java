@@ -14,6 +14,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -44,6 +46,11 @@ final class XlsxPackage {
     private static final String RELATIONSHIP_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     private static final String STRICT_RELATIONSHIP_TYPE = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 
+    /** Relationships of a worksheet with pictures and objects that are not in its drawing. */
+    private static final Set<String> OBJECT_TYPES =
+            Stream.of("image", "oleObject", "package", "control", "ctrlProp")
+                    .map(type -> RELATIONSHIP_TYPE + "/" + type).collect(Collectors.toUnmodifiableSet());
+
     private static final String XML_DECLARATION = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
 
     private final Map<String, byte[]> entries;
@@ -54,12 +61,21 @@ final class XlsxPackage {
         this.deadline = deadline;
     }
 
-    /** A new {@code .xlsx} with only the workbook, its first visible worksheet, styles, theme and shared strings. */
-    static byte[] repack(byte[] file, Deadline deadline) {
+    /**
+     * @param file        a new {@code .xlsx} with only the workbook, its first visible worksheet, styles, theme and
+     *                    shared strings
+     * @param date1904    whether dates count from 1904, not 1900
+     * @param otherSheets how many sheets of any kind are not in {@code file}
+     * @param hasImages   whether the worksheet has images, charts, shapes or embedded objects
+     */
+    record Contents(byte[] file, boolean date1904, int otherSheets, boolean hasImages, boolean hasComments) {
+    }
+
+    static Contents repack(byte[] file, Deadline deadline) {
         return new XlsxPackage(XlsxEntries.unpack(file, deadline), deadline).repack();
     }
 
-    private byte[] repack() {
+    private Contents repack() {
         ContentTypes types = readContentTypes();
         String workbook = related(relationshipsOf(""), "officeDocument");
         byte[] workbookXml = modelPart(workbook);
@@ -72,11 +88,11 @@ final class XlsxPackage {
         WorkbookHandler sheets = new WorkbookHandler(deadline);
         sheets.parse(new ByteArrayInputStream(workbookXml));
         List<Relationship> relationships = relationshipsOf(workbook);
-        byte[] sheet = firstVisibleSheet(sheets.visibleSheetIds, relationships);
+        String sheet = firstVisibleSheet(sheets.visibleSheetIds, relationships);
 
         List<Part> parts = new ArrayList<>();
         parts.add(new Part(SHEET_RELATIONSHIP_ID, "worksheet", "worksheets/sheet1.xml",
-                SPREADSHEET_TYPE + "worksheet+xml", sheet));
+                SPREADSHEET_TYPE + "worksheet+xml", entries.get(sheet)));
         parts.add(new Part("styles", "styles", "styles.xml", SPREADSHEET_TYPE + "styles+xml",
                 modelPart(related(relationships, "styles"))));
         parts.add(new Part("theme", "theme", "theme/theme1.xml",
@@ -84,7 +100,9 @@ final class XlsxPackage {
         parts.add(new Part("strings", "sharedStrings", "sharedStrings.xml", SPREADSHEET_TYPE + "sharedStrings+xml",
                 entries.get(related(relationships, "sharedStrings"))));
         parts.removeIf(part -> part.content == null);
-        return write(workbookXml, parts);
+        List<Relationship> ofSheet = entries.containsKey(relationshipsKey(sheet)) ? relationshipsOf(sheet) : List.of();
+        return new Contents(write(workbookXml, parts), sheets.date1904, sheets.count - 1, hasImages(ofSheet),
+                hasContent(ofSheet, "comments", () -> new CommentsHandler(deadline)));
     }
 
     // ---- what the file says it is -----------------------------------------------------------------
@@ -164,15 +182,19 @@ final class XlsxPackage {
 
     /** @param source key of a part, empty for the package itself */
     private List<Relationship> relationshipsOf(String source) {
-        int slash = source.lastIndexOf('/') + 1;
-        String folder = source.substring(0, slash);
-        byte[] xml = entries.get(folder + "_rels/" + source.substring(slash) + XlsxEntries.RELATIONSHIPS_EXTENSION);
+        byte[] xml = entries.get(relationshipsKey(source));
         if (xml == null) {
             throw SheetUnreadableException.corrupted();
         }
-        RelationshipsHandler handler = new RelationshipsHandler(folder, deadline);
+        RelationshipsHandler handler =
+                new RelationshipsHandler(source.substring(0, source.lastIndexOf('/') + 1), deadline);
         handler.parse(new ByteArrayInputStream(xml));
         return handler.relationships;
+    }
+
+    private static String relationshipsKey(String source) {
+        int slash = source.lastIndexOf('/') + 1;
+        return source.substring(0, slash) + "_rels/" + source.substring(slash) + XlsxEntries.RELATIONSHIPS_EXTENSION;
     }
 
     private static final class RelationshipsHandler extends XmlHandler {
@@ -239,12 +261,71 @@ final class XlsxPackage {
         return content;
     }
 
+    // ---- what is not imported ---------------------------------------------------------------------
+
+    private boolean hasImages(List<Relationship> relationships) {
+        return relationships.stream().anyMatch(relationship -> OBJECT_TYPES.contains(relationship.type))
+                || hasContent(relationships, "drawing", () -> new DrawingHandler(deadline));
+    }
+
+    /** Whether there is a part of the type with something in it: LibreOffice writes empty ones. */
+    private boolean hasContent(List<Relationship> relationships, String type, Supplier<ContentHandler> handlers) {
+        List<String> targets = relationships.stream().filter(relationship -> isOfType(relationship, type))
+                .map(Relationship::target).filter(entries::containsKey).distinct().toList();
+        for (String target : targets) {
+            ContentHandler handler = handlers.get();
+            handler.parse(new ByteArrayInputStream(entries.get(target)));
+            if (handler.hasContent) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private abstract static class ContentHandler extends XmlHandler {
+        boolean hasContent;
+
+        ContentHandler(String namespace, Element root, Deadline deadline) {
+            super(namespace, root, deadline);
+        }
+    }
+
+    /** Whatever is directly in a drawing is something to be seen, with its position. */
+    private static final class DrawingHandler extends ContentHandler {
+        DrawingHandler(Deadline deadline) {
+            super("http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing", Element.of("wsDr"), deadline);
+        }
+
+        @Override
+        void open(String name, Attributes attributes) {
+        }
+
+        @Override
+        void openOther() {
+            hasContent = true;
+        }
+    }
+
+    private static final class CommentsHandler extends ContentHandler {
+        CommentsHandler(Deadline deadline) {
+            super(MAIN_NAMESPACE, Element.of("comments", Element.of("commentList", Element.of("comment"))), deadline);
+        }
+
+        @Override
+        void open(String name, Attributes attributes) {
+            hasContent |= name.equals("comment");
+        }
+    }
+
     // ---- worksheets -------------------------------------------------------------------------------
 
     private static final class WorkbookHandler extends XmlHandler {
-        private static final Element WORKBOOK = Element.of("workbook", Element.of("sheets", Element.of("sheet")));
+        private static final Element WORKBOOK = Element.of("workbook", Element.of("workbookPr"),
+                Element.of("sheets", Element.of("sheet")));
 
         private final List<String> visibleSheetIds = new ArrayList<>();
+        private int count;
+        private boolean date1904;
 
         WorkbookHandler(Deadline deadline) {
             super(MAIN_NAMESPACE, WORKBOOK, deadline);
@@ -252,7 +333,10 @@ final class XlsxPackage {
 
         @Override
         void open(String name, Attributes attributes) {
-            if (name.equals("sheet")) {
+            if (name.equals("workbookPr")) {
+                date1904 = isTrue(attributes.getValue("date1904"));
+            } else if (name.equals("sheet")) {
+                count++;
                 String id = attributes.getValue(RELATIONSHIP_TYPE, "id");
                 if (id == null) {
                     throw SheetUnreadableException.corrupted();
@@ -265,18 +349,17 @@ final class XlsxPackage {
         }
     }
 
-    /** Chart sheets and the like are passed over. */
-    private byte[] firstVisibleSheet(List<String> visibleSheetIds, List<Relationship> relationships) {
+    /** Key of its part. Chart sheets and the like are passed over. */
+    private String firstVisibleSheet(List<String> visibleSheetIds, List<Relationship> relationships) {
         Map<String, Relationship> byId = new HashMap<>();
         relationships.forEach(relationship -> byId.put(relationship.id, relationship));
         for (String id : visibleSheetIds) {
             Relationship relationship = byId.get(id);
-            byte[] content = relationship == null ? null : entries.get(relationship.target);
-            if (content == null) {
+            if (relationship == null || !entries.containsKey(relationship.target)) {
                 throw SheetUnreadableException.corrupted();
             }
             if (isOfType(relationship, "worksheet")) {
-                return content;
+                return relationship.target;
             }
         }
         throw SheetUnreadableException.corrupted();

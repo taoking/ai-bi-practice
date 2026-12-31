@@ -4,7 +4,8 @@ import java.time.Duration;
 
 /**
  * What {@link ExcelReader} may import at most; the caller sets these from what it can store. Reaching one is allowed,
- * exceeding it ends the reading (架构 §2.16.4). Limits of the file itself are in {@link XlsxEntries}.
+ * exceeding it ends the reading (架构 §2.16.4). Limits of the file itself are in
+ * {@link XlsxEntries}, that of number formats in {@link SheetCells}.
  *
  * @param rows               rows without the hidden ones
  * @param columns            columns without the hidden ones

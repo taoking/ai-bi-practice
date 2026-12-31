@@ -3,8 +3,8 @@ package org.aibi.export;
 /**
  * The file cannot be imported at all. Has no cause and no text of the parser, which would quote the file.
  *
- * <p>Row and column are 1-based positions in the file, hidden ones counted; only {@link Reason#CELL_TEXT_TOO_LONG} has
- * them.
+ * <p>Row and column are 1-based positions in the file, hidden ones counted; only
+ * {@link Reason#NUMBER_FORMAT_TOO_LONG} and {@link Reason#CELL_TEXT_TOO_LONG} have them.
  */
 public final class SheetUnreadableException extends RuntimeException {
 
@@ -17,6 +17,7 @@ public final class SheetUnreadableException extends RuntimeException {
         STRICT_OPEN_XML,
         CORRUPTED,
         UNPACKED_TOO_LARGE,
+        NUMBER_FORMAT_TOO_LONG,
         CELL_TEXT_TOO_LONG,
         NO_CONTENT,
         TOO_COMPLEX

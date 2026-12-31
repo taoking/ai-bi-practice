@@ -18,13 +18,17 @@ import org.apache.poi.xssf.usermodel.XSSFRelation;
  *
  * <p>Nothing in the file is trusted, neither sizes nor names. It is first unpacked with limits, then POI gets a new
  * package with the checked contents, and the worksheet is streamed; {@code XSSFWorkbook} would hold all of it in
- * memory. Writes no files, opens no connections, logs nothing.
+ * memory. Of POI only the package and the number formats are used (ADR-009). Writes no files, opens no connections, logs
+ * nothing.
  */
 public final class ExcelReader {
 
     /** Column widths outside are changed to the nearest (contract {@code COLUMN_WIDTHS}). */
     static final int MIN_COLUMN_WIDTH_PX = 40;
     static final int MAX_COLUMN_WIDTH_PX = 800;
+    /** The same for font sizes (contract {@code FONT_SIZES}). */
+    static final int MIN_FONT_SIZE_PT = 6;
+    static final int MAX_FONT_SIZE_PT = 72;
 
     private final LongSupplier nanoTime;
 
@@ -43,11 +47,11 @@ public final class ExcelReader {
      */
     public ReadSheet read(byte[] file, ReadLimits limits) {
         Deadline deadline = new Deadline(nanoTime, limits.timeout());
-        byte[] checked = XlsxPackage.repack(file, deadline);
+        XlsxPackage.Contents checked = XlsxPackage.repack(file, deadline);
         try {
-            OPCPackage opened = OPCPackage.open(deadline.guard(new ByteArrayInputStream(checked)));
+            OPCPackage opened = OPCPackage.open(deadline.guard(new ByteArrayInputStream(checked.file())));
             try {
-                return read(opened, limits, deadline);
+                return read(opened, checked, limits, deadline);
             } finally {
                 opened.revert();
             }
@@ -57,19 +61,21 @@ public final class ExcelReader {
         }
     }
 
-    private static ReadSheet read(OPCPackage opened, ReadLimits limits, Deadline deadline)
-            throws IOException, OpenXML4JException {
+    private static ReadSheet read(OPCPackage opened, XlsxPackage.Contents checked, ReadLimits limits,
+            Deadline deadline) throws IOException, OpenXML4JException {
         XSSFReader workbook = new XSSFReader(opened);
-        SheetOutline outline = new SheetOutline(limits.merges(), deadline);
-        outline.parse(workbook.getSheet(XlsxPackage.SHEET_RELATIONSHIP_ID));
         // asked for a part that is not there, POI logs a warning
-        boolean hasStrings = !opened.getPartsByContentType(XSSFRelation.SHARED_STRINGS.getContentType()).isEmpty();
-        SharedStrings strings = SharedStrings.read(hasStrings ? workbook.getSharedStringsData() : null,
-                limits.cellTextCodePoints(), deadline);
-        SheetCells sheet = new SheetCells(outline, strings, limits, deadline);
+        StyleSheet styles = StyleSheet.read(has(opened, XSSFRelation.STYLES) ? workbook.getStylesData() : null,
+                has(opened, XSSFRelation.THEME) ? workbook.getThemesData() : null, deadline);
+        SheetOutline outline = new SheetOutline(limits.merges(), styles, deadline);
+        outline.parse(workbook.getSheet(XlsxPackage.SHEET_RELATIONSHIP_ID));
+        SharedStrings strings = SharedStrings.read(
+                has(opened, XSSFRelation.SHARED_STRINGS) ? workbook.getSharedStringsData() : null,
+                limits.cellTextCodePoints(), styles.colors(), deadline);
+        SheetCells sheet = new SheetCells(outline, strings, styles, checked.date1904(), limits, deadline);
         sheet.parse(workbook.getSheet(XlsxPackage.SHEET_RELATIONSHIP_ID));
 
-        List<ReadCell> cells = sheet.cells();
+        List<ReadCell> cells = sheet.takeCells();
         if (cells.isEmpty()) {
             throw new SheetUnreadableException(Reason.NO_CONTENT);
         }
@@ -86,13 +92,47 @@ public final class ExcelReader {
                 changedWidths++;
             }
         }
+        return new ReadSheet(rowCount, columnCount, widths, cells, notices(checked, outline, sheet, changedWidths));
+    }
 
+    private static boolean has(OPCPackage opened, XSSFRelation part) {
+        return !opened.getPartsByContentType(part.getContentType()).isEmpty();
+    }
+
+    private static List<ReadNotice> notices(XlsxPackage.Contents checked, SheetOutline outline, SheetCells sheet,
+            int changedWidths) {
+        CellStyles styles = sheet.cellStyles();
         List<ReadNotice> notices = new ArrayList<>();
-        addNotice(notices, Code.HIDDEN_ROWS, sheet.hiddenRows());
-        addNotice(notices, Code.HIDDEN_COLUMNS, sheet.hiddenColumns());
-        addNotice(notices, Code.COLUMN_WIDTHS, changedWidths);
-        addNotice(notices, Code.CONTROL_CHARACTERS, sheet.cellsWithControlCharacters());
-        return new ReadSheet(rowCount, columnCount, widths, cells, notices);
+        for (Code code : Code.values()) {
+            Integer count = switch (code) {
+                case FORMULAS -> sheet.formulas();
+                case COVERED_TEXT -> sheet.coveredTexts();
+                case HIDDEN_ROWS -> sheet.hiddenRows();
+                case HIDDEN_COLUMNS -> sheet.hiddenColumns();
+                case OTHER_SHEETS -> checked.otherSheets();
+                case CONDITIONAL_FORMATS -> outline.conditionalFormats();
+                case BORDER_STYLES -> styles.borderStyles();
+                case FILL_PATTERNS -> styles.fillPatterns();
+                case ALIGNMENTS -> styles.alignments();
+                case FONT_SIZES -> styles.fontSizes();
+                case COLUMN_WIDTHS -> changedWidths;
+                case NUMBER_FORMATS -> sheet.unknownFormats();
+                case CONTROL_CHARACTERS -> sheet.cellsWithControlCharacters();
+                case IMAGES_OR_CHARTS, COMMENTS, DATA_VALIDATIONS, ROW_COLUMN_STYLES, TEXT_EFFECTS -> null;
+            };
+            boolean isThere = switch (code) {
+                case IMAGES_OR_CHARTS -> checked.hasImages();
+                case COMMENTS -> checked.hasComments();
+                case DATA_VALIDATIONS -> outline.hasDataValidations();
+                case ROW_COLUMN_STYLES -> outline.hasRowOrColumnStyles();
+                case TEXT_EFFECTS -> styles.hasTextEffects();
+                default -> count > 0;
+            };
+            if (isThere) {
+                notices.add(new ReadNotice(code, count));
+            }
+        }
+        return notices;
     }
 
     /** Of the visible columns up to {@code columnCount}; files often set widths far beyond. */
@@ -104,11 +144,5 @@ public final class ExcelReader {
             }
         }
         return widths;
-    }
-
-    private static void addNotice(List<ReadNotice> notices, Code code, int count) {
-        if (count > 0) {
-            notices.add(new ReadNotice(code, count));
-        }
     }
 }

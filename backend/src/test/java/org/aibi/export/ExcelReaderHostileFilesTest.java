@@ -4,10 +4,13 @@ import static org.aibi.export.ReaderSupport.LIMITS;
 import static org.aibi.export.ReaderSupport.assertTooLarge;
 import static org.aibi.export.ReaderSupport.assertUnreadable;
 import static org.aibi.export.ReaderSupport.read;
+import static org.aibi.export.XlsxFile.formats;
 import static org.aibi.export.XlsxFile.merges;
+import static org.aibi.export.XlsxFile.number;
 import static org.aibi.export.XlsxFile.ofRows;
 import static org.aibi.export.XlsxFile.ofSheet;
 import static org.aibi.export.XlsxFile.strings;
+import static org.aibi.export.XlsxFile.styles;
 import static org.aibi.export.XlsxFile.text;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
@@ -62,6 +65,17 @@ class ExcelReaderHostileFilesTest {
     private static final String CELL = "<c t=\"inlineStr\"><is><t>x</t></is></c>";
     /** More than it takes to unpack and parse 20 KB of XML; the time is asked for at each. */
     private static final int MOST_READS = 50;
+    /** With something of everything that is read. */
+    private static final String STYLES = styles("<numFmts><numFmt numFmtId=\"164\" formatCode=\"[&lt;5]0.0_);yyyy\"/>"
+            + "</numFmts><fonts><font><b val=\"1\"/><sz val=\"10.5\"/><color theme=\"4\" tint=\"-0.25\"/></font></fonts>"
+            + "<fills><fill><patternFill patternType=\"gray125\"><bgColor indexed=\"9\"/></patternFill></fill></fills>"
+            + "<borders><border diagonalUp=\"1\"><left style=\"thin\"><color rgb=\"FF00FF00\"/></left></border></borders>"
+            + "<cellXfs><xf/><xf numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"0\"><alignment"
+            + " horizontal=\"fill\" textRotation=\"9\"/></xf></cellXfs>"
+            + "<colors><indexedColors><rgbColor rgb=\"00123456\"/></indexedColors></colors>");
+    private static final String THEME = "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">"
+            + "<a:themeElements><a:clrScheme name=\"x\"><a:dk1><a:sysClr val=\"windowText\" lastClr=\"111111\"/></a:dk1>"
+            + "<a:accent1><a:srgbClr val=\"444444\"/></a:accent1></a:clrScheme></a:themeElements></a:theme>";
 
     // ---- size of the unpacked file ----------------------------------------------------------------
 
@@ -253,14 +267,21 @@ class ExcelReaderHostileFilesTest {
             element.append(" xmlns:n").append(i).append("=\"u\"");
         }
         element.append("/>");
-        String root = part.equals(XlsxFile.SHEET) ? "worksheet" : "sst";
-        String xml = "<" + root + " xmlns=\"" + XlsxFile.MAIN + "\">"
-                + element.toString().repeat(10_300_000 / element.length()) + "</" + root + ">";
+        String root = switch (part) {
+            case XlsxFile.SHEET -> "worksheet xmlns=\"" + XlsxFile.MAIN + "\"";
+            case XlsxFile.STRINGS -> "sst xmlns=\"" + XlsxFile.MAIN + "\"";
+            case XlsxFile.STYLES -> "styleSheet xmlns=\"" + XlsxFile.MAIN + "\"";
+            default -> "a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"";
+        };
+        // styles and theme can only have 1 MB
+        int length = part.equals(XlsxFile.SHEET) || part.equals(XlsxFile.STRINGS) ? 10_300_000 : 1_000_000;
+        String xml = "<" + root + ">" + element.toString().repeat(length / element.length())
+                + "</" + root.substring(0, root.indexOf(' ')) + ">";
         return new XlsxFile().part(part, xml).build();
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {XlsxFile.SHEET, XlsxFile.STRINGS})
+    @ValueSource(strings = {XlsxFile.SHEET, XlsxFile.STRINGS, XlsxFile.STYLES, XlsxFile.THEME})
     void namespaceDeclarationsAreReadInTimeOrRefused(String part) {
         byte[] file = namespaceDeclarations(part);
 
@@ -279,13 +300,13 @@ class ExcelReaderHostileFilesTest {
 
     /** On a machine of any speed: here time passes only when it is asked for. */
     @ParameterizedTest
-    @ValueSource(strings = {XlsxFile.SHEET, XlsxFile.STRINGS})
-    void namespaceDeclarationsStopWhenTheTimeRunsOut(String part) {
+    @CsvSource({XlsxFile.SHEET + ", 100000", XlsxFile.STRINGS + ", 100000", XlsxFile.STYLES + ", 30000",
+            XlsxFile.THEME + ", 30000"})
+    void namespaceDeclarationsStopWhenTheTimeRunsOut(String part, int inTime) {
         byte[] file = namespaceDeclarations(part);
-        int inTime = 100_000;
         AtomicLong unpacking = new AtomicLong();
         XlsxPackage.repack(file, new Deadline(unpacking::getAndIncrement, LIMITS.timeout()));
-        // so the time runs out while the part is parsed, which has more than 700,000 declarations
+        // so the time runs out while the part is parsed, which has 643,500 declarations, or 59,400
         assertThat(unpacking.get()).isLessThan(inTime / 10);
 
         AtomicLong asked = new AtomicLong();
@@ -304,8 +325,8 @@ class ExcelReaderHostileFilesTest {
     @Test
     void stopsWhereverTheTimeRunsOut() {
         byte[] file = ofSheet("<cols><col min=\"1\" max=\"1\" width=\"9\"/></cols><sheetData><row>" + CELL
-                + "<c t=\"s\"><v>0</v></c></row></sheetData>" + merges("A3:B3")).part(XlsxFile.STRINGS, strings("s"))
-                .build();
+                + "<c t=\"s\"><v>0</v></c>" + number("C1", 1, "1") + "</row></sheetData>" + merges("A3:B3"))
+                .part(XlsxFile.STRINGS, strings("s")).part(XlsxFile.STYLES, formats("yyyy;;")).build();
         AtomicLong asked = new AtomicLong();
         new ExcelReader(asked::getAndIncrement).read(file, LIMITS);
         long questions = asked.get();
@@ -395,7 +416,7 @@ class ExcelReaderHostileFilesTest {
                 .part(XlsxFile.WORKBOOK_RELATIONSHIPS, XlsxFile.relationships(related))
                 .part("xl/worksheets/sheet2.xml", XlsxFile.worksheet("")).part("xl/media/image1.png", "image")
                 .part("xl/worksheets/_rels/sheet1.xml.rels", XlsxFile.relationships(Map.of())).build(),
-                new Deadline(System::nanoTime, LIMITS.timeout()));
+                new Deadline(System::nanoTime, LIMITS.timeout())).file();
 
         try (OPCPackage opened = OPCPackage.open(new ByteArrayInputStream(packed))) {
             assertThat(opened.getParts()).extracting(part -> part.getPartName().getName()).containsExactlyInAnyOrder(
@@ -406,7 +427,7 @@ class ExcelReaderHostileFilesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {XlsxFile.CONTENT_TYPES, XlsxFile.PACKAGE_RELATIONSHIPS, XlsxFile.WORKBOOK,
-            XlsxFile.WORKBOOK_RELATIONSHIPS, XlsxFile.SHEET, XlsxFile.STRINGS})
+            XlsxFile.WORKBOOK_RELATIONSHIPS, XlsxFile.SHEET, XlsxFile.STRINGS, XlsxFile.STYLES, XlsxFile.THEME})
     void entitiesAreRefusedAndNothingIsFetched(String name, @TempDir Path folder) throws IOException {
         Path secret = Files.writeString(folder.resolve("secret.txt"), "SECRET");
         AtomicInteger requests = new AtomicInteger();
@@ -606,13 +627,13 @@ class ExcelReaderHostileFilesTest {
     void damagedPartsNeverFailInAnotherWay() throws IOException {
         XlsxFile workbook = ofSheet("<sheetFormatPr defaultRowHeight=\"15\"/><cols><col min=\"1\" max=\"1\" width=\"9\""
                 + " customWidth=\"1\"/></cols><sheetData><row r=\"1\" ht=\"15\">" + text("A1", "a_x000D_")
-                + "<c r=\"B1\" t=\"s\"><v>0</v></c><c r=\"C1\"><v>1</v></c></row></sheetData>" + merges("A3:B3"))
-                .part(XlsxFile.STRINGS, strings("s"));
+                + "<c r=\"B1\" t=\"s\"><v>0</v></c><c r=\"C1\" s=\"1\"><v>1</v></c></row></sheetData>" + merges("A3:B3"))
+                .part(XlsxFile.STRINGS, strings("s")).part(XlsxFile.STYLES, STYLES).part(XlsxFile.THEME, THEME);
         byte[] file = workbook.build();
         String characters = "<>/\"=&;: 0159AZr\u0001\uFFFF";
         Random random = new Random(675);
         for (String name : List.of(XlsxFile.CONTENT_TYPES, XlsxFile.PACKAGE_RELATIONSHIPS, XlsxFile.WORKBOOK,
-                XlsxFile.WORKBOOK_RELATIONSHIPS, XlsxFile.SHEET, XlsxFile.STRINGS)) {
+                XlsxFile.WORKBOOK_RELATIONSHIPS, XlsxFile.SHEET, XlsxFile.STRINGS, XlsxFile.STYLES, XlsxFile.THEME)) {
             String original = partOf(file, name);
             for (int i = 0; i < 500; i++) {
                 int start = random.nextInt(original.length());
@@ -660,7 +681,6 @@ class ExcelReaderHostileFilesTest {
         assertThat(outside).doesNotExist();
         assertThat(Path.of("..", name)).doesNotExist();
         assertThat(Path.of(name)).doesNotExist();
-
     }
 
     /** Either of the two could be read, so only the name is wrong. */

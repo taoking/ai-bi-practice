@@ -9,8 +9,8 @@ import java.util.Objects;
  * @param column     1-based, hidden columns not counted
  * @param rowSpan    rows covered, hidden ones not counted; 1 for a cell that is not merged
  * @param columnSpan columns covered, hidden ones not counted
- * @param text       empty if there is none
- * @param style      always the default until styles are read (#676)
+ * @param text       as Excel shows it, empty if there is none
+ * @param style      always of type {@code STRING}; an alignment is set where Excel does not align like text
  */
 public record ReadCell(int row, int column, int rowSpan, int columnSpan, String text, TabularCellStyle style) {
 
