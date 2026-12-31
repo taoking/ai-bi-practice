@@ -314,9 +314,9 @@ final class SheetCells extends XmlHandler {
             }
             case "inlineStr" -> new Content(shownText.ofText(content.take(), format), null, runs.take());
             case "str" -> new Content(shownText.ofText(content.take(), format), null, null);
-            case "b" -> new Content(shownText.ofText(isTrue(content.take()) ? "TRUE" : "FALSE", format),
+            case "b" -> new Content(shownText.ofBooleanOrError(isTrue(content.take()) ? "TRUE" : "FALSE", format),
                     TabularAlign.CENTER, null);
-            case "e" -> new Content(shownText.ofText(content.take(), format), TabularAlign.CENTER, null);
+            case "e" -> new Content(shownText.ofBooleanOrError(content.take(), format), TabularAlign.CENTER, null);
             default -> throw SheetUnreadableException.corrupted();
         };
         String text = read.text;

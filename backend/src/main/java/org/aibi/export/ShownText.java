@@ -37,8 +37,6 @@ final class ShownText {
 
     /** From January 1, 1900, where serial numbers start, to January 1, 1904. */
     private static final int DAYS_TO_1904 = 1462;
-    /** What POI shows instead of an error; no format can be that long. */
-    private static final String NOT_SHOWN = "#".repeat(255);
 
     private static final String AM_PM = "AM/PM";
     /** Not known to {@code CellFormat}, so it gets the English one between marks. */
@@ -97,22 +95,26 @@ final class ShownText {
         return code == null ? text : FormatCode.parse(code).showText(text);
     }
 
+    /** {@code TRUE}, {@code #N/A} and the like, which are shown as they are, or not at all with {@code ;;;}. */
+    String ofBooleanOrError(String text, String code) {
+        return code == null || FormatCode.parse(code).showsText(text) ? text : "";
+    }
+
     /** @param code format of the cell, {@code null} if there is none with its number */
     Shown ofNumber(double value, String code) {
         if (code == null) {
             return new Shown(general(value), false);
         }
-        FormatCode format = FormatCode.parse(code).forNumbers();
-        if (format.isGeneral()) {
-            return new Shown(general(value), !format.hasNumerals());
-        }
         // POI takes the calendar and time zone for dates from the server; some hours do not exist in a time zone
         LocaleUtil.setUserLocale(Locale.US);
         LocaleUtil.setUserTimeZone(LocaleUtil.TIMEZONE_UTC);
         try {
-            String text = format(value, format);
-            if (text != null && !text.contains(FormatCode.UNKNOWN)) {
-                return new Shown(text.strip(), !format.hasNumerals());
+            FormatCode.Section section = FormatCode.parse(code).forNumber(value);
+            String text = section == null ? null : format(value, section);
+            if (text != null) {
+                // of [<0]-0 the format has the sign itself
+                text = section.hasConditions() && text.startsWith("--") ? text.substring(1) : text;
+                return new Shown(text.strip(), !section.hasNumerals());
             }
         } catch (RuntimeException e) {
             // POI cannot use the format; its message quotes it
@@ -128,29 +130,27 @@ final class ShownText {
     }
 
     /** {@code null} if the value cannot be shown that way. */
-    private String format(double value, FormatCode format) {
-        String code = format.toString();
-        boolean elapsed = format.hasElapsedTime();
-        boolean date = format.isDate();
-        double shown = value;
-        if (elapsed || date) {
-            if (date1904 && date) {
-                shown += DAYS_TO_1904;
-            }
-            // Excel fills the cell with #
-            if (!DateUtil.isValidExcelDate(elapsed ? Math.abs(shown) : shown)) {
-                return null;
-            }
+    private String format(double value, FormatCode.Section section) {
+        double shown = section.dropsSign() ? Math.abs(value) : value;
+        if (section.isEmpty()) {
+            return "";
+        }
+        if (section.isGeneral()) {
+            return general(shown);
+        }
+        String code = section.code();
+        if (section.isDate()) {
+            shown = value + (date1904 ? DAYS_TO_1904 : 0);
+        }
+        // Excel fills the cell with #
+        if ((section.isDate() && (value < 0 || !DateUtil.isValidExcelDate(shown)))
+                || (section.hasElapsedTime() && !DateUtil.isValidExcelDate(Math.abs(shown)))) {
+            return null;
         }
         // DataFormatter takes the calendar from the locale of the server
-        if (date || format.needsCellFormat()) {
+        if (section.isDate() || section.needsCellFormat()) {
             String text = cellFormat(shown, code.replace(CHINESE_AM_PM, MARK + AM_PM + MARK));
-            if (text.startsWith(NOT_SHOWN)) {
-                return null;
-            }
-            text = text.replace(MARK + "AM" + MARK, "上午").replace(MARK + "PM" + MARK, "下午");
-            // of [<0]-0 the format has the sign itself
-            return format.hasCondition() && text.startsWith("--") ? text.substring(1) : text;
+            return text.replace(MARK + "AM" + MARK, "上午").replace(MARK + "PM" + MARK, "下午");
         }
         Matcher engineering = ENGINEERING.matcher(code);
         if (engineering.matches()) {

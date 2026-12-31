@@ -446,6 +446,20 @@ class ExcelReaderStyleTest {
         assertThat(sheet.notices()).containsExactly(notice(Code.NUMBER_FORMATS, 5));
     }
 
+    @Test
+    void theSectionForTextDecoratesOnlyText() {
+        String cells = "";
+        for (int style = 1; style <= 3; style++) {
+            cells += "<row><c s=\"S\" t=\"b\"><v>1</v></c><c s=\"S\" t=\"b\"><v>0</v></c><c s=\"S\" t=\"e\"><v>#N/A</v></c><c s=\"S\" t=\"str\"><v>a</v></c></row>"
+                    .replace("S", String.valueOf(style));
+        }
+        ReadSheet sheet = read(ofRows(cells).part(XlsxFile.STYLES, formats("0;0;0;\"label: \"@", "@@", ";;;")));
+
+        assertThat(texts(sheet)).containsExactly("1,1=TRUE", "1,2=FALSE", "1,3=#N/A", "1,4=label: a",
+                "2,1=TRUE", "2,2=FALSE", "2,3=#N/A", "2,4=aa");
+        assertThat(sheet.notices()).isEmpty();
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {"e", "e\"年\"", "ggge\"年\"", "G/通用格式\"元\"", "[$-411]ggge\"年\"m\"月\""})
     void lettersThatAreNotKnownAreReported(String format) {
@@ -460,15 +474,16 @@ class ExcelReaderStyleTest {
     @ValueSource(strings = {"date1904=\"1\"", "date1904=\"true\""})
     void datesCanCountFrom1904(String attribute) {
         XlsxFile file = ofRows("<row>" + number("A1", 1, "44712") + "<c r=\"B1\" s=\"1\" t=\"d\"><v>2026-06-01</v></c>"
-                + "<c r=\"C1\" s=\"2\" t=\"d\"><v>2026-06-01T09:30:00</v></c></row>")
-                .part(XlsxFile.STYLES, formats("yyyy-mm-dd", "yyyy-mm-dd h:mm"));
+                + "<c r=\"C1\" s=\"2\" t=\"d\"><v>2026-06-01T09:30:00</v></c>"
+                + number("D1", 3, "1") + "</row>")
+                .part(XlsxFile.STYLES, formats("yyyy-mm-dd", "yyyy-mm-dd h:mm", "0;yyyy"));
         String workbook = "<workbook xmlns=\"" + XlsxFile.MAIN + "\" xmlns:r=\"" + XlsxFile.RELATIONSHIPS + "\"><workbookPr "
                 + "%s/><sheets><sheet name=\"a\" r:id=\"rId1\"/></sheets></workbook>";
 
         assertThat(texts(read(file.part(XlsxFile.WORKBOOK, workbook.formatted(attribute)))))
-                .containsExactly("1,1=2026-06-01", "1,2=2026-06-01", "1,3=2026-06-01 9:30");
+                .containsExactly("1,1=2026-06-01", "1,2=2026-06-01", "1,3=2026-06-01 9:30", "1,4=1");
         assertThat(texts(read(file.part(XlsxFile.WORKBOOK, workbook.formatted("date1904=\"0\"")))))
-                .containsExactly("1,1=2022-05-31", "1,2=2026-06-01", "1,3=2026-06-01 9:30");
+                .containsExactly("1,1=2022-05-31", "1,2=2026-06-01", "1,3=2026-06-01 9:30", "1,4=1");
     }
 
     @ParameterizedTest

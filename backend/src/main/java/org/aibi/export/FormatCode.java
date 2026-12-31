@@ -2,7 +2,7 @@ package org.aibi.export;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -15,17 +15,19 @@ final class FormatCode {
     private static final String GENERAL = "General";
     private static final String DIGITS = "0#?";
 
-    private static final Pattern COLOR_OR_LANGUAGE = Pattern.compile("\\[([a-z]+|color ?\\d+|\\$-.*)]",
+    private static final Pattern COLOR_OR_LANGUAGE = Pattern.compile("\\[([a-z]+|color ?\\d+|dbnum\\d*|\\$-.*)]",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern ELAPSED_TIME = Pattern.compile("\\[(h+|m+|s+)]", Pattern.CASE_INSENSITIVE);
     private static final Pattern LANGUAGE = Pattern.compile("\\[\\$-.*]");
-    private static final Pattern CONDITION = Pattern.compile("\\[[<>=].*");
+    /** Chinese or Japanese numerals, which are not supported. */
+    private static final Pattern NUMERALS = Pattern.compile("\\[dbnum.*", Pattern.CASE_INSENSITIVE);
+    private static final Pattern CONDITION = Pattern.compile("\\[(<=|>=|<>|<|>|=) *([-+]?[0-9.]+(?:E[-+]?[0-9]+)?) *]",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern ANY_CONDITION = Pattern.compile("\\[[<>=].*");
 
     /** Every letter that means something in a section for numbers. POI knows an exponent only with a capital. */
     private static final Pattern KNOWN_LETTERS = Pattern.compile("(?i:General|AM/PM|A/P|[ymdhs])|E[+-](?=[0#?])");
     private static final Pattern LETTER = Pattern.compile("[A-Za-z]");
-    /** Shown with a number by a section that has other letters, which are not quoted. */
-    static final String UNKNOWN = "\uE001";
 
     private enum Kind {
         /** Shown as it is, was quoted or escaped. */
@@ -50,20 +52,31 @@ final class FormatCode {
         }
     }
 
-    private final List<List<Token>> sections;
-    /** With Chinese or Japanese numerals, which are not supported. */
-    private final boolean hasNumerals;
+    /**
+     * The one section that shows a number, written so that POI shows it like Excel.
+     *
+     * @param code         without its condition
+     * @param isEmpty      whether it shows nothing
+     * @param dropsSign    whether a negative number is shown without its sign, which the section has if needed
+     * @param hasConditions whether any section has one, e.g. {@code [<0]}; then the sign can be in the section, too
+     * @param hasNumerals  whether it asks for other numerals than these
+     */
+    record Section(String code, boolean isEmpty, boolean isGeneral, boolean isDate, boolean hasElapsedTime,
+            boolean needsCellFormat, boolean dropsSign, boolean hasConditions, boolean hasNumerals) {
+    }
 
-    private FormatCode(List<List<Token>> sections, boolean hasNumerals) {
+    private static final List<Token> GENERAL_SECTION = List.of(new Token(Kind.CHARACTER, GENERAL));
+
+    private final List<List<Token>> sections;
+
+    private FormatCode(List<List<Token>> sections) {
         this.sections = sections;
-        this.hasNumerals = hasNumerals;
     }
 
     static FormatCode parse(String code) {
         List<List<Token>> sections = new ArrayList<>();
         List<Token> section = new ArrayList<>();
         sections.add(section);
-        boolean numerals = false;
         int end;
         for (int i = 0; i < code.length(); i = end) {
             char c = code.charAt(i);
@@ -83,19 +96,13 @@ final class FormatCode {
                 // another way to escape, which POI only knows in part
                 case '!' -> section.add(new Token(Kind.LITERAL, "\\" + source.substring(1)));
                 case '_' -> section.add(new Token(Kind.SPACE, source));
-                case '[' -> {
-                    if (source.toLowerCase(Locale.ROOT).startsWith("[dbnum")) {
-                        numerals = true;
-                    } else {
-                        section.add(new Token(Kind.BRACKET, source));
-                    }
-                }
+                case '[' -> section.add(new Token(Kind.BRACKET, source));
                 // fills the width of the column, which text does not have
                 case '*' -> { }
                 default -> section.add(new Token(Kind.CHARACTER, source));
             }
         }
-        return new FormatCode(sections, numerals);
+        return new FormatCode(sections);
     }
 
     private static int lengthTo(char last, String code, int start) {
@@ -123,44 +130,95 @@ final class FormatCode {
         return shown.toString();
     }
 
+    /** Whether the section for text shows something, as opposed to {@code ;;;}. */
+    boolean showsText(String text) {
+        return !showText(text).isEmpty();
+    }
+
     private static boolean hasTextPlaceholder(List<Token> section) {
         return section.stream().anyMatch(token -> token.isOneOf("@"));
     }
 
     // ---- numbers ----------------------------------------------------------------------------------
 
-    /** The sections for numbers, written so that POI shows them like Excel. */
-    FormatCode forNumbers() {
-        List<List<Token>> kept = new ArrayList<>(sections);
-        // with fewer than four sections the last one is for text if it has a place for it
-        if (kept.size() < 4 && hasTextPlaceholder(kept.getLast())) {
-            kept.removeLast();
-        }
-        return new FormatCode(kept.stream().map(FormatCode::withEnglishWeekdays).map(FormatCode::withoutLanguage)
-                .map(FormatCode::withUnknownMarked).toList(), hasNumerals);
-    }
-
-    /** Names are always English, and POI does not know all of these, e.g. {@code [$-x-sysdate]}. */
-    private static List<Token> withoutLanguage(List<Token> section) {
-        List<Token> others = section.stream().filter(token -> !token.matches(LANGUAGE)).toList();
-        // a section with only a language is not an empty one, which shows nothing
-        return others.isEmpty() && !section.isEmpty() ? List.of(new Token(Kind.CHARACTER, GENERAL)) : others;
-    }
-
     /**
-     * POI shows letters it does not know in place of the number, e.g. {@code e}, a year in Excel. Only this section
-     * is marked, as others can be fine: {@code 0.0;-0.0;none}.
+     * Chosen by the number as it is stored; {@code null} if no section is for it, where Excel shows {@code #}, or if
+     * the section cannot be followed.
      */
-    private static List<Token> withUnknownMarked(List<Token> section) {
+    Section forNumber(double value) {
+        List<List<Token>> all = new ArrayList<>(sections);
+        // with fewer than four sections the last one is for text if it has a place for it
+        if (all.size() < 4 && hasTextPlaceholder(all.getLast())) {
+            all.removeLast();
+        }
+        if (all.isEmpty() || (all.size() == 1 && all.getFirst().isEmpty())) {
+            return read(GENERAL_SECTION, false, false);
+        }
+        boolean conditions = all.stream().anyMatch(FormatCode::hasCondition);
+        List<Token> first = all.getFirst();
+        if (all.size() == 1) {
+            return read(isFor(first, value, true) ? first : GENERAL_SECTION, false, conditions);
+        }
+        List<Token> second = all.get(1);
+        boolean hasThird = all.size() > 2;
+        if (isFor(first, value, hasThird ? value > 0 : value >= 0)) {
+            return read(first, false, conditions);
+        }
+        if (isFor(second, value, !hasThird || value < 0)) {
+            // it is for all negative numbers, and only for them
+            return read(second, value < 0 && !hasCondition(second) && (hasThird || !hasCondition(first)), conditions);
+        }
+        return hasThird ? read(all.get(2), false, conditions) : null;
+    }
+
+    /** @param otherwise for a section without a condition */
+    private static boolean isFor(List<Token> section, double value, boolean otherwise) {
+        for (Token token : section) {
+            if (token.matches(ANY_CONDITION)) {
+                Matcher condition = CONDITION.matcher(token.source);
+                if (!condition.matches()) {
+                    throw new IllegalArgumentException("condition");
+                }
+                double limit = Double.parseDouble(condition.group(2));
+                return switch (condition.group(1)) {
+                    case "<" -> value < limit;
+                    case "<=" -> value <= limit;
+                    case ">" -> value > limit;
+                    case ">=" -> value >= limit;
+                    case "=" -> value == limit;
+                    default -> value != limit;
+                };
+            }
+        }
+        return otherwise;
+    }
+
+    private static boolean hasCondition(List<Token> section) {
+        return section.stream().anyMatch(token -> token.matches(ANY_CONDITION));
+    }
+
+    private static Section read(List<Token> source, boolean dropsSign, boolean hasConditions) {
+        // names are always English, and POI does not know all languages, e.g. [$-x-sysdate]
+        List<Token> section = withEnglishWeekdays(source.stream().filter(token -> !token.matches(LANGUAGE)
+                && !token.matches(NUMERALS) && !token.matches(ANY_CONDITION)).toList());
+        if (section.isEmpty() && !source.isEmpty()) {
+            section = GENERAL_SECTION;
+        }
+        if (hasUnknownLetters(section)) {
+            return null;
+        }
+        boolean elapsed = section.stream().anyMatch(token -> token.matches(ELAPSED_TIME));
+        return new Section(section.stream().map(Token::source).collect(Collectors.joining()), section.isEmpty(),
+                isGeneral(section), !elapsed && isDate(section), elapsed, elapsed || needsCellFormat(section), dropsSign,
+                hasConditions, source.stream().anyMatch(token -> token.matches(NUMERALS)));
+    }
+
+    /** POI shows letters it does not know in place of the number, e.g. {@code e}, a year in Excel. */
+    private static boolean hasUnknownLetters(List<Token> section) {
         // the quote keeps letters apart that are not next to each other
         String unquoted = section.stream().map(token -> token.kind == Kind.CHARACTER ? token.source : "\"")
                 .collect(Collectors.joining());
-        if (!LETTER.matcher(KNOWN_LETTERS.matcher(unquoted).replaceAll("\"")).find()) {
-            return section;
-        }
-        List<Token> marked = new ArrayList<>(section);
-        marked.add(new Token(Kind.LITERAL, "\"" + UNKNOWN + "\""));
-        return marked;
+        return LETTER.matcher(KNOWN_LETTERS.matcher(unquoted).replaceAll("\"")).find();
     }
 
     /** {@code aaa} and {@code aaaa} are the days of the week in Chinese; names are always English (contract). */
@@ -179,15 +237,6 @@ final class FormatCode {
         return changed;
     }
 
-    boolean hasNumerals() {
-        return hasNumerals;
-    }
-
-    boolean isGeneral() {
-        return sections.isEmpty()
-                || (sections.size() == 1 && (sections.getFirst().isEmpty() || isGeneral(sections.getFirst())));
-    }
-
     /** Also with only a color or language. */
     private static boolean isGeneral(List<Token> section) {
         String code = section.stream().filter(token -> !token.matches(COLOR_OR_LANGUAGE) || token.matches(ELAPSED_TIME))
@@ -195,12 +244,7 @@ final class FormatCode {
         return code.equalsIgnoreCase(GENERAL) || (code.isEmpty() && !section.isEmpty());
     }
 
-    /** Whether a section shows a date or time of day; POI's {@code DateUtil.isADateFormat} misses some. */
-    boolean isDate() {
-        return !hasElapsedTime() && sections.stream().anyMatch(FormatCode::isDate);
-    }
-
-    /** With letters for parts of a date, and no digits other than the fractions in {@code ss.000}. */
+    /** POI's {@code DateUtil.isADateFormat} misses some. With letters for parts of a date, and no digits other than the fractions in {@code ss.000}. */
     private static boolean isDate(List<Token> section) {
         if (section.stream().noneMatch(token -> token.isOneOf("yYmMdDhHsS"))) {
             return false;
@@ -221,28 +265,13 @@ final class FormatCode {
         return true;
     }
 
-    /** Whether sections are for values of some size, e.g. {@code [>=10000]}, and not for their sign. */
-    boolean hasCondition() {
-        return sections.stream().flatMap(List::stream).anyMatch(token -> token.matches(CONDITION));
-    }
-
-    /** Hours, minutes or seconds that go on counting, e.g. {@code [h]:mm}. */
-    boolean hasElapsedTime() {
-        return sections.stream().flatMap(List::stream).anyMatch(token -> token.matches(ELAPSED_TIME));
-    }
-
     /**
      * Whether POI's {@code CellFormat} is needed for a number. Its {@code DataFormatter} uses Java's formats, which only know
      * numbers with text before and after, and one way to show digits; {@code CellFormat} on the other hand rounds
      * exponents and simple fractions wrongly.
      */
-    boolean needsCellFormat() {
-        if (sections.size() > 1) {
-            return sections.size() > 2 || sections.stream().noneMatch(FormatCode::hasExponent);
-        }
-        List<Token> section = sections.getFirst();
-        return section.isEmpty() || hasElapsedTime() || hasCondition()
-                || (hasDigits(section) && !hasExponent(section) && hasDigitsOutOfOrder(section));
+    private static boolean needsCellFormat(List<Token> section) {
+        return hasDigits(section) && !hasExponent(section) && hasDigitsOutOfOrder(section);
     }
 
     private static boolean hasDigits(List<Token> section) {
@@ -270,7 +299,9 @@ final class FormatCode {
         }
         List<Token> digits = section.subList(first, last + 1);
         if (digits.stream().anyMatch(token -> token.isOneOf("/"))) {
-            return digits.stream().anyMatch(token -> !token.isOneOf("#?/ 123456789"));
+            // DataFormatter leaves out what is around a fraction, even a minus sign
+            return section.stream().filter(token -> !token.matches(COLOR_OR_LANGUAGE) && token.kind != Kind.SPACE)
+                    .anyMatch(token -> !token.isOneOf("#?/ 0123456789")) || digits.stream().anyMatch(token -> !token.isOneOf("#?/ 123456789"));
         }
         boolean zero = false;
         boolean fraction = false;
@@ -286,11 +317,5 @@ final class FormatCode {
         }
         // a zero is not shown at all without a 0; a comma at the end divides by 1000
         return !zero || (last + 1 < section.size() && section.get(last + 1).isOneOf(","));
-    }
-
-    @Override
-    public String toString() {
-        return sections.stream().map(section -> section.stream().map(Token::source).collect(Collectors.joining()))
-                .collect(Collectors.joining(";"));
     }
 }

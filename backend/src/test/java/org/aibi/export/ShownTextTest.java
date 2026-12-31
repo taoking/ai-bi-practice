@@ -100,6 +100,19 @@ class ShownTextTest {
                 Arguments.of("0!e", 7, "7e"),
                 Arguments.of("0_e", 7, "7"),
                 Arguments.of("\"e\"0\"kg\"", 7, "e7kg"),
+                // the same in any section
+                Arguments.of("General;[Red]-General", 46174.395833333336, "46174.39583"),
+                Arguments.of("General;[Red]-General", -46174.395833333336, "-46174.39583"),
+                Arguments.of("0;0.00E+00", -1234.5678, "1.23E+03"),
+                Arguments.of("0.00E+00;(0.0)", -1234.5678, "(1234.6)"),
+                Arguments.of("[>=100][Red]0.0;0", 150, "150.0"),
+                Arguments.of("# ?/?;-# ?/?", -1.5, "-1 1/2"),
+                Arguments.of("\"x\"# ?/?\"kg\"", 1.5, "x1 1/2kg"),
+                // the condition counts, not the sign
+                Arguments.of("[<-5]0.0;-0;0", -10, "-10.0"),
+                Arguments.of("[>=100]0.0;-0", -1, "-1"),
+                Arguments.of("0;[<0]-0", -5, "-5"),
+                Arguments.of("[Red];(0)", 46174.395833333336, "46174.39583"),
                 // other sections do not matter
                 Arguments.of("0.0;-0.0;none", 7, "7.0"),
                 Arguments.of("[>5]0;none", 7, "7"),
@@ -138,6 +151,7 @@ class ShownTextTest {
             "\\e\\-yyyy | e-2026",
             "yyyy\" year\" | 2026 year",
             "h:mm AM/PM | 9:30 AM",
+            "h:mm A/P | 9:30 A",
             "[$-804]AM/PM h:mm | AM 9:30",
             "上午/下午h\"时\"mm\"分\" | 上午9时30分",
             "mm:ss.0 | 30:15.0",
@@ -168,6 +182,52 @@ class ShownTextTest {
         assertThat(since1904.ofNumber(1.5, "0.0").text()).isEqualTo("1.5");
     }
 
+    /** The section is chosen by the number in the file; only if it shows a date are the days counted from another year. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            // number, date
+            "0;yyyy | 1 | 1 | 1 | true",
+            "0;yyyy | -5 | -5 | -5 | false",
+            "0.0;-0.0;h:mm | 1.5 | 1.5 | 1.5 | true",
+            "0.0;-0.0;h:mm | -1.5 | -1.5 | -1.5 | true",
+            "0.0;-0.0;h:mm | 0 | 0:00 | 0:00 | true",
+            // date, number
+            "yyyy-mm-dd;0 | 46174 | 2026-06-01 | 2030-06-02 | true",
+            "yyyy-mm-dd;0 | -5 | 5 | 5 | true",
+            "yyyy-mm-dd;(0);\"-\" | -5 | (5) | (5) | true",
+            "yyyy-mm-dd;(0);\"-\" | 0 | - | - | true",
+            "yyyy-mm-dd | -5 | -5 | -5 | false",
+            // conditions, for which 1462 days would make a difference
+            "[<1]h:mm;0 | 0.5 | 12:00 | 12:00 | true",
+            "[<1]h:mm;0 | 1 | 1 | 1 | true",
+            "[>1000]0;yyyy-mm-dd | 1001 | 1001 | 1001 | true",
+            "[>1000]0;yyyy-mm-dd | 1000 | 1902-09-26 | 1906-09-27 | true",
+            "[<0]0;[>1000]0;yyyy | 1000 | 1902 | 1906 | true",
+            // numbers that are too large or small for dates
+            "0;yyyy | 3000000 | 3000000 | 3000000 | true",
+            "0;[h]:mm | 3000000 | 3000000 | 3000000 | true",
+            "yyyy;0 | 3000000 | 3000000 | 3000000 | false",
+            "[h]:mm;0 | 1.5 | 36:00 | 36:00 | true",
+            "[h]:mm;yyyy | -1.5 | -1.5 | -1.5 | false",
+            // what cannot be followed in another section
+            "0;[DBNum1]0 | 5 | 5 | 5 | true",
+            "0;[DBNum1]0 | -5 | 5 | 5 | false",
+            "General;[DBNum1]General | 5 | 5 | 5 | true"})
+    void onlyTheSectionForTheNumberCounts(String format, double value, String since1900, String since1904, boolean isKnown) {
+        assertThat(new ShownText(false).ofNumber(value, format)).isEqualTo(new Shown(since1900, isKnown));
+        assertThat(new ShownText(true).ofNumber(value, format)).isEqualTo(new Shown(since1904, isKnown));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"General | TRUE", "@ | TRUE", "0;0;0;\"label: \"@ | TRUE", "0;0;0;\"text\" | TRUE",
+            "@@ | TRUE", "0;;;[Red]General | TRUE", "0 | TRUE", ";;; | ''", "0;0;0; | ''", ";;;_(* [Blue] | ''"})
+    void booleansAndErrorsAreShownAsTheyAreOrNotAtAll(String format, String expected) {
+        ShownText shownText = new ShownText(false);
+        assertThat(shownText.ofBooleanOrError("TRUE", format)).isEqualTo(expected);
+        assertThat(shownText.ofBooleanOrError("#N/A", format)).isEqualTo(expected.replace("TRUE", "#N/A"));
+        assertThat(shownText.ofBooleanOrError("TRUE", null)).isEqualTo("TRUE");
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             // not a format of Excel
@@ -184,6 +244,9 @@ class ShownTextTest {
             "e\"年\" | 46174.5 | 46174.5",
             "e\"年\"m\"月\" | 46174.5 | 46174.5",
             "e-mm-dd | 46174.5 | 46174.5",
+            "E | 46174.5 | 46174.5",
+            "0 E | 46174.5 | 46174.5",
+            "Gen\"x\"eral | 46174.5 | 46174.5",
             "ggge\"年\" | 46174.5 | 46174.5",
             "G/通用格式 | 46174.5 | 46174.5",
             "G/通用格式\"元\" | 46174.5 | 46174.5",
