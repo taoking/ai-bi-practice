@@ -99,11 +99,12 @@ export function canSplit(template: ReportTemplate, range: GridRange): boolean {
   return mergedCells(template).some((c) => intersects(cellRange(c), range))
 }
 
-/** Cells of the range with something in them: a cell with an empty text has nothing to lose. */
+/** Cells of the range with something in them: a cell with an empty text and no conditions has nothing to lose. */
 export function filledCells(template: ReportTemplate, range: GridRange): ReportCell[] {
   // The `text` of one with parameters is empty, too.
   return cellsIn(template, range).filter(
-    ({ content }) => content.type !== 'TEXT' || content.text !== '' || textPartsOf(content).length > 0,
+    ({ content, conditions }) =>
+      content.type !== 'TEXT' || content.text !== '' || textPartsOf(content).length > 0 || Boolean(conditions?.length),
   )
 }
 

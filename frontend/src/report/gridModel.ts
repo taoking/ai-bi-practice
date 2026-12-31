@@ -140,6 +140,7 @@ export function sortCellsByPosition(cells: readonly ReportCell[]): ReportCell[] 
  * Produces a canonical template copy ready for saving: cells sorted by row then column, widths by column,
  * and nothing after Sprint 1 that says no more than leaving it out (openapi.yaml `ReportTemplate`): empty
  * `parameters`, `links`, `parts`, `columnWidths`, `page` and `style`, `upParent` and header rows AUTO, spans of 1, number format AUTO.
+ * Empty `conditions` and `values` of a condition are left out as well.
  * `links` are in the order of their `cellId`, as the backend stores them.
  */
 export function canonicalizeTemplate(template: ReportTemplate): ReportTemplate {
@@ -159,6 +160,8 @@ export function canonicalizeTemplate(template: ReportTemplate): ReportTemplate {
     if (cell.columnSpan === 1) delete cell.columnSpan
     if (cell.style?.numberFormat?.type === 'AUTO') delete cell.style.numberFormat
     if (cell.style && Object.keys(cell.style).length === 0) delete cell.style
+    if (cell.conditions?.length === 0) delete cell.conditions
+    for (const condition of cell.conditions ?? []) if (condition.values?.length === 0) delete condition.values
   }
   return cloned
 }
@@ -432,7 +435,7 @@ export function toTextCell(cell: ReportCell, content: ReportTextContent): Report
 /**
  * Sets or clears a `TEXT` cell at `coord`:
  * - Empty text on an empty coordinate: no-op.
- * - Empty text on an existing cell: `clearCell`.
+ * - Empty text on an existing cell: `clearCell`; one with conditional formats stays, with an empty text (#671).
  * - A `TEXT` cell with `parts`: refused, plain text would drop them.
  * - Non-empty text on an existing `TEXT` cell: updates `text`, everything else stays.
  * - Non-empty text on an empty coordinate: allocates a new stable `cell.id` and creates a `TEXT` cell.
@@ -457,7 +460,7 @@ export function setTextCell(
     if (!existing) {
       return { template, selection: coord, resetParents: [] }
     }
-    return clearCell(template, coord)
+    if (!existing.conditions?.length) return clearCell(template, coord)
   }
 
   const next = cloneTemplate(template)

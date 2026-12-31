@@ -6,10 +6,12 @@
 // `upParent`, `rowSpan`, `columnSpan`, `style` and expanding `RIGHT` (#567). Sprint 3: several sources and their
 // `links` (#592), `FORMULA` cells (#593). A function this version does not know does not mean read-only: the text of a
 // formula is kept as it is unless it is edited. Sprint 4: `page` (#611); fonts, fill and borders (#612).
+// Sprint 6: `conditions` (#671).
 import type {
   Aggregation,
   FilterOperator,
   ReportCell,
+  ReportConditionOperator,
   ReportDateOffset,
   ReportNumberFormatType,
   ReportParameterType,
@@ -19,6 +21,7 @@ import type {
   TimeGrain,
 } from '../api/types'
 import { isUnsafeInteger } from '../utils/exactNumber'
+import { MAX_CELL_CONDITIONS } from './conditionLimits'
 import {
   MARGIN_SIDES,
   MAX_HEADER_ROW_NUMBER,
@@ -65,8 +68,11 @@ const CELL_KEYS = new Set([
   'leftParent',
   'upParent',
   'style',
+  'conditions',
   'content',
 ])
+const CONDITION_KEYS = new Set(['operator', 'values', 'style'])
+const CONDITION_STYLE_KEYS = new Set(['color', 'backgroundColor', 'bold'])
 const STYLE_KEYS = new Set(['numberFormat', 'align', 'bold', 'italic', 'fontSize', 'color', 'backgroundColor', 'borders'])
 const BORDER_KEYS = new Set(['style', 'color'])
 const BORDER_SIDE_KEYS = new Set<string>(BORDER_SIDES)
@@ -132,6 +138,20 @@ const SUPPORTED_FILTER_OPERATORS: ReadonlySet<string> = new Set<FilterOperator>(
   'CONTAINS',
   'IS_NULL',
   'IS_NOT_NULL',
+])
+
+const SUPPORTED_CONDITION_OPERATORS: ReadonlySet<unknown> = new Set<ReportConditionOperator>([
+  'GT',
+  'GTE',
+  'LT',
+  'LTE',
+  'EQ',
+  'NE',
+  'BETWEEN',
+  'CONTAINS',
+  'NOT_CONTAINS',
+  'IS_EMPTY',
+  'IS_NOT_EMPTY',
 ])
 
 export interface TemplateCompatibilityResult {
@@ -465,6 +485,42 @@ function inspectStyle(raw: unknown, scope: string, reasons: string[]): void {
   }
 }
 
+function inspectConditions(raw: unknown, scope: string, reasons: string[]): void {
+  if (!Array.isArray(raw)) {
+    reasons.push(`${scope}的条件格式结构无法识别`)
+    return
+  }
+  if (raw.length > MAX_CELL_CONDITIONS) {
+    reasons.push(`${scope}包含 ${raw.length} 条条件格式（当前版本最多支持 ${MAX_CELL_CONDITIONS} 条）`)
+  }
+  raw.forEach((condition: unknown, i) => inspectCondition(condition, `${scope}的条件 #${i + 1}`, reasons))
+}
+
+function inspectCondition(raw: unknown, scope: string, reasons: string[]): void {
+  if (!isPlainObject(raw) || !isPlainObject(raw.style)) {
+    reasons.push(`${scope}结构无法识别`)
+    return
+  }
+  collectUnknownKeys(raw, CONDITION_KEYS, scope, reasons)
+  if (!SUPPORTED_CONDITION_OPERATORS.has(raw.operator)) {
+    reasons.push(`${scope}包含不支持的比较方式：${String(raw.operator)}`)
+  }
+  if (raw.values !== undefined) {
+    if (!Array.isArray(raw.values) || raw.values.some((v) => typeof v !== 'string' && !Number.isFinite(v))) {
+      reasons.push(`${scope}包含不支持的条件值写法`)
+    } else {
+      inspectNumbers(raw.values, scope, reasons)
+    }
+  }
+  const { style } = raw
+  collectUnknownKeys(style, CONDITION_STYLE_KEYS, `${scope}的效果`, reasons)
+  if (style.color !== undefined && !isReportColor(style.color)) reasons.push(`${scope}的字色无法识别`)
+  if (style.backgroundColor !== undefined && !isReportColor(style.backgroundColor)) {
+    reasons.push(`${scope}的底色无法识别`)
+  }
+  if (style.bold !== undefined && style.bold !== true) reasons.push(`${scope}的加粗设置无法识别`)
+}
+
 function inspectContent(raw: unknown, scope: string, reasons: string[]): void {
   if (!isPlainObject(raw)) {
     reasons.push(`${scope}的内容结构无法识别`)
@@ -542,6 +598,7 @@ function inspectCell(raw: unknown, index: number, reasons: string[]): void {
   if (raw.leftParent !== undefined) inspectParent(raw.leftParent, '左父格', scope, reasons)
   if (raw.upParent !== undefined) inspectParent(raw.upParent, '上父格', scope, reasons)
   if (raw.style !== undefined) inspectStyle(raw.style, scope, reasons)
+  if (raw.conditions !== undefined) inspectConditions(raw.conditions, scope, reasons)
   inspectContent(raw.content, scope, reasons)
 }
 

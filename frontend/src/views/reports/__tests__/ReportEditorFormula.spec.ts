@@ -41,14 +41,9 @@ const samples = import.meta.glob<Sample>('../../../../../docs/03-设计/report-s
   eager: true,
   import: 'default',
 })
-/**
- * TODO(#671): conditional formats are read-only until the designer can edit them. Then drop this filter and the tests
- * in `samples with conditional formats` below, which fail as soon as it can.
- */
-const hasConditions = (s: Sample) => s.requires?.includes('CONDITION') === true
 const formulaSamples = (kind: 'valid' | 'invalid') =>
   Object.entries(samples)
-    .filter(([path, s]) => path.includes(`/${kind}/`) && s.requires?.includes('FORMULA') && !hasConditions(s))
+    .filter(([path, s]) => path.includes(`/${kind}/`) && s.requires?.includes('FORMULA'))
     .map(([path]) => path.split('/').pop()!.replace('.json', ''))
 const sample = (name: string): Sample =>
   structuredClone(Object.entries(samples).find(([path]) => path.endsWith(`/${name}.json`))![1])
@@ -191,37 +186,6 @@ describe('the samples with formulas', () => {
       await click(test)
       expect(selected().split(':')[0]).toBe(cellLabel(cell.row, cell.column))
     }
-  })
-})
-
-describe('samples with conditional formats: read-only until #671', () => {
-  const names = Object.entries(samples)
-    .filter(([path, s]) => path.includes('/valid/') && hasConditions(s))
-    .map(([path]) => path.split('/').pop()!.replace('.json', ''))
-
-  it('there are some', () => {
-    expect(names).toContain('condition-formula')
-  })
-
-  it.each(names)('%s: says why, and nothing can be changed or saved', async (name) => {
-    const { template } = sample(name)
-    const cell = template.cells.find((c) => c.conditions)!
-    await open(template)
-    const notice = wrapper.get('[data-test="unsupported-template-notice"]')
-    expect(notice.text()).toContain('只读模式')
-    expect(notice.text()).toContain('未识别字段：conditions')
-    expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.get('input[data-test="report-name-input"]').attributes('disabled')).toBeDefined()
-
-    const place = cellLabel(cell.row, cell.column)
-    const before = cellText(place)
-    await clickCell(place)
-    await wrapper.get('[data-test="grid-table-container"]').trigger('keydown', { key: 'Delete' })
-    await click('save')
-    expect(cellText(place)).toBe(before)
-    expect(isDirty()).toBe(false)
-    expect(api.updateReport).not.toHaveBeenCalled()
-    expect(api.createReport).not.toHaveBeenCalled()
   })
 })
 

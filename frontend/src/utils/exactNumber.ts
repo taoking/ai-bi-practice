@@ -15,6 +15,14 @@ function canonicalDecimal(raw: string): string | null {
   return `${m[1] === '-' ? '-' : ''}${significant}e${exponent}`
 }
 
+/** Significant digits and decimal places of a number, both without zeros at the end; `null`: not a number. */
+export function decimalShape(raw: string): { digits: number; decimals: number } | null {
+  const canonical = canonicalDecimal(raw)
+  if (canonical === null) return null
+  const [digits, exponent = '0'] = canonical.replace(/^-/, '').split('e')
+  return { digits: digits.length, decimals: Math.max(0, -Number(exponent)) }
+}
+
 export function isNumericLiteral(raw: string): boolean {
   return canonicalDecimal(raw) !== null
 }
