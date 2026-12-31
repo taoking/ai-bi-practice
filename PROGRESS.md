@@ -3,7 +3,7 @@
 新会话接手：在本目录启动，先读本文件和 [CLAUDE.md](CLAUDE.md)，再 `gh issue list` / `gh pr list` 看看板。
 
 ## 当前状态
-- 阶段：**F 变更与演进 · v1.4.0 已发布，下一个版本 v2.0（单元格级报表），Sprint 1～5 G3 ✅，Sprint 6（条件格式、Excel 表样、报表查看 SQL、手册和升级验证）进行中，第 1 批已完成**（共 6 个 Sprint）。
+- 阶段：**F 变更与演进 · v1.4.0 已发布，下一个版本 v2.0（单元格级报表），Sprint 1～5 G3 ✅，Sprint 6（条件格式、Excel 表样、报表查看 SQL、手册和升级验证）进行中，第 1、2 批已完成**（共 6 个 Sprint）。
 - **v1.4.0 于 2026-12-25 发布**（提交 `23e62dd`，tag + [GitHub Release](https://github.com/taoking/ai-bi-practice/releases/tag/v1.4.0)，不推镜像）：数据源使用授权（[CR-007](docs/06-变更/CR-007-资源级授权.md)），14 张子单、13.5 当量。#478、#524 和 Milestone `v1.4` 已关闭。内容见 [CHANGELOG](CHANGELOG.md)，过程、代做的决策和发布验证见 [v1.4 Sprint 1](docs/05-迭代/v1.4-Sprint-1.md)。
 - **产品负责人 2026-12-24 授权**：四项待定都按推荐，其余由统筹者全权决定，可以新开 Sprint；收尾时列出代做的决策和还要产品负责人决定的事项，见下面。
 - **演示环境**：本机 `aibi`（`http://localhost:18100`）2026-12-25 升到 v1.4.0，73 组取数结果前后一致，两个演示数据源保持“所有编辑者可用”；现在停着（2026-12-27 起），在仓库根执行 `docker compose start` 启动。备份在仓库外的 `../backups/`（`aibi-20261225-pre-v1.4.0/`、`aibi-20261224-pre-v1.3.0/`、`aibi-20261223-pre-v1.2.0/`、`aibi-20261222-pre-v1.1.0/`，含 `.env`）。演示用户的密码在本机 `.env` 的 `DEMO_USER_PASSWORD`；演示数据由 `scripts/seed_demo.py` 建立，见[用户手册](docs/08-用户手册.md) §10。
@@ -24,8 +24,13 @@
 1. **v2.0 Sprint 6**（条件格式、上传 Excel 表样、报表查看 SQL、手册和升级验证，[迭代计划](docs/05-迭代/v2.0-Sprint-6.md)，Milestone `v2.0`，15 张 / 15.0 当量，起点 `1362517`）。产品负责人 2026-12-29 同意本 Sprint 加量、延长期限，不拆 Sprint 7；返工超出时继续延长，不砍功能。**全部 6 个 Sprint 完成前不从 main 发版**。
    - 2026-12-29 [Sprint 5](docs/05-迭代/v2.0-Sprint-5.md) G3 由统筹者按授权通过。13 张子单和 #664 全合并，整体评审和收口复审都没有必须项，全量 E2E 346 通过、0 失败、1 跳过，演示路径走过一遍。代做的 8 项决定见 §5.4。
    - **接手从这里开始**：
-     - 第 1 批（R-53，#669，PR #684）已完成：契约、`common` 的全部改动、三个接口的占位、生成类型。主分支 CI 52531345168（`e2a094a`）全绿；PR #684 合并后要对 `main` 手动跑一次批末 CI。
-     1. 下一批是第 2 批，两条线并行：R-54（#670，`report`）→ R-56（#672，`query`）；R-59a（#675，`export`）→ R-59b（#676，`export`）。上游交代都在各 issue 的评论里。
+     - 第 1 批（R-53，#669，PR #684）2026-12-30 已合并（`af38cc5`）：契约、`common` 的全部改动、三个接口的占位、生成类型。批末 CI 52602898519 全绿。
+     - 第 2 批已完成：R-54（#670，PR #685，`4e98a78`）、R-56（#672，PR #687，`2b84ae0`）、R-59a（#675，PR #686，`6eee566`）、R-59b（#676，PR #688）。PR #688 合并后对 `main` 手动跑一次批末 CI。
+     1. **下一步：派第 3 批**，两条线并行：R-57（#673）→ R-60（#677），都是后端 `report`；R-55（#671，前端）。都基于最新 `main`。
+        - 上游交代在各 issue 的评论里：R-57 怎么调用见 #673，R-55 的后端约定见 #671，读文件的异常、提示和同时处理的份数见 #677。
+        - 合并前一定看 Codex 的意见：摘要里 `has_any_findings` 为 true 时，再查 `gh api repos/taoking/ai-bi-practice/pulls/<号>/comments`。
+        - 用量限额会让 agent 中断（12-30 两次），进度留在各自 worktree，同一会话里用 SendMessage 续用即可。
+        - 要 Excel、WPS 样本的任务，写明不要在仓库以外搜索或读取产品负责人的文件（12-30 有 reviewer 按文件名搜了整个磁盘，没有打开文件）。
      2. 产品负责人 2026-12-29 定的三项见计划 §5.1，统筹者代定的见 §5.2，上限见 §5.3。
      3. R-50、R-51 要覆盖按人可见范围设计 §9，特别是退回 v1.4 会重新公开受限的图表和仪表盘。
      4. 改契约的单，建议作者本机跑一次 `oasdiff`（Sprint 5 复盘）。三个新接口登记在 `support/ApiOperations.NOT_YET`，实现单做好哪个就移走哪个，R-60 移走最后一项时把“必须为空”的断言加回来（计划 §3.1）。
@@ -47,7 +52,7 @@
    - 合并前除了 CI 和评审，也看一遍 PR 上 Codex 的自动评审意见（#519 就是漏处理的）。
    - 派活时写明：清理测试环境只用 `npm run env:down`；直接执行 `docker compose … down` 会被 settings 拒绝（#498）。
 3. **#449**（Jackson）：等带 3.1.10 的 Spring Boot 4.1.x。2026-12-29 为 Sprint 5 G3 核对 [Maven Central 版本表](https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-dependencies/maven-metadata.xml)，4.1.x 最新稳定版仍是 [4.1.4（自带 3.1.9）](https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-dependencies/4.1.4/spring-boot-dependencies-4.1.4.pom)，后续 G3 / 发布前再查。
-4. 顺带小事：`DashboardVisibilityNotice.vue` 的“可见范围内的用户也能按这些联动字段切分数据”偏宽，实际只有同时能看到那张图的人才行（Sprint 5 收口复审，下次改它时做）；`QueryExecutorAlignmentTest` 的超时用例第一行加一次预热（`new FakeSources(PG, Role.EDITOR, TABLE, TABLE, TABLE).run();`），防机器很忙时偶发失败（PR #598 复审，下次改它时做）；报表随机测试：`RandomFormulas.realTotal` 注明“一份都没有时 `SUM` 为空”默认次数碰不到、要 `-Dreport.exhaustive=6` 才测得到，失败信息带上种子和模板，`requireSame` 在份数相同时会写成“has 105 copies instead of 105”，措辞要改（PR #607 评审，下次改它时做）；`ci.yml` 的 `e2e` 依赖缓存处补一句为什么没命中时不会写坏缓存（PR #506 评审，下次改 `ci.yml` 时做）；测试支持类 `DatasourcePoolCleanup` 的注释补一句，类结束时还在跑的元数据同步会被关池中断、日志有一条 `metadata.sync failed`（PR #510 评审，下次改它时做）；新建 SQL 数据集页的下拉框固定写“没有数据源”，改成和其他页一样区分搜索无结果和加载失败（PR #523 评审，只限管理员的页面，下次改它时做）；`query/sql/ast/Select.java` 无 `GROUP BY` 时 `numbered` 排除 `DenseRank`/`LongTextCount` 自身防 AST 误拼嵌套窗口函数（PR #542 评审，下次改 `query/sql/ast` 时做）。
+4. 顺带小事：`QueryService.logSqlViewed` 的注释写“§2.6.8 step 4”，应为 step 5；《架构》§2.6.8“同一个字符串在内存里只有一份”只对文字成立，数字、日期每处引用都新生成一份（PR #687 评审，下次改 `query` 时做）；`DashboardVisibilityNotice.vue` 的“可见范围内的用户也能按这些联动字段切分数据”偏宽，实际只有同时能看到那张图的人才行（Sprint 5 收口复审，下次改它时做）；`QueryExecutorAlignmentTest` 的超时用例第一行加一次预热（`new FakeSources(PG, Role.EDITOR, TABLE, TABLE, TABLE).run();`），防机器很忙时偶发失败（PR #598 复审，下次改它时做）；报表随机测试：`RandomFormulas.realTotal` 注明“一份都没有时 `SUM` 为空”默认次数碰不到、要 `-Dreport.exhaustive=6` 才测得到，失败信息带上种子和模板，`requireSame` 在份数相同时会写成“has 105 copies instead of 105”，措辞要改（PR #607 评审，下次改它时做）；`ci.yml` 的 `e2e` 依赖缓存处补一句为什么没命中时不会写坏缓存（PR #506 评审，下次改 `ci.yml` 时做）；测试支持类 `DatasourcePoolCleanup` 的注释补一句，类结束时还在跑的元数据同步会被关池中断、日志有一条 `metadata.sync failed`（PR #510 评审，下次改它时做）；新建 SQL 数据集页的下拉框固定写“没有数据源”，改成和其他页一样区分搜索无结果和加载失败（PR #523 评审，只限管理员的页面，下次改它时做）；`query/sql/ast/Select.java` 无 `GROUP BY` 时 `numbered` 排除 `DenseRank`/`LongTextCount` 自身防 AST 误拼嵌套窗口函数（PR #542 评审，下次改 `query/sql/ast` 时做）。
 5. 带进度的 PR 的评审发生在提交之后，评审行容易漏记，合并后按 GitHub 评审记录补到调度日志。
 6. 派后端单时，按包过滤单测写 `-Dtest='org/aibi/<模块>/**/*Test,!*IT'`，原因见 `backend-dev.md`。
 
@@ -77,6 +82,8 @@ v1.4 之后做什么：2026-12-25 产品负责人定为 v2.0 单元格级报表�
 - **#576（P2，无 Milestone）**：图表、仪表盘筛选器手填的小数超出双精度时会静默舍入。旧问题，读代码得出，未在页面复现；报表这边手填的数字已在 PR #575、#578 修，可复用它的判断函数；小数位过多的候选值仍拦不住。
 - **留意**：`SecurityChainIT` 有一次 27 个用例全部报错，原因是连测试用 PostgreSQL 时 SSL 握手中断，单独重跑和完整重跑都通过，根因没查。来自 PR #596。2026-12-27 `ChartSqlIT` 又出现一次（1 个用例，重跑通过，PR #622），再出现就查。
 - **留意**：2026-12-29 R-53 在本机跑 `verify` 时卡死 3 个多小时：`AdminBootstrapIT` 连测试 PostgreSQL 时一直等认证应答，容器内数据库正常，只有这一个端口的 Docker 转发不通，连接没有读超时所以不会自己失败。测试超过 10 分钟没有新报告时，先用 `jstack` 看停在哪里，再重跑。
+- **留意**：2027-01-01 PR #688 返工时，`MetadataSyncAuditIT` 的 29 个用例全失败：开发 agent 查到测试服务的随机端口被本机另一个只监听 `127.0.0.1` 的程序占用，登录请求被它回了 401。单独重跑和完整重跑都通过。再出现时先查端口。
+- **留意**：2026-12-30 PR #686 返工时，`DashboardCrossFilterIT` 有 1 个用例 `QUERY_TIMEOUT`，当时本机休眠过，重跑通过，没有查实。
 - **留意**：`DashboardCrossFilterIT` 在评审改坏代码时有一次 6 个用例全失败，重跑同一改动又全过，原因没查明；未改动的代码连跑 7 次都通过。CI 再出现就查。来自 PR #469。
 - **待核实**：#355 的开发 agent 报告，PG 的 SQL 数据集里不加引号写 `FROM sample.xxx` 会被判解析失败，加双引号正常，推测与解析器关键字有关。未查证，确认是缺陷再开 issue。
 - **旧版本回退**：v1.1.0 后端能在已执行 V8 的库上启动（PR #384 实测，只测了后端 jar 加一次性 PostgreSQL，元数据库用超级用户账号，没有测 compose 和前端）。
