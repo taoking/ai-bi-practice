@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import fixture from '../../../../../docs/03-设计/report-samples/dataset-fixture.json'
 import { ApiError } from '../../../api/errors'
 import type { CurrentUser, ReportParameter, ReportTemplate } from '../../../api/types'
@@ -40,12 +40,13 @@ function template(patch: Partial<ReportTemplate> = {}): ReportTemplate {
 }
 
 let wrapper: VueWrapper
+let router: Router
 async function open(opened = template(), user: CurrentUser = currentUsers.EDITOR): Promise<void> {
   api.getReportTemplate.mockResolvedValue({ id: 21, name: '月报', description: null, version: 3, template: opened })
   const pinia = createPinia()
   setActivePinia(pinia)
   Object.assign(useAuthStore(), { user: { ...user }, loaded: true })
-  const router = createRouter({
+  router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/reports/:id/edit', component: ReportEditorView, props: (r) => ({ reportId: Number(r.params.id) }) }],
   })
@@ -109,6 +110,23 @@ it('a condition that is not filled in is not sent, and said', async () => {
   expect(ui.warning).toHaveBeenCalledTimes(1)
 })
 
+it('a formula that cannot be read yet is not sent, and said; once it can be, it is sent as typed', async () => {
+  const formula = { id: 'a2', row: 2, column: 1, content: { type: 'FORMULA', expression: '{b2} * 2' } } as const
+  await open(template({ cells: [...template().cells, formula] }))
+  await wrapper.get('td[data-coord="A2"]').trigger('click')
+  const input = wrapper.get<HTMLTextAreaElement>('textarea[data-test="formula-input"]')
+  input.element.focus()
+  await flushPromises()
+  await input.setValue('B2 / (')
+  await click('view-sql')
+  expect(api.previewReportSql).not.toHaveBeenCalled()
+  expect(ui.warning.mock.calls).toEqual([['A2 的公式还没有写对，请先改好，或按 Esc 取消修改']])
+
+  await input.setValue('B2 / 3')
+  await click('view-sql')
+  expect(sent().template.cells.find((c) => c.id === 'a2')?.content).toEqual({ type: 'FORMULA', expression: '{b2} / 3' })
+})
+
 it('a required preview parameter without a value opens the parameter bar first, then goes along', async () => {
   await open(template({ parameters: [REGION] }))
   await click('view-sql')
@@ -151,4 +169,20 @@ it('a refusal is shown in the dialog only', async () => {
   await click('view-sql')
   expect(document.body.querySelector('[data-test="view-sql-error"]')?.textContent).toContain('你没有这个数据源的使用授权')
   expect(has('report-preview-panel')).toBe(false)
+})
+
+it('another report: closes the dialog and aborts', async () => {
+  api.previewReportSql.mockReturnValue(new Promise(() => {}))
+  await open()
+  await click('view-sql')
+  const signal = api.previewReportSql.mock.calls[0][1] as AbortSignal
+  const dialog = wrapper.getComponent({ name: 'ReportSqlDialog' })
+  expect(signal.aborted).toBe(false)
+  expect(dialog.props('request')).not.toBeNull()
+
+  await router.push('/reports/22/edit')
+  await flushPromises()
+  expect(api.getReportTemplate).toHaveBeenLastCalledWith(22, expect.any(AbortSignal))
+  expect(signal.aborted).toBe(true)
+  expect(dialog.props('request')).toBeNull()
 })
