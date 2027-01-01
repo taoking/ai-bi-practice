@@ -2,6 +2,7 @@
 // `ReportDataInvalidDetails['reason']` defined in `docs/03-设计/openapi.yaml`.
 // Future reasons added by newer backends gracefully fall back to the server-provided `message`.
 import type { ReportDataInvalidDetails, ReportInvalidReason, ReportProblem, ReportTemplate } from '../api/types'
+import { conditionPlace } from './conditionOps'
 import { axisOfExpand, cellLabel, declaredParent, findCellById, PARENT_LABELS } from './gridModel'
 import { cellRange, rangeLabel } from './mergeOps'
 import { blockLinesText, type TemplateParentAnalysis } from './parents'
@@ -259,6 +260,12 @@ export function getProblemAdvice(
     return {
       label: '重复表头超出模板范围',
       advice: '请在「页面设置」里将重复表头的结束行改到模板范围内，或增加模板行数。',
+    }
+  }
+  if (problem.reason === 'INVALID_STRUCTURE' && conditionPlace(problem)) {
+    return {
+      label: '条件格式有误',
+      advice: '每条条件的字色、底色、加粗至少设一样，颜色写成 #RRGGBB；条件值是文字时不超过 1000 个字符，不能含空字符。',
     }
   }
   const general = getInvalidReasonAdvice(problem.reason)

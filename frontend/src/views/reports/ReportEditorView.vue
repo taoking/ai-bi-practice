@@ -9,6 +9,7 @@
 // - Side panels: `ReportSourcePanel` (dataset picker + filters + delete confirmation),
 //   `ReportParameterPanel` (report parameters, #565) and `ReportCellPanel` (content kind, bindings, expand, timeGrain,
 //   aggregation, detail sorts, alignment and number format, both parents + default parent hints from `report/parents.ts`).
+//   `ReportConditionEditor` (#671) sets the conditional formats of the selected cells.
 //   `ReportPageSettingsPanel` (#611) sets how the report is printed.
 //   A formula (#593) is a draft of its own while it is edited (`useFormulaDraft`): it is finished before anything else
 //   happens, and one that cannot be read yet holds everything else up.
@@ -28,6 +29,7 @@ import type {
   FieldValues,
   Report,
   ReportCell,
+  ReportCondition,
   ReportDetailSort,
   ReportFilter,
   ReportPageSettings,
@@ -51,6 +53,7 @@ import { placeBlock } from '../../report/wizard/placeBlock'
 import { CELLS_MIME, copyCells, pasteCells, plainText, reusesDependency, type CellBlock } from '../../report/clipboardOps'
 import { useTemplateHistory, type EditorSnapshot } from '../../report/useTemplateHistory'
 import { inspectTemplateCompatibility } from '../../report/compatibility'
+import { conditionPlace, conditionPlaceText, misfitCellIds, setConditions, unfinishedCondition } from '../../report/conditionOps'
 import {
   canonicalizeTemplate,
   cellLabel,
@@ -102,6 +105,7 @@ import { analyzeTemplateParents } from '../../report/parents'
 import { getProblemAdvice, type ReportReasonAdvice } from '../../report/problemAdvice'
 import { classifyReportError, maskNotVisible, type ReportViewError } from '../../report/renderError'
 import ReportCellPanel from '../../report/ReportCellPanel.vue'
+import ReportConditionEditor, { type LocatedCondition } from '../../report/ReportConditionEditor.vue'
 import ReportDesignGrid from '../../report/ReportDesignGrid.vue'
 import { useAfterPress } from '../../report/afterPress'
 import ReportFormulaInput from '../../report/ReportFormulaInput.vue'
@@ -397,7 +401,11 @@ const relatedErrorCellIds = computed<ReadonlySet<string>>(() => {
   return ids
 })
 
+const misfitIds = computed(() => misfitCellIds(template.value, fieldsLookup))
+const locatedCondition = shallowRef<LocatedCondition | null>(null)
+
 const saveProblems = computed<readonly ReportProblem[]>(() => saveError.value?.problems ?? [])
+const allProblems = computed(() => [...saveProblems.value, ...(previewError.value?.problems ?? [])])
 function adviceFor(problem: ReportProblem): ReportReasonAdvice {
   return getProblemAdvice(problem, template.value, parentAnalysis.value)
 }
@@ -569,14 +577,21 @@ function resetPreviewState(): void {
 }
 
 /** The control shows the same message; this one says why nothing happens. */
-function refuseInexactNumbers(): boolean {
-  const message = templateNumberError(template.value, fieldsLookup)
-  if (message) ElMessage.warning(message)
-  return message !== null
+function refuseUnfinished(): boolean {
+  const number = templateNumberError(template.value, fieldsLookup)
+  if (number) {
+    ElMessage.warning(number)
+    return true
+  }
+  const condition = unfinishedCondition(template.value)
+  if (!condition) return false
+  ElMessage.warning(condition.message)
+  locateCondition(condition.cellId, condition.index)
+  return true
 }
 
 async function runPreview(): Promise<void> {
-  if (!canRunPreview.value || !finishFormula() || refuseInexactNumbers()) return
+  if (!canRunPreview.value || !finishFormula() || refuseUnfinished()) return
   previewVisible.value = true
   // The panel asks for what is missing; nothing is sent until then.
   if (!previewParams.prepareQuery()) return
@@ -882,6 +897,8 @@ function switchTemplate(next: ReportTemplate): void {
 
 function commitMutation(result: GridMutationResult, keepRange: boolean, end: CellCoord | null = null): void {
   const before = snapshot()
+  const former = new Set(template.value.cells.map((c) => c.id))
+  const misfitsBefore = misfitIds.value
   reviewLinks.value = linksToReview(reviewLinks.value, template.value, result.template)
   switchTemplate(result.template)
   if (!keepRange) {
@@ -890,6 +907,10 @@ function commitMutation(result: GridMutationResult, keepRange: boolean, end: Cel
   }
   if (result.resetParents.length > 0) parentResetNotice.value = formatParentResetMessage(result.resetParents)
   if (result.headerRowsChange) ElMessage.warning(HEADER_ROWS_MESSAGES[result.headerRowsChange])
+  const misfits = template.value.cells.filter(({ id }) => former.has(id) && misfitIds.value.has(id) && !misfitsBefore.has(id))
+  if (misfits.length > 0) {
+    ElMessage.warning(`${cellNames(misfits)} 的条件格式不再适用，没有自动删掉。请在右侧「条件格式」里修改或删掉`)
+  }
   history.record(before, snapshot(), textInput)
   invalidateResults()
 }
@@ -1258,8 +1279,31 @@ function onSetStyle(patch: CellStylePatch): void {
   void applyMutation(updateCellStyle(template.value, selection.value, patch))
 }
 
-function locateCellById(cellId: string | undefined): void {
+async function onSetConditions(
+  cellIds: string[],
+  conditions: readonly ReportCondition[],
+  question?: string,
+): Promise<void> {
+  if (!canEditNow()) return
+  if (question && !(await confirmForTemplate(question, '条件格式', '确定'))) return
+  void applyMutation(setConditions(template.value, selection.value, cellIds, conditions), { keepRange: true })
+}
+
+function locateCondition(cellId: string, index: number | null): void {
+  const cell = findCellById(template.value, cellId)
+  if (!cell) return
+  selectCell({ row: cell.row, column: cell.column })
+  locatedCondition.value = { cellId, index }
+}
+
+/** `problem`: to go to the condition it is about, if it is about one. */
+function locateCellById(cellId: string | undefined, problem?: ReportProblem): void {
   if (!cellId || !finishFormula()) return
+  const condition = problem && conditionPlace(problem)
+  if (condition) {
+    locateCondition(cellId, condition.index)
+    return
+  }
   const cell = findCellById(template.value, cellId)
   if (cell) selectCell({ row: cell.row, column: cell.column })
 }
@@ -1273,7 +1317,7 @@ function coordOfCellId(cellId: string | undefined): string | null {
 // ---- Save & navigation ----
 
 async function save(): Promise<void> {
-  if (!canSubmitSave.value || !finishFormula() || refuseInexactNumbers()) return
+  if (!canSubmitSave.value || !finishFormula() || refuseUnfinished()) return
   if (previewing.value) {
     previewSeq += 1
     previewController?.abort()
@@ -1698,9 +1742,9 @@ function openView(): void {
                 type="danger"
                 size="small"
                 data-test="problem-locate"
-                @click="locateCellById(problem.cellId)"
+                @click="locateCellById(problem.cellId, problem)"
               >
-                定位格子 {{ coordOfCellId(problem.cellId) }}
+                定位格子 {{ coordOfCellId(problem.cellId) }}{{ conditionPlaceText(problem) }}
               </el-button>
               <el-button
                 v-if="problem.relatedCellId && coordOfCellId(problem.relatedCellId)"
@@ -1782,6 +1826,7 @@ function openView(): void {
             :error-cell-ids="errorCellIds"
             :related-error-cell-ids="relatedErrorCellIds"
             :text-once-cell-ids="parentAnalysis.textOnceCellIds"
+            :misfit-cell-ids="misfitIds"
             :parent-analysis="parentAnalysis"
             :cell-display-label="formatGridCellLabel"
             @focusout="onGridFocusout"
@@ -1919,6 +1964,18 @@ function openView(): void {
             :range="styleRange"
             :readonly="controlsDisabled"
             @change="onRangeStyle"
+          />
+
+          <report-condition-editor
+            :key="editorSessionKey"
+            :template="template"
+            :range="styleRange"
+            :selection="selection"
+            :readonly="controlsDisabled"
+            :fields-lookup="fieldsLookup"
+            :problems="allProblems"
+            :located="locatedCondition"
+            @change="onSetConditions"
           />
 
           <report-page-settings-panel

@@ -10,6 +10,7 @@ import type { ReportProblem, ReportResult, ReportTemplate } from '../api/types'
 import ErrorNotice from '../components/common/ErrorNotice.vue'
 import NotGrantedNotice from '../components/common/NotGrantedNotice.vue'
 import { formatDateTimeSeconds } from '../utils/format'
+import { conditionPlaceText } from './conditionOps'
 import { cellLabel, findCellById } from './gridModel'
 import { analyzeTemplateParents } from './parents'
 import { getDataInvalidReasonAdvice, getProblemAdvice } from './problemAdvice'
@@ -30,7 +31,8 @@ const emit = defineEmits<{
   refresh: []
   cancel: []
   close: []
-  'locate-cell': [cellId: string]
+  /** `problem`: where in the cell it is. */
+  'locate-cell': [cellId: string, problem?: ReportProblem]
 }>()
 
 const problems = computed<readonly ReportProblem[]>(() => props.error?.problems ?? [])
@@ -248,9 +250,9 @@ function coordOfCellId(cellId: string | undefined): string | null {
                 type="danger"
                 size="small"
                 data-test="preview-problem-locate"
-                @click="emit('locate-cell', problem.cellId!)"
+                @click="emit('locate-cell', problem.cellId!, problem)"
               >
-                定位 {{ coordOfCellId(problem.cellId) }}
+                定位 {{ coordOfCellId(problem.cellId) }}{{ conditionPlaceText(problem) }}
               </el-button>
               <el-button
                 v-if="problem.relatedCellId && coordOfCellId(problem.relatedCellId)"

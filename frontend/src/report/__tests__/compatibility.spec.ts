@@ -15,7 +15,7 @@ const invalidSamples = import.meta.glob<{ expect: { reason: string }; template: 
 )
 
 /** Values of `requires` in the samples the designer can edit. */
-const EDITABLE_FEATURES: ReadonlySet<string> = new Set(['LINKS', 'FORMULA', 'PAGE', 'STYLE'])
+const EDITABLE_FEATURES: ReadonlySet<string> = new Set(['LINKS', 'FORMULA', 'PAGE', 'STYLE', 'CONDITION'])
 
 function sampleNames(editable: boolean): string[] {
   return Object.entries(samples)
@@ -284,12 +284,47 @@ it('includes the style samples among editable templates (#612)', () => {
   expect(sampleNames(true)).toEqual(expect.arrayContaining(['style-fonts-fill-borders', 'style-crosstab-every-copy']))
 })
 
-// TODO(#671): add CONDITION to EDITABLE_FEATURES once the designer can edit conditional formats.
-it.each(sampleNames(false))('opens sample %s read-only, naming the conditional formats (#669)', (name) => {
-  const { supported, reasons } = inspectTemplateCompatibility(sampleTemplate(name))
-  expect(supported).toBe(false)
-  expect(reasons.length).toBeGreaterThan(0)
-  for (const reason of reasons) expect(reason).toMatch(/^格子 #\d+包含未识别字段：conditions$/)
+it('all samples can be edited', () => {
+  expect(sampleNames(false)).toEqual([])
+})
+
+describe('conditional formats (#671)', () => {
+  const condition = { operator: 'GT', values: [0], style: { color: '#C00000' } }
+  const withConditions = (conditions: unknown) => {
+    const template = makeT1Template()
+    return { ...template, cells: [{ ...template.cells[0], conditions }] }
+  }
+
+  it.each<[string, unknown, string]>([
+    ['no list', {}, '条件格式结构'],
+    ['more than five', Array(6).fill(condition), '6 条条件格式'],
+    ['no condition', [null], '条件 #1结构'],
+    ['no style', [{ operator: 'IS_EMPTY' }], '条件 #1结构'],
+    ['an unknown field', [condition, { ...condition, cellId: 'c-a1' }], '格子 #1的条件 #2包含未识别字段：cellId'],
+    ['an unknown comparison', [{ ...condition, operator: 'STARTS_WITH' }], 'STARTS_WITH'],
+    ['values that are no list', [{ ...condition, values: 1 }], '条件值写法'],
+    ['a boolean value', [{ ...condition, values: [true] }], '条件值写法'],
+    ['an unknown effect', [{ ...condition, style: { italic: true } }], 'italic'],
+    ['bold off', [{ ...condition, style: { bold: false } }], '加粗'],
+    ['a color by name', [{ ...condition, style: { color: 'red' } }], '字色'],
+    ['a fill that is no color', [{ ...condition, style: { backgroundColor: 'url(x)' } }], '底色'],
+    [
+      'an integer that may have been rounded',
+      [{ ...condition, operator: 'BETWEEN', values: [0, JSON.parse('9007199254740993')] }],
+      '格子 #1的条件 #1包含超出安全范围（±9007199254740991）的整数',
+    ],
+  ])('goes read-only on %s', (_name, conditions, reason) => {
+    const { supported, reasons } = inspectTemplateCompatibility(withConditions(conditions))
+    expect(supported).toBe(false)
+    expect(reasons.join('\n')).toContain(reason)
+  })
+
+  it('stays editable with safe integers, decimals, long digits in a text, and none', () => {
+    const values = [Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER, 1234567.12345678, '9007199254740993']
+    const conditions = values.map((v) => ({ ...condition, operator: 'EQ', values: [v] }))
+    expect(inspectTemplateCompatibility(withConditions(conditions)).reasons).toEqual([])
+    expect(inspectTemplateCompatibility(withConditions([])).reasons).toEqual([])
+  })
 })
 
 describe('page settings (#611)', () => {
@@ -360,8 +395,14 @@ describe('parameters, text parts, parameterId and dateOffset (#565)', () => {
     expect(inspectTemplateCompatibility(template)).toEqual({ supported: true, reasons: [] })
     const written = canonicalizeTemplate(cloneTemplate(template))
     const byId = (t: ReportTemplate) => ({ ...t, cells: [...t.cells].sort((a, b) => a.id.localeCompare(b.id)) })
-    expect(byId(written)).toEqual(byId(template))
+    expect(byId(written)).toEqual(byId(withoutEmptyConditions(template)))
   })
+
+  /** One sample has them; the backend never returns them. */
+  function withoutEmptyConditions(template: ReportTemplate): ReportTemplate {
+    const text = JSON.stringify(template).replaceAll(',"values":[],"style"', ',"style"').replaceAll('"conditions":[],', '')
+    return JSON.parse(text.replaceAll(',"conditions":[]', '')) as ReportTemplate
+  }
 
   it('writes links in the order of their cells, and none at all into a template that has none (#592)', () => {
     const template = sampleTemplate('links-two-levels-unmatched')

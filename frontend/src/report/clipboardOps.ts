@@ -1,5 +1,6 @@
 import type { ReportCell, ReportTemplate } from '../api/types'
 import { changedParents, changedParentsText } from './changedParents'
+import { MAX_TEMPLATE_CONDITIONS, totalConditions } from './conditionLimits'
 import { formulaReferences } from './formula/parser'
 import {
   cellIdAllocator, cellLabel, formulaOf, MAX_CELLS, MAX_COLUMNS, MAX_ROWS, PARENT_LABELS,
@@ -65,6 +66,10 @@ export function pasteCells(before: ReportTemplate, start: CellCoord, block: Cell
   const overwritten = cellsIn(before, target)
   if (before.cells.length - overwritten.length + cells.length > MAX_CELLS) {
     return { error: `粘贴后非空格子数超过上限（最多 ${MAX_CELLS} 个）` }
+  }
+
+  if (totalConditions(before.cells) - totalConditions(overwritten) + totalConditions(cells) > MAX_TEMPLATE_CONDITIONS) {
+    return { error: `粘贴后条件格式超过上限（整份报表最多 ${MAX_TEMPLATE_CONDITIONS} 条）` }
   }
 
   const used = new Set(cells.flatMap(({ content }) => isBoundContent(content) ? [content.sourceId] : []))

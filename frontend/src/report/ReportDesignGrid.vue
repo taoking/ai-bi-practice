@@ -53,6 +53,8 @@ const props = withDefaults(
     relatedErrorCellIds?: ReadonlySet<string>
     /** Text cell IDs that sit inside an expansion block without repeating with it. */
     textOnceCellIds?: ReadonlySet<string>
+    /** Cells whose conditional formats do not fit them any more. */
+    misfitCellIds?: ReadonlySet<string>
     /** Draws the lines from the parents of the selected cell to it. */
     parentAnalysis?: TemplateParentAnalysis
     /** Clicking a cell inserts it into the formula being edited: the selection stays, and so does the focus. */
@@ -66,6 +68,7 @@ const props = withDefaults(
     errorCellIds: undefined,
     relatedErrorCellIds: undefined,
     textOnceCellIds: undefined,
+    misfitCellIds: undefined,
     parentAnalysis: undefined,
     picking: false,
     cellDisplayLabel: undefined,
@@ -346,6 +349,16 @@ function isRelatedErrorCell(cell: ReportCell | undefined): boolean {
 
 function isTextOnceCell(cell: ReportCell | undefined): boolean {
   return Boolean(cell && props.textOnceCellIds?.has(cell.id))
+}
+
+/** That there are some, not which one is met: only the backend knows. */
+function conditionBadge(cell: ReportCell): { text: string; title: string; misfit: boolean } | null {
+  const count = Array.isArray(cell.conditions) ? cell.conditions.length : 0
+  if (count === 0) return null
+  if (props.misfitCellIds?.has(cell.id)) {
+    return { text: `条件 ${count}!`, title: '条件格式不适用于现在的内容，请修改或删掉', misfit: true }
+  }
+  return { text: `条件 ${count}`, title: `有 ${count} 条条件格式，效果请看预览`, misfit: false }
 }
 
 function cellKindClass(cell: ReportCell | undefined): string | null {
@@ -802,6 +815,13 @@ defineExpose({
                     data-test="cell-format-badge"
                   >{{ numberFormatPattern(slot.cell.style?.numberFormat).replace('#,##0', '0') }}</span>
                   <span
+                    v-if="conditionBadge(slot.cell)"
+                    class="report-design-grid__condition-badge"
+                    :class="{ 'report-design-grid__condition-badge--misfit': conditionBadge(slot.cell)!.misfit }"
+                    :title="conditionBadge(slot.cell)!.title"
+                    data-test="cell-condition-badge"
+                  >{{ conditionBadge(slot.cell)!.text }}</span>
+                  <span
                     v-if="cellParentBadge(slot.cell, 'left')"
                     class="report-design-grid__parent-badge"
                     title="指定的左父格"
@@ -1092,6 +1112,22 @@ defineExpose({
   color: var(--el-color-success-dark-2);
   font-size: 10px;
   line-height: 16px;
+}
+
+.report-design-grid__condition-badge {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--el-color-primary-light-8);
+  color: var(--el-color-primary-dark-2);
+  font-size: 10px;
+  font-weight: normal;
+  line-height: 16px;
+}
+
+.report-design-grid__condition-badge--misfit {
+  background: var(--el-color-danger-light-8);
+  color: var(--el-color-danger);
 }
 
 .report-design-grid__source-badge {
