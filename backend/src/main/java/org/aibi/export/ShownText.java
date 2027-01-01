@@ -43,8 +43,12 @@ final class ShownText {
     static final String CHINESE_AM_PM = "上午/下午";
     private static final String MARK = "\uF8FF";
 
-    /** Digits, which can have a text before and after; not with a comma at the end, which divides by 1000. */
-    private static final Pattern SIMPLE_NUMBER = Pattern.compile("[^0#?,.]*[#?,]*[0,]*(?<!,)(\\.[0#?]*)?[^0#?,.]*");
+    /**
+     * Digits, which can have a text before and after; not with a comma at the end, which divides by 1000. Each comma
+     * goes with the digit after it, as trying every way to split hundreds of them takes long.
+     */
+    private static final Pattern SIMPLE_NUMBER =
+            Pattern.compile("[^0#?,.]*(?:,*[#?])*+(?:,*0)*+(\\.[0#?]*)?[^0#?,.]*");
     private static final Pattern SCIENTIFIC = Pattern.compile("(?<before>[^0#?,.%E]?)(?<integer>#*0*)(?<point>\\.?)"
             + "(?<decimals>0*)(?<optional>#*)(?<between>[^0#?,.%E]?)E(?<sign>[+-])(?<exponent>0+)(?<after>[^0#?,.%E]?)");
     private static final Pattern FRACTION =

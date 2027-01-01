@@ -34,9 +34,11 @@ final class FormatCode {
 
     private static final Pattern LETTER = Pattern.compile("[A-Za-z]");
     private static final Pattern FRACTION = Pattern.compile("[0#?]/[0-9#?]");
+    // the next two are for lookingAt() and start at the first digit: with find() they would start again at each digit,
+    // which takes most of the time for a format with hundreds of them
     /** Not clear whether it divides by 1000. */
-    private static final Pattern COMMA_AFTER_TEXT = Pattern.compile("[0#?].*[^0#?,],", Pattern.DOTALL);
-    private static final Pattern DIGITS_AROUND_SLASH = Pattern.compile("[0#?].*/.*[0#?]", Pattern.DOTALL);
+    private static final Pattern COMMA_AFTER_TEXT = Pattern.compile("[^0#?]*+[0#?].*[^0#?,],", Pattern.DOTALL);
+    private static final Pattern DIGITS_AROUND_SLASH = Pattern.compile("[^0#?]*+[0#?][^/]*+/[^0#?]*+[0#?]");
 
     private enum Kind {
         /** Shown as it is, was quoted or escaped. */
@@ -259,8 +261,9 @@ final class FormatCode {
     }
 
     /**
-     * Whether the first section shows negative numbers without a sign, out of {@code all} for numbers. As in LibreOffice only if the next section is for
-     * all others; e.g. in {@code [<0]0.0;[<50]0.0;0.0}, which only differ in color, the sign would be missed.
+     * Whether the first section shows negative numbers without a sign, out of {@code all} for numbers. As in
+     * LibreOffice only if the next section is for all others; e.g. in {@code [<0]0.0;[<50]0.0;0.0}, which only differ
+     * in color, the sign would be missed.
      */
     private boolean isFirstOnlyForNegative(List<List<Token>> all) {
         List<Token> first = all.getFirst();
@@ -419,7 +422,8 @@ final class FormatCode {
         if (FRACTION.matcher(code).find()) {
             return percent ? null : Type.FRACTION;
         }
-        return DIGITS_AROUND_SLASH.matcher(code).find() || COMMA_AFTER_TEXT.matcher(code).find() ? null : Type.NUMBER;
+        return DIGITS_AROUND_SLASH.matcher(code).lookingAt() || COMMA_AFTER_TEXT.matcher(code).lookingAt()
+                ? null : Type.NUMBER;
     }
 
     /** As opposed to text. */
