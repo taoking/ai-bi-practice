@@ -1,5 +1,6 @@
 package org.aibi.export;
 
+import static org.aibi.export.ReaderSupport.assertReadFast;
 import static org.aibi.export.ReaderSupport.assertTooLarge;
 import static org.aibi.export.ReaderSupport.assertUnreadable;
 import static org.aibi.export.ReaderSupport.read;
@@ -164,31 +165,34 @@ class ExcelReaderFormatLimitsTest {
         List<String> patterns = List.of("mmmm\\ ", "/s", "#,##0.0;", "0.0E+0\\ ", "?/?\\ ", "\\x", "yyyy\\年",
                 "[>5]0;[<3]0;", "General\\ ", "_(*x", "AM/PM", "\"x\"0", "[Red]", "@", "0000", "#,", "%", "[$x-804]");
         for (String pattern : patterns) {
-            List<String> formats = new ArrayList<>();
-            for (int i = 0; i < CELLS; i++) {
-                String number = "\"" + i + "\"";
-                String repeated = pattern.repeat(255 / pattern.length()).substring(0,
-                        (255 - number.length()) / pattern.length() * pattern.length());
-                formats.add((pattern.equals("/s") ? "[s]" + repeated.substring(3) : repeated) + "x".repeat(255 - number.length() - repeated.length()) + number);
-            }
-            assertThat(formats).allMatch(format -> format.length() == 255);
-            byte[] file = ofRows(rows(CELLS, i -> styled(i + 1, "46174.7"))).part(XlsxFile.STYLES,
-                    formats(formats.toArray(String[]::new))).build();
-
-            long start = System.nanoTime();
-            try {
-                assertThat(read(file).cells()).hasSize(CELLS);
-            } catch (SheetTooLargeException e) {
-                assertThat(e.limit()).isEqualTo(Limit.TOTAL_TEXT);
-            } catch (SheetUnreadableException e) {
-                assertThat(e.reason()).isEqualTo(Reason.CELL_TEXT_TOO_LONG);
-            }
-            long taken = (System.nanoTime() - start) / 1_000_000;
-            if (Boolean.getBoolean("aibi.printReadTimes")) {
-                System.out.println("READ-TIME " + taken + " ms formats " + pattern);
-            }
-            assertThat(taken).as(pattern).isLessThan(ReaderSupport.FAST.toMillis());
+            // others each time, as POI keeps formats it has read
+            IntFunction<byte[]> files = attempt -> longFormats(pattern, attempt * CELLS);
+            Object result = assertReadFast("formats " + pattern, files, file -> {
+                try {
+                    return read(file).cells().size();
+                } catch (SheetTooLargeException e) {
+                    return e.limit();
+                } catch (SheetUnreadableException e) {
+                    return e.reason();
+                }
+            });
+            assertThat(result).as(pattern).isIn(CELLS, Limit.TOTAL_TEXT, Reason.CELL_TEXT_TOO_LONG);
         }
+    }
+
+    /** A cell for each format, which has 255 characters and ends with its number. */
+    private static byte[] longFormats(String pattern, int firstNumber) {
+        List<String> formats = new ArrayList<>();
+        for (int i = 0; i < CELLS; i++) {
+            String number = "\"" + (firstNumber + i) + "\"";
+            String repeated = pattern.repeat(255 / pattern.length()).substring(0,
+                    (255 - number.length()) / pattern.length() * pattern.length());
+            formats.add((pattern.equals("/s") ? "[s]" + repeated.substring(3) : repeated)
+                    + "x".repeat(255 - number.length() - repeated.length()) + number);
+        }
+        assertThat(formats).allMatch(format -> format.length() == 255);
+        return ofRows(rows(CELLS, i -> styled(i + 1, "46174.7"))).part(XlsxFile.STYLES,
+                formats(formats.toArray(String[]::new))).build();
     }
 
     // ---- traces -----------------------------------------------------------------------------------
