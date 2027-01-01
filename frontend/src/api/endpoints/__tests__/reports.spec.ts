@@ -7,6 +7,7 @@ import {
   getReport,
   getReportSql,
   getReportTemplate,
+  importReportTemplate,
   listReports,
   previewReport,
   previewReportSql,
@@ -69,6 +70,18 @@ describe('reports API endpoints', () => {
     expect(request).toHaveBeenLastCalledWith('POST', '/reports/preview/sql', { body, signal })
     expect(await getReportSql(21, undefined, signal)).toBe(reportSql)
     expect(request).toHaveBeenLastCalledWith('POST', '/reports/21/sql', { body: {}, signal })
+  })
+
+  it('importReportTemplate sends the file as it is, with the type of the contract whatever its own is', async () => {
+    const signal = new AbortController().signal
+    const file = new File(['PK'], '月报.xlsx')
+    expect(file.type).toBe('')
+    await importReportTemplate(file, signal)
+    expect(request).toHaveBeenCalledWith('POST', '/reports/template-import', {
+      body: file,
+      contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      signal,
+    })
   })
 
   it('getReport sends GET /reports/{id} with signal', async () => {

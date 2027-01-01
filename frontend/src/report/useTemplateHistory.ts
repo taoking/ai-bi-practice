@@ -1,5 +1,5 @@
 import { computed, shallowRef } from 'vue'
-import type { ReportTemplate } from '../api/types'
+import type { ReportImportNotice, ReportTemplate } from '../api/types'
 import type { CellCoord } from './gridModel'
 import type { LinkToReview } from './linkReview'
 
@@ -9,6 +9,7 @@ export interface EditorSnapshot {
   rangeEnd: CellCoord | null
   reviewLinks: LinkToReview[]
   parentResetNotice: string | null
+  importNotices: readonly ReportImportNotice[]
 }
 
 interface Step {
