@@ -180,6 +180,20 @@ describe('request: CSRF (PRD §2.2)', () => {
     expect(csrfCalls()).toHaveLength(1)
   })
 
+  it('sends a file as it is with the given type, and the same one again after CSRF_INVALID', async () => {
+    setCookie('stale')
+    let n = 0
+    route(() => (++n === 1 ? json(403, errorBody('CSRF_INVALID')) : json(200, { ok: true })))
+    const file = new File(['PK'], 'a.xlsx', { type: 'text/plain' })
+
+    await expect(request('POST', '/files', { body: file, contentType: 'application/x-test' })).resolves.toEqual({ ok: true })
+    expect(apiCalls()).toHaveLength(2)
+    for (const { init, headers } of apiCalls()) {
+      expect(init.body).toBe(file)
+      expect(headers['Content-Type']).toBe('application/x-test')
+    }
+  })
+
   it('throws after the single retry also fails', async () => {
     setCookie('stale')
     route(() => json(403, errorBody('CSRF_INVALID')))

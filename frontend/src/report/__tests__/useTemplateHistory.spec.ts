@@ -11,7 +11,7 @@ import { useTemplateHistory } from '../useTemplateHistory'
 
 const selection = { row: 1, column: 1 }
 const snapshot = (template: ReportTemplate) => ({
-  template, selection, rangeEnd: null, reviewLinks: [], parentResetNotice: null,
+  template, selection, rangeEnd: null, reviewLinks: [], parentResetNotice: null, importNotices: [],
 })
 
 const mutations: Record<string, (t: ReportTemplate) => GridMutationResult> = {

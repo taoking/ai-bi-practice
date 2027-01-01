@@ -1,9 +1,9 @@
 // /api/reports/* (openapi.yaml tag `reports`, PRD US-96, US-97). One function per operation.
 // list, get, render, export, listReportParameterValues: all roles (unpublished visibility and datasource grants enforced by backend);
-// create, preview, previewSql: ADMIN & EDITOR; getTemplate, getSql, update, delete, publish, unpublish, visibility: owner or ADMIN (PRD §1).
+// create, preview, previewSql, importTemplate: ADMIN & EDITOR; getTemplate, getSql, update, delete, publish, unpublish, visibility: owner or ADMIN (PRD §1).
 import { request, requestFile, type FileResponse } from '../http'
 import { XLSX_MEDIA_TYPE } from '../xlsx'
-import type { PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
+import type { operations, PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
 
 type ReportId = PathParams<'getReport'>['id']
 type ParameterId = PathParams<'listReportParameterValues'>['parameterId']
@@ -35,6 +35,20 @@ export function previewReportSql(
   signal?: AbortSignal,
 ): Promise<SuccessResponse<'previewReportSql'>> {
   return request<SuccessResponse<'previewReportSql'>>('POST', '/reports/preview/sql', { body, signal })
+}
+
+const TEMPLATE_IMPORT_TYPE: keyof operations['importReportTemplate']['requestBody']['content'] = XLSX_MEDIA_TYPE
+
+/** POST /api/reports/template-import (operationId `importReportTemplate`): reads an `.xlsx`, stores nothing (US-96). */
+export function importReportTemplate(
+  file: Blob,
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'importReportTemplate'>> {
+  return request<SuccessResponse<'importReportTemplate'>>('POST', '/reports/template-import', {
+    body: file,
+    contentType: TEMPLATE_IMPORT_TYPE,
+    signal,
+  })
 }
 
 /** GET /api/reports/{id} (operationId `getReport`): report metadata without template (US-97). */

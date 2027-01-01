@@ -9,8 +9,10 @@ export type QueryValue = string | number | boolean | null | undefined
 export interface RequestOptions {
   /** `undefined` / `null` entries are left out. */
   query?: Record<string, QueryValue>
-  /** Sent as JSON; leave out for requests without a body. */
+  /** Sent as JSON, a `Blob` with `contentType` as it is; leave out for requests without a body. */
   body?: unknown
+  /** Of a `Blob` as `body`. Its own `type` is not used: browsers may leave that of a file empty. */
+  contentType?: string
   signal?: AbortSignal
 }
 
@@ -170,8 +172,8 @@ async function send<T>(
   const headers: Record<string, string> = { Accept: reader.accept }
   const init: RequestInit = { method, headers, credentials: 'same-origin', signal: options.signal }
   if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json'
-    init.body = JSON.stringify(options.body)
+    headers['Content-Type'] = options.contentType ?? 'application/json'
+    init.body = options.contentType === undefined ? JSON.stringify(options.body) : (options.body as Blob)
   }
   if (csrfToken !== undefined) headers[CSRF_HEADER] = csrfToken
 

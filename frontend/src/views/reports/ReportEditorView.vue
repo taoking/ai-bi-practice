@@ -17,6 +17,7 @@
 //   reload, save/preview race isolation, and in-place `DATASOURCE_NOT_GRANTED` notices.
 // - The visibility (#566, #643) is changed in a dialog of its own and is about the saved report: an unpublished one with
 //   unsaved changes has to be saved first.
+// - "上传表样" (#678): `ReportTemplateUpload` sends an Excel file and asks; replacing the canvas by it is one step to undo.
 // - "查看 SQL" (#674, US-94) is about what "预览" would run: the template on the page with the preview parameters.
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteUpdate, useRouter } from 'vue-router'
@@ -40,11 +41,13 @@ import type {
   ReportCondition,
   ReportDetailSort,
   ReportFilter,
+  ReportImportNotice,
   ReportPageSettings,
   ReportParent,
   ReportProblem,
   ReportResult,
   ReportTemplate,
+  ReportTemplateImport,
   ReportTextContent,
   SortDirection,
   TimeGrain,
@@ -107,6 +110,7 @@ import type { ReportParameterValue } from '../../report/parameterValues'
 import { linkReviewLines, linksToReview, type LinkToReview } from '../../report/linkReview'
 import { lostLinks, lostLinksText, withoutLinks } from '../../report/lostLinks'
 import { lostReferences, lostReferencesText } from '../../report/lostReferences'
+import ReportImportNotices from '../../report/ReportImportNotices.vue'
 import { MAX_HEADER_ROWS } from '../../report/pageLimits'
 import { updatePage } from '../../report/pageOps'
 import { analyzeTemplateParents } from '../../report/parents'
@@ -125,6 +129,7 @@ import ReportParameterPanel from '../../report/ReportParameterPanel.vue'
 import ReportPreviewPanel from '../../report/ReportPreviewPanel.vue'
 import ReportSourcePanel from '../../report/ReportSourcePanel.vue'
 import ReportSqlDialog, { type ReportSqlRequest } from '../../report/ReportSqlDialog.vue'
+import ReportTemplateUpload from '../../report/ReportTemplateUpload.vue'
 import { setSourceLink } from '../../report/sourceLinks'
 import { templateNumberError } from '../../report/storedNumbers'
 import { setColumnWidth, updateCellStyle, type CellStylePatch } from '../../report/styleOps'
@@ -153,6 +158,7 @@ import {
   type ExpandOption,
   type SourceMutationResult,
 } from '../../report/templateOps'
+import { replaceCanvas } from '../../report/templateImport'
 import { useFormulaDraft } from '../../report/useFormulaDraft'
 import { useReportParameters } from '../../report/useReportParameters'
 import { useAuthStore } from '../../stores/auth'
@@ -209,6 +215,8 @@ const saveError = ref<ReportViewError | null>(null)
 const parentResetNotice = ref<string | null>(null)
 /** Links whose group got another field, until they are changed or the notice is closed (#592). */
 const reviewLinks = shallowRef<LinkToReview[]>([])
+/** What of the uploaded Excel file is not on the canvas, until the notice is closed (#678). */
+const importNotices = shallowRef<readonly ReportImportNotice[]>([])
 const unsupportedReasons = ref<string[]>([])
 const gridRenderable = ref(true)
 
@@ -676,6 +684,18 @@ function openSql(): void {
   }
 }
 
+// ---- Uploading an Excel file (#678) ----
+
+const uploadOpen = ref(false)
+
+/** `ReportTemplateUpload` asked before, when there was something to lose. */
+function onImported(imported: ReportTemplateImport): void {
+  if (!canEditNow()) return
+  uploadOpen.value = false
+  commitMutation(replaceCanvas(template.value, imported), false, null, imported.notices)
+  ElMessage.success(`已用表样替换画布（${imported.rowCount} 行 × ${imported.columnCount} 列），可以撤销`)
+}
+
 // ---- Publishing (#566) ----
 
 /** Of the saved report; not part of the template detail, so it is read on its own. `null`: not known (yet). */
@@ -749,6 +769,8 @@ function resetTransientState(): void {
   saveError.value = null
   parentResetNotice.value = null
   reviewLinks.value = []
+  importNotices.value = []
+  uploadOpen.value = false
   unsupportedReasons.value = []
   clearFieldErrors()
   formula.cancel()
@@ -924,6 +946,7 @@ function snapshot(): EditorSnapshot {
   return {
     template: template.value, selection: selection.value, rangeEnd: rangeEnd.value,
     reviewLinks: reviewLinks.value, parentResetNotice: parentResetNotice.value,
+    importNotices: importNotices.value,
   }
 }
 
@@ -933,7 +956,12 @@ function switchTemplate(next: ReportTemplate): void {
   template.value = next
 }
 
-function commitMutation(result: GridMutationResult, keepRange: boolean, end: CellCoord | null = null): void {
+function commitMutation(
+  result: GridMutationResult,
+  keepRange: boolean,
+  end: CellCoord | null = null,
+  imported?: readonly ReportImportNotice[],
+): void {
   const before = snapshot()
   const former = new Set(template.value.cells.map((c) => c.id))
   const misfitsBefore = misfitIds.value
@@ -942,6 +970,10 @@ function commitMutation(result: GridMutationResult, keepRange: boolean, end: Cel
   if (!keepRange) {
     selectCell(result.selection)
     rangeEnd.value = end
+  }
+  if (imported) {
+    importNotices.value = imported
+    parentResetNotice.value = null // about cells that are gone
   }
   if (result.resetParents.length > 0) parentResetNotice.value = formatParentResetMessage(result.resetParents)
   if (result.headerRowsChange) ElMessage.warning(HEADER_ROWS_MESSAGES[result.headerRowsChange])
@@ -976,6 +1008,7 @@ function restore(direction: 'undo' | 'redo'): void {
   rangeEnd.value = state.rangeEnd
   reviewLinks.value = state.reviewLinks
   parentResetNotice.value = state.parentResetNotice
+  importNotices.value = state.importNotices
   invalidateResults()
 }
 
@@ -984,7 +1017,7 @@ function onShortcut(event: KeyboardEvent): void {
   const el = event.target
   if (el instanceof HTMLElement && el.isContentEditable) return
   if (el instanceof Element && el.closest('input, textarea, select, [contenteditable], [role="dialog"]')) return
-  if (!canRenderGrid.value || editingDisabled.value || formula.editing.value) return
+  if (!canRenderGrid.value || editingDisabled.value || formula.editing.value || uploadOpen.value) return
   const key = event.key.toLowerCase()
   if (key !== 'z' && !(key === 'y' && event.ctrlKey && !event.shiftKey)) return
   event.preventDefault()
@@ -1519,6 +1552,21 @@ function openView(): void {
         >
           插入交叉表
         </el-button>
+        <el-button
+          size="small"
+          title="用 Excel 文件（.xlsx）里的表样替换整个画布"
+          :disabled="controlsDisabled"
+          data-test="upload-template"
+          @click="canEditNow() && (uploadOpen = true)"
+        >
+          上传表样
+        </el-button>
+        <report-template-upload
+          v-if="uploadOpen"
+          :template="template"
+          @replace="onImported"
+          @close="uploadOpen = false"
+        />
         <report-wizard
           v-if="wizard"
           :cross="wizard === 'cross'"
@@ -1733,6 +1781,12 @@ function openView(): void {
         :title="parentResetNotice"
         data-test="parent-reset-notice"
         @close="parentResetNotice = null"
+      />
+
+      <report-import-notices
+        v-if="importNotices.length > 0"
+        :notices="importNotices"
+        @close="importNotices = []"
       />
 
       <el-alert
