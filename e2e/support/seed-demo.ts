@@ -24,9 +24,10 @@ export const SECRETS: string[] = SECRET_KEYS.map(envValue)
 
 // ---------- manifest (read from the script itself) ----------
 
-/** A field reference in a manifest spec (`Col` in the script), resolved by `columnName`. */
+/** A field reference in a manifest spec (`Col` in the script), resolved by `columnName`; in a report with its dataset. */
 export interface ColRef {
   $col: string
+  dataset?: string
 }
 
 export type Owner = 'A' | 'E'
@@ -88,6 +89,17 @@ export interface ManifestDashboard {
     defaultValues: unknown[]
   }[]
 }
+export interface ManifestReport {
+  key: string
+  name: string
+  owner: Owner
+  /** Keys of the users it is published to; empty = every user. */
+  visibleTo: string[]
+  /** The contract sample in `report-samples/valid` that it follows. */
+  sample: string
+  description: string
+  template: Record<string, unknown>
+}
 export interface Manifest {
   editorUsername: string
   users: ManifestUser[]
@@ -95,6 +107,7 @@ export interface Manifest {
   datasets: ManifestDataset[]
   charts: ManifestChart[]
   dashboards: ManifestDashboard[]
+  reports: ManifestReport[]
 }
 
 const DUMP_MANIFEST = `
@@ -108,11 +121,14 @@ out = {
     "datasets": s.DATASETS,
     "charts": s.CHARTS,
     "dashboards": s.DASHBOARDS,
+    "reports": s.REPORTS,
 }
-print(json.dumps(out, ensure_ascii=False, default=lambda o: {"$col": o.name}))
+def placeholder(o):
+    return {"$dataset": o.key} if isinstance(o, s.Ds) else {"$col": o.name, **({"dataset": o.dataset} if o.dataset else {})}
+print(json.dumps(out, ensure_ascii=False, default=placeholder))
 `
 
-/** The manifest (CR-001 §2) as the script defines it; field placeholders become `{ $col }`. */
+/** The manifest (CR-001 §2) as the script defines it; field placeholders become `{ $col }`, datasets `{ $dataset }`. */
 export function loadManifest(): Manifest {
   const out = execFileSync('python3', ['-I', '-c', DUMP_MANIFEST, SCRIPTS_DIR], { encoding: 'utf8' })
   return JSON.parse(out) as Manifest
@@ -132,9 +148,22 @@ export function resolveCols(value: unknown, fieldIds: Record<string, number>): u
   return value
 }
 
+/** The template of a report with the real IDs: `fieldIds` and `datasetIds` by manifest key of the dataset. */
+export function resolveTemplate(
+  value: unknown, fieldIds: Record<string, Record<string, number>>, datasetIds: Record<string, number>,
+): unknown {
+  if (Array.isArray(value)) return value.map((v) => resolveTemplate(v, fieldIds, datasetIds))
+  if (value && typeof value === 'object') {
+    if ('$dataset' in value) return datasetIds[value.$dataset as string]
+    if ('$col' in value) return resolveCols(value, fieldIds[(value as ColRef).dataset!])
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolveTemplate(v, fieldIds, datasetIds)]))
+  }
+  return value
+}
+
 // ---------- running the script ----------
 
-export const KIND = { user: '用户', datasource: '数据源', dataset: '数据集', chart: '图表', dashboard: '仪表盘' } as const
+export const KIND = { user: '用户', datasource: '数据源', dataset: '数据集', chart: '图表', dashboard: '仪表盘', report: '报表' } as const
 export type Kind = keyof typeof KIND
 
 /** One `[状态] 类型 名称 (#id)` line of the script's output. */
@@ -153,7 +182,7 @@ export interface SeedRun {
   lines: SeedLine[]
 }
 
-const LINE_RE = /^\[([^\]]+)\] (用户|数据源|数据集|图表|仪表盘) (.+?)(?: \(#(\d+)\))?$/
+const LINE_RE = /^\[([^\]]+)\] (用户|数据源|数据集|图表|仪表盘|报表) (.+?)(?: \(#(\d+)\))?$/
 
 export function parseLines(stdout: string): SeedLine[] {
   const lines: SeedLine[] = []
