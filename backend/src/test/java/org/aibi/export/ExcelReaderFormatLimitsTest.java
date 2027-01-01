@@ -163,20 +163,20 @@ class ExcelReaderFormatLimitsTest {
     @Test
     void thousandsOfLongFormatsAreReadFast() {
         List<String> patterns = List.of("mmmm\\ ", "/s", "#,##0.0;", "0.0E+0\\ ", "?/?\\ ", "\\x", "yyyy\\年",
-                "[>5]0;[<3]0;", "General\\ ", "_(*x", "AM/PM", "\"x\"0", "[Red]", "@", "0000", "#,", "%", "[$x-804]");
+                "[>5]0;[<3]0;", "General\\ ", "_(*x", "AM/PM", "\"x\"0", "[Red]", "@", "0000", "#,", ",", "%",
+                "[$x-804]");
         for (String pattern : patterns) {
             // others each time, as POI keeps formats it has read
             IntFunction<byte[]> files = attempt -> longFormats(pattern, attempt * CELLS);
-            Object result = assertReadFast("formats " + pattern, files, file -> {
-                try {
-                    return read(file).cells().size();
-                } catch (SheetTooLargeException e) {
-                    return e.limit();
-                } catch (SheetUnreadableException e) {
-                    return e.reason();
+            assertReadFast("formats " + pattern, files, outcome -> {
+                switch (outcome.thrown()) {
+                    case null -> assertThat(outcome.sheet().cells()).as(pattern).hasSize(CELLS);
+                    case SheetTooLargeException e -> assertThat(e.limit()).as(pattern).isEqualTo(Limit.TOTAL_TEXT);
+                    case SheetUnreadableException e ->
+                            assertThat(e.reason()).as(pattern).isEqualTo(Reason.CELL_TEXT_TOO_LONG);
+                    default -> throw new AssertionError(pattern, outcome.thrown());
                 }
             });
-            assertThat(result).as(pattern).isIn(CELLS, Limit.TOTAL_TEXT, Reason.CELL_TEXT_TOO_LONG);
         }
     }
 
@@ -187,8 +187,11 @@ class ExcelReaderFormatLimitsTest {
             String number = "\"" + (firstNumber + i) + "\"";
             String repeated = pattern.repeat(255 / pattern.length()).substring(0,
                     (255 - number.length()) / pattern.length() * pattern.length());
-            formats.add((pattern.equals("/s") ? "[s]" + repeated.substring(3) : repeated)
-                    + "x".repeat(255 - number.length() - repeated.length()) + number);
+            formats.add(switch (pattern) {
+                case "/s" -> "[s]" + repeated.substring(3);
+                case "," -> "#" + repeated.substring(1);
+                default -> repeated;
+            } + "x".repeat(255 - number.length() - repeated.length()) + number);
         }
         assertThat(formats).allMatch(format -> format.length() == 255);
         return ofRows(rows(CELLS, i -> styled(i + 1, "46174.7"))).part(XlsxFile.STYLES,

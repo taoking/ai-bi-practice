@@ -1,12 +1,11 @@
 package org.aibi.export;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.catchThrowable;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Function;
+import java.util.function.Consumer;
 import java.util.function.IntFunction;
 
 import org.aibi.export.SheetTooLargeException.Limit;
@@ -35,45 +34,65 @@ final class ReaderSupport {
     }
 
     static SheetUnreadableException assertUnreadable(byte[] file, Reason reason) {
-        Throwable thrown = assertReadFast(testName(), attempt -> file, book -> catchThrowable(() -> read(book)));
-        assertThat(thrown).isInstanceOf(SheetUnreadableException.class);
-        SheetUnreadableException refused = (SheetUnreadableException) thrown;
-        assertThat(refused.reason()).isEqualTo(reason);
-        // nothing of the parser's messages, which quote the file
-        assertThat(refused).hasNoCause().hasMessage("Workbook cannot be read: " + reason);
-        return refused;
+        return (SheetUnreadableException) assertReadFast(testName(), attempt -> file, outcome -> {
+            // nothing of the parser's messages, which quote the file
+            assertThat(outcome.thrown()).isInstanceOf(SheetUnreadableException.class).hasNoCause()
+                    .hasMessage("Workbook cannot be read: " + reason);
+            assertThat(((SheetUnreadableException) outcome.thrown()).reason()).isEqualTo(reason);
+        }).thrown();
     }
 
     /** @param row {@code null} if no position is expected */
     static void assertTooLarge(XlsxFile file, Limit limit, int max, Integer row, Integer column) {
         byte[] bytes = file.build();
-        Throwable thrown = assertReadFast(testName(), attempt -> bytes, book -> catchThrowable(() -> read(book)));
-        assertThat(thrown).isInstanceOf(SheetTooLargeException.class).hasNoCause();
-        SheetTooLargeException refused = (SheetTooLargeException) thrown;
-        assertThat(List.of(refused.limit(), refused.max())).containsExactly(limit, max);
-        assertThat(refused.row()).isEqualTo(row);
-        assertThat(refused.column()).isEqualTo(column);
+        assertReadFast(testName(), attempt -> bytes, outcome -> {
+            assertThat(outcome.thrown()).isInstanceOf(SheetTooLargeException.class).hasNoCause();
+            SheetTooLargeException refused = (SheetTooLargeException) outcome.thrown();
+            assertThat(List.of(refused.limit(), refused.max())).containsExactly(limit, max);
+            assertThat(refused.row()).isEqualTo(row);
+            assertThat(refused.column()).isEqualTo(column);
+        });
+    }
+
+    /** One of them is {@code null}. */
+    record Outcome(ReadSheet sheet, Throwable thrown) {
+
+        private static Outcome of(byte[] file) {
+            try {
+                return new Outcome(read(file), null);
+            } catch (Throwable e) {
+                return new Outcome(null, e);
+            }
+        }
+
+        private boolean isTimeout() {
+            return thrown instanceof SheetUnreadableException refused && refused.reason() == Reason.TOO_COMPLEX;
+        }
     }
 
     /**
      * Fails if none of a few reads is fast. One alone can be slow because of whatever else the machine is doing; code
      * that is too slow is so each time.
      *
-     * @param file for each attempt; not the same one if something is remembered from one read to the next
-     * @param read returns what comes out, also when it is refused, so that a timeout is tried again, too
+     * @param file  for each attempt; not the same one if something is remembered from one read to the next
+     * @param check of each outcome, also of a slow read, which can hide nothing but a timeout
      */
-    static <T> T assertReadFast(String name, IntFunction<byte[]> file, Function<byte[], T> read) {
+    static Outcome assertReadFast(String name, IntFunction<byte[]> file, Consumer<Outcome> check) {
         List<Duration> taken = new ArrayList<>();
         for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
             byte[] bytes = file.apply(attempt);
             long start = System.nanoTime();
-            T result = read.apply(bytes);
+            Outcome outcome = Outcome.of(bytes);
             taken.add(Duration.ofNanos(System.nanoTime() - start));
             if (Boolean.getBoolean("aibi.printReadTimes")) {
                 System.out.println("READ-TIME " + taken.getLast().toMillis() + " ms " + name);
             }
-            if (taken.getLast().compareTo(FAST) < 0) {
-                return result;
+            boolean isFast = taken.getLast().compareTo(FAST) < 0;
+            if (isFast || !outcome.isTimeout()) {
+                check.accept(outcome);
+            }
+            if (isFast) {
+                return outcome;
             }
         }
         throw new AssertionError(name + " is not read in less than " + FAST + ": " + taken);
