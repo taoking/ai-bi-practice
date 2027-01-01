@@ -5,8 +5,8 @@
                                  [--purge [--yes]] [--reset-demo-passwords]
                                  [--allow-remote [--allow-insecure-http]]
 
-Creates 4 users, 2 datasources, 5 datasets, 22 charts and 3 dashboards (9 global filters) as the
-admin and as `demo-editor`, so every resource goes through the same validation as one built in the
+Creates 4 users, 2 datasources, 5 datasets, 22 charts, 3 dashboards (9 global filters) and 4 reports as
+the admin and as `demo-editor`, so every resource goes through the same validation as one built in the
 UI. Re-running is safe: every manifest item is looked up by type + exact name + expected owner,
 unfinished steps are completed, and items that were changed by hand are reported, never overwritten
 (CR-001 §3.5 "完成判据").
@@ -19,9 +19,13 @@ New charts and dashboards may be visible to their owner and the admins only (R-1
 in this run are opened to every user, charts before the dashboards that show them. Existing ones are
 never opened: a restricted one is reported as a deviation.
 
+A new report is a draft (#680). The ones created in this run are published, three to every user and one to
+`demo-viewer` only. The visibility of an existing one is compared and reported, never changed; what its
+template looks like is not checked.
+
 `--purge` lists the manifest resources (type + exact name + expected owner, users U1～U4 by
 username) and the prefixed resources that are not in the manifest; only with `--yes` (and without
-`--dry-run`) it deletes the manifest ones, dashboards → charts → datasets → datasources → users.
+`--dry-run`) it deletes the manifest ones, reports → dashboards → charts → datasets → datasources → users.
 Prefixed resources outside the manifest are never deleted. A 409 prints the referrers and the run
 ends with exit code 1.
 
@@ -78,15 +82,30 @@ EDITOR_USERNAME = "demo-editor"
 
 
 class Col:
-    """Placeholder for a field ID, resolved by `columnName` from the dataset detail at run time."""
+    """Placeholder for a field ID, resolved by `columnName` from the dataset detail at run time.
 
-    __slots__ = ("name",)
+    A chart has one dataset; a report may have several, so its fields name theirs (manifest key)."""
 
-    def __init__(self, name: str) -> None:
+    __slots__ = ("name", "dataset")
+
+    def __init__(self, name: str, dataset: str = "") -> None:
         self.name = name
+        self.dataset = dataset
 
     def __repr__(self) -> str:
-        return f"Col({self.name!r})"
+        return f"Col({self.name!r}, {self.dataset!r})" if self.dataset else f"Col({self.name!r})"
+
+
+class Ds:
+    """Placeholder for a dataset ID in a report template, resolved by manifest key at run time."""
+
+    __slots__ = ("key",)
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+
+    def __repr__(self) -> str:
+        return f"Ds({self.key!r})"
 
 
 USERS: List[Dict[str, Any]] = [
@@ -363,6 +382,213 @@ DASHBOARDS: List[Dict[str, Any]] = [
     },
 ]
 
+# ---------- reports (#680) ----------
+#
+# The four typical reports T1～T4 of CR-008 (docs/03-设计/report-samples/README.md "四张表样"). Sources, bindings,
+# parents and formulas are those of the contract samples, whose numbers were checked on all three databases;
+# test_seed_demo.py compares them. Only the looks (styles, conditions, widths, page) are added here. There is no demo
+# dataset on `regions`: T1 takes the choices of its parameter from D1, T3 region and manager from D4, so an environment
+# with the older demo content only gets reports.
+
+HEADER = {"bold": True, "backgroundColor": "#DDEBF7"}
+SUBTOTAL = {"bold": True, "backgroundColor": "#F2F2F2"}
+RIGHT = {"align": "RIGHT"}
+TITLE = {"align": "CENTER", "bold": True, "fontSize": 16}
+MONEY = {"numberFormat": {"type": "DECIMAL", "decimals": 2}}
+PERCENT = {"numberFormat": {"type": "PERCENT", "decimals": 1}}
+RED, GREEN, YELLOW = "#C00000", "#C6EFCE", "#FFEB9C"
+
+
+def _cell(at: str, content: Dict[str, Any], *styles: Dict[str, Any], **extra: Any) -> Dict[str, Any]:
+    """Cell `at` ("B3") with the ID `c-b3`; `styles` are merged, `parent` is the cell of the left parent or ""."""
+    row, column = int(at[1:]), ord(at[0]) - ord("A") + 1
+    out: Dict[str, Any] = {"id": f"c-{at.lower()}", "row": row, "column": column}
+    parent = extra.pop("parent", None)
+    if parent is not None:
+        out["leftParent"] = {"mode": "CELL", "cellId": f"c-{parent.lower()}"} if parent else {"mode": "NONE"}
+    out.update(extra)
+    style = {k: v for part in styles for k, v in part.items()}
+    if style:
+        out["style"] = style
+    out["content"] = content
+    return out
+
+
+def _text(text: str) -> Dict[str, Any]:
+    return {"type": "TEXT", "text": text}
+
+
+def _headers(labels: str, first: str = "A") -> List[Dict[str, Any]]:
+    """Header cells of row 2 next to each other, one per word of `labels`; `>` in front: above numbers."""
+    return [_cell(f"{chr(ord(first) + i)}2", _text(label.lstrip(">")), HEADER, RIGHT if label[0] == ">" else {})
+            for i, label in enumerate(labels.split())]
+
+
+def _bind(kind: str, source: str, field: Col, **extra: Any) -> Dict[str, Any]:
+    return {"type": kind, "sourceId": source, "fieldId": field, **extra}
+
+
+def _agg(source: str, field: Col, aggregation: str = "SUM") -> Dict[str, Any]:
+    return _bind("AGGREGATE", source, field, aggregation=aggregation)
+
+
+def _formula(expression: str) -> Dict[str, Any]:
+    return {"type": "FORMULA", "expression": expression}
+
+
+def _when(operator: str, *values: Any, **style: Any) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"operator": operator, "style": style}
+    if values:
+        out["values"] = list(values)
+    return out
+
+
+def _between(field: Col, start: str, end: str) -> Dict[str, Any]:
+    return {"fieldId": field, "operator": "BETWEEN", "values": [start, end]}
+
+
+def _source(sid: str, name: str, dataset: str, *filters: Dict[str, Any], **extra: Any) -> Dict[str, Any]:
+    return {"id": sid, "name": name, "datasetId": Ds(dataset), "filters": list(filters), **extra}
+
+
+def _widths(*widths: int) -> List[Dict[str, Any]]:
+    return [{"column": i, "width": w} for i, w in enumerate(widths, 1)]
+
+
+def _d1(column: str) -> Col:
+    return Col(column, "D1")
+
+
+AMOUNT, REGION, CITY, CUSTOMER = _d1("amount"), _d1("region"), _d1("city"), _d1("customer_name")
+ORDER_ID, ORDER_DATE = _d1("order_id"), _d1("order_date")
+DROP = _when("LT", 0, color=RED, bold=True)
+
+T1_TEMPLATE: Dict[str, Any] = {
+    "templateVersion": 1, "rowCount": 5, "columnCount": 5,
+    "parameters": [
+        {"id": "p-month", "name": "月份", "type": "MONTH", "required": True,
+         "defaultValue": {"mode": "FIXED", "value": "2026-06"}},
+        {"id": "p-region", "name": "区域", "type": "SINGLE_SELECT", "valueType": "STRING", "required": True,
+         "optionSource": {"datasetId": Ds("D1"), "fieldId": REGION}, "defaultValue": {"mode": "FIXED", "value": "华东"}},
+    ],
+    "columnWidths": _widths(100, 110, 120, 140, 130),
+    "page": {"orientation": "PORTRAIT"},
+    "sources": [_source("s1", "订单", "D1",
+                        {"fieldId": ORDER_DATE, "operator": "BETWEEN", "parameterId": "p-month"},
+                        {"fieldId": REGION, "operator": "EQ", "parameterId": "p-region"})],
+    "cells": [
+        _cell("A1", {"type": "TEXT", "text": "", "parts": [
+            {"type": "PARAMETER", "parameterId": "p-region"}, {"type": "LITERAL", "text": " "},
+            {"type": "PARAMETER", "parameterId": "p-month"}, {"type": "LITERAL", "text": " 订单明细"}]},
+              TITLE, columnSpan=5),
+        *_headers("城市 >订单号 日期 客户 >金额"),
+        _cell("A3", _bind("GROUP", "s1", CITY, direction="ASC"), expand="DOWN"),
+        _cell("B3", _bind("DETAIL", "s1", ORDER_ID, sorts=[{"fieldId": ORDER_DATE, "direction": "ASC"},
+                                                           {"fieldId": ORDER_ID, "direction": "ASC"}]), expand="DOWN"),
+        _cell("C3", _bind("VALUE", "s1", ORDER_DATE)),
+        _cell("D3", _bind("VALUE", "s1", CUSTOMER)),
+        _cell("E3", _bind("VALUE", "s1", AMOUNT), MONEY),
+        _cell("B4", _text("小计"), SUBTOTAL),
+        _cell("D4", _agg("s1", CUSTOMER, "COUNT_DISTINCT"), SUBTOTAL, parent="A3"),
+        _cell("E4", _agg("s1", AMOUNT), MONEY, SUBTOTAL, parent="A3"),
+        _cell("A5", _text("总计"), HEADER),
+        _cell("D5", _agg("s1", CUSTOMER, "COUNT_DISTINCT"), HEADER),
+        _cell("E5", _agg("s1", AMOUNT), MONEY, HEADER),
+    ],
+}
+
+T2_TEMPLATE: Dict[str, Any] = {
+    "templateVersion": 1, "rowCount": 5, "columnCount": 4,
+    "columnWidths": _widths(80, 100, 120, 130),
+    "sources": [_source("s1", "订单", "D1")],
+    "cells": [
+        _cell("A1", _text("各区域、城市分季度销售额"), TITLE, columnSpan=4),
+        *_headers("区域 城市"),
+        _cell("C2", _bind("GROUP", "s1", ORDER_DATE, timeGrain="QUARTER", direction="ASC"), HEADER, RIGHT,
+              expand="RIGHT"),
+        _cell("D2", _text("合计"), HEADER, RIGHT),
+        _cell("A3", _bind("GROUP", "s1", REGION, direction="ASC"), expand="DOWN"),
+        _cell("B3", _bind("GROUP", "s1", CITY, direction="ASC"), expand="DOWN"),
+        _cell("C3", _agg("s1", AMOUNT), MONEY,
+              conditions=[_when("GTE", 100000, backgroundColor=GREEN), _when("LT", 30000, color=RED)]),
+        _cell("D3", _agg("s1", AMOUNT), MONEY),
+        _cell("B4", _text("小计"), SUBTOTAL),
+        _cell("C4", _agg("s1", AMOUNT), MONEY, SUBTOTAL, parent="A3"),
+        _cell("D4", _agg("s1", AMOUNT), MONEY, SUBTOTAL, parent="A3"),
+        _cell("A5", _text("总计"), HEADER),
+        _cell("C5", _agg("s1", AMOUNT), MONEY, HEADER),
+        _cell("D5", _agg("s1", AMOUNT), MONEY, HEADER),
+    ],
+}
+
+T3_LINKS = [{"fieldId": REGION, "cellId": "c-a3"}]
+T3_CHANGE = [DROP, _when("GTE", 0.2, backgroundColor=GREEN)]
+T3_TEMPLATE: Dict[str, Any] = {
+    "templateVersion": 1, "rowCount": 4, "columnCount": 7,
+    "columnWidths": _widths(90, 150, 130, 130, 90, 90, 90),
+    "sources": [
+        _source("r", "区域", "D4"),
+        _source("cur", "本月", "D1", _between(ORDER_DATE, "2026-06-01", "2026-06-30"), links=T3_LINKS),
+        _source("prev", "上月", "D1", _between(ORDER_DATE, "2026-05-01", "2026-05-31"), links=T3_LINKS),
+    ],
+    "cells": [
+        _cell("A1", _text("区域经营对比"), TITLE, columnSpan=7),
+        *_headers("区域 负责人 >本月 >上月 >环比 >占比 >客户数"),
+        _cell("A3", _bind("GROUP", "r", Col("region", "D4"), direction="ASC"), expand="DOWN"),
+        _cell("B3", _bind("VALUE", "r", Col("manager", "D4")), conditions=[_when("IS_EMPTY", backgroundColor=YELLOW)]),
+        _cell("C3", _agg("cur", AMOUNT), MONEY),
+        _cell("D3", _agg("prev", AMOUNT), MONEY),
+        _cell("E3", _formula("{c-c3} / {c-d3} - 1"), PERCENT, conditions=T3_CHANGE),
+        _cell("F3", _formula("{c-c3} / {c-c4}"), PERCENT),
+        _cell("G3", _agg("cur", CUSTOMER, "COUNT_DISTINCT")),
+        _cell("A4", _text("合计"), SUBTOTAL),
+        _cell("C4", _agg("cur", AMOUNT), MONEY, SUBTOTAL),
+        _cell("D4", _agg("prev", AMOUNT), MONEY, SUBTOTAL),
+        _cell("E4", _formula("{c-c4} / {c-d4} - 1"), PERCENT, SUBTOTAL, conditions=T3_CHANGE),
+        _cell("G4", _agg("cur", CUSTOMER, "COUNT_DISTINCT"), SUBTOTAL),
+    ],
+}
+
+T4_TEMPLATE: Dict[str, Any] = {
+    "templateVersion": 1, "rowCount": 4, "columnCount": 8,
+    "columnWidths": _widths(140, 130, 90, 130, 80, 90, 130, 90),
+    "sources": [_source("s1", "订单", "D1", _between(ORDER_DATE, "2026-01-01", "2026-12-31"))],
+    "cells": [
+        _cell("A1", _text("销售额"), HEADER),
+        _cell("B1", _agg("s1", AMOUNT), MONEY, {"bold": True, "fontSize": 14}),
+        _cell("D1", _text("订单数"), HEADER),
+        _cell("E1", _agg("s1", ORDER_ID, "COUNT"), {"bold": True, "fontSize": 14}),
+        *_headers("月份 >销售额 >环比 >累计"),
+        *_headers("品类 >销售额 >占比", first="F"),
+        _cell("A3", _bind("GROUP", "s1", ORDER_DATE, timeGrain="MONTH", direction="ASC"), expand="DOWN"),
+        _cell("B3", _agg("s1", AMOUNT), MONEY),
+        _cell("C3", _formula("{c-b3} / PREV_PERIOD({c-b3}) - 1"), PERCENT, conditions=[DROP]),
+        _cell("D3", _formula("RUNNING({c-b3})"), MONEY),
+        _cell("F3", _bind("GROUP", "s1", _d1("category"), direction="ASC"), expand="DOWN", parent=""),
+        _cell("G3", _agg("s1", AMOUNT), MONEY),
+        _cell("H3", _formula("{c-g3} / {c-b1}"), PERCENT),
+        _cell("A4", _text("制表人：报表组")),
+    ],
+}
+
+# `visibleTo`: keys of the users that the new report is shared with; empty = every user.
+REPORTS: List[Dict[str, Any]] = [
+    {"key": "R1", "name": "演示-订单明细带小计", "owner": EDITOR, "visibleTo": [], "sample": "t1-with-parameter",
+     "template": T1_TEMPLATE,
+     "description": "本资源展示：表样 T1，按城市分组的明细带小计、总计；月份和区域两个参数，标题里插入参数；纵向打印。"},
+    {"key": "R2", "name": "演示-城市季度销售额交叉表", "owner": ADMIN, "visibleTo": [], "sample": "t2-crosstab",
+     "template": T2_TEMPLATE,
+     "description": "本资源展示：表样 T2，行（区域、城市）和列（季度）双向展开；条件格式：满 10 万底色变绿，不到 3 万显示红字。"},
+    {"key": "R3", "name": "演示-区域经营对比", "owner": ADMIN, "visibleTo": [], "sample": "t3-multi-source",
+     "template": T3_TEMPLATE,
+     "description": "本资源展示：表样 T3，同一张表三个来源按区域关联（负责人来自 SQL 数据集），环比和占比公式；"
+                    "条件格式：环比下降显示红字加粗，涨 20% 以上底色变绿，没有负责人的格子底色变黄。"},
+    {"key": "R4", "name": "演示-经营月报（指定用户）", "owner": EDITOR, "visibleTo": ["U3"], "sample": "t4-monthly-page",
+     "template": T4_TEMPLATE,
+     "description": "本资源展示：表样 T4，指标、月度趋势（环比、累计）和品类占比在一页；条件格式：环比下降显示红字加粗；"
+                    "只发布给 demo-viewer，另外只有所有者和管理员能看。"},
+]
+
 # ====================================================================================================
 # Configuration (.env subset, CR-001 §3.5)
 # ====================================================================================================
@@ -626,9 +852,11 @@ OK_STATUSES = (CREATED, DONE, FIXED, WILL_CREATE, WILL_FIX)
 STATUS_ORDER = (CREATED, FIXED, DONE, WILL_CREATE, WILL_FIX, DEVIATED, DUPLICATE, FAILED, SKIPPED,
                 PRECHECK_FAILED)
 
-EVERYONE = "ALL_USERS"
+EVERYONE, SOME_USERS = "ALL_USERS", "SPECIFIC_USERS"
+VISIBILITY_LABEL = {EVERYONE: "所有登录用户", SOME_USERS: "指定用户", "UNPUBLISHED": "未发布"}
 
-KIND_LABEL = {"user": "用户", "datasource": "数据源", "dataset": "数据集", "chart": "图表", "dashboard": "仪表盘"}
+KIND_LABEL = {"user": "用户", "datasource": "数据源", "dataset": "数据集", "chart": "图表", "dashboard": "仪表盘",
+              "report": "报表"}
 
 
 class Record:
@@ -1197,6 +1425,95 @@ class Seeder:
         rec.usable = True
         self.finish(rec, CREATED, note)
 
+    # ---------- reports ----------
+
+    def seed_reports(self) -> None:
+        for spec in REPORTS:
+            rec = Record(spec["key"], "report", spec["name"])
+            try:
+                self.seed_report(spec, rec)
+            except ApiError as exc:
+                self.finish(rec, FAILED, exc.describe())
+            except ShareError as exc:
+                self.finish(rec, FAILED, str(exc))
+
+    def seed_report(self, spec: Dict[str, Any], rec: Record) -> None:
+        session, owner_id, owner_rec = self.owner(spec["owner"])
+        readers = {u["username"]: self.records.get(u["key"]) for u in USERS if u["key"] in spec["visibleTo"]}
+        matches = self.find("/api/reports", spec["name"], owner_id) if owner_id is not None else []
+        if len(matches) > 1:
+            self.finish(rec, DUPLICATE, f"找到 {len(matches)} 个")
+            return
+        if matches:
+            rec.id = matches[0]["id"]
+            rec.usable = True
+            diffs = self.report_visibility_diffs(matches[0], readers)
+            self.finish(rec, DEVIATED if diffs else DONE, *diffs)
+            return
+        datasets = {key: self.records.get(key) for key in report_datasets(spec["template"])}
+        state = self.dep_state(owner_rec, *datasets.values(), *readers.values())
+        if state == "failed" or (state == "ok" and session is None and not self.dry):
+            self.finish(rec, SKIPPED)
+            return
+        if state == "pending":
+            rec.pending = True
+            self.finish(rec, WILL_CREATE)
+            return
+        template, missing = build_template(spec["template"], datasets)
+        if missing:
+            self.finish(rec, SKIPPED, f"数据集缺少列 {', '.join(missing)}")
+            return
+        if self.dry:
+            rec.pending = True
+            try:
+                self.admin.post("/api/reports/preview", {"template": template}, ok=(200,))
+            except ApiError as exc:
+                self.finish(rec, PRECHECK_FAILED, f"模板预检：{exc.describe()}")
+                return
+            self.finish(rec, WILL_CREATE, "模板预检通过")
+            return
+        report = session.post("/api/reports", {"name": spec["name"], "description": spec["description"],
+                                               "template": template}, ok=(201,))
+        rec.id = report["id"]
+        note = self.publish(session, report, {name: user.id for name, user in readers.items() if user is not None})
+        rec.usable = True
+        self.finish(rec, CREATED, note)
+
+    @staticmethod
+    def publish(session: Session, created: Dict[str, Any], readers: Dict[str, Optional[int]]) -> str:
+        """Publishes the report that this run has just `created`, in one write: note for the output.
+
+        To `readers` (username → ID) only, or to every user when there are none. Sends the version of the create
+        response, for the same reason as `share`."""
+        target = SOME_USERS if readers else EVERYONE
+        wanted = sorted(i for i in readers.values() if i is not None)
+        try:
+            saved = session.put(f"/api/reports/{created['id']}/visibility",
+                                {"visibility": target, "userIds": wanted, "version": created.get("version")})
+            saved = saved if isinstance(saved, dict) else {}
+            ok = (saved.get("visibility") == target
+                  and sorted(u.get("userId") for u in saved.get("users") or []) == wanted)
+            problem = "" if ok else "服务端返回的可见范围和要求的不一致"
+        except ApiError as exc:
+            problem = exc.describe()
+        audience = f"指定用户（{'、'.join(readers)}）" if readers else "所有登录用户"
+        if problem:
+            raise ShareError(f"已新建，但没能发布给{audience}：{problem}；脚本只发布本次新建的，重跑不会补，"
+                             "请在页面上设置可见范围，或删除后重跑")
+        return f"已发布给{audience}"
+
+    def report_visibility_diffs(self, existing: Dict[str, Any], readers: Dict[str, Optional[Record]]) -> List[str]:
+        """Deviations of an existing report from the manifest. Nothing is changed here; other readers are fine."""
+        target = SOME_USERS if readers else EVERYONE
+        actual = str(existing.get("visibility"))
+        if actual != target:
+            return [f"可见范围是“{VISIBILITY_LABEL.get(actual, actual)}”，清单为“{VISIBILITY_LABEL[target]}”，未改动；要改请在页面上改"]
+        if not readers:
+            return []
+        listed = {u.get("userId") for u in self.admin.get(f"/api/reports/{existing['id']}/visibility").get("users") or []}
+        missing = [name for name, user in readers.items() if user is None or user.id not in listed]
+        return [f"可见名单里没有 {'、'.join(missing)}，未改动；要加请在页面上改"] if missing else []
+
     # ---------- run ----------
 
     def run(self) -> int:
@@ -1208,6 +1525,7 @@ class Seeder:
         self.seed_charts(EDITOR)
         self.seed_charts(ADMIN)
         self.seed_dashboards(("DB1", "DB3", "DB2"))
+        self.seed_reports()
         return self.summary()
 
     def summary(self) -> int:
@@ -1352,8 +1670,9 @@ class PurgeItem:
         self.notes: List[str] = []
 
 
-# deletion order (CR-001 §3.5): dashboards → charts → datasets → datasources, then users
+# deletion order (CR-001 §3.5): reports → dashboards → charts → datasets → datasources, then users
 PURGE_KINDS: Tuple[Tuple[str, str, List[Dict[str, Any]]], ...] = (
+    ("report", "/api/reports", REPORTS),
     ("dashboard", "/api/dashboards", DASHBOARDS),
     ("chart", "/api/charts", CHARTS),
     ("dataset", "/api/datasets", DATASETS),
@@ -1361,13 +1680,15 @@ PURGE_KINDS: Tuple[Tuple[str, str, List[Dict[str, Any]]], ...] = (
 )
 # DELETE /<path>/{id} per resource kind (#235): explicit, no default
 DELETE_PATHS: Dict[str, str] = {
+    "report": "/api/reports",
     "dashboard": "/api/dashboards",
     "chart": "/api/charts",
     "dataset": "/api/datasets",
     "datasource": "/api/datasources",
     "user": "/api/users",
 }
-REF_LABEL = {"DATASOURCE": "数据源", "DATASET": "数据集", "CHART": "图表", "DASHBOARD": "仪表盘", "USER": "用户"}
+REF_LABEL = {"DATASOURCE": "数据源", "DATASET": "数据集", "CHART": "图表", "DASHBOARD": "仪表盘", "REPORT": "报表",
+             "USER": "用户"}
 
 
 def reference_notes(exc: ApiError) -> List[str]:
@@ -1416,6 +1737,39 @@ def build_spec(chart: Dict[str, Any], dataset_id: int, fields: Dict[str, int]) -
     spec = {"specVersion": 1, "chartType": chart["type"], "datasetId": dataset_id}
     spec.update(resolve(chart["spec"], fields))
     return spec
+
+
+def _walk(value: Any) -> List[Any]:
+    """Every placeholder (Col, Ds) in a report template."""
+    if isinstance(value, (Col, Ds)):
+        return [value]
+    children = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    return [p for child in children for p in _walk(child)]
+
+
+def report_datasets(template: Dict[str, Any]) -> List[str]:
+    """Manifest keys of the datasets that a report template reads."""
+    return sorted({p.key for p in _walk(template) if isinstance(p, Ds)})
+
+
+def build_template(template: Dict[str, Any], datasets: Dict[str, Optional[Record]]) -> Tuple[Dict[str, Any], List[str]]:
+    """(template with the IDs of the datasets and fields, missing columns; the template is useless if there are any)."""
+    fields = {key: {f["columnName"]: f["id"] for f in rec.detail.get("fields") or []}
+              for key, rec in datasets.items() if rec is not None}
+    missing = {f"{p.dataset}.{p.name}" for p in _walk(template)
+               if isinstance(p, Col) and p.name not in fields.get(p.dataset, {})}
+
+    def fill(value: Any) -> Any:
+        if isinstance(value, Col):
+            return fields.get(value.dataset, {}).get(value.name)
+        if isinstance(value, Ds):
+            rec = datasets[value.key]
+            return rec.id if rec is not None else None
+        if isinstance(value, dict):
+            return {k: fill(v) for k, v in value.items()}
+        return [fill(v) for v in value] if isinstance(value, list) else value
+
+    return fill(template), sorted(missing)
 
 
 def build_dashboard(spec: Dict[str, Any], records: Dict[str, Record]) -> Optional[Dict[str, Any]]:
@@ -1474,7 +1828,7 @@ def field_edit_diffs(detail: Dict[str, Any], edits: Dict[str, Dict[str, Any]]) -
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="经 REST API 建 CR-001 的演示数据（用户、数据源、数据集、图表、仪表盘），或用 --purge 清理。密码只从环境变量或 .env 读取。")
+        description="经 REST API 建 CR-001 的演示数据（用户、数据源、数据集、图表、仪表盘、报表），或用 --purge 清理。密码只从环境变量或 .env 读取。")
     p.add_argument("--base-url", help="BI 地址，默认 http://localhost:${BI_HTTP_PORT:-8080}")
     p.add_argument("--env-file", help="配置文件，默认仓库根目录的 .env；进程环境变量优先")
     p.add_argument("--dry-run", action="store_true", help="只查看和预检，不写元数据库")
