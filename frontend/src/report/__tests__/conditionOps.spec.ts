@@ -134,13 +134,13 @@ describe('values', () => {
   it('names the first condition that cannot be sent', () => {
     const unfinished = withValue(below, 0, null)
     const template = make(cell('b', 2, 1, { conditions: [below, unfinished] }), cell('a', 1, 2, { conditions: [soldOut] }))
-    expect(unfinishedCondition(template)).toEqual({ cellId: 'b', index: 1, message: 'A2 的第 2 条条件：请填写数字' })
+    expect(unfinishedCondition(template)).toEqual({ cellId: 'b', index: 1, message: 'A2 的第 2 条条件：数字没填或不能用' })
     expect(unfinishedCondition(make(cell('a', 1, 1, { conditions: [below, soldOut] })))).toBeNull()
   })
 
   it('BETWEEN needs both, in order; equal ones are fine', () => {
     const between = withComparison(below, 'number', 'BETWEEN')
-    expect(conditionErrors(between).values).toEqual([null, '请填写数字'])
+    expect(conditionErrors(between).values).toEqual([null, '数字没填或不能用'])
     expect(conditionErrors(withValue(between, 1, -1)).whole).toBe('前一个数不能大于后一个')
     expect(conditionErrors(withValue(between, 1, 0))).toEqual({ values: [null, null], whole: null })
   })
@@ -180,6 +180,8 @@ describe('changing a condition', () => {
 })
 
 describe('several cells', () => {
+  const base: ReportCondition = { operator: 'LT', values: [0], style: { color: '#C00000', backgroundColor: '#FFEB9C', bold: true } }
+
   it('groups them by what they have, whatever the order of the properties', () => {
     const same = { style: red, values: [0], operator: 'LT' } as ReportCondition
     const sets = conditionSets([
@@ -188,6 +190,19 @@ describe('several cells', () => {
       cell('f', 2, 1, { conditions: [below, soldOut] }),
     ])
     expect(sets.map((s) => s.cells.map((c) => c.id).join())).toEqual(['a,b', 'c,d', 'e', 'f'])
+  })
+
+  it.each<[string, ReportCondition]>([
+    ['the operator', { ...base, operator: 'LTE' }],
+    ['the value', { ...base, values: [1] }],
+    ['the kind of the value', { ...base, operator: 'EQ', values: ['0'] }],
+    ['the color', { ...base, style: { ...base.style, color: '#C00001' } }],
+    ['the background', { ...base, style: { ...base.style, backgroundColor: '#FFEB9D' } }],
+    ['bold', { ...base, style: { color: '#C00000', backgroundColor: '#FFEB9C' } }],
+  ])('conditions that differ only in %s are different ones', (_, other) => {
+    const first = other.operator === 'EQ' ? { ...base, operator: 'EQ' as const } : base
+    const sets = conditionSets([cell('a', 1, 1, { conditions: [first] }), cell('b', 1, 2, { conditions: [other] })])
+    expect(sets.map((s) => s.conditions)).toEqual([[first], [other]])
   })
 
   it('changes only the cells named, and leaves no empty list', () => {

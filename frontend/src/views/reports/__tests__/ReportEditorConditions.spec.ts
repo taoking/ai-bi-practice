@@ -275,6 +275,74 @@ describe('several cells', () => {
   })
 })
 
+describe('the selection changes', () => {
+  it('the type that was picked is forgotten: that of the active cell is shown again', async () => {
+    await open(template({ a2: [soldOut], b2: [below], c2: [below] }))
+    await select('A2', 'C2')
+    await pickType('number')
+    expect(shown()).toBe('0')
+    await select('A2', 'B2')
+    expect(shown()).toBe('缺货')
+  })
+
+  it('a refused number stays with its cell, also when the next one has none either', async () => {
+    await open(template({ b2: [below], c2: [below] }))
+    for (const place of ['C2', 'B2']) {
+      await select(place)
+      await type('9007199254740993')
+      expect(shown()).toBe('9007199254740993')
+    }
+    await select('C2')
+    expect(shown()).toBe('')
+  })
+
+  it('nor does it move to cells of another type in the same selection', async () => {
+    await open(template({ c2: [below], d2: [below] }))
+    await select('C2', 'D2')
+    for (const picked of ['formula', 'number']) {
+      await pickType(picked)
+      await type('9007199254740993')
+      expect(shown()).toBe('9007199254740993')
+    }
+    await pickType('formula')
+    expect(shown()).toBe('')
+  })
+
+  const COLORS = ['condition-color', 'condition-background']
+  const same: ReportCondition = { ...below, style: { color: '#C00000', backgroundColor: '#FFEB9C' } }
+  const refused = (test: string) => all(test).map((c) => c.text().includes('未应用此次输入'))
+
+  it.each(COLORS)('%s: what is said about a refused color does not move to another cell', async (test) => {
+    await open(template({ b2: [same], c2: [same] }))
+    await select('B2')
+    await setColor(test, 'red')
+    expect(refused(test)).toEqual([true])
+    await select('C2')
+    expect(refused(test)).toEqual([false])
+  })
+
+  it.each(
+    COLORS.flatMap((test) => [[test, 'condition-down'], [test, 'condition-up'], [test, 'condition-remove']]),
+  )('%s: nor to another condition with %s', async (test, action) => {
+    await open(template({ b2: [same, { ...same, operator: 'GT' }, { ...same, operator: 'EQ' }] }))
+    await select('B2')
+    await setColor(test, 'red', 1)
+    expect(refused(test)).toEqual([false, true, false])
+    await click(action, 1)
+    expect(refused(test)).not.toContain(true)
+  })
+
+  it.each(COLORS)('%s: nor to one that comes back with undo', async (test) => {
+    await open(template({ b2: [same, { ...same, operator: 'GT' }] }))
+    await select('B2')
+    await click('condition-remove')
+    await setColor(test, 'red')
+    expect(refused(test)).toEqual([true])
+    await click('undo')
+    expect(refused(test)).toEqual([false, false])
+  })
+})
+
 describe('what cannot be saved', () => {
   it.each([
     ['9007199254740993', '“9007199254740993”超出能准确处理的范围，整数不能超出 ±9007199254740991'],
@@ -289,7 +357,7 @@ describe('what cannot be saved', () => {
     expect(isDirty()).toBe(true)
     await click('save')
     await click('preview')
-    expect(uiMock.warning.mock.calls).toEqual(Array(2).fill(['B2 的第 1 条条件：请填写数字']))
+    expect(uiMock.warning.mock.calls).toEqual(Array(2).fill(['B2 的第 1 条条件：数字没填或不能用']))
     expect(api.updateReport).not.toHaveBeenCalled()
     expect(api.previewReport).not.toHaveBeenCalled()
     await type('7')
@@ -302,7 +370,7 @@ describe('what cannot be saved', () => {
     await type('x', 1)
     await select('A1')
     await click('save')
-    expect(uiMock.warning).toHaveBeenCalledWith('B2 的第 2 条条件：请填写数字')
+    expect(uiMock.warning).toHaveBeenCalledWith('B2 的第 2 条条件：数字没填或不能用')
     expect(get('selected-coord').text()).toBe('B2')
     expect(rows()[1].text()).toContain('请填写数字')
   })
@@ -449,6 +517,66 @@ describe('with the rest of the designer', () => {
     expect(get('save').attributes('disabled')).toBeDefined()
   })
 
+  describe('read-only', () => {
+    const rounded: ReportCondition = { ...below, values: [JSON.parse('9007199254740993')] }
+    /** Everything in the panel that can be operated, except for choosing the type to look at. */
+    const controls = () =>
+      get('condition-editor').findAll('button, input, select, textarea')
+        .filter((c) => !c.element.closest('[data-test="condition-types"]'))
+    const enabled = () =>
+      controls().filter((c) => c.attributes('disabled') === undefined).map((c) => c.element.outerHTML)
+
+    it('one cell: nothing can be operated', async () => {
+      await open(template({ b2: [below, rounded, { ...high, operator: 'BETWEEN', values: [1, 2] }], a1: [soldOut] }))
+      await select('B2')
+      // Of each: up, down, remove, operator, the values, two colors with 2 or 3 parts each, bold; and adding one.
+      expect(controls().length).toBeGreaterThan(3 * 9)
+      expect(enabled()).toEqual([])
+      // The color pickers are no native controls.
+      const pickers = wrapper.findAllComponents({ name: 'ReportConditionRow' })
+        .flatMap((row) => row.findAllComponents({ name: 'ElColorPicker' }))
+      expect(pickers.map((p) => p.props('disabled'))).toEqual(Array(6).fill(true))
+      await select('A1')
+      expect(shown()).toBe('缺货')
+      expect(enabled()).toEqual([])
+    })
+
+    it('several with different ones: neither made the same nor removed', async () => {
+      await open(template({ b2: [below], c2: [rounded] }))
+      await select('B2', 'C2')
+      expect(controls().map((c) => c.text())).toEqual(['2 格都用这种', '2 格都用这种', '全部删掉'])
+      expect(enabled()).toEqual([])
+    })
+
+    it('those that do not fit cannot be removed', async () => {
+      await open(template({ b2: [rounded], e2: [below] }))
+      await select('E2')
+      expect(controls().map((c) => c.text())).toEqual(['删掉条件'])
+      expect(enabled()).toEqual([])
+    })
+
+    it('the panel passes nothing on, whatever its parts say', async () => {
+      await open(template({ b2: [rounded, below], c2: [below] }))
+      const panel = wrapper.getComponent({ name: 'ReportConditionEditor' })
+      await select('B2')
+      const row = wrapper.findAllComponents({ name: 'ReportConditionRow' })[0]
+      row.vm.$emit('change', high)
+      row.vm.$emit('move', 1)
+      row.vm.$emit('remove')
+      const press = async (test: string) => {
+        for (const button of panel.findAllComponents({ name: 'ElButton' })) {
+          if (button.attributes('data-test') === test) button.vm.$emit('click')
+        }
+        await flushPromises()
+      }
+      await press('condition-add')
+      await select('B2', 'C2')
+      await press('condition-unify')
+      await press('condition-clear')
+      expect(panel.emitted('change')).toBeUndefined()
+    })
+  })
+
   it.each([['x'], [[null, 'x', {}, { operator: 'LT' }, { operator: 'toString', style: {} }, { operator: 'LT', values: 3, style: {} }]]])(
     'opens conditions it does not know read-only: %j',
     async (conditions) => {
@@ -499,6 +627,25 @@ describe('refused by the backend', () => {
     expect(get('preview-problem-locate').text()).toBe('定位 B2')
     await click('preview-problem-locate')
     expect(get('condition-cell-error').text()).toBe('后端的说明')
+  })
+
+  it('the same from saving and from the preview is said once, for a condition and for the cell', async () => {
+    const problems: ReportProblem[] = [
+      { path: 'cells[2].conditions[1].operator', cellId: 'b2', reason: 'CONDITION_OPERATOR_NOT_ALLOWED', message: '不能用包含' },
+      { path: 'cells[2].conditions', cellId: 'b2', reason: 'TOO_MANY_CONDITIONS', message: '条件太多' },
+    ]
+    const error = new ApiError(422, { code: 'REPORT_INVALID', message: '有错误', details: { problems } })
+    api.updateReport.mockRejectedValue(error)
+    api.previewReport.mockRejectedValue(error)
+    await open(template({ b2: [below, high] }))
+    await get('report-name-input').setValue('改名')
+    await select('B2')
+    await click('save')
+    await click('preview')
+    expect(has('save-problems')).toBe(true)
+    expect(has('preview-problem-locate')).toBe(true)
+    expect(all('condition-error').map((e) => e.text())).toEqual(['不能用包含'])
+    expect(all('condition-cell-error').map((e) => e.text())).toEqual(['条件太多'])
   })
 
   it('the grid shows that there are conditions, not which one is met; the preview has the styles of the backend', async () => {

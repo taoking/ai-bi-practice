@@ -209,7 +209,8 @@ export function parseConditionNumber(raw: string): number | null {
 }
 
 function valueError(kind: ConditionKind, value: ConditionValue): string | null {
-  if (kind === 'number') return conditionNumberError(typeof value === 'number' ? String(value) : '')
+  // What was typed is not in the template, so it may be missing or refused; the input itself says which.
+  if (kind === 'number') return typeof value === 'number' ? conditionNumberError(String(value)) : '数字没填或不能用'
   if (typeof value !== 'string') return '请填写文字'
   if (value === '') return '请填写文字；要找空的格子请用“为空”'
   if (value.includes('\0')) return '文字不能包含空字符（NUL）'
@@ -258,7 +259,7 @@ export function misfitCellIds(template: ReportTemplate, fieldsLookup: DatasetFie
   return ids
 }
 
-/** The first condition that cannot be sent like this, e.g. `B2 的第 1 条条件：请填写数字`. */
+/** The first condition that cannot be sent like this, e.g. `B2 的第 1 条条件：数字没填或不能用`. */
 export function unfinishedCondition(
   template: ReportTemplate,
 ): { cellId: string; index: number; message: string } | null {

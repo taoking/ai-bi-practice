@@ -155,6 +155,7 @@ function onChoose(choice: string): void {
       />
     </div>
     <report-color-input
+      :key="`${inputKey}:color`"
       label="字色"
       :value="condition.style.color"
       :readonly="readonly"
@@ -162,6 +163,7 @@ function onChoose(choice: string): void {
       @change="(color) => emit('change', withEffect(condition, { color }))"
     />
     <report-color-input
+      :key="`${inputKey}:background`"
       label="底色"
       :value="condition.style.backgroundColor"
       :readonly="readonly"

@@ -103,8 +103,9 @@ const ownProblems = computed(() =>
     return place && p.cellId !== undefined && cellIds.value.includes(p.cellId) ? [{ ...place, message: p.message }] : []
   }),
 )
+/** Each text once: saving and the preview say the same about the same mistake. */
 function problemsAt(index: number | null): string[] {
-  return ownProblems.value.filter((p) => p.index === index).map((p) => p.message)
+  return [...new Set(ownProblems.value.filter((p) => p.index === index).map((p) => p.message))]
 }
 
 // ---- Changes ----
