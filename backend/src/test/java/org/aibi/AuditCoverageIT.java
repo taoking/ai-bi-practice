@@ -62,6 +62,7 @@ class AuditCoverageIT {
             Map.entry("POST /api/dashboards/{id}/charts/{chartId}/sql", "shows SQL, like /api/charts/preview/sql"),
             Map.entry("POST /api/reports/preview", "a query; POST only because the template is in the body"),
             Map.entry("POST /api/reports/preview/sql", "shows SQL, like /api/charts/preview/sql"),
+            Map.entry("POST /api/reports/template-import", "reads the file that is sent, saves nothing"),
             Map.entry("POST /api/reports/{id}/render", "a query; POST only because parameters are in the body"),
             Map.entry("POST /api/reports/{id}/sql", "shows SQL, like /api/charts/preview/sql"),
             Map.entry("ANY /error", "target of the servlet error dispatch, not an API operation (not in openapi.yaml)"));

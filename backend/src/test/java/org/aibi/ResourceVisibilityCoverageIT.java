@@ -94,7 +94,8 @@ class ResourceVisibilityCoverageIT {
             "POST /api/charts/preview/sql",
             "POST /api/reports",
             "POST /api/reports/preview",
-            "POST /api/reports/preview/sql");
+            "POST /api/reports/preview/sql",
+            "POST /api/reports/template-import");
 
     /** ADMINs see everything, and nobody else gets in: tested with the roles of each module. */
     private static final Set<String> ADMIN_ONLY = Set.of(

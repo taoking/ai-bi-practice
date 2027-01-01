@@ -12,8 +12,9 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  *
  * @param max      the limit as it is now
  * @param sourceId only for {@link Limit#QUERY_ROWS}, else {@code null} (left out)
- * @param row      only for {@link Limit#CELL_TEXT_LENGTH}, 1-based result row, else {@code null} (left out)
- * @param column   only for {@link Limit#CELL_TEXT_LENGTH}, 1-based result column, else {@code null} (left out)
+ * @param row      1-based, else {@code null} (left out): of the result for {@link Limit#CELL_TEXT_LENGTH}; of the uploaded
+ *                 file, hidden rows counted, for the rows, columns and cells of an import
+ * @param column   as {@code row}
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ReportTooLargeDetails(Limit limit, long max, String sourceId, Integer row, Integer column) {
@@ -40,6 +41,12 @@ public record ReportTooLargeDetails(Limit limit, long max, String sourceId, Inte
     /** 422 {@code REPORT_TOO_LARGE}, optionally naming the source ({@link Limit#QUERY_ROWS}). */
     public static ApiException exception(Limit limit, long max, String sourceId, String message) {
         return new ApiException(ErrorCode.REPORT_TOO_LARGE, message, new ReportTooLargeDetails(limit, max, sourceId));
+    }
+
+    /** 422 {@code REPORT_TOO_LARGE} for an uploaded file, at the cell that was too much. */
+    public static ApiException exception(Limit limit, long max, int row, int column, String message) {
+        return new ApiException(ErrorCode.REPORT_TOO_LARGE, message,
+                new ReportTooLargeDetails(limit, max, null, row, column));
     }
 
     /** 422 {@code REPORT_TOO_LARGE} for the text of one result cell ({@link Limit#CELL_TEXT_LENGTH}). */
