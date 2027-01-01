@@ -67,7 +67,7 @@ public final class ExcelFiles {
 
     /**
      * 20 KB that take as long as they can: 230 nested elements with 500 namespaces each (迭代计划 §6.1). Refused either
-     * because there is nothing in it or because the time is over, depending on the machine.
+     * because there is nothing in it or because the time is over, depending on the machine and the patch of the JDK.
      */
     public static byte[] slow() throws IOException {
         StringBuilder namespaces = new StringBuilder();

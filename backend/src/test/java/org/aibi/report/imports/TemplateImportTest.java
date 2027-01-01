@@ -34,6 +34,10 @@ import org.aibi.export.ReadNotice;
 import org.aibi.export.ReadSheet;
 import org.aibi.export.SheetTooLargeException;
 import org.aibi.export.SheetUnreadableException;
+import org.aibi.export.TabularAlign;
+import org.aibi.export.TabularBorder;
+import org.aibi.export.TabularBorder.Line;
+import org.aibi.export.TabularBorders;
 import org.aibi.export.TabularCell;
 import org.aibi.export.TabularCellStyle;
 import org.aibi.export.TabularMerge;
@@ -114,6 +118,36 @@ class TemplateImportTest {
                 new Cell(ids.get(0), 1, 1, 2, 3, null, Parent.AUTO, null, framed, new Text("Title")),
                 new Cell(ids.get(1), 4, 1, null, null, null, Parent.AUTO, null, framed, new Text("")),
                 new Cell(ids.get(2), 4, 2, null, null, null, Parent.AUTO, null, plain, new Text("=1+1")));
+    }
+
+    /** All values differ, so that none can be lost or end up as another one. */
+    @Test
+    void everySideAndEveryStyleKeepsItsPlace() {
+        TabularBorders sides = new TabularBorders(new TabularBorder(Line.THIN, "#110000"),
+                new TabularBorder(Line.MEDIUM, "#002200"), new TabularBorder(Line.THICK, "#000033"),
+                new TabularBorder(Line.MEDIUM, "#444400"));
+        TabularBorders onlyLeft = new TabularBorders(null, null, null, new TabularBorder(Line.THIN, "#550055"));
+
+        List<Cell> cells = templates.read(export(
+                new TabularCell(2, 2, "italic", new TabularCellStyle(DataType.STRING, null, null, TabularAlign.CENTER,
+                        false, true, 14, "#123456", "#FFEE00", sides)),
+                new TabularCell(4, 4, "bold", new TabularCellStyle(DataType.STRING, null, null, TabularAlign.RIGHT,
+                        true, false, 20, "#654321", "#00EEFF", onlyLeft)))).cells();
+
+        assertThat(cells).hasSize(2);
+        CellStyle italic = cells.get(0).style();
+        assertThat(italic.borders().top()).isEqualTo(new Border(BorderStyle.THIN, "#110000"));
+        assertThat(italic.borders().right()).isEqualTo(new Border(BorderStyle.MEDIUM, "#002200"));
+        assertThat(italic.borders().bottom()).isEqualTo(new Border(BorderStyle.THICK, "#000033"));
+        assertThat(italic.borders().left()).isEqualTo(new Border(BorderStyle.MEDIUM, "#444400"));
+        assertThat(italic.align()).isEqualTo(TextAlign.CENTER);
+        assertThat(italic.bold()).isNull();
+        assertThat(italic.italic()).isTrue();
+        assertThat(italic.fontSize()).isEqualTo(14);
+        assertThat(italic.color()).isEqualTo("#123456");
+        assertThat(italic.backgroundColor()).isEqualTo("#FFEE00");
+        assertThat(cells.get(1).style()).isEqualTo(new CellStyle(null, TextAlign.RIGHT, true, null, 20, "#654321",
+                "#00EEFF", new Borders(null, null, null, new Border(BorderStyle.THIN, "#550055"))));
     }
 
     @Test
