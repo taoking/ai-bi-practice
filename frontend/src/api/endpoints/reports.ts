@@ -1,6 +1,6 @@
 // /api/reports/* (openapi.yaml tag `reports`, PRD US-96, US-97). One function per operation.
 // list, get, render, export, listReportParameterValues: all roles (unpublished visibility and datasource grants enforced by backend);
-// create, preview: ADMIN & EDITOR; getTemplate, update, delete, publish, unpublish, visibility: owner or ADMIN (PRD §1).
+// create, preview, previewSql: ADMIN & EDITOR; getTemplate, getSql, update, delete, publish, unpublish, visibility: owner or ADMIN (PRD §1).
 import { request, requestFile, type FileResponse } from '../http'
 import { XLSX_MEDIA_TYPE } from '../xlsx'
 import type { PathParams, QueryParams, RequestBody, SuccessResponse } from '../types'
@@ -27,6 +27,14 @@ export function previewReport(
   signal?: AbortSignal,
 ): Promise<SuccessResponse<'previewReport'>> {
   return request<SuccessResponse<'previewReport'>>('POST', '/reports/preview', { body, signal })
+}
+
+/** POST /api/reports/preview/sql (operationId `previewReportSql`): SQL of an unsaved template, not executed (US-94). */
+export function previewReportSql(
+  body: RequestBody<'previewReportSql'>,
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'previewReportSql'>> {
+  return request<SuccessResponse<'previewReportSql'>>('POST', '/reports/preview/sql', { body, signal })
 }
 
 /** GET /api/reports/{id} (operationId `getReport`): report metadata without template (US-97). */
@@ -62,6 +70,15 @@ export function renderReport(
   signal?: AbortSignal,
 ): Promise<SuccessResponse<'renderReport'>> {
   return request<SuccessResponse<'renderReport'>>('POST', `/reports/${id}/render`, { body, signal })
+}
+
+/** POST /api/reports/{id}/sql (operationId `getReportSql`): SQL of a saved report, not executed (US-94). */
+export function getReportSql(
+  id: ReportId,
+  body: RequestBody<'getReportSql'> = {},
+  signal?: AbortSignal,
+): Promise<SuccessResponse<'getReportSql'>> {
+  return request<SuccessResponse<'getReportSql'>>('POST', `/reports/${id}/sql`, { body, signal })
 }
 
 /** POST /api/reports/{id}/publish (operationId `publishReport`): visible to every logged-in user from now on (US-97). */

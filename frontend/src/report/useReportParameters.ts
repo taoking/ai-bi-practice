@@ -96,11 +96,16 @@ export function useReportParameters(
     return { parameters: Object.fromEntries(known.map((p) => [p.id, toRequestValue(p, overrides.value[p.id])])) }
   }
 
-  /** Call before sending: shows what is missing, forgets old backend errors. Returns whether to send. */
-  function prepareQuery(): boolean {
+  /** Shows what is missing. Returns whether the values can be sent. */
+  function checkValues(): boolean {
     attempted.value = true
     now.value = new Date()
-    if (!canQuery.value) return false
+    return canQuery.value
+  }
+
+  /** Call before sending a query: as `checkValues`, and forgets old backend errors. */
+  function prepareQuery(): boolean {
+    if (!checkValues()) return false
     serverErrors.value = {}
     return true
   }
@@ -123,6 +128,7 @@ export function useReportParameters(
     restoreDefaults,
     reset,
     requestBody,
+    checkValues,
     prepareQuery,
     setServerErrors,
   }

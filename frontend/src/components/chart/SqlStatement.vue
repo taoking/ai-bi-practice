@@ -1,17 +1,18 @@
 <script setup lang="ts">
 // One statement in the "查看 SQL" dialog (PRD US-94): row limit, fingerprint, SQL with its own copy
 // button, and parameters. Everything is rendered as text. The `meta` slot adds entries before the
-// row limit. Mount a new one for a new response: the copy state belongs to this SQL.
+// row limit. `level` is the level of its first heading. Mount a new one for a new response: the copy state belongs to this SQL.
 import { computed, ref } from 'vue'
 import { ElButton } from 'element-plus'
 import { copyText } from '../../utils/clipboard'
 import { DATA_TYPE_LABELS } from '../../utils/format'
 import type { SqlStatementView } from './sqlStatements'
 
-const props = defineProps<SqlStatementView>()
+const props = withDefaults(defineProps<SqlStatementView & { level?: 3 | 4 }>(), { title: undefined, level: 3 })
 
 const copyState = ref<'idle' | 'copied' | 'failed'>('idle')
-const heading = computed(() => (props.title ? 'h4' : 'h3'))
+const titleHeading = computed(() => `h${props.level}`)
+const heading = computed(() => `h${props.title ? props.level + 1 : props.level}`)
 /** Tells the scroll areas of several statements apart for screen readers. */
 const labelSuffix = computed(() => (props.title ? `：${props.title}` : ''))
 
@@ -26,13 +27,14 @@ async function copySql(): Promise<void> {
     :class="{ 'sql-statement--titled': title }"
     data-test="view-sql-statement"
   >
-    <h3
+    <component
+      :is="titleHeading"
       v-if="title"
       class="sql-statement__title"
       data-test="view-sql-statement-title"
     >
       {{ title }}
-    </h3>
+    </component>
 
     <dl class="sql-statement__meta">
       <slot name="meta" />
@@ -169,6 +171,7 @@ async function copySql(): Promise<void> {
 
 .sql-statement__meta dt,
 .sql-statement__meta :slotted(dt) {
+  flex-shrink: 0;
   color: var(--el-text-color-secondary);
 }
 
@@ -185,7 +188,8 @@ async function copySql(): Promise<void> {
 }
 
 .sql-statement__section-head h3,
-.sql-statement__section-head h4 {
+.sql-statement__section-head h4,
+.sql-statement__section-head h5 {
   margin: 0;
   font-size: 14px;
 }

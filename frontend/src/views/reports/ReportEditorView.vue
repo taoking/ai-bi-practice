@@ -17,11 +17,19 @@
 //   reload, save/preview race isolation, and in-place `DATASOURCE_NOT_GRANTED` notices.
 // - The visibility (#566, #643) is changed in a dialog of its own and is about the saved report: an unpublished one with
 //   unsaved changes has to be saved first.
+// - "查看 SQL" (#674, US-94) is about what "预览" would run: the template on the page with the preview parameters.
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElInput, ElMessage, ElMessageBox, ElTag } from 'element-plus'
 import { getDataset, listDatasetFieldValues } from '../../api/endpoints/datasets'
-import { createReport, getReport, getReportTemplate, previewReport, updateReport } from '../../api/endpoints/reports'
+import {
+  createReport,
+  getReport,
+  getReportTemplate,
+  previewReport,
+  previewReportSql,
+  updateReport,
+} from '../../api/endpoints/reports'
 import { isAbortError, isApiError, type ApiError } from '../../api/errors'
 import type {
   Aggregation,
@@ -116,6 +124,7 @@ import ReportParameterBar from '../../report/ReportParameterBar.vue'
 import ReportParameterPanel from '../../report/ReportParameterPanel.vue'
 import ReportPreviewPanel from '../../report/ReportPreviewPanel.vue'
 import ReportSourcePanel from '../../report/ReportSourcePanel.vue'
+import ReportSqlDialog, { type ReportSqlRequest } from '../../report/ReportSqlDialog.vue'
 import { setSourceLink } from '../../report/sourceLinks'
 import { templateNumberError } from '../../report/storedNumbers'
 import { setColumnWidth, updateCellStyle, type CellStylePatch } from '../../report/styleOps'
@@ -639,6 +648,34 @@ function closePreview(): void {
   previewVisible.value = false
 }
 
+// ---- View SQL (#674) ----
+
+const sqlRequest = shallowRef<ReportSqlRequest | null>(null)
+/**
+ * Why "查看 SQL" is disabled. Every source counts, used or not, as in the backend; the options of parameters do not.
+ * A dataset that is not known (yet) is left to the backend.
+ */
+const sqlBlocked = computed<string | null>(() => {
+  if (auth.can('report.viewSqlOfSqlDataset')) return null
+  const usesSql = template.value.sources.some((s) => datasetsById.value.get(s.datasetId)?.kind === 'SQL')
+  return usesSql ? 'SQL 数据集的查询语句只有管理员能查看' : null
+})
+
+function openSql(): void {
+  if (!canRunPreview.value || sqlBlocked.value !== null || !finishFormula() || refuseUnfinished()) return
+  if (!previewParams.checkValues()) {
+    previewVisible.value = true // its parameter bar says what is wrong
+    ElMessage.warning('请按预览里参数栏的提示填写或修改后再查看 SQL')
+    return
+  }
+  const body = { template: canonicalizeTemplate(template.value), ...previewParams.requestBody() }
+  sqlRequest.value = {
+    name: form.name.trim(),
+    basis: previewParameterList.value.length > 0 ? '页面上当前的模板和预览参数' : '页面上当前的模板',
+    load: (signal) => previewReportSql(body, signal),
+  }
+}
+
 // ---- Publishing (#566) ----
 
 /** Of the saved report; not part of the template detail, so it is read on its own. `null`: not known (yet). */
@@ -718,6 +755,7 @@ function resetTransientState(): void {
   resetPreviewState()
   setPublication(null)
   visibilityOpen.value = false
+  sqlRequest.value = null
 }
 
 function initNewReport(): void {
@@ -1537,6 +1575,23 @@ function openView(): void {
       >
         预览
       </el-button>
+      <template v-if="canRenderGrid && !isUnsupportedTemplate">
+        <span
+          v-if="sqlBlocked"
+          id="report-editor-view-sql-reason"
+          class="report-editor__hint"
+          data-test="view-sql-reason"
+        >{{ sqlBlocked }}</span>
+        <el-button
+          size="small"
+          :disabled="!canRunPreview || sqlBlocked !== null"
+          :aria-describedby="sqlBlocked ? 'report-editor-view-sql-reason' : undefined"
+          data-test="view-sql"
+          @click="openSql"
+        >
+          查看 SQL
+        </el-button>
+      </template>
       <el-button
         v-if="(loadedReportId !== null || reportId !== undefined) && !notVisible"
         size="small"
@@ -1995,6 +2050,11 @@ function openView(): void {
       @close="visibilityOpen = false"
       @saved="onVisibilitySaved"
       @refused="onVisibilityRefused"
+    />
+
+    <report-sql-dialog
+      :request="sqlRequest"
+      @close="sqlRequest = null"
     />
   </section>
 </template>
