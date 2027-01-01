@@ -101,6 +101,10 @@ class FakeBI:
         # visibility of a new chart / dashboard: ALL_USERS until #646 / #647, SPECIFIC_USERS (nobody) after them
         self.new_visibility = {"charts": "ALL_USERS", "dashboards": "ALL_USERS"}
         self.visibility_ignored = False  # PUT .../visibility answers 200 but changes nothing
+        self.report_version = 0  # version of a new report
+        # called with a new report after the response for it was made, like somebody else's request
+        self.after_report: Callable[[Dict[str, Any]], None] = lambda report: None
+        self.saved_readers: Callable[[List[int]], List[int]] = lambda ids: ids  # the list that ends up being stored
         self.visibility_puts: List[Tuple[str, Dict[str, Any], int]] = []  # (path, body, user ID)
         self.sync_result = "SUCCEEDED"
         self.reject_login: set = set()  # usernames answered with 401 BAD_CREDENTIALS
@@ -259,7 +263,7 @@ class FakeBI:
         if not self.visibility_ignored:
             item["visibility"] = body["visibility"]
             if kind == "reports":
-                self.readers[item["id"]] = body["userIds"]
+                self.readers[item["id"]] = self.saved_readers(body["userIds"])
         item["version"] += 1
         return 200, self.settings(item), []
 
@@ -405,9 +409,11 @@ class FakeBI:
                     return 200, {"rowCount": 0, "columnCount": 0, "cells": [], "styles": [], "notices": []}, []
                 report = {"id": self.new_id(), "name": body["name"], "description": body.get("description"),
                           "template": body["template"], "visibility": "UNPUBLISHED",
-                          "ownerId": me["id"], "ownerName": me["displayName"], "version": 0}
+                          "ownerId": me["id"], "ownerName": me["displayName"], "version": self.report_version}
                 self.reports.append(report)
-                return 201, {k: v for k, v in report.items() if k != "template"}, []
+                response = {k: v for k, v in report.items() if k != "template"}
+                self.after_report(report)
+                return 201, response, []
             report = self.find(self.reports, rid)
             if report is None:
                 return self.error(404, "NOT_FOUND")
@@ -475,7 +481,7 @@ class FakeBI:
                 body: Any, me: Dict[str, Any]) -> Tuple[int, Any, List[str]]:
         if rid is None and action is None:
             if method == "GET":
-                summaries = [{k: v for k, v in d.items() if k != "fields"} for d in self.datasets]
+                summaries = [{k: v for k, v in d.items() if k not in ("fields", "sql")} for d in self.datasets]
                 return 200, self.page(summaries, query), []
             columns = table_columns(body["table"])
             return self.add_dataset(body, me, "TABLE", columns)
@@ -498,7 +504,12 @@ class FakeBI:
                                                               "description")})
             ds["name"], ds["description"] = body["name"], body.get("description")
             ds["version"] += 1
-        return 200, ds, []
+        return 200, self.dataset_detail(ds, me), []
+
+    @staticmethod
+    def dataset_detail(ds: Dict[str, Any], me: Dict[str, Any]) -> Dict[str, Any]:
+        """Only admins see the SQL (US-33)."""
+        return ds if me["role"] == "ADMIN" else {k: v for k, v in ds.items() if k != "sql"}
 
     def add_dataset(self, body: Any, me: Dict[str, Any], kind: str,
                     columns: List[Tuple[str, str]]) -> Tuple[int, Any, List[str]]:
@@ -506,9 +517,13 @@ class FakeBI:
             return self.error(403, "DATASOURCE_NOT_GRANTED")
         ds = {"id": self.new_id(), "name": body["name"], "description": body.get("description"), "kind": kind,
               "datasourceId": body["datasourceId"], "ownerId": me["id"], "ownerName": me["displayName"],
+              "datasourceName": self.find(self.datasources, str(body["datasourceId"]))["name"],
+              "source": {"schema": body["schema"], "table": body["table"]} if kind == "TABLE" else None,
               "version": 0, "fields": self.make_fields(columns)}
+        if kind == "SQL":
+            ds["sql"] = body["sql"].strip()
         self.datasets.append(ds)
-        return 201, ds, []
+        return 201, self.dataset_detail(ds, me), []
 
 
 # ====================================================================================================
@@ -1664,6 +1679,66 @@ class ReportTest(SeedCase):
             self.assertIn("数据集缺少列 D4.manager", out)
         self.assertEqual([r["name"] for r in self.fake.reports], [sd.REPORTS[0]["name"], sd.REPORTS[1]["name"]])
 
+    def test_new_report_with_another_list_than_asked_for_is_a_failure(self) -> None:
+        self.seed_full()
+        for stored in ([], [self.fake.user_by_name("demo-editor2")["id"]],
+                       [self.viewer_id(), self.fake.user_by_name("demo-editor2")["id"]]):
+            with self.subTest(stored=stored):
+                self.fake.reports.remove(self.report("R4"))
+                self.fake.saved_readers = lambda ids, stored=stored: stored
+                code, out, _ = self.run_seed()
+                self.assertEqual((code, self.status_of(out, self.report("R4")["name"])), (1, "失败"))
+                self.assertIn("没能发布给指定用户（demo-viewer）：服务端返回的可见范围和要求的不一致", out)
+
+    def test_report_changed_before_publishing_is_not_published(self) -> None:
+        """Somebody else was faster: the version of the create response, which is what is sent, does not fit any more."""
+        self.seed_full()
+        keys = {self.report(key)["name"]: key for key in ("R1", "R2", "R4")}
+        for key in keys.values():
+            self.fake.reports.remove(self.report(key))
+
+        def change(report: Dict[str, Any]) -> None:
+            if keys[report["name"]] != "R2":
+                report.update(description="别人刚改的", version=report["version"] + 1)
+        self.fake.report_version, self.fake.after_report = 4, change
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual(out.count("：VERSION_CONFLICT"), 2)
+        for name, key in keys.items():
+            report = self.report(key)
+            self.assertEqual((self.status_of(out, name), report["visibility"], report["version"]),
+                             ("新建", "ALL_USERS", 5) if key == "R2" else ("失败", "UNPUBLISHED", 5))
+            self.assertEqual(report["description"] == "别人刚改的", key != "R2")
+
+    def test_unknown_reader_never_means_everybody(self) -> None:
+        self.seed_full()
+        r4 = self.report("R4")
+        spec = next(r for r in sd.REPORTS if r["key"] == "R4")
+        old = spec["visibleTo"]
+        self.addCleanup(spec.__setitem__, "visibleTo", old)
+        for visible_to in (["U9"], ["U3", "U9"]):
+            spec["visibleTo"] = visible_to
+            self.fake.reports = [r for r in self.fake.reports if r["id"] != r4["id"]]
+            for extra, status in ((("--dry-run",), "预检失败"), ((), "失败")):
+                with self.subTest(visible_to=visible_to, extra=extra):
+                    self.fake.log.clear()
+                    code, out, _ = self.run_seed(*extra)
+                    self.assertEqual((code, self.status_of(out, r4["name"])), (1, status))
+                    self.assertIn("找不到要指定的用户 U9，没有新建", out)
+                    self.assertEqual(self.other_writes(), [])
+            self.fake.reports.append(r4)  # one that exists is compared with the list, not with "everybody"
+            code, out, _ = self.run_seed()
+            self.assertEqual((code, self.status_of(out, r4["name"])), (1, "偏离清单"))
+            self.assertIn("可见名单里没有 U9，未改动", out)
+            self.assertEqual(r4["visibility"], "SPECIFIC_USERS")
+
+        session = sd.Session(self.fake.base_url)  # not even when one gets as far as publishing
+        self.fake.log.clear()
+        for readers in ({"U9": None}, {"demo-viewer": self.viewer_id(), "U9": None}):
+            with self.assertRaisesRegex(sd.ShareError, "有指定的用户找不到"):
+                sd.Seeder.publish(session, {"id": r4["id"], "version": r4["version"]}, readers)
+        self.assertEqual(self.fake.log, [])
+
     def test_dry_run_reports_a_refused_template(self) -> None:
         self.seed_full()
         self.fake.reports.clear()
@@ -1673,6 +1748,201 @@ class ReportTest(SeedCase):
         self.assertEqual(self.status_of(out, sd.REPORTS[0]["name"]), "预检失败")
         self.assertIn("模板预检：INTERNAL_ERROR", out)
         self.assertEqual(self.fake.reports, [])
+
+
+# ====================================================================================================
+# demo data that is not the demo data any more (#680, CR-001 §7.5)
+# ====================================================================================================
+
+
+MANIFEST = {"datasources": sd.DATASOURCES, "datasets": sd.DATASETS, "charts": sd.CHARTS, "dashboards": sd.DASHBOARDS,
+            "reports": sd.REPORTS}
+# key -> (collection, name); a dataset and the chart on it may have the same name
+KEYED = {i["key"]: (kind, i["name"]) for kind, items in MANIFEST.items() for i in items}
+S1, S2, D1, D4, C17 = (KEYED[key][1] for key in ("S1", "S2", "D1", "D4", "C17"))
+
+
+class DriftTest(SeedCase):
+    """Nothing new is built on, and so opened to others from, a source that somebody has changed."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.seed_full()
+
+    def item(self, key: str) -> Dict[str, Any]:
+        kind, name = KEYED[key]
+        return next(i for i in self.fake.collections()[kind] if i["name"] == name)
+
+    def remove(self, *keys: str) -> None:
+        for key in keys:
+            self.fake.collections()[KEYED[key][0]].remove(self.item(key))
+
+    @staticmethod
+    def statuses(out: str) -> Dict[str, str]:
+        """Manifest key -> status printed for it (users left out)."""
+        found = {}
+        for status, label, name in re.findall(r"^\[([^\]]+)\] (\S+) (.+?)(?: \(#\d+\))?$", out, re.M):
+            for key, (kind, item_name) in KEYED.items():
+                if name == item_name and sd.KIND_LABEL[kind[:-1]] == label:
+                    found[key] = status
+        return found
+
+    def spoil_sql(self) -> None:
+        """The column names stay, so that everything that uses them still works."""
+        d4 = self.item("D4")
+        d4["sql"] = d4["sql"].replace("r.manager", "'月薪 ' || CAST(r.salary AS text) AS manager")
+
+    def check(self, skipped: List[str], created: List[str], deviated: List[str], reason: str) -> None:
+        """--dry-run and the real run say the same; only the real one writes, and nothing for `skipped`."""
+        before = json.dumps(self.fake.collections(), sort_keys=True)
+        existing = {i["id"]: json.dumps(i, sort_keys=True) for items in self.fake.collections().values() for i in items}
+        for extra, made in ((("--dry-run",), "将新建"), ((), "新建")):
+            with self.subTest(extra=extra):
+                self.fake.log.clear()
+                code, out, err = self.run_seed(*extra)
+                self.assertEqual(code, 1, out + err)
+                expected = {**dict.fromkeys(KEYED, "已做完"), **dict.fromkeys(skipped, "跳过：依赖失败"),
+                            **dict.fromkeys(created, made), **dict.fromkeys(deviated, "偏离清单")}
+                self.assertEqual(self.statuses(out), expected, out)
+                self.assertEqual(out.count(f"{reason}。不在它上面新建"), len(skipped), out)
+                if extra:
+                    self.assertTrue({p for _, p in self.fake.writes()} <= DRY_RUN_WHITELIST, self.fake.writes())
+                    self.assertEqual(json.dumps(self.fake.collections(), sort_keys=True), before)
+        now = {i["id"]: json.dumps(i, sort_keys=True) for items in self.fake.collections().values() for i in items}
+        self.assertEqual({k: now.get(k) for k in existing}, existing, "nothing that existed was changed")
+        self.assertEqual(len(now) - len(existing), len(created))
+
+    def test_changed_sql_stops_what_reads_it_only(self) -> None:
+        """The steps of the review: the SQL shows something else, its chart was closed, and the reports are missing."""
+        self.spoil_sql()
+        self.item("C16")["visibility"] = "SPECIFIC_USERS"
+        self.remove("R1", "R2", "R3", "R4")
+        self.check(["R3"], ["R1", "R2", "R4"], ["D4", "C16"], f"数据集“{D4}”读的数据偏离清单")
+
+    def test_changed_sql_stops_a_new_dashboard_through_an_existing_chart(self) -> None:
+        self.spoil_sql()
+        self.remove("DB1", "DB3")
+        self.check(["DB1"], ["DB3"], ["D4"], f"数据集“{D4}”读的数据偏离清单")
+
+    def test_changed_sql_stops_a_new_chart_and_the_dashboard_on_it(self) -> None:
+        self.spoil_sql()
+        self.remove("DB1", "C16", "C02")
+        self.check(["C16", "DB1"], ["C02"], ["D4"], f"数据集“{D4}”读的数据偏离清单")
+
+    def test_changed_datasource_stops_everything_on_it(self) -> None:
+        for key, value in (("timezone", "Asia/Tokyo"), ("host", "orders.internal"), ("database", "hr")):
+            with self.subTest(key=key):
+                self.fake.datasources.clear()
+                for kind in ("datasets", "charts", "dashboards", "reports"):
+                    self.fake.collections()[kind].clear()
+                self.seed_full()
+                self.item("S1")[key] = value
+                self.remove("R1", "R2", "R3", "R4", "DB3", "C21", "C17")
+                self.check(["R1", "R2", "R3", "R4", "DB3", "C21"], ["C17"], ["S1"], f"数据源“{S1}”偏离清单")
+
+    def test_changed_datasource_gets_no_new_datasets_either(self) -> None:
+        self.item("S2")["host"] = "orders.internal"
+        self.remove("D5", "C17", "DB3", "R1")
+        self.check(["D5", "C17", "DB3"], ["R1"], ["S2"], f"数据源“{S2}”偏离清单")
+
+    def test_reasons_of_several_sources_are_all_given(self) -> None:
+        self.item("S2")["host"] = "orders.internal"
+        self.spoil_sql()
+        self.item("D1")["source"] = {"schema": "hr", "table": "salaries"}
+        self.remove("R3", "DB3")
+        self.assertEqual(self.run_seed()[0], 1)
+        out = self.outputs[-2]
+        self.assertIn(f"- 数据集“{D1}”读的数据偏离清单；数据集“{D4}”读的数据偏离清单。不在它上面新建", out)
+        self.assertIn(f"- 数据集“{D1}”读的数据偏离清单；数据源“{S2}”偏离清单。不在它上面新建", out)
+
+    def test_a_dataset_that_only_gives_the_choices_of_a_parameter_counts(self) -> None:
+        """T1 takes both from D1, so the choices are moved to another dataset here."""
+        template = json.loads(json.dumps(sd.T1_TEMPLATE, default=lambda o: {"$": [o.key]} if isinstance(o, sd.Ds)
+                                         else {"$": [o.name, o.dataset]}),
+                              object_hook=lambda o: o if "$" not in o else
+                              sd.Ds(*o["$"]) if len(o["$"]) == 1 else sd.Col(*o["$"]))
+        template["parameters"][1]["optionSource"] = {"datasetId": sd.Ds("D4"), "fieldId": sd.Col("region", "D4")}
+        r1 = next(r for r in sd.REPORTS if r["key"] == "R1")
+        self.addCleanup(r1.__setitem__, "template", r1["template"])
+        r1["template"] = template
+        self.spoil_sql()
+        self.remove("R1", "R2")
+        self.check(["R1"], ["R2"], ["D4"], f"数据集“{D4}”读的数据偏离清单")
+
+    def test_dataset_that_reads_another_table_or_datasource_is_a_deviation(self) -> None:
+        mysql = self.item("S2")
+        self.remove("R2")
+        for change, note in (({"source": {"schema": "hr", "table": "sales_orders"}}, "来源表为 hr.sales_orders，清单为 sample.sales_orders"),
+                             ({"datasourceId": mysql["id"], "datasourceName": S2}, f"用的是另一个数据源“{S2}” (#{mysql['id']})"),
+                             ({"kind": "SQL", "source": None, "sql": "SELECT 1"}, "类型为 SQL，清单为 TABLE")):
+            with self.subTest(note=note):
+                d1 = self.item("D1")
+                old = dict(d1)
+                d1.update(change)
+                for f in d1["fields"]:
+                    f.update(sd.default_field(f))  # looks unfinished, but is not ours to finish
+                self.check(["R2"], [], ["D1"], f"数据集“{D1}”读的数据偏离清单")
+                self.assertIn(f"    - {note}\n", self.outputs[-2])
+                d1.clear()
+                d1.update(old)
+
+    def test_chart_moved_to_another_dataset_stops_a_new_dashboard(self) -> None:
+        """Changing a chart is fine and not reported; a new dashboard would show it to everybody."""
+        self.item("C17")["datasetId"] = self.item("D4")["id"]
+        self.assertEqual(self.run_seed()[0], 0)
+        self.remove("DB3")
+        self.check(["DB3"], [], [], f"图表“{C17}”用的不是清单里的数据集")
+
+    def test_dry_run_finds_a_changed_sql_behind_a_datasource_that_needs_a_sync(self) -> None:
+        self.spoil_sql()
+        self.item("S1").update(host="orders.internal", sync={"status": "FAILED", "truncated": False})
+        self.remove("R1", "R3")
+        for extra in (("--dry-run",), ()):
+            code, out, _ = self.run_seed(*extra)
+            self.assertEqual(code, 1)
+            got = self.statuses(out)
+            self.assertEqual([got[k] for k in ("S1", "D4", "D1", "R1", "R3")],
+                             ["偏离清单", "偏离清单", "已做完", "跳过：依赖失败", "跳过：依赖失败"], extra)
+
+    def test_sql_is_not_printed(self) -> None:
+        self.spoil_sql()
+        code, out, err = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertIn("SQL 与清单不一致，未改动", out)
+        self.assertNotIn("salary", out + err)
+
+    def test_sql_that_is_missing_in_the_response_is_a_deviation(self) -> None:
+        del self.item("D4")["sql"]
+        self.remove("R3")
+        self.check(["R3"], [], ["D4"], f"数据集“{D4}”读的数据偏离清单")
+
+    def test_what_the_server_evens_out_is_no_deviation(self) -> None:
+        for form in ("{}", "  {}\n", "{};", "{} ;\n", "{}\r\n"):
+            for spec in (d for d in sd.DATASETS if d["kind"] == "SQL"):
+                self.item(spec["key"])["sql"] = form.format(spec["sql"])
+            self.item("D4")["sql"] = self.item("D4")["sql"].replace("\n", "\r\n")
+            code, out, _ = self.run_seed()
+            self.assertEqual(code, 0, out)
+            self.assertIn("已做完 40", out)
+        self.assertEqual(sd.normalized_sql("SELECT ' a  B ';"), "SELECT ' a  B '")
+        self.assertNotEqual(sd.normalized_sql("SELECT 'a'"), sd.normalized_sql("SELECT 'A'"))
+
+    def test_changed_field_settings_do_not_stop_anything(self) -> None:
+        next(f for f in self.item("D1")["fields"] if f["columnName"] == "region")["displayName"] = "大区"
+        self.remove("R2")
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 1)
+        self.assertEqual([self.statuses(out)[k] for k in ("D1", "R2")], ["偏离清单", "新建"])
+
+    def test_put_right_again_the_rest_is_created(self) -> None:
+        old = self.item("D4")["sql"]
+        self.spoil_sql()
+        self.remove("R3")
+        self.assertEqual(self.run_seed()[0], 1)
+        self.item("D4")["sql"] = old
+        code, out, _ = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertIn("新建 1，已做完 39", out)
 
 
 # ====================================================================================================

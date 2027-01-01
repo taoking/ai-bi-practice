@@ -7,7 +7,8 @@
 // first run would find everything "already done" and the create path would go untested.
 // The tests share state and run in order: dry-run → first run → data → browser → re-run → re-create
 // → purge (#228: list only → delete → seed again; the stack ends with the full demo content).
-// #680 adds the four typical reports T1～T4, with the same numbers as the contract samples.
+// #680 adds the four typical reports T1～T4, with the same numbers as the contract samples. It also changes the SQL of
+// a demo dataset and a demo datasource: nothing new may be built on those.
 import { expect, test } from '@playwright/test'
 import { Api, seedUser } from '../support/api'
 import type { ChartDto, DatasetDto, QueryResultDto } from '../support/chart'
@@ -529,6 +530,82 @@ test('#680 在只有旧演示数据（没有报表）的环境上再跑：只补
     expect(report.visibility, r.name).toBe(r.visibleTo.length > 0 ? 'SPECIFIC_USERS' : 'ALL_USERS')
     ids[r.key] = report.id
   }
+})
+
+test('#680 演示数据集的 SQL、演示数据源被改过后再跑（含 --dry-run）：报偏离清单，不在它上面新建图表、仪表盘和报表，改回后补建', async () => {
+  test.setTimeout(2 * SEED_TEST_TIMEOUT_MS)
+  const kindOf = (key: string) => ITEMS.find((i) => i.key === key)!.kind
+  const nameOf = (key: string) => ITEMS.find((i) => i.key === key)!.name
+  const remove = async (...removed: string[]) => {
+    for (const key of removed) expect((await admin.delete(`${PATH[kindOf(key)]}/${ids[key]}`)).status(), key).toBe(204)
+  }
+  const saveSql = async (sql: string) => {
+    const { version } = await getJson<DatasetDto>(admin, `${PATH.dataset}/${ids.D4}`)
+    const res = await admin.put(`${PATH.dataset}/${ids.D4}/sql`, { sql, version })
+    expect(res.status(), await res.text()).toBe(200)
+  }
+  const saveTimezone = async (timezone: string) => {
+    const { name, type, host, port, database, username, description, version } = await getDatasource(admin, ids.S1)
+    const res = await admin.put(`${PATH.datasource}/${ids.S1}`, { name, type, host, port, database, username, description, version, timezone })
+    expect(res.status(), await res.text()).toBe(200)
+  }
+  const viewer = M.users.find((u) => u.role === 'VIEWER' && u.enabled)!
+  const viewerApi = await Api.login(viewer.username, DEMO_PASSWORD)
+  const reportsOfViewer = async () =>
+    (await getJson<Page_<{ name: string }>>(viewerApi, `${PATH.report}?q=${encodeURIComponent(DEMO_PREFIX)}&size=100&page=1`))
+      .items.map((r) => r.name).sort()
+
+  /**
+   * --dry-run, then the real run. Both skip `skipped` for the same reason; only the real one creates `created`. The
+   * rest stays exactly as it is, and the IDs of what is new are kept.
+   */
+  const rerun = async (skipped: string[], created: string[], deviated: string[], reason: string) => {
+    const existing = ITEMS.filter((i) => !skipped.includes(i.key) && !created.includes(i.key))
+    const beforeTotals = await totals()
+    const before = await snapshot(existing)
+    for (const [args, made] of [[['--dry-run'], '将新建'], [[], '新建']] as const) {
+      const run = await runSeedDemo([...args])
+      expectRun(run, 1, (key) => (skipped.includes(key) ? '跳过：依赖失败'
+        : created.includes(key) ? made : deviated.includes(key) ? '偏离清单' : '已做完'))
+      expect(run.stdout.split(`    - ${reason}。不在它上面新建`), describeRun(run)).toHaveLength(skipped.length + 1)
+      expect(await snapshot(existing), describeRun(run)).toEqual(before)
+      if (args.length > 0) expect(await totals()).toEqual(beforeTotals)
+    }
+    for (const key of skipped) {
+      expect((await search(PATH[kindOf(key)], nameOf(key))).filter((i) => i.name === nameOf(key)), key).toEqual([])
+    }
+    const added = (kind: Kind) => created.filter((key) => kindOf(key) === kind).length
+    expect(await totals()).toEqual(Object.fromEntries(
+      Object.entries(beforeTotals).map(([kind, n]) => [kind, n + added(kind as Kind)])))
+    for (const key of created) ids[key] = (await findOne<{ id: number }>(kindOf(key), nameOf(key))).id
+  }
+
+  // The SQL gives something else under the same column name, and its only chart is closed: not for everybody any more.
+  const original = M.datasets.find((d) => d.key === 'D4')!.sql!
+  expect(original).toContain('r.manager,')
+  await saveSql(original.replace('r.manager,', "'内部编号 ' || r.region_code AS manager,"))
+  await share(admin, 'charts', ids.C16, 'SPECIFIC_USERS', [])
+  await remove('R1', 'R2', 'R3', 'R4', 'DB1', 'DB3', 'C21')
+  await rerun(['R3', 'DB1'], ['R1', 'R2', 'R4', 'DB3', 'C21'], ['D4', 'C16'], `数据集“${nameOf('D4')}”读的数据偏离清单`)
+  expect((await viewerApi.get(`${PATH.chart}/${ids.C16}/data`)).status(), nameOf('C16')).toBe(403)
+  expect(await reportsOfViewer()).toEqual(['R1', 'R2', 'R4'].map(nameOf).sort())
+
+  // The datasource is another one now (the time zone stands for its target): nothing at all is built on it.
+  await saveSql(original)
+  await share(admin, 'charts', ids.C16, 'ALL_USERS', [])
+  await saveTimezone('Asia/Tokyo')
+  await remove('R1', 'R2', 'R4', 'DB3', 'C21')
+  await rerun(['R1', 'R2', 'R3', 'R4', 'DB1', 'DB3', 'C21'], [], ['S1'], `数据源“${nameOf('S1')}”偏离清单`)
+  expect(await reportsOfViewer()).toEqual([])
+
+  // Put right; blanks, a semicolon and other line ends are evened out by the server and are no deviation.
+  await saveTimezone('UTC')
+  await saveSql(`\n  ${original} ;\n`)
+  const missing = ['R1', 'R2', 'R3', 'R4', 'DB1', 'DB3', 'C21']
+  expectRun(await runSeedDemo(), 0, (key) => (missing.includes(key) ? '新建' : '已做完'))
+  for (const key of missing) ids[key] = (await findOne<{ id: number }>(kindOf(key), nameOf(key))).id
+  expect(await reportsOfViewer()).toEqual(M.reports.map((r) => r.name).sort())
+  await viewerApi.dispose()
 })
 
 test('#229 CR-001 §4.7-6 删除 C21 后重跑：只补建 C21，退出码 0', async () => {

@@ -23,6 +23,11 @@ A new report is a draft (#680). The ones created in this run are published, thre
 `demo-viewer` only. The visibility of an existing one is compared and reported, never changed; what its
 template looks like is not checked.
 
+Whatever this run creates is shown to other people, so it must not be built on data that is not the demo data any more.
+When a datasource deviates from the manifest, or a dataset reads something else (another SQL, table or datasource), it is
+reported and everything still missing on top of it is skipped: datasets, charts, dashboards (through any of their
+charts or filters) and reports (through any of their datasets). What exists already is left as it is.
+
 `--purge` lists the manifest resources (type + exact name + expected owner, users U1～U4 by
 username) and the prefixed resources that are not in the manifest; only with `--yes` (and without
 `--dry-run`) it deletes the manifest ones, reports → dashboards → charts → datasets → datasources → users.
@@ -870,6 +875,7 @@ class Record:
         self.id: Optional[int] = None
         self.usable = False  # dependents may build on it (has an ID and the state they need)
         self.pending = False  # dry-run: will exist after a real run, so dependents are "will create" too
+        self.taints: List[str] = []  # why its data may not be the demo data; nothing new is built on it then
         self.detail: Dict[str, Any] = {}
         self.notes: List[str] = []
 
@@ -947,6 +953,16 @@ class Seeder:
                 continue
             return "failed"
         return state
+
+    @staticmethod
+    def taints(*deps: Optional[Record]) -> List[str]:
+        """Every reason of `deps`, once: each record carries the ones of what it is built on."""
+        return list(dict.fromkeys(t for dep in deps if dep is not None for t in dep.taints))
+
+    def skip(self, rec: Record, *deps: Optional[Record]) -> None:
+        """Skipped because one of `deps` cannot be used, or its data is not the demo data any more (said then)."""
+        rec.taints = self.taints(*deps)
+        self.finish(rec, SKIPPED, f"{'；'.join(rec.taints)}。不在它上面新建，改回清单的内容后重跑" if rec.taints else "")
 
     # ---------- users ----------
 
@@ -1173,6 +1189,8 @@ class Seeder:
         rec.id = ds["id"]
         diffs = [f"{k} 为 {ds.get(k)!r}，清单为 {spec[k]!r}"
                  for k in ("type", "host", "port", "database", "username", "timezone") if ds.get(k) != spec[k]]
+        if diffs:
+            rec.taints = [f"数据源“{spec['name']}”偏离清单"]
         sync_status = (ds.get("sync") or {}).get("status")
         fixes = []
         synced = True
@@ -1195,7 +1213,7 @@ class Seeder:
         if granted:
             fixes.append(f"{'将补授权给' if self.dry else '已补授权给'} {'、'.join(granted)}")
         rec.usable = synced
-        rec.pending = not synced and not diffs
+        rec.pending = not synced
         status = (WILL_FIX if self.dry else FIXED) if fixes else DONE
         self.finish(rec, DEVIATED if diffs else status, *diffs, *fixes, note)
 
@@ -1216,13 +1234,16 @@ class Seeder:
         ds = self.records.get(spec["datasource"])
         state = self.dep_state(owner_rec, ds)
         if state == "failed" or (state == "ok" and session is None and not self.dry):
-            self.finish(rec, SKIPPED)
+            self.skip(rec, ds)
             return
         matches = self.find("/api/datasets", spec["name"], owner_id) if owner_id is not None else []
         if len(matches) > 1:
             self.finish(rec, DUPLICATE, f"找到 {len(matches)} 个")
             return
         if not matches:
+            if self.taints(ds):
+                self.skip(rec, ds)
+                return
             if self.dry:
                 rec.pending = True
                 if spec["kind"] == "SQL" and state == "ok":
@@ -1262,13 +1283,15 @@ class Seeder:
         detail = self.admin.get(f"/api/datasets/{rec.id}")
         rec.detail = detail
         rec.usable = True
-        notes: List[str] = []
-        status = DONE
+        notes = self.source_diffs(detail, spec, ds)
+        status = DEVIATED if notes else DONE
+        rec.taints = [f"数据集“{spec['name']}”读的数据偏离清单"] if notes else self.taints(ds)
+        # the field settings are made for the columns of the manifest: nothing to complete on another source
+        edits = None if notes else spec.get("fieldEdits")
         missing = self.missing_columns(detail, spec.get("columns", []))
         if missing:
             notes.append(f"缺少列 {', '.join(missing)}")
             status = DEVIATED
-        edits = spec.get("fieldEdits")
         if edits:
             diffs = field_edit_diffs(detail, edits)
             if diffs and all_fields_default(detail):
@@ -1288,6 +1311,24 @@ class Seeder:
                 notes.extend(diffs)
                 status = DEVIATED
         self.finish(rec, status, *notes)
+
+    @staticmethod
+    def source_diffs(detail: Dict[str, Any], spec: Dict[str, Any], ds: Optional[Record]) -> List[str]:
+        """What an existing dataset reads, against the manifest. The SQL itself is not printed: it may be anything."""
+        if detail.get("kind") != spec["kind"]:
+            return [f"类型为 {detail.get('kind')}，清单为 {spec['kind']}"]
+        diffs = []
+        if ds is None or detail.get("datasourceId") != ds.id:
+            diffs.append(f"用的是另一个数据源“{detail.get('datasourceName')}” (#{detail.get('datasourceId')})")
+        if spec["kind"] == "SQL":
+            if normalized_sql(detail.get("sql")) != normalized_sql(spec["sql"]):
+                diffs.append("SQL 与清单不一致，未改动")
+        else:
+            source = detail.get("source") or {}
+            actual, wanted = (source.get("schema"), source.get("table")), (spec["schema"], spec["table"])
+            if actual != wanted:
+                diffs.append(f"来源表为 {actual[0]}.{actual[1]}，清单为 {wanted[0]}.{wanted[1]}")
+        return diffs
 
     @staticmethod
     def missing_columns(detail: Dict[str, Any], columns: List[str]) -> List[str]:
@@ -1326,7 +1367,7 @@ class Seeder:
         dataset = self.records.get(spec["dataset"])
         state = self.dep_state(owner_rec, dataset)
         if state == "failed" or (state == "ok" and session is None and not self.dry):
-            self.finish(rec, SKIPPED)
+            self.skip(rec, dataset)
             return
         missing: List[str] = []
         body_spec: Optional[Dict[str, Any]] = None
@@ -1342,10 +1383,16 @@ class Seeder:
         if matches:
             rec.id = matches[0]["id"]
             rec.usable = True
+            # its specification is not compared, but a new dashboard must not show other data either
+            same = dataset is not None and matches[0].get("datasetId") == dataset.id
+            rec.taints = self.taints(dataset) if same else [f"图表“{spec['name']}”用的不是清单里的数据集"]
             diffs = self.restricted(matches[0])
             if matches[0].get("chartType") != spec["type"]:
                 diffs.insert(0, f"类型为 {matches[0].get('chartType')}，清单为 {spec['type']}")
             self.finish(rec, DEVIATED if diffs else DONE, *diffs)
+            return
+        if self.taints(dataset):
+            self.skip(rec, dataset)
             return
         if missing:
             self.finish(rec, SKIPPED, f"数据集缺少列 {', '.join(missing)}")
@@ -1408,8 +1455,9 @@ class Seeder:
             self.finish(rec, DEVIATED if diffs else DONE, *diffs)
             return
         state = self.dep_state(owner_rec, *chart_recs, *dataset_recs)
-        if state == "failed" or (state == "ok" and session is None and not self.dry):
-            self.finish(rec, SKIPPED)
+        if (state == "failed" or self.taints(*chart_recs, *dataset_recs)
+                or (state == "ok" and session is None and not self.dry)):
+            self.skip(rec, *chart_recs, *dataset_recs)
             return
         if self.dry:
             rec.pending = True
@@ -1439,7 +1487,9 @@ class Seeder:
 
     def seed_report(self, spec: Dict[str, Any], rec: Record) -> None:
         session, owner_id, owner_rec = self.owner(spec["owner"])
-        readers = {u["username"]: self.records.get(u["key"]) for u in USERS if u["key"] in spec["visibleTo"]}
+        # one entry for each key, also for one that is not found: no entry at all means "everybody"
+        names = {u["key"]: u["username"] for u in USERS}
+        readers = {names.get(key, key): self.records.get(key) for key in spec["visibleTo"]}
         matches = self.find("/api/reports", spec["name"], owner_id) if owner_id is not None else []
         if len(matches) > 1:
             self.finish(rec, DUPLICATE, f"找到 {len(matches)} 个")
@@ -1452,8 +1502,13 @@ class Seeder:
             return
         datasets = {key: self.records.get(key) for key in report_datasets(spec["template"])}
         state = self.dep_state(owner_rec, *datasets.values(), *readers.values())
-        if state == "failed" or (state == "ok" and session is None and not self.dry):
-            self.finish(rec, SKIPPED)
+        if (state == "failed" or self.taints(*datasets.values())
+                or (state == "ok" and session is None and not self.dry)):
+            self.skip(rec, *datasets.values())
+            return
+        unknown = [name for name, user in readers.items() if user is None or (user.id is None and not user.pending)]
+        if unknown:
+            self.finish(rec, PRECHECK_FAILED if self.dry else FAILED, f"找不到要指定的用户 {'、'.join(unknown)}，没有新建")
             return
         if state == "pending":
             rec.pending = True
@@ -1475,7 +1530,7 @@ class Seeder:
         report = session.post("/api/reports", {"name": spec["name"], "description": spec["description"],
                                                "template": template}, ok=(201,))
         rec.id = report["id"]
-        note = self.publish(session, report, {name: user.id for name, user in readers.items() if user is not None})
+        note = self.publish(session, report, {name: user.id if user else None for name, user in readers.items()})
         rec.usable = True
         self.finish(rec, CREATED, note)
 
@@ -1483,20 +1538,23 @@ class Seeder:
     def publish(session: Session, created: Dict[str, Any], readers: Dict[str, Optional[int]]) -> str:
         """Publishes the report that this run has just `created`, in one write: note for the output.
 
-        To `readers` (username → ID) only, or to every user when there are none. Sends the version of the create
-        response, for the same reason as `share`."""
+        To `readers` (username → ID) only, or to every user when there are none. Nothing is sent when one of them has no
+        ID: fewer readers must never end up as "everybody". Sends the version of the create response, for the same
+        reason as `share`."""
         target = SOME_USERS if readers else EVERYONE
-        wanted = sorted(i for i in readers.values() if i is not None)
-        try:
-            saved = session.put(f"/api/reports/{created['id']}/visibility",
-                                {"visibility": target, "userIds": wanted, "version": created.get("version")})
-            saved = saved if isinstance(saved, dict) else {}
-            ok = (saved.get("visibility") == target
-                  and sorted(u.get("userId") for u in saved.get("users") or []) == wanted)
-            problem = "" if ok else "服务端返回的可见范围和要求的不一致"
-        except ApiError as exc:
-            problem = exc.describe()
         audience = f"指定用户（{'、'.join(readers)}）" if readers else "所有登录用户"
+        wanted = sorted(i for i in readers.values() if i is not None)
+        problem = "" if len(wanted) == len(readers) else "有指定的用户找不到"
+        if not problem:
+            try:
+                saved = session.put(f"/api/reports/{created['id']}/visibility",
+                                    {"visibility": target, "userIds": wanted, "version": created.get("version")})
+                saved = saved if isinstance(saved, dict) else {}
+                ok = (saved.get("visibility") == target
+                      and sorted(u.get("userId") for u in saved.get("users") or []) == wanted)
+                problem = "" if ok else "服务端返回的可见范围和要求的不一致"
+            except ApiError as exc:
+                problem = exc.describe()
         if problem:
             raise ShareError(f"已新建，但没能发布给{audience}：{problem}；脚本只发布本次新建的，重跑不会补，"
                              "请在页面上设置可见范围，或删除后重跑")
@@ -1710,6 +1768,16 @@ def reference_notes(exc: ApiError) -> List[str]:
     if isinstance(total, int) and total > len(notes):
         notes.append(f"引用方共 {total} 个，以上只列出 {len(notes)} 个")
     return notes
+
+
+def normalized_sql(sql: Any) -> Optional[str]:
+    """SQL text as the server stores it (SqlGuard: trimmed, without one trailing semicolon), line ends aside.
+
+    Nothing else is evened out, as it could be part of a string literal. None when there is none."""
+    if not isinstance(sql, str):
+        return None
+    text = sql.replace("\r\n", "\n").strip()
+    return text[:-1].rstrip() if text.endswith(";") else text
 
 
 def spec_columns(value: Any) -> List[str]:
