@@ -339,7 +339,8 @@ public class ReportService {
         Report report = snapshot.report();
         requireVisible(report, snapshot.onList(), reader, QueryEntry.REPORT_PREVIEW);
         ownership.requireCanModify(report, reader);
-        requireUsable(reader, snapshot.datasetIds());
+        // Deleted since the snapshot, when somebody else has saved the report without it.
+        requireUsableOrInvalid(reader, snapshot.datasetIds());
         return generateSql(checked(report.template().value(), reader, true, Set.copyOf(snapshot.datasetIds())),
                 parameters, reader, id);
     }
@@ -440,12 +441,8 @@ public class ReportService {
         requireExisting(template, datasets.findNames(datasetIds).keySet());
         if (requireGrants) {
             List<Long> toCheck = datasetIds.stream().filter(id -> !alreadyChecked.contains(id)).toList();
-            try {
-                requireUsable(actor, toCheck);
-            } catch (ApiException e) {
-                // Deleted since step 3. Of the new template only: a 404 of this request means the report itself.
-                throw e.code() == ErrorCode.NOT_FOUND ? datasetDeleted(e) : e;
-            }
+            // Deleted since step 3. Of the new template only: a 404 of this request means the report itself.
+            requireUsableOrInvalid(actor, toCheck);
         }
         Map<Long, DatasetLookup.Dataset> resolvedDatasets = new HashMap<>(datasetIds.size() * 2);
         for (long datasetId : datasetIds) {
@@ -508,6 +505,15 @@ public class ReportService {
     /** @param datasetIds ascending: the first one without a grant is refused */
     private void requireUsable(CurrentUser user, Collection<Long> datasetIds) {
         datasetIds.forEach(datasetId -> datasets.requireUsable(user, datasetId));
+    }
+
+    /** {@link #requireUsable} where a 404 must only be about the report: a dataset that is gone is a problem of the template. */
+    private void requireUsableOrInvalid(CurrentUser user, Collection<Long> datasetIds) {
+        try {
+            requireUsable(user, datasetIds);
+        } catch (ApiException e) {
+            throw e.code() == ErrorCode.NOT_FOUND ? datasetDeleted(e) : e;
+        }
     }
 
     private ReportTemplateJson templateJson(ReportTemplate template) {

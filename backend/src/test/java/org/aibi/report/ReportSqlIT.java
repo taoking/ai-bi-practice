@@ -3,6 +3,7 @@ package org.aibi.report;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -19,7 +20,6 @@ import org.aibi.datasource.api.DatabaseKind;
 import org.aibi.report.render.ReportSlots;
 import org.aibi.support.ApiClient;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -73,7 +73,10 @@ class ReportSqlIT extends SalesReportHttp {
         return body;
     }
 
-    /** Publishing a report opens its result, not its SQL; and a grant is no right to the report of somebody else. */
+    /**
+     * Publishing a report opens its result, not its SQL; and a grant is no right to the report of somebody else. Who is
+     * not the owner is told the same with and without the grant, so nobody learns from it whether they have one.
+     */
     @ParameterizedTest
     @EnumSource(ReportVisibility.class)
     void onlyTheOwnerWithTheGrantsAndAdministratorsSeeTheSqlOfASavedReport(ReportVisibility visibility,
@@ -82,6 +85,7 @@ class ReportSqlIT extends SalesReportHttp {
         Dataset dataset = insertDataset(datasource);
         long ownerId = insertUser(Role.EDITOR);
         long otherId = insertUser(Role.EDITOR);
+        long ungrantedId = insertUser(Role.EDITOR);
         long viewerId = insertUser(Role.VIEWER);
         List.of(ownerId, otherId, viewerId).forEach(user -> insertGrant(datasource, user));
         long report = createReport(dataset, ownerId);
@@ -89,7 +93,7 @@ class ReportSqlIT extends SalesReportHttp {
         setVisibility(report, visibility);
         setVisibility(ownReportOfTheViewer, visibility);
         ApiClient owner = loginAs(ownerId);
-        ApiClient other = loginAs(otherId);
+        List<ApiClient> others = List.of(loginAs(otherId), loginAs(ungrantedId));
         ApiClient viewer = loginAs(viewerId);
 
         JsonNode shown = json(admin.send(sql(report)), 200);
@@ -98,13 +102,17 @@ class ReportSqlIT extends SalesReportHttp {
         int lines = viewedLines(output).size();
 
         boolean everybody = visibility == ReportVisibility.ALL_USERS;
-        assertNothingShown(other, sql(report), everybody ? "FORBIDDEN" : "RESOURCE_NOT_VISIBLE", secrets);
+        for (ApiClient other : others) {
+            assertNothingShown(other, sql(report), everybody ? "FORBIDDEN" : "RESOURCE_NOT_VISIBLE", secrets);
+        }
         assertNothingShown(viewer, sql(report), "FORBIDDEN", secrets);
         assertNothingShown(viewer, sql(ownReportOfTheViewer), "FORBIDDEN", secrets);
 
-        insertVisibleUsers(report, otherId, viewerId);
-        assertNothingShown(other, sql(report),
-                visibility == ReportVisibility.UNPUBLISHED ? "RESOURCE_NOT_VISIBLE" : "FORBIDDEN", secrets);
+        insertVisibleUsers(report, otherId, ungrantedId, viewerId);
+        for (ApiClient other : others) {
+            assertNothingShown(other, sql(report),
+                    visibility == ReportVisibility.UNPUBLISHED ? "RESOURCE_NOT_VISIBLE" : "FORBIDDEN", secrets);
+        }
         assertNothingShown(viewer, sql(report), "FORBIDDEN", secrets);
 
         revokeGrants(ownerId);
@@ -372,9 +380,11 @@ class ReportSqlIT extends SalesReportHttp {
         assertThat(viewedLines(output)).hasSize(lines);
     }
 
-    /** 30 statements × 20 filters × 1000 values × 900 characters would be half a gigabyte, which takes minutes. */
+    /**
+     * 30 statements × 20 filters × 1000 values. Only 10 characters each: with the longest values allowed, code without the
+     * limit would answer with half a gigabyte, and this test would hang instead of failing.
+     */
     @Test
-    @Timeout(60)
     void aSmallRequestCannotAskForAnEnormousAnswer(CapturedOutput output) throws Exception {
         Dataset dataset = openDataset();
         List<Object> filters = new ArrayList<>();
@@ -384,7 +394,7 @@ class ReportSqlIT extends SalesReportHttp {
                 List.of(Map.of("id", "p1", "name", "城市", "type", "MULTI_SELECT", "valueType", "STRING")));
         long report = json(admin.send(create(uniqueName(), template)), 201).get("id").asLong();
         Map<String, Object> parameters = Map.of("p1", IntStream.range(0, 1000)
-                .mapToObj(i -> "%04d".formatted(i) + "x".repeat(896)).toList());
+                .mapToObj(i -> "%04d".formatted(i) + "x".repeat(6)).toList());
 
         assertTooLong(sql(report, parameters));
         assertThat(viewedLines(output)).isEmpty();
@@ -405,7 +415,12 @@ class ReportSqlIT extends SalesReportHttp {
     }
 
     private void assertTooLong(HttpRequest.Builder request) throws Exception {
-        JsonNode refused = assertRefused(admin, request, 422, "REPORT_TOO_LARGE");
+        State before = state();
+        HttpResponse<String> response = admin.send(request);
+        // Without the body in the message, unlike assertRefused: if this fails, it is the whole text.
+        assertThat(response.statusCode()).isEqualTo(422);
+        JsonNode refused = assertError(response, 422, "REPORT_TOO_LARGE");
+        assertThat(state()).isEqualTo(before);
         assertThat(refused.get("message").asString())
                 .isEqualTo("SQL 和参数值太长，合计最多 1,000,000 个字符，不能显示。请减少多选参数选中的值，或减少筛选条件");
         assertThat(refused.get("details")).isEqualTo(JSON.readTree("{\"limit\":\"SQL_TEXT_LENGTH\",\"max\":1000000}"));

@@ -79,6 +79,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -644,12 +645,16 @@ class ReportServiceTest {
         verify(queryService, times(1)).generateReportSql(any(), any(), any());
     }
 
-    /** openapi: a 404 is only about the report itself. */
-    @Test
-    void aDatasetDeletedBeforeTheSqlIsGeneratedIsToldAsAProblem() {
+    /** openapi: a 404 is only about the report itself, whether the dataset is missed by the grants or by the query. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aDatasetDeletedBeforeTheSqlIsGeneratedIsToldAsAProblem(boolean beforeTheGrants) {
         stubReport(ReportVisibility.UNPUBLISHED, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
-        when(queryService.generateReportSql(any(), any(), any())).thenThrow(new ApiException(ErrorCode.NOT_FOUND, null,
-                new NotFoundDetails(NotFoundDetails.ResourceType.DATASET)));
+        if (beforeTheGrants) {
+            doThrow(datasetNotFound()).when(datasets).requireUsable(OWNER, NEW_DATASET);
+        } else {
+            when(queryService.generateReportSql(any(), any(), any())).thenThrow(datasetNotFound());
+        }
 
         for (Runnable request : List.<Runnable>of(() -> service.getSql(1, null, OWNER),
                 () -> service.previewSql(new ReportRequests.Preview(valueTemplate(NEW_DATASET, 10L), null), OWNER))) {
