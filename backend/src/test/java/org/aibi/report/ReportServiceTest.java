@@ -57,6 +57,7 @@ import org.aibi.query.request.ReportQuery;
 import org.aibi.query.request.ReportSourcesQuery;
 import org.aibi.query.request.ReportTimeBudget;
 import org.aibi.query.result.FieldValues;
+import org.aibi.query.result.GeneratedReportSql;
 import org.aibi.query.result.QueryRowsLimitDetails;
 import org.aibi.query.result.ReportRows;
 import org.aibi.query.result.ValueNotUniqueDetails;
@@ -78,6 +79,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -616,6 +618,51 @@ class ReportServiceTest {
         ReportResult ok = tightService.render(1L, Map.of("p1", JSON.readTree("[\"上海\",\"北京\"]")), VIEWER);
         assertThat(ok.cells()).hasSize(12);
         assertThat(ok.cells().getFirst().value()).isEqualTo("上海、北京");
+    }
+
+    // ---- the SQL -----------------------------------------------------------------------------------
+
+    /** Published or not it is a preview: only that needs the grants once more in the query module. */
+    @ParameterizedTest
+    @EnumSource(ReportVisibility.class)
+    void theSqlOfASavedReportIsAlwaysThatOfAPreviewAndNeedsTheGrants(ReportVisibility visibility) {
+        stubReport(visibility, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
+        ArgumentCaptor<QueryContext> ctx = ArgumentCaptor.forClass(QueryContext.class);
+        when(queryService.generateReportSql(any(), ctx.capture(), any())).thenReturn(new GeneratedReportSql(1000,
+                Map.of(NEW_DATASET, new GeneratedReportSql.Datasource(11, "MYSQL", "UTC")), Map.of(), List.of()));
+
+        assertThat(service.getSql(1, null, OWNER).limit()).isEqualTo(1000);
+
+        assertThat(ctx.getValue()).isEqualTo(QueryContext.ofReport(OWNER.id(), OWNER.role(), QueryEntry.REPORT_PREVIEW, 1L));
+        verify(datasets).requireUsable(OWNER, NEW_DATASET);
+        verify(queryService, never()).runReport(any(ReportSourcesQuery.class), any());
+        verifyNoInteractions(audit);
+
+        doThrow(new ApiException(ErrorCode.DATASOURCE_NOT_GRANTED)).when(datasets).requireUsable(OWNER, NEW_DATASET);
+        assertThat(refused(() -> service.getSql(1, null, OWNER)).code()).isEqualTo(ErrorCode.DATASOURCE_NOT_GRANTED);
+        assertThat(refused(() -> service.previewSql(new ReportRequests.Preview(valueTemplate(NEW_DATASET, 10L), null),
+                OWNER)).code()).isEqualTo(ErrorCode.DATASOURCE_NOT_GRANTED);
+        verify(queryService, times(1)).generateReportSql(any(), any(), any());
+    }
+
+    /** openapi: a 404 is only about the report itself, whether the dataset is missed by the grants or by the query. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aDatasetDeletedBeforeTheSqlIsGeneratedIsToldAsAProblem(boolean beforeTheGrants) {
+        stubReport(ReportVisibility.UNPUBLISHED, valueTemplate(NEW_DATASET, 10L), NEW_DATASET);
+        if (beforeTheGrants) {
+            doThrow(datasetNotFound()).when(datasets).requireUsable(OWNER, NEW_DATASET);
+        } else {
+            when(queryService.generateReportSql(any(), any(), any())).thenThrow(datasetNotFound());
+        }
+
+        for (Runnable request : List.<Runnable>of(() -> service.getSql(1, null, OWNER),
+                () -> service.previewSql(new ReportRequests.Preview(valueTemplate(NEW_DATASET, 10L), null), OWNER))) {
+            ApiException refused = refused(request);
+            assertThat(refused.code()).isEqualTo(ErrorCode.REPORT_INVALID);
+            assertThat(((ReportInvalidDetails) refused.details()).problems()).singleElement()
+                    .extracting(ReportProblem::reason).isEqualTo(ReportInvalidReason.DATASET_NOT_FOUND);
+        }
     }
 
     // ---- export ------------------------------------------------------------------------------------

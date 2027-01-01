@@ -93,7 +93,8 @@ class ResourceVisibilityCoverageIT {
             "POST /api/charts/preview",
             "POST /api/charts/preview/sql",
             "POST /api/reports",
-            "POST /api/reports/preview");
+            "POST /api/reports/preview",
+            "POST /api/reports/preview/sql");
 
     /** ADMINs see everything, and nobody else gets in: tested with the roles of each module. */
     private static final Set<String> ADMIN_ONLY = Set.of(
@@ -218,6 +219,9 @@ class ResourceVisibilityCoverageIT {
         UNPUBLISH_REPORT("POST /api/reports/{id}/unpublish", Visibility.REQUIRED, ResourceType.REPORT, "-",
                 (test, id) -> Sample.with(Map.of("version", test.version(ResourceType.REPORT, id)), id)),
         RENDER_REPORT("POST /api/reports/{id}/render", Visibility.REQUIRED, ResourceType.REPORT, "REPORT_DATA",
+                (test, id) -> Sample.with(Map.of(), id)),
+        /** The entry is that of its queries, also for a published report. */
+        GET_REPORT_SQL("POST /api/reports/{id}/sql", Visibility.REQUIRED, ResourceType.REPORT, "REPORT_PREVIEW",
                 (test, id) -> Sample.with(Map.of(), id)),
         EXPORT_REPORT("POST /api/reports/{id}/export", Visibility.REQUIRED, ResourceType.REPORT, "REPORT_EXPORT",
                 (test, id) -> Sample.with(Map.of(), id)),

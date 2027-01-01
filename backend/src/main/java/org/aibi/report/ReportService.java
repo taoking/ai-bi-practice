@@ -39,6 +39,7 @@ import org.aibi.query.spi.DatasetLookup;
 import org.aibi.report.formula.FormulaChecks.CheckedFormula;
 import org.aibi.report.render.ReportRenderer;
 import org.aibi.report.render.ReportResult;
+import org.aibi.report.render.ReportSql;
 import org.aibi.report.template.Parents;
 import org.aibi.report.template.ReportInvalidDetails;
 import org.aibi.report.template.ReportInvalidReason;
@@ -320,6 +321,40 @@ public class ReportService {
         return new ReportFile(DownloadName.contentDisposition(report.name()), export.xlsx());
     }
 
+    /**
+     * openapi {@code previewReportSql} (PRD US-94): the SQL {@link #preview} would run now. Neither connects to a
+     * datasource nor writes anything.
+     */
+    public ReportSql previewSql(ReportRequests.Preview request, CurrentUser actor) {
+        return generateSql(checked(request.template(), actor, true), request.parameters(), actor, null);
+    }
+
+    /**
+     * openapi {@code getReportSql} (PRD US-94): the SQL {@link #render} would run now, for whoever may read the template.
+     * It names sources, fields and fixed filter values, so unlike the result it is not opened by publishing the report:
+     * {@link #runStored} is not for it.
+     */
+    public ReportSql getSql(long id, Map<String, JsonNode> parameters, CurrentUser reader) {
+        StoredReport snapshot = loadSnapshot(id, reader);
+        Report report = snapshot.report();
+        requireVisible(report, snapshot.onList(), reader, QueryEntry.REPORT_PREVIEW);
+        ownership.requireCanModify(report, reader);
+        // Deleted since the snapshot, when somebody else has saved the report without it.
+        requireUsableOrInvalid(reader, snapshot.datasetIds());
+        return generateSql(checked(report.template().value(), reader, true, Set.copyOf(snapshot.datasetIds())),
+                parameters, reader, id);
+    }
+
+    private ReportSql generateSql(ValidatedTemplate validated, Map<String, JsonNode> parameters, CurrentUser reader,
+            Long reportId) {
+        try {
+            return renderer.generateSql(validated.template(), validated.parents(), validated.datasets(), parameters,
+                    QueryContext.ofReport(reader.id(), reader.role(), QueryEntry.REPORT_PREVIEW, reportId));
+        } catch (ApiException e) {
+            throw e.code() == ErrorCode.NOT_FOUND ? datasetDeleted(e) : e;
+        }
+    }
+
     /** An {@code .xlsx} file and the {@code Content-Disposition} that names it. */
     record ReportFile(String contentDisposition, byte[] content) {
     }
@@ -406,12 +441,8 @@ public class ReportService {
         requireExisting(template, datasets.findNames(datasetIds).keySet());
         if (requireGrants) {
             List<Long> toCheck = datasetIds.stream().filter(id -> !alreadyChecked.contains(id)).toList();
-            try {
-                requireUsable(actor, toCheck);
-            } catch (ApiException e) {
-                // Deleted since step 3. Of the new template only: a 404 of this request means the report itself.
-                throw e.code() == ErrorCode.NOT_FOUND ? datasetDeleted(e) : e;
-            }
+            // Deleted since step 3. Of the new template only: a 404 of this request means the report itself.
+            requireUsableOrInvalid(actor, toCheck);
         }
         Map<Long, DatasetLookup.Dataset> resolvedDatasets = new HashMap<>(datasetIds.size() * 2);
         for (long datasetId : datasetIds) {
@@ -474,6 +505,15 @@ public class ReportService {
     /** @param datasetIds ascending: the first one without a grant is refused */
     private void requireUsable(CurrentUser user, Collection<Long> datasetIds) {
         datasetIds.forEach(datasetId -> datasets.requireUsable(user, datasetId));
+    }
+
+    /** {@link #requireUsable} where a 404 must only be about the report: a dataset that is gone is a problem of the template. */
+    private void requireUsableOrInvalid(CurrentUser user, Collection<Long> datasetIds) {
+        try {
+            requireUsable(user, datasetIds);
+        } catch (ApiException e) {
+            throw e.code() == ErrorCode.NOT_FOUND ? datasetDeleted(e) : e;
+        }
     }
 
     private ReportTemplateJson templateJson(ReportTemplate template) {

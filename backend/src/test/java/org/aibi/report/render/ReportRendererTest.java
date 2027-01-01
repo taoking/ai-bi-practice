@@ -1,6 +1,7 @@
 package org.aibi.report.render;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -15,14 +16,19 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongConsumer;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import org.aibi.common.error.ApiException;
 import org.aibi.common.error.ErrorCode;
+import org.aibi.common.error.ValidationFailedException;
 import org.aibi.common.security.Role;
 import org.aibi.common.time.ServerTimeZone;
 import org.aibi.common.type.DataType;
@@ -32,8 +38,10 @@ import org.aibi.query.QueryService;
 import org.aibi.query.request.QueryContext;
 import org.aibi.query.request.QueryEntry;
 import org.aibi.query.request.ReportSourcesQuery;
+import org.aibi.query.request.ReportSqlQuery;
 import org.aibi.query.request.ReportTimeBudget;
 import org.aibi.query.result.Aggregation;
+import org.aibi.query.result.GeneratedReportSql;
 import org.aibi.query.result.QueryRowsLimitDetails;
 import org.aibi.query.result.ReportKeyDetails;
 import org.aibi.query.result.ReportRows;
@@ -63,9 +71,14 @@ import org.aibi.report.template.ReportTooLargeDetails;
 import org.aibi.report.template.SentPositions;
 import org.aibi.report.template.TemplateNormalizer;
 import org.aibi.report.template.TemplateValidator;
+import org.aibi.report.template.Templates;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
+
+import tools.jackson.databind.JsonNode;
 
 /** The one point in time of a report (架构 §2.8.6). */
 class ReportRendererTest {
@@ -284,6 +297,95 @@ class ReportRendererTest {
         assertThat(refused).hasMessage("D1 取的“城市3”在同一组里有不止一个值，请改成分组或汇总");
         assertThat(refused.details()).isEqualTo(new ReportDataInvalidDetails(
                 ReportDataInvalidDetails.Reason.VALUE_NOT_UNIQUE, "d1", "s3"));
+    }
+
+    // ---- the SQL -----------------------------------------------------------------------------------
+
+    static List<Templates.Sample> samples() {
+        return Templates.implementedSamples("valid");
+    }
+
+    private ReportRenderer rendererAt(TickingClock sameMoment, ReportSlots slots) {
+        return new ReportRenderer(queryService, slots, new ReportProperties(100_000, 1, 1), sameMoment,
+                new ServerTimeZone(ZoneId.of("America/New_York")), exporter);
+    }
+
+    /** Defaults, relative dates and offsets included: both start at the last microsecond of a month. */
+    @ParameterizedTest
+    @MethodSource("samples")
+    void theSqlIsOfExactlyWhatIsQueriedAtTheSameMoment(Templates.Sample sample) {
+        Map<Long, DatasetLookup.Dataset> datasets = Templates.fixtureDatasets();
+        ReportTemplate template = TemplateValidator.resolveParameterValueTypes(Templates.normalized(sample.template()),
+                datasets);
+        Parents parents = Parents.resolve(template);
+        List<ReportSourcesQuery> run = new ArrayList<>();
+        when(queryService.runReport(any(ReportSourcesQuery.class), any())).thenAnswer(call -> {
+            run.add(call.getArgument(0));
+            return Map.of();
+        });
+        // There are no rows to lay out: only what was asked for matters.
+        catchThrowable(() -> renderer.render(template, parents, List.of(), datasets, null, CONTEXT, false));
+        ArgumentCaptor<ReportSqlQuery> shown = ArgumentCaptor.forClass(ReportSqlQuery.class);
+        when(queryService.generateReportSql(shown.capture(), any(), any())).thenReturn(noStatements(template));
+
+        TickingClock sameMoment = new TickingClock(clock.start);
+        ReportSlots slots = new ReportSlots(1, 1, 5);
+        try (ReportSlots.Lease ignored = slots.acquire(List.of(1L))) {
+            rendererAt(sameMoment, slots).generateSql(template, parents, datasets, null, CONTEXT);
+        }
+
+        assertThat(shown.getValue().datasources()).map(ReportSourcesQuery::sources)
+                .isEqualTo(run.stream().map(ReportSourcesQuery::sources).toList());
+        assertThat(shown.getValue().datasources()).map(ReportSourcesQuery::alignments)
+                .isEqualTo(run.stream().map(ReportSourcesQuery::alignments).toList());
+        // Those that no cell uses too, but not those that only offer values.
+        assertThat(shown.getValue().datasetIds())
+                .containsExactlyInAnyOrderElementsOf(template.sources().stream().map(Source::datasetId).distinct().toList());
+        assertThat(sameMoment.readings).hasValue(1);
+    }
+
+    private static GeneratedReportSql noStatements(ReportTemplate template) {
+        return new GeneratedReportSql(10_000, template.sources().stream().map(Source::datasetId).distinct()
+                .collect(Collectors.toMap(id -> id, id -> new GeneratedReportSql.Datasource(1, "POSTGRESQL", "UTC"))),
+                Map.of(), List.of());
+    }
+
+    @Test
+    void theParametersAreCheckedLikeThoseOfTheResult() {
+        ReportTemplate template = new ReportTemplate(1, 1, 1,
+                List.of(new Parameter("p1", "日期", ParameterType.DATE_RANGE, null, true, null, null)), List.of(),
+                List.of(), List.of());
+        Parents parents = Parents.resolve(template);
+        for (Map<String, JsonNode> parameters : Arrays.<Map<String, JsonNode>>asList(null, Map.of(),
+                Map.of("p1", Templates.json("{'x':1}")), Map.of("p2", Templates.json("{}")))) {
+            var result = catchThrowableOfType(ValidationFailedException.class, () -> renderer.render(template, parents,
+                    List.of(), Map.of(), parameters, CONTEXT, false));
+            var sql = catchThrowableOfType(ValidationFailedException.class, () -> renderer.generateSql(template, parents,
+                    Map.of(), parameters, CONTEXT));
+            assertThat(sql.fieldErrors()).isNotEmpty().isEqualTo(result.fieldErrors());
+        }
+        verify(queryService, never()).generateReportSql(any(), any(), any());
+    }
+
+    /** Nothing more is generated once the text is too long. */
+    @Test
+    void theTextIsCountedWhileItIsGenerated() {
+        AtomicInteger generated = new AtomicInteger();
+        when(queryService.generateReportSql(any(), any(), any())).thenAnswer(call -> {
+            LongConsumer length = call.getArgument(2);
+            for (int i = 0; i < 30; i++) {
+                generated.incrementAndGet();
+                length.accept(400_000);
+            }
+            return noStatements(TODAY);
+        });
+
+        ApiException refused = catchThrowableOfType(ApiException.class,
+                () -> renderer.generateSql(TODAY, PARENTS, Map.of(), null, CONTEXT));
+
+        assertThat(refused.details()).isEqualTo(new ReportTooLargeDetails(ReportTooLargeDetails.Limit.SQL_TEXT_LENGTH,
+                1_000_000, null));
+        assertThat(generated).hasValue(3);
     }
 
     private static final class TickingClock extends Clock {

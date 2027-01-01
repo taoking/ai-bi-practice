@@ -12,6 +12,7 @@ import org.aibi.common.web.PageResult;
 import org.aibi.common.web.SortWhitelist;
 import org.aibi.query.result.FieldValues;
 import org.aibi.report.render.ReportResult;
+import org.aibi.report.render.ReportSql;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -140,12 +141,27 @@ class ReportController {
         return service.preview(body, user);
     }
 
+    /** {@code previewReportSql}: ADMIN and EDITOR; the SQL of an unsaved template, generated but not executed. */
+    @EditorOrAdmin
+    @PostMapping(path = "/api/reports/preview/sql", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ReportSql previewSql(@Valid @RequestBody ReportRequests.Preview body, @AuthenticationPrincipal CurrentUser user) {
+        return service.previewSql(body, user);
+    }
+
     /** {@code renderReport}: all roles for published reports, owner and ADMINs for unpublished; 200. */
     @AnyRole
     @PostMapping(path = "/api/reports/{id}/render", consumes = MediaType.APPLICATION_JSON_VALUE)
     ReportResult render(@PathVariable("id") long id, @Valid @RequestBody ReportRequests.Render body,
             @AuthenticationPrincipal CurrentUser user) {
         return service.render(id, body.parameters(), user);
+    }
+
+    /** {@code getReportSql}: the owner and ADMINs, a published report needs the grants too; not executed. */
+    @EditorOrAdmin
+    @PostMapping(path = "/api/reports/{id}/sql", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ReportSql sql(@PathVariable("id") long id, @Valid @RequestBody ReportRequests.Render body,
+            @AuthenticationPrincipal CurrentUser user) {
+        return service.getSql(id, body.parameters(), user);
     }
 
     /** {@code exportReport}: whoever may {@link #render}; an {@code .xlsx} file, errors are JSON as everywhere. */

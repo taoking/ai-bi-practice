@@ -201,6 +201,8 @@ class DatasourceAccessCoverageIT {
                 test -> Sample.with(test.reportBody())),
         PREVIEW_REPORT("POST /api/reports/preview", Access.REQUIRED,
                 test -> Sample.with(Map.of("template", test.queriedReportTemplate()))),
+        PREVIEW_REPORT_SQL("POST /api/reports/preview/sql", Access.REQUIRED,
+                test -> Sample.with(Map.of("template", test.queriedReportTemplate()))),
         UPDATE_REPORT("PUT /api/reports/{id}", Access.REQUIRED, test -> {
             Map<String, Object> body = test.reportBody();
             body.put("version", 0);
@@ -208,6 +210,12 @@ class DatasourceAccessCoverageIT {
         }),
         GET_REPORT_TEMPLATE("GET /api/reports/{id}/template", Access.REQUIRED,
                 test -> Sample.get("", test.own("report", test.createReport()))),
+        /** Of a published one, which {@link #RENDER_REPORT} opens without a grant. */
+        GET_REPORT_SQL("POST /api/reports/{id}/sql", Access.REQUIRED, test -> {
+            JsonNode report = test.createQueriedReport();
+            test.publishReport(report);
+            return Sample.with(Map.of(), test.own("report", report));
+        }),
         PUBLISH_REPORT("POST /api/reports/{id}/publish", Access.REQUIRED,
                 test -> Sample.with(Map.of("version", 0), test.own("report", test.createReport()))),
 
