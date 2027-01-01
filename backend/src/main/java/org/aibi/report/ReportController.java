@@ -11,9 +11,12 @@ import org.aibi.common.web.PageQuery;
 import org.aibi.common.web.PageResult;
 import org.aibi.common.web.SortWhitelist;
 import org.aibi.query.result.FieldValues;
+import org.aibi.report.imports.ReportTemplateImport;
+import org.aibi.report.imports.TemplateImport;
 import org.aibi.report.render.ReportResult;
 import org.aibi.report.render.ReportSql;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -41,10 +44,12 @@ class ReportController {
 
     private final ReportService service;
     private final ReportVisibilityService visibility;
+    private final TemplateImport templateImport;
 
-    ReportController(ReportService service, ReportVisibilityService visibility) {
+    ReportController(ReportService service, ReportVisibilityService visibility, TemplateImport templateImport) {
         this.service = service;
         this.visibility = visibility;
+        this.templateImport = templateImport;
     }
 
     /**
@@ -146,6 +151,17 @@ class ReportController {
     @PostMapping(path = "/api/reports/preview/sql", consumes = MediaType.APPLICATION_JSON_VALUE)
     ReportSql previewSql(@Valid @RequestBody ReportRequests.Preview body, @AuthenticationPrincipal CurrentUser user) {
         return service.previewSql(body, user);
+    }
+
+    /**
+     * {@code importReportTemplate}: ADMIN and EDITOR, without any grant; saves nothing. The body is the file itself and
+     * has been read completely when this is called. {@code HttpEntity} and not an optional {@code @RequestBody}, with
+     * which an empty body of any other type would not be a 415.
+     */
+    @EditorOrAdmin
+    @PostMapping(path = "/api/reports/template-import", consumes = XLSX)
+    ReportTemplateImport importTemplate(HttpEntity<byte[]> file) {
+        return templateImport.read(file.hasBody() ? file.getBody() : new byte[0]);
     }
 
     /** {@code renderReport}: all roles for published reports, owner and ADMINs for unpublished; 200. */

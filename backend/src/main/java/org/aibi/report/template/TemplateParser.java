@@ -65,9 +65,9 @@ import tools.jackson.databind.JsonNode;
  */
 public final class TemplateParser {
 
-    static final int MAX_ROWS = 200;
-    static final int MAX_COLUMNS = 50;
-    static final int MAX_CELLS = 2000;
+    public static final int MAX_ROWS = 200;
+    public static final int MAX_COLUMNS = 50;
+    public static final int MAX_CELLS = 2000;
     static final int MAX_PARAMETERS = 10;
     static final int MAX_SOURCES = 10;
     /** Of one source. */
@@ -76,7 +76,8 @@ public final class TemplateParser {
     static final int MAX_EXPRESSION_LENGTH = 6600;
     private static final int MAX_SORTS = 3;
     private static final int MAX_NAME_LENGTH = 64;
-    private static final int MAX_TEXT_LENGTH = 1000;
+    /** Of a text cell in Unicode code points. */
+    public static final int MAX_TEXT_LENGTH = 1000;
     private static final int MAX_TEXT_PARTS = 50;
     private static final Pattern COLOR = Pattern.compile("#[0-9A-Fa-f]{6}");
     private static final Pattern ITEM_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");

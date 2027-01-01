@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import org.aibi.common.security.CurrentUser;
 import org.aibi.common.web.PageQuery;
@@ -41,13 +42,19 @@ import org.springframework.context.annotation.Import;
 import org.springframework.core.MethodParameter;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpEntity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.web.bind.annotation.PostMapping;
 
+import io.swagger.v3.oas.models.media.Content;
 import io.swagger.v3.oas.models.media.Discriminator;
 import io.swagger.v3.oas.models.media.JsonSchema;
+import io.swagger.v3.oas.models.media.MediaType;
 import io.swagger.v3.oas.models.media.Schema;
+import io.swagger.v3.oas.models.parameters.RequestBody;
+import io.swagger.v3.oas.models.responses.ApiResponse;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -163,6 +170,9 @@ class OpenApiExportIT {
         JsonNode exportedFile = api.at("/paths/~1api~1reports~1{id}~1export/post/responses/200/content");
         assertThat(exportedFile.propertyNames()).containsExactly(XLSX);
         assertThat(exportedFile.get(XLSX).at("/schema/format").asString()).isEqualTo("binary");
+        JsonNode uploadedFile = api.at("/paths/~1api~1reports~1template-import/post/requestBody/content");
+        assertThat(uploadedFile.propertyNames()).containsExactly(XLSX);
+        assertThat(uploadedFile.get(XLSX).at("/schema/format").asString()).isEqualTo("binary");
         assertThat(api.at("/paths/~1api~1reports~1{id}~1parameters~1{parameterId}~1values/get").isMissingNode())
                 .isFalse();
         assertThat(api.at("/paths/~1api~1audit-logs/get").isMissingNode()).isFalse();
@@ -175,7 +185,7 @@ class OpenApiExportIT {
                 }
             }
         }
-        assertThat(operationCount).isEqualTo(76);
+        assertThat(operationCount).isEqualTo(77);
         for (Class<?> rows : List.of(QueryResult.class, PivotTotals.class)) {
             JsonNode cell = api.at("/components/schemas/" + rows.getName() + "/properties/rows/items/items/type");
             assertThat(cell.isArray()).as("%s cell type: %s", rows.getSimpleName(), cell).isTrue();
@@ -246,6 +256,7 @@ class OpenApiExportIT {
             SpringDocUtils.getConfig()
                     .addRequestWrapperToIgnore(CsrfToken.class)
                     .addRequestWrapperToIgnore(CurrentUser.class)
+                    .addRequestWrapperToIgnore(HttpEntity.class)
                     .replaceParameterObjectWithClass(PageQuery.class, PageQueryParams.class);
         }
 
@@ -304,13 +315,31 @@ class OpenApiExportIT {
             };
         }
 
+        /** springdoc takes an {@link HttpEntity} parameter for query parameters; it is a file sent as the body. */
+        @Bean
+        OperationCustomizer uploadedFile() {
+            return (operation, handler) -> {
+                PostMapping post = handler.getMethodAnnotation(PostMapping.class);
+                if (post != null && Arrays.asList(handler.getMethod().getParameterTypes()).contains(HttpEntity.class)) {
+                    Content content = new Content();
+                    for (String type : post.consumes()) {
+                        content.addMediaType(type, new MediaType().schema(stringSchema()));
+                    }
+                    operation.setRequestBody(new RequestBody().required(true).content(content));
+                }
+                return operation;
+            };
+        }
+
         /** springdoc takes a {@code byte[]} body for Base64 text; it is the file itself. */
         @Bean
-        OpenApiCustomizer fileResponses() {
+        OpenApiCustomizer files() {
             return api -> api.getPaths().values().stream().flatMap(path -> path.readOperations().stream())
-                    .flatMap(operation -> operation.getResponses().values().stream())
-                    .filter(response -> response.getContent() != null && response.getContent().containsKey(XLSX))
-                    .forEach(response -> response.getContent().get(XLSX).getSchema().setFormat("binary"));
+                    .flatMap(operation -> Stream.concat(
+                            Stream.ofNullable(operation.getRequestBody()).map(RequestBody::getContent),
+                            operation.getResponses().values().stream().map(ApiResponse::getContent)))
+                    .filter(content -> content != null && content.containsKey(XLSX))
+                    .forEach(content -> content.get(XLSX).getSchema().setFormat("binary"));
         }
 
         /**
@@ -448,7 +477,12 @@ class OpenApiExportIT {
                         "orientation", enumSchema(ReportTemplate.Orientation.values()),
                         "margins", ref("ReportPageMargins"),
                         "headerRows", ref("ReportHeaderRows")), List.of()));
-                schemas.put("ReportTemplate", reportTemplate());
+                Schema template = reportTemplate();
+                schemas.put("ReportTemplate", template);
+                Schema<?> imported = schemas.get("org.aibi.report.imports.ReportTemplateImport");
+                for (String part : List.of("cells", "columnWidths")) {
+                    imported.getProperties().put(part, (Schema) template.getProperties().get(part));
+                }
                 for (String holder : REPORT_TEMPLATE_HOLDERS) {
                     Schema<?> schema = schemas.get(holder);
                     if (schema != null && schema.getProperties() != null

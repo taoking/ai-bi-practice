@@ -41,11 +41,11 @@ public final class ApiOperations {
 
     /**
      * Compared with the contract like the decisions of the tests (架构 §2.15.17). The issue that adds the endpoint moves
-     * it from here to the decisions of both; {@code DatasourceAccessCoverageIT} fails until it does. The last one also
-     * brings back the assertion that this is empty.
+     * it from here to the decisions of both. Empty now that all of them exist (#677), and {@code
+     * DatasourceAccessCoverageIT} says so. A contract that comes before its endpoints again has to replace that assertion
+     * by one that the listed ones do not exist, and the last endpoint brings it back.
      */
-    public static final Map<String, NotYet> NOT_YET = Map.of(
-            "POST /api/reports/template-import", new NotYet("NONE", "NONE", "R-60 (#677)"));
+    public static final Map<String, NotYet> NOT_YET = Map.of();
 
     /** Maven runs tests with backend/ as the working directory. */
     private static final Path CONTRACT = Path.of("..", "docs", "03-设计", "openapi.yaml");

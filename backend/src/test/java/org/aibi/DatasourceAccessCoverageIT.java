@@ -72,6 +72,7 @@ class DatasourceAccessCoverageIT {
             "DELETE /api/dashboards/{id}",
             "DELETE /api/reports/{id}",
             "POST /api/reports/{id}/unpublish",
+            "POST /api/reports/template-import",
             "GET /api/reports/{id}/visibility");
 
     /** 403 {@code FORBIDDEN} for every EDITOR, tested with the roles of each module. */
@@ -341,11 +342,8 @@ class DatasourceAccessCoverageIT {
     }
 
     @Test
-    void notYetImplementedEndpointsAreReallyMissing() {
-        List<String> endpoints = ApiOperations.mapped(handlerMappings);
-        assertThat(ApiOperations.NOT_YET).allSatisfy((endpoint, notYet) -> assertThat(endpoints)
-                .as("%s of %s exists now: move it from NOT_YET to the decisions", endpoint, notYet.issue())
-                .doesNotContain(endpoint));
+    void noEndpointIsMissing() {
+        assertThat(ApiOperations.NOT_YET).as("operations of the contract without an endpoint").isEmpty();
     }
 
     @Test

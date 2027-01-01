@@ -30,7 +30,7 @@ import tools.jackson.databind.json.JsonMapper;
 public final class TemplateNormalizer {
 
     /** Bytes of the normal form as compact JSON (openapi {@code TEMPLATE_BYTES}). */
-    static final int MAX_BYTES = 512 * 1024;
+    public static final int MAX_BYTES = 512 * 1024;
 
     /** jsonb writes numbers out without an exponent; counted the same way, or a stored template could be over the limit. */
     private static final JsonMapper JSON = JsonMapper.builder().enable(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN)
@@ -150,7 +150,8 @@ public final class TemplateNormalizer {
                 : new Page(page.paper(), page.orientation(), page.margins(), rows);
     }
 
-    static long bytes(ReportTemplate template) {
+    /** Compared with {@link #MAX_BYTES}. */
+    public static long bytes(ReportTemplate template) {
         // Counted without keeping them: written out, 1e300 has 301 digits.
         CountingStream out = new CountingStream();
         JSON.writeValue(out, template);
