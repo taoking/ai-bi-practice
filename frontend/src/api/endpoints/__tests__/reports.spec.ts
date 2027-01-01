@@ -5,9 +5,11 @@ import {
   deleteReport,
   exportReport,
   getReport,
+  getReportSql,
   getReportTemplate,
   listReports,
   previewReport,
+  previewReportSql,
   publishReport,
   renderReport,
   unpublishReport,
@@ -20,6 +22,7 @@ import {
   t1ReportResult,
   unpublishedReportDetail,
 } from '../../../test/fixtures/reports'
+import { reportSql } from '../../../test/fixtures/generatedSql'
 
 const { request, requestFile } = vi.hoisted(() => ({ request: vi.fn(), requestFile: vi.fn() }))
 vi.mock('../../http', () => ({ request, requestFile }))
@@ -56,6 +59,16 @@ describe('reports API endpoints', () => {
     const res = await previewReport(body, signal)
     expect(res).toBe(t1ReportResult)
     expect(request).toHaveBeenCalledWith('POST', '/reports/preview', { body, signal })
+  })
+
+  it('previewReportSql and getReportSql send POST with body and signal', async () => {
+    request.mockResolvedValue(reportSql)
+    const signal = new AbortController().signal
+    const body = { template: minimalReportTemplate, parameters: { p1: '华东' } }
+    expect(await previewReportSql(body, signal)).toBe(reportSql)
+    expect(request).toHaveBeenLastCalledWith('POST', '/reports/preview/sql', { body, signal })
+    expect(await getReportSql(21, undefined, signal)).toBe(reportSql)
+    expect(request).toHaveBeenLastCalledWith('POST', '/reports/21/sql', { body: {}, signal })
   })
 
   it('getReport sends GET /reports/{id} with signal', async () => {

@@ -14,10 +14,19 @@
 // so that nothing tells whether the report still exists for others.
 // "打印" (#611) prints the shown result as it is, see `ReportPrintSheet`; so does Ctrl+P.
 // Owner and ADMIN change who can see it here, publishing included.
+// "查看 SQL" (#674, US-94) for them too: of the saved report with the values in the bar. What kind of datasets it uses
+// is not known here, so an EDITOR's 403 on a SQL dataset is shown in the dialog.
 import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElAlert, ElButton, ElMessage, ElTag } from 'element-plus'
-import { deleteReport, exportReport, getReport, listReportParameterValues, renderReport } from '../../api/endpoints/reports'
+import {
+  deleteReport,
+  exportReport,
+  getReport,
+  getReportSql,
+  listReportParameterValues,
+  renderReport,
+} from '../../api/endpoints/reports'
 import { isAbortError, type ApiError } from '../../api/errors'
 import type { FieldValues, Report, ReportResult } from '../../api/types'
 import ErrorNotice from '../../components/common/ErrorNotice.vue'
@@ -26,6 +35,7 @@ import VisibilityDialog from '../../components/common/VisibilityDialog.vue'
 import ReportPrintSheet from '../../report/print/ReportPrintSheet.vue'
 import ReportExportError from '../../report/ReportExportError.vue'
 import ReportParameterBar from '../../report/ReportParameterBar.vue'
+import ReportSqlDialog, { type ReportSqlRequest } from '../../report/ReportSqlDialog.vue'
 import ReportTable from '../../report/ReportTable.vue'
 import { useReportParameters } from '../../report/useReportParameters'
 import { classifyReportError, isReportNotVisible, maskNotVisible, type ReportViewError } from '../../report/renderError'
@@ -51,6 +61,7 @@ const metaError = ref<ReportViewError | null>(null)
 const renderError = ref<ReportViewError | null>(null)
 const deleting = ref(false)
 const visibilityOpen = ref(false)
+const sqlRequest = shallowRef<ReportSqlRequest | null>(null)
 const exporting = ref(false)
 const exportError = ref<ReportViewError | null>(null)
 
@@ -65,6 +76,7 @@ let exportController: AbortController | null = null
 let disposed = false
 
 const canEdit = computed(() => report.value !== null && auth.can('report.edit', report.value))
+const canViewSql = computed(() => report.value !== null && auth.can('report.viewSql', report.value))
 const canDelete = computed(() => report.value !== null && auth.can('report.delete', report.value))
 const canSetVisibility = computed(() => report.value !== null && auth.can('report.visibility', report.value))
 
@@ -126,6 +138,7 @@ function showIfNotVisible(e: unknown): boolean {
   abortRender()
   abortExport()
   visibilityOpen.value = false
+  sqlRequest.value = null
   report.value = null
   result.value = null
   metaError.value = classifyReportError(e)
@@ -218,6 +231,7 @@ async function load(): Promise<void> {
   renderError.value = null
   exportError.value = null
   visibilityOpen.value = false
+  sqlRequest.value = null
   resultKey.value = null
   pendingKey.value = null
   params.reset()
@@ -282,6 +296,28 @@ function back(): void {
 
 function openEdit(): void {
   if (report.value) void router.push(`/reports/${report.value.id}/edit`)
+}
+
+function openSql(): void {
+  const current = report.value
+  if (!current || !canViewSql.value) return
+  if (!params.checkValues()) {
+    ElMessage.warning('请按参数栏里的提示填写或修改后再查看 SQL')
+    return
+  }
+  const body = params.requestBody()
+  sqlRequest.value = {
+    name: current.name,
+    basis: current.parameters.length > 0 ? '已保存的报表和参数栏当前的值' : '已保存的报表',
+    load: async (signal) => {
+      try {
+        return await getReportSql(current.id, body, signal)
+      } catch (e) {
+        if (!signal.aborted) showIfNotVisible(e)
+        throw e
+      }
+    },
+  }
 }
 
 function onVisibilitySaved(change: VisibilityChange): void {
@@ -373,6 +409,14 @@ async function remove(): Promise<void> {
           @click="printSheet?.print()"
         >
           打印
+        </el-button>
+        <el-button
+          v-if="canViewSql && canGetResult"
+          size="small"
+          data-test="view-sql"
+          @click="openSql"
+        >
+          查看 SQL
         </el-button>
         <el-button
           v-if="canEdit"
@@ -733,6 +777,11 @@ async function remove(): Promise<void> {
       @close="visibilityOpen = false"
       @saved="onVisibilitySaved"
       @refused="onVisibilityRefused"
+    />
+
+    <report-sql-dialog
+      :request="sqlRequest"
+      @close="sqlRequest = null"
     />
 
     <report-print-sheet

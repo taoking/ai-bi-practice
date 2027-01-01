@@ -1,6 +1,6 @@
-// `GeneratedSql` fixtures (openapi.yaml, PRD US-94) for unit tests only.
+// `GeneratedSql` and `ReportSql` fixtures (openapi.yaml, PRD US-94) for unit tests only.
 // Never imported by production code (verified by `npm run check:dist`).
-import type { GeneratedSql } from '../../api/types'
+import type { GeneratedSql, ReportSql } from '../../api/types'
 import { markFixture } from './marker'
 
 /** Found by `npm run check:dist` if any of this data reaches a production build (marker.ts). */
@@ -42,3 +42,42 @@ export const dashboardGeneratedSql = markFixture({
   ...generatedSql,
   ignoredFilterIds: ['f_order_date'],
 } satisfies GeneratedSql, FIXTURE_MARKER)
+
+/** 3 sources in 2 datasources: two to be aligned in A3, one that no cell uses. */
+export const reportSql = markFixture({
+  limit: 10000,
+  sources: [
+    {
+      sourceId: 's1', name: '本月', datasourceId: 1, datasourceType: 'POSTGRESQL', timezone: 'Asia/Shanghai',
+      statements: [
+        {
+          kind: 'AGGREGATES', groupCells: [], cells: [{ cellId: 'c5', row: 5, column: 3 }],
+          sql: 'SELECT SUM(t."amount") FROM "orders" t', params: [], sqlSha256: '1'.repeat(16),
+        },
+        {
+          kind: 'AGGREGATES', groupCells: [{ cellId: 'a3', row: 3, column: 1 }], cells: [],
+          sql: 'SELECT t."region" FROM "orders" t WHERE t."region" = ?', params: [{ index: 1, type: 'STRING', value: '华东' }],
+          sqlSha256: '2'.repeat(16),
+        },
+        {
+          kind: 'DETAIL', groupCells: [], cells: [{ cellId: 'b4', row: 4, column: 2 }, { cellId: 'aa4', row: 4, column: 27 }],
+          sql: 'SELECT detail', params: [], sqlSha256: '3'.repeat(16),
+        },
+      ],
+    },
+    {
+      sourceId: 's2', name: '上月', datasourceId: 1, datasourceType: 'POSTGRESQL', timezone: 'Asia/Shanghai',
+      statements: [
+        {
+          kind: 'UNIQUE_VALUE',
+          groupCells: [{ cellId: 'a3', row: 3, column: 1 }, { cellId: 'b3', row: 3, column: 2 }],
+          cells: [{ cellId: 'd3', row: 3, column: 4 }], sql: 'SELECT unique', params: [], sqlSha256: '4'.repeat(16),
+        },
+      ],
+    },
+    {
+      sourceId: 's3', name: '目标', datasourceId: 7, datasourceType: 'MYSQL', timezone: 'UTC', statements: [],
+    },
+  ],
+  alignments: [{ groupCell: { cellId: 'a3', row: 3, column: 1 }, sourceIds: ['s1', 's2'] }],
+} satisfies ReportSql, FIXTURE_MARKER)

@@ -40,8 +40,10 @@ export type Action =
   | 'dashboard.delete' // (owner rule)
   | 'dashboard.visibility' // read and change who may see it (owner rule, US-98)
   | 'report.view' // list, detail, render (visibility enforced by backend, US-97)
-  | 'report.create' // create, preview (US-96)
+  | 'report.create' // create, preview and its generated SQL (US-94, US-96)
   | 'report.edit' // read template, update (owner rule, US-96)
+  | 'report.viewSql' // generated SQL of a saved report (owner rule, US-94)
+  | 'report.viewSqlOfSqlDataset' // when any source is a SQL dataset, saved or not (US-94)
   | 'report.delete' // (owner rule, US-96)
   | 'report.visibility' // read and change who may see it, publishing included (owner rule, US-97, US-98)
   | 'audit.view' // audit log list (US-93)
@@ -81,6 +83,8 @@ const RULES: Record<Action, Rule> = {
   'report.view': { roles: ALL },
   'report.create': { roles: WRITERS },
   'report.edit': { roles: WRITERS, ownerOnlyForEditor: true },
+  'report.viewSql': { roles: WRITERS, ownerOnlyForEditor: true },
+  'report.viewSqlOfSqlDataset': { roles: ADMIN_ONLY },
   'report.delete': { roles: WRITERS, ownerOnlyForEditor: true },
   'report.visibility': { roles: WRITERS, ownerOnlyForEditor: true },
   'audit.view': { roles: ADMIN_ONLY },

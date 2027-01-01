@@ -67,6 +67,8 @@ describe('can(): PRD §1 matrix', () => {
     // 报表
     'report.create': [Y, Y, Y, N],
     'report.edit': [Y, Y, N, N],
+    'report.viewSql': [Y, Y, N, N],
+    'report.viewSqlOfSqlDataset': [Y, N, N, N],
     'report.delete': [Y, Y, N, N],
     'dashboard.visibility': [Y, Y, N, N],
     'report.visibility': [Y, Y, N, N],
